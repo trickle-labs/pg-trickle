@@ -4290,7 +4290,8 @@ async fn wal_aggregate_with_undecoded_source_change_uses_protected_baseline() {
         fallback,
         "unproven WAL endpoint must not use inverse live reconstruction"
     );
-    db.assert_st_matches_query("wal_boundlag_stream", &query).await;
+    db.assert_st_matches_query("wal_boundlag_stream", &query)
+        .await;
     db.alter_system_set_and_wait("pg_trickle.enabled", "true", "on")
         .await;
     wait_for_receipt(
@@ -4306,5 +4307,6 @@ async fn wal_aggregate_with_undecoded_source_change_uses_protected_baseline() {
     )
     .await
     .expect("catch-up must not replay the protected baseline");
-    db.assert_st_matches_query("wal_boundlag_stream", &query).await;
+    db.assert_st_matches_query("wal_boundlag_stream", &query)
+        .await;
 }
