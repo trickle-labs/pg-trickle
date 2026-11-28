@@ -619,7 +619,7 @@ async fn polling_rescan_uses_the_captured_matview_image() {
     db.try_execute_with_config(
         &["SET pg_trickle.matview_polling = on"],
         &format!(
-            "SELECT pgtrickle.create_stream_table('bound_poll_st', ${query}$, \
+            "SELECT pgtrickle.create_stream_table('bound_poll_st', $${query}$$, \
              '1h', 'DIFFERENTIAL')"
         ),
     )
