@@ -339,7 +339,7 @@ async fn setup_wal_fixture_with_aggregate(case_name: &str, aggregate: bool) -> F
     db.execute(&format!(
         "SELECT pgtrickle.create_stream_table(\
             name => '{stream}',\
-            query => $SELECT {projection} FROM public.{source}$,\
+            query => $$SELECT {projection} FROM public.{source}$$,\
             schedule => '{schedule}',\
             refresh_mode => 'DIFFERENTIAL',\
             cdc_mode => 'wal'\
