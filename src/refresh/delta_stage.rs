@@ -71,7 +71,6 @@ impl DeltaStage {
         let owner = crate::refresh::stream_owner_name(st)?;
         let owner = quote_ident(&owner);
         let change_schema = crate::config::pg_trickle_change_buffer_schema();
-        let bypass_tables = crate::refresh::get_st_bypass_tables();
         let mut stage = Self {
             names: HashMap::new(),
             bounded_views: Vec::new(),
@@ -97,13 +96,11 @@ impl DeltaStage {
                         reason: "upstream stream table metadata is missing".to_string(),
                     })?;
                 let key = format!("pgt_{upstream_pgt_id}");
+                // The persistent buffer is the authoritative history for
+                // both (prev, new] and post-bound inverse reconstruction.
+                // A current-refresh-only delta cannot substitute for it.
                 (
-                    bypass_tables
-                        .get(&upstream_pgt_id)
-                        .cloned()
-                        .unwrap_or_else(|| {
-                            format!("{change_schema}.changes_pgt_{upstream_pgt_id}")
-                        }),
+                    format!("{change_schema}.changes_pgt_{upstream_pgt_id}"),
                     frontier_lsn(prev_frontier, &key),
                     frontier_lsn(new_frontier, &key),
                 )
@@ -170,89 +167,38 @@ impl DeltaStage {
             &[prev_lsn.into(), new_lsn.into()],
         )
         .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-        let rls_enabled = Spi::get_one_with_args::<bool>(
-            "SELECT relrowsecurity FROM pg_catalog.pg_class WHERE oid = $1",
-            &[dependency.source_relid.into()],
-        )
-        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-        .unwrap_or(false);
-        let privileges = if rls_enabled {
-            "SELECT, DELETE"
-        } else {
-            "SELECT"
-        };
-        // nosemgrep: rust.spi.run.dynamic-format — privileges is fixed; qualified_name and owner are quoted identifiers.
-        Spi::run(&format!(
-            "GRANT {privileges} ON TABLE {qualified_name} TO {owner}"
-        ))
-        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-
         let (source_table, hash_columns) =
             crate::refresh::source_visibility_key(dependency.source_relid)?;
-        let identity_domain = if crate::cdc::resolve_pk_columns(dependency.source_relid)?.is_empty()
-        {
-            "KEYLESS_ROW"
-        } else {
-            "SCAN_KEY"
-        };
-        let visible_hash = crate::refresh::codegen::build_content_hash_expr_for_domain(
-            "s.",
-            &hash_columns,
-            identity_domain,
-        );
-        let filter_sql = format!(
-            "DELETE FROM {qualified_name} c \
-             WHERE c.action <> 'D' AND NOT EXISTS (\
-               SELECT 1 FROM {source_table} s \
-               WHERE pgtrickle.row_probe_v1({visible_hash}) = pgtrickle.row_probe_v1(c.__pgt_row_id) \
-                 AND {visible_hash} = c.__pgt_row_id\
-             )"
-        );
-        if rls_enabled {
-            // Reduce each key to its net change before checking the current
-            // owner-visible source row. Without this, an insert followed by a
-            // delete in one refresh window loses only its insert image and
-            // leaves an unmatched delete. This is the same first/last
-            // compaction used by persistent CDC buffers.
-            // nosemgrep: rust.spi.run.dynamic-format — qualified_name is a quoted internal identifier.
-            Spi::run(&format!(
-                "DELETE FROM {qualified_name} WHERE change_id IN (\
-                   SELECT change_id FROM (\
-                     SELECT change_id, \
-                            ROW_NUMBER() OVER (PARTITION BY __pgt_row_id ORDER BY change_id) AS rn_asc, \
-                            ROW_NUMBER() OVER (PARTITION BY __pgt_row_id ORDER BY change_id DESC) AS rn_desc, \
-                            FIRST_VALUE(action) OVER (\
-                              PARTITION BY __pgt_row_id ORDER BY change_id\
-                            ) AS first_act, \
-                            LAST_VALUE(action) OVER (\
-                              PARTITION BY __pgt_row_id ORDER BY change_id \
-                              ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING\
-                            ) AS last_act \
-                     FROM {qualified_name} WHERE action IN ('I', 'D')\
-                   ) __pgt_ranked \
-                   WHERE (first_act = 'I' AND last_act = 'D') \
-                      OR (rn_asc > 1 AND rn_desc > 1)\
-                 )"
-            ))
-            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-        }
-
         let access_sql = format!("SELECT 1 FROM {source_table} LIMIT 0");
+        // Admission and ordinary refresh already reject RLS-constrained
+        // differential maintenance. Recheck under the actual execution role
+        // before exposing any privileged CDC images. A bypassing owner sees
+        // the complete history: filtering against today's source would lose
+        // a valid insert deleted after the immutable input cut, and first/last
+        // compaction could also discard duplicate occurrences.
         crate::refresh::with_stream_owner(st, || {
-            Spi::run(&access_sql) // nosemgrep: rust.spi.run.dynamic-format — source_table is built by pg_catalog.format('%I.%I').
+            Spi::run(&access_sql) // nosemgrep: rust.spi.run.dynamic-format -- source is catalog-qualified; owner permissions are enforced.
                 .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-            if rls_enabled {
-                Spi::run(&filter_sql).map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+            let active = Spi::get_one_with_args::<bool>(
+                "SELECT pg_catalog.row_security_active($1::regclass)",
+                &[dependency.source_relid.into()],
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+            .ok_or_else(|| {
+                PgTrickleError::InternalError("row security status unexpectedly NULL".into())
+            })?;
+            if active {
+                return Err(PgTrickleError::UnsupportedOperator(format!(
+                    "cannot stage historical CDC for source OID {source_oid} with active row-level security"
+                )));
             }
             Ok(())
         })?;
-        if rls_enabled {
-            // nosemgrep: rust.spi.run.dynamic-format — qualified_name and owner are quoted identifiers.
-            Spi::run(&format!(
-                "REVOKE DELETE ON TABLE {qualified_name} FROM {owner}"
-            ))
-            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-        }
+        // nosemgrep: rust.spi.run.dynamic-format -- qualified_name and owner are quoted identifiers.
+        Spi::run(&format!(
+            "GRANT SELECT ON TABLE {qualified_name} TO {owner}"
+        ))
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
         // The graph executor already holds every source lock across its shared
         // cut, so the live source is the exact NEW-frontier state.
         if !crate::refresh::current_graph_sources_locked() {
@@ -447,6 +393,43 @@ impl DeltaStage {
         let pk_columns = crate::cdc::resolve_pk_columns(dependency.source_relid)?;
         let is_st = dependency.source_type == "STREAM_TABLE";
         let keyless = !is_st && pk_columns.is_empty();
+        // Stream-table storage may contain repeated identities; its row-id
+        // index is not necessarily unique. A deferred base primary key also
+        // permits an INSERT of a replacement before DELETE of the old image.
+        // Only an immediately enforced, unique identity justifies inferring
+        // the old state from the first future event.
+        let unique_st_identity = if is_st {
+            Spi::get_one_with_args::<bool>(
+                "SELECT EXISTS (
+                    SELECT 1 FROM pg_catalog.pg_index i
+                    JOIN pg_catalog.pg_attribute a
+                      ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]
+                    WHERE i.indrelid = $1 AND a.attname = '__pgt_row_id'
+                      AND i.indisunique AND i.indisvalid AND i.indimmediate
+                      AND i.indnkeyatts = 1 AND i.indpred IS NULL
+                      AND i.indexprs IS NULL
+                 )",
+                &[dependency.source_relid.into()],
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+            .unwrap_or(false)
+        } else {
+            false
+        };
+        let deferred_key = if !is_st && !keyless {
+            Spi::get_one_with_args::<bool>(
+                "SELECT EXISTS (
+                    SELECT 1 FROM pg_catalog.pg_constraint
+                    WHERE conrelid = $1 AND contype = 'p' AND condeferrable
+                 )",
+                &[dependency.source_relid.into()],
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+            .unwrap_or(true)
+        } else {
+            false
+        };
+        let signed_bag = (is_st && !unique_st_identity) || deferred_key;
 
         // Use the real column order, but only columns captured in CDC.
         // The change buffer can track a superset of this ST's columns;
@@ -557,7 +540,100 @@ impl DeltaStage {
                WHERE c.lsn > '{new_lsn}'::pg_lsn AND c.action IN ('I', 'D')\
              ), __pgt_first AS ({first})"
         );
-        let select = if keyless {
+        let select = if signed_bag {
+            // Match complete binary row images, not a logical key alone.
+            // Numeric scale and floating-point bit patterns can be observable
+            // even when PostgreSQL equality or canonical row identity agrees.
+            // record_send invokes type send functions, so never use an
+            // arbitrary user-defined sender from privileged staging SQL.
+            let vector_senders = crate::dvm::pgvector_binary_senders()?;
+            let type_info = Spi::connect(|client| {
+                let rows = client.select(
+                    "SELECT a.attname::text, a.atttypid::bigint,
+                            (t.typtype = 'e' AND p.pronamespace = 'pg_catalog'::regnamespace)
+                            OR (t.typnamespace = 'pg_catalog'::regnamespace
+                                AND p.pronamespace = 'pg_catalog'::regnamespace
+                                AND t.typtype = 'b') AS trusted
+                     FROM pg_catalog.pg_attribute a
+                     JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
+                     LEFT JOIN pg_catalog.pg_proc p ON p.oid = t.typsend
+                     WHERE a.attrelid = $1 AND a.attnum > 0 AND NOT a.attisdropped",
+                    None,
+                    &[dependency.source_relid.into()],
+                )?;
+                let mut result = HashMap::new();
+                for row in rows {
+                    if let (Some(name), Some(oid)) = (row.get::<String>(1)?, row.get::<i64>(2)?) {
+                        result.insert(name, (oid as u32, row.get::<bool>(3)?.unwrap_or(false)));
+                    }
+                }
+                Ok::<_, pgrx::spi::Error>(result)
+            })
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+            for col in &cols {
+                if !type_info
+                    .get(col)
+                    .is_some_and(|(oid, trusted)| *trusted || vector_senders.contains_key(oid))
+                {
+                    return Err(PgTrickleError::UnsupportedOperator(format!(
+                        "cannot safely compare binary CDC payload for source OID {source_oid}, column {col}"
+                    )));
+                }
+            }
+            let cdc_cols = cols
+                .iter()
+                .map(|c| {
+                    let buffer_col = if is_st && c == "__pgt_row_id" {
+                        c.clone()
+                    } else {
+                        crate::cdc::cb_col_name(c)
+                    };
+                    format!("c.{}", quote_ident(&buffer_col))
+                })
+                .collect::<Vec<_>>();
+            let future_projection = cdc_cols
+                .iter()
+                .zip(&cols)
+                .map(|(expr, col)| format!("{expr} AS {}", quote_ident(col)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let future_payload = cdc_cols.join(", ");
+            let result_cols = cols
+                .iter()
+                .map(|c| format!("l.{}", quote_ident(c)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            // Invert the signed future bag: remove net insert occurrences
+            // from live, restore net delete occurrences. The no-future arm
+            // avoids ranking the live relation when there is no history to undo.
+            format!(
+                "WITH __pgt_future AS MATERIALIZED (\
+                   SELECT c.action AS __pgt_event_action, c.change_id AS __pgt_event_sequence, \
+                     pg_catalog.record_send(ROW({future_payload})) AS __pgt_event_payload, \
+                     {future_projection} FROM {buffer} c \
+                   WHERE c.lsn > '{new_lsn}'::pg_lsn AND c.action IN ('I', 'D')\
+                 ), __pgt_net AS MATERIALIZED (\
+                   SELECT __pgt_event_payload, \
+                     SUM(CASE WHEN __pgt_event_action = 'I' THEN 1 ELSE -1 END)::bigint AS net \
+                   FROM __pgt_future GROUP BY __pgt_event_payload \
+                   HAVING SUM(CASE WHEN __pgt_event_action = 'I' THEN 1 ELSE -1 END) <> 0\
+                 ), __pgt_first AS (\
+                   SELECT DISTINCT ON (__pgt_event_payload) * FROM __pgt_future \
+                   ORDER BY __pgt_event_payload, __pgt_event_sequence\
+                 ), __pgt_live AS (\
+                   SELECT {live_cols}, pg_catalog.record_send(ROW({live_cols})) AS __pgt_bound_payload, \
+                     ROW_NUMBER() OVER (PARTITION BY pg_catalog.record_send(ROW({live_cols}))) AS __pgt_bound_rn \
+                   FROM {source_table} s WHERE EXISTS (SELECT 1 FROM __pgt_net)\
+                 ) \
+                 SELECT {live_cols} FROM {source_table} s WHERE NOT EXISTS (SELECT 1 FROM __pgt_net) \
+                 UNION ALL SELECT {result_cols} FROM __pgt_live l \
+                 LEFT JOIN __pgt_net n ON n.__pgt_event_payload = l.__pgt_bound_payload \
+                 WHERE l.__pgt_bound_rn > GREATEST(COALESCE(n.net, 0), 0) \
+                 UNION ALL SELECT {first_cols} FROM __pgt_first f \
+                 JOIN __pgt_net n USING (__pgt_event_payload) \
+                 CROSS JOIN LATERAL generate_series(1::bigint, GREATEST(-n.net, 0)) g"
+            )
+        } else if keyless {
             let identity = crate::refresh::codegen::build_content_hash_expr_for_domain(
                 "s.",
                 hash_columns,
