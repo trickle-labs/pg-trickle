@@ -604,6 +604,8 @@ fn snapshot_capture_before(meta: &StreamTableMeta) -> Result<(), PgTrickleError>
 /// Prove after - before = captured I - captured D as a multiset of complete
 /// identity/payload images. Binary-record ordering distinguishes NULLs,
 /// duplicates, numeric representations and types without scalar equality.
+/// The bytea identity is a leading sort key: compare complete records only
+/// within a shared identity. Equal full images still share exactly one rank.
 fn capture_matches_effective_output(
     meta: &StreamTableMeta,
     columns: &[(String, String)],
@@ -634,13 +636,13 @@ fn capture_matches_effective_output(
     }
     let sql = format!(
         "WITH images AS (\
-           SELECT ROW({cols}) AS image, -1::bigint AS weight FROM {before} \
-           UNION ALL SELECT ROW({cols}), 1::bigint FROM {storage} \
-           UNION ALL SELECT ROW({buffer_cols}), \
+           SELECT __pgt_row_id AS identity, ROW({cols}) AS image, -1::bigint AS weight FROM {before} \
+           UNION ALL SELECT __pgt_row_id, ROW({cols}), 1::bigint FROM {storage} \
+           UNION ALL SELECT b.__pgt_row_id, ROW({buffer_cols}), \
              CASE b.action WHEN 'I' THEN -1::bigint ELSE 1::bigint END \
            FROM {source} b WHERE b.change_id > $1 AND b.action IN ('I','D')\
          ), ranked AS (\
-           SELECT weight, dense_rank() OVER (ORDER BY image USING OPERATOR(pg_catalog.*<)) AS image_rank \
+           SELECT weight, dense_rank() OVER (ORDER BY identity, image USING OPERATOR(pg_catalog.*<)) AS image_rank \
            FROM images\
          ) SELECT NOT EXISTS (SELECT 1 FROM ranked GROUP BY image_rank HAVING SUM(weight) <> 0)"
     );
@@ -708,16 +710,13 @@ pub(crate) fn finalize(
     // CDC buffer, determines whether an EXACT publication is justified.
     let captured_start = capture.map(|(start, _)| start);
     let mut start = captured_start.unwrap_or(0);
-    let digest = spi(Spi::get_one_with_args::<Vec<u8>>(
-        "SELECT output_contract_digest FROM pgtrickle.pgt_output_delta_logs WHERE pgt_id = $1 FOR UPDATE",
+    let (digest, head) = spi(Spi::get_two_with_args::<Vec<u8>, i64>(
+        "SELECT output_contract_digest, log_head FROM pgtrickle.pgt_output_delta_logs WHERE pgt_id = $1 FOR UPDATE",
         &[meta.pgt_id.into()],
-    ))?
-    .ok_or_else(|| delta_error("PGT_EXT_CONSUMER_BLOCKED", "output-delta log is missing"))?;
-    let head = spi(Spi::get_one_with_args::<i64>(
-        "SELECT log_head FROM pgtrickle.pgt_output_delta_logs WHERE pgt_id = $1",
-        &[meta.pgt_id.into()],
-    ))?
-    .unwrap_or(0);
+    ))?;
+    let _digest = digest
+        .ok_or_else(|| delta_error("PGT_EXT_CONSUMER_BLOCKED", "output-delta log is missing"))?;
+    let head = head.unwrap_or(0);
     let token = head.saturating_add(1);
     let columns = output_columns(meta)?;
     let col_names = columns
@@ -750,19 +749,15 @@ pub(crate) fn finalize(
         .unwrap_or(start);
     }
     let (changed_rows, unsupported_rows) = if capture_complete && captured_start.is_some() {
-        // nosemgrep: rust.spi.get_one_with_args.dynamic-format — source is assembled from a quoted schema and OID-derived relation name.
-        let changed_rows = spi(Spi::get_one_with_args::<i64>(
-            &format!("SELECT count(*)::bigint FROM {source} b WHERE b.change_id > $1"),
+        // Check both counters in a single scan of the immutable capture window.
+        // The source name is assembled from a quoted schema and catalog-derived ID.
+        let (changed_rows, unsupported_rows) = spi(Spi::get_two_with_args::<i64, i64>(
+            &format!(
+                "SELECT count(*)::bigint, count(*) FILTER (WHERE b.action NOT IN ('D', 'I'))::bigint FROM {source} b WHERE b.change_id > $1"
+            ),
             &[start.into()],
-        ))?
-        .unwrap_or(0);
-        // nosemgrep: rust.spi.get_one_with_args.dynamic-format — source is assembled from a quoted schema and OID-derived relation name.
-        let unsupported_rows = spi(Spi::get_one_with_args::<i64>(
-            &format!("SELECT count(*)::bigint FROM {source} b WHERE b.change_id > $1 AND b.action NOT IN ('D', 'I')"),
-            &[start.into()],
-        ))?
-        .unwrap_or(0);
-        (changed_rows, unsupported_rows)
+        ))?;
+        (changed_rows.unwrap_or(0), unsupported_rows.unwrap_or(0))
     } else {
         (0, 0)
     };
@@ -834,7 +829,6 @@ pub(crate) fn finalize(
     )
     .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
     prune(meta.pgt_id)?;
-    let _ = digest;
     Ok(())
 }
 
