@@ -60,8 +60,8 @@ pub(crate) use orchestrator::*;
 // (rather than the full `crate::refresh::codegen::*` path) need to appear here.
 pub use codegen::{
     clear_fallback_leaf_oids, flush_local_template_cache, flush_pending_cleanups_for_oids,
-    get_fallback_leaf_oids, get_st_user_columns, has_downstream_st_consumers,
-    invalidate_merge_cache, prewarm_merge_cache, set_fallback_leaf_oids,
+    get_fallback_leaf_oids, get_st_user_columns, invalidate_merge_cache, prewarm_merge_cache,
+    set_fallback_leaf_oids,
 };
 pub(crate) use merge::compute_amplification_ratio;
 pub use merge::{
@@ -940,7 +940,12 @@ pub(crate) fn test_atomicity_barrier(
         return None;
     }
     // A no-data refresh has no applied state whose finalization can fail.
-    if observed_rows == 0 && matches!(phase, "after_apply" | "during_finalize") {
+    if observed_rows == 0
+        && matches!(
+            phase,
+            "after_apply" | "during_finalize" | "before_downstream_capture"
+        )
+    {
         return None;
     }
 
@@ -950,6 +955,7 @@ pub(crate) fn test_atomicity_barrier(
         "during_finalize" => 3,
         "snapshot_after_metadata" => 4,
         "before_upstream_lock" => 5,
+        "before_downstream_capture" => 6,
         _ => return None,
     };
     let Ok(lock_id) = i32::try_from(st.pgt_id) else {
@@ -975,7 +981,12 @@ pub(crate) fn test_atomicity_barrier(
     ) {
         pgrx::error!("PGT_TEST_BARRIER_FAILED phase={} error={}", phase, error);
     }
-    if !control_at_finalize && matches!(phase, "after_apply" | "during_finalize") {
+    if !control_at_finalize
+        && matches!(
+            phase,
+            "after_apply" | "during_finalize" | "before_downstream_capture"
+        )
+    {
         let backend_pid = Spi::get_one::<i32>("SELECT pg_backend_pid()")
             .ok()
             .flatten()
