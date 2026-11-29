@@ -312,11 +312,23 @@ async fn test_cost_model_full_fallback_records_effective_action_and_reason() {
     let source_oid = i64::from(db.table_oid("rf_cost_src").await);
     let buffer = db.change_buffer_table(source_oid).await;
 
+    let mode: (String, String) = sqlx::query_as(
+        "SELECT requested_refresh_mode, refresh_mode
+         FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'rf_cost_st'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("inspect AUTO contract");
+    assert_eq!(mode, ("AUTO".into(), "DIFFERENTIAL".into()));
+
+    // Commit the source mutation before seeding timing history. The later
+    // catalog writes also move the WAL insertion point beyond the CDC image.
+    db.execute("INSERT INTO rf_cost_src VALUES (3, 'c')").await;
     db.execute(
-        "UPDATE pgtrickle.pgt_refresh_summary
-            SET stats_reset_at = now() - interval '10 minutes'
-          WHERE pgt_id = (SELECT pgt_id FROM pgtrickle.pgt_stream_tables
-                          WHERE pgt_name = 'rf_cost_st')",
+        "INSERT INTO pgtrickle.pgt_refresh_summary (pgt_id, stats_reset_at)
+         SELECT pgt_id, now() - interval '10 minutes'
+           FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'rf_cost_st'
+         ON CONFLICT (pgt_id) DO UPDATE SET stats_reset_at = EXCLUDED.stats_reset_at",
     )
     .await;
     db.execute(
@@ -346,10 +358,10 @@ async fn test_cost_model_full_fallback_records_effective_action_and_reason() {
                 now() - interval '1 minute' + interval '100 milliseconds',
                 'FULL', 'COMPLETED', 2, 2, 'FULL', false,
                 defining_query_hash, contract_generation
-           FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'rf_cost_st'",
+           FROM pgtrickle.pgt_stream_tables CROSS JOIN generate_series(1, 3)
+          WHERE pgt_name = 'rf_cost_st'",
     )
     .await;
-    db.execute("INSERT INTO rf_cost_src VALUES (3, 'c')").await;
     let pending_changes = format!("SELECT count(*) FROM {buffer} WHERE action IN ('I', 'D')");
     assert!(db.query_scalar::<i64>(&pending_changes).await > 0);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -358,6 +370,10 @@ async fn test_cost_model_full_fallback_records_effective_action_and_reason() {
         for setting in [
             "SET LOCAL pg_trickle.refresh_strategy = 'auto'",
             "SET LOCAL pg_trickle.differential_max_change_ratio = 0.8",
+            "SET LOCAL pg_trickle.prediction_min_samples = 3",
+            "SET LOCAL pg_trickle.prediction_window = 60",
+            "SET LOCAL pg_trickle.prediction_ratio = 1.5",
+            "SET LOCAL pg_trickle.cost_model_safety_margin = 0.8",
         ] {
             sqlx::query(setting)
                 .execute(&mut *tx)
@@ -368,18 +384,29 @@ async fn test_cost_model_full_fallback_records_effective_action_and_reason() {
             .execute(&mut *tx)
             .await
             .expect("cost model fallback should succeed");
-        let refresh_id: Option<i64> = sqlx::query_scalar(
-            "SELECT refresh_id FROM pgtrickle.pgt_refresh_history \
-             WHERE xmin = pg_current_xact_id()::xid \
-               AND initiated_by = 'MANUAL' AND status = 'COMPLETED'",
+        let completed: Option<(i64, String)> = sqlx::query_as(
+            "SELECT h.refresh_id, h.action FROM pgtrickle.pgt_refresh_history h
+             JOIN pgtrickle.pgt_stream_tables t USING (pgt_id)
+             WHERE h.xmin = pg_current_xact_id()::xid
+               AND t.pgt_name = 'rf_cost_st'
+               AND h.initiated_by = 'MANUAL' AND h.status = 'COMPLETED'
+             ORDER BY h.refresh_id DESC LIMIT 1",
         )
         .fetch_optional(&mut *tx)
         .await
         .expect("read completed manual refresh");
         tx.commit().await.expect("commit cost-model refresh");
-        if let Some(refresh_id) = refresh_id {
+        if let Some((refresh_id, action)) = completed
+            && action != "NO_DATA"
+        {
             break refresh_id;
         }
+        // A bounded NO_DATA attempt is not the cost decision being tested.
+        // Retry only while the committed source change remains unconsumed.
+        assert!(
+            db.query_scalar::<i64>(&pending_changes).await > 0,
+            "NO_DATA or skipped refresh must not consume the pending insert"
+        );
         assert!(
             std::time::Instant::now() < deadline,
             "timed out waiting for cost-model manual refresh to complete"
@@ -387,8 +414,13 @@ async fn test_cost_model_full_fallback_records_effective_action_and_reason() {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     };
 
-    let (action, strategy, full_fallback, reason, detail): (String, String, bool, String, String) =
-        sqlx::query_as(
+    let (action, strategy, full_fallback, reason, detail): (
+        String,
+        String,
+        bool,
+        Option<String>,
+        Option<String>,
+    ) = sqlx::query_as(
             "SELECT h.action, h.merge_strategy_used, h.was_full_fallback,
                 h.refresh_reason, h.refresh_reason_detail
            FROM pgtrickle.pgt_refresh_history h
@@ -403,8 +435,12 @@ async fn test_cost_model_full_fallback_records_effective_action_and_reason() {
     assert_eq!(action, "FULL");
     assert_eq!(strategy, "FULL");
     assert!(full_fallback);
-    assert_eq!(reason, "COST_MODEL_PREFERRED_FULL");
-    assert!(detail.contains("Predicted differential cost"));
+    assert_eq!(reason.as_deref(), Some("COST_MODEL_PREFERRED_FULL"));
+    assert!(
+        detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("Predicted differential cost"))
+    );
     assert_eq!(
         db.query_scalar::<i64>(&pending_changes).await,
         0,
