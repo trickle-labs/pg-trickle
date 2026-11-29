@@ -421,16 +421,16 @@ async fn test_cost_model_full_fallback_records_effective_action_and_reason() {
         Option<String>,
         Option<String>,
     ) = sqlx::query_as(
-            "SELECT h.action, h.merge_strategy_used, h.was_full_fallback,
+        "SELECT h.action, h.merge_strategy_used, h.was_full_fallback,
                 h.refresh_reason, h.refresh_reason_detail
            FROM pgtrickle.pgt_refresh_history h
            JOIN pgtrickle.pgt_stream_tables st USING (pgt_id)
           WHERE h.refresh_id = $1",
-        )
-        .bind(refresh_id)
-        .fetch_one(&db.pool)
-        .await
-        .expect("read refresh history");
+    )
+    .bind(refresh_id)
+    .fetch_one(&db.pool)
+    .await
+    .expect("read refresh history");
 
     assert_eq!(action, "FULL");
     assert_eq!(strategy, "FULL");
