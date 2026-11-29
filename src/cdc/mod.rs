@@ -1491,9 +1491,7 @@ pub fn count_downstream_st_consumers(pgt_id: i64) -> Result<i64, PgTrickleError>
         &[pgt_id.into()],
     )
     .map_err(|e| PgTrickleError::SpiError(format!("downstream consumer discovery: {e}")))?
-    .ok_or_else(|| {
-        PgTrickleError::InternalError("downstream consumer count returned NULL".into())
-    })
+    .ok_or_else(|| PgTrickleError::InternalError("downstream consumer count returned NULL".into()))
 }
 
 // QUAL-3: CompactionResult moved to src/cdc/compact.rs.
