@@ -2209,13 +2209,17 @@ async fn test_pause_scheduler_drain_timeout() {
 /// for its downstream member. Drive the real scheduler with an already
 /// accumulated upstream backlog and new changes in the same worker tick.
 /// The downstream must consume the backlog, not the above-bound new batch.
-async fn assert_fused_chain_consumes_complete_cdc_windows(aggregate_query: &str) {
+async fn assert_fused_chain_consumes_complete_cdc_windows(
+    aggregate_query: &str,
+    legacy_cte_fusion: bool,
+) {
     let db = E2eDb::new_on_postgres_db().await.with_extension().await;
     configure_fast_scheduler(&db).await;
     db.alter_system_set_and_wait("pg_trickle.parallel_refresh_mode", "'on'", "on")
         .await;
-    // Exercise DAG-4 worker grouping, not the optional PERF-2 CTE executor.
-    db.alter_system_set_and_wait("pg_trickle.enable_fused_refresh", "off", "off")
+    // Both the default and legacy opt-in must execute the same safe worker path.
+    let setting = if legacy_cte_fusion { "on" } else { "off" };
+    db.alter_system_set_and_wait("pg_trickle.enable_fused_refresh", setting, setting)
         .await;
     db.alter_system_set_and_wait("pg_trickle.cdc_mode", "trigger", "trigger")
         .await;
@@ -2261,6 +2265,28 @@ async fn assert_fused_chain_consumes_complete_cdc_windows(aggregate_query: &str)
         .await;
     let buffer = format!("pgtrickle_changes.changes_pgt_{up_id}");
     let members = format!("ARRAY[{up_id}, {down_id}]::bigint[]");
+
+    // Use an independent scheduler job to witness that the database-wide
+    // safe watermark has reached the committed fixture writes. A tick may
+    // legitimately retain an older watermark while active transactions drain.
+    db.execute("CREATE TABLE fused_probe_src (id INT PRIMARY KEY, v INT NOT NULL)")
+        .await;
+    db.execute("INSERT INTO fused_probe_src VALUES (1, 0)")
+        .await;
+    db.create_st(
+        "fused_probe",
+        "SELECT id, v FROM fused_probe_src",
+        "1s",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.execute("SELECT pgtrickle.pause_scheduler(ARRAY['fused_probe'])")
+        .await;
+    let probe_id: i64 = db
+        .query_scalar(
+            "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'fused_probe'",
+        )
+        .await;
 
     // Two independent upstream refreshes while the consumer is paused:
     // INSERT, DELETE, and two changes to the same logical row.
@@ -2310,6 +2336,37 @@ async fn assert_fused_chain_consumes_complete_cdc_windows(aggregate_query: &str)
             db.execute("UPDATE fused_b SET v = 99 WHERE id = 11").await;
         }
 
+        // Capture a WAL position after the fixture writes committed, then
+        // keep the chain paused until a real independent job has observed a
+        // safe cut at or beyond it. Do not disable the writer holdback.
+        let required_cut: String = db
+            .query_scalar("SELECT pg_current_wal_insert_lsn()::text")
+            .await;
+        db.execute("UPDATE fused_probe_src SET v = v + 1 WHERE id = 1")
+            .await;
+        let before_probe: i64 = db
+            .query_scalar("SELECT COALESCE(MAX(job_id), 0) FROM pgtrickle.pgt_scheduler_jobs")
+            .await;
+        db.execute("SELECT pgtrickle.resume_scheduler(ARRAY['fused_probe'])")
+            .await;
+        let probe_ready = format!(
+            "SELECT EXISTS (SELECT 1 FROM pgtrickle.pgt_scheduler_jobs \
+             WHERE job_id > {before_probe} AND member_pgt_ids = ARRAY[{probe_id}]::bigint[] \
+               AND status = 'SUCCEEDED' AND tick_watermark_lsn >= '{required_cut}'::pg_lsn)"
+        );
+        assert!(
+            db.wait_for_condition(
+                "scheduler safe watermark covers fixture writes",
+                &probe_ready,
+                Duration::from_secs(60),
+                Duration::from_millis(100),
+            )
+            .await,
+            "tick {tick}: scheduler did not reach required cut {required_cut}"
+        );
+        db.execute("SELECT pgtrickle.pause_scheduler(ARRAY['fused_probe'])")
+            .await;
+
         let before_job: i64 = db
             .query_scalar("SELECT COALESCE(MAX(job_id), 0) FROM pgtrickle.pgt_scheduler_jobs")
             .await;
@@ -2354,12 +2411,21 @@ async fn assert_fused_chain_consumes_complete_cdc_windows(aggregate_query: &str)
                 "SELECT '{eligible_lsn}'::pg_lsn <= '{watermark}'::pg_lsn"
             ))
             .await,
-            "tick {tick}: the earlier backlog must be inside the worker's window"
+            "tick {tick}: the earlier backlog ({eligible_lsn}) must be inside the worker's window ({watermark}); probe cut {required_cut}"
         );
 
         // The old implementation either omitted the eligible backlog or
         // failed when the bounded-source code tried to read change_id from
         // the bypass table. A FULL fallback must not mask either failure.
+        assert!(
+            !db.query_scalar::<bool>(&format!(
+                "SELECT EXISTS (SELECT 1 FROM pgtrickle.pgt_refresh_history \
+                 WHERE refresh_id > {before_refresh} AND pgt_id = ANY({members}) \
+                   AND initiated_by = 'SCHEDULER_FUSED')"
+            ))
+            .await,
+            "retired CTE fusion must not execute, regardless of the legacy GUC"
+        );
         let differential_count: i64 = db
             .query_scalar(&format!(
                 "SELECT COUNT(DISTINCT pgt_id) FROM pgtrickle.pgt_refresh_history \
@@ -2438,6 +2504,7 @@ async fn test_scheduler_fused_chain_preserves_backlog_and_frontier() {
     assert_fused_chain_consumes_complete_cdc_windows(
         "SELECT u.k, SUM(u.v) AS total, COUNT(*) AS n \
          FROM (SELECT k, v FROM fused_up) u GROUP BY u.k",
+        false,
     )
     .await;
 }
@@ -2447,6 +2514,19 @@ async fn test_scheduler_fused_chain_rescans_use_complete_bounded_history() {
     assert_fused_chain_consumes_complete_cdc_windows(
         "SELECT k, SUM(v) AS total, COUNT(*) AS n, MIN(v) AS lo, MAX(v) AS hi \
          FROM fused_up GROUP BY k",
+        false,
+    )
+    .await;
+}
+
+/// Legacy PERF-2 opt-in must never route a worker around the normal CDC,
+/// auxiliary-state, and frontier finalization protocol.
+#[tokio::test]
+async fn test_scheduler_legacy_cte_fusion_setting_preserves_cdc() {
+    assert_fused_chain_consumes_complete_cdc_windows(
+        "SELECT k, SUM(v) AS total, COUNT(*) AS n, MIN(v) AS lo, MAX(v) AS hi \
+         FROM fused_up GROUP BY k",
+        true,
     )
     .await;
 }
