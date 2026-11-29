@@ -1473,23 +1473,25 @@ pub fn ensure_st_change_buffer(
 pub fn count_downstream_st_consumers(pgt_id: i64) -> Result<i64, PgTrickleError> {
     // IMMEDIATE dependants consume changes through IVM triggers, not this
     // buffer. Output-delta consumers still require the same durable capture.
-    let sql = format!(
-        "SELECT COUNT(*)::bigint FROM pgtrickle.pgt_dependencies \
+    // Read both consumer classes in one catalog snapshot. A failed query
+    // still propagates rather than being interpreted as no consumers.
+    Spi::get_one_with_args::<i64>(
+        "SELECT (SELECT COUNT(*)::bigint FROM pgtrickle.pgt_dependencies \
          WHERE source_relid = (\
-             SELECT pgt_relid FROM pgtrickle.pgt_stream_tables WHERE pgt_id = {pgt_id}\
+             SELECT pgt_relid FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1\
          ) AND source_type = 'STREAM_TABLE' \
            AND EXISTS (\
              SELECT 1 FROM pgtrickle.pgt_stream_tables downstream \
              WHERE downstream.pgt_id = pgt_dependencies.pgt_id \
                AND downstream.refresh_mode <> 'IMMEDIATE'\
-           )"
-    );
-    let graph_consumers = Spi::get_one::<i64>(&sql)
-        .map_err(|e| PgTrickleError::SpiError(format!("downstream consumer discovery: {e}")))?
-        .ok_or_else(|| {
-            PgTrickleError::InternalError("downstream consumer count returned NULL".into())
-        })?;
-    Ok(graph_consumers + i64::from(crate::api::output_delta::has_consumer(pgt_id)?))
+           )) + CASE WHEN EXISTS (\
+             SELECT 1 FROM pgtrickle.pgt_output_delta_consumers \
+             WHERE pgt_id = $1 AND state <> 'DROPPED'\
+           ) THEN 1::bigint ELSE 0::bigint END",
+        &[pgt_id.into()],
+    )
+    .map_err(|e| PgTrickleError::SpiError(format!("downstream consumer discovery: {e}")))?
+    .ok_or_else(|| PgTrickleError::InternalError("downstream consumer count returned NULL".into()))
 }
 
 // QUAL-3: CompactionResult moved to src/cdc/compact.rs.
