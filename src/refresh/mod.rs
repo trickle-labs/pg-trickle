@@ -58,10 +58,9 @@ pub(crate) use orchestrator::*;
 // Only items that are actually imported via the `crate::refresh::*` path
 // (rather than the full `crate::refresh::codegen::*` path) need to appear here.
 pub use codegen::{
-    capture_delta_to_bypass_table, clear_all_st_bypass, clear_fallback_leaf_oids,
-    flush_local_template_cache, flush_pending_cleanups_for_oids, get_fallback_leaf_oids,
-    get_st_bypass_tables, get_st_user_columns, get_st_user_columns_typed,
-    has_downstream_st_consumers, invalidate_merge_cache, prewarm_merge_cache,
+    clear_fallback_leaf_oids, flush_local_template_cache, flush_pending_cleanups_for_oids,
+    get_fallback_leaf_oids, get_st_user_columns, has_downstream_st_consumers,
+    invalidate_merge_cache, prewarm_merge_cache,
 };
 pub(crate) use merge::compute_amplification_ratio;
 pub use merge::{
@@ -1049,6 +1048,12 @@ pub fn finalize_success(
 
     let history_action =
         effective_action_for_mode(execution.requested_action, execution.effective_mode);
+    if history_action == RefreshAction::Reinitialize {
+        // Both executors have established a protected FULL baseline, and
+        // the catalog now reflects the populated storage and its frontier.
+        // Arm here, before releasing the source locks or publishing success.
+        crate::api::arm_automatic_trim_after_full_snapshot(st.pgt_id)?;
+    }
     let window_reason =
         if execution.full_reason.is_none() && history_action == RefreshAction::Differential {
             crate::window_state::ensure_plan(st)?
