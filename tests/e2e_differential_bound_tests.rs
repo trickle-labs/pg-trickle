@@ -17,18 +17,24 @@ use std::time::Duration;
 const INPUT_BOUNDARY: i32 = 1;
 
 async fn refresh_with_optional_barrier(pool: &PgPool, st: &'static str, barrier: bool) {
-    let mut connection = pool.acquire().await.expect("acquire refresh session");
-    sqlx::query("SET pg_trickle.refresh_strategy = 'differential'")
+    // Use a tracked transaction so a failed assertion rolls back instead of
+    // returning a pooled connection with an open refresh transaction.
+    let mut connection = pool.begin().await.expect("begin refresh transaction");
+    sqlx::query("SET LOCAL statement_timeout = '60s'")
+        .execute(&mut *connection)
+        .await
+        .expect("bound refresh statement");
+    sqlx::query("SET LOCAL pg_trickle.refresh_strategy = 'differential'")
         .execute(&mut *connection)
         .await
         .expect("force differential strategy");
     if barrier {
-        sqlx::query("SET pg_trickle.test_chaos_phase = 'input_boundary'")
+        sqlx::query("SET LOCAL pg_trickle.test_chaos_phase = 'input_boundary'")
             .execute(&mut *connection)
             .await
             .expect("set input boundary test phase");
         sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SET pg_trickle.test_chaos_for_table = '{st}'"
+            "SET LOCAL pg_trickle.test_chaos_for_table = '{st}'"
         )))
         .execute(&mut *connection)
         .await
@@ -36,12 +42,6 @@ async fn refresh_with_optional_barrier(pool: &PgPool, st: &'static str, barrier:
     }
     // Keep the transaction open after the function returns so a regression
     // can inspect the exact pg_temp bounded source used by its MERGE.
-    if barrier {
-        sqlx::query("BEGIN")
-            .execute(&mut *connection)
-            .await
-            .expect("begin inspectable bounded refresh");
-    }
     sqlx::query("SELECT pgtrickle.refresh_stream_table($1)")
         .bind(st)
         .execute(&mut *connection)
@@ -70,12 +70,25 @@ async fn refresh_with_optional_barrier(pool: &PgPool, st: &'static str, barrier:
             "post-bound D image must restore the pre-frontier row in {stage}",
         );
     }
-    if barrier {
-        sqlx::query("COMMIT")
-            .execute(&mut *connection)
-            .await
-            .expect("commit inspected bounded refresh");
+    if matches!(st, "bound_bag_down" | "bound_bag_delete_down") && barrier {
+        let stage: String = sqlx::query_scalar(
+            "SELECT relname::text FROM pg_catalog.pg_class
+             WHERE relnamespace = pg_my_temp_schema()
+               AND relname LIKE '__pgt_bound_%'
+             ORDER BY relname LIMIT 1",
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .expect("find bounded upstream stream-table stage");
+        let copies: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT count(*) FROM pg_temp.\"{stage}\" WHERE v = 20",
+        )))
+        .fetch_one(&mut *connection)
+        .await
+        .expect("count exact duplicate occurrences in the bounded stage");
+        assert_eq!(copies, if st == "bound_bag_down" { 2 } else { 3 });
     }
+    connection.commit().await.expect("commit bounded refresh");
 }
 
 async fn pgt_id(db: &E2eDb, st: &'static str) -> i32 {
@@ -90,6 +103,9 @@ async fn pgt_id(db: &E2eDb, st: &'static str) -> i32 {
 
 async fn hold_boundary(db: &E2eDb, id: i32) -> (PoolConnection<Postgres>, i32) {
     let mut connection = db.pool.acquire().await.expect("acquire barrier connection");
+    // Session advisory locks survive transaction rollback. Never return a
+    // session that might still hold the barrier to the pool on test failure.
+    connection.close_on_drop();
     let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
         .fetch_one(&mut *connection)
         .await
@@ -154,13 +170,16 @@ async fn start_bounded_refresh(
 async fn finish_bounded_refresh(
     blocker: &mut PoolConnection<Postgres>,
     id: i32,
-    task: tokio::task::JoinHandle<()>,
+    mut task: tokio::task::JoinHandle<()>,
 ) {
     release_boundary(blocker, id).await;
-    tokio::time::timeout(Duration::from_secs(30), task)
-        .await
-        .expect("bounded refresh timed out")
-        .expect("bounded refresh task panicked");
+    match tokio::time::timeout(Duration::from_secs(30), &mut task).await {
+        Ok(result) => result.expect("bounded refresh task panicked"),
+        Err(_) => {
+            task.abort();
+            panic!("bounded refresh timed out");
+        }
+    }
 }
 
 async fn refresh_normally(db: &E2eDb, st: &'static str) {
@@ -235,6 +254,39 @@ async fn max_excludes_future_insert_and_converges() {
 #[tokio::test]
 async fn min_excludes_future_insert_and_converges() {
     extremum_case(true).await;
+}
+
+/// An admitted BYPASSRLS owner must receive the eligible insert even when
+/// the row no longer exists in the live table at CDC staging time.
+#[tokio::test]
+async fn test_rls_bypass_preserves_insert_deleted_after_bound() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE bound_rls_src(id int PRIMARY KEY, g int, v int)")
+        .await;
+    db.execute("INSERT INTO bound_rls_src VALUES (1, 1, 10)")
+        .await;
+    db.execute("ALTER TABLE bound_rls_src ENABLE ROW LEVEL SECURITY")
+        .await;
+    db.execute("ALTER TABLE bound_rls_src FORCE ROW LEVEL SECURITY")
+        .await;
+    db.execute("CREATE POLICY deny_all ON bound_rls_src USING (false)")
+        .await;
+    let query = "SELECT g, sum(v) AS total, count(*) AS n FROM bound_rls_src GROUP BY g";
+    db.create_st("bound_rls_st", query, "1h", "DIFFERENTIAL")
+        .await;
+    db.execute("INSERT INTO bound_rls_src VALUES (2, 1, 20)")
+        .await;
+    let (mut blocker, id, refresh) = start_bounded_refresh(&db, "bound_rls_st").await;
+    db.execute("DELETE FROM bound_rls_src WHERE id = 2").await;
+    finish_bounded_refresh(&mut blocker, id, refresh).await;
+    let bounded: (i64, i64) = sqlx::query_as("SELECT total, n FROM bound_rls_st WHERE g = 1")
+        .fetch_one(&db.pool)
+        .await
+        .expect("read owner-visible bounded aggregate");
+    assert_eq!(bounded, (30, 2));
+    refresh_normally(&db, "bound_rls_st").await;
+    db.assert_st_matches_query("bound_rls_st", query).await;
+    assert_no_full_fallback(&db, "bound_rls_st").await;
 }
 
 #[tokio::test]
@@ -543,5 +595,276 @@ async fn test_issue_1453_staged_cdc_analyzed_in_ordinary_refresh() {
     inspect_issue_1453_stage_statistics(&db, false).await;
     db.refresh_st_until_converged("analyze1453_hourly").await;
     db.assert_st_matches_query("analyze1453_hourly", query)
+        .await;
+}
+
+/// A future replacement of a deferred primary key may publish I(new) before
+/// D(old). The old bounded image must still be visible to a MAX rescan.
+#[tokio::test]
+async fn test_bound_deferred_primary_key_replacement_preserves_old_image() {
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+    db.execute(
+        "CREATE TABLE bound_deferred_src (
+            id int PRIMARY KEY DEFERRABLE INITIALLY DEFERRED, g int, v int
+        )",
+    )
+    .await;
+    db.execute("INSERT INTO bound_deferred_src SELECT i, 1, i FROM generate_series(1, 30) i")
+        .await;
+    let query = "SELECT g, max(v) AS ex, count(*) AS n FROM bound_deferred_src GROUP BY g";
+    db.create_st("bound_deferred_st", query, "1h", "DIFFERENTIAL")
+        .await;
+    db.execute("DELETE FROM bound_deferred_src WHERE id = 30")
+        .await;
+    let (mut blocker, id, refresh) = start_bounded_refresh(&db, "bound_deferred_st").await;
+    let mut writer = db.pool.begin().await.unwrap();
+    sqlx::query("INSERT INTO bound_deferred_src VALUES (29, 1, 1000)")
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM bound_deferred_src WHERE id = 29 AND v = 29")
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+    writer.commit().await.unwrap();
+    finish_bounded_refresh(&mut blocker, id, refresh).await;
+    let bounded: (i32, i64) = sqlx::query_as("SELECT ex, n FROM bound_deferred_st WHERE g = 1")
+        .fetch_one(&db.pool)
+        .await
+        .expect("read bounded deferred-key aggregate");
+    assert_eq!(bounded, (29, 29));
+    refresh_normally(&db, "bound_deferred_st").await;
+    db.assert_st_matches_query("bound_deferred_st", query).await;
+    assert_no_full_fallback(&db, "bound_deferred_st").await;
+}
+
+/// Use the installed synchronous publisher for the racing producer. A second
+/// manual refresh can wait on catalog/refresh locks held by the paused reader;
+/// that tests refresh coordination rather than historical bag reconstruction.
+/// Bound the SQL transaction itself so a broken interleaving never hangs CI.
+async fn publish_future_bag_write(db: &E2eDb, sql: &str) -> Result<(), sqlx::Error> {
+    let mut writer = db.pool.begin().await?;
+    sqlx::query("SET LOCAL lock_timeout = '10s'")
+        .execute(&mut *writer)
+        .await?;
+    sqlx::query("SET LOCAL statement_timeout = '20s'")
+        .execute(&mut *writer)
+        .await?;
+    sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()))
+        .execute(&mut *writer)
+        .await?;
+    writer.commit().await
+}
+
+async fn bag_capture_cut(db: &E2eDb, upstream: &'static str) -> (String, String) {
+    let upstream_id = pgt_id(db, upstream).await;
+    let buffer = format!("pgtrickle_changes.changes_pgt_{upstream_id}");
+    let cut: String = db
+        .query_scalar(&format!("SELECT MAX(lsn)::text FROM {buffer}"))
+        .await;
+    assert!(
+        db.query_scalar::<bool>(&format!(
+            "SELECT EXISTS (SELECT 1 FROM {buffer} WHERE action = 'D' AND v = 30)"
+        ))
+        .await,
+        "the synchronous publisher must capture the eligible deletion"
+    );
+    (buffer, cut)
+}
+
+/// At the selected downstream cut two equal maxima remain. Publishing one
+/// more occurrence after the cut must not remove the earlier copies.
+#[tokio::test]
+async fn test_bound_duplicate_stream_table_occurrences_preserve_extrema() {
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+    db.execute("CREATE TABLE bound_bag_src(g int, v int)").await;
+    db.execute("INSERT INTO bound_bag_src VALUES (1, 30), (1, 20), (1, 20), (1, 10)")
+        .await;
+    let up_query = "SELECT g, v FROM bound_bag_src";
+    let down_query = "SELECT g, max(v) AS ex, count(*) AS n FROM bound_bag_up GROUP BY g";
+    db.execute(&format!(
+        "SELECT pgtrickle.create_stream_table('bound_bag_up', '{up_query}', NULL, 'IMMEDIATE')"
+    ))
+    .await;
+    db.create_st("bound_bag_down", down_query, "1h", "DIFFERENTIAL")
+        .await;
+    assert!(
+        db.query_scalar::<bool>(
+            "SELECT EXISTS (SELECT 1 FROM bound_bag_up GROUP BY __pgt_row_id HAVING count(*) > 1)"
+        )
+        .await,
+        "fixture must have duplicate stored identities"
+    );
+    db.execute("DELETE FROM bound_bag_src WHERE v = 30").await;
+    db.assert_st_matches_query("bound_bag_up", up_query).await;
+    let (buffer, cut) = bag_capture_cut(&db, "bound_bag_up").await;
+    let (mut blocker, id, refresh) = start_bounded_refresh(&db, "bound_bag_down").await;
+    let publication = tokio::time::timeout(
+        Duration::from_secs(30),
+        publish_future_bag_write(&db, "INSERT INTO bound_bag_src VALUES (1, 20)"),
+    )
+    .await;
+    if !matches!(&publication, Ok(Ok(()))) {
+        release_boundary(&mut blocker, id).await;
+        refresh.abort();
+        panic!(
+            "future duplicate insert did not commit during the bounded refresh: {publication:?}"
+        );
+    }
+    finish_bounded_refresh(&mut blocker, id, refresh).await;
+    assert_eq!(
+        db.query_scalar::<i64>(&format!(
+            "SELECT count(*) FROM {buffer} WHERE action = 'I' AND v = 20 AND lsn > '{cut}'::pg_lsn"
+        ))
+        .await,
+        1,
+        "one real future insert must be present in persistent CDC"
+    );
+    db.assert_st_matches_query("bound_bag_up", up_query).await;
+    let bounded: (i32, i64) = sqlx::query_as("SELECT ex, n FROM bound_bag_down WHERE g = 1")
+        .fetch_one(&db.pool)
+        .await
+        .expect("read downstream at its old cut");
+    assert_eq!(bounded, (20, 3));
+    refresh_normally(&db, "bound_bag_down").await;
+    db.assert_st_matches_query("bound_bag_down", down_query)
+        .await;
+    assert_no_full_fallback(&db, "bound_bag_down").await;
+}
+
+/// Undoing multiple future deletions must restore every missing occurrence,
+/// not just the first D image for the logical row identity.
+#[tokio::test]
+async fn test_bound_duplicate_stream_table_deletes_restore_every_occurrence() {
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+    db.execute("CREATE TABLE bound_bag_delete_src(g int, v int)")
+        .await;
+    db.execute(
+        "INSERT INTO bound_bag_delete_src VALUES (1, 30), (1, 20), (1, 20), (1, 20), (1, 10)",
+    )
+    .await;
+    let up_query = "SELECT g, v FROM bound_bag_delete_src";
+    let down_query = "SELECT g, max(v) AS ex, count(*) AS n FROM bound_bag_delete_up GROUP BY g";
+    db.execute(&format!(
+        "SELECT pgtrickle.create_stream_table('bound_bag_delete_up', '{up_query}', NULL, 'IMMEDIATE')"
+    ))
+    .await;
+    db.create_st("bound_bag_delete_down", down_query, "1h", "DIFFERENTIAL")
+        .await;
+    db.execute("DELETE FROM bound_bag_delete_src WHERE v = 30")
+        .await;
+    db.assert_st_matches_query("bound_bag_delete_up", up_query)
+        .await;
+    let (buffer, cut) = bag_capture_cut(&db, "bound_bag_delete_up").await;
+    let (mut blocker, id, refresh) = start_bounded_refresh(&db, "bound_bag_delete_down").await;
+    let publication = tokio::time::timeout(
+        Duration::from_secs(30),
+        publish_future_bag_write(
+            &db,
+            "DELETE FROM bound_bag_delete_src WHERE ctid IN (
+                SELECT ctid FROM bound_bag_delete_src WHERE v = 20 LIMIT 2
+            )",
+        ),
+    )
+    .await;
+    if !matches!(&publication, Ok(Ok(()))) {
+        release_boundary(&mut blocker, id).await;
+        refresh.abort();
+        panic!(
+            "future duplicate deletes did not commit during the bounded refresh: {publication:?}"
+        );
+    }
+    // The barrier helper inspects the materialized historical stage:
+    // all three copies must be restored there even though live has one.
+    finish_bounded_refresh(&mut blocker, id, refresh).await;
+    assert_eq!(
+        db.query_scalar::<i64>(&format!(
+            "SELECT count(*) FROM {buffer} WHERE action = 'D' AND v = 20 AND lsn > '{cut}'::pg_lsn"
+        ))
+        .await,
+        2,
+        "both future delete images must be present in persistent CDC"
+    );
+    assert_eq!(
+        db.query_scalar::<i64>("SELECT count(*) FROM bound_bag_delete_up WHERE v = 20")
+            .await,
+        1
+    );
+    db.assert_st_matches_query("bound_bag_delete_up", up_query)
+        .await;
+    let bounded: (i32, i64) = sqlx::query_as("SELECT ex, n FROM bound_bag_delete_down WHERE g = 1")
+        .fetch_one(&db.pool)
+        .await
+        .expect("read downstream at its old cut");
+    assert_eq!(bounded, (20, 4));
+    refresh_normally(&db, "bound_bag_delete_down").await;
+    db.assert_st_matches_query("bound_bag_delete_down", down_query)
+        .await;
+    assert_no_full_fallback(&db, "bound_bag_delete_down").await;
+}
+
+/// A writer on an unrelated tracked source must not freeze this stream's
+/// manual cut. Keep that transaction open across the refresh.
+#[tokio::test]
+async fn test_manual_writer_fence_ignores_unrelated_capture_relation() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE fence1486_a (id int PRIMARY KEY, v int)")
+        .await;
+    db.execute("CREATE TABLE fence1486_b (id int PRIMARY KEY, v int)")
+        .await;
+    db.execute("INSERT INTO fence1486_a VALUES (1,1)").await;
+    db.execute("INSERT INTO fence1486_b VALUES (1,1)").await;
+    let query = "SELECT id,v FROM fence1486_a";
+    db.create_st("fence1486_st_a", query, "1h", "DIFFERENTIAL")
+        .await;
+    db.create_st(
+        "fence1486_st_b",
+        "SELECT id,v FROM fence1486_b",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    #[cfg(not(feature = "light-e2e"))]
+    db.execute(
+        "SELECT pgtrickle.pause_scheduler(ARRAY['public.fence1486_st_a','public.fence1486_st_b'])",
+    )
+    .await;
+    db.execute("UPDATE fence1486_a SET v=2 WHERE id=1").await;
+    let mut writer = db.pool.begin().await.expect("unrelated writer transaction");
+    sqlx::query("INSERT INTO fence1486_b VALUES (2,2)")
+        .execute(&mut *writer)
+        .await
+        .expect("hold captured source and buffer locks");
+    let has_xid: bool = sqlx::query_scalar("SELECT pg_current_xact_id_if_assigned() IS NOT NULL")
+        .fetch_one(&mut *writer)
+        .await
+        .unwrap();
+    assert!(has_xid);
+    db.try_execute_with_config(
+        &["SET pg_trickle.refresh_strategy = 'differential'"],
+        "SELECT pgtrickle.refresh_stream_table('fence1486_st_a')",
+    )
+    .await
+    .expect("unrelated writer does not block manual refresh");
+    db.assert_st_matches_query("fence1486_st_a", query).await;
+    let value: i32 = db
+        .query_scalar("SELECT v FROM fence1486_st_a WHERE id=1")
+        .await;
+    assert_eq!(value, 2);
+    let action: String = db
+        .query_scalar(
+            "SELECT h.action FROM pgtrickle.pgt_refresh_history h
+         JOIN pgtrickle.pgt_stream_tables t USING(pgt_id)
+         WHERE t.pgt_name='fence1486_st_a' AND h.initiated_by='MANUAL'
+         ORDER BY h.refresh_id DESC LIMIT 1",
+        )
+        .await;
+    assert_eq!(action, "DIFFERENTIAL");
+    writer.commit().await.unwrap();
+    db.refresh_st_until_converged("fence1486_st_b").await;
+    db.assert_st_matches_query("fence1486_st_b", "SELECT id,v FROM fence1486_b")
         .await;
 }
