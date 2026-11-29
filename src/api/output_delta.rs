@@ -714,7 +714,8 @@ pub(crate) fn finalize(
         "SELECT output_contract_digest, log_head FROM pgtrickle.pgt_output_delta_logs WHERE pgt_id = $1 FOR UPDATE",
         &[meta.pgt_id.into()],
     ))?;
-    let _digest = digest.ok_or_else(|| delta_error("PGT_EXT_CONSUMER_BLOCKED", "output-delta log is missing"))?;
+    let _digest = digest
+        .ok_or_else(|| delta_error("PGT_EXT_CONSUMER_BLOCKED", "output-delta log is missing"))?;
     let head = head.unwrap_or(0);
     let token = head.saturating_add(1);
     let columns = output_columns(meta)?;
@@ -751,7 +752,9 @@ pub(crate) fn finalize(
         // Check both counters in a single scan of the immutable capture window.
         // The source name is assembled from a quoted schema and catalog-derived ID.
         let (changed_rows, unsupported_rows) = spi(Spi::get_two_with_args::<i64, i64>(
-            &format!("SELECT count(*)::bigint, count(*) FILTER (WHERE b.action NOT IN ('D', 'I'))::bigint FROM {source} b WHERE b.change_id > $1"),
+            &format!(
+                "SELECT count(*)::bigint, count(*) FILTER (WHERE b.action NOT IN ('D', 'I'))::bigint FROM {source} b WHERE b.change_id > $1"
+            ),
             &[start.into()],
         ))?;
         (changed_rows.unwrap_or(0), unsupported_rows.unwrap_or(0))
