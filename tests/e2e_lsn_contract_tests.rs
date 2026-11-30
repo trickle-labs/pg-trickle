@@ -253,10 +253,8 @@ async fn manual_late_commit_preserves_exact_results(warm_transaction: bool) {
     .expect("read actual refresh modes");
     // The warm-up and the open-writer fence both have empty safe CDC windows.
     // The final refresh must actually consume changed data, without a fallback.
-    let mut expected_modes: Vec<(String, String, bool)> = vec![
-        ("NO_DATA".into(), "MANUAL".into(), false);
-        if warm_transaction { 2 } else { 1 }
-    ];
+    let mut expected_modes: Vec<(String, String, bool)> =
+        vec![("NO_DATA".into(), "MANUAL".into(), false); if warm_transaction { 2 } else { 1 }];
     expected_modes.push(("DIFFERENTIAL".into(), "MANUAL".into(), false));
     assert_eq!(
         modes, expected_modes,
