@@ -9317,6 +9317,34 @@ async fn test_alter_st_partition_key_serializes_concurrent_downstream_registrati
         }
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
+    // A timeout alone cannot distinguish a missed indirect lock dependency
+    // from a genuine lock-ordering problem. Preserve the assertion and report
+    // the actual blocker chain and lock state before the transactions unwind.
+    if !observed_wait {
+        let diagnostics = sqlx::query_scalar::<_, String>(
+            "WITH RECURSIVE blockers(pid) AS (
+                VALUES ($1::integer), ($2::integer)
+                UNION
+                SELECT b.pid FROM blockers w
+                CROSS JOIN LATERAL unnest(pg_catalog.pg_blocking_pids(w.pid)) AS b(pid)
+             )
+             SELECT jsonb_build_object(
+                'activity', (SELECT jsonb_agg(jsonb_build_object(
+                    'pid', a.pid, 'backend_type', a.backend_type, 'state', a.state,
+                    'wait_event_type', a.wait_event_type, 'wait_event', a.wait_event,
+                    'blocking_pids', pg_catalog.pg_blocking_pids(a.pid),
+                    'query', a.query))
+                    FROM pg_catalog.pg_stat_activity a
+                    WHERE a.pid IN (SELECT pid FROM blockers)),
+                'locks', (SELECT jsonb_agg(to_jsonb(l)) FROM pg_catalog.pg_locks l
+                    WHERE l.pid IN (SELECT pid FROM blockers)))::text",
+        )
+        .bind(alter_pid)
+        .bind(creator_pid)
+        .fetch_one(&db.pool)
+        .await;
+        eprintln!("concurrent registration lock diagnostics: {diagnostics:?}");
+    }
     assert!(
         observed_wait,
         "repartition request did not wait for the concurrent downstream registration (ALTER pid={alter_pid}, finished={})",
