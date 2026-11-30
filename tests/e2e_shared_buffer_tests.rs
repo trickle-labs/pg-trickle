@@ -3235,7 +3235,6 @@ async fn test_max_delta_fraction_uses_consumer_window_not_shared_buffer() {
     db.assert_st_matches_query("frac1486_slow", query).await;
 }
 
-
 /// Preserve the observed numeric scale and floating-point representation
 /// through persistent stream-to-stream CDC, not just base CDC.
 #[tokio::test]
