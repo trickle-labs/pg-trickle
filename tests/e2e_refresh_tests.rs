@@ -364,6 +364,39 @@ async fn test_cost_model_full_fallback_records_effective_action_and_reason() {
     .await;
     let pending_changes = format!("SELECT count(*) FROM {buffer} WHERE action IN ('I', 'D')");
     assert!(db.query_scalar::<i64>(&pending_changes).await > 0);
+
+    // A relevant writer lock can defer the immutable CDC window. Prove that
+    // this attempt is recorded as NO_DATA, not a measured DIFFERENTIAL.
+    let mut writer = db.pool.begin().await.expect("begin writer fence");
+    sqlx::query("LOCK TABLE rf_cost_src IN ROW EXCLUSIVE MODE")
+        .execute(&mut *writer)
+        .await
+        .expect("hold relevant writer lock");
+    let mut deferred = db.pool.begin().await.expect("begin deferred refresh");
+    sqlx::query("SET LOCAL statement_timeout = '10s'")
+        .execute(&mut *deferred)
+        .await
+        .expect("bound deferred refresh");
+    sqlx::query("SELECT pgtrickle.refresh_stream_table('rf_cost_st')")
+        .execute(&mut *deferred)
+        .await
+        .expect("deferred refresh");
+    let deferred_action: String = sqlx::query_scalar(
+        "SELECT h.action FROM pgtrickle.pgt_refresh_history h
+         JOIN pgtrickle.pgt_stream_tables t USING (pgt_id)
+         WHERE h.xmin = pg_current_xact_id()::xid
+           AND t.pgt_name = 'rf_cost_st'
+           AND h.initiated_by = 'MANUAL' AND h.status = 'COMPLETED'
+         ORDER BY h.refresh_id DESC LIMIT 1",
+    )
+    .fetch_one(&mut *deferred)
+    .await
+    .expect("read deferred refresh action");
+    assert_eq!(deferred_action, "NO_DATA");
+    deferred.commit().await.expect("commit deferred refresh");
+    writer.rollback().await.expect("release writer fence");
+    assert!(db.query_scalar::<i64>(&pending_changes).await > 0);
+
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     let refresh_id = loop {
         let mut tx = db.pool.begin().await.expect("begin cost-model refresh");
@@ -432,7 +465,10 @@ async fn test_cost_model_full_fallback_records_effective_action_and_reason() {
     .await
     .expect("read refresh history");
 
-    assert_eq!(action, "FULL");
+    assert_eq!(
+        action, "FULL",
+        "strategy={strategy}, reason={reason:?}, detail={detail:?}"
+    );
     assert_eq!(strategy, "FULL");
     assert!(full_fallback);
     assert_eq!(reason.as_deref(), Some("COST_MODEL_PREFERRED_FULL"));

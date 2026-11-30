@@ -1581,6 +1581,10 @@ fn execute_differential_refresh_inner(
                 new_frontier,
             )?;
         }
+        // The immutable CDC window contained no work. Report NO_DATA even
+        // when the caller requested DIFFERENTIAL, so an empty/deferred cut
+        // cannot masquerade as a completed differential cost observation.
+        set_effective_mode("NO_DATA");
         return Ok((0, 0));
     }
 

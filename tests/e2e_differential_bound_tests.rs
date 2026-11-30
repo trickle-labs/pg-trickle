@@ -212,6 +212,11 @@ async fn extremum_case(minimum: bool) {
     );
     db.create_st("bound_ext_st", &query, "1h", "DIFFERENTIAL")
         .await;
+    // The barrier test owns both refresh windows; the scheduler must not
+    // consume the first mutation before the manual refresh samples its cut.
+    #[cfg(not(feature = "light-e2e"))]
+    db.execute("SELECT pgtrickle.pause_scheduler(ARRAY['public.bound_ext_st'])")
+        .await;
     // First window deletes a real old extremum (the rescan is required).
     if minimum {
         db.execute("DELETE FROM bound_src WHERE id = 3").await;
@@ -274,6 +279,11 @@ async fn test_rls_bypass_preserves_insert_deleted_after_bound() {
     let query = "SELECT g, sum(v) AS total, count(*) AS n FROM bound_rls_src GROUP BY g";
     db.create_st("bound_rls_st", query, "1h", "DIFFERENTIAL")
         .await;
+    // The barrier test owns both refresh windows; the scheduler must not
+    // consume the first mutation before the manual refresh samples its cut.
+    #[cfg(not(feature = "light-e2e"))]
+    db.execute("SELECT pgtrickle.pause_scheduler(ARRAY['public.bound_rls_st'])")
+        .await;
     db.execute("INSERT INTO bound_rls_src VALUES (2, 1, 20)")
         .await;
     let (mut blocker, id, refresh) = start_bounded_refresh(&db, "bound_rls_st").await;
@@ -299,6 +309,11 @@ async fn max_restores_future_deleted_row_in_current_window() {
     let query = "SELECT g, max(v) AS ex, sum(v) AS s, count(*) AS n \
                  FROM bound_del_src GROUP BY g";
     db.create_st("bound_delete_st", query, "1h", "DIFFERENTIAL")
+        .await;
+    // The barrier test owns both refresh windows; the scheduler must not
+    // consume the first mutation before the manual refresh samples its cut.
+    #[cfg(not(feature = "light-e2e"))]
+    db.execute("SELECT pgtrickle.pause_scheduler(ARRAY['public.bound_delete_st'])")
         .await;
     db.execute("DELETE FROM bound_del_src WHERE id = 30").await;
     let (mut blocker, id, refresh) = start_bounded_refresh(&db, "bound_delete_st").await;
@@ -328,6 +343,11 @@ async fn max_undoes_future_update_before_replaying_it() {
     let query = "SELECT g, max(v) AS ex, sum(v) AS s, count(*) AS n \
                  FROM bound_upd_src GROUP BY g";
     db.create_st("bound_update_st", query, "1h", "DIFFERENTIAL")
+        .await;
+    // The barrier test owns both refresh windows; the scheduler must not
+    // consume the first mutation before the manual refresh samples its cut.
+    #[cfg(not(feature = "light-e2e"))]
+    db.execute("SELECT pgtrickle.pause_scheduler(ARRAY['public.bound_update_st'])")
         .await;
     db.execute("DELETE FROM bound_upd_src WHERE id = 30").await;
     let (mut blocker, id, refresh) = start_bounded_refresh(&db, "bound_update_st").await;
@@ -426,6 +446,11 @@ async fn exists_grouped_count_excludes_future_partner_until_next_window() {
                                  AND l.l_commitdate < l.l_receiptdate) \
                  GROUP BY o.o_orderpriority";
     db.create_st("bound_q04_st", query, "1h", "DIFFERENTIAL")
+        .await;
+    // The barrier test owns both refresh windows; the scheduler must not
+    // consume the first mutation before the manual refresh samples its cut.
+    #[cfg(not(feature = "light-e2e"))]
+    db.execute("SELECT pgtrickle.pause_scheduler(ARRAY['public.bound_q04_st'])")
         .await;
 
     // The new order is in this window, but its matching EXISTS partner is not.
