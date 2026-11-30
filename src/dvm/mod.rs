@@ -127,7 +127,7 @@ struct CachedDeltaTemplate {
     defining_query_hash: u64,
     /// Source-statistics epoch that selected this physical template.
     statistics_epoch: String,
-    /// Planner format version used to build this template.
+    /// Private SQL template format version used to build this template.
     planning_version: u16,
     /// Delta SQL with `__PGS_PREV_LSN_{oid}__` / `__PGS_NEW_LSN_{oid}__`
     /// placeholder tokens instead of literal LSN values.
@@ -966,9 +966,6 @@ fn generate_delta_query_impl(
     // endpoint, rescan or join snapshot reads the bounded relation.
     ctx.register_all_source_scans(&source_oids)?;
 
-    // DAG-4: Apply any active bypass table mappings from fused-chain execution.
-    ctx.set_st_bypass_tables(crate::refresh::get_st_bypass_tables());
-
     // DI-2: Per-leaf conditional fallback — leaves whose delta fraction
     // exceeds max_delta_fraction use EXCEPT ALL instead of NOT EXISTS.
     ctx.set_fallback_leaf_oids(crate::refresh::get_fallback_leaf_oids());
@@ -1064,21 +1061,6 @@ pub fn generate_delta_query_cached(
         );
     }
 
-    // DAG-4: When bypass tables are active, the cached SQL template
-    // has the wrong table names.  Fall back to the uncached path.
-    let bypass_tables = crate::refresh::get_st_bypass_tables();
-    if !bypass_tables.is_empty() {
-        return generate_delta_query_staged(
-            pgt_id,
-            defining_query,
-            prev_frontier,
-            new_frontier,
-            pgt_schema,
-            pgt_name,
-            stream_owner,
-        );
-    }
-
     // DI-2: When per-leaf fallback OIDs are active, the cached SQL
     // template uses NOT EXISTS for all leaves. Fall back to the uncached
     // path so the affected leaves emit EXCEPT ALL instead.
@@ -1127,7 +1109,7 @@ pub fn generate_delta_query_cached(
     let cached = candidate
         .filter(|entry| {
             entry.defining_query_hash == query_hash
-                && entry.planning_version == planner::FORMAT_VERSION
+                && entry.planning_version == planner::TEMPLATE_FORMAT_VERSION
         })
         .filter(|entry| {
             entry.statistics_epoch == planner::statistics_epoch_for_sources(&entry.source_oids)
@@ -1323,7 +1305,7 @@ pub fn generate_delta_query_cached(
         Ok(CachedDeltaTemplate {
             defining_query_hash: query_hash,
             statistics_epoch: planner::statistics_epoch_for_sources(&source_oids),
-            planning_version: planner::FORMAT_VERSION,
+            planning_version: planner::TEMPLATE_FORMAT_VERSION,
             delta_sql_template: template_sql,
             output_columns,
             source_oids,
@@ -3024,7 +3006,7 @@ mod tests {
         let entry = CachedDeltaTemplate {
             defining_query_hash: 12345,
             statistics_epoch: "test".into(),
-            planning_version: planner::FORMAT_VERSION,
+            planning_version: planner::TEMPLATE_FORMAT_VERSION,
             delta_sql_template: "WITH cte AS (SELECT 1) SELECT * FROM cte".to_string(),
             output_columns: vec!["id".to_string()],
             source_oids: vec![42],
@@ -3052,7 +3034,7 @@ mod tests {
         let entry = CachedDeltaTemplate {
             defining_query_hash: 0,
             statistics_epoch: "test".into(),
-            planning_version: planner::FORMAT_VERSION,
+            planning_version: planner::TEMPLATE_FORMAT_VERSION,
             delta_sql_template: "SELECT 1".to_string(),
             output_columns: vec![],
             source_oids: vec![],
@@ -3082,7 +3064,7 @@ mod tests {
         let entry = CachedDeltaTemplate {
             defining_query_hash: 0,
             statistics_epoch: "test".into(),
-            planning_version: planner::FORMAT_VERSION,
+            planning_version: planner::TEMPLATE_FORMAT_VERSION,
             delta_sql_template: "SELECT 1".to_string(),
             output_columns: vec![],
             source_oids: vec![],

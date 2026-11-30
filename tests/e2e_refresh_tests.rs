@@ -37,14 +37,50 @@ async fn test_refresh_cost_evidence_reports_empty_filtered_output() {
 #[tokio::test]
 async fn test_refresh_cost_evidence_marks_unaccounted_stream_changes() {
     let db = E2eDb::new().await.with_extension().await;
-    db.execute_seq(&[
+    // Keep the session-local refresh strategy and fixture statements on one
+    // connection, including retries of the standalone child creation statement.
+    let mut conn = db
+        .pool
+        .acquire()
+        .await
+        .expect("cost evidence fixture session");
+    for sql in [
         "SET pg_trickle.refresh_strategy = 'differential'",
         "CREATE TABLE rf_cost_chain_src (id INT PRIMARY KEY)",
         "INSERT INTO rf_cost_chain_src VALUES (1)",
         "SELECT pgtrickle.create_stream_table('rf_cost_chain_parent', 'SELECT id FROM rf_cost_chain_src', '1h', 'DIFFERENTIAL')",
-        "SELECT pgtrickle.create_stream_table('rf_cost_chain_child', 'SELECT id FROM rf_cost_chain_parent', '1h', 'DIFFERENTIAL')",
-        "INSERT INTO rf_cost_chain_src VALUES (2)",
-    ]).await;
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()))
+            .execute(&mut *conn)
+            .await
+            .expect("prepare cost evidence fixture");
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        match sqlx::query("SELECT pgtrickle.create_stream_table('rf_cost_chain_child', 'SELECT id FROM rf_cost_chain_parent', '1h', 'DIFFERENTIAL')")
+            .execute(&mut *conn)
+            .await
+        {
+            Ok(_) => break,
+            Err(sqlx::Error::Database(e))
+                if e.code().as_deref() == Some("55P03")
+                    && e.message()
+                        .starts_with("lock timeout: upstream stream-table metadata") =>
+            {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "timed out acquiring upstream metadata for fixture creation: {e}"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            Err(e) => panic!("fixture creation failed: {e:?}"),
+        }
+    }
+    sqlx::query("INSERT INTO rf_cost_chain_src VALUES (2)")
+        .execute(&mut *conn)
+        .await
+        .expect("insert cost evidence source row");
+    drop(conn);
     // Keep the scheduler from racing the manual parent/child refresh sequence.
     // FULL baseline protection now locks upstream stream-table metadata, so a
     // concurrent scheduler refresh can legitimately return LockTimeout here.
@@ -1482,4 +1518,104 @@ async fn test_fused_refresh_scheduler_audit_trail() {
         "Inserting a row with initiated_by = 'SCHEDULER_FUSED' must succeed \
          (COR-001: CHECK constraint should include SCHEDULER_FUSED)"
     );
+}
+
+/// A pure source reset must publish the old output deletions through every
+/// downstream edge and must not delete the scalar aggregate's empty-input row.
+#[tokio::test]
+async fn test_pure_truncate_preserves_scalar_and_cascade_semantics() {
+    let db = E2eDb::new().await.with_extension().await;
+    disable_scheduler(&db).await;
+    db.execute("CREATE TABLE reset_src(id int PRIMARY KEY, v int NOT NULL)")
+        .await;
+    db.execute("INSERT INTO reset_src VALUES (1, 10), (2, 20), (3, 30)")
+        .await;
+    let up_query = "SELECT id, v FROM reset_src";
+    let middle_query = "SELECT id, v FROM reset_up";
+    let down_query = "SELECT count(*) AS n, sum(v) AS total FROM reset_middle";
+    let scalar_query = "SELECT count(*) AS n, sum(v) AS total FROM reset_src";
+    db.create_st("reset_up", up_query, "1h", "DIFFERENTIAL")
+        .await;
+    db.create_st("reset_middle", middle_query, "1h", "DIFFERENTIAL")
+        .await;
+    db.create_st("reset_down", down_query, "1h", "DIFFERENTIAL")
+        .await;
+    db.create_st("reset_scalar", scalar_query, "1h", "DIFFERENTIAL")
+        .await;
+    db.execute("TRUNCATE reset_src").await;
+    db.execute_seq(&[
+        "SET pg_trickle.refresh_strategy = 'differential'",
+        "SELECT pgtrickle.refresh_stream_table('reset_up')",
+        "SELECT pgtrickle.refresh_stream_table('reset_middle')",
+        "SELECT pgtrickle.refresh_stream_table('reset_down')",
+        "SELECT pgtrickle.refresh_stream_table('reset_scalar')",
+    ])
+    .await;
+    for (name, query) in [
+        ("reset_up", up_query),
+        ("reset_middle", middle_query),
+        ("reset_down", down_query),
+        ("reset_scalar", scalar_query),
+    ] {
+        db.assert_st_matches_query(name, query).await;
+    }
+    assert_eq!(db.count("reset_scalar").await, 1);
+    assert_eq!(
+        db.query_scalar::<i64>("SELECT n FROM reset_scalar").await,
+        0
+    );
+    assert!(
+        db.query_scalar::<bool>("SELECT total IS NULL FROM reset_scalar")
+            .await
+    );
+    assert!(
+        db.query_scalar::<bool>(
+            "SELECT was_full_fallback FROM pgtrickle.pgt_refresh_history h \
+         JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+         WHERE s.pgt_name = 'reset_up' AND h.status = 'COMPLETED' \
+         ORDER BY refresh_id DESC LIMIT 1"
+        )
+        .await
+    );
+    // Replay after the protected reset must not double-apply or lose the new batch.
+    db.execute("INSERT INTO reset_src VALUES (4, 40)").await;
+    for (name, query) in [
+        ("reset_up", up_query),
+        ("reset_middle", middle_query),
+        ("reset_down", down_query),
+        ("reset_scalar", scalar_query),
+    ] {
+        db.refresh_st_with_retry(name).await;
+        db.assert_st_matches_query(name, query).await;
+    }
+}
+
+#[tokio::test]
+async fn test_pure_truncate_with_stream_source_preserves_other_union_branch() {
+    let db = E2eDb::new().await.with_extension().await;
+    disable_scheduler(&db).await;
+    db.execute("CREATE TABLE reset_a(id int PRIMARY KEY, v int)")
+        .await;
+    db.execute("CREATE TABLE reset_b(id int PRIMARY KEY, v int)")
+        .await;
+    db.execute("INSERT INTO reset_a VALUES (1, 10)").await;
+    db.execute("INSERT INTO reset_b VALUES (2, 20)").await;
+    db.create_st(
+        "reset_other",
+        "SELECT id, v FROM reset_b",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    let query = "SELECT id, v FROM reset_a UNION ALL SELECT id, v FROM reset_other";
+    db.create_st("reset_union", query, "1h", "DIFFERENTIAL")
+        .await;
+    db.execute("TRUNCATE reset_a").await;
+    db.execute_seq(&[
+        "SET pg_trickle.refresh_strategy = 'differential'",
+        "SELECT pgtrickle.refresh_stream_table('reset_union')",
+    ])
+    .await;
+    db.assert_st_matches_query("reset_union", query).await;
+    assert_eq!(db.count("reset_union").await, 1);
 }

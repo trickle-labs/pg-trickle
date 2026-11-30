@@ -110,7 +110,7 @@ pub(crate) fn execute_full_refresh_target(
     Spi::run("SET LOCAL pg_trickle.internal_refresh = 'true'")
         .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
 
-    let needs_diff_capture = has_downstream_st_consumers(st.pgt_id);
+    let needs_diff_capture = has_downstream_st_consumers_checked(st.pgt_id)?;
     let prepared_user_cols = if needs_diff_capture {
         get_st_user_columns(st)
     } else {
@@ -1392,19 +1392,10 @@ pub fn execute_differential_refresh_with_tuning(
                     name,
                     reconciled,
                 );
-                if has_downstream_st_consumers(st.pgt_id)
-                    && let Ok(downstream_ids) =
-                        crate::catalog::StDependency::get_downstream_pgt_ids(st.pgt_relid)
+                for downstream_id in
+                    crate::catalog::StDependency::get_downstream_pgt_ids(st.pgt_relid)?
                 {
-                    for downstream_id in downstream_ids {
-                        if let Err(e) = StreamTableMeta::mark_for_reinitialize(downstream_id) {
-                            pgrx::warning!(
-                                "[pg_trickle] EC01-2: failed to mark downstream ST {} for reinitialization after no-data phantom cleanup: {}",
-                                downstream_id,
-                                e,
-                            );
-                        }
-                    }
+                    StreamTableMeta::mark_for_reinitialize(downstream_id)?;
                 }
                 return Ok((0, reconciled));
             }
@@ -1583,7 +1574,7 @@ pub fn execute_differential_refresh_with_tuning(
         && !st.has_keyless_source
         && !cached_non_monotonic
         && cached_is_deduplicated
-        && !has_downstream_st_consumers(st.pgt_id)
+        && !has_downstream_st_consumers_checked(st.pgt_id)?
     {
         let has_non_insert = catalog_source_oids.iter().any(|oid| {
             let prev_lsn = prev_frontier.get_lsn(*oid);
@@ -1682,29 +1673,10 @@ pub fn execute_differential_refresh_with_tuning(
     });
 
     if has_truncate {
-        let is_single_source = catalog_source_oids.len() == 1;
-        let is_pure_truncate = is_single_source && {
-            let oid = catalog_source_oids[0];
-            let prev_lsn = prev_frontier.get_lsn(oid);
-            let new_lsn = new_frontier.get_lsn(oid);
-            let buf_name = crate::cdc::buffer_base_name_for_oid(pg_sys::Oid::from(oid));
-            !Spi::get_one::<bool>(&format!(
-                "SELECT EXISTS(\
-                   SELECT 1 FROM \"{change_schema}\".{buf_name} \
-                   WHERE lsn > '{prev_lsn}'::pg_lsn \
-                   AND lsn <= '{new_lsn}'::pg_lsn \
-                   AND action != 'T' \
-                   LIMIT 1\
-                 )",
-            ))
-            .unwrap_or(Some(false))
-            .unwrap_or(false)
-        };
-
-        if is_pure_truncate {
-            return execute_incremental_truncate_delete(st);
-        }
-
+        // A reset cannot be represented as a blind target DELETE. Scalar
+        // aggregates can produce rows on empty input, other dependencies can
+        // still contribute, and downstream consumers need effective output
+        // changes. Rebuild through the protected FULL protocol instead.
         pgrx::info!(
             "[pg_trickle] Source table TRUNCATE detected — falling back to FULL refresh for {}.{}",
             schema,
@@ -2384,8 +2356,7 @@ pub fn execute_differential_refresh_with_tuning(
         || incremental_window_state.is_some()
         || graph_same_pass
         || crate::config::pg_trickle_dvm_decision_trace()
-        || !get_fallback_leaf_oids().is_empty()
-        || !crate::refresh::get_st_bypass_tables().is_empty();
+        || !get_fallback_leaf_oids().is_empty();
     // Non-recursive CTEs (WITH … AS (…)) are fully supported by the DVM
     // engine: parse_defining_query_full() builds CteScan nodes and the
     // diff engine processes them via diff_cte_scan().  There is no need for
@@ -2403,7 +2374,8 @@ pub fn execute_differential_refresh_with_tuning(
                 map.peek(&st.pgt_id)
                     .filter(|entry| {
                         entry.defining_query_hash == query_hash
-                            && entry.planning_version == crate::dvm::planner::FORMAT_VERSION
+                            && entry.planning_version
+                                == crate::dvm::planner::TEMPLATE_FORMAT_VERSION
                     })
                     .cloned()
             })
@@ -2611,7 +2583,10 @@ pub fn execute_differential_refresh_with_tuning(
                 crate::api::helpers::parse_partition_key_columns(partition_by) == [key.to_string()]
             })
         });
-        let trigger_delete_template = if scoped_retention {
+        let signed_multiset = uses_signed_multiset_apply(use_keyless, is_dedup, &user_cols);
+        let trigger_delete_template = if signed_multiset {
+            build_keyless_image_delete_template(&quoted_table, st.pgt_id, &user_cols)
+        } else if scoped_retention {
             build_retention_trigger_delete_sql(&quoted_table, st.pgt_id, retention_output_key)
         } else {
             build_trigger_delete_sql(&quoted_table, st.pgt_id, use_keyless)
@@ -2619,7 +2594,7 @@ pub fn execute_differential_refresh_with_tuning(
 
         // EC-06: Use normal UPDATE template for keyless sources — see
         // prewarm_merge_cache comment for full rationale.
-        let trigger_update_template = if scoped_retention {
+        let mut trigger_update_template = if scoped_retention {
             build_retention_trigger_update_sql(
                 &quoted_table,
                 st.pgt_id,
@@ -2629,6 +2604,10 @@ pub fn execute_differential_refresh_with_tuning(
         } else {
             build_trigger_update_sql(&quoted_table, st.pgt_id, &user_cols)
         };
+
+        if signed_multiset {
+            trigger_update_template.push_str(" AND FALSE");
+        }
 
         let trigger_insert_template = if scoped_retention
             && ((use_keyless && (is_dedup || user_cols.iter().any(|c| c == "__pgt_count")))
@@ -2663,7 +2642,7 @@ pub fn execute_differential_refresh_with_tuning(
                         statistics_epoch: crate::dvm::planner::statistics_epoch_for_sources(
                             &source_oids,
                         ),
-                        planning_version: crate::dvm::planner::FORMAT_VERSION,
+                        planning_version: crate::dvm::planner::TEMPLATE_FORMAT_VERSION,
                         // PERF-3: convert to Arc<str> for O(1) cache-hit clones.
                         merge_sql_template: merge_template.clone().into(),
                         source_oids: source_oids.clone(),
@@ -2992,7 +2971,7 @@ pub fn execute_differential_refresh_with_tuning(
     // Partitioned storage may lack a parent-level unique row-id constraint.
     if is_append_only
         && st.st_partition_key.is_none()
-        && !has_downstream_st_consumers(st.pgt_id)
+        && !has_downstream_st_consumers_checked(st.pgt_id)?
         && !bounded_distance_snapshot
     {
         let non_monotonic = has_non_monotonic_cte(&resolved.merge_sql);
@@ -3131,7 +3110,7 @@ pub fn execute_differential_refresh_with_tuning(
     // ST-ST-2: Force explicit DML when this ST has downstream ST consumers.
     // The explicit DML path materializes the delta into __pgt_delta_{pgt_id},
     // which we then capture into the ST's change buffer for downstream use.
-    let needs_downstream_capture = has_downstream_st_consumers(st.pgt_id);
+    let needs_downstream_capture = has_downstream_st_consumers_checked(st.pgt_id)?;
     let use_explicit_dml =
         use_explicit_dml || needs_downstream_capture || bounded_distance_snapshot;
 
@@ -3439,12 +3418,12 @@ pub fn execute_differential_refresh_with_tuning(
         && crate::config::pg_trickle_diff_output_format() == crate::config::DiffOutputFormat::Split;
     drop(parsed_query);
 
-    // Generic partition keys are not necessarily part of the stream row
-    // identity. A value-only UPDATE may move a row to a new partition even
-    // when the normalized delta contains only its new image. NULL keys can
-    // also reside in the default partition. Do not infer old-row locations
-    // from the new delta's extrema or interpret NULL extrema as no data.
-    // PostgreSQL routes parent MERGE updates/inserts to the correct child.
+    // A delta's partition keys are not a proof of where the old target
+    // identity resides (NULL/default partitions and partition-key moves).
+    // Never infer an empty delta from NULL extrema, or restrict target
+    // matching to the new key range. PostgreSQL routes parent-level DML.
+    // Retain the HASH-specific apply path, but remove speculative RANGE/LIST
+    // pruning until both old and new target locations can be proved.
     // Retention's explicit DML still uses its independently proved group key.
     let hash_merge_result: Option<(usize, &str)> = if let Some(ref pk) = st.st_partition_key {
         resolved.merge_sql = resolved.merge_sql.replace("__PGT_PART_PRED__", "");
@@ -4200,23 +4179,13 @@ pub fn execute_differential_refresh_with_tuning(
     };
     crate::refresh::set_merge_strategy(strategy_label);
 
-    if phantom_cleanup_count > 0
-        && has_downstream_st_consumers(st.pgt_id)
-        && let Ok(downstream_ids) =
-            crate::catalog::StDependency::get_downstream_pgt_ids(st.pgt_relid)
-    {
+    if phantom_cleanup_count > 0 {
         // The repair can touch identities outside the original delta. The
         // bounded ST buffer cannot describe those rows, so downstream STs
         // must rebuild from a consistent snapshot instead of consuming a
         // falsely exact partial delta.
-        for downstream_id in &downstream_ids {
-            if let Err(e) = StreamTableMeta::mark_for_reinitialize(*downstream_id) {
-                pgrx::warning!(
-                    "[pg_trickle] EC01-2: failed to mark downstream ST {} for reinitialization after phantom cleanup: {}",
-                    downstream_id,
-                    e,
-                );
-            }
+        for downstream_id in crate::catalog::StDependency::get_downstream_pgt_ids(st.pgt_relid)? {
+            StreamTableMeta::mark_for_reinitialize(downstream_id)?;
         }
     }
 
@@ -4226,27 +4195,30 @@ pub fn execute_differential_refresh_with_tuning(
     // the reconciliation pass.  The post-cleanup snapshot is the committed
     // stream-table state downstream consumers must observe.
     if let Some(diff_capture_cols) = downstream_capture {
-        let capture_result = if diff_capture_cols.is_empty() {
+        let capture_result = if let Some(message) = crate::refresh::test_atomicity_barrier(
+            st,
+            "before_downstream_capture",
+            merge_count as i64,
+        ) {
+            Err(PgTrickleError::TestAtomicityFailpoint(message))
+        } else if diff_capture_cols.is_empty() {
             capture_delta_to_st_buffer(st, &get_st_user_columns(st))
         } else {
             capture_incremental_diff_to_st_buffer(st, &diff_capture_cols)
         };
-        if let Err(e) = capture_result {
-            pgrx::warning!(
-                "[pg_trickle] ST-ST: downstream delta capture failed for {}.{}: {} — \
-                 marking downstream stream tables for reinitialization",
-                schema,
-                name,
-                e,
-            );
-            if let Ok(downstream_ids) =
-                crate::catalog::StDependency::get_downstream_pgt_ids(st.pgt_relid)
-            {
-                for downstream_id in downstream_ids {
-                    StreamTableMeta::mark_for_reinitialize(downstream_id)?;
-                }
-            }
-        }
+        // A successful frontier must never acknowledge storage changes that
+        // were not published. Roll back the refresh instead of attempting a
+        // best-effort repair after publication has already failed.
+        capture_result.map_err(|e| match e {
+            // Preserve the scheduler's dedicated atomicity-failure path.
+            // Real publication failures still fail closed as finalization errors.
+            PgTrickleError::TestAtomicityFailpoint(_) => e,
+            _ => PgTrickleError::RefreshFinalizationFailed {
+                pgt_id: st.pgt_id,
+                stage: "downstream CDC capture".to_string(),
+                reason: e.to_string(),
+            },
+        })?;
     }
 
     // Restore user-trigger modes if application triggers were suppressed.
