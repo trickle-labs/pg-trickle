@@ -1673,29 +1673,10 @@ pub fn execute_differential_refresh_with_tuning(
     });
 
     if has_truncate {
-        let is_single_source = catalog_source_oids.len() == 1;
-        let is_pure_truncate = is_single_source && {
-            let oid = catalog_source_oids[0];
-            let prev_lsn = prev_frontier.get_lsn(oid);
-            let new_lsn = new_frontier.get_lsn(oid);
-            let buf_name = crate::cdc::buffer_base_name_for_oid(pg_sys::Oid::from(oid));
-            !Spi::get_one::<bool>(&format!(
-                "SELECT EXISTS(\
-                   SELECT 1 FROM \"{change_schema}\".{buf_name} \
-                   WHERE lsn > '{prev_lsn}'::pg_lsn \
-                   AND lsn <= '{new_lsn}'::pg_lsn \
-                   AND action != 'T' \
-                   LIMIT 1\
-                 )",
-            ))
-            .unwrap_or(Some(false))
-            .unwrap_or(false)
-        };
-
-        if is_pure_truncate {
-            return execute_incremental_truncate_delete(st);
-        }
-
+        // A reset cannot be represented as a blind target DELETE. Scalar
+        // aggregates can produce rows on empty input, other dependencies can
+        // still contribute, and downstream consumers need effective output
+        // changes. Rebuild through the protected FULL protocol instead.
         pgrx::info!(
             "[pg_trickle] Source table TRUNCATE detected — falling back to FULL refresh for {}.{}",
             schema,
@@ -2393,7 +2374,8 @@ pub fn execute_differential_refresh_with_tuning(
                 map.peek(&st.pgt_id)
                     .filter(|entry| {
                         entry.defining_query_hash == query_hash
-                            && entry.planning_version == crate::dvm::planner::FORMAT_VERSION
+                            && entry.planning_version
+                                == crate::dvm::planner::TEMPLATE_FORMAT_VERSION
                     })
                     .cloned()
             })
@@ -2601,7 +2583,10 @@ pub fn execute_differential_refresh_with_tuning(
                 crate::api::helpers::parse_partition_key_columns(partition_by) == [key.to_string()]
             })
         });
-        let trigger_delete_template = if scoped_retention {
+        let signed_multiset = uses_signed_multiset_apply(use_keyless, is_dedup, &user_cols);
+        let trigger_delete_template = if signed_multiset {
+            build_keyless_image_delete_template(&quoted_table, st.pgt_id, &user_cols)
+        } else if scoped_retention {
             build_retention_trigger_delete_sql(&quoted_table, st.pgt_id, retention_output_key)
         } else {
             build_trigger_delete_sql(&quoted_table, st.pgt_id, use_keyless)
@@ -2609,7 +2594,7 @@ pub fn execute_differential_refresh_with_tuning(
 
         // EC-06: Use normal UPDATE template for keyless sources — see
         // prewarm_merge_cache comment for full rationale.
-        let trigger_update_template = if scoped_retention {
+        let mut trigger_update_template = if scoped_retention {
             build_retention_trigger_update_sql(
                 &quoted_table,
                 st.pgt_id,
@@ -2619,6 +2604,10 @@ pub fn execute_differential_refresh_with_tuning(
         } else {
             build_trigger_update_sql(&quoted_table, st.pgt_id, &user_cols)
         };
+
+        if signed_multiset {
+            trigger_update_template.push_str(" AND FALSE");
+        }
 
         let trigger_insert_template = if scoped_retention
             && ((use_keyless && (is_dedup || user_cols.iter().any(|c| c == "__pgt_count")))
@@ -2653,7 +2642,7 @@ pub fn execute_differential_refresh_with_tuning(
                         statistics_epoch: crate::dvm::planner::statistics_epoch_for_sources(
                             &source_oids,
                         ),
-                        planning_version: crate::dvm::planner::FORMAT_VERSION,
+                        planning_version: crate::dvm::planner::TEMPLATE_FORMAT_VERSION,
                         // PERF-3: convert to Arc<str> for O(1) cache-hit clones.
                         merge_sql_template: merge_template.clone().into(),
                         source_oids: source_oids.clone(),
@@ -3429,70 +3418,31 @@ pub fn execute_differential_refresh_with_tuning(
         && crate::config::pg_trickle_diff_output_format() == crate::config::DiffOutputFormat::Split;
     drop(parsed_query);
 
-    // ── A1-2/A1-3: Partition-key range predicate injection ───────────
-    // For partitioned stream tables, compute the MIN/MAX of the partition
-    // key across the current delta and inject it as a literal range
-    // predicate into the MERGE ON clause. This enables PostgreSQL partition
-    // pruning: only partitions overlapping [min, max] are visited, reducing
-    // MERGE I/O proportionally to the number of affected partitions.
-    //
-    // HASH partitions use a parent-level MERGE; PostgreSQL routes rows to
-    // the correct child, and hash functions cannot provide range predicates.
-    //
-    // If the delta is empty (all changes cancel out), return early —
-    // there is nothing to MERGE.
+    // A delta's partition keys are not a proof of where the old target
+    // identity resides (NULL/default partitions and partition-key moves).
+    // Never infer an empty delta from NULL extrema, or restrict target
+    // matching to the new key range. PostgreSQL routes parent-level DML.
+    // Retain the HASH-specific apply path, but remove speculative RANGE/LIST
+    // pruning until both old and new target locations can be proved.
     let hash_merge_result: Option<(usize, &str)> = if let Some(ref pk) = st.st_partition_key {
-        let method = crate::api::parse_partition_method(pk);
-        if method == crate::api::PartitionMethod::Hash {
-            if use_explicit_dml {
-                // Downstream capture and trigger semantics require explicit DML.
-                None
-            } else {
-                // A1-3b: Parent-level MERGE for HASH partitioned STs.
-                let count = with_stream_owner(st, || {
-                    execute_hash_partitioned_merge(
-                        &resolved.merge_sql,
-                        &resolved.resolved_delta_sql,
-                        schema,
-                        name,
-                        st.pgt_relid,
-                        pk,
-                        st.pgt_id,
-                    )
-                })?;
-                Some((count, "hash_merge"))
-            }
+        resolved.merge_sql = resolved.merge_sql.replace("__PGT_PART_PRED__", "");
+        if crate::api::parse_partition_method(pk) == crate::api::PartitionMethod::Hash
+            && !use_explicit_dml
+        {
+            let count = with_stream_owner(st, || {
+                execute_hash_partitioned_merge(
+                    &resolved.merge_sql,
+                    &resolved.resolved_delta_sql,
+                    schema,
+                    name,
+                    st.pgt_relid,
+                    pk,
+                    st.pgt_id,
+                )
+            })?;
+            Some((count, "hash_merge"))
         } else {
-            // RANGE / LIST: extract bounds and inject predicate.
-            match with_stream_owner(st, || {
-                extract_partition_bounds(&resolved.resolved_delta_sql, pk)
-            })? {
-                None => {
-                    // Delta produced no rows for the partition key — fast path.
-                    pgrx::debug1!(
-                        "[pg_trickle] A1-3: empty partition-key delta for {}.{}, skipping MERGE",
-                        schema,
-                        name,
-                    );
-                    delta_stage.cleanup_bounded_views()?;
-                    return Ok((0, 0));
-                }
-                Some(bounds) => {
-                    pgrx::debug1!(
-                        "[pg_trickle] A1-3: partition bounds for {}.{}: {:?}",
-                        schema,
-                        name,
-                        match &bounds {
-                            PartitionBounds::Range { mins, maxs } =>
-                                format!("RANGE [{mins:?}, {maxs:?}]"),
-                            PartitionBounds::List(vals) => format!("LIST {:?}", vals),
-                        },
-                    );
-                    resolved.merge_sql =
-                        inject_partition_predicate(&resolved.merge_sql, pk, &bounds);
-                    None
-                }
-            }
+            None
         }
     } else {
         None
