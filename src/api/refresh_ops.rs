@@ -24,6 +24,7 @@ fn refresh_safe_bound() -> Result<String, PgTrickleError> {
 #[derive(Debug, Clone)]
 pub(crate) struct ManualRefreshResult {
     pub(crate) action: String,
+    pub(crate) history_action: RefreshAction,
     pub(crate) rows_inserted: i64,
     pub(crate) rows_updated: i64,
     pub(crate) rows_deleted: i64,
@@ -580,6 +581,7 @@ pub(crate) fn execute_manual_refresh(
     }
 
     result.map(|(rows_inserted, rows_deleted)| ManualRefreshResult {
+        history_action: effective_action,
         action: if effective_mode.is_empty() {
             action.to_string()
         } else {

@@ -1160,10 +1160,15 @@ pub fn finalize_success(
         RefreshRecord::set_cost_evidence(refresh_id, evidence)?;
     }
 
-    if matches!(
-        history_action,
-        RefreshAction::Differential | RefreshAction::Full | RefreshAction::Reinitialize
-    ) {
+    // A strict graph publishes its advisory summaries together before
+    // returning, in this same transaction. Ordinary refreshes still update
+    // their own summary here.
+    if current_graph_refresh_id().is_none()
+        && matches!(
+            history_action,
+            RefreshAction::Differential | RefreshAction::Full | RefreshAction::Reinitialize
+        )
+    {
         orchestrator::update_cost_model_summary_for_st(st.pgt_id)?;
     }
 

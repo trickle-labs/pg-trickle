@@ -253,10 +253,19 @@ pub(crate) fn cost_model_prefers_full(diff_ms: f64, full_ms: f64, margin: f64) -
 /// The periodic scheduler pass only backfills missing rows and refreshes
 /// percentiles: it must not overwrite fresher per-stream averages.
 pub(crate) fn update_cost_model_summary_for_st(pgt_id: i64) -> Result<(), PgTrickleError> {
-    update_cost_model_summary(Some(pgt_id))
+    update_cost_model_summary_for_sts(&[pgt_id])
 }
 
-fn update_cost_model_summary(pgt_id: Option<i64>) -> Result<(), PgTrickleError> {
+/// Refresh advisory summaries for completed graph members in one statement.
+/// Graph completion and these writes belong to the same caller transaction.
+pub(crate) fn update_cost_model_summary_for_sts(pgt_ids: &[i64]) -> Result<(), PgTrickleError> {
+    if pgt_ids.is_empty() {
+        return Ok(());
+    }
+    update_cost_model_summary(pgt_ids, false)
+}
+
+fn update_cost_model_summary(pgt_ids: &[i64], backfill: bool) -> Result<(), PgTrickleError> {
     let sql = "
         INSERT INTO pgtrickle.pgt_cost_model_summary
             (pgt_id, avg_full_ms, avg_diff_ms, sample_count, updated_at)
@@ -303,8 +312,8 @@ fn update_cost_model_summary(pgt_id: Option<i64>) -> Result<(), PgTrickleError> 
                 LIMIT 10
             ) recent_diff
         ) diff_samples ON true
-        WHERE s.pgt_id = $1::bigint
-           OR ($1::bigint IS NULL AND NOT EXISTS (
+        WHERE s.pgt_id = ANY($1::bigint[])
+           OR ($2::boolean AND NOT EXISTS (
                SELECT 1 FROM pgtrickle.pgt_cost_model_summary c WHERE c.pgt_id = s.pgt_id
            ))
         ON CONFLICT (pgt_id) DO UPDATE
@@ -312,14 +321,15 @@ fn update_cost_model_summary(pgt_id: Option<i64>) -> Result<(), PgTrickleError> 
                 avg_diff_ms   = EXCLUDED.avg_diff_ms,
                 sample_count  = EXCLUDED.sample_count,
                 updated_at    = EXCLUDED.updated_at
-            WHERE $1::bigint IS NOT NULL
+            WHERE NOT $2::boolean
     ";
-    Spi::run_with_args(sql, &[pgt_id.into()]).map_err(|e| PgTrickleError::SpiError(e.to_string()))
+    Spi::run_with_args(sql, &[pgt_ids.to_vec().into(), backfill.into()])
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))
 }
 
 /// Backfill missing monitoring rows and refresh historical percentiles.
 pub(crate) fn batch_update_cost_model_summary() {
-    if let Err(e) = update_cost_model_summary(None) {
+    if let Err(e) = update_cost_model_summary(&[], true) {
         pgrx::warning!("[pg_trickle] P-3: failed to backfill pgt_cost_model_summary: {e}");
     }
     let percentile_sql = "
