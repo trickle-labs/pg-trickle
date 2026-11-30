@@ -3511,6 +3511,7 @@ pub fn execute_differential_refresh_with_tuning(
     // matching to the new key range. PostgreSQL routes parent-level DML.
     // Retain the HASH-specific apply path, but remove speculative RANGE/LIST
     // pruning until both old and new target locations can be proved.
+    // Retention's explicit DML still uses its independently proved group key.
     let hash_merge_result: Option<(usize, &str)> = if let Some(ref pk) = st.st_partition_key {
         resolved.merge_sql = resolved.merge_sql.replace("__PGT_PART_PRED__", "");
         if crate::api::parse_partition_method(pk) == crate::api::PartitionMethod::Hash
