@@ -1217,7 +1217,8 @@ async fn test_mixed_view_joining_st_with_regular_table() {
 
     // Add more orders and refresh
     db.execute("INSERT INTO mj_orders VALUES (4, 2, 10)").await;
-    db.refresh_st("mj_st_order_totals").await;
+    // A busy scheduler can skip a manual refresh; require a completed attempt.
+    db.refresh_st_with_retry("mj_st_order_totals").await;
 
     // View should reflect updated ST data
     let gadget_qty: i64 = db
