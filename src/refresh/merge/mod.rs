@@ -1581,10 +1581,12 @@ fn execute_differential_refresh_inner(
                 new_frontier,
             )?;
         }
-        // The immutable CDC window contained no work. Report NO_DATA even
-        // when the caller requested DIFFERENTIAL, so an empty/deferred cut
-        // cannot masquerade as a completed differential cost observation.
-        set_effective_mode("NO_DATA");
+        // Empty/deferred standalone cuts are not differential cost observations.
+        // A graph node must retain its execution action: the graph contract
+        // reports no-op work separately through result_class = NO_DATA.
+        if crate::refresh::current_graph_refresh_id().is_none() {
+            set_effective_mode("NO_DATA");
+        }
         return Ok((0, 0));
     }
 
