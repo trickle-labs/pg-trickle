@@ -9976,7 +9976,6 @@ async fn test_retention_catchup_uses_set_oriented_delta_generation() {
     );
 }
 
-
 /// A nonempty delta containing only NULL partition keys is not an empty
 /// delta. Mixed keys and moves between default and explicit partitions must
 /// match existing target identities, not just their new partition keys.
