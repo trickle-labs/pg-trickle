@@ -225,7 +225,7 @@ pub fn lock_source_relations(source_oids: &[pg_sys::Oid]) -> Result<(), PgTrickl
                      SELECT unnest($1::oid[])
                      UNION
                      SELECT i.inhrelid FROM pg_inherits i JOIN rels r ON r.oid = i.inhparent
-                 ) SELECT oid::text FROM rels ORDER BY oid",
+                 ) SELECT oid::text FROM rels ORDER BY rels.oid",
                 None,
                 &[source_oids.to_vec().into()],
             )
