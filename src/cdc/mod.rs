@@ -235,9 +235,7 @@ pub fn lock_source_relations(source_oids: &[pg_sys::Oid]) -> Result<(), PgTrickl
             oids.push(
                 row.get::<String>(1)
                     .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-                    .ok_or_else(|| {
-                        PgTrickleError::NotFound("source relation OID is NULL".into())
-                    })?
+                    .ok_or_else(|| PgTrickleError::NotFound("source relation OID is NULL".into()))?
                     .parse::<u32>()
                     .map_err(|e| {
                         PgTrickleError::SpiError(format!("invalid source relation OID: {e}"))
