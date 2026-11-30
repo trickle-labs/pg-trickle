@@ -3073,8 +3073,10 @@ pub fn get_slot_positions_at_bound(
     let mut positions = HashMap::new();
     for oid in source_oids {
         // WAL appears before its first decoder checkpoint, so do not treat it as trigger/immediate here.
-        let wal_position = Spi::get_one_with_args::<String>(
-            "SELECT CASE WHEN cdc_mode = 'WAL' \
+        // Read the same two catalog facts from one statement snapshot.
+        // Scalar subqueries preserve NULL for missing dependency/tracking rows.
+        let (wal_position, tracking_slot) = Spi::get_two_with_args::<String, String>(
+            "SELECT (SELECT CASE WHEN cdc_mode = 'WAL' \
                       THEN LEAST(COALESCE(decoder_confirmed_lsn, '0/0'::pg_lsn), $1::pg_lsn)::text \
                     WHEN cdc_mode = 'TRANSITIONING' \
                       THEN LEAST(COALESCE(decoder_confirmed_lsn, '0/0'::pg_lsn), \
@@ -3082,16 +3084,9 @@ pub fn get_slot_positions_at_bound(
                     ELSE NULL END \
              FROM pgtrickle.pgt_dependencies \
              WHERE source_relid = $2::oid \
-             ORDER BY pgt_id LIMIT 1",
+             ORDER BY pgt_id LIMIT 1), \
+             (SELECT slot_name::text FROM pgtrickle.pgt_change_tracking WHERE source_relid = $2)",
             &[safe_bound.into(), (*oid).into()],
-        )
-        .map_err(|e| PgTrickleError::SafeFrontierUnavailable {
-            context: format!("source OID {}", oid.to_u32()),
-            reason: e.to_string(),
-        })?;
-        let tracking_slot = Spi::get_one_with_args::<String>(
-            "SELECT (SELECT slot_name::text FROM pgtrickle.pgt_change_tracking WHERE source_relid = $1)",
-            &[(*oid).into()],
         )
         .map_err(|e| PgTrickleError::SafeFrontierUnavailable {
             context: format!("source OID {}", oid.to_u32()),
