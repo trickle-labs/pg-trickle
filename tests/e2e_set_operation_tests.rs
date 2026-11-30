@@ -293,6 +293,10 @@ async fn test_intersect_differential_empty_invisible_rows_simultaneous_changes_a
     let query = "SELECT val FROM isect_empty_a INTERSECT SELECT val FROM isect_empty_b";
     db.create_st("isect_empty_st", query, "1m", "DIFFERENTIAL")
         .await;
+    // Keep the no-op and subsequent CDC windows under manual control.
+    #[cfg(not(feature = "light-e2e"))]
+    db.execute("SELECT pgtrickle.pause_scheduler(ARRAY['public.isect_empty_st'])")
+        .await;
     db.refresh_st_with_retry("isect_empty_st").await;
     db.assert_st_matches_query("isect_empty_st", query).await;
     let pgt_id = setop_pgt_id(&db, "isect_empty_st").await;
@@ -301,7 +305,8 @@ async fn test_intersect_differential_empty_invisible_rows_simultaneous_changes_a
     let state_count_before_noop: i64 = db
         .query_scalar(&format!("SELECT count(*) FROM {state_rel}"))
         .await;
-    refresh_st_differential(&db, "isect_empty_st").await;
+    // An empty standalone CDC window is NO_DATA, not a differential sample.
+    refresh_st_with_expected_action(&db, "isect_empty_st", "NO_DATA").await;
     db.assert_st_matches_query("isect_empty_st", query).await;
     let (noop_action, noop_delta): (String, i64) = sqlx::query_as(
         "SELECT action, delta_row_count FROM pgtrickle.pgt_refresh_history \
@@ -310,7 +315,7 @@ async fn test_intersect_differential_empty_invisible_rows_simultaneous_changes_a
     .fetch_one(&db.pool)
     .await
     .expect("no-op differential history");
-    assert_eq!(noop_action, "DIFFERENTIAL");
+    assert_eq!(noop_action, "NO_DATA");
     assert_eq!(noop_delta, 0, "no-op refresh emits no rows");
     let state_count_after_noop: i64 = db
         .query_scalar(&format!("SELECT count(*) FROM {state_rel}"))
