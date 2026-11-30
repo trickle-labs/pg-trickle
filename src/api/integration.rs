@@ -991,27 +991,23 @@ pub fn refresh_graph_strict(
             )?;
             member_ids.push((relid, meta));
         }
-        let mut lock_ids = member_ids
+        // BTreeMap retains the existing ascending relation-OID lock order.
+        // Bind each lock to both the catalog ID and the physical relation.
+        let locked_member_ids = member_ids
             .iter()
-            .map(|(relid, _)| *relid)
-            .collect::<Vec<_>>();
-        lock_ids.sort_unstable();
+            .map(|(relid, meta)| (*relid, meta.pgt_id))
+            .collect::<BTreeMap<_, _>>();
         let locks_started = std::time::Instant::now();
-        for relid in lock_ids {
-            let meta = member_ids
-                .iter()
-                .find(|(id, _)| *id == relid)
-                .ok_or_else(|| {
-                    integration_error("PGT_EXT_GRAPH_INVALID", "graph member identity disappeared")
-                })?;
+        for (&relid, &pgt_id) in &locked_member_ids {
             let _ = Spi::get_one_with_args::<bool>(
                 "SELECT pg_advisory_xact_lock($1) IS NULL",
-                &[meta.1.pgt_id.into()],
+                &[pgt_id.into()],
             )
             .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
             let _locked = Spi::get_one_with_args::<i64>(
-                "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1 FOR UPDATE",
-                &[meta.1.pgt_id.into()],
+                "SELECT pgt_id FROM pgtrickle.pgt_stream_tables
+                 WHERE pgt_id = $1 AND pgt_relid = $2 FOR UPDATE",
+                &[pgt_id.into(), pg_sys::Oid::from(relid).into()],
             )
             .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
             .ok_or_else(|| integration_error("PGT_EXT_GRAPH_BUSY", "graph member disappeared"))?;
@@ -1053,6 +1049,16 @@ pub fn refresh_graph_strict(
                 ))
             })
             .collect::<Result<Vec<_>, PgTrickleError>>()?;
+        if member_ids.len() != locked_member_ids.len()
+            || member_ids
+                .iter()
+                .any(|(relid, meta)| locked_member_ids.get(relid) != Some(&meta.pgt_id))
+        {
+            return Err(integration_error(
+                "PGT_EXT_CONTRACT_MISMATCH",
+                "graph member identity changed while the graph locks were acquired",
+            ));
+        }
         let dependencies_for = |relid: u32| {
             graph_dependencies.get(&relid).ok_or_else(|| {
                 integration_error(
@@ -1064,6 +1070,16 @@ pub fn refresh_graph_strict(
         let mut source_oids = BTreeSet::new();
         for (relid, _) in &member_ids {
             for dependency in dependencies_for(*relid)? {
+                // Every upstream stream must be a member of the validated
+                // closure, and its exact metadata row is already locked.
+                if dependency.source_type == "STREAM_TABLE"
+                    && !locked_member_ids.contains_key(&dependency.source_relid.to_u32())
+                {
+                    return Err(integration_error(
+                        "PGT_EXT_GRAPH_INVALID",
+                        "upstream stream table is outside the locked graph",
+                    ));
+                }
                 if matches!(dependency.source_type.as_str(), "TABLE" | "STREAM_TABLE") {
                     source_oids.insert(dependency.source_relid.to_u32());
                 }
@@ -1077,9 +1093,8 @@ pub fn refresh_graph_strict(
             .into_iter()
             .map(pg_sys::Oid::from)
             .collect::<Vec<_>>();
-        for (relid, meta) in &member_ids {
-            crate::cdc::lock_stream_table_source_catalogs(meta.pgt_id, dependencies_for(*relid)?)?;
-        }
+        // The metadata row locks above cover every upstream stream, including
+        // shared dependencies. No need to issue another FOR UPDATE per edge.
         crate::cdc::lock_source_relations(&source_oids)?;
         let safe_bound = crate::cdc::get_current_wal_lsn()?;
         let graph_refresh_id =
