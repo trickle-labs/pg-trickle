@@ -9929,7 +9929,6 @@ async fn test_partitioned_stream_nullable_and_moving_keys_remain_exact() {
     }
 }
 
-
 /// A nonempty delta containing only NULL partition keys is not an empty
 /// delta. Mixed keys and moves between default and explicit partitions must
 /// match existing target identities, not just their new partition keys.
