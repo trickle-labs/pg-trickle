@@ -212,41 +212,39 @@ fn resolve_relation_name(source_oid: pg_sys::Oid) -> Result<Option<String>, PgTr
 /// Lock all managed source relations, including partition descendants, in OID
 /// order before a FULL baseline reads them.
 pub fn lock_source_relations(source_oids: &[pg_sys::Oid]) -> Result<(), PgTrickleError> {
-    let mut relation_oids = HashSet::new();
-    for source_oid in source_oids {
-        let descendants = Spi::connect(|client| {
-            let rows = client
-                .select(
-                    "WITH RECURSIVE rels(oid) AS (
-                         SELECT $1::oid
-                         UNION ALL
-                         SELECT i.inhrelid FROM pg_inherits i JOIN rels r ON r.oid = i.inhparent
-                     ) SELECT oid::text FROM rels ORDER BY oid",
-                    None,
-                    &[(*source_oid).into()],
-                )
-                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-            let mut oids = Vec::new();
-            for row in rows {
-                oids.push(
-                    row.get::<String>(1)
-                        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-                        .ok_or_else(|| {
-                            PgTrickleError::NotFound("source relation OID is NULL".into())
-                        })?
-                        .parse::<u32>()
-                        .map_err(|e| {
-                            PgTrickleError::SpiError(format!("invalid source relation OID: {e}"))
-                        })?,
-                );
-            }
-            Ok::<_, PgTrickleError>(oids)
-        })?;
-        relation_oids.extend(descendants);
+    if source_oids.is_empty() {
+        return Ok(());
     }
+    // Discover the union of all roots and their descendants in one catalog
+    // snapshot. UNION deduplicates overlapping inheritance trees before
+    // the existing ascending-OID lock acquisition.
+    let relation_oids = Spi::connect(|client| {
+        let rows = client
+            .select(
+                "WITH RECURSIVE rels(oid) AS (
+                     SELECT unnest($1::oid[])
+                     UNION
+                     SELECT i.inhrelid FROM pg_inherits i JOIN rels r ON r.oid = i.inhparent
+                 ) SELECT oid::text FROM rels ORDER BY rels.oid",
+                None,
+                &[source_oids.to_vec().into()],
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        let mut oids = Vec::new();
+        for row in rows {
+            oids.push(
+                row.get::<String>(1)
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                    .ok_or_else(|| PgTrickleError::NotFound("source relation OID is NULL".into()))?
+                    .parse::<u32>()
+                    .map_err(|e| {
+                        PgTrickleError::SpiError(format!("invalid source relation OID: {e}"))
+                    })?,
+            );
+        }
+        Ok::<_, PgTrickleError>(oids)
+    })?;
 
-    let mut relation_oids: Vec<u32> = relation_oids.into_iter().collect();
-    relation_oids.sort_unstable();
     for oid in relation_oids {
         let Some((table, relkind)) = resolve_relation_info(pg_sys::Oid::from(oid))? else {
             continue;
