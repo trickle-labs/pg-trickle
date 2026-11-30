@@ -9236,16 +9236,39 @@ async fn test_alter_st_partition_key_serializes_concurrent_downstream_registrati
 
     // Complete downstream creation, but deliberately keep its transaction
     // uncommitted while the repartition request begins.
-    let mut create_tx = db.pool.begin().await.expect("begin dependent creation");
-    sqlx::query(
-        "SELECT pgtrickle.create_stream_table(
-            'guard_race_down',
-            'SELECT id FROM guard_race_up',
-            '1m', 'DIFFERENTIAL')",
-    )
-    .execute(&mut *create_tx)
-    .await
-    .expect("create downstream stream table inside transaction");
+    // The upstream scheduler can hold its catalog row before this fixture
+    // starts the CREATE/ALTER race. Retry only that fail-fast metadata error,
+    // in a fresh transaction; keep the successful CREATE uncommitted.
+    let create_deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut create_tx = loop {
+        let mut tx = db.pool.begin().await.expect("begin dependent creation");
+        match sqlx::query(
+            "SELECT pgtrickle.create_stream_table(
+                'guard_race_down',
+                'SELECT id FROM guard_race_up',
+                '1m', 'DIFFERENTIAL')",
+        )
+        .execute(&mut *tx)
+        .await
+        {
+            Ok(_) => break tx,
+            Err(sqlx::Error::Database(e))
+                if e.code().as_deref() == Some("55P03")
+                    && e.message()
+                        .starts_with("lock timeout: upstream stream-table metadata") =>
+            {
+                tx.rollback()
+                    .await
+                    .expect("rollback failed dependent creation");
+                assert!(
+                    std::time::Instant::now() < create_deadline,
+                    "timed out acquiring upstream metadata for dependent creation"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            Err(e) => panic!("create downstream stream table inside transaction: {e:?}"),
+        }
+    };
     let creator_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
         .fetch_one(&mut *create_tx)
         .await
@@ -9842,6 +9865,57 @@ async fn test_scale2_multi_db_worker_pool_hot_tier_refreshes_within_sla() {
     hot_db
         .execute("ALTER SYSTEM RESET pg_trickle.tiered_scheduling")
         .await;
+}
+
+/// A nonempty delta containing only NULL partition keys is not an empty
+/// delta. Mixed keys and moves between default and explicit partitions must
+/// match existing target identities, not just their new partition keys.
+#[tokio::test]
+async fn test_nullable_partition_keys_and_moves_preserve_differential_rows() {
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+    db.execute("CREATE TABLE null_partition_src(id int PRIMARY KEY, bucket int, v int)")
+        .await;
+    db.execute("INSERT INTO null_partition_src VALUES (1, NULL, 10), (2, 1, 20)")
+        .await;
+    let query = "SELECT id, bucket, v FROM null_partition_src";
+    db.create_st_partitioned("null_range", query, "1h", "DIFFERENTIAL", "bucket")
+        .await;
+    db.create_st_partitioned("null_list", query, "1h", "DIFFERENTIAL", "LIST:bucket")
+        .await;
+    for mutation in [
+        "INSERT INTO null_partition_src VALUES (3, NULL, 30)",
+        "UPDATE null_partition_src SET v = 31 WHERE id = 3",
+        "UPDATE null_partition_src SET bucket = 2 WHERE id = 1",
+        "UPDATE null_partition_src SET bucket = NULL WHERE id = 2",
+        "UPDATE null_partition_src SET v = v + 1",
+        "DELETE FROM null_partition_src WHERE bucket IS NULL",
+    ] {
+        db.execute(mutation).await;
+        db.execute_seq(&[
+            "SET pg_trickle.refresh_strategy = 'differential'",
+            "SELECT pgtrickle.refresh_stream_table('null_range')",
+            "SELECT pgtrickle.refresh_stream_table('null_list')",
+        ])
+        .await;
+        for name in ["null_range", "null_list"] {
+            db.assert_st_matches_query(name, query).await;
+            let action: (String, bool) = sqlx::query_as(
+                "SELECT action, was_full_fallback FROM pgtrickle.pgt_refresh_history h \
+                 JOIN pgtrickle.pgt_stream_tables s USING(pgt_id) \
+                 WHERE s.pgt_name=$1 AND h.status='COMPLETED' ORDER BY refresh_id DESC LIMIT 1",
+            )
+            .bind(name)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                action,
+                ("DIFFERENTIAL".to_string(), false),
+                "{mutation}: {name}"
+            );
+        }
+    }
 }
 
 #[tokio::test]
