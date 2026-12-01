@@ -3,6 +3,7 @@
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -28,10 +29,11 @@ def plain_output(output: str) -> str:
 
 
 def run(target: str, log: Path) -> subprocess.CompletedProcess:
+    env = {**os.environ, "PGT_TEST_REPORT_EXCLUDE": "1"}
     result = subprocess.run(
         ["./scripts/run_dvm_integration_tests.sh", "pg18", target,
          "-E", f"test(={CASE})", "--retries", "0"],
-        cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600,
+        cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600,
     )
     log.write_text(result.stdout, encoding="utf-8")
     return result

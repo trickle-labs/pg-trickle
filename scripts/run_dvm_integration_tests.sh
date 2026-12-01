@@ -93,15 +93,32 @@ run_test_suite() {
     echo "═══════════════════════════════════════════════════"
 
     # Compile without running; capture the executable path.
-if command -v cargo-nextest >/dev/null 2>&1; then
+    if command -v cargo-nextest >/dev/null 2>&1; then
         echo "Running with cargo-nextest (with $(basename "$STUB_LIB"))"
         export "$PRELOAD_VAR"="$STUB_LIB"
+        if [[ -n "${PGT_TEST_REPORT_DIR:-}" && "${PGT_TEST_REPORT_EXCLUDE:-0}" != "1" ]]; then
+            python3 "$SCRIPT_DIR/ci_test_reports.py" exec-nextest \
+                --dir "$PGT_TEST_REPORT_DIR" \
+                --label "${PGT_TEST_REPORT_LABEL:-dvm-$test_name}" \
+                --target "$test_name" \
+                -- cargo nextest run --test "$test_name" --features "$FEATURES" "${@:2}"
+            return $?
+        fi
         cargo nextest run --test "$test_name" --features "$FEATURES" "${@:2}"
         return $?
     fi
 
     echo "Running $test_name with cargo (with $(basename "$STUB_LIB"))"
     export "$PRELOAD_VAR"="$STUB_LIB"
+    if [[ -n "${PGT_TEST_REPORT_DIR:-}" && "${PGT_TEST_REPORT_EXCLUDE:-0}" != "1" ]]; then
+        python3 "$SCRIPT_DIR/ci_test_reports.py" exec-cargo-test \
+            --dir "$PGT_TEST_REPORT_DIR" \
+            --label "${PGT_TEST_REPORT_LABEL:-dvm-$test_name}" \
+            --default-binary "pg_trickle::$test_name" \
+            --target "$test_name" \
+            -- cargo test --test "$test_name" --features "$FEATURES" -- --test-threads=1 "${@:2}"
+        return $?
+    fi
     cargo test --test "$test_name" --features "$FEATURES" -- --test-threads=1 "${@:2}"
 }
 

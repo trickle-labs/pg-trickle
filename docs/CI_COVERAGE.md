@@ -991,3 +991,113 @@ PostgreSQL identities matched; the hosted runner image revision and kernel
 differed. The validator rejected the run because both full jobs failed. Full
 logs, identity records, and validator inputs are retained under
 `target/ci1188-comparison/run-39772191763/`.
+
+---
+
+## PR Critical-Path Latency, Runner Queueing & Test Reporting Audit (`#1524`)
+
+This section records the baseline measurements, root causes, structural
+mitigations, immutable JUnit reporting design, isolated runner architecture,
+and shared SLO gap analysis implemented for issue `#1524`.
+
+### Measurement Methodology & Extended Telemetry
+
+`scripts/ci_run_metrics.py` was extended to evaluate pull requests across both
+[ci.yml](.github/workflows/ci.yml) and all companion PR workflows triggered on
+the same head SHA, separating time along three orthogonal dimensions:
+
+1. **Dependency eligibility & DAG critical path**: Parses `needs:` graphs from
+   `.github/workflows/*.yml` via `parse_workflow_dag()` (with start-before-finish
+   fallback inference when a run omits workflow definitions), computing each
+   job's `eligible_at` (max `completed_at` of upstream dependencies, or
+   `created_at` for root jobs), **orchestration release delay** (`max(0, job.created_at - eligible_at)`),
+   **runner queue wait** (`max(0, job.started_at - job.created_at)`), and
+   **execution duration** (`job.completed_at - job.started_at`).
+2. **Cohort accounting (`summarize_pr`, `summarize_cohort`)**: Includes both
+   green PRs and failed/cancelled PR attempts so failures and concurrency
+   cancellations cannot bias latency downward. Reports median, nearest-rank p90,
+   earliest actionable failure (`first_actionable_failure`), summed runner wait,
+   runner-minutes by label (`ubuntu-latest`, `ubuntu-24.04`, `ubuntu-24.04-arm`,
+   `windows-2022`), and failed/cancelled `wasted_runner_minutes`.
+3. **Sample limitation**: Baseline measurements below cover `n=14` recent PR
+   head commits sampled before these edits (7 sensitive, 4 ordinary runtime,
+   3 docs/non-runtime) under shared GitHub-hosted runner contention. Post-edit
+   hosted PR cohorts cannot be measured until this branch runs on GitHub
+   Actions; projected reductions and residual bottlenecks are called out
+   explicitly.
+
+### Baseline Measurements (Before `#1524` Changes)
+
+| Cohort | Samples (Green / Fail+Cancel) | CI Wall Median | CI Wall p90 | Full PR Wall Median | Full PR Wall p90 | Total Runner-Min Median / p90 | First Actionable Failure Median |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Ordinary runtime PRs | 4 (2 / 2) | 82.75m | 142.58m | 82.75m | 142.58m | 231.89m / 239.49m | 35.13m |
+| Sensitive runtime PRs | 7 (3 / 4) | 90.40m | 267.05m | 90.40m | 267.05m | 261.98m / 322.47m | 53.08m |
+| Docs / non-runtime PRs | 3 (3 / 0) | 21.83m | 32.70m | 25.80m | 33.10m | 25.45m / 28.58m | — |
+
+Per-head baseline observations (every run retains its full companion workflow set):
+
+- **Ordinary runtime (`6ed73af7`, `27a36d38`, `09246eaa`, `c0a81b5c`)**:
+  - `6ed73af7` (green): PR wall `78.83m`, total runner `236.00m` (`151.85m` CI + `84.15m` companion, 27 jobs, `sum_wait=307.27m`), CI critical path `orch=4.42m`, `wait=39.50m`, `exec=34.92m` ([CI 46577445185](https://github.com/trickle-labs/pg-trickle/actions/runs/46577445185)).
+  - `27a36d38` (green): PR wall `142.58m`, total runner `239.49m` (`158.05m` CI + `81.43m` companion, 27 jobs, `sum_wait=637.87m`), CI critical path `orch=16.93m`, `wait=107.78m`, `exec=17.87m` ([CI 46499314913](https://github.com/trickle-labs/pg-trickle/actions/runs/46499314913)).
+  - `09246eaa` (failed): PR wall `86.67m`, total runner `227.79m` (`148.50m` wasted), first failure at `69.17m` in `Sensitive E2E gate (2/2)` ([CI 46514106751](https://github.com/trickle-labs/pg-trickle/actions/runs/46514106751)).
+  - `c0a81b5c` (failed fast): PR wall `25.65m` (`CI 46569106649` failed in `19.85m` after `19.27m` queue wait and `0.57m` execution; companion `Fuzz smoke (A42-16)` gave the earliest failure at `1.08m`, while S1 ARM64 still ran `25.35m`).
+- **Sensitive runtime (`a892f47b`, `c4cd19d6`, `d1c50836`, `e4387d14`, `d41a1365`, `22adcbdf`, `2b3cb693`)**:
+  - `a892f47b` (green extreme queue burst): PR wall `267.05m` (`4h 27m`), `257.52m` total runner across 28 active jobs, `sum_wait=1,469.50m`, CI critical path `orch=61.63m`, `wait=175.82m`, `exec=29.60m` ([CI 46307973210](https://github.com/trickle-labs/pg-trickle/actions/runs/46307973210)). Notice that **execution accounted for only `29.60m` (11.1%) of the `267.05m` wall clock**.
+  - `c4cd19d6` (green): PR wall `90.40m`, `261.98m` runner across 29 jobs, CI critical path `orch=0.03m`, `wait=67.87m`, `exec=22.50m` ([CI 46333865054](https://github.com/trickle-labs/pg-trickle/actions/runs/46333865054)).
+  - `d1c50836`, `e4387d14`, `d41a1365`, `22adcbdf`, `2b3cb693`: CI wall `40.65m` to `162.03m`; across all 4 failed runs (`d1c50836`, `d41a1365`, `22adcbdf`, `2b3cb693`), `S1 exact-image qualification` failed at `48.38m`–`56.70m` (median `53.08m`), contributing `410.30m` total failed/wasted runner-minutes across the 7-run cohort.
+- **Docs / non-runtime (`cc98312a`, `e8349822`, `e4fe205d`)**:
+  - Even when runtime CI suites were skipped (`CI` ran only 3 jobs for `2.95m`–`3.83m` runner-minutes), PRs took `10.77m` ([CI 45825816587](https://github.com/trickle-labs/pg-trickle/actions/runs/45825816587)), `25.80m` ([CI 46513678254](https://github.com/trickle-labs/pg-trickle/actions/runs/46513678254)), and `33.10m` ([CI 45829199435](https://github.com/trickle-labs/pg-trickle/actions/runs/45829199435)) because (a) shared `ubuntu-latest` queues delayed the 3 tiny CI jobs by `5.95m`–`30.55m` and (b) companion `pgvector compatibility` (`pgvector-conformance.yml`, ~19m–25m runner-minutes across 2 jobs) runs on every `pull_request` regardless of paths changed.
+
+### Root Causes of Queue Contention & Waste
+
+1. **Runner queue saturation is 64%–89% of PR wall time**: Even without changing test count, a single sensitive PR spans `28`–`31` active runner jobs across `CI` and up to 9 companion workflows simultaneously (`ubuntu-latest`, `ubuntu-24.04-arm`, `windows-2022`, `ubuntu-24.04`). When multiple PRs, `push`, or scheduled workflows overlap, GitHub-hosted concurrency limits serialize job dispatch (for example, `a892f47b` accumulated `1,469.50m` summed queue wait across 28 jobs, including `61.63m` orchestration release delay before `release-qualification-contract` even queued).
+2. **Small standalone jobs amplify queue boundaries**: Three tiny CI jobs consumed minimal execution time while paying full queue wait, checkout, and setup overhead:
+   - `Upgrade completeness`: `1.13m`–`1.48m` execution vs `7.50m`–`67.62m` queue wait.
+   - `OpenTelemetry Collector contract`: `0.20m`–`0.32m` execution vs `2.65m`–`34.30m` queue wait.
+   - `Published v0.108.3 SUM/AVG upgrade`: `0.63m`–`0.68m` execution vs `5.33m`–`51.22m` queue wait.
+3. **Missing PR cancellation on companion workflows**: Across the most recent 400 workflow runs sampled before this change, `CI` cancelled `18/37` superseded PR runs and `S1 exact-image qualification` cancelled `13/36`, whereas `pgvector compatibility` (`0/36` cancelled), `Live RAG fixture` (`0/13` cancelled), and `Security audit` lacked `concurrency:` groups with `cancel-in-progress: true`, running every superseded push to completion.
+4. **Cold / re-compiled builds outside cached paths**: `Package light E2E extension` took `4m04s`–`4m52s` per PR just in packaging after setup, and `S1` ARM64 qualification consistently took `46.6m`–`51.4m`.
+
+### Structural Consolidations & Queue Reductions Implemented
+
+- **Added missing PR `concurrency:` auto-cancellation** (`cancel-in-progress: ${{ github.event_name == 'pull_request' }}` or PR ref group) to [pgvector-conformance.yml](.github/workflows/pgvector-conformance.yml), [live-rag-fixture.yml](.github/workflows/live-rag-fixture.yml), and [security.yml](.github/workflows/security.yml) so force-pushes and rapid stacked commits cancel stale companion runs alongside `CI` and `S1`.
+- **Consolidated 3 small standalone CI jobs without altering test or proof invariants**:
+  - `upgrade-check` and `otel-collector-contract` now run as dedicated pre-Verus steps inside `release-qualification-contract` in [ci.yml](.github/workflows/ci.yml) (placed strictly before `Pull pinned Verus image`, preserving every `scripts/check_lsn_verification.py` invariant).
+  - `legacy-aggregate-upgrade` now runs inside `release-evidence-runtime` right after downloading `light-e2e-package`, reusing the exact checked-out runner, Docker daemon, and downloaded extension package instead of queuing a separate runner and Docker pull.
+  - Updated `pr-correctness` `needs:` (`12` required upstream jobs across the 30-job CI workflow) and [scripts/check_ci_results.py](scripts/check_ci_results.py), preserving the single aggregate merge verdict `PR correctness` and zero-weakening gate semantics.
+
+### JUnit Overwrite Root Cause & Immutable Per-Invocation Test Reporting
+
+**Audit findings**:
+
+1. **Silent overwrite inside `cargo nextest`**: [`.config/nextest.toml`](.config/nextest.toml) configures `[profile.ci] junit = { path = "junit.xml" }`, so every `cargo nextest run` invocation overwrites `target/nextest/ci/junit.xml`. Multi-invocation jobs therefore lost all earlier phases when `dorny/test-reporter` uploaded `target/nextest/ci/junit.xml`:
+   - In [CI 46333865054](https://github.com/trickle-labs/pg-trickle/actions/runs/46333865054), `Integration tests` executed 12 nextest/cargo invocations (`132+36+8+8+5+2+3+2+7+9+9+2 = 223` test executions), yet the uploaded JUnit file contained only `2` tests from the final `e2e_cdc_wait_tests` invocation.
+   - In the same run, `Sensitive E2E gate (2/2)` ran 10 invocations (`674+9+12+10+34+4+28+5+34+8 = 818` test executions), yet JUnit reported only the final `8` tests (`100%` of earlier tests silently dropped).
+   - `Sensitive E2E gate (1/2)` ended with a 2-attempt repetition script (`e2e_failure_recovery_tests`), overwriting attempt 1 and ending with `13` tests.
+2. **Silent zero-report on `cargo test` jobs**: `Unit tests (PR gate)` ran `cargo test --lib` (`2,741` tests) plus `ci_pr_suite.py --pure` (`19` tests), producing no JUnit XML at all (`action-junit-report` reported `No test results found!`).
+
+**Immutable reporting solution (`scripts/ci_test_reports.py`)**:
+
+- `init --dir ... --job ... --nextest-junit target/nextest/ci/junit.xml --clean` clears any stale cached `junit.xml` and binds `manifest.json` to `(commit_sha, run_id, run_attempt, job_name)`.
+- `exec-nextest` deletes any prior shared `junit.xml`, executes the command, computes SHA-256 of the produced XML, parses `<flakyFailure>` / `<flakyError>` / `<rerunFailure>` / `<rerunError>` retry elements, and atomically archives both `<seq>-<label>-<uid>.junit.xml` and `.meta.json` using exclusive creation (`open(..., "xb")` / `O_CREAT | O_EXCL`), then unlinks the shared `junit.xml` path.
+- `exec-cargo-test` captures `cargo test` output (handling multi-line `--nocapture` results and ` - should panic` test suffixes), converts cases into JUnit XML, and cross-checks parsed `(passed, failed, skipped)` counts against `cargo test`'s `test result:` summary lines (failing closed on mismatch). Note: intentionally negative mutant checks (`scripts/check_join_sql_control.py`) set `PGT_TEST_REPORT_EXCLUDE=1` so injected mutant failures stay in `join-sql-control.json` without poisoning job JUnit totals.
+- `aggregate` validates every invocation record and archive against the manifest (failing closed on missing files, SHA-256 mismatch, stale commit/`run_id`/`run_attempt`, orphan XMLs, zero-test invocations unless opted in, non-zero exit without failure evidence, duplicate invocation IDs/sequences/cases, or missing required labels/targets/cases) and emits both an aggregated JUnit XML (`[seq:label] <testsuite>` prefixes preserving all invocations and retry attempts separately) and a machine-readable `aggregated-summary.json`.
+- Wired across [run_unit_tests.sh](scripts/run_unit_tests.sh), [run_dvm_integration_tests.sh](scripts/run_dvm_integration_tests.sh), [run_e2e_tests.sh](scripts/run_e2e_tests.sh), [run_light_e2e_tests.sh](scripts/run_light_e2e_tests.sh), [run_failure_recovery_repetition.sh](scripts/run_failure_recovery_repetition.sh), [run_sqlancer.sh](scripts/run_sqlancer.sh), [ci_pr_suite.py](scripts/ci_pr_suite.py), [ci.yml](.github/workflows/ci.yml), and [sqlancer.yml](.github/workflows/sqlancer.yml). Verified by unit/negative-control tests in [test_ci_test_reports.py](scripts/test_ci_test_reports.py) and live local aggregation of `run_unit_tests.sh pg18` (`2,741` tests) + `ci_pr_suite.py --pure` (`19` tests).
+
+### Isolated Self-Hosted / Higher-Capacity Runner Proposal
+
+Because `64%`–`89%` of baseline PR wall time sits in GitHub-hosted shared runner queues and ARM64 S1 qualification (`46m`–`51m` single-job runtime), hitting the shared PR SLO targets requires dedicated capacity without widening trust boundaries for untrusted `pull_request` code:
+
+1. **Ephemeral per-job isolation (required for fork/untrusted PRs)**: Run actions-runner-controller (ARC) or Firecracker/microVM runners on dedicated cloud nodes where each job receives a freshly booted VM/container that is destroyed unconditionally at job completion.
+2. **Credential & network segmentation**: Separate runner pools and OS networks for `pull_request` jobs vs. release/deploy/signing workflows (`push` / tags / environments); mount zero persistent cloud credentials, signing keys, SSH keys, or internal control-plane endpoints on PR runners.
+3. **Cache & container-layer hygiene**: Never share writable Cargo `target/` directories or host Docker sockets across unreviewed PRs and trusted `main` builds; hydrate PR runners from **read-only**, digest-pinned base toolchains and release-candidate/Docker layer mirrors (`ghcr.io` immutable digests) built only from `main`. Keep per-PR intermediate packages (like `light-e2e-package`) bound by exact git SHA via GitHub Artifacts or short-lived content-addressed storage.
+4. **Tiered runner sizing**: Route heavy parallel Rust + Testcontainers/Docker shards (`e2e-tests`, `e2e-sensitive-gate`, `s1-qualification`) onto 8–16 vCPU ephemeral nodes (cut compile + container startup overhead without adding shard count) while keeping fast contract/lint jobs (`ubuntu-latest` / small 2–4 vCPU runners) in a non-contended pool so first actionable feedback stays under 5 minutes.
+
+### Shared SLO Evaluation & Residual Bottlenecks
+
+| Shared PR SLO Target | Baseline Observed | After `#1524` Status & Residual Bottleneck |
+| --- | --- | --- |
+| First actionable feedback `<= 5 min` | `53.08m` sensitive med; `35.13m` ordinary med (`1.08m` fast fuzz failure on `c0a81b5c`) | **Partially mitigated locally, hosted residual remains**: Fast contract/lint jobs no longer share queue entries with the 3 removed small jobs, and superseded companion runs cancel automatically, but `pull_request` queue contention on shared hosted runners (baseline `5.95m`–`72.35m` root wait) still threatens `<= 5m` without dedicated/ephemeral runners. |
+| Ordinary PRs `<= 20 min` med / `<= 30 min` p90 | `82.75m` med / `142.58m` p90 (`CI` + PR wall) | **Residual bottleneck remains on hosted runners**: Even with zero queue wait, baseline critical-path execution is `17.87m`–`39.40m` (`Package light E2E` ~5m + `E2E` shards `12m`–`37m`), and companion `S1` qualification executes `46.6m`–`51.4m` (`#1525` policy trigger scope). Hosted runner queue spikes add `40m`–`175m`. |
+| Sensitive PRs `<= 45 min` p90 | `90.40m` med / `267.05m` p90 | **Residual bottleneck remains**: Eliminating 3 standalone queue boundaries saves their extra runner slots and ~20–67m queued side-branch wait, and auto-cancelling stale companion runs frees capacity during bursts, but hosted queue spikes (`147m`–`175m` wait), `Checked LSN runtime` (`17.5m`–`24.1m`), `Sensitive E2E` shards (`23.7m`–`37.2m`), and ARM64 `S1` (`~48m`) still exceed `45m` until paired with fixture reuse (`#1527`), policy scoping (`#1525`), and isolated high-capacity runners. |
+| Docs-only / non-runtime `<= 3 min` | `21.83m` CI med (`25.80m` PR med / `33.10m` PR p90) | **Explicit `#1525` residual blocker**: `pgvector compatibility` (`pgvector-conformance.yml`, `19.3m`–`24.9m` runner time, `12.8m`–`13.1m` execution + wait) triggers unconditionally on every `pull_request` (intentionally untouched here per `#1525` trigger-policy boundary), and hosted `ubuntu-latest` queues delayed 2-minute docs CI runs by `5.95m`–`30.55m`. |
