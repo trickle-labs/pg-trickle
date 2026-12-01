@@ -4526,6 +4526,12 @@ async fn test_retention_rejects_inexact_floating_sum() {
 
     #[cfg(not(feature = "light-e2e"))]
     {
+        db.execute(
+            "DO $$ BEGIN \
+               EXECUTE format('ALTER DATABASE %I RESET pg_trickle.enabled', current_database()); \
+             END $$",
+        )
+        .await;
         db.execute("ALTER SYSTEM SET pg_trickle.scheduler_interval_ms = 100")
             .await;
         db.execute("ALTER SYSTEM SET pg_trickle.min_schedule_seconds = 1")
@@ -4549,6 +4555,7 @@ async fn test_retention_rejects_inexact_floating_sum() {
         db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
             .await;
         db.execute("SELECT pg_reload_conf()").await;
+        e2e::disable_scheduler(&db).await;
         let after_scheduler: Vec<(String, f64, i64)> =
             sqlx::query_as("SELECT d::text,total,n FROM float_legacy ORDER BY d")
                 .fetch_all(&db.pool)
@@ -4666,6 +4673,12 @@ async fn test_retention_rejects_nondeterministic_group_collations() {
 
     #[cfg(not(feature = "light-e2e"))]
     {
+        db.execute(
+            "DO $$ BEGIN \
+               EXECUTE format('ALTER DATABASE %I RESET pg_trickle.enabled', current_database()); \
+             END $$",
+        )
+        .await;
         db.execute("ALTER SYSTEM SET pg_trickle.scheduler_interval_ms = 100")
             .await;
         db.execute("ALTER SYSTEM SET pg_trickle.min_schedule_seconds = 1")
