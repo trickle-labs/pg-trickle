@@ -517,3 +517,213 @@ async fn test_fuse_global_ceiling_guc() {
     let blown = wait_for_fuse_blown(&db, "st_fuse_global", Duration::from_secs(30)).await;
     assert!(blown, "fuse should blow from global ceiling");
 }
+
+#[tokio::test]
+async fn test_fuse_ignores_history_retained_for_slow_sibling() {
+    let db = E2eDb::new_on_postgres_db().await.with_extension().await;
+    setup_fast_scheduler(&db).await;
+    db.execute("CREATE TABLE fuse1486_src(id int PRIMARY KEY, v int)")
+        .await;
+    db.execute("INSERT INTO fuse1486_src VALUES (1,1)").await;
+    let query = "SELECT id,v FROM fuse1486_src";
+    db.create_st("fuse1486_fast", query, "1h", "DIFFERENTIAL")
+        .await;
+    db.create_st("fuse1486_slow", query, "1h", "DIFFERENTIAL")
+        .await;
+    db.execute("SELECT pgtrickle.pause_scheduler(ARRAY['public.fuse1486_slow'])")
+        .await;
+    db.execute("INSERT INTO fuse1486_src SELECT n,n FROM generate_series(2,100) n")
+        .await;
+    db.refresh_st_until_converged("fuse1486_fast").await;
+    db.assert_st_matches_query("fuse1486_fast", query).await;
+    assert_eq!(db.count("fuse1486_slow").await, 1);
+    let buffer = db
+        .change_buffer_table(i64::from(db.table_oid("fuse1486_src").await))
+        .await;
+    assert!(
+        db.query_scalar::<i64>(&format!(
+            "SELECT count(*) FROM {buffer} WHERE action IN ('I','D')"
+        ))
+        .await
+            > 10
+    );
+    db.execute("SELECT pgtrickle.alter_stream_table('fuse1486_fast', schedule => '1s', fuse => 'on', fuse_ceiling => 10)").await;
+    db.execute("INSERT INTO fuse1486_src VALUES (101,101)")
+        .await;
+    assert!(
+        db.wait_for_condition(
+            "fast consumer refreshes despite sibling backlog",
+            "SELECT EXISTS (SELECT 1 FROM fuse1486_fast WHERE id=101)",
+            Duration::from_secs(60),
+            Duration::from_millis(100),
+        )
+        .await
+    );
+    assert_eq!(
+        db.query_scalar::<String>(
+            "SELECT fuse_state FROM pgtrickle.pgt_stream_tables WHERE pgt_name='fuse1486_fast'",
+        )
+        .await,
+        "armed"
+    );
+    db.assert_st_matches_query("fuse1486_fast", query).await;
+}
+
+#[tokio::test]
+async fn test_fuse_sensitivity_requires_more_than_one_observation() {
+    let db = E2eDb::new_on_postgres_db().await.with_extension().await;
+    setup_fast_scheduler(&db).await;
+    db.execute("CREATE TABLE streak1486_src(id int PRIMARY KEY)")
+        .await;
+    db.execute("INSERT INTO streak1486_src VALUES (1)").await;
+    db.create_st(
+        "streak1486_st",
+        "SELECT id FROM streak1486_src",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.execute("SELECT pgtrickle.alter_stream_table('streak1486_st', schedule => '1s', fuse => 'on', fuse_ceiling => 10, fuse_sensitivity => 100)").await;
+    db.execute("INSERT INTO streak1486_src SELECT n FROM generate_series(2,100) n")
+        .await;
+    assert!(
+        db.wait_for_condition(
+            "first over-ceiling batch remains armed and is applied",
+            "SELECT EXISTS (SELECT 1 FROM streak1486_st WHERE id=100)",
+            Duration::from_secs(60),
+            Duration::from_millis(100),
+        )
+        .await
+    );
+    assert_eq!(
+        db.query_scalar::<String>(
+            "SELECT fuse_state FROM pgtrickle.pgt_stream_tables WHERE pgt_name='streak1486_st'",
+        )
+        .await,
+        "armed"
+    );
+    db.execute("SELECT pgtrickle.alter_stream_table('streak1486_st', fuse_sensitivity => 1)")
+        .await;
+    db.execute("INSERT INTO streak1486_src SELECT n FROM generate_series(101,200) n")
+        .await;
+    assert!(wait_for_fuse_blown(&db, "streak1486_st", Duration::from_secs(60)).await);
+}
+
+/// Exercise actual scheduler observations, including a below-ceiling reset,
+/// and verify that the catalog streak survives a full PostgreSQL restart.
+#[cfg(not(feature = "light-e2e"))]
+#[tokio::test]
+async fn test_fuse_exact_streak_survives_postgres_restart() {
+    let mut db = E2eDb::new_dedicated().await.with_extension().await;
+    setup_fast_scheduler(&db).await;
+    db.alter_system_set_and_wait("pg_trickle.load_shed_threshold", "0", "0")
+        .await;
+
+    db.execute("CREATE TABLE fuse_restart_src(id int PRIMARY KEY)")
+        .await;
+    db.execute("INSERT INTO fuse_restart_src VALUES (1)").await;
+    let query = "SELECT id FROM fuse_restart_src";
+    db.create_st("fuse_restart_st", query, "1h", "DIFFERENTIAL")
+        .await;
+    db.assert_st_matches_query("fuse_restart_st", query).await;
+    db.execute("SELECT pgtrickle.pause_scheduler(ARRAY['public.fuse_restart_st'])")
+        .await;
+    db.execute("SELECT pgtrickle.alter_stream_table('fuse_restart_st', schedule => '20s', fuse => 'on', fuse_ceiling => 10, fuse_sensitivity => 3)").await;
+
+    async fn assert_streak(db: &E2eDb, expected: i32) {
+        let observation: (String, i32) = sqlx::query_as(
+            "SELECT fuse_state, fuse_over_ceiling_cycles
+             FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'fuse_restart_st'",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(observation, ("armed".into(), expected));
+    }
+
+    // Each batch is queued with the node paused. Wait for the actual scheduled
+    // refresh to commit, then drain/pause the node before checking the streak.
+    // The schedule leaves time to pause before a subsequent empty observation.
+    async fn observe_batch(db: &E2eDb, first: i32, last: i32, expected: i32) {
+        db.execute(&format!(
+            "INSERT INTO fuse_restart_src SELECT n FROM generate_series({first},{last}) n"
+        ))
+        .await;
+        db.execute("SELECT pgtrickle.resume_scheduler(ARRAY['public.fuse_restart_st'])")
+            .await;
+        assert!(
+            db.wait_for_condition(
+                "scheduled fuse batch applied",
+                &format!("SELECT EXISTS (SELECT 1 FROM fuse_restart_st WHERE id={last})"),
+                Duration::from_secs(90),
+                Duration::from_millis(100),
+            )
+            .await
+        );
+        db.execute("SELECT pgtrickle.pause_scheduler(ARRAY['public.fuse_restart_st'])")
+            .await;
+        assert_streak(db, expected).await;
+        db.assert_st_matches_query("fuse_restart_st", "SELECT id FROM fuse_restart_src")
+            .await;
+    }
+
+    assert_streak(&db, 0).await;
+    observe_batch(&db, 2, 21, 1).await;
+    // A successful below-ceiling observation breaks the consecutive streak.
+    observe_batch(&db, 22, 22, 0).await;
+    observe_batch(&db, 23, 42, 1).await;
+    observe_batch(&db, 43, 62, 2).await;
+
+    // Disable scheduling durably before restarting so an empty tick cannot
+    // reset the streak before it is inspected on the new postmaster.
+    db.alter_system_set_and_wait("pg_trickle.enabled", "off", "off")
+        .await;
+    let started_before: String = db
+        .query_scalar("SELECT pg_postmaster_start_time()::text")
+        .await;
+    db.pool.close().await;
+    let output = tokio::process::Command::new("docker")
+        .args(["restart", db.container_id()])
+        .output()
+        .await
+        .expect("restart dedicated PostgreSQL container");
+    assert!(
+        output.status.success(),
+        "docker restart failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    db.pool = db.reconnect_after_restart().await;
+    let started_after: String = db
+        .query_scalar("SELECT pg_postmaster_start_time()::text")
+        .await;
+    assert_ne!(started_before, started_after);
+    assert_streak(&db, 2).await;
+    db.assert_st_matches_query("fuse_restart_st", query).await;
+
+    // Queue the third consecutive breach before enabling the new scheduler.
+    db.execute("INSERT INTO fuse_restart_src SELECT n FROM generate_series(63,82) n")
+        .await;
+    db.alter_system_set_and_wait("pg_trickle.enabled", "on", "on")
+        .await;
+    assert!(db.wait_for_scheduler(Duration::from_secs(90)).await);
+    assert!(wait_for_fuse_blown(&db, "fuse_restart_st", Duration::from_secs(90)).await);
+
+    let blown: (String, String, i32, String) = sqlx::query_as(
+        "SELECT fuse_state, status, fuse_over_ceiling_cycles, blow_reason
+         FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'fuse_restart_st'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (blown.0.as_str(), blown.1.as_str(), blown.2),
+        ("blown", "SUSPENDED", 3)
+    );
+    assert!(
+        blown.3.contains("3 consecutive observations"),
+        "{}",
+        blown.3
+    );
+    assert_eq!(db.count("fuse_restart_st").await, 62);
+    assert_eq!(db.count("fuse_restart_src").await, 82);
+}
