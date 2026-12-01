@@ -50,19 +50,26 @@ jobs:
           python3 benchmarks/s1/test_compare_paired.py
   qualify:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    # #1486 integration needs both the frozen control and three current-main
+    # pairs. Schedule both automatically; one failing job must not cancel the other.
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: ${{ fromJSON(github.event_name == 'pull_request' && ((github.event.pull_request.number == 1504 || github.event.pull_request.number == 1509) && '["merge","paired"]' || '["merge"]') || format('["{0}"]', inputs.qualification_mode || 'release')) }}
+    name: ${{ matrix.mode == 'paired' && 'S1 paired current-main qualification' || 'qualify' }}
     runs-on: ubuntu-24.04-arm
     env:
       DOCKER_DEFAULT_PLATFORM: linux/arm64
-      S1_QUALIFICATION_MODE: ${{ github.event_name == 'pull_request' && 'merge' || inputs.qualification_mode || 'release' }}
+      S1_QUALIFICATION_MODE: ${{ matrix.mode }}
     # Three predetermined pairs can each consume two 45-minute supervisors.
-    timeout-minutes: ${{ inputs.qualification_mode == 'paired' && 330 || 130 }}
+    timeout-minutes: ${{ matrix.mode == 'paired' && 330 || 130 }}
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.qualification_mode == 'paired' && 'refs/heads/main' || '1c0345791979907e2c1418b0008ea15d58311cb9' }}
+          ref: ${{ matrix.mode == 'paired' && (github.event.pull_request.base.sha || 'refs/heads/main') || '1c0345791979907e2c1418b0008ea15d58311cb9' }}
           path: _s1/control
       - uses: actions/checkout@v7
         with:
@@ -303,7 +310,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: s1-arm64-exact-image-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          name: s1-arm64-exact-image-evidence-${{ github.run_id }}-${{ github.run_attempt }}${{ matrix.mode == 'paired' && '-paired' || '' }}
           retention-days: 90
           path: |
             _s1/evidence/

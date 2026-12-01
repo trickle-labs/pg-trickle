@@ -23,9 +23,11 @@ frozen workload. Run main/candidate, candidate/main, main/candidate in order,
 retain all six attempts and all evidence. Each candidate run must meet the
 35/minute merge floor and every non-rate gate; the candidate median rate must
 be at least 90% of the main median. This comparison supplements, not replaces,
-the normal pinned-control qualification. Use the S1 workflow's manual
-`paired` mode on the candidate branch and verify the retained candidate and
-main SHAs before merging. No cherry-picking or retrying until a favorable
+the normal pinned-control qualification. PRs #1504 and #1509 automatically
+run both jobs; the paired job pins main to the PR event's base SHA and retains
+its results in a separately named artifact. Manual `paired` mode remains
+available. Verify the retained candidate and main SHAs before merging.
+No cherry-picking or retrying until a favorable
 result appears. Remove the temporary floor after the performance investigation
 and explicit owner review; do not reduce it further without approval.
 
