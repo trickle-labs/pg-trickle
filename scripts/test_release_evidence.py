@@ -118,6 +118,33 @@ class ReleaseEvidenceTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "sha256sum path mismatch"):
                 release_install_attestation.installed_files("pgt-test-c", files)
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux stat and sha256sum")
+    def test_installed_files_executes_real_stat_format(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            files = []
+            for name, data in [("payload with space", b"candidate"), ("empty", b"")]:
+                path = root / name
+                path.write_bytes(data)
+                files.append(
+                    {
+                        "path": path.as_posix().lstrip("/"),
+                        "bytes": len(data),
+                        "sha256": hashlib.sha256(data).hexdigest(),
+                    }
+                )
+
+            def local_exec(_container: str, *args: str) -> str:
+                return subprocess.check_output(args, text=True).strip()
+
+            with patch.object(release_install_attestation, "docker_exec", side_effect=local_exec) as mock_exec:
+                self.assertEqual(release_install_attestation.installed_files("local", files), files)
+                self.assertEqual(mock_exec.call_count, 1)
+                (root / "payload with space").unlink()
+                (root / "payload with space").symlink_to(root / "empty")
+                with self.assertRaisesRegex(RuntimeError, "not a regular file"):
+                    release_install_attestation.installed_files("local", files)
+
     def test_machine_case_parser_preserves_full_test_identity(self) -> None:
         case = "e2e_sensitivity_baseline_tests::test_oracle_detects_schema_mismatch"
         self.assertEqual(

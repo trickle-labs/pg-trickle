@@ -123,7 +123,7 @@ def installed_files(container: str, files: list[dict[str, int | str]]) -> list[d
             "sh",
             "-eu",
             "-c",
-            f'stat -c "%s\\t%F\\t%n" -- "$@"\nprintf -- "%s\\n" "{_BATCH_MARKER}"\nsha256sum -- "$@"',
+            f'stat -c "%s\t%F\t%n" -- "$@"\nprintf -- "%s\\n" "{_BATCH_MARKER}"\nsha256sum -- "$@"',
             "release-attest",
             *paths,
         )
