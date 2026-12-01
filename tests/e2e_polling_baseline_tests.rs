@@ -74,12 +74,14 @@ async fn test_polling_full_baseline_does_not_replay_materialized_changes() {
         2,
         "A's FULL baseline already included the second source row"
     );
-    let actual_differential: bool = db
+    // A already materialized this polling change in its FULL baseline.
+    // The empty standalone cut must not replay it or fall back to FULL.
+    let empty_cut: bool = db
         .query_scalar(&format!(
-            "SELECT EXISTS (SELECT 1 FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) WHERE st.pgt_name = 'poll_baseline_a' AND h.refresh_id > {prior_refresh} AND h.action = 'DIFFERENTIAL' AND h.status = 'COMPLETED' AND NOT h.was_full_fallback)"
+            "SELECT EXISTS (SELECT 1 FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) WHERE st.pgt_name = 'poll_baseline_a' AND h.refresh_id > {prior_refresh} AND h.action = 'NO_DATA' AND h.status = 'COMPLETED' AND h.initiated_by = 'MANUAL' AND NOT h.was_full_fallback AND h.delta_row_count = 0 AND h.rows_inserted = 0 AND h.rows_deleted = 0)"
         ))
         .await;
-    assert!(actual_differential, "A must use the differential path");
+    assert!(empty_cut, "A must complete an empty cut without replay");
 
     db.try_execute_with_config(
         &[
@@ -96,6 +98,9 @@ async fn test_polling_full_baseline_does_not_replay_materialized_changes() {
         2
     );
 
+    let prior_refresh: i64 = db
+        .query_scalar("SELECT coalesce(max(refresh_id), 0) FROM pgtrickle.pgt_refresh_history")
+        .await;
     db.try_execute_with_config(
         &[
             "SET pg_trickle.refresh_strategy='differential'",
@@ -105,6 +110,15 @@ async fn test_polling_full_baseline_does_not_replay_materialized_changes() {
     )
     .await
     .expect("sibling refresh should succeed as differential");
+    let actual_differential: bool = db
+        .query_scalar(&format!(
+            "SELECT EXISTS (SELECT 1 FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) WHERE st.pgt_name = 'poll_baseline_b' AND h.refresh_id > {prior_refresh} AND h.action = 'DIFFERENTIAL' AND h.status = 'COMPLETED' AND NOT h.was_full_fallback)"
+        ))
+        .await;
+    assert!(
+        actual_differential,
+        "B must consume its pending change differentially"
+    );
     assert_eq!(
         db.query_scalar::<i64>("SELECT n FROM poll_baseline_b")
             .await,
@@ -214,6 +228,9 @@ async fn test_polling_full_baseline_does_not_replay_materialized_changes() {
         4
     );
     for name in ["poll_baseline_a", "poll_baseline_b"] {
+        let prior_refresh: i64 = db
+            .query_scalar("SELECT coalesce(max(refresh_id), 0) FROM pgtrickle.pgt_refresh_history")
+            .await;
         db.try_execute_with_config(
             &[
                 "SET pg_trickle.refresh_strategy='differential'",
@@ -223,6 +240,15 @@ async fn test_polling_full_baseline_does_not_replay_materialized_changes() {
         )
         .await
         .expect("scheduler baseline must preserve sibling polling changes");
+        let actual_differential: bool = db
+            .query_scalar(&format!(
+                "SELECT EXISTS (SELECT 1 FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) WHERE st.pgt_name = '{name}' AND h.refresh_id > {prior_refresh} AND h.action = 'DIFFERENTIAL' AND h.status = 'COMPLETED' AND NOT h.was_full_fallback)"
+            ))
+            .await;
+        assert!(
+            actual_differential,
+            "{name} must consume the new polling change differentially"
+        );
         assert_eq!(
             db.query_scalar::<i64>(&format!("SELECT n FROM {name}"))
                 .await,
