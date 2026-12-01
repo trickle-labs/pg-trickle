@@ -5108,7 +5108,7 @@ async fn test_ann_worker_limits_concurrent_requests_per_database() {
 
 #[tokio::test]
 async fn test_ann_threshold_requests_deduplicate_and_reject_stale_estimates() {
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
     setup_pgvector(&db).await;
     db.execute("CREATE TABLE ann_threshold_source (id int PRIMARY KEY, embedding vector(3))")
         .await;

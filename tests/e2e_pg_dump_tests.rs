@@ -116,9 +116,7 @@ async fn test_pg_dump_restore_recreates_oid_shifted_dag() {
 
     // A logical restore must run with the scheduler stopped. Otherwise the
     // restored catalog can be initialized before pg_restore loads its data.
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = 'off'")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    e2e::disable_scheduler(&db).await;
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
 
     let pgt_id: i64 = db

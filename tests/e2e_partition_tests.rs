@@ -4198,12 +4198,10 @@ async fn test_retention_prepare_drains_writer_before_choosing_cdc_cut() {
 
 #[tokio::test]
 async fn test_retention_downstream_capture_preserves_null_groups() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
+    let mut db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+    db.alter_db_set_and_reconnect("pg_trickle.refresh_strategy", "'differential'")
         .await;
-    db.execute("ALTER SYSTEM SET pg_trickle.refresh_strategy = 'differential'")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
     db.execute("CREATE TABLE null_retention_src (id INT NOT NULL, d DATE NOT NULL, account INT, amount INT, PRIMARY KEY(id,d)) PARTITION BY RANGE(d)").await;
     db.execute("CREATE TABLE null_retention_old PARTITION OF null_retention_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
     db.execute("CREATE TABLE null_retention_live PARTITION OF null_retention_src FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')").await;
@@ -4306,12 +4304,10 @@ async fn test_retention_downstream_capture_preserves_null_groups() {
 
 #[tokio::test]
 async fn test_retention_preserves_nonfinite_numeric_aggregates() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
+    let mut db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+    db.alter_db_set_and_reconnect("pg_trickle.refresh_strategy", "'differential'")
         .await;
-    db.execute("ALTER SYSTEM SET pg_trickle.refresh_strategy = 'differential'")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
     db.execute("CREATE TABLE special_retention_src (id INT NOT NULL, d DATE NOT NULL, account INT NOT NULL, amount NUMERIC NOT NULL, PRIMARY KEY (id,d)) PARTITION BY RANGE (d)").await;
     db.execute("CREATE TABLE special_retention_old PARTITION OF special_retention_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
     db.execute("CREATE TABLE special_retention_live PARTITION OF special_retention_src FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')").await;
@@ -4450,9 +4446,7 @@ async fn test_retention_preserves_nonfinite_numeric_aggregates() {
 #[tokio::test]
 async fn test_retention_rejects_inexact_floating_sum() {
     let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE retention_float_src (id INT NOT NULL, d DATE NOT NULL, val DOUBLE PRECISION, PRIMARY KEY(id,d)) PARTITION BY RANGE(d)").await;
     db.execute("CREATE TABLE retention_float_old PARTITION OF retention_float_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
     db.execute("CREATE TABLE retention_float_live PARTITION OF retention_float_src FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')").await;
@@ -4584,9 +4578,7 @@ async fn test_retention_rejects_inexact_floating_sum() {
 #[tokio::test]
 async fn test_retention_rejects_nondeterministic_group_collations() {
     let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE COLLATION retention_case_insensitive (provider = icu, locale = 'und-u-ks-level2', deterministic = false)").await;
     db.execute("CREATE TABLE collation_retention_src (id INT NOT NULL, d DATE NOT NULL, account TEXT COLLATE retention_case_insensitive NOT NULL, amount INT NOT NULL, PRIMARY KEY(id,d)) PARTITION BY RANGE(d)").await;
     db.execute("CREATE TABLE collation_retention_old PARTITION OF collation_retention_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
@@ -4724,12 +4716,10 @@ async fn test_retention_rejects_array_group_identity() {
 
 #[tokio::test]
 async fn test_retention_reordered_aliased_group_keys() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
+    let mut db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+    db.alter_db_set_and_reconnect("pg_trickle.refresh_strategy", "'differential'")
         .await;
-    db.execute("ALTER SYSTEM SET pg_trickle.refresh_strategy = 'differential'")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
     db.execute("CREATE TABLE alias_retention_src (id INT NOT NULL, d DATE NOT NULL, account INT NOT NULL, amount INT NOT NULL, PRIMARY KEY (id,d)) PARTITION BY RANGE (d)").await;
     db.execute("CREATE TABLE alias_retention_old PARTITION OF alias_retention_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
     db.execute("CREATE TABLE alias_retention_live PARTITION OF alias_retention_src FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')").await;

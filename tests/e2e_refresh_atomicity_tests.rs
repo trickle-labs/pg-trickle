@@ -2070,7 +2070,7 @@ async fn test_refresh_partial_finalization_control_is_detected() {
 
 #[tokio::test]
 async fn test_refresh_early_progress_control_is_detected() {
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated().await.with_extension().await;
     let source = "atomic_progress_control_source";
     let stream = "atomic_progress_control_st";
     let query = format!("SELECT id, value FROM public.{source}");

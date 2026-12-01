@@ -291,7 +291,7 @@ async fn assert_in_backend_context_restored(
 
 #[tokio::test]
 async fn test_owner_context_pg_error_restores_state_and_continues() {
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated().await.with_extension().await;
     db.execute_seq(&[
         "CREATE ROLE unsafe_owner LOGIN",
         "CREATE ROLE unsafe_caller LOGIN",
@@ -362,7 +362,7 @@ async fn test_owner_context_pg_error_restores_state_and_continues() {
 
 #[tokio::test]
 async fn test_caller_context_pg_error_restores_state_and_continues() {
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated().await.with_extension().await;
     db.execute("CREATE ROLE unsafe_outbox_caller LOGIN").await;
     db.execute_seq(&[
         "CREATE TABLE unsafe_caller_allowed (id INT)",
