@@ -83,29 +83,17 @@ pub fn validate_topk_metadata_fields(
 }
 
 /// G12-2: Full TopK runtime validation — validates stored fields and
-/// re-parses the reconstructed query to verify the TopK pattern.
+/// re-parses the submitted query to verify the TopK pattern.
 /// Requires a PostgreSQL backend (calls parser).
 pub fn validate_topk_metadata(
-    defining_query: &str,
+    full_query: &str,
     stored_limit: i32,
     stored_order_by: &str,
     stored_offset: Option<i32>,
 ) -> Result<(), String> {
     validate_topk_metadata_fields(stored_limit, stored_order_by, stored_offset)?;
 
-    // Reconstruct the full query and re-parse the TopK pattern.
-    let full_query = if let Some(offset) = stored_offset {
-        format!(
-            "{} ORDER BY {} LIMIT {} OFFSET {}",
-            defining_query, stored_order_by, stored_limit, offset
-        )
-    } else {
-        format!(
-            "{} ORDER BY {} LIMIT {}",
-            defining_query, stored_order_by, stored_limit
-        )
-    };
-    match crate::dvm::detect_topk_pattern(&full_query) {
+    match crate::dvm::detect_topk_pattern(full_query) {
         Ok(Some(info)) => {
             if info.limit_value != stored_limit as i64 {
                 return Err(format!(
@@ -122,7 +110,7 @@ pub fn validate_topk_metadata(
             }
             Ok(())
         }
-        Ok(None) => Err("reconstructed query no longer matches the TopK pattern \
+        Ok(None) => Err("submitted query no longer matches the TopK pattern \
              (ORDER BY + LIMIT with constant integers)"
             .to_string()),
         Err(e) => Err(format!("failed to re-parse TopK pattern: {}", e)),

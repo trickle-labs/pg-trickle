@@ -2992,7 +2992,6 @@ pub(super) fn initialize_st(
     needs_pgt_count: bool,
     needs_dual_count: bool,
     needs_union_dedup: bool,
-    topk_info: Option<&crate::dvm::TopKInfo>,
     avg_aux_columns: &[(String, String, String)],
     sum2_aux_columns: &[(String, String)],
     covar_aux_columns: &[(String, String)],
@@ -3132,13 +3131,10 @@ pub(super) fn initialize_st(
             }
         } else if let Some(ua_sql) = crate::dvm::try_union_all_refresh_sql(query) {
             ua_sql
-        } else if let Some(info) = topk_info {
-            // TopK: use the full query (with ORDER BY + LIMIT) for initial population,
-            // so only the top K rows are inserted.
-            let row_id_expr = crate::dvm::row_id_expr_for_query(query);
-            format!(
-                "SELECT {row_id_expr} AS __pgt_row_id, sub.* FROM ({topk_query}) sub",
-                topk_query = info.full_query,
+        } else if st.topk_limit.is_some() {
+            crate::dvm::direct_full_refresh_insert_body(
+                &st.defining_query,
+                st.materialization_query(),
             )
         } else {
             let row_id_expr = crate::dvm::row_id_expr_for_query(query);

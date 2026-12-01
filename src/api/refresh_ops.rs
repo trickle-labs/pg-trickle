@@ -908,7 +908,7 @@ fn execute_manual_full_refresh_target(
         if st.refresh_mode == RefreshMode::Differential
             && crate::dvm::query_needs_pgt_count(&st.defining_query)
         {
-            let mut eq = inject_pgt_count(&st.defining_query);
+            let mut eq = inject_pgt_count(st.materialization_query());
             // Also inject AVG auxiliary columns for algebraic AVG maintenance.
             let (avg_aux, nonnull_aux) =
                 crate::dvm::query_aggregate_aux_columns(&st.defining_query)?;
@@ -935,7 +935,7 @@ fn execute_manual_full_refresh_target(
             }
             Ok(eq)
         } else {
-            Ok(st.defining_query.clone())
+            Ok(st.materialization_query().to_owned())
         }
     })?;
 

@@ -6033,8 +6033,7 @@ unsafe fn extract_operator_sql(name_list: *mut pg_sys::List) -> Result<String, P
             operator
         ))
     } else {
-        // SAFETY: The list is the same raw parser allocation described above.
-        unsafe { extract_operator_name(name_list) }
+        safe_extract_operator_name(name_list)
     }
 }
 
@@ -6390,17 +6389,24 @@ unsafe fn deparse_sort_by(node: *const pg_sys::SortBy) -> Result<String, PgTrick
     let sb = pg_deref!(node);
     // SAFETY: Node pointer from a valid parse-tree list; allocated by raw_parser.
     let expr = safe_node_to_expr(sb.node)?;
-    let dir = match sb.sortby_dir {
-        pg_sys::SortByDir::SORTBY_ASC => " ASC",
-        pg_sys::SortByDir::SORTBY_DESC => " DESC",
-        _ => "",
-    };
-    let nulls = match sb.sortby_nulls {
+    let mut sql = expr.to_sql();
+    match sb.sortby_dir {
+        pg_sys::SortByDir::SORTBY_ASC => sql.push_str(" ASC"),
+        pg_sys::SortByDir::SORTBY_DESC => sql.push_str(" DESC"),
+        pg_sys::SortByDir::SORTBY_USING => {
+            // SAFETY: useOp is the operator name list of this parsed SortBy.
+            let op = unsafe { extract_operator_sql(sb.useOp)? };
+            sql.push_str(" USING ");
+            sql.push_str(&op);
+        }
+        _ => {}
+    }
+    sql.push_str(match sb.sortby_nulls {
         pg_sys::SortByNulls::SORTBY_NULLS_FIRST => " NULLS FIRST",
         pg_sys::SortByNulls::SORTBY_NULLS_LAST => " NULLS LAST",
         _ => "",
-    };
-    Ok(format!("{}{dir}{nulls}", expr.to_sql()))
+    });
+    Ok(sql)
 }
 
 /// Extract output column names from a SelectStmt's target list.
