@@ -441,6 +441,12 @@ async fn test_holdback_prepared_transaction() {
     let db = E2eDb::new_on_postgres_db().await.with_extension().await;
 
     configure_fast_scheduler(&db).await;
+    db.alter_system_set_and_wait(
+        "pg_trickle.refresh_strategy",
+        "differential",
+        "differential",
+    )
+    .await;
     db.execute("ALTER SYSTEM SET pg_trickle.frontier_holdback_mode = 'xmin'")
         .await;
     db.reload_config_and_wait().await;
@@ -485,9 +491,23 @@ async fn test_holdback_prepared_transaction() {
         .unwrap();
     drop(prep_conn);
 
-    // Wait for several scheduler ticks while the prepared transaction holds xmin.
-    tokio::time::sleep(Duration::from_millis(600)).await;
-
+    let history = "SELECT count(*) FROM pgtrickle.pgt_refresh_history h
+        JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'ltv_2pc_st'
+        AND h.initiated_by LIKE 'SCHEDULER%' AND h.action = 'DIFFERENTIAL'
+        AND h.status = 'COMPLETED' AND NOT h.was_full_fallback";
+    let before: i64 = db.query_scalar(history).await;
+    db.execute("INSERT INTO ltv_2pc_src VALUES (3, 'later_commit')")
+        .await;
+    assert!(
+        db.wait_for_condition(
+            "scheduler completed differential with relevant prepared writer",
+            &format!("SELECT ({history}) > {before}"),
+            Duration::from_secs(30),
+            Duration::from_millis(100)
+        )
+        .await
+    );
+    assert_eq!(db.count("public.ltv_2pc_st").await, 1);
     // Commit the prepared transaction.
     db.execute("COMMIT PREPARED 'ltv_holdback_test_2pc'").await;
 
@@ -495,7 +515,7 @@ async fn test_holdback_prepared_transaction() {
     let ok = db
         .wait_for_condition(
             "ltv_2pc_st committed row",
-            "SELECT count(*) = 2 FROM public.ltv_2pc_st",
+            "SELECT count(*) = 3 FROM public.ltv_2pc_st",
             Duration::from_secs(15),
             Duration::from_millis(200),
         )
@@ -505,6 +525,8 @@ async fn test_holdback_prepared_transaction() {
         "row from COMMIT PREPARED transaction must appear in stream table \
          after the 2PC transaction commits"
     );
+    db.assert_st_matches_query("ltv_2pc_st", "SELECT id, val FROM ltv_2pc_src")
+        .await;
 }
 
 /// A snapshot reader, unrelated DDL and an unrelated prepared writer remain open
@@ -532,10 +554,8 @@ async fn source_frontier_reader_becomes_writer(mode: &str) {
         "differential",
     )
     .await;
-    db.execute(
-        "CREATE UNLOGGED TABLE events (id int primary key, val int) PARTITION BY RANGE (id)",
-    )
-    .await;
+    db.execute("CREATE TABLE events (id int primary key, val int) PARTITION BY RANGE (id)")
+        .await;
     db.alter_system_set_and_wait("pg_trickle.unlogged_buffers", "on", "on")
         .await;
     db.execute("CREATE UNLOGGED TABLE events_leaf PARTITION OF events DEFAULT")
