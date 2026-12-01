@@ -1148,12 +1148,34 @@ async fn test_mixed_multi_schema_tables_and_views() {
 
     assert_eq!(db.count("public.sensor_averages").await, 3);
 
-    // Add more readings
+    let previous: i64 = db
+        .query_scalar("SELECT COALESCE(max(refresh_id), 0) FROM pgtrickle.pgt_refresh_history")
+        .await;
+    // Add more readings. A scheduler collision or a held-back window can
+    // defer the manual refresh; require bounded exact convergence.
     db.execute(
         "INSERT INTO raw_data.sensor_readings (sensor_id, value) VALUES (1, 25.0), (4, 15.0)",
     )
     .await;
-    db.refresh_st("sensor_averages").await;
+    db.refresh_st_until_converged("sensor_averages").await;
+    let differential: bool = db
+        .query_scalar(&format!(
+            "SELECT EXISTS (
+                 SELECT 1 FROM pgtrickle.pgt_refresh_history h
+                 JOIN pgtrickle.pgt_stream_tables s USING (pgt_id)
+                 WHERE s.pgt_schema = 'public' AND s.pgt_name = 'sensor_averages'
+                   AND h.refresh_id > {previous} AND h.status = 'COMPLETED'
+                   AND h.action = 'DIFFERENTIAL' AND NOT h.was_full_fallback
+             ) AND NOT EXISTS (
+                 SELECT 1 FROM pgtrickle.pgt_refresh_history h
+                 JOIN pgtrickle.pgt_stream_tables s USING (pgt_id)
+                 WHERE s.pgt_schema = 'public' AND s.pgt_name = 'sensor_averages'
+                   AND h.refresh_id > {previous}
+                   AND (h.was_full_fallback OR h.action IN ('FULL', 'REINITIALIZE'))
+             )"
+        ))
+        .await;
+    assert!(differential, "sensor readings must converge differentially");
 
     assert_eq!(
         db.count("public.sensor_averages").await,
