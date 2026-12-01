@@ -1132,5 +1132,27 @@ Per-phase and per-invocation timing analysis of [CI 46680790530](https://github.
 
 - `scripts/test_release_evidence.py`: verifies batched `installed_files()` runs in 1 `docker exec` and rejects symlinks, reordered hashes, and missing SHA separators.
 - `scripts/test_candidate_provenance.py`: verifies ELF64 + provenance validation and rejects stale commits, tampered SQL/binaries, symlinks, GLIBC ceiling violations (`2.38 > 2.36`), architecture/PG mismatches, forbidden `e2e-unsafe-test-hooks`, and forged `instrumentation=none` manifests containing `__asan_init`.
-- `tests/e2e_smoke_tests.rs` & `tests/smoke_tests.rs`: verify `ALTER SYSTEM` SQL guard rejection, `container_id()` panic on `SharedDatabase`, cross-DB non-contamination, and database cleanup after panic unwind.
+- `tests/e2e_safety_tests.rs`, `tests/e2e_smoke_tests.rs`, and `tests/smoke_tests.rs`: verify `ALTER SYSTEM` SQL guard rejection, `container_id()` panic on `SharedDatabase`, cross-DB non-contamination, and database cleanup after panic unwind.
 - `scripts/test_ci_pr_suite.py`: enforces proof-before-package, shared-container usage on parallel shard sweeps, isolated zero-retry runs on `SCHEDULER_ISOLATED` / atomicity / failure-recovery repetitions, and verdict completeness.
+
+### Observed Hosted CI Impact (`46680790530` Baseline vs `46741044962` PR Head)
+
+Comparing identical PR CI jobs on `main` ([46680790530](https://github.com/trickle-labs/pg-trickle/actions/runs/46680790530)) vs PR branch `ci/1527-safe-artifact-fixture-reuse` ([46741044962](https://github.com/trickle-labs/pg-trickle/actions/runs/46741044962)):
+
+| Job / Phase | Baseline (`46680790530`) | After `#1527` (`46741044962`) | Delta | Notes |
+|---|---:|---:|---:|---|
+| **Total shared succeeded job time** | **12,508s (208.5m)** | **9,938s (165.6m)** | **-2,570s (-20.5%)** | Across all 15 matching PR CI jobs |
+| `Checked LSN runtime against verified candidate package` | 1,542s (25.7m) | 603s (10.1m) | **-939s (-60.9%)** | Batched attestation + shared DB/package reuse (`receipt` 662s→169s, `cdc_image` 261s→43s, `full_lsn` 242s→78s) |
+| `Release evidence runtime controls` | 825s (13.8m) | 469s (7.8m) | **-356s (-43.2%)** | `Prove package identity...` step 727s→374s |
+| `Integration tests` | 469s (7.8m) | 303s (5.1m) | **-166s (-35.4%)** | Batched DVM suites 101s→30s (-70.3%); integration tests 216s→129s (-40.3%) |
+| `Package light E2E extension` | 350s (5.8m) | 224s (3.7m) | **-126s (-36.0%)** | Bookworm `pg_trickle_builder:pg18` build-once + provenance verification (181s pack step) |
+| `Light E2E tests (1/3)` | 539s (9.0m) | 402s (6.7m) | **-137s (-25.4%)** | Test step 476s→330s with shared template pre-seeding |
+| `Light E2E tests (2/3)` | 520s (8.7m) | 397s (6.6m) | **-123s (-23.7%)** | Test step 442s→339s |
+| `Light E2E tests (3/3)` | 618s (10.3m) | 396s (6.6m) | **-222s (-35.9%)** | Test step 549s→262s |
+| `Unsafe boundary ASan qualification` | 1,259s (21.0m) | 1,006s (16.8m) | **-253s (-20.1%)** | Shared container reuse in non-restart E2E checks |
+| `Shipping image upgrade` | 499s (8.3m) | 379s (6.3m) | **-120s (-24.0%)** | Full shipping image upgrade path preserved |
+| `INTERSECT packaged semantic mutants` | 1,005s (16.8m) | 870s (14.5m) | **-135s (-13.4%)** | Packaged candidate verification preserved |
+| `Sensitive E2E gate (1/2)` — E2E image build/assembly | 367s (33s+334s) | 25s | **-342s (-93.2%)** | Consumes verified `light-e2e-package` via `--from-package` |
+| `Sensitive E2E gate (1/2)` — Total job wall | 2,238s (37.3m) | 2,212s (36.9m) | **-26s (-1.2%)** | `-342s` image savings offset by `+325s` single-container I/O contention (`Run bounded...` 1,640s→1,965s) |
+| `Sensitive E2E gate (2/2)` — E2E image build/assembly | 356s (29s+327s) | 21s | **-335s (-94.1%)** | Consumes verified `light-e2e-package` via `--from-package` |
+| `Sensitive E2E gate (2/2)` — Total job wall | 1,993s (33.2m) | 1,999s (33.3m) | **+6s (+0.3%)** | `-335s` image savings offset by `+351s` single-container I/O contention (`Run bounded...` 1,551s→1,902s) |
