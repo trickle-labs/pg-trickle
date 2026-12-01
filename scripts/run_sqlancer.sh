@@ -51,11 +51,22 @@ if [[ "${SKIP_RUST_ORACLE:-0}" != "1" ]]; then
         export SQLANCER_SEED
     fi
 
-    cargo nextest run \
-        --test e2e_sqlancer_tests \
-        --run-ignored all \
-        --no-capture \
-        -E 'test(test_sqlancer_ci_combined)'
+    if [[ -n "${PGT_TEST_REPORT_DIR:-}" && "${PGT_TEST_REPORT_EXCLUDE:-0}" != "1" ]]; then
+        python3 "$SCRIPT_DIR/ci_test_reports.py" exec-nextest \
+            --dir "$PGT_TEST_REPORT_DIR" \
+            --label sqlancer-oracle \
+            -- cargo nextest run \
+                --test e2e_sqlancer_tests \
+                --run-ignored all \
+                --no-capture \
+                -E 'test(test_sqlancer_ci_combined)'
+    else
+        cargo nextest run \
+            --test e2e_sqlancer_tests \
+            --run-ignored all \
+            --no-capture \
+            -E 'test(test_sqlancer_ci_combined)'
+    fi
 
     echo "✔ Phase 1 complete"
 fi
@@ -137,11 +148,22 @@ if [[ "${SKIP_STATEFUL_ORACLE:-0}" != "1" ]]; then
         export SQLANCER_SEED
     fi
 
-    cargo nextest run \
-        --test e2e_sqlancer_tests \
-        --run-ignored all \
-        --no-capture \
-        -E 'test(test_sqlancer_stateful_dml)'
+    if [[ -n "${PGT_TEST_REPORT_DIR:-}" && "${PGT_TEST_REPORT_EXCLUDE:-0}" != "1" ]]; then
+        python3 "$SCRIPT_DIR/ci_test_reports.py" exec-nextest \
+            --dir "$PGT_TEST_REPORT_DIR" \
+            --label sqlancer-stateful \
+            -- cargo nextest run \
+                --test e2e_sqlancer_tests \
+                --run-ignored all \
+                --no-capture \
+                -E 'test(test_sqlancer_stateful_dml)'
+    else
+        cargo nextest run \
+            --test e2e_sqlancer_tests \
+            --run-ignored all \
+            --no-capture \
+            -E 'test(test_sqlancer_stateful_dml)'
+    fi
 
     echo "✔ Phase 3 complete"
 else

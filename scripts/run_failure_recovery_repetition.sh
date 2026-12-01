@@ -22,6 +22,8 @@ failure_schedule_repetition() {
         local log_file="${artifact_dir}/attempt-${attempt}.log"
         # Keep witnessed barriers uncontended while several PostgreSQL containers are active.
         set +e
+        PGT_TEST_REPORT_LABEL="failure-recovery-attempt-${attempt}" \
+        PGT_TEST_REPORT_ATTEMPT="$attempt" \
         ./scripts/run_e2e_tests.sh \
             --test-threads 1 \
             --test e2e_failure_recovery_tests \
