@@ -493,8 +493,10 @@ async fn assert_scheduler_baseline_does_not_replay(baseline: &str, change_upstre
     // Exercise a real differential pass while the sibling still pins the
     // original backlog. A stale frontier would replay old inserts with this
     // new one and inflate the count.
-    db.execute("SELECT pgtrickle.pause_scheduler(ARRAY['replay_up', 'replay_leaf', 'replay_sibling'])")
-        .await;
+    db.execute(
+        "SELECT pgtrickle.pause_scheduler(ARRAY['replay_up', 'replay_leaf', 'replay_sibling'])",
+    )
+    .await;
     db.execute("INSERT INTO replay_src VALUES (5, 1)").await;
     db.refresh_st_with_retry("replay_up").await;
     db.assert_st_matches_query("replay_up", "SELECT id, grp FROM replay_src")
