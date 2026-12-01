@@ -12,17 +12,8 @@
 //! frontier to 500, the next tick queries `lsn > 500` and permanently misses
 //! the row at LSN 100.
 //!
-//! With `frontier_holdback_mode = 'xmin'` (the default), the scheduler probes
-//! `pg_stat_activity` + `pg_prepared_xacts` and refuses to advance the frontier
-//! past the last safe LSN while any in-progress transaction exists.
-//!
-//! **Test matrix:**
-//! 1. `test_holdback_gucs_registered` — GUC defaults are correct.
-//! 2. `test_holdback_read_committed_long_txn` — READ COMMITTED txn spanning a tick.
-//! 3. `test_holdback_repeatable_read_long_txn` — REPEATABLE READ txn spanning ticks.
-//! 4. `test_holdback_prepared_transaction` — 2PC PREPARE spanning many ticks.
-//! 5. `test_holdback_none_mode_regression_guard` — demonstrates data loss with
-//!    `frontier_holdback_mode = 'none'` (regression guard).
+//! The scheduler samples a strict WAL endpoint, then inspects write-capable
+//! locks on each consumer's sources and buffers. All modes enforce this proof.
 //!
 //! These tests require the full E2E Docker image (scheduler background worker).
 
@@ -449,28 +440,6 @@ async fn test_holdback_repeatable_read_long_txn() {
 async fn test_holdback_prepared_transaction() {
     let db = E2eDb::new_on_postgres_db().await.with_extension().await;
 
-    // 2PC requires max_prepared_transactions > 0; restart-safe setting.
-    db.execute("ALTER SYSTEM SET max_prepared_transactions = 10")
-        .await;
-    // Need a server restart — use pg_reload_conf for GUC-level changes
-    // (max_prepared_transactions is a postmaster GUC, so we skip if not
-    // effective; the test will be a no-op if 2PC is unavailable).
-    db.reload_config_and_wait().await;
-
-    let mpt: i32 = db
-        .query_scalar("SELECT current_setting('max_prepared_transactions')::int")
-        .await;
-    if mpt == 0 {
-        // Skip: max_prepared_transactions requires a server restart to take
-        // effect and cannot be changed online. This test is a best-effort
-        // check; full validation is done in the nightly soak suite.
-        eprintln!(
-            "test_holdback_prepared_transaction: skipping — \
-             max_prepared_transactions = 0 (requires server restart to change)"
-        );
-        return;
-    }
-
     configure_fast_scheduler(&db).await;
     db.execute("ALTER SYSTEM SET pg_trickle.frontier_holdback_mode = 'xmin'")
         .await;
@@ -538,99 +507,130 @@ async fn test_holdback_prepared_transaction() {
     );
 }
 
-/// Regression guard: with `frontier_holdback_mode = 'none'`, the bug
-/// described in Issue #536 (silent data loss) can still occur.
-///
-/// This test demonstrates the unsafe behaviour so the fix can be compared
-/// against the baseline:
-/// - With `mode = 'none'`, a long-running transaction that spans a tick
-///   causes its change-buffer row to be silently skipped.
-///
-/// **This test is expected to detect data loss and FAIL when holdback is
-/// working.**  It is kept as a regression guard to verify that `mode = 'none'`
-/// truly reverts to the old unsafe behaviour (the unsafe escape hatch must
-/// remain unsafe so that benchmark operators know what they're opting into).
-///
-/// The test is marked `#[ignore]` so it does not run in normal CI.  Run it
-/// explicitly to confirm the unsafe mode still behaves as documented:
-///
-/// ```bash
-/// cargo test --test e2e_long_txn_visibility_tests test_holdback_none_mode_regression_guard -- --ignored --nocapture
-/// ```
+/// A snapshot reader, unrelated DDL and an unrelated prepared writer remain open
+/// through a real scheduled refresh. The reader then becomes a relevant writer.
 #[tokio::test]
-#[ignore]
-async fn test_holdback_none_mode_regression_guard() {
+async fn test_source_frontier_sequential_reader_becomes_writer() {
+    source_frontier_reader_becomes_writer("off").await;
+}
+
+#[tokio::test]
+async fn test_source_frontier_parallel_reader_becomes_writer() {
+    source_frontier_reader_becomes_writer("on").await;
+}
+
+async fn source_frontier_reader_becomes_writer(mode: &str) {
     let db = E2eDb::new_on_postgres_db().await.with_extension().await;
     configure_fast_scheduler(&db).await;
-
-    // Disable holdback — revert to the pre-fix unsafe behaviour.
-    db.execute("ALTER SYSTEM SET pg_trickle.frontier_holdback_mode = 'none'")
+    db.alter_system_set_and_wait("pg_trickle.parallel_refresh_mode", mode, mode)
         .await;
-    db.reload_config_and_wait().await;
-    db.wait_for_setting("pg_trickle.frontier_holdback_mode", "none")
+    db.alter_system_set_and_wait("pg_trickle.frontier_holdback_mode", "none", "none")
         .await;
-
-    db.execute("CREATE TABLE ltv_none_src (id INT PRIMARY KEY, val TEXT NOT NULL)")
-        .await;
-    db.execute("INSERT INTO ltv_none_src VALUES (1, 'initial')")
-        .await;
-    db.create_st(
-        "ltv_none_st",
-        "SELECT id, val FROM ltv_none_src",
-        "1s",
-        "DIFFERENTIAL",
+    db.alter_system_set_and_wait(
+        "pg_trickle.refresh_strategy",
+        "differential",
+        "differential",
     )
     .await;
-
-    let ok = db
-        .wait_for_condition(
-            "ltv_none_st initial population",
-            "SELECT is_populated FROM pgtrickle.pgt_stream_tables \
-             WHERE pgt_name = 'ltv_none_st'",
-            Duration::from_secs(30),
-            Duration::from_millis(200),
-        )
+    db.execute(
+        "CREATE UNLOGGED TABLE events (id int primary key, val int) PARTITION BY RANGE (id)",
+    )
+    .await;
+    db.alter_system_set_and_wait("pg_trickle.unlogged_buffers", "on", "on")
         .await;
-    assert!(ok, "ST should be populated within 30 s");
-    assert_eq!(db.count("public.ltv_none_st").await, 1);
-
-    // Begin transaction, insert row (CDC fires, records LSN X), hold open.
-    let pool = db.pool.clone();
-    let mut long_txn_conn = pool.acquire().await.expect("acquire long-txn connection");
-    sqlx::query("BEGIN")
-        .execute(&mut *long_txn_conn)
+    db.execute("CREATE UNLOGGED TABLE events_leaf PARTITION OF events DEFAULT")
+        .await;
+    db.execute("CREATE TABLE ledger (id int)").await;
+    db.execute("CREATE TABLE ledger_ddl (id int)").await;
+    db.execute("INSERT INTO events VALUES (1, 3)").await;
+    let query = "SELECT val, COUNT(*) AS n FROM events GROUP BY val";
+    db.create_st("totals", query, "1s", "DIFFERENTIAL").await;
+    let buffer: String = db.query_scalar("SELECT c.oid::regclass::text FROM pgtrickle.pgt_change_buffers b
+        JOIN pg_class c ON c.relname = b.buffer_key AND c.relnamespace = 'pgtrickle_changes'::regnamespace
+        WHERE b.source_kind = 'BASE' AND b.source_id = 'events'::regclass::oid::bigint AND c.relpersistence = 'u'").await;
+    let mut reader = db.pool.begin().await.unwrap();
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *reader)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO ltv_none_src VALUES (2, 'lost_row')")
-        .execute(&mut *long_txn_conn)
+    sqlx::query("SELECT * FROM events")
+        .execute(&mut *reader)
         .await
         .unwrap();
-
-    // With mode = 'none', the scheduler fires multiple ticks here and
-    // advances the frontier PAST the row's LSN (the row is still uncommitted
-    // so MVCC hides it from the delta query).
-    tokio::time::sleep(Duration::from_millis(600)).await;
-
-    // Commit the transaction.
-    sqlx::query("COMMIT")
-        .execute(&mut *long_txn_conn)
+    let mut ddl = db.pool.begin().await.unwrap();
+    sqlx::query("ALTER TABLE ledger_ddl ADD COLUMN comment text")
+        .execute(&mut *ddl)
         .await
         .unwrap();
-    drop(long_txn_conn);
-
-    // Wait for a couple more ticks.
-    tokio::time::sleep(Duration::from_millis(400)).await;
-
-    // With mode = 'none', the row may be permanently skipped (data loss).
-    // This assertion documents the UNSAFE behaviour — it may pass OR fail
-    // depending on exact timing, but it demonstrates the risk.
-    let final_count: i64 = db.count("public.ltv_none_st").await;
-    // If the row was lost (expected with mode=none), count = 1.
-    // If timing was lucky and no tick happened during the window, count = 2.
-    eprintln!(
-        "test_holdback_none_mode_regression_guard: final row count = {final_count} \
-         (expected 1 with data loss, 2 if timing allowed capture)"
+    let mut prepared = db.pool.acquire().await.unwrap();
+    for sql in [
+        "BEGIN",
+        "INSERT INTO ledger VALUES (1)",
+        "PREPARE TRANSACTION 'unrelated_ledger'",
+    ] {
+        sqlx::query(sql).execute(&mut *prepared).await.unwrap();
+    }
+    drop(prepared);
+    db.execute("INSERT INTO events VALUES (2, 3)").await;
+    let history = "SELECT count(*) FROM pgtrickle.pgt_refresh_history h
+        JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'totals'
+        AND h.initiated_by LIKE 'SCHEDULER%' AND h.action = 'DIFFERENTIAL'
+        AND h.status = 'COMPLETED' AND NOT h.was_full_fallback";
+    assert!(
+        db.wait_for_condition(
+            "committed marker visible with unrelated locks still held",
+            "SELECT EXISTS (SELECT 1 FROM totals WHERE val = 3 AND n = 2)",
+            Duration::from_secs(30),
+            Duration::from_millis(100)
+        )
+        .await
     );
-    // We don't hard-assert here because the race is timing-dependent.
-    // The intent is to show operators what 'none' mode implies.
+    assert!(db.query_scalar::<i64>(history).await > 0);
+    db.assert_st_matches_query("totals", query).await;
+    sqlx::query("INSERT INTO events VALUES (3, 5)")
+        .execute(&mut *reader)
+        .await
+        .unwrap();
+    let held_lsn: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT max(lsn)::text FROM {buffer}"
+    )))
+    .fetch_one(&mut *reader)
+    .await
+    .unwrap();
+    let before: i64 = db.query_scalar(history).await;
+    db.execute("INSERT INTO events VALUES (4, 7)").await;
+    assert!(
+        db.wait_for_condition(
+            "completed differential while former reader holds leaf writer lock",
+            &format!("SELECT ({history}) > {before}"),
+            Duration::from_secs(30),
+            Duration::from_millis(100)
+        )
+        .await
+    );
+    let behind: bool = sqlx::query_scalar(
+        "SELECT (frontier->'sources'->('events'::regclass::oid::text)->>'lsn')::pg_lsn < $1::pg_lsn
+        FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'totals'",
+    )
+    .bind(held_lsn)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(
+        behind,
+        "the strict frontier must exclude the uncommitted CDC stamp"
+    );
+    reader.commit().await.unwrap();
+    db.execute("ROLLBACK PREPARED 'unrelated_ledger'").await;
+    ddl.rollback().await.unwrap();
+    assert!(
+        db.wait_for_condition(
+            "all committed rows including the late commit",
+            "SELECT SUM(n) = 4 FROM totals",
+            Duration::from_secs(30),
+            Duration::from_millis(100)
+        )
+        .await
+    );
+    db.assert_st_matches_query("totals", query).await;
 }

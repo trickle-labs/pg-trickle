@@ -2472,21 +2472,21 @@ transaction commits (or rolls back).
 
 | Value | Behaviour |
 |-------|-----------|
-| `'xmin'` | (Default) Probes `pg_stat_activity` + `pg_prepared_xacts` once per tick; caps the frontier to exclude rows from uncommitted transactions. |
-| `'none'` | No holdback — maximum performance but can skip rows from long-lived transactions. Not recommended for production. |
-| `'lsn:<N>'` | Hold back by exactly N bytes. Debugging use only. |
+| `'xmin'` | Applies the mandatory source-specific writer proof once per tick (default). |
+| `'none'` | Applies the same mandatory proof with no additional margin. |
+| `'lsn:<N>'` | Also caps the proven frontier at N bytes below the sampled WAL insertion position. |
 
 ### pg_trickle.frontier_holdback_warn_seconds
 
-Emit a WARNING when a holdback-causing transaction has been blocking frontier
-advancement for longer than this many seconds. The warning fires at most once
+Emit a WARNING when a relevant writer reaches this transaction age in seconds.
+Prepared writers use time since preparation when available. The warning fires at most once
 per minute to avoid log spam. Useful for identifying forgotten long-running
 transactions.
 
 | Property | Value |
 |---|---|
 | Type | `integer` |
-| Default | `300` (5 minutes) |
+| Default | `60` (1 minute) |
 | Range | 0 (disabled) – 3600 |
 | Context | `SUSET` (superuser) |
 | Restart required | No |

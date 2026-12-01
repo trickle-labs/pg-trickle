@@ -518,20 +518,7 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
     // with a fresh snapshot captures the committed edge changes.
     let mut pending_full_rebuild = false;
 
-    // #536: Previous tick's safe frontier watermark, used by the holdback
-    // algorithm to determine whether any long-running transaction spans a
-    // tick boundary.  Seeded from shared memory on scheduler startup so
-    // that the first post-restart tick preserves the last known-safe LSN
-    // (avoids a one-tick window where the frontier could advance past an
-    // in-flight transaction that was already open before the restart).
-    let mut prev_tick_watermark: Option<String> = {
-        let last_safe = crate::shmem::database_last_tick_safe_lsn_u64(database_oid);
-        if last_safe != 0 {
-            Some(crate::version::u64_to_lsn(last_safe))
-        } else {
-            None
-        }
-    };
+    let mut writer_fences = crate::cdc::WriterFences::default();
     let mut dispatch_tick_id: i64 = 0;
 
     // Per-ST retry state (in-memory only, reset on scheduler restart)
@@ -1281,11 +1268,9 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
             // CSS1 / #536: Capture tick watermark for cross-source snapshot consistency
             // with frontier holdback to prevent silent data loss from long-running
             // transactions that span a tick boundary.
-            let (tick_watermark, _current_oldest_xmin, _holdback_age_secs) =
-                compute_coordinator_tick_watermark(database_oid, prev_tick_watermark.as_deref());
+            let cuts = compute_coordinator_tick_watermark(database_oid, &mut writer_fences);
+            let bound_for = |ids: &[i64]| cuts.as_ref().and_then(|cuts| cuts.bound(ids));
             dispatch_tick_id = dispatch_tick_id.saturating_add(1);
-            // Persist this tick's safe watermark for the next tick's holdback comparison.
-            prev_tick_watermark.clone_from(&tick_watermark);
 
             // Step A: Check if DAG needs rebuild
             if current_version != dag_version || dag.is_none() || pending_full_rebuild {
@@ -1460,7 +1445,7 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
                         &db_name,
                         &mut pending_spawns,
                         dispatch_tick_id,
-                        tick_watermark.as_deref(),
+                        cuts.as_ref(),
                         load_deferred,
                         pressure_state.deferred(),
                         load_shed_buffer_guards,
@@ -1522,13 +1507,21 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
                     if !any_due {
                         continue;
                     }
+                    let members = scc
+                        .nodes
+                        .iter()
+                        .filter_map(|node| match node {
+                            NodeId::StreamTable(id) => Some(*id),
+                            NodeId::BaseTable(_) => None,
+                        })
+                        .collect::<Vec<_>>();
                     iterate_to_fixpoint(
                         scc,
                         dag_ref,
                         &mut retry_states,
                         &retry_policy,
                         now_ms,
-                        tick_watermark.as_deref(),
+                        bound_for(&members).as_deref(),
                     );
                 }
             }
@@ -1702,7 +1695,7 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
                         &mut retry_states,
                         &retry_policy,
                         initial_table_changes.get(&pgt_id).copied(),
-                        tick_watermark.as_deref(),
+                        bound_for(&[pgt_id]).as_deref(),
                         Some(&mut entry),
                         &mut spill_counters,
                     );
@@ -1776,7 +1769,7 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
                             &mut retry_states,
                             &retry_policy,
                             initial_table_changes.get(&pgt_id).copied(),
-                            tick_watermark.as_deref(),
+                            bound_for(&[pgt_id]).as_deref(),
                             Some(&mut entry),
                             &mut spill_counters,
                         );
@@ -1831,6 +1824,7 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
                     continue;
                 }
 
+                let group_bound = bound_for(&inline_pgt_ids);
                 // All members due (per policy) — wrap in an internal sub-transaction.
                 //
                 // Background workers cannot use `Spi::run("SAVEPOINT …")` because
@@ -1942,7 +1936,7 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
                         break;
                     }
                     let result =
-                        execute_scheduled_refresh(&st, action, tick_watermark.as_deref(), None);
+                        execute_scheduled_refresh(&st, action, group_bound.as_deref(), None);
 
                     match result {
                         RefreshOutcome::Success => {
