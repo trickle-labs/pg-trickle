@@ -719,7 +719,11 @@ async fn test_fuse_exact_streak_survives_postgres_restart() {
         (blown.0.as_str(), blown.1.as_str(), blown.2),
         ("blown", "SUSPENDED", 3)
     );
-    assert!(blown.3.contains("3 consecutive observations"), "{}", blown.3);
+    assert!(
+        blown.3.contains("3 consecutive observations"),
+        "{}",
+        blown.3
+    );
     assert_eq!(db.count("fuse_restart_st").await, 62);
     assert_eq!(db.count("fuse_restart_src").await, 82);
 }
