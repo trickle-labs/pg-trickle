@@ -298,11 +298,14 @@ async fn test_cost_model_full_fallback_records_effective_action_and_reason() {
         .await;
     db.execute("INSERT INTO rf_cost_src VALUES (1, 'a'), (2, 'b')")
         .await;
-    db.create_st(
-        "rf_cost_st",
-        "SELECT id, val FROM rf_cost_src",
-        "1h",
-        "AUTO",
+    // Make the INSERT-only contract explicit before sampling it. The
+    // heuristic can otherwise promote is_append_only during the tested
+    // refresh, bumping contract_generation and invalidating the old timings.
+    db.execute(
+        "SELECT pgtrickle.create_stream_table(
+            'rf_cost_st', 'SELECT id, val FROM rf_cost_src',
+            schedule => '1h', refresh_mode => 'AUTO', append_only => true
+        )",
     )
     .await;
     // Keep the cost-model assertion deterministic when the scheduler is active.
@@ -312,14 +315,14 @@ async fn test_cost_model_full_fallback_records_effective_action_and_reason() {
     let source_oid = i64::from(db.table_oid("rf_cost_src").await);
     let buffer = db.change_buffer_table(source_oid).await;
 
-    let mode: (String, String) = sqlx::query_as(
-        "SELECT requested_refresh_mode, refresh_mode
+    let mode: (String, String, bool) = sqlx::query_as(
+        "SELECT requested_refresh_mode, refresh_mode, is_append_only
          FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'rf_cost_st'",
     )
     .fetch_one(&db.pool)
     .await
     .expect("inspect AUTO contract");
-    assert_eq!(mode, ("AUTO".into(), "DIFFERENTIAL".into()));
+    assert_eq!(mode, ("AUTO".into(), "DIFFERENTIAL".into(), true));
 
     // Commit the source mutation before seeding timing history. The later
     // catalog writes also move the WAL insertion point beyond the CDC image.
@@ -335,16 +338,17 @@ async fn test_cost_model_full_fallback_records_effective_action_and_reason() {
         "INSERT INTO pgtrickle.pgt_refresh_history
             (pgt_id, data_timestamp, start_time, end_time, action, status,
              rows_inserted, delta_row_count, merge_strategy_used, was_full_fallback,
-             refresh_reason_detail)
+             refresh_reason_detail, plan_identity, contract_generation)
          SELECT pgt_id, now(), now() - interval '2 minutes',
                 now() - interval '119 seconds', 'DIFFERENTIAL', 'COMPLETED',
-                1, 1, 'explicit_dml', false,
+                1, 1, 'APPEND_ONLY', false,
                 jsonb_build_object(
                     'schema_version', 1, 'input_delta_rows', 1,
                     'input_delta_rows_may_be_incomplete', false,
                     'plan_identity', defining_query_hash,
-                    'contract_generation', contract_generation
-                )::text
+                    'contract_generation', contract_generation,
+                    'merge_strategy', 'append_only'
+                )::text, defining_query_hash, contract_generation
            FROM pgtrickle.pgt_stream_tables CROSS JOIN generate_series(1, 5)
           WHERE pgt_name = 'rf_cost_st'",
     )
@@ -396,6 +400,33 @@ async fn test_cost_model_full_fallback_records_effective_action_and_reason() {
     deferred.commit().await.expect("commit deferred refresh");
     writer.rollback().await.expect("release writer fence");
     assert!(db.query_scalar::<i64>(&pending_changes).await > 0);
+
+    // Verify that the deferred attempt did not invalidate the sampled
+    // contract or accidentally supply a measured differential sample.
+    let matching_samples: (i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE h.action = 'DIFFERENTIAL'
+                    AND h.merge_strategy_used = 'APPEND_ONLY'
+                    AND CASE WHEN pg_input_is_valid(h.refresh_reason_detail, 'jsonb')
+                         THEN h.refresh_reason_detail::jsonb->'contract_generation' END
+                        = to_jsonb(t.contract_generation)
+                    AND CASE WHEN pg_input_is_valid(h.refresh_reason_detail, 'jsonb')
+                         THEN h.refresh_reason_detail::jsonb->'plan_identity' END
+                        = to_jsonb(t.defining_query_hash)),
+                count(*) FILTER (WHERE h.action = 'FULL')
+           FROM pgtrickle.pgt_refresh_history h
+           JOIN pgtrickle.pgt_stream_tables t USING (pgt_id)
+           JOIN pgtrickle.pgt_refresh_summary s USING (pgt_id)
+          WHERE t.pgt_name = 'rf_cost_st'
+            AND h.status = 'COMPLETED' AND h.end_time > h.start_time
+            AND h.start_time >= s.stats_reset_at
+            AND h.plan_identity = t.defining_query_hash
+            AND h.contract_generation = t.contract_generation",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("inspect current-contract cost samples");
+    assert_eq!(matching_samples.0, 5);
+    assert!(matching_samples.1 >= 3);
 
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     let refresh_id = loop {
