@@ -7,7 +7,13 @@ from datetime import datetime
 from pathlib import Path
 
 
-def check_result(bounded, observed, progress, baseline=False):
+MERGE_FLOOR = 35
+RELEASE_FLOOR = 40
+
+
+def check_result(bounded, observed, progress, baseline=False, scope="release"):
+    assert scope in ("merge", "release"), "unknown qualification scope"
+    floor = MERGE_FLOOR if scope == "merge" else RELEASE_FLOOR
     rate_gate = "1000-case-due-burst-and-60-per-minute-churn"
     failed = [row for row in observed["checks"] if row["result"] != "passed"]
     rate = observed.get("workload", {}).get("observed_churn_cases_per_minute", 0)
@@ -18,11 +24,10 @@ def check_result(bounded, observed, progress, baseline=False):
                             "window_minutes": 5, "result": "failed"}
         assert failed == [expected_failure], "baseline has other failed gates"
         assert observed.get("failure") == str(expected_failure), "baseline failed for another reason"
-    # Owner approval revised on 2026-10-25 sets a 40/min acceptance floor while
-    # retaining the 60/min workload/target. Below-target observed rates and
-    # raw harness failures are never rewritten: accept the *sole* rate
-    # failure only when >=40 and every other gate/vector is exact.
-    owner_approved_floor = not baseline and math.isfinite(rate) and 40 <= rate < 60
+    # Owner approval 2026-12-01: temporary 35/min PR floor, 40/min release
+    # floor. The frozen 60/min workload and raw failures remain unchanged.
+    # Only the exact sole rate failure is eligible for this acceptance.
+    owner_approved_floor = not baseline and math.isfinite(rate) and floor <= rate < 60
     if owner_approved_floor:
         expected_failure = {"name": rate_gate, "target_cases_per_minute": 60,
                             "observed_cases_per_minute": rate, "churn_cases": 300,
@@ -74,9 +79,11 @@ def check_result(bounded, observed, progress, baseline=False):
             "peak_memory_bytes": bounded["peak_memory_bytes"],
             "raw_harness_exit_code": bounded["exit_code"],
             "throughput_target_cases_per_minute": 60,
-            "owner_approved_acceptance_floor_cases_per_minute": 40,
+            "qualification_scope": scope,
+            "owner_approved_acceptance_floor_cases_per_minute": floor,
+            "release_floor_cases_per_minute": RELEASE_FLOOR,
             "throughput_gate": ("failed_below_60" if slow_baseline else
-                                "owner_approved_40_to_60" if owner_approved_floor else "passed"),
+                                f"owner_approved_{floor}_to_60" if owner_approved_floor else "passed"),
             "s1_result": ("BASELINE_COMPLETE" if baseline else
                           "PASS_OWNER_APPROVED_FLOOR" if owner_approved_floor else "PASS")}
 
@@ -85,13 +92,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
     parser.add_argument("--baseline", action="store_true", help="allow only the retained below-60 control rate failure")
+    parser.add_argument("--scope", choices=("merge", "release"), default="release",
+                        help="35/min temporary PR floor or 40/min release floor (default)")
     args = parser.parse_args()
     root = args.root
     summary = check_result(
         json.loads((root / "bounded-run.json").read_text()),
         json.loads((root / "results/observations.json").read_text()),
         [json.loads(line) for line in (root / "results/churn-progress.jsonl").read_text().splitlines()],
-        baseline=args.baseline,
+        baseline=args.baseline, scope=args.scope,
     )
     (root / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(json.dumps(summary))
