@@ -10137,11 +10137,15 @@ async fn retention_1498_benchmark(rows: i32, drop_partition: bool) -> f64 {
     let seconds = started.elapsed().as_secs_f64();
     db.assert_st_matches_query("hourly", query).await;
     let consumed: i64 = db
-        .query_scalar("SELECT COALESCE(sum(events),0)::bigint FROM hourly WHERE event_day = '2026-01-02'")
+        .query_scalar(
+            "SELECT COALESCE(sum(events),0)::bigint FROM hourly WHERE event_day = '2026-01-02'",
+        )
         .await;
     assert_eq!(consumed, i64::from(rows));
     let old: i64 = db
-        .query_scalar("SELECT COALESCE(sum(events),0)::bigint FROM hourly WHERE event_day = '2026-01-01'")
+        .query_scalar(
+            "SELECT COALESCE(sum(events),0)::bigint FROM hourly WHERE event_day = '2026-01-01'",
+        )
         .await;
     assert_eq!(old, if drop_partition { 0 } else { 100 });
     let (differentials, rebuilds): (i64, i64) = sqlx::query_as(
