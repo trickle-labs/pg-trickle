@@ -2874,6 +2874,9 @@ async fn test_concurrent_retention_detach_with_partitioned_output_and_downstream
     )
     .await;
     db.execute("SELECT pgtrickle.set_stream_table_partition_retention('concurrent_output_up','TRIM','d','2026-01-01')").await;
+    let history_before: i64 = db
+        .query_scalar("SELECT COALESCE(max(refresh_id), 0) FROM pgtrickle.pgt_refresh_history")
+        .await;
     db.execute("INSERT INTO concurrent_output_src VALUES (3,'2026-06-01',7)")
         .await;
     db.execute(
@@ -2895,8 +2898,35 @@ async fn test_concurrent_retention_detach_with_partitioned_output_and_downstream
         let rows: Vec<(String, i64, i64)> = sqlx::query_as(sql).fetch_all(&db.pool).await.unwrap();
         assert_eq!(rows, vec![("2026-06-01".into(), 27, 2)]);
         db.assert_st_matches_query(name, query).await;
-        let action: (String,String,bool) = sqlx::query_as("SELECT h.action,h.status,h.was_full_fallback FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING(pgt_id) WHERE s.pgt_name=$1 ORDER BY h.refresh_id DESC LIMIT 1").bind(name).fetch_one(&db.pool).await.unwrap();
-        assert_eq!(action, ("DIFFERENTIAL".into(), "COMPLETED".into(), false));
+        // Detach can reconcile the chain before the explicit convergence
+        // refresh. Require actual differential work in this operation's
+        // history, not a DIFFERENTIAL label on a subsequent empty window.
+        let history: Vec<(String, String, bool, bool)> = sqlx::query_as(
+            "SELECT h.action, h.status, h.was_full_fallback, \
+                    COALESCE(h.delta_row_count = 0 AND h.rows_inserted = 0 AND h.rows_deleted = 0, false) \
+             FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING(pgt_id) \
+             WHERE s.pgt_schema = 'public' AND s.pgt_name = $1 AND h.refresh_id > $2 \
+             ORDER BY h.refresh_id",
+        )
+        .bind(name)
+        .bind(history_before)
+        .fetch_all(&db.pool)
+        .await
+        .expect("read retention operation history");
+        assert!(
+            history.iter().any(|(action, status, fallback, _)| {
+                action == "DIFFERENTIAL" && status == "COMPLETED" && !*fallback
+            }),
+            "{name}: no differential retention witness: {history:?}"
+        );
+        assert!(
+            history.iter().all(|(action, status, fallback, empty)| {
+                status == "COMPLETED"
+                    && !*fallback
+                    && (action == "DIFFERENTIAL" || (action == "NO_DATA" && *empty))
+            }),
+            "{name}: unexpected retention history: {history:?}"
+        );
     }
     let state: serde_json::Value = db
         .query_scalar(
