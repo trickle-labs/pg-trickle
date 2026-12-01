@@ -81,7 +81,9 @@ docker cp "$WORK_DIR/previous/lib/." "$CONTAINER_ID:/usr/lib/postgresql/18/lib/"
 docker cp "$WORK_DIR/previous/extension/." "$CONTAINER_ID:/usr/share/postgresql/18/extension/"
 docker start "$CONTAINER_ID" >/dev/null
 for attempt in $(seq 1 60); do
-    if docker exec "$CONTAINER_ID" pg_isready -U postgres >/dev/null 2>&1; then
+    # The image initialization server is socket-only and will shut down.
+    # Wait for the final TCP listener before running upgrade assertions.
+    if docker exec "$CONTAINER_ID" pg_isready -h 127.0.0.1 -U postgres -d postgres >/dev/null 2>&1; then
         break
     fi
     if [[ "$attempt" == 60 ]]; then
@@ -336,7 +338,9 @@ docker cp "$CANDIDATE_DIR/usr/lib/postgresql/18/lib/." "$CONTAINER_ID:/usr/lib/p
 docker cp "$CANDIDATE_DIR/usr/share/postgresql/18/extension/." "$CONTAINER_ID:/usr/share/postgresql/18/extension/"
 docker restart "$CONTAINER_ID" >/dev/null
 for attempt in $(seq 1 60); do
-    if docker exec "$CONTAINER_ID" pg_isready -U postgres >/dev/null 2>&1; then
+    # The image initialization server is socket-only and will shut down.
+    # Wait for the final TCP listener before running upgrade assertions.
+    if docker exec "$CONTAINER_ID" pg_isready -h 127.0.0.1 -U postgres -d postgres >/dev/null 2>&1; then
         break
     fi
     if [[ "$attempt" == 60 ]]; then
