@@ -490,35 +490,21 @@ async fn assert_scheduler_baseline_does_not_replay(baseline: &str, change_upstre
         "SELECT (frontier #>> '{{sources,pgt_{upstream_id},lsn}}')::pg_lsn >= (SELECT COALESCE(MAX(lsn), '0/0'::pg_lsn) FROM {buffer}) FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'replay_leaf'"
     )).await, "the baseline frontier must cover all materialized upstream changes");
 
-    // Only the sibling still needs to consume the original backlog.
-    let before_sibling: i64 = db
-        .query_scalar("SELECT COALESCE(MAX(refresh_id), 0) FROM pgtrickle.pgt_refresh_history")
-        .await;
-    let sibling_action = if change_upstream {
-        "h.action = 'DIFFERENTIAL' AND h.merge_strategy_used <> 'FULL'"
-    } else {
-        "(h.action = 'NO_DATA' OR (h.action = 'DIFFERENTIAL' AND h.merge_strategy_used <> 'FULL')) AND h.delta_row_count = 0 AND h.rows_inserted = 0 AND h.rows_deleted = 0"
-    };
-    db.execute("UPDATE pgtrickle.pgt_stream_tables SET last_refresh_at = now() - interval '2 hours' WHERE pgt_name = 'replay_sibling'")
-        .await;
-    db.execute("SELECT pgtrickle.resume_scheduler(ARRAY['replay_sibling'])")
-        .await;
-    assert!(db.wait_for_condition(
-        "sibling catch-up",
-        &format!("SELECT EXISTS(SELECT 1 FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) WHERE st.pgt_name = 'replay_sibling' AND h.refresh_id > {before_sibling} AND h.status = 'COMPLETED' AND {sibling_action} AND NOT h.was_full_fallback)"),
-        Duration::from_secs(120),
-        Duration::from_millis(50),
-    ).await);
-    db.assert_st_matches_query("replay_sibling", query).await;
-
-    // Now exercise a real differential pass. A stale baseline frontier would
-    // replay old inserts together with this new one and inflate the count.
+    // Exercise a real differential pass while the sibling still pins the
+    // original backlog. A stale frontier would replay old inserts with this
+    // new one and inflate the count.
     db.execute("SELECT pgtrickle.pause_scheduler(ARRAY['replay_up', 'replay_leaf', 'replay_sibling'])")
         .await;
     db.execute("INSERT INTO replay_src VALUES (5, 1)").await;
     db.refresh_st_with_retry("replay_up").await;
     db.assert_st_matches_query("replay_up", "SELECT id, grp FROM replay_src")
         .await;
+    assert_eq!(
+        db.query_scalar::<i64>(&format!("SELECT COUNT(*) FROM {buffer} WHERE action = 'I'"))
+            .await,
+        expected_count - 1,
+        "the paused sibling must retain the old and new capture rows"
+    );
     let before_diff: i64 = db
         .query_scalar("SELECT COALESCE(MAX(refresh_id), 0) FROM pgtrickle.pgt_refresh_history")
         .await;
@@ -538,6 +524,23 @@ async fn assert_scheduler_baseline_does_not_replay(baseline: &str, change_upstre
             .await,
         expected_count + 1
     );
+
+    // The sibling must independently consume all retained changes, including
+    // the new write, without FULL fallback or replay.
+    let before_sibling: i64 = db
+        .query_scalar("SELECT COALESCE(MAX(refresh_id), 0) FROM pgtrickle.pgt_refresh_history")
+        .await;
+    db.execute("UPDATE pgtrickle.pgt_stream_tables SET last_refresh_at = now() - interval '2 hours' WHERE pgt_name = 'replay_sibling'")
+        .await;
+    db.execute("SELECT pgtrickle.resume_scheduler(ARRAY['replay_sibling'])")
+        .await;
+    assert!(db.wait_for_condition(
+        "sibling catch-up",
+        &format!("SELECT EXISTS(SELECT 1 FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) WHERE st.pgt_name = 'replay_sibling' AND h.refresh_id > {before_sibling} AND h.status = 'COMPLETED' AND h.action = 'DIFFERENTIAL' AND h.merge_strategy_used <> 'FULL' AND NOT h.was_full_fallback)"),
+        Duration::from_secs(120),
+        Duration::from_millis(50),
+    ).await);
+    db.assert_st_matches_query("replay_sibling", query).await;
 }
 
 /// #1417: a scheduled REINITIALIZE must not reuse the pre-lock tick LSN.
