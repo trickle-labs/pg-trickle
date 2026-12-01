@@ -582,6 +582,11 @@ async fn source_frontier_reader_becomes_writer(mode: &str) {
         .execute(&mut *ddl)
         .await
         .unwrap();
+    // Ordinary VACUUM holds this compatible mode on the source.
+    sqlx::query("LOCK TABLE ONLY events IN SHARE UPDATE EXCLUSIVE MODE")
+        .execute(&mut *ddl)
+        .await
+        .unwrap();
     let mut prepared = db.pool.acquire().await.unwrap();
     for sql in [
         "BEGIN",
@@ -607,16 +612,21 @@ async fn source_frontier_reader_becomes_writer(mode: &str) {
     );
     assert!(db.query_scalar::<i64>(history).await > 0);
     db.assert_st_matches_query("totals", query).await;
-    sqlx::query("INSERT INTO events VALUES (3, 5)")
+    sqlx::query("INSERT INTO events VALUES (3, 5), (5, 5)")
         .execute(&mut *reader)
         .await
         .unwrap();
-    let held_lsn: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT max(lsn)::text FROM {buffer}"
+    let (held_lsn, images, stamps): (String, i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT min(lsn)::text, count(*), count(DISTINCT lsn) FROM {buffer} WHERE source_xid = pg_current_xact_id()::xid"
     )))
     .fetch_one(&mut *reader)
     .await
     .unwrap();
+    assert_eq!(
+        (images, stamps),
+        (2, 1),
+        "both pending images must share an LSN"
+    );
     let before: i64 = db.query_scalar(history).await;
     db.execute("INSERT INTO events VALUES (4, 7)").await;
     assert!(
@@ -646,7 +656,7 @@ async fn source_frontier_reader_becomes_writer(mode: &str) {
     assert!(
         db.wait_for_condition(
             "all committed rows including the late commit",
-            "SELECT SUM(n) = 4 FROM totals",
+            "SELECT SUM(n) = 5 FROM totals",
             Duration::from_secs(30),
             Duration::from_millis(100)
         )

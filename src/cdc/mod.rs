@@ -3330,6 +3330,7 @@ pub(crate) fn lock_consumer_sources(ids: &[i64]) -> Result<(), PgTrickleError> {
         let (name, kind) = resolve_relation_info(oid)?
             .ok_or_else(|| frontier_error("source disappeared before locking"))?;
         if kind != "f" {
+            // nosemgrep: rust.spi.run.dynamic-format — resolve_relation_info returns PostgreSQL format('%I.%I') for this catalog OID.
             Spi::run(&format!("LOCK TABLE {name} IN SHARE MODE")).map_err(frontier_error)?;
         }
     }
