@@ -2710,6 +2710,13 @@ async fn test_retention_utc_hour_fall_back_keeps_distinct_buckets() {
             ("2025-11-02 06:00".into(), "b".into(), 7, 1)
         ]
     );
+    let history_before: i64 = db
+        .query_scalar("SELECT COALESCE(max(refresh_id), 0) FROM pgtrickle.pgt_refresh_history")
+        .await;
+    // Leave real CDC work for the pre-detach catch-up: an already-current
+    // stream may correctly report NO_DATA instead of DIFFERENTIAL.
+    db.execute("UPDATE retention_dst_src SET amount = 22 WHERE id = 2")
+        .await;
     let mut conn = db.pool.acquire().await.expect("acquire DST session");
     sqlx::query("SET TIME ZONE 'America/New_York'")
         .execute(&mut *conn)
@@ -2735,7 +2742,14 @@ async fn test_retention_utc_hour_fall_back_keeps_distinct_buckets() {
     db.assert_st_matches_query("retention_dst_trim", query)
         .await;
     let retained: Vec<(String,String,i64,i64)> = sqlx::query_as("SELECT to_char(bucket AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI'),account,total,n FROM retention_dst_keep ORDER BY bucket,account").fetch_all(&db.pool).await.unwrap();
-    assert_eq!(retained, baseline);
+    assert_eq!(
+        retained,
+        vec![
+            ("2025-11-02 05:00".into(), "a".into(), 10, 1),
+            ("2025-11-02 06:00".into(), "a".into(), 22, 1),
+            ("2025-11-02 06:00".into(), "b".into(), 7, 1),
+        ]
+    );
     let error = db.try_execute("ALTER TABLE retention_dst_src ATTACH PARTITION retention_dst_old FOR VALUES FROM ('2025-11-02 01:00:00-04') TO ('2025-11-02 01:00:00-05')").await.expect_err("nonempty historical reattachment must be rejected");
     assert!(
         error
@@ -2751,10 +2765,13 @@ async fn test_retention_utc_hour_fall_back_keeps_distinct_buckets() {
         "{error}"
     );
     for name in ["retention_dst_trim", "retention_dst_keep"] {
-        let action: (String,String,bool) = sqlx::query_as("SELECT h.action,h.status,h.was_full_fallback FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING(pgt_id) WHERE s.pgt_name=$1 ORDER BY h.refresh_id DESC LIMIT 1")
-            .bind(name).fetch_one(&db.pool).await.unwrap();
+        let action: (String,String,bool) = sqlx::query_as("SELECT h.action,h.status,h.was_full_fallback FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING(pgt_id) WHERE s.pgt_name=$1 AND h.refresh_id > $2 ORDER BY h.refresh_id DESC LIMIT 1")
+            .bind(name).bind(history_before).fetch_one(&db.pool).await.unwrap();
         assert_eq!(action, ("DIFFERENTIAL".into(), "COMPLETED".into(), false));
     }
+    let history_before: i64 = db
+        .query_scalar("SELECT COALESCE(max(refresh_id), 0) FROM pgtrickle.pgt_refresh_history")
+        .await;
     db.execute("INSERT INTO retention_dst_src VALUES (4,'2025-11-02 01:45:00-05','a',3),(5,'2025-11-02 02:15:00-05','a',4)").await;
     db.refresh_st("retention_dst_trim").await;
     db.refresh_st("retention_dst_keep").await;
@@ -2762,15 +2779,15 @@ async fn test_retention_utc_hour_fall_back_keeps_distinct_buckets() {
         .await;
     let expected = vec![
         ("2025-11-02 05:00".into(), "a".into(), 10, 1),
-        ("2025-11-02 06:00".into(), "a".into(), 23, 2),
+        ("2025-11-02 06:00".into(), "a".into(), 25, 2),
         ("2025-11-02 06:00".into(), "b".into(), 7, 1),
         ("2025-11-02 07:00".into(), "a".into(), 4, 1),
     ];
     let retained: Vec<(String,String,i64,i64)> = sqlx::query_as("SELECT to_char(bucket AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI'),account,total,n FROM retention_dst_keep ORDER BY bucket,account").fetch_all(&db.pool).await.unwrap();
     assert_eq!(retained, expected);
     for name in ["retention_dst_trim", "retention_dst_keep"] {
-        let action: (String,String,bool) = sqlx::query_as("SELECT h.action,h.status,h.was_full_fallback FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING(pgt_id) WHERE s.pgt_name=$1 ORDER BY h.refresh_id DESC LIMIT 1")
-            .bind(name).fetch_one(&db.pool).await.unwrap();
+        let action: (String,String,bool) = sqlx::query_as("SELECT h.action,h.status,h.was_full_fallback FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING(pgt_id) WHERE s.pgt_name=$1 AND h.refresh_id > $2 ORDER BY h.refresh_id DESC LIMIT 1")
+            .bind(name).bind(history_before).fetch_one(&db.pool).await.unwrap();
         assert_eq!(action, ("DIFFERENTIAL".into(), "COMPLETED".into(), false));
     }
 }
