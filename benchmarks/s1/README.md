@@ -1,6 +1,39 @@
 # S1 graph-refresh qualification
 
-## Current owner-approved throughput acceptance amendment — revised 2026-10-25
+## Temporary owner-approved merge policy — 2026-12-01
+
+For #1486 the owner approved a temporary **35 cases/minute PR merge floor**.
+The **40/minute release floor** and frozen **60/minute performance target**
+remain unchanged. This is a change in acceptance policy, not a measured
+performance improvement. The original raw failure, exit code and rate must
+remain visible; only the exact sole throughput failure may be accepted.
+The same full-vector, authorization, due-burst latency, resource and
+supervision gates are mandatory at both floors.
+
+The checker defaults to release scope (40). PR workflows explicitly request
+merge scope (35) with `--scope merge`. Release qualification invokes the
+same exact-image workflow in release scope and must succeed before building
+or publishing a release. Historical qualification remains tied to its source
+and cannot substitute for a new exact-head run.
+
+For the performance-sensitive #1486 integration candidates, additionally
+require a predetermined three-pair comparison against current main, using
+the same approved ARM64 runner, SDK, pinned dependencies, runtime settings and
+frozen workload. Run main/candidate, candidate/main, main/candidate in order,
+retain all six attempts and all evidence. Each candidate run must meet the
+35/minute merge floor and every non-rate gate; the candidate median rate must
+be at least 90% of the main median. This comparison supplements, not replaces,
+the normal pinned-control qualification. Use the S1 workflow's manual
+`paired` mode on the candidate branch and verify the retained candidate and
+main SHAs before merging. No cherry-picking or retrying until a favorable
+result appears. Remove the temporary floor after the performance investigation
+and explicit owner review; do not reduce it further without approval.
+
+The 2026-12-01 exact-head records for #1504 (38.161148/min) and #1509
+(31.084187/min) motivated this policy. They are retained as historical raw
+results, not new-head CI passes.
+
+## Previous owner-approved throughput acceptance amendment — 2026-10-25
 
 The owner lowered the **minimum candidate acceptance rate from 45 to 40 cases/minute**
 after the exact current-source candidate measured **44.458271 cases/minute** on
@@ -16,8 +49,9 @@ its original throughput-only failure and exit 1. The acceptance checker can
 return `PASS_OWNER_APPROVED_FLOOR` only with that exact sole throughput failure,
 all 300 admissions, 1,200 source rows, 300 case vectors, zero future receipts,
 and every original authorization, due-burst, resource and supervision check
-passing. Rates **below 40**, any unrelated failure, or missing or inconsistent
-evidence still fail. The offered workload and target are unchanged.
+passing. Rates **below 40** failed this policy and remain ineligible for
+release qualification. Any unrelated failure or missing/inconsistent evidence
+still fails both scopes. The offered workload and target are unchanged.
 
 ## Previous owner-approved throughput floor — 2026-10-24
 
