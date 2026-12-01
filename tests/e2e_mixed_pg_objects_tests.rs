@@ -1137,7 +1137,8 @@ async fn test_mixed_multi_schema_tables_and_views() {
     .await;
 
     // Stream table in public schema, reading from analytics view.
-    let query = "SELECT sensor_id, AVG(value)::numeric(10,2) AS avg_value, COUNT(*) AS reading_count
+    let query =
+        "SELECT sensor_id, AVG(value)::numeric(10,2) AS avg_value, COUNT(*) AS reading_count
          FROM analytics.v_recent_readings GROUP BY sensor_id";
     db.create_st("sensor_averages", query, "1m", "DIFFERENTIAL")
         .await;
@@ -1159,7 +1160,8 @@ async fn test_mixed_multi_schema_tables_and_views() {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
     loop {
         db.refresh_st_with_retry("sensor_averages").await;
-        let Err(diff) = e2e::oracle::compare_st_to_query(&db, "sensor_averages", query).await else {
+        let Err(diff) = e2e::oracle::compare_st_to_query(&db, "sensor_averages", query).await
+        else {
             break;
         };
         assert!(
