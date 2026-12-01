@@ -188,10 +188,8 @@ async fn test_vector_aggregate_selected_for_bounded_mixed_pages_and_text_key_fal
 
 #[tokio::test]
 async fn test_agg_nonfinite_sum_avg_return_to_finite_after_deletes() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = off")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     for (index, sql_type) in ["numeric", "real", "double precision"].iter().enumerate() {
         let source = format!("special_source_{index}");
         db.execute(&format!(

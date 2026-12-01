@@ -3049,33 +3049,37 @@ async fn run_centroid_randomized_refresh_churn(steps: usize, dimensions: usize, 
             .fetch_one(&mut *conn)
             .await
             .expect("inspect frontier after centroid mismatch");
-            let postgres_trace = tokio::process::Command::new("docker")
-                .args(["logs", "--tail", "300", db.container_id()])
-                .output()
-                .await
-                .map(|output| {
-                    let logs = format!(
-                        "{}\n{}",
-                        String::from_utf8_lossy(&output.stdout),
-                        String::from_utf8_lossy(&output.stderr)
-                    );
-                    logs.lines()
-                        .filter(|line| {
-                            [
-                                "dvm_decision_trace=",
-                                "dvm_generated_delta_sql=",
-                                "centroid_delta_staging=",
-                                "centroid_candidates=",
-                                "centroid_applied_rows=",
-                            ]
-                            .iter()
-                            .any(|marker| line.contains(marker))
-                        })
-                        .map(|line| line.chars().take(4_000).collect::<String>())
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                })
-                .unwrap_or_else(|error| format!("could not collect PostgreSQL trace: {error}"));
+            let postgres_trace = if db.isolation_level() != e2e::IsolationLevel::SharedDatabase {
+                tokio::process::Command::new("docker")
+                    .args(["logs", "--tail", "300", db.container_id()])
+                    .output()
+                    .await
+                    .map(|output| {
+                        let logs = format!(
+                            "{}\n{}",
+                            String::from_utf8_lossy(&output.stdout),
+                            String::from_utf8_lossy(&output.stderr)
+                        );
+                        logs.lines()
+                            .filter(|line| {
+                                [
+                                    "dvm_decision_trace=",
+                                    "dvm_generated_delta_sql=",
+                                    "centroid_delta_staging=",
+                                    "centroid_candidates=",
+                                    "centroid_applied_rows=",
+                                ]
+                                .iter()
+                                .any(|marker| line.contains(marker))
+                            })
+                            .map(|line| line.chars().take(4_000).collect::<String>())
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })
+                    .unwrap_or_else(|error| format!("could not collect PostgreSQL trace: {error}"))
+            } else {
+                "shared container PostgreSQL logs omitted".to_string()
+            };
             panic!(
                 "centroid diverged from native AVG at step {step}: {details}; \
                  groups={groups}; cdc_window={cdc_window}; frontier_after={frontier_after}; \
@@ -4755,7 +4759,7 @@ fn ann_threshold_command(
 
 #[tokio::test]
 async fn test_ann_threshold_request_script_records_only_eligible_work() {
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
     setup_pgvector(&db).await;
     db.execute("CREATE TABLE ann_policy_source (id int PRIMARY KEY, embedding vector(3))")
         .await;
@@ -5009,7 +5013,7 @@ async fn test_ann_threshold_request_script_records_only_eligible_work() {
 async fn test_ann_worker_limits_concurrent_requests_per_database() {
     use std::time::Duration;
 
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
     setup_pgvector(&db).await;
     let database: String = db.query_scalar("SELECT current_database()::text").await;
     let mut requests = Vec::new();
@@ -5831,7 +5835,7 @@ async fn test_ann_churn_preserves_concurrent_work_and_unknown_rewrites() {
 async fn test_ann_maintenance_coverage_preserves_refreshes_after_claim() {
     use std::time::Duration;
 
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
     setup_pgvector(&db).await;
     db.execute("CREATE TABLE ann_coverage_source (id int PRIMARY KEY, embedding vector(3))")
         .await;
@@ -6095,7 +6099,7 @@ async fn assert_ann_worker_allows_reads_and_refresh(
 ) {
     use std::time::Duration;
 
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
     setup_pgvector(&db).await;
     db.execute("CREATE TABLE ann_live_source (id int PRIMARY KEY, embedding vector(3))")
         .await;
@@ -6301,7 +6305,7 @@ async fn assert_ann_worker_allows_reads_and_refresh(
 
 #[tokio::test]
 async fn test_ann_worker_rebuilds_only_the_requested_index() {
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
     setup_pgvector(&db).await;
     db.execute("CREATE TABLE ann_worker_source (id int PRIMARY KEY, embedding vector(3))")
         .await;
@@ -6387,7 +6391,7 @@ async fn test_ann_worker_rebuilds_only_the_requested_index() {
 
 #[tokio::test]
 async fn test_ann_worker_rebuilds_only_the_requested_partition_leaf() {
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
     setup_pgvector(&db).await;
     db.execute("CREATE TABLE ann_partition_source (id int PRIMARY KEY, embedding vector(3))")
         .await;
@@ -6451,7 +6455,7 @@ async fn test_ann_worker_rebuilds_only_the_requested_partition_leaf() {
 
 #[tokio::test]
 async fn test_ann_worker_rejects_a_replaced_index() {
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
     setup_pgvector(&db).await;
     db.execute("CREATE TABLE ann_worker_stale_source (id int PRIMARY KEY, embedding vector(3))")
         .await;
@@ -6498,7 +6502,7 @@ async fn test_ann_worker_revalidates_index_after_claim() {
     use std::time::Duration;
     use tokio::io::AsyncWriteExt;
 
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
     setup_pgvector(&db).await;
     db.execute("CREATE TABLE ann_worker_race_source (id int PRIMARY KEY, embedding vector(3))")
         .await;
@@ -6592,7 +6596,7 @@ async fn test_ann_worker_revalidates_index_after_claim() {
 
 #[tokio::test]
 async fn test_ann_worker_records_lock_timeout_and_can_retry() {
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
     setup_pgvector(&db).await;
     db.execute("CREATE TABLE ann_worker_timeout_source (id int PRIMARY KEY, embedding vector(3))")
         .await;
@@ -6685,7 +6689,7 @@ async fn test_ann_worker_records_lock_timeout_and_can_retry() {
 async fn test_ann_worker_records_backend_cancellation() {
     use std::time::Duration;
 
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
     setup_pgvector(&db).await;
     db.execute("CREATE TABLE ann_worker_cancel_source (id int PRIMARY KEY, embedding vector(3))")
         .await;

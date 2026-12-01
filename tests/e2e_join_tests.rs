@@ -911,7 +911,7 @@ async fn test_join_r0_multi_cycle_after_codelete() {
 
 #[tokio::test]
 async fn test_nested_inner_join_correction_in_semijoin_context_matches_postgres() {
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated().await.with_extension().await;
     db.execute("CREATE TABLE nc_left (id INT PRIMARY KEY)")
         .await;
     db.execute("CREATE TABLE nc_middle (id INT PRIMARY KEY, left_id INT, grp INT)")

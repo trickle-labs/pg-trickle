@@ -4,7 +4,7 @@ use std::process::Command;
 
 #[tokio::test]
 async fn test_pg_dump_restore_recreates_oid_shifted_dag() {
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated().await.with_extension().await;
 
     db.execute("CREATE TABLE source (id INT PRIMARY KEY, val TEXT)")
         .await;

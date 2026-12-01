@@ -875,7 +875,7 @@ async fn test_drop_source_and_reinit_recovery() {
 /// first differential refresh.
 #[tokio::test]
 async fn test_cdc_source_recreation_ignores_pending_old_incarnation_images() {
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
     db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
         .await;
     db.execute("ALTER SYSTEM SET pg_trickle.cdc_mode = 'trigger'")

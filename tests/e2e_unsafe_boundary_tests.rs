@@ -40,7 +40,7 @@ fn docker_output(args: &[&str]) -> std::process::Output {
 
 #[tokio::test]
 async fn test_instrumented_pg18_boot_and_assertions_enabled() {
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated().await.with_extension().await;
     let assertions: String = sqlx::query_scalar("SHOW debug_assertions")
         .fetch_one(&db.pool)
         .await
@@ -81,7 +81,7 @@ async fn test_instrumented_pg18_boot_and_assertions_enabled() {
 
 #[tokio::test]
 async fn test_instrumented_invalid_memory_probe_is_detected() {
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated().await.with_extension().await;
     let output = docker_output(&["exec", db.container_id(), "/usr/local/bin/asan_probe"]);
     let diagnostic = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "invalid-memory probe must fail");
@@ -97,7 +97,7 @@ async fn test_instrumented_invalid_memory_probe_is_detected() {
 
 #[tokio::test]
 async fn test_pipeline_copy_null_and_toasted_rows_survive_refresh() {
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated().await.with_extension().await;
     db.execute("CREATE TABLE unsafe_copy_src (id INT PRIMARY KEY, val TEXT)")
         .await;
     db.execute("INSERT INTO unsafe_copy_src SELECT n, CASE WHEN n % 3 = 0 THEN NULL ELSE (SELECT string_agg(md5(n::text || ':' || seq::text), '' ORDER BY seq) FROM generate_series(1, 76) AS chunks(seq)) END FROM generate_series(1, 32) n")
@@ -691,7 +691,7 @@ async fn exercise_worker_cancel_recovery(pause_scheduler: bool) {
 
 #[tokio::test]
 async fn test_zz_instrumented_diagnostics_are_clean() {
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated().await.with_extension().await;
     let stopped = docker_output(&["stop", db.container_id()]);
     assert!(
         stopped.status.success(),

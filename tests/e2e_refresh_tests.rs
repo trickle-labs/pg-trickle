@@ -1251,11 +1251,6 @@ async fn test_mixed_stddev_with_sum_count_differential() {
 async fn test_fused_refresh_guc_disable() {
     let db = e2e::E2eDb::new().await.with_extension().await;
 
-    // Disable fused refresh via GUC.
-    db.execute("ALTER SYSTEM SET pg_trickle.enable_fused_refresh = false")
-        .await;
-    db.reload_config_and_wait().await;
-
     db.execute("CREATE TABLE fgd_src (id INT PRIMARY KEY, val INT)")
         .await;
     db.execute("INSERT INTO fgd_src SELECT i, i*10 FROM generate_series(1,5) i")
@@ -1274,19 +1269,18 @@ async fn test_fused_refresh_guc_disable() {
     assert_eq!(db.count("public.fgd_a").await, 5);
     assert_eq!(db.count("public.fgd_b").await, 5);
 
-    // Insert more rows and refresh sequentially.
+    // Insert more rows and refresh sequentially with fused refresh disabled on the session.
     db.execute("INSERT INTO fgd_src SELECT i, i*10 FROM generate_series(6,10) i")
         .await;
-    db.refresh_st("fgd_a").await;
-    db.refresh_st("fgd_b").await;
+    db.execute_seq(&[
+        "SET pg_trickle.enable_fused_refresh = false",
+        "SELECT pgtrickle.refresh_stream_table('fgd_a')",
+        "SELECT pgtrickle.refresh_stream_table('fgd_b')",
+    ])
+    .await;
 
     assert_eq!(db.count("public.fgd_a").await, 10);
     assert_eq!(db.count("public.fgd_b").await, 10);
-
-    // Re-enable fused refresh.
-    db.execute("ALTER SYSTEM RESET pg_trickle.enable_fused_refresh")
-        .await;
-    db.reload_config_and_wait().await;
 }
 
 /// PERF-2: FULL-mode nodes are not fused; only DIFFERENTIAL nodes are eligible.
@@ -1335,11 +1329,6 @@ async fn test_fused_refresh_full_node_excluded() {
 async fn test_fused_refresh_large_delta_excluded() {
     let db = e2e::E2eDb::new().await.with_extension().await;
 
-    // Set a very low threshold: any delta with >1 row is excluded from fusion.
-    db.execute("ALTER SYSTEM SET pg_trickle.fused_refresh_max_delta_rows = 1")
-        .await;
-    db.reload_config_and_wait().await;
-
     db.execute("CREATE TABLE flde_src (id INT PRIMARY KEY, val INT)")
         .await;
     db.execute("INSERT INTO flde_src SELECT i, i FROM generate_series(1,3) i")
@@ -1367,17 +1356,16 @@ async fn test_fused_refresh_large_delta_excluded() {
     db.execute("INSERT INTO flde_src SELECT i, i FROM generate_series(4,8) i")
         .await;
 
-    // Both STs must converge even when excluded from fusion.
-    db.refresh_st("flde_a").await;
-    db.refresh_st("flde_b").await;
+    // Both STs must converge even when excluded from fusion via session threshold.
+    db.execute_seq(&[
+        "SET pg_trickle.fused_refresh_max_delta_rows = 1",
+        "SELECT pgtrickle.refresh_stream_table('flde_a')",
+        "SELECT pgtrickle.refresh_stream_table('flde_b')",
+    ])
+    .await;
 
     assert_eq!(db.count("public.flde_a").await, 8);
     assert_eq!(db.count("public.flde_b").await, 8);
-
-    // Reset GUC.
-    db.execute("ALTER SYSTEM RESET pg_trickle.fused_refresh_max_delta_rows")
-        .await;
-    db.reload_config_and_wait().await;
 }
 
 /// PERF-2: End-to-end fused refresh correctness with a multi-table DAG.
@@ -1388,11 +1376,6 @@ async fn test_fused_refresh_large_delta_excluded() {
 #[tokio::test]
 async fn test_fused_refresh_tpch_22() {
     let db = e2e::E2eDb::new().await.with_extension().await;
-
-    // Ensure fused refresh is enabled.
-    db.execute("ALTER SYSTEM SET pg_trickle.enable_fused_refresh = true")
-        .await;
-    db.reload_config_and_wait().await;
 
     db.execute("CREATE TABLE ftr_src (id INT PRIMARY KEY, grp TEXT, amt NUMERIC)")
         .await;
@@ -1435,15 +1418,19 @@ async fn test_fused_refresh_tpch_22() {
     )
     .await;
 
-    // Insert additional rows and refresh the DAG.
+    // Insert additional rows and refresh the DAG with fused refresh explicitly enabled.
     db.execute(
         "INSERT INTO ftr_src SELECT i, chr(65 + (i % 5)), (i * 2.0)::numeric \
          FROM generate_series(21, 40) i",
     )
     .await;
 
-    db.refresh_st("ftr_agg").await;
-    db.refresh_st("ftr_top").await;
+    db.execute_seq(&[
+        "SET pg_trickle.enable_fused_refresh = true",
+        "SELECT pgtrickle.refresh_stream_table('ftr_agg')",
+        "SELECT pgtrickle.refresh_stream_table('ftr_top')",
+    ])
+    .await;
 
     db.assert_st_matches_query(
         "public.ftr_agg",
@@ -1458,11 +1445,6 @@ async fn test_fused_refresh_tpch_22() {
          WHERE total > 30",
     )
     .await;
-
-    // Reset GUC.
-    db.execute("ALTER SYSTEM RESET pg_trickle.enable_fused_refresh")
-        .await;
-    db.reload_config_and_wait().await;
 }
 
 // ── TEST-003: Scheduler-driven fused refresh audit trail ──────────────

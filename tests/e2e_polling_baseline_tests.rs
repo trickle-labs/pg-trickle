@@ -6,7 +6,7 @@ use e2e::E2eDb;
 
 #[tokio::test]
 async fn test_polling_full_baseline_does_not_replay_materialized_changes() {
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
     db.alter_system_set_and_wait("pg_trickle.enabled", "false", "off")
         .await;
     let db_name: String = db.query_scalar("SELECT current_database()").await;

@@ -293,3 +293,63 @@ async fn test_scheduler_continues_after_permission_error() {
         "st_perm should be SUSPENDED:SOURCE_DROPPED after source table is dropped"
     );
 }
+
+#[cfg(not(feature = "light-e2e"))]
+#[tokio::test]
+async fn test_shared_database_isolation_guards_and_failure_cleanup() {
+    let db1 = E2eDb::new().await.with_extension().await;
+    let db2 = E2eDb::new().await.with_extension().await;
+
+    assert_eq!(db1.isolation_level(), e2e::IsolationLevel::SharedDatabase);
+    assert_eq!(db2.isolation_level(), e2e::IsolationLevel::SharedDatabase);
+
+    let db1_name: String = db1.query_scalar("SELECT current_database()").await;
+    let db2_name: String = db2.query_scalar("SELECT current_database()").await;
+    assert_ne!(db1_name, db2_name);
+
+    // State in db1 must not leak into db2.
+    db1.execute("CREATE TABLE isolation_sentinel (id INT)")
+        .await;
+    assert!(
+        !db2.table_exists("public", "isolation_sentinel").await,
+        "shared databases must not leak tables across tests"
+    );
+
+    // Negative control: cluster-global container inspection is rejected on SharedDatabase.
+    let cid_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = db1.container_id();
+    }));
+    assert!(
+        cid_res.is_err(),
+        "container_id() must panic on SharedDatabase isolation"
+    );
+
+    // Negative control: cluster-global ALTER SYSTEM panics before execution and
+    // unwinds db1 cleanly, dropping its database.
+    let handle = tokio::spawn(async move {
+        db1.execute("ALTER SYSTEM SET work_mem = '8MB'").await;
+    });
+    let err = handle
+        .await
+        .expect_err("ALTER SYSTEM on SharedDatabase must panic");
+    assert!(err.is_panic(), "expected panic from isolation guard");
+
+    let mut dropped = false;
+    for _ in 0..40 {
+        let exists: bool = db2
+            .query_scalar(&format!(
+                "SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname = '{}')",
+                db1_name.replace('\'', "''")
+            ))
+            .await;
+        if !exists {
+            dropped = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(
+        dropped,
+        "shared test database {db1_name} was not dropped after failure unwind"
+    );
+}

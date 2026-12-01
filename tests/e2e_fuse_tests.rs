@@ -296,7 +296,7 @@ async fn test_fuse_reset_skip_changes() {
 /// Reset fuse with action='reinitialize': re-arm and mark needs_reinit.
 #[tokio::test]
 async fn test_fuse_reset_reinitialize() {
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
     setup_fast_scheduler(&db).await;
 
     db.execute("CREATE TABLE src_fuse_reinit (id int PRIMARY KEY, val text)")
@@ -477,7 +477,7 @@ async fn test_fuse_reset_not_blown_errors() {
 /// Global fuse ceiling GUC: when set, acts as the default ceiling for all STs with fuse_mode='on'.
 #[tokio::test]
 async fn test_fuse_global_ceiling_guc() {
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
     setup_fast_scheduler(&db).await;
 
     db.execute("CREATE TABLE src_fuse_global (id int PRIMARY KEY, val text)")
