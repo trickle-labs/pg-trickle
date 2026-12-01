@@ -17,12 +17,23 @@ on:
       - '.cargo/**'
       - '.github/workflows/s1-qualification.yml'
   workflow_dispatch:
+    inputs:
+      qualification_mode:
+        description: Release (40/min), merge (35/min), or three paired runs against current main
+        type: choice
+        options: [release, merge, paired]
+        default: release
+  workflow_call:
+    inputs:
+      qualification_mode:
+        type: string
+        default: release
 
 permissions:
   contents: read
 
 concurrency:
-  group: s1-arm64-${{ github.event.pull_request.number || github.ref }}
+  group: s1-arm64-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'pull_request' && 'merge' || inputs.qualification_mode || 'release' }}
   cancel-in-progress: true
 
 jobs:
@@ -31,25 +42,34 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      - name: Validate the frozen workload and owner-approved 40/min policy
+      - name: Validate the frozen workload, scoped floor and paired policy
         run: |
           set -euo pipefail
           python3 benchmarks/s1/check_frozen_harness.py
           python3 benchmarks/s1/test_check_result.py
+          python3 benchmarks/s1/test_compare_paired.py
   qualify:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    # #1486 integration needs both the frozen control and three current-main
+    # pairs. Schedule both automatically; one failing job must not cancel the other.
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: ${{ fromJSON(github.event_name == 'pull_request' && ((github.event.pull_request.number == 1504 || github.event.pull_request.number == 1509) && '["merge","paired"]' || '["merge"]') || format('["{0}"]', inputs.qualification_mode || 'release')) }}
+    name: ${{ matrix.mode == 'paired' && 'S1 paired current-main qualification' || 'qualify' }}
     runs-on: ubuntu-24.04-arm
     env:
       DOCKER_DEFAULT_PLATFORM: linux/arm64
-    # Allow both 45-minute supervisors and artifact upload to finish on failure.
-    timeout-minutes: 130
+      S1_QUALIFICATION_MODE: ${{ matrix.mode }}
+    # Three predetermined pairs can each consume two 45-minute supervisors.
+    timeout-minutes: ${{ matrix.mode == 'paired' && 330 || 130 }}
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/checkout@v7
         with:
-          ref: 1c0345791979907e2c1418b0008ea15d58311cb9
+          ref: ${{ matrix.mode == 'paired' && (github.event.pull_request.base.sha || 'refs/heads/main') || '1c0345791979907e2c1418b0008ea15d58311cb9' }}
           path: _s1/control
       - uses: actions/checkout@v7
         with:
@@ -64,7 +84,9 @@ jobs:
       - name: Retain source, environment, and supervision checks
         run: |
           test "$(uname -m)" = aarch64
+          case "$S1_QUALIFICATION_MODE" in merge|release|paired) ;; *) exit 1 ;; esac
           mkdir -p _s1/evidence
+          printf '%s\n' "$S1_QUALIFICATION_MODE" > _s1/evidence/qualification-mode.txt
           cp .github/workflows/s1-qualification.yml _s1/evidence/
           tar --exclude='*/__pycache__' --exclude='*/control-300' --exclude='*/candidate-300' \
             --exclude='benchmarks/s1/qualification/local-arm64-1191' \
@@ -83,6 +105,7 @@ jobs:
           python3 benchmarks/s1/test_bootstrap_compat.py
           python3 benchmarks/s1/qualification/test_exec_launch_retry.py
           python3 benchmarks/s1/test_check_result.py
+          python3 benchmarks/s1/test_compare_paired.py
           python3 benchmarks/s1/qualification/run_bounded.py --self-check
           python3 benchmarks/s1/qualification/test_supervisor.py
           python3 benchmarks/s1/test_grant_analyze.py _s1/evidence/grant-analyze-results.json
@@ -113,9 +136,16 @@ jobs:
         id: build
         if: steps.profile.outputs.qualify == 'true'
         run: |
+          control_pin=0.108.3
+          if [ "$S1_QUALIFICATION_MODE" = paired ]; then
+            cmp scripts/gen_test_schema.py _s1/control/scripts/gen_test_schema.py
+            cmp .cargo/config.toml _s1/control/.cargo/config.toml
+            python3 -c 'import tomllib; from pathlib import Path; a=tomllib.loads(Path("Cargo.toml").read_text())["package"]["version"]; b=tomllib.loads(Path("_s1/control/Cargo.toml").read_text())["package"]["version"]; assert a == b == "0.109.0", (a,b)'
+            control_pin=0.109.0
+          fi
           docker build --platform linux/arm64 --provenance=false -f benchmarks/s1/Dockerfile \
             --build-arg S1_BUILDER=s1-arm64-sdk:qualification \
-            --build-arg S1_PG_TRICKLE_PIN=0.108.3 \
+            --build-arg S1_PG_TRICKLE_PIN="$control_pin" \
             --build-arg TRICKLE_SOURCE=_s1/control -t s1-control:qualification . \
             > _s1/evidence/build-control.log 2>&1 || { tail -100 _s1/evidence/build-control.log; exit 1; }
           docker build --platform linux/arm64 --provenance=false -f benchmarks/s1/Dockerfile \
@@ -130,7 +160,7 @@ jobs:
               /usr/share/postgresql/18/extension/pg_react--0.46.0.sql \
               /usr/share/postgresql/18/extension/pg_react--0.46.1.sql > "_s1/evidence/$image-libraries.sha256"
           done
-          python3 -c 'from pathlib import Path; r=Path("_s1/evidence"); c=(r/"control-libraries.sha256").read_text().splitlines(); n=(r/"candidate-libraries.sha256").read_text().splitlines(); assert c[0] != n[0], "control and candidate reused the same pg_trickle library"; assert c[1:3] == n[1:3], "MDM/React dependency binaries differ"'
+          python3 -c 'import os; from pathlib import Path; r=Path("_s1/evidence"); c=(r/"control-libraries.sha256").read_text().splitlines(); n=(r/"candidate-libraries.sha256").read_text().splitlines(); paired=os.environ["S1_QUALIFICATION_MODE"] == "paired"; assert paired or c[0] != n[0], "control and candidate reused the same pg_trickle library"; assert c[1:3] == n[1:3], "MDM/React dependency binaries differ"; assert not paired or c[3:] == n[3:], "paired runtime SQL differs"'
       - name: Check temporary-server isolation and unchanged runtime settings
         if: steps.profile.outputs.qualify == 'true' && steps.build.outcome == 'success'
         run: |
@@ -145,7 +175,7 @@ jobs:
           image=$(docker image inspect s1-candidate:qualification --format '{{.Id}}')
           python3 benchmarks/s1/test_mdm_grants.py "$image" _s1/evidence/mdm-grant-regression
       - name: Qualify corrected control, unchanged 300 admissions
-        if: steps.profile.outputs.qualify == 'true' && steps.build.outcome == 'success'
+        if: steps.profile.outputs.qualify == 'true' && steps.build.outcome == 'success' && env.S1_QUALIFICATION_MODE != 'paired'
         env:
           PGREACT_S1_BATCH_SIZE: '32'
         run: |
@@ -154,21 +184,39 @@ jobs:
           python3 benchmarks/s1/qualification/run_bounded.py "$image" control-300 || true
           python3 benchmarks/s1/check_result.py benchmarks/s1/qualification/control-300 --baseline
       - name: Qualify candidate, unchanged 300 admissions
-        if: ${{ !cancelled() && steps.profile.outputs.qualify == 'true' && steps.build.outcome == 'success' && steps.mdm_grants.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.profile.outputs.qualify == 'true' && steps.build.outcome == 'success' && steps.mdm_grants.outcome == 'success' && env.S1_QUALIFICATION_MODE != 'paired' }}
         env:
           PGREACT_S1_BATCH_SIZE: '32'
         run: |
           image=$(docker image inspect s1-candidate:qualification --format '{{.Id}}')
           # The frozen harness still returns 1 if observed throughput misses
           # the 60/min target. Under owner approval only a sole rate failure
-          # at >=40/min may pass; the checker validates the retained raw exit,
-          # complete failure vector and all unchanged correctness/resource gates.
+          # at the explicitly selected 35/min merge or 40/min release floor
+          # may pass; all raw evidence and non-rate gates remain mandatory.
           set +e
           python3 benchmarks/s1/qualification/run_bounded.py "$image" candidate-300
           raw_exit=$?
           set -e
           if [ "$raw_exit" -gt 1 ]; then exit "$raw_exit"; fi
-          python3 benchmarks/s1/check_result.py benchmarks/s1/qualification/candidate-300
+          python3 benchmarks/s1/check_result.py benchmarks/s1/qualification/candidate-300 --scope "$S1_QUALIFICATION_MODE"
+      - name: Compare exactly three current-main/candidate pairs
+        if: steps.profile.outputs.qualify == 'true' && steps.build.outcome == 'success' && steps.mdm_grants.outcome == 'success' && env.S1_QUALIFICATION_MODE == 'paired'
+        env:
+          PGREACT_S1_BATCH_SIZE: '32'
+        run: |
+          set -euo pipefail
+          main_image=$(docker image inspect s1-control:qualification --format '{{.Id}}')
+          candidate_image=$(docker image inspect s1-candidate:qualification --format '{{.Id}}')
+          # No retries or early acceptance. Keep the fixed alternating order
+          # and every raw attempt; the checker rejects any incomplete pair.
+          for pair in 1 2 3; do
+            if [ "$pair" = 2 ]; then order="candidate main"; else order="main candidate"; fi
+            for label in $order; do
+              if [ "$label" = main ]; then image=$main_image; else image=$candidate_image; fi
+              python3 benchmarks/s1/qualification/run_bounded.py "$image" "paired-$pair-$label" || true
+            done
+          done
+          python3 benchmarks/s1/compare_paired.py benchmarks/s1/qualification _s1/evidence "$main_image" "$candidate_image"
       - uses: actions/checkout@v7
         if: steps.profile.outputs.qualify != 'true'
         with:
@@ -242,6 +290,7 @@ jobs:
           tar -xzf "$evidence/runs.tar.gz" -C "$local_run_dir"
           python3 benchmarks/s1/check_frozen_harness.py
           python3 benchmarks/s1/test_check_result.py
+          python3 benchmarks/s1/test_compare_paired.py
           python3 benchmarks/s1/check_result.py "$local_run_dir/control-300" --baseline
           # The historical 59.36/min is now within the explicitly approved
           # >=50/min historical acceptance floor, while the workload/target remain 60.
@@ -253,7 +302,7 @@ jobs:
         if: always()
         run: |
           paths=(_s1/evidence)
-          for run in benchmarks/s1/qualification/control-300 benchmarks/s1/qualification/candidate-300; do
+          for run in benchmarks/s1/qualification/control-300 benchmarks/s1/qualification/candidate-300 benchmarks/s1/qualification/paired-[123]-*; do
             if [ -d "$run" ]; then paths+=("$run"); fi
           done
           find "${paths[@]}" -type f ! -name SHA256SUMS -print0 |
@@ -261,12 +310,13 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: s1-arm64-exact-image-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          name: s1-arm64-exact-image-evidence-${{ github.run_id }}-${{ github.run_attempt }}${{ matrix.mode == 'paired' && '-paired' || '' }}
           retention-days: 90
           path: |
             _s1/evidence/
             benchmarks/s1/qualification/control-300/
             benchmarks/s1/qualification/candidate-300/
+            benchmarks/s1/qualification/paired-*/
       - name: Enforce current-source approved ARM64 qualification
         if: ${{ always() && steps.profile.outputs.qualify != 'true' }}
         run: |

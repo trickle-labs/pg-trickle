@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -102,6 +104,11 @@ def targets(root: Path = ROOT) -> list[str]:
     return full
 
 
+def _set_report_label(label: str) -> None:
+    if os.environ.get("PGT_TEST_REPORT_DIR"):
+        os.environ["PGT_TEST_REPORT_LABEL"] = label
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--list", action="store_true", help="validate and list targets without Docker")
@@ -120,12 +127,21 @@ def main() -> int:
         command = ["cargo", "test", "--features", "pg18"]
         for name in json.loads((ROOT / ".github/ci-suites.json").read_text())["pr_pure"]:
             command.extend(["--test", name])
+        report_dir = os.environ.get("PGT_TEST_REPORT_DIR")
+        if report_dir and os.environ.get("PGT_TEST_REPORT_EXCLUDE") != "1":
+            command = [
+                sys.executable, "scripts/ci_test_reports.py", "exec-cargo-test",
+                "--dir", report_dir, "--label", "pr-pure",
+                "--default-binary", "pg_trickle::e2e_dvm_fuzz_tests",
+                "--", *command,
+            ]
         return subprocess.run(command + ["--", "--test-threads=1"], cwd=ROOT).returncode
     # These scheduler-sensitive binaries use process-local shared containers.
     # Run them without parallel E2E contention so scheduler convergence
     # failures reflect behavior rather than runner resource pressure.
     # The paired allocation serializes high-risk WAL/LSN cases separately, but
     # bootstrap and watermark scheduler binaries also need uncontended workers.
+    shard_tag = f"shard-{args.shard}" if args.shard else "full"
     isolated = [name for name in selected if name in SCHEDULER_ISOLATED]
     command = ["./scripts/run_e2e_tests.sh", "--profile", "ci", "--retries", "0"]
     if args.no_fail_fast:
@@ -142,10 +158,12 @@ def main() -> int:
         excluded.append(f"not (binary(={binary}) & test(={test}))")
     if excluded:
         command.extend(["-E", " & ".join(excluded)])
+    _set_report_label(f"{shard_tag}-parallel")
     status = subprocess.run(command, cwd=ROOT).returncode
     if status:
         return status
     for name in isolated:
+        _set_report_label(f"{shard_tag}-isolated-{name}")
         status = subprocess.run([
             "./scripts/run_e2e_tests.sh", "--profile", "ci",
             "--test", name, "--test-threads", "1", "--retries", "0",
@@ -154,6 +172,7 @@ def main() -> int:
             return status
     if "e2e_refresh_atomicity_tests" in selected:
         # Keep witnessed barriers isolated from parallel E2E container load.
+        _set_report_label(f"{shard_tag}-atomicity")
         status = subprocess.run([
             "./scripts/run_e2e_tests.sh", "--profile", "ci",
             "--test", "e2e_refresh_atomicity_tests", "--test-threads", "1", "--retries", "0",
@@ -166,6 +185,7 @@ def main() -> int:
     ]
     if not serial_cases:
         return 0
+    _set_report_label(f"{shard_tag}-serial")
     serial = ["./scripts/run_e2e_tests.sh", "--profile", "ci", "--retries", "0",
               "--no-fail-fast", "--test-threads", "1"]
     for binary in dict.fromkeys(binary for binary, _ in serial_cases):

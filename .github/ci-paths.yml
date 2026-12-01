@@ -49,6 +49,8 @@ harness:
   - '.github/ci-suites.json'
   - 'scripts/ci_pr_suite.py'
   - 'scripts/ci_prepare_disk.sh'
+  - 'scripts/ci_test_reports.py'
+  - 'scripts/check_ci_results.py'
   - '!**/*.md'
 
 intersect_mutants:

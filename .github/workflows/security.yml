@@ -32,6 +32,10 @@ on:
     - cron: "0 8 * * 1"
   workflow_dispatch:  # Allow manual runs from the Actions tab
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   audit:
     if: github.event_name != 'schedule'

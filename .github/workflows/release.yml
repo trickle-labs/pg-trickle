@@ -144,10 +144,20 @@ jobs:
       - name: Test ANN release payload verification
         run: python3 scripts/test_ann_release_payload.py
 
+  # The temporary PR floor is not release qualification.
+  s1-release:
+    name: S1 exact-image release qualification (40/min)
+    needs: [preflight]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/s1-qualification.yml
+    with:
+      qualification_mode: release
+
   # ── Build release artifacts for each platform ───────────────────────────
   build-release:
     name: Build (${{ matrix.artifact_suffix }})
-    needs: [preflight]
+    needs: [preflight, s1-release]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     continue-on-error: ${{ matrix.os == 'windows-2022' }}
