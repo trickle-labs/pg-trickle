@@ -1227,15 +1227,25 @@ async fn test_retention_concurrent_retain_waits_for_live_writer() {
             .await
             .expect("read rows after next refresh");
     assert_eq!(after, rows);
-    let actions: Vec<(String,String,bool)> = sqlx::query_as("SELECT h.action,h.status,h.was_full_fallback FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING(pgt_id) WHERE s.pgt_name = 'writer_pending_st' ORDER BY h.refresh_id DESC LIMIT 2")
-        .fetch_all(&db.pool).await.expect("read concurrent refresh actions");
+    // Detach has already reconciled the committed writer (rows checked above).
+    // The following refresh must be empty, not a second differential operation.
+    let actions: Vec<(String, String, bool, bool)> = sqlx::query_as(
+        "SELECT h.action,h.status,h.was_full_fallback, \
+                COALESCE(h.delta_row_count = 0 AND h.rows_inserted = 0 AND h.rows_deleted = 0, false) \
+         FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING(pgt_id) \
+         WHERE s.pgt_name = 'writer_pending_st' ORDER BY h.refresh_id DESC LIMIT 2",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .expect("read concurrent refresh actions");
+    assert_eq!(actions.len(), 2);
     assert_eq!(
-        actions,
-        vec![
-            ("DIFFERENTIAL".into(), "COMPLETED".into(), false),
-            ("DIFFERENTIAL".into(), "COMPLETED".into(), false)
-        ]
+        actions[0],
+        ("NO_DATA".into(), "COMPLETED".into(), false, true)
     );
+    assert_eq!(actions[1].0, "DIFFERENTIAL");
+    assert_eq!(actions[1].1, "COMPLETED");
+    assert!(!actions[1].2);
 }
 
 #[tokio::test]

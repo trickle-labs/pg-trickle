@@ -93,12 +93,20 @@ async fn test_identity_colliding_probes_preserve_merge_and_join_complete_ids() {
                 "complete identity after deliberate probe collision",
             )
             .await;
-            let (after, action, fallback): (i64,String,bool) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-                "SELECT h.refresh_id,h.action,coalesce(h.was_full_fallback,false) FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING(pgt_id) \
+            let (after, action, fallback, empty): (i64,String,bool,bool) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "SELECT h.refresh_id,h.action,coalesce(h.was_full_fallback,false), \
+                 COALESCE(h.delta_row_count = 0 AND h.rows_inserted = 0 AND h.rows_deleted = 0, false) FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING(pgt_id) \
                  WHERE s.pgt_name='{stream}' AND h.status='COMPLETED' ORDER BY h.refresh_id DESC LIMIT 1"
             ))).fetch_one(&db.pool).await.unwrap();
             assert!(after > before);
-            assert_eq!(action, "DIFFERENTIAL");
+            // The right-only delete cannot produce CDC input for the scan.
+            // All mutations affecting this consumer must remain differential.
+            if stream == "collision_scan" && mutation.starts_with("DELETE FROM collision_r") {
+                assert_eq!(action, "NO_DATA");
+                assert!(empty, "unrelated source mutation reported scan work");
+            } else {
+                assert_eq!(action, "DIFFERENTIAL");
+            }
             assert!(!fallback);
             let (rows, identities, probes): (i64,i64,i64) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
                 "SELECT count(*),count(DISTINCT __pgt_row_id),count(DISTINCT pgtrickle.row_probe_v1(__pgt_row_id)) FROM {stream}"
