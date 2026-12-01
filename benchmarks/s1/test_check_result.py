@@ -2,7 +2,7 @@
 
 from copy import deepcopy
 
-from check_result import check_result
+from check_result import MERGE_FLOOR, RELEASE_FLOOR, check_result
 
 bounded = {"exit_code": 0, "stop_reason": None, "supervision_error": None,
            "measurement_errors": [], "image": "sha256:" + "a" * 64,
@@ -161,4 +161,59 @@ for failure in ("candidate", "other_error", "other_gate", "incomplete", "source"
         pass
     else:
         raise AssertionError(f"accepted baseline {failure}")
+# Default/explicit release still rejects the temporary merge-only band.
+assert MERGE_FLOOR == 35 and RELEASE_FLOOR == 40
+for rate in (34.999, 35.0, 35.001, 38.161148172782426, 39.999, 40.0, 59.999):
+    b, o = deepcopy(tolerated_b), deepcopy(tolerated_o)
+    o["workload"]["observed_churn_cases_per_minute"] = rate
+    o["checks"][-1]["observed_cases_per_minute"] = rate
+    o["failure"] = str(o["checks"][-1])
+    for scope, floor in (("merge", 35), ("release", 40)):
+        try:
+            result = check_result(b, o, progress, scope=scope)
+        except AssertionError:
+            assert rate < floor, (scope, rate)
+        else:
+            assert rate >= floor, (scope, rate)
+            assert result["qualification_scope"] == scope
+            assert result["owner_approved_acceptance_floor_cases_per_minute"] == floor
+            assert result["release_floor_cases_per_minute"] == 40
+            assert result["raw_harness_exit_code"] == 1
+            assert result["throughput_gate"] == f"owner_approved_{floor}_to_60"
+            assert result["s1_result"] == "PASS_OWNER_APPROVED_FLOOR"
+
+# The merge-only band never excuses another failed gate or corrupt evidence.
+for invalid in ("extra_gate", "wrong_exit", "latency", "memory", "storage",
+                "supervision", "source", "case", "future_receipt", "wrong_image"):
+    b, o = deepcopy(tolerated_b), deepcopy(tolerated_o)
+    o["workload"]["observed_churn_cases_per_minute"] = 35.0
+    o["checks"][-1]["observed_cases_per_minute"] = 35.0
+    o["failure"] = str(o["checks"][-1])
+    if invalid == "extra_gate":
+        o["checks"][0]["result"] = "failed"
+    elif invalid == "wrong_exit":
+        b["exit_code"] = 0
+    elif invalid == "latency":
+        o["workload"]["due_latency_p95_seconds"] = 151
+    elif invalid == "memory":
+        b["peak_memory_bytes"] = 4 * 1024**3
+    elif invalid == "storage":
+        b["conservative_used_bytes"] = 10 * 1024**3
+    elif invalid == "supervision":
+        b["supervision_error"] = "lost measurement"
+    elif invalid == "source":
+        o["workload"]["churn_partial_sources"][0]["id"] = -1
+    elif invalid == "case":
+        o["workload"]["churn_partial_cases"][0]["unexpected"] = True
+    elif invalid == "future_receipt":
+        o["workload"]["receipts_for_future_churn_cases"] = [{}]
+    elif invalid == "wrong_image":
+        o["image_id"] = "sha256:" + "b" * 64
+    try:
+        check_result(b, o, progress, scope="merge")
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError(f"merge floor hid invalid evidence: {invalid}")
+
 print("S1 complete-result and full-vector rejection checks: PASS")

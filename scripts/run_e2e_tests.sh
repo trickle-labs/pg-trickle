@@ -55,6 +55,8 @@ trap cleanup_full_e2e_containers EXIT INT TERM
 echo "Full E2E run id: ${PGT_E2E_RUN_ID}"
 
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
 if [[ "${PGT_RELEASE_MACHINE_FORMAT:-0}" == "1" ]]; then
     NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1 cargo nextest run "$@" \
         --message-format libtest-json-plus \
@@ -65,7 +67,23 @@ elif [[ "${PGT_DISABLE_NEXTEST:-0}" == "1" ]]; then
     if [[ -n "${PGT_RELEASE_ATTESTATION_PATH:-}" ]]; then
         cargo_test_args+=(--test-threads=1)
     fi
-    cargo test --features pg18 "$@" -- "${cargo_test_args[@]}"
+    if [[ -n "${PGT_TEST_REPORT_DIR:-}" && "${PGT_TEST_REPORT_EXCLUDE:-0}" != "1" ]]; then
+        python3 "$SCRIPT_DIR/ci_test_reports.py" exec-cargo-test \
+            --dir "$PGT_TEST_REPORT_DIR" \
+            --label "${PGT_TEST_REPORT_LABEL:-e2e-full}" \
+            --attempt "${PGT_TEST_REPORT_ATTEMPT:-1}" \
+            -- cargo test --features pg18 "$@" -- "${cargo_test_args[@]}"
+    else
+        cargo test --features pg18 "$@" -- "${cargo_test_args[@]}"
+    fi
 else
-    cargo nextest run "$@"
+    if [[ -n "${PGT_TEST_REPORT_DIR:-}" && "${PGT_TEST_REPORT_EXCLUDE:-0}" != "1" ]]; then
+        python3 "$SCRIPT_DIR/ci_test_reports.py" exec-nextest \
+            --dir "$PGT_TEST_REPORT_DIR" \
+            --label "${PGT_TEST_REPORT_LABEL:-e2e-full}" \
+            --attempt "${PGT_TEST_REPORT_ATTEMPT:-1}" \
+            -- cargo nextest run "$@"
+    else
+        cargo nextest run "$@"
+    fi
 fi

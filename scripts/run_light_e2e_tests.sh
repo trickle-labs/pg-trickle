@@ -511,10 +511,17 @@ elif command -v cargo-nextest >/dev/null 2>&1 && [[ "${PGT_DISABLE_NEXTEST:-0}" 
     if [[ "$no_capture" == true ]]; then
         capture_args+=(--no-capture)
     fi
+    nextest_args=("${cargo_args[@]}" "${capture_args[@]}")
     if [[ "$ignored_only" == true ]]; then
-        cargo nextest run "${cargo_args[@]}" "${capture_args[@]}" --run-ignored only
+        nextest_args+=(--run-ignored only)
+    fi
+    if [[ -n "${PGT_TEST_REPORT_DIR:-}" && "${PGT_TEST_REPORT_EXCLUDE:-0}" != "1" ]]; then
+        python3 "$SCRIPT_DIR/ci_test_reports.py" exec-nextest \
+            --dir "$PGT_TEST_REPORT_DIR" \
+            --label "${PGT_TEST_REPORT_LABEL:-light-e2e-shard-${shard_index}-of-${shard_count}}" \
+            -- cargo nextest run "${nextest_args[@]}"
     else
-        cargo nextest run "${cargo_args[@]}" "${capture_args[@]}"
+        cargo nextest run "${nextest_args[@]}"
     fi
 else
     capture_args=()
@@ -522,10 +529,18 @@ else
         capture_args+=(--nocapture)
     fi
     if [[ "$ignored_only" == true ]]; then
-        cargo test "${cargo_args[@]}" -- --ignored --test-threads=1 --nocapture
+        cargo_test_cmd=(cargo test "${cargo_args[@]}" -- --ignored --test-threads=1 --nocapture)
     elif [[ "$no_capture" == true ]]; then
-        cargo test "${cargo_args[@]}" -- --test-threads=1 "${capture_args[@]}"
+        cargo_test_cmd=(cargo test "${cargo_args[@]}" -- --test-threads=1 "${capture_args[@]}")
     else
-        cargo test "${cargo_args[@]}" -- --test-threads=1
+        cargo_test_cmd=(cargo test "${cargo_args[@]}" -- --test-threads=1)
+    fi
+    if [[ -n "${PGT_TEST_REPORT_DIR:-}" && "${PGT_TEST_REPORT_EXCLUDE:-0}" != "1" ]]; then
+        python3 "$SCRIPT_DIR/ci_test_reports.py" exec-cargo-test \
+            --dir "$PGT_TEST_REPORT_DIR" \
+            --label "${PGT_TEST_REPORT_LABEL:-light-e2e-shard-${shard_index}-of-${shard_count}}" \
+            -- "${cargo_test_cmd[@]}"
+    else
+        "${cargo_test_cmd[@]}"
     fi
 fi

@@ -224,9 +224,18 @@ class AllocationTests(unittest.TestCase):
         self.assertIn("needs.release-qualification-contract.outputs.runtime", package)
         candidate = workflow.split("  lsn-candidate-runtime:\n")[1].split("    steps:")[0]
         self.assertIn("needs: [light-e2e-package, release-qualification-contract]", candidate)
-        unit = workflow.split("  unit-tests:\n")[1].split("  otel-collector-contract:")[0]
+        unit = workflow.split("  unit-tests:\n")[1].split("  unit-tests-macos:")[0]
         self.assertIn("python3 scripts/ci_pr_suite.py --pure", unit)
         self.assertNotIn("detect-e2e-gates", workflow)
+        self.assertNotIn("report_paths: 'target/nextest/ci/junit.xml'", workflow)
+        contract_job = workflow.split("  release-qualification-contract:\n")[1].split("  unit-tests:\n")[0]
+        self.assertIn("scripts/check_upgrade_completeness.sh", contract_job)
+        self.assertIn("Exercise OpenTelemetry Collector OTLP/HTTP contract", contract_job)
+        evidence_job = workflow.split("  release-evidence-runtime:\n")[1].split("  light-e2e-tests:\n")[0]
+        self.assertIn("bash scripts/qualify_live_package_upgrade.sh 0.108.3", evidence_job)
+        for wf_name in ("pgvector-conformance.yml", "live-rag-fixture.yml", "security.yml"):
+            wf_text = (ci_pr_suite.ROOT / ".github/workflows" / wf_name).read_text()
+            self.assertIn("cancel-in-progress: true", wf_text)
         for name in ("e2e-sensitive-gate", "unsafe-boundary-asan"):
             gate = workflow.split(f"  {name}:\n")[1].split("    runs-on:")[0]
             self.assertIn("needs: release-qualification-contract", gate)
@@ -432,15 +441,14 @@ class VerdictTests(unittest.TestCase):
         dependencies = workflow.split("  pr-correctness:\n", 1)[1].split("    runs-on:", 1)[0]
         names = [line.strip()[2:] for line in dependencies.splitlines() if line.startswith("      - ")]
         needs = {name: {"result": "skipped", "outputs": {}} for name in names}
-        for name in ("release-qualification-contract", "upgrade-check"):
-            needs[name]["result"] = "success"
+        needs["release-qualification-contract"]["result"] = "success"
         needs["release-qualification-contract"]["outputs"]["runtime"] = str(runtime).lower()
         needs["release-qualification-contract"]["outputs"].update({
             "unsafe_boundary_changed": "false", "failure_recovery_changed": "false",
             "intersect_mutants": "false",
         })
         if runtime:
-            for name in ("unit-tests", "integration-tests", "otel-collector-contract"):
+            for name in ("unit-tests", "integration-tests"):
                 needs[name]["result"] = "success"
         return needs
 
@@ -472,11 +480,10 @@ class VerdictTests(unittest.TestCase):
             del missing[name]
             self.assertIn(f"{name}: missing", check_ci_results.check(missing, draft=False))
 
-    def test_shipping_and_monitoring_inputs_select_their_checks(self):
-        for output, name in (("shipping", "shipping-image-upgrade"), ("monitoring", "otel-collector-contract")):
-            needs = self.needs(runtime=False)
-            needs["release-qualification-contract"]["outputs"][output] = "true"
-            self.assertIn(f"{name}: skipped", check_ci_results.check(needs, draft=False))
+    def test_shipping_input_selects_its_check(self):
+        needs = self.needs(runtime=False)
+        needs["release-qualification-contract"]["outputs"]["shipping"] = "true"
+        self.assertIn("shipping-image-upgrade: skipped", check_ci_results.check(needs, draft=False))
 
     def test_missing_selection_cannot_pass_as_docs_only(self):
         needs = self.needs(runtime=False)
