@@ -102,14 +102,63 @@ def server_observation(container: str) -> dict[str, object]:
     }
 
 
+_INSTALLED_FILE_BATCH_SIZE = 500
+_BATCH_MARKER = "---PG_TRICKLE_SHA256---"
+
+
 def installed_files(container: str, files: list[dict[str, int | str]]) -> list[dict[str, int | str]]:
+    if not files:
+        return []
     observed: list[dict[str, int | str]] = []
-    for expected in files:
-        relative = str(expected["path"])
-        installed = f"/{relative}"
-        digest = docker_exec(container, "sha256sum", "--", installed).split()[0]
-        size = int(docker_exec(container, "stat", "-c", "%s", "--", installed))
-        observed.append({"path": relative, "bytes": size, "sha256": digest})
+    for start in range(0, len(files), _INSTALLED_FILE_BATCH_SIZE):
+        batch = files[start : start + _INSTALLED_FILE_BATCH_SIZE]
+        paths: list[str] = []
+        for expected in batch:
+            relative = str(expected["path"])
+            if "\n" in relative or "\0" in relative or "\t" in relative:
+                raise ValueError(f"unsupported character in candidate path: {relative!r}")
+            paths.append(f"/{relative}")
+        output = docker_exec(
+            container,
+            "sh",
+            "-eu",
+            "-c",
+            f'stat -c "%s\\t%F\\t%n" -- "$@"\nprintf -- "%s\\n" "{_BATCH_MARKER}"\nsha256sum -- "$@"',
+            "release-attest",
+            *paths,
+        )
+        stat_block, sep, sha_block = output.partition(f"\n{_BATCH_MARKER}\n")
+        if not sep:
+            raise RuntimeError("unexpected batched attestation output missing SHA-256 separator")
+        stat_lines = [line for line in stat_block.splitlines() if line]
+        sha_lines = [line for line in sha_block.splitlines() if line]
+        if len(stat_lines) != len(batch) or len(sha_lines) != len(batch):
+            raise RuntimeError(
+                f"expected {len(batch)} installed file entries, observed {len(stat_lines)} stat and {len(sha_lines)} sha256 entries"
+            )
+        for expected, stat_line, sha_line in zip(batch, stat_lines, sha_lines):
+            expected_path = f"/{expected['path']}"
+            stat_parts = stat_line.split("\t", 2)
+            if len(stat_parts) != 3:
+                raise RuntimeError(f"unexpected stat line format: {stat_line!r}")
+            size_text, file_type, stat_path = stat_parts
+            if stat_path != expected_path:
+                raise RuntimeError(f"stat path mismatch: expected {expected_path!r}, got {stat_path!r}")
+            if file_type not in ("regular file", "regular empty file"):
+                raise RuntimeError(f"installed path is not a regular file ({file_type}): {expected_path!r}")
+            sha_parts = sha_line.split(None, 1)
+            if len(sha_parts) != 2:
+                raise RuntimeError(f"unexpected sha256sum line format: {sha_line!r}")
+            digest, sha_path = sha_parts
+            if sha_path != expected_path:
+                raise RuntimeError(f"sha256sum path mismatch: expected {expected_path!r}, got {sha_path!r}")
+            observed.append(
+                {
+                    "path": str(expected["path"]),
+                    "bytes": int(size_text),
+                    "sha256": digest,
+                }
+            )
     return observed
 
 

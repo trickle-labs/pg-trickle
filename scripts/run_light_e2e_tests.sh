@@ -5,9 +5,9 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-BUILDER_IMAGE="pg_trickle_builder:pg18"
+BUILDER_IMAGE="${BUILDER_IMAGE:-pg_trickle_builder:pg18}"
 DOCKER_PLATFORM="${DOCKER_PLATFORM:-linux/$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')}"
-LIGHT_E2E_PACKAGE_DIR="${PROJECT_DIR}/target/light-e2e/pg_trickle-pg18"
+LIGHT_E2E_PACKAGE_DIR="${PGT_EXTENSION_OUT_DIR:-${PROJECT_DIR}/target/light-e2e/pg_trickle-pg18}"
 LIGHT_E2E_LABEL_TEST="com.pgtrickle.test=true"
 LIGHT_E2E_LABEL_SUITE="com.pgtrickle.suite=light-e2e"
 
@@ -158,6 +158,7 @@ Usage: scripts/run_light_e2e_tests.sh [options]
 
 Options:
   --package                 Run cargo pgrx package before tests
+  --package-in-builder      Package inside ${BUILDER_IMAGE} even on Linux
   --package-only            Run cargo pgrx package and exit
   --test <name>             Run only the named light-E2E test target
   --filter <name>           Run only one Rust test function in the selected target
@@ -227,10 +228,11 @@ ensure_builder_image() {
 }
 
 package_extension_in_builder() {
-    local package_parent host_uid host_gid
+    local package_parent host_uid host_gid pg_version_text builder_target_dir
     package_parent="$(dirname "${LIGHT_E2E_PACKAGE_DIR}")"
     host_uid="$(id -u)"
     host_gid="$(id -g)"
+    builder_target_dir="${PGT_BUILDER_TARGET_DIR:-/tmp/pgt-light-target}"
 
     ensure_builder_image
 
@@ -242,31 +244,58 @@ package_extension_in_builder() {
         --platform "${DOCKER_PLATFORM}" \
         -e HOST_UID="${host_uid}" \
         -e HOST_GID="${host_gid}" \
+        -e BUILDER_TARGET_DIR="${builder_target_dir}" \
         -v "${PROJECT_DIR}:/build" \
         -w /build \
         "${BUILDER_IMAGE}" \
         bash -lc 'set -euo pipefail
-            export CARGO_TARGET_DIR=/tmp/pgt-light-target
+            export CARGO_TARGET_DIR="${BUILDER_TARGET_DIR}"
             cargo pgrx package --pg-config /usr/bin/pg_config >/tmp/pgt-light-e2e-package.log
+            pg_version_line="$(/usr/bin/pg_config --version)"
+            printf "%s\n" "$pg_version_line" > "${CARGO_TARGET_DIR}/release/pg_trickle-pg18/.pg_config_version"
             rm -rf /build/target/light-e2e/pg_trickle-pg18
-            cp -a /tmp/pgt-light-target/release/pg_trickle-pg18 /build/target/light-e2e/pg_trickle-pg18
+            mkdir -p /build/target/light-e2e
+            cp -a "${CARGO_TARGET_DIR}/release/pg_trickle-pg18" /build/target/light-e2e/pg_trickle-pg18
             chown -R "${HOST_UID}:${HOST_GID}" /build/target/light-e2e/pg_trickle-pg18'
+
+    if [[ "${PROJECT_DIR}/target/light-e2e/pg_trickle-pg18" != "${LIGHT_E2E_PACKAGE_DIR}" ]]; then
+        cp -a "${PROJECT_DIR}/target/light-e2e/pg_trickle-pg18" "${LIGHT_E2E_PACKAGE_DIR}"
+    fi
+    pg_version_text="$(cat "${LIGHT_E2E_PACKAGE_DIR}/.pg_config_version")"
+    rm -f "${LIGHT_E2E_PACKAGE_DIR}/.pg_config_version"
+    python3 "${PROJECT_DIR}/scripts/candidate_provenance.py" emit \
+        --package-dir "${LIGHT_E2E_PACKAGE_DIR}" \
+        --repo-root "${PROJECT_DIR}" \
+        --features pg18 \
+        --cargo-profile release \
+        --instrumentation none \
+        --pg-version-text "${pg_version_text}" \
+        --build-host "${BUILDER_IMAGE}"
 
     export PGT_EXTENSION_DIR="$LIGHT_E2E_PACKAGE_DIR"
 }
 
 package_extension() {
-    if [[ "$(uname -s)" != "Linux" ]]; then
+    if [[ "$(uname -s)" != "Linux" ]] || [[ "${package_in_builder}" == true ]]; then
         package_extension_in_builder
         return
     fi
 
-    local pg_config_path
+    local pg_config_path pg_version_text
     pg_config_path="$(resolve_pg_config)"
+    pg_version_text="$("$pg_config_path" --version)"
 
     echo "Packaging extension with pg_config: $pg_config_path"
     rm -rf "${PROJECT_DIR}/target/release/pg_trickle-pg18"
     cargo pgrx package --pg-config "$pg_config_path"
+    python3 "${PROJECT_DIR}/scripts/candidate_provenance.py" emit \
+        --package-dir "${PROJECT_DIR}/target/release/pg_trickle-pg18" \
+        --repo-root "${PROJECT_DIR}" \
+        --features pg18 \
+        --cargo-profile release \
+        --instrumentation none \
+        --pg-version-text "${pg_version_text}" \
+        --build-host "$(uname -s)-$(uname -m)"
     export PGT_EXTENSION_DIR="${PROJECT_DIR}/target/release/pg_trickle-pg18"
 }
 
@@ -296,6 +325,7 @@ validate_positive_integer() {
 }
 
 package_before_run=false
+package_in_builder=false
 package_only=false
 list_only=false
 ignored_only=false
@@ -309,6 +339,9 @@ while (($# > 0)); do
     case "$1" in
         --package)
             package_before_run=true
+            ;;
+        --package-in-builder)
+            package_in_builder=true
             ;;
         --package-only)
             package_before_run=true
@@ -405,6 +438,23 @@ if [[ "$package_only" == true ]]; then
     exit 0
 fi
 
+if [[ -f "${PGT_EXTENSION_DIR}/candidate-provenance.json" || "${PGT_REQUIRE_PROVENANCE:-0}" == "1" ]]; then
+    verify_cmd=(
+        python3 "${PROJECT_DIR}/scripts/candidate_provenance.py" verify
+        --package-dir "${PGT_EXTENSION_DIR}"
+        --expected-platform "${DOCKER_PLATFORM}"
+        --expected-pg-major 18
+        --expected-profile release
+        --expected-instrumentation none
+        --require-feature pg18
+        --forbid-feature e2e-unsafe-test-hooks
+    )
+    if [[ -n "${PGT_RELEASE_CANDIDATE_COMMIT:-}" ]]; then
+        verify_cmd+=(--expected-commit "${PGT_RELEASE_CANDIDATE_COMMIT}")
+    fi
+    "${verify_cmd[@]}"
+fi
+
 echo "Running light-E2E shard ${shard_index}/${shard_count} with ${selected_count} test targets"
 printf '  %s\n' "${selected_tests[@]}"
 
@@ -466,6 +516,10 @@ start_shared_light_e2e_container() {
     pg_version=$(docker exec "$cid" psql -U postgres -d postgres -Atc 'SHOW server_version')
     echo "PGT_ACTUAL_POSTGRESQL_VERSION=${pg_version}"
 
+    local template_db="pgt_ext_template_shared"
+    docker exec "$cid" psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE \"${template_db}\"" >/dev/null
+    docker exec "$cid" psql -U postgres -d "${template_db}" -v ON_ERROR_STOP=1 -c "CREATE EXTENSION pg_trickle CASCADE" >/dev/null
+
     if [[ -n "${PGT_RELEASE_ATTESTATION_PATH:-}" ]]; then
         python3 scripts/release_install_attestation.py \
             --container "$cid" \
@@ -480,7 +534,8 @@ start_shared_light_e2e_container() {
 
     export PGT_LIGHT_E2E_PORT="$port"
     export PGT_LIGHT_E2E_CONTAINER_ID="$cid"
-    echo "Shared container ${cid:0:12} ready on port ${port}"
+    export PGT_LIGHT_E2E_TEMPLATE_DB="$template_db"
+    echo "Shared container ${cid:0:12} ready on port ${port} (template: ${template_db})"
 }
 
 start_shared_light_e2e_container
