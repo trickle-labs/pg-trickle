@@ -38,6 +38,28 @@ use e2e::E2eDb;
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
+/// Retry only upstream metadata lock contention during cascade fixture creation.
+async fn create_cascade_fixture(db: &E2eDb, sql: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        match db.try_execute(sql).await {
+            Ok(()) => break,
+            Err(sqlx::Error::Database(e))
+                if e.code().as_deref() == Some("55P03")
+                    && e.message()
+                        .starts_with("lock timeout: upstream stream-table metadata") =>
+            {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "timed out acquiring upstream metadata for fixture creation: {e}"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            Err(e) => panic!("fixture creation failed: {e:?}"),
+        }
+    }
+}
+
 /// Set up a simple two-layer cascade:
 ///   base_table `orders` → ST `order_summary` → ST `order_report`
 ///
@@ -71,7 +93,8 @@ async fn setup_two_layer_cascade(db: &E2eDb) {
 
     // Layer 2: order_report — reads from order_summary (ST-on-ST)
     // Uses 'calculated' schedule (CALCULATED mode)
-    db.execute(
+    create_cascade_fixture(
+        db,
         "SELECT pgtrickle.create_stream_table(
             'order_report',
             $$SELECT region, total_amount FROM order_summary WHERE order_count > 0$$,
@@ -616,24 +639,7 @@ async fn test_three_layer_cascade_insert_propagates() {
             'DIFFERENTIAL'
         )",
     ] {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        loop {
-            match db.try_execute(sql).await {
-                Ok(()) => break,
-                Err(sqlx::Error::Database(e))
-                    if e.code().as_deref() == Some("55P03")
-                        && e.message()
-                            .starts_with("lock timeout: upstream stream-table metadata") =>
-                {
-                    assert!(
-                        std::time::Instant::now() < deadline,
-                        "timed out acquiring upstream metadata for fixture creation: {e}"
-                    );
-                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                }
-                Err(e) => panic!("fixture creation failed: {e:?}"),
-            }
-        }
+        create_cascade_fixture(&db, sql).await;
     }
 
     // Initial state: A total=30 (>25, big), B total=30 (>25, big)
@@ -868,7 +874,8 @@ async fn test_st_on_st_uses_differential_not_full() {
     .await;
 
     // L2: downstream ST reading from the upstream ST (ST-on-ST)
-    db.execute(
+    create_cascade_fixture(
+        &db,
         "SELECT pgtrickle.create_stream_table(
             'ssd_downstream',
             $$SELECT grp, total * 2 AS doubled FROM ssd_upstream$$,
