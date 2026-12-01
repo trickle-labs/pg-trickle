@@ -281,8 +281,8 @@ async fn test_scheduler_clock_auto_interval_expires_without_writes() {
 }
 
 // Keep schedules long and explicitly make each pass due so observations cannot
-// race another refresh. Backdating the leaf also forces a real DIFFERENTIAL
-// pass via the upstream-refresh timestamp, even when no deltas remain.
+// race another refresh. Verify the empty post-baseline cut separately from a
+// genuine differential pass driven by a new upstream write.
 async fn assert_scheduler_baseline_does_not_replay(baseline: &str, change_upstream: bool) {
     let db = E2eDb::new_on_postgres_db().await.with_extension().await;
     configure_fast_scheduler(&db).await;
@@ -459,42 +459,85 @@ async fn assert_scheduler_baseline_does_not_replay(baseline: &str, change_upstre
         "differential",
     )
     .await;
-    // No further source writes: consume only the window following the baseline.
+    // The FULL baseline already consumed the old changes. Force a fresh
+    // scheduled observation with no new writes, while the sibling still
+    // retains its original CDC backlog.
+    let before_empty: i64 = db
+        .query_scalar("SELECT COALESCE(MAX(refresh_id), 0) FROM pgtrickle.pgt_refresh_history")
+        .await;
     db.execute("UPDATE pgtrickle.pgt_stream_tables SET last_refresh_at = now() - interval '2 hours' WHERE pgt_name = 'replay_leaf'")
         .await;
     assert!(db.wait_for_condition(
-        "differential after baseline",
-        "SELECT EXISTS(SELECT 1 FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) WHERE st.pgt_name = 'replay_leaf' AND h.status = 'COMPLETED' AND h.action = 'DIFFERENTIAL' AND h.merge_strategy_used <> 'FULL' AND NOT h.was_full_fallback)",
+        "empty cut after baseline",
+        &format!("SELECT EXISTS(SELECT 1 FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) WHERE st.pgt_name = 'replay_leaf' AND h.refresh_id > {before_empty} AND h.status = 'COMPLETED' AND (h.action = 'NO_DATA' OR (h.action = 'DIFFERENTIAL' AND h.merge_strategy_used <> 'FULL')) AND NOT h.was_full_fallback AND h.delta_row_count = 0 AND h.rows_inserted = 0 AND h.rows_deleted = 0)"),
         Duration::from_secs(60),
         Duration::from_millis(50),
-    ).await, "a real differential pass must follow the baseline: {diagnostics}");
+    ).await, "the post-baseline cut must do no work: {diagnostics}");
     db.assert_st_matches_query("replay_leaf", query).await;
+    let expected_count = if baseline == "FALLBACK" {
+        4
+    } else if change_upstream {
+        3
+    } else {
+        2
+    };
     assert_eq!(
         db.query_scalar::<i64>("SELECT __pgt_count FROM replay_leaf")
             .await,
-        if baseline == "FALLBACK" {
-            4
-        } else if change_upstream {
-            3
-        } else {
-            2
-        }
+        expected_count
     );
     assert!(db.query_scalar::<bool>(&format!(
         "SELECT (frontier #>> '{{sources,pgt_{upstream_id},lsn}}')::pg_lsn >= (SELECT COALESCE(MAX(lsn), '0/0'::pg_lsn) FROM {buffer}) FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'replay_leaf'"
     )).await, "the baseline frontier must cover all materialized upstream changes");
 
+    // Only the sibling still needs to consume the original backlog.
+    let before_sibling: i64 = db
+        .query_scalar("SELECT COALESCE(MAX(refresh_id), 0) FROM pgtrickle.pgt_refresh_history")
+        .await;
+    let sibling_action = if change_upstream {
+        "h.action = 'DIFFERENTIAL' AND h.merge_strategy_used <> 'FULL'"
+    } else {
+        "(h.action = 'NO_DATA' OR (h.action = 'DIFFERENTIAL' AND h.merge_strategy_used <> 'FULL')) AND h.delta_row_count = 0 AND h.rows_inserted = 0 AND h.rows_deleted = 0"
+    };
     db.execute("UPDATE pgtrickle.pgt_stream_tables SET last_refresh_at = now() - interval '2 hours' WHERE pgt_name = 'replay_sibling'")
         .await;
     db.execute("SELECT pgtrickle.resume_scheduler(ARRAY['replay_sibling'])")
         .await;
     assert!(db.wait_for_condition(
         "sibling catch-up",
-        "SELECT EXISTS(SELECT 1 FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) WHERE st.pgt_name = 'replay_sibling' AND h.status = 'COMPLETED' AND h.action = 'DIFFERENTIAL' AND NOT h.was_full_fallback)",
+        &format!("SELECT EXISTS(SELECT 1 FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) WHERE st.pgt_name = 'replay_sibling' AND h.refresh_id > {before_sibling} AND h.status = 'COMPLETED' AND {sibling_action} AND NOT h.was_full_fallback)"),
         Duration::from_secs(120),
         Duration::from_millis(50),
     ).await);
     db.assert_st_matches_query("replay_sibling", query).await;
+
+    // Now exercise a real differential pass. A stale baseline frontier would
+    // replay old inserts together with this new one and inflate the count.
+    db.execute("SELECT pgtrickle.pause_scheduler(ARRAY['replay_up', 'replay_leaf', 'replay_sibling'])")
+        .await;
+    db.execute("INSERT INTO replay_src VALUES (5, 1)").await;
+    db.refresh_st_with_retry("replay_up").await;
+    db.assert_st_matches_query("replay_up", "SELECT id, grp FROM replay_src")
+        .await;
+    let before_diff: i64 = db
+        .query_scalar("SELECT COALESCE(MAX(refresh_id), 0) FROM pgtrickle.pgt_refresh_history")
+        .await;
+    db.execute("UPDATE pgtrickle.pgt_stream_tables SET last_refresh_at = now() - interval '2 hours' WHERE pgt_name = 'replay_leaf'")
+        .await;
+    db.execute("SELECT pgtrickle.resume_scheduler(ARRAY['replay_leaf'])")
+        .await;
+    assert!(db.wait_for_condition(
+        "differential after new upstream change",
+        &format!("SELECT EXISTS(SELECT 1 FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) WHERE st.pgt_name = 'replay_leaf' AND h.refresh_id > {before_diff} AND h.status = 'COMPLETED' AND h.action = 'DIFFERENTIAL' AND h.merge_strategy_used <> 'FULL' AND NOT h.was_full_fallback)"),
+        Duration::from_secs(60),
+        Duration::from_millis(50),
+    ).await, "a real differential pass must follow the new change: {diagnostics}");
+    db.assert_st_matches_query("replay_leaf", query).await;
+    assert_eq!(
+        db.query_scalar::<i64>("SELECT __pgt_count FROM replay_leaf")
+            .await,
+        expected_count + 1
+    );
 }
 
 /// #1417: a scheduled REINITIALIZE must not reuse the pre-lock tick LSN.
