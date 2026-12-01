@@ -311,8 +311,6 @@ jobs:
     if: needs.release-qualification-contract.outputs.runtime == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    env:
-      PGT_TEST_REPORT_DIR: ${{ runner.temp }}/ci-test-reports/unit-tests
     steps:
       - uses: actions/checkout@v7
 
@@ -322,8 +320,10 @@ jobs:
       - name: Initialize immutable test reports
         id: init-reports
         run: |
+          report_dir="${{ runner.temp }}/ci-test-reports/unit-tests"
+          echo "PGT_TEST_REPORT_DIR=$report_dir" >> "$GITHUB_ENV"
           python3 scripts/ci_test_reports.py init \
-            --dir "$PGT_TEST_REPORT_DIR" \
+            --dir "$report_dir" \
             --nextest-junit target/nextest/ci/junit.xml \
             --clean
 
@@ -389,8 +389,6 @@ jobs:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: macos-15
     timeout-minutes: 15
-    env:
-      PGT_TEST_REPORT_DIR: ${{ runner.temp }}/ci-test-reports/unit-tests-macos
     steps:
       - uses: actions/checkout@v7
 
@@ -400,8 +398,10 @@ jobs:
       - name: Initialize immutable test reports
         id: init-reports
         run: |
+          report_dir="${{ runner.temp }}/ci-test-reports/unit-tests-macos"
+          echo "PGT_TEST_REPORT_DIR=$report_dir" >> "$GITHUB_ENV"
           python3 scripts/ci_test_reports.py init \
-            --dir "$PGT_TEST_REPORT_DIR" \
+            --dir "$report_dir" \
             --nextest-junit target/nextest/ci/junit.xml \
             --clean
 
@@ -470,8 +470,6 @@ jobs:
     if: needs.release-qualification-contract.outputs.runtime == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    env:
-      PGT_TEST_REPORT_DIR: ${{ runner.temp }}/ci-test-reports/integration-tests
     steps:
       - uses: actions/checkout@v7
 
@@ -481,8 +479,10 @@ jobs:
       - name: Initialize immutable test reports
         id: init-reports
         run: |
+          report_dir="${{ runner.temp }}/ci-test-reports/integration-tests"
+          echo "PGT_TEST_REPORT_DIR=$report_dir" >> "$GITHUB_ENV"
           python3 scripts/ci_test_reports.py init \
-            --dir "$PGT_TEST_REPORT_DIR" \
+            --dir "$report_dir" \
             --nextest-junit target/nextest/ci/junit.xml \
             --clean
 
@@ -765,8 +765,6 @@ jobs:
     needs: [light-e2e-package, release-qualification-contract]
     runs-on: ubuntu-latest
     timeout-minutes: 90
-    env:
-      PGT_TEST_REPORT_DIR: ${{ runner.temp }}/ci-test-reports/light-e2e-${{ matrix.shard_index }}
     strategy:
       fail-fast: false
       matrix:
@@ -794,8 +792,10 @@ jobs:
       - name: Initialize immutable test reports
         id: init-reports
         run: |
+          report_dir="${{ runner.temp }}/ci-test-reports/light-e2e-${{ matrix.shard_index }}"
+          echo "PGT_TEST_REPORT_DIR=$report_dir" >> "$GITHUB_ENV"
           python3 scripts/ci_test_reports.py init \
-            --dir "$PGT_TEST_REPORT_DIR" \
+            --dir "$report_dir" \
             --commit "${{ needs.release-qualification-contract.outputs.candidate_commit }}" \
             --nextest-junit target/nextest/ci/junit.xml \
             --clean
@@ -872,7 +872,6 @@ jobs:
       PGT_RELEASE_CANDIDATE_COMMIT: ${{ needs.release-qualification-contract.outputs.candidate_commit }}
       PGT_RELEASE_BUILD_KIND: ci-package
       PGT_RELEASE_FEATURE_SCOPE: pg18
-      PGT_TEST_REPORT_DIR: ${{ runner.temp }}/ci-test-reports/lsn-candidate
     steps:
       - uses: actions/checkout@v7
         with:
@@ -884,8 +883,10 @@ jobs:
       - name: Initialize immutable test reports
         id: init-reports
         run: |
+          report_dir="${{ runner.temp }}/ci-test-reports/lsn-candidate"
+          echo "PGT_TEST_REPORT_DIR=$report_dir" >> "$GITHUB_ENV"
           python3 scripts/ci_test_reports.py init \
-            --dir "$PGT_TEST_REPORT_DIR" \
+            --dir "$report_dir" \
             --commit "$PGT_RELEASE_CANDIDATE_COMMIT" \
             --nextest-junit target/nextest/ci/junit.xml \
             --clean
@@ -1244,8 +1245,6 @@ jobs:
     runs-on: ubuntu-latest
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     timeout-minutes: 180
-    env:
-      PGT_TEST_REPORT_DIR: ${{ runner.temp }}/ci-test-reports/e2e-nightly
     steps:
       - name: Free up disk space
         run: |
@@ -1266,8 +1265,10 @@ jobs:
       - name: Initialize immutable test reports
         id: init-reports
         run: |
+          report_dir="${{ runner.temp }}/ci-test-reports/e2e-nightly"
+          echo "PGT_TEST_REPORT_DIR=$report_dir" >> "$GITHUB_ENV"
           python3 scripts/ci_test_reports.py init \
-            --dir "$PGT_TEST_REPORT_DIR" \
+            --dir "$report_dir" \
             --nextest-junit target/nextest/ci/junit.xml \
             --clean
 
@@ -2341,8 +2342,6 @@ jobs:
         needs.release-qualification-contract.outputs.unsafe_boundary_changed == 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 120
-    env:
-      PGT_TEST_REPORT_DIR: ${{ runner.temp }}/ci-test-reports/unsafe-asan
     steps:
       - uses: actions/checkout@v7
 
@@ -2352,8 +2351,10 @@ jobs:
       - name: Initialize immutable test reports
         id: init-reports
         run: |
+          report_dir="${{ runner.temp }}/ci-test-reports/unsafe-asan"
+          echo "PGT_TEST_REPORT_DIR=$report_dir" >> "$GITHUB_ENV"
           python3 scripts/ci_test_reports.py init \
-            --dir "$PGT_TEST_REPORT_DIR" \
+            --dir "$report_dir" \
             --nextest-junit target/nextest/ci/junit.xml \
             --clean
 
@@ -2404,8 +2405,6 @@ jobs:
     if: github.event_name == 'pull_request' && !github.event.pull_request.draft && needs.release-qualification-contract.outputs.runtime == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 90
-    env:
-      PGT_TEST_REPORT_DIR: ${{ runner.temp }}/ci-test-reports/sensitive-shard-${{ matrix.shard }}
     strategy:
       fail-fast: false
       matrix:
@@ -2422,8 +2421,10 @@ jobs:
       - name: Initialize immutable test reports
         id: init-reports
         run: |
+          report_dir="${{ runner.temp }}/ci-test-reports/sensitive-shard-${{ matrix.shard }}"
+          echo "PGT_TEST_REPORT_DIR=$report_dir" >> "$GITHUB_ENV"
           python3 scripts/ci_test_reports.py init \
-            --dir "$PGT_TEST_REPORT_DIR" \
+            --dir "$report_dir" \
             --nextest-junit target/nextest/ci/junit.xml \
             --clean
 
