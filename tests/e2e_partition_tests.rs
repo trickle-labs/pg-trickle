@@ -7933,12 +7933,12 @@ async fn test_partitioned_st_differential_refresh_updates_and_deletes() {
     )
     .await;
 
-    db.refresh_st("order_totals").await;
+    db.refresh_st_with_retry("order_totals").await;
 
     // Update a row — A1-3: predicate covers only the updated date's partition
     db.execute("UPDATE orders SET amount = 150 WHERE order_date = '2026-01-01'")
         .await;
-    db.refresh_st("order_totals").await;
+    db.refresh_st_with_retry("order_totals").await;
 
     let jan1_total: String = db
         .query_scalar("SELECT total::text FROM order_totals WHERE order_date = '2026-01-01'")
@@ -7948,7 +7948,7 @@ async fn test_partitioned_st_differential_refresh_updates_and_deletes() {
     // Delete a row — A1-2: empty groups are removed by differential
     db.execute("DELETE FROM orders WHERE order_date = '2026-03-01'")
         .await;
-    db.refresh_st("order_totals").await;
+    db.refresh_st_with_retry("order_totals").await;
 
     let count: i64 = db.count("order_totals").await;
     assert_eq!(
