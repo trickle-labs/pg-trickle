@@ -9,7 +9,7 @@ const CREATE_STREAM_ARGS: &str = "text, text, text, text, boolean, text, text, t
 
 async fn create_role(db: &E2eDb, role: &str) {
     db.execute(&format!(
-        "DO $$ BEGIN CREATE ROLE {role} LOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$"
+        "DO $$ BEGIN CREATE ROLE {role} LOGIN; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$"
     ))
     .await;
     db.execute(&format!("GRANT USAGE ON SCHEMA pgtrickle TO {role}"))

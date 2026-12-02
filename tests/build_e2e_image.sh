@@ -17,6 +17,7 @@
 # Usage:
 #   ./tests/build_e2e_image.sh              # default build (auto-builds builder)
 #   ./tests/build_e2e_image.sh --no-cache   # force full rebuild of both images
+#   ./tests/build_e2e_image.sh --from-package target/release/pg_trickle-pg18
 #   PGS_E2E_FEATURES=e2e-unsafe-test-hooks ./tests/build_e2e_image.sh
 # =============================================================================
 set -euo pipefail
@@ -33,9 +34,106 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 DOCKER_PLATFORM="${DOCKER_PLATFORM:-${DOCKER_DEFAULT_PLATFORM:-linux/$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')}}"
 
-# Pass through any extra args (e.g. --no-cache)
-EXTRA_ARGS="${*:-}"
+FROM_PACKAGE_DIR=""
+EXPECTED_COMMIT="${PGT_RELEASE_CANDIDATE_COMMIT:-}"
+EXTRA_ARGS=()
 
+while (($# > 0)); do
+    case "$1" in
+        --from-package)
+            shift
+            FROM_PACKAGE_DIR="${1:-}"
+            if [[ -z "${FROM_PACKAGE_DIR}" ]]; then
+                echo "ERROR: --from-package requires a package directory path" >&2
+                exit 1
+            fi
+            ;;
+        --expected-commit)
+            shift
+            EXPECTED_COMMIT="${1:-}"
+            if [[ -z "${EXPECTED_COMMIT}" ]]; then
+                echo "ERROR: --expected-commit requires a 40-char commit SHA" >&2
+                exit 1
+            fi
+            ;;
+        *)
+            EXTRA_ARGS+=("$1")
+            ;;
+    esac
+    shift
+done
+
+if [[ -n "${FROM_PACKAGE_DIR}" ]]; then
+    if [[ -n "${PGS_E2E_FEATURES:-}" ]]; then
+        echo "ERROR: refusing --from-package when PGS_E2E_FEATURES=${PGS_E2E_FEATURES} is set; build custom feature images from source" >&2
+        exit 1
+    fi
+    if [[ ! -d "${FROM_PACKAGE_DIR}" ]]; then
+        echo "ERROR: candidate package directory not found: ${FROM_PACKAGE_DIR}" >&2
+        exit 1
+    fi
+
+    if [[ -z "${EXPECTED_COMMIT}" ]] && git -C "${PROJECT_ROOT}" rev-parse HEAD >/dev/null 2>&1; then
+        EXPECTED_COMMIT="$(git -C "${PROJECT_ROOT}" rev-parse HEAD)"
+    fi
+
+    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    echo "  Verifying candidate provenance before image assembly"
+    echo "  Package dir: ${FROM_PACKAGE_DIR}"
+    echo "  Platform:    ${DOCKER_PLATFORM}"
+    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    verify_cmd=(
+        python3 "${PROJECT_ROOT}/scripts/candidate_provenance.py" verify
+        --package-dir "${FROM_PACKAGE_DIR}"
+        --expected-platform "${DOCKER_PLATFORM}"
+        --expected-pg-major 18
+        --max-glibc 2.36
+        --expected-profile release
+        --expected-instrumentation none
+        --require-feature pg18
+        --forbid-feature e2e-unsafe-test-hooks
+    )
+    if [[ -n "${EXPECTED_COMMIT}" ]]; then
+        verify_cmd+=(--expected-commit "${EXPECTED_COMMIT}")
+    fi
+    "${verify_cmd[@]}"
+
+    BASE_RUNTIME_IMAGE="${IMAGE_NAME}:runtime-base"
+    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    echo "  Assembling E2E image from verified package: ${IMAGE_NAME}:${IMAGE_TAG}"
+    echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    if [[ -n "${BUILDX_CACHE_SCOPE:-}" ]]; then
+        docker buildx build \
+            --platform "${DOCKER_PLATFORM}" \
+            --target runtime-base \
+            --load \
+            --cache-from "type=gha,scope=${BUILDX_CACHE_SCOPE}-base" \
+            --cache-to "type=gha,scope=${BUILDX_CACHE_SCOPE}-base,mode=max,ignore-error=true" \
+            -t "${BASE_RUNTIME_IMAGE}" \
+            -f "${SCRIPT_DIR}/Dockerfile.e2e" \
+            "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}" \
+            "${PROJECT_ROOT}"
+    else
+        docker build \
+            --platform "${DOCKER_PLATFORM}" \
+            --target runtime-base \
+            -t "${BASE_RUNTIME_IMAGE}" \
+            -f "${SCRIPT_DIR}/Dockerfile.e2e" \
+            "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}" \
+            "${PROJECT_ROOT}"
+    fi
+
+    docker build \
+        --platform "${DOCKER_PLATFORM}" \
+        -t "${IMAGE_NAME}:${IMAGE_TAG}" \
+        --build-arg "RUNTIME_BASE_IMAGE=${BASE_RUNTIME_IMAGE}" \
+        -f "${SCRIPT_DIR}/Dockerfile.e2e-from-package" \
+        "${FROM_PACKAGE_DIR}"
+
+    echo "Verifying assembled E2E PostgreSQL runtime..."
+    docker run --rm --platform "${DOCKER_PLATFORM}" \
+        --entrypoint pg_config "${IMAGE_NAME}:${IMAGE_TAG}" --version
+else
 # ── Ensure the builder base image is available ───────────────────────────────
 # Keep the compiler and runtime architectures identical. This also catches a
 # stale local builder when DOCKER_DEFAULT_PLATFORM selects another target.
@@ -81,7 +179,7 @@ if [[ -n "${BUILDX_CACHE_SCOPE:-}" && "${BUILDER_IMAGE}" == */* ]]; then
         -f "${SCRIPT_DIR}/Dockerfile.e2e" \
         --build-arg "BUILDER_IMAGE=${BUILDER_IMAGE}" \
         --build-arg "E2E_FEATURES=${PGS_E2E_FEATURES:-}" \
-        ${EXTRA_ARGS} \
+        "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}" \
         "${PROJECT_ROOT}"
 else
     docker build \
@@ -90,8 +188,9 @@ else
         -f "${SCRIPT_DIR}/Dockerfile.e2e" \
         --build-arg "BUILDER_IMAGE=${BUILDER_IMAGE}" \
         --build-arg "E2E_FEATURES=${PGS_E2E_FEATURES:-}" \
-        ${EXTRA_ARGS} \
+        "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}" \
         "${PROJECT_ROOT}"
+fi
 fi
 
 echo ""

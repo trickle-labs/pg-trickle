@@ -41,9 +41,7 @@ async fn test_prop_zset_id_cancellation() {
 
 async fn run_id_cancellation(seed: u64, config: TraceConfig) {
     let db = E2eDb::new().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    e2e::disable_scheduler(&db).await;
     let mut rng = SeededRng::new(seed);
     let mut ids = TrackedIds::new();
 
@@ -146,9 +144,7 @@ async fn test_prop_zset_multi_update_coalesce() {
 
 async fn run_multi_update_coalesce(seed: u64, config: TraceConfig) {
     let db = E2eDb::new().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    e2e::disable_scheduler(&db).await;
     let mut rng = SeededRng::new(seed);
     let mut ids = TrackedIds::new();
 
@@ -250,9 +246,7 @@ async fn test_prop_zset_fanin_three_source_join() {
 
 async fn run_fanin_three_source(seed: u64, config: TraceConfig) {
     let db = E2eDb::new().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    e2e::disable_scheduler(&db).await;
     let mut rng = SeededRng::new(seed);
 
     let groups = ["north", "south", "east", "west"];
@@ -396,9 +390,7 @@ async fn test_prop_zset_weight_storm() {
 
 async fn run_weight_storm(seed: u64, config: TraceConfig) {
     let db = E2eDb::new().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    e2e::disable_scheduler(&db).await;
     let mut rng = SeededRng::new(seed);
     let mut ids = TrackedIds::new();
 

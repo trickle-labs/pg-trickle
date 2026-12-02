@@ -142,9 +142,7 @@ fn test_v0873_generated_queries_have_schemas_and_render_sql() {
 #[tokio::test]
 async fn test_v0873_mandatory_composition_matrix() {
     let db = E2eDb::new().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    e2e::disable_scheduler(&db).await;
     create_matrix_sources(&db).await;
 
     for case in mandatory_cases() {

@@ -84,7 +84,7 @@ async fn wait_for_fuse_blown(db: &E2eDb, pgt_name: &str, timeout: Duration) -> b
 /// Baseline: fuse_mode='off' (default) — no fuse blow even on large change volumes.
 #[tokio::test]
 async fn test_fuse_off_no_blow() {
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
     setup_fast_scheduler(&db).await;
 
     db.execute("CREATE TABLE src_fuse_off (id int PRIMARY KEY, val text)")
@@ -131,7 +131,7 @@ async fn test_fuse_off_no_blow() {
 /// Spike → blow: enable fuse, insert rows exceeding ceiling → fuse blows.
 #[tokio::test]
 async fn test_fuse_spike_blows_fuse() {
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
     setup_fast_scheduler(&db).await;
 
     db.execute("CREATE TABLE src_fuse_blow (id int PRIMARY KEY, val text)")
@@ -193,7 +193,7 @@ async fn test_fuse_spike_blows_fuse() {
 /// Reset fuse with action='apply': re-arm, changes processed on next tick.
 #[tokio::test]
 async fn test_fuse_reset_apply() {
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
     setup_fast_scheduler(&db).await;
 
     db.execute("CREATE TABLE src_fuse_apply (id int PRIMARY KEY, val text)")
@@ -250,7 +250,7 @@ async fn test_fuse_reset_apply() {
 /// Reset fuse with action='skip_changes': re-arm and discard pending changes.
 #[tokio::test]
 async fn test_fuse_reset_skip_changes() {
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
     setup_fast_scheduler(&db).await;
 
     db.execute("CREATE TABLE src_fuse_skip (id int PRIMARY KEY, val text)")
@@ -296,7 +296,7 @@ async fn test_fuse_reset_skip_changes() {
 /// Reset fuse with action='reinitialize': re-arm and mark needs_reinit.
 #[tokio::test]
 async fn test_fuse_reset_reinitialize() {
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
     setup_fast_scheduler(&db).await;
 
     db.execute("CREATE TABLE src_fuse_reinit (id int PRIMARY KEY, val text)")
@@ -358,7 +358,7 @@ async fn test_fuse_reset_reinitialize() {
 /// fuse_status() introspection function returns expected rows.
 #[tokio::test]
 async fn test_fuse_status_introspection() {
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
     setup_fast_scheduler(&db).await;
 
     db.execute("CREATE TABLE src_fuse_status (id int PRIMARY KEY)")
@@ -409,7 +409,7 @@ async fn test_fuse_status_introspection() {
 /// Validate alter_stream_table rejects invalid fuse parameter values.
 #[tokio::test]
 async fn test_fuse_alter_validation() {
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
     setup_fast_scheduler(&db).await;
 
     db.execute("CREATE TABLE src_fuse_val (id int PRIMARY KEY)")
@@ -445,7 +445,7 @@ async fn test_fuse_alter_validation() {
 /// Reset fuse when fuse is not blown should error.
 #[tokio::test]
 async fn test_fuse_reset_not_blown_errors() {
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
     setup_fast_scheduler(&db).await;
 
     db.execute("CREATE TABLE src_fuse_notblown (id int PRIMARY KEY)")
@@ -477,7 +477,7 @@ async fn test_fuse_reset_not_blown_errors() {
 /// Global fuse ceiling GUC: when set, acts as the default ceiling for all STs with fuse_mode='on'.
 #[tokio::test]
 async fn test_fuse_global_ceiling_guc() {
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
     setup_fast_scheduler(&db).await;
 
     db.execute("CREATE TABLE src_fuse_global (id int PRIMARY KEY, val text)")

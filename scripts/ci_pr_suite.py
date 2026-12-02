@@ -143,7 +143,7 @@ def main() -> int:
     # bootstrap and watermark scheduler binaries also need uncontended workers.
     shard_tag = f"shard-{args.shard}" if args.shard else "full"
     isolated = [name for name in selected if name in SCHEDULER_ISOLATED]
-    command = ["./scripts/run_e2e_tests.sh", "--profile", "ci", "--retries", "0"]
+    command = ["./scripts/run_e2e_tests.sh", "--shared-container", "--profile", "ci", "--retries", "0"]
     if args.no_fail_fast:
         command.append("--no-fail-fast")
     for name in selected:

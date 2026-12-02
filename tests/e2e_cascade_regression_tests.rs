@@ -847,7 +847,7 @@ async fn test_st_on_st_dependency_is_stream_table_type() {
 /// recurring.
 #[tokio::test]
 async fn test_st_on_st_uses_differential_not_full() {
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
 
     // Source table
     db.execute(

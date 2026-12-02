@@ -43,7 +43,7 @@ async fn test_v0876_strategy_variants_converge_for_corpus_cases() {
         .map(|p| dvm_fuzz::load_scenario(Path::new(p)).expect("corpus scenario must load"))
         .collect();
 
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
 
     for scenario in &scenarios {
         // The bounded receipt-witnessed case below owns WAL qualification.
@@ -275,7 +275,7 @@ async fn test_strategy_changed_data_trigger_wal_full_differential_witnessed() {
 /// must also not be silently exceeded on refresh.
 #[tokio::test]
 async fn test_v0876_transaction_barrier_and_statement_timeout_resource_boundary() {
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
     db.execute_seq(&[
         "CREATE TABLE v0876_orders_barrier (id INT PRIMARY KEY, cust_id INT, amount INT)",
         "CREATE TABLE v0876_orders_incremental (id INT PRIMARY KEY, cust_id INT, amount INT)",

@@ -76,6 +76,75 @@ class ReleaseEvidenceTests(unittest.TestCase):
             self.assertEqual(observations[1]["installed_files"], mismatch)
             self.assertIn("payload differs", messages.getvalue())
 
+    def test_installed_files_batches_docker_exec_and_rejects_symlinks_and_mismatches(self) -> None:
+        files = [
+            {"path": "usr/lib/postgresql/18/lib/pg_trickle.so", "bytes": 42, "sha256": "a" * 64},
+            {"path": "usr/share/postgresql/18/extension/pg_trickle.control", "bytes": 0, "sha256": "b" * 64},
+        ]
+        good_output = "\n".join(
+            [
+                "42\tregular file\t/usr/lib/postgresql/18/lib/pg_trickle.so",
+                "0\tregular empty file\t/usr/share/postgresql/18/extension/pg_trickle.control",
+                release_install_attestation._BATCH_MARKER,
+                f"{'a' * 64}  /usr/lib/postgresql/18/lib/pg_trickle.so",
+                f"{'b' * 64}  /usr/share/postgresql/18/extension/pg_trickle.control",
+            ]
+        )
+        with patch.object(release_install_attestation, "docker_exec", return_value=good_output) as mock_exec:
+            observed = release_install_attestation.installed_files("pgt-test-c", files)
+        self.assertEqual(mock_exec.call_count, 1)
+        self.assertEqual(observed, files)
+
+        symlink_output = good_output.replace("\tregular file\t", "\tsymbolic link\t", 1)
+        with patch.object(release_install_attestation, "docker_exec", return_value=symlink_output):
+            with self.assertRaisesRegex(RuntimeError, "not a regular file"):
+                release_install_attestation.installed_files("pgt-test-c", files)
+
+        missing_marker = "42\tregular file\t/usr/lib/postgresql/18/lib/pg_trickle.so"
+        with patch.object(release_install_attestation, "docker_exec", return_value=missing_marker):
+            with self.assertRaisesRegex(RuntimeError, "SHA-256 separator"):
+                release_install_attestation.installed_files("pgt-test-c", files)
+
+        reordered_sha = "\n".join(
+            [
+                "42\tregular file\t/usr/lib/postgresql/18/lib/pg_trickle.so",
+                "0\tregular empty file\t/usr/share/postgresql/18/extension/pg_trickle.control",
+                release_install_attestation._BATCH_MARKER,
+                f"{'b' * 64}  /usr/share/postgresql/18/extension/pg_trickle.control",
+                f"{'a' * 64}  /usr/lib/postgresql/18/lib/pg_trickle.so",
+            ]
+        )
+        with patch.object(release_install_attestation, "docker_exec", return_value=reordered_sha):
+            with self.assertRaisesRegex(RuntimeError, "sha256sum path mismatch"):
+                release_install_attestation.installed_files("pgt-test-c", files)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux stat and sha256sum")
+    def test_installed_files_executes_real_stat_format(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            files = []
+            for name, data in [("payload with space", b"candidate"), ("empty", b"")]:
+                path = root / name
+                path.write_bytes(data)
+                files.append(
+                    {
+                        "path": path.as_posix().lstrip("/"),
+                        "bytes": len(data),
+                        "sha256": hashlib.sha256(data).hexdigest(),
+                    }
+                )
+
+            def local_exec(_container: str, *args: str) -> str:
+                return subprocess.check_output(args, text=True).strip()
+
+            with patch.object(release_install_attestation, "docker_exec", side_effect=local_exec) as mock_exec:
+                self.assertEqual(release_install_attestation.installed_files("local", files), files)
+                self.assertEqual(mock_exec.call_count, 1)
+                (root / "payload with space").unlink()
+                (root / "payload with space").symlink_to(root / "empty")
+                with self.assertRaisesRegex(RuntimeError, "not a regular file"):
+                    release_install_attestation.installed_files("local", files)
+
     def test_machine_case_parser_preserves_full_test_identity(self) -> None:
         case = "e2e_sensitivity_baseline_tests::test_oracle_detects_schema_mismatch"
         self.assertEqual(

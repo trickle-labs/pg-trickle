@@ -1101,3 +1101,58 @@ Because `64%`–`89%` of baseline PR wall time sits in GitHub-hosted shared runn
 | Ordinary PRs `<= 20 min` med / `<= 30 min` p90 | `82.75m` med / `142.58m` p90 (`CI` + PR wall) | **Residual bottleneck remains on hosted runners**: Even with zero queue wait, baseline critical-path execution is `17.87m`–`39.40m` (`Package light E2E` ~5m + `E2E` shards `12m`–`37m`), and companion `S1` qualification executes `46.6m`–`51.4m` (`#1525` policy trigger scope). Hosted runner queue spikes add `40m`–`175m`. |
 | Sensitive PRs `<= 45 min` p90 | `90.40m` med / `267.05m` p90 | **Residual bottleneck remains**: Eliminating 3 standalone queue boundaries saves their extra runner slots and ~20–67m queued side-branch wait, and auto-cancelling stale companion runs frees capacity during bursts, but hosted queue spikes (`147m`–`175m` wait), `Checked LSN runtime` (`17.5m`–`24.1m`), `Sensitive E2E` shards (`23.7m`–`37.2m`), and ARM64 `S1` (`~48m`) still exceed `45m` until paired with fixture reuse (`#1527`), policy scoping (`#1525`), and isolated high-capacity runners. |
 | Docs-only / non-runtime `<= 3 min` | `21.83m` CI med (`25.80m` PR med / `33.10m` PR p90) | **Explicit `#1525` residual blocker**: `pgvector compatibility` (`pgvector-conformance.yml`, `19.3m`–`24.9m` runner time, `12.8m`–`13.1m` execution + wait) triggers unconditionally on every `pull_request` (intentionally untouched here per `#1525` trigger-policy boundary), and hosted `ubuntu-latest` queues delayed 2-minute docs CI runs by `5.95m`–`30.55m`. |
+
+## Safe Artifact & Fixture Reuse (`#1527`)
+
+### Profiling Baseline (Head `f0ce0393`, CI Run `46680790530`)
+
+Per-phase and per-invocation timing analysis of [CI 46680790530](https://github.com/trickle-labs/pg-trickle/actions/runs/46680790530) identified four dominant non-test bottlenecks:
+
+1. **Per-file installation attestation (`scripts/release_install_attestation.py`)**: Executed two sequential `docker exec` invocations (`sha256sum` + `stat -c %s`) for each of the ~135 packaged files (~270 `docker exec` calls = **~31s per container start** in `lsn-candidate-runtime` and `release-evidence-runtime`).
+2. **Duplicate release extension compilation**: `light-e2e-package` (`5.83m`), `e2e-sensitive-gate (1/2)` (`~4.7m` Docker build), and `e2e-sensitive-gate (2/2)` (`~4.6m` Docker build) compiled the identical `pg18` release extension three separate times.
+3. **Per-test container restarts under `cargo nextest`**: Because `nextest` spawns one OS process per test, process-local `OnceCell` containers booted ~1,394 full E2E containers across `shard-1-parallel` (`826.7s` / `719` tests) + `shard-2-parallel` (`693.9s` / `675` tests) and ~223 Alpine containers in `Integration tests` (`7.82m` across 12 separate invocations, including 10 sequential `dvm_*` `cargo nextest run` commands). Furthermore, 62 tests in `e2e_partition_tests.rs` and several property/buffer/shared-buffer suites called `new_dedicated()` or `ALTER SYSTEM SET pg_trickle.enabled = false` despite needing only database-local `e2e::disable_scheduler(&db)`.
+4. **Sequential per-row query round-trips in `test_cdc_compaction_matches_all_short_valid_row_histories`**: Issued 3,060 SQL queries in a `for` loop over all 1,530 generated row histories (`39.5s`–`69.6s`).
+
+### Implemented Changes & Isolation Contracts
+
+1. **Batched installation attestation (`scripts/release_install_attestation.py`)**:
+   - Batches `stat -c "%s\t%F\t%n"` and `sha256sum` across up to 500 paths per `docker exec`, reducing ~270 container execs to **1** while still rejecting missing files, size/digest mismatches, and non-regular files (symlinks).
+2. **Verified build-once/test-many (`scripts/candidate_provenance.py`, `tests/Dockerfile.e2e-from-package`, `tests/build_e2e_image.sh --from-package`)**:
+   - `light-e2e-package` compiles once inside the Bookworm `pg_trickle_builder:pg18` image (`glibc <= 2.36`, PostgreSQL 18), preserving `needs: [release-qualification-contract]` (proof-before-package), emits `candidate-provenance.json`, and verifies exact git commit, ELF64 architecture, max `GLIBC_*` version (`<= 2.36`), PostgreSQL 18 major version, `pg_trickle.control`/SQL version match, feature flags (`pg18`, forbidding `e2e-unsafe-test-hooks`), `instrumentation == none` (backed by ELF `.dynsym` check), and per-file SHA-256 `payload_digest`.
+   - `e2e-sensitive-gate` consumes that verified artifact via `./tests/build_e2e_image.sh --from-package` onto `runtime-base`, skipping duplicate Rust compilation without weakening ASan (`unsafe-boundary-asan`), shipping-image (`Dockerfile.ghcr`), or upgrade verification.
+3. **Three explicit E2E isolation levels (`e2e::IsolationLevel`, `tests/e2e/mod.rs`, `tests/common/mod.rs`)**:
+   - `SharedDatabase` (`E2eDb::new()`, `TestDb::new()`, `TestDb::with_catalog()`): clones a fresh per-test database from a single advisory-locked template database in a shared container (`--shared-container` / `PGT_FULL_E2E_PORT` / `PGT_INTEGRATION_PORT`), synchronously drops the database on `Drop` (including unwind after panic/failure), and fails closed if any SQL issues `ALTER SYSTEM` or `container_id()` / `reconnect_after_restart()`. `E2eDb::new_on_postgres_db()` automatically allocates an isolated dedicated container when `PGT_FULL_E2E_PORT` is active.
+   - `DedicatedInstance` (`E2eDb::new_dedicated_instance()`, `E2eDb::new_bench()`, `E2eDb::new_with_output_delta_qualification_disabled()`, `TestDb::new_dedicated()`): dedicated PostgreSQL container for cluster-global GUCs (`ALTER SYSTEM`) or `docker logs`/`docker exec` tests.
+   - `DedicatedRestartable` (`E2eDb::new_dedicated()`): dedicated container supporting container restarts, WAL crash/recovery, and custom postmaster startup options.
+4. **DVM component batching & bulk query verification**:
+   - `scripts/run_dvm_integration_tests.sh` batches all 10 `dvm_*` suites into a single `cargo nextest run` invocation over one shared `postgres:18.6-alpine` instance while keeping per-target JUnit reporting (`--require-target`).
+   - `test_cdc_compaction_matches_all_short_valid_row_histories` replaces 3,060 sequential row queries with 2 bulk queries + identical in-memory per-history assertions.
+
+### Negative Controls & Regression Guards
+
+- `scripts/test_release_evidence.py`: verifies batched `installed_files()` runs in 1 `docker exec` and rejects symlinks, reordered hashes, and missing SHA separators.
+- `scripts/test_candidate_provenance.py`: verifies ELF64 + provenance validation and rejects stale commits, tampered SQL/binaries, symlinks, GLIBC ceiling violations (`2.38 > 2.36`), architecture/PG mismatches, forbidden `e2e-unsafe-test-hooks`, and forged `instrumentation=none` manifests containing `__asan_init`.
+- `tests/e2e_safety_tests.rs`, `tests/e2e_smoke_tests.rs`, and `tests/smoke_tests.rs`: verify `ALTER SYSTEM` SQL guard rejection, `container_id()` panic on `SharedDatabase`, cross-DB non-contamination, and database cleanup after panic unwind.
+- `scripts/test_ci_pr_suite.py`: enforces proof-before-package, shared-container usage on parallel shard sweeps, isolated zero-retry runs on `SCHEDULER_ISOLATED` / atomicity / failure-recovery repetitions, and verdict completeness.
+
+### Observed Hosted CI Impact (`46680790530` Baseline vs `46741044962` PR Head)
+
+Comparing identical PR CI jobs on `main` ([46680790530](https://github.com/trickle-labs/pg-trickle/actions/runs/46680790530)) vs PR branch `ci/1527-safe-artifact-fixture-reuse` ([46741044962](https://github.com/trickle-labs/pg-trickle/actions/runs/46741044962)):
+
+| Job / Phase | Baseline (`46680790530`) | After `#1527` (`46741044962`) | Delta | Notes |
+|---|---:|---:|---:|---|
+| **Total shared succeeded job time** | **12,508s (208.5m)** | **9,938s (165.6m)** | **-2,570s (-20.5%)** | Across all 15 matching PR CI jobs |
+| `Checked LSN runtime against verified candidate package` | 1,542s (25.7m) | 603s (10.1m) | **-939s (-60.9%)** | Batched attestation + shared DB/package reuse (`receipt` 662s→169s, `cdc_image` 261s→43s, `full_lsn` 242s→78s) |
+| `Release evidence runtime controls` | 825s (13.8m) | 469s (7.8m) | **-356s (-43.2%)** | `Prove package identity...` step 727s→374s |
+| `Integration tests` | 469s (7.8m) | 303s (5.1m) | **-166s (-35.4%)** | Batched DVM suites 101s→30s (-70.3%); integration tests 216s→129s (-40.3%) |
+| `Package light E2E extension` | 350s (5.8m) | 224s (3.7m) | **-126s (-36.0%)** | Bookworm `pg_trickle_builder:pg18` build-once + provenance verification (181s pack step) |
+| `Light E2E tests (1/3)` | 539s (9.0m) | 402s (6.7m) | **-137s (-25.4%)** | Test step 476s→330s with shared template pre-seeding |
+| `Light E2E tests (2/3)` | 520s (8.7m) | 397s (6.6m) | **-123s (-23.7%)** | Test step 442s→339s |
+| `Light E2E tests (3/3)` | 618s (10.3m) | 396s (6.6m) | **-222s (-35.9%)** | Test step 549s→262s |
+| `Unsafe boundary ASan qualification` | 1,259s (21.0m) | 1,006s (16.8m) | **-253s (-20.1%)** | Shared container reuse in non-restart E2E checks |
+| `Shipping image upgrade` | 499s (8.3m) | 379s (6.3m) | **-120s (-24.0%)** | Full shipping image upgrade path preserved |
+| `INTERSECT packaged semantic mutants` | 1,005s (16.8m) | 870s (14.5m) | **-135s (-13.4%)** | Packaged candidate verification preserved |
+| `Sensitive E2E gate (1/2)` — E2E image build/assembly | 367s (33s+334s) | 25s | **-342s (-93.2%)** | Consumes verified `light-e2e-package` via `--from-package` |
+| `Sensitive E2E gate (1/2)` — Total job wall | 2,238s (37.3m) | 2,212s (36.9m) | **-26s (-1.2%)** | `-342s` image savings offset by `+325s` single-container I/O contention (`Run bounded...` 1,640s→1,965s) |
+| `Sensitive E2E gate (2/2)` — E2E image build/assembly | 356s (29s+327s) | 21s | **-335s (-94.1%)** | Consumes verified `light-e2e-package` via `--from-package` |
+| `Sensitive E2E gate (2/2)` — Total job wall | 1,993s (33.2m) | 1,999s (33.3m) | **+6s (+0.3%)** | `-335s` image savings offset by `+351s` single-container I/O contention (`Run bounded...` 1,551s→1,902s) |

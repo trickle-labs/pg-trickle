@@ -54,3 +54,54 @@ async fn test_infra_schema_creation_works() {
 
     assert!(exists, "Schema test_schema should exist");
 }
+
+#[test]
+fn test_integration_sql_guard_rejects_alter_system() {
+    assert!(common::is_cluster_global_sql(
+        "ALTER SYSTEM SET work_mem = '8MB'"
+    ));
+    assert!(common::is_cluster_global_sql(
+        "SELECT 1; ALTER SYSTEM RESET ALL"
+    ));
+    assert!(!common::is_cluster_global_sql("CREATE TABLE t (id INT)"));
+}
+
+#[tokio::test]
+async fn test_integration_shared_db_isolation_and_failure_cleanup() {
+    let db1 = TestDb::new().await;
+    let db2 = TestDb::new().await;
+    assert_eq!(db1.isolation_level(), common::TestIsolation::SharedDatabase);
+
+    let db1_name: String = db1.query_scalar("SELECT current_database()").await;
+    db1.execute("CREATE TABLE int_sentinel (id INT)").await;
+    let leaked: bool = db2
+        .query_scalar("SELECT to_regclass('public.int_sentinel') IS NOT NULL")
+        .await;
+    assert!(!leaked, "integration shared databases must not leak tables");
+
+    let err = tokio::spawn(async move {
+        db1.execute("ALTER SYSTEM SET work_mem = '8MB'").await;
+    })
+    .await
+    .expect_err("ALTER SYSTEM must panic on TestDb shared database");
+    assert!(err.is_panic());
+
+    let mut dropped = false;
+    for _ in 0..40 {
+        let exists: bool = db2
+            .query_scalar(&format!(
+                "SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname = '{}')",
+                db1_name.replace('\'', "''")
+            ))
+            .await;
+        if !exists {
+            dropped = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(
+        dropped,
+        "integration DB {db1_name} was not dropped after unwind"
+    );
+}

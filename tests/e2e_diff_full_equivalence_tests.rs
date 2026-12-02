@@ -488,7 +488,7 @@ async fn test_diff_full_equivalence_left_join() {
 
 #[tokio::test]
 async fn test_diff_full_equivalence_left_join_l0_snapshot_mutation() {
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
     let campaign = dvm_mutation_pilot::preflight(&db, "left-join-l0-snapshot").await;
     db.execute("CREATE TABLE dfe_lj_mut_l (id INT PRIMARY KEY, join_key INT, bucket INT)")
         .await;
@@ -601,7 +601,7 @@ async fn test_diff_full_equivalence_full_join() {
 
 #[tokio::test]
 async fn test_diff_full_equivalence_full_join_old_match_guard_mutation() {
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
     let campaign = dvm_mutation_pilot::preflight(&db, "full-join-old-match-guard").await;
     db.execute("CREATE TABLE dfe_fj_guard_l (id INT PRIMARY KEY, join_key INT, label TEXT)")
         .await;
@@ -714,7 +714,7 @@ async fn test_diff_full_equivalence_aggregate_sum_count() {
 // ═══════════════════════════════════════════════════════════════════════
 
 async fn assert_composite_count_equivalence(query: &str) {
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
     let campaign = dvm_mutation_pilot::preflight(&db, "count-null-delete").await;
     db.execute("CREATE TYPE dfe_pair AS (a INT, b INT)").await;
     db.execute(
@@ -1248,7 +1248,7 @@ async fn test_diff_full_equivalence_having_clause() {
 
 #[tokio::test]
 async fn test_diff_full_equivalence_having_unknown_transitions() {
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
     let campaign = dvm_mutation_pilot::preflight(&db, "having-unknown-retraction").await;
     db.execute("CREATE TABLE dfe_hav_unknown (id INT PRIMARY KEY, grp INT, val INT)")
         .await;

@@ -48,7 +48,7 @@ async fn create_stream(db: &E2eDb, role: &str, name: &str) {
 
 async fn create_bound_stream(db: &E2eDb, role: &str, stream: &str) {
     db.execute(&format!(
-        "DO $$ BEGIN CREATE ROLE {role} LOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$"
+        "DO $$ BEGIN CREATE ROLE {role} LOGIN; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$"
     ))
     .await;
     grant_publication_apis(db, role).await;
@@ -71,11 +71,11 @@ async fn create_bound_stream(db: &E2eDb, role: &str, stream: &str) {
 async fn test_v08712_publication_uses_caller_privileges_and_owner() {
     let db = E2eDb::new().await.with_extension().await;
     db.execute(
-        "DO $$ BEGIN CREATE ROLE v8712_pub_owner LOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$",
+        "DO $$ BEGIN CREATE ROLE v8712_pub_owner LOGIN; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$",
     )
     .await;
     db.execute(
-        "DO $$ BEGIN CREATE ROLE v8712_pub_other LOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$",
+        "DO $$ BEGIN CREATE ROLE v8712_pub_other LOGIN; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$",
     )
     .await;
     grant_publication_apis(&db, "v8712_pub_owner").await;
@@ -136,7 +136,7 @@ async fn test_v08712_publication_uses_caller_privileges_and_owner() {
 async fn test_v08712_publication_requires_database_create_and_leaves_no_partial_state() {
     let db = E2eDb::new().await.with_extension().await;
     db.execute(
-        "DO $$ BEGIN CREATE ROLE v8712_no_create LOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$",
+        "DO $$ BEGIN CREATE ROLE v8712_no_create LOGIN; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$",
     )
     .await;
     grant_publication_apis(&db, "v8712_no_create").await;
@@ -339,7 +339,7 @@ async fn test_v08712_bulk_drop_prevalidates_all_bindings_before_mutation() {
     let db = E2eDb::new().await.with_extension().await;
     let role = "v8712_bulk_owner";
     db.execute(&format!(
-        "DO $$ BEGIN CREATE ROLE {role} LOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$"
+        "DO $$ BEGIN CREATE ROLE {role} LOGIN; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$"
     ))
     .await;
     grant_publication_apis(&db, role).await;

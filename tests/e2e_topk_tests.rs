@@ -1289,27 +1289,20 @@ async fn test_topk_immediate_with_offset() {
 #[tokio::test]
 async fn test_topk_immediate_threshold_rejection() {
     let db = E2eDb::new().await.with_extension().await;
-    let default_limit = db.show_setting("pg_trickle.ivm_topk_max_limit").await;
 
     db.execute("CREATE TABLE topk_imm_rej (id INT PRIMARY KEY, val INT)")
         .await;
     db.execute("INSERT INTO topk_imm_rej VALUES (1,1)").await;
 
-    // Set the GUC to a very low limit (system-wide so it applies across pool connections)
-    db.alter_system_set_and_wait("pg_trickle.ivm_topk_max_limit", "5", "5")
-        .await;
-
-    // Creating a TopK with LIMIT > threshold should fail
+    // Creating a TopK with LIMIT > threshold set on the same connection should fail
+    // without mutating cluster-global configuration.
     let result = db
-        .try_execute(
+        .try_execute_with_config(
+            &["SET pg_trickle.ivm_topk_max_limit = 5"],
             "SELECT pgtrickle.create_stream_table('topk_imm_rej_st', \
              $$SELECT id, val FROM topk_imm_rej ORDER BY val DESC LIMIT 10$$, \
              NULL, 'IMMEDIATE')",
         )
-        .await;
-
-    // Clean up the system-wide GUC before asserting
-    db.alter_system_reset_and_wait("pg_trickle.ivm_topk_max_limit", &default_limit)
         .await;
 
     assert!(
