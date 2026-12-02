@@ -876,3 +876,69 @@ async fn test_diff_window_executes_unpartitioned_global_recompute() {
         ]
     );
 }
+
+#[tokio::test]
+async fn test_diff_scalar_subquery_matches_multiset_oracle_and_rejects_c0_mutant() {
+    let db = setup_scalar_db().await;
+    let sql = make_scalar_ctx()
+        .differentiate(&build_scalar_subquery_tree())
+        .expect("scalar-subquery differentiation should succeed");
+
+    db.execute(
+        "TRUNCATE TABLE pgtrickle_changes.changes_1, pgtrickle_changes.changes_2, public.orders, public.config RESTART IDENTITY",
+    )
+    .await;
+    db.execute(
+        "CREATE TABLE public.scalar_before AS
+         SELECT id, amount, 10 AS current_tax
+         FROM (VALUES (1, 100), (2, 200)) AS v(id, amount)",
+    )
+    .await;
+    db.execute("INSERT INTO public.orders VALUES (1, 100), (2, 200), (3, 300)")
+        .await;
+    db.execute("INSERT INTO public.config VALUES (1, 20)").await;
+    db.execute(
+        "INSERT INTO pgtrickle_changes.changes_1 (lsn, action, __pgt_row_id, id, amount)
+         VALUES ('0/1', 'I', pgtrickle.test_int_to_row_id(3), 3, 300)",
+    )
+    .await;
+    db.execute(
+        "INSERT INTO pgtrickle_changes.changes_2 (lsn, action, __pgt_row_id, id, tax_rate)
+         VALUES ('0/2', 'D', pgtrickle.test_int_to_row_id(1), 1, 10),
+                ('0/3', 'I', pgtrickle.test_int_to_row_id(1), 1, 20)",
+    )
+    .await;
+
+    let expected_after = "SELECT o.id, o.amount, (SELECT c.tax_rate FROM public.config c) AS current_tax FROM public.orders o";
+    let cols = &["id", "amount", "current_tax"];
+
+    db.assert_signed_delta_matches_after_query(
+        &sql,
+        "SELECT * FROM public.scalar_before",
+        expected_after,
+        cols,
+        "scalar subquery simultaneous outer+inner change",
+    )
+    .await;
+
+    // Negative control: using C₁ instead of C₀ (dropping ΔC_inserts subtraction
+    // from C₀'s __cs_inner snapshot) causes Part 2 to retract newly inserted row 3.
+    let c0_pos = sql
+        .find("__cs_inner")
+        .expect("scalar subquery SQL must contain C0 __cs_inner snapshot");
+    let (head, tail) = sql.split_at(c0_pos);
+    let mutated_tail = tail.replacen("__pgt_action = 'I'", "false", 1);
+    assert_ne!(
+        mutated_tail, tail,
+        "scalar subquery C0 mutant must reach SQL"
+    );
+    let no_c0_mutant = format!("{head}{mutated_tail}");
+    db.assert_mutant_rejected_by_signed_delta_oracle(
+        &no_c0_mutant,
+        "SELECT * FROM public.scalar_before",
+        expected_after,
+        cols,
+        "scalar-subquery-missing-c0-preimage",
+    )
+    .await;
+}

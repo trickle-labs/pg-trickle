@@ -565,6 +565,7 @@ jobs:
               --require-target dvm_nested_natural_join_tests
               --require-target dvm_outer_join_tests
               --require-target dvm_semijoin_antijoin_tests
+              --require-target dvm_set_multiset_tests
               --require-target dvm_window_scalar_subquery_tests
               --require-target row_id_v2_vectors
             )

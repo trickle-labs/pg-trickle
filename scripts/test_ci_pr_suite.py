@@ -39,7 +39,7 @@ class AllocationTests(unittest.TestCase):
             "--test", "e2e_wal_receipt_recovery_tests", "--test", "e2e_v043_tests",
             "--test", "e2e_lsn_contract_tests",
             "--test", "e2e_property_circular_tests",
-            "--test", "e2e_refresh_tests", "--test", "e2e_v0878_security_tests", "-E",
+            "--test", "e2e_v0878_security_tests", "-E",
             "test(=test_wal_recovery_before_receipt_commit_preserves_committed_changes) | "
             "test(=test_wal_recovery_after_receipt_commit_before_ack_converges_once) | "
             "test(=test_wal_recovery_after_apply_before_ack_does_not_reapply) | "
@@ -53,9 +53,6 @@ class AllocationTests(unittest.TestCase):
             "test(=test_lsn_manual_refresh_fixed_snapshots_preserve_frontier) | "
             "test(=test_lsn_scheduler_cdc_holdback_recovers_after_long_writer) | "
             "test(=test_prop_monotone_cycle_small_graph_converges) | "
-            "test(=test_stddev_samp_differential_mode) | "
-            "test(=test_refresh_mixed_dml) | "
-            "test(=test_cost_model_full_fallback_records_effective_action_and_reason) | "
             "test(=test_v0878_revoked_source_preserves_state_and_stages)",
         ]
         with patch("sys.argv", ["ci_pr_suite.py"]), patch(
@@ -68,9 +65,10 @@ class AllocationTests(unittest.TestCase):
             run.call_args_list[0].args[0][-1],
         )
         self.assertIn(
-            "not (binary(=e2e_refresh_tests) & test(=test_stddev_samp_differential_mode))",
+            "(not binary(=e2e_partition_tests) | ",
             run.call_args_list[0].args[0][-1],
         )
+        self.assertIn("not test(/^e2e::oracle::/)", run.call_args_list[0].args[0][-1])
         self.assertEqual(serial, expected)
 
         before = run_ci_allocation.commands("before", "full")
@@ -83,11 +81,27 @@ class AllocationTests(unittest.TestCase):
         (root / "tests").mkdir()
         (root / "scripts").mkdir()
         (root / ".github").mkdir()
-        (root / "tests/e2e_example_tests.rs").write_text("")
+        (root / "tests/e2e_example_tests.rs").write_text(
+            "#[tokio::test]\nasync fn test_example() {}\n"
+        )
         (root / "scripts/run_light_e2e_tests.sh").write_text("    e2e_example_tests\n")
+        (root / "scripts/run_dvm_integration_tests.sh").write_text("DVM_TESTS=(\n)\n")
         (root / ".github/ci-suites.json").write_text(json.dumps({
-            "pr_full": [], "pr_full_shard_2": [], "pr_pure": [],
-            "scheduled_only": {}, "scheduled_cases": {},
+            "pr_full": [],
+            "pr_full_case_allowlist": {},
+            "pr_full_shard_2": [],
+            "pr_pure": [],
+            "shared_pure_submodules": ["e2e::oracle::", "dvm_fuzz::"],
+            "dvm_components": [],
+            "integration_targets": [],
+            "scheduled_only": {},
+            "scheduled_cases": {},
+            "case_allocations": {
+                "e2e_example_tests::test_example": {
+                    "allocation": "light_only",
+                    "dual_reason": None,
+                },
+            },
         }))
 
     def test_shards_cover_each_target_once_and_keep_witnesses_isolated(self):
@@ -282,7 +296,9 @@ class AllocationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             self.fixture(root)
-            (root / "tests/e2e_example_tests.rs").write_text('#[cfg(not(feature = "light-e2e"))]')
+            (root / "tests/e2e_example_tests.rs").write_text(
+                '#[cfg(not(feature = "light-e2e"))]\n#[tokio::test]\nasync fn test_example() {}\n'
+            )
             with self.assertRaisesRegex(ValueError, "full-harness cases omitted"):
                 ci_pr_suite.targets(root)
 
@@ -329,9 +345,125 @@ class AllocationTests(unittest.TestCase):
                 self.assertEqual(run.call_args_list[atomicity_index].args[0], [
                     "./scripts/run_e2e_tests.sh", "--profile", "ci", "--test",
                     "e2e_refresh_atomicity_tests", "--test-threads", "1", "--retries", "0",
+                    "-E", "not test(/^e2e::oracle::/) & not test(/^dvm_fuzz::/)",
                 ])
                 if status == 0:
                     self.assertIn("--no-fail-fast", run.call_args_list[atomicity_index + 1].args[0])
+
+    def test_new_case_in_existing_binary_and_stale_case_fail_closed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.fixture(root)
+            (root / "tests/e2e_example_tests.rs").write_text(
+                "#[tokio::test]\nasync fn test_example() {}\n"
+                "#[tokio::test]\nasync fn test_unmapped_new_case() {}\n"
+            )
+            with self.assertRaisesRegex(ValueError, "unmapped test cases.*test_unmapped_new_case"):
+                ci_pr_suite.targets(root)
+            (root / "tests/e2e_example_tests.rs").write_text("")
+            with self.assertRaisesRegex(ValueError, "stale case allocations.*test_example"):
+                ci_pr_suite.targets(root)
+
+    def test_unknown_non_e2e_file_fails_closed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.fixture(root)
+            (root / "tests/unknown_helper_tests.rs").write_text("#[test]\nfn helper() {}\n")
+            with self.assertRaisesRegex(ValueError, "unmapped non-e2e test files.*unknown_helper_tests"):
+                ci_pr_suite.targets(root)
+
+    def test_inline_non_pause_not_light_and_pause_guard_allocations(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.fixture(root)
+            (root / "tests/e2e_example_tests.rs").write_text(
+                "#[tokio::test]\nasync fn test_example() {\n"
+                '    #[cfg(not(feature = "light-e2e"))]\n'
+                "    db.restart();\n"
+                "}\n"
+            )
+            with self.assertRaisesRegex(ValueError, "inline non-pause"):
+                ci_pr_suite.targets(root)
+            (root / "tests/e2e_example_tests.rs").write_text(
+                "#[tokio::test]\nasync fn test_example() {\n"
+                '    #[cfg(not(feature = "light-e2e"))]\n'
+                '    db.execute("SELECT pgtrickle.pause_scheduler(ARRAY[\'s\'])");\n'
+                "}\n"
+            )
+            with patch("ci_pr_suite.SERIAL_CASES", []):
+                self.assertEqual(ci_pr_suite.targets(root), [])
+
+    def test_unsafe_hooks_ignore_and_dual_reason_fail_closed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.fixture(root)
+            (root / "tests/e2e_example_tests.rs").write_text(
+                '#[cfg(feature = "e2e-unsafe-test-hooks")]\n#[tokio::test]\nasync fn test_example() {}\n'
+            )
+            with self.assertRaisesRegex(ValueError, "asan_only"):
+                ci_pr_suite.targets(root)
+            (root / "tests/e2e_example_tests.rs").write_text(
+                "#[ignore]\n#[tokio::test]\nasync fn test_example() {}\n"
+            )
+            with self.assertRaisesRegex(ValueError, "scheduled_only"):
+                ci_pr_suite.targets(root)
+            (root / "tests/e2e_example_tests.rs").write_text(
+                "#[tokio::test]\nasync fn test_example() {}\n"
+            )
+            policy_path = root / ".github/ci-suites.json"
+            policy = json.loads(policy_path.read_text())
+            policy["case_allocations"]["e2e_example_tests::test_example"] = {
+                "allocation": "dual",
+                "dual_reason": "",
+            }
+            policy_path.write_text(json.dumps(policy))
+            with self.assertRaisesRegex(ValueError, "dual_reason"):
+                ci_pr_suite.targets(root)
+
+    def test_allowlist_and_case_filter_expressions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.fixture(root)
+            (root / "tests/e2e_mixed.rs").write_text(
+                "#[tokio::test]\nasync fn test_keep() {}\n"
+                "#[tokio::test]\nasync fn test_light_only() {}\n"
+            )
+            (root / "tests/e2e_full_other.rs").write_text(
+                '#[cfg(not(feature = "light-e2e"))]\n#[tokio::test]\nasync fn test_other() {}\n'
+            )
+            (root / "scripts/run_light_e2e_tests.sh").write_text(
+                "    e2e_example_tests\n    e2e_mixed\n"
+            )
+            policy_path = root / ".github/ci-suites.json"
+            policy = json.loads(policy_path.read_text())
+            policy.update(
+                pr_full=["e2e_mixed", "e2e_full_other"],
+                pr_full_shard_2=["e2e_full_other"],
+                pr_full_case_allowlist={"e2e_mixed": ["test_keep"]},
+            )
+            policy["case_allocations"].update({
+                "e2e_mixed::test_keep": {"allocation": "dual", "dual_reason": "diff runtime"},
+                "e2e_mixed::test_light_only": {"allocation": "light_only", "dual_reason": None},
+                "e2e_full_other::test_other": {"allocation": "full_only", "dual_reason": None},
+            })
+            policy_path.write_text(json.dumps(policy))
+            with patch("ci_pr_suite.SERIAL_CASES", []):
+                self.assertEqual(ci_pr_suite.targets(root), ["e2e_mixed", "e2e_full_other"])
+            flt = ci_pr_suite.build_parallel_filter(
+                ["e2e_mixed"], [], [], {"e2e_mixed": ["test_keep"]}, ["e2e::oracle::", "dvm_fuzz::"],
+            )
+            self.assertIn("(not binary(=e2e_mixed) | test(=test_keep))", flt)
+            self.assertIn("not test(/^e2e::oracle::/)", flt)
+            self.assertIn("not test(/^dvm_fuzz::/)", flt)
+            iso = ci_pr_suite.build_isolated_filter(
+                "e2e_mixed", {"e2e_mixed": ["test_keep"]}, ["e2e::oracle::"],
+            )
+            self.assertEqual(iso, "(test(=test_keep)) & not test(/^e2e::oracle::/)")
+            # Drift: dropping test_keep or omitting allowlist entry must fail closed.
+            policy["pr_full_case_allowlist"]["e2e_mixed"] = []
+            policy_path.write_text(json.dumps(policy))
+            with self.assertRaisesRegex(ValueError, "invalid or empty pr_full_case_allowlist"):
+                ci_pr_suite.targets(root)
 
 
 class RepetitionTests(unittest.TestCase):
@@ -424,6 +556,7 @@ class DiskPreparationTests(unittest.TestCase):
                 self.assertEqual(run.call_args_list[atomicity_index].args[0], [
                     "./scripts/run_e2e_tests.sh", "--profile", "ci", "--test",
                     "e2e_refresh_atomicity_tests", "--test-threads", "1", "--retries", "0",
+                    "-E", "not test(/^e2e::oracle::/) & not test(/^dvm_fuzz::/)",
                 ])
                 if status == 0:
                     self.assertIn("--no-fail-fast", run.call_args_list[atomicity_index + 1].args[0])

@@ -1237,3 +1237,74 @@ Collected with `gh api` + `scripts/ci_run_metrics.py` across 6 recent completed 
 **Shared SLO residual bottlenecks**:
 - **Docs-only `<= 3 min`**: Removing unconditional `pgvector compatibility` eliminates the `22.3m` / `33.1m` companion blocker on docs-only PRs; residual wall time depends on `release-qualification-contract` Verus proof (~`3.5m` exec) plus GitHub-hosted `ubuntu-latest` queue wait (`5.95m–30.55m` observed previously).
 - **Sensitive PRs `<= 45 min` p90**: S1 ARM64 qualification (`~47m` exec alone) remains on all `src/**`/`sql/**` PRs under the active `#1486` policy and cannot meet `<= 45m` without owner-approved S1 cadence changes or faster ARM64 capacity; core correctness coverage is retained intact.
+
+---
+
+## Issue #1526: Case-Level Test Pyramid Rebalance & Coverage Map
+
+### Evidence Baseline (`CI run 46832270169`, `60a8cb53`)
+
+Audit of all 191 Rust integration test files under `tests/*.rs` (2,563 test functions total, excluding external `#[path]` kernel modules and shared pure submodules) combined with per-case nextest timings from CI run `46832270169` established:
+
+- **`light-e2e` (`light-e2e-tests`)**: 1,700 executed items totaling `1,580.2s` summed case time across 3 shards.
+- **`full-e2e` (`e2e-sensitive-gate`)**: 1,690 executed items totaling `10,812.1s` summed case time across 2 shards.
+- **Redundant binary-level overlap**: 44 E2E binaries ran under both `light-e2e` and `full-e2e` (`752` shared `(binary, test)` identities: `596` top-level `#[tokio::test]` cases + `156` duplicated submodule checks).
+- **Redundant submodule execution**: `e2e::oracle::tests::*` (3 tests) and `dvm_fuzz::*` (9 tests) were re-executed across E2E targets (`702` redundant submodule runs per PR) even though `pr_pure` (`e2e_dvm_fuzz_tests`, 19 tests) runs all of them in-process on every PR.
+
+### Single Source of Truth (`.github/ci-suites.json`)
+
+`.github/ci-suites.json` is the machine-checked single source of truth mapping all `2,563` cases across `191` `tests/*.rs` files in `case_allocations`, plus:
+
+| Allocation Tier | Cases | Description | Local / CI Entrypoint |
+|---|---:|---|---|
+| `pure` | 2 (+17 submodule) | Pure Rust DVM/oracle/shrink harness (`pr_pure`) | `python3 scripts/ci_pr_suite.py --pure` |
+| `dvm_component` | 83 (+12 kernel unit) | Execution-backed DVM delta component suite (`dvm_components`) | `just test-dvm` (`./scripts/run_dvm_integration_tests.sh pg18`) |
+| `integration` | 170 | PG catalog, trigger, CDC, vector, trace integration (`integration_targets`) | `just test-integration` / `./scripts/run_integration_tests.sh` |
+| `light_only` | 1,151 | Packaged extension (`--features light-e2e`) on stock PG 18.6 | `just test-light-e2e` (`./scripts/run_light_e2e_tests.sh`) |
+| `dual` | 231 | Verified on BOTH stock packaged PG and preloaded/logical-WAL/worker container | `light-e2e-tests` + `python3 scripts/ci_pr_suite.py --shard 1\|2` |
+| `full_only` | 730 | Requires preloaded `shared_preload_libraries`, bgworker scheduler, shmem, restart, or logical WAL | `python3 scripts/ci_pr_suite.py --shard 1\|2` |
+| `scheduled_only` | 172 | `#[ignore]`, benchmarks, soak, TPC-H, Nexmark, Citus, or `scheduled_cases` | `e2e-nightly` / scheduled workflows (`--run-ignored all`) |
+| `asan_only` | 24 | Gated by `#[cfg(feature = "e2e-unsafe-test-hooks")]` | `unsafe-boundary-asan` |
+
+Each `case_allocations` entry records `allocation`, `features`, `harness`, `risk_surface`, `assertion`, `isolation`, `dual_reason` (required whenever `allocation == "dual"`), `cfg_note`, `observed_light_s`, and `observed_full_s`.
+
+### Rebalance Decisions & Observed Duration Impact
+
+1. **Moved 8 purely manual/static E2E binaries (`150` cases, `1,321.8s` baseline full time -> `light_only`)**:
+   - `e2e_refresh_tests` (`38` cases, `323.0s`), `e2e_mixed_pg_objects_tests` (`33`, `279.1s`), `e2e_view_tests` (`19`, `182.8s`), `e2e_diamond_tests` (`16`, `132.3s`), `e2e_coverage_error_tests` (`12`, `114.9s`), `e2e_guc_variation_tests` (`13`, `108.5s`), `e2e_dag_error_tests` (`7`, `103.0s`), `e2e_getting_started_tests` (`12`, `78.2s`).
+   - Any inline `#[cfg(not(feature = "light-e2e"))]` blocks in these files are strictly `pause_scheduler(...)` guards preventing background-worker interference when run in nightly `e2e-tests` (`PGT_PARALLEL_MODE=off` sequential sweep still executes `e2e_refresh_tests` nightly).
+2. **Case-level allowlist (`pr_full_case_allowlist`) for 9 mixed binaries (`215` cases moved to `light_only`, saving `1,676.4s` baseline full time; `51` full-sensitive cases kept)**:
+   - `e2e_partition_tests`: `25` kept (`174.4s`; all concurrency/dedicated/WAL/`IMMEDIATE`/restart/`v0_109_0_release_gate` retention cases; `78` static partition DDL/DML cases `light_only` / `695.9s` saved).
+   - `e2e_ivm_tests`: `9` kept (`66.7s`; `concurrent_inserts_immediate`, `scheduled_full_refresh_preserves_immediate_descendants`, cascading/rollback/mode transitions; `30` `light_only` / `262.4s` saved).
+   - `e2e_multi_cycle_tests`: `1` kept (`test_cache_invalidation_refreshes_without_prepared_statements`, `5.0s`; `19` `light_only` / `184.6s` saved).
+   - `e2e_phase4_ergonomics_tests`: `1` kept (`test_erg_t4_no_wal_warning_when_wal_level_logical`, `5.5s`; `27` `light_only` / `238.5s` saved).
+   - `e2e_set_operation_tests`: `1` kept (`test_intersect_differential_presence_transitions_and_private_counts`, `3.7s`; `18` `light_only` / `148.2s` saved).
+   - `e2e_watermark_gating_tests`: `7` kept (`38.9s`; `advance_watermark` + WAL LSN + all 5 scheduler gating tests; `24` `light_only` / `78.0s` saved).
+   - `e2e_ownership_tests`: `2` kept (`11.8s`; scheduled non-superuser & grant tests; `13` `light_only` / `39.6s` saved).
+   - `e2e_mixed_mode_dag_tests`: `4` kept (`31.5s`; scheduler/`IMMEDIATE`/mode-alter; `3` `light_only` / `8.6s` saved).
+   - `e2e_wake_tests`: `1` kept (`test_wake_poll_only_scheduler_propagates_committed_change`, `4.2s`; `3` `light_only` / `20.5s` saved).
+3. **Retained permanent `dual` binaries (`36` binaries, `231` dual cases)**:
+   - Security (`e2e_v0878`, `v08710`, `v08711`, `v08712`), correctness corpus/oracles (`e2e_dvm_corpus`, `e2e_dvm_negative_control`, `e2e_ec01_property`, `e2e_sensitivity_baseline`, `e2e_v104_conformance`), core CDC/locks/keyless/row-id/LSN/monitoring (`e2e_cdc`, `e2e_stmt_cdc`, `e2e_concurrent`, `e2e_keyless_duplicate`, `e2e_row_id_v2`, `e2e_lsn_contract`, `e2e_monitoring`, `e2e_failure_recovery`, `e2e_snapshot_consistency`, `e2e_dag_concurrent`, `e2e_dag_operations`, `e2e_dag_topology`, `e2e_multi_cycle_dag`, `e2e_v078`, `e2e_v096`, `e2e_v098_stability`, `e2e_v100_graph`, `e2e_v107_operator_route`), plus the `51` mixed-binary cases above.
+4. **All-ignored stress target cleanup**:
+   - `e2e_buffer_growth_tests` (`4` `#[ignore]` stress cases) moved from `LIGHT_E2E_TESTS` to `scheduled_only` (already invoked via `scripts/run_v107_resource_tests.sh --ignored`).
+5. **Submodule deduplication**:
+   - Both `scripts/ci_pr_suite.py` (`build_parallel_filter`, `build_isolated_filter`) and `scripts/run_light_e2e_tests.sh` (when no custom filter is active and `--ignored` / `PGT_LIGHT_INCLUDE_SUBMODULE_TESTS=1` is not set) filter `not test(/^e2e::oracle::/) & not test(/^dvm_fuzz::/)`, eliminating `702` redundant submodule executions while `pr_pure` (`e2e_dvm_fuzz_tests`) and `just dvm-composition-unit` / `dvm_release_gate.py` remain intact.
+6. **Rebalanced full shards**:
+   - **Total PR full reduction**: `365` top-level cases removed from `pr_full` (`2,998.2s` summed duration saved, ~50.0 test-CPU-minutes) plus `702` submodule executions.
+   - **Shard 1**: `52` binaries, `453` active cases, `3,918.0s` baseline (includes `e2e_refresh_atomicity_tests`, `e2e_failure_recovery_tests`, `e2e_dvm_failpoint_tests`).
+   - **Shard 2**: `47` binaries, `508` active cases, `3,890.0s` baseline.
+
+### Execution-Backed DVM Component Expansion
+
+- Added independent signed-delta/multiset oracle & negative-control helpers (`sets_equal`, `check_signed_delta_against_after_query`, `assert_signed_delta_matches_after_query`, `assert_mutant_rejected_by_signed_delta_oracle`) in `tests/common/mod.rs`.
+- Clearly documented `SHARED_IDENTITY_HELPER_SQL` as SQL stand-ins substituting only for PG storage internals, while full extension identity/parser/trigger/recovery checks stay in `tests/dvm_*` and `tests/e2e_*`.
+- Added `tests/dvm_set_multiset_tests.rs` (4 multi-round SQL-executed multiset tests with mutant negative controls for `DISTINCT`, `UNION ALL`, `INTERSECT`, `EXCEPT`, and `EXCEPT ALL`), wired into `scripts/run_dvm_integration_tests.sh` and `.github/workflows/ci.yml` (`--require-target dvm_set_multiset_tests`), plus multiset negative-control tests in `tests/dvm_join_tests.rs` and `tests/dvm_window_scalar_subquery_tests.rs`.
+
+### Fail-Closed Validation & Failure Ownership
+
+`scripts/ci_pr_suite.py` (`targets()`), verified by `scripts/test_ci_pr_suite.py`, fails closed whenever:
+- Any new `tests/*.rs` file or new test function is added without an entry in `.github/ci-suites.json` (`case_allocations`), or any stale case remains in `case_allocations`.
+- A `#[cfg(not(feature = "light-e2e"))]` function or inline non-`pause_scheduler` `not(feature = "light-e2e")` block is allocated as `light_only` or omitted from `pr_full` / `pr_full_case_allowlist`.
+- A `#[cfg(feature = "e2e-unsafe-test-hooks")]` case deviates from `asan_only`, or an `#[ignore]` case deviates from `scheduled_only`.
+- Any `"dual"` allocation lacks a non-empty `dual_reason`, or `LIGHT_E2E_TESTS` / `DVM_TESTS` / `pr_full_case_allowlist` / `SERIAL_CASES` drifts from `case_allocations`.
+- Any E2E or DVM test fails, hangs, or is skipped in `light-e2e-tests` (`run_light_e2e_tests.sh`), `e2e-sensitive-gate` (`ci_pr_suite.py`), `integration-tests` (`run_dvm_integration_tests.sh`), or `e2e-nightly`: shard owners / PR authors investigate directly against the failing `(binary, test)` owner listed in `.github/ci-suites.json`.

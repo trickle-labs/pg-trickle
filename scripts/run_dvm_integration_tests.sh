@@ -71,6 +71,7 @@ DVM_TESTS=(
     dvm_nested_natural_join_tests
     dvm_outer_join_tests
     dvm_semijoin_antijoin_tests
+    dvm_set_multiset_tests
     dvm_window_scalar_subquery_tests
 )
 

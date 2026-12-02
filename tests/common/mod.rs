@@ -18,6 +18,13 @@ pub const CATALOG_DDL: &str = include!(concat!(
     "/tests/generated/schema.rs"
 ));
 
+/// SQL stand-in identity helpers for execution-backed DVM component tests.
+///
+/// NOTE: These functions are lightweight SQL substitutes for running generated
+/// delta SQL in standalone PostgreSQL containers without loading `pg_trickle.so`.
+/// They MUST NOT be treated as equivalent to the production `encode_row_id_v2`/
+/// `encode_row_id_v3` implementation, parser, or catalog wiring (which stay
+/// covered by `e2e_row_id_v2_tests` and the installed-extension E2E suites).
 const SHARED_IDENTITY_HELPER_SQL: &str = r#"
 CREATE SCHEMA IF NOT EXISTS pgtrickle;
 CREATE OR REPLACE FUNCTION pgtrickle.encode_row_id_v2(domain TEXT, value ANYELEMENT)
@@ -555,6 +562,23 @@ impl TestDb {
             .await
     }
 
+    /// Compare two relations or subqueries for exact multiset equality
+    /// (supporting NULLs and duplicate multiplicities via symmetric `EXCEPT ALL`).
+    pub async fn sets_equal(&self, table_a: &str, table_b: &str, cols: &[&str]) -> bool {
+        let col_list = cols.join(", ");
+        let sql = format!(
+            "SELECT NOT EXISTS (
+                (SELECT {col_list} FROM {a} EXCEPT ALL SELECT {col_list} FROM {b})
+                UNION ALL
+                (SELECT {col_list} FROM {b} EXCEPT ALL SELECT {col_list} FROM {a})
+            )",
+            col_list = col_list,
+            a = table_a,
+            b = table_b
+        );
+        self.query_scalar(&sql).await
+    }
+
     /// Assert that two tables/subqueries contain exactly the same multiset of rows.
     ///
     /// Uses the symmetric set-difference pattern:
@@ -569,24 +593,130 @@ impl TestDb {
     /// value mutations. Both `table_a` and `table_b` can be table names or
     /// parenthesized subqueries.
     pub async fn assert_sets_equal(&self, table_a: &str, table_b: &str, cols: &[&str]) {
-        let col_list = cols.join(", ");
-        let sql = format!(
-            "SELECT NOT EXISTS (
-                (SELECT {col_list} FROM {a} EXCEPT ALL SELECT {col_list} FROM {b})
-                UNION ALL
-                (SELECT {col_list} FROM {b} EXCEPT ALL SELECT {col_list} FROM {a})
-            )",
-            col_list = col_list,
-            a = table_a,
-            b = table_b
-        );
-        let matches: bool = self.query_scalar(&sql).await;
         assert!(
-            matches,
+            self.sets_equal(table_a, table_b, cols).await,
             "Set mismatch between {} and {} (columns: {})",
-            table_a, table_b, col_list
+            table_a,
+            table_b,
+            cols.join(", ")
         );
     }
+
+    /// Evaluate a generated signed delta (`__pgt_action` in `('I', 'D')`) against
+    /// an independent pre-change query (`before_sql`) and post-change defining
+    /// query (`expected_after_sql`).
+    ///
+    /// Returns `Ok(())` when `before_sql + delta_sql` has no negative-weight
+    /// tuples and matches `expected_after_sql` as an exact multiset.
+    /// Returns `Err(SignedDeltaOracleError::SqlError(..))` if SQL fails to
+    /// execute, or `Err(SignedDeltaOracleError::MultisetMismatch(..))` if the
+    /// applied multiset disagrees.
+    pub async fn check_signed_delta_against_after_query(
+        &self,
+        delta_sql: &str,
+        before_sql: &str,
+        expected_after_sql: &str,
+        cols: &[&str],
+    ) -> Result<(), SignedDeltaOracleError> {
+        let col_list = cols.join(", ");
+        let sql = format!(
+            "WITH before_rows AS (
+                SELECT {col_list}, 1::bigint AS __w FROM ({before_sql}) _b
+            ),
+            delta_rows AS (
+                SELECT {col_list},
+                       CASE
+                           WHEN __pgt_action = 'I' THEN 1::bigint
+                           WHEN __pgt_action = 'D' THEN -1::bigint
+                           ELSE 0::bigint
+                       END AS __w
+                FROM ({delta_sql}) _d
+            ),
+            applied AS (
+                SELECT {col_list}, SUM(__w)::bigint AS __net_w
+                FROM (SELECT * FROM before_rows UNION ALL SELECT * FROM delta_rows) _u
+                GROUP BY {col_list}
+            ),
+            reconstructed AS (
+                SELECT {col_list}
+                FROM applied, generate_series(1, GREATEST(0, __net_w))
+                WHERE __net_w > 0
+            ),
+            expected AS (
+                SELECT {col_list} FROM ({expected_after_sql}) _e
+            )
+            SELECT
+                (SELECT COUNT(*)::bigint FROM applied WHERE __net_w < 0) AS neg_groups,
+                (SELECT COUNT(*)::bigint FROM ((SELECT {col_list} FROM reconstructed) EXCEPT ALL (SELECT {col_list} FROM expected)) _extra) AS extra_rows,
+                (SELECT COUNT(*)::bigint FROM ((SELECT {col_list} FROM expected) EXCEPT ALL (SELECT {col_list} FROM reconstructed)) _missing) AS missing_rows"
+        );
+        let (neg_groups, extra_rows, missing_rows): (i64, i64, i64) =
+            sqlx::query_as(sqlx::AssertSqlSafe(sql))
+                .fetch_one(&self.pool)
+                .await
+                .map_err(|e| SignedDeltaOracleError::SqlError(e.to_string()))?;
+
+        if neg_groups > 0 || extra_rows > 0 || missing_rows > 0 {
+            return Err(SignedDeltaOracleError::MultisetMismatch(format!(
+                "neg_groups={neg_groups}, extra_rows={extra_rows}, missing_rows={missing_rows}"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Assert that `before_sql + delta_sql` matches `expected_after_sql` as an
+    /// exact multiset.
+    pub async fn assert_signed_delta_matches_after_query(
+        &self,
+        delta_sql: &str,
+        before_sql: &str,
+        expected_after_sql: &str,
+        cols: &[&str],
+        context: &str,
+    ) {
+        if let Err(err) = self
+            .check_signed_delta_against_after_query(delta_sql, before_sql, expected_after_sql, cols)
+            .await
+        {
+            panic!("Signed delta oracle failed for {context}: {err:?}");
+        }
+    }
+
+    /// Negative control: assert that an executable SQL mutant executes cleanly
+    /// and is rejected as a `MultisetMismatch` by the independent oracle.
+    pub async fn assert_mutant_rejected_by_signed_delta_oracle(
+        &self,
+        mutant_delta_sql: &str,
+        before_sql: &str,
+        expected_after_sql: &str,
+        cols: &[&str],
+        mutant_name: &str,
+    ) {
+        match self
+            .check_signed_delta_against_after_query(
+                mutant_delta_sql,
+                before_sql,
+                expected_after_sql,
+                cols,
+            )
+            .await
+        {
+            Ok(()) => {
+                panic!("Semantic mutant '{mutant_name}' escaped the independent multiset oracle")
+            }
+            Err(SignedDeltaOracleError::SqlError(err)) => panic!(
+                "Semantic mutant '{mutant_name}' failed with SQL error instead of multiset mismatch (invalid control): {err}"
+            ),
+            Err(SignedDeltaOracleError::MultisetMismatch(_)) => {}
+        }
+    }
+}
+
+/// Outcome error for the component signed-delta multiset oracle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignedDeltaOracleError {
+    SqlError(String),
+    MultisetMismatch(String),
 }
 
 // ── A42-9: State-polling helpers (replace fixed sleeps) ──────────────────────
