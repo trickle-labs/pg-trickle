@@ -1095,7 +1095,7 @@ async fn test_issue_1486_forced_diff_counts_the_complete_window() {
 #[cfg(not(feature = "light-e2e"))]
 #[tokio::test]
 async fn test_issue_1486_pipeline_apply_uses_indexed_target_probes() {
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
     db.execute("CREATE TABLE plan1486_src (id int PRIMARY KEY, v int)")
         .await;
     db.execute("INSERT INTO plan1486_src SELECT g, g FROM generate_series(1, 100000) g")
