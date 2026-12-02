@@ -666,10 +666,8 @@ async fn source_frontier_reader_becomes_writer(mode: &str) {
         .await
     );
     assert!(
-        db.query_scalar::<bool>(
-            "SELECT count(*) = 1 AND bool_and(val = 3 AND n = 2) FROM totals",
-        )
-        .await,
+        db.query_scalar::<bool>("SELECT count(*) = 1 AND bool_and(val = 3 AND n = 2) FROM totals",)
+            .await,
         "neither the pending images nor the later committed marker may be visible"
     );
     let behind: bool = sqlx::query_scalar(
