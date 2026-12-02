@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+"""Unit and negative-control tests for candidate provenance verification."""
+
+from __future__ import annotations
+
+import json
+import struct
+import tempfile
+import unittest
+from pathlib import Path
+
+from scripts import candidate_provenance
+
+
+def build_minimal_elf64_so(
+    *,
+    e_machine: int = 62,
+    glibc_versions: tuple[str, ...] = ("GLIBC_2.34",),
+    dynsym_names: tuple[str, ...] = ("pg_trickle_init",),
+) -> bytes:
+    """Construct a valid minimal ELF64 ET_DYN shared library for test verification."""
+    # Section layout after 64-byte ELF header:
+    # 0: NULL
+    # 1: .dynstr (SHT_STRTAB)
+    # 2: .gnu.version_r (SHT_GNU_VERNEED)
+    # 3: .dynsym (SHT_DYNSYM)
+    strings: list[bytes] = [b"\x00"]
+    offsets: dict[str, int] = {}
+    cursor = 1
+    for name in ("libc.so.6", *glibc_versions, *dynsym_names):
+        offsets[name] = cursor
+        encoded = name.encode("utf-8") + b"\x00"
+        strings.append(encoded)
+        cursor += len(encoded)
+    dynstr = b"".join(strings)
+
+    # .gnu.version_r: one Elf64_Verneed header + N Elf64_Vernaux entries
+    verneed_entries = bytearray()
+    aux_offset = 16 if glibc_versions else 0
+    verneed_entries += struct.pack(
+        "<HHIII",
+        1,
+        len(glibc_versions),
+        offsets["libc.so.6"],
+        aux_offset,
+        0,
+    )
+    for idx, ver in enumerate(glibc_versions):
+        vna_next = 16 if idx + 1 < len(glibc_versions) else 0
+        verneed_entries += struct.pack("<IHHII", 0, 0, idx + 2, offsets[ver], vna_next)
+
+    # .dynsym: NULL symbol + 1 Elf64_Sym (24 bytes) per dynsym_name
+    dynsym = bytearray(24)
+    for name in dynsym_names:
+        dynsym += struct.pack("<IBBHQQ", offsets[name], 0x12, 0, 1, 0, 0)
+
+    body = bytearray(64)
+    dynstr_off = len(body)
+    body += dynstr
+    verneed_off = len(body)
+    body += verneed_entries
+    dynsym_off = len(body)
+    body += dynsym
+
+    shoff = len(body)
+    # 4 section headers (64 bytes each)
+    body += struct.pack("<IIQQQQIIQQ", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    body += struct.pack("<IIQQQQIIQQ", 0, 3, 0, 0, dynstr_off, len(dynstr), 0, 0, 1, 0)
+    body += struct.pack("<IIQQQQIIQQ", 0, 0x6FFFFFFE, 0, 0, verneed_off, len(verneed_entries), 1, 1, 4, 0)
+    body += struct.pack("<IIQQQQIIQQ", 0, 11, 0, 0, dynsym_off, len(dynsym), 1, 1, 8, 24)
+
+    header = struct.pack(
+        "<16sHHIQQQIHHHHHH",
+        b"\x7fELF\x02\x01\x01" + b"\x00" * 9,
+        3,  # ET_DYN
+        e_machine,
+        1,
+        0,
+        0,
+        shoff,
+        0,
+        64,
+        0,
+        0,
+        64,
+        4,
+        0,
+    )
+    body[:64] = header
+    return bytes(body)
+
+
+def write_sample_package(
+    root: Path,
+    *,
+    e_machine: int = 62,
+    glibc_versions: tuple[str, ...] = ("GLIBC_2.34",),
+    dynsym_names: tuple[str, ...] = ("pg_trickle_init",),
+    version: str = "0.20.0",
+) -> Path:
+    lib_dir = root / "usr/lib/postgresql/18/lib"
+    ext_dir = root / "usr/share/postgresql/18/extension"
+    lib_dir.mkdir(parents=True, exist_ok=True)
+    ext_dir.mkdir(parents=True, exist_ok=True)
+    (lib_dir / "pg_trickle.so").write_bytes(
+        build_minimal_elf64_so(
+            e_machine=e_machine,
+            glibc_versions=glibc_versions,
+            dynsym_names=dynsym_names,
+        )
+    )
+    (ext_dir / "pg_trickle.control").write_text(
+        f"default_version = '{version}'\n",
+        encoding="utf-8",
+    )
+    (ext_dir / f"pg_trickle--{version}.sql").write_text("-- sql\n", encoding="utf-8")
+    return root
+
+
+class CandidateProvenanceTests(unittest.TestCase):
+    COMMIT = "a" * 40
+    OTHER_COMMIT = "b" * 40
+
+    def test_emit_and_verify_valid_package(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = write_sample_package(Path(tmp), glibc_versions=("GLIBC_2.17", "GLIBC_2.34"))
+            provenance = candidate_provenance.emit_provenance(
+                package_dir=pkg,
+                candidate_commit=self.COMMIT,
+                features=["pg18"],
+                cargo_profile="release",
+                pg_version_text="PostgreSQL 18.6 (Debian 18.6-1.pgdg12+1)",
+                build_host="pg_trickle_builder:pg18",
+                instrumentation="none",
+            )
+            self.assertEqual(provenance["elf"]["max_glibc"], "2.34")
+            verified = candidate_provenance.verify_provenance(
+                package_dir=pkg,
+                expected_commit=self.COMMIT,
+                expected_platform="linux/amd64",
+                expected_pg_major=18,
+                expected_pg_minor=6,
+                max_glibc="2.36",
+                required_features=["pg18"],
+                forbidden_features=["e2e-unsafe-test-hooks"],
+                expected_extension_version="0.20.0",
+            )
+            self.assertEqual(verified["payload_digest"], provenance["payload_digest"])
+
+    def test_negative_control_rejects_stale_commit_and_missing_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = write_sample_package(Path(tmp))
+            with self.assertRaisesRegex(ValueError, "missing candidate provenance"):
+                candidate_provenance.verify_provenance(package_dir=pkg, expected_commit=self.COMMIT)
+            candidate_provenance.emit_provenance(
+                package_dir=pkg,
+                candidate_commit=self.COMMIT,
+                features=["pg18"],
+                cargo_profile="release",
+                pg_version_text="PostgreSQL 18.6",
+                build_host="builder",
+                instrumentation="none",
+            )
+            with self.assertRaisesRegex(ValueError, "stale candidate provenance"):
+                candidate_provenance.verify_provenance(package_dir=pkg, expected_commit=self.OTHER_COMMIT)
+
+    def test_negative_control_rejects_tampered_payload_or_symlink(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = write_sample_package(Path(tmp))
+            candidate_provenance.emit_provenance(
+                package_dir=pkg,
+                candidate_commit=self.COMMIT,
+                features=["pg18"],
+                cargo_profile="release",
+                pg_version_text="PostgreSQL 18.6",
+                build_host="builder",
+                instrumentation="none",
+            )
+            sql_file = pkg / "usr/share/postgresql/18/extension/pg_trickle--0.20.0.sql"
+            sql_file.write_text("-- tampered sql\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "payload files or digest differ"):
+                candidate_provenance.verify_provenance(package_dir=pkg, expected_commit=self.COMMIT)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = write_sample_package(Path(tmp))
+            candidate_provenance.emit_provenance(
+                package_dir=pkg,
+                candidate_commit=self.COMMIT,
+                features=["pg18"],
+                cargo_profile="release",
+                pg_version_text="PostgreSQL 18.6",
+                build_host="builder",
+                instrumentation="none",
+            )
+            link = pkg / "usr/share/postgresql/18/extension/extra.sql"
+            link.symlink_to("pg_trickle--0.20.0.sql")
+            with self.assertRaisesRegex(ValueError, "symlinks"):
+                candidate_provenance.verify_provenance(package_dir=pkg, expected_commit=self.COMMIT)
+
+    def test_negative_control_rejects_glibc_arch_pg_hooks_and_asan_mismatch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = write_sample_package(Path(tmp), glibc_versions=("GLIBC_2.38",))
+            candidate_provenance.emit_provenance(
+                package_dir=pkg,
+                candidate_commit=self.COMMIT,
+                features=["pg18"],
+                cargo_profile="release",
+                pg_version_text="PostgreSQL 18.6",
+                build_host="ubuntu-24.04",
+                instrumentation="none",
+            )
+            with self.assertRaisesRegex(ValueError, "GLIBC_2.38.*GLIBC_2.36"):
+                candidate_provenance.verify_provenance(package_dir=pkg, max_glibc="2.36")
+            with self.assertRaisesRegex(ValueError, "architecture/platform mismatch"):
+                candidate_provenance.verify_provenance(package_dir=pkg, expected_platform="linux/arm64")
+            with self.assertRaisesRegex(ValueError, "PostgreSQL minor mismatch"):
+                candidate_provenance.verify_provenance(package_dir=pkg, expected_pg_major=18, expected_pg_minor=7)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = write_sample_package(Path(tmp), dynsym_names=("__asan_init", "pg_trickle_init"))
+            candidate_provenance.emit_provenance(
+                package_dir=pkg,
+                candidate_commit=self.COMMIT,
+                features=["pg18", "e2e-unsafe-test-hooks"],
+                cargo_profile="release",
+                pg_version_text="PostgreSQL 18.6",
+                build_host="asan-builder",
+                instrumentation="asan",
+            )
+            manifest = json.loads((pkg / "candidate-provenance.json").read_text(encoding="utf-8"))
+            # Even if manifest JSON is forged to claim instrumentation=none, ELF check catches __asan_init.
+            manifest["instrumentation"] = "none"
+            (pkg / "candidate-provenance.json").write_text(json.dumps(manifest), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "forbidden feature flag 'e2e-unsafe-test-hooks'"):
+                candidate_provenance.verify_provenance(
+                    package_dir=pkg,
+                    forbidden_features=["e2e-unsafe-test-hooks"],
+                )
+            with self.assertRaisesRegex(ValueError, "compiled ELF instrumentation mismatch"):
+                candidate_provenance.verify_provenance(
+                    package_dir=pkg,
+                    forbidden_features=[],
+                    expected_instrumentation="none",
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -231,18 +231,7 @@ fn refresh_stream_table_impl(
         && !manual_requires_whole_query_full(&st)
         && refresh::current_safe_bound().is_none()
     {
-        let read_committed = Spi::get_one::<bool>(
-            "SELECT current_setting('transaction_isolation') = 'read committed'",
-        )
-        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-        .unwrap_or(false);
-        if !read_committed {
-            return Err(PgTrickleError::SafeFrontierUnavailable {
-                context: format!("manual refresh of {schema}.{table_name}"),
-                reason: "manual differential writer-lock proof requires READ COMMITTED isolation"
-                    .to_string(),
-            });
-        }
+        cdc::require_frontier_snapshot()?;
     }
 
     // ── Fast no-op exit for DIFFERENTIAL mode ────────────────────────
@@ -908,7 +897,7 @@ fn execute_manual_full_refresh_target(
         if st.refresh_mode == RefreshMode::Differential
             && crate::dvm::query_needs_pgt_count(&st.defining_query)
         {
-            let mut eq = inject_pgt_count(&st.defining_query);
+            let mut eq = inject_pgt_count(st.materialization_query());
             // Also inject AVG auxiliary columns for algebraic AVG maintenance.
             let (avg_aux, nonnull_aux) =
                 crate::dvm::query_aggregate_aux_columns(&st.defining_query)?;
@@ -935,7 +924,7 @@ fn execute_manual_full_refresh_target(
             }
             Ok(eq)
         } else {
-            Ok(st.defining_query.clone())
+            Ok(st.materialization_query().to_owned())
         }
     })?;
 
@@ -1213,19 +1202,7 @@ fn execute_manual_differential_refresh(
                     && matches!(dep.cdc_mode, crate::catalog::CdcMode::Trigger)
             })
         {
-            if Spi::get_one::<bool>("SELECT current_setting('transaction_isolation') IN ('repeatable read','serializable')")
-                .map_err(|e| PgTrickleError::SpiError(format!("endpoint refresh isolation: {e}")))?
-                .unwrap_or(true)
-            {
-                return Err(PgTrickleError::SafeFrontierUnavailable {
-                    context: format!("manual refresh of {schema}.{table_name}"),
-                    reason: "manual differential endpoint fence requires READ COMMITTED isolation".into(),
-                });
-            }
-            // A live endpoint and its capture cut must describe the same source state;
-            // computed-projection join endpoint fencing explicitly acquires SHARE locks
-            // (witnessed by test_join_endpoint_fence_witnesses_writer_blocking_and_next_cut).
-            crate::cdc::lock_source_relations(source_oids)?;
+            cdc::lock_consumer_sources(&[st.pgt_id])?;
             true
         } else {
             false
@@ -1241,81 +1218,7 @@ fn execute_manual_differential_refresh(
     } else if endpoint_fenced {
         cdc::get_current_wal_lsn()?
     } else {
-        // A writer can stamp the same insertion LSN after the sample,
-        // especially with unlogged relations. Exclude the equal endpoint.
-        // Any older invisible CDC must still hold a relevant writer lock.
-        let candidate =
-            Spi::get_one::<String>("SELECT (pg_current_wal_insert_lsn() - 1::numeric)::text")
-                .map_err(|e| PgTrickleError::SafeFrontierUnavailable {
-                    context: format!("manual refresh of {schema}.{table_name}"),
-                    reason: format!("sample strict WAL bound: {e}"),
-                })?
-                .ok_or_else(|| PgTrickleError::SafeFrontierUnavailable {
-                    context: format!("manual refresh of {schema}.{table_name}"),
-                    reason: "missing WAL bound".into(),
-                })?;
-        let has_writer = Spi::get_one_with_args::<bool>(
-            "WITH RECURSIVE deps AS MATERIALIZED (
-                 SELECT source_type, source_relid
-                   FROM pgtrickle.pgt_dependencies WHERE pgt_id = $1
-             ), roots(oid) AS (
-                 SELECT source_relid FROM deps
-                  WHERE source_type IN ('TABLE','FOREIGN_TABLE','MATVIEW','STREAM_TABLE')
-                 UNION
-                 SELECT c.oid FROM deps d
-                 LEFT JOIN pgtrickle.pgt_stream_tables upstream
-                   ON d.source_type = 'STREAM_TABLE' AND upstream.pgt_relid = d.source_relid
-                 JOIN pgtrickle.pgt_change_buffers cb
-                   ON (cb.source_kind = 'BASE'
-                       AND d.source_type IN ('TABLE','FOREIGN_TABLE','MATVIEW')
-                       AND cb.source_id = d.source_relid::bigint)
-                   OR (cb.source_kind = 'STREAM_TABLE'
-                       AND d.source_type = 'STREAM_TABLE'
-                       AND cb.source_id = upstream.pgt_id)
-                 JOIN pg_catalog.pg_namespace n ON n.nspname = $2
-                 JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid
-                    AND c.relname = cb.buffer_key AND c.relkind IN ('r','p')
-             ), sources(oid) AS (
-                 SELECT oid FROM roots
-                 UNION
-                 SELECT i.inhrelid FROM pg_catalog.pg_inherits i
-                 JOIN sources s ON i.inhparent = s.oid
-             )
-             SELECT CASE WHEN current_setting('transaction_isolation')
-                              IN ('repeatable read', 'serializable') THEN NULL
-             ELSE EXISTS (
-                 SELECT 1 FROM pg_catalog.pg_locks l
-                 WHERE l.locktype = 'relation' AND l.granted
-                   AND l.database = (SELECT oid FROM pg_catalog.pg_database
-                                     WHERE datname = current_database())
-                   AND l.pid IS DISTINCT FROM pg_backend_pid()
-                   AND l.mode IN ('RowExclusiveLock', 'ShareRowExclusiveLock',
-                                  'ExclusiveLock', 'AccessExclusiveLock')
-                   AND l.relation IN (SELECT oid FROM sources)
-             ) END",
-            &[
-                st.pgt_id.into(),
-                crate::config::pg_trickle_change_buffer_schema()
-                    .as_str()
-                    .into(),
-            ],
-        )
-        .map_err(|e| PgTrickleError::SafeFrontierUnavailable {
-            context: format!("manual refresh of {schema}.{table_name}"),
-            reason: format!("source writer lock probe failed: {e}"),
-        })?
-        .ok_or_else(|| PgTrickleError::SafeFrontierUnavailable {
-            context: format!("manual refresh of {schema}.{table_name}"),
-            reason: "manual differential writer-lock proof requires READ COMMITTED isolation"
-                .to_string(),
-        })?;
-        // Keep one common cut for this stream's complete dependency set.
-        // Unrelated capture relations cannot justify holding this stream.
-        if has_writer {
-            "0/0".to_string()
-        } else {
-            candidate
-        }
+        cdc::manual_safe_bound(st.pgt_id)?
     };
     let slot_positions = cdc::get_slot_positions_at_bound(source_oids, &safe_bound, false)?;
     let data_ts = get_data_timestamp_str();

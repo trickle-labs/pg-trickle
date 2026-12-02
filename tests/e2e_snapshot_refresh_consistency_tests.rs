@@ -183,7 +183,7 @@ async fn test_snapshot_refresh_race_keeps_frontier_and_rows_coherent() {
     db.execute("CREATE TABLE v1183_source (id integer primary key)")
         .await;
     db.execute("INSERT INTO v1183_source VALUES (1)").await;
-    db.execute("DO $$ BEGIN CREATE ROLE v1183_owner LOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$")
+    db.execute("DO $$ BEGIN CREATE ROLE v1183_owner LOGIN; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$")
         .await;
     db.execute("GRANT SELECT ON v1183_source TO v1183_owner")
         .await;

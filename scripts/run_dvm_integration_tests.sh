@@ -84,6 +84,60 @@ ensure_stub() {
     fi
 }
 
+run_id="dvm-int-$$-$(date +%s)"
+started_shared_container=false
+
+cleanup_dvm_container() {
+    local status=$?
+    trap - EXIT INT TERM
+    set +e
+    if [[ "$started_shared_container" == true ]]; then
+        local ids
+        ids="$(docker ps -aq --filter "label=com.pgtrickle.test=true" --filter "label=com.pgtrickle.run-id=${run_id}")"
+        if [[ -n "$ids" ]]; then
+            docker rm -fv $ids >/dev/null 2>&1 || true
+        fi
+    fi
+    exit "$status"
+}
+
+ensure_shared_integration_container() {
+    if [[ -n "${PGT_INTEGRATION_PORT:-}" ]]; then
+        return
+    fi
+    if ! command -v docker >/dev/null 2>&1; then
+        return
+    fi
+    trap cleanup_dvm_container EXIT INT TERM
+    started_shared_container=true
+    echo "Starting shared PostgreSQL 18.6-alpine container for DVM integration tests..."
+    local cid
+    cid="$(docker run -d \
+        -e POSTGRES_PASSWORD=postgres \
+        -e POSTGRES_DB=postgres \
+        -p 5432 \
+        --shm-size=256m \
+        --label com.pgtrickle.test=true \
+        --label com.pgtrickle.suite=integration \
+        --label "com.pgtrickle.run-id=${run_id}" \
+        postgres:18.6-alpine \
+        -c max_connections=200)"
+    local i=0
+    until docker exec "$cid" psql -U postgres -d postgres -Atqc 'SELECT 1' >/dev/null 2>&1; do
+        i=$((i + 1))
+        if [[ $i -gt 60 ]]; then
+            echo "ERROR: shared integration container failed to start" >&2
+            docker rm -fv "$cid" >/dev/null 2>&1 || true
+            exit 1
+        fi
+        sleep 0.5
+    done
+    local port
+    port="$(docker inspect --format='{{(index (index .NetworkSettings.Ports "5432/tcp") 0).HostPort}}' "$cid")"
+    export PGT_INTEGRATION_PORT="$port"
+    echo "Shared integration container ${cid:0:12} ready on port ${port}"
+}
+
 # ── Helper: run one integration test suite ────────────────────────────────
 run_test_suite() {
     local test_name="$1"
@@ -122,10 +176,47 @@ run_test_suite() {
     cargo test --test "$test_name" --features "$FEATURES" -- --test-threads=1 "${@:2}"
 }
 
+run_batched_dvm_suites() {
+    local test_args=()
+    for test_name in "${DVM_TESTS[@]}"; do
+        test_args+=(--test "$test_name")
+    done
+
+    echo ""
+    echo "═══════════════════════════════════════════════════"
+    echo " Running batched DVM suites (${#DVM_TESTS[@]} targets)"
+    echo "═══════════════════════════════════════════════════"
+
+    export "$PRELOAD_VAR"="$STUB_LIB"
+    if command -v cargo-nextest >/dev/null 2>&1; then
+        if [[ -n "${PGT_TEST_REPORT_DIR:-}" && "${PGT_TEST_REPORT_EXCLUDE:-0}" != "1" ]]; then
+            local report_args=(
+                python3 "$SCRIPT_DIR/ci_test_reports.py" exec-nextest
+                --dir "$PGT_TEST_REPORT_DIR"
+                --label "${PGT_TEST_REPORT_LABEL:-dvm-suite}"
+            )
+            for test_name in "${DVM_TESTS[@]}"; do
+                report_args+=(--target "$test_name")
+            done
+            "${report_args[@]}" -- cargo nextest run "${test_args[@]}" --features "$FEATURES"
+            return $?
+        fi
+        cargo nextest run "${test_args[@]}" --features "$FEATURES"
+        return $?
+    fi
+
+    local status=0
+    for test_name in "${DVM_TESTS[@]}"; do
+        run_test_suite "$test_name" || status=$?
+    done
+    return $status
+}
+
 # ── Main ──────────────────────────────────────────────────────────────────
 cd "$PROJECT_DIR"
 
 ensure_stub
+ensure_shared_integration_container
 
 OVERALL_EXIT=0
 
@@ -133,9 +224,7 @@ OVERALL_EXIT=0
 if [[ -n "${2:-}" ]]; then
     run_test_suite "$2" "${@:3}" || OVERALL_EXIT=$?
 else
-    for test_name in "${DVM_TESTS[@]}"; do
-        run_test_suite "$test_name" || OVERALL_EXIT=$?
-    done
+    run_batched_dvm_suites || OVERALL_EXIT=$?
 fi
 
 exit $OVERALL_EXIT

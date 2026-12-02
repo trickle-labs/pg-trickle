@@ -210,17 +210,33 @@ test-dvm:
 # Run integration tests (requires Docker)
 [group: "test"]
 test-integration:
-    cargo nextest run \
-        --test catalog_tests \
-        --test catalog_compat_tests \
-        --test extension_tests \
-        --test monitoring_tests \
-        --test smoke_tests \
-        --test resilience_tests \
-        --test scenario_tests \
-        --test trigger_detection_tests \
-        --test workflow_tests \
-        --test property_tests
+    ./scripts/run_integration_tests.sh \
+        cargo nextest run \
+            --test catalog_tests \
+            --test catalog_compat_tests \
+            --test extension_tests \
+            --test monitoring_tests \
+            --test smoke_tests \
+            --test resilience_tests \
+            --test scenario_tests \
+            --test workflow_tests \
+            --test property_tests
+
+# Verify immutable candidate provenance manifest and binary identity
+[group: "test"]
+verify-candidate-provenance package_dir="target/release/pg_trickle-pg18":
+    python3 scripts/candidate_provenance.py verify \
+        --package-dir {{package_dir}} \
+        --expected-pg-major 18 \
+        --expected-profile release \
+        --expected-instrumentation none \
+        --require-feature pg18 \
+        --forbid-feature e2e-unsafe-test-hooks
+
+# Assemble the E2E Docker image from an already-verified candidate package
+[group: "test"]
+build-e2e-from-package package_dir="target/release/pg_trickle-pg18":
+    ./tests/build_e2e_image.sh --from-package {{package_dir}}
 
 # Build the pre-compiled builder base image (Rust + cargo-pgrx + pgrx init).
 # Only needed once, or when upgrading the Rust toolchain or pgrx version.

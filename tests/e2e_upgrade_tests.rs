@@ -1717,9 +1717,7 @@ async fn test_upgrade_partition_retention_on_existing_stream() {
     let db = E2eDb::new_without_extension().await;
     db.execute("CREATE EXTENSION pg_trickle VERSION '0.110.1' CASCADE")
         .await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE upgrade_retention_src (id INT NOT NULL, d DATE NOT NULL, amount INT NOT NULL, PRIMARY KEY (id,d)) PARTITION BY RANGE (d)").await;
     db.execute("CREATE TABLE upgrade_retention_old PARTITION OF upgrade_retention_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
     db.execute("CREATE TABLE upgrade_retention_live PARTITION OF upgrade_retention_src FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')").await;

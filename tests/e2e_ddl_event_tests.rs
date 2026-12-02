@@ -882,23 +882,18 @@ async fn test_block_source_ddl_guc_prevents_alter() {
         "ALTER on monitored source should be blocked when block_source_ddl = true (default)"
     );
 
-    // Disable blocking GUC (use ALTER SYSTEM + reload so it applies to all
-    // pool connections, not just the current session which the pool may not
-    // reuse for the next query).
-    db.alter_system_set_and_wait("pg_trickle.block_source_ddl", "false", "off")
-        .await;
-
-    // ALTER on a monitored source should now succeed
+    // ALTER on a monitored source should succeed when block_source_ddl = false
+    // on the same session without mutating cluster-global configuration.
     let result = db
-        .try_execute("ALTER TABLE ddl_block_src ADD COLUMN extra TEXT")
+        .try_execute_with_config(
+            &["SET pg_trickle.block_source_ddl = false"],
+            "ALTER TABLE ddl_block_src ADD COLUMN extra TEXT",
+        )
         .await;
     assert!(
         result.is_ok(),
         "ALTER on monitored source should be allowed when block_source_ddl = false"
     );
-
-    db.alter_system_reset_and_wait("pg_trickle.block_source_ddl", "on")
-        .await;
 }
 
 // ══════════════════════════════════════════════════════════════════════

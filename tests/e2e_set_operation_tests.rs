@@ -119,6 +119,7 @@ async fn test_intersect_basic_full() {
 
 #[tokio::test]
 async fn test_intersect_differential_presence_transitions_and_private_counts() {
+    #[cfg_attr(feature = "light-e2e", allow(unused_mut))]
     let mut db = E2eDb::new_dedicated().await.with_extension().await;
     db.execute("CREATE TABLE isect_diff_a (id SERIAL PRIMARY KEY, val INT)")
         .await;

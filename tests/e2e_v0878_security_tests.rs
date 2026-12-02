@@ -277,7 +277,7 @@ async fn test_v0878_private_buffer_probe_rolls_back_refresh() {
 #[tokio::test]
 async fn test_v0878_reinitialize_uses_stream_owner() {
     let db = E2eDb::new().await.with_extension().await;
-    db.execute("DO $$ BEGIN CREATE ROLE v878_reinit_owner LOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$").await;
+    db.execute("DO $$ BEGIN CREATE ROLE v878_reinit_owner LOGIN; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$").await;
     db.execute("GRANT USAGE ON SCHEMA pgtrickle TO v878_reinit_owner")
         .await;
     db.execute("GRANT CREATE ON SCHEMA public TO v878_reinit_owner")
@@ -311,7 +311,7 @@ async fn test_v0878_reinitialize_uses_stream_owner() {
 #[tokio::test]
 async fn test_v0878_revoked_source_preserves_state_and_stages() {
     let db = E2eDb::new().await.with_extension().await;
-    db.execute("DO $$ BEGIN CREATE ROLE v878_revoke_owner LOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$").await;
+    db.execute("DO $$ BEGIN CREATE ROLE v878_revoke_owner LOGIN; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$").await;
     db.execute("GRANT USAGE ON SCHEMA pgtrickle TO v878_revoke_owner")
         .await;
     db.execute("GRANT CREATE ON SCHEMA public TO v878_revoke_owner")

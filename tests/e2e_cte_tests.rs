@@ -3259,14 +3259,6 @@ async fn test_recursive_cte_immediate_mode_delete_triggers_dred() {
 #[tokio::test]
 async fn test_recursive_cte_immediate_mode_depth_guard() {
     let db = E2eDb::new().await.with_extension().await;
-    let default_depth = db.show_setting("pg_trickle.ivm_recursive_max_depth").await;
-
-    // Lower the depth guard to 3 so we can trigger it with a short chain.
-    // The guard limits the number of semi-naive propagation iterations of
-    // the incremental delta (not the total hierarchy depth).
-    // Use ALTER SYSTEM so the GUC applies cluster-wide (pool-safe).
-    db.alter_system_set_and_wait("pg_trickle.ivm_recursive_max_depth", "3", "3")
-        .await;
 
     db.execute("CREATE TABLE chain (id INT PRIMARY KEY, parent_id INT)")
         .await;
@@ -3287,14 +3279,18 @@ async fn test_recursive_cte_immediate_mode_depth_guard() {
 
     assert_eq!(db.count("public.chain_ivm").await, 2);
 
-    // Insert a long chain: 3→2, 4→3, 5→4, 6→5, 7→6
+    // Lower the depth guard to 3 on the same connection so we trigger it cleanly
+    // without mutating cluster-global configuration.
     // The delta seed is {3,4,5,6,7}. Propagation iterations:
     //   iter 0 (seed): row 3 connects to existing row 2
     //   iter 1: row 4 connects to row 3
     //   iter 2: row 5 connects to row 4
     //   iter 3: clamped by depth guard (row 6 and 7 not found)
-    db.execute("INSERT INTO chain VALUES (3, 2), (4, 3), (5, 4), (6, 5), (7, 6)")
-        .await;
+    db.execute_seq(&[
+        "SET pg_trickle.ivm_recursive_max_depth = 3",
+        "INSERT INTO chain VALUES (3, 2), (4, 3), (5, 4), (6, 5), (7, 6)",
+    ])
+    .await;
 
     // With depth guard = 3, some tail rows should be absent
     let count = db.count("public.chain_ivm").await;
@@ -3306,9 +3302,6 @@ async fn test_recursive_cte_immediate_mode_depth_guard() {
         count >= 4,
         "Rows within the depth guard must be materialised; got {count}"
     );
-
-    db.alter_system_reset_and_wait("pg_trickle.ivm_recursive_max_depth", &default_depth)
-        .await;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

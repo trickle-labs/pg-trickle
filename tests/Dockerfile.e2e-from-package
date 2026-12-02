@@ -1,0 +1,26 @@
+# syntax=docker/dockerfile:1
+# Assemble the E2E runtime image from an immutable verified candidate package
+# without re-compiling Rust sources. Uses tests/Dockerfile.e2e `runtime-base`
+# so PostgreSQL, pgvector, postgresql.conf.sample, and initdb setup stay identical.
+ARG RUNTIME_BASE_IMAGE=pg_trickle_e2e:runtime-base
+FROM ${RUNTIME_BASE_IMAGE}
+
+USER root
+
+COPY usr/share/postgresql/18/extension/ \
+    /usr/share/postgresql/18/extension/
+
+COPY usr/lib/postgresql/18/lib/ \
+    /usr/lib/postgresql/18/lib/
+
+RUN chown -R postgres:postgres /usr/share/postgresql/18/extension/pg_trickle* \
+    && chmod 0644 /usr/share/postgresql/18/extension/pg_trickle* \
+    && chown root:root /usr/lib/postgresql/18/lib/pg_trickle.so \
+    && chmod 0755 /usr/lib/postgresql/18/lib/pg_trickle.so \
+    && ldd /usr/lib/postgresql/18/lib/pg_trickle.so \
+    && ls -la /usr/share/postgresql/18/extension/pg_trickle* \
+    && ls -la /usr/lib/postgresql/18/lib/pg_trickle*
+
+USER postgres
+
+EXPOSE 5432

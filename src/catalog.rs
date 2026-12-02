@@ -328,6 +328,17 @@ pub struct RefreshRuntimeTuning {
 }
 
 impl StreamTableMeta {
+    /// TopK strips ranking clauses from its DVM base query. Let PostgreSQL
+    /// execute the submitted definition whenever we materialize its rows.
+    pub(crate) fn materialization_query(&self) -> &str {
+        if self.topk_limit.is_some()
+            && let Some(original) = &self.original_query
+        {
+            return original;
+        }
+        &self.defining_query
+    }
+
     /// Record a storage rewrite without changing refresh timestamps.
     pub fn advance_ann_refresh_epoch(pgt_id: i64) -> Result<(), PgTrickleError> {
         let epoch = ann_epoch_assignment()?;
