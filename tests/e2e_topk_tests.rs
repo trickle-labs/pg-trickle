@@ -114,7 +114,7 @@ async fn test_topk_catalog_fields_populated() {
     db.execute("INSERT INTO topk_cat VALUES (1,1),(2,2),(3,3)")
         .await;
 
-    let query = "SELECT id, rank FROM topk_cat ORDER BY rank ASC LIMIT 2";
+    let query = "SELECT id, rank FROM topk_cat ORDER BY rank USING OPERATOR(pg_catalog.>) NULLS LAST LIMIT 2";
     db.create_st("topk_cat_st", query, "1m", "FULL").await;
     db.assert_st_matches_query("topk_cat_st", query).await;
 
@@ -130,11 +130,12 @@ async fn test_topk_catalog_fields_populated() {
             "SELECT topk_order_by FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'topk_cat_st'",
         )
         .await;
-    assert!(
-        topk_order_by.to_lowercase().contains("rank"),
-        "topk_order_by should contain 'rank', got: {}",
-        topk_order_by
-    );
+    // Replaying the stored ordering must select the same rows, including the operator direction.
+    db.assert_st_matches_query(
+        "topk_cat_st",
+        &format!("SELECT id, rank FROM topk_cat ORDER BY {topk_order_by} LIMIT 2"),
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -155,6 +156,83 @@ async fn test_topk_monitoring_view_shows_is_topk() {
         )
         .await;
     assert!(is_topk, "is_topk should be true in monitoring view");
+}
+
+/// Exercise the same definitions through the MERGE and statement-trigger executors.
+async fn check_ranking_refresh(mode: &str) {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE ranking_src (id int PRIMARY KEY, score int NOT NULL)")
+        .await;
+    db.execute("INSERT INTO ranking_src VALUES (1,8), (2,8), (3,6)")
+        .await;
+    let cases = [
+        (
+            "ranking_ties",
+            "SELECT id, score FROM ranking_src ORDER BY score DESC FETCH FIRST 1 ROW WITH TIES",
+        ),
+        (
+            "ranking_using",
+            "SELECT id FROM ranking_src ORDER BY id USING > LIMIT 1",
+        ),
+        (
+            "ranking_limit",
+            "SELECT id FROM ranking_src ORDER BY score DESC, id DESC LIMIT 1",
+        ),
+    ];
+    for (table, query) in cases {
+        if mode == "IMMEDIATE" {
+            create_immediate_st(&db, table, query).await;
+        } else {
+            db.create_st(table, query, "1h", mode).await;
+        }
+        db.assert_st_matches_query(table, query).await;
+    }
+
+    for change in [
+        "UPDATE ranking_src SET score = 8 WHERE id = 3",
+        "INSERT INTO ranking_src VALUES (4,9)",
+    ] {
+        db.execute(change).await;
+        for (table, query) in cases {
+            if mode != "IMMEDIATE" {
+                db.refresh_st(table).await;
+            }
+            db.assert_st_matches_query(table, query).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn test_topk_full_refresh_preserves_ranking_clauses() {
+    check_ranking_refresh("FULL").await;
+}
+
+#[tokio::test]
+async fn test_topk_immediate_refresh_preserves_ranking_clauses() {
+    check_ranking_refresh("IMMEDIATE").await;
+}
+
+#[tokio::test]
+async fn test_topk_alter_rebuild_materializes_submitted_ranking() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE ranking_src (id int PRIMARY KEY, score int)")
+        .await;
+    db.execute("INSERT INTO ranking_src VALUES (1,8), (2,8), (3,6)")
+        .await;
+    db.create_st(
+        "ranking_st",
+        "SELECT id, score FROM ranking_src",
+        "1h",
+        "FULL",
+    )
+    .await;
+    let query =
+        "SELECT id, score FROM ranking_src ORDER BY score USING > FETCH FIRST ROW WITH TIES";
+    db.execute(&format!(
+        "SELECT pgtrickle.alter_stream_table('ranking_st', query => $${query}$$)"
+    ))
+    .await;
+    db.assert_st_matches_query("ranking_st", query).await;
 }
 
 // ── Refresh — Inserts ──────────────────────────────────────────────────
