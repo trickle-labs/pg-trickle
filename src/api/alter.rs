@@ -325,10 +325,10 @@ fn classify_schema_change(old: &[ColumnDef], new: &[ColumnDef]) -> AlterClassifi
 }
 
 /// Classify a proposed query only after validating its output schema and
-/// dependency set. Exact equality is the only state reuse proof; every other
-/// valid change gets a protected rebuild.
+/// dependency set. Exact equality with a complete stored query is the only
+/// state reuse proof; every other valid change gets a protected rebuild.
 fn classify_alter_query(
-    old_query: &str,
+    old_query: Option<&str>,
     new_query: &str,
     old_columns: &[ColumnDef],
     new_columns: &[ColumnDef],
@@ -339,7 +339,9 @@ fn classify_alter_query(
         AlterClassification::Rejected { reason } => AlterClassification::Rejected { reason },
         AlterClassification::Rebuildable { reason } => AlterClassification::Rebuildable { reason },
         AlterClassification::Compatible { oracle }
-            if dependencies_same && old_query.trim() == new_query.trim() && oracle.is_proven() =>
+            if dependencies_same
+                && old_query.is_some_and(|query| query.trim() == new_query.trim())
+                && oracle.is_proven() =>
         {
             AlterClassification::Compatible { oracle }
         }
@@ -486,7 +488,9 @@ fn explain_alter_impl(name: &str, new_query: &str) -> Result<pgrx::JsonB, PgTric
     })?;
     let dependency_diff = diff_dependencies(&old_deps, &vq.source_relids);
     let classification = classify_alter_query(
-        &st.defining_query,
+        st.topk_limit
+            .is_none()
+            .then_some(st.defining_query.as_str()),
         &rw.query,
         &old_columns,
         &vq.columns,
@@ -994,7 +998,9 @@ fn alter_stream_table_query(
     let dep_diff = diff_dependencies(&old_deps, &vq.source_relids);
 
     let classification = classify_alter_query(
-        &st.defining_query,
+        st.topk_limit
+            .is_none()
+            .then_some(st.defining_query.as_str()),
         &rewritten_query,
         &old_columns,
         &vq.columns,
@@ -4442,7 +4448,7 @@ mod tests {
     fn test_explain_alter_classifies_compatible_without_mutation() {
         let columns = test_alter_columns();
         let decision = classify_alter_query(
-            "SELECT id FROM source",
+            Some("SELECT id FROM source"),
             "SELECT id FROM source",
             &columns,
             &columns,
@@ -4458,7 +4464,7 @@ mod tests {
     fn test_explain_alter_classifies_rebuildable_without_mutation() {
         let columns = test_alter_columns();
         let decision = classify_alter_query(
-            "SELECT id FROM source",
+            Some("SELECT id FROM source"),
             "SELECT id FROM source WHERE id > 0",
             &columns,
             &columns,
@@ -4490,7 +4496,7 @@ mod tests {
     fn test_shadow_rebuild_atomic_swap_preserves_old_result_until_cutover() {
         let columns = test_alter_columns();
         let decision = classify_alter_query(
-            "SELECT id FROM source",
+            Some("SELECT id FROM source"),
             "SELECT id FROM source WHERE id > 0",
             &columns,
             &columns,
