@@ -647,16 +647,30 @@ async fn source_frontier_reader_becomes_writer(mode: &str) {
         (2, 1),
         "both pending images must share an LSN"
     );
-    let before: i64 = db.query_scalar(history).await;
+    // The writer fences its own images and the later committed marker. A
+    // standalone refresh of this empty CDC window is recorded as NO_DATA.
+    let empty_history = "SELECT count(*) FROM pgtrickle.pgt_refresh_history h
+        JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'totals'
+        AND h.initiated_by LIKE 'SCHEDULER%' AND h.action = 'NO_DATA'
+        AND h.status = 'COMPLETED' AND NOT h.was_full_fallback
+        AND h.delta_row_count = 0 AND h.rows_inserted = 0 AND h.rows_deleted = 0";
     db.execute("INSERT INTO events VALUES (4, 7)").await;
+    let before_empty: i64 = db.query_scalar(empty_history).await;
     assert!(
         db.wait_for_condition(
-            "completed differential while former reader holds leaf writer lock",
-            &format!("SELECT ({history}) > {before}"),
+            "completed empty cut while former reader holds leaf writer lock",
+            &format!("SELECT ({empty_history}) > {before_empty}"),
             Duration::from_secs(30),
             Duration::from_millis(100)
         )
         .await
+    );
+    assert!(
+        db.query_scalar::<bool>(
+            "SELECT count(*) = 1 AND bool_and(val = 3 AND n = 2) FROM totals",
+        )
+        .await,
+        "neither the pending images nor the later committed marker may be visible"
     );
     let behind: bool = sqlx::query_scalar(
         "SELECT (frontier->'sources'->('events'::regclass::oid::text)->>'lsn')::pg_lsn < $1::pg_lsn
@@ -670,9 +684,19 @@ async fn source_frontier_reader_becomes_writer(mode: &str) {
         behind,
         "the strict frontier must exclude the uncommitted CDC stamp"
     );
+    let before: i64 = db.query_scalar(history).await;
     reader.commit().await.unwrap();
     db.execute("ROLLBACK PREPARED 'unrelated_ledger'").await;
     ddl.rollback().await.unwrap();
+    assert!(
+        db.wait_for_condition(
+            "completed differential after former reader commits",
+            &format!("SELECT ({history}) > {before}"),
+            Duration::from_secs(30),
+            Duration::from_millis(100)
+        )
+        .await
+    );
     assert!(
         db.wait_for_condition(
             "all committed rows including the late commit",
