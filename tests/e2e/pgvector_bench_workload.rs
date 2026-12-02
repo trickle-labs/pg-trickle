@@ -359,7 +359,13 @@ fn exact_baseline_requires_source_sequential_scan() {
 #[tokio::test]
 #[ignore = "database benchmark; run explicitly with --run-ignored all --no-capture"]
 async fn test_pgvector_subscription_scaling_workload() {
-    let db = E2eDb::new().await.with_extension().await;
+    let db = if std::env::var_os("PGVECTOR_SUB_PLAN_LOG").is_some() {
+        E2eDb::new_dedicated_instance().await
+    } else {
+        E2eDb::new().await
+    }
+    .with_extension()
+    .await;
     db.execute("CREATE EXTENSION vector").await;
     let versions: (String, String, String) = sqlx::query_as(
         "SELECT version(), (SELECT extversion FROM pg_extension WHERE extname='vector'), \

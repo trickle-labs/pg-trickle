@@ -881,120 +881,10 @@ fn sla_tier_adjustment_tick() {
 
 // ── DF-G2: Dog-feeding auto-apply tick ──────────────────────────────────────
 
-/// Auto-apply threshold recommendations from `df_threshold_advice`.
-///
-/// Called once per `AUTO_APPLY_INTERVAL_MS` when `self_monitoring_auto_apply` GUC
-/// is not `off`. Reads HIGH-confidence recommendations where the recommended
-/// threshold differs from the current threshold by > 5%, then applies via
-/// `StreamTableMeta::update_adaptive_threshold`. Rate-limited to 1 change per
-/// ST per invocation (STAB-2, STAB-4).
-///
-/// DF-G3: Logs changes to `pgt_refresh_history` with `initiated_by = 'SELF_MONITOR'`.
+/// Legacy self-monitoring modes retain anomaly notifications only.
+/// Historical aggregates may contain different delta sizes, outdated contracts,
+/// and pre-reset samples. Never write a refresh decision threshold from them.
 fn self_monitoring_auto_apply_tick() {
-    // STAB-4: Check that df_threshold_advice exists before reading.
-    let advice_exists: bool = Spi::get_one(
-        "SELECT EXISTS (
-            SELECT 1 FROM pgtrickle.pgt_stream_tables
-            WHERE pgt_schema = 'pgtrickle' AND pgt_name = 'df_threshold_advice'
-        )",
-    )
-    .unwrap_or(Some(false))
-    .unwrap_or(false);
-
-    if !advice_exists {
-        return;
-    }
-
-    // Read recommendations with HIGH confidence and > 5% delta.
-    let recommendations: Vec<(i64, f64, f64, String)> = Spi::connect(|client| {
-        let result = match client.select(
-            "SELECT ta.pgt_id, ta.recommended_threshold, ta.current_threshold,
-                    ta.pgt_schema || '.' || ta.pgt_name AS fq_name
-             FROM pgtrickle.df_threshold_advice ta
-             WHERE ta.confidence = 'HIGH'
-               AND ta.recommended_threshold IS NOT NULL
-               AND ta.current_threshold IS NOT NULL
-               AND abs(ta.recommended_threshold - ta.current_threshold)
-                   / NULLIF(ta.current_threshold, 0) > 0.05",
-            None,
-            &[],
-        ) {
-            Ok(r) => r,
-            Err(e) => {
-                pgrx::warning!("pg_trickle: auto-apply read failed: {}", e);
-                return Vec::new();
-            }
-        };
-
-        let mut recs = Vec::new();
-        for row in result {
-            let pgt_id = row.get::<i64>(1).unwrap_or(None).unwrap_or(0);
-            let recommended = row.get::<f64>(2).unwrap_or(None).unwrap_or(0.0);
-            let current = row.get::<f64>(3).unwrap_or(None).unwrap_or(0.0);
-            let fq_name = row.get::<String>(4).unwrap_or(None).unwrap_or_default();
-            if pgt_id > 0 {
-                recs.push((pgt_id, recommended, current, fq_name));
-            }
-        }
-        recs
-    });
-
-    for (pgt_id, recommended, current, fq_name) in &recommendations {
-        // STAB-2: Handle ALTER failure gracefully — don't let one failure stop others.
-        match crate::catalog::StreamTableMeta::update_adaptive_threshold(
-            *pgt_id,
-            Some(*recommended),
-            None,
-        ) {
-            Ok(()) => {
-                log!(
-                    "pg_trickle: auto-apply threshold {} → {} for {} (SELF_MONITOR)",
-                    current,
-                    recommended,
-                    fq_name,
-                );
-                // DF-G3: Audit trail in pgt_refresh_history.
-                if let Ok(Some(now)) =
-                    Spi::get_one::<pgrx::prelude::TimestampWithTimeZone>("SELECT now()")
-                {
-                    let _ = crate::catalog::RefreshRecord::insert(
-                        *pgt_id,
-                        now,
-                        "SKIP",
-                        "COMPLETED",
-                        0,
-                        0,
-                        Some(&format!(
-                            "SELF_MONITOR: auto_threshold {} → {}",
-                            current, recommended
-                        )),
-                        Some("SELF_MONITOR"),
-                        None,
-                        0,
-                        None,
-                        false,
-                        None,
-                    );
-                }
-            }
-            Err(e) => {
-                pgrx::warning!(
-                    "pg_trickle: auto-apply threshold update failed for {}: {}",
-                    fq_name,
-                    e,
-                );
-            }
-        }
-    }
-
-    if !recommendations.is_empty() {
-        log!(
-            "pg_trickle: auto-apply applied {} threshold changes",
-            recommendations.len(),
-        );
-    }
-
-    // UX-3: Check for anomalies and emit NOTIFY on pg_trickle_alert channel.
     self_monitoring_anomaly_notify();
 }
 
@@ -1204,22 +1094,55 @@ fn check_cdc_transition_health() {
 
 // ── FUSE-5: Fuse circuit breaker pre-check ─────────────────────────────────
 
-/// Count total pending change buffer rows across all TABLE/FOREIGN_TABLE
-/// sources for a stream table.
-fn count_pending_changes(st: &StreamTableMeta) -> i64 {
-    let change_schema = config::pg_trickle_change_buffer_schema();
-    let source_oids = get_source_oids_for_st(st.pgt_id);
-
-    let mut total: i64 = 0;
-    for oid in &source_oids {
-        // v0.32.0+: buffer table uses stable hash name; fall back to OID if untracked.
-        let buf = crate::cdc::buffer_qualified_name_for_oid(&change_schema, *oid);
-        let count = Spi::get_one::<i64>(&format!("SELECT count(*) FROM {buf}")) // nosemgrep: rust.spi.query.dynamic-format
-            .unwrap_or(Some(0))
-            .unwrap_or(0);
+/// Count only this consumer's unconsumed committed CDC events. A bounded
+/// probe is enough to establish a breach; another consumer's retained
+/// history and the crash-recovery sentinel are not work for this stream.
+fn count_pending_changes(
+    st: &StreamTableMeta,
+    ceiling: i64,
+) -> Result<i64, crate::error::PgTrickleError> {
+    use crate::error::PgTrickleError;
+    let Some(frontier) = st.frontier.as_ref() else {
+        // An uninitialized stream needs a baseline, not CDC replay.
+        return Ok(0);
+    };
+    let schema = config::pg_trickle_change_buffer_schema();
+    let mut total = 0_i64;
+    for dep in crate::catalog::StDependency::get_for_st(st.pgt_id)? {
+        let (buffer, previous) = match dep.source_type.as_str() {
+            "TABLE" | "FOREIGN_TABLE" | "MATVIEW" => (
+                crate::cdc::buffer_qualified_name_for_oid(&schema, dep.source_relid),
+                frontier.get_lsn(dep.source_relid.to_u32()),
+            ),
+            "STREAM_TABLE" => {
+                let id = StreamTableMeta::pgt_id_for_relid(dep.source_relid).ok_or_else(|| {
+                    PgTrickleError::InternalError("missing upstream stream".into())
+                })?;
+                (
+                    crate::sql_builder::qualified(&schema, &format!("changes_pgt_{id}")),
+                    frontier.get_st_lsn(id),
+                )
+            }
+            _ => continue,
+        };
+        let remaining = ceiling.saturating_sub(total).saturating_add(1);
+        // nosemgrep: rust.spi.get_one_with_args.dynamic-format — buffer is a quoted catalog-derived relation; bound and limit are parameters.
+        let count = Spi::get_one_with_args::<i64>(
+            &format!(
+                "SELECT count(*) FROM (SELECT 1 FROM {buffer}
+                   WHERE action IN ('I','D','T') AND lsn > $1::pg_lsn
+                   LIMIT $2) pending"
+            ),
+            &[previous.as_str().into(), remaining.into()],
+        )
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+        .ok_or_else(|| PgTrickleError::InternalError("missing fuse backlog count".into()))?;
         total = total.saturating_add(count);
+        if total > ceiling {
+            break;
+        }
     }
-    total
+    Ok(total)
 }
 
 /// Evaluate the fuse circuit breaker for a stream table.
@@ -1239,6 +1162,29 @@ fn evaluate_fuse(st: &StreamTableMeta) -> bool {
         return false;
     }
 
+    // Serialize observations with configuration changes and refreshes.
+    // Do not block the scheduler behind a busy stream catalog row.
+    let locked = Spi::get_one_with_args::<i64>(
+        "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1
+         FOR UPDATE SKIP LOCKED",
+        &[st.pgt_id.into()],
+    )
+    .unwrap_or(None)
+    .is_some();
+    if !locked {
+        return false;
+    }
+    let Some(current) = load_st_by_id(st.pgt_id) else {
+        return false;
+    };
+    let st = &current;
+    if st.fuse_state == "blown" {
+        return true;
+    }
+    if st.fuse_mode == "off" || st.fuse_state != "armed" || st.needs_reinit {
+        return false;
+    }
+
     // Determine effective ceiling
     let global_ceiling = config::pg_trickle_fuse_default_ceiling();
     let effective_ceiling = match st.fuse_ceiling {
@@ -1247,28 +1193,48 @@ fn evaluate_fuse(st: &StreamTableMeta) -> bool {
         _ => return false, // No ceiling configured — fuse is a no-op
     };
 
-    // Count pending changes
-    let pending = count_pending_changes(st);
-    if pending <= effective_ceiling {
+    let pending = match count_pending_changes(st, effective_ceiling) {
+        Ok(count) => count,
+        Err(e) => {
+            pgrx::warning!(
+                "pg_trickle: fuse backlog inspection failed for {}.{}: {e}",
+                st.pgt_schema,
+                st.pgt_name,
+            );
+            // The ordinary refresh path validates CDC independently.
+            // Do not claim a zero-count or a threshold breach on failure.
+            return false;
+        }
+    };
+    let sensitivity = st.fuse_sensitivity.unwrap_or(1).max(1);
+    let consecutive = match Spi::get_one_with_args::<i32>(
+        "UPDATE pgtrickle.pgt_stream_tables
+            SET fuse_over_ceiling_cycles = CASE WHEN $2::bool
+                  THEN LEAST(fuse_over_ceiling_cycles::bigint + 1, $3::bigint)::int
+                  ELSE 0 END
+          WHERE pgt_id = $1 AND fuse_state = 'armed'
+          RETURNING fuse_over_ceiling_cycles",
+        &[
+            st.pgt_id.into(),
+            (pending > effective_ceiling).into(),
+            sensitivity.into(),
+        ],
+    ) {
+        Ok(Some(count)) => count,
+        Ok(None) => return false,
+        Err(e) => {
+            pgrx::warning!("pg_trickle: fuse observation update failed: {e}");
+            return false;
+        }
+    };
+    if consecutive < sensitivity {
         return false;
     }
 
-    // Sensitivity check: only blow after N consecutive over-ceiling observations.
-    // For now, each scheduler tick is one observation. Sensitivity > 1 requires
-    // tracking a counter in the catalog, which we skip for v1 (sensitivity
-    // defaults to 1 = blow immediately on first over-ceiling observation).
-    let sensitivity = st.fuse_sensitivity.unwrap_or(1);
-    if sensitivity > 1 {
-        // Future: track observation count in catalog. For now, blow immediately
-        // since we don't yet have a per-tick counter column.
-        // This is correct for sensitivity=1 (the default).
-    }
-    let _ = sensitivity; // suppress unused warning
-
     // BLOW the fuse
     let reason = format!(
-        "change buffer count ({}) exceeded ceiling ({})",
-        pending, effective_ceiling
+        "consumer backlog (at least {}) exceeded ceiling ({}) for {} consecutive observations",
+        pending, effective_ceiling, consecutive
     );
     pgrx::warning!(
         "pg_trickle: FUSE BLOWN for {}.{} — {}",
@@ -1284,6 +1250,7 @@ fn evaluate_fuse(st: &StreamTableMeta) -> bool {
             st.pgt_name,
             e,
         );
+        return false;
     }
 
     let _ = monitor::emit_alert(
@@ -2849,35 +2816,8 @@ fn refresh_single_st(
             base_action = RefreshAction::Full;
         }
 
-        // PRED-2: Predictive cost model — pre-emptive FULL switch.
-        // If the predicted DIFFERENTIAL cost exceeds the FULL cost by the
-        // configured ratio, switch to FULL preemptively.
-        //
-        // PERF-3: Try the shmem cost-model cache first to avoid an extra SPI
-        // call.  Fall back to `st.last_full_ms` (loaded from catalog at tick
-        // start) if the shmem slot is empty.
-        let last_full_cost = crate::shmem::read_cost_model(st.pgt_id)
-            .map(|(full_ms, _)| full_ms)
-            .filter(|ms| ms.is_finite() && *ms > 0.0)
-            .or(st.last_full_ms);
-        if base_action == RefreshAction::Differential
-            && let Some(last_full) = last_full_cost
-        {
-            // Estimate delta_rows from change buffers.
-            let delta_rows = crate::cdc::estimate_pending_changes(st.pgt_id).unwrap_or(0);
-            if delta_rows > 0
-                && crate::api::publication::should_preempt_to_full(st.pgt_id, delta_rows, last_full)
-            {
-                log!(
-                    "pg_trickle: PRED-2 pre-emptive FULL switch for {}.{} \
-                     (predicted diff cost exceeds {}× full cost)",
-                    st.pgt_schema,
-                    st.pgt_name,
-                    config::pg_trickle_prediction_ratio(),
-                );
-                base_action = RefreshAction::Full;
-            }
-        }
+        // Elective FULL selection happens only inside the differential
+        // executor, after the actual CDC window and current policy are known.
 
         // Check periodic drift reset
         if base_action == RefreshAction::Differential {

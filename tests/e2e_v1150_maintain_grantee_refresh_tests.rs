@@ -11,7 +11,7 @@ const ALTER_STREAM_ARGS: &str = "text, text, text, text, text, text, text, text,
 
 async fn create_role(db: &E2eDb, role: &str) {
     db.execute(&format!(
-        "DO $$ BEGIN CREATE ROLE {role}; EXCEPTION WHEN duplicate_object THEN NULL; END $$"
+        "DO $$ BEGIN CREATE ROLE {role}; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$"
     ))
     .await;
     db.execute(&format!(

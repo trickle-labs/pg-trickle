@@ -56,7 +56,7 @@ fn buffer_cap() -> usize {
 #[tokio::test]
 #[ignore]
 async fn test_buffer_growth_triggers_full_fallback() {
-    let db = E2eDb::new().await;
+    let db = E2eDb::new_dedicated().await;
     let cap = buffer_cap();
     let batch = batch_size();
     let batches = num_batches();
@@ -159,7 +159,7 @@ async fn test_buffer_growth_triggers_full_fallback() {
 #[tokio::test]
 #[ignore]
 async fn test_buffer_growth_recovery_after_burst() {
-    let db = E2eDb::new().await;
+    let db = E2eDb::new_dedicated().await;
     let cap = buffer_cap();
     let batch = batch_size();
     let batches = num_batches();
@@ -248,7 +248,7 @@ async fn test_buffer_growth_recovery_after_burst() {
 #[tokio::test]
 #[ignore]
 async fn test_buffer_growth_no_data_loss() {
-    let db = E2eDb::new().await;
+    let db = E2eDb::new_dedicated().await;
     let cap = 5_000;
 
     db.alter_system_set_and_wait(
@@ -338,7 +338,7 @@ async fn test_buffer_growth_no_data_loss() {
 #[tokio::test]
 #[ignore]
 async fn test_buffer_growth_sustained_high_write_rate() {
-    let db = E2eDb::new().await;
+    let db = E2eDb::new_dedicated().await;
     let cap = 20_000;
 
     db.alter_system_set_and_wait(

@@ -392,6 +392,60 @@ async fn compare(
     Ok(())
 }
 
+/// An empty standalone window is NO_DATA, not a FULL fallback. Accept it
+/// only with fresh completed history and only when a changed-data witness
+/// is not required. The caller still runs the exact result comparison.
+async fn assert_replay_refresh_mode(
+    db: &E2eDb,
+    scenario: &Scenario,
+    previous_refresh: i64,
+    allow_empty_window: bool,
+) -> Result<(), e2e::oracle::ProductFailure> {
+    let expected = &scenario.expected_capability.expected_mode;
+    let result =
+        e2e::oracle::assert_effective_refresh_mode(db, &scenario.query.stream_table, expected)
+            .await;
+    if result.is_ok() || !allow_empty_window || !expected.eq_ignore_ascii_case("DIFFERENTIAL") {
+        return result;
+    }
+
+    // Do not accept NO_DATA based on the effective mode alone: a fresh
+    // completed manual record must witness zero work and no FULL fallback.
+    let no_data: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM pgtrickle.pgt_stream_tables s
+             JOIN LATERAL (
+                 SELECT h.action, h.status, h.was_full_fallback, h.delta_row_count,
+                        h.rows_inserted, h.rows_deleted
+                 FROM pgtrickle.pgt_refresh_history h
+                 WHERE h.pgt_id = s.pgt_id AND h.refresh_id > $2
+                   AND h.initiated_by = 'MANUAL'
+                 ORDER BY h.refresh_id DESC LIMIT 1
+             ) h ON true
+             WHERE s.pgt_relid = to_regclass($1)
+               AND s.refresh_mode = 'DIFFERENTIAL'
+               AND s.effective_refresh_mode = 'NO_DATA'
+               AND h.action = 'NO_DATA' AND h.status = 'COMPLETED'
+               AND NOT h.was_full_fallback
+               AND h.delta_row_count = 0 AND h.rows_inserted = 0 AND h.rows_deleted = 0
+               AND NOT EXISTS (
+                   SELECT 1 FROM pgtrickle.pgt_refresh_history f
+                   WHERE f.pgt_id = s.pgt_id AND f.refresh_id > $2
+                     AND (f.was_full_fallback OR f.action IN ('FULL', 'REINITIALIZE'))
+               )
+         )",
+    )
+    .bind(&scenario.query.stream_table)
+    .bind(previous_refresh)
+    .fetch_one(&db.pool)
+    .await
+    .map_err(|error| e2e::oracle::ProductFailure {
+        reason: format!("could not verify fresh NO_DATA history: {error}"),
+        details: None,
+    })?;
+    if no_data { Ok(()) } else { result }
+}
+
 async fn replay_inner(db: &E2eDb, scenario: &Scenario) -> Result<(), ReplayFailure> {
     execute(
         db,
@@ -432,6 +486,9 @@ async fn replay_inner(db: &E2eDb, scenario: &Scenario) -> Result<(), ReplayFailu
         None,
     )
     .await?;
+    let initial_refresh: i64 = db
+        .query_scalar("SELECT COALESCE(max(refresh_id), 0) FROM pgtrickle.pgt_refresh_history")
+        .await;
     execute_traced(
         db,
         scenario,
@@ -445,12 +502,8 @@ async fn replay_inner(db: &E2eDb, scenario: &Scenario) -> Result<(), ReplayFailu
     )
     .await?;
     if scenario.expected_capability.differential
-        && let Err(product_failure) = e2e::oracle::assert_effective_refresh_mode(
-            db,
-            &scenario.query.stream_table,
-            &scenario.expected_capability.expected_mode,
-        )
-        .await
+        && let Err(product_failure) =
+            assert_replay_refresh_mode(db, scenario, initial_refresh, true).await
     {
         return Err(failure(
             scenario,
@@ -465,14 +518,9 @@ async fn replay_inner(db: &E2eDb, scenario: &Scenario) -> Result<(), ReplayFailu
     compare(db, scenario, "initial exact comparison", None).await?;
 
     for (cycle_index, cycle) in scenario.cycles.iter().enumerate() {
-        let previous_refresh: i64 = if scenario.execution.require_differential_history {
-            db.query_scalar(
-                "SELECT COALESCE(max(refresh_id), 0) FROM pgtrickle.pgt_refresh_history",
-            )
-            .await
-        } else {
-            0
-        };
+        let previous_refresh: i64 = db
+            .query_scalar("SELECT COALESCE(max(refresh_id), 0) FROM pgtrickle.pgt_refresh_history")
+            .await;
         for (mutation_index, mutation) in cycle.mutations.iter().enumerate() {
             let result = sqlx::raw_sql(sqlx::AssertSqlSafe(mutation.sql.clone()))
                 .execute(&db.pool)
@@ -575,10 +623,11 @@ async fn replay_inner(db: &E2eDb, scenario: &Scenario) -> Result<(), ReplayFailu
             None,
         )
         .await?;
-        if let Err(product_failure) = e2e::oracle::assert_effective_refresh_mode(
+        if let Err(product_failure) = assert_replay_refresh_mode(
             db,
-            &scenario.query.stream_table,
-            &scenario.expected_capability.expected_mode,
+            scenario,
+            previous_refresh,
+            !scenario.execution.require_differential_history,
         )
         .await
         {
@@ -769,6 +818,9 @@ pub fn render_replay_sql(scenario: &Scenario) -> String {
 }
 
 async fn collect_postgres_log(db: &E2eDb) -> String {
+    if db.isolation_level() == e2e::IsolationLevel::SharedDatabase {
+        return String::new();
+    }
     let Ok(output) = tokio::process::Command::new("docker")
         .args(["logs", "--tail", "1000", db.container_id()])
         .output()

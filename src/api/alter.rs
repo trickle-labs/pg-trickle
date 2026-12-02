@@ -2458,7 +2458,6 @@ pub(crate) fn create_stream_table_impl(
             vq.needs_pgt_count,
             vq.needs_dual_count,
             vq.needs_union_dedup,
-            vq.topk_info.as_ref(),
             &vq.avg_aux_columns,
             &vq.sum2_aux_columns,
             &vq.covar_aux_columns,

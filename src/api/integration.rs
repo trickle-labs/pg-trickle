@@ -1067,7 +1067,6 @@ pub fn refresh_graph_strict(
                 )
             })
         };
-        let mut source_oids = BTreeSet::new();
         for (relid, _) in &member_ids {
             for dependency in dependencies_for(*relid)? {
                 // Every upstream stream must be a member of the validated
@@ -1080,22 +1079,14 @@ pub fn refresh_graph_strict(
                         "upstream stream table is outside the locked graph",
                     ));
                 }
-                if matches!(dependency.source_type.as_str(), "TABLE" | "STREAM_TABLE") {
-                    source_oids.insert(dependency.source_relid.to_u32());
-                }
             }
         }
         let graph_sources_locked = graph_dependencies
             .values()
             .flatten()
             .all(|dependency| matches!(dependency.source_type.as_str(), "TABLE" | "STREAM_TABLE"));
-        let source_oids = source_oids
-            .into_iter()
-            .map(pg_sys::Oid::from)
-            .collect::<Vec<_>>();
-        // The metadata row locks above cover every upstream stream, including
-        // shared dependencies. No need to issue another FOR UPDATE per edge.
-        crate::cdc::lock_source_relations(&source_oids)?;
+        let consumers = locked_member_ids.values().copied().collect::<Vec<_>>();
+        crate::cdc::lock_consumer_sources(&consumers)?;
         let safe_bound = crate::cdc::get_current_wal_lsn()?;
         let graph_refresh_id =
             Spi::get_one::<i64>("SELECT nextval('pgtrickle.pgt_graph_refresh_id_seq')::bigint")
@@ -1114,6 +1105,7 @@ pub fn refresh_graph_strict(
         let (boundary, boundary_digest) =
             build_source_boundary(&graph, &members, &safe_bound, graph_refresh_id)?;
         let mut node_results = serde_json::Map::new();
+        let mut cost_summary_ids = Vec::with_capacity(member_ids.len());
         let nodes_started = std::time::Instant::now();
         for (relid, meta) in member_ids {
             let node_started = std::time::Instant::now();
@@ -1145,6 +1137,14 @@ pub fn refresh_graph_strict(
                     )
                 },
             )?;
+            if matches!(
+                refresh.history_action,
+                crate::refresh::RefreshAction::Differential
+                    | crate::refresh::RefreshAction::Full
+                    | crate::refresh::RefreshAction::Reinitialize
+            ) {
+                cost_summary_ids.push(meta.pgt_id);
+            }
             node_results.insert(
                 relid.to_string(),
                 serde_json::json!({
@@ -1165,6 +1165,10 @@ pub fn refresh_graph_strict(
             );
         }
         let nodes_finished = std::time::Instant::now();
+        // No summary is visible to other transactions until the graph commits.
+        // Batch only the same effective history actions as standalone finalization;
+        // a summary error must still abort the entire graph.
+        crate::refresh::orchestrator::update_cost_model_summary_for_sts(&cost_summary_ids)?;
         let change_schema = crate::config::pg_trickle_change_buffer_schema();
         let upstream_ids = graph_dependencies
             .values()

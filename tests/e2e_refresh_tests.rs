@@ -93,8 +93,11 @@ async fn test_refresh_cost_evidence_marks_unaccounted_stream_changes() {
     db.refresh_st_until_converged("rf_cost_chain_child").await;
     let detail: String = db.query_scalar("SELECT h.refresh_reason_detail FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables t USING (pgt_id) WHERE t.pgt_relid = 'rf_cost_chain_child'::regclass AND h.status = 'COMPLETED' ORDER BY h.refresh_id DESC LIMIT 1").await;
     let evidence: serde_json::Value = serde_json::from_str(&detail).expect("parse cost evidence");
-    assert_eq!(evidence["input_delta_rows"], 0);
+    // The single upstream insert is counted in the durable CDC window, but
+    // upstream-derived evidence is still incomplete for cost-model learning.
+    assert_eq!(evidence["input_delta_rows"], 1);
     assert_eq!(evidence["input_delta_rows_may_be_incomplete"], true);
+    assert_eq!(evidence["output_rows_changed"], 1);
     db.assert_st_matches_query("rf_cost_chain_child", "SELECT id FROM rf_cost_chain_src")
         .await;
 }
@@ -295,11 +298,14 @@ async fn test_cost_model_full_fallback_records_effective_action_and_reason() {
         .await;
     db.execute("INSERT INTO rf_cost_src VALUES (1, 'a'), (2, 'b')")
         .await;
-    db.create_st(
-        "rf_cost_st",
-        "SELECT id, val FROM rf_cost_src",
-        "1h",
-        "DIFFERENTIAL",
+    // Make the INSERT-only contract explicit before sampling it. The
+    // heuristic can otherwise promote is_append_only during the tested
+    // refresh, bumping contract_generation and invalidating the old timings.
+    db.execute(
+        "SELECT pgtrickle.create_stream_table(
+            'rf_cost_st', 'SELECT id, val FROM rf_cost_src',
+            schedule => '1h', refresh_mode => 'AUTO', append_only => true
+        )",
     )
     .await;
     // Keep the cost-model assertion deterministic when the scheduler is active.
@@ -309,26 +315,129 @@ async fn test_cost_model_full_fallback_records_effective_action_and_reason() {
     let source_oid = i64::from(db.table_oid("rf_cost_src").await);
     let buffer = db.change_buffer_table(source_oid).await;
 
+    let mode: (String, String, bool) = sqlx::query_as(
+        "SELECT requested_refresh_mode, refresh_mode, is_append_only
+         FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'rf_cost_st'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("inspect AUTO contract");
+    assert_eq!(mode, ("AUTO".into(), "DIFFERENTIAL".into(), true));
+
+    // Commit the source mutation before seeding timing history. The later
+    // catalog writes also move the WAL insertion point beyond the CDC image.
+    db.execute("INSERT INTO rf_cost_src VALUES (3, 'c')").await;
     db.execute(
-        "INSERT INTO pgtrickle.pgt_cost_model_summary
-            (pgt_id, avg_full_ms, avg_diff_ms, sample_count)
-         SELECT pgt_id, 0.1, 100.0, 3
+        "INSERT INTO pgtrickle.pgt_refresh_summary (pgt_id, stats_reset_at)
+         SELECT pgt_id, now() - interval '10 minutes'
            FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'rf_cost_st'
-         ON CONFLICT (pgt_id) DO UPDATE
-             SET avg_full_ms = EXCLUDED.avg_full_ms,
-                 avg_diff_ms = EXCLUDED.avg_diff_ms,
-                 sample_count = EXCLUDED.sample_count",
+         ON CONFLICT (pgt_id) DO UPDATE SET stats_reset_at = EXCLUDED.stats_reset_at",
     )
     .await;
-    db.execute("INSERT INTO rf_cost_src VALUES (3, 'c')").await;
+    db.execute(
+        "INSERT INTO pgtrickle.pgt_refresh_history
+            (pgt_id, data_timestamp, start_time, end_time, action, status,
+             rows_inserted, delta_row_count, merge_strategy_used, was_full_fallback,
+             refresh_reason_detail, plan_identity, contract_generation)
+         SELECT pgt_id, now(), now() - interval '2 minutes',
+                now() - interval '119 seconds', 'DIFFERENTIAL', 'COMPLETED',
+                1, 1, 'APPEND_ONLY', false,
+                jsonb_build_object(
+                    'schema_version', 1, 'input_delta_rows', 1,
+                    'input_delta_rows_may_be_incomplete', false,
+                    'plan_identity', defining_query_hash,
+                    'contract_generation', contract_generation,
+                    'merge_strategy', 'append_only'
+                )::text, defining_query_hash, contract_generation
+           FROM pgtrickle.pgt_stream_tables CROSS JOIN generate_series(1, 5)
+          WHERE pgt_name = 'rf_cost_st'",
+    )
+    .await;
+    db.execute(
+        "INSERT INTO pgtrickle.pgt_refresh_history
+            (pgt_id, data_timestamp, start_time, end_time, action, status,
+             rows_inserted, delta_row_count, merge_strategy_used, was_full_fallback,
+             plan_identity, contract_generation)
+         SELECT pgt_id, now(), now() - interval '1 minute',
+                now() - interval '1 minute' + interval '100 milliseconds',
+                'FULL', 'COMPLETED', 2, 2, 'FULL', false,
+                defining_query_hash, contract_generation
+           FROM pgtrickle.pgt_stream_tables CROSS JOIN generate_series(1, 3)
+          WHERE pgt_name = 'rf_cost_st'",
+    )
+    .await;
     let pending_changes = format!("SELECT count(*) FROM {buffer} WHERE action IN ('I', 'D')");
     assert!(db.query_scalar::<i64>(&pending_changes).await > 0);
+
+    // A relevant writer lock can defer the immutable CDC window. Prove that
+    // this attempt is recorded as NO_DATA, not a measured DIFFERENTIAL.
+    let mut writer = db.pool.begin().await.expect("begin writer fence");
+    sqlx::query("LOCK TABLE rf_cost_src IN ROW EXCLUSIVE MODE")
+        .execute(&mut *writer)
+        .await
+        .expect("hold relevant writer lock");
+    let mut deferred = db.pool.begin().await.expect("begin deferred refresh");
+    sqlx::query("SET LOCAL statement_timeout = '10s'")
+        .execute(&mut *deferred)
+        .await
+        .expect("bound deferred refresh");
+    sqlx::query("SELECT pgtrickle.refresh_stream_table('rf_cost_st')")
+        .execute(&mut *deferred)
+        .await
+        .expect("deferred refresh");
+    let deferred_action: String = sqlx::query_scalar(
+        "SELECT h.action FROM pgtrickle.pgt_refresh_history h
+         JOIN pgtrickle.pgt_stream_tables t USING (pgt_id)
+         WHERE h.xmin = pg_current_xact_id()::xid
+           AND t.pgt_name = 'rf_cost_st'
+           AND h.initiated_by = 'MANUAL' AND h.status = 'COMPLETED'
+         ORDER BY h.refresh_id DESC LIMIT 1",
+    )
+    .fetch_one(&mut *deferred)
+    .await
+    .expect("read deferred refresh action");
+    assert_eq!(deferred_action, "NO_DATA");
+    deferred.commit().await.expect("commit deferred refresh");
+    writer.rollback().await.expect("release writer fence");
+    assert!(db.query_scalar::<i64>(&pending_changes).await > 0);
+
+    // Verify that the deferred attempt did not invalidate the sampled
+    // contract or accidentally supply a measured differential sample.
+    let matching_samples: (i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE h.action = 'DIFFERENTIAL'
+                    AND h.merge_strategy_used = 'APPEND_ONLY'
+                    AND CASE WHEN pg_input_is_valid(h.refresh_reason_detail, 'jsonb')
+                         THEN h.refresh_reason_detail::jsonb->'contract_generation' END
+                        = to_jsonb(t.contract_generation)
+                    AND CASE WHEN pg_input_is_valid(h.refresh_reason_detail, 'jsonb')
+                         THEN h.refresh_reason_detail::jsonb->'plan_identity' END
+                        = to_jsonb(t.defining_query_hash)),
+                count(*) FILTER (WHERE h.action = 'FULL')
+           FROM pgtrickle.pgt_refresh_history h
+           JOIN pgtrickle.pgt_stream_tables t USING (pgt_id)
+           JOIN pgtrickle.pgt_refresh_summary s USING (pgt_id)
+          WHERE t.pgt_name = 'rf_cost_st'
+            AND h.status = 'COMPLETED' AND h.end_time > h.start_time
+            AND h.start_time >= s.stats_reset_at
+            AND h.plan_identity = t.defining_query_hash
+            AND h.contract_generation = t.contract_generation",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("inspect current-contract cost samples");
+    assert_eq!(matching_samples.0, 5);
+    assert!(matching_samples.1 >= 3);
+
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     let refresh_id = loop {
         let mut tx = db.pool.begin().await.expect("begin cost-model refresh");
         for setting in [
             "SET LOCAL pg_trickle.refresh_strategy = 'auto'",
             "SET LOCAL pg_trickle.differential_max_change_ratio = 0.8",
+            "SET LOCAL pg_trickle.prediction_min_samples = 3",
+            "SET LOCAL pg_trickle.prediction_window = 60",
+            "SET LOCAL pg_trickle.prediction_ratio = 1.5",
+            "SET LOCAL pg_trickle.cost_model_safety_margin = 0.8",
         ] {
             sqlx::query(setting)
                 .execute(&mut *tx)
@@ -339,18 +448,29 @@ async fn test_cost_model_full_fallback_records_effective_action_and_reason() {
             .execute(&mut *tx)
             .await
             .expect("cost model fallback should succeed");
-        let refresh_id: Option<i64> = sqlx::query_scalar(
-            "SELECT refresh_id FROM pgtrickle.pgt_refresh_history \
-             WHERE xmin = pg_current_xact_id()::xid \
-               AND initiated_by = 'MANUAL' AND status = 'COMPLETED'",
+        let completed: Option<(i64, String)> = sqlx::query_as(
+            "SELECT h.refresh_id, h.action FROM pgtrickle.pgt_refresh_history h
+             JOIN pgtrickle.pgt_stream_tables t USING (pgt_id)
+             WHERE h.xmin = pg_current_xact_id()::xid
+               AND t.pgt_name = 'rf_cost_st'
+               AND h.initiated_by = 'MANUAL' AND h.status = 'COMPLETED'
+             ORDER BY h.refresh_id DESC LIMIT 1",
         )
         .fetch_optional(&mut *tx)
         .await
         .expect("read completed manual refresh");
         tx.commit().await.expect("commit cost-model refresh");
-        if let Some(refresh_id) = refresh_id {
+        if let Some((refresh_id, action)) = completed
+            && action != "NO_DATA"
+        {
             break refresh_id;
         }
+        // A bounded NO_DATA attempt is not the cost decision being tested.
+        // Retry only while the committed source change remains unconsumed.
+        assert!(
+            db.query_scalar::<i64>(&pending_changes).await > 0,
+            "NO_DATA or skipped refresh must not consume the pending insert"
+        );
         assert!(
             std::time::Instant::now() < deadline,
             "timed out waiting for cost-model manual refresh to complete"
@@ -358,24 +478,36 @@ async fn test_cost_model_full_fallback_records_effective_action_and_reason() {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     };
 
-    let (action, strategy, full_fallback, reason, detail): (String, String, bool, String, String) =
-        sqlx::query_as(
-            "SELECT h.action, h.merge_strategy_used, h.was_full_fallback,
+    let (action, strategy, full_fallback, reason, detail): (
+        String,
+        String,
+        bool,
+        Option<String>,
+        Option<String>,
+    ) = sqlx::query_as(
+        "SELECT h.action, h.merge_strategy_used, h.was_full_fallback,
                 h.refresh_reason, h.refresh_reason_detail
            FROM pgtrickle.pgt_refresh_history h
            JOIN pgtrickle.pgt_stream_tables st USING (pgt_id)
           WHERE h.refresh_id = $1",
-        )
-        .bind(refresh_id)
-        .fetch_one(&db.pool)
-        .await
-        .expect("read refresh history");
+    )
+    .bind(refresh_id)
+    .fetch_one(&db.pool)
+    .await
+    .expect("read refresh history");
 
-    assert_eq!(action, "FULL");
+    assert_eq!(
+        action, "FULL",
+        "strategy={strategy}, reason={reason:?}, detail={detail:?}"
+    );
     assert_eq!(strategy, "FULL");
     assert!(full_fallback);
-    assert_eq!(reason, "COST_MODEL_PREFERRED_FULL");
-    assert!(detail.contains("Predicted differential cost"));
+    assert_eq!(reason.as_deref(), Some("COST_MODEL_PREFERRED_FULL"));
+    assert!(
+        detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("Predicted differential cost"))
+    );
     assert_eq!(
         db.query_scalar::<i64>(&pending_changes).await,
         0,
@@ -1251,11 +1383,6 @@ async fn test_mixed_stddev_with_sum_count_differential() {
 async fn test_fused_refresh_guc_disable() {
     let db = e2e::E2eDb::new().await.with_extension().await;
 
-    // Disable fused refresh via GUC.
-    db.execute("ALTER SYSTEM SET pg_trickle.enable_fused_refresh = false")
-        .await;
-    db.reload_config_and_wait().await;
-
     db.execute("CREATE TABLE fgd_src (id INT PRIMARY KEY, val INT)")
         .await;
     db.execute("INSERT INTO fgd_src SELECT i, i*10 FROM generate_series(1,5) i")
@@ -1274,19 +1401,18 @@ async fn test_fused_refresh_guc_disable() {
     assert_eq!(db.count("public.fgd_a").await, 5);
     assert_eq!(db.count("public.fgd_b").await, 5);
 
-    // Insert more rows and refresh sequentially.
+    // Insert more rows and refresh sequentially with fused refresh disabled on the session.
     db.execute("INSERT INTO fgd_src SELECT i, i*10 FROM generate_series(6,10) i")
         .await;
-    db.refresh_st("fgd_a").await;
-    db.refresh_st("fgd_b").await;
+    db.execute_seq(&[
+        "SET pg_trickle.enable_fused_refresh = false",
+        "SELECT pgtrickle.refresh_stream_table('fgd_a')",
+        "SELECT pgtrickle.refresh_stream_table('fgd_b')",
+    ])
+    .await;
 
     assert_eq!(db.count("public.fgd_a").await, 10);
     assert_eq!(db.count("public.fgd_b").await, 10);
-
-    // Re-enable fused refresh.
-    db.execute("ALTER SYSTEM RESET pg_trickle.enable_fused_refresh")
-        .await;
-    db.reload_config_and_wait().await;
 }
 
 /// PERF-2: FULL-mode nodes are not fused; only DIFFERENTIAL nodes are eligible.
@@ -1335,11 +1461,6 @@ async fn test_fused_refresh_full_node_excluded() {
 async fn test_fused_refresh_large_delta_excluded() {
     let db = e2e::E2eDb::new().await.with_extension().await;
 
-    // Set a very low threshold: any delta with >1 row is excluded from fusion.
-    db.execute("ALTER SYSTEM SET pg_trickle.fused_refresh_max_delta_rows = 1")
-        .await;
-    db.reload_config_and_wait().await;
-
     db.execute("CREATE TABLE flde_src (id INT PRIMARY KEY, val INT)")
         .await;
     db.execute("INSERT INTO flde_src SELECT i, i FROM generate_series(1,3) i")
@@ -1367,17 +1488,16 @@ async fn test_fused_refresh_large_delta_excluded() {
     db.execute("INSERT INTO flde_src SELECT i, i FROM generate_series(4,8) i")
         .await;
 
-    // Both STs must converge even when excluded from fusion.
-    db.refresh_st("flde_a").await;
-    db.refresh_st("flde_b").await;
+    // Both STs must converge even when excluded from fusion via session threshold.
+    db.execute_seq(&[
+        "SET pg_trickle.fused_refresh_max_delta_rows = 1",
+        "SELECT pgtrickle.refresh_stream_table('flde_a')",
+        "SELECT pgtrickle.refresh_stream_table('flde_b')",
+    ])
+    .await;
 
     assert_eq!(db.count("public.flde_a").await, 8);
     assert_eq!(db.count("public.flde_b").await, 8);
-
-    // Reset GUC.
-    db.execute("ALTER SYSTEM RESET pg_trickle.fused_refresh_max_delta_rows")
-        .await;
-    db.reload_config_and_wait().await;
 }
 
 /// PERF-2: End-to-end fused refresh correctness with a multi-table DAG.
@@ -1388,11 +1508,6 @@ async fn test_fused_refresh_large_delta_excluded() {
 #[tokio::test]
 async fn test_fused_refresh_tpch_22() {
     let db = e2e::E2eDb::new().await.with_extension().await;
-
-    // Ensure fused refresh is enabled.
-    db.execute("ALTER SYSTEM SET pg_trickle.enable_fused_refresh = true")
-        .await;
-    db.reload_config_and_wait().await;
 
     db.execute("CREATE TABLE ftr_src (id INT PRIMARY KEY, grp TEXT, amt NUMERIC)")
         .await;
@@ -1435,15 +1550,19 @@ async fn test_fused_refresh_tpch_22() {
     )
     .await;
 
-    // Insert additional rows and refresh the DAG.
+    // Insert additional rows and refresh the DAG with fused refresh explicitly enabled.
     db.execute(
         "INSERT INTO ftr_src SELECT i, chr(65 + (i % 5)), (i * 2.0)::numeric \
          FROM generate_series(21, 40) i",
     )
     .await;
 
-    db.refresh_st("ftr_agg").await;
-    db.refresh_st("ftr_top").await;
+    db.execute_seq(&[
+        "SET pg_trickle.enable_fused_refresh = true",
+        "SELECT pgtrickle.refresh_stream_table('ftr_agg')",
+        "SELECT pgtrickle.refresh_stream_table('ftr_top')",
+    ])
+    .await;
 
     db.assert_st_matches_query(
         "public.ftr_agg",
@@ -1458,11 +1577,6 @@ async fn test_fused_refresh_tpch_22() {
          WHERE total > 30",
     )
     .await;
-
-    // Reset GUC.
-    db.execute("ALTER SYSTEM RESET pg_trickle.enable_fused_refresh")
-        .await;
-    db.reload_config_and_wait().await;
 }
 
 // ── TEST-003: Scheduler-driven fused refresh audit trail ──────────────
@@ -1518,6 +1632,53 @@ async fn test_fused_refresh_scheduler_audit_trail() {
         "Inserting a row with initiated_by = 'SCHEDULER_FUSED' must succeed \
          (COR-001: CHECK constraint should include SCHEDULER_FUSED)"
     );
+}
+
+#[tokio::test]
+async fn test_explicit_differential_policy_avoids_elective_full() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE rf_policy_src (id INT PRIMARY KEY, val INT)")
+        .await;
+    db.execute("INSERT INTO rf_policy_src SELECT n, n FROM generate_series(1, 1000) n")
+        .await;
+    db.create_st(
+        "rf_policy_st",
+        "SELECT id, val FROM rf_policy_src",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    #[cfg(not(feature = "light-e2e"))]
+    db.execute("SELECT pgtrickle.pause_scheduler(ARRAY['public.rf_policy_st'])")
+        .await;
+    db.execute("ANALYZE rf_policy_src").await;
+    db.execute("UPDATE rf_policy_src SET val = val + 1 WHERE id <= 500")
+        .await;
+    let mut tx = db.pool.begin().await.expect("transaction");
+    for setting in [
+        "SET LOCAL pg_trickle.refresh_strategy = 'auto'",
+        "SET LOCAL pg_trickle.differential_max_change_ratio = 0.01",
+    ] {
+        sqlx::query(setting).execute(&mut *tx).await.unwrap();
+    }
+    sqlx::query("SELECT pgtrickle.refresh_stream_table('rf_policy_st')")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let (action, fallback): (String, bool) = sqlx::query_as(
+        "SELECT h.action, h.was_full_fallback FROM pgtrickle.pgt_refresh_history h
+         JOIN pgtrickle.pgt_stream_tables s USING (pgt_id)
+         WHERE s.pgt_name = 'rf_policy_st' AND h.initiated_by = 'MANUAL' AND h.status = 'COMPLETED'
+         ORDER BY h.refresh_id DESC LIMIT 1",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(action, "DIFFERENTIAL");
+    assert!(!fallback);
+    tx.commit().await.unwrap();
+    db.assert_st_matches_query("rf_policy_st", "SELECT id, val FROM rf_policy_src")
+        .await;
 }
 
 /// A pure source reset must publish the old output deletions through every

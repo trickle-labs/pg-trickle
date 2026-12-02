@@ -142,9 +142,7 @@ fn test_v0873_generated_queries_have_schemas_and_render_sql() {
 #[tokio::test]
 async fn test_v0873_mandatory_composition_matrix() {
     let db = E2eDb::new().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    e2e::disable_scheduler(&db).await;
     create_matrix_sources(&db).await;
 
     for case in mandatory_cases() {
@@ -156,10 +154,47 @@ async fn test_v0873_mandatory_composition_matrix() {
             .unwrap_or_else(|error| panic!("{} render failed: {error}", case.id));
         db.create_st(&stream_table, &query, "1h", "DIFFERENTIAL")
             .await;
+        // Creation establishes the baseline; no source DML has occurred yet.
+        // Require fresh, completed, zero-work history rather than mistaking
+        // the empty manual window for a FULL fallback.
+        let previous: i64 = db
+            .query_scalar("SELECT COALESCE(max(refresh_id), 0) FROM pgtrickle.pgt_refresh_history")
+            .await;
         db.refresh_st(&stream_table).await;
-        e2e::oracle::assert_effective_refresh_mode(&db, &stream_table, "DIFFERENTIAL")
-            .await
-            .unwrap_or_else(|failure| panic!("{} did not stay differential: {failure:?}", case.id));
+        let empty_window: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+                 SELECT 1 FROM pgtrickle.pgt_stream_tables s
+                 JOIN LATERAL (
+                     SELECT h.action, h.status, h.was_full_fallback, h.delta_row_count,
+                            h.rows_inserted, h.rows_deleted
+                     FROM pgtrickle.pgt_refresh_history h
+                     WHERE h.pgt_id = s.pgt_id AND h.refresh_id > $2
+                       AND h.initiated_by = 'MANUAL'
+                     ORDER BY h.refresh_id DESC LIMIT 1
+                 ) h ON true
+                 WHERE s.pgt_schema = 'public' AND s.pgt_name = $1
+                   AND s.refresh_mode = 'DIFFERENTIAL'
+                   AND s.effective_refresh_mode = 'NO_DATA'
+                   AND h.action = 'NO_DATA' AND h.status = 'COMPLETED'
+                   AND NOT h.was_full_fallback
+                   AND h.delta_row_count = 0 AND h.rows_inserted = 0 AND h.rows_deleted = 0
+                   AND NOT EXISTS (
+                       SELECT 1 FROM pgtrickle.pgt_refresh_history f
+                       WHERE f.pgt_id = s.pgt_id AND f.refresh_id > $2
+                         AND (f.was_full_fallback OR f.action IN ('FULL', 'REINITIALIZE'))
+                   )
+             )",
+        )
+        .bind(&stream_table)
+        .bind(previous)
+        .fetch_one(&db.pool)
+        .await
+        .expect("read composition baseline refresh history");
+        assert!(
+            empty_window,
+            "{}: expected a witnessed empty window",
+            case.id
+        );
         e2e::oracle::assert_st_query_exact(&db, &stream_table, &query, case.id).await;
 
         for mutations in mutation_history(&case) {

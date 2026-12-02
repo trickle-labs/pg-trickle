@@ -761,7 +761,7 @@ pub(super) fn parallel_dispatch_tick(
     db_name: &str,
     pending_spawns: &mut Vec<(String, i64, u64)>,
     dispatch_tick_id: i64,
-    tick_watermark_lsn: Option<&str>,
+    cuts: Option<&crate::cdc::SourceFrontiers>,
     load_deferred: bool,
     under_application_pressure: bool,
     load_shed_buffer_guards: Option<&HashSet<i64>>,
@@ -1130,7 +1130,7 @@ pub(super) fn parallel_dispatch_tick(
             None => continue,
         };
 
-        let tick_watermark_lsn = match tick_watermark_lsn {
+        let tick_watermark_lsn = match cuts.and_then(|cuts| cuts.bound(&unit.member_pgt_ids)) {
             Some(lsn) => lsn,
             None => continue,
         };
@@ -1155,7 +1155,7 @@ pub(super) fn parallel_dispatch_tick(
             scheduler_pid,
             1,
             dispatch_tick_id,
-            tick_watermark_lsn,
+            &tick_watermark_lsn,
         ) {
             Ok(id) => id,
             Err(e) => {

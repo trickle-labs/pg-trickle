@@ -359,3 +359,20 @@ async fn test_v104_graph_contract_rejects_duplicate_roots() {
         "duplicate graph roots must reject"
     );
 }
+
+#[test]
+fn test_shared_sql_guard_rejects_cluster_global_alter_system() {
+    assert!(e2e::is_cluster_global_sql(
+        "ALTER SYSTEM SET pg_trickle.enabled = false"
+    ));
+    assert!(e2e::is_cluster_global_sql("  alter\n  system reset all"));
+    assert!(e2e::is_cluster_global_sql(
+        "SELECT 1; ALTER SYSTEM SET work_mem = '16MB'"
+    ));
+    assert!(!e2e::is_cluster_global_sql(
+        "ALTER DATABASE current_db SET pg_trickle.enabled = off"
+    ));
+    assert!(!e2e::is_cluster_global_sql(
+        "SELECT pgtrickle.refresh_stream_table('st_a')"
+    ));
+}

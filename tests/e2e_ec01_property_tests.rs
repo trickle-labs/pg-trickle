@@ -164,9 +164,7 @@ async fn test_ec01_join_diff_vs_full_converges_under_random_co_deletes() {
     let mut rng = SeededRng::new(seed);
     let cycles = ec01_cycles();
     let db = E2eDb::new().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    e2e::disable_scheduler(&db).await;
 
     let (mut accounts, mut products, mut orders) = seed_tables(&db).await;
     let mut next_account_id = 9;

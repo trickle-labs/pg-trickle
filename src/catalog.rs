@@ -328,6 +328,17 @@ pub struct RefreshRuntimeTuning {
 }
 
 impl StreamTableMeta {
+    /// TopK strips ranking clauses from its DVM base query. Let PostgreSQL
+    /// execute the submitted definition whenever we materialize its rows.
+    pub(crate) fn materialization_query(&self) -> &str {
+        if self.topk_limit.is_some()
+            && let Some(original) = &self.original_query
+        {
+            return original;
+        }
+        &self.defining_query
+    }
+
     /// Record a storage rewrite without changing refresh timestamps.
     pub fn advance_ann_refresh_epoch(pgt_id: i64) -> Result<(), PgTrickleError> {
         let epoch = ann_epoch_assignment()?;
@@ -1425,7 +1436,7 @@ impl StreamTableMeta {
     ) -> Result<(), PgTrickleError> {
         Spi::run_with_args(
             "UPDATE pgtrickle.pgt_stream_tables \
-             SET fuse_mode = $1, fuse_ceiling = $2, fuse_sensitivity = $3, updated_at = now() \
+             SET fuse_mode = $1, fuse_ceiling = $2, fuse_sensitivity = $3, fuse_over_ceiling_cycles = 0, updated_at = now() \
              WHERE pgt_id = $4",
             &[
                 fuse_mode.into(),
@@ -1453,7 +1464,7 @@ impl StreamTableMeta {
     pub fn reset_fuse(pgt_id: i64) -> Result<(), PgTrickleError> {
         Spi::run_with_args(
             "UPDATE pgtrickle.pgt_stream_tables \
-             SET fuse_state = 'armed', blown_at = NULL, blow_reason = NULL, \
+             SET fuse_state = 'armed', blown_at = NULL, blow_reason = NULL, fuse_over_ceiling_cycles = 0, \
              status = 'ACTIVE', consecutive_errors = 0, updated_at = now() \
              WHERE pgt_id = $1",
             &[pgt_id.into()],
@@ -3324,9 +3335,10 @@ impl RefreshRecord {
               rows_inserted, rows_deleted, error_message, \
               initiated_by, freshness_deadline, \
               delta_row_count, merge_strategy_used, was_full_fallback, tick_watermark_lsn,
-              source_commit_at, plan_identity) \
+              source_commit_at, plan_identity, contract_generation) \
              VALUES ($1, $2, clock_timestamp(), $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::pg_lsn, $14, \
-                     (SELECT defining_query_hash FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1)) \
+                     (SELECT defining_query_hash FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1), \
+                     (SELECT contract_generation FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1)) \
              RETURNING refresh_id",
             &[
                 pgt_id.into(),

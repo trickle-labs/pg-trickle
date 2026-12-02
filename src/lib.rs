@@ -224,6 +224,7 @@ CREATE TABLE IF NOT EXISTS pgtrickle.pgt_stream_tables (
                      CHECK (fuse_state IN ('armed', 'blown', 'disabled')),
     fuse_ceiling    BIGINT,
     fuse_sensitivity INT,
+    fuse_over_ceiling_cycles INT NOT NULL DEFAULT 0 CHECK (fuse_over_ceiling_cycles >= 0),
     blown_at        TIMESTAMPTZ,
     blow_reason     TEXT,
     last_error_message TEXT,
@@ -605,7 +606,8 @@ CREATE TABLE IF NOT EXISTS pgtrickle.pgt_refresh_history (
     visibility_xid  XID,
     visible_at      TIMESTAMPTZ,
     commit_to_visible_ms DOUBLE PRECISION,
-    plan_identity   BIGINT
+    plan_identity   BIGINT,
+    contract_generation BIGINT
 );
 
 CREATE INDEX IF NOT EXISTS idx_hist_pgt_ts ON pgtrickle.pgt_refresh_history (pgt_id, data_timestamp);

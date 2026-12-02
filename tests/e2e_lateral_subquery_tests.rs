@@ -627,6 +627,45 @@ async fn test_lateral_subquery_self_ref_multi_cycle() {
     }
 }
 
+// Immediately after creation, a manual refresh has no source mutations to
+// apply. Require a fresh, completed zero-work window, not a FULL fallback.
+async fn assert_lateral_subquery_empty_baseline(db: &E2eDb, name: &str, query: &str) {
+    let previous: i64 = db
+        .query_scalar("SELECT COALESCE(max(refresh_id), 0) FROM pgtrickle.pgt_refresh_history")
+        .await;
+    db.refresh_st_with_retry(name).await;
+    let empty_window: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM pgtrickle.pgt_stream_tables s
+             JOIN LATERAL (
+                 SELECT h.action, h.status, h.was_full_fallback, h.delta_row_count,
+                        h.rows_inserted, h.rows_deleted
+                 FROM pgtrickle.pgt_refresh_history h
+                 WHERE h.pgt_id = s.pgt_id AND h.refresh_id > $2
+                   AND h.initiated_by = 'MANUAL'
+                 ORDER BY h.refresh_id DESC LIMIT 1
+             ) h ON true
+             WHERE s.pgt_schema = 'public' AND s.pgt_name = $1
+               AND s.refresh_mode = 'DIFFERENTIAL'
+               AND h.action = 'NO_DATA' AND h.status = 'COMPLETED'
+               AND NOT h.was_full_fallback AND h.delta_row_count = 0
+               AND h.rows_inserted = 0 AND h.rows_deleted = 0
+               AND NOT EXISTS (
+                   SELECT 1 FROM pgtrickle.pgt_refresh_history f
+                   WHERE f.pgt_id = s.pgt_id AND f.refresh_id > $2
+                     AND (f.was_full_fallback OR f.action IN ('FULL', 'REINITIALIZE'))
+               )
+         )",
+    )
+    .bind(name)
+    .bind(previous)
+    .fetch_one(&db.pool)
+    .await
+    .expect("read lateral subquery baseline history");
+    assert!(empty_window, "{name}: expected a completed empty baseline");
+    db.assert_st_matches_query(name, query).await;
+}
+
 async fn assert_lateral_subquery_differential_action(db: &E2eDb, name: &str) {
     let action: String = db
         .query_scalar(&format!(
@@ -677,9 +716,7 @@ async fn test_lateral_subquery_explicit_join_on_left_null_extension_and_dml_diff
         ("lsq_on_false_inner", false_inner),
         ("lsq_on_false_left", false_left),
     ] {
-        db.refresh_st(name).await;
-        db.assert_st_matches_query(name, query).await;
-        assert_lateral_subquery_differential_action(&db, name).await;
+        assert_lateral_subquery_empty_baseline(&db, name, query).await;
     }
     assert_eq!(db.count("lsq_on_inner").await, 1);
     assert_eq!(db.count("lsq_on_left").await, 3);
@@ -744,10 +781,7 @@ async fn test_lateral_subquery_differential_tracks_nongequality_outer_dependency
                    ON x.total <= o.ceiling";
     db.create_st("lat_sq_body_dependency_st", query, "1m", "DIFFERENTIAL")
         .await;
-    db.refresh_st("lat_sq_body_dependency_st").await;
-    db.assert_st_matches_query("lat_sq_body_dependency_st", query)
-        .await;
-    assert_lateral_subquery_differential_action(&db, "lat_sq_body_dependency_st").await;
+    assert_lateral_subquery_empty_baseline(&db, "lat_sq_body_dependency_st", query).await;
 
     for mutation in [
         "INSERT INTO lat_sq_body_inner VALUES (13, 'north', 12)",

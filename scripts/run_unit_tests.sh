@@ -98,10 +98,27 @@ ensure_stub
 if [[ "${USE_NEXTEST:-0}" == "1" ]] && command -v cargo-nextest >/dev/null 2>&1; then
     echo "Running with cargo-nextest (with $(basename "$STUB_LIB"))"
     export "$PRELOAD_VAR"="$STUB_LIB"
+    if [[ -n "${PGT_TEST_REPORT_DIR:-}" && "${PGT_TEST_REPORT_EXCLUDE:-0}" != "1" ]]; then
+        python3 "$SCRIPT_DIR/ci_test_reports.py" exec-nextest \
+            --dir "$PGT_TEST_REPORT_DIR" \
+            --label "${PGT_TEST_REPORT_LABEL:-unit-tests}" \
+            --target lib \
+            -- cargo nextest run --lib --features "$FEATURES" "${@:2}"
+        exit $?
+    fi
     cargo nextest run --lib --features "$FEATURES" "${@:2}"
     exit $?
 fi
 
 echo "Running unit tests with cargo test (with $(basename "$STUB_LIB"))"
 export "$PRELOAD_VAR"="$STUB_LIB"
+if [[ -n "${PGT_TEST_REPORT_DIR:-}" && "${PGT_TEST_REPORT_EXCLUDE:-0}" != "1" ]]; then
+    python3 "$SCRIPT_DIR/ci_test_reports.py" exec-cargo-test \
+        --dir "$PGT_TEST_REPORT_DIR" \
+        --label "${PGT_TEST_REPORT_LABEL:-unit-tests}" \
+        --default-binary pg_trickle::lib \
+        --target lib \
+        -- cargo test --lib --features "$FEATURES" "${@:2}" -- --test-threads=1
+    exit $?
+fi
 cargo test --lib --features "$FEATURES" "${@:2}" -- --test-threads=1

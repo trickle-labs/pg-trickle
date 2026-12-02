@@ -28,9 +28,7 @@ async fn create_immediate_st(db: &E2eDb, name: &str, query: &str) {
 
 async fn test_db() -> E2eDb {
     let db = E2eDb::new().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    e2e::disable_scheduler(&db).await;
     db
 }
 

@@ -250,9 +250,7 @@ async fn test_schema_evolution_recreated_source_uses_new_oid() {
 #[tokio::test]
 async fn test_cdc_recreated_source_does_not_replay_previous_incarnation() {
     let db = E2eDb::new().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    e2e::disable_scheduler(&db).await;
 
     db.execute("CREATE TABLE se6_src (id INT PRIMARY KEY, value TEXT)")
         .await;
