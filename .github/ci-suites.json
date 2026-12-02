@@ -9098,6 +9098,30 @@
       "observed_light_s": null,
       "observed_full_s": 5.346
     },
+    "e2e_differential_bound_tests::test_issue_1486_forced_diff_counts_the_complete_window": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "CDC cardinality / forced differential refresh",
+      "assertion": "Complete CDC window cardinality, no elective fallback, defining query equivalence",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_differential_bound_tests::test_issue_1486_pipeline_apply_uses_indexed_target_probes": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "Pipelined differential apply / indexed target probes",
+      "assertion": "Nested MERGE plan, indexed target probes and defining query equivalence",
+      "isolation": "dedicated_instance",
+      "dual_reason": null,
+      "cfg_note": "#[cfg(not(feature = \"light-e2e\"))]",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_differential_bound_tests::test_manual_writer_fence_ignores_unrelated_capture_relation": {
       "allocation": "full_only",
       "features": "pg18",
@@ -13478,6 +13502,18 @@
       "observed_light_s": null,
       "observed_full_s": 2.881
     },
+    "e2e_long_txn_visibility_tests::test_holdback_none_mode_regression_guard": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "Writer-frontier holdback / scheduler concurrency",
+      "assertion": "Compatibility mode retains mandatory writer proof",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_long_txn_visibility_tests::test_holdback_prepared_transaction": {
       "allocation": "full_only",
       "features": "pg18",
@@ -13501,6 +13537,30 @@
       "cfg_note": null,
       "observed_light_s": null,
       "observed_full_s": 4.526
+    },
+    "e2e_long_txn_visibility_tests::test_holdback_read_only_snapshot_does_not_block_progress": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "Writer-frontier holdback / scheduler concurrency",
+      "assertion": "XID-less reader does not block committed progress in either mode",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_long_txn_visibility_tests::test_holdback_reader_that_becomes_writer_preserves_late_commit": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "Writer-frontier holdback / scheduler concurrency",
+      "assertion": "Reader promotion to writer preserves late commit",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
     },
     "e2e_long_txn_visibility_tests::test_holdback_repeatable_read_long_txn": {
       "allocation": "full_only",
@@ -21290,6 +21350,18 @@
       "observed_light_s": 1.161,
       "observed_full_s": 2.976
     },
+    "e2e_refresh_tests::test_explicit_differential_policy_avoids_elective_full": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "Explicit differential refresh policy",
+      "assertion": "High CDC ratio does not cause elective full refresh",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_refresh_tests::test_fused_refresh_full_node_excluded": {
       "allocation": "light_only",
       "features": "light-e2e",
@@ -22658,6 +22730,18 @@
       "observed_light_s": null,
       "observed_full_s": 4.806
     },
+    "e2e_scheduler_tests::test_scheduler_nonfanout_snapshot_poll_failure_isolated": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "Scheduler polling / nonfanout path",
+      "assertion": "Failed remote poll does not starve independent materialized-view refresh",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_scheduler_tests::test_scheduler_paused_atomic_member_stays_stale_until_resume": {
       "allocation": "full_only",
       "features": "pg18",
@@ -23138,17 +23222,17 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
-    "e2e_self_monitoring_tests::test_threshold_advice_produces_recommendations": {
+    "e2e_self_monitoring_tests::test_threshold_advice_preserves_thresholds_without_recommending_changes": {
       "allocation": "full_only",
       "features": "pg18",
       "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
-      "risk_surface": "extension runtime / regression witness",
-      "assertion": "Preloaded bgworker / logical WAL / cluster restart / concurrency oracle",
+      "risk_surface": "Self-monitoring / legacy threshold advice",
+      "assertion": "Configured threshold preserved; no threshold change recommendation",
       "isolation": "parallel",
       "dual_reason": null,
       "cfg_note": null,
       "observed_light_s": null,
-      "observed_full_s": 6.297
+      "observed_full_s": null
     },
     "e2e_self_monitoring_tests::test_upgrade_preserves_refresh_history": {
       "allocation": "full_only",
