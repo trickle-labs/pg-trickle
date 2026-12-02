@@ -77,7 +77,7 @@ See [docs/SQL_REFERENCE.md](SQL_REFERENCE.md) for full signatures and examples.
 | `pgtrickle.explain_refresh_mode()` | `pgtrickle` | `SetOf row` | Example: ```sql SELECT * FROM pgtrickle.explain_refresh_mode('public.orders_summary'); ```. |
 | `pgtrickle.explain_st()` | `pgtrickle` | `` | PERF-3: When `with_analyze` is true, the defining query is EXPLAINed with ANALYZE to show actual row counts, timings, and buffer usage. |
 | `pgtrickle.explain_stream_table()` | `pgtrickle` | `text` | v0.39.0 extends the output to include: - Explicit DIFF/FULL fallback reason from the stream table catalog - Whether `force_full_refresh` GUC is overriding the mode - The effective refresh mode from the last completed refresh cycle - Whether the backpressure or CDC-pause state is active. |
-| `pgtrickle.export_definition()` | `pgtrickle` | `text` | Returns a `DROP STREAM TABLE IF EXISTS` + `CREATE STREAM TABLE . |
+| `pgtrickle.export_definition()` | `pgtrickle` | `text` | Returns an executable PostgreSQL SQL script that drops the stream table if it exists, recreates it via `pgtrickle.create_stream_table(...)`, and applies any post-creation `pgtrickle.alter_stream_table(...)` settings. |
 | `pgtrickle.finish_ann_maintenance()` | `pgtrickle` | `` | Record the outcome reported by the session that claimed an intent. |
 | `pgtrickle.freshness()` | `pgtrickle` | `SetOf row` | v0.90.0: Return bounded exact freshness summaries for interval-targeted stream tables. |
 | `pgtrickle.fuse_status()` | `pgtrickle` | `SetOf row` | Returns one row per stream table with fuse configuration and state. |
