@@ -788,6 +788,10 @@ class PathSelectionTests(unittest.TestCase):
         self.assertIn("filters: .github/ci-paths.yml", pgv)
         self.assertIn("python3 scripts/check_ci_results.py --workflow pgvector", pgv)
         self.assertIn("ci_test_reports.py aggregate", pgv)
+        self.assertIn("--nextest-junit target/nextest/ci/junit.xml", pgv)
+        for step_id in ("run-bounded", "run-drift"):
+            step = pgv.split(f"id: {step_id}\n", 1)[1].split("\n      - name:", 1)[0]
+            self.assertIn("./scripts/run_e2e_tests.sh --profile ci --retries 0", step)
 
         s1 = (ci_pr_suite.ROOT / ".github/workflows/s1-qualification.yml").read_text(encoding="utf-8")
         self.assertIn("benchmarks/s1/check_result.py", s1)
