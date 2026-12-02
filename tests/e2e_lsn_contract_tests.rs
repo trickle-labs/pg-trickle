@@ -188,6 +188,12 @@ async fn manual_late_commit_preserves_exact_results(warm_transaction: bool) {
         !writer_a_visible,
         "no image from open writer A may be applied"
     );
+    let first_rows: Vec<(i32, String)> =
+        sqlx::query_as("SELECT id, value FROM lsn_late_commit_stream ORDER BY id")
+            .fetch_all(&mut *refresher)
+            .await
+            .expect("read the fenced result while writer A remains open");
+    assert_eq!(first_rows, vec![(1, "baseline".into())]);
     let frontier_before_commit: String = sqlx::query_scalar(
         "SELECT frontier->'sources'->($1::text)->>'lsn' \
          FROM pgtrickle.pgt_stream_tables WHERE pgt_name = $2",
@@ -245,11 +251,16 @@ async fn manual_late_commit_preserves_exact_results(warm_transaction: bool) {
     .fetch_all(&db.pool)
     .await
     .expect("read actual refresh modes");
+    // The warm-up and the open-writer fence both have empty safe CDC windows.
+    // The final refresh must actually consume changed data, without a fallback.
+    let mut expected_modes: Vec<(String, String, bool)> =
+        vec![("NO_DATA".into(), "MANUAL".into(), false); if warm_transaction { 2 } else { 1 }];
+    expected_modes.push(("DIFFERENTIAL".into(), "MANUAL".into(), false));
     assert_eq!(
-        modes,
-        vec![("DIFFERENTIAL".into(), "MANUAL".into(), false); if warm_transaction { 3 } else { 2 }],
+        modes, expected_modes,
         "neither scheduler nor FULL refresh may repair the result"
     );
+    assert_empty_history_windows(&db, history_before, if warm_transaction { 2 } else { 1 }).await;
 }
 
 #[tokio::test]
@@ -400,9 +411,27 @@ async fn test_lsn_manual_refresh_rolled_back_writer_unblocks_later_commit() {
     .expect("read refresh modes");
     assert_eq!(
         modes,
-        vec![("DIFFERENTIAL".into(), "MANUAL".into(), false); 2],
+        vec![
+            ("NO_DATA".into(), "MANUAL".into(), false),
+            ("DIFFERENTIAL".into(), "MANUAL".into(), false),
+        ],
         "rollback recovery must remain differential without fallback"
     );
+    assert_empty_history_windows(&db, history_before, 1).await;
+}
+
+async fn assert_empty_history_windows(db: &E2eDb, history_before: i64, expected: i64) {
+    let empty: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint FROM pgtrickle.pgt_refresh_history \
+         WHERE refresh_id > $1 AND action = 'NO_DATA' AND status = 'COMPLETED' \
+           AND initiated_by = 'MANUAL' AND NOT was_full_fallback \
+           AND delta_row_count = 0 AND rows_inserted = 0 AND rows_deleted = 0",
+    )
+    .bind(history_before)
+    .fetch_one(&db.pool)
+    .await
+    .expect("verify empty safe CDC windows");
+    assert_eq!(empty, expected, "empty windows must perform no row changes");
 }
 
 #[tokio::test]

@@ -583,13 +583,13 @@ Maximum change-to-table ratio before DIFFERENTIAL refresh falls back to FULL ref
 When the number of pending change buffer rows exceeds this fraction of the source table's estimated row count, the refresh engine switches from DIFFERENTIAL (which uses JSONB parsing and window functions) to FULL refresh. At high change rates FULL refresh is cheaper because it avoids the per-row JSONB overhead.
 
 **Special Values:**
-- **`0.0`**: Disable adaptive fallback — always use DIFFERENTIAL.
-- **`1.0`**: Always fall back to FULL (effectively forces FULL mode).
+- **`0.0`**: Disable the configured ratio fallback; predictive and safety fallbacks may still apply.
+- **`1.0`**: The ratio guard permits deltas up to the estimated source size.
 
 **Tuning Guidance:**
 - **OLTP with low change rates** (< 5%): Default `0.15` is appropriate.
 - **Batch-load workloads** (bulk inserts): Lower to `0.05`–`0.10` so large batches trigger FULL refresh sooner.
-- **Latency-sensitive** (want deterministic refresh time): Set to `0.0` to always use DIFFERENTIAL.
+- **Latency-sensitive**: Set `refresh_strategy = 'differential'` to avoid elective cost and ratio fallback. Correctness/resource fallbacks may still require FULL.
 
 ```sql
 -- Lower threshold for batch-heavy workloads
@@ -623,7 +623,7 @@ Controls the FULL vs. DIFFERENTIAL decision for all stream tables whose `refresh
 
 **Tuning Guidance:**
 - **Most workloads**: Leave at `'auto'` — the adaptive heuristic learns from refresh history.
-- **Known-low-churn workloads**: Set to `'differential'` to eliminate the per-source capped-count query overhead.
+- **Known-low-churn workloads**: Set to `'differential'` to avoid elective FULL decisions; the actual CDC window is still counted.
 - **Debugging delta issues**: Temporarily set to `'full'` to compare behavior.
 
 ```sql
@@ -651,29 +651,18 @@ Safety margin for the predictive cost model that decides FULL vs. DIFFERENTIAL.
 | Context | `SUSET` |
 | Restart Required | No |
 
-When `refresh_strategy = 'auto'`, the cost model estimates DIFFERENTIAL and FULL costs from recent refresh history. DIFFERENTIAL is chosen when:
+When `refresh_strategy = 'auto'`, elective FULL requires:
 
 ```
-estimated_diff_cost < estimated_full_cost × safety_margin
+median_comparable_diff_ms > median_full_ms × max(1.0, prediction_ratio, cost_model_safety_margin)
 ```
 
-A value below 1.0 biases toward DIFFERENTIAL (which has lower lock contention and is generally preferred). A value above 1.0 biases toward FULL.
-
-The cost model also classifies each stream table's query complexity (scan, filter, aggregate, join, or join+aggregate) and uses per-class coefficients learned from historical data.
-
-**Tuning Guidance:**
-- **`0.8`** (default): Prefer DIFFERENTIAL unless it's nearly as expensive as FULL.
-- **`0.5`**: Strongly prefer DIFFERENTIAL — only fall back when it's clearly more expensive.
-- **`1.0`**: Neutral — pick whichever is estimated to be cheaper.
-- **`1.2`**: Slightly prefer FULL — useful when FULL is very fast and DIFFERENTIAL lock contention is a concern.
-
-```sql
--- Strongly prefer DIFFERENTIAL
-SET pg_trickle.cost_model_safety_margin = 0.5;
-
--- Neutral (pick the estimated cheapest)
-SET pg_trickle.cost_model_safety_margin = 1.0;
-```
+The model uses committed, size-comparable input evidence for the same defining
+query and contract generation. It does not multiply measured durations by
+query-complexity factors. Higher margins favor nonblocking DIFFERENTIAL.
+`prediction_min_samples = 0` disables the cost-based fallback; other configured
+ratio and resource guards remain. The independent scheduler regression
+forecaster is retired.
 
 ---
 
@@ -2322,34 +2311,16 @@ SET pg_trickle.max_fixpoint_iterations = 50;
 
 ### pg_trickle.self_monitoring_auto_apply
 
-Controls whether the self-monitoring analytics stream tables can automatically
-adjust stream table configuration.
-
-| Value | Behaviour |
-|-------|-----------|
-| `off` (default) | Advisory only — no automatic changes. Dog-feeding stream tables produce analytics that operators and dashboards can read, but nothing is applied automatically. |
-| `threshold_only` | After each 10-minute auto-apply cycle, reads `df_threshold_advice`. If a recommendation has HIGH confidence and the recommended threshold differs from the current threshold by more than 5%, applies `ALTER STREAM TABLE ... SET auto_threshold = <recommended>`. Changes are logged with `initiated_by = 'SELF_MONITOR'`. |
-| `full` | Same as `threshold_only`, plus applies scheduling hints from `df_scheduling_interference` (future enhancement). |
-
-**Default:** `off`
+Legacy self-monitoring mode. The `off` value (default) disables periodic
+monitoring notifications; `threshold_only` and `full` retain anomaly
+notifications for compatibility. None of these modes automatically changes
+refresh thresholds. Aggregated historical durations are observational only,
+not comparable cost evidence for a refresh decision. Previously materialized
+advice cannot overwrite configured thresholds.
 
 ```sql
--- Enable threshold auto-apply.
-SET pg_trickle.self_monitoring_auto_apply = 'threshold_only';
-
--- Check current setting.
-SHOW pg_trickle.self_monitoring_auto_apply;
+SET pg_trickle.self_monitoring_auto_apply = 'off';
 ```
-
-**Prerequisites:** Dog-feeding stream tables must be created first via
-`SELECT pgtrickle.setup_self_monitoring()`. If the stream tables do not exist,
-the auto-apply worker is a no-op.
-
-**Rate limiting:** At most one threshold change per stream table per 10 minutes.
-
-**Audit trail:** All auto-apply changes are recorded in `pgt_refresh_history`
-with `initiated_by = 'SELF_MONITOR'` and a SKIP action describing the old and new
-threshold values.
 
 ---
 
@@ -3130,7 +3101,7 @@ pg_trickle.prediction_min_samples = 5           # minimum samples before model a
 pg_trickle.log_delta_sql = false                # log delta SQL at DEBUG1 (diagnostic only)
 pg_trickle.delta_work_mem = 0                   # work_mem MB for delta execution (0 = inherit)
 pg_trickle.delta_enable_nestloop = true         # allow nested-loop joins in delta SQL
-pg_trickle.analyze_before_delta = true          # ANALYZE staged CDC, ordinary buffers and graph deltas
+pg_trickle.analyze_before_delta = true          # ANALYZE staged CDC, ordinary buffers and materialized deltas
 pg_trickle.max_change_buffer_alert_rows = 0     # change buffer overflow alert threshold (0 = off)
 pg_trickle.diff_output_format = 'split'         # 'split' (DI-2 pairs) | 'merged' (compat)
 

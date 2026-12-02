@@ -385,6 +385,9 @@ async fn exercise_live_rag_concurrent_write(active_maintenance: bool, cancel: bo
         } else {
             None
         };
+        let history_before: i64 = db
+            .query_scalar("SELECT COALESCE(max(refresh_id), 0) FROM pgtrickle.pgt_refresh_history")
+            .await;
         db.execute("UPDATE live_rag.access SET visible=false WHERE document_id=1")
             .await;
 
@@ -511,7 +514,15 @@ async fn exercise_live_rag_concurrent_write(active_maintenance: bool, cancel: bo
         }
 
         if table == "differential" && !cancel && !restart {
-            let incremental: bool = db.query_scalar("SELECT h.action = 'DIFFERENTIAL' AND h.status = 'COMPLETED' AND NOT h.was_full_fallback FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_schema='live_rag' AND s.pgt_name='differential' ORDER BY h.refresh_id DESC LIMIT 1").await;
+            let incremental: bool = sqlx::query_scalar(
+                "SELECT h.refresh_id > $1 AND h.action = 'DIFFERENTIAL' AND h.status = 'COMPLETED' AND NOT h.was_full_fallback \
+                 FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+                 WHERE s.pgt_schema='live_rag' AND s.pgt_name='differential' ORDER BY h.refresh_id DESC LIMIT 1",
+            )
+            .bind(history_before)
+            .fetch_one(&db.pool)
+            .await
+            .expect("read completed maintenance history");
             assert!(incremental, "maintenance must remain differential");
         }
 
@@ -537,6 +548,22 @@ async fn exercise_live_rag_concurrent_write(active_maintenance: bool, cancel: bo
         db.execute("SELECT live_rag.sync_application(ARRAY[1,2,3]::bigint[])")
             .await;
         db.execute("SELECT live_rag.recompute_full()").await;
+        // A successful differential maintenance may already include both
+        // committed writes. Only that case can have an empty retry, and
+        // only if the exact oracle proves convergence before the retry.
+        let already_reconciled = table == "differential"
+            && !cancel
+            && !restart
+            && e2e::oracle::compare_st_to_query(
+                &db,
+                "live_rag.differential",
+                "SELECT * FROM live_rag.truth",
+            )
+            .await
+            .is_ok();
+        let retry_before: i64 = db
+            .query_scalar("SELECT COALESCE(max(refresh_id), 0) FROM pgtrickle.pgt_refresh_history")
+            .await;
         db.try_execute_with_config(
             &[
                 "SET pg_trickle.refresh_strategy = 'differential'",
@@ -546,7 +573,23 @@ async fn exercise_live_rag_concurrent_write(active_maintenance: bool, cancel: bo
         )
         .await
         .expect("retry differential maintenance");
-        let retried: bool = db.query_scalar("SELECT h.action = 'DIFFERENTIAL' AND h.status = 'COMPLETED' AND NOT h.was_full_fallback FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_schema='live_rag' AND s.pgt_name='differential' ORDER BY h.refresh_id DESC LIMIT 1").await;
+        let retried: bool = sqlx::query_scalar(
+            "SELECT h.refresh_id > $1 AND h.status = 'COMPLETED' AND NOT h.was_full_fallback \
+                AND h.initiated_by = 'MANUAL' \
+                AND (h.action = 'DIFFERENTIAL' OR ($2 AND h.action = 'NO_DATA' \
+                    AND h.delta_row_count = 0 AND h.rows_inserted = 0 AND h.rows_deleted = 0)) \
+                AND NOT EXISTS (SELECT 1 FROM pgtrickle.pgt_refresh_history f \
+                    WHERE f.pgt_id = s.pgt_id AND f.refresh_id > $3 \
+                    AND (f.was_full_fallback OR f.action IN ('FULL', 'REINITIALIZE'))) \
+             FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+             WHERE s.pgt_schema='live_rag' AND s.pgt_name='differential' ORDER BY h.refresh_id DESC LIMIT 1",
+        )
+        .bind(retry_before)
+        .bind(already_reconciled)
+        .bind(history_before)
+        .fetch_one(&db.pool)
+        .await
+        .expect("read reconciliation history");
         assert!(retried, "reconciliation must remain differential");
         if cancel || restart {
             eprintln!(
