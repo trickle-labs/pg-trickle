@@ -86,6 +86,9 @@ jobs:
       runtime: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.runtime == 'true' || steps.paths.outputs.harness == 'true' }}
       benchmarks: ${{ steps.paths.outputs.benchmarks }}
       shipping: ${{ steps.paths.outputs.shipping }}
+      shipping_upgrade: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.shipping == 'true' || steps.paths.outputs.shipping_upgrade_shared == 'true' || steps.paths.outputs.shipping_upgrade_direct == 'true' }}
+      published_upgrade: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.published_upgrade_shared == 'true' || steps.paths.outputs.published_upgrade_direct == 'true' }}
+      windows_compile: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.windows_compile_shared == 'true' || steps.paths.outputs.windows_compile_direct == 'true' }}
       monitoring: ${{ steps.paths.outputs.monitoring }}
       getting_started: ${{ steps.paths.outputs.getting_started }}
       failure_recovery_changed: ${{ steps.paths.outputs.failure_recovery_changed }}
@@ -451,7 +454,10 @@ jobs:
   windows-compile-gate:
     name: Windows compile check (PR gate)
     needs: release-qualification-contract
-    if: github.event_name == 'pull_request' && !github.event.pull_request.draft && needs.release-qualification-contract.outputs.runtime == 'true'
+    if: >
+      github.event_name == 'pull_request' && !github.event.pull_request.draft &&
+      needs.release-qualification-contract.outputs.runtime == 'true' &&
+      needs.release-qualification-contract.outputs.windows_compile == 'true'
     runs-on: windows-2022
     timeout-minutes: 15
     steps:
@@ -559,6 +565,7 @@ jobs:
               --require-target dvm_nested_natural_join_tests
               --require-target dvm_outer_join_tests
               --require-target dvm_semijoin_antijoin_tests
+              --require-target dvm_set_multiset_tests
               --require-target dvm_window_scalar_subquery_tests
               --require-target row_id_v2_vectors
             )
@@ -770,7 +777,10 @@ jobs:
       # Consolidated from legacy-aggregate-upgrade to eliminate a queued runner
       # boundary for a ~25s check while keeping exact-candidate provenance.
       - name: Qualify published-source aggregate upgrade
-        if: github.event_name == 'pull_request' && !github.event.pull_request.draft
+        if: >
+          github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
+          (github.event_name == 'pull_request' && !github.event.pull_request.draft &&
+           needs.release-qualification-contract.outputs.published_upgrade == 'true')
         env:
           PGT_EXTENSION_DIR: ${{ github.workspace }}/target/release/pg_trickle-pg18
         run: |
@@ -2271,7 +2281,8 @@ jobs:
     if: >
       github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' && !github.event.pull_request.draft &&
-       (needs.release-qualification-contract.outputs.runtime == 'true' || needs.release-qualification-contract.outputs.shipping == 'true')) ||
+       (needs.release-qualification-contract.outputs.shipping == 'true' ||
+        needs.release-qualification-contract.outputs.shipping_upgrade == 'true')) ||
       (github.event_name == 'push' && needs.release-qualification-contract.outputs.shipping == 'true')
     timeout-minutes: 60
     steps:

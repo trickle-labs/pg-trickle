@@ -687,3 +687,65 @@ async fn test_diff_inner_join_three_table_chain_category_delete_fires_part2() {
         )]
     );
 }
+
+#[tokio::test]
+async fn test_diff_inner_join_matches_multiset_oracle_and_rejects_part2_mutant() {
+    let db = setup_join_db().await;
+    let sql = make_ctx()
+        .differentiate(&build_inner_join_tree())
+        .expect("inner-join differentiation should succeed");
+
+    reset_join_fixture(&db).await;
+    // Before state: order 1 (prod_id=10) + order 2 (prod_id=20); product 10 exists, product 20 absent.
+    // After state: order 3 (prod_id=20) inserted AND product 20 inserted.
+    db.execute(
+        "CREATE TABLE public.join_before AS
+         SELECT 1 AS o__id, 10 AS o__prod_id, 100 AS o__amount, 10 AS p__id, 'Widget'::text AS p__name",
+    )
+    .await;
+    db.execute("INSERT INTO public.orders VALUES (1, 10, 100), (2, 20, 500), (3, 20, 300)")
+        .await;
+    db.execute("INSERT INTO public.products VALUES (10, 'Widget'), (20, 'Gadget')")
+        .await;
+    db.execute(
+        "INSERT INTO pgtrickle_changes.changes_1 (lsn, action, __pgt_row_id, id, prod_id, amount)
+         VALUES ('0/1', 'I', pgtrickle.test_int_to_row_id(3), 3, 20, 300)",
+    )
+    .await;
+    db.execute(
+        "INSERT INTO pgtrickle_changes.changes_2 (lsn, action, __pgt_row_id, id, name)
+         VALUES ('0/2', 'I', pgtrickle.test_int_to_row_id(20), 20, 'Gadget')",
+    )
+    .await;
+
+    let expected_after = "SELECT o.id AS o__id, o.prod_id AS o__prod_id, o.amount AS o__amount,
+                                 p.id AS p__id, p.name AS p__name
+                          FROM public.orders o
+                          JOIN public.products p ON o.prod_id = p.id";
+    let cols = &["o__id", "o__prod_id", "o__amount", "p__id", "p__name"];
+
+    db.assert_signed_delta_matches_after_query(
+        &sql,
+        "SELECT * FROM public.join_before",
+        expected_after,
+        cols,
+        "inner join simultaneous left+right inserts",
+    )
+    .await;
+
+    // Negative control: omitting the NOT EXISTS anti-join pre-image filter in Part 2
+    // causes Part 2 to join L₁ (including newly inserted order 3) with ΔR, double-counting it.
+    let no_l0_mutant = sql.replace(
+        "WHERE NOT EXISTS (SELECT 1 FROM __pgt_cte_scan_o_",
+        "WHERE true OR NOT EXISTS (SELECT 1 FROM __pgt_cte_scan_o_",
+    );
+    assert_ne!(no_l0_mutant, sql, "join L0 mutant must reach SQL");
+    db.assert_mutant_rejected_by_signed_delta_oracle(
+        &no_l0_mutant,
+        "SELECT * FROM public.join_before",
+        expected_after,
+        cols,
+        "inner-join-missing-l0-preimage",
+    )
+    .await;
+}

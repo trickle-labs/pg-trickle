@@ -1156,3 +1156,155 @@ Comparing identical PR CI jobs on `main` ([46680790530](https://github.com/trick
 | `Sensitive E2E gate (1/2)` — Total job wall | 2,238s (37.3m) | 2,212s (36.9m) | **-26s (-1.2%)** | `-342s` image savings offset by `+325s` single-container I/O contention (`Run bounded...` 1,640s→1,965s) |
 | `Sensitive E2E gate (2/2)` — E2E image build/assembly | 356s (29s+327s) | 21s | **-335s (-94.1%)** | Consumes verified `light-e2e-package` via `--from-package` |
 | `Sensitive E2E gate (2/2)` — Total job wall | 1,993s (33.2m) | 1,999s (33.3m) | **+6s (+0.3%)** | `-335s` image savings offset by `+351s` single-container I/O contention (`Run bounded...` 1,551s→1,902s) |
+
+---
+
+## Risk-Based PR Correctness vs. Production & Release Qualification (`#1525`)
+
+This section documents the repository-wide workflow inventory, defect-to-gate
+mapping, conservative trigger policies, scheduled/release fallbacks, historical
+defect replays, and branch-protection findings implemented for issue `#1525`.
+
+### 1. Complete Workflow Inventory & Guarantee Mapping (All 31 Workflows)
+
+| Workflow | Triggers | Guarantee / Defect Protected | Production / Build / Test Paths | PR Trigger Policy (`#1525`) & Owner |
+|---|---|---|---|---|
+| [ci.yml](.github/workflows/ci.yml) (`release-qualification-contract`) | `pull_request` (w/ `paths-ignore` for `openwiki/**`, `**/AGENTS.md`), `push`, `schedule` (`0 3 * * *`), `workflow_dispatch` | Static security/privilege/SQL-builder/API/version/upgrade-script/monitoring contracts + pinned Verus LSN, receipt, aggregate-lifecycle, CDC-elision, join-plan, and identity-frame proofs | All PRs except `paths-ignore`; proof steps unconditional per `check_lsn_verification.py` | Unconditional on triggered PRs; proof-before-package unchanged |
+| [ci.yml](.github/workflows/ci.yml) (`unit-tests`, `integration-tests`) | Same as above | Pure Rust unit suite + `pr_pure` DVM harness + Testcontainers catalog/extension/monitoring/resilience/DVM component suites + `check_join_sql_control.py` + `row_id_v2_vectors` | `.github/ci-paths.yml` `runtime \|\| harness` (fail-closed `**` minus explicit exclusions) | Runs on **all** runtime/harness PRs (including drafts) |
+| [ci.yml](.github/workflows/ci.yml) (`light-e2e-package`, `light-e2e-tests` 1–3, `release-evidence-runtime`, `lsn-candidate-runtime`, `e2e-sensitive-gate` 1–2) | Same as above | Installed-extension light (91 targets), bounded full (100 targets), proof-bound LSN/receipt/lifecycle/CDC-elision/join/identity controls, and 2-pass failure-recovery repetition (`failure_recovery_changed`) | `runtime \|\| harness` + `!draft`; recovery repetition via `failure_recovery_changed` | Retained on **all** ready runtime PRs; 10-pass recovery runs daily at `03:00 UTC` |
+| [ci.yml](.github/workflows/ci.yml) (`unsafe-boundary-asan`, `intersect-semantic-mutants`) | Same as above | AddressSanitizer probe of `unsafe` FFI/memory/SPI boundaries; packaged `INTERSECT` semantic mutant rejection | `unsafe_boundary_changed` / `intersect_mutants` in `.github/ci-paths.yml` + `!draft` | Unchanged conservative selection on ready PRs |
+| [ci.yml](.github/workflows/ci.yml) (`windows-compile-gate`, `unit-tests-windows`, `unit-tests-macos`) | Ready PR (`windows-compile-gate`); `schedule`/`workflow_dispatch` (`unit-tests-*`) | Windows MSVC `pg_sys` bindgen width/type compatibility (e.g. `#1444` `src/hooks.rs`) & cross-OS lib check | `windows_compile_shared \|\| windows_compile_direct`: `src/**` (`!src/bin/**`), `verification/**`, `Cargo.*`, `build.rs`, `.cargo/**`, `sql/archive/**`, `scripts/gen_test_schema.py`, CI/policy | Skips test-only, non-archive SQL, docs, and benchmark PRs; `unit-tests-windows` (blocking) runs daily `03:00 UTC` |
+| [ci.yml](.github/workflows/ci.yml) (`shipping-image-upgrade`) | Ready PR, `push` (`shipping`), `schedule` (`0 3 * * *`), `workflow_dispatch` | `Dockerfile.ghcr` multi-stage build, `docker/pg_trickle-defaults.conf` GUCs, initdb bootstrap, `0.107.0 -> 0.108.2` upgrade | `shipping \|\| shipping_upgrade_shared \|\| shipping_upgrade_direct`: `Dockerfile.ghcr`, `.dockerignore`, `docker/`, `Cargo.*`, `pg_trickle.control`, `verification/**`, `sql/**`, `src/{lib.rs,config,api,catalog.rs,hooks.rs,shmem.rs,version.rs,cdc,scheduler,refresh,dvm/{mod,diff,parser,planner,row_id*,schema,snapshot}}`, CI/policy | Skips pure test, CI-script, docs, and isolated DVM-operator PRs; runs unconditionally daily `03:00 UTC` + `push` (`shipping`) |
+| [ci.yml](.github/workflows/ci.yml) (`release-evidence-runtime` step `Qualify published-source aggregate upgrade`) | Ready PR, `schedule` (`0 3 * * *`), `workflow_dispatch` | Live upgrade from published `v0.108.3` package (`SUM/AVG` state repair `#1420`, pgvector `0.8.7` index/sub, retention, WAL slot retirement `#1513`, v106 output delta cursors) | `published_upgrade_shared \|\| published_upgrade_direct`: `src/**` (`!src/bin/**`), `sql/**`, `Cargo.*`, `pg_trickle.control`, `build.rs`, `verification/**`, `scripts/{qualify_live_package_upgrade.sh,release_install_attestation.py,candidate_provenance.py,gen_test_schema.py,pg_stub.c}`, CI/policy | Skips pure test/CI-script PRs; fixed so nightly `03:00 UTC` and `workflow_dispatch` always run it |
+| [ci.yml](.github/workflows/ci.yml) (`e2e-smoke`, `e2e-tests`, `upgrade-e2e-*`, `production-recovery-qualification`, `pgbench-v087`, `bench-regression`, `benchmarks`, `dag-bench-*`, `dbt-*`, `cnpg-smoke-test`) | `push` (`e2e-smoke`, `benchmarks` on `benchmarks/runtime`, `dbt-getting-started`), `schedule` (`0 3 * * *`), `workflow_dispatch` | Full 161+ E2E sequential/parallel matrix, TPC-H correctness, `0.40.0+` upgrade pairs, 10-pass recovery, pgbench, Criterion regression, dbt 1.9/1.10, CNPG kind cluster | Full repo checkout on `push`/`schedule`/`workflow_dispatch` | Nightly/push/manual tiers; `ci-allocation-comparison.yml` is `workflow_call`-only for controlled replays |
+| [pgvector-conformance.yml](.github/workflows/pgvector-conformance.yml) | `pull_request` (`opened`, `synchronize`, `reopened`, `ready_for_review`, `converted_to_draft`), `schedule` (`0 4 * * *`), `workflow_dispatch` | Compatibility across pinned upstream `pgvector` `0.8.1` & `0.8.7` (centroid numerics, ANN worker/supervisor, HNSW/halfvec/sparsevec, subscriptions, hybrid/RAG, ignored 384-D drift) | `pgvector_shared \|\| pgvector_direct` in `.github/ci-paths.yml`: **all** `src/**` (`!src/bin/**`), `sql/**`, `pg_trickle.control`, `Cargo.*`, `build.rs`, `.cargo/**`, `verification/**`, `.dockerignore`, `benchmarks/pgvector/**` (`!results/**`), `tests/e2e_pgvector*.rs`, `tests/{e2e,common,fixtures/pgvector*,Dockerfile.e2e*,build_e2e*.sh}`, `scripts/{run_e2e_tests.sh,gen_test_schema.py,pg_stub.c,ann_*,check_ann_*,generate_pgvector_evidence_matrix.py,check_vector_aggregate_benchmark.py,ci_test_reports.py,check_ci_results.py}`, CI/policy | Skips drafts, docs-only, S1-only, dbt, monitoring, and non-pgvector test/script PRs; fast `select` + fail-closed `pgvector compatibility verdict`; nightly `04:00 UTC` covers both versions unconditionally |
+| [s1-qualification.yml](.github/workflows/s1-qualification.yml) | `pull_request` (`opened`, `synchronize`, `reopened`, `ready_for_review`, `converted_to_draft`), `workflow_dispatch`, `workflow_call` | R53 joint-stack admission rate (temporary `#1486` `>=35/min` PR floor, `>=40/min` release floor, `60/min` target), 300/300 admissions, 1,200/300 vectors, zero future receipts, due latency, storage/memory, MDM grants/JIT | `benchmarks/s1/**`, `src/**`, `sql/**`, `verification/**`, `benches/**`, `scripts/gen_test_schema.py`, `Cargo.*`, `build.rs`, `pg_trickle.control`, `.cargo/**`, `s1-qualification.yml`, `!**/*.md` | **Current code/SQL trigger, workload, thresholds, and cadence retained without alteration** (`!**/*.md` added to avoid ARM64 runs on markdown-only edits); ready PRs only (`!draft`) |
+| [live-rag-fixture.yml](.github/workflows/live-rag-fixture.yml) | `pull_request` (`opened`, `synchronize`, `reopened`, `ready_for_review`, `converted_to_draft`), `workflow_dispatch` | Live 384-D & 1536-D RAG revision convergence and stale-result exclusion (`pgvector 0.8.7`) | `benchmarks/pgvector/**`, `tests/e2e_pgvector_revision_tests.rs`, `tests/fixtures/pgvector_revision_pipeline.sql`, workflow | Added `!draft` guard and `ready_for_review`/`converted_to_draft` events |
+| [lint.yml](.github/workflows/lint.yml) | `push`, `pull_request` | `cargo fmt`, `cargo clippy -D warnings`, `check_sql_builder.sh`, `check_fuzz_targets.py` | Rust/test/archive-SQL/build inputs (`!tests/release/**`, `!**/*.md`) | Fast PR & draft check |
+| [fuzz-smoke.yml](.github/workflows/fuzz-smoke.yml) | Ready PR, `schedule` (`0 8 * * *`), `workflow_dispatch` | Corpus replay (`fuzz/`) on `src/**/*.rs` changes | `fuzz/**`, `src/**/*.rs`, workflow (`!**/AGENTS.md`) | Ready PRs + daily `08:00 UTC` |
+| [docs-drift.yml](.github/workflows/docs-drift.yml), [dependency-policy.yml](.github/workflows/dependency-policy.yml), [security.yml](.github/workflows/security.yml), [semgrep.yml](.github/workflows/semgrep.yml), [unsafe-inventory.yml](.github/workflows/unsafe-inventory.yml), [secret-scan.yml](.github/workflows/secret-scan.yml) | `push`, `pull_request`, weekly `schedule`, `workflow_dispatch` | Doc/catalog sync, `cargo-deny`, `cargo-audit`, Semgrep SAST, `.unsafe-baseline`, Gitleaks | Subsystem-scoped `paths:` (except `secret-scan.yml` uses `paths-ignore`) | Retained unchanged |
+| [pg-react-1198-joint-audit.yml](.github/workflows/pg-react-1198-joint-audit.yml) | `pull_request` (PR `#1199` only) | Pinned `pg-react`/`pg-mdm` joint audit for `#1198` | Runtime/SQL/conformance paths, gated by `pull_request.number == 1199` | Retained unchanged |
+| [stability-tests.yml](.github/workflows/stability-tests.yml) | `pull_request` (`tests/e2e_soak_tests.rs`), `schedule` (`0 16 * * *`), `workflow_dispatch` | 10-min soak, MDB isolation, Citus chaos, soak correctness regressions | `tests/e2e_soak_tests.rs` on PR; all stability suites daily `16:00 UTC` | Retained unchanged |
+| [dvm-tiers.yml](.github/workflows/dvm-tiers.yml), [fuzz-nightly.yml](.github/workflows/fuzz-nightly.yml), [tpch-nightly.yml](.github/workflows/tpch-nightly.yml), [sqlancer.yml](.github/workflows/sqlancer.yml), [tpch-explain-artifacts.yml](.github/workflows/tpch-explain-artifacts.yml), [e2e-benchmarks.yml](.github/workflows/e2e-benchmarks.yml), [coverage.yml](.github/workflows/coverage.yml), [benchmarks.yml](.github/workflows/benchmarks.yml) | `schedule` / `workflow_dispatch` (`benchmarks.yml` + `push`) | Deep DVM metamorphic/strategy/Nexmark/TPC-H-DAG, extended fuzzing, TPC-H SF-1/SF-10, SQLancer, benchmarks, Codecov | Full repo | Scheduled/manual deep tiers |
+| [release.yml](.github/workflows/release.yml), [ghcr.yml](.github/workflows/ghcr.yml), [pgxn.yml](.github/workflows/pgxn.yml), [docker-hub.yml](.github/workflows/docker-hub.yml), [builder-image.yml](.github/workflows/builder-image.yml), [build.yml](.github/workflows/build.yml), [codeql.yml](.github/workflows/codeql.yml), [docs.yml](.github/workflows/docs.yml) | Tag `v*`, `workflow_run` (`Release`), `schedule`, `push` (`docs.yml`), `workflow_dispatch` | Release qualification (`s1-release` 40/min, `qualification-heavy`, `qualification-unsafe-asan`, `qualification` incl. `pgvector-0.8.1`, `pgvector-0.8.7`, `pgvector-catalog-upgrade`, `wal-retirement-upgrade`), GHCR/Docker Hub/PGXN publishing, CodeQL, docs | Tag/release/push/weekly triggers | Release & publication contracts untouched |
+
+### 2. Policy Decisions, S1 Retention Rationale & Owner Governance
+
+1. **`pgvector compatibility` (`pgvector-conformance.yml`)**:
+   - **Why shared runtime paths stay included**: Git history shows pgvector/centroid defects arise from shared `src/refresh/` (`#1512`, `#1514`), `src/cdc/`, `src/scheduler/`, `src/dvm/`, and `sql/` changes as well as `src/api/ann_maintenance.rs` and `src/dvm/centroid_numerics.rs`. `pgvector_shared` therefore uses `**` minus provably disjoint exclusions (retaining all `src/**` except `src/bin/**`, plus `sql/**`, `Cargo.*`, `build.rs`, `verification/**`, `.dockerignore`, and any unknown path), ORed with `pgvector_direct` (`benchmarks/pgvector/**` minus `results/**`, `tests/e2e_pgvector*.rs`, shared E2E harness, `scripts/ann_*`, CI/policy).
+   - **Why both versions (`0.8.1` & `0.8.7`) remain on selected ready PRs**: `e2e-sensitive-gate` only runs against Debian's `postgresql-18-pgvector` and excludes the ignored 384-D drift check. `pgvector-conformance.yml` now skips drafts and non-pgvector PRs via `select`, reports immutable SHA-bound JUnit summaries via `ci_test_reports.py`, enforces fail-closed `pgvector compatibility verdict` (`check_ci_results.py --workflow pgvector`), and adds a daily `04:00 UTC` scheduled run.
+2. **`S1 exact-image qualification` (`s1-qualification.yml`)**:
+   - **Why `src/**` / `sql/**` triggers are retained**: `benchmarks/s1/Dockerfile` compiles `Cargo.toml`, `Cargo.lock`, `build.rs`, `pg_trickle.control`, `src/**`, `verification/**`, `benches/**`, `sql/**`, `.cargo/config.toml`, and `scripts/gen_test_schema.py` into `pg_trickle.so` and exercises the joint stack end to end. Active `#1486` throughput regressions (`#1504` at `38.16/min`, `#1509` at `31.08/min`) span DVM, refresh, CDC, scheduler, and catalog code. Per issue `#1525`, S1's acceptance policy (`35/min` temporary merge floor, `40/min` release floor, `60/min` target), workload, candidate/control identity, and cadence cannot be altered without explicit owner approval. Only `!**/*.md` was added to `paths:` so markdown-only edits (such as `benchmarks/s1/README.md`) do not trigger a ~47-minute ARM64 run.
+3. **`Shipping image upgrade`, `Published-source upgrade`, and `Windows compile gate`**:
+   - Narrowed via `.github/ci-paths.yml` (`shipping_upgrade_*`, `published_upgrade_*`, `windows_compile_*`) using `**` minus provably disjoint exclusions so unknown paths fail closed.
+   - `Qualify published-source aggregate upgrade` in `release-evidence-runtime` also fixed an existing gap where `if: github.event_name == 'pull_request' && !github.event.pull_request.draft` omitted `schedule` and `workflow_dispatch`; nightly `03:00 UTC` runs now exercise `qualify_live_package_upgrade.sh 0.108.3 "$candidate"` unconditionally alongside `upgrade-e2e-tests` (`0.40.0+`).
+4. **Scheduled / Release Owners & Failure / Stale-Evidence Handling**:
+   - **Owners**: Core maintainers (`@grove`, `@BaardBouvet` per `.github/CODEOWNERS`) own daily/weekly scheduled triage (`ci.yml` `03:00 UTC`, `pgvector-conformance.yml` `04:00 UTC`, `dvm-tiers.yml`, `stability-tests.yml`, `tpch-nightly.yml`, `fuzz-nightly.yml`, `sqlancer.yml`); the author of the introducing commit owns the fix and must add a permanent pre-merge regression before merging the repair.
+   - **SHA/Artifact Binding**: `release_evidence.py` and `run_release_suite.py` reject missing/stale commits, mismatched payload SHA-256 digests, and historical runs; `ci_test_reports.py` binds nightly and PR JUnit/JSON summaries to exact `(GITHUB_SHA, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT)`; `candidate_provenance.py` and `check_lsn_candidate_binding.py` bind candidate ELF/SQL payloads to `candidate_commit` and Verus proofs.
+
+### 3. Adversarial Selection Tests & Historical Defect Replays
+
+`scripts/test_ci_pr_suite.py` (`PathSelectionTests`, `VerdictTests`, `PgvectorVerdictTests`)
+evaluates `.github/ci-paths.yml` and `s1-qualification.yml` using `some-with-excludes`
+semantics across:
+- Docs-only (`README.md`, `docs/`, `plans/`, `benchmarks/s1/README.md`, `benchmarks/pgvector/results/`, `openwiki/`, `AGENTS.md`), mixed docs + runtime, renames (`src/hooks.rs` → `docs/hooks.md`), deletions, unknown top-level paths (`unknown_new_component/handler.rs`), test-only (`tests/e2e_topk_tests.rs`), `src/bin/pg_trickle_dump.rs`, shipping-only (`Dockerfile.ghcr`), and harness/policy edits (`.github/ci-paths.yml`, `ci.yml`, `pgvector-conformance.yml`, `check_ci_results.py`, `ci_test_reports.py`).
+- Historical defect replays: `#1512` (centroid delta fraction), `#1513` (fuse backlog + `0.108.3` upgrade), `#1514` (source endpoints), `#1444` (Windows `src/hooks.rs` flag types), `#1541` (TopK ranking), and `#1528` (S1 policy).
+- Verdict negative controls: missing/invalid selection flags, failed/cancelled/missing jobs, and unexpected skips fail closed for both `PR correctness` and `pgvector compatibility verdict`.
+
+### 4. Repository Merge Requirements & Branch-Protection Findings
+
+Direct read-only GitHub REST API inspection on 2026-12-02 confirmed:
+- `GET /repos/trickle-labs/pg-trickle/rulesets/13289237` (`Protect main`, `enforcement: active`) enforces `deletion`, `non_fast_forward`, `pull_request` (`required_approving_review_count: 0`, `require_extra_approval_for_unattributed_changes: true`), and `required_linear_history`, with **zero `required_status_checks` rules**.
+- `GET /repos/trickle-labs/pg-trickle/branches/main/protection` returned `404 Branch not protected` (no classic branch protection).
+
+**Proposed required-check configuration (requires explicit owner authorization; no settings modified here)**:
+1. Require **`PR correctness`** (`ci.yml`) and **`pgvector compatibility verdict`** (`pgvector-conformance.yml`) as status checks in ruleset `13289237`. Both emit stable terminal verdicts on drafts, docs-only PRs, and ready runtime PRs.
+2. **Remaining blocker for `PR correctness` on wiki-only PRs**: `ci.yml` defines `pull_request.paths-ignore` for `openwiki/**`, `**/AGENTS.md`, `.openwikiignore`, `.agents/skills/openwiki/**`, `.codex/config.toml`, and `docs/agents/openwiki.md`. If `PR correctness` is required unconditionally, OpenWiki-only PRs will not trigger `ci.yml` and will remain pending until maintainers either remove `paths-ignore` (relying on `runtime=false` fast skip in `ci.yml`) or configure an explicit bypass/ruleset scope. Workflows using `pull_request.paths:` (`Lint`, `S1 exact-image qualification`, `Live RAG fixture`) likewise only run on matching paths and cannot be made unconditional required checks without a `select` + verdict pattern.
+
+### 5. Baseline Measurements & Impact (Post-`#1524`/`#1527` `main` Sample)
+
+Collected with `gh api` + `scripts/ci_run_metrics.py` across 6 recent completed PR heads (`n=6`, 2026-11-26 to 2026-12-02, under shared GitHub-hosted queue contention; post-merge hosted runs on this PR will supply the matched after-measurement):
+
+| PR Head | Category | PR Wall | Total Runner-Min | `pgvector compatibility` (Exec / Wall) | `S1` Exec | `Shipping` (Wait / Exec) | `Windows` (Wait / Exec) | `#1525` Expected Impact |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| [#1518](https://github.com/trickle-labs/pg-trickle/pull/1518) (`e8349822`) | Docs-only | 33.10m | 25.45m | 22.33m / 33.10m | — | — | — | Skips `pgvector` `installed-extension` (`-22.3m` runner-min; eliminates `33.1m` PR-wall blocker) |
+| [#1528](https://github.com/trickle-labs/pg-trickle/pull/1528) (`5490bbf6`) | S1 policy-only | 54.43m | 70.43m | 20.20m / 17.67m | 46.83m | — | — | Skips `pgvector` `installed-extension` (`-20.2m` runner-min); retains `S1` |
+| [#1530](https://github.com/trickle-labs/pg-trickle/pull/1530) (`5d9d0845`) | CI / test harness | 169.55m | 185.45m | 20.83m / 40.93m | — | 39.52m / 8.58m | 35.90m / 2.63m | Policy files still select fail-closed gates; pure test-only PRs skip `pgvector`, `shipping`, `windows`, `0.108.3` upgrade (`~32m` exec + queue saved) |
+| [#1529](https://github.com/trickle-labs/pg-trickle/pull/1529) (`eaeb4f43`) | CI / reporting | 56.32m | 257.08m | 21.80m / 22.58m | — | — | — | Same as above; `pgvector` skipped on pure test/script PRs |
+| [#1541](https://github.com/trickle-labs/pg-trickle/pull/1541) (`99c65b01`) | DVM + refresh + TopK | 97.40m | 277.50m | 28.77m / 22.08m | 47.83m | 8.83m / 6.83m | 5.83m / 5.18m | Retains `S1`, `pgvector_shared`, `windows`, `published_upgrade`; pure `src/dvm/operators/**` edits skip `shipping-image-upgrade` |
+| [#1540](https://github.com/trickle-labs/pg-trickle/pull/1540) (`4e2601cd`) | Refresh + CDC + scheduler | 81.90m | 282.53m | 24.52m / 16.55m | 47.37m | 2.87m / 6.78m | 0.77m / 3.65m | Retains all sensitive runtime, `S1`, `pgvector_shared`, `shipping_upgrade`, `published_upgrade`, `windows_compile` gates |
+
+**Shared SLO residual bottlenecks**:
+- **Docs-only `<= 3 min`**: Removing unconditional `pgvector compatibility` eliminates the `22.3m` / `33.1m` companion blocker on docs-only PRs; residual wall time depends on `release-qualification-contract` Verus proof (~`3.5m` exec) plus GitHub-hosted `ubuntu-latest` queue wait (`5.95m–30.55m` observed previously).
+- **Sensitive PRs `<= 45 min` p90**: S1 ARM64 qualification (`~47m` exec alone) remains on all `src/**`/`sql/**` PRs under the active `#1486` policy and cannot meet `<= 45m` without owner-approved S1 cadence changes or faster ARM64 capacity; core correctness coverage is retained intact.
+
+---
+
+## Issue #1526: Case-Level Test Pyramid Rebalance & Coverage Map
+
+### Evidence Baseline (`CI run 46832270169`, `60a8cb53`)
+
+Audit of all 191 Rust integration test files under `tests/*.rs` (2,563 test functions total, excluding external `#[path]` kernel modules and shared pure submodules) combined with per-case nextest timings from CI run `46832270169` established:
+
+- **`light-e2e` (`light-e2e-tests`)**: 1,700 executed items totaling `1,580.2s` summed case time across 3 shards.
+- **`full-e2e` (`e2e-sensitive-gate`)**: 1,690 executed items totaling `10,812.1s` summed case time across 2 shards.
+- **Redundant binary-level overlap**: 44 E2E binaries ran under both `light-e2e` and `full-e2e` (`752` shared `(binary, test)` identities: `596` top-level `#[tokio::test]` cases + `156` duplicated submodule checks).
+- **Redundant submodule execution**: `e2e::oracle::tests::*` (3 tests) and `dvm_fuzz::*` (9 tests) were re-executed across E2E targets (`702` redundant submodule runs per PR) even though `pr_pure` (`e2e_dvm_fuzz_tests`, 19 tests) runs all of them in-process on every PR.
+
+### Single Source of Truth (`.github/ci-suites.json`)
+
+`.github/ci-suites.json` is the machine-checked single source of truth mapping all `2,563` cases across `191` `tests/*.rs` files in `case_allocations`, plus:
+
+| Allocation Tier | Cases | Description | Local / CI Entrypoint |
+|---|---:|---|---|
+| `pure` | 2 (+17 submodule) | Pure Rust DVM/oracle/shrink harness (`pr_pure`) | `python3 scripts/ci_pr_suite.py --pure` |
+| `dvm_component` | 83 (+12 kernel unit) | Execution-backed DVM delta component suite (`dvm_components`) | `just test-dvm` (`./scripts/run_dvm_integration_tests.sh pg18`) |
+| `integration` | 170 | PG catalog, trigger, CDC, vector, trace integration (`integration_targets`) | `just test-integration` / `./scripts/run_integration_tests.sh` |
+| `light_only` | 1,151 | Packaged extension (`--features light-e2e`) on stock PG 18.6 | `just test-light-e2e` (`./scripts/run_light_e2e_tests.sh`) |
+| `dual` | 231 | Verified on BOTH stock packaged PG and preloaded/logical-WAL/worker container | `light-e2e-tests` + `python3 scripts/ci_pr_suite.py --shard 1\|2` |
+| `full_only` | 730 | Requires preloaded `shared_preload_libraries`, bgworker scheduler, shmem, restart, or logical WAL | `python3 scripts/ci_pr_suite.py --shard 1\|2` |
+| `scheduled_only` | 172 | `#[ignore]`, benchmarks, soak, TPC-H, Nexmark, Citus, or `scheduled_cases` | `e2e-nightly` / scheduled workflows (`--run-ignored all`) |
+| `asan_only` | 24 | Gated by `#[cfg(feature = "e2e-unsafe-test-hooks")]` | `unsafe-boundary-asan` |
+
+Each `case_allocations` entry records `allocation`, `features`, `harness`, `risk_surface`, `assertion`, `isolation`, `dual_reason` (required whenever `allocation == "dual"`), `cfg_note`, `observed_light_s`, and `observed_full_s`.
+
+### Rebalance Decisions & Observed Duration Impact
+
+1. **Moved 8 purely manual/static E2E binaries (`150` cases, `1,321.8s` baseline full time -> `light_only`)**:
+   - `e2e_refresh_tests` (`38` cases, `323.0s`), `e2e_mixed_pg_objects_tests` (`33`, `279.1s`), `e2e_view_tests` (`19`, `182.8s`), `e2e_diamond_tests` (`16`, `132.3s`), `e2e_coverage_error_tests` (`12`, `114.9s`), `e2e_guc_variation_tests` (`13`, `108.5s`), `e2e_dag_error_tests` (`7`, `103.0s`), `e2e_getting_started_tests` (`12`, `78.2s`).
+   - Any inline `#[cfg(not(feature = "light-e2e"))]` blocks in these files are strictly `pause_scheduler(...)` guards preventing background-worker interference when run in nightly `e2e-tests` (`PGT_PARALLEL_MODE=off` sequential sweep still executes `e2e_refresh_tests` nightly).
+2. **Case-level allowlist (`pr_full_case_allowlist`) for 9 mixed binaries (`215` cases moved to `light_only`, saving `1,676.4s` baseline full time; `51` full-sensitive cases kept)**:
+   - `e2e_partition_tests`: `25` kept (`174.4s`; all concurrency/dedicated/WAL/`IMMEDIATE`/restart/`v0_109_0_release_gate` retention cases; `78` static partition DDL/DML cases `light_only` / `695.9s` saved).
+   - `e2e_ivm_tests`: `9` kept (`66.7s`; `concurrent_inserts_immediate`, `scheduled_full_refresh_preserves_immediate_descendants`, cascading/rollback/mode transitions; `30` `light_only` / `262.4s` saved).
+   - `e2e_multi_cycle_tests`: `1` kept (`test_cache_invalidation_refreshes_without_prepared_statements`, `5.0s`; `19` `light_only` / `184.6s` saved).
+   - `e2e_phase4_ergonomics_tests`: `1` kept (`test_erg_t4_no_wal_warning_when_wal_level_logical`, `5.5s`; `27` `light_only` / `238.5s` saved).
+   - `e2e_set_operation_tests`: `1` kept (`test_intersect_differential_presence_transitions_and_private_counts`, `3.7s`; `18` `light_only` / `148.2s` saved).
+   - `e2e_watermark_gating_tests`: `7` kept (`38.9s`; `advance_watermark` + WAL LSN + all 5 scheduler gating tests; `24` `light_only` / `78.0s` saved).
+   - `e2e_ownership_tests`: `2` kept (`11.8s`; scheduled non-superuser & grant tests; `13` `light_only` / `39.6s` saved).
+   - `e2e_mixed_mode_dag_tests`: `4` kept (`31.5s`; scheduler/`IMMEDIATE`/mode-alter; `3` `light_only` / `8.6s` saved).
+   - `e2e_wake_tests`: `1` kept (`test_wake_poll_only_scheduler_propagates_committed_change`, `4.2s`; `3` `light_only` / `20.5s` saved).
+3. **Retained permanent `dual` binaries (`36` binaries, `231` dual cases)**:
+   - Security (`e2e_v0878`, `v08710`, `v08711`, `v08712`), correctness corpus/oracles (`e2e_dvm_corpus`, `e2e_dvm_negative_control`, `e2e_ec01_property`, `e2e_sensitivity_baseline`, `e2e_v104_conformance`), core CDC/locks/keyless/row-id/LSN/monitoring (`e2e_cdc`, `e2e_stmt_cdc`, `e2e_concurrent`, `e2e_keyless_duplicate`, `e2e_row_id_v2`, `e2e_lsn_contract`, `e2e_monitoring`, `e2e_failure_recovery`, `e2e_snapshot_consistency`, `e2e_dag_concurrent`, `e2e_dag_operations`, `e2e_dag_topology`, `e2e_multi_cycle_dag`, `e2e_v078`, `e2e_v096`, `e2e_v098_stability`, `e2e_v100_graph`, `e2e_v107_operator_route`), plus the `51` mixed-binary cases above.
+4. **All-ignored stress target cleanup**:
+   - `e2e_buffer_growth_tests` (`4` `#[ignore]` stress cases) moved from `LIGHT_E2E_TESTS` to `scheduled_only` (already invoked via `scripts/run_v107_resource_tests.sh --ignored`).
+5. **Submodule deduplication**:
+   - Both `scripts/ci_pr_suite.py` (`build_parallel_filter`, `build_isolated_filter`) and `scripts/run_light_e2e_tests.sh` (when no custom filter is active and `--ignored` / `PGT_LIGHT_INCLUDE_SUBMODULE_TESTS=1` is not set) filter `not test(/^e2e::oracle::/) & not test(/^dvm_fuzz::/)`, eliminating `702` redundant submodule executions while `pr_pure` (`e2e_dvm_fuzz_tests`) and `just dvm-composition-unit` / `dvm_release_gate.py` remain intact.
+6. **Rebalanced full shards**:
+   - **Total PR full reduction**: `365` top-level cases removed from `pr_full` (`2,998.2s` summed duration saved, ~50.0 test-CPU-minutes) plus `702` submodule executions.
+   - **Shard 1**: `52` binaries, `453` active cases, `3,918.0s` baseline (includes `e2e_refresh_atomicity_tests`, `e2e_failure_recovery_tests`, `e2e_dvm_failpoint_tests`).
+   - **Shard 2**: `47` binaries, `508` active cases, `3,890.0s` baseline.
+
+### Execution-Backed DVM Component Expansion
+
+- Added independent signed-delta/multiset oracle & negative-control helpers (`sets_equal`, `check_signed_delta_against_after_query`, `assert_signed_delta_matches_after_query`, `assert_mutant_rejected_by_signed_delta_oracle`) in `tests/common/mod.rs`.
+- Clearly documented `SHARED_IDENTITY_HELPER_SQL` as SQL stand-ins substituting only for PG storage internals, while full extension identity/parser/trigger/recovery checks stay in `tests/dvm_*` and `tests/e2e_*`.
+- Added `tests/dvm_set_multiset_tests.rs` (4 multi-round SQL-executed multiset tests with mutant negative controls for `DISTINCT`, `UNION ALL`, `INTERSECT`, `EXCEPT`, and `EXCEPT ALL`), wired into `scripts/run_dvm_integration_tests.sh` and `.github/workflows/ci.yml` (`--require-target dvm_set_multiset_tests`), plus multiset negative-control tests in `tests/dvm_join_tests.rs` and `tests/dvm_window_scalar_subquery_tests.rs`.
+
+### Fail-Closed Validation & Failure Ownership
+
+`scripts/ci_pr_suite.py` (`targets()`), verified by `scripts/test_ci_pr_suite.py`, fails closed whenever:
+- Any new `tests/*.rs` file or new test function is added without an entry in `.github/ci-suites.json` (`case_allocations`), or any stale case remains in `case_allocations`.
+- A `#[cfg(not(feature = "light-e2e"))]` function or inline non-`pause_scheduler` `not(feature = "light-e2e")` block is allocated as `light_only` or omitted from `pr_full` / `pr_full_case_allowlist`.
+- A `#[cfg(feature = "e2e-unsafe-test-hooks")]` case deviates from `asan_only`, or an `#[ignore]` case deviates from `scheduled_only`.
+- Any `"dual"` allocation lacks a non-empty `dual_reason`, or `LIGHT_E2E_TESTS` / `DVM_TESTS` / `pr_full_case_allowlist` / `SERIAL_CASES` drifts from `case_allocations`.
+- Any E2E or DVM test fails, hangs, or is skipped in `light-e2e-tests` (`run_light_e2e_tests.sh`), `e2e-sensitive-gate` (`ci_pr_suite.py`), `integration-tests` (`run_dvm_integration_tests.sh`), or `e2e-nightly`: shard owners / PR authors investigate directly against the failing `(binary, test)` owner listed in `.github/ci-suites.json`.
