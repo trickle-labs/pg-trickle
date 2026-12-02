@@ -23,17 +23,13 @@ pub fn execute_topk_refresh(st: &StreamTableMeta) -> Result<(i64, i64), PgTrickl
         PgTrickleError::InternalError("TopK stream table missing order_by metadata".into())
     })?;
 
-    // G12-2: TopK runtime validation — re-parse the reconstructed full query
+    let topk_query = st.materialization_query();
+    // G12-2: TopK runtime validation — re-parse the submitted query
     // and verify the detected TopK pattern matches stored catalog metadata.
     // On mismatch, fall back to FULL refresh to prevent silent correctness issues.
     if let Err(reason) = crate::refresh::with_stream_owner(st, || {
-        validate_topk_metadata(
-            &st.defining_query,
-            topk_limit,
-            topk_order_by,
-            st.topk_offset,
-        )
-        .map_err(PgTrickleError::InvalidArgument)
+        validate_topk_metadata(topk_query, topk_limit, topk_order_by, st.topk_offset)
+            .map_err(PgTrickleError::InvalidArgument)
     }) {
         pgrx::warning!(
             "pg_trickle: TopK metadata inconsistency for {}.{}: {}. \
@@ -93,27 +89,12 @@ pub fn execute_topk_refresh(st: &StreamTableMeta) -> Result<(i64, i64), PgTrickl
         None
     };
 
-    // Reconstruct the full TopK query from base query + ORDER BY + LIMIT [+ OFFSET].
-    let topk_query = if let Some(offset) = st.topk_offset {
-        format!(
-            "{} ORDER BY {} LIMIT {} OFFSET {}",
-            st.defining_query, topk_order_by, topk_limit, offset
-        )
-    } else {
-        format!(
-            "{} ORDER BY {} LIMIT {}",
-            st.defining_query, topk_order_by, topk_limit
-        )
-    };
-
-    // Compute row_id using the same hash formula as normal refresh.
-    let row_id_expr = crate::refresh::with_stream_owner(st, || {
-        Ok(crate::dvm::row_id_expr_for_query(&st.defining_query))
+    let source_sql = crate::refresh::with_stream_owner(st, || {
+        Ok(crate::dvm::direct_full_refresh_insert_body(
+            &st.defining_query,
+            topk_query,
+        ))
     })?;
-
-    // Build the source subquery with row IDs.
-    // Use alias `sub` to match what row_id_expr_for_query() generates.
-    let source_sql = format!("SELECT {row_id_expr} AS __pgt_row_id, sub.* FROM ({topk_query}) sub");
 
     // Get column names from the storage table (excluding __pgt_row_id).
     let columns = crate::refresh::with_stream_owner(st, || {

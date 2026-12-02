@@ -197,7 +197,7 @@ pub(crate) fn execute_full_refresh_target(
         let effective_query = if st.refresh_mode == crate::dag::RefreshMode::Differential
             && crate::dvm::query_needs_pgt_count(query)
         {
-            let mut eq = crate::api::inject_pgt_count(query);
+            let mut eq = crate::api::inject_pgt_count(st.materialization_query());
             // Also inject AVG auxiliary columns (SUM/COUNT of arg) for algebraic
             // AVG maintenance.
             let (avg_aux, nonnull_aux) = crate::dvm::query_aggregate_aux_columns(query)?;
@@ -217,7 +217,7 @@ pub(crate) fn execute_full_refresh_target(
             }
             eq
         } else {
-            query.clone()
+            st.materialization_query().to_owned()
         };
 
         // ST-ST-3: Snapshot pre-state for diff capture when this ST has

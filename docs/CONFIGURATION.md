@@ -2443,21 +2443,21 @@ transaction commits (or rolls back).
 
 | Value | Behaviour |
 |-------|-----------|
-| `'xmin'` | (Default) Probes assigned transaction IDs and prepared transactions after sampling the WAL candidate; caps the frontier to exclude rows from uncommitted writers. Snapshot-only readers do not hold it back. |
-| `'none'` | Compatibility setting: no additional margin. The mandatory writer-visibility probe remains active; this setting cannot bypass it. |
-| `'lsn:<N>'` | Additional cap of N bytes behind the candidate, without bypassing the mandatory writer-visibility probe. Debugging use only. |
+| `'xmin'` | Applies the mandatory source-specific writer proof once per tick (default). |
+| `'none'` | Applies the same mandatory proof with no additional margin. |
+| `'lsn:<N>'` | Also caps the proven frontier at N bytes below the sampled WAL insertion position. |
 
 ### pg_trickle.frontier_holdback_warn_seconds
 
-Emit a WARNING when a holdback-causing transaction has been blocking frontier
-advancement for longer than this many seconds. The warning fires at most once
+Emit a WARNING when a relevant writer reaches this transaction age in seconds.
+Prepared writers use time since preparation when available. The warning fires at most once
 per minute to avoid log spam. Useful for identifying forgotten long-running
 transactions.
 
 | Property | Value |
 |---|---|
 | Type | `integer` |
-| Default | `300` (5 minutes) |
+| Default | `60` (1 minute) |
 | Range | 0 (disabled) – 3600 |
 | Context | `SUSET` (superuser) |
 | Restart required | No |

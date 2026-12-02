@@ -39,9 +39,8 @@ async fn test_identity_scalar_frames_preserve_installed_v2_v3_bytes() {
 
 #[tokio::test]
 async fn test_identity_colliding_probes_preserve_merge_and_join_complete_ids() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.alter_system_set_and_wait("pg_trickle.enabled", "false", "off")
-        .await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     // Install the seam before creating expression indexes so their contents agree.
     db.execute("CREATE OR REPLACE FUNCTION pgtrickle.row_probe_v1(input bytea) RETURNS bytea LANGUAGE SQL IMMUTABLE STRICT PARALLEL SAFE AS 'SELECT decode(''00'',''hex'')'").await;
     db.execute("CREATE TABLE collision_l(id integer PRIMARY KEY,k integer,v integer)")

@@ -1018,29 +1018,6 @@ fn apply_topk_micro_refresh(st: &crate::catalog::StreamTableMeta) -> Result<(), 
         st.pgt_name.replace('"', "\"\""),
     );
 
-    let topk_limit = st.topk_limit.ok_or_else(|| {
-        PgTrickleError::InternalError("TopK micro-refresh called on non-TopK stream table".into())
-    })?;
-    let topk_order = st.topk_order_by.as_deref().ok_or_else(|| {
-        PgTrickleError::InternalError("TopK stream table missing order_by metadata".into())
-    })?;
-
-    // Build the full TopK query from the stored defining query + metadata.
-    let topk_query = if let Some(offset) = st.topk_offset {
-        format!(
-            "{} ORDER BY {} LIMIT {} OFFSET {}",
-            st.defining_query, topk_order, topk_limit, offset
-        )
-    } else {
-        format!(
-            "{} ORDER BY {} LIMIT {}",
-            st.defining_query, topk_order, topk_limit
-        )
-    };
-
-    let row_id_expr = crate::refresh::with_stream_owner(st, || {
-        Ok(crate::dvm::row_id_expr_for_query(&st.defining_query))
-    })?;
     let columns = crate::refresh::with_stream_owner(st, || {
         crate::dvm::get_defining_query_columns(&st.defining_query)
     })?;
@@ -1072,8 +1049,12 @@ fn apply_topk_micro_refresh(st: &crate::catalog::StreamTableMeta) -> Result<(), 
 
     // Materialize the new top-K into a temp table.
     let new_topk_basename = format!("__pgt_ivm_topk_{}", st.pgt_id);
-    let topk_select =
-        format!("SELECT {row_id_expr} AS __pgt_row_id, sub.* FROM ({topk_query}) sub");
+    let topk_select = crate::refresh::with_stream_owner(st, || {
+        Ok(crate::dvm::direct_full_refresh_insert_body(
+            &st.defining_query,
+            st.materialization_query(),
+        ))
+    })?;
     // topk_select is definition-derived: parse/analyze it under the owner's
     // identity and stored search_path, not this privileged caller's.
     let new_topk = crate::refresh::with_stream_owner(st, || {

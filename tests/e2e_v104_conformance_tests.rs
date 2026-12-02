@@ -76,6 +76,43 @@ async fn test_refresh_source_commit_timestamp_tracks_base_and_stream_dependencie
 }
 
 #[tokio::test]
+async fn test_graph_endpoint_locks_registered_buffers_partitions_and_upstream_storage() {
+    let db = E2eDb::new().await.with_extension().await;
+    sqlx::raw_sql("CREATE TABLE graph_events(id int PRIMARY KEY) PARTITION BY RANGE (id);
+        CREATE TABLE graph_events_leaf PARTITION OF graph_events DEFAULT;
+        INSERT INTO graph_events VALUES (1);
+        SELECT pgtrickle.create_stream_table(name => 'graph_events_up',
+            query => 'SELECT id FROM graph_events', schedule => '1h', refresh_mode => 'DIFFERENTIAL',
+            initialize => false, orchestration_mode => 'EXTERNAL');
+        SELECT pgtrickle.create_stream_table(name => 'graph_events_down',
+            query => 'SELECT id FROM graph_events_up', schedule => '1h', refresh_mode => 'DIFFERENTIAL',
+            initialize => false, orchestration_mode => 'EXTERNAL')")
+        .execute(&db.pool).await.expect("create external graph");
+    let root = "public.graph_events_down";
+    let digest = reference_clients::graph_digest(&db.pool, root).await;
+    reference_clients::refresh_graph(&db.pool, root, &digest).await;
+    db.execute("INSERT INTO graph_events VALUES (2)").await;
+    let mut tx = db.pool.begin().await.unwrap();
+    reference_clients::refresh_graph_without_full(&mut *tx, root, &digest).await;
+    let (expected, protected): (i64, i64) = sqlx::query_as(
+        "WITH expected(oid) AS (
+            VALUES ('graph_events'::regclass), ('graph_events_leaf'::regclass), ('graph_events_up'::regclass)
+            UNION ALL SELECT to_regclass(format('pgtrickle_changes.%I', buffer_key))
+            FROM pgtrickle.pgt_change_buffers
+            WHERE (source_kind = 'BASE' AND source_id = 'graph_events'::regclass::oid::bigint)
+               OR (source_kind = 'STREAM_TABLE' AND source_id = (
+                   SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'graph_events_up')))
+         SELECT count(*), count(*) FILTER (WHERE EXISTS (
+             SELECT FROM pg_locks WHERE relation = expected.oid AND granted
+             AND pid = pg_backend_pid() AND mode = 'ShareLock')) FROM expected")
+        .fetch_one(&mut *tx).await.unwrap();
+    assert_eq!((expected, protected), (5, 5));
+    tx.commit().await.unwrap();
+    db.assert_st_matches_query(root, "SELECT id FROM graph_events")
+        .await;
+}
+
+#[tokio::test]
 async fn test_graph_refresh_rechecks_volatility_without_output_schema_ddl() {
     let db = E2eDb::new().await.with_extension().await;
     sqlx::raw_sql("CREATE TABLE admission_source(id int PRIMARY KEY, label varchar(12), amount numeric(9,2));

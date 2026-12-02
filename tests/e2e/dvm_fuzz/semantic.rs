@@ -17,9 +17,7 @@ fn case(id: &str, query: &str, columns: &[&str], rows: &str, changes: &[(&str, u
         schema: SchemaSpec {
             name: schema.clone(),
             setup_sql: vec![
-                "ALTER SYSTEM SET pg_trickle.enabled = false".to_string(),
-                "ALTER SYSTEM SET pg_trickle.cdc_mode = 'trigger'".to_string(),
-                "SELECT pg_reload_conf()".to_string(),
+                "DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET pg_trickle.enabled = off', current_database()); EXECUTE format('ALTER DATABASE %I SET pg_trickle.cdc_mode = ''trigger''', current_database()); END $$".to_string(),
                 qualify(
                     "CREATE TABLE $s.input (id INT PRIMARY KEY DEFERRABLE INITIALLY DEFERRED, k INT, v NUMERIC, w INT)",
                 ),
@@ -239,8 +237,9 @@ pub fn cases_for_bags(max_size: usize) -> Vec<Scenario> {
             ],
         );
         // Keep this consumer-order case separate from the deferred-key cases.
-        consumers.schema.setup_sql[3] =
-            consumers.schema.setup_sql[3].replace(" DEFERRABLE INITIALLY DEFERRED", "");
+        for sql in &mut consumers.schema.setup_sql {
+            *sql = sql.replace(" DEFERRABLE INITIALLY DEFERRED", "");
+        }
         let create = format!(
             "SELECT pgtrickle.create_stream_table('sem_{id}.all_columns', 'SELECT id,k,v,w FROM sem_{id}.input', '24h', 'DIFFERENTIAL')"
         );

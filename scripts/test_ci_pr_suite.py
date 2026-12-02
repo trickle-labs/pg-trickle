@@ -236,9 +236,12 @@ class AllocationTests(unittest.TestCase):
         for wf_name in ("pgvector-conformance.yml", "live-rag-fixture.yml", "security.yml"):
             wf_text = (ci_pr_suite.ROOT / ".github/workflows" / wf_name).read_text()
             self.assertIn("cancel-in-progress: true", wf_text)
-        for name in ("e2e-sensitive-gate", "unsafe-boundary-asan"):
+        for name, expected_needs in (
+            ("e2e-sensitive-gate", "needs: [light-e2e-package, release-qualification-contract]"),
+            ("unsafe-boundary-asan", "needs: release-qualification-contract"),
+        ):
             gate = workflow.split(f"  {name}:\n")[1].split("    runs-on:")[0]
-            self.assertIn("needs: release-qualification-contract", gate)
+            self.assertIn(expected_needs, gate)
             self.assertIn("!github.event.pull_request.draft", gate)
             self.assertIn("needs.release-qualification-contract.outputs.runtime == 'true'", gate)
         smoke = workflow.split("  e2e-smoke:\n")[1].split("    timeout-minutes:")[0]
@@ -291,7 +294,7 @@ class AllocationTests(unittest.TestCase):
                 run.return_value.returncode = status
                 self.assertEqual(ci_pr_suite.main(), status)
                 command = run.call_args.args[0]
-                self.assertEqual(command[:3], ["./scripts/run_e2e_tests.sh", "--profile", "ci"])
+                self.assertEqual(command[:4], ["./scripts/run_e2e_tests.sh", "--shared-container", "--profile", "ci"])
                 self.assertNotIn("e2e_*", command)
                 self.assertEqual(command[command.index("--retries") + 1], "0")
 

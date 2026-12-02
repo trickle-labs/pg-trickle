@@ -1,8 +1,12 @@
 //! Shared test helpers for integration tests using Testcontainers.
 #![allow(dead_code)]
 
-use sqlx::PgPool;
-use testcontainers::{ContainerAsync, ImageExt, runners::AsyncRunner};
+use sqlx::{PgPool, postgres::PgPoolOptions};
+use std::sync::{
+    Mutex, OnceLock,
+    atomic::{AtomicUsize, Ordering},
+};
+use testcontainers::{ContainerAsync, GenericImage, ImageExt, core::WaitFor, runners::AsyncRunner};
 use testcontainers_modules::postgres::Postgres;
 
 /// SQL to create the pgtrickle catalog schema and tables.
@@ -14,40 +18,7 @@ pub const CATALOG_DDL: &str = include!(concat!(
     "/tests/generated/schema.rs"
 ));
 
-/// A test database backed by a Testcontainers PostgreSQL 18.6 instance.
-///
-/// The container is automatically cleaned up when `TestDb` is dropped.
-pub struct TestDb {
-    pub pool: PgPool,
-    _container: ContainerAsync<Postgres>,
-}
-
-#[allow(dead_code)]
-impl TestDb {
-    /// Start a fresh PostgreSQL 18.6 container and connect to it.
-    pub async fn new() -> Self {
-        let container = Postgres::default()
-            .with_tag("18.6-alpine")
-            .start()
-            .await
-            .expect("Failed to start PostgreSQL 18.6 container");
-
-        let port = container
-            .get_host_port_ipv4(5432)
-            .await
-            .expect("Failed to get mapped port");
-
-        let connection_string = format!("postgres://postgres:postgres@127.0.0.1:{}/postgres", port);
-
-        let pool = PgPool::connect(&connection_string)
-            .await
-            .expect("Failed to connect to test database");
-
-        // Standalone DVM tests execute generated SQL without loading the
-        // extension shared library. Keep the test identity contract typed so
-        // those fixtures exercise BYTEA transport and exact probe matching.
-        sqlx::raw_sql(
-            r#"
+const SHARED_IDENTITY_HELPER_SQL: &str = r#"
 CREATE SCHEMA IF NOT EXISTS pgtrickle;
 CREATE OR REPLACE FUNCTION pgtrickle.encode_row_id_v2(domain TEXT, value ANYELEMENT)
 RETURNS BYTEA
@@ -79,31 +50,458 @@ DO $$ BEGIN
         WITH FUNCTION pgtrickle.test_bigint_to_row_id(BIGINT) AS IMPLICIT;
 EXCEPTION WHEN duplicate_object THEN NULL;
 END $$;
-"#,
+"#;
+
+static SHARED_INT_DB_COUNTER: AtomicUsize = AtomicUsize::new(1);
+static SHARED_INT_CONTAINER: tokio::sync::OnceCell<SharedIntContainer> =
+    tokio::sync::OnceCell::const_new();
+static SHARED_INT_CLEANUP_ID: OnceLock<String> = OnceLock::new();
+
+struct SharedIntContainer {
+    admin_connection_string: String,
+    port: u16,
+    base_template_db: String,
+    catalog_template_db: tokio::sync::OnceCell<String>,
+    external: bool,
+    _container: Option<Mutex<ContainerAsync<Postgres>>>,
+}
+
+enum IntegrationLease {
+    Shared {
+        _shared: &'static SharedIntContainer,
+    },
+    Dedicated {
+        _container: Box<ContainerAsync<Postgres>>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TestIsolation {
+    SharedDatabase,
+    DedicatedInstance,
+}
+
+fn int_connection_string(port: u16, db_name: &str) -> String {
+    format!("postgres://postgres:postgres@127.0.0.1:{port}/{db_name}")
+}
+
+fn next_shared_int_db_name(prefix: &str) -> String {
+    let seq = SHARED_INT_DB_COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("{prefix}_{}_{}", std::process::id(), seq)
+}
+
+pub fn is_cluster_global_sql(sql: &str) -> bool {
+    let normalized = sql
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_uppercase();
+    normalized.starts_with("ALTER SYSTEM ")
+        || normalized == "ALTER SYSTEM"
+        || normalized.contains("; ALTER SYSTEM ")
+        || normalized.contains(";ALTER SYSTEM ")
+}
+
+async fn ensure_base_template(admin_cs: &str, port: u16) -> String {
+    if let Ok(name) = std::env::var("PGT_INTEGRATION_TEMPLATE_BASE")
+        && !name.is_empty()
+    {
+        return name;
+    }
+
+    let lock_pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(admin_cs)
+        .await
+        .unwrap_or_else(|e| panic!("Failed to connect for integration base template lock: {e}"));
+    let mut lock_conn = lock_pool
+        .acquire()
+        .await
+        .expect("Failed to acquire integration base template lock");
+    sqlx::query("SELECT pg_advisory_lock($1::bigint)")
+        .bind(7_102_020_i64)
+        .execute(&mut *lock_conn)
+        .await
+        .expect("Failed to acquire pg_advisory_lock for base template");
+
+    let template_name = "pgt_int_template_base".to_string();
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname = $1)")
+            .bind(&template_name)
+            .fetch_one(&mut *lock_conn)
+            .await
+            .expect("Failed to probe base template database");
+    if !exists {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "CREATE DATABASE \"{template_name}\""
+        )))
+        .execute(&mut *lock_conn)
+        .await
+        .unwrap_or_else(|e| {
+            panic!("Failed to create integration base template {template_name}: {e}")
+        });
+        let tpl_pool = PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&int_connection_string(port, &template_name))
+            .await
+            .unwrap_or_else(|e| panic!("Failed to connect to {template_name}: {e}"));
+        sqlx::raw_sql(SHARED_IDENTITY_HELPER_SQL)
+            .execute(&tpl_pool)
+            .await
+            .expect("Failed to initialize integration base template helpers");
+        tpl_pool.close().await;
+    }
+
+    let _ = sqlx::query("SELECT pg_advisory_unlock($1::bigint)")
+        .bind(7_102_020_i64)
+        .execute(&mut *lock_conn)
+        .await;
+    drop(lock_conn);
+    lock_pool.close().await;
+    template_name
+}
+
+async fn ensure_catalog_template(shared: &SharedIntContainer) -> String {
+    shared
+        .catalog_template_db
+        .get_or_init(|| async {
+            if let Ok(name) = std::env::var("PGT_INTEGRATION_TEMPLATE_CATALOG")
+                && !name.is_empty()
+            {
+                return name;
+            }
+            let lock_pool = PgPoolOptions::new()
+                .max_connections(1)
+                .connect(&shared.admin_connection_string)
+                .await
+                .unwrap_or_else(|e| panic!("Failed to connect for catalog template lock: {e}"));
+            let mut lock_conn = lock_pool
+                .acquire()
+                .await
+                .expect("Failed to acquire catalog template lock");
+            sqlx::query("SELECT pg_advisory_lock($1::bigint)")
+                .bind(7_102_021_i64)
+                .execute(&mut *lock_conn)
+                .await
+                .expect("Failed to acquire pg_advisory_lock for catalog template");
+
+            let template_name = "pgt_int_template_catalog".to_string();
+            let exists: bool =
+                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname = $1)")
+                    .bind(&template_name)
+                    .fetch_one(&mut *lock_conn)
+                    .await
+                    .expect("Failed to probe catalog template database");
+            if !exists {
+                let _ = sqlx::query(
+                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
+                     WHERE datname = $1 AND pid <> pg_backend_pid()",
+                )
+                .bind(&shared.base_template_db)
+                .execute(&mut *lock_conn)
+                .await;
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "CREATE DATABASE \"{template_name}\" TEMPLATE \"{}\"",
+                    shared.base_template_db
+                )))
+                .execute(&mut *lock_conn)
+                .await
+                .unwrap_or_else(|e| {
+                    panic!("Failed to clone catalog template {template_name}: {e}")
+                });
+                let tpl_pool = PgPoolOptions::new()
+                    .max_connections(1)
+                    .connect(&int_connection_string(shared.port, &template_name))
+                    .await
+                    .unwrap_or_else(|e| panic!("Failed to connect to {template_name}: {e}"));
+                sqlx::raw_sql(CATALOG_DDL)
+                    .execute(&tpl_pool)
+                    .await
+                    .expect("Failed to initialize integration catalog template");
+                tpl_pool.close().await;
+            }
+
+            let _ = sqlx::query("SELECT pg_advisory_unlock($1::bigint)")
+                .bind(7_102_021_i64)
+                .execute(&mut *lock_conn)
+                .await;
+            drop(lock_conn);
+            lock_pool.close().await;
+            template_name
+        })
+        .await
+        .clone()
+}
+
+async fn clone_database_from_template(admin_cs: &str, db_name: &str, template: &str) {
+    let lock_pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(admin_cs)
+        .await
+        .unwrap_or_else(|e| panic!("Failed to connect for clone lock {db_name}: {e}"));
+    let mut clone_lock = lock_pool
+        .acquire()
+        .await
+        .unwrap_or_else(|e| panic!("Failed to acquire clone lock {db_name}: {e}"));
+    sqlx::query("SELECT pg_advisory_lock($1::bigint)")
+        .bind(7_102_022_i64)
+        .execute(&mut *clone_lock)
+        .await
+        .unwrap_or_else(|e| panic!("Failed to acquire clone advisory lock {db_name}: {e}"));
+
+    for attempt in 0u64..6 {
+        if attempt > 0 {
+            let _ = sqlx::query(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
+                 WHERE datname = $1 AND pid <> pg_backend_pid()",
+            )
+            .bind(template)
+            .execute(&mut *clone_lock)
+            .await;
+            tokio::time::sleep(std::time::Duration::from_millis(50 * attempt)).await;
+        }
+        if sqlx::query(sqlx::AssertSqlSafe(format!(
+            "CREATE DATABASE \"{db_name}\" TEMPLATE \"{template}\""
+        )))
+        .execute(&mut *clone_lock)
+        .await
+        .is_ok()
+        {
+            let _ = sqlx::query("SELECT pg_advisory_unlock($1::bigint)")
+                .bind(7_102_022_i64)
+                .execute(&mut *clone_lock)
+                .await;
+            drop(clone_lock);
+            lock_pool.close().await;
+            return;
+        }
+    }
+    let _ = sqlx::query("SELECT pg_advisory_unlock($1::bigint)")
+        .bind(7_102_022_i64)
+        .execute(&mut *clone_lock)
+        .await;
+    panic!("Failed to create integration database {db_name} from template {template}");
+}
+
+async fn drop_int_database_if_exists(admin_cs: &str, db_name: &str) {
+    let Ok(pool) = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(admin_cs)
+        .await
+    else {
+        return;
+    };
+    for attempt in 0u64..4 {
+        let _ = sqlx::query(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
+             WHERE datname = $1 AND pid <> pg_backend_pid()",
         )
+        .bind(db_name)
+        .execute(&pool)
+        .await;
+        if sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE IF EXISTS \"{db_name}\""
+        )))
         .execute(&pool)
         .await
-        .expect("Failed to create standalone test identity helpers");
+        .is_ok()
+        {
+            break;
+        }
+        if attempt < 3 {
+            tokio::time::sleep(std::time::Duration::from_millis(50 * (attempt + 1))).await;
+        }
+    }
+    pool.close().await;
+}
 
+async fn shared_int_container() -> &'static SharedIntContainer {
+    SHARED_INT_CONTAINER
+        .get_or_init(|| async {
+            if let Ok(port_str) = std::env::var("PGT_INTEGRATION_PORT") {
+                let port: u16 = port_str
+                    .parse()
+                    .expect("PGT_INTEGRATION_PORT must be a valid port");
+                let admin_connection_string = int_connection_string(port, "postgres");
+                let base_template_db = ensure_base_template(&admin_connection_string, port).await;
+                return SharedIntContainer {
+                    admin_connection_string,
+                    port,
+                    base_template_db,
+                    catalog_template_db: tokio::sync::OnceCell::const_new(),
+                    external: true,
+                    _container: None,
+                };
+            }
+
+            let container = Postgres::default()
+                .with_tag("18.6-alpine")
+                .start()
+                .await
+                .expect("Failed to start PostgreSQL 18.6 container");
+            {
+                let _ = SHARED_INT_CLEANUP_ID.set(container.id().to_string());
+                unsafe extern "C" fn rm_shared_int_container_at_exit() {
+                    if let Some(id) = SHARED_INT_CLEANUP_ID.get() {
+                        let _ = std::process::Command::new("docker")
+                            .args(["rm", "-fv", id])
+                            .stdout(std::process::Stdio::null())
+                            .stderr(std::process::Stdio::null())
+                            .status();
+                    }
+                }
+                unsafe extern "C" {
+                    fn atexit(func: unsafe extern "C" fn()) -> i32;
+                }
+                // SAFETY: `rm_shared_int_container_at_exit` only reads `SHARED_INT_CLEANUP_ID`
+                // and invokes async-signal-safe process teardown via Command.
+                unsafe {
+                    atexit(rm_shared_int_container_at_exit);
+                }
+            }
+            let port = container
+                .get_host_port_ipv4(5432)
+                .await
+                .expect("Failed to get mapped port");
+            let admin_connection_string = int_connection_string(port, "postgres");
+            let base_template_db = ensure_base_template(&admin_connection_string, port).await;
+            SharedIntContainer {
+                admin_connection_string,
+                port,
+                base_template_db,
+                catalog_template_db: tokio::sync::OnceCell::const_new(),
+                external: false,
+                _container: Some(Mutex::new(container)),
+            }
+        })
+        .await
+}
+
+/// A test database backed by a Testcontainers PostgreSQL 18.6 instance.
+///
+/// Each test receives its own clean database inside the shared integration
+/// instance (or a dedicated container via [`TestDb::new_dedicated`]).
+/// The database or container is automatically cleaned up when `TestDb` is dropped.
+pub struct TestDb {
+    pub pool: PgPool,
+    admin_connection_string: Option<String>,
+    db_name: Option<String>,
+    isolation: TestIsolation,
+    _container: IntegrationLease,
+}
+
+impl Drop for TestDb {
+    fn drop(&mut self) {
+        if self.isolation != TestIsolation::SharedDatabase {
+            return;
+        }
+        let (Some(admin_cs), Some(db_name)) =
+            (self.admin_connection_string.clone(), self.db_name.clone())
+        else {
+            return;
+        };
+        let join_cleanup = matches!(
+            self._container,
+            IntegrationLease::Shared { _shared } if _shared.external
+        );
+        let handle = std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(drop_int_database_if_exists(&admin_cs, &db_name));
+            }
+        });
+        if join_cleanup {
+            let _ = handle.join();
+        }
+    }
+}
+
+#[allow(dead_code)]
+impl TestDb {
+    /// Provision an isolated database in the shared PostgreSQL 18.6 container.
+    pub async fn new() -> Self {
+        let shared = shared_int_container().await;
+        let db_name = next_shared_int_db_name("pgt_int");
+        clone_database_from_template(
+            &shared.admin_connection_string,
+            &db_name,
+            &shared.base_template_db,
+        )
+        .await;
+        let pool = PgPool::connect(&int_connection_string(shared.port, &db_name))
+            .await
+            .expect("Failed to connect to shared test database");
         TestDb {
             pool,
-            _container: container,
+            admin_connection_string: Some(shared.admin_connection_string.clone()),
+            db_name: Some(db_name),
+            isolation: TestIsolation::SharedDatabase,
+            _container: IntegrationLease::Shared { _shared: shared },
         }
     }
 
-    /// Start a fresh container with the pg_trickle catalog schema pre-created.
-    pub async fn with_catalog() -> Self {
-        let db = Self::new().await;
-        // Use raw_sql to execute multiple DDL statements in one call
-        sqlx::raw_sql(CATALOG_DDL)
-            .execute(&db.pool)
+    /// Provision a dedicated PostgreSQL 18.6 container for tests that alter server-global state.
+    pub async fn new_dedicated() -> Self {
+        let _ = WaitFor::Nothing;
+        let _ = std::marker::PhantomData::<GenericImage>;
+        let container = Postgres::default()
+            .with_tag("18.6-alpine")
+            .start()
             .await
-            .expect("Failed to create pg_trickle catalog schema");
-        db
+            .expect("Failed to start dedicated PostgreSQL 18.6 container");
+        let port = container
+            .get_host_port_ipv4(5432)
+            .await
+            .expect("Failed to get mapped port");
+        let pool = PgPool::connect(&int_connection_string(port, "postgres"))
+            .await
+            .expect("Failed to connect to dedicated test database");
+        sqlx::raw_sql(SHARED_IDENTITY_HELPER_SQL)
+            .execute(&pool)
+            .await
+            .expect("Failed to create standalone test identity helpers");
+        TestDb {
+            pool,
+            admin_connection_string: None,
+            db_name: None,
+            isolation: TestIsolation::DedicatedInstance,
+            _container: IntegrationLease::Dedicated {
+                _container: Box::new(container),
+            },
+        }
+    }
+
+    /// Provision a clean database with the pg_trickle catalog schema pre-created.
+    pub async fn with_catalog() -> Self {
+        let shared = shared_int_container().await;
+        let catalog_tpl = ensure_catalog_template(shared).await;
+        let db_name = next_shared_int_db_name("pgt_cat");
+        clone_database_from_template(&shared.admin_connection_string, &db_name, &catalog_tpl).await;
+        let pool = PgPool::connect(&int_connection_string(shared.port, &db_name))
+            .await
+            .expect("Failed to connect to shared catalog test database");
+        TestDb {
+            pool,
+            admin_connection_string: Some(shared.admin_connection_string.clone()),
+            db_name: Some(db_name),
+            isolation: TestIsolation::SharedDatabase,
+            _container: IntegrationLease::Shared { _shared: shared },
+        }
+    }
+
+    pub fn isolation_level(&self) -> TestIsolation {
+        self.isolation
     }
 
     /// Execute a SQL statement.
     pub async fn execute(&self, sql: &str) {
+        if self.isolation == TestIsolation::SharedDatabase && is_cluster_global_sql(sql) {
+            panic!(
+                "TestDb SharedDatabase isolation violation: ALTER SYSTEM requires TestDb::new_dedicated():\n{sql}"
+            );
+        }
         sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()))
             .execute(&self.pool)
             .await
@@ -112,6 +510,11 @@ END $$;
 
     /// Execute a SQL statement, returning Ok/Err instead of panicking.
     pub async fn try_execute(&self, sql: &str) -> Result<(), sqlx::Error> {
+        if self.isolation == TestIsolation::SharedDatabase && is_cluster_global_sql(sql) {
+            panic!(
+                "TestDb SharedDatabase isolation violation: ALTER SYSTEM requires TestDb::new_dedicated():\n{sql}"
+            );
+        }
         sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()))
             .execute(&self.pool)
             .await

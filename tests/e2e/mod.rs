@@ -78,6 +78,23 @@ static SHARED_CONTAINER_CLEANUP_ID: std::sync::OnceLock<String> = std::sync::Onc
 static SHARED_POSTGRES_DB_LOCK: LazyLock<Arc<tokio::sync::Mutex<()>>> =
     LazyLock::new(|| Arc::new(tokio::sync::Mutex::new(())));
 
+/// Explicit fixture isolation contract for E2E tests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum IsolationLevel {
+    /// Fresh per-test database inside a shared PostgreSQL instance.
+    /// Disallows cluster-global mutations (`ALTER SYSTEM`), container logs/ID
+    /// inspection, and container restarts.
+    SharedDatabase,
+    /// Dedicated PostgreSQL instance for cluster-global GUCs (`ALTER SYSTEM`),
+    /// shared-state inspection (`pg_stat_activity`, `docker logs`), or worker
+    /// concurrency pressure.
+    DedicatedInstance,
+    /// Dedicated restartable PostgreSQL instance for container restarts, crash
+    /// recovery, WAL chaos/injection, or custom postmaster startup flags.
+    DedicatedRestartable,
+}
+
 #[cfg(not(feature = "light-e2e"))]
 struct SharedContainer {
     admin_connection_string: String,
@@ -88,7 +105,8 @@ struct SharedContainer {
     template_db_name: String,
     port: u16,
     container_id: String,
-    _container: Mutex<ContainerAsync<GenericImage>>,
+    external: bool,
+    _container: Option<Mutex<ContainerAsync<GenericImage>>>,
 }
 
 #[cfg(not(feature = "light-e2e"))]
@@ -99,6 +117,72 @@ enum ContainerLease {
     Dedicated {
         _container: Box<ContainerAsync<GenericImage>>,
     },
+}
+
+/// Returns true if a SQL string modifies cluster-global PostgreSQL state
+/// (currently `ALTER SYSTEM`), which is unsafe on a shared container.
+#[allow(dead_code)]
+pub fn is_cluster_global_sql(sql: &str) -> bool {
+    let normalized = sql
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_uppercase();
+    normalized.starts_with("ALTER SYSTEM ")
+        || normalized == "ALTER SYSTEM"
+        || normalized.contains("; ALTER SYSTEM ")
+        || normalized.contains(";ALTER SYSTEM ")
+}
+
+fn assert_shared_sql_allowed(isolation: IsolationLevel, sql: &str) {
+    if isolation != IsolationLevel::SharedDatabase {
+        return;
+    }
+    if is_cluster_global_sql(sql) {
+        panic!(
+            "SharedDatabase isolation violation: ALTER SYSTEM modifies cluster-global state on a shared instance; \
+             use E2eDb::new_dedicated() or E2eDb::new_dedicated_instance() instead:\n{sql}"
+        );
+    }
+}
+
+#[cfg(not(feature = "light-e2e"))]
+async fn drop_database_if_exists(admin_cs: &str, db_name: &str) {
+    let Ok(pool) = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(admin_cs)
+        .await
+    else {
+        return;
+    };
+    let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "ALTER DATABASE \"{db_name}\" SET pg_trickle.enabled = off"
+    )))
+    .execute(&pool)
+    .await;
+
+    for attempt in 0u64..4 {
+        let _ = sqlx::query(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
+             WHERE datname = $1 AND pid <> pg_backend_pid()",
+        )
+        .bind(db_name)
+        .execute(&pool)
+        .await;
+        if sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE IF EXISTS \"{db_name}\""
+        )))
+        .execute(&pool)
+        .await
+        .is_ok()
+        {
+            break;
+        }
+        if attempt < 3 {
+            tokio::time::sleep(std::time::Duration::from_millis(50 * (attempt + 1))).await;
+        }
+    }
+    pool.close().await;
 }
 
 #[cfg(not(feature = "light-e2e"))]
@@ -270,6 +354,21 @@ async fn create_database_from_template(
     template: &str,
     port: u16,
 ) {
+    let lock_pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(admin_connection_string)
+        .await
+        .unwrap_or_else(|e| panic!("Failed to connect for template clone lock {db_name}: {e}"));
+    let mut clone_lock = lock_pool
+        .acquire()
+        .await
+        .unwrap_or_else(|e| panic!("Failed to acquire template clone lock {db_name}: {e}"));
+    sqlx::query("SELECT pg_advisory_lock($1::bigint)")
+        .bind(7_102_019_i64)
+        .execute(&mut *clone_lock)
+        .await
+        .unwrap_or_else(|e| panic!("Failed to acquire template clone lock {db_name}: {e}"));
+
     let admin_pool = PgPoolOptions::new()
         .max_connections(1)
         .connect(admin_connection_string)
@@ -299,6 +398,13 @@ async fn create_database_from_template(
             .await
         {
             Ok(_) => {
+                let _ = sqlx::query("SELECT pg_advisory_unlock($1::bigint)")
+                    .bind(7_102_019_i64)
+                    .execute(&mut *clone_lock)
+                    .await;
+                drop(clone_lock);
+                lock_pool.close().await;
+
                 // The clone may contain the template's capture identity.
                 // Clear it before enabling the scheduler so the database
                 // establishes ownership using its own database OID.
@@ -331,6 +437,13 @@ async fn create_database_from_template(
             }
         }
     }
+
+    let _ = sqlx::query("SELECT pg_advisory_unlock($1::bigint)")
+        .bind(7_102_019_i64)
+        .execute(&mut *clone_lock)
+        .await;
+    drop(clone_lock);
+    lock_pool.close().await;
 
     panic!(
         "Failed to CREATE DATABASE {db_name} from template after 10 attempts: {}",
@@ -460,6 +573,27 @@ async fn reset_server_configuration(admin_connection_string: &str) {
 async fn shared_container() -> &'static SharedContainer {
     SHARED_CONTAINER
         .get_or_init(|| async {
+            if let Ok(port_str) = std::env::var("PGT_FULL_E2E_PORT") {
+                let port: u16 = port_str
+                    .parse()
+                    .expect("PGT_FULL_E2E_PORT must be a valid port number");
+                let container_id = std::env::var("PGT_FULL_E2E_CONTAINER_ID")
+                    .unwrap_or_else(|_| "external".to_string());
+                let admin_connection_string = connection_string(port, "postgres");
+                let template_db_name = match std::env::var("PGT_FULL_E2E_TEMPLATE_DB") {
+                    Ok(name) if !name.is_empty() => name,
+                    _ => create_extension_template(&admin_connection_string, port).await,
+                };
+                return SharedContainer {
+                    admin_connection_string,
+                    template_db_name,
+                    port,
+                    container_id,
+                    external: true,
+                    _container: None,
+                };
+            }
+
             let (img_name, img_tag) = e2e_image();
             assert_docker_image_exists(&img_name, &img_tag).await;
             let run_id = std::env::var("PGT_E2E_RUN_ID").ok();
@@ -568,7 +702,8 @@ async fn shared_container() -> &'static SharedContainer {
                 template_db_name,
                 port,
                 container_id: container.id().to_string(),
-                _container: Mutex::new(container),
+                external: false,
+                _container: Some(Mutex::new(container)),
             }
         })
         .await
@@ -578,14 +713,46 @@ async fn shared_container() -> &'static SharedContainer {
 /// the compiled pg_trickle extension installed and
 /// `shared_preload_libraries` configured.
 ///
-/// The container is automatically cleaned up when `E2eDb` is dropped.
+/// The container or shared database is automatically cleaned up when `E2eDb` is dropped.
 #[cfg(not(feature = "light-e2e"))]
 pub struct E2eDb {
     pub pool: PgPool,
     connection_string: String,
+    admin_connection_string: Option<String>,
+    db_name: Option<String>,
     container_id: String,
+    isolation: IsolationLevel,
     _shared_scheduler_test_guard: Option<tokio::sync::OwnedMutexGuard<()>>,
     _container: ContainerLease,
+}
+
+#[cfg(not(feature = "light-e2e"))]
+impl Drop for E2eDb {
+    fn drop(&mut self) {
+        if self.isolation != IsolationLevel::SharedDatabase {
+            return;
+        }
+        let (Some(admin_cs), Some(db_name)) =
+            (self.admin_connection_string.clone(), self.db_name.clone())
+        else {
+            return;
+        };
+        let join_cleanup = matches!(
+            self._container,
+            ContainerLease::Shared { _shared } if _shared.external
+        );
+        let handle = std::thread::spawn(move || {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(drop_database_if_exists(&admin_cs, &db_name));
+            }
+        });
+        if join_cleanup {
+            let _ = handle.join();
+        }
+    }
 }
 
 /// Disable this database's scheduler for tests that drive refreshes manually.
@@ -612,10 +779,11 @@ pub async fn disable_scheduler(db: &E2eDb) {
 #[cfg(not(feature = "light-e2e"))]
 #[allow(dead_code)]
 impl E2eDb {
-    /// Start a fresh PostgreSQL 18.7 container with the extension installed.
+    /// Start a fresh PostgreSQL 18.7 database inside the shared container
+    /// with the extension installed (`IsolationLevel::SharedDatabase`).
     ///
-    /// The container is ready to accept connections but the extension is NOT
-    /// yet created. Call [`with_extension`] to run `CREATE EXTENSION`.
+    /// Disallows cluster-global mutations (`ALTER SYSTEM`), container logs/ID
+    /// inspection, and container restarts.
     pub async fn new() -> Self {
         let shared = shared_container().await;
         let db_name = shared_db_name("pgt_e2e");
@@ -632,20 +800,47 @@ impl E2eDb {
         E2eDb {
             pool,
             connection_string,
+            admin_connection_string: Some(shared.admin_connection_string.clone()),
+            db_name: Some(db_name),
             container_id: shared.container_id.clone(),
+            isolation: IsolationLevel::SharedDatabase,
             _shared_scheduler_test_guard: None,
             _container: ContainerLease::Shared { _shared: shared },
         }
     }
 
-    /// Start an isolated container for tests that restart PostgreSQL itself.
+    /// Start a dedicated restartable container (`IsolationLevel::DedicatedRestartable`)
+    /// for tests that restart PostgreSQL, inject WAL/crash faults, or modify
+    /// cluster-global configuration.
     pub async fn new_dedicated() -> Self {
-        Self::new_with_db("pg_trickle_test", false).await
+        Self::new_with_db_and_isolation(
+            "pg_trickle_test",
+            false,
+            IsolationLevel::DedicatedRestartable,
+        )
+        .await
+    }
+
+    /// Start a dedicated non-restartable container (`IsolationLevel::DedicatedInstance`)
+    /// for tests that alter cluster-wide GUCs (`ALTER SYSTEM`) or inspect
+    /// cluster-wide state (`pg_stat_activity`, container logs).
+    pub async fn new_dedicated_instance() -> Self {
+        Self::new_with_db_and_isolation(
+            "pg_trickle_dedicated",
+            false,
+            IsolationLevel::DedicatedInstance,
+        )
+        .await
     }
 
     /// Start an isolated container with output-delta qualification disabled.
     pub async fn new_with_output_delta_qualification_disabled() -> Self {
-        Self::new_with_db("pg_trickle_qualification_disabled", true).await
+        Self::new_with_db_and_isolation(
+            "pg_trickle_qualification_disabled",
+            true,
+            IsolationLevel::DedicatedInstance,
+        )
+        .await
     }
 
     /// Start a fresh database WITHOUT the extension pre-installed.
@@ -663,23 +858,32 @@ impl E2eDb {
         E2eDb {
             pool,
             connection_string,
+            admin_connection_string: Some(shared.admin_connection_string.clone()),
+            db_name: Some(db_name),
             container_id: shared.container_id.clone(),
+            isolation: IsolationLevel::SharedDatabase,
             _shared_scheduler_test_guard: None,
             _container: ContainerLease::Shared { _shared: shared },
         }
     }
 
-    /// Historical compatibility helper for scheduler-focused tests.
+    /// Compatibility helper for scheduler-focused tests that mutate server-level
+    /// `ALTER SYSTEM` GUCs.
     ///
-    /// Dynamic scheduler workers now connect to the database name supplied in
-    /// `bgw_extra`, so these tests no longer need to run inside `postgres`
-    /// itself. The remaining isolation concern is server-level state:
-    /// scheduler tests use `ALTER SYSTEM`, which affects the whole shared
-    /// container. This helper therefore resets server config, creates a fresh
-    /// per-test database, and holds a process-local guard for the test's
-    /// lifetime so parallel tests in the same binary cannot interfere.
-    /// Load-aware deferral is disabled so polling cannot suppress scheduled work.
+    /// When running against a cross-process external shared container
+    /// (`PGT_FULL_E2E_PORT` set), this always launches an isolated dedicated
+    /// container (`IsolationLevel::DedicatedInstance`) so global `ALTER SYSTEM`
+    /// changes never contaminate sibling test processes. When running within
+    /// an isolated single-binary process, it shares the process-local container
+    /// under `SHARED_POSTGRES_DB_LOCK` and resets server configuration first.
     pub async fn new_on_postgres_db() -> Self {
+        if std::env::var_os("PGT_FULL_E2E_PORT").is_some() {
+            let db = Self::new_dedicated_instance().await;
+            db.alter_system_set_and_wait("pg_trickle.load_shed_threshold", "0", "0")
+                .await;
+            return db;
+        }
+
         let shared_scheduler_test_guard = SHARED_POSTGRES_DB_LOCK.clone().lock_owned().await;
         let shared = shared_container().await;
         reset_server_configuration(&shared.admin_connection_string).await;
@@ -698,7 +902,10 @@ impl E2eDb {
         let db = E2eDb {
             pool,
             connection_string,
+            admin_connection_string: None,
+            db_name: Some(db_name),
             container_id: shared.container_id.clone(),
+            isolation: IsolationLevel::DedicatedInstance,
             _shared_scheduler_test_guard: Some(shared_scheduler_test_guard),
             _container: ContainerLease::Shared { _shared: shared },
         };
@@ -726,8 +933,22 @@ impl E2eDb {
         Self::new_with_db_bench("pg_trickle_test").await
     }
 
+    /// Return the isolation tier enforced for this database handle.
+    pub fn isolation_level(&self) -> IsolationLevel {
+        self.isolation
+    }
+
     /// Get the Docker container ID (for `docker logs` and profile capture).
+    ///
+    /// Disallowed on `IsolationLevel::SharedDatabase` because container logs
+    /// and lifecycle belong to the shared host instance rather than the test DB.
     pub fn container_id(&self) -> &str {
+        if self.isolation == IsolationLevel::SharedDatabase {
+            panic!(
+                "SharedDatabase isolation violation: container_id() is forbidden on SharedDatabase; \
+                 use E2eDb::new_dedicated() or E2eDb::new_dedicated_instance() instead"
+            );
+        }
         &self.container_id
     }
 
@@ -737,6 +958,11 @@ impl E2eDb {
 
     /// Reconnect to a dedicated container after Docker may have remapped its host port.
     pub async fn reconnect_after_restart(&self) -> PgPool {
+        assert_eq!(
+            self.isolation,
+            IsolationLevel::DedicatedRestartable,
+            "reconnect_after_restart requires IsolationLevel::DedicatedRestartable (E2eDb::new_dedicated())"
+        );
         let ContainerLease::Dedicated { _container } = &self._container else {
             panic!("reconnect_after_restart requires a dedicated container");
         };
@@ -752,16 +978,23 @@ impl E2eDb {
         Self::connect_with_retry(&connection_string(port, db_name), 30).await
     }
 
-    /// Internal: start a container using the given database name.
-    async fn new_with_db(db_name: &str, disable_output_delta_qualification: bool) -> Self {
+    /// Internal: start a dedicated container using the given database name and isolation level.
+    async fn new_with_db_and_isolation(
+        db_name: &str,
+        disable_output_delta_qualification: bool,
+        isolation: IsolationLevel,
+    ) -> Self {
         let (img_name, img_tag) = e2e_image();
         assert_docker_image_exists(&img_name, &img_tag).await;
         let run_id = std::env::var("PGT_E2E_RUN_ID").ok();
+        let ready_log = if img_name.contains("_asan") {
+            "listening on IPv4 address \"0.0.0.0\""
+        } else {
+            "database system is ready to accept connections"
+        };
         let mut image = GenericImage::new(img_name, img_tag)
             .with_exposed_port(5432_u16.tcp())
-            .with_wait_for(WaitFor::message_on_stderr(
-                "database system is ready to accept connections",
-            ))
+            .with_wait_for(WaitFor::message_on_stderr(ready_log))
             .with_env_var("POSTGRES_PASSWORD", "postgres")
             .with_env_var("POSTGRES_DB", db_name)
             .with_label("com.pgtrickle.test", "true")
@@ -808,7 +1041,10 @@ impl E2eDb {
         E2eDb {
             pool,
             connection_string,
+            admin_connection_string: None,
+            db_name: Some(db_name.to_string()),
             container_id: container.id().to_string(),
+            isolation,
             _shared_scheduler_test_guard: None,
             _container: ContainerLease::Dedicated {
                 _container: Box::new(container),
@@ -865,7 +1101,10 @@ impl E2eDb {
         let db = E2eDb {
             pool,
             connection_string,
+            admin_connection_string: None,
+            db_name: Some(db_name.to_string()),
             container_id: container.id().to_string(),
+            isolation: IsolationLevel::DedicatedInstance,
             _shared_scheduler_test_guard: None,
             _container: ContainerLease::Dedicated {
                 _container: Box::new(container),
@@ -990,13 +1229,20 @@ impl E2eDb {
         if let Ok(mode) = std::env::var("PGT_PARALLEL_MODE") {
             let mode = mode.to_ascii_lowercase();
             if mode == "on" || mode == "dry_run" {
-                let sql = format!(
-                    "ALTER SYSTEM SET pg_trickle.parallel_refresh_mode = '{}'",
-                    mode
-                );
-                self.execute(&sql).await;
-                self.execute("SELECT pg_reload_conf()").await;
-                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                if self.isolation == IsolationLevel::SharedDatabase {
+                    self.execute(&format!(
+                        "DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET pg_trickle.parallel_refresh_mode = %L', current_database(), '{mode}'); END $$"
+                    ))
+                    .await;
+                } else {
+                    let sql = format!(
+                        "ALTER SYSTEM SET pg_trickle.parallel_refresh_mode = '{}'",
+                        mode
+                    );
+                    self.execute(&sql).await;
+                    self.execute("SELECT pg_reload_conf()").await;
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                }
             }
         }
 
@@ -1356,6 +1602,7 @@ impl E2eDb {
 
     /// Execute a SQL statement (panics on error).
     pub async fn execute(&self, sql: &str) {
+        assert_shared_sql_allowed(self.isolation_level(), sql);
         sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()))
             .execute(&self.pool)
             .await
@@ -1364,6 +1611,7 @@ impl E2eDb {
 
     /// Execute a SQL statement, returning Ok/Err instead of panicking.
     pub async fn try_execute(&self, sql: &str) -> Result<(), sqlx::Error> {
+        assert_shared_sql_allowed(self.isolation_level(), sql);
         sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()))
             .execute(&self.pool)
             .await
@@ -1376,6 +1624,9 @@ impl E2eDb {
     /// `SET`) that must be visible to the next statement — a connection pool
     /// may dispatch each `execute()` call to a different backend connection.
     pub async fn execute_seq(&self, stmts: &[&str]) {
+        for sql in stmts {
+            assert_shared_sql_allowed(self.isolation_level(), sql);
+        }
         let mut conn = self
             .pool
             .acquire()
@@ -1398,6 +1649,10 @@ impl E2eDb {
         config: &[&str],
         sql: &str,
     ) -> Result<(), sqlx::Error> {
+        for stmt in config {
+            assert_shared_sql_allowed(self.isolation_level(), stmt);
+        }
+        assert_shared_sql_allowed(self.isolation_level(), sql);
         let mut conn = self
             .pool
             .acquire()
@@ -1428,6 +1683,9 @@ impl E2eDb {
         target_sql: &str,
         teardown_sql: &str,
     ) -> Result<(), sqlx::Error> {
+        assert_shared_sql_allowed(self.isolation_level(), setup_sql);
+        assert_shared_sql_allowed(self.isolation_level(), target_sql);
+        assert_shared_sql_allowed(self.isolation_level(), teardown_sql);
         let mut conn = self
             .pool
             .acquire()
@@ -1446,6 +1704,20 @@ impl E2eDb {
             .execute(&mut *conn)
             .await;
         result
+    }
+
+    /// Persist a GUC setting on the current database (`ALTER DATABASE ... SET`)
+    /// and cycle the connection pool so all subsequent connections see it
+    /// without mutating cluster-global configuration (`ALTER SYSTEM`).
+    pub async fn alter_db_set_and_reconnect(&mut self, setting: &str, value_sql: &str) {
+        let db_name: String = self.query_scalar("SELECT current_database()").await;
+        let safe_db = db_name.replace('"', "\"\"");
+        self.execute(&format!(
+            "ALTER DATABASE \"{safe_db}\" SET {setting} = {value_sql}"
+        ))
+        .await;
+        self.pool.close().await;
+        self.pool = Self::connect_with_retry(self.connection_string(), 15).await;
     }
 
     /// Get a single scalar value from a query.

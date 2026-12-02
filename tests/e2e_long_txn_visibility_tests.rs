@@ -12,17 +12,8 @@
 //! frontier to 500, the next tick queries `lsn > 500` and permanently misses
 //! the row at LSN 100.
 //!
-//! With `frontier_holdback_mode = 'xmin'` (the default), the scheduler probes
-//! `pg_stat_activity` + `pg_prepared_xacts` and refuses to advance the frontier
-//! past the last safe LSN while a transaction with a writer XID exists.
-//!
-//! **Test matrix:**
-//! 1. `test_holdback_gucs_registered` — GUC defaults are correct.
-//! 2. `test_holdback_read_committed_long_txn` — READ COMMITTED txn spanning a tick.
-//! 3. `test_holdback_repeatable_read_long_txn` — REPEATABLE READ txn spanning ticks.
-//! 4. `test_holdback_prepared_transaction` — 2PC PREPARE spanning many ticks.
-//! 5. `test_holdback_none_mode_regression_guard` — mandatory proof in `none` mode.
-//! 6. Snapshot-only reader and reader-to-writer promotion regressions.
+//! The scheduler samples a strict WAL endpoint, then inspects write-capable
+//! locks on each consumer's sources and buffers. All modes enforce this proof.
 //!
 //! These tests require the full E2E Docker image (scheduler background worker).
 
@@ -452,29 +443,13 @@ async fn test_holdback_repeatable_read_long_txn() {
 async fn test_holdback_prepared_transaction() {
     let db = E2eDb::new_on_postgres_db().await.with_extension().await;
 
-    // 2PC requires max_prepared_transactions > 0; restart-safe setting.
-    db.execute("ALTER SYSTEM SET max_prepared_transactions = 10")
-        .await;
-    // Need a server restart — use pg_reload_conf for GUC-level changes
-    // (max_prepared_transactions is a postmaster GUC, so we skip if not
-    // effective; the test will be a no-op if 2PC is unavailable).
-    db.reload_config_and_wait().await;
-
-    let mpt: i32 = db
-        .query_scalar("SELECT current_setting('max_prepared_transactions')::int")
-        .await;
-    if mpt == 0 {
-        // Skip: max_prepared_transactions requires a server restart to take
-        // effect and cannot be changed online. This test is a best-effort
-        // check; full validation is done in the nightly soak suite.
-        eprintln!(
-            "test_holdback_prepared_transaction: skipping — \
-             max_prepared_transactions = 0 (requires server restart to change)"
-        );
-        return;
-    }
-
     configure_fast_scheduler(&db).await;
+    db.alter_system_set_and_wait(
+        "pg_trickle.refresh_strategy",
+        "differential",
+        "differential",
+    )
+    .await;
     db.execute("ALTER SYSTEM SET pg_trickle.frontier_holdback_mode = 'xmin'")
         .await;
     db.reload_config_and_wait().await;
@@ -519,9 +494,23 @@ async fn test_holdback_prepared_transaction() {
         .unwrap();
     drop(prep_conn);
 
-    // Wait for several scheduler ticks while the prepared transaction holds xmin.
-    tokio::time::sleep(Duration::from_millis(600)).await;
-
+    let history = "SELECT count(*) FROM pgtrickle.pgt_refresh_history h
+        JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'ltv_2pc_st'
+        AND h.initiated_by LIKE 'SCHEDULER%' AND h.action = 'DIFFERENTIAL'
+        AND h.status = 'COMPLETED' AND NOT h.was_full_fallback";
+    let before: i64 = db.query_scalar(history).await;
+    db.execute("INSERT INTO ltv_2pc_src VALUES (3, 'later_commit')")
+        .await;
+    assert!(
+        db.wait_for_condition(
+            "scheduler completed differential with relevant prepared writer",
+            &format!("SELECT ({history}) > {before}"),
+            Duration::from_secs(30),
+            Duration::from_millis(100)
+        )
+        .await
+    );
+    assert_eq!(db.count("public.ltv_2pc_st").await, 1);
     // Commit the prepared transaction.
     db.execute("COMMIT PREPARED 'ltv_holdback_test_2pc'").await;
 
@@ -529,7 +518,7 @@ async fn test_holdback_prepared_transaction() {
     let ok = db
         .wait_for_condition(
             "ltv_2pc_st committed row",
-            "SELECT count(*) = 2 FROM public.ltv_2pc_st",
+            "SELECT count(*) = 3 FROM public.ltv_2pc_st",
             Duration::from_secs(15),
             Duration::from_millis(200),
         )
@@ -539,6 +528,144 @@ async fn test_holdback_prepared_transaction() {
         "row from COMMIT PREPARED transaction must appear in stream table \
          after the 2PC transaction commits"
     );
+    db.assert_st_matches_query("ltv_2pc_st", "SELECT id, val FROM ltv_2pc_src")
+        .await;
+}
+
+/// A snapshot reader, unrelated DDL and an unrelated prepared writer remain open
+/// through a real scheduled refresh. The reader then becomes a relevant writer.
+#[tokio::test]
+async fn test_source_frontier_sequential_reader_becomes_writer() {
+    source_frontier_reader_becomes_writer("off").await;
+}
+
+#[tokio::test]
+async fn test_source_frontier_parallel_reader_becomes_writer() {
+    source_frontier_reader_becomes_writer("on").await;
+}
+
+async fn source_frontier_reader_becomes_writer(mode: &str) {
+    let db = E2eDb::new_on_postgres_db().await.with_extension().await;
+    configure_fast_scheduler(&db).await;
+    db.alter_system_set_and_wait("pg_trickle.parallel_refresh_mode", mode, mode)
+        .await;
+    db.alter_system_set_and_wait("pg_trickle.frontier_holdback_mode", "none", "none")
+        .await;
+    db.alter_system_set_and_wait(
+        "pg_trickle.refresh_strategy",
+        "differential",
+        "differential",
+    )
+    .await;
+    db.execute("CREATE TABLE events (id int primary key, val int) PARTITION BY RANGE (id)")
+        .await;
+    db.alter_system_set_and_wait("pg_trickle.unlogged_buffers", "on", "on")
+        .await;
+    db.execute("CREATE UNLOGGED TABLE events_leaf PARTITION OF events DEFAULT")
+        .await;
+    db.execute("CREATE TABLE ledger (id int)").await;
+    db.execute("CREATE TABLE ledger_ddl (id int)").await;
+    db.execute("INSERT INTO events VALUES (1, 3)").await;
+    let query = "SELECT val, COUNT(*) AS n FROM events GROUP BY val";
+    db.create_st("totals", query, "1s", "DIFFERENTIAL").await;
+    let buffer: String = db.query_scalar("SELECT c.oid::regclass::text FROM pgtrickle.pgt_change_buffers b
+        JOIN pg_class c ON c.relname = b.buffer_key AND c.relnamespace = 'pgtrickle_changes'::regnamespace
+        WHERE b.source_kind = 'BASE' AND b.source_id = 'events'::regclass::oid::bigint AND c.relpersistence = 'u'").await;
+    let mut reader = db.pool.begin().await.unwrap();
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *reader)
+        .await
+        .unwrap();
+    sqlx::query("SELECT * FROM events")
+        .execute(&mut *reader)
+        .await
+        .unwrap();
+    let mut ddl = db.pool.begin().await.unwrap();
+    sqlx::query("ALTER TABLE ledger_ddl ADD COLUMN comment text")
+        .execute(&mut *ddl)
+        .await
+        .unwrap();
+    // Ordinary VACUUM holds this compatible mode on the source.
+    sqlx::query("LOCK TABLE ONLY events IN SHARE UPDATE EXCLUSIVE MODE")
+        .execute(&mut *ddl)
+        .await
+        .unwrap();
+    let mut prepared = db.pool.acquire().await.unwrap();
+    for sql in [
+        "BEGIN",
+        "INSERT INTO ledger VALUES (1)",
+        "PREPARE TRANSACTION 'unrelated_ledger'",
+    ] {
+        sqlx::query(sql).execute(&mut *prepared).await.unwrap();
+    }
+    drop(prepared);
+    db.execute("INSERT INTO events VALUES (2, 3)").await;
+    let history = "SELECT count(*) FROM pgtrickle.pgt_refresh_history h
+        JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'totals'
+        AND h.initiated_by LIKE 'SCHEDULER%' AND h.action = 'DIFFERENTIAL'
+        AND h.status = 'COMPLETED' AND NOT h.was_full_fallback";
+    assert!(
+        db.wait_for_condition(
+            "committed marker visible with unrelated locks still held",
+            "SELECT EXISTS (SELECT 1 FROM totals WHERE val = 3 AND n = 2)",
+            Duration::from_secs(30),
+            Duration::from_millis(100)
+        )
+        .await
+    );
+    assert!(db.query_scalar::<i64>(history).await > 0);
+    db.assert_st_matches_query("totals", query).await;
+    sqlx::query("INSERT INTO events VALUES (3, 5), (5, 5)")
+        .execute(&mut *reader)
+        .await
+        .unwrap();
+    let (held_lsn, images, stamps): (String, i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT min(lsn)::text, count(*), count(DISTINCT lsn) FROM {buffer} WHERE source_xid = pg_current_xact_id()::xid"
+    )))
+    .fetch_one(&mut *reader)
+    .await
+    .unwrap();
+    assert_eq!(
+        (images, stamps),
+        (2, 1),
+        "both pending images must share an LSN"
+    );
+    let before: i64 = db.query_scalar(history).await;
+    db.execute("INSERT INTO events VALUES (4, 7)").await;
+    assert!(
+        db.wait_for_condition(
+            "completed differential while former reader holds leaf writer lock",
+            &format!("SELECT ({history}) > {before}"),
+            Duration::from_secs(30),
+            Duration::from_millis(100)
+        )
+        .await
+    );
+    let behind: bool = sqlx::query_scalar(
+        "SELECT (frontier->'sources'->('events'::regclass::oid::text)->>'lsn')::pg_lsn < $1::pg_lsn
+        FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'totals'",
+    )
+    .bind(held_lsn)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(
+        behind,
+        "the strict frontier must exclude the uncommitted CDC stamp"
+    );
+    reader.commit().await.unwrap();
+    db.execute("ROLLBACK PREPARED 'unrelated_ledger'").await;
+    ddl.rollback().await.unwrap();
+    assert!(
+        db.wait_for_condition(
+            "all committed rows including the late commit",
+            "SELECT SUM(n) = 5 FROM totals",
+            Duration::from_secs(30),
+            Duration::from_millis(100)
+        )
+        .await
+    );
+    db.assert_st_matches_query("totals", query).await;
 }
 
 /// The compatibility setting "none" must not disable the mandatory proof.

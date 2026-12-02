@@ -818,6 +818,9 @@ pub fn render_replay_sql(scenario: &Scenario) -> String {
 }
 
 async fn collect_postgres_log(db: &E2eDb) -> String {
+    if db.isolation_level() == e2e::IsolationLevel::SharedDatabase {
+        return String::new();
+    }
     let Ok(output) = tokio::process::Command::new("docker")
         .args(["logs", "--tail", "1000", db.container_id()])
         .output()

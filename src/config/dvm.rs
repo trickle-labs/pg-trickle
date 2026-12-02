@@ -423,17 +423,9 @@ pub(crate) fn normalize_diff_output_format(value: Option<String>) -> DiffOutputF
     }
 }
 
-/// #536: Frontier holdback mode for the trigger-based CDC path.
-///
-/// Controls whether the scheduler holds back the frontier LSN to avoid
-/// silently skipping change-buffer rows from long-running transactions
-/// that committed after the previous tick captured the watermark.
-///
-/// | Value | Meaning |
-/// |-------|---------|
-/// | `"xmin"` (default) | Probe `pg_stat_activity` + `pg_prepared_xacts` once per tick and cap the frontier to the safe upper bound. |
-/// | `"none"` | No additional margin; the mandatory writer-visibility proof remains active. |
-/// | `"lsn:<N>"` | Apply an additional N-byte cap for debugging. |
+/// Select an optional scheduler margin after the mandatory source writer proof.
+/// Both `xmin` (default) and `none` use the proven cut. `lsn:<N>` also caps
+/// the cut at N bytes below the sampled WAL insertion position.
 pub static PGS_FRONTIER_HOLDBACK_MODE: GucSetting<Option<std::ffi::CString>> =
     GucSetting::<Option<std::ffi::CString>>::new(Some(c"xmin"));
 
@@ -444,11 +436,11 @@ pub static PGS_FRONTIER_HOLDBACK_WARN_SECONDS: GucSetting<i32> = GucSetting::<i3
 /// #536: Frontier holdback mode enum.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FrontierHoldbackMode {
-    /// Probe pg_stat_activity + pg_prepared_xacts and cap to safe LSN (default).
+    /// Use the source writer proof (default).
     Xmin,
-    /// No additional margin; mandatory writer-visibility proof remains active.
+    /// Use the source writer proof with no additional margin.
     None,
-    /// Apply an additional N-byte cap (debugging only).
+    /// Apply an additional N-byte margin.
     LsnBytes(u64),
     /// Sentinel: `lsn:<value>` was present but the number failed to parse.
     /// The accessor converts this to `Xmin` after emitting a WARNING.
@@ -497,10 +489,7 @@ pub static PGS_TEMPLATE_CACHE_MAX_ENTRIES: GucSetting<i32> = GucSetting::<i32>::
 /// `template_cache_max_entries`.
 pub static PGS_TEMPLATE_CACHE_MAX_BYTES: GucSetting<i32> = GucSetting::<i32>::new(0);
 
-/// PERF-003 (v0.73.0): Cache interval (milliseconds) for the xmin holdback
-/// probe result.
-///
-/// Set to 0 to disable caching and probe on every scheduler tick.
+/// Compatibility setting. The source visibility probe runs on every scheduler tick.
 pub static PGS_FRONTIER_HOLDBACK_PROBE_CACHE_MS: GucSetting<i32> = GucSetting::<i32>::new(250);
 
 /// STAB-3 (v0.30.0): Maximum age (hours) of L2 catalog template cache entries
@@ -986,11 +975,8 @@ pub fn register_dvm_gucs() {
     GucRegistry::define_string_guc(
         c"pg_trickle.frontier_holdback_mode",
         c"Frontier holdback mode to prevent silent data loss from long-running transactions.",
-        c"'xmin' (default): probe pg_stat_activity + pg_prepared_xacts once per tick and \
-           cap the frontier to the safe upper bound, preventing change-buffer rows from \
-           uncommitted transactions from being silently skipped. \
-           'none': no additional margin; mandatory writer visibility remains active. \
-           'lsn:<N>': apply an additional N-byte cap (debugging only).",
+        c"All modes enforce source writer visibility. 'xmin' and 'none' use the proven bound. \
+           'lsn:<N>' additionally caps the bound at N bytes below WAL insertion.",
         &PGS_FRONTIER_HOLDBACK_MODE,
         GucContext::Suset,
         GucFlags::default(),
@@ -1036,9 +1022,8 @@ pub fn register_dvm_gucs() {
 
     GucRegistry::define_int_guc(
         c"pg_trickle.frontier_holdback_probe_cache_ms",
-        c"PERF-003: Holdback probe cache interval in milliseconds (0 = disabled).",
-        c"When > 0, reuses the previous xmin-holdback probe result for up to this \
-           many milliseconds to reduce catalog-scan overhead.",
+        c"Compatibility setting for the former holdback probe cache.",
+        c"The scheduler performs the mandatory source visibility probe on every tick.",
         &PGS_FRONTIER_HOLDBACK_PROBE_CACHE_MS,
         0,
         60_000,

@@ -238,40 +238,13 @@ The CDC frontier (`pgt_stream_tables.frontier`) is advanced based on **LSN order
 **Failure scenario (trigger-based CDC only):**
 Without holdback, a transaction that inserts into a tracked table and commits *after* the scheduler has captured the tick watermark (`pg_current_wal_lsn()`) will have its change-buffer row permanently skipped on the next tick, because the frontier advanced past the row's LSN while the row was still uncommitted.
 
-**Fix — one mandatory safe-frontier probe:**
-Before computing the tick watermark, the scheduler samples
-a strict bound below `pg_current_wal_insert_lsn()` (the coordinate used by
-trigger CDC), then clears cached activity statistics and samples live
-`backend_xid` values before inspecting prepared transactions. The strict
-bound excludes events that share the current insertion position. Every
-transaction that has inserted a CDC row has an assigned top-level XID;
-`backend_xmin` is a visibility horizon and need not identify a writer.
-Snapshot-only readers therefore do not hold back the frontier. The order
-also covers a live transaction moving into prepared state between scans. Writer fences hold the frontier until every
-potentially invisible buffer write has a proven bound. Permission or
-malformed-result failures hold dispatch closed; no holdback mode can bypass
-this proof.
+Each consumer tracks its local source relations, partition descendants, upstream stream-table storage and registered base and upstream change buffers. A manual or scheduled differential refresh samples the WAL insertion position, subtracts one byte, then inspects granted write-capable relation locks in its database. The strict endpoint excludes changes stamped at the same LSN after sampling, including changes to unlogged storage. READ COMMITTED allows the subsequent delta read to see a writer that released its locks by committing during the probe. A rollback leaves no visible delta. A reader that later writes must acquire a write lock first.
 
-Transaction ages are best-effort diagnostics. PostgreSQL samples activity
-timestamps separately from transaction IDs, so a live writer may have a NULL
-start time during transaction turnover or when `track_activities` is disabled.
-Missing or negative ages report zero seconds but still retain the writer's
-fence; they must not reject the entire probe and starve refresh under load.
+The scheduler remembers the previous strict endpoint and each observed writer's fence on each relation. A newly observed lock on a previously inspected relation can use the previous endpoint. An existing writer retains its original fence. A relation first observed with a writer, a prepared writer or a writer with unknown identity has a bound of zero. This preserves the consumer's existing frontier. Manual probes have no previous sample. Read-only snapshots, ordinary autovacuum maintenance locks, locks on unrelated relations and the probing backend's own locks do not hold the consumer. Probe failure or an unknown consumer defers differential advancement.
 
-The holdback algorithm (`cdc::transition_writer_fences`) is purely functional and unit-tested independently of the backend.
+Every source of a stream uses the lowest bound of its dependencies. Atomic groups and cycles share their lowest member bound, and queued workers use the bound recorded at dispatch. Strict graph and external coordinator refreshes, and manual joins requiring a protected endpoint, take SHARE locks on local sources followed by their buffers before sampling the inclusive endpoint. Strict graphs reject foreign and asynchronous sources that cannot establish a shared live endpoint. Ordinary refreshes retain the polling, decoder and cutover limits for their capture mode. Protected FULL and REINITIALIZE refreshes establish a baseline while holding source locks.
 
-**Configuration:**
-- `pg_trickle.frontier_holdback_mode` — `'xmin'` (default), `'none'` (no additional margin), `'lsn:<N>'` (an additional cap). All modes retain the mandatory probe.
-- `pg_trickle.frontier_holdback_warn_seconds` — emit a `WARNING` (at most once per minute) when holdback has been active longer than this many seconds (default: 60).
-
-WAL/logical-replication sources additionally use their durably decoded buffer
-position; raw current WAL is never recorded as a source frontier.
-
-**Observability:** Two Prometheus gauges are exposed:
-- `pg_trickle_frontier_holdback_lsn_bytes` — how many WAL bytes behind write_lsn the safe frontier currently is.
-- `pg_trickle_frontier_holdback_seconds` — age (in seconds) of the oldest in-progress transaction.
-
-See `plans/safety/PLAN_FRONTIER_VISIBILITY_HOLDBACK.md` for the full design rationale.
+Both `xmin` and `none` retain the mandatory scheduler proof. `lsn:<N>` adds a byte margin below WAL insertion. The holdback gauges report the largest lag below the strict candidate and the age of the oldest relevant writer. The warning threshold applies to transaction age, or time since preparation for a prepared transaction. Missing activity timestamps report zero and leave the fence in force.
 
 ### 4. DVM Engine (`src/dvm/`)
 

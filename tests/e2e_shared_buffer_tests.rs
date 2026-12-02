@@ -13,9 +13,7 @@ use e2e::E2eDb;
 #[tokio::test]
 async fn test_cdc_deferred_replacement_preserves_complete_payload() {
     let db = E2eDb::new().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    e2e::disable_scheduler(&db).await;
     for mode in ["row", "statement"] {
         let source = format!("deferred_{mode}");
         let wide = format!("{source}_rows");
@@ -74,9 +72,7 @@ async fn test_cdc_deferred_replacement_preserves_complete_payload() {
 #[tokio::test]
 async fn test_cdc_committed_history_preserves_latest_complete_payload() {
     let db = E2eDb::new().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    e2e::disable_scheduler(&db).await;
 
     for mode in ["row", "statement"] {
         let source = format!("committed_history_{mode}");
@@ -184,7 +180,7 @@ async fn test_cdc_committed_history_preserves_latest_complete_payload() {
 
 #[tokio::test]
 async fn test_cdc_compaction_keeps_final_insert_after_insert_update() {
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
     db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
         .await;
     db.execute("ALTER SYSTEM SET log_min_messages = 'info'")
@@ -443,7 +439,7 @@ async fn test_cdc_compaction_matches_all_short_valid_row_histories() {
         }
     }
 
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
     db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
         .await;
     db.execute("ALTER SYSTEM SET log_min_messages = 'info'")
@@ -520,7 +516,27 @@ async fn test_cdc_compaction_matches_all_short_valid_row_histories() {
             .query_scalar(&format!("SELECT '{source}'::regclass::oid::bigint"))
             .await;
         let buffer = db.change_buffer_table(source_oid).await;
+        let captured_rows: Vec<(i32, String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT id,action,value FROM {buffer} WHERE action IN ('I','D') ORDER BY id, change_id"
+        )))
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+        let mut by_id: std::collections::HashMap<i32, Vec<(String, String)>> =
+            std::collections::HashMap::with_capacity(histories.len());
+        for (id, action, value) in captured_rows {
+            by_id.entry(id).or_default().push((action, value));
+        }
+        let tx_counts: Vec<(i32, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT id, count(DISTINCT source_xid::text)::bigint FROM {buffer} \
+             WHERE action IN ('I','D') GROUP BY id"
+        )))
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+        let tx_by_id: std::collections::HashMap<i32, i64> = tx_counts.into_iter().collect();
         for (index, path) in histories.iter().enumerate() {
+            let row_id = (index + 1) as i32;
             let mut expected = Vec::new();
             for transition in 1..path.len() {
                 match (path[transition - 1], path[transition]) {
@@ -535,22 +551,10 @@ async fn test_cdc_compaction_matches_all_short_valid_row_histories() {
                     (None, None) => unreachable!("generated histories have no no-op transition"),
                 }
             }
-            let actual: Vec<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-                "SELECT action,value FROM {buffer} WHERE id={} AND action IN ('I','D') ORDER BY change_id",
-                index + 1
-            )))
-            .fetch_all(&db.pool)
-            .await
-            .unwrap();
+            let actual = by_id.remove(&row_id).unwrap_or_default();
             assert_eq!(actual, expected, "captured history for row {}", index + 1);
 
-            let transactions: i64 = db
-                .query_scalar(&format!(
-                    "SELECT count(DISTINCT source_xid::text)::bigint FROM {buffer} \
-                     WHERE id={} AND action IN ('I','D')",
-                    index + 1
-                ))
-                .await;
+            let transactions = tx_by_id.get(&row_id).copied().unwrap_or(0);
             assert_eq!(
                 transactions,
                 (path.len() - 1) as i64,
@@ -609,7 +613,7 @@ async fn test_cdc_compaction_matches_all_short_valid_row_histories() {
 
 #[tokio::test]
 async fn test_cdc_compaction_immediate_key_changes_preserve_per_identity_endpoints() {
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
     db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
         .await;
     db.execute("ALTER SYSTEM SET log_min_messages = 'info'")
@@ -744,11 +748,7 @@ async fn test_cdc_immediate_key_move_preserves_protected_consumer_cut() {
     }
 
     let db = E2eDb::new().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("ALTER SYSTEM SET log_min_messages = 'info'")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    e2e::disable_scheduler(&db).await;
 
     for mode in ["row", "statement"] {
         let source = format!("moving_key_cut_{mode}");
@@ -838,9 +838,7 @@ async fn test_cdc_immediate_key_move_preserves_protected_consumer_cut() {
 #[tokio::test]
 async fn test_cdc_interleaved_identity_history_preserves_complete_bag() {
     let db = E2eDb::new().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    e2e::disable_scheduler(&db).await;
 
     for mode in ["row", "statement"] {
         let source = format!("interleaved_images_{mode}");
@@ -936,9 +934,7 @@ async fn test_cdc_interleaved_identity_history_preserves_complete_bag() {
 #[tokio::test]
 async fn test_cdc_compaction_preserves_multi_identity_bag_delta() {
     let db = E2eDb::new().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    e2e::disable_scheduler(&db).await;
 
     for mode in ["row", "statement"] {
         let source = format!("multi_identity_compact_{mode}");
@@ -1041,9 +1037,7 @@ async fn test_cdc_compaction_preserves_multi_identity_bag_delta() {
 #[tokio::test]
 async fn test_cdc_interleaved_identity_history_preserves_protected_cuts() {
     let db = E2eDb::new().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    e2e::disable_scheduler(&db).await;
 
     for mode in ["row", "statement"] {
         let source = format!("interleaved_cuts_{mode}");
@@ -1206,9 +1200,7 @@ async fn test_cdc_interleaved_identity_history_preserves_protected_cuts() {
 #[tokio::test]
 async fn test_cdc_many_identity_histories_preserve_staggered_consumer_cuts() {
     let db = E2eDb::new().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    e2e::disable_scheduler(&db).await;
 
     async fn refresh_differential(db: &E2eDb, name: &str) {
         let before: i64 = db
@@ -1354,9 +1346,7 @@ async fn test_cdc_many_identity_histories_preserve_staggered_consumer_cuts() {
 #[tokio::test]
 async fn test_cdc_deferred_key_swap_preserves_complete_images() {
     let db = E2eDb::new().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    e2e::disable_scheduler(&db).await;
 
     for mode in ["row", "statement"] {
         let source = format!("key_swap_{mode}");
@@ -1424,9 +1414,7 @@ async fn test_cdc_deferred_key_swap_preserves_complete_images() {
 #[tokio::test]
 async fn test_cdc_deferred_key_swap_preserves_protected_consumer_cuts() {
     let db = E2eDb::new().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    e2e::disable_scheduler(&db).await;
 
     for mode in ["row", "statement"] {
         let source = format!("window_key_swap_{mode}");
@@ -1588,9 +1576,7 @@ async fn test_cdc_deferred_key_swap_preserves_protected_consumer_cuts() {
 #[tokio::test]
 async fn test_cdc_shared_source_skip_compaction_preserves_interior_consumer_cut() {
     let db = E2eDb::new().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    e2e::disable_scheduler(&db).await;
 
     for mode in ["row", "statement"] {
         let source = format!("interior_cut_{mode}");
@@ -1751,9 +1737,7 @@ async fn test_cdc_shared_source_skip_compaction_preserves_interior_consumer_cut(
 #[tokio::test]
 async fn test_cdc_keyless_shared_consumers_retain_three_protected_windows() {
     let db = E2eDb::new().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    e2e::disable_scheduler(&db).await;
 
     for mode in ["row", "statement"] {
         let source = format!("keyless_cut_{mode}");
@@ -2044,9 +2028,7 @@ async fn test_cdc_keyless_shared_consumers_retain_three_protected_windows() {
 #[tokio::test]
 async fn test_cdc_statement_payload_names_do_not_shadow_row_aliases() {
     let db = E2eDb::new().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled=false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE alias_source (id INT PRIMARY KEY,n NUMERIC,o JSON)")
         .await;
     db.execute("INSERT INTO alias_source VALUES (1,1.0,'{\"a\":1}')")
@@ -2078,9 +2060,7 @@ async fn test_cdc_statement_payload_names_do_not_shadow_row_aliases() {
 #[tokio::test]
 async fn test_cdc_traced_refreshes_consume_each_current_window() {
     let db = E2eDb::new().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE traced_source (id INT PRIMARY KEY, v INT)")
         .await;
     db.execute("INSERT INTO traced_source VALUES (1,10)").await;
@@ -2125,11 +2105,7 @@ async fn test_cdc_traced_refreshes_consume_each_current_window() {
 #[tokio::test]
 async fn test_shared_domain_over_admitted_base_retains_changed_bit() {
     let db = E2eDb::new().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("ALTER SYSTEM SET pg_trickle.cdc_mode = 'trigger'")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE DOMAIN image_int4 AS integer").await;
 
     let domain_oid: i64 = db
@@ -2150,7 +2126,10 @@ async fn test_shared_domain_over_admitted_base_retains_changed_bit() {
         db.execute(&format!("INSERT INTO {source} VALUES (1, 1)"))
             .await;
         db.try_execute_with_config(
-            &[&format!("SET pg_trickle.cdc_trigger_mode = '{mode}'")],
+            &[
+                "SET pg_trickle.cdc_mode = 'trigger'",
+                &format!("SET pg_trickle.cdc_trigger_mode = '{mode}'"),
+            ],
             &format!(
                 "SELECT pgtrickle.create_stream_table('{stream}', 'SELECT id, v FROM {source}', '24h', 'DIFFERENTIAL')"
             ),
@@ -2230,11 +2209,7 @@ async fn test_shared_domain_over_admitted_base_retains_changed_bit() {
 #[tokio::test]
 async fn test_shared_numeric_images_preserve_scale_for_both_trigger_modes_and_orders() {
     let db = E2eDb::new().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("ALTER SYSTEM SET pg_trickle.cdc_mode = 'trigger'")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    e2e::disable_scheduler(&db).await;
     for mode in ["row", "statement"] {
         for all_first in [true, false] {
             let source = format!("image_{mode}_{all_first}");
@@ -2254,7 +2229,7 @@ async fn test_shared_numeric_images_preserve_scale_for_both_trigger_modes_and_or
                 [(&narrow, &narrow_query), (&wide, &wide_query)]
             };
             for (name, query) in consumers {
-                db.try_execute_with_config(&[&format!("SET pg_trickle.cdc_trigger_mode = '{mode}'")], &format!("SELECT pgtrickle.create_stream_table('{name}', $q${query}$q$, '24h', 'DIFFERENTIAL')")).await.expect("admit consumer with selected trigger mode");
+                db.try_execute_with_config(&["SET pg_trickle.cdc_mode = 'trigger'", &format!("SET pg_trickle.cdc_trigger_mode = '{mode}'")], &format!("SELECT pgtrickle.create_stream_table('{name}', $q${query}$q$, '24h', 'DIFFERENTIAL')")).await.expect("admit consumer with selected trigger mode");
             }
             let row_update_trigger: bool = db.query_scalar(&format!("SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid='{source}'::regclass AND tgname LIKE 'pg_trickle_cdc_%' AND (tgtype::int & 16) <> 0 AND (tgtype::int & 1) <> 0)")).await;
             assert_eq!(row_update_trigger, mode == "row", "observed capture route");
@@ -2308,11 +2283,7 @@ async fn test_shared_numeric_images_preserve_scale_for_both_trigger_modes_and_or
 #[tokio::test]
 async fn test_shared_float_images_preserve_sql_equal_distinct_binary_values() {
     let db = E2eDb::new().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("ALTER SYSTEM SET pg_trickle.cdc_mode = 'trigger'")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    e2e::disable_scheduler(&db).await;
 
     for mode in ["row", "statement"] {
         for wide_first in [true, false] {
@@ -2335,7 +2306,10 @@ async fn test_shared_float_images_preserve_sql_equal_distinct_binary_values() {
             };
             for (name, query) in consumers {
                 db.try_execute_with_config(
-                    &[&format!("SET pg_trickle.cdc_trigger_mode = '{mode}'")],
+                    &[
+                        "SET pg_trickle.cdc_mode = 'trigger'",
+                        &format!("SET pg_trickle.cdc_trigger_mode = '{mode}'"),
+                    ],
                     &format!(
                         "SELECT pgtrickle.create_stream_table('{name}', $q${query}$q$, '24h', 'DIFFERENTIAL')"
                     ),
@@ -3184,10 +3158,8 @@ async fn test_perf2_auto_mode_preserves_live_capture_relation() {
 /// consumed rows without deleting the sentinel or a lagging sibling's history.
 #[tokio::test]
 async fn test_partitioned_buffer_default_cleanup_preserves_lagging_consumer() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE cleanup1486_src (id int PRIMARY KEY, v int)")
         .await;
     db.execute("INSERT INTO cleanup1486_src VALUES (1,1)").await;
@@ -3232,10 +3204,8 @@ async fn test_partitioned_buffer_default_cleanup_preserves_lagging_consumer() {
 /// A small eligible window for the fast consumer must not force FULL.
 #[tokio::test]
 async fn test_max_delta_fraction_uses_consumer_window_not_shared_buffer() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE frac1486_src (id int PRIMARY KEY, v int)")
         .await;
     db.execute("INSERT INTO frac1486_src SELECT n,n FROM generate_series(1,10000) n")
