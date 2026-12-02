@@ -494,20 +494,14 @@ async fn test_pg_dump_restore_recreates_oid_shifted_dag() {
     .await
     .expect("drop restored stream-table DAG");
 
-    let recreate_upstream = upstream_ddl
-        .split_once('\n')
-        .map_or_else(|| upstream_ddl.clone(), |(_, ddl)| ddl.to_string());
-    let recreate_downstream = downstream_ddl
-        .split_once('\n')
-        .map_or_else(|| downstream_ddl.clone(), |(_, ddl)| ddl.to_string());
-    sqlx::raw_sql(sqlx::AssertSqlSafe(recreate_upstream))
+    sqlx::raw_sql(sqlx::AssertSqlSafe(upstream_ddl))
         .execute(&restored_pool)
         .await
-        .expect("recreate upstream stream table");
-    sqlx::raw_sql(sqlx::AssertSqlSafe(recreate_downstream))
+        .expect("recreate upstream stream table verbatim");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(downstream_ddl))
         .execute(&restored_pool)
         .await
-        .expect("recreate downstream stream table");
+        .expect("recreate downstream stream table verbatim");
     sqlx::query("SELECT pgtrickle.rebuild_cdc_triggers()")
         .execute(&restored_pool)
         .await
@@ -553,4 +547,76 @@ async fn test_pg_dump_restore_recreates_oid_shifted_dag() {
             .expect("inspect recreated downstream stream rows");
     assert_eq!(upstream_rows, expected_rows);
     assert_eq!(downstream_rows, expected_rows);
+}
+
+#[tokio::test]
+async fn test_export_definition_psql_gexec_verbatim_and_topk() {
+    let db = E2eDb::new_dedicated().await.with_extension().await;
+    db.execute("CREATE TABLE public.audit_src (id INT PRIMARY KEY, score INT NOT NULL)")
+        .await;
+    db.execute("INSERT INTO public.audit_src VALUES (1, 8), (2, 8), (3, 6)")
+        .await;
+    db.execute(
+        "SELECT pgtrickle.create_stream_table(\
+             'public.audit_top',\
+             'SELECT id FROM public.audit_src ORDER BY id LIMIT 1',\
+             '1h',\
+             'FULL'\
+         )",
+    )
+    .await;
+
+    let container_id = db.container_id();
+    let database: String = db.query_scalar("SELECT current_database()").await;
+
+    let psql_script = "\
+        SELECT pgtrickle.export_definition('public.audit_top') \\gexec\n\
+        SELECT replace(\
+            split_part(pgtrickle.export_definition('public.audit_top'), E';\\n', 2),\
+            '''public.audit_top''',\
+            '''public.audit_top_copy'''\
+        ) \\gexec\n";
+
+    let mut child = Command::new("docker")
+        .args([
+            "exec",
+            "-i",
+            container_id,
+            "psql",
+            "-U",
+            "postgres",
+            "-d",
+            database.as_str(),
+            "-v",
+            "ON_ERROR_STOP=1",
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn psql for export_definition gexec test");
+
+    use std::io::Write;
+    child
+        .stdin
+        .as_mut()
+        .expect("psql stdin")
+        .write_all(psql_script.as_bytes())
+        .expect("write psql gexec script");
+    let output = child.wait_with_output().expect("wait for psql");
+    assert!(
+        output.status.success(),
+        "psql \\gexec failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let (orig_count, copy_count): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM public.audit_top), \
+                (SELECT count(*) FROM public.audit_top_copy)",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("count original and copied TopK stream tables");
+    assert_eq!((orig_count, copy_count), (1, 1));
 }
