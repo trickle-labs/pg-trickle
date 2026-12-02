@@ -26,6 +26,7 @@ struct StreamTableDumpRow {
     query: String,
     schedule: String,
     refresh_mode: String,
+    orchestration_mode: String,
     status: String,
     initialize: bool,
     diamond_consistency: String,
@@ -142,11 +143,12 @@ fn load_stream_tables(client: &mut Client) -> Result<Vec<StreamTableDumpRow>, Bo
              COALESCE(original_query, defining_query) AS restore_query,
              COALESCE(schedule, 'calculated') AS restore_schedule,
              refresh_mode,
+             COALESCE(to_jsonb(st)->>'orchestration_mode', 'MANAGED') AS orchestration_mode,
              status,
              is_populated,
              diamond_consistency,
              diamond_schedule_policy
-         FROM pgtrickle.pgt_stream_tables
+         FROM pgtrickle.pgt_stream_tables st
          ORDER BY pgt_schema, pgt_name",
         &[],
     )?;
@@ -160,6 +162,7 @@ fn load_stream_tables(client: &mut Client) -> Result<Vec<StreamTableDumpRow>, Bo
             query: row.get("restore_query"),
             schedule: row.get("restore_schedule"),
             refresh_mode: row.get("refresh_mode"),
+            orchestration_mode: row.get("orchestration_mode"),
             status: row.get("status"),
             initialize: row.get("is_populated"),
             diamond_consistency: row.get("diamond_consistency"),
@@ -314,7 +317,7 @@ fn generate_restore_sql(stream_tables: &[StreamTableDumpRow]) -> String {
         let _ = writeln!(out, "-- Recreate {qualified_name}");
         let _ = writeln!(
             out,
-            "SELECT pgtrickle.create_stream_table(\n    {},\n    {},\n    schedule => {},\n    refresh_mode => {},\n    initialize => {},\n    diamond_consistency => {},\n    diamond_schedule_policy => {}\n);",
+            "SELECT pgtrickle.create_stream_table(\n    {},\n    {},\n    schedule => {},\n    refresh_mode => {},\n    initialize => {},\n    diamond_consistency => {},\n    diamond_schedule_policy => {},\n    orchestration_mode => {}\n);",
             sql_literal(&qualified_name),
             dollar_quote(&stream_table.query),
             sql_literal(&stream_table.schedule),
@@ -326,6 +329,7 @@ fn generate_restore_sql(stream_tables: &[StreamTableDumpRow]) -> String {
             },
             sql_literal(&stream_table.diamond_consistency),
             sql_literal(&stream_table.diamond_schedule_policy),
+            sql_literal(&stream_table.orchestration_mode),
         );
 
         if stream_table.status != "ACTIVE" {
@@ -389,6 +393,7 @@ mod tests {
                 query: "select * from upstream".to_string(),
                 schedule: "calculated".to_string(),
                 refresh_mode: "FULL".to_string(),
+                orchestration_mode: "MANAGED".to_string(),
                 status: "ACTIVE".to_string(),
                 initialize: true,
                 diamond_consistency: "atomic".to_string(),
@@ -401,6 +406,7 @@ mod tests {
                 query: "select 1".to_string(),
                 schedule: "1m".to_string(),
                 refresh_mode: "FULL".to_string(),
+                orchestration_mode: "EXTERNAL".to_string(),
                 status: "ACTIVE".to_string(),
                 initialize: true,
                 diamond_consistency: "atomic".to_string(),
@@ -427,6 +433,7 @@ mod tests {
             query: "SELECT * FROM orders".to_string(),
             schedule: "calculated".to_string(),
             refresh_mode: "DIFFERENTIAL".to_string(),
+            orchestration_mode: "EXTERNAL".to_string(),
             status: "SUSPENDED".to_string(),
             initialize: false,
             diamond_consistency: "atomic".to_string(),
@@ -435,6 +442,7 @@ mod tests {
 
         assert!(sql.contains("SELECT pgtrickle.create_stream_table("));
         assert!(sql.contains("initialize => false"));
+        assert!(sql.contains("orchestration_mode => 'EXTERNAL'"));
         assert!(sql.contains(
             "SELECT pgtrickle.alter_stream_table('public.orders_st', status => 'SUSPENDED');"
         ));

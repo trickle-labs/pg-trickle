@@ -4014,6 +4014,10 @@ pub(super) fn export_definition(st_name: &str) -> Result<String, PgTrickleError>
         ",\n  refresh_mode => '{}'",
         st.refresh_mode.as_str()
     ));
+    ddl.push_str(&format!(
+        ",\n  orchestration_mode => '{}'",
+        st.orchestration_mode.replace('\'', "''")
+    ));
 
     if let Some(ref cdc) = st.requested_cdc_mode {
         ddl.push_str(&format!(",\n  cdc_mode => '{}'", cdc));

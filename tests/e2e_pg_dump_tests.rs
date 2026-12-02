@@ -3,6 +3,64 @@ use e2e::E2eDb;
 use std::process::Command;
 
 #[tokio::test]
+async fn test_definition_exporters_preserve_orchestration_mode() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE export_source (id int PRIMARY KEY)")
+        .await;
+    for mode in ["EXTERNAL", "MANAGED"] {
+        let name = format!("export_{}", mode.to_lowercase());
+        db.execute(&format!(
+            "SELECT pgtrickle.create_stream_table('{name}', 'SELECT id FROM export_source', \
+             '1h', 'FULL', initialize => false, orchestration_mode => '{mode}')"
+        ))
+        .await;
+    }
+
+    let output = Command::new(env!("CARGO_BIN_EXE_pg_trickle_dump"))
+        .args(["--dsn", db.connection_string()])
+        .output()
+        .expect("run pg_trickle_dump");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let cli_sql = String::from_utf8(output.stdout).expect("UTF-8 dump");
+
+    for mode in ["EXTERNAL", "MANAGED"] {
+        let name = format!("export_{}", mode.to_lowercase());
+        let ddl: String = db
+            .query_scalar(&format!("SELECT pgtrickle.export_definition('{name}')"))
+            .await;
+        let create = ddl.split_once('\n').expect("export has DROP and CREATE").1;
+        let sql_copy = format!("{name}_sql_copy");
+        db.execute(&create.replace(&name, &sql_copy)).await;
+    }
+
+    let cli_sql = cli_sql
+        .replace("export_external", "export_external_cli_copy")
+        .replace("export_managed", "export_managed_cli_copy");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(cli_sql))
+        .execute(&db.pool)
+        .await
+        .expect("replay CLI export");
+
+    for mode in ["EXTERNAL", "MANAGED"] {
+        for suffix in ["", "_sql_copy", "_cli_copy"] {
+            let name = format!("export_{}{suffix}", mode.to_lowercase());
+            let actual: String = sqlx::query_scalar(
+                "SELECT orchestration_mode FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = 'public' AND pgt_name = $1",
+            )
+            .bind(&name)
+            .fetch_one(&db.pool)
+            .await
+            .expect("read restored orchestration mode");
+            assert_eq!(actual, mode, "{name}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn test_pg_dump_restore_recreates_oid_shifted_dag() {
     let db = E2eDb::new_dedicated().await.with_extension().await;
 
