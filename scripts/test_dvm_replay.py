@@ -57,6 +57,12 @@ class NegativeControlTests(unittest.TestCase):
 
     def test_expected_semantic_failure_and_clean_result_are_distinguished(self):
         def psql(_database, sql, tuples=False):
+            if tuples:
+                self.assertEqual(
+                    sql,
+                    "SELECT COALESCE(max(refresh_id), 0) FROM pgtrickle.pgt_refresh_history",
+                )
+                return "0"
             return "INSERT 0 2" if "VALUES (3, 1, 25), (4, 2, 10)" in sql else "UPDATE 1"
 
         with tempfile.TemporaryDirectory() as directory, patch.dict(
@@ -73,6 +79,25 @@ class NegativeControlTests(unittest.TestCase):
             dvm_replay.run(CONTROL, "unused")
             with self.assertRaisesRegex(RuntimeError, "passed without its declared failure"):
                 dvm_replay.run(CONTROL, "unused", expect_negative_control=True)
+
+    def test_empty_window_requires_fresh_no_data_witness(self):
+        scenario = dvm_replay.load(CONTROL)
+        with patch.object(dvm_replay, "psql", side_effect=["NO_DATA", "t"]) as query:
+            dvm_replay.mode_check(scenario, "unused", 12, allow_empty_window=True)
+            witness_sql = query.call_args.args[1]
+            self.assertIn("h.refresh_id > 12", witness_sql)
+            self.assertIn("h.action = 'NO_DATA'", witness_sql)
+            self.assertIn("NOT h.was_full_fallback", witness_sql)
+            self.assertIn("h.delta_row_count = 0", witness_sql)
+            self.assertIn("f.refresh_id > 12", witness_sql)
+            self.assertIn("f.action IN ('FULL', 'REINITIALIZE')", witness_sql)
+        with patch.object(dvm_replay, "psql", side_effect=["NO_DATA", "f"]):
+            with self.assertRaisesRegex(dvm_replay.ReplayFailure, "expected DIFFERENTIAL"):
+                dvm_replay.mode_check(scenario, "unused", 12, allow_empty_window=True)
+        with patch.object(dvm_replay, "psql", return_value="NO_DATA") as query:
+            with self.assertRaisesRegex(dvm_replay.ReplayFailure, "expected DIFFERENTIAL"):
+                dvm_replay.mode_check(scenario, "unused", 12, allow_empty_window=False)
+            query.assert_called_once()
 
     def test_transaction_script_preserves_boundaries_and_counts_dml(self):
         script = "BEGIN; UPDATE t SET v=1; SAVEPOINT s; UPDATE t SET v=2; ROLLBACK TO s; COMMIT"

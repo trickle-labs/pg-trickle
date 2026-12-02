@@ -868,120 +868,10 @@ fn sla_tier_adjustment_tick() {
 
 // ── DF-G2: Dog-feeding auto-apply tick ──────────────────────────────────────
 
-/// Auto-apply threshold recommendations from `df_threshold_advice`.
-///
-/// Called once per `AUTO_APPLY_INTERVAL_MS` when `self_monitoring_auto_apply` GUC
-/// is not `off`. Reads HIGH-confidence recommendations where the recommended
-/// threshold differs from the current threshold by > 5%, then applies via
-/// `StreamTableMeta::update_adaptive_threshold`. Rate-limited to 1 change per
-/// ST per invocation (STAB-2, STAB-4).
-///
-/// DF-G3: Logs changes to `pgt_refresh_history` with `initiated_by = 'SELF_MONITOR'`.
+/// Legacy self-monitoring modes retain anomaly notifications only.
+/// Historical aggregates may contain different delta sizes, outdated contracts,
+/// and pre-reset samples. Never write a refresh decision threshold from them.
 fn self_monitoring_auto_apply_tick() {
-    // STAB-4: Check that df_threshold_advice exists before reading.
-    let advice_exists: bool = Spi::get_one(
-        "SELECT EXISTS (
-            SELECT 1 FROM pgtrickle.pgt_stream_tables
-            WHERE pgt_schema = 'pgtrickle' AND pgt_name = 'df_threshold_advice'
-        )",
-    )
-    .unwrap_or(Some(false))
-    .unwrap_or(false);
-
-    if !advice_exists {
-        return;
-    }
-
-    // Read recommendations with HIGH confidence and > 5% delta.
-    let recommendations: Vec<(i64, f64, f64, String)> = Spi::connect(|client| {
-        let result = match client.select(
-            "SELECT ta.pgt_id, ta.recommended_threshold, ta.current_threshold,
-                    ta.pgt_schema || '.' || ta.pgt_name AS fq_name
-             FROM pgtrickle.df_threshold_advice ta
-             WHERE ta.confidence = 'HIGH'
-               AND ta.recommended_threshold IS NOT NULL
-               AND ta.current_threshold IS NOT NULL
-               AND abs(ta.recommended_threshold - ta.current_threshold)
-                   / NULLIF(ta.current_threshold, 0) > 0.05",
-            None,
-            &[],
-        ) {
-            Ok(r) => r,
-            Err(e) => {
-                pgrx::warning!("pg_trickle: auto-apply read failed: {}", e);
-                return Vec::new();
-            }
-        };
-
-        let mut recs = Vec::new();
-        for row in result {
-            let pgt_id = row.get::<i64>(1).unwrap_or(None).unwrap_or(0);
-            let recommended = row.get::<f64>(2).unwrap_or(None).unwrap_or(0.0);
-            let current = row.get::<f64>(3).unwrap_or(None).unwrap_or(0.0);
-            let fq_name = row.get::<String>(4).unwrap_or(None).unwrap_or_default();
-            if pgt_id > 0 {
-                recs.push((pgt_id, recommended, current, fq_name));
-            }
-        }
-        recs
-    });
-
-    for (pgt_id, recommended, current, fq_name) in &recommendations {
-        // STAB-2: Handle ALTER failure gracefully — don't let one failure stop others.
-        match crate::catalog::StreamTableMeta::update_adaptive_threshold(
-            *pgt_id,
-            Some(*recommended),
-            None,
-        ) {
-            Ok(()) => {
-                log!(
-                    "pg_trickle: auto-apply threshold {} → {} for {} (SELF_MONITOR)",
-                    current,
-                    recommended,
-                    fq_name,
-                );
-                // DF-G3: Audit trail in pgt_refresh_history.
-                if let Ok(Some(now)) =
-                    Spi::get_one::<pgrx::prelude::TimestampWithTimeZone>("SELECT now()")
-                {
-                    let _ = crate::catalog::RefreshRecord::insert(
-                        *pgt_id,
-                        now,
-                        "SKIP",
-                        "COMPLETED",
-                        0,
-                        0,
-                        Some(&format!(
-                            "SELF_MONITOR: auto_threshold {} → {}",
-                            current, recommended
-                        )),
-                        Some("SELF_MONITOR"),
-                        None,
-                        0,
-                        None,
-                        false,
-                        None,
-                    );
-                }
-            }
-            Err(e) => {
-                pgrx::warning!(
-                    "pg_trickle: auto-apply threshold update failed for {}: {}",
-                    fq_name,
-                    e,
-                );
-            }
-        }
-    }
-
-    if !recommendations.is_empty() {
-        log!(
-            "pg_trickle: auto-apply applied {} threshold changes",
-            recommendations.len(),
-        );
-    }
-
-    // UX-3: Check for anomalies and emit NOTIFY on pg_trickle_alert channel.
     self_monitoring_anomaly_notify();
 }
 
@@ -2933,34 +2823,8 @@ fn refresh_single_st(
             base_action = RefreshAction::Full;
         }
 
-        // PRED-2: Predictive cost model — pre-emptive FULL switch.
-        // If the predicted DIFFERENTIAL cost exceeds the FULL cost by the
-        // configured ratio, switch to FULL preemptively.
-        //
-        // PERF-3: Try the shmem cost-model cache first to avoid an extra SPI
-        // call.  Fall back to `st.last_full_ms` (loaded from catalog at tick
-        // start) if the shmem slot is empty.
-        let last_full_cost = crate::shmem::read_cost_model(st.pgt_id)
-            .map(|(full_ms, _)| full_ms)
-            .or(st.last_full_ms);
-        if base_action == RefreshAction::Differential
-            && let Some(last_full) = last_full_cost
-        {
-            // Estimate delta_rows from change buffers.
-            let delta_rows = crate::cdc::estimate_pending_changes(st.pgt_id).unwrap_or(0);
-            if delta_rows > 0
-                && crate::api::publication::should_preempt_to_full(st.pgt_id, delta_rows, last_full)
-            {
-                log!(
-                    "pg_trickle: PRED-2 pre-emptive FULL switch for {}.{} \
-                     (predicted diff cost exceeds {}× full cost)",
-                    st.pgt_schema,
-                    st.pgt_name,
-                    config::pg_trickle_prediction_ratio(),
-                );
-                base_action = RefreshAction::Full;
-            }
-        }
+        // Elective FULL selection happens only inside the differential
+        // executor, after the actual CDC window and current policy are known.
 
         // Check periodic drift reset
         if base_action == RefreshAction::Differential {

@@ -66,6 +66,7 @@ async fn test_graph_small_projection_delta_preserves_temporal_null_duplicates() 
     .await
     .expect("read graph base relation locks");
     assert_eq!(locked_sources, 2);
+
     // Every upstream metadata row must remain locked until graph commit.
     for name in ["temporal_leaf", "temporal_unused", "temporal_project"] {
         let error = sqlx::query_scalar::<_, i64>(
@@ -82,6 +83,7 @@ async fn test_graph_small_projection_delta_preserves_temporal_null_duplicates() 
             "unexpected metadata lock result for {name}: {error}"
         );
     }
+
     let strategy: String = sqlx::query_scalar("SELECT merge_strategy_used FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'temporal_project' AND h.status = 'COMPLETED' ORDER BY h.refresh_id DESC LIMIT 1")
         .fetch_one(&mut *tx).await.expect("read projection strategy");
     assert_eq!(strategy, "reconciliation_delta");
