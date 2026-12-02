@@ -507,11 +507,48 @@ async fn mutate_refresh_and_compare(fixture: &Fixture, mutation: &str) {
     .expect("force differential conformance strategy");
     let refresh = strict_refresh_result(&mut *tx, &fixture.root, &fixture.digest, "ALLOW").await;
     assert_refresh_is_differential(&refresh);
+
+    // Every differential member must have fresh advisory history at graph
+    // return, before commit. A deferred batch must not omit graph members.
+    let refreshed_relids = refresh
+        .as_object()
+        .expect("node results are an object")
+        .iter()
+        .filter(|(_, node)| node["action"] == "DIFFERENTIAL")
+        .map(|(relid, _)| relid.parse::<i64>().expect("numeric graph relation OID"))
+        .collect::<Vec<_>>();
+    assert!(!refreshed_relids.is_empty());
+    let current_summaries: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pgtrickle.pgt_cost_model_summary c
+         JOIN pgtrickle.pgt_stream_tables st USING (pgt_id)
+         JOIN pgtrickle.pgt_refresh_summary s USING (pgt_id)
+         WHERE st.pgt_relid::bigint = ANY($1::bigint[])
+           AND c.updated_at = now()
+           AND c.sample_count = (
+               SELECT count(*) FROM (
+                   SELECT h.refresh_id FROM pgtrickle.pgt_refresh_history h
+                   WHERE h.pgt_id = st.pgt_id AND h.status = 'COMPLETED'
+                     AND h.end_time IS NOT NULL AND h.start_time >= s.stats_reset_at
+                     AND h.action = 'DIFFERENTIAL'
+                     AND h.merge_strategy_used IS DISTINCT FROM 'FULL'
+                     AND h.merge_strategy_used IS DISTINCT FROM 'TOP_K'
+                     AND NOT h.was_full_fallback AND h.delta_row_count > 0
+                   ORDER BY h.refresh_id DESC LIMIT 10
+               ) recent
+           )",
+    )
+    .bind(&refreshed_relids)
+    .fetch_one(&mut *tx)
+    .await
+    .expect("read current graph cost summaries");
+    assert_eq!(current_summaries, refreshed_relids.len() as i64);
+
     let settings: (String, String) = sqlx::query_as(settings_sql)
         .fetch_one(&mut *tx)
         .await
-        .expect("read capped deep-join settings");
-    assert_eq!(settings, ("256MB".into(), "64MB".into()));
+        .expect("read caller settings after differential refresh");
+    // The cap applies inside delta generation, not to subsequent caller SQL.
+    assert_eq!(settings, ("16MB".into(), "64MB".into()));
     tx.commit().await.expect("commit compiler-v9 mutation");
     let settings_after: (String, String) = sqlx::query_as(settings_sql)
         .fetch_one(&mut *connection)
@@ -760,11 +797,7 @@ async fn test_pg_mdm_compiler_v9_bootstrap_and_mutations_match_full_without_fall
     assert_eq!(graph_fingerprint(&fixture).await, before_retry);
     mutate_refresh_and_compare(&fixture, retry_sql).await;
 
-    for (cap, expected_work_mem, expected_temp_limit) in [
-        (0, "512MB", "-1"),
-        (1024, "512MB", "-1"),
-        (256, "256MB", "64MB"),
-    ] {
+    for cap in [0, 1024, 256] {
         let before = graph_fingerprint(&fixture).await;
         let mut tx = fixture.db.pool.begin().await.expect("begin resource probe");
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
@@ -788,11 +821,10 @@ async fn test_pg_mdm_compiler_v9_bootstrap_and_mutations_match_full_without_fall
         )
         .fetch_one(&mut *tx)
         .await
-        .expect("read deep-join resource settings");
-        assert_eq!(
-            settings,
-            (expected_work_mem.into(), expected_temp_limit.into())
-        );
+        .expect("read caller settings after resource probe");
+        // Planner hints are scoped to refresh, even when the memory cap is
+        // disabled or does not clamp the requested memory.
+        assert_eq!(settings, ("16MB".into(), "64MB".into()));
         tx.rollback().await.expect("roll back resource probe");
         assert_eq!(graph_fingerprint(&fixture).await, before);
     }

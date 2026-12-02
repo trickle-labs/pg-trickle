@@ -1215,15 +1215,25 @@ async fn test_retention_concurrent_retain_waits_for_live_writer() {
             .await
             .expect("read rows after next refresh");
     assert_eq!(after, rows);
-    let actions: Vec<(String,String,bool)> = sqlx::query_as("SELECT h.action,h.status,h.was_full_fallback FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING(pgt_id) WHERE s.pgt_name = 'writer_pending_st' ORDER BY h.refresh_id DESC LIMIT 2")
-        .fetch_all(&db.pool).await.expect("read concurrent refresh actions");
+    // Detach has already reconciled the committed writer (rows checked above).
+    // The following refresh must be empty, not a second differential operation.
+    let actions: Vec<(String, String, bool, bool)> = sqlx::query_as(
+        "SELECT h.action,h.status,h.was_full_fallback, \
+                COALESCE(h.delta_row_count = 0 AND h.rows_inserted = 0 AND h.rows_deleted = 0, false) \
+         FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING(pgt_id) \
+         WHERE s.pgt_name = 'writer_pending_st' ORDER BY h.refresh_id DESC LIMIT 2",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .expect("read concurrent refresh actions");
+    assert_eq!(actions.len(), 2);
     assert_eq!(
-        actions,
-        vec![
-            ("DIFFERENTIAL".into(), "COMPLETED".into(), false),
-            ("DIFFERENTIAL".into(), "COMPLETED".into(), false)
-        ]
+        actions[0],
+        ("NO_DATA".into(), "COMPLETED".into(), false, true)
     );
+    assert_eq!(actions[1].0, "DIFFERENTIAL");
+    assert_eq!(actions[1].1, "COMPLETED");
+    assert!(!actions[1].2);
 }
 
 #[tokio::test]
@@ -2660,6 +2670,13 @@ async fn test_retention_utc_hour_fall_back_keeps_distinct_buckets() {
             ("2025-11-02 06:00".into(), "b".into(), 7, 1)
         ]
     );
+    let history_before: i64 = db
+        .query_scalar("SELECT COALESCE(max(refresh_id), 0) FROM pgtrickle.pgt_refresh_history")
+        .await;
+    // Leave real CDC work for the pre-detach catch-up: an already-current
+    // stream may correctly report NO_DATA instead of DIFFERENTIAL.
+    db.execute("UPDATE retention_dst_src SET amount = 22 WHERE id = 2")
+        .await;
     let mut conn = db.pool.acquire().await.expect("acquire DST session");
     sqlx::query("SET TIME ZONE 'America/New_York'")
         .execute(&mut *conn)
@@ -2685,7 +2702,14 @@ async fn test_retention_utc_hour_fall_back_keeps_distinct_buckets() {
     db.assert_st_matches_query("retention_dst_trim", query)
         .await;
     let retained: Vec<(String,String,i64,i64)> = sqlx::query_as("SELECT to_char(bucket AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI'),account,total,n FROM retention_dst_keep ORDER BY bucket,account").fetch_all(&db.pool).await.unwrap();
-    assert_eq!(retained, baseline);
+    assert_eq!(
+        retained,
+        vec![
+            ("2025-11-02 05:00".into(), "a".into(), 10, 1),
+            ("2025-11-02 06:00".into(), "a".into(), 22, 1),
+            ("2025-11-02 06:00".into(), "b".into(), 7, 1),
+        ]
+    );
     let error = db.try_execute("ALTER TABLE retention_dst_src ATTACH PARTITION retention_dst_old FOR VALUES FROM ('2025-11-02 01:00:00-04') TO ('2025-11-02 01:00:00-05')").await.expect_err("nonempty historical reattachment must be rejected");
     assert!(
         error
@@ -2701,10 +2725,13 @@ async fn test_retention_utc_hour_fall_back_keeps_distinct_buckets() {
         "{error}"
     );
     for name in ["retention_dst_trim", "retention_dst_keep"] {
-        let action: (String,String,bool) = sqlx::query_as("SELECT h.action,h.status,h.was_full_fallback FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING(pgt_id) WHERE s.pgt_name=$1 ORDER BY h.refresh_id DESC LIMIT 1")
-            .bind(name).fetch_one(&db.pool).await.unwrap();
+        let action: (String,String,bool) = sqlx::query_as("SELECT h.action,h.status,h.was_full_fallback FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING(pgt_id) WHERE s.pgt_name=$1 AND h.refresh_id > $2 ORDER BY h.refresh_id DESC LIMIT 1")
+            .bind(name).bind(history_before).fetch_one(&db.pool).await.unwrap();
         assert_eq!(action, ("DIFFERENTIAL".into(), "COMPLETED".into(), false));
     }
+    let history_before: i64 = db
+        .query_scalar("SELECT COALESCE(max(refresh_id), 0) FROM pgtrickle.pgt_refresh_history")
+        .await;
     db.execute("INSERT INTO retention_dst_src VALUES (4,'2025-11-02 01:45:00-05','a',3),(5,'2025-11-02 02:15:00-05','a',4)").await;
     db.refresh_st("retention_dst_trim").await;
     db.refresh_st("retention_dst_keep").await;
@@ -2712,15 +2739,15 @@ async fn test_retention_utc_hour_fall_back_keeps_distinct_buckets() {
         .await;
     let expected = vec![
         ("2025-11-02 05:00".into(), "a".into(), 10, 1),
-        ("2025-11-02 06:00".into(), "a".into(), 23, 2),
+        ("2025-11-02 06:00".into(), "a".into(), 25, 2),
         ("2025-11-02 06:00".into(), "b".into(), 7, 1),
         ("2025-11-02 07:00".into(), "a".into(), 4, 1),
     ];
     let retained: Vec<(String,String,i64,i64)> = sqlx::query_as("SELECT to_char(bucket AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI'),account,total,n FROM retention_dst_keep ORDER BY bucket,account").fetch_all(&db.pool).await.unwrap();
     assert_eq!(retained, expected);
     for name in ["retention_dst_trim", "retention_dst_keep"] {
-        let action: (String,String,bool) = sqlx::query_as("SELECT h.action,h.status,h.was_full_fallback FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING(pgt_id) WHERE s.pgt_name=$1 ORDER BY h.refresh_id DESC LIMIT 1")
-            .bind(name).fetch_one(&db.pool).await.unwrap();
+        let action: (String,String,bool) = sqlx::query_as("SELECT h.action,h.status,h.was_full_fallback FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING(pgt_id) WHERE s.pgt_name=$1 AND h.refresh_id > $2 ORDER BY h.refresh_id DESC LIMIT 1")
+            .bind(name).bind(history_before).fetch_one(&db.pool).await.unwrap();
         assert_eq!(action, ("DIFFERENTIAL".into(), "COMPLETED".into(), false));
     }
 }
@@ -2830,6 +2857,9 @@ async fn test_concurrent_retention_detach_with_partitioned_output_and_downstream
     )
     .await;
     db.execute("SELECT pgtrickle.set_stream_table_partition_retention('concurrent_output_up','TRIM','d','2026-01-01')").await;
+    let history_before: i64 = db
+        .query_scalar("SELECT COALESCE(max(refresh_id), 0) FROM pgtrickle.pgt_refresh_history")
+        .await;
     db.execute("INSERT INTO concurrent_output_src VALUES (3,'2026-06-01',7)")
         .await;
     db.execute(
@@ -2851,8 +2881,35 @@ async fn test_concurrent_retention_detach_with_partitioned_output_and_downstream
         let rows: Vec<(String, i64, i64)> = sqlx::query_as(sql).fetch_all(&db.pool).await.unwrap();
         assert_eq!(rows, vec![("2026-06-01".into(), 27, 2)]);
         db.assert_st_matches_query(name, query).await;
-        let action: (String,String,bool) = sqlx::query_as("SELECT h.action,h.status,h.was_full_fallback FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING(pgt_id) WHERE s.pgt_name=$1 ORDER BY h.refresh_id DESC LIMIT 1").bind(name).fetch_one(&db.pool).await.unwrap();
-        assert_eq!(action, ("DIFFERENTIAL".into(), "COMPLETED".into(), false));
+        // Detach can reconcile the chain before the explicit convergence
+        // refresh. Require actual differential work in this operation's
+        // history, not a DIFFERENTIAL label on a subsequent empty window.
+        let history: Vec<(String, String, bool, bool)> = sqlx::query_as(
+            "SELECT h.action, h.status, h.was_full_fallback, \
+                    COALESCE(h.delta_row_count = 0 AND h.rows_inserted = 0 AND h.rows_deleted = 0, false) \
+             FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING(pgt_id) \
+             WHERE s.pgt_schema = 'public' AND s.pgt_name = $1 AND h.refresh_id > $2 \
+             ORDER BY h.refresh_id",
+        )
+        .bind(name)
+        .bind(history_before)
+        .fetch_all(&db.pool)
+        .await
+        .expect("read retention operation history");
+        assert!(
+            history.iter().any(|(action, status, fallback, _)| {
+                action == "DIFFERENTIAL" && status == "COMPLETED" && !*fallback
+            }),
+            "{name}: no differential retention witness: {history:?}"
+        );
+        assert!(
+            history.iter().all(|(action, status, fallback, empty)| {
+                status == "COMPLETED"
+                    && !*fallback
+                    && (action == "DIFFERENTIAL" || (action == "NO_DATA" && *empty))
+            }),
+            "{name}: unexpected retention history: {history:?}"
+        );
     }
     let state: serde_json::Value = db
         .query_scalar(

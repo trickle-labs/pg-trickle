@@ -83,6 +83,7 @@ async fn test_graph_small_projection_delta_preserves_temporal_null_duplicates() 
             "unexpected metadata lock result for {name}: {error}"
         );
     }
+
     let strategy: String = sqlx::query_scalar("SELECT merge_strategy_used FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'temporal_project' AND h.status = 'COMPLETED' ORDER BY h.refresh_id DESC LIMIT 1")
         .fetch_one(&mut *tx).await.expect("read projection strategy");
     assert_eq!(strategy, "reconciliation_delta");

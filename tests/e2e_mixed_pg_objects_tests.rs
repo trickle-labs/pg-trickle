@@ -1136,24 +1136,60 @@ async fn test_mixed_multi_schema_tables_and_views() {
     )
     .await;
 
-    // Stream table in public schema, reading from analytics view
-    db.create_st(
-        "sensor_averages",
+    // Stream table in public schema, reading from analytics view.
+    let query =
         "SELECT sensor_id, AVG(value)::numeric(10,2) AS avg_value, COUNT(*) AS reading_count
-         FROM analytics.v_recent_readings GROUP BY sensor_id",
-        "1m",
-        "DIFFERENTIAL",
-    )
-    .await;
+         FROM analytics.v_recent_readings GROUP BY sensor_id";
+    db.create_st("sensor_averages", query, "1m", "DIFFERENTIAL")
+        .await;
+    db.assert_st_matches_query("sensor_averages", query).await;
 
     assert_eq!(db.count("public.sensor_averages").await, 3);
 
-    // Add more readings
+    let previous: i64 = db
+        .query_scalar("SELECT COALESCE(max(refresh_id), 0) FROM pgtrickle.pgt_refresh_history")
+        .await;
+    // Add more readings. A scheduler collision or a held-back window can
+    // defer the manual refresh; require bounded exact convergence.
     db.execute(
         "INSERT INTO raw_data.sensor_readings (sensor_id, value) VALUES (1, 25.0), (4, 15.0)",
     )
     .await;
-    db.refresh_st("sensor_averages").await;
+    // Use the original SQL contract: the catalog's rewritten defining query
+    // can omit the aggregate output typmod, unlike this explicit cast.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+    loop {
+        db.refresh_st_with_retry("sensor_averages").await;
+        let Err(diff) = e2e::oracle::compare_st_to_query(&db, "sensor_averages", query).await
+        else {
+            break;
+        };
+        assert!(
+            diff.schema_mismatch.is_none()
+                && diff.comparison_error.is_none()
+                && std::time::Instant::now() < deadline,
+            "sensor averages failed to converge: {diff}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let differential: bool = db
+        .query_scalar(&format!(
+            "SELECT EXISTS (
+                 SELECT 1 FROM pgtrickle.pgt_refresh_history h
+                 JOIN pgtrickle.pgt_stream_tables s USING (pgt_id)
+                 WHERE s.pgt_schema = 'public' AND s.pgt_name = 'sensor_averages'
+                   AND h.refresh_id > {previous} AND h.status = 'COMPLETED'
+                   AND h.action = 'DIFFERENTIAL' AND NOT h.was_full_fallback
+             ) AND NOT EXISTS (
+                 SELECT 1 FROM pgtrickle.pgt_refresh_history h
+                 JOIN pgtrickle.pgt_stream_tables s USING (pgt_id)
+                 WHERE s.pgt_schema = 'public' AND s.pgt_name = 'sensor_averages'
+                   AND h.refresh_id > {previous}
+                   AND (h.was_full_fallback OR h.action IN ('FULL', 'REINITIALIZE'))
+             )"
+        ))
+        .await;
+    assert!(differential, "sensor readings must converge differentially");
 
     assert_eq!(
         db.count("public.sensor_averages").await,
@@ -1161,12 +1197,7 @@ async fn test_mixed_multi_schema_tables_and_views() {
         "Should have 4 sensors (added sensor 4)"
     );
 
-    db.assert_st_matches_query(
-        "sensor_averages",
-        "SELECT sensor_id, AVG(value)::numeric(10,2) AS avg_value, COUNT(*) AS reading_count
-         FROM analytics.v_recent_readings GROUP BY sensor_id",
-    )
-    .await;
+    db.assert_st_matches_query("sensor_averages", query).await;
 }
 
 // ── View on ST joined with regular table ─────────────────────────────────

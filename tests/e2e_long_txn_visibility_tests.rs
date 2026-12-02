@@ -255,15 +255,25 @@ async fn test_holdback_unknown_age_writer_preserves_late_commit() {
 }
 
 async fn read_committed_long_txn(disable_activity_tracking: bool) {
+    read_committed_long_txn_with_mode(disable_activity_tracking, "xmin").await;
+}
+
+async fn read_committed_long_txn_with_mode(disable_activity_tracking: bool, mode: &str) {
     let db = E2eDb::new_on_postgres_db().await.with_extension().await;
     configure_fast_scheduler(&db).await;
 
-    // Ensure holdback mode is enabled (the default).
-    db.execute("ALTER SYSTEM SET pg_trickle.frontier_holdback_mode = 'xmin'")
-        .await;
-    db.reload_config_and_wait().await;
-    db.wait_for_setting("pg_trickle.frontier_holdback_mode", "xmin")
-        .await;
+    db.alter_system_set_and_wait(
+        "pg_trickle.frontier_holdback_mode",
+        &format!("'{mode}'"),
+        mode,
+    )
+    .await;
+    db.alter_system_set_and_wait(
+        "pg_trickle.refresh_strategy",
+        "'differential'",
+        "differential",
+    )
+    .await;
 
     // Create source table + stream table.
     db.execute("CREATE TABLE ltv_rc_src (id INT PRIMARY KEY, val TEXT NOT NULL)")
@@ -312,14 +322,7 @@ async fn read_committed_long_txn(disable_activity_tracking: bool) {
     // --- Phase 2: wait for 3+ scheduler ticks while the txn is open ---
     // With frontier_holdback_mode = 'xmin', the scheduler must NOT advance
     // the frontier past the row's LSN.
-    tokio::time::sleep(if disable_activity_tracking {
-        // Span multiple scheduled refreshes, not just coordinator probes, so
-        // dropping this unknown-age blocker would lose its late commit.
-        Duration::from_secs(3)
-    } else {
-        Duration::from_millis(500)
-    })
-    .await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
 
     // Stream table should still have only 1 row (txn not committed).
     let count_before_commit: i64 = db.count("public.ltv_rc_st").await;
@@ -495,21 +498,38 @@ async fn test_holdback_prepared_transaction() {
         JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'ltv_2pc_st'
         AND h.initiated_by LIKE 'SCHEDULER%' AND h.action = 'DIFFERENTIAL'
         AND h.status = 'COMPLETED' AND NOT h.was_full_fallback";
-    let before: i64 = db.query_scalar(history).await;
+    // The relevant prepared writer fences the later committed row as well.
+    // A completed standalone empty cut is NO_DATA, not a cost observation.
+    let empty_history = "SELECT count(*) FROM pgtrickle.pgt_refresh_history h
+        JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'ltv_2pc_st'
+        AND h.initiated_by LIKE 'SCHEDULER%' AND h.action = 'NO_DATA'
+        AND h.status = 'COMPLETED' AND NOT h.was_full_fallback
+        AND h.delta_row_count = 0 AND h.rows_inserted = 0 AND h.rows_deleted = 0";
     db.execute("INSERT INTO ltv_2pc_src VALUES (3, 'later_commit')")
         .await;
+    let before_empty: i64 = db.query_scalar(empty_history).await;
     assert!(
         db.wait_for_condition(
-            "scheduler completed differential with relevant prepared writer",
-            &format!("SELECT ({history}) > {before}"),
+            "scheduler completed empty cut with relevant prepared writer",
+            &format!("SELECT ({empty_history}) > {before_empty}"),
             Duration::from_secs(30),
             Duration::from_millis(100)
         )
         .await
     );
     assert_eq!(db.count("public.ltv_2pc_st").await, 1);
-    // Commit the prepared transaction.
+    // After releasing the writer, require a real differential catch-up.
+    let before: i64 = db.query_scalar(history).await;
     db.execute("COMMIT PREPARED 'ltv_holdback_test_2pc'").await;
+    assert!(
+        db.wait_for_condition(
+            "scheduler completed differential after prepared writer committed",
+            &format!("SELECT ({history}) > {before}"),
+            Duration::from_secs(30),
+            Duration::from_millis(100)
+        )
+        .await
+    );
 
     // The row should appear after the next tick.
     let ok = db
@@ -627,16 +647,28 @@ async fn source_frontier_reader_becomes_writer(mode: &str) {
         (2, 1),
         "both pending images must share an LSN"
     );
-    let before: i64 = db.query_scalar(history).await;
+    // The writer fences its own images and the later committed marker. A
+    // standalone refresh of this empty CDC window is recorded as NO_DATA.
+    let empty_history = "SELECT count(*) FROM pgtrickle.pgt_refresh_history h
+        JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'totals'
+        AND h.initiated_by LIKE 'SCHEDULER%' AND h.action = 'NO_DATA'
+        AND h.status = 'COMPLETED' AND NOT h.was_full_fallback
+        AND h.delta_row_count = 0 AND h.rows_inserted = 0 AND h.rows_deleted = 0";
     db.execute("INSERT INTO events VALUES (4, 7)").await;
+    let before_empty: i64 = db.query_scalar(empty_history).await;
     assert!(
         db.wait_for_condition(
-            "completed differential while former reader holds leaf writer lock",
-            &format!("SELECT ({history}) > {before}"),
+            "completed empty cut while former reader holds leaf writer lock",
+            &format!("SELECT ({empty_history}) > {before_empty}"),
             Duration::from_secs(30),
             Duration::from_millis(100)
         )
         .await
+    );
+    assert!(
+        db.query_scalar::<bool>("SELECT count(*) = 1 AND bool_and(val = 3 AND n = 2) FROM totals",)
+            .await,
+        "neither the pending images nor the later committed marker may be visible"
     );
     let behind: bool = sqlx::query_scalar(
         "SELECT (frontier->'sources'->('events'::regclass::oid::text)->>'lsn')::pg_lsn < $1::pg_lsn
@@ -650,9 +682,19 @@ async fn source_frontier_reader_becomes_writer(mode: &str) {
         behind,
         "the strict frontier must exclude the uncommitted CDC stamp"
     );
+    let before: i64 = db.query_scalar(history).await;
     reader.commit().await.unwrap();
     db.execute("ROLLBACK PREPARED 'unrelated_ledger'").await;
     ddl.rollback().await.unwrap();
+    assert!(
+        db.wait_for_condition(
+            "completed differential after former reader commits",
+            &format!("SELECT ({history}) > {before}"),
+            Duration::from_secs(30),
+            Duration::from_millis(100)
+        )
+        .await
+    );
     assert!(
         db.wait_for_condition(
             "all committed rows including the late commit",
@@ -663,4 +705,151 @@ async fn source_frontier_reader_becomes_writer(mode: &str) {
         .await
     );
     db.assert_st_matches_query("totals", query).await;
+}
+
+/// The compatibility setting "none" must not disable the mandatory proof.
+#[tokio::test]
+async fn test_holdback_none_mode_regression_guard() {
+    read_committed_long_txn_with_mode(false, "none").await;
+}
+
+/// A snapshot without a writer XID must not block committed changes, even
+/// in an unrelated repeatable-read BI session. Test both compatibility modes.
+#[tokio::test]
+async fn test_holdback_read_only_snapshot_does_not_block_progress() {
+    for mode in ["xmin", "none"] {
+        let db = E2eDb::new_on_postgres_db().await.with_extension().await;
+        configure_fast_scheduler(&db).await;
+        db.alter_system_set_and_wait(
+            "pg_trickle.frontier_holdback_mode",
+            &format!("'{mode}'"),
+            mode,
+        )
+        .await;
+        db.alter_system_set_and_wait(
+            "pg_trickle.refresh_strategy",
+            "'differential'",
+            "differential",
+        )
+        .await;
+        db.execute("CREATE TABLE ltv_reader_src (id INT PRIMARY KEY)")
+            .await;
+        db.execute("CREATE TABLE ltv_unrelated (id INT PRIMARY KEY)")
+            .await;
+        db.execute("INSERT INTO ltv_reader_src VALUES (1)").await;
+        db.create_st(
+            "ltv_reader_st",
+            "SELECT id FROM ltv_reader_src",
+            "1s",
+            "DIFFERENTIAL",
+        )
+        .await;
+
+        let mut reader = db.pool.acquire().await.expect("acquire reader");
+        sqlx::query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .execute(&mut *reader)
+            .await
+            .unwrap();
+        let _: i64 = sqlx::query_scalar("SELECT count(*) FROM ltv_unrelated")
+            .fetch_one(&mut *reader)
+            .await
+            .unwrap();
+        let snapshot_only: bool = sqlx::query_scalar(
+            "SELECT backend_xmin IS NOT NULL AND backend_xid IS NULL
+               FROM pg_stat_activity WHERE pid = pg_backend_pid()",
+        )
+        .fetch_one(&mut *reader)
+        .await
+        .unwrap();
+        assert!(snapshot_only, "reader must hold an xmin without an XID");
+
+        db.execute("INSERT INTO ltv_reader_src VALUES (2)").await;
+        let progressed = db
+            .wait_for_condition(
+                "scheduled refresh while reader snapshot is still open",
+                "SELECT count(*) = 2 FROM ltv_reader_st",
+                Duration::from_secs(20),
+                Duration::from_millis(200),
+            )
+            .await;
+        sqlx::query("COMMIT").execute(&mut *reader).await.unwrap();
+        assert!(progressed, "snapshot-only reader blocked mode {mode}");
+        db.assert_st_matches_query("ltv_reader_st", "SELECT id FROM ltv_reader_src")
+            .await;
+    }
+}
+
+/// A reader can acquire an XID after the initial snapshot-only observation.
+/// A later write must still be fenced until commit.
+#[tokio::test]
+async fn test_holdback_reader_that_becomes_writer_preserves_late_commit() {
+    let db = E2eDb::new_on_postgres_db().await.with_extension().await;
+    configure_fast_scheduler(&db).await;
+    db.alter_system_set_and_wait(
+        "pg_trickle.refresh_strategy",
+        "'differential'",
+        "differential",
+    )
+    .await;
+    db.execute("CREATE TABLE ltv_promote_src (id INT PRIMARY KEY)")
+        .await;
+    db.execute("INSERT INTO ltv_promote_src VALUES (1)").await;
+    db.create_st(
+        "ltv_promote_st",
+        "SELECT id FROM ltv_promote_src",
+        "1s",
+        "DIFFERENTIAL",
+    )
+    .await;
+
+    let mut reader = db.pool.acquire().await.expect("acquire reader");
+    sqlx::query("BEGIN ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *reader)
+        .await
+        .unwrap();
+    let _: i64 = sqlx::query_scalar("SELECT count(*) FROM ltv_promote_src")
+        .fetch_one(&mut *reader)
+        .await
+        .unwrap();
+    let xidless: bool = sqlx::query_scalar("SELECT pg_current_xact_id_if_assigned() IS NULL")
+        .fetch_one(&mut *reader)
+        .await
+        .unwrap();
+    assert!(xidless);
+
+    db.execute("INSERT INTO ltv_promote_src VALUES (2)").await;
+    assert!(
+        db.wait_for_condition(
+            "snapshot-only reader permits first refresh",
+            "SELECT count(*) = 2 FROM ltv_promote_st",
+            Duration::from_secs(20),
+            Duration::from_millis(200),
+        )
+        .await
+    );
+
+    sqlx::query("INSERT INTO ltv_promote_src VALUES (3)")
+        .execute(&mut *reader)
+        .await
+        .unwrap();
+    db.execute("INSERT INTO ltv_promote_src VALUES (4)").await;
+    // Span multiple scheduled refreshes with the newly assigned writer XID.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(
+        db.query_scalar::<i64>("SELECT count(*) FROM ltv_promote_st WHERE id = 3")
+            .await,
+        0
+    );
+    sqlx::query("COMMIT").execute(&mut *reader).await.unwrap();
+    assert!(
+        db.wait_for_condition(
+            "promoted writer's late commit is consumed",
+            "SELECT count(*) = 4 FROM ltv_promote_st",
+            Duration::from_secs(20),
+            Duration::from_millis(200),
+        )
+        .await
+    );
+    db.assert_st_matches_query("ltv_promote_st", "SELECT id FROM ltv_promote_src")
+        .await;
 }

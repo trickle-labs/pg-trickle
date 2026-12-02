@@ -388,3 +388,7 @@ GRANT EXECUTE ON FUNCTION pgtrickle.create_stream_table_with_retention(text, tex
 ALTER TABLE pgtrickle.pgt_stream_tables
     ADD COLUMN IF NOT EXISTS fuse_over_ceiling_cycles INT NOT NULL DEFAULT 0
         CHECK (fuse_over_ceiling_cycles >= 0);
+
+-- Old refresh records cannot establish current contract provenance.
+ALTER TABLE pgtrickle.pgt_refresh_history
+    ADD COLUMN IF NOT EXISTS contract_generation BIGINT;
