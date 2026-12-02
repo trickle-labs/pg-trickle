@@ -413,6 +413,7 @@ async fn test_multi_cycle_group_elimination_revival() {
 #[tokio::test]
 async fn test_ec16_function_body_change_marks_reinit() {
     let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
 
     // Create a helper function: doubles the value
     db.execute(
@@ -502,6 +503,18 @@ async fn test_ec16_function_body_change_marks_reinit() {
         !reinit_after_refresh,
         "needs_reinit should be false after successful FULL reinitialization"
     );
+    let manual_reinit: bool = db
+        .query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+             WHERE st.pgt_name = 'ec16_fn_st' AND h.action = 'REINITIALIZE' \
+               AND h.initiated_by = 'MANUAL' AND h.status = 'COMPLETED')",
+        )
+        .await;
+    assert!(
+        manual_reinit,
+        "the manual refresh must perform reinitialization"
+    );
 }
 
 /// EC-16: After function change, a refresh automatically performs a FULL
@@ -510,6 +523,7 @@ async fn test_ec16_function_body_change_marks_reinit() {
 #[tokio::test]
 async fn test_ec16_function_change_full_refresh_recovery() {
     let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
 
     // Create a helper function: adds 100
     db.execute(

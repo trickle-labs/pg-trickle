@@ -464,19 +464,33 @@ fn create_or_replace_stream_table(
 }
 
 fn replacement_query_changed(
-    existing_query: &str,
+    existing: &StreamTableMeta,
+    original_query: &str,
     rewritten_query: &str,
 ) -> Result<bool, PgTrickleError> {
-    // TopK stores only the base query, not its ORDER BY/LIMIT wrapper.
-    let topk_info = crate::dvm::detect_topk_pattern(rewritten_query)?;
-    let effective_query = topk_info
-        .as_ref()
-        .map_or(rewritten_query, |info| info.base_query.as_str());
-    Ok(normalized_query_differs(existing_query, effective_query))
-}
+    use crate::dvm::parser::same_query_parse_tree;
 
-fn normalized_query_differs(existing_query: &str, proposed_query: &str) -> bool {
-    normalize_sql_whitespace(existing_query) != normalize_sql_whitespace(proposed_query)
+    if existing.topk_limit.is_none() {
+        return Ok(!same_query_parse_tree(
+            &existing.defining_query,
+            rewritten_query,
+        )?);
+    }
+
+    // TopK materializes the submitted query and uses the rewritten base for DVM.
+    let Some(existing_full_query) = existing.original_query.as_deref() else {
+        return Ok(true);
+    };
+    if !same_query_parse_tree(existing_full_query, original_query)? {
+        return Ok(true);
+    }
+    let Some(topk) = crate::dvm::detect_topk_pattern(rewritten_query)? else {
+        return Ok(true);
+    };
+    Ok(!same_query_parse_tree(
+        &existing.defining_query,
+        &topk.base_query,
+    )?)
 }
 
 /// Read-only preflight for the storage swap implied by a declarative query change.
@@ -506,9 +520,9 @@ fn would_replace_stream_table_storage_impl(
         };
 
     // Use the caller's search_path and the exact comparison used by
-    // create_or_replace_stream_table, including TopK and whitespace handling.
+    // create_or_replace_stream_table.
     let rw = with_invoker_search_path(&caller.search_path, || run_query_rewrite_pipeline(query))?;
-    if !replacement_query_changed(&existing.defining_query, &rw.query)? {
+    if !replacement_query_changed(&existing, query, &rw.query)? {
         return Ok(false);
     }
 
@@ -636,13 +650,6 @@ pub(crate) fn compute_config_diff<'a>(
     }
 }
 
-/// Collapse all runs of whitespace (spaces, tabs, newlines) into a single
-/// space and trim leading/trailing whitespace. Used for semantic query
-/// comparison so cosmetic SQL formatting differences are treated as no-ops.
-pub(crate) fn normalize_sql_whitespace(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
 #[allow(clippy::too_many_arguments)]
 fn create_or_replace_stream_table_impl(
     name: &str,
@@ -688,7 +695,7 @@ fn create_or_replace_stream_table_impl(
             let rw = with_invoker_search_path(&caller.search_path, || {
                 run_query_rewrite_pipeline(query)
             })?;
-            let query_changed = replacement_query_changed(&existing.defining_query, &rw.query)?;
+            let query_changed = replacement_query_changed(&existing, query, &rw.query)?;
 
             let config_diff = compute_config_diff(
                 &existing,
@@ -946,26 +953,5 @@ fn create_stream_table_cost_optimized(
     });
     if let Err(e) = result {
         raise_error_with_context(e);
-    }
-}
-
-#[cfg(test)]
-mod storage_preflight_tests {
-    use super::normalized_query_differs;
-
-    #[test]
-    fn test_preflight_whitespace_only_change_is_noop() {
-        assert!(!normalized_query_differs(
-            "SELECT grp, sum(value) AS total FROM events GROUP BY grp",
-            "  SELECT   grp,  sum(value) AS total FROM events  GROUP BY grp  "
-        ));
-    }
-
-    #[test]
-    fn test_preflight_new_aggregate_changes_definition() {
-        assert!(normalized_query_differs(
-            "SELECT grp, sum(value) AS total FROM events GROUP BY grp",
-            "SELECT grp, sum(value) AS total, max(value) AS peak FROM events GROUP BY grp"
-        ));
     }
 }

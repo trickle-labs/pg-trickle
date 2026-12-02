@@ -3983,23 +3983,42 @@ pub(super) fn refresh_efficiency() -> Result<
 
 // ── G15-EX: export_definition() ───────────────────────────────────────────
 
-/// G15-EX: Export a stream table's configuration as reproducible DDL.
-///
-/// Returns a `DROP STREAM TABLE IF EXISTS` + `CREATE STREAM TABLE ... WITH (...)`
-/// statement that can recreate the stream table from scratch.
-#[pg_extern(schema = "pgtrickle", name = "export_definition")]
-pub(super) fn export_definition(st_name: &str) -> Result<String, PgTrickleError> {
-    let (schema, table) = parse_qualified_name(st_name)?;
-    let st = StreamTableMeta::get_by_name(&schema, &table)?;
+/// Pick a PostgreSQL dollar-quoting delimiter that does not collide with `content`.
+fn dollar_quote_tag(content: &str, default_empty: bool, base_tag: &str) -> String {
+    if default_empty && !content.contains("$$") {
+        return "$$".to_string();
+    }
+    let mut tag = format!("${base_tag}$");
+    let mut idx = 1usize;
+    while content.contains(&tag) {
+        tag = format!("${base_tag}_{idx}$");
+        idx += 1;
+    }
+    tag
+}
 
-    let qualified = format!("{}.{}", quote_ident(&schema), quote_ident(&table));
+/// Format a stream table's configuration as an executable PostgreSQL DDL script.
+pub(super) fn format_export_definition(st: &StreamTableMeta) -> String {
+    let qualified = format!(
+        "{}.{}",
+        quote_ident(&st.pgt_schema),
+        quote_ident(&st.pgt_name)
+    );
+    let escaped_qualified = qualified.replace('\'', "''");
 
-    let mut ddl = format!("DROP STREAM TABLE IF EXISTS {};\n", qualified);
+    let drop_body = format!(
+        " BEGIN PERFORM pgtrickle.drop_stream_table('{escaped_qualified}'); EXCEPTION WHEN undefined_table THEN NULL; END "
+    );
+    let drop_tag = dollar_quote_tag(&drop_body, true, "pgt_drop");
+
+    let query = st.export_query();
+    let query_tag = dollar_quote_tag(&query, false, "pgt");
+
+    let mut ddl = format!("DO {drop_tag}{drop_body}{drop_tag};\n");
 
     ddl.push_str(&format!(
-        "SELECT pgtrickle.create_stream_table(\n  '{}'::text,\n  $pgt${}$pgt$::text",
-        qualified.replace('\'', "''"),
-        st.defining_query,
+        "SELECT pgtrickle.create_stream_table(\n  '{}'::text,\n  {query_tag}{}{query_tag}::text",
+        escaped_qualified, query,
     ));
 
     // Optional parameters
@@ -4076,12 +4095,24 @@ pub(super) fn export_definition(st_name: &str) -> Result<String, PgTrickleError>
     if !alters.is_empty() {
         ddl.push_str(&format!(
             "\nSELECT pgtrickle.alter_stream_table('{}', {});\n",
-            qualified.replace('\'', "''"),
+            escaped_qualified,
             alters.join(", "),
         ));
     }
 
-    Ok(ddl)
+    ddl
+}
+
+/// G15-EX: Export a stream table's configuration as reproducible DDL.
+///
+/// Returns an executable PostgreSQL SQL script that drops the stream table if
+/// it exists, recreates it via `pgtrickle.create_stream_table(...)`, and
+/// applies any post-creation `pgtrickle.alter_stream_table(...)` settings.
+#[pg_extern(schema = "pgtrickle", name = "export_definition")]
+pub(super) fn export_definition(st_name: &str) -> Result<String, PgTrickleError> {
+    let (schema, table) = parse_qualified_name(st_name)?;
+    let st = StreamTableMeta::get_by_name(&schema, &table)?;
+    Ok(format_export_definition(&st))
 }
 
 /// Quote an identifier for safe use in SQL.
@@ -4463,5 +4494,144 @@ mod tests {
     #[test]
     fn test_validate_cron_invalid_expression() {
         assert!(validate_cron("not-a-cron").is_err());
+    }
+
+    // ── format_export_definition ────────────────────────────────────────
+
+    fn sample_export_meta() -> StreamTableMeta {
+        use crate::dag::{DiamondConsistency, DiamondSchedulePolicy, RefreshMode, StStatus};
+
+        StreamTableMeta {
+            pgt_id: 1,
+            pgt_relid: pg_sys::Oid::from(42u32),
+            pgt_name: "audit_top".to_string(),
+            pgt_schema: "public".to_string(),
+            defining_query: "SELECT id FROM public.audit_src".to_string(),
+            original_query: Some("SELECT id FROM public.audit_src ORDER BY id LIMIT 1".to_string()),
+            schedule: Some("1h".to_string()),
+            refresh_mode: RefreshMode::Full,
+            status: StStatus::Active,
+            is_populated: true,
+            data_timestamp: None,
+            consecutive_errors: 0,
+            needs_reinit: false,
+            auto_threshold: None,
+            last_full_ms: None,
+            functions_used: None,
+            frontier: None,
+            topk_limit: Some(1),
+            topk_order_by: Some("id".to_string()),
+            topk_offset: None,
+            diamond_consistency: DiamondConsistency::None,
+            diamond_schedule_policy: DiamondSchedulePolicy::Fastest,
+            has_keyless_source: false,
+            function_hashes: None,
+            requested_cdc_mode: None,
+            is_append_only: false,
+            scc_id: None,
+            last_fixpoint_iterations: None,
+            pooler_compatibility_mode: false,
+            refresh_tier: "hot".to_string(),
+            fuse_mode: "off".to_string(),
+            fuse_state: "armed".to_string(),
+            fuse_ceiling: None,
+            fuse_sensitivity: None,
+            blown_at: None,
+            blow_reason: None,
+            st_partition_key: None,
+            max_differential_joins: None,
+            max_delta_fraction: None,
+            last_error_message: None,
+            last_error_at: None,
+            downstream_publication_name: None,
+            freshness_deadline_ms: None,
+            st_placement: "local".to_string(),
+            temporal_mode: false,
+            storage_backend: "heap".to_string(),
+            post_refresh_action: "none".to_string(),
+            reindex_drift_threshold: None,
+            rows_changed_since_last_reindex: 0,
+            last_reindex_at: None,
+            defining_query_hash: 0,
+            storage_fillfactor: None,
+            query_complexity_class: None,
+            row_identity_version: Some(crate::hash::CURRENT_ROW_IDENTITY_VERSION),
+            row_probe_version: Some(crate::dvm::row_id_v2::PROBE_VERSION_V1 as i16),
+            self_heal_work_mem_percent: 100,
+            self_heal_lock_backoff_exponent: 0,
+            self_heal_success_streak: 0,
+            last_error_code: None,
+            last_error_retryable: None,
+            defining_search_path: "public".to_string(),
+            window_strategy: None,
+            orchestration_mode: "MANAGED".to_string(),
+            contract_generation: 1,
+        }
+    }
+
+    #[test]
+    fn test_format_export_definition_topk_and_valid_drop() {
+        let meta = sample_export_meta();
+        let ddl = format_export_definition(&meta);
+
+        assert!(!ddl.contains("DROP STREAM TABLE"));
+        assert!(ddl.starts_with(
+            "DO $$ BEGIN PERFORM pgtrickle.drop_stream_table('public.audit_top'); EXCEPTION WHEN undefined_table THEN NULL; END $$;\n"
+        ));
+        assert!(
+            ddl.contains("$pgt$SELECT id FROM public.audit_src ORDER BY id LIMIT 1$pgt$::text")
+        );
+
+        let parts: Vec<&str> = ddl.split(";\n").collect();
+        assert_eq!(parts.len(), 3);
+        assert!(parts[1].starts_with("SELECT pgtrickle.create_stream_table("));
+    }
+
+    #[test]
+    fn test_format_export_definition_reconstructs_topk_without_original_query() {
+        let mut meta = sample_export_meta();
+        meta.original_query = None;
+        meta.topk_limit = Some(2);
+        meta.topk_order_by = Some("score DESC".to_string());
+        meta.topk_offset = Some(1);
+
+        let ddl = format_export_definition(&meta);
+        assert!(ddl.contains(
+            "$pgt$SELECT id FROM public.audit_src ORDER BY score DESC LIMIT 2 OFFSET 1$pgt$::text"
+        ));
+    }
+
+    #[test]
+    fn test_format_export_definition_avoids_dollar_quote_collisions() {
+        let mut meta = sample_export_meta();
+        meta.pgt_schema = "MySchema".to_string();
+        meta.pgt_name = "a'b$$c".to_string();
+        meta.original_query = Some("SELECT $pgt$hi$pgt$ AS label FROM src".to_string());
+        meta.topk_limit = None;
+        meta.topk_order_by = None;
+
+        let ddl = format_export_definition(&meta);
+        assert!(ddl.starts_with(
+            "DO $pgt_drop$ BEGIN PERFORM pgtrickle.drop_stream_table('\"MySchema\".\"a''b$$c\"'); EXCEPTION WHEN undefined_table THEN NULL; END $pgt_drop$;\n"
+        ));
+        assert!(ddl.contains("$pgt_1$SELECT $pgt$hi$pgt$ AS label FROM src$pgt_1$::text"));
+    }
+
+    #[test]
+    fn test_format_export_definition_includes_alters() {
+        use crate::dag::DiamondConsistency;
+
+        let mut meta = sample_export_meta();
+        meta.diamond_consistency = DiamondConsistency::Atomic;
+        meta.refresh_tier = "warm".to_string();
+        meta.fuse_mode = "on".to_string();
+        meta.fuse_ceiling = Some(1000);
+        meta.fuse_sensitivity = Some(3);
+
+        let ddl = format_export_definition(&meta);
+        assert!(ddl.contains("diamond_consistency => 'atomic'"));
+        assert!(ddl.contains(
+            "SELECT pgtrickle.alter_stream_table('public.audit_top', tier => 'warm', fuse => 'on', fuse_ceiling => 1000, fuse_sensitivity => 3);"
+        ));
     }
 }

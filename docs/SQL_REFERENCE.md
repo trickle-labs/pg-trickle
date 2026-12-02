@@ -1116,7 +1116,7 @@ pgtrickle.create_or_replace_stream_table(
 
 The `initialize` parameter is honoured on **create** only. On replace, the stream table is always repopulated via a full refresh.
 
-Query comparison uses the post-rewrite (normalized) form of the SQL. Cosmetic differences such as whitespace, casing, and extra parentheses are ignored.
+Query comparison uses PostgreSQL parse trees after rewriting. The comparison ignores cosmetic formatting and preserves literal values and quoted identifiers. For TopK, it also compares the full submitted query, including the ranking clauses.
 
 **Example:**
 
@@ -6042,11 +6042,13 @@ ORDER BY total_refreshes DESC;
 
 ### `pgtrickle.export_definition(st_name TEXT)`
 
-Export a stream table's configuration as reproducible DDL. Returns a SQL
-script containing `DROP STREAM TABLE IF EXISTS` followed by
-`SELECT pgtrickle.create_stream_table(...)` with all configured options,
-plus any `ALTER STREAM TABLE` calls for post-creation settings (tier,
-fuse mode, etc.).
+Export a stream table's configuration as reproducible PostgreSQL SQL. Returns
+an executable SQL script containing an idempotent `DO` block that calls
+`pgtrickle.drop_stream_table(...)` if the stream table exists, followed by
+`SELECT pgtrickle.create_stream_table(...)` with the full defining query
+(including TopK `ORDER BY … LIMIT …` clauses) and all configured options, plus
+any `SELECT pgtrickle.alter_stream_table(...)` calls for post-creation
+settings (tier, fuse mode, etc.).
 
 **Parameters:**
 
