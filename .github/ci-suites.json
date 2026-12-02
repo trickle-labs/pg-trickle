@@ -5200,6 +5200,18 @@
       "observed_light_s": 0.858,
       "observed_full_s": null
     },
+    "e2e_create_or_replace_tests::test_cor_literal_whitespace_changes_replace_storage": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "Declarative SQL replacement, literal whitespace, storage preflight",
+      "assertion": "Changes inside SQL literals rebuild storage and repopulate rows. Formatting-only changes preserve storage.",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_create_or_replace_tests::test_cor_mode_switch_differential_to_full": {
       "allocation": "light_only",
       "features": "light-e2e",
@@ -5318,6 +5330,18 @@
       "dual_reason": null,
       "cfg_note": null,
       "observed_light_s": 0.685,
+      "observed_full_s": null
+    },
+    "e2e_create_or_replace_tests::test_cor_topk_definition_changes_replace_storage": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "Declarative TopK replacement, storage preflight, ranking clauses",
+      "assertion": "Changed ranking rebuilds storage and updates rows and catalog metadata. Identical redeploys preserve storage.",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
       "observed_full_s": null
     },
     "e2e_create_or_replace_tests::test_cor_whitespace_noop": {

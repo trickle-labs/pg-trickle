@@ -4328,7 +4328,7 @@ pub use helpers::*;
 /// Resolve a (possibly schema-qualified) table name to its OID.
 #[cfg(test)]
 mod tests {
-    use super::create::{bulk_create_impl, compute_config_diff, normalize_sql_whitespace};
+    use super::create::{bulk_create_impl, compute_config_diff};
     use super::*;
     use proptest::prelude::*;
 
@@ -5083,40 +5083,6 @@ mod tests {
             orchestration_mode: "MANAGED".to_string(),
             contract_generation: 1,
         }
-    }
-
-    // ── normalize_sql_whitespace tests ─────────────────────────────────
-
-    #[test]
-    fn test_normalize_whitespace_collapses_spaces() {
-        assert_eq!(
-            normalize_sql_whitespace("SELECT  id,  val  FROM  t"),
-            "SELECT id, val FROM t"
-        );
-    }
-
-    #[test]
-    fn test_normalize_whitespace_tabs_and_newlines() {
-        assert_eq!(
-            normalize_sql_whitespace("SELECT\tid\n\tFROM\tt"),
-            "SELECT id FROM t"
-        );
-    }
-
-    #[test]
-    fn test_normalize_whitespace_trims() {
-        assert_eq!(
-            normalize_sql_whitespace("  SELECT id FROM t  "),
-            "SELECT id FROM t"
-        );
-    }
-
-    #[test]
-    fn test_normalize_whitespace_identical() {
-        assert_eq!(
-            normalize_sql_whitespace("SELECT id FROM t"),
-            normalize_sql_whitespace("SELECT id FROM t")
-        );
     }
 
     #[test]

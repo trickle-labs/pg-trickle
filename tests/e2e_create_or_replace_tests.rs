@@ -19,11 +19,23 @@ async fn create_or_replace(
     schedule: &str,
     refresh_mode: &str,
 ) {
-    let sql = format!(
-        "SELECT pgtrickle.create_or_replace_stream_table(\
-         '{name}', $${query}$$, '{schedule}', '{refresh_mode}')"
-    );
-    db.execute(&sql).await;
+    sqlx::query("SELECT pgtrickle.create_or_replace_stream_table($1, $2, $3, $4)")
+        .bind(name)
+        .bind(query)
+        .bind(schedule)
+        .bind(refresh_mode)
+        .execute(&db.pool)
+        .await
+        .expect("create or replace stream table");
+}
+
+async fn would_replace_storage(db: &E2eDb, name: &str, query: &str) -> bool {
+    sqlx::query_scalar("SELECT pgtrickle.would_replace_stream_table_storage($1, $2)")
+        .bind(name)
+        .bind(query)
+        .fetch_one(&db.pool)
+        .await
+        .expect("check whether replacement would swap storage")
 }
 
 // ── 1. Creates when not exists ─────────────────────────────────────────
@@ -333,6 +345,110 @@ async fn test_cor_whitespace_noop() {
         ts_before, ts_after,
         "Whitespace-only difference should be a no-op"
     );
+}
+
+#[tokio::test]
+async fn test_cor_topk_definition_changes_replace_storage() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE ranked (id INT PRIMARY KEY, score INT NOT NULL)")
+        .await;
+    db.execute("INSERT INTO ranked VALUES (1, 8), (2, 6), (3, 6)")
+        .await;
+
+    let name = "ranked_snap";
+    let initial = "SELECT id FROM ranked ORDER BY id LIMIT 1";
+    create_or_replace(&db, name, initial, "1h", "FULL").await;
+    let mut storage_oid = db.table_oid(name).await;
+
+    for (ranking, expected_ids, expected_limit) in [
+        ("ORDER BY id LIMIT 2", &[1, 2][..], Some(2)),
+        ("ORDER BY id LIMIT 2 OFFSET 1", &[2, 3][..], Some(2)),
+        ("ORDER BY id DESC LIMIT 2 OFFSET 1", &[1, 2][..], Some(2)),
+        (
+            "ORDER BY score DESC FETCH FIRST 2 ROWS ONLY",
+            &[1, 2][..],
+            Some(2),
+        ),
+        (
+            "ORDER BY score DESC FETCH FIRST 2 ROWS WITH TIES",
+            &[1, 2, 3][..],
+            Some(2),
+        ),
+        ("", &[1, 2, 3][..], None),
+        ("ORDER BY id LIMIT 1", &[1][..], Some(1)),
+    ] {
+        let query = format!("SELECT id FROM ranked {ranking}");
+        assert!(would_replace_storage(&db, name, &query).await, "{query}");
+        assert_eq!(storage_oid, db.table_oid(name).await);
+
+        create_or_replace(&db, name, &query, "1h", "FULL").await;
+        let replaced_oid = db.table_oid(name).await;
+        assert_ne!(storage_oid, replaced_oid, "{query}");
+        storage_oid = replaced_oid;
+
+        let ids: Vec<i32> = db
+            .query_scalar("SELECT array_agg(id ORDER BY id) FROM ranked_snap")
+            .await;
+        if ranking.ends_with("ONLY") {
+            assert!(ids == [1, 2] || ids == [1, 3], "{query}: {ids:?}");
+        } else {
+            assert_eq!(ids, expected_ids, "{query}");
+        }
+        let limit: Option<i32> = sqlx::query_scalar(
+            "SELECT topk_limit FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'ranked_snap'",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(limit, expected_limit, "{query}");
+
+        assert!(!would_replace_storage(&db, name, &query).await, "{query}");
+        create_or_replace(&db, name, &query, "1h", "FULL").await;
+        assert_eq!(storage_oid, db.table_oid(name).await);
+    }
+
+    let formatted = "select (id)\nFROM ranked ORDER BY id /* same limit */ LIMIT 1";
+    assert!(!would_replace_storage(&db, name, formatted).await);
+    create_or_replace(&db, name, formatted, "1h", "FULL").await;
+    assert_eq!(storage_oid, db.table_oid(name).await);
+}
+
+#[tokio::test]
+async fn test_cor_literal_whitespace_changes_replace_storage() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE literal_source (id INT PRIMARY KEY)")
+        .await;
+    db.execute("INSERT INTO literal_source VALUES (1)").await;
+
+    let name = "literal_snap";
+    for (original, changed) in [
+        ("'a b'", "'a  b'"),
+        ("E'a b'", "E'a  b'"),
+        ("$$a b$$", "$$a  b$$"),
+    ] {
+        let initial = format!("SELECT id, {original}::text AS label FROM literal_source");
+        let replacement = format!("SELECT id, {changed}::text AS label FROM literal_source");
+        create_or_replace(&db, name, &initial, "1h", "FULL").await;
+        let storage_oid = db.table_oid(name).await;
+        assert!(
+            would_replace_storage(&db, name, &replacement).await,
+            "{replacement}"
+        );
+        assert_eq!(storage_oid, db.table_oid(name).await);
+
+        create_or_replace(&db, name, &replacement, "1h", "FULL").await;
+        let replaced_oid = db.table_oid(name).await;
+        assert_ne!(storage_oid, replaced_oid);
+        let label: String = db
+            .query_scalar("SELECT label FROM literal_snap WHERE id = 1")
+            .await;
+        assert_eq!(label, "a  b");
+
+        let formatted = format!("select id,\n  {changed}::text AS label\nFROM literal_source;");
+        assert!(!would_replace_storage(&db, name, &formatted).await);
+        create_or_replace(&db, name, &formatted, "1h", "FULL").await;
+        assert_eq!(replaced_oid, db.table_oid(name).await);
+    }
 }
 
 // ── 9. Mode switch: DIFFERENTIAL → FULL ────────────────────────────────

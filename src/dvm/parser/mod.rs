@@ -224,6 +224,20 @@ fn parse_query(_sql: &str) -> Result<pgrx::PgList<pg_sys::RawStmt>, PgTrickleErr
     ))
 }
 
+/// Compare SQL structure and literal values using PostgreSQL's raw parse trees.
+pub(crate) fn same_query_parse_tree(left: &str, right: &str) -> Result<bool, PgTrickleError> {
+    if left == right {
+        return Ok(true);
+    }
+    let left = parse_query(left)?;
+    let right = parse_query(right)?;
+    Ok(left.len() == right.len()
+        && left.iter_ptr().zip(right.iter_ptr()).all(|(a, b)| {
+            // SAFETY: Both statement nodes are live in the current PostgreSQL memory context.
+            unsafe { pg_sys::equal((*a).stmt.cast(), (*b).stmt.cast()) }
+        }))
+}
+
 /// Test stub: `parse_first_select` is unavailable without a PostgreSQL backend.
 #[cfg(all(test, not(feature = "pg_test")))]
 fn parse_first_select(_sql: &str) -> Result<Option<*const pg_sys::SelectStmt>, PgTrickleError> {
