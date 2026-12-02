@@ -138,6 +138,8 @@
       "test_partition_direct_drop_suspends_immediate_until_protected_resume",
       "test_partition_nested_concurrent_detach_suspends_during_pending_phase",
       "test_partitioned_stream_downstream_without_retention",
+      "test_retention_1498_original_scale_benchmark",
+      "test_retention_catchup_uses_set_oriented_delta_generation",
       "test_retention_concurrent_detach_as_source_owner",
       "test_retention_concurrent_detach_captures_pending_child_writes",
       "test_retention_concurrent_detach_preserves_retained_history",
@@ -16730,6 +16732,18 @@
       "observed_light_s": 1.382,
       "observed_full_s": 10.741
     },
+    "e2e_partition_tests::test_retention_1498_original_scale_benchmark": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "Original-scale retention catch-up / performance and differential correctness",
+      "assertion": "50k and 100k DROP and ordinary refresh timings, exact rows, differential history and no rebuild",
+      "isolation": "dedicated_instance",
+      "dual_reason": null,
+      "cfg_note": "#[cfg(not(feature = \"light-e2e\"))]",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_partition_tests::test_retention_aligned_day_key_allows_other_time_bucket_constant_and_max": {
       "allocation": "light_only",
       "features": "light-e2e",
@@ -16825,6 +16839,18 @@
       "cfg_note": null,
       "observed_light_s": 1.095,
       "observed_full_s": 10.262
+    },
+    "e2e_partition_tests::test_retention_catchup_uses_set_oriented_delta_generation": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "Retention DDL catch-up / CDC generation planner isolation",
+      "assertion": "10k backlog, actual set-oriented CDC plan, exact rows and caller GUC restoration",
+      "isolation": "dedicated_instance",
+      "dual_reason": null,
+      "cfg_note": "#[cfg(not(feature = \"light-e2e\"))]",
+      "observed_light_s": null,
+      "observed_full_s": null
     },
     "e2e_partition_tests::test_retention_concurrent_detach_as_source_owner": {
       "allocation": "dual",
