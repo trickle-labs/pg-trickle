@@ -314,7 +314,7 @@ async fn test_error_in_leaf_does_not_affect_upstream() {
     // upstream metadata contention error, not other creation failures.
     let create_sql = "SELECT pgtrickle.create_stream_table(
         'err_leaf_b',
-        $SELECT grp, total * 2 AS doubled FROM err_leaf_a$,
+        $$SELECT grp, total * 2 AS doubled FROM err_leaf_a$$,
         'calculated',
         'DIFFERENTIAL'
     )";
