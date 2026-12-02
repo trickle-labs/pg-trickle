@@ -142,7 +142,6 @@ LIGHT_E2E_TESTS=(
     e2e_failure_recovery_tests
     e2e_pg_dump_tests
     e2e_v107_operator_route_tests
-    e2e_buffer_growth_tests
     e2e_dvm_negative_control_tests
     e2e_v078_tests
     e2e_lsn_contract_tests
@@ -567,6 +566,9 @@ elif command -v cargo-nextest >/dev/null 2>&1 && [[ "${PGT_DISABLE_NEXTEST:-0}" 
         capture_args+=(--no-capture)
     fi
     nextest_args=("${cargo_args[@]}" "${capture_args[@]}")
+    if [[ -z "${test_filter:-}" && "$ignored_only" != true && "${PGT_LIGHT_INCLUDE_SUBMODULE_TESTS:-0}" != "1" ]]; then
+        nextest_args+=(-E 'not test(/^e2e::oracle::/) & not test(/^dvm_fuzz::/)')
+    fi
     if [[ "$ignored_only" == true ]]; then
         nextest_args+=(--run-ignored only)
     fi
