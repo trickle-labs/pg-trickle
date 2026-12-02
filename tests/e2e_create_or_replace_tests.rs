@@ -9,6 +9,79 @@ mod e2e;
 
 use e2e::E2eDb;
 
+#[tokio::test]
+async fn test_cor_threshold_only_changes_and_validation() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE limits_src (id int PRIMARY KEY)")
+        .await;
+    db.execute("INSERT INTO limits_src VALUES (1), (2)").await;
+    let call = "SELECT pgtrickle.create_or_replace_stream_table(\
+        'limits_st', 'SELECT id FROM limits_src', '1h', 'DIFFERENTIAL', \
+        max_differential_joins => $1, max_delta_fraction => $2)";
+    let settings = "SELECT max_differential_joins, max_delta_fraction, updated_at::text \
+        FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'limits_st'";
+
+    sqlx::query(call)
+        .bind(2_i32)
+        .bind(0.1_f64)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let oid = db.table_oid("limits_st").await;
+    sqlx::query(call)
+        .bind(2_i32)
+        .bind(0.25_f64)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let after_fraction: (Option<i32>, Option<f64>, String) =
+        sqlx::query_as(settings).fetch_one(&db.pool).await.unwrap();
+    assert_eq!((after_fraction.0, after_fraction.1), (Some(2), Some(0.25)));
+
+    sqlx::query(call)
+        .bind(5_i32)
+        .bind(0.25_f64)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let after_joins: (Option<i32>, Option<f64>, String) =
+        sqlx::query_as(settings).fetch_one(&db.pool).await.unwrap();
+    assert_eq!((after_joins.0, after_joins.1), (Some(5), Some(0.25)));
+    assert_eq!(db.table_oid("limits_st").await, oid);
+    assert_eq!(db.count("limits_st").await, 2);
+
+    // Identical and omitted values do not update the catalog or clear overrides.
+    sqlx::query(call)
+        .bind(5_i32)
+        .bind(0.25_f64)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    sqlx::query(call)
+        .bind(None::<i32>)
+        .bind(None::<f64>)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let unchanged: (Option<i32>, Option<f64>, String) =
+        sqlx::query_as(settings).fetch_one(&db.pool).await.unwrap();
+    assert_eq!(unchanged, after_joins);
+
+    for (joins, fraction) in [(Some(-1), None), (None, Some(1.1)), (None, Some(f64::NAN))] {
+        assert!(
+            sqlx::query(call)
+                .bind(joins)
+                .bind(fraction)
+                .execute(&db.pool)
+                .await
+                .is_err()
+        );
+        let current: (Option<i32>, Option<f64>, String) =
+            sqlx::query_as(settings).fetch_one(&db.pool).await.unwrap();
+        assert_eq!(current, after_joins);
+    }
+}
+
 // ── Helper ─────────────────────────────────────────────────────────────
 
 /// Call `create_or_replace_stream_table` with the most common parameters.
