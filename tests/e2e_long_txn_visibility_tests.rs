@@ -498,21 +498,38 @@ async fn test_holdback_prepared_transaction() {
         JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'ltv_2pc_st'
         AND h.initiated_by LIKE 'SCHEDULER%' AND h.action = 'DIFFERENTIAL'
         AND h.status = 'COMPLETED' AND NOT h.was_full_fallback";
-    let before: i64 = db.query_scalar(history).await;
+    // The relevant prepared writer fences the later committed row as well.
+    // A completed standalone empty cut is NO_DATA, not a cost observation.
+    let empty_history = "SELECT count(*) FROM pgtrickle.pgt_refresh_history h
+        JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'ltv_2pc_st'
+        AND h.initiated_by LIKE 'SCHEDULER%' AND h.action = 'NO_DATA'
+        AND h.status = 'COMPLETED' AND NOT h.was_full_fallback
+        AND h.delta_row_count = 0 AND h.rows_inserted = 0 AND h.rows_deleted = 0";
     db.execute("INSERT INTO ltv_2pc_src VALUES (3, 'later_commit')")
         .await;
+    let before_empty: i64 = db.query_scalar(empty_history).await;
     assert!(
         db.wait_for_condition(
-            "scheduler completed differential with relevant prepared writer",
-            &format!("SELECT ({history}) > {before}"),
+            "scheduler completed empty cut with relevant prepared writer",
+            &format!("SELECT ({empty_history}) > {before_empty}"),
             Duration::from_secs(30),
             Duration::from_millis(100)
         )
         .await
     );
     assert_eq!(db.count("public.ltv_2pc_st").await, 1);
-    // Commit the prepared transaction.
+    // After releasing the writer, require a real differential catch-up.
+    let before: i64 = db.query_scalar(history).await;
     db.execute("COMMIT PREPARED 'ltv_holdback_test_2pc'").await;
+    assert!(
+        db.wait_for_condition(
+            "scheduler completed differential after prepared writer committed",
+            &format!("SELECT ({history}) > {before}"),
+            Duration::from_secs(30),
+            Duration::from_millis(100)
+        )
+        .await
+    );
 
     // The row should appear after the next tick.
     let ok = db
