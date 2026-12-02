@@ -760,6 +760,56 @@ async fn test_if_not_exists_creates() {
 // ── 13. create_stream_table_if_not_exists — noop ───────────────────────
 
 #[tokio::test]
+async fn test_if_not_exists_resolves_caller_schema() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE public.ifne_schema_src (id int primary key)")
+        .await;
+    db.execute("INSERT INTO public.ifne_schema_src VALUES (1), (2)")
+        .await;
+    db.execute("CREATE SCHEMA ifne_tenant").await;
+    db.create_st(
+        "public.ifne_schema_snap",
+        "SELECT id FROM public.ifne_schema_src",
+        "1h",
+        "FULL",
+    )
+    .await;
+
+    let mut conn = db.pool.acquire().await.expect("acquire connection");
+    sqlx::query("SET search_path = ifne_tenant, public")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let create = "SELECT pgtrickle.create_stream_table_if_not_exists(\
+        'ifne_schema_snap', 'SELECT id FROM public.ifne_schema_src', '1h', 'FULL')";
+    sqlx::query(create).execute(&mut *conn).await.unwrap();
+    let before: (i64, i64) = sqlx::query_as(
+        "SELECT 'ifne_tenant.ifne_schema_snap'::regclass::oid::bigint, \
+                'public.ifne_schema_snap'::regclass::oid::bigint",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    sqlx::query(create).execute(&mut *conn).await.unwrap();
+    let after: (i64, i64) = sqlx::query_as(
+        "SELECT 'ifne_tenant.ifne_schema_snap'::regclass::oid::bigint, \
+                'public.ifne_schema_snap'::regclass::oid::bigint",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(before, after);
+    let counts: (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM ifne_tenant.ifne_schema_snap), \
+                (SELECT count(*) FROM public.ifne_schema_snap)",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(counts, (2, 2));
+}
+
+#[tokio::test]
 async fn test_if_not_exists_noop() {
     let db = E2eDb::new().await.with_extension().await;
 

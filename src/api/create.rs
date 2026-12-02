@@ -149,7 +149,11 @@ fn create_stream_table_if_not_exists(
 fn create_stream_table_if_not_exists_impl(
     opts: CreateStreamTableOptions<'_>,
 ) -> Result<(), PgTrickleError> {
-    let (schema, table_name) = parse_qualified_name(opts.name)?;
+    let caller = security_context::capture_caller_context(
+        opts.entry_context
+            .unwrap_or(security_context::EntryContext::SecurityDefiner),
+    )?;
+    let (schema, table_name) = resolve_qualified_name_as_caller(opts.name, &caller.search_path)?;
 
     match StreamTableMeta::get_by_name(&schema, &table_name) {
         Ok(_) => {
