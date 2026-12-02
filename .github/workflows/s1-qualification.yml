@@ -16,6 +16,7 @@ on:
       - 'pg_trickle.control'
       - '.cargo/**'
       - '.github/workflows/s1-qualification.yml'
+      - '!**/*.md'
   workflow_dispatch:
     inputs:
       qualification_mode:
