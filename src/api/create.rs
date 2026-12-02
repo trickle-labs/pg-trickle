@@ -709,8 +709,12 @@ fn create_or_replace_stream_table_impl(
             );
             let mode_changed = orchestration_mode
                 .is_some_and(|mode| !existing.orchestration_mode.eq_ignore_ascii_case(mode));
+            let thresholds_changed = max_differential_joins
+                .is_some_and(|value| existing.max_differential_joins != Some(value))
+                || max_delta_fraction
+                    .is_some_and(|value| existing.max_delta_fraction != Some(value));
 
-            if !query_changed && config_diff.is_empty() && !mode_changed {
+            if !query_changed && config_diff.is_empty() && !mode_changed && !thresholds_changed {
                 pgrx::info!(
                     "Stream table {}.{} already exists with identical definition — no changes made.",
                     schema,
@@ -754,7 +758,7 @@ fn create_or_replace_stream_table_impl(
                 schema,
                 table_name,
                 query_changed,
-                !config_diff.is_empty(),
+                !config_diff.is_empty() || thresholds_changed || mode_changed,
             );
 
             Ok(())
