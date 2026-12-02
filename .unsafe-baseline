@@ -15,7 +15,7 @@ src/api/security_context.rs 14
 src/api/snapshot.rs 6
 src/catalog.rs 3
 src/dvm/mod.rs 1
-src/dvm/parser/mod.rs 21
+src/dvm/parser/mod.rs 22
 src/dvm/parser/rewrites.rs 63
 src/dvm/parser/sublinks/mod.rs 225
 src/dvm/parser/validation.rs 2

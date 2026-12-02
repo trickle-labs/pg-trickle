@@ -1116,7 +1116,7 @@ pgtrickle.create_or_replace_stream_table(
 
 The `initialize` parameter is honoured on **create** only. On replace, the stream table is always repopulated via a full refresh.
 
-Query comparison uses the post-rewrite (normalized) form of the SQL. Cosmetic differences such as whitespace, casing, and extra parentheses are ignored.
+Query comparison uses PostgreSQL parse trees after rewriting. The comparison ignores cosmetic formatting and preserves literal values and quoted identifiers. For TopK, it also compares the full submitted query, including the ranking clauses.
 
 **Example:**
 
