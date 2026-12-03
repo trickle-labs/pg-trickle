@@ -530,7 +530,10 @@ async fn test_err4_publisher_connection_recovery_smoke() {
     .fetch_one(&db.pool)
     .await
     .expect("terminate the test's idle connection");
-    assert!(terminated, "the injected disconnect must terminate the victim");
+    assert!(
+        terminated,
+        "the injected disconnect must terminate the victim"
+    );
     drop(victim);
     db.execute("INSERT INTO err4_src SELECT g, 'batch2_' || g FROM generate_series(201, 300) g")
         .await;
