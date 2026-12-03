@@ -182,9 +182,13 @@ class AllocationTests(unittest.TestCase):
         self.assertIn("failure_recovery", policy["scheduled_repetitions"])
         runner = (ci_pr_suite.ROOT / "scripts/run_failure_recovery_repetition.sh").read_text()
         cases = re.findall(r"test\((test_\w+)\)", runner)
-        self.assertEqual(len(set(cases)), 13)
+        self.assertEqual(len(set(cases)), 16)
+        self.assertIn('test(test_scheduler_inline_full_refresh_lock_timeout_does_not_crash_server)', runner)
+        self.assertIn('test(test_scheduler_inline_full_refresh_insert_error_rolls_back_partial_refresh)', runner)
+        self.assertIn('--test e2e_scheduler_tests', runner)
         sources = "\n".join((ci_pr_suite.ROOT / "tests" / f"{name}.rs").read_text() for name in (
             "e2e_failure_recovery_tests", "e2e_dvm_failpoint_tests", "e2e_refresh_atomicity_tests",
+            "e2e_scheduler_tests",
         ))
         for case in cases:
             self.assertIn(f"fn {case}(", sources)
@@ -202,7 +206,10 @@ class AllocationTests(unittest.TestCase):
         self.assertIn("bash ./scripts/run_failure_recovery_repetition.sh", nightly)
         self.assertIn("name: failure-recovery-repetition-nightly", nightly)
         self.assertIn("if-no-files-found: error", nightly)
-        self.assertIn("always() && steps.recovery-image.outcome == 'success'", nightly)
+        self.assertIn("always() && steps.recovery-image.outcome == 'success' && github.event_name != 'pull_request'", nightly)
+        self.assertIn("outputs.production_recovery_changed == 'true'", nightly)
+        self.assertIn("args+=(--test-threads 1 --retries 0)", nightly)
+        self.assertIn("args+=(--run-ignored all)", nightly)
 
     def test_pure_tier_rejects_installed_tests_and_conflicting_allocation(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -259,11 +266,17 @@ class AllocationTests(unittest.TestCase):
             self.assertIn("!github.event.pull_request.draft", gate)
             self.assertIn("needs.release-qualification-contract.outputs.runtime == 'true'", gate)
         smoke = workflow.split("  e2e-smoke:\n")[1].split("    timeout-minutes:")[0]
+        self.assertIn("E2E smoke test (post-merge gate)", smoke)
         self.assertIn("github.event_name == 'push'", smoke)
         self.assertIn("needs.release-qualification-contract.outputs.runtime == 'true'", smoke)
         paths = (ci_pr_suite.ROOT / ".github/ci-paths.yml").read_text()
         self.assertIn("'scripts/ci_prepare_disk.sh'", paths.split("harness:\n")[1].split("benchmarks:\n")[0])
         self.assertIn("'scripts/ci_prepare_disk.sh'", paths.split("failure_recovery_changed:\n")[1].split("unsafe_boundary_changed:\n")[0])
+        asan = workflow.split("  unsafe-boundary-asan:\n")[1].split("  e2e-sensitive-gate:\n")[0]
+        self.assertIn("--test e2e_scheduler_tests", asan)
+        self.assertIn("--expected-case e2e_scheduler_tests::test_scheduler_inline_full_refresh_lock_timeout_does_not_crash_server", asan)
+        self.assertIn("--expected-case e2e_scheduler_tests::test_scheduler_inline_full_refresh_insert_error_rolls_back_partial_refresh", asan)
+        self.assertIn("--require-label scheduler-boundary-asan", asan)
 
     def test_proof_consolidation_cannot_skip_verification_or_ungate_package(self):
         workflow = (ci_pr_suite.ROOT / ".github/workflows/ci.yml").read_text()
@@ -495,6 +508,10 @@ class RepetitionTests(unittest.TestCase):
                 self.assertIn("--test-threads 1", call)
                 self.assertIn("--retries 0", call)
                 self.assertIn("test_refresh_caller_rollback_preserves_committed_state", call)
+                self.assertIn("--test e2e_scheduler_tests", call)
+                self.assertIn("test_scheduler_retries_full_when_upstream_is_locked", call)
+                self.assertIn("test_scheduler_inline_full_refresh_lock_timeout_does_not_crash_server", call)
+                self.assertIn("test_scheduler_inline_full_refresh_insert_error_rolls_back_partial_refresh", call)
 
     def test_nonpositive_or_invalid_repetition_count_cannot_pass(self):
         for attempts in ("0", "-1", "abc", "1.5"):
@@ -586,6 +603,7 @@ class VerdictTests(unittest.TestCase):
             "windows_compile": str(windows_compile).lower(),
             "unsafe_boundary_changed": "false",
             "failure_recovery_changed": "false",
+            "production_recovery_changed": "false",
             "intersect_mutants": "false",
         })
         if runtime:
@@ -600,7 +618,7 @@ class VerdictTests(unittest.TestCase):
         self.assertIn("light-e2e-tests: skipped", check_ci_results.check(draft, draft=False))
         ready = copy.deepcopy(draft)
         for name in ready:
-            if name not in {"unsafe-boundary-asan", "intersect-semantic-mutants"}:
+            if name not in {"unsafe-boundary-asan", "intersect-semantic-mutants", "production-recovery-qualification"}:
                 ready[name]["result"] = "success"
         self.assertEqual(check_ci_results.check(ready, draft=False), [])
         self.assertEqual(check_ci_results.check(draft, draft=True), [])
@@ -619,6 +637,7 @@ class VerdictTests(unittest.TestCase):
         for job in needs.values():
             job["result"] = "success"
         needs["release-qualification-contract"]["outputs"]["unsafe_boundary_changed"] = "true"
+        needs["release-qualification-contract"]["outputs"]["production_recovery_changed"] = "true"
         needs["release-qualification-contract"]["outputs"]["intersect_mutants"] = "true"
         for name in needs:
             for status in ("failure", "cancelled", "skipped", "missing"):
@@ -646,7 +665,7 @@ class VerdictTests(unittest.TestCase):
 
     def test_missing_sensitive_selection_cannot_skip_qualification(self):
         for flag in (
-            "unsafe_boundary_changed", "failure_recovery_changed",
+            "unsafe_boundary_changed", "failure_recovery_changed", "production_recovery_changed",
             "intersect_mutants", "published_upgrade", "windows_compile",
         ):
             needs = self.needs()
@@ -661,6 +680,18 @@ class VerdictTests(unittest.TestCase):
             "release-qualification-contract: missing/invalid shipping_upgrade",
             check_ci_results.check(docs, draft=False),
         )
+
+    def test_recovery_qualification_is_required_only_for_selected_ready_prs(self):
+        needs = self.needs()
+        for job in needs.values():
+            job["result"] = "success"
+        needs["production-recovery-qualification"]["result"] = "skipped"
+        self.assertEqual(check_ci_results.check(needs, draft=False), [])
+        needs["release-qualification-contract"]["outputs"]["production_recovery_changed"] = "true"
+        self.assertIn("production-recovery-qualification: skipped", check_ci_results.check(needs, draft=False))
+        self.assertEqual(check_ci_results.check(needs, draft=True), [])
+        needs["production-recovery-qualification"]["result"] = "success"
+        self.assertEqual(check_ci_results.check(needs, draft=False), [])
 
     def test_intersect_mutations_are_required_when_intersect_paths_change(self):
         needs = self.needs()
@@ -806,6 +837,7 @@ class PathSelectionTests(unittest.TestCase):
             "windows_compile": matched["windows_compile_shared"] or matched["windows_compile_direct"],
             "failure_recovery": matched["failure_recovery_changed"],
             "unsafe_boundary": matched["unsafe_boundary_changed"],
+            "production_recovery": matched["production_recovery_changed"],
             "intersect_mutants": matched["intersect_mutants"],
             "s1": _matches_some_with_excludes(s1_patterns, changed_files),
         }
@@ -865,6 +897,20 @@ class PathSelectionTests(unittest.TestCase):
             with self.subTest(path=path):
                 result = self.evaluate([path])
                 self.assertTrue(result["pgvector"], f"{path} missed pgvector: {result}")
+
+    def test_scheduler_and_cdc_changes_select_recovery_qualification(self):
+        for path in ("src/scheduler/mod.rs", "src/scheduler/dispatch.rs",
+                     "src/scheduler/new_boundary.rs", "src/config/scheduler.rs",
+                     "tests/e2e_scheduler_tests.rs"):
+            with self.subTest(path=path):
+                result = self.evaluate([path])
+                for key in ("runtime", "failure_recovery", "unsafe_boundary", "production_recovery"):
+                    self.assertTrue(result[key], result)
+        for path in ("src/cdc/mod.rs", "tests/e2e_publication_crash_recovery_tests.rs",
+                     "tests/e2e_wal_cdc_tests.rs", "tests/resilience_tests.rs"):
+            self.assertTrue(self.evaluate([path])["production_recovery"], path)
+        for path in ("src/dvm/operators/join.rs", "tests/e2e_topk_tests.rs", "README.md"):
+            self.assertFalse(self.evaluate([path])["production_recovery"], path)
 
     def test_shipping_only_and_bin_only_surfaces(self):
         shipping = self.evaluate(["Dockerfile.ghcr", "docker/pg_trickle-defaults.conf"])

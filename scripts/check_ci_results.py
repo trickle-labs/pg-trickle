@@ -37,6 +37,7 @@ def check(needs: dict, *, draft: bool) -> list[str]:
         for name in (
             "unsafe_boundary_changed",
             "failure_recovery_changed",
+            "production_recovery_changed",
             "intersect_mutants",
             "published_upgrade",
             "windows_compile",
@@ -46,6 +47,8 @@ def check(needs: dict, *, draft: bool) -> list[str]:
             required.add("windows-compile-gate")
         if outputs.get("unsafe_boundary_changed") == "true":
             required.add("unsafe-boundary-asan")
+        if outputs.get("production_recovery_changed") == "true":
+            required.add("production-recovery-qualification")
         if outputs.get("intersect_mutants") == "true":
             required.add("intersect-semantic-mutants")
     if not draft:
