@@ -22790,6 +22790,30 @@
       "observed_light_s": null,
       "observed_full_s": 8.353
     },
+    "e2e_scheduler_tests::test_scheduler_inline_full_refresh_insert_error_rolls_back_partial_refresh": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "bgworker scheduler / shmem / concurrency",
+      "assertion": "Preloaded bgworker / logical WAL / cluster restart / concurrency oracle",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": 7.465
+    },
+    "e2e_scheduler_tests::test_scheduler_inline_full_refresh_lock_timeout_does_not_crash_server": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "bgworker scheduler / shmem / concurrency",
+      "assertion": "Preloaded bgworker / logical WAL / cluster restart / concurrency oracle",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": 7.7
+    },
     "e2e_scheduler_tests::test_scheduler_legacy_cte_fusion_setting_preserves_cdc": {
       "allocation": "full_only",
       "features": "pg18",
