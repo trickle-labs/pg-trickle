@@ -93,6 +93,7 @@ jobs:
       getting_started: ${{ steps.paths.outputs.getting_started }}
       failure_recovery_changed: ${{ steps.paths.outputs.failure_recovery_changed }}
       unsafe_boundary_changed: ${{ steps.paths.outputs.unsafe_boundary_changed }}
+      production_recovery_changed: ${{ steps.paths.outputs.production_recovery_changed }}
       intersect_mutants: ${{ steps.paths.outputs.intersect_mutants }}
     steps:
       - uses: actions/checkout@v7
@@ -1215,10 +1216,10 @@ jobs:
           retention-days: 30
           if-no-files-found: warn
 
-  # ── A46-14: Full-image PR smoke test ────────────────────────────────────
+  # ── A46-14: Full-image post-merge smoke test ────────────────────────────
   # Ready runtime PRs use the bounded full gate below instead.
   e2e-smoke:
-    name: E2E smoke test (PR gate)
+    name: E2E smoke test (post-merge gate)
     needs: release-qualification-contract
     runs-on: ubuntu-latest
     if: github.event_name == 'push' && needs.release-qualification-contract.outputs.runtime == 'true'
@@ -2330,14 +2331,18 @@ jobs:
         run: docker rm -f pgtrickle-shipping-upgrade 2>/dev/null || true
 
   # ── CDC crash/WAL qualification ─────────────────────────────────────────
-  # Release qualification for the recovery paths touched by the production
-  # audit. Kept on scheduled/manual runs because these suites restart and
-  # deliberately disrupt PostgreSQL.
+  # Scheduler/CDC changes require the crash/WAL suite before merge. Keep
+  # the ten-pass failure-recovery repetition on scheduled/manual runs;
+  # ready PRs already run two passes in the sensitive E2E gate.
   production-recovery-qualification:
     name: CDC crash and WAL qualification
     needs: release-qualification-contract
     runs-on: ubuntu-latest
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: >
+      github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && !github.event.pull_request.draft &&
+       needs.release-qualification-contract.outputs.runtime == 'true' &&
+       needs.release-qualification-contract.outputs.production_recovery_changed == 'true')
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
@@ -2350,13 +2355,13 @@ jobs:
         run: ./tests/build_e2e_image.sh
 
       - name: Repeat failure-recovery schedules
-        if: always() && steps.recovery-image.outcome == 'success'
+        if: always() && steps.recovery-image.outcome == 'success' && github.event_name != 'pull_request'
         env:
           FAILURE_RECOVERY_ATTEMPTS: '10'
         run: bash ./scripts/run_failure_recovery_repetition.sh
 
       - name: Upload failure-recovery witnesses
-        if: always() && steps.recovery-image.outcome == 'success'
+        if: always() && steps.recovery-image.outcome == 'success' && github.event_name != 'pull_request'
         uses: actions/upload-artifact@v7
         with:
           name: failure-recovery-repetition-nightly
@@ -2367,7 +2372,13 @@ jobs:
       - name: Run crash, WAL, and recovery qualification
         if: always() && steps.recovery-image.outcome == 'success'
         run: |
-          cargo nextest run --profile ci --run-ignored all \
+          args=(--profile ci)
+          if [ "${{ github.event_name }}" = 'pull_request' ]; then
+            args+=(--test-threads 1 --retries 0)
+          else
+            args+=(--run-ignored all)
+          fi
+          cargo nextest run "${args[@]}" \
             --test e2e_publication_crash_recovery_tests \
             --test e2e_wal_cdc_tests \
             --test e2e_failure_recovery_tests \
@@ -2423,6 +2434,27 @@ jobs:
               -- cargo test --test e2e_unsafe_boundary_tests \
                 --features pg18,e2e-unsafe-test-hooks -- --test-threads=1 --nocapture
 
+      # Exercise the inline scheduler path on the same instrumented image.
+      # Require all three cases, including the two regressions from #1555,
+      # in the immutable report so an empty/partial selection cannot pass.
+      - name: Run instrumented scheduler recovery slice
+        id: run-scheduler-asan
+        run: |
+          PGS_E2E_IMAGE=pg_trickle_e2e_asan:contract \
+            python3 scripts/ci_test_reports.py exec-cargo-test \
+              --dir "$PGT_TEST_REPORT_DIR" \
+              --label scheduler-boundary-asan \
+              --default-binary pg_trickle::e2e_scheduler_tests \
+              --target e2e_scheduler_tests \
+              --expected-case e2e_scheduler_tests::test_scheduler_retries_full_when_upstream_is_locked \
+              --expected-case e2e_scheduler_tests::test_scheduler_inline_full_refresh_lock_timeout_does_not_crash_server \
+              --expected-case e2e_scheduler_tests::test_scheduler_inline_full_refresh_insert_error_rolls_back_partial_refresh \
+              -- cargo test --test e2e_scheduler_tests \
+                --features pg18,e2e-unsafe-test-hooks -- --test-threads=1 --nocapture \
+                test_scheduler_retries_full_when_upstream_is_locked \
+                test_scheduler_inline_full_refresh_lock_timeout_does_not_crash_server \
+                test_scheduler_inline_full_refresh_insert_error_rolls_back_partial_refresh
+
       - name: Aggregate and verify test reports
         if: always() && steps.init-reports.outcome == 'success'
         run: |
@@ -2436,6 +2468,9 @@ jobs:
           )
           if [ "${{ steps.run-asan.outcome }}" = "success" ]; then
             args+=(--require-label unsafe-boundary-asan)
+          fi
+          if [ "${{ steps.run-scheduler-asan.outcome }}" = "success" ]; then
+            args+=(--require-label scheduler-boundary-asan)
           fi
           python3 scripts/ci_test_reports.py aggregate "${args[@]}"
 
@@ -2582,6 +2617,7 @@ jobs:
       - lsn-candidate-runtime
       - e2e-sensitive-gate
       - unsafe-boundary-asan
+      - production-recovery-qualification
       - shipping-image-upgrade
       - intersect-semantic-mutants
     runs-on: ubuntu-latest

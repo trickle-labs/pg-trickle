@@ -90,8 +90,9 @@ diamond regressions and DAG/snapshot/Z-set property traces remain on PRs.
 Refresh-atomicity witnesses run serially without retries after shard 1's parallel
 suite, preserving their isolation from its runner's container load. Shard 2 runs
 on a separate runner. Selected failure-recovery paths additionally run two
-isolated passes of all 13 witnessed schedules on shard 1. Ten passes run daily
-and manually in `production-recovery-qualification`; all attempt logs are retained
+isolated passes of all 16 witnessed schedules on shard 1, including the inline
+scheduler recovery slice. Ten passes run daily and manually in
+`production-recovery-qualification`; all attempt logs are retained
 and any failed attempt fails the job. This defers additional timing exploration,
 not a unique failure scenario or assertion.
 
@@ -108,7 +109,11 @@ extension builds. Mixed changes select the union. The bounded full suite now
 runs for **every** ready runtime PR, including scheduler and API changes that
 previously received only smoke coverage. Failure-recovery repetition selects
 refresh, CDC, IMMEDIATE, SQL, scheduler, relevant tests and harness/allocation
-changes. Unsafe-path selection and instrumented checks remain in place.
+changes. All scheduler source and scheduler regression changes now select ASan,
+including the instrumented inline scheduler recovery slice. Ready runtime PRs
+changing scheduler or CDC recovery paths also require the installed crash/WAL
+qualification (serial, no retries); only scheduled/manual runs include ignored
+tests and ten repetition passes. The push-only smoke job is a post-merge gate.
 
 ## Scheduled allocation and failure ownership
 
