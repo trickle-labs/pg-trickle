@@ -2677,6 +2677,9 @@ fn execute_differential_refresh_inner(
         /// Source OIDs whose bounded historical stage (`__pgt_bound_*`) is
         /// actually referenced by the generated SQL.
         required_bounded_sources: std::collections::HashSet<u32>,
+        /// Delta-template path, or the MERGE-template cache path when DVM
+        /// generation was bypassed.
+        delta_cache_path: &'static str,
         /// Parameterized MERGE SQL with `$N` params (for PREPARE).
         parameterized_merge_sql: String,
         /// DELETE template for user-trigger path (no LSN placeholders).
@@ -2729,6 +2732,7 @@ fn execute_differential_refresh_inner(
             merge_sql,
             source_oids: entry.source_oids.clone(),
             required_bounded_sources: entry.required_bounded_sources.clone(),
+            delta_cache_path: "merge_l1_hit",
             parameterized_merge_sql: entry.parameterized_merge_sql.as_ref().to_owned(),
             trigger_delete_sql: entry.trigger_delete_template.as_ref().to_owned(),
             trigger_update_sql: entry.trigger_update_template.as_ref().to_owned(),
@@ -2972,6 +2976,7 @@ fn execute_differential_refresh_inner(
             merge_sql,
             source_oids: source_oids.clone(),
             required_bounded_sources: delta_result.required_bounded_sources,
+            delta_cache_path: delta_result.cache_path.as_str(),
             parameterized_merge_sql,
             trigger_delete_sql: trigger_delete_template,
             trigger_update_sql: trigger_update_template,
@@ -4954,6 +4959,10 @@ fn execute_differential_refresh_inner(
             );
         }
         fields.insert("cache_path".into(), serde_json::json!(cache_path));
+        fields.insert(
+            "delta_cache_path".into(),
+            serde_json::json!(resolved.delta_cache_path),
+        );
         fields.insert("planner_hint_tier".into(), serde_json::json!(hint_tier));
         fields.insert(
             "temp_blocks_written".into(),
@@ -4971,6 +4980,10 @@ fn execute_differential_refresh_inner(
                 "bounded_stage": t_bounded_stage.as_secs_f64() * 1000.0,
                 "generate_and_build": t1.duration_since(t0).as_secs_f64() * 1000.0,
                 "apply": t2.duration_since(t1).as_secs_f64() * 1000.0,
+                "apply_excluding_bounded_stage": t2
+                    .duration_since(t1)
+                    .saturating_sub(t_bounded_stage)
+                    .as_secs_f64() * 1000.0,
                 "cleanup_enqueue": t3.duration_since(t2).as_secs_f64() * 1000.0,
                 // Retain the historical total meaning for existing consumers.
                 // The new total covers every measured phase, including CDC

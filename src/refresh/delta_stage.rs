@@ -203,16 +203,27 @@ impl DeltaStage {
         .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
         let (source_table, hash_columns) =
             crate::refresh::source_visibility_key(dependency.source_relid)?;
-        let access_sql = format!("SELECT 1 FROM {source_table} LIMIT 0");
         // Admission and ordinary refresh already reject RLS-constrained
         // differential maintenance. Recheck under the actual execution role
-        // before exposing any privileged CDC images. A bypassing owner sees
-        // the complete history: filtering against today's source would lose
-        // a valid insert deleted after the immutable input cut, and first/last
-        // compaction could also discard duplicate occurrences.
+        // before exposing any privileged CDC images, without touching the live
+        // relation. A bypassing owner sees the complete history: filtering
+        // against today's source would lose a valid insert deleted after the
+        // immutable input cut, and first/last compaction could also discard
+        // duplicate occurrences.
         crate::refresh::with_stream_owner(st, || {
-            Spi::run(&access_sql) // nosemgrep: rust.spi.run.dynamic-format -- source is catalog-qualified; owner permissions are enforced.
-                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+            let can_select = Spi::get_one_with_args::<bool>(
+                "SELECT pg_catalog.has_table_privilege($1::oid, 'SELECT')",
+                &[dependency.source_relid.into()],
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+            .ok_or_else(|| {
+                PgTrickleError::InternalError("table privilege status unexpectedly NULL".into())
+            })?;
+            if !can_select {
+                return Err(PgTrickleError::UnsupportedOperator(format!(
+                    "cannot stage historical CDC for source OID {source_oid}: stream owner lacks SELECT privilege"
+                )));
+            }
             let active = Spi::get_one_with_args::<bool>(
                 "SELECT pg_catalog.row_security_active($1::regclass)",
                 &[dependency.source_relid.into()],
@@ -273,11 +284,19 @@ impl DeltaStage {
             .collect();
         oids.sort_unstable();
         for oid in oids {
-            if let Some(pending) = self.pending_bounded.get(&oid).cloned() {
-                self.stage_bounded_source(st, &pending)?;
-                self.staged_bounded.insert(oid);
-                self.staged_bounded_history.insert(oid);
-            }
+            let pending = self.pending_bounded.get(&oid).cloned().ok_or_else(|| {
+                PgTrickleError::CdcStateInvalid {
+                    pgt_id: st.pgt_id,
+                    source_name: format!("OID {oid}"),
+                    buffer: "bounded source staging".to_string(),
+                    reason: format!(
+                        "generated SQL requires source OID {oid}, but CDC preparation did not record its bounded-source metadata"
+                    ),
+                }
+            })?;
+            self.stage_bounded_source(st, &pending)?;
+            self.staged_bounded.insert(oid);
+            self.staged_bounded_history.insert(oid);
         }
         Ok(())
     }
@@ -399,6 +418,7 @@ impl DeltaStage {
                 "post-bound TRUNCATE or unknown CDC status for source OID {source_oid} requires FULL refresh"
             )));
         }
+        let _ = crate::refresh::test_atomicity_barrier(st, "bounded_source_probed", 0);
 
         let pk_columns = crate::cdc::resolve_pk_columns(source_relid)?;
         let is_st = source_type == "STREAM_TABLE";

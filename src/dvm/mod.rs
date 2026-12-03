@@ -636,6 +636,8 @@ pub struct DeltaQueryResult {
     /// Source OIDs whose bounded historical relation (`__pgt_bound_*`) is
     /// actually referenced by `delta_sql`. Empty for pure delta-only queries.
     pub required_bounded_sources: HashSet<u32>,
+    /// Cache path used while generating the delta template.
+    pub cache_path: DeltaTemplateCachePath,
     /// When true, the delta has at most one row per `__pgt_row_id`,
     /// so the MERGE can skip the outer DISTINCT ON + ORDER BY.
     pub is_deduplicated: bool,
@@ -648,6 +650,25 @@ pub struct DeltaQueryResult {
     /// (COUNT, SUM, AVG, STDDEV, etc.), enabling the explicit DML fast-path
     /// at refresh time instead of MERGE.
     pub is_all_algebraic: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DeltaTemplateCachePath {
+    Uncached,
+    Miss,
+    L1Hit,
+    L2Hit,
+}
+
+impl DeltaTemplateCachePath {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Uncached => "uncached",
+            Self::Miss => "miss",
+            Self::L1Hit => "l1_hit",
+            Self::L2Hit => "l2_hit",
+        }
+    }
 }
 
 /// Generate the full delta SQL query for a defining query.
@@ -1016,6 +1037,7 @@ fn generate_delta_query_impl(
         output_columns,
         source_oids,
         required_bounded_sources,
+        cache_path: DeltaTemplateCachePath::Uncached,
         is_deduplicated: diff_dedup,
         has_key_changed: diff_has_key_changed,
         is_all_algebraic: result.tree.is_all_algebraic_agg(),
@@ -1167,6 +1189,7 @@ pub fn generate_delta_query_cached(
             output_columns: entry.output_columns,
             source_oids: entry.source_oids,
             required_bounded_sources: entry.required_bounded_sources,
+            cache_path: DeltaTemplateCachePath::L1Hit,
             is_deduplicated: entry.is_deduplicated,
             has_key_changed: entry.has_key_changed,
             is_all_algebraic: entry.is_all_algebraic,
@@ -1212,6 +1235,7 @@ pub fn generate_delta_query_cached(
             output_columns: ct.output_columns,
             source_oids: ct.source_oids,
             required_bounded_sources,
+            cache_path: DeltaTemplateCachePath::L2Hit,
             is_deduplicated: ct.is_deduplicated,
             has_key_changed: ct.has_key_changed,
             is_all_algebraic: ct.is_all_algebraic,
@@ -1386,6 +1410,7 @@ pub fn generate_delta_query_cached(
         output_columns,
         source_oids,
         required_bounded_sources,
+        cache_path: DeltaTemplateCachePath::Miss,
         is_deduplicated: entry.is_deduplicated,
         has_key_changed: entry.has_key_changed,
         is_all_algebraic: entry.is_all_algebraic,

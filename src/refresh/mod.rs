@@ -955,6 +955,7 @@ pub(crate) fn test_atomicity_barrier(
         "snapshot_after_metadata" => 4,
         "before_upstream_lock" => 5,
         "before_downstream_capture" => 6,
+        "bounded_source_probed" => 7,
         _ => return None,
     };
     let Ok(lock_id) = i32::try_from(st.pgt_id) else {

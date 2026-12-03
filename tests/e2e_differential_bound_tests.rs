@@ -11,46 +11,71 @@
 mod e2e;
 
 use e2e::E2eDb;
-use sqlx::{PgPool, Postgres, pool::PoolConnection};
+use sqlx::{Connection, PgPool, Postgres, pool::PoolConnection, postgres::PgPoolOptions};
 use std::time::Duration;
 
 const INPUT_BOUNDARY: i32 = 1;
+const BOUNDED_SOURCE_PROBED: i32 = 7;
+type RefreshObservations = Option<(i64, i64, i64, i64)>;
+type PinnedRefreshTask = tokio::task::JoinHandle<(PoolConnection<Postgres>, RefreshObservations)>;
 
-async fn refresh_with_optional_barrier(pool: &PgPool, st: &'static str, barrier: bool) {
+async fn refresh_on_connection(
+    connection: &mut PoolConnection<Postgres>,
+    st: &'static str,
+    barrier: bool,
+    scan_relation: Option<&'static str>,
+) -> RefreshObservations {
     // Use a tracked transaction so a failed assertion rolls back instead of
     // returning a pooled connection with an open refresh transaction.
-    let mut connection = pool.begin().await.expect("begin refresh transaction");
+    let mut transaction = connection.begin().await.expect("begin refresh transaction");
     sqlx::query("SET LOCAL statement_timeout = '60s'")
-        .execute(&mut *connection)
+        .execute(&mut *transaction)
         .await
         .expect("bound refresh statement");
     sqlx::query("SET LOCAL pg_trickle.refresh_strategy = 'differential'")
-        .execute(&mut *connection)
+        .execute(&mut *transaction)
         .await
         .expect("force differential strategy");
     if st == "bound_poll_st" {
         sqlx::query("SET LOCAL pg_trickle.matview_polling = on")
-            .execute(&mut *connection)
+            .execute(&mut *transaction)
             .await
             .expect("enable materialized-view polling in refresh session");
     }
     if barrier {
         sqlx::query("SET LOCAL pg_trickle.test_chaos_phase = 'input_boundary'")
-            .execute(&mut *connection)
+            .execute(&mut *transaction)
             .await
             .expect("set input boundary test phase");
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "SET LOCAL pg_trickle.test_chaos_for_table = '{st}'"
         )))
-        .execute(&mut *connection)
+        .execute(&mut *transaction)
         .await
         .expect("enable input boundary test barrier");
     }
-    // Keep the transaction open after the function returns so a regression
-    // can inspect the exact pg_temp bounded source used by its MERGE.
+    let scan_counts_before = if let Some(relation) = scan_relation {
+        Some(
+            sqlx::query_as::<_, (i64, i64, i64, i64)>(
+                "SELECT
+                   COALESCE((SELECT seq_scan FROM pg_stat_xact_user_tables WHERE relid = to_regclass($1)), 0)::bigint,
+                   COALESCE((SELECT idx_scan FROM pg_stat_xact_user_tables WHERE relid = to_regclass($1)), 0)::bigint,
+                   COALESCE((SELECT seq_tup_read FROM pg_stat_xact_user_tables WHERE relid = to_regclass($1)), 0)::bigint,
+                   COALESCE((SELECT idx_tup_fetch FROM pg_stat_xact_user_tables WHERE relid = to_regclass($1)), 0)::bigint",
+            )
+            .bind(relation)
+            .fetch_one(&mut *transaction)
+            .await
+            .expect("read pre-refresh transaction-local scan counts"),
+        )
+    } else {
+        None
+    };
+    // Keep the transaction open until after transaction-local observations
+    // have been collected from the backend that executed the MERGE.
     sqlx::query("SELECT pgtrickle.refresh_stream_table($1)")
         .bind(st)
-        .execute(&mut *connection)
+        .execute(&mut *transaction)
         .await
         .expect("differential refresh");
 
@@ -65,7 +90,7 @@ async fn refresh_with_optional_barrier(pool: &PgPool, st: &'static str, barrier:
                AND relname LIKE '__pgt_bound_%'
              ORDER BY relname",
         )
-        .fetch_all(&mut *connection)
+        .fetch_all(&mut *transaction)
         .await
         .expect("check for lingering bounded source relations");
         assert!(
@@ -73,7 +98,39 @@ async fn refresh_with_optional_barrier(pool: &PgPool, st: &'static str, barrier:
             "future CDC must stay in a lazy view cleaned up before return, found: {lingering:?}",
         );
     }
-    connection.commit().await.expect("commit bounded refresh");
+    let scan_counts = if let Some(relation) = scan_relation {
+        Some(
+            sqlx::query_as::<_, (i64, i64, i64, i64)>(
+                "SELECT
+                   COALESCE((SELECT seq_scan FROM pg_stat_xact_user_tables WHERE relid = to_regclass($1)), 0)::bigint,
+                   COALESCE((SELECT idx_scan FROM pg_stat_xact_user_tables WHERE relid = to_regclass($1)), 0)::bigint,
+                   COALESCE((SELECT seq_tup_read FROM pg_stat_xact_user_tables WHERE relid = to_regclass($1)), 0)::bigint,
+                   COALESCE((SELECT idx_tup_fetch FROM pg_stat_xact_user_tables WHERE relid = to_regclass($1)), 0)::bigint",
+            )
+            .bind(relation)
+            .fetch_one(&mut *transaction)
+            .await
+            .expect("read refresh-backend transaction-local scan counts"),
+        )
+    } else {
+        None
+    };
+    transaction.commit().await.expect("commit bounded refresh");
+    scan_counts.zip(scan_counts_before).map(
+        |((seq_scan, idx_scan, seq_tup_read, idx_tup_fetch), before)| {
+            (
+                seq_scan.saturating_sub(before.0),
+                idx_scan.saturating_sub(before.1),
+                seq_tup_read.saturating_sub(before.2),
+                idx_tup_fetch.saturating_sub(before.3),
+            )
+        },
+    )
+}
+
+async fn refresh_with_optional_barrier(pool: &PgPool, st: &'static str, barrier: bool) {
+    let mut connection = pool.acquire().await.expect("acquire refresh connection");
+    refresh_on_connection(&mut connection, st, barrier, None).await;
 }
 
 async fn pgt_id(db: &E2eDb, st: &'static str) -> i32 {
@@ -86,7 +143,12 @@ async fn pgt_id(db: &E2eDb, st: &'static str) -> i32 {
     i32::try_from(id).expect("fixture pgt id fits advisory lock key")
 }
 
-async fn hold_boundary(db: &E2eDb, id: i32) -> (PoolConnection<Postgres>, i32) {
+async fn hold_phase(
+    db: &E2eDb,
+    id: i32,
+    phase: &'static str,
+    lock_key: i32,
+) -> (PoolConnection<Postgres>, i32) {
     let mut connection = db.pool.acquire().await.expect("acquire barrier connection");
     // Session advisory locks survive transaction rollback. Never return a
     // session that might still hold the barrier to the pool on test failure.
@@ -97,15 +159,19 @@ async fn hold_boundary(db: &E2eDb, id: i32) -> (PoolConnection<Postgres>, i32) {
         .expect("read blocker backend pid");
     sqlx::query("SELECT pg_advisory_lock($1, $2)")
         .bind(id)
-        .bind(INPUT_BOUNDARY)
+        .bind(lock_key)
         .execute(&mut *connection)
         .await
-        .expect("hold input boundary");
+        .unwrap_or_else(|_| panic!("hold {phase} barrier"));
     (connection, pid)
 }
 
-async fn wait_for_input_boundary(db: &E2eDb, id: i32, blocker_pid: i32) {
-    let pattern = format!("pgt_atomicity:{id}:input_boundary:%");
+async fn hold_boundary(db: &E2eDb, id: i32) -> (PoolConnection<Postgres>, i32) {
+    hold_phase(db, id, "input_boundary", INPUT_BOUNDARY).await
+}
+
+async fn wait_for_phase(db: &E2eDb, id: i32, blocker_pid: i32, phase: &str) {
+    let pattern = format!("pgt_atomicity:{id}:{phase}:%");
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             let observed: bool = sqlx::query_scalar(
@@ -125,17 +191,25 @@ async fn wait_for_input_boundary(db: &E2eDb, id: i32, blocker_pid: i32) {
         }
     })
     .await
-    .expect("manual refresh did not stop after its input LSN bound");
+    .unwrap_or_else(|_| panic!("manual refresh did not stop at {phase}"));
+}
+
+async fn wait_for_input_boundary(db: &E2eDb, id: i32, blocker_pid: i32) {
+    wait_for_phase(db, id, blocker_pid, "input_boundary").await;
+}
+
+async fn release_phase(connection: &mut PoolConnection<Postgres>, id: i32, lock_key: i32) {
+    let released: bool = sqlx::query_scalar("SELECT pg_advisory_unlock($1, $2)")
+        .bind(id)
+        .bind(lock_key)
+        .fetch_one(&mut **connection)
+        .await
+        .expect("release refresh barrier");
+    assert!(released, "advisory barrier must have been held");
 }
 
 async fn release_boundary(connection: &mut PoolConnection<Postgres>, id: i32) {
-    let released: bool = sqlx::query_scalar("SELECT pg_advisory_unlock($1, $2)")
-        .bind(id)
-        .bind(INPUT_BOUNDARY)
-        .fetch_one(&mut **connection)
-        .await
-        .expect("release input boundary");
-    assert!(released, "advisory barrier must have been held");
+    release_phase(connection, id, INPUT_BOUNDARY).await;
 }
 
 async fn start_bounded_refresh(
@@ -157,6 +231,37 @@ async fn finish_bounded_refresh(
     id: i32,
     mut task: tokio::task::JoinHandle<()>,
 ) {
+    release_boundary(blocker, id).await;
+    match tokio::time::timeout(Duration::from_secs(30), &mut task).await {
+        Ok(result) => result.expect("bounded refresh task panicked"),
+        Err(_) => {
+            task.abort();
+            panic!("bounded refresh timed out");
+        }
+    }
+}
+
+async fn start_bounded_refresh_on_connection(
+    db: &E2eDb,
+    st: &'static str,
+    mut connection: PoolConnection<Postgres>,
+    scan_relation: Option<&'static str>,
+) -> (PoolConnection<Postgres>, i32, PinnedRefreshTask) {
+    let id = pgt_id(db, st).await;
+    let (blocker, pid) = hold_boundary(db, id).await;
+    let task = tokio::spawn(async move {
+        let observations = refresh_on_connection(&mut connection, st, true, scan_relation).await;
+        (connection, observations)
+    });
+    wait_for_input_boundary(db, id, pid).await;
+    (blocker, id, task)
+}
+
+async fn finish_bounded_refresh_on_connection(
+    blocker: &mut PoolConnection<Postgres>,
+    id: i32,
+    mut task: PinnedRefreshTask,
+) -> (PoolConnection<Postgres>, RefreshObservations) {
     release_boundary(blocker, id).await;
     match tokio::time::timeout(Duration::from_secs(30), &mut task).await {
         Ok(result) => result.expect("bounded refresh task panicked"),
@@ -782,7 +887,7 @@ async fn publish_future_bag_write(db: &E2eDb, sql: &str) -> Result<(), sqlx::Err
     sqlx::query("SET LOCAL statement_timeout = '20s'")
         .execute(&mut *writer)
         .await?;
-    sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()))
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
         .execute(&mut *writer)
         .await?;
     writer.commit().await
@@ -1177,15 +1282,6 @@ async fn test_issue_1486_pipeline_apply_uses_indexed_target_probes() {
     }
 }
 
-async fn table_total_scans(db: &E2eDb, table_name: &str) -> i64 {
-    db.execute("SELECT pg_stat_force_next_flush()").await;
-    db.query_scalar(&format!(
-        "SELECT COALESCE(seq_scan, 0) + COALESCE(idx_scan, 0)
-         FROM pg_stat_user_tables WHERE relname = '{table_name}'"
-    ))
-    .await
-}
-
 async fn last_bounded_sources_staged(db: &E2eDb, st: &str) -> i64 {
     sqlx::query_scalar(
         "SELECT COALESCE((h.refresh_reason_detail::jsonb->>'bounded_sources_staged')::bigint, -1)
@@ -1198,6 +1294,22 @@ async fn last_bounded_sources_staged(db: &E2eDb, st: &str) -> i64 {
     .fetch_one(&db.pool)
     .await
     .expect("read bounded_sources_staged from refresh history")
+}
+
+async fn last_cache_paths(db: &E2eDb, st: &str) -> (String, String) {
+    sqlx::query_as(
+        "SELECT
+           h.refresh_reason_detail::jsonb->>'cache_path',
+           h.refresh_reason_detail::jsonb->>'delta_cache_path'
+         FROM pgtrickle.pgt_refresh_history h
+         JOIN pgtrickle.pgt_stream_tables t USING (pgt_id)
+         WHERE t.pgt_name = $1
+         ORDER BY h.refresh_id DESC LIMIT 1",
+    )
+    .bind(st)
+    .fetch_one(&db.pool)
+    .await
+    .expect("read cache paths from refresh history")
 }
 
 /// Regression for #1552 (compile-time laziness): an integer SUM/COUNT over an
@@ -1230,22 +1342,42 @@ async fn test_issue_1552_fused_union_all_integer_sum_skips_bounded_staging() {
     // Batch 1 (inside frontier) + future batch 2 (above frontier) on cold miss.
     db.execute("INSERT INTO u1552_int_a VALUES (101, 1, 100)")
         .await;
-    let (mut blocker, id, refresh) = start_bounded_refresh(&db, "gold_1552_int").await;
+    let refresh_pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(db.connection_string())
+        .await
+        .expect("open cold refresh backend");
+    let refresh_connection = refresh_pool
+        .acquire()
+        .await
+        .expect("acquire cold refresh backend");
+    let (mut blocker, id, refresh) = start_bounded_refresh_on_connection(
+        &db,
+        "gold_1552_int",
+        refresh_connection,
+        Some("silver_1552_int"),
+    )
+    .await;
     publish_future_bag_write(&db, "INSERT INTO u1552_int_a VALUES (102, 1, 5000)")
         .await
         .expect("commit future upstream write");
-    let scans_before = table_total_scans(&db, "silver_1552_int").await;
-    finish_bounded_refresh(&mut blocker, id, refresh).await;
-    let scans_after = table_total_scans(&db, "silver_1552_int").await;
+    let (refresh_connection, scans) =
+        finish_bounded_refresh_on_connection(&mut blocker, id, refresh).await;
+    let (_, _, seq_tup_read, idx_tup_fetch) = scans.expect("cold refresh scan evidence");
+    assert_eq!(
+        (seq_tup_read, idx_tup_fetch),
+        (0, 0),
+        "delta-only gold refresh must not read upstream silver rows"
+    );
+    assert_eq!(
+        last_cache_paths(&db, "gold_1552_int").await,
+        ("cache_miss".to_string(), "l2_hit".to_string())
+    );
 
     assert_eq!(
         last_bounded_sources_staged(&db, "gold_1552_int").await,
         0,
         "delta-only integer SUM/COUNT must stage zero bounded sources"
-    );
-    assert_eq!(
-        scans_after, scans_before,
-        "delta-only gold refresh must not scan upstream silver stream table"
     );
     // Batch 1 (+100) included; future batch 2 (+5000) excluded at captured cut.
     let expected_g1: i64 = db
@@ -1263,21 +1395,36 @@ async fn test_issue_1552_fused_union_all_integer_sum_skips_bounded_staging() {
     assert_eq!(observed_g1, expected_g1);
 
     // Second refresh (cached template hit) with another future batch.
-    let (mut blocker2, id2, refresh2) = start_bounded_refresh(&db, "gold_1552_int").await;
+    let (mut blocker2, id2, refresh2) = start_bounded_refresh_on_connection(
+        &db,
+        "gold_1552_int",
+        refresh_connection,
+        Some("silver_1552_int"),
+    )
+    .await;
     publish_future_bag_write(&db, "INSERT INTO u1552_int_b VALUES (103, 1, 9000)")
         .await
         .expect("commit second future write");
-    let scans_before_2 = table_total_scans(&db, "silver_1552_int").await;
-    finish_bounded_refresh(&mut blocker2, id2, refresh2).await;
-    let scans_after_2 = table_total_scans(&db, "silver_1552_int").await;
+    let (refresh_connection, scans) =
+        finish_bounded_refresh_on_connection(&mut blocker2, id2, refresh2).await;
+    let (_, _, seq_tup_read, idx_tup_fetch) = scans.expect("cached refresh scan evidence");
+    assert_eq!(
+        (seq_tup_read, idx_tup_fetch),
+        (0, 0),
+        "cached delta-only gold refresh must not read upstream silver rows"
+    );
+    assert_eq!(
+        last_cache_paths(&db, "gold_1552_int").await,
+        ("cache_hit".to_string(), "merge_l1_hit".to_string())
+    );
 
     assert_eq!(
         last_bounded_sources_staged(&db, "gold_1552_int").await,
         0,
         "cached delta-only template must still stage zero bounded sources"
     );
-    assert_eq!(scans_after_2, scans_before_2);
-
+    drop(refresh_connection);
+    refresh_pool.close().await;
     refresh_normally(&db, "gold_1552_int").await;
     db.assert_st_matches_query("gold_1552_int", gold_query)
         .await;
@@ -1358,7 +1505,22 @@ async fn test_issue_1552_computed_numeric_sum_finite_avoids_upstream_scan() {
     // Batch 1 (inside frontier): includes satz_art = 4 negation.
     db.execute("INSERT INTO u1552_num_a VALUES (101, 1, 20260115, 4, 2, 3.00, 100.00)")
         .await;
-    let (mut blocker, id, refresh) = start_bounded_refresh(&db, "gold_1552_num").await;
+    let refresh_pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(db.connection_string())
+        .await
+        .expect("open cold refresh backend");
+    let refresh_connection = refresh_pool
+        .acquire()
+        .await
+        .expect("acquire cold refresh backend");
+    let (mut blocker, id, refresh) = start_bounded_refresh_on_connection(
+        &db,
+        "gold_1552_num",
+        refresh_connection,
+        Some("silver_1552_num"),
+    )
+    .await;
     // Future batch 2 commits AFTER gold's frontier, making future CDC nonempty.
     publish_future_bag_write(
         &db,
@@ -1366,13 +1528,17 @@ async fn test_issue_1552_computed_numeric_sum_finite_avoids_upstream_scan() {
     )
     .await
     .expect("commit future silver write");
-    let scans_before = table_total_scans(&db, "silver_1552_num").await;
-    finish_bounded_refresh(&mut blocker, id, refresh).await;
-    let scans_after = table_total_scans(&db, "silver_1552_num").await;
-
+    let (refresh_connection, scans) =
+        finish_bounded_refresh_on_connection(&mut blocker, id, refresh).await;
+    let (_, _, seq_tup_read, idx_tup_fetch) = scans.expect("finite SUM scan evidence");
     assert_eq!(
-        scans_after, scans_before,
-        "finite numeric SUM must not execute lazy bounded view or scan silver_1552_num"
+        (seq_tup_read, idx_tup_fetch),
+        (0, 0),
+        "finite numeric SUM must not execute lazy bounded view or read silver_1552_num rows"
+    );
+    assert_eq!(
+        last_cache_paths(&db, "gold_1552_num").await,
+        ("cache_miss".to_string(), "l2_hit".to_string())
     );
     let expected_wert: String = db
         .query_scalar(
@@ -1391,20 +1557,33 @@ async fn test_issue_1552_computed_numeric_sum_finite_avoids_upstream_scan() {
     assert_eq!(observed_wert, expected_wert);
 
     // Warm cache hit refresh with another future write must also avoid scanning silver.
-    let (mut blocker2, id2, refresh2) = start_bounded_refresh(&db, "gold_1552_num").await;
+    let (mut blocker2, id2, refresh2) = start_bounded_refresh_on_connection(
+        &db,
+        "gold_1552_num",
+        refresh_connection,
+        Some("silver_1552_num"),
+    )
+    .await;
     publish_future_bag_write(
         &db,
         "INSERT INTO u1552_num_b VALUES (103, 2, 20260215, 1, 3, 7.00, 77.00)",
     )
     .await
     .expect("commit second future silver write");
-    let scans_before_2 = table_total_scans(&db, "silver_1552_num").await;
-    finish_bounded_refresh(&mut blocker2, id2, refresh2).await;
-    let scans_after_2 = table_total_scans(&db, "silver_1552_num").await;
+    let (refresh_connection, scans) =
+        finish_bounded_refresh_on_connection(&mut blocker2, id2, refresh2).await;
+    let (_, _, seq_tup_read, idx_tup_fetch) = scans.expect("cached finite SUM scan evidence");
     assert_eq!(
-        scans_after_2, scans_before_2,
-        "cached finite numeric SUM must not scan silver_1552_num"
+        (seq_tup_read, idx_tup_fetch),
+        (0, 0),
+        "cached finite numeric SUM must not read silver_1552_num rows"
     );
+    assert_eq!(
+        last_cache_paths(&db, "gold_1552_num").await,
+        ("cache_hit".to_string(), "merge_l1_hit".to_string())
+    );
+    drop(refresh_connection);
+    refresh_pool.close().await;
 
     refresh_normally(&db, "gold_1552_num").await;
     db.assert_st_matches_query("gold_1552_num", gold_query)
@@ -1485,11 +1664,10 @@ async fn test_issue_1552_computed_numeric_sum_nonfinite_rescans_bounded_history(
     assert_no_full_fallback(&db, "gold_1552_nan").await;
 }
 
-/// Regression for #1552: a concurrent post-bound TRUNCATE must still be caught
-/// when a differential refresh reads a lazy inverse bounded view, preventing
-/// silent divergence.
+/// Regression for #1552: an already-visible post-bound TRUNCATE marker must be
+/// caught before a lazy inverse bounded view is created.
 #[tokio::test]
-async fn test_issue_1552_post_bound_truncate_caught_on_lazy_inverse_view() {
+async fn test_issue_1552_post_bound_truncate_marker_caught_before_lazy_view() {
     let db = E2eDb::new().await.with_extension().await;
     e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE trunc1552_src(id int PRIMARY KEY, g int, v int)")
@@ -1499,6 +1677,15 @@ async fn test_issue_1552_post_bound_truncate_caught_on_lazy_inverse_view() {
     let query = "SELECT g, max(v) AS mx, count(*) AS n FROM trunc1552_src GROUP BY g";
     db.create_st("trunc1552_st", query, "1h", "DIFFERENTIAL")
         .await;
+    let frontier_before: String = db
+        .query_scalar(
+            "SELECT frontier::text FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'trunc1552_st'",
+        )
+        .await;
+    let target_before: (i32, i64) = sqlx::query_as("SELECT mx, n FROM trunc1552_st WHERE g = 1")
+        .fetch_one(&db.pool)
+        .await
+        .expect("read target before early TRUNCATE guard");
 
     // Delete current max so a bounded rescan is required.
     db.execute("DELETE FROM trunc1552_src WHERE id = 20").await;
@@ -1539,8 +1726,17 @@ async fn test_issue_1552_post_bound_truncate_caught_on_lazy_inverse_view() {
     });
     wait_for_input_boundary(&db, id, pid).await;
 
-    // Commit a TRUNCATE AFTER the captured frontier while the refresh is paused.
-    db.execute("TRUNCATE trunc1552_src").await;
+    // Inject the exact CDC row emitted by the TRUNCATE trigger after the
+    // captured frontier. A real TRUNCATE cannot commit while relation locks
+    // from frontier setup are held, so the marker isolates the guard itself.
+    let source_oid = i64::from(db.table_oid("trunc1552_src").await);
+    let buffer = db.change_buffer_table(source_oid).await;
+    db.execute(&format!(
+        "INSERT INTO {buffer} (lsn, action, __pgt_row_id)
+         VALUES (pg_current_wal_insert_lsn() + 1, 'T',
+                 pgtrickle.encode_row_id_v3('SYNTHETIC', ROW(0::int8)))"
+    ))
+    .await;
     release_boundary(&mut blocker, id).await;
     let outcome = tokio::time::timeout(Duration::from_secs(30), task)
         .await
@@ -1550,15 +1746,130 @@ async fn test_issue_1552_post_bound_truncate_caught_on_lazy_inverse_view() {
     // Because refresh_strategy='differential' forbids FULL fallback, the
     // post-bound TRUNCATE guard must reject the refresh rather than silently
     // publishing a corrupted/empty rescan under the old frontier.
+    let error = outcome
+        .expect_err("post-bound TRUNCATE must not silently succeed in forced differential mode");
     assert!(
-        outcome.is_err(),
-        "post-bound TRUNCATE must not silently succeed in forced differential mode"
+        error.contains("post-bound TRUNCATE"),
+        "unexpected refresh error: {error}"
     );
+    let frontier_after: String = db
+        .query_scalar(
+            "SELECT frontier::text FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'trunc1552_st'",
+        )
+        .await;
+    let target_after: (i32, i64) = sqlx::query_as("SELECT mx, n FROM trunc1552_st WHERE g = 1")
+        .fetch_one(&db.pool)
+        .await
+        .expect("read target after early TRUNCATE guard");
+    assert_eq!(frontier_after, frontier_before);
+    assert_eq!(target_after, target_before);
 
+    db.execute(&format!("DELETE FROM {buffer} WHERE action = 'T'"))
+        .await;
     // A normal AUTO/FULL refresh subsequently converges cleanly.
     db.execute("SELECT pgtrickle.refresh_stream_table('trunc1552_st')")
         .await;
     db.assert_st_matches_query("trunc1552_st", query).await;
+}
+
+/// A TRUNCATE marker that becomes visible only after the initial bounded-view
+/// probe must still be rejected by the final lazy-view guard.
+#[tokio::test]
+async fn test_issue_1552_post_probe_truncate_marker_rejected_by_final_view_guard() {
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+    db.execute("CREATE TABLE trunc1552_late_src(id int PRIMARY KEY, g int, v int)")
+        .await;
+    db.execute("INSERT INTO trunc1552_late_src SELECT i, 1, i FROM generate_series(1, 20) i")
+        .await;
+    let query = "SELECT g, max(v) AS mx, count(*) AS n FROM trunc1552_late_src GROUP BY g";
+    db.create_st("trunc1552_late_st", query, "1h", "DIFFERENTIAL")
+        .await;
+
+    db.execute("DELETE FROM trunc1552_late_src WHERE id = 20")
+        .await;
+    let id = pgt_id(&db, "trunc1552_late_st").await;
+    let frontier_before: String = db
+        .query_scalar(
+            "SELECT frontier::text FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'trunc1552_late_st'",
+        )
+        .await;
+    let target_before: (i32, i64) =
+        sqlx::query_as("SELECT mx, n FROM trunc1552_late_st WHERE g = 1")
+            .fetch_one(&db.pool)
+            .await
+            .expect("read target before final TRUNCATE guard");
+    let (mut blocker, pid) =
+        hold_phase(&db, id, "bounded_source_probed", BOUNDED_SOURCE_PROBED).await;
+    let pool = db.pool.clone();
+    let task = tokio::spawn(async move {
+        let mut conn = pool.begin().await.expect("begin tx");
+        sqlx::query("SET LOCAL statement_timeout = '30s'")
+            .execute(&mut *conn)
+            .await
+            .expect("set statement timeout");
+        sqlx::query("SET LOCAL pg_trickle.refresh_strategy = 'differential'")
+            .execute(&mut *conn)
+            .await
+            .expect("set differential strategy");
+        sqlx::query("SET LOCAL pg_trickle.test_chaos_phase = 'bounded_source_probed'")
+            .execute(&mut *conn)
+            .await
+            .expect("set bounded source probe phase");
+        sqlx::query("SET LOCAL pg_trickle.test_chaos_for_table = 'trunc1552_late_st'")
+            .execute(&mut *conn)
+            .await
+            .expect("set bounded source probe table");
+        let result = sqlx::query("SELECT pgtrickle.refresh_stream_table('trunc1552_late_st')")
+            .execute(&mut *conn)
+            .await
+            .map_err(|error| error.to_string());
+        if result.is_err() {
+            conn.rollback().await.expect("rollback failed refresh");
+        } else {
+            conn.commit().await.expect("commit refresh");
+        }
+        result.map(|_| ())
+    });
+    wait_for_phase(&db, id, pid, "bounded_source_probed").await;
+
+    let source_oid = i64::from(db.table_oid("trunc1552_late_src").await);
+    let buffer = db.change_buffer_table(source_oid).await;
+    db.execute(&format!(
+        "INSERT INTO {buffer} (lsn, action, __pgt_row_id)
+         VALUES (pg_current_wal_insert_lsn() + 1, 'T',
+                 pgtrickle.encode_row_id_v3('SYNTHETIC', ROW(0::int8)))"
+    ))
+    .await;
+    release_phase(&mut blocker, id, BOUNDED_SOURCE_PROBED).await;
+    let error = tokio::time::timeout(Duration::from_secs(30), task)
+        .await
+        .expect("refresh did not hang")
+        .expect("task did not panic")
+        .expect_err("late TRUNCATE must be rejected");
+    assert!(
+        error.contains("post-bound TRUNCATE for source OID"),
+        "unexpected refresh error: {error}"
+    );
+
+    let frontier_after: String = db
+        .query_scalar(
+            "SELECT frontier::text FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'trunc1552_late_st'",
+        )
+        .await;
+    let target_after: (i32, i64) =
+        sqlx::query_as("SELECT mx, n FROM trunc1552_late_st WHERE g = 1")
+            .fetch_one(&db.pool)
+            .await
+            .expect("read target after final TRUNCATE guard");
+    assert_eq!(frontier_after, frontier_before);
+    assert_eq!(target_after, target_before);
+
+    db.execute(&format!("DELETE FROM {buffer} WHERE action = 'T'"))
+        .await;
+    db.execute("SELECT pgtrickle.refresh_stream_table('trunc1552_late_st')")
+        .await;
+    db.assert_st_matches_query("trunc1552_late_st", query).await;
 }
 
 /// Regression for #1552: affected-key signed-bag reconstruction must preserve
@@ -1580,7 +1891,10 @@ async fn test_issue_1552_signed_bag_affected_key_preserves_multiset_and_scale() 
     )
     .await;
     let up_query = "SELECT g, v FROM scale1552_src";
-    let down_query = "SELECT g, max(v) AS mx, sum(v) AS sv, count(*) AS n
+    let down_query = "SELECT g, max(v) AS mx, sum(v) AS sv, count(*) AS n,
+                             count(*) FILTER (WHERE v::text = '20.0') AS n20_0,
+                             count(*) FILTER (WHERE v::text = '20.00') AS n20_00,
+                             count(*) FILTER (WHERE v::text = '999') AS n999
                       FROM scale1552_up GROUP BY g";
     db.execute(&format!(
         "SELECT pgtrickle.create_stream_table('scale1552_up', $${up_query}$$, NULL, 'IMMEDIATE')"
@@ -1592,7 +1906,7 @@ async fn test_issue_1552_signed_bag_affected_key_preserves_multiset_and_scale() 
     // Delete 30 inside frontier so MAX rescan runs on g = 1.
     db.execute("DELETE FROM scale1552_src WHERE v = 30").await;
     let (mut blocker, id, refresh) = start_bounded_refresh(&db, "scale1552_down").await;
-    // Commit mixed future writes: insert an extra 20.0 and delete one 20.00 + one 10.
+    // Commit mixed future writes: insert 20.0 + 999 and delete one 10.
     publish_future_bag_write(
         &db,
         "INSERT INTO scale1552_src VALUES (1, 20.0), (1, 999);
@@ -1604,13 +1918,18 @@ async fn test_issue_1552_signed_bag_affected_key_preserves_multiset_and_scale() 
     .expect("commit mixed future bag writes");
     finish_bounded_refresh(&mut blocker, id, refresh).await;
 
-    // At the captured frontier: rows are (20.0, 20.00, 20.00, 10) -> max=20, sum=70, n=4.
-    let bounded: (String, String, i64) =
-        sqlx::query_as("SELECT mx::numeric(10,0)::text, sv::numeric(10,0)::text, n FROM scale1552_down WHERE g = 1")
+    // At the captured frontier, preserving the binary images matters: one
+    // 20.0 and two 20.00 values remain, while future 999 is excluded.
+    let bounded: (String, i64, i64, i64, i64) =
+        sqlx::query_as("SELECT sv::text, n, n20_0, n20_00, n999 FROM scale1552_down WHERE g = 1")
             .fetch_one(&db.pool)
             .await
             .expect("read bounded multiset aggregate");
-    assert_eq!(bounded, ("20".to_string(), "70".to_string(), 4));
+    assert_eq!(
+        bounded,
+        ("70.00".to_string(), 4, 1, 2, 0),
+        "historical numeric images must retain their multiplicity and scale"
+    );
 
     refresh_normally(&db, "scale1552_down").await;
     db.assert_st_matches_query("scale1552_down", down_query)
@@ -1639,19 +1958,38 @@ async fn test_issue_1552_cached_join_template_preserves_bounded_source_staging()
     // Warm up the template cache on a normal refresh first.
     db.execute("INSERT INTO j1552_a VALUES (50, 50, 0)").await;
     db.execute("INSERT INTO j1552_b VALUES (50, 50, 2)").await;
-    refresh_normally(&db, "j1552_st").await;
+    let refresh_pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(db.connection_string())
+        .await
+        .expect("open fresh backend for MERGE cache qualification");
+    let mut refresh_connection = refresh_pool
+        .acquire()
+        .await
+        .expect("acquire pinned refresh backend");
+    refresh_on_connection(&mut refresh_connection, "j1552_st", false, None).await;
     assert_eq!(last_bounded_sources_staged(&db, "j1552_st").await, 2);
+    assert_eq!(
+        last_cache_paths(&db, "j1552_st").await,
+        ("cache_miss".to_string(), "l2_hit".to_string())
+    );
 
     // Now exercise a warm cache hit with a future partner commit after the cut.
     db.execute("INSERT INTO j1552_a VALUES (100, 100, 0)").await;
-    let (mut blocker, id, refresh) = start_bounded_refresh(&db, "j1552_st").await;
+    let (mut blocker, id, refresh) =
+        start_bounded_refresh_on_connection(&db, "j1552_st", refresh_connection, None).await;
     db.execute("INSERT INTO j1552_b VALUES (100, 100, 5)").await;
-    finish_bounded_refresh(&mut blocker, id, refresh).await;
+    let (refresh_connection, _) =
+        finish_bounded_refresh_on_connection(&mut blocker, id, refresh).await;
 
     assert_eq!(
         last_bounded_sources_staged(&db, "j1552_st").await,
         2,
         "cached join template must still stage both bounded sources"
+    );
+    assert_eq!(
+        last_cache_paths(&db, "j1552_st").await,
+        ("cache_hit".to_string(), "merge_l1_hit".to_string())
     );
     // Partner (100, 100, 5) was committed after cut and must NOT be counted yet.
     let expected_n: i64 = db
@@ -1671,8 +2009,116 @@ async fn test_issue_1552_cached_join_template_preserves_bounded_source_staging()
             .expect("read cached bounded join");
     assert_eq!(observed_before, (expected_n, expected_sw));
 
-    refresh_normally(&db, "j1552_st").await;
-    refresh_normally(&db, "j1552_st").await;
+    // A fresh backend must reconstruct the same source requirements from the
+    // catalog-backed L2 delta template rather than an L1 session cache.
+    drop(refresh_connection);
+    let l2_pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(db.connection_string())
+        .await
+        .expect("open fresh backend for L2 cache verification");
+    let mut l2_connection = l2_pool.acquire().await.expect("acquire fresh backend");
+    refresh_on_connection(&mut l2_connection, "j1552_st", false, None).await;
+    assert_eq!(
+        last_cache_paths(&db, "j1552_st").await,
+        ("cache_miss".to_string(), "l2_hit".to_string())
+    );
+    assert_eq!(
+        last_bounded_sources_staged(&db, "j1552_st").await,
+        2,
+        "L2 promotion must reconstruct both required bounded sources"
+    );
+    refresh_on_connection(&mut l2_connection, "j1552_st", false, None).await;
+    drop(l2_connection);
+    l2_pool.close().await;
+    refresh_pool.close().await;
     db.assert_st_matches_query("j1552_st", query).await;
     assert_no_full_fallback(&db, "j1552_st").await;
+}
+
+/// Exercise the real deferred scheduler path for the reported UNION ALL
+/// silver -> gold shape rather than only simulating its frontier manually.
+#[tokio::test]
+async fn test_issue_1552_deferred_auto_union_all_gold_skips_bounded_staging() {
+    let db = E2eDb::new_on_postgres_db().await.with_extension().await;
+    db.execute("ALTER SYSTEM SET pg_trickle.scheduler_interval_ms = 100")
+        .await;
+    db.execute("ALTER SYSTEM SET pg_trickle.min_schedule_seconds = 1")
+        .await;
+    db.execute("ALTER SYSTEM SET pg_trickle.auto_backoff = off")
+        .await;
+    db.reload_config_and_wait().await;
+    assert!(
+        db.wait_for_scheduler(Duration::from_secs(90)).await,
+        "scheduler did not start for deferred #1552 qualification"
+    );
+
+    db.execute("CREATE TABLE sched1552_a(id int PRIMARY KEY, g int, v int)")
+        .await;
+    db.execute("CREATE TABLE sched1552_b(id int PRIMARY KEY, g int, v int)")
+        .await;
+    db.execute("INSERT INTO sched1552_a SELECT i, i % 5, i FROM generate_series(1, 100) i")
+        .await;
+    db.execute("INSERT INTO sched1552_b SELECT i, i % 5, i * 2 FROM generate_series(1, 100) i")
+        .await;
+    let silver_query = "SELECT id, g, v FROM sched1552_a
+                        UNION ALL
+                        SELECT id, g, v FROM sched1552_b";
+    let gold_query = "SELECT g, sum(v) AS total, count(*) AS cnt
+                      FROM silver1552_sched GROUP BY g";
+    db.create_st("silver1552_sched", silver_query, "1s", "AUTO")
+        .await;
+    db.create_st("gold1552_sched", gold_query, "1s", "AUTO")
+        .await;
+    db.assert_st_matches_query("gold1552_sched", gold_query)
+        .await;
+
+    let previous: Option<String> = db
+        .query_scalar_opt(
+            "SELECT data_timestamp::text FROM pgtrickle.pgt_stream_tables
+             WHERE pgt_name = 'gold1552_sched'",
+        )
+        .await;
+    let previous_refresh: i64 = db
+        .query_scalar(
+            "SELECT COALESCE(max(h.refresh_id), 0)::bigint
+             FROM pgtrickle.pgt_refresh_history h
+             JOIN pgtrickle.pgt_stream_tables t USING (pgt_id)
+             WHERE t.pgt_name = 'gold1552_sched'",
+        )
+        .await;
+    db.execute("INSERT INTO sched1552_a VALUES (1001, 1, 777)")
+        .await;
+    assert!(
+        db.wait_for_auto_refresh_since("gold1552_sched", previous, Duration::from_secs(60))
+            .await,
+        "deferred gold refresh did not consume the silver delta"
+    );
+    db.assert_st_matches_query("gold1552_sched", gold_query)
+        .await;
+
+    let outcome: (String, String, bool, i64) = sqlx::query_as(
+        "SELECT h.initiated_by::text, h.action::text, h.was_full_fallback,
+                COALESCE((h.refresh_reason_detail::jsonb->>'bounded_sources_staged')::bigint, -1)
+         FROM pgtrickle.pgt_refresh_history h
+         JOIN pgtrickle.pgt_stream_tables t USING (pgt_id)
+         WHERE t.pgt_name = 'gold1552_sched'
+           AND h.refresh_id > $1
+           AND h.status = 'COMPLETED'
+           AND h.action = 'DIFFERENTIAL'
+         ORDER BY h.refresh_id DESC LIMIT 1",
+    )
+    .bind(previous_refresh)
+    .fetch_one(&db.pool)
+    .await
+    .expect("read deferred refresh evidence");
+    assert_eq!(
+        outcome,
+        (
+            "SCHEDULER".to_string(),
+            "DIFFERENTIAL".to_string(),
+            false,
+            0
+        )
+    );
 }
