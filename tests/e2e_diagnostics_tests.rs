@@ -786,11 +786,13 @@ async fn test_diagnostics_refresh_efficiency_shows_mode() {
     assert_eq!(full_mode, "FULL");
 }
 
-/// G15-EX: export_definition returns valid SQL containing the stream table name.
+/// G15-EX: export_definition returns valid PostgreSQL SQL that replays verbatim.
 #[tokio::test]
 async fn test_diagnostics_export_definition_basic() {
     let db = E2eDb::new().await.with_extension().await;
     db.execute("CREATE TABLE diag_exp_src (id INT PRIMARY KEY, val INT)")
+        .await;
+    db.execute("INSERT INTO diag_exp_src VALUES (1, 10), (2, 20)")
         .await;
 
     db.execute(
@@ -801,24 +803,48 @@ async fn test_diagnostics_export_definition_basic() {
         )",
     )
     .await;
+    db.execute("SELECT pgtrickle.alter_stream_table('diag_exp_st', tier => 'warm')")
+        .await;
 
     let ddl: String = db
         .query_scalar("SELECT pgtrickle.export_definition('diag_exp_st')")
         .await;
 
-    // Should contain both DROP and CREATE
     assert!(
-        ddl.contains("DROP STREAM TABLE IF EXISTS"),
-        "export_definition should contain DROP: {ddl}"
+        !ddl.contains("DROP STREAM TABLE"),
+        "export_definition must emit valid PostgreSQL SQL, not DROP STREAM TABLE: {ddl}"
     );
     assert!(
-        ddl.contains("create_stream_table"),
+        ddl.contains("pgtrickle.drop_stream_table"),
+        "export_definition should contain conditional drop_stream_table: {ddl}"
+    );
+    assert!(
+        ddl.contains("pgtrickle.create_stream_table"),
         "export_definition should contain create_stream_table: {ddl}"
     );
     assert!(
-        ddl.contains("diag_exp_st") || ddl.contains("diag_exp"),
+        ddl.contains("pgtrickle.alter_stream_table"),
+        "export_definition should contain alter_stream_table for tier: {ddl}"
+    );
+    assert!(
+        ddl.contains("diag_exp_st"),
         "export_definition should reference the stream table name: {ddl}"
     );
+
+    // Verbatim replay while the stream table already exists.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(ddl.clone()))
+        .execute(&db.pool)
+        .await
+        .expect("verbatim export_definition replay should succeed when table exists");
+    assert_eq!(db.count("public.diag_exp_st").await, 2);
+
+    // Verbatim replay after the stream table was dropped.
+    db.drop_st("diag_exp_st").await;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(ddl))
+        .execute(&db.pool)
+        .await
+        .expect("verbatim export_definition replay should succeed when table does not exist");
+    assert_eq!(db.count("public.diag_exp_st").await, 2);
 }
 
 /// FIX-STST-DIFF: Manual refresh on a CALCULATED stream table should succeed

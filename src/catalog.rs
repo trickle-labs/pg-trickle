@@ -339,6 +339,30 @@ impl StreamTableMeta {
         &self.defining_query
     }
 
+    /// Return the SQL query to emit when exporting or recreating this stream table.
+    ///
+    /// Prefers `original_query` so TopK ranking clauses (`ORDER BY … LIMIT …`)
+    /// and pre-rewrite SQL are preserved verbatim. If a TopK catalog row has
+    /// no `original_query`, reconstructs the ranking clauses from the stored
+    /// TopK metadata.
+    pub(crate) fn export_query(&self) -> std::borrow::Cow<'_, str> {
+        if let Some(original) = &self.original_query {
+            return std::borrow::Cow::Borrowed(original.as_str());
+        }
+        if let Some(limit) = self.topk_limit
+            && let Some(order_by) = &self.topk_order_by
+        {
+            let base = self.defining_query.trim().trim_end_matches(';').trim();
+            return match self.topk_offset {
+                Some(offset) if offset > 0 => std::borrow::Cow::Owned(format!(
+                    "{base} ORDER BY {order_by} LIMIT {limit} OFFSET {offset}"
+                )),
+                _ => std::borrow::Cow::Owned(format!("{base} ORDER BY {order_by} LIMIT {limit}")),
+            };
+        }
+        std::borrow::Cow::Borrowed(self.defining_query.as_str())
+    }
+
     /// Record a storage rewrite without changing refresh timestamps.
     pub fn advance_ann_refresh_epoch(pgt_id: i64) -> Result<(), PgTrickleError> {
         let epoch = ann_epoch_assignment()?;

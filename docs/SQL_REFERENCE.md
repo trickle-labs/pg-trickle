@@ -6042,11 +6042,13 @@ ORDER BY total_refreshes DESC;
 
 ### `pgtrickle.export_definition(st_name TEXT)`
 
-Export a stream table's configuration as reproducible DDL. Returns a SQL
-script containing `DROP STREAM TABLE IF EXISTS` followed by
-`SELECT pgtrickle.create_stream_table(...)` with all configured options,
-plus any `ALTER STREAM TABLE` calls for post-creation settings (tier,
-fuse mode, etc.).
+Export a stream table's configuration as reproducible PostgreSQL SQL. Returns
+an executable SQL script containing an idempotent `DO` block that calls
+`pgtrickle.drop_stream_table(...)` if the stream table exists, followed by
+`SELECT pgtrickle.create_stream_table(...)` with the full defining query
+(including TopK `ORDER BY … LIMIT …` clauses) and all configured options, plus
+any `SELECT pgtrickle.alter_stream_table(...)` calls for post-creation
+settings (tier, fuse mode, etc.).
 
 **Parameters:**
 
