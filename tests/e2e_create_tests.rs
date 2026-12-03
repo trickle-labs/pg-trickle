@@ -12,6 +12,68 @@ use e2e::E2eDb;
 // ── Basic Creation ─────────────────────────────────────────────────────
 
 #[tokio::test]
+async fn test_bulk_create_target_freshness_matches_single_create() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE audit_src (id INT PRIMARY KEY, score INT NOT NULL)")
+        .await;
+    db.execute("INSERT INTO audit_src VALUES (1, 8), (2, 8), (3, 6)")
+        .await;
+    db.execute(r#"SELECT pgtrickle.bulk_create('[
+        {"name":"public.audit_bulk","query":"SELECT id FROM public.audit_src","target_freshness":"10 minutes"},
+        {"name":"public.audit_manual","query":"SELECT id FROM public.audit_src","target_freshness":"manual"},
+        {"name":"public.audit_commit","query":"SELECT id FROM public.audit_src","target_freshness":"on_commit"},
+        {"name":"public.audit_default","query":"SELECT id FROM public.audit_src"},
+        {"name":"public.audit_null","query":"SELECT id FROM public.audit_src","target_freshness":null}
+    ]'::jsonb)"#).await;
+    db.execute("SELECT pgtrickle.create_stream_table('public.audit_single', 'SELECT id FROM public.audit_src', target_freshness => '10 minutes')").await;
+    let rows: Vec<(String, Option<String>, Option<i64>)> = sqlx::query_as(
+        "SELECT pgt_name::text, target_freshness_mode, freshness_deadline_ms FROM pgtrickle.pgt_stream_tables WHERE pgt_name LIKE 'audit_%' ORDER BY pgt_name",
+    ).fetch_all(&db.pool).await.unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            ("audit_bulk".into(), Some("INTERVAL".into()), Some(600_000)),
+            ("audit_commit".into(), Some("ON_COMMIT".into()), None),
+            ("audit_default".into(), None, None),
+            ("audit_manual".into(), Some("MANUAL".into()), None),
+            ("audit_null".into(), None, None),
+            (
+                "audit_single".into(),
+                Some("INTERVAL".into()),
+                Some(600_000)
+            ),
+        ]
+    );
+    assert_eq!(db.count("public.audit_bulk").await, 3);
+}
+
+#[tokio::test]
+async fn test_bulk_create_invalid_target_freshness_rolls_back_batch() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE audit_src (id INT PRIMARY KEY)")
+        .await;
+    for target in ["-1 minute", "1 month"] {
+        let sql = format!(
+            r#"SELECT pgtrickle.bulk_create('[
+            {{"name":"public.audit_first","query":"SELECT id FROM public.audit_src","target_freshness":"10 minutes"}},
+            {{"name":"public.audit_bad","query":"SELECT id FROM public.audit_src","target_freshness":"{target}"}}
+        ]'::jsonb)"#
+        );
+        let error = db
+            .try_execute(&sql)
+            .await
+            .expect_err("invalid target must fail");
+        assert!(error.to_string().contains("target_freshness"), "{error}");
+        let count: i64 = db.query_scalar("SELECT count(*) FROM pgtrickle.pgt_stream_tables WHERE pgt_name IN ('audit_first', 'audit_bad')").await;
+        assert_eq!(count, 0);
+        let exists: bool = db
+            .query_scalar("SELECT to_regclass('public.audit_first') IS NOT NULL")
+            .await;
+        assert!(!exists);
+    }
+}
+
+#[tokio::test]
 async fn test_create_simple_select() {
     let db = E2eDb::new().await.with_extension().await;
 

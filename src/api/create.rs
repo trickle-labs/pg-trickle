@@ -308,7 +308,7 @@ pub(crate) fn bulk_create_impl(
             temporal_mode: definition.temporal,
             storage_backend: definition.storage_backend.as_deref(),
             storage_fillfactor,
-            target_freshness: None,
+            target_freshness: definition.target_freshness.as_deref(),
             orchestration_mode: Some(&definition.orchestration_mode),
             entry_context: Some(security_context::EntryContext::SecurityDefiner),
         }) {
@@ -358,12 +358,16 @@ fn default_bulk_refresh_mode() -> String {
     "AUTO".to_string()
 }
 
+fn default_bulk_schedule() -> Option<String> {
+    Some("calculated".to_string())
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BulkCreateDefinition {
     name: String,
     query: String,
-    #[serde(default)]
+    #[serde(default = "default_bulk_schedule")]
     schedule: Option<String>,
     #[serde(default = "default_bulk_refresh_mode")]
     refresh_mode: String,
@@ -393,6 +397,8 @@ struct BulkCreateDefinition {
     storage_backend: Option<String>,
     #[serde(default)]
     fillfactor: Option<i64>,
+    #[serde(default)]
+    target_freshness: Option<String>,
     #[serde(default = "default_managed_orchestration_mode")]
     orchestration_mode: String,
 }

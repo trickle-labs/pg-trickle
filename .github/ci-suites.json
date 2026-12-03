@@ -5426,6 +5426,30 @@
       "observed_light_s": 0.724,
       "observed_full_s": null
     },
+    "e2e_create_tests::test_bulk_create_invalid_target_freshness_rolls_back_batch": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "Bulk creation freshness validation and atomicity",
+      "assertion": "Invalid freshness rejects the batch and rolls back both catalog and relation creation.",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_create_tests::test_bulk_create_target_freshness_matches_single_create": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "Bulk creation freshness policy",
+      "assertion": "Bulk and single creation agree on interval, manual, on_commit and default/null semantics; initialized rows are present.",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_create_tests::test_create_auto_mode_differentiable": {
       "allocation": "light_only",
       "features": "light-e2e",
