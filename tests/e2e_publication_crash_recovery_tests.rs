@@ -514,8 +514,24 @@ async fn test_err4_publisher_connection_recovery_smoke() {
     db.execute("INSERT INTO err4_src SELECT g, 'batch1_' || g FROM generate_series(101, 200) g")
         .await;
     db.refresh_st("err4_st").await;
-    let _: i64 = db.query_scalar("SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE state='idle' AND pid<>pg_backend_pid() AND application_name NOT LIKE 'pgtrickle%'").await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    // Keep an idle connection checked out so the injected disconnect targets
+    // this test's pool, never another test's sessions on the shared instance.
+    let mut victim = db.pool.acquire().await.expect("acquire recovery victim");
+    let victim_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *victim)
+        .await
+        .expect("identify recovery victim");
+    let terminated: bool = sqlx::query_scalar(
+        "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity \
+         WHERE pid = $1 AND datname = current_database() \
+           AND backend_type = 'client backend' AND pid <> pg_backend_pid()",
+    )
+    .bind(victim_pid)
+    .fetch_one(&db.pool)
+    .await
+    .expect("terminate the test's idle connection");
+    assert!(terminated, "the injected disconnect must terminate the victim");
+    drop(victim);
     db.execute("INSERT INTO err4_src SELECT g, 'batch2_' || g FROM generate_series(201, 300) g")
         .await;
     db.refresh_st("err4_st").await;
