@@ -184,6 +184,53 @@ impl Drop for SubTransaction {
     }
 }
 
+/// Run `f` behind a PostgreSQL exception boundary and return any panic or
+/// PostgreSQL `ERROR` as `Err`, preserving the original panic payload.
+///
+/// `pg_guard_ffi_boundary` invokes its closure through an `extern "C"` frame
+/// (the `sigsetjmp` trampoline). A Rust panic that reaches that frame cannot
+/// unwind through it, so the process aborts ("thread caused non-unwinding
+/// panic") and the postmaster terminates every backend and runs crash
+/// recovery. `f` can panic: `PgTryBuilder` and `CaughtError::rethrow()`
+/// re-raise a caught PostgreSQL `ERROR` with `resume_unwind`, and an ordinary
+/// Rust panic behaves the same way.
+///
+/// Catching panics inside the boundary returns them as a normal `Err` value
+/// across the `extern "C"` frame so `pg_guard_ffi_boundary` executes its normal
+/// stack-restoration path. A raw PostgreSQL `ERROR` `longjmp` that nothing
+/// inside `f` caught still lands in `pg_guard_ffi_boundary`, which converts it
+/// into a Rust panic outside the trampoline where the outer `catch_unwind`
+/// captures it. Flattening the nested `Result` avoids an unnecessary second
+/// unwind while preserving the original panic payload for
+/// `extract_panic_details()`.
+///
+/// # Safety invariants
+/// - **Main PostgreSQL thread only**: must only be called from a PostgreSQL
+///   backend or background worker main thread, because `pg_guard_ffi_boundary`
+///   mutates PostgreSQL's global `PG_exception_stack` and
+///   `error_context_stack`.
+/// - **Transaction state**: callers must run `f` inside a subtransaction (e.g.
+///   `SubTransaction::begin()`) and roll it back on `Err` before issuing
+///   further SPI or catalog calls.
+/// - **`AssertUnwindSafe` and `longjmp`**: callers must not rely on partially
+///   mutated Rust state after `Err`. A raw PostgreSQL `longjmp` still bypasses
+///   Rust destructors inside `f`, so resources needing cleanup on PG `ERROR`
+///   must be owned by PostgreSQL memory contexts/resource owners or guarded
+///   with `PgTryBuilder`.
+fn catch_unwind_at_pg_boundary<T>(f: impl FnOnce() -> T) -> std::thread::Result<T> {
+    std::panic::catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: Called only on the main PostgreSQL thread (bgworker or
+        // backend). The inner `catch_unwind` guarantees no Rust panic unwinds
+        // across `pg_guard_ffi_boundary`'s `extern "C"` trampoline.
+        unsafe {
+            pgrx::pg_sys::ffi::pg_guard_ffi_boundary(|| {
+                std::panic::catch_unwind(AssertUnwindSafe(f))
+            })
+        }
+    }))
+    .and_then(|result| result)
+}
+
 /// Execute a singleton unit: refresh a single stream table using the existing inline path.
 ///
 /// A41-5 — Isolation invariant:
@@ -2861,32 +2908,24 @@ fn refresh_single_st(
     // bypasses all Rust stack frames (including catch_unwind) between the
     // SPI call site and the bgworker entry, so catch_unwind never fires.
     //
-    // Fix: wrap execute_scheduled_refresh in pg_guard_ffi_boundary INSIDE
-    // the catch_unwind closure.  This installs a LOCAL PG exception handler
-    // that intercepts the trigger longjmp before it reaches the outermost
-    // boundary, converts it to panic_any(), and lets catch_unwind catch the
-    // resulting Rust panic so ERR-1e code can run.
+    // Fix: run execute_scheduled_refresh behind pg_guard_ffi_boundary, which
+    // installs a LOCAL PG exception handler that intercepts raw longjmps before
+    // they reach the outermost boundary, converts them to panic_any(), and lets
+    // catch_unwind catch the resulting Rust panic so ERR-1e code can run.
+    // A panic raised inside the refresh itself (for example an ERROR that a
+    // PgTryBuilder caught and re-raised with resume_unwind) must not reach the
+    // boundary's extern "C" frame, which aborts the process. See
+    // catch_unwind_at_pg_boundary.
     //
-    // We also save PG_exception_stack so we can restore it if
-    // execute_scheduled_refresh has a pure Rust panic (not a PG error): in
-    // that case pg_guard_ffi_boundary does not restore PG_exception_stack,
-    // and we must do so before calling subtxn.rollback() to avoid a stale
-    // pointer being dereferenced if RollbackAndReleaseCurrentSubTransaction
-    // itself raises a PG error.
+    // We also defensively save and restore PG_exception_stack before calling
+    // subtxn.rollback(), so a stale pointer can never be dereferenced if
+    // RollbackAndReleaseCurrentSubTransaction itself raises a PG error.
     // SAFETY: bgworker main thread only.
     let saved_pg_exception_stack = unsafe { pgrx::pg_sys::PG_exception_stack };
     let subtxn = SubTransaction::begin();
-    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: pg_guard_ffi_boundary installs a LOCAL PG exception handler.
-        // After catching a trigger longjmp, it restores PG_exception_stack and
-        // calls panic_any(); the surrounding catch_unwind catches that panic.
-        // Only call this from the main PostgreSQL thread (bgworker entry).
-        unsafe {
-            pgrx::pg_sys::ffi::pg_guard_ffi_boundary(|| {
-                execute_scheduled_refresh(&st, action, tick_watermark, drift_counter)
-            })
-        }
-    }));
+    let result = catch_unwind_at_pg_boundary(|| {
+        execute_scheduled_refresh(&st, action, tick_watermark, drift_counter)
+    });
     let (outcome, failure) = match result {
         Ok(RefreshOutcome::AtomicityTestFailure(message)) => {
             subtxn.rollback();
@@ -2897,11 +2936,10 @@ fn refresh_single_st(
             (Some(outcome), None)
         }
         Err(panic_payload) => {
-            // Restore PG_exception_stack. For PG errors, pg_guard_ffi_boundary
-            // already restored it — this is a no-op. For pure Rust panics, it
-            // was left pointing to pg_guard_ffi_boundary's now-dead jump_buffer;
-            // restoring it prevents a dangling-pointer longjmp if
-            // subtxn.rollback() itself raises a PG error.
+            // Defensively restore PG_exception_stack. pg_guard_ffi_boundary
+            // already restores it on both normal return and handled longjmp, so
+            // this is a no-op that keeps a dangling-pointer longjmp impossible
+            // if subtxn.rollback() itself raises a PG error.
             unsafe {
                 pgrx::pg_sys::PG_exception_stack = saved_pg_exception_stack;
             }
