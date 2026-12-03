@@ -5448,6 +5448,15 @@ mod tests {
     }
 
     #[test]
+    fn test_strip_order_by_preserves_unicode_byte_offsets() {
+        for label in ["ıııı", "ß", "é"] {
+            let base = format!("SELECT id, '{label}'::text AS label FROM public.audit_src");
+            let query = format!("{base} order by id limit 1");
+            assert_eq!(strip_order_by_and_limit(&query), base);
+        }
+    }
+
+    #[test]
     fn test_strip_order_by_trailing_semicolon() {
         let result = strip_order_by_and_limit("SELECT * FROM t ORDER BY id;");
         assert_eq!(result, "SELECT * FROM t");

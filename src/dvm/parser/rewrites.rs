@@ -4999,7 +4999,7 @@ fn is_limit_all_node(node: *mut pg_sys::Node) -> bool {
 /// so stripping from ORDER BY onward removes all three clauses.
 pub(crate) fn strip_order_by_and_limit(query: &str) -> String {
     let q = query.trim().trim_end_matches(';').trim();
-    let upper = q.to_uppercase();
+    let upper = q.to_ascii_uppercase();
 
     // Walk backwards through the string to find the last top-level ORDER BY.
     // Track parenthesis depth to skip ORDER BY inside subqueries.
