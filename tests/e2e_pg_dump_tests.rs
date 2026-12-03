@@ -569,10 +569,15 @@ async fn test_pg_dump_restore_recreates_oid_shifted_dag() {
         .execute(&restored_pool)
         .await
         .expect("write after logical restore recreation");
-    sqlx::query("SELECT pgtrickle.refresh_stream_table('dump_test_st')")
-        .execute(&restored_pool)
-        .await
-        .expect("refresh recreated upstream stream table");
+    sqlx::query(
+        "SELECT * FROM pgtrickle.refresh_graph_strict(\
+             ARRAY['public.dump_test_st'::regclass], \
+             (SELECT graph_digest FROM pgtrickle.graph_contract(\
+                 ARRAY['public.dump_test_st'::regclass])), 'ALLOW')",
+    )
+    .execute(&restored_pool)
+    .await
+    .expect("refresh recreated upstream stream table through its coordinator");
     sqlx::query("SELECT pgtrickle.refresh_stream_table('dump_test_downstream')")
         .execute(&restored_pool)
         .await
