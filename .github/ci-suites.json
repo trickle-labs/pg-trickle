@@ -9194,6 +9194,78 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_differential_bound_tests::test_issue_1552_cached_join_template_preserves_bounded_source_staging": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "Demand-driven bounded-source staging / cached join templates",
+      "assertion": "Cached join refresh stages required historical sources and excludes future CDC",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_differential_bound_tests::test_issue_1552_computed_numeric_sum_finite_avoids_upstream_scan": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "Demand-driven bounded-source staging / numeric SUM",
+      "assertion": "Finite computed SUM avoids bounded-view scans and matches the captured frontier",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_differential_bound_tests::test_issue_1552_computed_numeric_sum_nonfinite_rescans_bounded_history": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "Demand-driven bounded-source staging / non-finite numeric SUM",
+      "assertion": "Conditional special-value rescan uses bounded history and converges",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_differential_bound_tests::test_issue_1552_fused_union_all_integer_sum_skips_bounded_staging": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "Demand-driven bounded-source staging / UNION ALL aggregates",
+      "assertion": "Delta-only UNION ALL SUM/COUNT skips historical source staging on cache miss and hit",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_differential_bound_tests::test_issue_1552_post_bound_truncate_caught_on_lazy_inverse_view": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "Demand-driven bounded-source staging / post-bound TRUNCATE guard",
+      "assertion": "Post-bound TRUNCATE rejects differential refresh rather than publishing divergent state",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_differential_bound_tests::test_issue_1552_signed_bag_affected_key_preserves_multiset_and_scale": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "Demand-driven bounded-source staging / signed-bag multiset reconstruction",
+      "assertion": "Affected-key inverse preserves duplicate multiplicities and exact numeric scale",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_differential_bound_tests::test_manual_writer_fence_ignores_unrelated_capture_relation": {
       "allocation": "full_only",
       "features": "pg18",
