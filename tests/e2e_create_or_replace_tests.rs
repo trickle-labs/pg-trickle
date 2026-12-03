@@ -9,6 +9,79 @@ mod e2e;
 
 use e2e::E2eDb;
 
+#[tokio::test]
+async fn test_cor_threshold_only_changes_and_validation() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE limits_src (id int PRIMARY KEY)")
+        .await;
+    db.execute("INSERT INTO limits_src VALUES (1), (2)").await;
+    let call = "SELECT pgtrickle.create_or_replace_stream_table(\
+        'limits_st', 'SELECT id FROM limits_src', '1h', 'DIFFERENTIAL', \
+        max_differential_joins => $1, max_delta_fraction => $2)";
+    let settings = "SELECT max_differential_joins, max_delta_fraction, updated_at::text \
+        FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'limits_st'";
+
+    sqlx::query(call)
+        .bind(2_i32)
+        .bind(0.1_f64)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let oid = db.table_oid("limits_st").await;
+    sqlx::query(call)
+        .bind(2_i32)
+        .bind(0.25_f64)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let after_fraction: (Option<i32>, Option<f64>, String) =
+        sqlx::query_as(settings).fetch_one(&db.pool).await.unwrap();
+    assert_eq!((after_fraction.0, after_fraction.1), (Some(2), Some(0.25)));
+
+    sqlx::query(call)
+        .bind(5_i32)
+        .bind(0.25_f64)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let after_joins: (Option<i32>, Option<f64>, String) =
+        sqlx::query_as(settings).fetch_one(&db.pool).await.unwrap();
+    assert_eq!((after_joins.0, after_joins.1), (Some(5), Some(0.25)));
+    assert_eq!(db.table_oid("limits_st").await, oid);
+    assert_eq!(db.count("limits_st").await, 2);
+
+    // Identical and omitted values do not update the catalog or clear overrides.
+    sqlx::query(call)
+        .bind(5_i32)
+        .bind(0.25_f64)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    sqlx::query(call)
+        .bind(None::<i32>)
+        .bind(None::<f64>)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let unchanged: (Option<i32>, Option<f64>, String) =
+        sqlx::query_as(settings).fetch_one(&db.pool).await.unwrap();
+    assert_eq!(unchanged, after_joins);
+
+    for (joins, fraction) in [(Some(-1), None), (None, Some(1.1)), (None, Some(f64::NAN))] {
+        assert!(
+            sqlx::query(call)
+                .bind(joins)
+                .bind(fraction)
+                .execute(&db.pool)
+                .await
+                .is_err()
+        );
+        let current: (Option<i32>, Option<f64>, String) =
+            sqlx::query_as(settings).fetch_one(&db.pool).await.unwrap();
+        assert_eq!(current, after_joins);
+    }
+}
+
 // ── Helper ─────────────────────────────────────────────────────────────
 
 /// Call `create_or_replace_stream_table` with the most common parameters.
@@ -685,6 +758,56 @@ async fn test_if_not_exists_creates() {
 }
 
 // ── 13. create_stream_table_if_not_exists — noop ───────────────────────
+
+#[tokio::test]
+async fn test_if_not_exists_resolves_caller_schema() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE public.ifne_schema_src (id int primary key)")
+        .await;
+    db.execute("INSERT INTO public.ifne_schema_src VALUES (1), (2)")
+        .await;
+    db.execute("CREATE SCHEMA ifne_tenant").await;
+    db.create_st(
+        "public.ifne_schema_snap",
+        "SELECT id FROM public.ifne_schema_src",
+        "1h",
+        "FULL",
+    )
+    .await;
+
+    let mut conn = db.pool.acquire().await.expect("acquire connection");
+    sqlx::query("SET search_path = ifne_tenant, public")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let create = "SELECT pgtrickle.create_stream_table_if_not_exists(\
+        'ifne_schema_snap', 'SELECT id FROM public.ifne_schema_src', '1h', 'FULL')";
+    sqlx::query(create).execute(&mut *conn).await.unwrap();
+    let before: (i64, i64) = sqlx::query_as(
+        "SELECT 'ifne_tenant.ifne_schema_snap'::regclass::oid::bigint, \
+                'public.ifne_schema_snap'::regclass::oid::bigint",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    sqlx::query(create).execute(&mut *conn).await.unwrap();
+    let after: (i64, i64) = sqlx::query_as(
+        "SELECT 'ifne_tenant.ifne_schema_snap'::regclass::oid::bigint, \
+                'public.ifne_schema_snap'::regclass::oid::bigint",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(before, after);
+    let counts: (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM ifne_tenant.ifne_schema_snap), \
+                (SELECT count(*) FROM public.ifne_schema_snap)",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(counts, (2, 2));
+}
 
 #[tokio::test]
 async fn test_if_not_exists_noop() {
