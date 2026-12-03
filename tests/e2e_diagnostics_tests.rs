@@ -1003,3 +1003,150 @@ async fn test_diagnostics_migrate_is_read_only_on_schema_version_drift() {
         "migrate() must not insert or update pgtrickle.pgt_schema_version"
     );
 }
+
+#[tokio::test]
+async fn test_diagnostics_stream_table_spec_quoted_and_dotted_identifiers() {
+    let db = E2eDb::new().await.with_extension().await;
+
+    db.execute("CREATE TABLE public.audit_src (id int PRIMARY KEY, score int NOT NULL)")
+        .await;
+    db.execute("INSERT INTO public.audit_src VALUES (1, 8), (2, 8), (3, 6)")
+        .await;
+    db.execute(
+        "SELECT pgtrickle.create_stream_table(\
+         'public.\"Audit.Mixed\"', \
+         'SELECT id FROM public.audit_src', \
+         '1h', \
+         'FULL'\
+         )",
+    )
+    .await;
+
+    let (missing_by_name, missing_by_oid, specs_equal): (bool, bool, bool) = sqlx::query_as(
+        "SELECT \
+            pgtrickle.stream_table_spec('public.\"Audit.Mixed\"'::text) IS NULL, \
+            pgtrickle.stream_table_spec('public.\"Audit.Mixed\"'::regclass::oid) IS NULL, \
+            pgtrickle.stream_table_spec('public.\"Audit.Mixed\"'::text) \
+                IS NOT DISTINCT FROM \
+            pgtrickle.stream_table_spec('public.\"Audit.Mixed\"'::regclass::oid)",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("stream_table_spec comparison should succeed");
+    assert!(
+        !missing_by_name,
+        "stream_table_spec(text) should find public.\"Audit.Mixed\""
+    );
+    assert!(
+        !missing_by_oid,
+        "stream_table_spec(oid) should find public.\"Audit.Mixed\""
+    );
+    assert!(
+        specs_equal,
+        "name and OID overloads should return identical specs for public.\"Audit.Mixed\""
+    );
+
+    // Unqualified quoted identifier with a dot in current_schema()
+    let unqualified_equal: bool = db
+        .query_scalar(
+            "SELECT \
+                pgtrickle.stream_table_spec('\"Audit.Mixed\"'::text) \
+                    IS NOT DISTINCT FROM \
+                pgtrickle.stream_table_spec('public.\"Audit.Mixed\"'::regclass::oid)",
+        )
+        .await;
+    assert!(
+        unqualified_equal,
+        "unqualified quoted dotted name should match OID overload"
+    );
+
+    // Quoted schema with dots and escaped quotes in table name
+    db.execute("CREATE SCHEMA \"Schema.One\"").await;
+    db.execute(
+        "SELECT pgtrickle.create_stream_table(\
+         '\"Schema.One\".\"Audit\"\"Mixed\"', \
+         'SELECT id FROM public.audit_src', \
+         '1h', \
+         'FULL'\
+         )",
+    )
+    .await;
+
+    let quoted_schema_equal: bool = db
+        .query_scalar(
+            "SELECT \
+                pgtrickle.stream_table_spec('\"Schema.One\".\"Audit\"\"Mixed\"'::text) IS NOT NULL \
+                AND pgtrickle.stream_table_spec('\"Schema.One\".\"Audit\"\"Mixed\"'::text) \
+                    IS NOT DISTINCT FROM \
+                pgtrickle.stream_table_spec('\"Schema.One\".\"Audit\"\"Mixed\"'::regclass::oid)",
+        )
+        .await;
+    assert!(
+        quoted_schema_equal,
+        "quoted dotted schema and escaped quotes should match OID overload"
+    );
+
+    // Unqualified quoted lookup resolved via a later search_path schema
+    let mut tx = db.pool.begin().await.expect("begin tx");
+    sqlx::query("SET LOCAL search_path = public, \"Schema.One\"")
+        .execute(&mut *tx)
+        .await
+        .expect("set search_path");
+    let search_path_equal: bool = sqlx::query_scalar(
+        "SELECT \
+            pgtrickle.stream_table_spec('\"Audit\"\"Mixed\"'::text) IS NOT NULL \
+            AND pgtrickle.stream_table_spec('\"Audit\"\"Mixed\"'::text) \
+                IS NOT DISTINCT FROM \
+            pgtrickle.stream_table_spec('\"Schema.One\".\"Audit\"\"Mixed\"'::regclass::oid)",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("search_path spec lookup");
+    tx.rollback().await.expect("rollback tx");
+    assert!(
+        search_path_equal,
+        "unqualified quoted lookup should resolve across search_path"
+    );
+
+    // Unquoted uppercase lookup matches lowercase stream table (PostgreSQL folding)
+    db.execute(
+        "SELECT pgtrickle.create_stream_table(\
+         'public.plain_spec_st', \
+         'SELECT id FROM public.audit_src', \
+         '1h', \
+         'FULL'\
+         )",
+    )
+    .await;
+    let folded_equal: bool = db
+        .query_scalar(
+            "SELECT \
+                pgtrickle.stream_table_spec('PUBLIC.PLAIN_SPEC_ST'::text) IS NOT NULL \
+                AND pgtrickle.stream_table_spec('PUBLIC.PLAIN_SPEC_ST'::text) \
+                    IS NOT DISTINCT FROM \
+                pgtrickle.stream_table_spec('PUBLIC.PLAIN_SPEC_ST'::regclass::oid)",
+        )
+        .await;
+    assert!(
+        folded_equal,
+        "unquoted uppercase lookup should fold to match lowercase stream table"
+    );
+
+    // Missing tables, non-stream tables, and malformed names must return NULL
+    let all_null: bool = db
+        .query_scalar(
+            "SELECT \
+                pgtrickle.stream_table_spec('public.\"Missing.Mixed\"'::text) IS NULL \
+                AND pgtrickle.stream_table_spec('public.audit_src'::text) IS NULL \
+                AND pgtrickle.stream_table_spec('public.audit_src'::regclass::oid) IS NULL \
+                AND pgtrickle.stream_table_spec('nonexistent_st'::text) IS NULL \
+                AND pgtrickle.stream_table_spec(''::text) IS NULL \
+                AND pgtrickle.stream_table_spec('a.b.c'::text) IS NULL \
+                AND pgtrickle.stream_table_spec('\"unterminated'::text) IS NULL",
+        )
+        .await;
+    assert!(
+        all_null,
+        "missing, non-stream, and invalid names must return NULL"
+    );
+}

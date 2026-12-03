@@ -164,6 +164,253 @@ async fn test_scheduler_retries_full_when_upstream_is_locked() {
     .await;
 }
 
+/// An ERROR raised inside a sequential (inline) scheduled FULL refresh must
+/// fail only that refresh. Previously, the ERROR was re-raised as a Rust panic
+/// through the scheduler's PostgreSQL exception boundary (`extern "C"`),
+/// aborting the scheduler process and forcing cluster-wide crash recovery.
+#[tokio::test]
+async fn test_scheduler_inline_full_refresh_lock_timeout_does_not_crash_server() {
+    let db = E2eDb::new_on_postgres_db().await.with_extension().await;
+    configure_fast_scheduler(&db).await;
+    db.alter_system_set_and_wait("pg_trickle.parallel_refresh_mode", "off", "off")
+        .await;
+    db.alter_system_set_and_wait("pg_trickle.scheduled_lock_timeout_ms", "500", "500")
+        .await;
+    db.execute("CREATE TABLE inline_lt_src (id INT PRIMARY KEY, amount INT NOT NULL)")
+        .await;
+    db.execute("INSERT INTO inline_lt_src VALUES (1, 10)").await;
+    db.create_st(
+        "inline_lt_st",
+        "SELECT id, amount FROM inline_lt_src",
+        "1s",
+        "FULL",
+    )
+    .await;
+
+    let scheduler_pid_before: i32 = db
+        .query_scalar(
+            "SELECT pid FROM pg_stat_activity \
+             WHERE backend_type = 'pg_trickle scheduler' \
+               AND datname = current_database() \
+             LIMIT 1",
+        )
+        .await;
+
+    // A reader holding ACCESS SHARE on the storage table blocks the TRUNCATE
+    // that every FULL refresh starts with, until lock_timeout expires.
+    let mut reader = db.pool.begin().await.unwrap();
+    sqlx::query("SELECT count(*) FROM inline_lt_st")
+        .execute(&mut *reader)
+        .await
+        .unwrap();
+    db.execute("INSERT INTO inline_lt_src VALUES (2, 20)").await;
+
+    let failed = "SELECT EXISTS (SELECT 1 FROM pgtrickle.pgt_refresh_history h \
+                  JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+                  WHERE s.pgt_name = 'inline_lt_st' AND h.status = 'FAILED')";
+    assert!(
+        db.wait_for_condition(
+            "scheduled FULL refresh fails on lock timeout",
+            failed,
+            Duration::from_secs(60),
+            Duration::from_millis(100)
+        )
+        .await
+    );
+
+    // Verify SQLSTATE 55P03 and retryable LOCK_TIMEOUT classification are
+    // preserved across the FFI boundary.
+    let (error_code, error_sqlstate, retryable): (Option<String>, Option<String>, Option<bool>) =
+        sqlx::query_as(
+            "SELECT h.error_code, h.error_sqlstate, h.retryable \
+             FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+             WHERE s.pgt_name = 'inline_lt_st' AND h.status = 'FAILED' \
+             ORDER BY h.refresh_id DESC \
+             LIMIT 1",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        error_sqlstate.as_deref(),
+        Some("55P03"),
+        "expected lock_timeout SQLSTATE 55P03 to be preserved"
+    );
+    assert_eq!(
+        error_code.as_deref(),
+        Some("LOCK_TIMEOUT"),
+        "expected LOCK_TIMEOUT failure classification"
+    );
+    assert_eq!(
+        retryable,
+        Some(true),
+        "expected lock timeout failure to be classified as retryable"
+    );
+
+    // A crash of the scheduler makes the postmaster terminate every backend,
+    // so both the reader connection and the scheduler PID must survive.
+    sqlx::query("SELECT 1")
+        .execute(&mut *reader)
+        .await
+        .expect("the reader connection must survive the failed scheduled refresh");
+    let scheduler_pid_after: i32 = db
+        .query_scalar(
+            "SELECT pid FROM pg_stat_activity \
+             WHERE backend_type = 'pg_trickle scheduler' \
+               AND datname = current_database() \
+             LIMIT 1",
+        )
+        .await;
+    assert_eq!(
+        scheduler_pid_after, scheduler_pid_before,
+        "scheduler PID must remain unchanged after inline lock_timeout failure"
+    );
+
+    reader.rollback().await.unwrap();
+
+    let converged = "SELECT count(*) = 2 FROM inline_lt_st";
+    assert!(
+        db.wait_for_condition(
+            "scheduled FULL refresh succeeds once the lock is released",
+            converged,
+            Duration::from_secs(60),
+            Duration::from_millis(100)
+        )
+        .await
+    );
+
+    let rows: Vec<(i32, i32)> = sqlx::query_as("SELECT id, amount FROM inline_lt_st ORDER BY id")
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, vec![(1, 10), (2, 20)]);
+}
+
+/// An ERROR during the INSERT phase after TRUNCATE in a sequential scheduled
+/// FULL refresh must not crash the scheduler and must roll back the
+/// subtransaction so pre-existing materialized rows are preserved.
+#[tokio::test]
+async fn test_scheduler_inline_full_refresh_insert_error_rolls_back_partial_refresh() {
+    let db = E2eDb::new_on_postgres_db().await.with_extension().await;
+    configure_fast_scheduler(&db).await;
+    db.alter_system_set_and_wait("pg_trickle.parallel_refresh_mode", "off", "off")
+        .await;
+    db.execute("CREATE TABLE inline_err_src (id INT PRIMARY KEY, divisor INT NOT NULL)")
+        .await;
+    db.execute("INSERT INTO inline_err_src VALUES (1, 10)")
+        .await;
+    db.create_st(
+        "inline_err_st",
+        "SELECT id, 100 / divisor AS ratio FROM inline_err_src",
+        "1s",
+        "FULL",
+    )
+    .await;
+
+    let initial_rows: Vec<(i32, i32)> =
+        sqlx::query_as("SELECT id, ratio FROM inline_err_st ORDER BY id")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(initial_rows, vec![(1, 10)]);
+
+    let scheduler_pid_before: i32 = db
+        .query_scalar(
+            "SELECT pid FROM pg_stat_activity \
+             WHERE backend_type = 'pg_trickle scheduler' \
+               AND datname = current_database() \
+             LIMIT 1",
+        )
+        .await;
+
+    // Trigger a division_by_zero (22012) during the INSERT that follows
+    // TRUNCATE inside with_stream_owner.
+    db.execute("INSERT INTO inline_err_src VALUES (2, 0)").await;
+
+    let failed = "SELECT EXISTS (SELECT 1 FROM pgtrickle.pgt_refresh_history h \
+                  JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+                  WHERE s.pgt_name = 'inline_err_st' AND h.status = 'FAILED')";
+    assert!(
+        db.wait_for_condition(
+            "scheduled FULL refresh fails on division_by_zero during INSERT",
+            failed,
+            Duration::from_secs(60),
+            Duration::from_millis(100)
+        )
+        .await
+    );
+
+    let (error_sqlstate, retryable): (Option<String>, Option<bool>) = sqlx::query_as(
+        "SELECT h.error_sqlstate, h.retryable \
+         FROM pgtrickle.pgt_refresh_history h \
+         JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+         WHERE s.pgt_name = 'inline_err_st' AND h.status = 'FAILED' \
+         ORDER BY h.refresh_id DESC \
+         LIMIT 1",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        error_sqlstate.as_deref(),
+        Some("22012"),
+        "expected division_by_zero SQLSTATE 22012 to be preserved"
+    );
+    assert_eq!(
+        retryable,
+        Some(false),
+        "expected division_by_zero to be classified as non-retryable"
+    );
+
+    // The subtransaction rollback must undo TRUNCATE so row (1, 10) remains.
+    let rows_after_failure: Vec<(i32, i32)> =
+        sqlx::query_as("SELECT id, ratio FROM inline_err_st ORDER BY id")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        rows_after_failure,
+        vec![(1, 10)],
+        "TRUNCATE must be rolled back when INSERT raises an error"
+    );
+
+    let scheduler_pid_after: i32 = db
+        .query_scalar(
+            "SELECT pid FROM pg_stat_activity \
+             WHERE backend_type = 'pg_trickle scheduler' \
+               AND datname = current_database() \
+             LIMIT 1",
+        )
+        .await;
+    assert_eq!(
+        scheduler_pid_after, scheduler_pid_before,
+        "scheduler PID must remain unchanged after inline INSERT error"
+    );
+
+    // Fix the offending row, reactivate the stream table from ERROR state,
+    // and verify the scheduler converges to the exact expected rows.
+    db.execute("UPDATE inline_err_src SET divisor = 5 WHERE id = 2")
+        .await;
+    db.alter_st("inline_err_st", "status => 'ACTIVE'").await;
+    let converged = "SELECT count(*) = 2 FROM inline_err_st";
+    assert!(
+        db.wait_for_condition(
+            "scheduled FULL refresh converges after fixing bad source row",
+            converged,
+            Duration::from_secs(60),
+            Duration::from_millis(100)
+        )
+        .await
+    );
+    let final_rows: Vec<(i32, i32)> =
+        sqlx::query_as("SELECT id, ratio FROM inline_err_st ORDER BY id")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(final_rows, vec![(1, 10), (2, 20)]);
+}
+
 async fn assert_clock_dependent_refresh(mode: &str, schedule_kind: &str) {
     let db = E2eDb::new_on_postgres_db().await.with_extension().await;
     configure_fast_scheduler(&db).await;
