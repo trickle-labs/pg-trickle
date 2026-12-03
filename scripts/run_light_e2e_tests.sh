@@ -244,12 +244,28 @@ package_extension_in_builder() {
         -e HOST_UID="${host_uid}" \
         -e HOST_GID="${host_gid}" \
         -e BUILDER_TARGET_DIR="${builder_target_dir}" \
+        -e CARGO_NET_GIT_FETCH_WITH_CLI="${CARGO_NET_GIT_FETCH_WITH_CLI:-true}" \
+        -e CARGO_NET_RETRY="${CARGO_NET_RETRY:-5}" \
         -v "${PROJECT_DIR}:/build" \
         -w /build \
         "${BUILDER_IMAGE}" \
         bash -lc 'set -euo pipefail
             export CARGO_TARGET_DIR="${BUILDER_TARGET_DIR}"
-            cargo pgrx package --pg-config /usr/bin/pg_config >/tmp/pgt-light-e2e-package.log
+            package_ok=false
+            for attempt in 1 2 3; do
+                if cargo pgrx package --pg-config /usr/bin/pg_config >/tmp/pgt-light-e2e-package.log 2> >(tee /tmp/pgt-light-e2e-package.err >&2); then
+                    package_ok=true
+                    break
+                fi
+                if (( attempt < 3 )) && grep -qE "couldn'\''t get cargo metadata|network failure|failed to clone|failed to load source" /tmp/pgt-light-e2e-package.err; then
+                    echo "Retrying cargo pgrx package after transient fetch failure (attempt ${attempt}/3)..." >&2
+                    rm -rf /root/.cargo/git/db
+                    sleep $((attempt * 2))
+                    continue
+                fi
+                exit 1
+            done
+            [[ "$package_ok" == true ]]
             pg_version_line="$(/usr/bin/pg_config --version)"
             printf "%s\n" "$pg_version_line" > "${CARGO_TARGET_DIR}/release/pg_trickle-pg18/.pg_config_version"
             rm -rf /build/target/light-e2e/pg_trickle-pg18
