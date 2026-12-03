@@ -41,6 +41,25 @@ async fn test_topk_create_basic() {
 }
 
 #[tokio::test]
+async fn test_topk_unicode_literal_preserved_on_create_and_refresh() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE audit_src (id INT PRIMARY KEY, score INT NOT NULL)")
+        .await;
+    db.execute("INSERT INTO audit_src VALUES (1, 8), (2, 8), (3, 6)")
+        .await;
+
+    let query = "SELECT id, 'ıııı'::text AS label FROM public.audit_src ORDER BY id LIMIT 1";
+    db.create_st("audit_unicode", query, "1h", "FULL").await;
+    db.assert_st_matches_query("audit_unicode", query).await;
+    let label: String = db.query_scalar("SELECT label FROM audit_unicode").await;
+    assert_eq!(label, "ıııı");
+
+    db.execute("DELETE FROM audit_src WHERE id = 1").await;
+    db.refresh_st("audit_unicode").await;
+    db.assert_st_matches_query("audit_unicode", query).await;
+}
+
+#[tokio::test]
 async fn test_topk_create_differential_mode() {
     let db = E2eDb::new().await.with_extension().await;
 

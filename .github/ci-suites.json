@@ -25562,6 +25562,18 @@
       "observed_light_s": 0.748,
       "observed_full_s": null
     },
+    "e2e_topk_tests::test_topk_unicode_literal_preserved_on_create_and_refresh": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "TopK parsing and refresh with Unicode literals",
+      "assertion": "Stream creation and refresh preserve the Unicode label and source rows.",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_topk_tests::test_topk_volatility_uses_resolved_overload": {
       "allocation": "light_only",
       "features": "light-e2e",
