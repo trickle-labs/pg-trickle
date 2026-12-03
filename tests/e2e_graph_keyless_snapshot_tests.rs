@@ -54,8 +54,8 @@ async fn test_graph_small_projection_delta_preserves_temporal_null_duplicates() 
         .await
         .expect("change presentation timezone");
     reference_clients::refresh_graph_without_full(&mut *tx, root, &digest).await;
-    // Batched source discovery must hold both base relation locks
-    // through graph commit.
+    // Batched source discovery must hold both base relation locks, in
+    // addition to the upstream metadata locks, through graph commit.
     let locked_sources: i64 = sqlx::query_scalar(
         "SELECT count(DISTINCT relation)::bigint FROM pg_catalog.pg_locks
          WHERE pid = pg_backend_pid() AND locktype = 'relation' AND granted
