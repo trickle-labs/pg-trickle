@@ -220,7 +220,7 @@ impl DeltaStage {
                 PgTrickleError::InternalError("table privilege status unexpectedly NULL".into())
             })?;
             if !can_select {
-                return Err(PgTrickleError::UnsupportedOperator(format!(
+                return Err(PgTrickleError::PermissionDenied(format!(
                     "cannot stage historical CDC for source OID {source_oid}: stream owner lacks SELECT privilege"
                 )));
             }
