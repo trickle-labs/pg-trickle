@@ -22,6 +22,7 @@ VALID_ALLOCATIONS = frozenset({
     "dual",
     "scheduled_only",
     "asan_only",
+    "phase0_only",
 })
 
 # Keep scheduler-heavy binaries isolated in their own process-local container.
@@ -32,6 +33,7 @@ SCHEDULER_ISOLATED = {
     "e2e_mixed_scheduling_tests",
     "e2e_ownership_tests",
     "e2e_scheduler_tests",
+    "e2e_shadow_primitives_tests",
     "e2e_v078_tests",
     "e2e_dvm_strategy_tests",
     "e2e_v107_wal_transition_tests",
@@ -116,6 +118,9 @@ def discover_test_cases(path: Path) -> list[dict[str, object]]:
                             ),
                             "has_cfg_unsafe": bool(
                                 re.search(r'feature\s*=\s*"e2e-unsafe-test-hooks"', attrs_text)
+                            ),
+                            "has_cfg_phase0": bool(
+                                re.search(r'feature\s*=\s*"phase0-test-hooks"', attrs_text)
                             ),
                             "has_ignore": bool(re.search(r"#\[ignore(?:\s*=|\s*\])", attrs_text)),
                         })
@@ -275,6 +280,11 @@ def targets(root: Path = ROOT) -> list[str]:
                 raise ValueError(f"e2e-unsafe-test-hooks case must be asan_only: {key}")
         elif alloc == "asan_only":
             raise ValueError(f"asan_only allocation missing e2e-unsafe-test-hooks cfg: {key}")
+        elif info["has_cfg_phase0"]:
+            if alloc != "phase0_only":
+                raise ValueError(f"phase0-test-hooks case must be phase0_only: {key}")
+        elif alloc == "phase0_only":
+            raise ValueError(f"phase0_only allocation missing phase0-test-hooks cfg: {key}")
         elif info["has_ignore"]:
             if alloc != "scheduled_only":
                 raise ValueError(f"#[ignore] case must be scheduled_only: {key}")
@@ -317,6 +327,9 @@ def targets(root: Path = ROOT) -> list[str]:
         elif alloc == "scheduled_only":
             if binary not in deferred and key not in scheduled_cases_set and not info["has_ignore"]:
                 raise ValueError(f"scheduled_only case {key} missing scheduled destination")
+        elif alloc == "phase0_only":
+            if binary not in full:
+                raise ValueError(f"phase0 case {key} missing from pr_full")
 
     # Every binary in LIGHT_E2E_TESTS must actually run at least one light/dual case.
     if expected_light_bins != light:

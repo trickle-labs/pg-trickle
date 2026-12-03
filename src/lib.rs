@@ -75,6 +75,8 @@ pub(crate) mod metrics_server;
 #[allow(dead_code)]
 mod monitor;
 pub mod otel;
+#[cfg(feature = "phase0-test-hooks")]
+mod phase0_bgw;
 #[path = "../verification/receipt.rs"]
 pub(crate) mod receipt;
 #[allow(dead_code)]

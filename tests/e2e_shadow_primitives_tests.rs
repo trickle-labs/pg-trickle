@@ -5,6 +5,8 @@
 mod e2e;
 
 use e2e::E2eDb;
+#[cfg(feature = "phase0-test-hooks")]
+use e2e::IsolationLevel;
 use sqlx::{Acquire, AssertSqlSafe};
 use std::time::Duration;
 use tokio::sync::oneshot;
@@ -189,6 +191,63 @@ async fn create_cutover_fixture(db: &E2eDb, suffix: &str) {
         .await;
 }
 
+#[cfg(feature = "phase0-test-hooks")]
+async fn create_phase0_bgw_fixture(db: &E2eDb) {
+    db.execute_seq(&[
+        "CREATE TABLE phase0_bgw_source(id integer PRIMARY KEY, payload text NOT NULL)",
+        "CREATE TABLE phase0_bgw_changes(source_id integer NOT NULL, lsn pg_lsn NOT NULL)",
+        "CREATE TABLE phase0_bgw_pin(pin_frontier pg_lsn NOT NULL)",
+        "CREATE FUNCTION phase0_bgw_capture() RETURNS trigger
+         LANGUAGE plpgsql AS $$
+         BEGIN
+           INSERT INTO phase0_bgw_changes
+           VALUES (NEW.id, pg_current_wal_insert_lsn());
+           RETURN NEW;
+         END
+         $$",
+        "CREATE TRIGGER phase0_bgw_capture
+         AFTER INSERT ON phase0_bgw_source
+         FOR EACH ROW EXECUTE FUNCTION phase0_bgw_capture()",
+        "INSERT INTO phase0_bgw_source VALUES (1, 'initial')",
+    ])
+    .await;
+}
+
+#[cfg(feature = "phase0-test-hooks")]
+async fn phase0_bgw_status(db: &E2eDb) -> serde_json::Value {
+    db.query_scalar("SELECT pgtrickle._phase0_bgw_status()")
+        .await
+}
+
+#[cfg(feature = "phase0-test-hooks")]
+async fn wait_for_phase0_bgw_phase(db: &E2eDb, phase: &str) {
+    let reached = db
+        .wait_for_condition(
+            "Phase 0 BGW handshake phase",
+            &format!("SELECT pgtrickle._phase0_bgw_status()->>'phase' = '{phase}'"),
+            LOCK_BOUND,
+            Duration::from_millis(10),
+        )
+        .await;
+    if !reached && db.isolation_level() != IsolationLevel::SharedDatabase {
+        let output = tokio::process::Command::new("docker")
+            .args(["logs", "--tail", "120", db.container_id()])
+            .output()
+            .await
+            .expect("read Phase 0 BGW PostgreSQL logs");
+        eprintln!(
+            "PHASE0_BGW_LOGS\n{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    assert!(
+        reached,
+        "Phase 0 BGW prototype did not reach {phase}: {}",
+        phase0_bgw_status(db).await
+    );
+}
+
 #[tokio::test]
 async fn test_po1_snapshot_export_handoff_blocks_ddl_and_preserves_frontier() {
     let db = E2eDb::new().await.with_extension().await;
@@ -217,6 +276,8 @@ async fn test_po1_snapshot_export_handoff_blocks_ddl_and_preserves_frontier() {
     .await;
 
     let pool = db.pool.clone();
+    let (discovered_tx, discovered_rx) = oneshot::channel();
+    let (fence_continue_tx, fence_continue_rx) = oneshot::channel();
     let (exported_tx, exported_rx) = oneshot::channel();
     let (imported_tx, imported_rx) = oneshot::channel();
     let (pin_committed_tx, pin_committed_rx) = oneshot::channel();
@@ -231,6 +292,18 @@ async fn test_po1_snapshot_export_handoff_blocks_ddl_and_preserves_frontier() {
             .execute(&mut *helper)
             .await
             .expect("set helper isolation");
+        let _: (i32, i32) = sqlx::query_as(
+            "SELECT 'po1_source'::regclass::oid::int,
+                    'po1_changes'::regclass::oid::int",
+        )
+        .fetch_one(&mut *helper)
+        .await
+        .expect("discover source and buffer before fencing");
+        discovered_tx.send(()).expect("publish source discovery");
+        tokio::time::timeout(HANDOFF_BOUND, fence_continue_rx)
+            .await
+            .expect("Helper bounded pre-fence continuation wait expired")
+            .expect("pre-fence writer coordinator disappeared");
         sqlx::query("SELECT pg_catalog.pg_advisory_xact_lock(190001, 4242)")
             .execute(&mut *helper)
             .await
@@ -270,6 +343,15 @@ async fn test_po1_snapshot_export_handoff_blocks_ddl_and_preserves_frontier() {
         pin_committed_tx.send(()).expect("publish PinCommitted");
     });
 
+    tokio::time::timeout(HANDOFF_BOUND, discovered_rx)
+        .await
+        .expect("Helper did not finish discovery")
+        .expect("Helper disappeared during discovery");
+    db.execute("INSERT INTO po1_source VALUES (2, 20)").await;
+    fence_continue_tx
+        .send(())
+        .expect("allow Helper to acquire post-discovery fence");
+
     let exported = tokio::time::timeout(HANDOFF_BOUND, exported_rx)
         .await
         .expect("Builder bounded wait for Exported expired")
@@ -288,7 +370,7 @@ async fn test_po1_snapshot_export_handoff_blocks_ddl_and_preserves_frontier() {
             .await
             .expect("read writer PID");
         writer_pid_tx.send(pid).expect("publish writer PID");
-        sqlx::query("INSERT INTO po1_source VALUES (2, 20)")
+        sqlx::query("INSERT INTO po1_source VALUES (3, 30)")
             .execute(&mut *writer)
             .await
             .expect("post-fence writer commit");
@@ -390,8 +472,8 @@ async fn test_po1_snapshot_export_handoff_blocks_ddl_and_preserves_frontier() {
             .await
             .expect("Builder scan timed out")
             .expect("Builder did not publish scan"),
-        1,
-        "imported snapshot must exclude the post-fence writer"
+        2,
+        "imported snapshot must include the pre-fence writer and exclude the post-fence writer"
     );
     tokio::time::timeout(HANDOFF_BOUND, writer)
         .await
@@ -419,11 +501,21 @@ async fn test_po1_snapshot_export_handoff_blocks_ddl_and_preserves_frontier() {
         db.query_scalar::<bool>(&format!(
             "SELECT bool_and(lsn > '{}'::pg_lsn)
                FROM po1_changes
-              WHERE source_id = 2",
+              WHERE source_id = 3",
             exported.wal_boundary
         ))
         .await,
         "every post-fence CDC row must have lsn strictly after L0"
+    );
+    assert!(
+        db.query_scalar::<bool>(&format!(
+            "SELECT bool_and(lsn <= '{}'::pg_lsn)
+               FROM po1_changes
+              WHERE source_id IN (1, 2)",
+            exported.wal_boundary
+        ))
+        .await,
+        "every pre-fence committed CDC row must be at or before L0"
     );
     assert_eq!(db.count("po1_pin").await, 1);
     assert_eq!(
@@ -439,6 +531,61 @@ async fn test_po1_snapshot_export_handoff_blocks_ddl_and_preserves_frontier() {
 }
 
 #[tokio::test]
+async fn test_po1_repeatable_read_discovery_negative_control_misses_pre_fence_writer() {
+    let db = E2eDb::new().await.with_extension().await;
+    assert_postgres_18_7(&db).await;
+    db.execute_seq(&[
+        "CREATE TABLE po1_rr_source(id integer PRIMARY KEY)",
+        "INSERT INTO po1_rr_source VALUES (1)",
+    ])
+    .await;
+
+    let mut rr_helper = db.pool.begin().await.expect("begin RR helper control");
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *rr_helper)
+        .await
+        .expect("set RR helper control isolation");
+    let _: i32 = sqlx::query_scalar("SELECT 'po1_rr_source'::regclass::oid::int")
+        .fetch_one(&mut *rr_helper)
+        .await
+        .expect("freeze RR helper discovery snapshot");
+    db.execute("INSERT INTO po1_rr_source VALUES (2)").await;
+    sqlx::query("LOCK TABLE po1_rr_source IN SHARE MODE")
+        .execute(&mut *rr_helper)
+        .await
+        .expect("fence RR helper control");
+    let snapshot: String = sqlx::query_scalar("SELECT pg_export_snapshot()")
+        .fetch_one(&mut *rr_helper)
+        .await
+        .expect("export stale RR snapshot");
+
+    let mut builder = db.pool.begin().await.expect("begin RR control importer");
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *builder)
+        .await
+        .expect("set RR control importer isolation");
+    sqlx::query(AssertSqlSafe(format!(
+        "SET TRANSACTION SNAPSHOT '{snapshot}'"
+    )))
+    .execute(&mut *builder)
+    .await
+    .expect("import stale RR snapshot");
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM po1_rr_source")
+        .fetch_one(&mut *builder)
+        .await
+        .expect("read stale RR snapshot");
+    assert_eq!(
+        count, 1,
+        "negative control proves pre-lock discovery must not freeze the Helper snapshot"
+    );
+    builder.commit().await.expect("commit RR control importer");
+    rr_helper
+        .rollback()
+        .await
+        .expect("release RR helper control");
+}
+
+#[tokio::test]
 async fn test_po1_imported_builder_aborts_when_helper_dies_before_pin_commit() {
     let db = E2eDb::new().await.with_extension().await;
     assert_postgres_18_7(&db).await;
@@ -449,13 +596,36 @@ async fn test_po1_imported_builder_aborts_when_helper_dies_before_pin_commit() {
     ])
     .await;
 
+    let mut termination_blocker = db
+        .pool
+        .acquire()
+        .await
+        .expect("acquire termination blocker");
+    sqlx::query("SELECT pg_advisory_lock(190002, 1)")
+        .execute(&mut *termination_blocker)
+        .await
+        .expect("hold helper termination gate");
+    let blocker_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *termination_blocker)
+        .await
+        .expect("read termination blocker PID");
+
     let pool = db.pool.clone();
     let (exported_tx, exported_rx) = oneshot::channel();
     let (imported_tx, imported_rx) = oneshot::channel();
+    let (pin_inserted_tx, pin_inserted_rx) = oneshot::channel();
     let (pin_committed_tx, pin_committed_rx) = oneshot::channel::<()>();
     let helper = tokio::spawn(async move {
         let mut connection = pool.acquire().await.expect("acquire failing helper");
+        sqlx::query("SET application_name = 'po1_terminated_helper'")
+            .execute(&mut *connection)
+            .await
+            .expect("name terminated helper");
         let mut helper = connection.begin().await.expect("begin failing helper");
+        let helper_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *helper)
+            .await
+            .expect("read failing helper PID");
         sqlx::query("LOCK TABLE po1_failure_source IN SHARE MODE")
             .execute(&mut *helper)
             .await
@@ -465,19 +635,29 @@ async fn test_po1_imported_builder_aborts_when_helper_dies_before_pin_commit() {
             .await
             .expect("export failure snapshot");
         exported_tx
-            .send(snapshot)
+            .send((snapshot, helper_pid))
             .expect("publish failure snapshot");
         tokio::time::timeout(HANDOFF_BOUND, imported_rx)
             .await
             .expect("failing Helper bounded wait expired")
             .expect("Builder disappeared before Imported");
-        helper
-            .rollback()
-            .await
-            .expect("simulate helper death by rolling back");
+        sqlx::query(
+            "INSERT INTO po1_failure_pin
+             VALUES (pg_current_wal_insert_lsn())",
+        )
+        .execute(&mut *helper)
+        .await
+        .expect("insert uncommitted failure pin");
+        pin_inserted_tx
+            .send(())
+            .expect("publish uncommitted failure pin");
+        let blocked = sqlx::query("SELECT pg_advisory_lock(190002, 1)")
+            .execute(&mut *helper)
+            .await;
         drop(pin_committed_tx);
+        blocked
     });
-    let snapshot = tokio::time::timeout(HANDOFF_BOUND, exported_rx)
+    let (snapshot, helper_pid) = tokio::time::timeout(HANDOFF_BOUND, exported_rx)
         .await
         .expect("Builder did not receive failure snapshot")
         .expect("failing Helper disappeared");
@@ -512,15 +692,55 @@ async fn test_po1_imported_builder_aborts_when_helper_dies_before_pin_commit() {
             .expect("abort Builder after helper loss");
     });
 
-    tokio::time::timeout(HANDOFF_BOUND, helper)
+    tokio::time::timeout(HANDOFF_BOUND, pin_inserted_rx)
+        .await
+        .expect("Helper did not insert the uncommitted pin")
+        .expect("Helper disappeared before inserting the pin");
+    assert!(
+        db.wait_for_condition(
+            "terminated Helper waits on deterministic advisory gate",
+            &format!(
+                "SELECT EXISTS (
+                   SELECT 1
+                     FROM pg_stat_activity
+                    WHERE pid = {helper_pid}
+                      AND wait_event_type = 'Lock'
+                      AND {blocker_pid} = ANY(pg_blocking_pids(pid))
+                 )"
+            ),
+            LOCK_BOUND,
+            Duration::from_millis(10),
+        )
+        .await
+    );
+    let terminated: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1)")
+        .bind(helper_pid)
+        .fetch_one(&db.pool)
+        .await
+        .expect("terminate Helper backend");
+    assert!(terminated);
+    let helper_result = tokio::time::timeout(HANDOFF_BOUND, helper)
         .await
         .expect("failing Helper did not exit")
-        .expect("failing Helper panicked");
+        .expect("failing Helper task panicked");
+    assert!(
+        helper_result.is_err(),
+        "terminated Helper must not report a committed pin acknowledgement"
+    );
     tokio::time::timeout(HANDOFF_BOUND, builder)
         .await
         .expect("failure Builder did not abort")
         .expect("failure Builder panicked");
     assert_eq!(db.count("po1_failure_pin").await, 0);
+    let lock_probe = try_nowait_lock(&db, "po1_failure_source").await;
+    assert!(
+        lock_probe.is_ok(),
+        "terminated Helper must release all source locks: {lock_probe:?}"
+    );
+    sqlx::query("SELECT pg_advisory_unlock(190002, 1)")
+        .execute(&mut *termination_blocker)
+        .await
+        .expect("release termination blocker");
 }
 
 #[tokio::test]
@@ -634,6 +854,83 @@ async fn test_po1_prepared_transaction_blocks_snapshot_fence_until_resolution() 
         .expect("post-2PC helper timed out")
         .expect("post-2PC helper panicked");
     assert_eq!(count, 1);
+}
+
+#[tokio::test]
+async fn test_po1_queued_ddl_forces_builder_nowait_abort() {
+    let db = E2eDb::new().await.with_extension().await;
+    assert_postgres_18_7(&db).await;
+    db.execute_seq(&[
+        "CREATE TABLE po1_nowait_source(id integer PRIMARY KEY)",
+        "CREATE TABLE po1_nowait_changes(id integer PRIMARY KEY)",
+        "INSERT INTO po1_nowait_source VALUES (1)",
+    ])
+    .await;
+
+    let mut helper = db.pool.begin().await.expect("begin queued-DDL helper");
+    sqlx::query("LOCK TABLE po1_nowait_source, po1_nowait_changes IN SHARE MODE")
+        .execute(&mut *helper)
+        .await
+        .expect("hold queued-DDL helper fence");
+    let (snapshot, helper_pid): (String, i32) =
+        sqlx::query_as("SELECT pg_export_snapshot(), pg_backend_pid()")
+            .fetch_one(&mut *helper)
+            .await
+            .expect("export queued-DDL snapshot");
+
+    let pool = db.pool.clone();
+    let (ddl_pid_tx, ddl_pid_rx) = oneshot::channel();
+    let ddl = tokio::spawn(async move {
+        let mut connection = pool.acquire().await.expect("acquire queued DDL connection");
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *connection)
+            .await
+            .expect("read queued DDL PID");
+        ddl_pid_tx.send(pid).expect("publish queued DDL PID");
+        sqlx::query("TRUNCATE po1_nowait_source")
+            .execute(&mut *connection)
+            .await
+            .expect("queued DDL completes after failed handoff")
+    });
+    let ddl_pid = ddl_pid_rx.await.expect("queued DDL PID");
+    wait_for_relation_waiter(&db, ddl_pid, helper_pid, "po1_nowait_source").await;
+
+    let mut builder = db.pool.begin().await.expect("begin NOWAIT builder");
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *builder)
+        .await
+        .expect("set NOWAIT builder isolation");
+    sqlx::query(AssertSqlSafe(format!(
+        "SET TRANSACTION SNAPSHOT '{snapshot}'"
+    )))
+    .execute(&mut *builder)
+    .await
+    .expect("import NOWAIT builder snapshot");
+    let lock_error = sqlx::query(
+        "LOCK TABLE po1_nowait_source, po1_nowait_changes
+         IN ACCESS SHARE MODE NOWAIT",
+    )
+    .execute(&mut *builder)
+    .await
+    .expect_err("queued ACCESS EXCLUSIVE request must force NOWAIT failure");
+    assert_eq!(
+        lock_error
+            .as_database_error()
+            .and_then(|error| error.code())
+            .map(|code| code.to_string())
+            .as_deref(),
+        Some("55P03")
+    );
+    builder.rollback().await.expect("abort failed Builder");
+    helper
+        .rollback()
+        .await
+        .expect("abort Helper after Builder handoff failure");
+    tokio::time::timeout(HANDOFF_BOUND, ddl)
+        .await
+        .expect("queued DDL did not finish after handoff abort")
+        .expect("queued DDL panicked");
+    assert_eq!(db.count("po1_nowait_source").await, 0);
 }
 
 #[tokio::test]
@@ -771,6 +1068,111 @@ async fn test_po1_partition_attach_after_export_is_visible_and_requires_ineligib
 }
 
 #[tokio::test]
+async fn test_po1_late_inheritance_attach_changes_plain_source_and_requires_ddl_guard() {
+    let db = E2eDb::new().await.with_extension().await;
+    assert_postgres_18_7(&db).await;
+    db.execute_seq(&[
+        "CREATE TABLE po1_inherit_parent(id integer NOT NULL)",
+        "CREATE TABLE po1_inherit_child(id integer NOT NULL)",
+        "INSERT INTO po1_inherit_parent VALUES (1)",
+        "INSERT INTO po1_inherit_child VALUES (2)",
+    ])
+    .await;
+
+    let mut helper = db.pool.begin().await.expect("begin inheritance helper");
+    sqlx::query("LOCK TABLE po1_inherit_parent IN SHARE MODE")
+        .execute(&mut *helper)
+        .await
+        .expect("fence initially plain source");
+    let (snapshot, helper_pid): (String, i32) =
+        sqlx::query_as("SELECT pg_export_snapshot(), pg_backend_pid()")
+            .fetch_one(&mut *helper)
+            .await
+            .expect("export initially plain snapshot");
+    let mut builder = db.pool.begin().await.expect("begin inheritance builder");
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *builder)
+        .await
+        .expect("set inheritance builder isolation");
+    sqlx::query(AssertSqlSafe(format!(
+        "SET TRANSACTION SNAPSHOT '{snapshot}'"
+    )))
+    .execute(&mut *builder)
+    .await
+    .expect("import inheritance snapshot");
+    sqlx::query("LOCK TABLE po1_inherit_parent IN ACCESS SHARE MODE")
+        .execute(&mut *builder)
+        .await
+        .expect("protect inheritance handoff");
+    let builder_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *builder)
+        .await
+        .expect("read inheritance builder PID");
+
+    let pool = db.pool.clone();
+    let (inherit_pid_tx, inherit_pid_rx) = oneshot::channel();
+    let mut inherit = tokio::spawn(async move {
+        let mut connection = pool.acquire().await.expect("acquire inheritance DDL");
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *connection)
+            .await
+            .expect("read inheritance DDL PID");
+        inherit_pid_tx
+            .send(pid)
+            .expect("publish inheritance DDL PID");
+        sqlx::query("ALTER TABLE po1_inherit_child INHERIT po1_inherit_parent")
+            .execute(&mut *connection)
+            .await
+            .expect("attach ordinary inheritance child")
+    });
+    let inherit_pid = inherit_pid_rx.await.expect("inheritance DDL PID");
+    wait_for_relation_waiter(&db, inherit_pid, helper_pid, "po1_inherit_parent").await;
+    helper
+        .commit()
+        .await
+        .expect("commit inheritance snapshot helper");
+    let condition =
+        format!("SELECT {builder_pid} = ANY(pg_catalog.pg_blocking_pids({inherit_pid}))");
+    let attached_before_scan = tokio::time::timeout(HANDOFF_BOUND, async {
+        tokio::select! {
+            result = &mut inherit => {
+                result.expect("inheritance DDL task panicked");
+                true
+            }
+            blocked = db.wait_for_condition(
+                "inheritance attach waits for Builder",
+                &condition,
+                HANDOFF_BOUND,
+                Duration::from_millis(10),
+            ) => {
+                assert!(blocked);
+                false
+            }
+        }
+    })
+    .await
+    .expect("inheritance DDL synchronization timed out");
+    assert!(
+        attached_before_scan,
+        "PG 18.7 must allow INHERIT despite Builder AccessShareLock"
+    );
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM po1_inherit_parent")
+        .fetch_one(&mut *builder)
+        .await
+        .expect("scan initially plain source after INHERIT");
+    assert_eq!(
+        count, 2,
+        "late INHERIT exposes the child's row; an eligibility check is insufficient"
+    );
+    builder.commit().await.expect("release inheritance builder");
+    assert_eq!(
+        db.query_scalar::<i64>("SELECT count(*) FROM po1_inherit_parent")
+            .await,
+        2
+    );
+}
+
+#[tokio::test]
 async fn test_po2_wal_pin_advances_boundary_and_unlogged_capture_is_not_durable() {
     let mut db = E2eDb::new_dedicated().await.with_extension().await;
     assert_postgres_18_7(&db).await;
@@ -831,6 +1233,15 @@ async fn test_po2_wal_pin_advances_boundary_and_unlogged_capture_is_not_durable(
         .execute(&mut *helper)
         .await
         .expect("write logged pin under SHARE");
+    let pin_advanced: bool = sqlx::query_scalar("SELECT pg_current_wal_insert_lsn() > $1::pg_lsn")
+        .bind(&wal_boundary)
+        .fetch_one(&mut *helper)
+        .await
+        .expect("isolate pin-induced WAL advancement");
+    assert!(
+        pin_advanced,
+        "the pin INSERT itself must advance past L0 before the writer is allowed to proceed"
+    );
     helper.commit().await.expect("commit WAL pin");
     let advanced = sqlx::query_scalar::<_, bool>("SELECT pg_current_wal_insert_lsn() > $1::pg_lsn")
         .bind(&wal_boundary)
@@ -1039,6 +1450,193 @@ async fn test_po3_retention_operations_serialize_before_observing_frontier() {
 }
 
 #[tokio::test]
+async fn test_po3_advisory_lock_does_not_refresh_an_old_snapshot() {
+    let db = E2eDb::new().await.with_extension().await;
+    assert_postgres_18_7(&db).await;
+    db.execute(
+        "CREATE TABLE po3_snapshot_frontier(
+           source_oid oid PRIMARY KEY,
+           consumer_frontier bigint NOT NULL,
+           pin_frontier bigint NOT NULL
+         )",
+    )
+    .await;
+    db.execute(
+        "INSERT INTO po3_snapshot_frontier
+         SELECT 'pg_class'::regclass::oid, 100, 80",
+    )
+    .await;
+
+    let mut stale = db.pool.begin().await.expect("begin stale retention reader");
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *stale)
+        .await
+        .expect("set stale retention isolation");
+    let before: i64 = sqlx::query_scalar(
+        "SELECT least(consumer_frontier, pin_frontier)
+         FROM po3_snapshot_frontier",
+    )
+    .fetch_one(&mut *stale)
+    .await
+    .expect("freeze stale retention snapshot");
+    assert_eq!(before, 80);
+
+    let mut registrar = db.pool.begin().await.expect("begin pin registrar");
+    sqlx::query("SELECT pg_advisory_xact_lock(190004, 1)")
+        .execute(&mut *registrar)
+        .await
+        .expect("lock retention snapshot namespace");
+    let registrar_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *registrar)
+        .await
+        .expect("read retention registrar PID");
+    sqlx::query("UPDATE po3_snapshot_frontier SET pin_frontier = 90")
+        .execute(&mut *registrar)
+        .await
+        .expect("advance retention pin");
+
+    let stale_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *stale)
+        .await
+        .expect("read stale retention PID");
+    let mut stale_reader = Some(stale);
+    let stale_task = tokio::spawn(async move {
+        let mut stale = stale_reader.take().expect("take stale transaction");
+        sqlx::query("SELECT pg_advisory_xact_lock(190004, 1)")
+            .execute(&mut *stale)
+            .await
+            .expect("acquire retention lock after snapshot");
+        let frontier: i64 = sqlx::query_scalar(
+            "SELECT least(consumer_frontier, pin_frontier)
+             FROM po3_snapshot_frontier",
+        )
+        .fetch_one(&mut *stale)
+        .await
+        .expect("read frontier through stale snapshot");
+        stale.rollback().await.expect("release stale snapshot");
+        frontier
+    });
+    assert!(
+        db.wait_for_condition(
+            "stale retention reader waits on registrar",
+            &format!(
+                "SELECT EXISTS (
+                   SELECT 1 FROM pg_stat_activity
+                    WHERE pid = {stale_pid}
+                      AND wait_event_type = 'Lock'
+                      AND {registrar_pid} = ANY(pg_blocking_pids(pid))
+                 )"
+            ),
+            LOCK_BOUND,
+            Duration::from_millis(10),
+        )
+        .await
+    );
+    registrar
+        .commit()
+        .await
+        .expect("commit retained pin advancement");
+    let stale_frontier = tokio::time::timeout(HANDOFF_BOUND, stale_task)
+        .await
+        .expect("stale retention reader timed out")
+        .expect("stale retention reader panicked");
+    assert_eq!(
+        stale_frontier, 80,
+        "advisory locks do not refresh an already-established MVCC snapshot"
+    );
+
+    let mut fresh = db.pool.begin().await.expect("begin fresh retention reader");
+    sqlx::query("SELECT pg_advisory_xact_lock(190004, 1)")
+        .execute(&mut *fresh)
+        .await
+        .expect("acquire retention lock in fresh transaction");
+    let fresh_frontier: i64 = sqlx::query_scalar(
+        "SELECT least(consumer_frontier, pin_frontier)
+         FROM po3_snapshot_frontier",
+    )
+    .fetch_one(&mut *fresh)
+    .await
+    .expect("read retention frontier in fresh READ COMMITTED snapshot");
+    fresh.commit().await.expect("commit fresh retention reader");
+    assert_eq!(fresh_frontier, 90);
+}
+
+#[tokio::test]
+async fn test_po3_pin_registration_serializes_after_gc_lock_owner() {
+    let db = E2eDb::new().await.with_extension().await;
+    assert_postgres_18_7(&db).await;
+    db.execute_seq(&[
+        "CREATE TABLE po3_reverse_pin(pin_frontier bigint NOT NULL)",
+        "INSERT INTO po3_reverse_pin VALUES (70)",
+        "CREATE TABLE po3_reverse_changes(lsn bigint PRIMARY KEY)",
+        "INSERT INTO po3_reverse_changes VALUES (60), (80), (90)",
+    ])
+    .await;
+
+    let mut gc = db.pool.begin().await.expect("begin reverse GC");
+    sqlx::query("SELECT pg_advisory_xact_lock(190005, 1)")
+        .execute(&mut *gc)
+        .await
+        .expect("GC acquires unified lock first");
+    let gc_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *gc)
+        .await
+        .expect("read reverse GC PID");
+    let safe_before_pin: i64 = sqlx::query_scalar("SELECT pin_frontier FROM po3_reverse_pin")
+        .fetch_one(&mut *gc)
+        .await
+        .expect("read pre-pin safe frontier");
+    assert_eq!(safe_before_pin, 70);
+    sqlx::query("DELETE FROM po3_reverse_changes WHERE lsn <= $1")
+        .bind(safe_before_pin)
+        .execute(&mut *gc)
+        .await
+        .expect("delete through old linearized frontier");
+
+    let pool = db.pool.clone();
+    let (pin_pid_tx, pin_pid_rx) = oneshot::channel();
+    let registrar = tokio::spawn(async move {
+        let mut connection = pool.acquire().await.expect("acquire reverse registrar");
+        let mut registrar = connection.begin().await.expect("begin reverse registrar");
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *registrar)
+            .await
+            .expect("read reverse registrar PID");
+        pin_pid_tx.send(pid).expect("publish reverse registrar PID");
+        sqlx::query("SELECT pg_advisory_xact_lock(190005, 1)")
+            .execute(&mut *registrar)
+            .await
+            .expect("wait behind GC lock owner");
+        sqlx::query("UPDATE po3_reverse_pin SET pin_frontier = 90")
+            .execute(&mut *registrar)
+            .await
+            .expect("advance pin after GC");
+        registrar.commit().await.expect("commit reverse pin");
+    });
+    let registrar_pid = pin_pid_rx.await.expect("reverse registrar PID");
+    assert!(
+        db.wait_for_condition(
+            "reverse pin waits behind destructive GC",
+            &format!("SELECT {gc_pid} = ANY(pg_catalog.pg_blocking_pids({registrar_pid}))"),
+            LOCK_BOUND,
+            Duration::from_millis(10),
+        )
+        .await
+    );
+    gc.commit().await.expect("commit linearized GC");
+    tokio::time::timeout(HANDOFF_BOUND, registrar)
+        .await
+        .expect("reverse registrar timed out")
+        .expect("reverse registrar panicked");
+    let remaining: Vec<i64> =
+        sqlx::query_scalar("SELECT lsn FROM po3_reverse_changes ORDER BY lsn")
+            .fetch_all(&db.pool)
+            .await
+            .expect("read reverse GC survivors");
+    assert_eq!(remaining, vec![80, 90]);
+}
+
+#[tokio::test]
 async fn test_po4_cutover_reader_old_snapshot_join_and_open_cursor_semantics() {
     let db = E2eDb::new().await.with_extension().await;
     assert_postgres_18_7(&db).await;
@@ -1175,11 +1773,105 @@ async fn test_po4_cutover_reader_old_snapshot_join_and_open_cursor_semantics() {
     assert_eq!(
         db.table_oid("po4_readers_retired").await,
         old_oid,
-        "queued readers keep reading the retired relation OID"
+        "deferred retirement retains the old OID only for OID-verified cleanup"
     );
     assert!(
         old_snapshot_id.starts_with("1:") || old_snapshot_id.contains(':'),
         "snapshot witness should be a real exported PostgreSQL snapshot value: {old_snapshot_id}"
+    );
+}
+
+#[tokio::test]
+async fn test_po4_long_read_committed_statement_resolves_target_with_old_snapshot() {
+    let db = E2eDb::new().await.with_extension().await;
+    assert_postgres_18_7(&db).await;
+    db.execute_seq(&[
+        "CREATE TABLE po4_long_live(id integer PRIMARY KEY)",
+        "CREATE TABLE po4_long_shadow(id integer PRIMARY KEY)",
+        "INSERT INTO po4_long_live VALUES (1)",
+        "CREATE FUNCTION po4_deferred_live_count() RETURNS bigint
+         LANGUAGE plpgsql STABLE AS $$
+         BEGIN
+           PERFORM pg_advisory_lock(190020, 1);
+           RETURN (SELECT count(*) FROM po4_long_live);
+         END
+         $$",
+    ])
+    .await;
+
+    let mut gate = db.pool.acquire().await.expect("acquire long-reader gate");
+    sqlx::query("SELECT pg_advisory_lock(190020, 1)")
+        .execute(&mut *gate)
+        .await
+        .expect("hold long-reader gate");
+    let gate_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *gate)
+        .await
+        .expect("read long-reader gate PID");
+    let pool = db.pool.clone();
+    let (reader_pid_tx, reader_pid_rx) = oneshot::channel();
+    let reader = tokio::spawn(async move {
+        let mut connection = pool
+            .acquire()
+            .await
+            .expect("acquire long READ COMMITTED statement");
+        sqlx::query("SET application_name = 'po4_long_statement'")
+            .execute(&mut *connection)
+            .await
+            .expect("name long statement");
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *connection)
+            .await
+            .expect("read long statement PID");
+        reader_pid_tx.send(pid).expect("publish long statement PID");
+        sqlx::query_scalar::<_, i64>("SELECT po4_deferred_live_count()")
+            .fetch_one(&mut *connection)
+            .await
+            .expect("complete deferred live read")
+    });
+    let reader_pid = reader_pid_rx.await.expect("long reader PID");
+    assert!(
+        db.wait_for_condition(
+            "long READ COMMITTED statement waits before relation resolution",
+            &format!(
+                "SELECT EXISTS (
+                   SELECT 1 FROM pg_stat_activity
+                    WHERE pid = {reader_pid}
+                      AND wait_event_type = 'Lock'
+                      AND {gate_pid} = ANY(pg_blocking_pids(pid))
+                 )"
+            ),
+            LOCK_BOUND,
+            Duration::from_millis(10),
+        )
+        .await
+    );
+
+    db.execute("INSERT INTO po4_long_shadow VALUES (2)").await;
+    db.execute_seq(&[
+        "BEGIN",
+        "LOCK TABLE po4_long_live, po4_long_shadow IN ACCESS EXCLUSIVE MODE",
+        "ALTER TABLE po4_long_live RENAME TO po4_long_retired",
+        "ALTER TABLE po4_long_shadow RENAME TO po4_long_live",
+        "COMMIT",
+    ])
+    .await;
+    sqlx::query("SELECT pg_advisory_unlock(190020, 1)")
+        .execute(&mut *gate)
+        .await
+        .expect("release long statement after cutover");
+    let old_snapshot_count = tokio::time::timeout(HANDOFF_BOUND, reader)
+        .await
+        .expect("long READ COMMITTED statement timed out")
+        .expect("long READ COMMITTED statement panicked");
+    assert_eq!(
+        old_snapshot_count, 0,
+        "late relation resolution still uses the statement snapshot acquired before cutover"
+    );
+    assert_eq!(
+        db.query_scalar::<i64>("SELECT count(*) FROM po4_long_live")
+            .await,
+        1
     );
 }
 
@@ -1417,6 +2109,274 @@ async fn test_po4_retirement_and_cached_plan_resolution_are_serialized_by_relati
 }
 
 #[tokio::test]
+#[cfg(feature = "phase0-test-hooks")]
+async fn test_q1_two_bgw_handoff_imports_post_discovery_read_committed_snapshot() {
+    let db = E2eDb::new_dedicated().await.with_extension().await;
+    assert_postgres_18_7(&db).await;
+    create_phase0_bgw_fixture(&db).await;
+    let started: serde_json::Value =
+        sqlx::query_scalar("SELECT pgtrickle._phase0_bgw_start(true, false)")
+            .fetch_one(&db.pool)
+            .await
+            .expect("start Phase 0 BGW pair");
+    assert_eq!(started["helper_registered"], true);
+    assert_eq!(started["builder_registered"], true);
+    wait_for_phase0_bgw_phase(&db, "discovered").await;
+    let status = phase0_bgw_status(&db).await;
+    assert!(
+        status["helper_pid"].as_i64().is_some_and(|pid| pid > 0),
+        "Helper PID must be registered in shared state: {status}"
+    );
+    assert!(
+        status["builder_pid"].as_i64().is_some_and(|pid| pid > 0),
+        "Builder PID must be registered in shared state: {status}"
+    );
+    let worker_count: i64 = db
+        .query_scalar(
+            "SELECT count(*)
+               FROM pg_stat_activity
+              WHERE backend_type IN (
+                'pg_trickle phase0 helper',
+                'pg_trickle phase0 builder'
+              )",
+        )
+        .await;
+    assert_eq!(worker_count, 2);
+    let duplicate_start = db
+        .try_execute("SELECT pgtrickle._phase0_bgw_start(false, false)")
+        .await
+        .expect_err("a concurrent Phase 0 generation must be rejected");
+    assert!(
+        duplicate_start.to_string().contains("still active"),
+        "{duplicate_start}"
+    );
+
+    db.execute("INSERT INTO phase0_bgw_source VALUES (2, 'pre-fence')")
+        .await;
+    db.execute("SELECT pgtrickle._phase0_bgw_release_discovery()")
+        .await;
+    wait_for_phase0_bgw_phase(&db, "complete").await;
+    let complete = phase0_bgw_status(&db).await;
+    assert_eq!(complete["imported_count"], 2);
+    assert!(
+        !complete["snapshot"].as_str().unwrap_or_default().is_empty(),
+        "shared-memory handoff must contain the exported snapshot"
+    );
+    assert!(
+        !complete["wal_boundary"]
+            .as_str()
+            .unwrap_or_default()
+            .is_empty(),
+        "shared-memory handoff must contain L0"
+    );
+    let all_captured: bool = db
+        .query_scalar(
+            "SELECT bool_and(c.lsn <= p.pin_frontier)
+               FROM phase0_bgw_changes c
+               CROSS JOIN phase0_bgw_pin p",
+        )
+        .await;
+    assert!(
+        all_captured,
+        "both pre-fence CDC rows must be at or before the BGW Helper boundary"
+    );
+    assert_eq!(db.count("phase0_bgw_pin").await, 1);
+}
+
+#[tokio::test]
+#[cfg(feature = "phase0-test-hooks")]
+async fn test_q1_bgw_helper_termination_rolls_back_uncommitted_pin() {
+    let db = E2eDb::new_dedicated().await.with_extension().await;
+    assert_postgres_18_7(&db).await;
+    create_phase0_bgw_fixture(&db).await;
+    let started: serde_json::Value =
+        sqlx::query_scalar("SELECT pgtrickle._phase0_bgw_start(false, true)")
+            .fetch_one(&db.pool)
+            .await
+            .expect("start terminating Phase 0 BGW pair");
+    assert_eq!(started["helper_registered"], true);
+    assert_eq!(started["builder_registered"], true);
+    wait_for_phase0_bgw_phase(&db, "pin_pending").await;
+    let helper_pid = phase0_bgw_status(&db).await["helper_pid"]
+        .as_i64()
+        .and_then(|pid| i32::try_from(pid).ok())
+        .expect("Phase 0 Helper PID");
+    let terminated: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1)")
+        .bind(helper_pid)
+        .fetch_one(&db.pool)
+        .await
+        .expect("terminate Phase 0 Helper");
+    assert!(terminated);
+    wait_for_phase0_bgw_phase(&db, "aborted").await;
+    assert_eq!(
+        db.count("phase0_bgw_pin").await,
+        0,
+        "terminated Helper must roll back its uncommitted pin"
+    );
+    assert!(
+        try_nowait_lock(&db, "phase0_bgw_source").await.is_ok(),
+        "terminated Helper must release source locks"
+    );
+}
+
+#[tokio::test]
+#[cfg(feature = "phase0-test-hooks")]
+async fn test_q1_bgw_builder_registration_failure_releases_helper() {
+    let mut db = E2eDb::new_dedicated().await.with_extension().await;
+    assert_postgres_18_7(&db).await;
+    db.execute("ALTER SYSTEM SET max_worker_processes = 4")
+        .await;
+    db.pool.close().await;
+    let restarted = tokio::process::Command::new("docker")
+        .args(["restart", db.container_id()])
+        .output()
+        .await
+        .expect("restart Builder-registration fixture");
+    assert!(restarted.status.success());
+    db.pool = db.reconnect_after_restart().await;
+    assert!(
+        db.wait_for_scheduler(Duration::from_secs(30)).await,
+        "Builder-registration fixture scheduler did not start"
+    );
+    create_phase0_bgw_fixture(&db).await;
+    let started: serde_json::Value =
+        sqlx::query_scalar("SELECT pgtrickle._phase0_bgw_start(true, false)")
+            .fetch_one(&db.pool)
+            .await
+            .expect("probe one-slot pair registration");
+    assert_eq!(started["helper_registered"], true);
+    assert_eq!(started["builder_registered"], false);
+    assert_eq!(started["phase"], "failed");
+    assert!(
+        db.wait_for_condition(
+            "failed Builder registration releases Helper",
+            "SELECT NOT EXISTS (
+               SELECT 1 FROM pg_stat_activity
+                WHERE backend_type = 'pg_trickle phase0 helper'
+             )",
+            LOCK_BOUND,
+            Duration::from_millis(10),
+        )
+        .await
+    );
+    assert_eq!(db.count("phase0_bgw_pin").await, 0);
+    assert!(
+        try_nowait_lock(&db, "phase0_bgw_source").await.is_ok(),
+        "Helper must release its transaction after Builder registration failure"
+    );
+}
+
+#[tokio::test]
+#[cfg(feature = "phase0-test-hooks")]
+async fn test_q1_bgw_builder_termination_rolls_back_helper_pin() {
+    let db = E2eDb::new_dedicated().await.with_extension().await;
+    assert_postgres_18_7(&db).await;
+    create_phase0_bgw_fixture(&db).await;
+    let _: serde_json::Value =
+        sqlx::query_scalar("SELECT pgtrickle._phase0_bgw_start(false, true)")
+            .fetch_one(&db.pool)
+            .await
+            .expect("start Builder-termination fixture");
+    wait_for_phase0_bgw_phase(&db, "pin_pending").await;
+    let builder_pid = phase0_bgw_status(&db).await["builder_pid"]
+        .as_i64()
+        .and_then(|pid| i32::try_from(pid).ok())
+        .expect("Phase 0 Builder PID");
+    let terminated: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1)")
+        .bind(builder_pid)
+        .fetch_one(&db.pool)
+        .await
+        .expect("terminate Phase 0 Builder");
+    assert!(terminated);
+    wait_for_phase0_bgw_phase(&db, "aborted").await;
+    assert_eq!(
+        db.count("phase0_bgw_pin").await,
+        0,
+        "Helper must observe Builder death and abort its uncommitted pin"
+    );
+    assert!(
+        try_nowait_lock(&db, "phase0_bgw_source").await.is_ok(),
+        "Helper must release locks after Builder termination"
+    );
+}
+
+#[tokio::test]
+#[cfg(feature = "phase0-test-hooks")]
+async fn test_q1_phase0_bgw_pair_bypasses_saturated_extension_worker_quota() {
+    let db = E2eDb::new_dedicated().await.with_extension().await;
+    assert_postgres_18_7(&db).await;
+    for (setting, value, expected) in [
+        ("pg_trickle.parallel_refresh_mode", "'on'", "on"),
+        ("pg_trickle.max_dynamic_refresh_workers", "1", "1"),
+        ("pg_trickle.max_parallel_workers", "1", "1"),
+        ("pg_trickle.per_database_worker_quota", "1", "1"),
+        ("pg_trickle.adaptive_workers", "off", "off"),
+        ("pg_trickle.scheduler_interval_ms", "100", "100"),
+        ("pg_trickle.min_schedule_seconds", "1", "1"),
+        ("pg_trickle.load_shed_threshold", "0", "0"),
+    ] {
+        db.alter_system_set_and_wait(setting, value, expected).await;
+    }
+    assert!(
+        db.wait_for_scheduler(Duration::from_secs(60)).await,
+        "quota-bypass fixture scheduler did not start"
+    );
+    db.execute_seq(&[
+        "CREATE TABLE q1_quota_source(
+           id integer PRIMARY KEY,
+           delay_seconds double precision NOT NULL
+         )",
+        "INSERT INTO q1_quota_source VALUES (1, 0)",
+    ])
+    .await;
+    db.create_st(
+        "q1_quota_stream",
+        "SELECT pg_sleep(max(delay_seconds))::text AS slept,
+                count(*)::bigint AS n
+           FROM q1_quota_source",
+        "1s",
+        "FULL",
+    )
+    .await;
+    db.execute("UPDATE q1_quota_source SET delay_seconds = 30")
+        .await;
+    assert!(
+        db.wait_for_condition(
+            "ordinary extension worker quota is saturated",
+            "SELECT count(*) = 1
+               FROM pg_stat_activity
+              WHERE backend_type = 'pg_trickle refresh worker'
+                AND wait_event = 'PgSleep'",
+            Duration::from_secs(60),
+            Duration::from_millis(25),
+        )
+        .await
+    );
+
+    create_phase0_bgw_fixture(&db).await;
+    let started: serde_json::Value =
+        sqlx::query_scalar("SELECT pgtrickle._phase0_bgw_start(false, false)")
+            .fetch_one(&db.pool)
+            .await
+            .expect("start reserved Phase 0 BGW pair outside worker quota");
+    assert_eq!(started["helper_registered"], true);
+    assert_eq!(started["builder_registered"], true);
+    wait_for_phase0_bgw_phase(&db, "complete").await;
+    assert_eq!(
+        db.query_scalar::<i64>(
+            "SELECT count(*)
+               FROM pg_stat_activity
+              WHERE backend_type = 'pg_trickle refresh worker'
+                AND wait_event = 'PgSleep'",
+        )
+        .await,
+        1,
+        "the ordinary dynamic refresh worker remains the sole normal-quota worker"
+    );
+}
+
+#[tokio::test]
+#[cfg(feature = "phase0-test-hooks")]
 async fn test_q1_dynamic_worker_spawn_fails_cleanly_when_postgres_slots_are_exhausted() {
     let mut db = E2eDb::new_dedicated().await.with_extension().await;
     assert_postgres_18_7(&db).await;
@@ -1542,6 +2502,15 @@ async fn test_q1_dynamic_worker_spawn_fails_cleanly_when_postgres_slots_are_exha
         active_refresh_workers, 1,
         "the successful Builder must occupy the final physical worker slot"
     );
+    create_phase0_bgw_fixture(&db).await;
+    let physical_failure: serde_json::Value =
+        sqlx::query_scalar("SELECT pgtrickle._phase0_bgw_start(false, false)")
+            .fetch_one(&db.pool)
+            .await
+            .expect("probe Helper registration at physical exhaustion");
+    assert_eq!(physical_failure["helper_registered"], false);
+    assert_eq!(physical_failure["builder_registered"], false);
+    assert_eq!(physical_failure["phase"], "failed");
     assert!(
         db.wait_for_scheduler(Duration::from_secs(5)).await,
         "spawn failure must not stop the per-database scheduler"
