@@ -9903,6 +9903,234 @@ async fn test_partitioned_stream_nullable_and_moving_keys_remain_exact() {
     }
 }
 
+/// Exercise the real DDL catch-up with enough rows that a cross-product
+/// nested loop is pathological. The plan witness is stronger than wall time.
+#[cfg(not(feature = "light-e2e"))]
+#[tokio::test]
+async fn test_retention_catchup_uses_set_oriented_delta_generation() {
+    let db = E2eDb::new_dedicated().await.with_extension().await;
+    db.alter_system_set_and_wait("pg_trickle.enabled", "false", "off")
+        .await;
+    db.execute("CREATE TABLE catch1498_src (id int NOT NULL, d date NOT NULL, grp int NOT NULL, amount int NOT NULL, PRIMARY KEY(id,d)) PARTITION BY RANGE(d)").await;
+    db.execute("CREATE TABLE catch1498_old PARTITION OF catch1498_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
+    db.execute("CREATE TABLE catch1498_live PARTITION OF catch1498_src FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')").await;
+    db.execute(
+        "INSERT INTO catch1498_src SELECT n,'2025-06-01',n/2,1 FROM generate_series(1,100) n",
+    )
+    .await;
+    // A WHERE filter deliberately prevents the P5 direct aggregate bypass:
+    // this test must exercise the per-key CDC statistics join, not a
+    // join-free direct aggregate over the change buffer.
+    let query = "SELECT d, grp, SUM(amount) AS total, COUNT(*) AS n \
+                 FROM catch1498_src WHERE amount > 0 GROUP BY d,grp";
+    db.create_st("catch1498_st", query, "1h", "DIFFERENTIAL")
+        .await;
+    let policy: serde_json::Value = db
+        .query_scalar("SELECT pgtrickle.get_stream_table_partition_retention('catch1498_st')")
+        .await;
+    assert_eq!(policy["automatic_delete_with_source"], true);
+    db.execute(
+        "INSERT INTO catch1498_src SELECT n,'2026-06-01',n/2,1 FROM generate_series(1,10000) n",
+    )
+    .await;
+
+    let mut tx = db.pool.begin().await.expect("DDL transaction");
+    for statement in [
+        "LOAD 'auto_explain'",
+        "SET LOCAL auto_explain.log_min_duration = 0",
+        "SET LOCAL auto_explain.log_analyze = on",
+        "SET LOCAL auto_explain.log_timing = off",
+        "SET LOCAL auto_explain.log_nested_statements = on",
+        "SET LOCAL auto_explain.log_format = 'text'",
+        "SET LOCAL pg_trickle.refresh_strategy = 'differential'",
+        "SET LOCAL pg_trickle.analyze_before_delta = on",
+        "SET LOCAL enable_hashjoin = off",
+        "SET LOCAL enable_mergejoin = off",
+        "SET LOCAL statement_timeout = '120s'",
+    ] {
+        sqlx::query(statement).execute(&mut *tx).await.unwrap();
+    }
+    sqlx::query("DROP TABLE catch1498_old")
+        .execute(&mut *tx)
+        .await
+        .expect("catch up and remove the partition");
+    let settings: (String, String) = sqlx::query_as(
+        "SELECT current_setting('enable_hashjoin'), current_setting('enable_mergejoin')",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(settings, ("off".into(), "off".into()));
+    tx.commit().await.unwrap();
+    db.assert_st_matches_query("catch1498_st", query).await;
+    assert!(
+        !db.query_scalar::<bool>(
+            "SELECT needs_reinit FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'catch1498_st'",
+        )
+        .await
+    );
+
+    let output = std::process::Command::new("docker")
+        .args(["logs", db.container_id()])
+        .output()
+        .expect("read PostgreSQL plans");
+    assert!(output.status.success());
+    let logs = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let generation: Vec<_> = logs
+        .split("Query Text: ")
+        .skip(1)
+        .filter(|plan| {
+            let is_delta_insert = plan
+                .lines()
+                .next()
+                .is_some_and(|sql| sql.contains("INSERT INTO") && sql.contains("__pgt_delta_"));
+            is_delta_insert
+                && plan
+                    .lines()
+                    .take_while(|line| !line.contains("(cost="))
+                    .any(|sql| sql.contains("__pgt_cte_pk_stats_"))
+        })
+        .collect();
+    assert!(
+        !generation.is_empty(),
+        "must witness actual CDC delta materialization"
+    );
+    let has_set_join = generation.iter().any(|plan| {
+        plan.lines().any(|line| {
+            line.contains("(cost=")
+                && line.contains("loops=")
+                && (line.contains("Hash Join") || line.contains("Merge Join"))
+        })
+    });
+    assert!(
+        has_set_join,
+        "CDC generation must permit set-oriented joins"
+    );
+}
+
+// Reproduce #1498's original wide-key, hourly SUM/COUNT workload at its
+// two timeout-scale sizes. Each timed operation gets a fresh database and
+// identical initial source rows; do not time fixture setup or the oracle.
+#[cfg(not(feature = "light-e2e"))]
+async fn retention_1498_benchmark(rows: i32, drop_partition: bool) -> f64 {
+    let db = E2eDb::new_dedicated().await.with_extension().await;
+    db.alter_system_set_and_wait("pg_trickle.enabled", "false", "off")
+        .await;
+    db.execute(
+        "CREATE TABLE usage_log (
+            request_id text NOT NULL, event_day date NOT NULL,
+            occurred_at timestamptz NOT NULL, scope_path text NOT NULL,
+            meter text NOT NULL, value numeric NOT NULL,
+            PRIMARY KEY (request_id, meter, event_day)
+        ) PARTITION BY RANGE (event_day)",
+    )
+    .await;
+    db.execute("CREATE TABLE usage_log_old PARTITION OF usage_log FOR VALUES FROM ('2026-01-01') TO ('2026-01-02')").await;
+    db.execute("CREATE TABLE usage_log_live PARTITION OF usage_log FOR VALUES FROM ('2026-01-02') TO ('2026-01-03')").await;
+    db.execute(
+        "INSERT INTO usage_log SELECT 'old-' || g, '2026-01-01', '2026-01-01 00:00Z',
+            'org-1', 'm', 1 FROM generate_series(1, 100) g",
+    )
+    .await;
+    let query = "SELECT meter, scope_path, event_day,
+                        date_trunc('hour', occurred_at AT TIME ZONE 'UTC') AS hour,
+                        sum(value) AS quantity, count(*) AS events
+                   FROM usage_log
+                  GROUP BY meter, scope_path, event_day,
+                           date_trunc('hour', occurred_at AT TIME ZONE 'UTC')";
+    db.create_st("hourly", query, "1h", "DIFFERENTIAL").await;
+    let policy: serde_json::Value = db
+        .query_scalar("SELECT pgtrickle.get_stream_table_partition_retention('hourly')")
+        .await;
+    assert_eq!(policy["automatic_delete_with_source"], true);
+    let marker: i64 = db
+        .query_scalar("SELECT COALESCE(max(refresh_id),0) FROM pgtrickle.pgt_refresh_history")
+        .await;
+    sqlx::query(
+        "INSERT INTO usage_log
+         SELECT 'n-' || g, '2026-01-02', '2026-01-02 00:00Z',
+                'org-' || (g / 2), 'm', 1 FROM generate_series(1, $1::int) g",
+    )
+    .bind(rows)
+    .execute(&db.pool)
+    .await
+    .expect("populate original retention backlog");
+    let mut tx = db.pool.begin().await.expect("benchmark transaction");
+    for statement in [
+        "SET LOCAL pg_trickle.refresh_strategy = 'differential'",
+        "SET LOCAL pg_trickle.prediction_min_samples = 0",
+        "SET LOCAL statement_timeout = '120s'",
+    ] {
+        sqlx::query(statement).execute(&mut *tx).await.unwrap();
+    }
+    let started = std::time::Instant::now();
+    if drop_partition {
+        sqlx::query("DROP TABLE usage_log_old")
+            .execute(&mut *tx)
+            .await
+            .expect("original-scale retention DROP must finish within 120 seconds");
+    } else {
+        sqlx::query("SELECT pgtrickle.refresh_stream_table('hourly')")
+            .execute(&mut *tx)
+            .await
+            .expect("original-scale ordinary refresh must finish within 120 seconds");
+    }
+    tx.commit().await.expect("commit timed operation");
+    let seconds = started.elapsed().as_secs_f64();
+    db.assert_st_matches_query("hourly", query).await;
+    let consumed: i64 = db
+        .query_scalar(
+            "SELECT COALESCE(sum(events),0)::bigint FROM hourly WHERE event_day = '2026-01-02'",
+        )
+        .await;
+    assert_eq!(consumed, i64::from(rows));
+    let old: i64 = db
+        .query_scalar(
+            "SELECT COALESCE(sum(events),0)::bigint FROM hourly WHERE event_day = '2026-01-01'",
+        )
+        .await;
+    assert_eq!(old, if drop_partition { 0 } else { 100 });
+    let (differentials, rebuilds): (i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE h.action = 'DIFFERENTIAL' AND h.status = 'COMPLETED'),
+                count(*) FILTER (WHERE h.action IN ('FULL','REINITIALIZE') OR h.was_full_fallback)
+           FROM pgtrickle.pgt_refresh_history h
+           JOIN pgtrickle.pgt_stream_tables s USING (pgt_id)
+          WHERE s.pgt_name = 'hourly' AND h.refresh_id > $1",
+    )
+    .bind(marker)
+    .fetch_one(&db.pool)
+    .await
+    .expect("read original-scale refresh history");
+    assert!(differentials > 0, "the backlog must actually be drained");
+    assert_eq!(rebuilds, 0, "benchmark must not silently rebuild");
+    assert!(
+        !db.query_scalar::<bool>(
+            "SELECT needs_reinit FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'hourly'",
+        )
+        .await
+    );
+    seconds
+}
+
+#[cfg(not(feature = "light-e2e"))]
+#[tokio::test]
+async fn test_retention_1498_original_scale_benchmark() {
+    // Predetermined sizes, with one fresh DROP and ordinary-refresh fixture
+    // each. Record the comparison rather than impose a noisy hosted-runner
+    // wall-time ratio; the 10k regression independently verifies the plan.
+    for rows in [50_000, 100_000] {
+        let drop_seconds = retention_1498_benchmark(rows, true).await;
+        let refresh_seconds = retention_1498_benchmark(rows, false).await;
+        println!(
+            "RETENTION_1498_BENCHMARK rows={rows} drop_seconds={drop_seconds:.6} ordinary_refresh_seconds={refresh_seconds:.6}"
+        );
+    }
+}
+
 /// A nonempty delta containing only NULL partition keys is not an empty
 /// delta. Mixed keys and moves between default and explicit partitions must
 /// match existing target identities, not just their new partition keys.

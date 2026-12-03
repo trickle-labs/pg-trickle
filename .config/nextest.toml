@@ -6,6 +6,12 @@ retries = 2
 junit = { path = "junit.xml" }
 
 [[profile.ci.overrides]]
+# Preserve original-scale performance evidence; do not retry a failed benchmark.
+filter = 'test(=test_retention_1498_original_scale_benchmark)'
+retries = 0
+success-output = "immediate"
+
+[[profile.ci.overrides]]
 # Stability tests (soak, MDB) must NOT be retried: each test runs for
 # 10+ minutes, and retries = 2 would push total runtime to 30 min,
 # exceeding the 20-minute step timeout in stability-tests.yml.
@@ -40,6 +46,12 @@ test-group = "integration-serial"
 # connection saturation from many simultaneous property-test databases.
 e2e-serial = { max-threads = 4 }
 integration-serial = { max-threads = 1 }
+
+[[profile.default.overrides]]
+# Preserve original-scale performance evidence; do not retry a failed benchmark.
+filter = 'test(=test_retention_1498_original_scale_benchmark)'
+retries = 0
+success-output = "immediate"
 
 [[profile.default.overrides]]
 # Stability tests must NOT be retried — they run 10+ minutes each.

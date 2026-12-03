@@ -228,6 +228,13 @@ Run `ALTER EXTENSION pg_trickle UPDATE` after installing the 0.87.12 files.
 - Restore differential refresh performance for bounded historical sources by
   staging inverse views only when generated maintenance SQL reads them, and by
   limiting signed-bag reconstruction to affected row identities (#1552).
+- Stop an `ERROR` raised during a sequential scheduled refresh
+  (`pg_trickle.parallel_refresh_mode = 'off'`), such as a `lock_timeout` while
+  a FULL refresh waits for a long-running reader, from aborting the scheduler
+  process and triggering cluster crash recovery (#1544). Re-raised PostgreSQL
+  errors and Rust panics are now caught inside the scheduler's FFI exception
+  boundary so the refresh fails cleanly, rolls back its subtransaction, and
+  retries like any other failed scheduled refresh.
 
 - Prevent silent downstream data loss in parallel fused-worker chains by
   consuming the complete persistent ST change-buffer window, including backlog
