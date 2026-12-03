@@ -1169,6 +1169,7 @@ Each element in the `definitions` array must be a JSON object with at least `nam
 | `partition_by` | `string` | `NULL` | Partition key. |
 | `max_differential_joins` | `integer` | `NULL` | Max join scan limit. |
 | `max_delta_fraction` | `number` | `NULL` | Max delta fraction (0.0–1.0). |
+| `target_freshness` | `string` | `NULL` | Freshness target: a positive interval, `on_commit`, or `manual`. Uses the same validation as `create_stream_table`. |
 
 **Returns** a JSONB array of result objects:
 

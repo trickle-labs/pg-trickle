@@ -554,7 +554,9 @@ pub(crate) struct RelationIdentity {
     pub(crate) relowner: pg_sys::Oid,
 }
 
-fn split_qualified_identifier(raw: &str) -> Result<(Option<&str>, &str), PgTrickleError> {
+pub(crate) fn split_qualified_identifier(
+    raw: &str,
+) -> Result<(Option<&str>, &str), PgTrickleError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(PgTrickleError::InvalidArgument(
@@ -4032,6 +4034,10 @@ pub(super) fn format_export_definition(st: &StreamTableMeta) -> String {
     ddl.push_str(&format!(
         ",\n  refresh_mode => '{}'",
         st.refresh_mode.as_str()
+    ));
+    ddl.push_str(&format!(
+        ",\n  orchestration_mode => '{}'",
+        st.orchestration_mode.replace('\'', "''")
     ));
 
     if let Some(ref cdc) = st.requested_cdc_mode {
