@@ -25,7 +25,8 @@ VALID_ALLOCATIONS = frozenset({
     "phase0_only",
 })
 
-# Keep scheduler-heavy binaries isolated in their own process-local container.
+# Keep scheduler-heavy and concurrency-sensitive binaries isolated in their own
+# process-local container.
 SCHEDULER_ISOLATED = {
     "e2e_dag_autorefresh_tests",
     "e2e_mixed_mode_dag_tests",
@@ -43,6 +44,7 @@ SCHEDULER_ISOLATED = {
     "e2e_polling_baseline_tests",
     "e2e_drain_mode_tests",
     "e2e_long_txn_visibility_tests",
+    "e2e_shadow_primitives_tests",
     "e2e_dvm_failpoint_tests",
 }
 
