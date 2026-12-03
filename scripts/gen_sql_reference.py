@@ -49,6 +49,11 @@ KNOWN_INTERNAL: frozenset[str] = frozenset(
         # DDL event hooks registered by CREATE EVENT TRIGGER, not callable by users.
         "_on_ddl_end",
         "_on_sql_drop",
+        # Phase 0 BGW probes, compiled only with phase0-test-hooks.
+        "_phase0_bgw_start",
+        "_phase0_bgw_release_discovery",
+        "_phase0_bgw_release_pin",
+        "_phase0_bgw_status",
         # ASan probe, compiled only with the non-default E2E test feature.
         "e2e_catch_security_context_error",
         # VP (Validity Period) lifecycle hook, called only from CDC triggers.

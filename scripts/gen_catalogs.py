@@ -37,6 +37,11 @@ SQL_CATALOG_PATH = DOCS_DIR / "SQL_API_CATALOG.md"
 
 # Test hooks enabled only by non-default E2E features are not public API docs.
 _TEST_ONLY_SQL_FUNCTIONS = frozenset({
+    # Qualification-only BGW hooks (phase0-test-hooks).
+    "_phase0_bgw_start",
+    "_phase0_bgw_release_discovery",
+    "_phase0_bgw_release_pin",
+    "_phase0_bgw_status",
     "e2e_catch_security_context_error",
     "retention_candidate_test",
     "retention_capture_multiset_test",

@@ -238,8 +238,10 @@ fn with_transaction_snapshot<T>(body: impl FnOnce() -> T) -> T {
     // active transaction snapshot per SPI command models portal execution:
     // READ COMMITTED obtains a fresh snapshot after each prior command.
     let snapshot = unsafe { pg_sys::GetTransactionSnapshot() };
+    // SAFETY: snapshot is the current transaction's valid snapshot.
     unsafe { pg_sys::PushActiveSnapshot(snapshot) };
     let result = body();
+    // SAFETY: On normal return, pop the active snapshot pushed above.
     unsafe { pg_sys::PopActiveSnapshot() };
     result
 }
@@ -370,6 +372,7 @@ pub extern "C-unwind" fn pg_trickle_phase0_helper_main(_arg: pg_sys::Datum) {
     BackgroundWorker::attach_signal_handlers(SignalWakeFlags::SIGHUP);
     let database = BackgroundWorker::get_extra().to_owned();
     BackgroundWorker::connect_worker_to_spi(Some(&database), None);
+    // SAFETY: PostgreSQL initializes MyProcPid before the worker entrypoint.
     let pid = unsafe { pg_sys::MyProcPid };
     let generation = {
         let mut state = PHASE0_BGW_STATE.exclusive();
@@ -434,9 +437,10 @@ pub extern "C-unwind" fn pg_trickle_phase0_helper_main(_arg: pg_sys::Datum) {
         return;
     }
     with_transaction_snapshot(|| {
-        Spi::run(&format!(
-            "INSERT INTO public.phase0_bgw_pin(pin_frontier) VALUES ('{lsn}'::pg_lsn)"
-        ))
+        Spi::run_with_args(
+            "INSERT INTO public.phase0_bgw_pin(pin_frontier) VALUES ($1::pg_lsn)",
+            &[lsn.as_str().into()],
+        )
         .unwrap_or_else(|error| error!("phase0 helper pin insert failed: {error}"));
     });
     {
@@ -478,6 +482,7 @@ pub extern "C-unwind" fn pg_trickle_phase0_builder_main(_arg: pg_sys::Datum) {
         Spi::run("SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             .unwrap_or_else(|error| error!("phase0 builder session isolation failed: {error}"));
     });
+    // SAFETY: PostgreSQL initializes MyProcPid before the worker entrypoint.
     let pid = unsafe { pg_sys::MyProcPid };
     let generation = {
         let mut state = PHASE0_BGW_STATE.exclusive();
