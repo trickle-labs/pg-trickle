@@ -4033,6 +4033,10 @@ pub(super) fn format_export_definition(st: &StreamTableMeta) -> String {
         ",\n  refresh_mode => '{}'",
         st.refresh_mode.as_str()
     ));
+    ddl.push_str(&format!(
+        ",\n  orchestration_mode => '{}'",
+        st.orchestration_mode.replace('\'', "''")
+    ));
 
     if let Some(ref cdc) = st.requested_cdc_mode {
         ddl.push_str(&format!(",\n  cdc_mode => '{}'", cdc));

@@ -17546,6 +17546,18 @@
       "observed_light_s": 1.859,
       "observed_full_s": null
     },
+    "e2e_pg_dump_tests::test_definition_exporters_preserve_orchestration_mode": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "Definition export and CLI dump orchestration policy",
+      "assertion": "SQL and CLI export replay preserve EXTERNAL and MANAGED orchestration modes.",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_pg_dump_tests::test_export_definition_psql_gexec_verbatim_and_topk": {
       "allocation": "light_only",
       "features": "light-e2e",
