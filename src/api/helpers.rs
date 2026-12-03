@@ -554,7 +554,9 @@ pub(crate) struct RelationIdentity {
     pub(crate) relowner: pg_sys::Oid,
 }
 
-fn split_qualified_identifier(raw: &str) -> Result<(Option<&str>, &str), PgTrickleError> {
+pub(crate) fn split_qualified_identifier(
+    raw: &str,
+) -> Result<(Option<&str>, &str), PgTrickleError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(PgTrickleError::InvalidArgument(

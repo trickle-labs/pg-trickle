@@ -8380,6 +8380,18 @@
       "observed_light_s": 0.871,
       "observed_full_s": null
     },
+    "e2e_diagnostics_tests::test_diagnostics_stream_table_spec_quoted_and_dotted_identifiers": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "SQL API, quoted identifiers, catalog metadata and search_path resolution",
+      "assertion": "Text and OID specifications agree for quoted and dotted identifiers, escaped quotes, search_path resolution and case folding; missing, non-stream and invalid names return NULL.",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_diagnostics_tests::test_diagnostics_validate_query_always_has_mode_row": {
       "allocation": "light_only",
       "features": "light-e2e",
