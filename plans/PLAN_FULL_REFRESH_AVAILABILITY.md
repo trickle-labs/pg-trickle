@@ -2,12 +2,12 @@
 
 | Field | Value |
 |---|---|
-| **Status** | Proposed — Architectural Review |
+| **Status** | Proposed — Revised After Architectural Review |
 | **Priority** | P1 — Availability and large-scale operational safety |
 | **Target repository** | `trickle-labs/pg-trickle` |
 | **Path** | `plans/PLAN_FULL_REFRESH_AVAILABILITY.md` |
 | **Tracking issue** | [#1519](https://github.com/trickle-labs/pg-trickle/issues/1519) |
-| **Related issues / PRs** | [#1486](https://github.com/trickle-labs/pg-trickle/issues/1486), [#1503](https://github.com/trickle-labs/pg-trickle/pull/1503), [#1504](https://github.com/trickle-labs/pg-trickle/pull/1504), [#1511](https://github.com/trickle-labs/pg-trickle/pull/1511), [#1515](https://github.com/trickle-labs/pg-trickle/pull/1515), [#1516](https://github.com/trickle-labs/pg-trickle/pull/1516), [#1520](https://github.com/trickle-labs/pg-trickle/issues/1520), [#1540](https://github.com/trickle-labs/pg-trickle/pull/1540), [#1552](https://github.com/trickle-labs/pg-trickle/issues/1552) |
+| **Related issues / PRs** | [#1486](https://github.com/trickle-labs/pg-trickle/issues/1486), [#1503](https://github.com/trickle-labs/pg-trickle/pull/1503), [#1504](https://github.com/trickle-labs/pg-trickle/pull/1504), [#1511](https://github.com/trickle-labs/pg-trickle/pull/1511), [#1515](https://github.com/trickle-labs/pg-trickle/pull/1515), [#1516](https://github.com/trickle-labs/pg-trickle/pull/1516), [#1520](https://github.com/trickle-labs/pg-trickle/issues/1520), [#1540](https://github.com/trickle-labs/pg-trickle/pull/1540), [#1552](https://github.com/trickle-labs/pg-trickle/issues/1552), [#1554](https://github.com/trickle-labs/pg-trickle/pull/1554) |
 | **Baseline reviewed** | `main` at `9d35c1f2d0ffd42c376a33c0b31292fb875eb349` (`v0.109.0`) |
 | **Last updated** | 2026-12-03 |
 
@@ -17,20 +17,20 @@
 
 PR [#1504](https://github.com/trickle-labs/pg-trickle/pull/1504) (incorporating `#1503` and `#1516`) and PR [#1540](https://github.com/trickle-labs/pg-trickle/pull/1540) (closing `#1520`) resolved the planner-hint mismatch, elective FULL cost-model bias, and database-wide reader/scheduler frontier holdback reported in [#1486](https://github.com/trickle-labs/pg-trickle/issues/1486). They deliberately did **not** change the lock profile of the FULL refresh execution path itself.
 
-Whenever a FULL refresh or reinitialization is still required — whether configured (`FULL`), triggered by `needs_reinit` (DDL, view re-inlining, partition changes, function-body change), triggered by missing/reset frontier, drift repair, or elected by `AUTO` on genuinely large churn — the current executor holds:
+Whenever a FULL refresh is still required — whether configured (`FULL`), triggered by missing/reset frontier, drift repair, or elected by `AUTO` on genuinely large churn — the current executor holds:
 
 1. `SHARE` locks on every source table, partition descendant, and upstream stream-table storage relation for the entire rebuild (`cdc::lock_source_relations`, `cdc::lock_stream_table_sources`), blocking all source `INSERT`/`UPDATE`/`DELETE` writers.
 2. `ACCESS EXCLUSIVE` lock on the target stream table and all its indexes via `TRUNCATE` (`execute_full_refresh_target`, `execute_manual_full_refresh_target`), blocking all target readers.
 
 On the original `#1486` workload (`silver.umsatzstatistik`: 25M rows, 11 GB, 61 columns, `UNION ALL` of two source tables with downstream `gold.umsatz_kunde_monat`), a FULL rebuild runs for **~500–530 seconds (~8.5 minutes)**, stalling source ingestion for ~500 seconds and target readers for ~6–8 minutes.
 
-This document specifies an **availability-preserving FULL refresh protocol** that:
+This document specifies an **availability-preserving FULL refresh protocol** scoped conservatively to solve `#1486` first (same-query FULL on logged local heap sources for scans, projections, and `UNION ALL`, plus deferred downstream stream-table propagation) before expanding to broader query shapes and semantic reinitialization:
 
-- Builds the new materialization and its indexes into an isolated shadow relation **without holding source `SHARE` locks or target `ACCESS EXCLUSIVE` locks during the bulk scan and index build**.
-- Establishes a **mathematically exact snapshot-to-CDC boundary** (`Snap_0 == state(sources) @ F_0`) via a brief (~10–50 ms) source-fenced `pg_export_snapshot()` handoff and a WAL-logged durable CDC retention pin written before releasing source locks.
-- Catches the shadow relation up across bounded, non-blocking iterative differential rounds using a dedicated side-effect-free **`ShadowCatchupExecutor`** fed by the unified `cdc::compute_safe_upper_bound` proof from `#1540`.
-- Stages downstream stream-table deltas (`changes_pgt_<id>`) **outside** the target `ACCESS EXCLUSIVE` window, then executes a **bounded metadata-only atomic cutover** (relation rename swap with **deferred post-commit retirement** so in-flight waiting readers never fail with `could not open relation with OID`).
-- Preserves every existing correctness, durability, and fail-closed guarantee (ADR-004 single-transaction frontier durability, ADR-006 fail-closed admission, `#1540` writer/prepared-transaction visibility fencing, exact multiset equivalence). Unsupported shapes fall back safely and explicitly to the existing locked FULL path.
+- **Phase 0 primitive proof gate**: Experimentally proves all underlying PostgreSQL 18 primitives (`READ COMMITTED` post-lock `pg_export_snapshot()` → `REPEATABLE READ` import, WAL boundary on unlogged buffers, unified retention synchronization, pre-existing `REPEATABLE READ` / `PREPARE` plan behavior, and deferred rename retirement) **before** production implementation begins.
+- **Shadow construction without long source/target locks**: Acquires brief (`NOWAIT` / short-wait bounded by phase deadline) `SHARE` locks in a `READ COMMITTED` fencing helper, exports a strictly post-lock snapshot `Snap_0` before assigning an XID, hands off to a `REPEATABLE READ` builder, and commits a WAL-logged durable retention pin (`pin_frontier = F_0`) under a unified per-source retention lock before releasing `SHARE`.
+- **Monotonic, side-effect-free CDC catch-up**: Catches the shadow relation up across bounded iterative rounds using a dedicated `ShadowCatchupExecutor` with baseline-seeded `WriterFences`, explicitly distinguishing holdback from convergence and forbidding elective FULL fallback, GC, compaction, and live catalog mutation.
+- **Independent downstream publication & bounded cutover**: Stages row images/multiplicities (`shadow ⊖ live`) outside target `ACCESS EXCLUSIVE`, stamps a freshly proved publication LSN (`L_pub`) into `changes_pgt_<id>` inside cutover while holding writer locks and re-verifying downstream topology, verifies a canonical storage-contract fingerprint under target `ACCESS EXCLUSIVE`, and performs a metadata-only rename swap with **deferred post-commit retirement**.
+- **Honest availability vs. freshness & reader-isolation contract**: Preserves `READ COMMITTED` reader availability (while documenting that `live` remains frozen/stale during the rebuild and explicitly stating pre-existing `REPEATABLE READ` snapshot semantics matching PostgreSQL `TRUNCATE`). Keeps `locked` as the default past initial scale qualification and lets operators express a hard availability requirement (`shadow_required`) independent of correctness fallbacks.
 
 ---
 
@@ -61,19 +61,19 @@ All references below were verified against `main` at `9d35c1f2` (`v0.109.0`).
 
 | File & Function | Existing Mechanism | Gaps & Hazards for Multi-Transaction Shadow FULL |
 |---|---|---|
-| `src/cdc/mod.rs`: `FRONTIER_SOURCES` (line 3251), `lock_consumer_sources` (line 3303), `compute_safe_upper_bound` (line 3391), `WriterFences` (line 3340), `strict_frontier` (line 3385) | Unified `#1540` discovery of sources, partition descendants, upstream ST storage, and registered change buffers. Non-blocking probe tracks per-relation active writers (`virtualtransaction`) and 2PC prepared transactions (`pg_prepared_xacts`), excludes read-only snapshots and self-backend, and applies strict `< insert_lsn` cut for unlogged safety. | **Directly reusable** for Phase 1 lock discovery (`lock_consumer_sources`) and Phase 3 catch-up rounds (`compute_safe_upper_bound` with persistent `WriterFences`). Must be carefully verified with unlogged buffers at Phase 1 boundary (see §5.1). |
+| `src/cdc/mod.rs`: `FRONTIER_SOURCES` (line 3251), `lock_consumer_sources` (line 3303), `compute_safe_upper_bound` (line 3391), `WriterFences` (line 3340), `strict_frontier` (line 3385) | Unified `#1540` discovery of sources, partition descendants, upstream ST storage, and registered change buffers. Non-blocking probe tracks per-relation active writers (`virtualtransaction`) and 2PC prepared transactions (`pg_prepared_xacts`), excludes read-only snapshots and self-backend, and applies strict `< insert_lsn` cut for unlogged safety. | **Two subtle incompatibilities that must be handled explicitly**:<br>1. `lock_consumer_sources()` calls `require_frontier_snapshot()` (rejecting any isolation level other than `READ COMMITTED`) and runs SPI catalog discovery *before* acquiring `SHARE` locks. The fencing helper must therefore run in `READ COMMITTED`, re-verify membership after locking, and export its snapshot strictly post-lock.<br>2. `compute_safe_upper_bound()` can return `0` when encountering an unobserved writer (`WriterFences::transition_writer_fences`, line 3374) or a prepared transaction (line 3442). Catch-up must seed `WriterFences` from Phase 1 and gate monotonicity explicitly. |
 | `src/cdc/mod.rs`: `create_change_buffer_table` (line 1159) | Change buffers have `change_id BIGSERIAL` (`CACHE 1`), `lsn PG_LSN`, `action CHAR(1)` (`I`/`D`/`T`/`S`), `source_xid XID`, `source_commit_at TIMESTAMPTZ`, `__pgt_row_id BYTEA`, typed columns. Triggers stamp `pg_current_wal_insert_lsn()`. | `source_xid` is 32-bit `XID` (not `xid8`), nullable on pre-v0.90 migrated buffers, and `NULL` in `changes_pgt_<id>` (`src/refresh/codegen.rs:1345`). Cannot safely be the sole visibility key without migration + wraparound logic. |
-| `src/refresh/codegen.rs`: `cleanup_change_buffers_by_frontier` (line 462), `cleanup_st_change_buffers_by_frontier` (line 621)<br>`src/cdc/mod.rs`: `detach_consumed_partitions` (line 1940) | Deletes / detaches buffer rows `<= MIN(st.frontier->'sources'->oid->>'lsn')` across consumers with non-NULL frontiers. | **CRITICAL GAP #1 (GC destroys catch-up interval)**:<br>• If `st.frontier IS NULL` (initial load or cleared frontier), `cleanup_change_buffers_by_frontier` **ignores `st`** (`AND st.frontier IS NOT NULL`), so sibling consumers will delete rows `> L_0` needed for shadow catch-up!<br>• If `st.frontier` ever advances past `shadow_frontier` (or if a future mode allows concurrent live differential refreshes), GC would delete `(L_0, F_live]`.<br>• Both cleanup functions + `detach_consumed_partitions` **must consult a durable shadow-build retention pin** (`pgt_shadow_builds.pin_frontier`). |
-| `src/cdc/mod.rs`: `compact_change_buffer` (line 1506) | Collapses `I`/`D` pairs within `(prev_lsn, new_lsn]` when a source has a single consumer, immediate PK, and no `TRUNCATE` barrier. | **CRITICAL GAP #2 (Compaction destroys snapshot-splitting history)**: If compaction ever ran on `(L_1, L_3]` while an active shadow build took `Snap_0` at `L_2` (`L_1 < L_2 < L_3`), collapsing `I(k) @ L_1.5 + D(k) @ L_2.5 -> ∅` would erase `D(k)` even though `Snap_0` saw `I(k)`. `compact_change_buffer` and `compact_st_change_buffer` **must refuse compaction** whenever any active shadow build references that source. |
+| `src/refresh/codegen.rs`: `cleanup_change_buffers_by_frontier` (line 462), `cleanup_st_change_buffers_by_frontier` (line 621)<br>`src/cdc/mod.rs`: `detach_consumed_partitions` (line 1940) | Deletes / detaches buffer rows `<= MIN(st.frontier->'sources'->oid->>'lsn')` across consumers with non-NULL frontiers. `cleanup_change_buffers_by_frontier` locks `source_oid`; `cleanup_st_change_buffers_by_frontier` takes no advisory lock. | **CRITICAL GAP #1 (GC destroys catch-up interval & TOCTOU race)**:<br>• If `st.frontier IS NULL`, GC ignores `st`, allowing sibling consumers to delete rows `> L_0`.<br>• Checking a pin table alone is **insufficient**: a GC transaction can compute a stale `min_lsn` before a shadow build commits its pin and execute `DELETE` after `SHARE` is released.<br>• Requires a **unified per-source retention lock** across pin registration, GC, compaction, partition detach, buffer reset, and capture repair, plus frozen source/buffer OIDs on the build record. |
+| `src/cdc/mod.rs`: `compact_change_buffer` (line 1506) | Collapses `I`/`D` pairs within `(prev_lsn, new_lsn]` under advisory lock `0x5047_5400 \| source_oid` (a different key from GC's `source_oid`!). | **CRITICAL GAP #2 (Compaction destroys snapshot-splitting history)**: Collapsing `I(k) @ L_1.5 + D(k) @ L_2.5 -> ∅` across `Snap_0 @ L_2` silently erases `D(k)`. `compact_change_buffer` and `compact_st_change_buffer` must acquire the **shared per-source retention lock** and refuse compaction whenever any active shadow build references that source. |
 
 ### 2.4 Scheduler, Parallel Workers, Strict Graphs & Downstream Propagation
 
 | File & Function | Existing Mechanism | Gaps & Constraints |
 |---|---|---|
 | `src/scheduler/dispatch.rs`: `spawn_refresh_worker` (line 45), `pg_trickle_refresh_worker_main` (line 107) | Dynamic BGW runs multiple sequential `BackgroundWorker::transaction(...)` blocks and installs PostgreSQL's native `die()` on `SIGTERM` so long SPI statements abort cleanly. | **Highly reusable**: a dynamic BGW is the natural execution host for multi-transaction shadow FULL, and a lightweight helper BGW (or coordinator-to-worker latch) enables the brief 2-backend `pg_export_snapshot()` handoff without blocking other databases or the coordinator loop. |
-| `src/scheduler/mod.rs`: `execute_worker_singleton`, `execute_worker_atomic_group`, `execute_worker_fused_chain`, `check_skip_needed`, `recover_from_crash` (line 944) | `check_skip_needed` uses `FOR UPDATE SKIP LOCKED` on `pgt_stream_tables`. `recover_from_crash` only flips `pgt_refresh_history.status = 'RUNNING'` to `'FAILED'`. | 1. While a multi-transaction shadow build runs across transactions, `FOR UPDATE` is **not** held continuously between phases — `pgt_stream_tables.in_shadow_build` (plus an active `pgt_shadow_builds` row and/or worker PID check) must prevent competing refreshes from mutating the live table.<br>2. `recover_from_crash()` does **not** currently clean up abandoned shadow builds, retired tables, or stale retention pins! |
-| `src/refresh/delta_stage.rs`: `DeltaStage::prepare` (line 46), `stage_bounded_source` (line 266) | Stages `(prev, new]` CDC into `pg_temp.__pgt_cdc_<pgt>_<oid>` and reconstructs `source @ new_lsn` via lock-free inverse temp view (when no post-bound CDC exists) or temp table (when post-bound CDC exists). | Reusable for **catch-up rounds** (Phase 3), subject to the `#1552` watch item: when post-bound CDC exists on a 25M-row source, materializing the full inverse temp table in `stage_bounded_source` is expensive for join/aggregate queries (note: for scan-only/projection/`UNION ALL` queries like `silver.umsatzstatistik`, `Scan` delta does not even read `__pgt_bound_*`, so `DeltaStage` should skip `stage_bounded_source` when the DVM delta SQL does not reference `__pgt_bound_<pgt>_<oid>`!). |
-| `src/refresh/mod.rs`: `finalize_success` (line 1007)<br>`src/lib.rs`: `_bump_contract_generation` (line 301), `pgt_stream_tables_output_delta_contract_guard` (line 1104) | `finalize_success` commits frontier, history, cost summary (`#1516`), `output_delta::finalize`, and outbox rows in one transaction. Changing `pgt_relid` fires `_bump_contract_generation()` (which invalidates `#1516` cost history and `pgt_centroid_states`!) and fires `pgt_stream_tables_output_delta_contract_guard` (which raises `55006` if any Delta V1 consumer is active!). | **CRITICAL GAP #3 (`pgt_relid` trigger side effects)**:<br>• Active Delta V1 consumers (`pgt_output_delta_consumers`) are explicitly blocked from `pgt_relid` swaps (fail closed in v1).<br>• `_bump_contract_generation` bumps `contract_generation` whenever `OLD.pgt_relid IS DISTINCT FROM NEW.pgt_relid`, which would discard `#1516` cost-model evidence after every shadow FULL unless storage-only swaps preserve or explicitly carry over cost contract identity (see §9, Q2). |
+| `src/scheduler/mod.rs`: `execute_worker_singleton`, `execute_worker_atomic_group`, `execute_worker_fused_chain`, `check_skip_needed`, `recover_from_crash` (line 944) | `check_skip_needed` uses `FOR UPDATE SKIP LOCKED` on `pgt_stream_tables`. `recover_from_crash` only flips `pgt_refresh_history.status = 'RUNNING'` to `'FAILED'`. | 1. While a multi-transaction shadow build runs across transactions, `FOR UPDATE` is **not** held continuously between phases — `pgt_stream_tables.in_shadow_build` plus an active `pgt_shadow_builds` row and worker-lifetime session advisory lock must prevent competing refreshes from mutating the live table.<br>2. `recover_from_crash()` does **not** currently clean up abandoned shadow builds, retired tables, or stale retention pins! |
+| `src/refresh/delta_stage.rs`: `DeltaStage::prepare` (line 46), `stage_bounded_source` (line 266) | Stages `(prev, new]` CDC into `pg_temp.__pgt_cdc_<pgt>_<oid>` and reconstructs `source @ new_lsn` via lock-free inverse temp view (when no post-bound CDC exists) or temp table (when post-bound CDC exists). | Reusable for **catch-up rounds** (Phase 3), subject to `#1552` (a prerequisite): when post-bound CDC exists on a 25M-row source, materializing the full inverse temp table in `stage_bounded_source` is expensive. `DeltaStage` must skip `stage_bounded_source` when the DVM delta SQL does not reference `__pgt_bound_<pgt>_<oid>`. |
+| `src/refresh/mod.rs`: `finalize_success` (line 1007)<br>`src/lib.rs`: `_bump_contract_generation` (line 301), `pgt_stream_tables_output_delta_contract_guard` (line 1104) | `finalize_success` commits frontier, history, cost summary (`#1516`), `output_delta::finalize`, and outbox rows in one transaction. Changing `pgt_relid` fires `_bump_contract_generation()` (which invalidates `#1516` cost history and `pgt_centroid_states`!) and fires `pgt_stream_tables_output_delta_contract_guard` (which raises `55006` if any Delta V1 consumer is active!). | **CRITICAL GAP #3 (`pgt_relid` trigger side effects)**:<br>• Active Delta V1 consumers (`pgt_output_delta_consumers`) are explicitly blocked from `pgt_relid` swaps (fail closed in v1).<br>• `_bump_contract_generation` legitimately bumps `contract_generation` whenever `pgt_relid` changes, so shadow FULL must explicitly carry forward compatible `#1516` cost evidence rather than suppressing the trigger (see §9, Q2). |
 | `src/refresh/codegen.rs`: `capture_diff_to_table` (line 1330), `capture_full_refresh_diff_to_st_buffer` (line 1421) | Computes exact multiset diff (`row_number() OVER (PARTITION BY __pgt_row_id ORDER BY tableoid, ctid)`) between `__pgt_pre_<pgt_id>` and post-refresh storage, inserting `D`/`I` rows into `changes_pgt_<pgt_id>`. | Currently requires copying the entire 25M-row pre-state into `pg_temp.__pgt_pre_<pgt_id>` **inside** the locked transaction. With a shadow table, `live` **is** the pre-state and `shadow` **is** the post-state — no 25M-row pre-copy needed, and the diff can be computed **before** acquiring `ACCESS EXCLUSIVE` on `live`! |
 | `src/hooks.rs`: `handle_alter_table` (line 1436), `handle_st_storage_dropped` (line 2655) | Tracks DDL on upstream sources (`needs_reinit` / `SUSPENDED` / `bump_contract_generation`) and drops of ST storage tables. | `handle_alter_table` currently ignores `ALTER TABLE` on a stream table's *own* storage (e.g., user adding an index, constraint, ACL, RLS, or trigger while a shadow build is in progress). Cutover **must** re-validate live storage metadata under `ACCESS EXCLUSIVE` before swapping, and DDL hooks must ignore drops of `__pgt_retired_*` / `__pgt_shadow_*` private relations. |
 
@@ -94,118 +94,149 @@ We evaluate three protocols that actually respect this theorem:
 
 | Protocol | Mechanism | Source Writer Blocking | Correctness Proof & Requirements | Verdict |
 |---|---|---|---|---|
-| **S1: Brief Source-Fenced Exported Snapshot** | Helper session (`REPEATABLE READ`) acquires brief `SHARE` locks on `FRONTIER_SOURCES` (bounded `lock_timeout`), freezes `Snap_0`, reads $L_0$, calls `pg_export_snapshot()`. Builder session (`REPEATABLE READ`) calls `SET TRANSACTION SNAPSHOT`. Helper writes WAL-logged `pgt_shadow_builds` retention pin (advancing WAL strictly $> L_0$) and commits, releasing `SHARE` locks (~10–50 ms). | **Brief (~10–50 ms)** at Phase 1 start only; **0 ms** during 8-minute bulk load and index build. | **Exact partition**: every write before release is in $\text{Snap}_0$ with $\text{lsn} \le L_0$; every write after release is outside $\text{Snap}_0$ with $\text{lsn} > L_0$ (even for unlogged tables/buffers, because the WAL-logged catalog pin commit strictly advances `pg_current_wal_insert_lsn()` before releasing `SHARE`). Zero change to `changes_<oid>` schema. Handles 2PC prepared txns automatically (`RowExclusiveLock` blocks `SHARE`). | **Selected for v1.** |
-| **S2: Lock-Free `pg_snapshot` + `source_xid` Filtering** | Builder starts `REPEATABLE READ` (0 source locks), captures `snap = pg_current_snapshot()`, queries `changes_<oid>` during Round 1 with `NOT pg_visible_in_snapshot(source_xid, snap)` from a proven floor $L_{\text{floor}}$. | **0 ms** even at Phase 1 start. | **Blocked today**: `changes_<oid>.source_xid` is 32-bit `XID` (wraparound-unsafe against `xid8` `pg_snapshot`), nullable on pre-v0.90 upgraded buffers, and `NULL` on `changes_pgt_<id>`. Also requires proving no `xip[]` row was already GC'd below $L_{\text{floor}}$, scanning potentially large pre-snapshot `changes_<oid>` ranges without an index on `source_xid`, and handling `TRUNCATE` barriers during `xip[]`. | **Rejected for v1.** Revisit only if a future major version migrates buffers to non-null `xid8` with proven floor retention and S1's ~20 ms fence proves unacceptable. |
-| **S3: Lock-Free Inverse Reconstruction (`DeltaStage::stage_bounded_source`)** | Pick safe $L_0$ via `compute_safe_upper_bound`; run bulk query against inverse views `live_source ⊖ changes(lsn > L_0)`. | **0 ms** at Phase 1 start. | Inverse view must anti-join / window-partition all 25M rows against every post-$L_0$ change, causing catastrophic memory/temp spill (cf. `#1552`: 14 ms → 288 s on 25.7M rows). Any post-$L_0$ `TRUNCATE` aborts the entire 8-minute build. | **Rejected** for bulk Phase 2 build (remains used only for bounded Phase 3 differential catch-up when needed). |
+| **S1: Brief `READ COMMITTED` Source-Fenced Exported Snapshot** | Helper session runs in **`READ COMMITTED`** (compatible with `lock_consumer_sources`), acquires the unified per-source retention locks and brief `NOWAIT`/short-wait `SHARE` locks on the frozen source & buffer set (re-checking membership so no partition attached between discovery and lock), then executes `SELECT pg_export_snapshot(), pg_current_wal_insert_lsn()::text` strictly **after** all `SHARE` locks are granted (and before assigning any XID). Builder session (`REPEATABLE READ`) calls `SET TRANSACTION SNAPSHOT`, marks `Imported`, and **waits** for `PinCommitted`. Helper then writes the WAL-logged `pgt_shadow_builds` retention pin (`pin_frontier = F_0`) and commits (advancing WAL strictly $> L_0$ before releasing `SHARE`), then signals `PinCommitted`. | **Brief (~10–50 ms)** at Phase 1 start only (`NOWAIT`/short wait bounded by phase deadline); **0 ms** during 8-minute bulk load and index build. | **Exact partition** (subject to Phase 0 primitive proof): because `pg_export_snapshot()` runs in `READ COMMITTED` strictly *after* all `SHARE` locks are held, no premature snapshot is possible; every write visible in `Snap_0` has $\text{lsn} \le L_0$, and every write after Helper commits has $\text{lsn} > L_0$ (even for unlogged buffers, because the WAL-logged pin commit advances WAL strictly past $L_0$ while `SHARE` is held). Handles 2PC prepared txns automatically (`RowExclusiveLock` blocks `SHARE`). | **Selected for v1** (gated on Phase 0 proof). |
+| **S2: Lock-Free `pg_snapshot` + `source_xid` Filtering** | Builder starts `REPEATABLE READ` (0 source locks), captures `snap = pg_current_snapshot()`, queries `changes_<oid>` during Round 1 with `NOT pg_visible_in_snapshot(source_xid, snap)` from a proven floor $L_{\text{floor}}$. | **0 ms** even at Phase 1 start. | **Blocked today**: `changes_<oid>.source_xid` is 32-bit `XID` (wraparound-unsafe against `xid8` `pg_snapshot`), nullable on pre-v0.90 upgraded buffers, and `NULL` on `changes_pgt_<id>`. Also requires proving no `xip[]` row was already GC'd below $L_{\text{floor}}$, scanning potentially large pre-snapshot `changes_<oid>` ranges without an index on `source_xid`, and handling `TRUNCATE` barriers during `xip[]`. | **Rejected for v1.** Revisit only if a future major version migrates buffers to non-null `xid8` with proven floor retention and S1's brief fence proves unacceptable. |
+| **S3: Lock-Free Inverse Reconstruction (`DeltaStage::stage_bounded_source`)** | Pick safe $L_0$ via `compute_safe_upper_bound`; run bulk query against inverse views `live_source ⊖ changes(lsn > L_0)`. | **0 ms** at Phase 1 start. | Inverse view must anti-join / window-partition all 25M rows against every post-$L_0$ change, causing catastrophic memory/temp spill (cf. `#1552`: 14 ms → 288 s on 25.7M rows). Any post-$L_0$ `TRUNCATE` aborts the entire 8-minute build. | **Rejected** for bulk Phase 2 build (remains used only for bounded Phase 3 differential catch-up when a DVM query actually reads `__pgt_bound_*`). |
 
 ### 3.2 Catch-Up Protocols
 
 | Protocol | Mechanism | Why Sufficient or Insufficient | Verdict |
 |---|---|---|---|
 | **C1: Direct Reuse of `execute_differential_refresh_with_tuning`** | Call existing `src/refresh/merge/mod.rs:1078` pointed at the stream table. | **Insufficient and unsafe**: (1) hardcodes `st.pgt_name`, `st.pgt_relid`, prepared statement `__pgt_merge_{pgt_id}`, and merge template cache; (2) can electively fall back to `execute_full_refresh(st)`, which would `TRUNCATE` the **live** table; (3) invokes `cleanup_change_buffers_by_frontier`, `compact_change_buffer`, `output_delta`, `centroid_stage`, `update_append_only`, and downstream capture against live catalog state; (4) fails on `FullOnly` queries (ADR-006). | **Rejected** as direct call; only pure DVM SQL generation & `DeltaStage` primitives are reusable. |
-| **C2: Dedicated `ShadowCatchupExecutor` (Bounded Iterative Rounds)** | Extract a side-effect-free differential apply routine parameterized by `(target_schema, target_name, target_relid, prev_frontier, new_frontier)` that: (a) uses `compute_safe_upper_bound` with persistent `WriterFences` across rounds; (b) stages `(F_{k-1}, F_k]` via `DeltaStage` (skipping `stage_bounded_source` when the DVM SQL does not reference `__pgt_bound_*`!); (c) applies explicit DML (`DELETE`/`UPDATE`/`INSERT`) to `__pgt_shadow_*`; (d) **forbids** elective FULL fallback, GC, compaction, downstream capture, and live catalog mutation; (e) advances `pgt_shadow_builds.shadow_frontier` and `pin_frontier` after each committed round until remaining delta $\le$ threshold. | Preserves exact Z-set/multiset semantics across arbitrary concurrent `INSERT`/`UPDATE`/`DELETE` and 2PC txns without locking sources or live target. Strictly requires the defining query to pass ADR-006 `IncrementalAdmission::Admitted`. | **Selected for v1.** |
-| **C3: Zero-Change Static Cutover (for `FullOnly` queries)** | Build shadow at `Snap_0` (via S1), then at cutover acquire brief `SHARE` on sources and verify `NOT EXISTS (changes WHERE lsn > L_0)`; if unchanged, swap; else abort and fall back to ordinary locked FULL. | Works **only** when sources receive zero writes for the entire 8-minute build (fails continuously under ERP ingestion like `#1486`). | **Deferred** (out of v1 scope; `FullOnly` queries remain ineligible in v1 and fall back cleanly to ordinary FULL). |
+| **C2: Dedicated `ShadowCatchupExecutor` (Baseline-Seeded, Monotonic Iterative Rounds)** | Extract a side-effect-free differential apply routine parameterized by `(target_schema, target_name, target_relid, prev_frontier, new_frontier)` that: (a) seeds `WriterFences` from Phase 1's proven writer-free fence (`previous_candidate = F_0`, empty writer map per fenced relation OID); (b) calls `compute_safe_upper_bound` and explicitly returns `CatchupResult::HeldBack` whenever `proposed_bound <= shadow_frontier` (distinguishing holdback from convergence and never rewinding `pin_frontier`); (c) stages `(F_{k-1}, F_k]` via `DeltaStage` (requiring `#1552` fix so `stage_bounded_source` is skipped when DVM SQL does not read `__pgt_bound_*`); (d) applies explicit DML to `__pgt_shadow_*`; (e) **forbids** elective FULL fallback, GC, compaction, downstream capture, and live catalog mutation; (f) advances `shadow_frontier` and `pin_frontier` monotonically via CAS after each committed round. | Preserves exact Z-set/multiset semantics across arbitrary concurrent `INSERT`/`UPDATE`/`DELETE` and 2PC txns without locking sources or live target. Strictly requires the defining query to pass ADR-006 `IncrementalAdmission::Admitted` (and in initial Phase 2 scope, scan/projection/`UNION ALL`). | **Selected for v1.** |
+| **C3: Zero-Change Static Cutover (for `FullOnly` queries)** | Build shadow at `Snap_0` (via S1), then at cutover acquire brief `SHARE` on sources and verify `NOT EXISTS (changes WHERE lsn > L_0)`; if unchanged, swap; else abort and fall back to ordinary locked FULL. | Works **only** when sources receive zero writes for the entire 8-minute build (fails continuously under ERP ingestion like `#1486`). | **Deferred** (out of v1 scope; `FullOnly` queries remain ineligible in v1). |
 
 ### 3.3 Cutover / Publication Protocols
 
-| Protocol | Mechanism | Target Reader Blocking | Target Identity & Dependencies | Safety & PostgreSQL 18 Risks | Verdict |
+| Protocol | Mechanism | Target Reader Blocking & MVCC Semantics | Target Identity & Dependencies | Safety & PostgreSQL 18 Risks | Verdict |
 |---|---|---|---|---|---|
-| **P1: Relation Rename Swap with Deferred Retirement** | Inside bounded `ACCESS EXCLUSIVE` (`lock_timeout`): re-check eligibility, rename `live` indexes → `__pgt_retired_*`, rename `live` → `__pgt_retired_<pgt_id>_<gen>`, rename `shadow` → `<live_name>`, rename `shadow` indexes → `<live_name>_*`, update `pgt_stream_tables` + downstream `pgt_dependencies.source_relid` + commit `changes_pgt_<id>` diff + history. **Do NOT `DROP` retired table in cutover txn.** Drop `__pgt_retired_*` in a post-commit Phase 6 transaction once safe. | **~5–20 ms** metadata-only `ACCESS EXCLUSIVE`. Waiting readers that already resolved `old_oid` wake up after commit and read `__pgt_retired_*` cleanly (consistent MVCC pre-cutover snapshot, **zero OID errors**!). | Changes `pg_class.oid` (`pgt_relid`). **Cannot** preserve external views, matviews, FKs, composite types, rules, logical publications, or long-lived session `PREPARE`d plans bound to `old_oid` once `__pgt_retired_*` is dropped. | 100% pure SQL/SPI DDL; **zero `unsafe` C catalog surgery**; WAL-logged and crash-safe; handles arbitrary physical `attnum` layouts (even repairing legacy auxiliary column order); avoids `DropRelationsAllBuffers` inside `ACCESS EXCLUSIVE`. | **Selected for v1** (with strict eligibility gate blocking OID-bound external dependents). |
+| **P1: Relation Rename Swap with Deferred Retirement** | Inside bounded `NOWAIT`/short-wait `ACCESS EXCLUSIVE` (capped by absolute phase deadline): re-verify canonical storage-contract fingerprint & topology, rename `live` indexes → `__pgt_retired_*`, rename `live` → `__pgt_retired_<pgt_id>_<gen>`, rename `shadow` → `<live_name>`, rename `shadow` indexes → `<live_name>_*`, update `pgt_stream_tables` + downstream `pgt_dependencies.source_relid` + commit freshly-LSN-stamped `changes_pgt_<id>` diff + history. **Do NOT `DROP` retired table in cutover txn.** Drop `__pgt_retired_*` in a post-commit Phase 6 transaction once no active `AccessShareLock` holds it. | Metadata-only DDL + WAL/sync-rep commit latency. `READ COMMITTED` queries see complete old or complete new table with zero OID errors; queued readers wake on `old_oid` (`__pgt_retired_*`). **Caveat (explicitly documented in §4.2)**: pre-existing `REPEATABLE READ` transactions that have not yet touched `st` resolve `new_relid` via catalog visibility but scan tuples with their older snapshot, potentially seeing 0 rows (same PG MVCC caveat as `TRUNCATE`). | Changes `pg_class.oid` (`pgt_relid`). **Cannot** preserve external views, matviews, FKs, composite types, rules, logical publications, or long-lived session `PREPARE`d plans bound to `old_oid` once `__pgt_retired_*` is dropped. | 100% pure SQL/SPI DDL; **zero `unsafe` C catalog surgery**; WAL-logged and crash-safe; avoids `DropRelationsAllBuffers` inside `ACCESS EXCLUSIVE`. Reader & cached-plan edge cases are mandatory **Phase 0** gates. | **Selected for v1** (gated on Phase 0 reader/plan proofs; `locked` remains default pending rollout decision). |
 | **P2: Relation Rename Swap with Immediate `DROP RESTRICT`** (current `atomic_swap_shadow_table`) | Same as P1, except runs `DROP TABLE __pgt_old RESTRICT` inside the `ACCESS EXCLUSIVE` cutover transaction. | Adds `DropRelationsAllBuffers` latency (11 GB buffer scan) inside `ACCESS EXCLUSIVE` AND causes concurrent readers waiting on `AccessShareLock(old_oid)` to fail with `ERROR: could not open relation with OID ...`. | Same OID change constraints as P1. | Strictly worse reader availability than P1 for zero correctness benefit. | **Rejected** in favor of P1. |
-| **P3: OID-Preserving Physical Storage Swap (`finish_heap_swap` / `swap_relation_files`, `pg_repack`-style)** | Swap `relfilenode`, `reltoastrelid`, `relfrozenxid`, `relminmxid`, and index `relfilenode`s while keeping `pg_class.oid` (`pgt_relid`) unchanged. | ~5–20 ms **only if** index filenodes are swapped without reindexing. (PG18's exported `finish_heap_swap()` calls `reindex_relation()` inside `ACCESS EXCLUSIVE` — unacceptable for 25M rows!) | Preserves `pg_class.oid`, views, FKs, `pg_depend`, `pgt_relid`, cached plans, and `contract_generation`. Still incompatible with logical publications (bypasses logical WAL) and partitioned tables (`relkind = 'p'`). | **High kernel risk**: `swap_relation_files()` is `static` in PG18 `cluster.c`; reimplementing it in `unsafe` Rust/C requires exact physical `TupleDesc` parity including `attisdropped` slots (which `CREATE TABLE` cannot produce if columns were ever dropped or reordered), manual TOAST + index `relfilenode` + `pg_depend` + `relcache` invalidation, and breaks across PG major versions (PG19) and `ann_maintenance` filenode tracking. | **Rejected for v1.** Tracked as an optional Phase-2 research experiment (§9, Q5) only if OID-bound view/FK support is demanded. |
+| **P3: OID-Preserving Physical Storage Swap (`finish_heap_swap` / `swap_relation_files`, `pg_repack`-style)** | Swap `relfilenode`, `reltoastrelid`, `relfrozenxid`, `relminmxid`, and index `relfilenode`s while keeping `pg_class.oid` (`pgt_relid`) unchanged. | Brief `ACCESS EXCLUSIVE` **only if** index filenodes are swapped without reindexing. (PG18's exported `finish_heap_swap()` calls `reindex_relation()` inside `ACCESS EXCLUSIVE` — unacceptable for 25M rows!) | Preserves `pg_class.oid`, views, FKs, `pg_depend`, `pgt_relid`, cached plans, and `contract_generation`. Still incompatible with logical publications (bypasses logical WAL) and partitioned tables (`relkind = 'p'`). | **High kernel risk**: `swap_relation_files()` is `static` in PG18 `cluster.c`; reimplementing it in `unsafe` Rust/C requires exact physical `TupleDesc` parity including `attisdropped` slots, manual TOAST + index `relfilenode` + `pg_depend` + `relcache` invalidation, and breaks across PG major versions (PG19) and `ann_maintenance` filenode tracking. | **Rejected for v1.** Tracked as post-v1 research (§9, Q5) only if OID-bound view/FK support is demanded. |
 | **P4: View / Single-Partition Indirection** | Expose stream table as a SQL `VIEW` or 1-partition parent over alternating backing tables `_a`/`_b`. | ~5 ms view replace or partition attach/detach. | Breaks `CREATE INDEX ON st`, user triggers, `relkind = 'r'` assumptions across pg_trickle and client tools, and requires migrating existing stream tables. | Incompatible with existing pg_trickle storage contract. | **Rejected.** |
 | **P5: In-Place Differential Apply (`Shadow - Live` into Live)** | Apply full diff via `DELETE`/`INSERT` on existing live table. | No `ACCESS EXCLUSIVE`, only `ROW EXCLUSIVE`. | Preserves OID. | Causes 2× heap/index bloat, massive WAL amplification, and multi-minute autovacuum storms on 25M rows (the exact failure mode reported in `#1486` point 4); does not reclaim bloat on FULL rebuild. | **Rejected** for FULL rebuild (ordinary `DIFFERENTIAL` already serves small/medium deltas). |
 
 ---
 
-## 4. Formal Correctness Invariants
+## 4. Correctness Model: Established Properties, Assumptions, Proof Obligations & Target Invariants
 
-Every implementation PR and qualification test must enforce these seven non-negotiable invariants:
+To distinguish what is already proven from what must be experimentally validated before production implementation, this section separates established foundations, explicit assumptions, unresolved Phase 0 proof obligations, and the target protocol invariants.
 
-### Invariant I-1: Exact Snapshot-to-Frontier Partition (`Snap_0 ≡ F_0`)
+### 4.1 Established Properties (Existing PostgreSQL & `pg_trickle` Guarantees)
+- **Single-transaction frontier durability (ADR-004)**: Updating `pgt_stream_tables.frontier` inside the same transaction as target publication guarantees crash-atomic commit or rollback via PostgreSQL WAL.
+- **Fail-closed DVM semantic admission (ADR-006)**: Queries passing `IncrementalAdmission::Admitted` have proven Z-set/multiset differential rules over flat typed V3 `__pgt_row_id` buffers.
+- **Per-consumer source-writer visibility fencing (`#1540`)**: `cdc::compute_safe_upper_bound` covers sources, partition descendants, upstream ST storage, registered durable change buffers, active writers (`virtualtransaction`), and 2PC `pg_prepared_xacts`, while excluding read-only snapshots and self-backend.
+- **Statement-level / row-level trigger capture atomicity (ADR-001)**: Trigger-based CDC writes into `changes_<oid>` in the source transaction and stamps `pg_current_wal_insert_lsn()` with `change_id BIGSERIAL` (`CACHE 1`).
+
+### 4.2 Explicit Assumptions & Reader-Isolation Contract
+- **Supported reader isolation (`READ COMMITTED`)**: Under PostgreSQL's default `READ COMMITTED` isolation, concurrent readers see either the complete pre-cutover relation or the complete post-cutover relation with zero OID errors; queued readers that resolved `old_oid` before cutover read `__pgt_retired_*` cleanly after commit.
+- **Pre-existing `REPEATABLE READ` / `SERIALIZABLE` reader caveat (not MVCC-snapshot-safe for untouched targets)**: Because PostgreSQL resolves relation names via catalog visibility (`SnapshotCatalog`) while scanning heap tuples under the transaction snapshot, a `REPEATABLE READ` transaction that froze its snapshot *before* Phase 2a committed and *first resolves* the stream table *after* Phase 4 cutover will resolve `shadow_relid` and see **zero rows** (because `shadow`'s tuples were inserted by a later XID). PostgreSQL's own `TRUNCATE` (the existing locked FULL path) has this exact same caveat; Protocol P1 therefore does **not** claim universal MVCC-safe publication for pre-existing untouched `REPEATABLE READ` snapshots.
+- **Availability vs. Freshness**: During the shadow rebuild (e.g., ~8 minutes on 25M rows), the live stream table remains **readable** (available) but is **frozen at $F_{\text{old}}$** (stale relative to a 30 s refresh schedule) until cutover publishes $F_{\text{cut}}$ and closes the lag.
+- **v1 scope boundary**: Initial rollout (Phases 2–4) covers **same-query FULL refresh** on **logged local heap sources** (`relpersistence = 'p'`, `cdc_mode = 'TRIGGER'`) with **logged change buffers**; semantic `needs_reinit`, unlogged sources/buffers, WAL mode, partitioned targets, and OID-bound dependents remain excluded until explicitly qualified in Phase 5.
+
+### 4.3 Unresolved Proof Obligations (Mandatory Phase 0 Gates)
+Production implementation **must not** merge until the following PostgreSQL 18 behaviors are experimentally verified by standalone executable tests:
+
+1. **PO-1 (Post-lock `READ COMMITTED` `pg_export_snapshot()` → `REPEATABLE READ` import)**: Verify on PG 18.7 that a `READ COMMITTED` Helper BGW that acquires `SHARE` locks on all frozen source/buffer OIDs, re-verifies no partition descendant was attached during locking, and then calls `pg_export_snapshot()` + `pg_current_wal_insert_lsn()` strictly post-lock (prior to assigning an XID) produces a snapshot `Snap_0` that includes every writer committed before `SHARE` acquisition and excludes every writer after `SHARE` release, and that a Builder BGW can import it via `SET TRANSACTION SNAPSHOT`.
+2. **PO-2 (WAL boundary advancement under `SHARE`)**: Verify that committing the WAL-logged `pgt_shadow_builds` pin row while `SHARE` locks are held strictly advances `pg_current_wal_insert_lsn()` past $L_0$ before any post-fence writer can fire a CDC trigger (including when a buffer is `UNLOGGED`, to prove safety if unlogged buffers are ever admitted later).
+3. **PO-3 (Unified retention lock serialization)**: Verify that acquiring the shared per-source retention advisory lock across pin registration, GC (`cleanup_change_buffers_by_frontier`, `cleanup_st_change_buffers_by_frontier`), partition detach, compaction (`compact_change_buffer`), buffer reset, and capture repair completely eliminates the TOCTOU race where an in-flight destructive pass uses an obsolete `min_lsn`.
+4. **PO-4 (Reader, cached-plan & retirement semantics — formerly Q3)**: Empirically verify and document exact PostgreSQL 18 behavior for: (a) untouched pre-existing `REPEATABLE READ` snapshots accessing the target post-cutover, (b) readers queued behind cutover's `ACCESS EXCLUSIVE`, (c) generic and custom `PREPARE`d statements before cutover, between Phase 4 and Phase 6, and after Phase 6 `DROP`, (d) PL/pgSQL cached plans and open cursors, (e) concurrent multi-table joins referencing the stream table, and (f) Phase 6 `DROP TABLE __pgt_retired_*` racing with relation resolution.
+
+### 4.4 Target Protocol Invariants (I-1 through I-7)
+
+#### Invariant I-1: Exact Post-Lock Snapshot-to-Frontier Partition (`Snap_0 ≡ F_0`)
 At Phase 1 (`SNAPSHOT_FENCING`):
-1. The Helper session acquires `SHARE` locks on the complete `FRONTIER_SOURCES` relation set for `pgt_id` (sources, partition descendants, upstream ST storage, and registered durable change buffers) in `cdc::lock_consumer_sources` order (sources before buffers, ascending OID).
-2. While those `SHARE` locks are held, no regular backend or 2PC prepared transaction holds a conflicting write lock (`RowExclusiveLock` or higher) on any source or buffer.
-3. The Helper session freezes `REPEATABLE READ` snapshot `Snap_0`, computes $L_0 = \max(\text{pg\_current\_wal\_insert\_lsn}(), \max_i \text{MAX}(\text{lsn}_i))$ per source (establishing $F_0$), and exports `Snap_0` via `pg_export_snapshot()`.
-4. The Builder session imports `Snap_0` via `SET TRANSACTION SNAPSHOT`.
-5. **Before releasing `SHARE` locks**, the Helper session inserts the durable `pgtrickle.pgt_shadow_builds` row (recording `baseline_frontier = F_0`, `pin_frontier = F_0`, `state = 'BUILDING'`) into the **WAL-logged** catalog table and commits.
-6. Because the Helper's catalog commit emits WAL records while `SHARE` locks are still held, `pg_current_wal_insert_lsn()` strictly advances beyond $L_0$ before any subsequent writer can acquire `RowExclusiveLock`.
-   - **Consequence**: Every write visible in `Snap_0` has $\text{lsn} \le L_0$ (never replayed); every write invisible in `Snap_0` executes after Helper commits and has $\text{lsn} > L_0$ (guaranteed replayed), **even if a source buffer is `UNLOGGED`**.
+1. The Helper runs in **`READ COMMITTED`** (satisfying `require_frontier_snapshot()`).
+2. Helper acquires the unified per-source retention locks and brief `NOWAIT`/short-wait `SHARE` locks on the build's frozen source + partition-descendant + change-buffer OID set (sources before buffers, ascending OID), then re-queries `pg_inherits` under those locks to confirm no partition was attached mid-lock (restarting the fence attempt if membership changed).
+3. **Only after all `SHARE` locks are granted** (and with no XID assigned yet), Helper executes `SELECT pg_export_snapshot(), pg_current_wal_insert_lsn()::text` plus per-buffer `MAX(lsn)` to establish $F_0 = \max(L_0, \max \text{buffer lsn})$, verifying $F_0 \ge F_{\text{old}}$.
+4. Helper publishes `snap_id` to `ShadowHandoffSlot` (`Exported`) and wakes Builder. Builder starts `REPEATABLE READ` Txn 2, runs `SET TRANSACTION SNAPSHOT '<snap_id>'`, sets slot state to `Imported`, wakes Helper, and **blocks until `PinCommitted`**.
+5. Helper updates `pgtrickle.pgt_shadow_builds` (`state = 'BUILDING'`, `baseline_frontier = F_0`, `shadow_frontier = F_0`, `pin_frontier = F_0`) — **WAL-logged** — and **commits**, strictly advancing WAL past $L_0$ before releasing `SHARE` and retention locks. Only *after* `COMMIT` succeeds does Helper transition the shmem slot to `PinCommitted` and wake Builder. If Helper fails before commit, it sets `Aborted` and Builder aborts Txn 2 without touching data.
 
-### Invariant I-2: Exact Multiset Equality Under Concurrent DML & 2PC
-Let $Q$ be the stream table's defining query (with bag/multiset semantics) and $D(F)$ be the committed database state of all sources at proven frontier $F$:
-- After Phase 2 (Bulk Build under `Snap_0`), $\text{Shadow} \equiv_{\text{bag}} Q(D(F_0))$ with exact V3 `__pgt_row_id` and required auxiliary columns (`__pgt_count`, `__pgt_sum_*`, etc.).
-- Each Phase 3 catch-up round $k$ advances `Shadow` from $F_{k-1}$ to $F_k$, where $F_k$ is computed by `cdc::compute_safe_upper_bound` (covering active writers, partition descendants, buffers, and `pg_prepared_xacts`) with $F_k \ge F_{k-1}$. By DVM soundness (ADR-002, ADR-006), $\text{Shadow} \equiv_{\text{bag}} Q(D(F_k))$.
-- **TRUNCATE barrier rule**: If any `action = 'T'` row appears in any source change buffer in $(F_0, F_k]$ (or post-bound in `DeltaStage`), the shadow build **aborts immediately and fails closed** (never attempts differential catch-up across a `TRUNCATE`).
-- **2PC rule**: A prepared transaction active before Phase 1 blocks the brief Phase 1 `SHARE` lock (timing out cleanly if `shadow_snapshot_lock_timeout_ms` expires). A prepared transaction opened after Phase 1 holds `RowExclusiveLock` on its source, so `compute_safe_upper_bound` holds $F_k$ strictly below it until `COMMIT PREPARED` or `ROLLBACK PREPARED`. No prepared transaction's changes can ever be skipped or double-applied.
+#### Invariant I-2: Baseline-Seeded Monotonic Catch-Up & Exact Multiset Equality Under Concurrent DML & 2PC
+Let $Q$ be the stream table's defining query (multiset semantics) and $D(F)$ the committed source state at frontier $F$:
+- After Phase 2a (Bulk Build under `Snap_0`), $\text{Shadow} \equiv_{\text{bag}} Q(D(F_0))$ with exact V3 `__pgt_row_id` and required auxiliary columns.
+- Before Round 1 of Phase 3 (`CATCHING_UP`), Builder **seeds** `WriterFences` from Phase 1's proven writer-free observation (`previous_candidate = F_0`, and every fenced source/buffer OID initialized with an empty active-writer map `{}`).
+- Each round $k$ calls `compute_safe_upper_bound(&mut fences, Some(vec![pgt_id]), margin)` to obtain `proposed_bound`:
+  ```rust
+  if proposed_bound <= committed_shadow_frontier {
+      // An active writer or 2PC prepared transaction prevents advancing past shadow_frontier.
+      // Do NOT treat this as convergence, and NEVER rewind pin_frontier.
+      return Ok(CatchupResult::HeldBack);
+  }
+  ```
+- Only when `proposed_bound > committed_shadow_frontier` does `ShadowCatchupExecutor` apply $(F_{k-1}, F_k]$ to `Shadow` and advance `shadow_frontier` and `pin_frontier` monotonically via CAS.
+- **TRUNCATE barrier rule**: Any `action = 'T'` row in $(F_0, F_k]$ (or post-bound in `DeltaStage`) aborts the build fail-closed immediately.
+- **2PC rule**: Prepared transactions open before Phase 1 block Phase 1 `SHARE` (triggering retry/abort within the phase deadline). Prepared transactions opened after Phase 1 hold `RowExclusiveLock`, causing `compute_safe_upper_bound` to return `0` → `CatchupResult::HeldBack` until `COMMIT PREPARED` or `ROLLBACK PREPARED`, preventing both data loss and double-application.
 
-### Invariant I-3: MVCC Horizon Isolation & Unrelated-Stream Non-Interference
-- The Builder session runs Phase 2 in `REPEATABLE READ` holding **only `AccessShareLock`** on source relations and writing only to its private shadow table `__pgt_shadow_<pgt_id>_<gen>`.
-- Because it holds **no write locks** on any source or source change buffer, PR `#1540`'s `compute_safe_upper_bound` **does not hold back unrelated stream tables** during the 8-minute bulk build.
-- **Honest PostgreSQL horizon cost**: Holding a `REPEATABLE READ` snapshot for ~8 minutes holds back `GlobalVisState` (`xmin` horizon) for autovacuum across the cluster during Phase 2, identical to running an 8-minute `SELECT` or `pg_dump`. Phase 2 therefore closes its `REPEATABLE READ` transaction **immediately** after the bulk `INSERT` completes — index creation (`CREATE INDEX`) and `ANALYZE` run in Phase 2b (`READ COMMITTED`) after releasing `Snap_0`! Additionally, `shadow_max_build_duration_s` bounds maximum `xmin` pin duration.
+#### Invariant I-3: MVCC Horizon Isolation & Unrelated-Stream Non-Interference
+- Builder runs Phase 2a (`REPEATABLE READ`) holding only `AccessShareLock` on sources and writing only to its private shadow table (`REVOKE ALL FROM PUBLIC`). Because it holds no write locks on sources or source change buffers, `#1540`'s `compute_safe_upper_bound` does not hold back unrelated stream tables.
+- Builder commits Phase 2a **immediately** after bulk `INSERT` so `Snap_0`'s `GlobalVisState` (`xmin`) horizon is released before Phase 2b (`INDEXING` + `ANALYZE`, `READ COMMITTED`). Total `Snap_0` duration is strictly bounded by `shadow_max_build_duration_s`.
 
-### Invariant I-4: Unbreakable CDC Retention Pin & Compaction Exclusion
-- From the instant Helper commits Phase 1 until Phase 4 (`CUTOVER`) commits (or abort clears it), `pgtrickle.pgt_shadow_builds` stores `pin_frontier` (initialized to $F_0$, monotonically advanced to $F_k$ as each catch-up round commits).
-- **Mandatory GC contract**:
-  1. `cleanup_change_buffers_by_frontier` (`src/refresh/codegen.rs:462`), `detach_consumed_partitions` (`src/cdc/mod.rs:1940`), and `cleanup_st_change_buffers_by_frontier` (`src/refresh/codegen.rs:621`) MUST compute:
-     $$\text{safe\_gc\_lsn}(s) = \min\!\Big(\min_{\text{consumers}} \text{frontier}[s],\; \min_{\text{active shadow builds on } s} \text{pin\_frontier}[s]\Big)$$
-     and MUST **skip GC entirely** for source $s$ if any active shadow build referencing $s$ is in `SNAPSHOT_FENCING` (pre-pin) or has a NULL pin entry for $s$.
-  2. `compact_change_buffer` (`src/cdc/mod.rs:1506`) and `compact_st_change_buffer` (`src/cdc/mod.rs:1655`) MUST return `CompactionResult::BelowThreshold` (no-op) whenever any active shadow build references that source.
-- **Consequence**: Even when `st.frontier IS NULL` (initial load or cleared frontier) and sibling consumers advance rapidly, CDC rows in $(F_{k-1}, \infty)$ can **never** be deleted, detached, or compacted out from under an active shadow build.
+#### Invariant I-4: Synchronized CDC Retention Pin & Compaction Exclusion
+- **Stronger concurrency contract**: *No destructive CDC operation (GC, partition detach, compaction, buffer reset, or capture repair) may act on an obsolete retention decision across the creation or advancement of a shadow snapshot boundary.*
+- **Mechanism**:
+  1. Every destructive CDC operation on source $s$ acquires a **single unified per-source retention advisory lock** (`pg_try_advisory_xact_lock(RETENTION_LOCK_NS, source_oid)` — replacing the mismatched `source_oid` vs `0x5047_5400 | source_oid` keys and adding locking to `cleanup_st_change_buffers_by_frontier`) **before** querying frontiers/pins and holds it through `DELETE`/`DETACH`.
+  2. Phase 1 Helper acquires the exact same per-source retention locks (in ascending `source_oid` order) while registering `pin_frontier = F_0`, guaranteeing linearizability between pin installation and every destructive reader.
+  3. Under that lock, GC/detach computes:
+     $$\text{safe\_gc\_lsn}(s) = \min\!\Big(\min_{\text{consumers}} \text{frontier}[s],\; \min_{\text{active builds whose frozen\_sources contain } s} \text{pin\_frontier}[s]\Big)$$
+     and skips source $s$ completely if any active build referencing $s$ in `frozen_sources` is in `SNAPSHOT_FENCING` or has a NULL pin for $s$.
+  4. Under that lock, `compact_change_buffer` and `compact_st_change_buffer` return `CompactionResult::BelowThreshold` (no-op) whenever any active build references $s$ in `frozen_sources`.
 
-### Invariant I-5: Monotonic Frontier & Single-Transaction Atomic Publication (ADR-004)
-- Monotonicity check: Before Phase 1 commits, if `st.frontier` is non-NULL ($F_{\text{old}}$), verify $F_0 \ge F_{\text{old}}$ for every source (guaranteed under `SHARE` locks because $F_{\text{old}}$ was already committed before Phase 1). At cutover, $F_{\text{cut}} \ge F_0 \ge F_{\text{old}}$; live refreshes on `pgt_id` are paused while `in_shadow_build = TRUE`, so `st.frontier` cannot advance past $F_0$ concurrently.
-- Atomicity (ADR-004): In Phase 4 (`CUTOVER`), all of the following execute and commit inside **one** PostgreSQL transaction:
-  1. Publication of pre-computed downstream diff into `changes_pgt_<pgt_id>` (if downstream ST consumers exist).
-  2. Index and relation renames (`live` → `__pgt_retired_*`, `shadow` → `<live_name>`).
-  3. Catalog updates: `pgt_stream_tables` (`pgt_relid`, `frontier = F_cut`, `is_populated = TRUE`, `needs_reinit = FALSE` if reinit, `in_shadow_build = FALSE`, `shadow_table_name = NULL`, `data_timestamp`, `last_refresh_at`, `effective_refresh_mode = 'FULL'`, `refresh_reason`), downstream `pgt_dependencies.source_relid = new_relid`, `pgt_shadow_builds.state = 'RETIRED_PENDING_DROP'` (`pin_frontier = NULL`), `pgt_refresh_history` (`COMPLETED`), and `pgt_cost_model_summary`.
-- If **any** step fails or `lock_timeout` expires, PostgreSQL rolls back the entire cutover transaction cleanly: the live relation, its frontier, downstream `pgt_dependencies`, and `changes_pgt_<pgt_id>` remain untouched.
+#### Invariant I-5: Monotonic Frontier & Single-Transaction Atomic Publication (ADR-004)
+- Monotonicity: At Phase 1, $F_0 \ge F_{\text{old}}$; across Phase 3, $F_{\text{cut}} \ge \dots \ge F_1 \ge F_0 \ge F_{\text{old}}$; live refreshes on `pgt_id` are blocked while `in_shadow_build = TRUE`.
+- Atomicity (ADR-004): Phase 4 (`CUTOVER`) commits downstream publication, metadata renames (`live` → `__pgt_retired_*`, `shadow` → `<live_name>`), catalog updates (`pgt_stream_tables`, downstream `pgt_dependencies.source_relid`, `pgt_shadow_builds.state = 'RETIRED_PENDING_DROP'` with `pin_frontier = NULL`, `pgt_refresh_history`, carried-forward cost evidence) in **one** PostgreSQL transaction. Any failure, fingerprint mismatch, deadlock (`40P01`), or lock timeout rolls back the entire cutover cleanly.
 
-### Invariant I-6: Downstream Stream-Table Consistency Without Extended Target Locking
-- When `ST` has deferred downstream `STREAM_TABLE` consumers (e.g., `#1486`'s `silver.umsatzstatistik` → `gold.umsatz_kunde_monat`):
-  1. Because `live` is frozen at $F_{\text{old}}$ while `in_shadow_build = TRUE`, Phase 3.5 (`STAGING_DIFF`) computes the exact multiset diff `(shadow @ F_cut) ⊖ (live @ F_old)` into private staging table `__pgt_shadow_diff_<pgt_id>_<gen>` holding only `AccessShareLock` on `live` and `shadow` — **zero reader blocking, zero 25M-row pre-copy**.
-  2. In Phase 4 (`CUTOVER`), after acquiring `FOR UPDATE` on `pgt_stream_tables(self)` and all direct downstream `pgt_stream_tables` rows in ascending `pgt_id` order, the executor inserts `__pgt_shadow_diff_*` into `changes_pgt_<pgt_id>` **before** taking `ACCESS EXCLUSIVE` on `live`.
-  3. Only after that `INSERT` completes does Phase 4 acquire `ACCESS EXCLUSIVE` on `live` + `shadow` (bounded by `shadow_cutover_lock_timeout_ms`) for the ~5–20 ms metadata rename and catalog commit.
-  4. Downstream consumers' `frontier` keys (`"pgt_<pgt_id>"`) and `changes_pgt_<pgt_id>` are keyed by immutable `pgt_id` (not `pgt_relid`), so updating `pgt_dependencies.source_relid` atomically preserves uninterrupted differential maintenance for every downstream ST.
+#### Invariant I-6: Independent Downstream CDC Publication Boundary & Topology Fencing
+- Input frontier (`F_cut`, the source position reflected in `shadow`) and downstream publication LSN (`L_pub`, the position at which downstream consumers observe `ST`'s output delta) are **strictly independent boundaries**.
+- Phase 3.5 (`STAGING_DIFF`) records the frozen downstream consumer set `frozen_downstreams`, verifies `live` is frozen at $F_{\text{old}}$, and stages **only signed row images and multiplicities** `(action, __pgt_row_id, user_cols)` — **never LSNs** — into private logged table `pgtrickle_changes.__pgt_shadow_diff_<id>_<gen>` (`REVOKE ALL FROM PUBLIC`).
+- In Phase 4 (`CUTOVER`):
+  1. Acquire advisory locks and `FOR UPDATE` row locks on `{self} ∪ current_direct_downstreams` in **strictly ascending `pgt_id` order**.
+  2. Re-verify `current_direct_downstreams` matches `frozen_downstreams` (specifically: if a *new* deferred downstream consumer appeared after Phase 3.5 diff staging, or if an `IMMEDIATE` downstream was added, abort fail-closed so no consumer misses publication).
+  3. Call `cdc::set_sync_commit_for_buffer("changes_pgt_<id>")` and `cdc::validate_st_change_buffer(pgt_id, change_schema)`, then insert `__pgt_shadow_diff_*` into `changes_pgt_<id>` stamping a **fresh** `L_pub = pg_current_wal_insert_lsn()` (holding `RowExclusiveLock` on `changes_pgt_<id>` so `#1540` writer fencing prevents downstream consumers from advancing past `L_pub` until cutover commits!).
+  4. Only *after* the buffer `INSERT` completes does Phase 4 acquire `ACCESS EXCLUSIVE` on `live` + `shadow` for the metadata-only rename and commit.
 
-### Invariant I-7: Crash, Cancellation & Concurrent-DDL Fail-Closed Safety
-- A crash (`SIGKILL`, OOM, backend termination, postmaster restart) or `cancel_shadow_refresh()` at **any** phase before Phase 4 commit leaves the live table, live frontier, and live downstreams 100% unmodified. On startup (`recover_from_crash`) or periodic scheduler maintenance, the reaper drops orphaned `__pgt_shadow_*` / `__pgt_shadow_diff_*` relations, clears `pin_frontier`, resets `in_shadow_build = FALSE`, and marks the build `ABORTED`.
-- A crash **after** Phase 4 commit and before Phase 6 retirement leaves the new table live and authoritative; the reaper simply finishes dropping `__pgt_retired_*` and `__pgt_shadow_diff_*`.
-- Concurrent DDL on any source (`hooks.rs` bumps `contract_generation` / sets `needs_reinit` / suspends ST) or on the live target itself (new view/FK/ACL/RLS/policy/trigger/index) is detected via `contract_generation` + catalog re-verification under `ACCESS EXCLUSIVE` at cutover, aborting the shadow build cleanly without corrupting live state.
+#### Invariant I-7: Durable Ownership, Fencing Tokens & Non-Cascading Crash Recovery
+- **Worker-lifetime ownership lock**: The Builder BGW acquires a session-level advisory lock `pg_try_advisory_lock(SHADOW_BUILD_LOCK_NS, build_id)` at Phase 0 and holds it until terminal transition (`COMPLETED`/`ABORTED`/`FAILED`). Because PostgreSQL automatically releases session advisory locks on backend exit/crash, liveness detection is **immune to PID reuse**.
+- **Generation fencing & CAS transitions**: Every state mutation executes `UPDATE pgtrickle.pgt_shadow_builds SET state = $new, ... WHERE build_id = $id AND generation = $gen AND state = $expected` under the build row lock, preventing cancellation/cutover and dual-reaper races.
+- **Non-cascading cleanup inventory**: `pgt_shadow_builds` does **not** use `ON DELETE CASCADE` on `pgt_id` (uses `pgt_id BIGINT` without cascading delete, retaining `schema_name`, `shadow_relid`, `diff_relid`, `retired_relid`, and `generation`). If `drop_stream_table` runs concurrently, the durable cleanup inventory survives so no shadow/retired relation is ever orphaned.
+- **OID-verified cleanup**: Reapers verify `(oid == stored_relid && relname == expected_private_name)` before executing `DROP TABLE ... RESTRICT` (never blind `DROP <name> CASCADE`).
 
 ---
 
-## 5. Conservative Initial Eligibility Matrix & Safe Fallback Behavior
+## 5. Conservative Initial Eligibility Matrix, Storage Fingerprint & Availability Policy
 
-Availability-preserving shadow FULL is **opt-in / fail-closed** in v1: a stream table uses the shadow path **only** when every dimension below is `Eligible`. Any ineligible dimension cleanly falls back to the existing locked FULL path (subject to `#1503` `full_policy` and explicit `DIFFERENTIAL` rules) and records an explicit typed reason code.
+Availability-preserving shadow FULL is **opt-in / fail-closed** in v1. Correctness eligibility and availability policy are decoupled: operators can express a hard availability requirement (`shadow_required`) so that adding a view, index, or grant never silently reintroduces an 8-minute blocking `TRUNCATE`.
 
-### 5.1 v1 Eligibility Matrix
+### 5.1 Initial Eligibility Matrix (Narrowed Phase 2–4 Scope)
 
-| Dimension | Eligible in v1 | Ineligible in v1 (Fail Closed → Ordinary FULL) | Reason / Future Path |
+| Dimension | Eligible in Initial Rollout (Phases 2–4) | Ineligible Initially (Fail Closed — Expanded in Phase 5) | Reason / Future Path |
 |---|---|---|---|
-| **Query Admission (ADR-006)** | Defining query passes `IncrementalAdmission::Admitted` (including `UNION ALL`, filters, projections, joins, algebraic & group-rescan aggregates, distinct, CTEs). | `IncrementalAdmission::FullOnly`, TopK (`topk_limit IS NOT NULL`), recursive CTE / cyclic SCC (`scc_id IS NOT NULL`), `temporal_mode = TRUE`, `INTERSECT`/`EXCEPT` with private `setop_state`, runtime `window_state`, `centroid_stage`. | Catch-up requires proven DVM delta rules; private state tables (`setop_state`, `window_state`, `centroid_stage`) bind to `pgt_relid`/generation and require dedicated shadow-state protocols later. |
+| **Query Shape & Admission (ADR-006)** | **Same-query FULL only** (`needs_reinit == false`): defining query passes `IncrementalAdmission::Admitted` and consists of **scans, filters, projections, and `UNION ALL`** (covering `#1486`'s `silver.umsatzstatistik` directly). | Semantic `needs_reinit` (view/function/schema re-inlining), joins, aggregates, `DISTINCT`, CTEs requiring multi-source inverse state, `IncrementalAdmission::FullOnly`, TopK (`topk_limit IS NOT NULL`), recursive CTE / cyclic SCC (`scc_id IS NOT NULL`), `temporal_mode = TRUE`, `INTERSECT`/`EXCEPT` with `setop_state`, runtime `window_state`, `centroid_stage`. | Narrowing initial scope solves `#1486` cleanly without coupling v1 to joins, aggregates, or semantic reinit query-contract mismatches (Phase 5 expands to joins/aggregates and frozen-contract reinit). |
 | **Retention Policy** | Non-retention streams (`has_unreconstructible_history == false`). | Sealed `RETAIN` streams (`has_unreconstructible_history == true`). | Sealed history cannot be reconstructed from sources; existing live-group `DELETE`+`INSERT` stays authoritative. |
-| **Refresh Trigger & Caller Context** | Scheduled singleton FULL / REINITIALIZE (dynamic BGW), explicit async/procedure shadow refresh (`CALL pgtrickle.refresh_stream_table_concurrent(...)` or queued BGW). | Inside an explicit user transaction block (`IsTransactionBlock()`), `refresh_graph_strict` (`EXTERNAL` orchestration), multi-member `atomic_group` / `repeatable_read_group` / `fused_chain`, `ALTER QUERY` (uses its own schema-migration rebuild). | Multi-transaction protocol cannot commit intermediate phases inside a user transaction block or atomic graph transaction. |
-| **Source Types & CDC Modes** | Local `TABLE` sources (`relkind IN ('r', 'p')`, `relpersistence = 'p'`) in `cdc_mode = 'TRIGGER'`, with valid registered change buffers and no active source RLS for the stream owner (`first_rls_source_for_role == None`). | `cdc_mode IN ('WAL', 'TRANSITIONING')`, `STREAM_TABLE` upstream sources (Phase 2 extension), `FOREIGN_TABLE`, `MATVIEW`, `UNLOGGED` source tables, RLS-restricted sources. | Keeps v1 snapshot fence & catch-up strictly within local transactional trigger CDC; upstream `STREAM_TABLE` and `WAL` mode follow in PR 7+ once proven. |
-| **Target Storage Layout** | Standard heap table (`relkind = 'r'`, `storage_backend = 'heap'`, `st_partition_key IS NULL`, `st_placement = 'local'`), optional `storage_fillfactor`. | Partitioned target (`relkind = 'p'`), columnar backend, Citus distributed/reference placement. | Partitioned targets have child partition OIDs and custom partition bounds; deferred to Phase 2. |
-| **Target Indexes & Constraints** | Extension-managed `__pgt_row_id` index (`<name>_row_id_idx`), auto GROUP BY / DISTINCT indexes, and **non-expression, non-partial, non-ANN B-tree user indexes** (cloned automatically onto shadow after bulk load), plus `NOT NULL` / column defaults. | Expression indexes, partial indexes with volatile/subquery predicates, GIN/GiST/BRIN/Hash/HNSW/IVFFlat (`ann_maintenance`) indexes, user `CHECK`/`EXCLUDE`/`UNIQUE` constraints (other than `__pgt_row_id`). | Cloning standard B-tree indexes via `pg_get_indexdef` is deterministic and covers `#1486` warehouse reporting indexes; ANN/expression/constraint replication is deferred to keep v1 fail-closed. |
-| **External OID Dependents (`pg_depend`)** | Zero external objects depending on `pgt_relid` or its row type (`pg_type` `typrelid = pgt_relid`). | Any regular view, materialized view, foreign key referencing `st`, rule, SQL/PLpgSQL function with composite/rowtype dependency, or extension object referencing `pgt_relid`. | Rename swap changes `pg_class.oid`; pre-checked at Phase 0 and re-checked under `ACCESS EXCLUSIVE` at Phase 4. |
-| **Authorization, Triggers & Publications** | Default table privileges (`ensure_storage_authorization_is_replaceable` read-only check passes), no RLS/policies on target, no user triggers (`has_user_triggers == false`), no logical publication (`pgt_publication_bindings` / `downstream_publication_name` absent). | Custom `GRANT`/column ACLs, target RLS/policies, user triggers, attached logical publication. | Reuses existing `ensure_storage_authorization_is_replaceable` and `publication::ensure_storage_replacement_allowed` contracts. (Custom ACL replication can be added once audited.) |
-| **Downstream Consumers** | Zero downstream consumers **OR** deferred `STREAM_TABLE` consumers (`DIFFERENTIAL` / `AUTO` / `FULL`, enabled in PR 5 to cover `#1486`'s `silver → gold`). | `IMMEDIATE` downstream STs (IVM triggers bound to `old_relid`), active Delta V1 `pgt_output_delta_consumers`, attached outbox / embedding outbox, `pgt_distance_subscriptions`. | `pgt_stream_tables_output_delta_contract_guard` explicitly blocks `pgt_relid` mutation for active Delta V1 consumers; deferred ST consumers are supported cleanly via Phase 3.5 diff staging + atomic `changes_pgt_<id>` insert. |
-| **Minimum Scale / Activation Policy** | Configurable GUC `pg_trickle.full_refresh_strategy = 'auto' \| 'shadow' \| 'locked'` (default `'auto'` once qualified; `'locked'` during staged rollout) + `pg_trickle.shadow_full_min_bytes` (e.g., default `64 MB` so tiny 100-row tables don't pay 2-backend handoff overhead). | Tables smaller than `shadow_full_min_bytes` when strategy is `'auto'`, or when strategy is `'locked'`. | Keeps sub-millisecond FULL refreshes fast while automatically protecting large tables. |
+| **Refresh Trigger & Caller Context** | Scheduled singleton same-query FULL (dynamic BGW), explicit async/procedure shadow refresh (`start_shadow_full_refresh` / `CALL refresh_stream_table_concurrent`). | Inside an explicit user transaction block (`IsTransactionBlock()`), `refresh_graph_strict` (`EXTERNAL` orchestration), multi-member `atomic_group` / `repeatable_read_group` / `fused_chain`, `ALTER QUERY`, or `needs_reinit = TRUE`. | Multi-transaction protocol cannot commit intermediate phases inside a user transaction block or atomic graph transaction; semantic reinit requires a frozen build-local execution contract (Phase 5). |
+| **Source Types & CDC Modes** | Logged local `TABLE` sources (`relkind IN ('r', 'p')`, `relpersistence = 'p'`) in `cdc_mode = 'TRIGGER'`, with **logged** (`relpersistence = 'p'`) registered change buffers and no active source RLS for the stream owner (`first_rls_source_for_role == None`). | `cdc_mode IN ('WAL', 'TRANSITIONING')`, `UNLOGGED` sources or `UNLOGGED` change buffers (Phase 5 after PO-2 + crash durability qualification), `STREAM_TABLE` upstream sources, `FOREIGN_TABLE`, `MATVIEW`, RLS-restricted sources. | Keeps initial snapshot fence, crash durability, and catch-up strictly within logged transactional trigger CDC. |
+| **Target Storage Layout & Physical Contract** | Standard heap table (`relkind = 'r'`, `storage_backend = 'heap'`, `st_partition_key IS NULL`, `st_placement = 'local'`), default tablespace, standard column `STORAGE`/`COMPRESSION`, no identity/generated columns, no extended statistics (`pg_statistic_ext`), no comments (`pg_description`), no security labels (`pg_seclabel`). | Partitioned target (`relkind = 'p'`), columnar backend, Citus placement, custom tablespaces, non-default column storage/compression, identity or generated columns, extended statistics, table/column comments, security labels (unless explicitly cloned & fingerprinted in Phase 5). | Rename swap replaces the entire `pg_class` relation; any uncloned physical or metadata attribute would be silently lost. Rejecting non-default properties initially keeps the contract 100% lossless. |
+| **Target Indexes & Constraints** | Extension-managed `__pgt_row_id` index (`<name>_row_id_idx`) and **non-unique, non-expression, non-partial, non-ANN B-tree user indexes** (cloned onto shadow in Phase 2b and included in the storage-contract fingerprint), plus `NOT NULL` / column defaults. | User-created **unique** indexes, expression indexes, partial indexes, GIN/GiST/BRIN/Hash/HNSW/IVFFlat (`ann_maintenance`) indexes, user `CHECK`/`EXCLUDE`/`UNIQUE`/`PRIMARY KEY` constraints (other than `__pgt_row_id`). | Cloning standard B-tree indexes covers `#1486` reporting indexes; any concurrent creation or drop of *even an eligible* B-tree index changes the storage-contract fingerprint and aborts cutover fail-closed rather than silently dropping or resurrecting an index. |
+| **External OID Dependents (`pg_depend`)** | Zero external objects depending on `pgt_relid` or its row type (`pg_type` `typrelid = pgt_relid`). | Any regular view, materialized view, foreign key referencing `st`, rule, SQL/PLpgSQL function with composite/rowtype dependency, or extension object referencing `pgt_relid`. | Rename swap changes `pg_class.oid`; pre-checked in Phase 0 and re-verified under `ACCESS EXCLUSIVE` via the storage-contract fingerprint at Phase 4. |
+| **Authorization, Triggers & Publications** | Default table privileges (`check_storage_authorization_is_replaceable` read-only check passes), no RLS/policies on target, no user triggers (`has_user_triggers == false`), **zero publication membership** — checking both `pgt_publication_bindings`/`downstream_publication_name` AND PostgreSQL `pg_publication` (`puballtables`), `pg_publication_namespace` (schema-level `FOR TABLES IN SCHEMA`), and `pg_publication_rel`. | Custom `GRANT`/column ACLs, target RLS/policies, user triggers, explicit or implicit (`FOR ALL TABLES` / `FOR TABLES IN SCHEMA`) logical publication membership. | Prevents silently breaking logical replication subscribers attached via cluster-wide or schema-wide publications independent of extension bindings. |
+| **Downstream Consumers** | Phase 2: zero downstream consumers. Phase 3+: zero **OR** deferred `STREAM_TABLE` consumers (`DIFFERENTIAL` / `AUTO` / `FULL`, covering `#1486`'s `silver → gold`). | `IMMEDIATE` downstream STs (IVM triggers bound to `old_relid`), active Delta V1 `pgt_output_delta_consumers`, attached outbox / embedding outbox, `pgt_distance_subscriptions`. | `pgt_stream_tables_output_delta_contract_guard` blocks `pgt_relid` mutation for active Delta V1 consumers; deferred ST consumers are supported cleanly in Phase 3 via independent publication LSN & topology fencing. |
+| **Pending Retirement Gate** | Zero prior `RETIRED_PENDING_DROP` generations for this `pgt_id` (enforcing `shadow_max_pending_retirements = 1`). | An earlier retired table is still awaiting drop (`state = 'RETIRED_PENDING_DROP'`). | Prevents unbounded storage accumulation when a long-running reader pins an older generation. |
 
-### 5.2 Safe Fallback & Availability-Aware Cost Selection
+#### Canonical Storage-Contract Fingerprint
+During Phase 0 (`PREPARING`), pg_trickle computes a deterministic SHA-256 **storage-contract fingerprint** (`storage_fingerprint BYTEA`) over the live table's complete catalog state: `pg_class` (`reltablespace`, `relpersistence`, `reloptions`, `relacl`, `relrowsecurity`, `relforcerowsecurity`, `relowner`), `pg_attribute` (names, types, typmods, `attnotnull`, `attstorage`, `attcompression`, `attidentity`, `attgenerated`, `attacl`), `pg_index` (all index OIDs, definitions, uniqueness, predicates), `pg_constraint`, `pg_trigger`, `pg_policy`, `pg_statistic_ext`, `pg_description`, `pg_seclabel`, `pg_publication*` membership, and external `pg_depend` dependents. Under `ACCESS EXCLUSIVE` at Phase 4 (`CUTOVER`), the fingerprint is recomputed; **any difference** — including an added or dropped otherwise-eligible B-tree index — aborts cutover fail-closed.
 
-1. **Pre-flight ineligibility (Phase 0)**: Immediately executes ordinary locked FULL (if permitted by `full_policy` / requested mode) with zero wasted work, logging a `DEBUG1` / `pgt_refresh_history` note with a typed reason (`SHADOW_INELIGIBLE_OID_DEPENDENT`, `SHADOW_INELIGIBLE_FULL_ONLY_QUERY`, `SHADOW_INELIGIBLE_INDEX_TYPE`, etc.).
-2. **Runtime abort during Phases 1–4**:
-   - Causes: `SHADOW_LOCK_TIMEOUT` (Phase 1 or Phase 4 exceeded retry budget), `SHADOW_TRUNCATE_BARRIER`, `SHADOW_CATCHUP_NONCONVERGENT`, `SHADOW_CONTRACT_CHANGED`, `SHADOW_MAX_DURATION_EXCEEDED`, `SHADOW_DISK_BUDGET_EXCEEDED`.
-   - Action: Cleanly drop shadow/diff tables, release `pin_frontier`, clear `in_shadow_build`, record `ABORTED` in `pgt_shadow_builds` and `FAILED` (or fallback) in `pgt_refresh_history`.
-   - **Never silently fall back to an 8-minute blocking `TRUNCATE` on an elective `AUTO` FULL**!
-     - If the FULL was **elective** (`AUTO` cost/ratio choice while a valid `DIFFERENTIAL` path exists): aborting shadow FULL returns to `DIFFERENTIAL` (or skips to next tick) rather than unexpectedly imposing an 8-minute outage!
-     - If the FULL was **mandatory** (`needs_reinit`, `FULL` mode, `frontier IS NULL`, explicit operator request): respect a configurable `pg_trickle.shadow_full_fallback = 'defer' | 'locked'` (default `'defer'` for scheduled ticks so an overloaded window retries later rather than unexpectedly taking an 8-minute outage; operator can explicitly invoke locked FULL or set `'locked'`).
-3. **Availability-aware cost model note**: With shadow FULL available, `cost_model_prefers_full` (`src/refresh/orchestrator.rs:231`) should distinguish:
-   - **Locked FULL** (high availability penalty; `#1503` already prevents elective FULL for explicit `DIFFERENTIAL`, and `AUTO` should require a larger margin or opt-in above `shadow_full_min_bytes` when shadow FULL is ineligible), vs.
-   - **Shadow FULL** (low blocking penalty, ~2× temporary disk space + catch-up overhead; eligible for `AUTO` once qualified).
+### 5.2 Availability Strategy, Fallback Semantics & Cost Selection
+
+Correctness and availability policies are configured independently via `pg_trickle.full_refresh_strategy`:
+
+| Strategy | Preflight Eligible | Preflight Ineligible | Runtime Abort (Phases 1–4) |
+|---|---|---|---|
+| **`locked`** *(default through Phase 4 qualification)* | Existing blocking FULL. | Existing blocking FULL. | N/A |
+| **`shadow_preferred`** | Shadow FULL. | Follows `shadow_full_fallback` (`defer` → skip/retry; `locked` → blocking FULL, subject to `#1503` `full_policy`). | Elective `AUTO` → return to `DIFFERENTIAL` / defer. Mandatory → follows `shadow_full_fallback` (default `defer`; never surprise-outage). |
+| **`shadow_required`** | Shadow FULL. | **Never executes blocking FULL** — defers scheduled refresh with typed warning/reason (`SHADOW_REQUIRED_INELIGIBLE_*`) or raises explicit error for manual calls. | **Never executes blocking FULL** — aborts cleanly and defers/errors with typed reason (`SHADOW_ABORT_*`). |
+| **`auto`** *(opt-in; separate rollout decision)* | Shadow FULL when `pg_total_relation_size >= shadow_full_min_bytes` and disk/pin budgets allow; otherwise locked FULL if tiny. | Respects `shadow_full_fallback` (never silently converts a large table > `shadow_full_min_bytes` into an 8-minute outage unless explicitly configured `'locked'`). | Same as `shadow_preferred`. |
+
+- **Availability-aware cost selection**: `cost_model_prefers_full` (`src/refresh/orchestrator.rs:231`) retains existing `_bump_contract_generation()` semantics (do **not** suppress `contract_generation` with a GUC — see §9, Q2) and explicitly carries forward comparable cost samples across semantics-preserving shadow storage swaps so historical `#1516` cost evidence is not lost.
 
 ---
 
@@ -213,14 +244,15 @@ Availability-preserving shadow FULL is **opt-in / fail-closed** in v1: a stream 
 
 ### 6.1 Durable Catalog Schema (`pgtrickle.pgt_shadow_builds`)
 
-Reuse existing `pgt_stream_tables.in_shadow_build` and `pgt_stream_tables.shadow_table_name` (keeping `pgtrickle.view_evolution_status()` backward-compatible!) and add one durable state table in `pgtrickle`:
+Reuse existing `pgt_stream_tables.in_shadow_build` and `pgt_stream_tables.shadow_table_name` (keeping `pgtrickle.view_evolution_status()` backward-compatible) and add one **non-cascading** durable state and cleanup-inventory table in `pgtrickle`:
 
 ```sql
 CREATE TABLE IF NOT EXISTS pgtrickle.pgt_shadow_builds (
     build_id              BIGSERIAL PRIMARY KEY,
-    pgt_id                BIGINT NOT NULL
-                          REFERENCES pgtrickle.pgt_stream_tables(pgt_id) ON DELETE CASCADE,
-    generation            BIGINT NOT NULL,
+    pgt_id                BIGINT NOT NULL, -- Intentionally NO ON DELETE CASCADE so drop_stream_table never erases cleanup inventory
+    pgt_schema            TEXT NOT NULL,
+    pgt_name              TEXT NOT NULL,
+    generation            BIGINT NOT NULL, -- Monotonic per-pgt_id fencing token
     state                 TEXT NOT NULL CHECK (state IN (
                               'PREPARING', 'SNAPSHOT_FENCING', 'BUILDING',
                               'INDEXING', 'CATCHING_UP', 'STAGING_DIFF',
@@ -228,30 +260,37 @@ CREATE TABLE IF NOT EXISTS pgtrickle.pgt_shadow_builds (
                               'COMPLETED', 'ABORTING', 'ABORTED', 'FAILED'
                           )),
     trigger_kind          TEXT NOT NULL CHECK (trigger_kind IN (
-                              'SCHEDULED_FULL', 'SCHEDULED_REINIT',
-                              'MANUAL_FULL', 'MANUAL_REINIT', 'ELECTIVE_AUTO'
+                              'SCHEDULED_FULL', 'MANUAL_FULL', 'ELECTIVE_AUTO'
                           )),
-    worker_pid            INT,
-    helper_pid            INT,
+    owner_lock_key        BIGINT NOT NULL, -- Session advisory lock key held for worker lifetime
+    worker_pid            INT,             -- Diagnostic only; liveness is proven via owner_lock_key
+    helper_pid            INT,             -- Diagnostic only
     live_relid            OID NOT NULL,
     shadow_relid          OID,
     shadow_table_name     TEXT NOT NULL,
+    diff_relid            OID,
     diff_table_name       TEXT,
     retired_relid         OID,
     retired_table_name    TEXT,
     start_contract_gen    BIGINT NOT NULL,
-    target_needs_reinit   BOOLEAN NOT NULL DEFAULT FALSE,
-    baseline_frontier     JSONB,           -- F_0 captured at Phase 1
-    shadow_frontier       JSONB,           -- F_k currently applied to shadow
-    pin_frontier          JSONB,           -- Active CDC retention floor (NULL once retired/aborted)
+    storage_fingerprint   BYTEA NOT NULL,  -- Canonical Phase 0 storage-contract SHA-256 digest
+    frozen_sources        JSONB NOT NULL,  -- Immutable [{source_oid, buffer_oid, relkind}] inventory for retention sync
+    frozen_downstreams    BIGINT[] NOT NULL DEFAULT '{}', -- Downstream pgt_id set frozen at Phase 3.5
+    baseline_frontier     JSONB,           -- F_0 captured strictly post-lock at Phase 1
+    shadow_frontier       JSONB,           -- F_k currently applied to shadow (strictly monotonic)
+    pin_frontier          JSONB,           -- Active CDC retention floor (NULL once cutover commits or aborted)
     catchup_rounds        INT NOT NULL DEFAULT 0,
+    no_progress_rounds    INT NOT NULL DEFAULT 0,
     last_catchup_rows     BIGINT NOT NULL DEFAULT 0,
-    snapshot_lock_ms      BIGINT,
+    snapshot_queue_ms     BIGINT,
+    snapshot_hold_ms      BIGINT,
     bulk_build_ms         BIGINT,
     index_build_ms        BIGINT,
     catchup_total_ms      BIGINT,
     diff_stage_ms         BIGINT,
-    cutover_lock_ms       BIGINT,
+    cutover_queue_ms      BIGINT,
+    cutover_hold_ms       BIGINT,
+    cutover_commit_ms     BIGINT,
     error_code            TEXT,
     error_detail          TEXT,
     started_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -264,153 +303,177 @@ CREATE UNIQUE INDEX IF NOT EXISTS pgt_shadow_builds_one_active_per_st_idx
     ON pgtrickle.pgt_shadow_builds (pgt_id)
     WHERE state NOT IN ('COMPLETED', 'ABORTED', 'FAILED');
 
--- Fast lookup for CDC GC / compaction retention pins.
+-- Fast lookup for unified retention synchronization.
 CREATE INDEX IF NOT EXISTS pgt_shadow_builds_active_pins_idx
     ON pgtrickle.pgt_shadow_builds (pgt_id)
     WHERE pin_frontier IS NOT NULL OR state = 'SNAPSHOT_FENCING';
 ```
 
-Shared-memory coordination (`src/shmem.rs`): add a fixed-size slot table `ShadowHandoffSlot[MAX_SHADOW_HANDOFFS]` protected by a `PgLwLock` storing `(build_id, snapshot_id: [u8; 64], state: Exported | Imported | Aborted, helper_pid, builder_pid)` plus backend latch wakeup (`SetLatch`), enabling deterministic < 5 ms `pg_export_snapshot()` handoff between Helper BGW and Builder BGW with zero polling sleep.
+Shared-memory coordination (`src/shmem.rs`): add a fixed-size slot table `ShadowHandoffSlot[MAX_SHADOW_HANDOFFS]` protected by a `PgLwLock` storing `(build_id, generation, snapshot_id: [u8; 64], state: Idle | Exported | Imported | PinCommitted | Aborted, helper_pid, builder_pid)` plus backend latch wakeup (`SetLatch`). Builder **must** observe `PinCommitted` (written by Helper *after* `COMMIT` of `pin_frontier = F_0` succeeds) before proceeding to Phase 2a.
 
 ### 6.2 State Machine
 
 ```
-                      ┌─────────────────────────────────────────┐
-                      │               PREPARING                 │
-                      │  (Txn 0: eligibility, reserve row,      │
-                      │   in_shadow_build=TRUE, create empty    │
-                      │   unindexed __pgt_shadow_<id>_<gen>)    │
-                      └────────────────────┬────────────────────┘
-                                           │
-                                           ▼
-                      ┌─────────────────────────────────────────┐
-                      │            SNAPSHOT_FENCING             │
-                      │  (Helper Txn 1a + Builder Txn 2 start:  │
-                      │   brief SHARE on FRONTIER_SOURCES,      │
-                      │   pg_export_snapshot → SET SNAPSHOT,    │
-                      │   WAL-logged pin_frontier=F_0, COMMIT)  │
-                      └────────────────────┬────────────────────┘
-                                           │ SHARE released (~10–50ms)
-                                           ▼
-                      ┌─────────────────────────────────────────┐
-                      │                BUILDING                 │
-                      │  (Builder Txn 2, REPEATABLE READ:       │
-                      │   INSERT INTO shadow SELECT <query>,    │
-                      │   COMMIT → releases Snap_0 xmin!)       │
-                      └────────────────────┬────────────────────┘
-                                           │
-                                           ▼
-                      ┌─────────────────────────────────────────┐
-                      │                INDEXING                 │
-                      │  (Txn 2b, READ COMMITTED:               │
-                      │   CREATE INDEX __pgt_row_id + auto +    │
-                      │   cloned user B-trees, REPLICA IDENTITY,│
-                      │   DML guard trigger, ANALYZE shadow)    │
-                      └────────────────────┬────────────────────┘
-                                           │
-                                           ▼
-                      ┌─────────────────────────────────────────┐
-                ┌────►│              CATCHING_UP                │
-                │     │  (Txn 3..K, READ COMMITTED, 0 source    │
-                │     │   SHARE locks: compute_safe_upper_bound │
-                │     │   → ShadowCatchupExecutor(F_{k-1}, F_k] │
-                │     │   → advance shadow_frontier & pin)      │
-                └─────┴────────────────────┬────────────────────┘
-                 pending > threshold       │ pending ≤ threshold
-                                           ▼
-                      ┌─────────────────────────────────────────┐
-                      │        STAGING_DIFF (if downstreams)    │
-                      │  (Txn K+1, READ COMMITTED, AccessShare  │
-                      │   on live & shadow: compute exact       │
-                      │   shadow ⊖ live → __pgt_shadow_diff_*)  │
-                      └────────────────────┬────────────────────┘
-                                           │
-                                           ▼
-                      ┌─────────────────────────────────────────┐
-                      │                 CUTOVER                 │
-                      │  (Txn K+2, single atomic tx:            │
-                      │   1. lock self + downstream catalog rows│
-                      │   2. INSERT diff → changes_pgt_<id>     │
-                      │   3. bounded ACCESS EXCLUSIVE live+shdw │
-                      │   4. re-verify eligibility + RENAMEs    │
-                      │   5. update catalog/frontier/history    │
-                      │   6. clear pin_frontier, COMMIT!)       │
-                      └────────────────────┬────────────────────┘
-                                           │ live table published!
-                                           ▼
-                      ┌─────────────────────────────────────────┐
-                      │          RETIRED_PENDING_DROP           │
-                      │  (Txn K+3+, post-commit grace/retry:    │
-                      │   DROP TABLE __pgt_retired_* RESTRICT,  │
-                      │   DROP __pgt_shadow_diff_*, COMPLETED)  │
-                      └─────────────────────────────────────────┘
+                      ┌───────────────────────────────────────────────┐
+                      │                  PREPARING                    │
+                      │  (Txn 0: acquire worker-lifetime owner lock,  │
+                      │   eligibility + disk/pin preflight, compute   │
+                      │   storage_fingerprint + frozen_sources,       │
+                      │   in_shadow_build=TRUE, create private        │
+                      │   unindexed __pgt_shadow_<id>_<gen> w/        │
+                      │   REVOKE ALL FROM PUBLIC)                     │
+                      └───────────────────────┬───────────────────────┘
+                                              │
+                                              ▼
+                      ┌───────────────────────────────────────────────┐
+                      │               SNAPSHOT_FENCING                │
+                      │  (Txn 0b sets SNAPSHOT_FENCING; Helper Txn 1a │
+                      │   in READ COMMITTED acquires unified retention│
+                      │   locks + NOWAIT/short SHARE on frozen_sources│
+                      │   → re-verify pg_inherits → post-lock         │
+                      │   pg_export_snapshot() + L_0 → Builder imports│
+                      │   in REPEATABLE READ → Helper commits WAL pin │
+                      │   pin_frontier=F_0 → signals PinCommitted!)   │
+                      └───────────────────────┬───────────────────────┘
+                                              │ SHARE released
+                                              ▼
+                      ┌───────────────────────────────────────────────┐
+                      │                   BUILDING                    │
+                      │  (Builder Txn 2, REPEATABLE READ:             │
+                      │   INSERT INTO shadow SELECT <query>,          │
+                      │   COMMIT immediately → releases Snap_0 xmin!) │
+                      └───────────────────────┬───────────────────────┘
+                                              │
+                                              ▼
+                      ┌───────────────────────────────────────────────┐
+                      │                   INDEXING                    │
+                      │  (Txn 2b, READ COMMITTED:                     │
+                      │   CREATE INDEX __pgt_row_id + cloned B-trees, │
+                      │   REPLICA IDENTITY, DML guard, ANALYZE shadow)│
+                      └───────────────────────┬───────────────────────┘
+                                              │
+                                              ▼
+                      ┌───────────────────────────────────────────────┐
+                ┌────►│                 CATCHING_UP                   │
+                │     │  (Txn 3..K, READ COMMITTED, 0 source SHARE:   │
+                │     │   baseline-seeded WriterFences →              │
+                │     │   compute_safe_upper_bound → HeldBack vs      │
+                │     │   ShadowCatchupExecutor(F_{k-1}, F_k] →       │
+                │     │   monotonic CAS advance shadow/pin frontier)  │
+                └─────┴───────────────────────┬───────────────────────┘
+                 HeldBack / pending > cut     │ converged (pending ≤ threshold)
+                                              ▼
+                      ┌───────────────────────────────────────────────┐
+                      │         STAGING_DIFF (Phase 3+, if downst.)   │
+                      │  (Txn K+1, READ COMMITTED, AccessShare only:  │
+                      │   freeze downstream set; stage signed images  │
+                      │   shadow ⊖ live WITHOUT LSNs into private     │
+                      │   __pgt_shadow_diff_<id>_<gen>)               │
+                      └───────────────────────┬───────────────────────┘
+                                              │
+                                              ▼
+                      ┌───────────────────────────────────────────────┐
+                      │                    CUTOVER                    │
+                      │  (Txn K+2, single atomic tx:                  │
+                      │   1. sorted advisory + FOR UPDATE on          │
+                      │      {self} ∪ downstreams; verify topology    │
+                      │   2. INSERT staged diff w/ FRESH L_pub into   │
+                      │      changes_pgt_<id> (sync_commit + validate)│
+                      │   3. NOWAIT/short ACCESS EXCLUSIVE live+shdw  │
+                      │      under absolute phase deadline            │
+                      │   4. re-verify storage_fingerprint + RENAMEs  │
+                      │   5. update catalog/frontier/history/cost,    │
+                      │      clear pin_frontier, COMMIT!)             │
+                      └───────────────────────┬───────────────────────┘
+                                              │ live table published!
+                                              ▼
+                      ┌───────────────────────────────────────────────┐
+                      │             RETIRED_PENDING_DROP              │
+                      │  (Txn K+3+, post-commit grace/retry:          │
+                      │   verify OID+name → DROP __pgt_retired_*      │
+                      │   RESTRICT, DROP __pgt_shadow_diff_*,         │
+                      │   mark COMPLETED, run source GC)              │
+                      └───────────────────────────────────────────────┘
 
-Any failure / timeout / TRUNCATE / DDL / cancel in PREPARING..CUTOVER
-──► ABORTING ──► drop shadow & diff tables, clear pin_frontier & in_shadow_build ──► ABORTED / FAILED
+Any failure / deadline / TRUNCATE / fingerprint drift / cancel in PREPARING..CUTOVER
+──► ABORTING (CAS under owner lock) ──► OID-verified DROP shadow & diff,
+    clear pin_frontier & in_shadow_build ──► ABORTED / FAILED
 ```
 
 ### 6.3 Detailed Transaction Boundaries
 
 | Phase | Txn(s) & Isolation | Locks Held | Key Operations |
 |---|---|---|---|
-| **0. PREPARING** | Txn 0 (`READ COMMITTED`) | `pg_advisory_xact_lock(pgt_id)`, `FOR UPDATE` on `pgt_stream_tables(pgt_id)`. | Run full eligibility check (§5.1). Insert `pgt_shadow_builds(state='PREPARING')`, set `in_shadow_build = TRUE, shadow_table_name = '__pgt_shadow_<id>_<gen>'`. Create empty **unindexed** shadow relation (`setup_storage_table` with `defer_indexes = true`), set owner and fillfactor. Commit. |
-| **1. SNAPSHOT_FENCING** | Helper Txn 1a (`REPEATABLE READ`, read-only until Step 4) + Builder Txn 2 (`REPEATABLE READ`) | Helper: `SET LOCAL lock_timeout = shadow_snapshot_lock_timeout_ms`; `SHARE` on `FRONTIER_SOURCES` (`lock_consumer_sources` order).<br>Builder: none yet. | 1. Helper updates state → `SNAPSHOT_FENCING`? **No** — Helper must NOT assign an XID before `pg_export_snapshot()`! Builder sets state → `SNAPSHOT_FENCING` in a pre-step Txn 0b (so GC already blocks before Helper locks!).<br>2. Helper acquires `SHARE` on `FRONTIER_SOURCES`, runs `SELECT 1` (freezes `Snap_0`), reads $L_0$ + per-buffer max LSN → $F_0$, verifies $F_0 \ge F_{\text{old}}$, calls `pg_export_snapshot()`, writes `snap_id` into `ShadowHandoffSlot` and signals Builder latch.<br>3. Builder opens Txn 2 (`REPEATABLE READ`), runs `SET TRANSACTION SNAPSHOT '<snap_id>'`, updates slot to `Imported`, signals Helper latch.<br>4. Helper inserts/updates `pgt_shadow_builds` (`state='BUILDING'`, `baseline_frontier=F_0`, `shadow_frontier=F_0`, `pin_frontier=F_0`) — **WAL-logged!** — and **commits**, releasing all `SHARE` locks (~10–50 ms total). |
-| **2a. BUILDING** | Builder Txn 2 (`REPEATABLE READ`, imported `Snap_0`) | `AccessShareLock` on sources; `RowExclusiveLock` on private `__pgt_shadow_*`. **Zero locks on live target.** | Under `with_stream_owner(st)`, execute bulk `INSERT INTO __pgt_shadow_* (<cols>) <insert_body>` (handling `UNION ALL`, `pgt_count`, aggregate aux columns, `original_query` if `needs_reinit`). **Commit immediately** so `Snap_0` `xmin` horizon is released! |
-| **2b. INDEXING** | Txn 2b (`READ COMMITTED`) | `ShareLock`/`AccessExclusiveLock` on private `__pgt_shadow_*` only. **Zero source or live locks.** | Create `__pgt_row_id` index (and auto GROUP BY / DISTINCT indexes + cloned eligible user B-tree indexes), set `REPLICA IDENTITY`, install DML guard trigger, run `ANALYZE __pgt_shadow_*`. Update state → `CATCHING_UP`. Commit. |
-| **3. CATCHING_UP** | Txn 3..K (`READ COMMITTED`, one txn per round) | `AccessShareLock` on sources + buffers; `RowExclusiveLock` on private `__pgt_shadow_*`. **Zero source `SHARE` locks, zero live locks.** | Retain `WriterFences` in worker memory across rounds. Each round: verify `contract_generation` unchanged & `state == 'CATCHING_UP'`; call `compute_safe_upper_bound(&mut fences, Some(vec![pgt_id]), margin)` → $F_k$; verify no `action = 'T'` in $(F_{k-1}, F_k]$; run `ShadowCatchupExecutor(shadow, F_{k-1}, F_k)`; update `shadow_frontier = F_k`, `pin_frontier = F_k`, `catchup_rounds += 1`; commit. Loop until pending rows $\le$ `shadow_catchup_cutover_rows` (or abort on non-convergence). |
-| **3.5. STAGING_DIFF** *(only if downstream ST consumers exist)* | Txn K+1 (`READ COMMITTED`) | `AccessShareLock` on `live` and `shadow`; `RowExclusiveLock` on private `__pgt_shadow_diff_*`. | Verify `pgt_stream_tables.frontier == F_old` (live frozen). Compute exact multiset diff `(shadow @ F_cut) ⊖ (live @ F_old)` (using `capture_diff_to_table`'s `row_number()` multiset formula without copying `live` to `pg_temp`!) into logged private table `pgtrickle_changes.__pgt_shadow_diff_<id>_<gen>`. Update state → `CUTOVER`. Commit. |
-| **4. CUTOVER** | Txn K+2 (`READ COMMITTED`, **single atomic commit**) | Strictly ordered (§6.4):<br>1. `pg_advisory_xact_lock(pgt_id)`<br>2. `FOR UPDATE` on `pgt_stream_tables` (self + direct downstreams, ascending `pgt_id`)<br>3. `RowExclusiveLock` on `changes_pgt_<id>` (if downstreams)<br>4. Bounded `ACCESS EXCLUSIVE` on `live`, `shadow` (`SET LOCAL lock_timeout = shadow_cutover_lock_timeout_ms`) | 1. Re-verify `start_contract_gen`, `in_shadow_build`, and `live` frontier == $F_{\text{old}}$; if `needs_reinit`, run `reinit_rewrite_if_needed` + update `partition_descendant_oids` snapshots.<br>2. If downstreams: `INSERT INTO changes_pgt_<id>` from `__pgt_shadow_diff_*` (uncommitted; `live` still readable!).<br>3. Acquire `LOCK TABLE live, shadow IN ACCESS EXCLUSIVE MODE` under short `lock_timeout`.<br>4. Re-verify zero new external `pg_depend` dependents, no new ACL/RLS/policies/user triggers/publications/unsupported user indexes.<br>5. Pure metadata renames: `live` indexes → `__pgt_retired_*`, `live` → `__pgt_retired_<id>_<gen>`, `shadow` → `<live_name>`, `shadow` indexes → `<live_name>_*`.<br>6. Update `pgt_dependencies.source_relid = shadow_relid` (downstreams), `pgt_stream_tables` (`pgt_relid = shadow_relid`, `frontier = F_cut`, `is_populated = TRUE`, `needs_reinit = FALSE`, `in_shadow_build = FALSE`, `shadow_table_name = NULL`, `data_timestamp`, `last_refresh_at`), `pgt_shadow_builds` (`state = 'RETIRED_PENDING_DROP'`, `retired_relid = old_relid`, `pin_frontier = NULL`), `pgt_refresh_history` (`COMPLETED`), `pgt_cost_model_summary`.<br>7. Invalidate template/merge caches (`bump_cache_generation`, `signal_dag_invalidation`). **COMMIT!** |
-| **6. RETIRED_PENDING_DROP** | Txn K+3+ (`READ COMMITTED`) | `SET LOCAL lock_timeout = 500ms`; `ACCESS EXCLUSIVE` on `__pgt_retired_*` only (no readers arrive for it after cutover commit!). | Wait briefly (or check `pg_locks` for zero `AccessShareLock` holders on `retired_relid`), then `DROP TABLE __pgt_retired_* RESTRICT` and `DROP TABLE IF EXISTS __pgt_shadow_diff_*`. Update `pgt_shadow_builds.state = 'COMPLETED'`, `completed_at = now()`. Run `post_full_refresh_cleanup` on sources. |
+| **0. PREPARING** | Txn 0 (`READ COMMITTED`) + Builder session lock | Session advisory lock `(SHADOW_BUILD_LOCK_NS, build_id)` held for worker lifetime; Txn 0 holds `pg_advisory_xact_lock(pgt_id)` + `FOR UPDATE` on `pgt_stream_tables(pgt_id)`. | Verify zero pending retirements, disk headroom, and full §5.1 eligibility. Compute `storage_fingerprint` and `frozen_sources`. Insert `pgt_shadow_builds(state='PREPARING', generation=G)`. Set `in_shadow_build = TRUE`. Create empty **unindexed** private shadow relation (`defer_indexes = true`, **`REVOKE ALL ON TABLE <shadow> FROM PUBLIC`**), set owner & fillfactor. Commit. |
+| **1. SNAPSHOT_FENCING** | Builder Txn 0b (`READ COMMITTED`) → Helper Txn 1a (**`READ COMMITTED`**) + Builder Txn 2 (`REPEATABLE READ`) | Helper: unified per-source retention advisory locks (ascending `source_oid`) + `NOWAIT`/short-wait `SHARE` on `frozen_sources` (sources before buffers, ascending OID), bounded by absolute `shadow_snapshot_deadline_ms`. | 1. Builder Txn 0b CAS-transitions build → `SNAPSHOT_FENCING` and commits.<br>2. Helper opens `READ COMMITTED` Txn 1a, acquires retention locks and `SHARE` locks on `frozen_sources`; on any lock conflict, immediately rolls back all partial locks and retries with jittered backoff until `shadow_snapshot_deadline_ms`.<br>3. Under all `SHARE` locks, Helper re-verifies `pg_inherits` membership matches `frozen_sources`, then (before assigning any XID) executes `SELECT pg_export_snapshot(), pg_current_wal_insert_lsn()::text` + per-buffer `MAX(lsn)` → $F_0$, verifying $F_0 \ge F_{\text{old}}$.<br>4. Helper writes `snap_id` to `ShadowHandoffSlot` (`Exported`) and wakes Builder. Builder opens `REPEATABLE READ` Txn 2, runs `SET TRANSACTION SNAPSHOT '<snap_id>'`, sets slot to `Imported`, wakes Helper, and **waits for `PinCommitted`**.<br>5. Helper executes WAL-logged CAS `UPDATE pgt_shadow_builds SET state='BUILDING', baseline_frontier=F_0, shadow_frontier=F_0, pin_frontier=F_0` and **commits** (releasing `SHARE` + retention locks), then transitions slot to `PinCommitted` and wakes Builder. |
+| **2a. BUILDING** | Builder Txn 2 (`REPEATABLE READ`, imported `Snap_0`) | `AccessShareLock` on sources; `RowExclusiveLock` on private `__pgt_shadow_*`. **Zero locks on live target.** | Confirm slot == `PinCommitted` (abort if `Aborted`). Under `with_stream_owner(st)`, execute bulk `INSERT INTO __pgt_shadow_* (<cols>) <insert_body>`. **Commit immediately** so `Snap_0`'s `xmin` horizon is released before indexing! |
+| **2b. INDEXING** | Txn 2b (`READ COMMITTED`) | `ShareLock`/`AccessExclusiveLock` on private `__pgt_shadow_*` only. | Create `__pgt_row_id` index + cloned eligible user B-tree indexes, set `REPLICA IDENTITY`, install DML guard trigger, `ANALYZE __pgt_shadow_*`. CAS state → `CATCHING_UP`. Commit. |
+| **3. CATCHING_UP** | Txn 3..K (`READ COMMITTED`, one txn per round) | `AccessShareLock` on sources + buffers; `RowExclusiveLock` on private `__pgt_shadow_*`. **Zero source `SHARE` locks, zero live locks.** | Seed `WriterFences` from Phase 1 (`previous_candidate = F_0`, empty writer map per fenced OID). Each round: verify `contract_generation` unchanged, budget/duration/pin-size within limits, and `state == 'CATCHING_UP'`; call `compute_safe_upper_bound(&mut fences, Some(vec![pgt_id]), margin)` → `proposed_bound`. If `proposed_bound <= shadow_frontier`: record `HeldBack` (increment `no_progress_rounds`, do **not** converge, do **not** rewind `pin_frontier`). Otherwise verify zero `action = 'T'` in $(F_{k-1}, F_k]$, run `ShadowCatchupExecutor(shadow, F_{k-1}, F_k)`, CAS-advance `shadow_frontier = F_k` and `pin_frontier = F_k`, commit. Exit to Phase 3.5/4 only when **not** held back and remaining pending rows $\le$ `shadow_catchup_cutover_rows`. |
+| **3.5. STAGING_DIFF** *(Phase 3+, if downstreams exist)* | Txn K+1 (`READ COMMITTED`) | `AccessShareLock` on `live` and `shadow`; `RowExclusiveLock` on private `__pgt_shadow_diff_*`. | Record `frozen_downstreams`, verify `live` frontier == $F_{\text{old}}$ and diff volume $\le$ `shadow_max_diff_rows`. Stage **signed row images & multiplicities `(action, __pgt_row_id, user_cols)` without LSNs** into private logged table `pgtrickle_changes.__pgt_shadow_diff_<id>_<gen>` (`REVOKE ALL FROM PUBLIC`). CAS state → `CUTOVER`. Commit. |
+| **4. CUTOVER** | Txn K+2 (`READ COMMITTED`, **single atomic commit**) | Sorted locks (§6.4):<br>1. `pg_advisory_xact_lock(id)` + `FOR UPDATE` on `pgt_stream_tables` for `{self} ∪ direct_downstreams` in **ascending `pgt_id` order**<br>2. `RowExclusiveLock` on `changes_pgt_<id>` (if downstreams)<br>3. `NOWAIT`/short-wait `ACCESS EXCLUSIVE` on `live`, `shadow` bounded by absolute `shadow_cutover_deadline_ms` | 1. Re-verify `start_contract_gen`, `in_shadow_build`, `live` frontier == $F_{\text{old}}$, and `current_direct_downstreams == frozen_downstreams` (abort if a new consumer appeared!).<br>2. If downstreams: call `set_sync_commit_for_buffer` + `validate_st_change_buffer`, then `INSERT INTO changes_pgt_<id>` from `__pgt_shadow_diff_*` stamping a **fresh** `L_pub = pg_current_wal_insert_lsn()` (live still readable!).<br>3. Acquire `LOCK TABLE live, shadow IN ACCESS EXCLUSIVE MODE` (`NOWAIT` or short wait, bounded by `shadow_cutover_deadline_ms`; on timeout or `40P01` deadlock, roll back cleanly and retry with backoff).<br>4. Recompute `storage_fingerprint` under `ACCESS EXCLUSIVE`; abort on **any** drift.<br>5. Pure metadata renames: `live` indexes → `__pgt_retired_*`, `live` → `__pgt_retired_<id>_<gen>`, `shadow` → `<live_name>`, `shadow` indexes → `<live_name>_*`.<br>6. Update `pgt_dependencies.source_relid = shadow_relid` (downstreams), `pgt_stream_tables` (`pgt_relid = shadow_relid`, `frontier = F_cut`, `is_populated = TRUE`, `in_shadow_build = FALSE`, `shadow_table_name = NULL`, `data_timestamp`, `last_refresh_at`; `_bump_contract_generation` runs normally), carry forward compatible cost evidence, CAS `pgt_shadow_builds` (`state = 'RETIRED_PENDING_DROP'`, `retired_relid = old_relid`, `pin_frontier = NULL`), `pgt_refresh_history` (`COMPLETED`).<br>7. Invalidate caches (`bump_cache_generation`, `signal_dag_invalidation`). **COMMIT!** |
+| **6. RETIRED_PENDING_DROP** | Txn K+3+ (`READ COMMITTED`) | `LOCK TABLE __pgt_retired_* IN ACCESS EXCLUSIVE MODE NOWAIT` (only after checking `pg_locks` shows zero `AccessShareLock` holders on `retired_relid`). | Verify `(oid == retired_relid && relname == retired_table_name)`, run `DROP TABLE __pgt_retired_* RESTRICT` and OID-verified `DROP TABLE __pgt_shadow_diff_* RESTRICT`. CAS `pgt_shadow_builds.state = 'COMPLETED'`, `completed_at = now()`. Run unified `post_full_refresh_cleanup` on sources. |
 
-### 6.4 Strict Global Lock Ordering & Deadlock-Freedom Proof
+### 6.4 Deterministic Extension-Internal Lock Ordering & Deadlock Handling
 
-Every transaction in `pg_trickle` observes a strict partial order over lock classes:
+External PostgreSQL transactions can acquire locks on user tables in arbitrary order, so **no extension can prove global deadlock freedom** across arbitrary external SQL. Instead, `pg_trickle` enforces a **strict deterministic lock order across all extension-controlled paths** and treats PostgreSQL deadlock detection (`SQLSTATE 40P01`) as a clean, retryable rollback at every phase boundary:
 
 ```
-Level 1: pg_advisory_xact_lock(pgt_id)                    [ascending pgt_id]
-Level 2: pgt_stream_tables row lock (FOR UPDATE)          [ascending pgt_id: self + downstreams]
-Level 3: Source relations (SHARE)                         [ascending OID, parents & leaves]
-Level 4: Source change buffers (SHARE / RowExclusive)     [ascending OID — strictly AFTER sources!]
-Level 5: Target live & shadow storage (ACCESS EXCLUSIVE)  [live_relid, then shadow_relid]
+Level 1: pg_advisory_xact_lock(pgt_id)                    [ascending pgt_id across {self} ∪ downstreams]
+Level 2: pgt_stream_tables row lock (FOR UPDATE)          [ascending pgt_id across {self} ∪ downstreams]
+Level 3: Unified per-source retention advisory lock       [ascending source_oid: (RETENTION_LOCK_NS, oid)]
+Level 4: Source relations (SHARE)                         [ascending OID, parents & leaves]
+Level 5: Source / ST change buffers (SHARE / RowExclusive)[ascending OID — strictly AFTER sources!]
+Level 6: Target live & shadow storage (ACCESS EXCLUSIVE)  [live_relid, then shadow_relid]
 ```
 
-**Verification against all concurrent actors:**
-- **Source OLTP writers**: Acquire Level 3 (`RowExclusiveLock` on source) → Level 4 (`RowExclusiveLock` on `changes_<oid>` via AFTER trigger). **Same order (3 → 4)** as Phase 1 Helper (`lock_consumer_sources`). Phase 2, 3, 3.5, and 4 acquire **no** Level 3 write/SHARE locks. → **Deadlock-free.**
-- **Live target readers**: Acquire only Level 5 (`AccessShareLock` on `live`). Never acquire Levels 1–4. → **Deadlock-free.**
-- **Competing manual/scheduled refresh on same `pgt_id`**: Acquires Level 1 (`pg_try_advisory_xact_lock`) → Level 2 (`FOR UPDATE SKIP LOCKED`), then checks `in_shadow_build = TRUE` and skips. → **Deadlock-free.**
-- **Downstream ST refresh (`D` depending on `ST`)**: Acquires Level 1 (`D`) → Level 2 (`pgt_stream_tables(D)`). Phase 4 Cutover acquires Level 2 on `self` and all `D` in ascending `pgt_id` order **before** Level 4 (`changes_pgt_<self>`) and Level 5 (`live`). (Careful: to prevent cycle if `self.pgt_id > D.pgt_id`, Phase 4 MUST acquire Level 1 and Level 2 for `{self} ∪ downstreams` sorted together in **strictly ascending `pgt_id` order**!) → **Deadlock-free.**
-- **Strict graph (`refresh_graph_strict`)**: Acquires Level 2 on all graph members in ascending `pgt_id` order first, then Level 3 → Level 4 (`lock_consumer_sources`). Exact same global order (2 → 3 → 4). → **Deadlock-free.**
-- **`ALTER STREAM TABLE` / `DROP STREAM TABLE`**: Acquires Level 1 → Level 2 (`lock_alter_target`). If `in_shadow_build = TRUE`, `ALTER`/`DROP` either aborts the active shadow build cleanly (signaling `pg_cancel_backend(worker_pid)` + cleanup) or waits/rejects explicitly. → **Deadlock-free.**
-- **CDC GC & compaction**: Acquires source advisory lock (`0x5047_5400 | oid` or `oid`) → Level 4 (`DELETE` on buffer). Never acquires Levels 1–3 or 5. → **Deadlock-free.**
+**Extension-internal actor verification:**
+- **Source OLTP writers**: Acquire Level 4 (`RowExclusiveLock` on source) → Level 5 (`RowExclusiveLock` on `changes_<oid>` via AFTER trigger). Same order (4 → 5) as Phase 1 Helper. Phases 2–4 acquire no Level 4 write/SHARE locks.
+- **CDC GC, partition detach, compaction, buffer reset & capture repair**: Acquire Level 3 (unified per-source retention lock) → Level 5 (`DELETE`/`DETACH` on buffer). Same order (3 → 5) as Phase 1 Helper (3 → 4 → 5).
+- **Downstream ST refresh (`D`) & Cutover**: Both acquire Levels 1 and 2 in strictly ascending `pgt_id` order (`{self} ∪ direct_downstreams` sorted together in Phase 4) before touching Level 5 (`changes_pgt_<id>`) or Level 6 (`live`, `shadow`).
+- **Strict graphs (`refresh_graph_strict`)**: Acquire Level 2 in ascending `pgt_id` order, then Level 4 → Level 5 (`lock_consumer_sources`).
+- **Live target readers**: Acquire only Level 6 (`AccessShareLock` on `live`).
+- **External deadlock safety**: If an external transaction touching both a source and a stream table in reverse order triggers `40P01`, the affected shadow phase rolls back cleanly (releasing all partial locks immediately) and retries within its phase deadline or aborts cleanly without mutating live state.
 
-### 6.5 Timeout & Lock-Queue Protection Behavior
+### 6.5 Bounded Lock Disruption, Deadlines & Resource / Freshness Budgets
 
-PostgreSQL's lock manager is FIFO: a long-waiting `SHARE` or `ACCESS EXCLUSIVE` waiter queues *all subsequent compatible requests behind it* (classic lock-queue amplification). To prevent our brief Phase 1 (`SHARE`) and Phase 4 (`ACCESS EXCLUSIVE`) locks from ever turning into multi-second stalls behind a slow query:
+PostgreSQL's `lock_timeout` applies **per individual lock acquisition**, not per transaction or phase, and waiting `SHARE` / `ACCESS EXCLUSIVE` requests cause FIFO lock-queue amplification for subsequent compatible requests. Commit-time WAL flush and synchronous replication (`synchronous_commit = remote_apply`) also contribute to lock hold time even for metadata-only DDL.
+
+Accordingly:
+- Phase 1 (`SHARE`) and Phase 4 (`ACCESS EXCLUSIVE`) default to **`NOWAIT` (or 25–50 ms per-lock timeout)** so a blocked attempt immediately rolls back all partial locks rather than holding locks on source A while waiting on source B or queuing readers behind `ACCESS EXCLUSIVE`.
+- Retries use jittered backoff capped by an **absolute phase deadline** (`shadow_snapshot_deadline_ms`, `shadow_cutover_deadline_ms`).
+- Metrics separately record **lock queue wait**, **lock hold duration**, **commit / WAL flush duration**, and **cumulative application disruption**.
 
 | GUC | Default | Purpose |
 |---|---|---|
-| `pg_trickle.full_refresh_strategy` | `'locked'` (Phase 1 rollout) → `'auto'` (post-qualification) | `'locked'` \| `'shadow'` \| `'auto'`. |
-| `pg_trickle.shadow_full_min_bytes` | `67108864` (64 MB) | Minimum `pg_total_relation_size(pgt_relid)` for `'auto'` to select shadow FULL. |
-| `pg_trickle.shadow_snapshot_lock_timeout_ms` | `1000` (1 s) | `SET LOCAL lock_timeout` per attempt in Phase 1 (`SHARE` fence). Retry up to 5 times with jittered backoff (200 ms–2 s) before aborting Phase 1 cleanly (zero bulk work wasted). |
-| `pg_trickle.shadow_cutover_lock_timeout_ms` | `500` (500 ms) | `SET LOCAL lock_timeout` per attempt in Phase 4 (`ACCESS EXCLUSIVE`). If a long reader is active, retry up to `shadow_cutover_max_retries` (default 10) with backoff (and run an extra catch-up round between retries if new CDC accumulated!) before aborting cleanly. |
-| `pg_trickle.shadow_max_catchup_rounds` | `10` | Maximum Phase 3 rounds before declaring `SHADOW_CATCHUP_NONCONVERGENT`. |
-| `pg_trickle.shadow_catchup_cutover_rows` | `10000` | Pending CDC row threshold to transition from Phase 3 → Phase 3.5/4. |
-| `pg_trickle.shadow_max_build_duration_s` | `7200` (2 h) | Hard ceiling on total shadow build elapsed time (caps `GlobalVisState` / CDC pin retention). |
-| `pg_trickle.shadow_max_pin_buffer_bytes` | `0` (0 = unlimited, or operator cap e.g. `4 GB`) | Safety fuse: abort shadow build if pinned source change buffers grow beyond budget. |
-| `pg_trickle.shadow_full_fallback` | `'defer'` | `'defer'` (retry later; never surprise-outage) \| `'locked'` (fall back to locked FULL on mandatory FULL failure). |
+| `pg_trickle.full_refresh_strategy` | `'locked'` *(retained past Phase 4 qualification)* | `'locked'` \| `'shadow_preferred'` \| `'shadow_required'` \| `'auto'`. |
+| `pg_trickle.shadow_full_fallback` | `'defer'` | `'defer'` \| `'locked'` (applies to `shadow_preferred` / `auto`; ignored by `shadow_required`). |
+| `pg_trickle.shadow_full_min_bytes` | `67108864` (64 MB) | Minimum relation size for `'auto'` to prefer shadow FULL. |
+| `pg_trickle.shadow_snapshot_lock_wait_ms` | `25` (0 = `NOWAIT`) | Per-lock wait for Phase 1 `SHARE` (aligned with < 100 ms writer disruption target). |
+| `pg_trickle.shadow_snapshot_deadline_ms` | `5000` (5 s) | Absolute phase deadline across Phase 1 retries (zero bulk work wasted on abort). |
+| `pg_trickle.shadow_cutover_lock_wait_ms` | `25` (0 = `NOWAIT`) | Per-lock wait for Phase 4 `ACCESS EXCLUSIVE` (aligned with < 50 ms reader disruption target). |
+| `pg_trickle.shadow_cutover_deadline_ms` | `10000` (10 s) | Absolute phase deadline across Phase 4 retries (optional extra catch-up round between retries). |
+| `pg_trickle.shadow_max_catchup_rounds` | `10` | Maximum Phase 3 rounds before `SHADOW_CATCHUP_NONCONVERGENT`. |
+| `pg_trickle.shadow_max_no_progress_rounds` | `3` | Maximum consecutive `HeldBack` / zero-progress rounds before aborting cleanly. |
+| `pg_trickle.shadow_catchup_cutover_rows` | `10000` | Pending CDC row threshold (when not held back) to transition from Phase 3 → Phase 3.5/4. |
+| `pg_trickle.shadow_max_build_duration_s` | `1800` (30 min) | Hard ceiling on total build elapsed time (bounds `GlobalVisState` xmin horizon & live freshness lag). |
+| `pg_trickle.shadow_max_pin_buffer_bytes` | `2147483648` (2 GB) | Hard ceiling on pinned source change-buffer growth during a build. |
+| `pg_trickle.shadow_min_disk_headroom_factor` | `2.5` | Required free space multiplier of live relation size (accounts for shadow heap + indexes + sort temp + diff staging + pinned CDC + WAL + retired table). |
+| `pg_trickle.shadow_max_concurrent_builds` | `1` | Per-database concurrency cap on simultaneous shadow FULL builds. |
+| `pg_trickle.shadow_max_pending_retirements` | `1` | Maximum un-dropped `RETIRED_PENDING_DROP` generations per stream table before blocking new builds. |
+| `pg_trickle.shadow_max_diff_rows` | `5000000` | Safety cap on Phase 3.5 downstream diff staging volume. |
 
-### 6.6 Crash Recovery, Cancellation & Operational Controls
+### 6.6 Durable Ownership, Crash Recovery & Cancellation
 
-1. **Startup recovery (`recover_from_crash` in `src/scheduler/mod.rs:944`) & periodic reaper (`scheduler_loop.rs`)**:
-   - Query `pgt_shadow_builds WHERE state NOT IN ('COMPLETED', 'ABORTED', 'FAILED')`.
-   - For each row where `worker_pid` is no longer a live `pg_trickle` refresh worker backend (`NOT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid = worker_pid AND application_name LIKE 'pg_trickle%')`):
-     - If `state == 'RETIRED_PENDING_DROP'`: retry `DROP TABLE IF EXISTS <retired_table_name> RESTRICT` + `DROP TABLE IF EXISTS <diff_table_name>`; once dropped, mark `COMPLETED`.
-     - Otherwise (`PREPARING..CUTOVER` — cutover did **not** commit): `DROP TABLE IF EXISTS <shadow_table_name> CASCADE`, `DROP TABLE IF EXISTS <diff_table_name>`, set `pgt_stream_tables.in_shadow_build = FALSE, shadow_table_name = NULL`, set `pgt_shadow_builds.state = 'ABORTED', pin_frontier = NULL, error_code = 'SHADOW_WORKER_CRASHED', completed_at = now()`.
-     - Also release any orphaned `ShadowHandoffSlot` in shared memory.
-2. **Operator cancellation & quiesce**:
-   - New SQL function `pgtrickle.cancel_shadow_refresh(name TEXT) RETURNS BOOLEAN`: sets `state = 'ABORTING'`, signals `pg_cancel_backend(worker_pid)` / `helper_pid`, waits briefly, or lets the reaper clean up.
-   - `pgtrickle.quiesce()` (`src/api/recovery.rs`) and `pgtrickle.recover_capture_instance()` must check for active shadow builds and abort/drain them cleanly before quiescing or repairing capture ownership.
-   - `pgtrickle.view_evolution_status()` (`src/api/mod.rs:3662`) plus a richer `pgtrickle.shadow_build_status()` view expose `state`, `catchup_rounds`, `pin_frontier`, `snapshot_lock_ms`, `cutover_lock_ms`, and elapsed time.
+1. **Liveness via session advisory lock (no PID-reuse races)**:
+   - The Builder BGW holds `pg_try_advisory_lock(SHADOW_BUILD_LOCK_NS, build_id)` for its entire lifetime.
+   - Both startup recovery (`recover_from_crash` in `src/scheduler/mod.rs:944`) and the periodic scheduler reaper (`scheduler_loop.rs`) scan `pgt_shadow_builds WHERE state NOT IN ('COMPLETED', 'ABORTED', 'FAILED')` and attempt `pg_try_advisory_xact_lock(SHADOW_BUILD_LOCK_NS, build_id)`.
+   - If the lock cannot be acquired, the build is genuinely live; if acquired, the owner is definitively dead (or already exited) and the reaper holds exclusive cleanup ownership (preventing dual-reaper races).
+2. **CAS & OID-verified cleanup**:
+   - If `state == 'RETIRED_PENDING_DROP'` (cutover already committed): verify `(oid == retired_relid && relname == retired_table_name)` and zero `AccessShareLock` holders, then `DROP TABLE ... RESTRICT` + OID-verified `DROP` of `diff_relid`, CAS state → `COMPLETED`.
+   - Otherwise (`PREPARING..CUTOVER` — cutover did **not** commit): CAS state → `ABORTING`, perform OID-verified `DROP TABLE ... RESTRICT` on `shadow_relid` and `diff_relid`, reset `pgt_stream_tables.in_shadow_build = FALSE, shadow_table_name = NULL` (if the stream table row still exists), CAS state → `ABORTED` (`pin_frontier = NULL`, `error_code = 'SHADOW_WORKER_CRASHED'`), and clear any orphaned `ShadowHandoffSlot`.
+3. **Cancellation & lifecycle coordination**:
+   - `pgtrickle.cancel_shadow_refresh(name TEXT) RETURNS BOOLEAN`: CAS-transitions non-terminal pre-cutover state → `ABORTING` (if Phase 4 already committed `RETIRED_PENDING_DROP`, cancellation returns `false` — no race with publication!), signals `pg_cancel_backend(worker_pid)` / `helper_pid` as a fast wake-up, and lets either the worker or reaper finalize OID-verified cleanup.
+   - `pgtrickle.quiesce()` (`src/api/recovery.rs`), `recover_capture_instance()`, `alter_stream_table()`, and `drop_stream_table()` explicitly check for active builds, cancel/drain them, and rely on the non-cascading `pgt_shadow_builds` inventory so dropped stream tables never leak private relations.
 
 ---
 
@@ -418,111 +481,88 @@ PostgreSQL's lock manager is FIFO: a long-waiting `SHARE` or `ACCESS EXCLUSIVE` 
 
 Every claim in `#1519` must be backed by real runtime evidence — **no synthetic skips, no row-count-only proxies, no assumed EXPLAIN plans**.
 
-### 7.1 Tier 1 — Pure Rust Unit Tests (`just test-unit`)
-- Eligibility classifier (`classify_shadow_full_eligibility`): exhaustive matrix tests covering every eligible and ineligible dimension in §5.1.
-- State machine transition table (`ShadowBuildState::can_transition_to`): reject every illegal transition; verify terminal states always clear `pin_frontier`.
-- Convergence & retry policy logic: shrinking backlog → cutover; non-converging backlog → `SHADOW_CATCHUP_NONCONVERGENT`; lock-timeout backoff schedules.
-- Retention-pin minimum-LSN math: `MIN(consumer_frontiers ∪ active_shadow_pins)` including NULL-frontier consumers, multiple concurrent shadow builds on shared sources, and `SNAPSHOT_FENCING` pre-pin blocking.
+### 7.1 Exact Frontier Reference Oracle (No Live-Query Skew)
+Under continuous ingestion, comparing `st` against a live `SELECT <defining_query>` compares two different frontiers (`st @ F_cut` vs `sources @ now`), which can produce false failures or mask compensating bugs. Every correctness test must therefore:
+1. Establish an **independently verifiable reference state at the exact published frontier `F_cut`** — either by (a) replaying the test harness's recorded committed mutation log up to `F_cut` into a dedicated reference table/evaluator, or (b) pausing ingestion briefly at a quiescent barrier after cutover (and after N post-cutover differential ticks) while verifying bidirectional `EXCEPT ALL = 0`.
+2. Verify **both** user-visible output columns **and** internal storage invariants: exact V3 `__pgt_row_id` multiset equality, auxiliary columns (`__pgt_count`, aggregate aux columns when Phase 5 enables aggregates), and index probe equivalence.
 
-### 7.2 Tier 2 — Correctness, Concurrency & Fault-Injection E2E Tests (`just test-light-e2e` / `just test-e2e`)
-New dedicated E2E test suites using Testcontainers (`tests/common/mod.rs`):
+### 7.2 Tier 1 — Pure Rust Unit Tests (`just test-unit`)
+- Eligibility classifier & canonical storage-contract fingerprint comparison (every eligible/ineligible case in §5.1, plus strategy matrix `locked | shadow_preferred | shadow_required | auto`).
+- State machine CAS transition table (`ShadowBuildState::can_transition_to`) and handoff transitions (`Idle → Exported → Imported → PinCommitted | Aborted`).
+- Baseline-seeded `WriterFences` monotonicity & `HeldBack` vs. convergence classifier (`proposed_bound <= shadow_frontier`).
+- Unified retention-pin minimum-LSN math across `frozen_sources`, NULL-frontier consumers, multiple builds, and `SNAPSHOT_FENCING`.
 
-1. **`tests/e2e_shadow_full_correctness_tests.rs`**:
-   - **Continuous concurrent DML across all phases**: background writer continuously executes `INSERT`, `UPDATE` (including key-changing updates), and `DELETE` across Phase 1, 2a, 2b, 3, 3.5, and 4 using deterministic failpoint pauses (`PGTRICKLE_TEST_SHADOW_PAUSE_PHASE`). Assert exact bidirectional `EXCEPT ALL` = 0 against the defining query at `F_cut` (both keyed and keyless `UNION ALL`, joins, and algebraic/rescan aggregates).
-   - **2PC Prepared Transactions**:
-     - (a) Prepared txn open *before* Phase 1: verify Phase 1 waits or times out cleanly without advancing past it; after `COMMIT PREPARED`, shadow build includes it exactly once.
-     - (b) Prepared txn opened *during* Phase 2 and committed *during* Phase 3: verify `compute_safe_upper_bound` holds catch-up below it until `COMMIT PREPARED`, then applies it exactly once.
-     - (c) Prepared txn rolled back via `ROLLBACK PREPARED`: verify zero phantom rows.
-   - **Unlogged buffer equal-LSN witness**: unlogged `changes_<oid>`, writer firing immediately after Phase 1 `SHARE` release; verify WAL-logged pin commit guarantees `writer_lsn > L_0` and zero missed rows.
-   - **CDC retention pin & compaction exclusion under active sibling consumer**:
-     - Stream table `ST_A` (`frontier IS NULL`) runs shadow build while sibling `ST_B` on the same source advances 20 ticks and triggers `cleanup_change_buffers_by_frontier`, `detach_consumed_partitions`, and `compact_change_buffer`. Verify every row `> F_0` survives until `ST_A` finishes catch-up, and GC reclaims them immediately after `ST_A` commits!
-   - **Downstream `STREAM_TABLE` propagation (`silver → gold`)**:
-     - Continuous writes to base sources while `silver` runs shadow FULL; verify `gold` refreshes differentially across `silver`'s cutover with zero full rebuild of `gold`, and exact bidirectional `EXCEPT ALL` = 0 on **both** `silver` and `gold`.
-   - **Waiting readers during cutover (Deferred Retirement witness)**:
-     - Hold an active `AccessShareLock` reader on `live`, start cutover, queue a second reader behind cutover's `ACCESS EXCLUSIVE`, release first reader so cutover commits, then assert the queued second reader completes with **zero errors** (no `could not open relation with OID`) and subsequent readers see the new data; verify `__pgt_retired_*` is subsequently dropped in Phase 6.
-   - **Unrelated-stream non-interference (PR `#1540` preservation)**:
-     - While `ST_A` holds its `REPEATABLE READ` snapshot in Phase 2, verify unrelated `ST_B` continues advancing differentially with zero holdback warnings and zero `NO_DATA` stalls.
+### 7.3 Tier 2 — Mandatory Phase 0 Primitive Proofs & Concurrency / Fault E2E Suites
+New Testcontainers E2E suites (`tests/common/mod.rs`) covering all **14 mandatory qualification cases** before enabling the feature:
 
-2. **`tests/e2e_shadow_full_fault_tests.rs`**:
-   - **Fail-closed negative cases**: `TRUNCATE` on source during Phase 2/3 → clean abort; concurrent `ALTER TABLE` on source → `contract_generation` mismatch abort; concurrent `CREATE VIEW` / `GRANT` / `CREATE INDEX` (expression/GIN) on live target during Phase 2 → caught at Phase 4 re-check, clean abort; active Delta V1 consumer / logical publication / sealed `RETAIN` / `FullOnly` query → Phase 0 ineligible fallback.
-   - **Crash & rollback matrix**: inject backend termination (`pg_terminate_backend` / failpoint error) at **every** phase (`PREPARING`, `SNAPSHOT_FENCING`, `BUILDING`, `INDEXING`, `CATCHING_UP`, `STAGING_DIFF`, `CUTOVER` before commit, `RETIRED_PENDING_DROP` after commit). Verify:
-     - Live table data + frontier are 100% intact (pre-cutover crash) or 100% published (post-cutover crash).
-     - `recover_from_crash()` / reaper drops all orphaned `__pgt_shadow_*`, `__pgt_shadow_diff_*`, `__pgt_retired_*` relations, releases `pin_frontier`, clears `in_shadow_build`, and subsequent refreshes succeed.
-   - **Upgrade compatibility**: install `0.109.0`, run `ALTER EXTENSION pg_trickle UPDATE` to the new version, verify `pgt_shadow_builds` and triggers work on upgraded catalogs.
+1. **Phase 0 Primitive Proof Suite (`tests/e2e_shadow_primitives_tests.rs`) — Mandatory before Phase 1 merges**:
+   - **Snapshot timing**: writer commits *after* source discovery but *before* Phase 1 `SHARE` lock acquisition; verify post-lock `READ COMMITTED` `pg_export_snapshot()` includes the write and excludes post-release writes (zero data loss, zero double-apply).
+   - **Handoff failure**: Helper dies *after* Builder imports `Snap_0` but *before* Helper commits `pin_frontier = F_0`; verify Builder never observes `PinCommitted`, aborts Txn 2 cleanly, and leaves zero live corruption.
+   - **MVCC publication & cached plans (PO-4)**: test (a) pre-existing untouched `REPEATABLE READ` snapshot accessing target post-cutover (explicitly documenting observed behavior), (b) queued `READ COMMITTED` readers during cutover (zero errors), (c) generic & custom `PREPARE`d statements across cutover and retirement, (d) PL/pgSQL cached plans & open cursors, (e) concurrent multi-table queries, and (f) retirement `DROP` racing with relation resolution.
+   - **WAL boundary & crash durability**: verify WAL-logged pin commit under `SHARE` advances LSN strictly past $L_0$, plus postmaster crash test with unlogged CDC buffers (confirming why unlogged buffers remain excluded from v1).
 
-### 7.3 Tier 3 — Original `#1486` Scale Qualification (25M Rows, 11 GB, 61 Columns)
+2. **Correctness & Concurrency Suite (`tests/e2e_shadow_full_correctness_tests.rs`)**:
+   - **Continuous concurrent `INSERT`/`UPDATE`/`DELETE`** across every phase with exact frontier reference oracle (§7.1) verifying visible columns + `__pgt_row_id`.
+   - **Frontier initialization & 2PC**: Round 1 catch-up encounters an already-active unknown writer and an open 2PC prepared transaction; verify `CatchupResult::HeldBack` (no rewind of `pin_frontier`, no false convergence), then exact convergence after `COMMIT PREPARED` and zero phantoms after `ROLLBACK PREPARED`.
+   - **Retention race**: pause GC (`cleanup_change_buffers_by_frontier`) and compaction (`compact_change_buffer`) *after* checking eligibility (or contend on the unified per-source retention lock) while Phase 1 installs `pin_frontier`; verify zero rows `> F_0` are deleted, detached, or compacted even when `st.frontier IS NULL`.
+   - **Downstream publication (`silver → gold`)**: downstream consumer advances *while* Phase 3.5 diff is staged; verify fresh `L_pub` stamped at Phase 4 cutover is never skipped by downstream, `gold` continues differentially with zero FULL rebuild, and exact reference oracle passes on both `silver` and `gold`.
+   - **Topology mutation**: new downstream consumer is registered *during* Phase 2–3.5; verify Phase 4 detects topology drift and aborts fail-closed rather than silently dropping deltas.
+   - **Unrelated-stream non-interference (`#1540`)**: unrelated stream tables continue advancing differentially during Phase 2a `REPEATABLE READ` with zero holdback warnings or `NO_DATA` stalls.
 
-Create a reproducible benchmark harness under `benchmarks/full-refresh-availability/` modelling the exact `#1486` topology:
+3. **Fault-Injection, Storage Drift & Operational Suite (`tests/e2e_shadow_full_fault_tests.rs`)**:
+   - **Storage mutation**: a *supported* B-tree index is created or dropped on `live` during Phase 2; verify Phase 4 canonical storage-contract fingerprint catches the drift and aborts fail-closed (no lost or resurrected index). Also test new views, FKs, ACLs, RLS, `FOR ALL TABLES` / schema publications, and unsupported indexes.
+   - **Semantic reinit exclusion (v1) / query consistency (Phase 5)**: verify `needs_reinit = TRUE` is rejected in v1 (Phase 2–4); in Phase 5 verify view/function change before catch-up uses the frozen build-local execution contract consistently across Phases 2 and 3.
+   - **Cancellation vs. cutover race**: fire `cancel_shadow_refresh()` concurrently with Phase 4 commit; verify deterministic CAS outcome (either clean rollback to `ABORTED` or clean publication to `RETIRED_PENDING_DROP`, never split-brain).
+   - **Crash & rollback matrix**: terminate worker/helper at every phase (`PREPARING` through `RETIRED_PENDING_DROP`) + concurrent `drop_stream_table` (verifying non-cascading `pgt_shadow_builds` inventory cleans up orphaned storage).
+   - **Resource exhaustion & non-convergence**: simulate sustained ingestion exceeding catch-up throughput (`SHADOW_CATCHUP_NONCONVERGENT`), `shadow_max_pin_buffer_bytes` breach, `shadow_min_disk_headroom_factor` breach, worker exhaustion, WAL pressure, and stalled synchronous replication (`synchronous_commit = remote_apply` latency).
+   - **Retirement overlap**: start a new refresh while an older generation is still in `RETIRED_PENDING_DROP`; verify `shadow_max_pending_retirements` gate blocks overlapping builds until retirement completes.
+   - **Upgrade compatibility**: `ALTER EXTENSION pg_trickle UPDATE` from `0.109.0`.
 
-- **Schema**: Two source tables (`erp_sales_a` ~23M rows, `erp_sales_b` ~2M rows; 61 columns mixing `bigint`, `numeric`, `text`, `date`, `timestamptz`; ~11 GB total), `silver.umsatzstatistik` (`UNION ALL` with casts and `rtrim(translate(...))`, `schedule = '30s'`, `AUTO`, with reporting B-tree indexes), plus downstream `gold.umsatz_kunde_monat` (`GROUP BY` + `SUM`/`COUNT` over `silver.umsatzstatistik`).
-- **Concurrent workload during FULL refresh**:
-  - Ingestion loop: continuous batches of 1,000–20,000 `INSERT`s (plus a separate mixed `INSERT`/`UPDATE`/`DELETE` run) into `erp_sales_a` every 5–10 seconds, recording per-statement latency and `pg_locks` wait events.
-  - Reader loop: continuous point lookups and range aggregations on `silver.umsatzstatistik` and `gold.umsatz_kunde_monat`, recording per-query latency and error count (must be **0 errors**).
-  - Unrelated stream table `other_st`: continuous 1,000-row injections every 10s to verify zero cross-stream stall.
-- **Required Evidence Artifacts** (comparing **Ordinary Locked FULL** vs **Shadow FULL** on identical hardware & PG18 settings):
-  1. **Availability metrics**:
-     - Source writer p50 / p99 / **max** wait time on `ShareLock` (Target: Locked ~500 s → Shadow < 100 ms in Phase 1, 0 ms in Phases 2–4).
-     - Target reader p50 / p99 / **max** wait time on `AccessExclusiveLock` (Target: Locked ~500 s → Shadow < 50 ms in Phase 4, 0 reader errors).
-     - Measured Phase 1 `snapshot_lock_ms` and Phase 4 `cutover_lock_ms` from `pgt_shadow_builds` + `pg_locks` sampler.
-     - Unrelated `other_st` max refresh latency during the 25M-row build.
+### 7.4 Tier 3 — Original `#1486` Scale Qualification (25M Rows, 11 GB, 61 Columns)
+
+Reproducible benchmark harness under `benchmarks/full-refresh-availability/` modelling the exact `#1486` topology (`erp_sales_a` ~23M rows + `erp_sales_b` ~2M rows, 61 columns, ~11 GB → `silver.umsatzstatistik` `UNION ALL` with reporting B-tree indexes → `gold.umsatz_kunde_monat` `SUM`/`COUNT`):
+
+- **Concurrent workload**: continuous 1,000–20,000 row ingestion batches (both insert-only and mixed `INSERT`/`UPDATE`/`DELETE`), continuous point/range readers on `silver` and `gold`, plus an unrelated stream table `other_st`.
+- **Required Evidence Artifacts** (Locked FULL vs. Shadow FULL on identical hardware & PG 18.7 settings):
+  1. **Availability & disruption breakdown**:
+     - Source writer p50 / p99 / max wait on `ShareLock` (Target: Locked ~500 s → Shadow < 100 ms in Phase 1, 0 ms in Phases 2–4).
+     - Target reader p50 / p99 / max wait on `AccessExclusiveLock` (Target: Locked ~500 s → Shadow < 50 ms in Phase 4, 0 `READ COMMITTED` reader errors).
+     - Separate timings for `snapshot_queue_ms`, `snapshot_hold_ms`, `cutover_queue_ms`, `cutover_hold_ms`, `cutover_commit_ms` (including WAL flush), and cumulative application disruption.
+     - Unrelated `other_st` max refresh latency and `silver` live-table staleness window (honest freshness reporting).
   2. **Resource & runtime metrics**:
-     - Per-phase wall-clock breakdown (`snapshot_lock_ms`, `bulk_build_ms`, `index_build_ms`, `catchup_total_ms`, `diff_stage_ms`, `cutover_lock_ms`, `retire_ms`).
-     - Peak disk usage (confirm ~2× relation size + diff staging), peak `changes_<oid>` row count & bytes under retention pin, total WAL generated, and post-build autovacuum activity.
-  3. **Query plan & correctness witnesses**:
-     - Actual `EXPLAIN (ANALYZE, BUFFERS)` for: (a) Phase 2 bulk load, (b) Phase 3 catch-up delta & apply (verifying index scan on `row_probe_v1(__pgt_row_id)` / `__pgt_row_id` and confirming `#1552` does NOT trigger a 25M-row copy!), (c) Phase 3.5 diff staging, and (d) first post-cutover differential refresh on `silver` and `gold`.
-     - Exact bidirectional `EXCEPT ALL` = 0 verification on both `silver.umsatzstatistik` and `gold.umsatz_kunde_monat` immediately after cutover and after 5 subsequent differential cycles.
+     - Per-phase wall-clock breakdown, peak disk usage (verifying 2.5× headroom budget), peak pinned `changes_<oid>` bytes/rows, total WAL generated, and post-build autovacuum impact.
+  3. **Query plan & exact correctness witnesses**:
+     - Actual `EXPLAIN (ANALYZE, BUFFERS)` for Phase 2 bulk load, Phase 3 catch-up delta & apply (confirming index scan on `row_probe_v1(__pgt_row_id)` / `__pgt_row_id` and confirming `#1552` is fixed — zero 25M-row temp copy!), Phase 3.5 diff staging, and first post-cutover differential refresh on `silver` and `gold`.
+     - Exact reference-oracle verification (§7.1) on both `silver` (including `__pgt_row_id`) and `gold` immediately after cutover and after 5 subsequent differential cycles.
 
 ---
 
-## 8. Phased Implementation Breakdown (Independently Reviewable PRs)
+## 8. Narrowed Phased Implementation Roadmap (Independently Reviewable PRs)
 
-Each PR below is scoped to be independently buildable, lint-clean (`just fmt`, `just lint`), and verified by focused tests before merging.
+Implementation is narrowed to prove PostgreSQL primitives first and solve the `#1486` production shape before expanding to general query shapes and semantic reinitialization. **`full_refresh_strategy` remains `'locked'` by default through Phase 4 qualification**; automatic OID-changing activation requires a separate post-qualification rollout decision.
 
-| PR | Title & Scope | Primary Files | Explicit Acceptance Criteria |
+| Phase / PR | Scope | Primary Files | Explicit Acceptance Criteria |
 |---|---|---|---|
-| **PR 1** | **Catalog Schema, State Machine & CDC Retention Pin / Compaction Guards** | `src/lib.rs`, `sql/` upgrade migration, `src/catalog.rs`, `src/refresh/codegen.rs`, `src/cdc/mod.rs`, `src/scheduler/mod.rs` (reaper hook) | • `pgtrickle.pgt_shadow_builds` created (fresh + upgrade SQL).<br>• Pure state machine & pin-frontier calculation unit-tested.<br>• `cleanup_change_buffers_by_frontier`, `cleanup_st_change_buffers_by_frontier`, `detach_consumed_partitions`, `compact_change_buffer`, `compact_st_change_buffer` all respect active pins and `SNAPSHOT_FENCING`.<br>• E2E test proves sibling GC & compaction cannot delete rows above an active shadow pin, even when `st.frontier IS NULL`. |
-| **PR 2** | **Eligibility Classifier, Safe Fallback & GUC Configuration** | `src/config/scheduler.rs`, `src/config/mod.rs`, `src/refresh/shadow_eligibility.rs` (new), `src/api/alter.rs` (refactor read-only auth check), `docs/CONFIGURATION.md` | • Read-only `check_storage_authorization_is_replaceable` extracted from `src/api/alter.rs` (no `ACCESS EXCLUSIVE` at pre-check).<br>• Full §5.1 eligibility classifier with unit + E2E tests for every ineligible case (views, FKs, ACLs, RLS, publications, Delta V1 consumers, `FullOnly`, `RETAIN`, ANN/expression indexes, WAL mode, partitioned targets).<br>• All new GUCs documented with `///` comments (`full_refresh_strategy` defaults to `'locked'` until PR 7 qualification passes). |
-| **PR 3** | **Brief Source-Fenced Snapshot Handoff & Unindexed Shadow Bulk Build (Phases 0–2)** | `src/shmem.rs`, `src/scheduler/dispatch.rs`, `src/api/mod.rs` (`setup_storage_table` `defer_indexes`), `src/refresh/shadow_build.rs` (new) | • Shmem `ShadowHandoffSlot` + Helper BGW `pg_export_snapshot()` → Builder BGW `SET TRANSACTION SNAPSHOT` → WAL-logged pin commit before releasing `SHARE`.<br>• Builder commits `REPEATABLE READ` immediately after bulk `INSERT`, then builds `__pgt_row_id` + auto + eligible user B-tree indexes and `ANALYZE`s in Phase 2b.<br>• E2E tests verify exact `Snap_0 ≡ F_0`, unlogged-buffer equal-LSN safety, 2PC lock wait/timeout, and zero unrelated-stream holdback (`#1540`). |
-| **PR 4** | **Side-Effect-Free `ShadowCatchupExecutor` & Convergence Loop (Phase 3)** | `src/refresh/shadow_catchup.rs` (new), `src/refresh/delta_stage.rs` (skip unused `stage_bounded_source`), `src/refresh/merge/` | • Parameterized differential apply targeting `__pgt_shadow_*` with zero elective FULL fallback, zero GC/compaction, zero live-catalog mutation.<br>• Retains `WriterFences` across bounded rounds via `compute_safe_upper_bound`.<br>• Fails closed on `TRUNCATE` barrier, `contract_generation` drift, or non-convergence.<br>• E2E tests verify exact multiset equality under continuous concurrent `INSERT`/`UPDATE`/`DELETE` and 2PC txns. |
-| **PR 5** | **Atomic Cutover, Deferred Retirement, Downstream ST Diff Staging & Crash Recovery (Phases 3.5–6)** | `src/refresh/shadow_cutover.rs` (new), `src/refresh/codegen.rs`, `src/scheduler/mod.rs` (`recover_from_crash`), `src/scheduler/scheduler_loop.rs`, `src/hooks.rs`, `src/api/recovery.rs` | • Pre-cutover diff staging (`__pgt_shadow_diff_*`) for deferred downstream STs.<br>• Strict ascending `pgt_id` locking across `{self} ∪ downstreams`; `INSERT INTO changes_pgt_<id>` before bounded `ACCESS EXCLUSIVE` rename swap.<br>• Post-commit Phase 6 deferred retirement (`DROP TABLE __pgt_retired_* RESTRICT`).<br>• Full crash/rollback E2E test matrix at every phase boundary + waiting-reader zero-error witness + `silver → gold` differential continuity. |
-| **PR 6** | **Scheduler & Operator Integration, Observability, Cancellation & Documentation** | `src/scheduler/mod.rs`, `src/api/refresh_ops.rs`, `src/api/mod.rs`, `docs/SQL_REFERENCE.md`, `docs/ARCHITECTURE.md`, `docs/TROUBLESHOOTING.md` | • Wire shadow FULL into scheduled singleton FULL / REINITIALIZE dispatch and expose `CALL pgtrickle.refresh_stream_table_concurrent(name)` + `pgtrickle.cancel_shadow_refresh(name)` + `pgtrickle.shadow_build_status()`.<br>• Preserve `quiesce()` and `ALTER`/`DROP` cancellation safety.<br>• Update `docs/ARCHITECTURE.md`, `docs/SQL_REFERENCE.md`, `docs/GUC_CATALOG.md`. |
-| **PR 7** | **Scale Qualification (#1486 25M-Row Harness) & Default Rollout Decision** | `benchmarks/full-refresh-availability/`, `plans/PLAN_FULL_REFRESH_AVAILABILITY.md` (evidence appendix) | • Run full §7.3 25M-row, 61-column `silver → gold` benchmark comparing Locked FULL vs Shadow FULL.<br>• Publish actual `EXPLAIN (ANALYZE, BUFFERS)`, `pg_locks` wait histograms, cutover lock duration, disk/WAL usage, and exact `EXCEPT ALL` = 0 witnesses.<br>• Flip `full_refresh_strategy` default from `'locked'` to `'auto'` only after all qualification gates pass. |
+| **Prereq (`#1552`)** | **Lazy `stage_bounded_source` in `DeltaStage`** | `src/refresh/delta_stage.rs`, `src/refresh/merge/` | • Skip `stage_bounded_source` whenever DVM delta SQL does not reference `__pgt_bound_<pgt>_<oid>`.<br>• Eliminates `#1552` 25.7M-row copy on `gold.umsatz_kunde_monat` (verified by `EXPLAIN`). |
+| **Phase 0 (PR 0)** | **Prove PostgreSQL 18 Primitives (Mandatory Gate)** | `tests/e2e_shadow_primitives_tests.rs` | • Executable PG 18.7 tests proving PO-1 (`READ COMMITTED` post-lock `pg_export_snapshot()` → `REPEATABLE READ` import), PO-2 (WAL advancement under `SHARE`), PO-3 (unified retention lock), and PO-4 (pre-existing `REPEATABLE READ` snapshots, queued readers, `PREPARE`d / PL/pgSQL plans, cursors, retirement races).<br>• Written evidence recorded before Phase 1 merges. |
+| **Phase 1 (PR 1)** | **Durable Lifecycle, Ownership Fencing, Unified Retention Sync & Budgets** | `src/lib.rs`, `sql/` upgrade migration, `src/catalog.rs`, `src/config/scheduler.rs`, `src/refresh/codegen.rs`, `src/cdc/mod.rs`, `src/scheduler/mod.rs` (`recover_from_crash`), `src/scheduler/scheduler_loop.rs`, `src/api/recovery.rs` | • Non-cascading `pgtrickle.pgt_shadow_builds` (fresh + upgrade SQL) with `generation`, `owner_lock_key`, `storage_fingerprint`, `frozen_sources`.<br>• Unified per-source retention lock across GC, ST-GC, partition detach, compaction, buffer reset, capture repair, and pin registration.<br>• Session-lock liveness, CAS transitions, OID-verified reaper, `cancel_shadow_refresh`, and §6.5 budgets/GUCs.<br>• Unit + E2E tests for retention races, crash recovery, concurrent `drop_stream_table`, and cancellation. |
+| **Phase 2 (PR 2)** | **Minimal Same-Query Shadow FULL (Scans, Projections, `UNION ALL`, No Downstreams)** | `src/shmem.rs`, `src/scheduler/dispatch.rs`, `src/api/mod.rs` (`defer_indexes`, `REVOKE ALL`), `src/api/alter.rs` (read-only auth check), `src/refresh/shadow_eligibility.rs`, `src/refresh/shadow_build.rs`, `src/refresh/shadow_catchup.rs`, `src/refresh/shadow_cutover.rs` | • §5.1 eligibility + canonical storage-contract fingerprint + `locked \| shadow_preferred \| shadow_required \| auto` strategy.<br>• `READ COMMITTED` Helper + `Exported → Imported → PinCommitted` handoff + `NOWAIT`/short-wait phase-deadline locking.<br>• Baseline-seeded `ShadowCatchupExecutor` with explicit `HeldBack` handling.<br>• Atomic cutover (preserving `_bump_contract_generation` + carrying forward comparable cost samples) + deferred retirement.<br>• Passes all Phase 2 correctness, 2PC, fingerprint-drift, crash, and budget E2E tests. |
+| **Phase 3 (PR 3)** | **Deferred Downstream ST Propagation (`silver → gold`) & Operator API** | `src/refresh/shadow_cutover.rs`, `src/refresh/codegen.rs`, `src/api/refresh_ops.rs`, `docs/SQL_REFERENCE.md`, `docs/ARCHITECTURE.md`, `docs/CONFIGURATION.md`, `docs/TROUBLESHOOTING.md` | • Phase 3.5 LSN-free diff staging (`__pgt_shadow_diff_*`) + Phase 4 sorted `{self} ∪ downstreams` locking, topology re-check, `set_sync_commit_for_buffer`, `validate_st_change_buffer`, fresh `L_pub` stamp, and `pgt_dependencies.source_relid` migration.<br>• Exposes `start_shadow_full_refresh()`, `CALL refresh_stream_table_concurrent()`, `cancel_shadow_refresh()`, `shadow_build_status()`.<br>• Passes downstream advancement, topology mutation, and `silver → gold` differential continuity E2E tests. |
+| **Phase 4 (PR 4)** | **Original `#1486` 25M-Row Scale Qualification** | `benchmarks/full-refresh-availability/`, `plans/PLAN_FULL_REFRESH_AVAILABILITY.md` (evidence appendix) | • Run full §7.4 25M-row, 11 GB, 61-column `silver → gold` benchmark comparing Locked FULL vs. Shadow FULL.<br>• Publish actual `EXPLAIN (ANALYZE, BUFFERS)`, queue/hold/commit histograms, disk/WAL/pin peaks, and exact reference-oracle witnesses.<br>• Keep `full_refresh_strategy = 'locked'` as default pending explicit OID-compatibility rollout decision. |
+| **Phase 5 (Follow-on PRs)** | **Expand Eligibility & Identity Model** | `src/refresh/shadow_*.rs`, `src/lib.rs`, `src/catalog.rs` | • Extend eligibility to joins, aggregates (with auxiliary-column oracle verification), and frozen-contract semantic `needs_reinit`.<br>• Separate `semantic_generation` / `storage_generation` / `cost_model_generation` cleanly.<br>• Evaluate partitioned targets, tablespace/ACL/comment cloning, WAL CDC mode, and post-qualification default activation. |
 
 ---
 
-## 9. Unresolved Architectural Questions & Required Pre-Implementation Experiments
+## 9. Remaining Open Questions & Decisions
 
-Resolve each item below before merging the corresponding PR (PR numbers noted):
-
-1. **Q1 — Cross-BGW `pg_export_snapshot()` & Dynamic Worker Slot Budget (before PR 3):**
-   - *Question*: Does PostgreSQL 18 allow a `BackgroundWorker` (Helper) to call `pg_export_snapshot()` while holding `SHARE` relation locks and hand off via `SET TRANSACTION SNAPSHOT` to a second `BackgroundWorker` (Builder) without hitting any `max_worker_processes` starvation or snapshot-directory permission issue when `pg_trickle.max_dynamic_refresh_workers` is saturated?
-   - *Required experiment*: Prototype a minimal 2-BGW handoff test on PostgreSQL 18.7; verify exact lock hold time (< 50 ms), verify `pg_export_snapshot()` succeeds after `LOCK TABLE ... IN SHARE MODE` (confirming no XID is assigned by `LOCK TABLE`), verify WAL-logged catalog `INSERT` after `pg_export_snapshot()` advances `pg_current_wal_insert_lsn()` strictly past $L_0$, and decide whether the Helper runs as a dedicated reserved slot or on the per-database coordinator thread (which must **not** stall if `lock_timeout` waits 1 s — a short-lived helper BGW or dedicated fence worker is safer).
-
-2. **Q2 — `contract_generation` & `#1516` Cost-Evidence Continuity Across `pgt_relid` Swaps (before PR 5):**
-   - *Question*: Currently `_bump_contract_generation()` (`src/lib.rs:301`) increments `contract_generation` whenever `OLD.pgt_relid IS DISTINCT FROM NEW.pgt_relid`. Because `#1516` binds `pgt_refresh_history` / cost-model evidence to `contract_generation`, every shadow FULL rename swap would invalidate historical cost evidence unless handled explicitly!
-   - *Options*:
-     - (a) Add a transaction-local GUC `pg_trickle.internal_storage_swap = 'true'` checked by `_bump_contract_generation()` so a **semantics-preserving** shadow FULL swap (identical `defining_query`, `defining_query_hash`, schema, and contract) does **not** bump `contract_generation`, while `ALTER QUERY` (which changes `defining_query`) still bumps it.
-     - (b) Allow `contract_generation` to bump and carry over comparable cost records.
-   - *Recommendation*: Option (a) is cleaner and preserves external contract digests (`stream_table_contract` in `src/api/integration.rs`) for non-semantic storage swaps — **provided** we verify no caller assumes `contract_generation` uniquely identifies `pgt_relid` (audit `pgt_centroid_states`, `pgt_ann_maintenance_requests`, `pgt_output_delta_logs`, and `stream_table_contract`, all of which are either ineligible in v1 or explicitly updated).
-
-3. **Q3 — Long-Lived Session `PREPARE`d Statements & Cached Plans Across Deferred Retirement (before PR 5):**
-   - *Question*: When a client session holds a long-lived `PREPARE`d statement or PL/pgSQL cached plan referencing `silver.umsatzstatistik`, what exact error or automatic re-plan behavior occurs in PostgreSQL 18 (a) immediately after Phase 4 `RENAME` commit (while `__pgt_retired_*` still exists), and (b) after Phase 6 `DROP TABLE __pgt_retired_*`?
-   - *Required experiment*: Run a PG18 test with `PREPARE q AS SELECT ... FROM st`, execute `q` before cutover, between Phase 4 and Phase 6, and after Phase 6. Document exact behavior in `docs/TROUBLESHOOTING.md` and use the result to decide whether OID-preserving swap (Q5) is needed for prepared-statement-heavy workloads.
-
-4. **Q4 — Phase 3.5 Downstream Diff Staging Cost at 25M-Row Scale (before PR 5 / PR 7):**
-   - *Question*: For `#1486` (`silver.umsatzstatistik` 25M rows → `gold.umsatz_kunde_monat`), comparing 25M-row `live` vs 25M-row `shadow` via `capture_diff_to_table`'s `row_number() OVER (PARTITION BY __pgt_row_id ...)` full-outer comparison may take tens of seconds and spill significant temp space even outside `ACCESS EXCLUSIVE`.
-   - *Required experiment*: Benchmark `shadow ⊖ live` on 25M rows (61 columns) using: (a) current `capture_diff_to_table` query, vs. (b) hash-partitioned / `EXCEPT ALL` / `__pgt_row_id` anti-join + row-image comparison, vs. (c) checking whether an elective FULL (where `needs_reinit = false` and `live` is uncorrupted at `F_old`) can safely derive the downstream diff from the CDC window `(F_old, F_cut]` vs requiring full `shadow ⊖ live` for `needs_reinit` / drift repair. **Never** skip full comparison when `needs_reinit = true` or drift is possible.
-
-5. **Q5 — Future Feasibility of OID-Preserving Storage Swap (`P3`) for Views/FKs/Publications (post-v1 research):**
-   - *Question*: Should a future release support shadow FULL on stream tables that have dependent SQL views or foreign keys (which fail Phase 0 under Rename Swap)?
-   - *Required experiment*: Only if demanded after v1 ships, prototype whether PostgreSQL 18 exposes a safe path to preserve `pg_class.oid` without `reindex_relation()` inside `ACCESS EXCLUSIVE` and without fragile `pg_class.relfilenode` surgery across PG18/PG19, including exact handling of `attisdropped` columns and TOAST tables.
-
-6. **Q6 — Interaction With `#1552` (`stage_bounded_source` 25M-Row Copy) During Catch-Up (before PR 4):**
-   - *Question*: Issue `#1552` (reported in `#1486`'s latest comment) shows `stage_bounded_source` copying all 25.7M rows of an upstream table into a temp table when post-bound CDC exists. During Phase 3 catch-up under continuous ingestion, post-bound CDC **will** frequently exist!
-   - *Required action*: Audit `DeltaStage::stage_source` (`src/refresh/delta_stage.rs:208`) so `stage_bounded_source` is invoked **only** for source OIDs whose `__pgt_bound_<pgt>_<oid>` relation is actually referenced by the generated DVM delta SQL (e.g., scans/projections/`UNION ALL` and purely algebraic deltas that do not rescan live sources skip `stage_bounded_source` completely!). Verify this fix with `EXPLAIN (ANALYZE, BUFFERS)` in PR 4 and PR 7.
-
-7. **Q7 — Manual Invocation Ergonomics (`refresh_stream_table` vs `CALL` Procedure) (before PR 6):**
-   - *Question*: Because `pgtrickle.refresh_stream_table(name)` is a SQL `FUNCTION` (which PostgreSQL executes inside a single outer transaction), it cannot natively commit intermediate phases. Should manual availability-preserving FULL be exposed via:
-     - (a) a PostgreSQL `PROCEDURE` (`CALL pgtrickle.refresh_stream_table_concurrent('...')`) that commits between phases or enqueues + polls a dynamic BGW, and/or
-     - (b) an async enqueue function `pgtrickle.start_shadow_full_refresh('...') RETURNS BIGINT` returning `build_id`?
-   - *Recommendation*: Provide `pgtrickle.start_shadow_full_refresh(name) -> build_id` (works everywhere, including inside scripts/poolers) plus a synchronous wrapper `PROCEDURE pgtrickle.refresh_stream_table_concurrent(name)` that enqueues a dynamic BGW job and polls for completion while keeping `refresh_stream_table(name)` 100% backward-compatible with explicit transaction blocks.
+1. **Q1 — Helper Execution Host & Worker Slot Budget (resolve in Phase 0):**
+   - Because Phase 1 requires two concurrent sessions (a `READ COMMITTED` Helper and a `REPEATABLE READ` Builder), decide whether the Helper uses a reserved transient BGW slot (immune to `max_dynamic_refresh_workers` saturation and never stalling the per-database coordinator loop) or a dedicated lightweight fence worker per database. Verify slot accounting under `max_worker_processes` exhaustion in Phase 0.
+2. **Q2 — Cost-Evidence Carry-Forward vs. Three-Identity Generation Model (resolve in Phase 2 / Phase 5):**
+   - **Decision for v1 (Phase 2)**: Do **not** suppress `_bump_contract_generation()` with a GUC; physical `pgt_relid` replacement legitimately bumps `contract_generation`. Instead, explicitly carry forward compatible cost-model history samples across semantics-preserving shadow FULL swaps so `#1516` cost evidence is preserved safely.
+   - **Follow-on (Phase 5)**: Refactor `contract_generation` into distinct `semantic_generation`, `storage_generation`, and `cost_model_generation` columns.
+3. **Q3 — Phase 3.5 Downstream Diff Staging Strategy at 25M-Row Scale (benchmark in Phase 3 / Phase 4):**
+   - Benchmark `shadow ⊖ live` on 25M rows (61 columns) comparing `capture_diff_to_table`'s window query vs. hash-partitioned / `EXCEPT ALL` / `__pgt_row_id` anti-join + image comparison, and evaluate whether a verified same-query elective shadow FULL (where `live` is provably uncorrupted at $F_{\text{old}}$) can safely derive downstream diffs directly from the applied catch-up window $(F_{\text{old}}, F_{\text{cut}}]$ vs. full relation comparison (never skipping full comparison when drift repair or missing frontier triggered the rebuild).
+4. **Q4 — Manual Invocation Ergonomics (confirm in Phase 3):**
+   - Expose `pgtrickle.start_shadow_full_refresh(name) RETURNS BIGINT` (returns `build_id`, works inside scripts/poolers) plus a synchronous `PROCEDURE pgtrickle.refresh_stream_table_concurrent(name)` that enqueues a dynamic BGW build and polls until terminal state, keeping `refresh_stream_table(name)` 100% compatible with explicit transaction blocks.
+5. **Q5 — Post-v1 Research: OID-Preserving Physical Swap (`P3`) for Views/FKs/Prepared Plans:**
+   - Only if Phase 0 (`PO-4`) or user demand shows that OID changes under `P1` block adoption for view/FK/prepared-plan-heavy deployments, evaluate in a separate RFC whether PostgreSQL 18/19 permits a safe OID-preserving swap without `reindex_relation()` inside `ACCESS EXCLUSIVE` and without fragile `relfilenode` / `attisdropped` catalog surgery.
