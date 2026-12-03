@@ -16,6 +16,7 @@ use crate::dvm::snapshot::{SnapshotPlan, operator_name};
 use crate::dvm_trace::{DecisionTrace, trace_schema};
 use crate::error::PgTrickleError;
 use crate::version::Frontier;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 /// Source of delta data for scan operators.
@@ -100,6 +101,9 @@ pub struct CacheContext {
     scan_delta_ctes_by_oid: HashMap<u32, String>,
     /// Qualified base relations used by Scan nodes in generated live reads.
     source_scan_relations: HashMap<u32, String>,
+    /// Source OIDs whose bounded historical relation was actually referenced
+    /// directly (e.g. aggregate rescans) or via FROM/JOIN rewriting.
+    used_bounded_sources: RefCell<HashSet<u32>>,
     snapshot_cte_cache: HashMap<String, (String, String)>,
     snapshot_fingerprint_cache: HashMap<usize, (String, String)>,
     fallback_leaf_oids: HashSet<u32>,
@@ -699,6 +703,7 @@ impl DiffContext {
                 scan_delta_ctes: HashMap::new(),
                 scan_delta_ctes_by_oid: HashMap::new(),
                 source_scan_relations: HashMap::new(),
+                used_bounded_sources: RefCell::new(HashSet::new()),
                 snapshot_cte_cache: HashMap::new(),
                 snapshot_fingerprint_cache: HashMap::new(),
                 fallback_leaf_oids: HashSet::new(),
@@ -895,7 +900,24 @@ impl DiffContext {
     /// against its NEW frontier, not replaced after SQL generation. Direct
     /// construction also covers cases where the scanner is bypassed.
     pub(crate) fn bounded_source_table(&self, oid: u32) -> Option<&str> {
-        self.cdc.source_bound_tables.get(&oid).map(String::as_str)
+        let bound = self.cdc.source_bound_tables.get(&oid).map(String::as_str);
+        if bound.is_some() {
+            self.cache.used_bounded_sources.borrow_mut().insert(oid);
+        }
+        bound
+    }
+
+    /// Return every source OID whose bounded historical relation is required
+    /// to execute `sql`. Combines explicit code-generation tracking with a
+    /// conservative scan of `sql` against registered bounded relation names.
+    pub(crate) fn required_bounded_sources(&self, sql: &str) -> HashSet<u32> {
+        let mut required = self.cache.used_bounded_sources.borrow().clone();
+        for (&oid, bound) in &self.cdc.source_bound_tables {
+            if contains_bounded_source_ref(sql, bound) {
+                required.insert(oid);
+            }
+        }
+        required
     }
 
     pub(crate) fn cte_registry(&self) -> &CteRegistry {
@@ -1339,20 +1361,56 @@ impl DiffContext {
         // see the logically bounded state staged before the MERGE.
         for (oid, source) in &self.cache.source_scan_relations {
             if let Some(bound) = self.cdc.source_bound_tables.get(oid) {
-                sql = rewrite_bounded_source_reads(&sql, source, bound);
+                let (rewritten, replaced) = rewrite_bounded_source_reads(&sql, source, bound);
+                if replaced {
+                    self.cache.used_bounded_sources.borrow_mut().insert(*oid);
+                }
+                sql = rewritten;
             }
         }
         sql
     }
 }
 
+/// Check whether `sql` contains an identifier-bounded reference to `needle`
+/// (such as `__pgt_bound_4_7` or `pg_temp."__pgt_bound_4_7"`), preventing
+/// prefix collisions like OID `7` matching OID `70`.
+pub(crate) fn contains_bounded_source_ref(sql: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let bytes = sql.as_bytes();
+    let needle_bytes = needle.as_bytes();
+    let starts_ident = needle_bytes[0].is_ascii_alphanumeric() || needle_bytes[0] == b'_';
+    let ends_ident = needle_bytes[needle_bytes.len() - 1].is_ascii_alphanumeric()
+        || needle_bytes[needle_bytes.len() - 1] == b'_';
+    let mut search_from = 0;
+    while let Some(offset) = sql[search_from..].find(needle) {
+        let start = search_from + offset;
+        let end = start + needle.len();
+        let before_ok = !starts_ident
+            || start == 0
+            || !(bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_');
+        let after_ok = !ends_ident
+            || end == bytes.len()
+            || !(bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_');
+        if before_ok && after_ok {
+            return true;
+        }
+        search_from = start + 1;
+    }
+    false
+}
+
 /// Substitute generated FROM / JOIN leaf references with their bounded
 /// source stages, while preserving SQL quoted strings, identifier interiors,
 /// comments, and dollar-quoted expressions. We intentionally avoid a global
 /// .replace() because a user expression may contain source SQL as text.
-fn rewrite_bounded_source_reads(sql: &str, source: &str, bounded: &str) -> String {
+/// Returns `(rewritten_sql, did_replace)`.
+fn rewrite_bounded_source_reads(sql: &str, source: &str, bounded: &str) -> (String, bool) {
     let bytes = sql.as_bytes();
     let mut result = String::with_capacity(sql.len());
+    let mut replaced = false;
     let mut i = 0;
     let mut previous = 0;
     while i < bytes.len() {
@@ -1452,6 +1510,7 @@ fn rewrite_bounded_source_reads(sql: &str, source: &str, bounded: &str) -> Strin
                 {
                     result.push_str(&sql[previous..at]);
                     result.push_str(bounded);
+                    replaced = true;
                     previous = end;
                     i = end;
                     continue;
@@ -1461,7 +1520,7 @@ fn rewrite_bounded_source_reads(sql: &str, source: &str, bounded: &str) -> Strin
         i += 1;
     }
     result.push_str(&sql[previous..]);
-    result
+    (result, replaced)
 }
 
 /// Helper: quote a SQL identifier.
@@ -2243,7 +2302,10 @@ pub mod test_helpers {
 
 #[cfg(test)]
 mod bounded_source_tests {
-    use super::rewrite_bounded_source_reads;
+    use super::{DiffContext, contains_bounded_source_ref, rewrite_bounded_source_reads};
+    use crate::dvm::operators::test_helpers::*;
+    use crate::version::Frontier;
+    use std::collections::{HashMap, HashSet};
 
     #[test]
     fn rewrites_generated_live_reads_without_touching_literals_or_comments() {
@@ -2251,8 +2313,9 @@ mod bounded_source_tests {
                    JOIN \"public\".\"b\" b ON a.id = b.id) \
                    SELECT 'FROM \"public\".\"a\"' AS literal FROM t \
                    -- JOIN \"public\".\"a\"\n";
-        let replaced =
+        let (replaced, did_replace) =
             rewrite_bounded_source_reads(sql, "\"public\".\"a\"", "pg_temp.\"__pgt_bound_4_7\"");
+        assert!(did_replace);
         assert!(replaced.contains("FROM pg_temp.\"__pgt_bound_4_7\" a"));
         assert!(replaced.contains("JOIN \"public\".\"b\" b"));
         assert!(replaced.contains("'FROM \"public\".\"a\"'"));
@@ -2264,9 +2327,74 @@ mod bounded_source_tests {
         let sql = "SELECT * FROM \"public\".\"a_more\" x \
                    JOIN \"public\".\"a\" a ON true \
                    WHERE a.txt = $$FROM \"public\".\"a\"$$";
-        let replaced = rewrite_bounded_source_reads(sql, "\"public\".\"a\"", "pg_temp.\"bounded\"");
+        let (replaced, did_replace) =
+            rewrite_bounded_source_reads(sql, "\"public\".\"a\"", "pg_temp.\"bounded\"");
+        assert!(did_replace);
         assert!(replaced.contains("FROM \"public\".\"a_more\" x"));
         assert!(replaced.contains("JOIN pg_temp.\"bounded\" a"));
         assert!(replaced.contains("$$FROM \"public\".\"a\"$$"));
+    }
+
+    #[test]
+    fn rewrite_reports_false_when_source_not_referenced() {
+        let sql = "SELECT * FROM pg_temp.\"__pgt_cdc_4_7\"";
+        let (rewritten, did_replace) =
+            rewrite_bounded_source_reads(sql, "\"public\".\"a\"", "pg_temp.\"__pgt_bound_4_7\"");
+        assert!(!did_replace);
+        assert_eq!(rewritten, sql);
+    }
+
+    #[test]
+    fn contains_bounded_source_ref_avoids_oid_prefix_collisions() {
+        let sql = "SELECT * FROM pg_temp.\"__pgt_bound_4_70\" AS src";
+        assert!(!contains_bounded_source_ref(sql, "__pgt_bound_4_7"));
+        assert!(!contains_bounded_source_ref(
+            sql,
+            "pg_temp.\"__pgt_bound_4_7\""
+        ));
+        assert!(contains_bounded_source_ref(sql, "__pgt_bound_4_70"));
+        assert!(contains_bounded_source_ref(
+            sql,
+            "pg_temp.\"__pgt_bound_4_70\""
+        ));
+    }
+
+    #[test]
+    fn required_bounded_sources_empty_for_delta_only_scan_and_integer_sum() {
+        let mut ctx = DiffContext::new_standalone(Frontier::new(), Frontier::new())
+            .with_pgt_name("public", "st");
+        ctx.set_source_bound_tables(HashMap::from([(
+            10,
+            "pg_temp.\"__pgt_bound_1_10\"".to_string(),
+        )]));
+        let mut child = scan(10, "t", "public", "t", &["g", "v"]);
+        if let crate::dvm::parser::OpTree::Scan { columns, .. } = &mut child {
+            columns[0].type_oid = 23;
+            columns[1].type_oid = 23;
+        }
+        let tree = aggregate(
+            vec![colref("g")],
+            vec![sum_col("v", "total"), count_star("cnt")],
+            child,
+        );
+        let sql = ctx.differentiate(&tree).unwrap();
+        assert!(
+            ctx.required_bounded_sources(&sql).is_empty(),
+            "integer SUM/COUNT should not require bounded source: {sql}"
+        );
+    }
+
+    #[test]
+    fn required_bounded_sources_tracks_min_max_rescan_source() {
+        let mut ctx = DiffContext::new_standalone(Frontier::new(), Frontier::new())
+            .with_pgt_name("public", "st");
+        ctx.set_source_bound_tables(HashMap::from([(
+            10,
+            "pg_temp.\"__pgt_bound_1_10\"".to_string(),
+        )]));
+        let child = scan(10, "t", "public", "t", &["g", "v"]);
+        let tree = aggregate(vec![colref("g")], vec![max_col("v", "mx")], child);
+        let sql = ctx.differentiate(&tree).unwrap();
+        assert_eq!(ctx.required_bounded_sources(&sql), HashSet::from([10]));
     }
 }

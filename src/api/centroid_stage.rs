@@ -639,20 +639,21 @@ fn stage_centroid_delta(
     let nonce = NEXT_STAGE.fetch_add(1, Ordering::Relaxed);
     let dependencies = crate::catalog::StDependency::get_for_st(st.pgt_id)?;
     validate_centroid_window(&dependencies, previous, next)?;
-    let buffers = crate::refresh::delta_stage::DeltaStage::prepare_centroid(
+    let mut buffers = crate::refresh::delta_stage::DeltaStage::prepare_centroid(
         st,
         &dependencies,
         previous,
         next,
         nonce,
     )?;
-    let delta = crate::dvm::generate_centroid_delta_query_staged(
+    let delta_result = crate::dvm::generate_centroid_delta_query_staged(
         st,
         previous,
         next,
         buffers.source_tables(),
-    )?
-    .delta_sql;
+    )?;
+    buffers.ensure_bounded_sources(st, &delta_result.required_bounded_sources)?;
+    let delta = delta_result.delta_sql;
     let table = crate::refresh::with_stream_owner(st, || {
         let name = format!("__pgt_delta_{}_{}", st.pgt_id, nonce);
         let table = format!("pg_temp.{}", crate::sql_builder::ident(&name));
@@ -697,9 +698,9 @@ fn stage_centroid_delta(
             serde_json::json!({"sources": source_rows, "delta": delta_rows})
         );
     }
-    // Centroid staging also uses the bounded source VIEW fast path. The
-    // materialized centroid delta no longer needs that view after CTAS.
-    buffers.cleanup_bounded_views()?;
+    // Centroid staging also uses the lazy bounded source VIEW fast path.
+    // Verify no post-bound TRUNCATE invalidated any read view, then drop it.
+    buffers.verify_and_cleanup_bounded_views()?;
     for source in buffers.source_tables().values() {
         // nosemgrep: rust.spi.run.dynamic-format -- source is an internally generated, quoted temp relation.
         Spi::run(&format!("DROP TABLE {source}"))

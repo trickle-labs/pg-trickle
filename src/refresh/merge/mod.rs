@@ -802,12 +802,15 @@ fn parse_and_enforce_distinct_aggregate_bounds(
         return Ok((result, None));
     }
 
-    let stage = crate::refresh::delta_stage::DeltaStage::prepare(
+    let mut stage = crate::refresh::delta_stage::DeltaStage::prepare(
         st,
         dependencies,
         prev_frontier,
         new_frontier,
     )?;
+    let required_oids: std::collections::HashSet<u32> =
+        checks.iter().map(|check| check.source_oid).collect();
+    stage.ensure_bounded_sources(st, &required_oids)?;
     for check in checks {
         let buffer = stage
             .source_tables()
@@ -831,14 +834,23 @@ fn parse_and_enforce_distinct_aggregate_bounds(
         };
         let observed = with_stream_owner(st, || {
             distinct_aggregate_max_values(&check, buffer, source.as_deref())
-        })?;
+        });
+        let observed = match observed {
+            Ok(value) => value,
+            Err(err) => {
+                let _ = stage.cleanup_bounded_views();
+                return Err(err);
+            }
+        };
         if observed > max_values {
+            let _ = stage.cleanup_bounded_views();
             return Err(PgTrickleError::QueryTooComplex(format!(
                 "DISTINCT_AGG_BOUNDED_STATE_FULL_FALLBACK: {}.{} {}(DISTINCT) '{}' has {observed} distinct non-NULL value(s) in an affected group, exceeding pg_trickle.distinct_agg_max_values_per_group={max_values}; falling back to FULL refresh",
                 st.pgt_schema, st.pgt_name, check.function, check.alias,
             )));
         }
     }
+    stage.verify_and_cleanup_bounded_views()?;
 
     Ok((result, Some(stage)))
 }
@@ -2557,7 +2569,7 @@ fn execute_differential_refresh_inner(
     // CDC staging precedes t0, so it was absent from the existing per-node
     // timing report even though it can issue several SQL statements per source.
     let staging_start = Instant::now();
-    let delta_stage = match early_stage {
+    let mut delta_stage = match early_stage {
         Some(stage) => stage,
         None => crate::refresh::delta_stage::DeltaStage::prepare(
             st,
@@ -2662,6 +2674,9 @@ fn execute_differential_refresh_inner(
         merge_sql: String,
         /// Source OIDs (needed for D-2 EXECUTE parameter building).
         source_oids: Vec<u32>,
+        /// Source OIDs whose bounded historical stage (`__pgt_bound_*`) is
+        /// actually referenced by the generated SQL.
+        required_bounded_sources: std::collections::HashSet<u32>,
         /// Parameterized MERGE SQL with `$N` params (for PREPARE).
         parameterized_merge_sql: String,
         /// DELETE template for user-trigger path (no LSN placeholders).
@@ -2713,6 +2728,7 @@ fn execute_differential_refresh_inner(
         ResolvedSql {
             merge_sql,
             source_oids: entry.source_oids.clone(),
+            required_bounded_sources: entry.required_bounded_sources.clone(),
             parameterized_merge_sql: entry.parameterized_merge_sql.as_ref().to_owned(),
             trigger_delete_sql: entry.trigger_delete_template.as_ref().to_owned(),
             trigger_update_sql: entry.trigger_update_template.as_ref().to_owned(),
@@ -2915,6 +2931,7 @@ fn execute_differential_refresh_inner(
                         // PERF-3: convert to Arc<str> for O(1) cache-hit clones.
                         merge_sql_template: merge_template.clone().into(),
                         source_oids: source_oids.clone(),
+                        required_bounded_sources: delta_result.required_bounded_sources.clone(),
                         cleanup_sql_template: cleanup_template.into(),
                         parameterized_merge_sql: parameterized_merge_sql.clone().into(),
                         trigger_delete_template: trigger_delete_template.clone().into(),
@@ -2954,6 +2971,7 @@ fn execute_differential_refresh_inner(
         ResolvedSql {
             merge_sql,
             source_oids: source_oids.clone(),
+            required_bounded_sources: delta_result.required_bounded_sources,
             parameterized_merge_sql,
             trigger_delete_sql: trigger_delete_template,
             trigger_update_sql: trigger_update_template,
@@ -3056,6 +3074,13 @@ fn execute_differential_refresh_inner(
             resolved.resolved_delta_sql,
         );
     }
+
+    // Lazily stage bounded historical views ONLY for sources actually
+    // referenced by the generated delta/MERGE SQL. Delta-only queries pass
+    // an empty set and skip bounded-source view DDL completely.
+    let bounded_stage_start = Instant::now();
+    delta_stage.ensure_bounded_sources(st, &resolved.required_bounded_sources)?;
+    let mut t_bounded_stage = bounded_stage_start.elapsed();
 
     // ── PERF-5: Analyze the relations actually used by delta execution ──
     // Both ordinary and graph delta SQL read the staged CDC window copies.
@@ -3882,6 +3907,21 @@ fn execute_differential_refresh_inner(
             insert_only_minmax,
             bounded_source.as_deref(),
         )?;
+        if bounded_source.is_some()
+            && !insert_only_minmax
+            && plan.aggregates.iter().any(|aggregate| {
+                matches!(
+                    aggregate.function,
+                    crate::dvm::operators::vectorized_agg::VectorAggregateFunction::Min
+                        | crate::dvm::operators::vectorized_agg::VectorAggregateFunction::Max
+                )
+            })
+        {
+            let vec_bound_start = Instant::now();
+            delta_stage
+                .ensure_bounded_sources(st, &std::collections::HashSet::from([plan.source_oid]))?;
+            t_bounded_stage += vec_bound_start.elapsed();
+        }
         Some((plan, accumulator, raw_delta, finalize, insert_only_minmax))
     } else {
         None
@@ -4920,10 +4960,15 @@ fn execute_differential_refresh_inner(
             serde_json::json!(temp_blks_written),
         );
         fields.insert(
+            "bounded_sources_staged".into(),
+            serde_json::json!(delta_stage.staged_bounded_source_count()),
+        );
+        fields.insert(
             "timings_ms".into(),
             serde_json::json!({
                 "decision": t_decision.as_secs_f64() * 1000.0,
                 "cdc_stage": t_staging.as_secs_f64() * 1000.0,
+                "bounded_stage": t_bounded_stage.as_secs_f64() * 1000.0,
                 "generate_and_build": t1.duration_since(t0).as_secs_f64() * 1000.0,
                 "apply": t2.duration_since(t1).as_secs_f64() * 1000.0,
                 "cleanup_enqueue": t3.duration_since(t2).as_secs_f64() * 1000.0,
