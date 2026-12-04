@@ -234,6 +234,9 @@ Run `ALTER EXTENSION pg_trickle UPDATE` after installing the 0.87.12 files.
 
 ### Fixes
 
+- Keep idle/background backends and pg_trickle refresh workers out of
+  application load shedding, and prune expired terminal scheduler jobs in
+  bounded batches during runtime (#1574).
 - Restore differential refresh performance for bounded historical sources by
   staging inverse views only when generated maintenance SQL reads them, and by
   limiting signed-bag reconstruction to affected row identities (#1552).
