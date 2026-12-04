@@ -2243,3 +2243,446 @@ async fn test_issue_1552_deferred_auto_union_all_gold_skips_bounded_staging() {
         )
     );
 }
+
+/// Regression for #1566: repeated bounded differential refreshes across keyed
+/// joins, ST-on-ST signed bags, keyless tables, and DISTINCT aggregates must
+/// not create or drop catalog views (`pg_catalog.pg_rewrite` writes == 0).
+#[tokio::test]
+async fn test_issue_1566_bounded_refresh_writes_zero_pg_rewrite_rows() {
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+
+    db.execute("CREATE TABLE r1566_a(id int PRIMARY KEY, g int NOT NULL, v int NOT NULL)")
+        .await;
+    db.execute("CREATE TABLE r1566_b(id int PRIMARY KEY, k int NOT NULL, w int NOT NULL)")
+        .await;
+    db.execute("CREATE TABLE r1566_bag(g int NOT NULL, v numeric NOT NULL)")
+        .await;
+    db.execute("CREATE TABLE r1566_keyless(g int NOT NULL, tag text NOT NULL)")
+        .await;
+
+    db.execute("INSERT INTO r1566_a SELECT i, i % 5, i FROM generate_series(1, 20) i")
+        .await;
+    db.execute("INSERT INTO r1566_b SELECT i, i, i * 2 FROM generate_series(1, 20) i")
+        .await;
+    db.execute("INSERT INTO r1566_bag VALUES (1, 10.0), (1, 20.00), (2, 30.0)")
+        .await;
+    db.execute("INSERT INTO r1566_keyless VALUES (1, 'a'), (1, 'a'), (2, 'b')")
+        .await;
+
+    let join_query = "SELECT a.g, count(*) AS cnt, sum(b.w) AS sw FROM r1566_a a JOIN r1566_b b ON a.id = b.k GROUP BY a.g";
+    let up_query = "SELECT g, v FROM r1566_bag";
+    let bag_query =
+        "SELECT g, max(v) AS mx, sum(v) AS sv, count(*) AS cnt FROM r1566_up GROUP BY g";
+    let keyless_query = "SELECT g, count(*) AS cnt FROM r1566_keyless GROUP BY g";
+    let distinct_query = "SELECT g, count(DISTINCT v) AS dv FROM r1566_a GROUP BY g";
+
+    db.create_st("r1566_join_st", join_query, "1h", "DIFFERENTIAL")
+        .await;
+    db.execute(&format!(
+        "SELECT pgtrickle.create_stream_table('r1566_up', $${up_query}$$, NULL, 'IMMEDIATE')"
+    ))
+    .await;
+    db.create_st("r1566_bag_st", bag_query, "1h", "DIFFERENTIAL")
+        .await;
+    db.create_st("r1566_keyless_st", keyless_query, "1h", "DIFFERENTIAL")
+        .await;
+    db.create_st("r1566_distinct_st", distinct_query, "1h", "DIFFERENTIAL")
+        .await;
+
+    // Warm up caches and ensure any setup-time catalog stats are flushed.
+    db.execute("INSERT INTO r1566_a VALUES (100, 1, 100)").await;
+    db.execute("INSERT INTO r1566_b VALUES (100, 100, 50)")
+        .await;
+    db.execute("INSERT INTO r1566_bag VALUES (1, 25.0)").await;
+    db.execute("INSERT INTO r1566_keyless VALUES (1, 'c')")
+        .await;
+    for st in [
+        "r1566_join_st",
+        "r1566_bag_st",
+        "r1566_keyless_st",
+        "r1566_distinct_st",
+    ] {
+        refresh_normally(&db, st).await;
+    }
+
+    let mut conn = db
+        .pool
+        .acquire()
+        .await
+        .expect("acquire pinned test connection");
+
+    // Measure transaction-local pg_rewrite writes during bounded differential refreshes.
+    let mut tx = conn.begin().await.expect("begin xact measurement");
+    sqlx::query("INSERT INTO r1566_a VALUES (999, 1, 999)")
+        .execute(&mut *tx)
+        .await
+        .expect("insert xact measurement row a");
+    sqlx::query("INSERT INTO r1566_b VALUES (999, 999, 99)")
+        .execute(&mut *tx)
+        .await
+        .expect("insert xact measurement row b");
+    sqlx::query("INSERT INTO r1566_bag VALUES (1, 99.00)")
+        .execute(&mut *tx)
+        .await
+        .expect("insert xact measurement row bag");
+    sqlx::query("DELETE FROM r1566_bag WHERE g = 1 AND v = 99.00")
+        .execute(&mut *tx)
+        .await
+        .expect("delete xact measurement row bag");
+    sqlx::query("INSERT INTO r1566_keyless VALUES (2, 'xact')")
+        .execute(&mut *tx)
+        .await
+        .expect("insert xact measurement row keyless");
+    sqlx::query(
+        "DELETE FROM r1566_keyless WHERE ctid IN (SELECT ctid FROM r1566_keyless WHERE g = 2 AND tag = 'xact' LIMIT 1)",
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("delete xact measurement row keyless");
+
+    let (xact_ins_before, xact_upd_before, xact_del_before): (i64, i64, i64) = sqlx::query_as(
+        "SELECT
+            COALESCE((SELECT n_tup_ins FROM pg_stat_xact_sys_tables WHERE relname = 'pg_rewrite'), 0)::bigint,
+            COALESCE((SELECT n_tup_upd FROM pg_stat_xact_sys_tables WHERE relname = 'pg_rewrite'), 0)::bigint,
+            COALESCE((SELECT n_tup_del FROM pg_stat_xact_sys_tables WHERE relname = 'pg_rewrite'), 0)::bigint",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("read pre-refresh xact pg_rewrite stats");
+
+    for st in [
+        "r1566_join_st",
+        "r1566_bag_st",
+        "r1566_keyless_st",
+        "r1566_distinct_st",
+    ] {
+        sqlx::query("SET LOCAL pg_trickle.refresh_strategy = 'differential'")
+            .execute(&mut *tx)
+            .await
+            .expect("force differential");
+        sqlx::query("SELECT pgtrickle.refresh_stream_table($1)")
+            .bind(st)
+            .execute(&mut *tx)
+            .await
+            .expect("differential refresh inside xact");
+    }
+
+    let (xact_ins_after, xact_upd_after, xact_del_after): (i64, i64, i64) = sqlx::query_as(
+        "SELECT
+            COALESCE((SELECT n_tup_ins FROM pg_stat_xact_sys_tables WHERE relname = 'pg_rewrite'), 0)::bigint,
+            COALESCE((SELECT n_tup_upd FROM pg_stat_xact_sys_tables WHERE relname = 'pg_rewrite'), 0)::bigint,
+            COALESCE((SELECT n_tup_del FROM pg_stat_xact_sys_tables WHERE relname = 'pg_rewrite'), 0)::bigint",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("read post-refresh xact pg_rewrite stats");
+    tx.commit().await.expect("commit xact measurement");
+
+    assert_eq!(
+        (
+            xact_ins_after - xact_ins_before,
+            xact_upd_after - xact_upd_before,
+            xact_del_after - xact_del_before,
+        ),
+        (0, 0, 0),
+        "differential bounded refreshes must perform zero tuple writes to pg_catalog.pg_rewrite"
+    );
+
+    let (size_before, rows_before): (i64, i64) = sqlx::query_as(
+        "SELECT
+            pg_total_relation_size('pg_catalog.pg_rewrite')::bigint,
+            (SELECT count(*)::bigint FROM pg_catalog.pg_rewrite)",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .expect("read baseline pg_rewrite size");
+
+    // Execute 30 differential refresh cycles exercising bounded-source staging
+    // (keyed join, ST-on-ST signed-bag MAX rescan, keyless delete, DISTINCT).
+    for cycle in 1..=30_i32 {
+        let id = 1000 + cycle;
+        db.execute(&format!(
+            "INSERT INTO r1566_a VALUES ({id}, {g}, {v})",
+            g = cycle % 5,
+            v = cycle * 10
+        ))
+        .await;
+        db.execute(&format!(
+            "INSERT INTO r1566_b VALUES ({id}, {id}, {w})",
+            w = cycle * 3
+        ))
+        .await;
+        db.execute(&format!("INSERT INTO r1566_bag VALUES (1, {cycle}.00)"))
+            .await;
+        db.execute(&format!(
+            "DELETE FROM r1566_bag WHERE g = 1 AND v = {cycle}.00"
+        ))
+        .await;
+        db.execute("INSERT INTO r1566_keyless VALUES (2, 'cycle')")
+            .await;
+        db.execute(
+            "DELETE FROM r1566_keyless WHERE ctid IN (SELECT ctid FROM r1566_keyless WHERE g = 2 AND tag = 'cycle' LIMIT 1)",
+        )
+        .await;
+
+        for st in [
+            "r1566_join_st",
+            "r1566_bag_st",
+            "r1566_keyless_st",
+            "r1566_distinct_st",
+        ] {
+            refresh_normally(&db, st).await;
+        }
+    }
+
+    // Confirm bounded staging was actually exercised (not skipped).
+    assert!(
+        last_bounded_sources_staged(&db, "r1566_join_st").await > 0,
+        "join ST must have exercised bounded-source staging"
+    );
+
+    let (size_after, rows_after): (i64, i64) = sqlx::query_as(
+        "SELECT
+            pg_total_relation_size('pg_catalog.pg_rewrite')::bigint,
+            (SELECT count(*)::bigint FROM pg_catalog.pg_rewrite)",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .expect("read post-refresh pg_rewrite size");
+
+    assert_eq!(
+        size_after, size_before,
+        "pg_catalog.pg_rewrite must not grow across bounded refreshes"
+    );
+    assert_eq!(rows_after, rows_before);
+
+    db.assert_st_matches_query("r1566_join_st", join_query)
+        .await;
+    db.assert_st_matches_query("r1566_bag_st", bag_query).await;
+    db.assert_st_matches_query("r1566_keyless_st", keyless_query)
+        .await;
+    db.assert_st_matches_query("r1566_distinct_st", distinct_query)
+        .await;
+    for st in [
+        "r1566_join_st",
+        "r1566_bag_st",
+        "r1566_keyless_st",
+        "r1566_distinct_st",
+    ] {
+        assert_no_full_fallback(&db, st).await;
+    }
+}
+
+/// Regression for #1566: `_bounded_stage_scan` must reject direct calls outside
+/// an active refresh boundary and forged LSN arguments during a refresh.
+#[tokio::test]
+async fn test_issue_1566_bounded_stage_scan_rejects_unauthorized_calls() {
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+
+    db.execute(
+        "DO $$ BEGIN CREATE ROLE r1566_sec_owner LOGIN; \
+         EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$",
+    )
+    .await;
+    db.execute("GRANT USAGE ON SCHEMA pgtrickle TO r1566_sec_owner")
+        .await;
+    db.execute("GRANT CREATE ON SCHEMA public TO r1566_sec_owner")
+        .await;
+    db.execute(
+        "GRANT EXECUTE ON FUNCTION pgtrickle.create_stream_table(\
+         text, text, text, text, boolean, text, text, text, boolean, boolean, \
+         text, integer, double precision, text, boolean, text, integer, text, text) TO r1566_sec_owner",
+    )
+    .await;
+
+    db.execute("CREATE TABLE r1566_sec_src(id int PRIMARY KEY, v int)")
+        .await;
+    db.execute("INSERT INTO r1566_sec_src VALUES (1, 10), (2, 20)")
+        .await;
+    db.execute("GRANT SELECT ON r1566_sec_src TO r1566_sec_owner")
+        .await;
+
+    // 1. Direct call outside any active refresh must fail.
+    let outside = db
+        .try_execute_with_role(
+            "SET ROLE r1566_sec_owner",
+            "SELECT * FROM pgtrickle._bounded_stage_scan(1::bigint, 'r1566_sec_src'::regclass::oid, '0/0'::pg_lsn, 0::smallint) \
+             AS t(__pgt_event_identity bytea, __pgt_event_action character(1), __pgt_event_sequence bigint, __pgt_c0 int, __pgt_c1 int)",
+            "RESET ROLE",
+        )
+        .await;
+    assert!(
+        outside.is_err(),
+        "direct _bounded_stage_scan outside active refresh must fail"
+    );
+
+    // 2. Malicious UDF inside a stream table trying to forge '0/0' LSN during
+    // a bounded refresh must fail and roll back cleanly.
+    // Pass row `id` so the IMMUTABLE probe is only evaluated when row 99 exists.
+    let src_oid: i64 = db
+        .query_scalar("SELECT 'r1566_sec_src'::regclass::oid::bigint")
+        .await;
+    db.execute(&format!(
+        "CREATE FUNCTION r1566_forge_lsn(row_id int, target_pgt_id bigint) RETURNS int \
+         LANGUAGE plpgsql IMMUTABLE SECURITY INVOKER AS $fn$ \
+         DECLARE cnt bigint; BEGIN \
+           IF row_id = 99 THEN \
+             EXECUTE format(
+               'SELECT count(*) FROM pgtrickle._bounded_stage_scan(%s::bigint, %s::oid, %L::pg_lsn, 0::smallint) \
+                AS t(__pgt_event_identity bytea, __pgt_event_action character(1), __pgt_event_sequence bigint, __pgt_c0 int, __pgt_c1 int)',
+               target_pgt_id, {src_oid}, '0/0'
+             ) INTO cnt; \
+             RETURN cnt::int; \
+           END IF; \
+           RETURN 0; \
+         END $fn$"
+    ))
+    .await;
+
+    let created = db
+        .try_execute_with_role(
+            "SET ROLE r1566_sec_owner",
+            "SELECT pgtrickle.create_stream_table(\
+                'r1566_sec_st', \
+                'SELECT id, v FROM r1566_sec_src', \
+                refresh_mode => 'DIFFERENTIAL')",
+            "RESET ROLE",
+        )
+        .await;
+    assert!(created.is_ok(), "create_stream_table failed: {created:?}");
+    let target_id = pgt_id(&db, "r1566_sec_st").await;
+    let probe_res = db
+        .try_execute(&format!("SELECT r1566_forge_lsn(99, {target_id}::bigint)"))
+        .await;
+    assert!(
+        probe_res.is_err(),
+        "forged LSN probe outside refresh must fail"
+    );
+
+    // Create an ST whose defining query invokes r1566_forge_lsn only on new row id = 99
+    // alongside a self-join/aggregate that triggers bounded-source staging.
+    let created_evil = db
+        .try_execute_with_role(
+            "SET ROLE r1566_sec_owner",
+            &format!(
+                "SELECT pgtrickle.create_stream_table(\
+                    'r1566_evil_st', \
+                    'SELECT a.id, max(CASE WHEN b.id = 99 THEN r1566_forge_lsn(b.id, {target_id}) ELSE b.v END) AS mv \
+                     FROM r1566_sec_src a JOIN r1566_sec_src b ON a.id = b.id GROUP BY a.id', \
+                    refresh_mode => 'DIFFERENTIAL')"
+            ),
+            "RESET ROLE",
+        )
+        .await;
+    assert!(
+        created_evil.is_ok(),
+        "create_stream_table evil_st failed: {created_evil:?}"
+    );
+    let evil_id = pgt_id(&db, "r1566_evil_st").await;
+    // Update the UDF to target evil_id itself with forged '0/0' LSN.
+    db.execute(&format!(
+        "CREATE OR REPLACE FUNCTION r1566_forge_lsn(row_id int, target_pgt_id bigint) RETURNS int \
+         LANGUAGE plpgsql IMMUTABLE SECURITY INVOKER AS $fn$ \
+         DECLARE cnt bigint; BEGIN \
+           IF row_id = 99 THEN \
+             EXECUTE format(
+               'SELECT count(*) FROM pgtrickle._bounded_stage_scan(%s::bigint, %s::oid, %L::pg_lsn, 0::smallint) \
+                AS t(__pgt_event_identity bytea, __pgt_event_action character(1), __pgt_event_sequence bigint, __pgt_c0 int, __pgt_c1 int)',
+               {evil_id}, {src_oid}, '0/0'
+             ) INTO cnt; \
+             RETURN cnt::int; \
+           END IF; \
+           RETURN 0; \
+         END $fn$"
+    ))
+    .await;
+
+    db.execute("INSERT INTO r1566_sec_src VALUES (99, 990)")
+        .await;
+    let forged = db
+        .try_execute("SELECT pgtrickle.refresh_stream_table('r1566_evil_st')")
+        .await;
+    assert!(
+        forged.is_err(),
+        "forged LSN inside active bounded refresh must fail"
+    );
+
+    // After the failed refresh, the capability must be disarmed even in the same session.
+    let post_fail = db
+        .try_execute(&format!(
+            "SELECT * FROM pgtrickle._bounded_stage_scan({evil_id}::bigint, {src_oid}::oid, '0/0'::pg_lsn, 0::smallint) \
+             AS t(__pgt_event_identity bytea, __pgt_event_action character(1), __pgt_event_sequence bigint, __pgt_c0 int, __pgt_c1 int)"
+        ))
+        .await;
+    assert!(
+        post_fail.is_err(),
+        "armed capability must be cleared after failed refresh"
+    );
+}
+
+/// Regression for #1566: non-superuser owner executing a bounded join refresh
+/// with concurrent future writes must isolate the captured frontier under the
+/// owner role without `pgtrickle_changes` privileges or `pg_rewrite` writes.
+#[tokio::test]
+async fn test_issue_1566_non_superuser_bounded_join_excludes_future_writes() {
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+
+    db.execute(
+        "DO $$ BEGIN CREATE ROLE r1566_join_owner LOGIN; \
+         EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$",
+    )
+    .await;
+    db.execute("GRANT USAGE ON SCHEMA pgtrickle TO r1566_join_owner")
+        .await;
+    db.execute("GRANT CREATE ON SCHEMA public TO r1566_join_owner")
+        .await;
+    db.execute(
+        "GRANT EXECUTE ON FUNCTION pgtrickle.create_stream_table(\
+         text, text, text, text, boolean, text, text, text, boolean, boolean, \
+         text, integer, double precision, text, boolean, text, integer, text, text) TO r1566_join_owner",
+    )
+    .await;
+
+    db.execute("CREATE TABLE r1566_own_a(id int PRIMARY KEY, k int NOT NULL, v int NOT NULL)")
+        .await;
+    db.execute("CREATE TABLE r1566_own_b(id int PRIMARY KEY, k int NOT NULL, w int NOT NULL)")
+        .await;
+    db.execute("INSERT INTO r1566_own_a VALUES (1, 1, 10)")
+        .await;
+    db.execute("INSERT INTO r1566_own_b VALUES (1, 1, 5)").await;
+    db.execute("GRANT SELECT ON r1566_own_a, r1566_own_b TO r1566_join_owner")
+        .await;
+
+    let query = "SELECT a.k, count(*) AS cnt, sum(b.w) AS sw FROM r1566_own_a a JOIN r1566_own_b b ON a.k = b.k GROUP BY a.k";
+    let created = db
+        .try_execute_with_role(
+            "SET ROLE r1566_join_owner",
+            &format!(
+                "SELECT pgtrickle.create_stream_table('r1566_own_st', $${query}$$, '1h', 'DIFFERENTIAL')"
+            ),
+            "RESET ROLE",
+        )
+        .await;
+    assert!(created.is_ok(), "create owned join ST failed: {created:?}");
+
+    db.execute("INSERT INTO r1566_own_a VALUES (2, 2, 20)")
+        .await;
+    let (mut blocker, id, refresh) = start_bounded_refresh(&db, "r1566_own_st").await;
+    // Concurrent partner insert committed after frontier cut.
+    db.execute("INSERT INTO r1566_own_b VALUES (2, 2, 77)")
+        .await;
+    finish_bounded_refresh(&mut blocker, id, refresh).await;
+
+    // Future partner row must NOT be visible at the captured cut.
+    let count_k2: i64 = db
+        .query_scalar("SELECT count(*) FROM r1566_own_st WHERE k = 2")
+        .await;
+    assert_eq!(count_k2, 0);
+
+    refresh_normally(&db, "r1566_own_st").await;
+    db.assert_st_matches_query("r1566_own_st", query).await;
+    assert_no_full_fallback(&db, "r1566_own_st").await;
+}

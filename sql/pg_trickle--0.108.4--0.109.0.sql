@@ -442,3 +442,16 @@ AS 'MODULE_PATHNAME', 'cancel_shadow_refresh_wrapper';
 
 REVOKE EXECUTE ON FUNCTION pgtrickle.cancel_shadow_refresh(text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION pgtrickle.cancel_shadow_refresh(text) TO pgtrickle_operator;
+
+CREATE OR REPLACE FUNCTION pgtrickle._bounded_stage_scan(
+    "pgt_id" bigint,
+    "source_oid" oid,
+    "new_lsn" pg_lsn,
+    "mode" smallint
+)
+RETURNS SETOF record
+LANGUAGE c STABLE STRICT SECURITY DEFINER
+SET search_path TO pgtrickle, pg_catalog, pg_temp
+AS 'MODULE_PATHNAME', '_bounded_stage_scan_wrapper';
+
+GRANT EXECUTE ON FUNCTION pgtrickle._bounded_stage_scan(bigint, oid, pg_lsn, smallint) TO PUBLIC;
