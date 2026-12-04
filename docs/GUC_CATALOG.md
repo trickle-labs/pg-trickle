@@ -4,7 +4,7 @@
 
 # GUC Reference — pg_trickle
 
-**152 configuration parameters** extracted from `src/config/`.
+**168 configuration parameters** extracted from `src/config/`.
 
 See [docs/CONFIGURATION.md](CONFIGURATION.md) for full descriptions and usage examples.
 
@@ -70,6 +70,7 @@ See [docs/CONFIGURATION.md](CONFIGURATION.md) for full descriptions and usage ex
 | `pg_trickle.frontier_holdback_mode` | `text` | `"xmin"` | Select an optional scheduler margin after the mandatory source writer proof. |
 | `pg_trickle.frontier_holdback_probe_cache_ms` | `int4` | `250` | Compatibility setting. |
 | `pg_trickle.frontier_holdback_warn_seconds` | `int4` | `60` | #536: Emit a WARNING when the frontier holdback has been active for longer than this many seconds. |
+| `pg_trickle.full_refresh_strategy` | `text` | `"locked"` | Controls FULL refresh execution strategy: `'locked'` (default), `'shadow_preferred'`, `'shadow_required'`, or `'auto'`. |
 | `pg_trickle.fuse_default_ceiling` | `int4` | `0` | Set to 0 to disable the global default ceiling (per-ST ceiling only). |
 | `pg_trickle.fused_refresh_max_delta_rows` | `int4` | `500000` | Deprecated compatibility setting; the retired CTE-fusion executor ignores this limit. |
 | `pg_trickle.history_prune_interval_seconds` | `int4` | `60` | Default: 60 seconds. |
@@ -135,6 +136,21 @@ See [docs/CONFIGURATION.md](CONFIGURATION.md) for full descriptions and usage ex
 | `pg_trickle.self_heal_lock_timeout` | `bool` | `true` | When `true`, a refresh error containing "lock timeout" doubles the effective refresh interval for the affected stream table (exponential backoff). |
 | `pg_trickle.self_heal_oom` | `bool` | `true` | When `true`, a refresh error containing "out of memory" causes the scheduler to reduce the effective `merge_work_mem_mb` for the affected stream table by 25% on the next tick and retry. |
 | `pg_trickle.self_monitoring_auto_apply` | `text` | `"off"` | Non-off values enable anomaly notifications, not automatic cost threshold changes. |
+| `pg_trickle.shadow_catchup_cutover_rows` | `int4` | `10000` | Pending CDC row threshold at which Phase 3 transitions to cutover when not held back (default 10,000). |
+| `pg_trickle.shadow_cutover_deadline_ms` | `int4` | `10000` | Absolute phase deadline in milliseconds across Phase 4 cutover lock retries (default 10,000 ms). |
+| `pg_trickle.shadow_cutover_lock_wait_ms` | `int4` | `25` | Per-lock wait in milliseconds for Phase 4 cutover ACCESS EXCLUSIVE acquisition (0 = NOWAIT, default 25 ms). |
+| `pg_trickle.shadow_full_fallback` | `text` | `"defer"` | Availability fallback policy when a shadow FULL refresh is ineligible or aborts: `'defer'` (default) or `'locked'`. |
+| `pg_trickle.shadow_full_min_bytes` | `int4` | `67108864` | Minimum live relation size in bytes for `'auto'` full_refresh_strategy to prefer shadow FULL (default 64 MB). |
+| `pg_trickle.shadow_max_build_duration_s` | `int4` | `1800` | Hard ceiling in seconds on total shadow FULL build elapsed time (default 1,800 s / 30 min). |
+| `pg_trickle.shadow_max_catchup_rounds` | `int4` | `10` | Maximum Phase 3 catch-up rounds before aborting with SHADOW_CATCHUP_NONCONVERGENT (default 10). |
+| `pg_trickle.shadow_max_concurrent_builds` | `int4` | `1` | Maximum simultaneous shadow FULL builds per database (default 1). |
+| `pg_trickle.shadow_max_diff_rows` | `int4` | `5000000` | Safety cap on Phase 3.5 downstream diff staging row count (default 5,000,000). |
+| `pg_trickle.shadow_max_no_progress_rounds` | `int4` | `3` | Maximum consecutive HeldBack or zero-progress Phase 3 rounds before aborting cleanly (default 3). |
+| `pg_trickle.shadow_max_pending_retirements` | `int4` | `1` | Maximum un-dropped RETIRED_PENDING_DROP generations per stream table before blocking new builds (default 1). |
+| `pg_trickle.shadow_max_pin_buffer_bytes` | `float8` | `2_147_483_648.0` | Hard ceiling in bytes on pinned source change-buffer growth during an active shadow build (default 2 GB). |
+| `pg_trickle.shadow_min_disk_headroom_factor` | `float8` | `2.5` | Required free disk space multiplier relative to live relation size before starting a shadow FULL build (default 2.5). |
+| `pg_trickle.shadow_snapshot_deadline_ms` | `int4` | `5000` | Absolute phase deadline in milliseconds across Phase 1 snapshot fencing retries (default 5,000 ms). |
+| `pg_trickle.shadow_snapshot_lock_wait_ms` | `int4` | `25` | Per-lock wait in milliseconds for Phase 1 source SHARE acquisition (0 = NOWAIT, default 25 ms). |
 | `pg_trickle.sla_window_hours` | `int4` | `24` | Default: 24 hours. |
 | `pg_trickle.slot_lag_critical_threshold_mb` | `int4` | `1024` | When a WAL-mode source retains more than this amount of WAL, `pgtrickle.check_cdc_health()` reports a `slot_lag_exceeds_threshold` alert for the source. |
 | `pg_trickle.slot_lag_warning_threshold_mb` | `int4` | `100` | When a WAL-mode source retains more than this amount of WAL, pg_trickle: - emits a `slot_lag_warning` NOTIFY event from the scheduler, and - reports a WARN row in `pgtrickle.health_check()`. |

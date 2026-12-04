@@ -1014,24 +1014,38 @@ pub(super) fn reset_fuse_impl(name: &str, action: &str) -> Result<(), PgTrickleE
             StreamTableMeta::mark_for_reinitialize(st.pgt_id)?;
         }
         "skip_changes" => {
-            // Re-arm fuse then drain all pending changes for this ST's sources.
+            // Re-arm fuse then drain all pending changes for this ST's sources,
+            // serialized by the unified per-source retention lock so active
+            // shadow builds on shared sources cannot lose pinned history.
             StreamTableMeta::reset_fuse(st.pgt_id)?;
             let change_schema = config::pg_trickle_change_buffer_schema();
             let deps = crate::catalog::StDependency::get_for_st(st.pgt_id)?;
-            for dep in &deps {
-                if dep.source_type == "TABLE" || dep.source_type == "FOREIGN_TABLE" {
-                    let buf =
-                        crate::cdc::buffer_qualified_name_for_oid(&change_schema, dep.source_relid);
-                    let drain_sql = format!("TRUNCATE {buf}");
-                    if let Err(e) = Spi::run(&drain_sql) {
-                        // nosemgrep: rust.spi.run.dynamic-format — buffer name is derived from source OID.
-                        // nosemgrep: rust.spi.run.dynamic-format — buffer name is derived from source OID.
-                        pgrx::warning!(
-                            "reset_fuse: failed to drain change buffer for source OID {}: {}",
-                            dep.source_relid.to_u32(),
-                            e,
-                        );
-                    }
+            let source_oids: Vec<pg_sys::Oid> = deps
+                .iter()
+                .filter(|dep| dep.source_type == "TABLE" || dep.source_type == "FOREIGN_TABLE")
+                .map(|dep| dep.source_relid)
+                .collect();
+            crate::refresh::shadow_lifecycle::acquire_retention_locks_ordered(&source_oids)?;
+            for source_oid in &source_oids {
+                if crate::refresh::shadow_lifecycle::is_source_pinned_by_shadow_build(
+                    source_oid.to_u32(),
+                )? {
+                    return Err(PgTrickleError::InvalidArgument(format!(
+                        "cannot skip_changes on {schema}.{table_name}: change buffer for source OID {} is pinned by an active shadow FULL build",
+                        source_oid.to_u32()
+                    )));
+                }
+            }
+            for source_oid in source_oids {
+                let buf = crate::cdc::buffer_qualified_name_for_oid(&change_schema, source_oid);
+                let drain_sql = format!("TRUNCATE {buf}");
+                if let Err(e) = Spi::run(&drain_sql) {
+                    // nosemgrep: rust.spi.run.dynamic-format — buffer name is derived from source OID.
+                    pgrx::warning!(
+                        "reset_fuse: failed to drain change buffer for source OID {}: {}",
+                        source_oid.to_u32(),
+                        e,
+                    );
                 }
             }
         }

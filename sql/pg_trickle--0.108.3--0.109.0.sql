@@ -392,3 +392,75 @@ ALTER TABLE pgtrickle.pgt_stream_tables
 -- Old refresh records cannot establish current contract provenance.
 ALTER TABLE pgtrickle.pgt_refresh_history
     ADD COLUMN IF NOT EXISTS contract_generation BIGINT;
+
+-- #1519 Phase 1: Durable non-cascading shadow-build lifecycle and cleanup inventory.
+CREATE TABLE IF NOT EXISTS pgtrickle.pgt_shadow_builds (
+    build_id              BIGSERIAL PRIMARY KEY,
+    pgt_id                BIGINT NOT NULL,
+    pgt_schema            TEXT NOT NULL,
+    pgt_name              TEXT NOT NULL,
+    generation            BIGINT NOT NULL,
+    state                 TEXT NOT NULL CHECK (state IN (
+                              'PREPARING', 'SNAPSHOT_FENCING', 'BUILDING',
+                              'INDEXING', 'CATCHING_UP', 'STAGING_DIFF',
+                              'CUTOVER', 'RETIRED_PENDING_DROP',
+                              'COMPLETED', 'ABORTING', 'ABORTED', 'FAILED'
+                          )),
+    trigger_kind          TEXT NOT NULL CHECK (trigger_kind IN (
+                              'SCHEDULED_FULL', 'MANUAL_FULL', 'ELECTIVE_AUTO'
+                          )),
+    owner_lock_key        BIGINT NOT NULL,
+    worker_pid            INT,
+    helper_pid            INT,
+    live_relid            OID NOT NULL,
+    shadow_relid          OID,
+    shadow_table_name     TEXT NOT NULL,
+    diff_relid            OID,
+    diff_table_name       TEXT,
+    retired_relid         OID,
+    retired_table_name    TEXT,
+    start_contract_gen    BIGINT NOT NULL,
+    storage_fingerprint   BYTEA NOT NULL,
+    shadow_fingerprint    BYTEA,
+    frozen_sources        JSONB NOT NULL,
+    frozen_downstreams    BIGINT[] NOT NULL DEFAULT '{}',
+    diff_from_frontier    JSONB,
+    diff_to_frontier      JSONB,
+    baseline_frontier     JSONB,
+    shadow_frontier       JSONB,
+    pin_frontier          JSONB,
+    catchup_rounds        INT NOT NULL DEFAULT 0,
+    no_progress_rounds    INT NOT NULL DEFAULT 0,
+    last_catchup_rows     BIGINT NOT NULL DEFAULT 0,
+    snapshot_queue_ms     BIGINT,
+    snapshot_hold_ms      BIGINT,
+    bulk_build_ms         BIGINT,
+    index_build_ms        BIGINT,
+    catchup_total_ms      BIGINT,
+    diff_stage_ms         BIGINT,
+    cutover_queue_ms      BIGINT,
+    cutover_hold_ms       BIGINT,
+    cutover_commit_ms     BIGINT,
+    error_code            TEXT,
+    error_detail          TEXT,
+    started_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+    completed_at          TIMESTAMPTZ
+);
+CREATE UNIQUE INDEX IF NOT EXISTS pgt_shadow_builds_one_active_per_st_idx
+    ON pgtrickle.pgt_shadow_builds (pgt_id)
+    WHERE state NOT IN ('COMPLETED', 'ABORTED', 'FAILED');
+CREATE INDEX IF NOT EXISTS pgt_shadow_builds_active_pins_idx
+    ON pgtrickle.pgt_shadow_builds (pgt_id)
+    WHERE pin_frontier IS NOT NULL OR state = 'SNAPSHOT_FENCING';
+REVOKE ALL ON TABLE pgtrickle.pgt_shadow_builds FROM PUBLIC;
+SELECT pg_catalog.pg_extension_config_dump('pgtrickle.pgt_shadow_builds', 'WHERE false');
+
+CREATE OR REPLACE FUNCTION pgtrickle.cancel_shadow_refresh(name text)
+RETURNS boolean
+LANGUAGE c STRICT SECURITY DEFINER
+SET search_path TO pgtrickle, pg_catalog, pg_temp
+AS 'MODULE_PATHNAME', 'cancel_shadow_refresh_wrapper';
+
+REVOKE EXECUTE ON FUNCTION pgtrickle.cancel_shadow_refresh(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION pgtrickle.cancel_shadow_refresh(text) TO pgtrickle_operator;

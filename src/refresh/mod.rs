@@ -39,6 +39,7 @@ pub(crate) mod merge;
 pub(crate) mod orchestrator;
 pub(crate) mod phd1;
 pub(crate) mod pipeline;
+pub(crate) mod shadow_lifecycle;
 pub(crate) mod sql_fragments;
 pub(crate) mod vectorized_agg;
 

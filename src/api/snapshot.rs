@@ -134,9 +134,11 @@ fn snapshot_history_is_protected(
     if deps.is_empty() || deps.iter().any(|dep| dep.source_type != "TABLE") {
         return Ok(false);
     }
+    let source_oids: Vec<pg_sys::Oid> = deps.iter().map(|dep| dep.source_relid).collect();
+    crate::refresh::shadow_lifecycle::acquire_retention_locks_ordered(&source_oids)?;
     deps.sort_by_key(|dep| dep.source_relid.to_u32());
     for dep in &deps {
-        // Both ordinary cleanup paths take this lock before reading minima.
+        // Legacy restore advisory lock kept alongside unified RETENTION_LOCK_NS.
         Spi::get_one_with_args::<bool>(
             "SELECT pg_advisory_xact_lock($1::bigint) IS NULL",
             &[i64::from(dep.source_relid.to_u32()).into()],

@@ -823,6 +823,11 @@ pub fn quiesce(timeout_s: default!(i32, 60)) -> bool {
     if let Err(error) = assert_capture_ready() {
         super::raise_error_with_context(error);
     }
+    if let Err(error) =
+        crate::refresh::shadow_lifecycle::cancel_all_pre_cutover_shadow_builds_for_quiesce()
+    {
+        super::raise_error_with_context(error);
+    }
     let epoch = match crate::shmem::signal_drain() {
         Some(epoch) => epoch,
         None => return false,
@@ -830,6 +835,9 @@ pub fn quiesce(timeout_s: default!(i32, 60)) -> bool {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout);
     loop {
         if crate::shmem::check_drain_completed(epoch) {
+            if let Err(error) = crate::refresh::shadow_lifecycle::reap_abandoned_shadow_builds() {
+                super::raise_error_with_context(error);
+            }
             if let Err(error) = Spi::run(
                 "UPDATE pgtrickle.pgt_capture_instance
                     SET state = 'QUIESCED', last_seen_at = now()
@@ -937,6 +945,11 @@ pub fn recover_capture_instance() -> String {
         super::raise_error_with_context(PgTrickleError::SpiError(error.to_string()));
     }
     if let Err(error) = crate::api::output_delta::adopt_database_instance(&instance_id) {
+        super::raise_error_with_context(error);
+    }
+    if let Err(error) =
+        crate::refresh::shadow_lifecycle::abort_all_shadow_builds_for_capture_recovery()
+    {
         super::raise_error_with_context(error);
     }
     if let Err(error) = Spi::run(

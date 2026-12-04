@@ -571,6 +571,8 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
     // DF-G2: Dog-feeding auto-apply — timestamp-gated, rate-limited.
     let mut last_auto_apply_ms: u64 = 0;
     const AUTO_APPLY_INTERVAL_MS: u64 = 10 * 60 * 1000; // 10 minutes
+    let mut last_shadow_reaper_ms: u64 = 0;
+    const SHADOW_REAPER_INTERVAL_MS: u64 = 5_000; // 5 seconds
 
     // Phase 10: Crash recovery — mark any interrupted RUNNING records
     BackgroundWorker::transaction(AssertUnwindSafe(|| {
@@ -1148,6 +1150,20 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
                     }
                 }
                 last_history_cleanup_ms = now_for_cleanup;
+            }
+        }
+
+        // #1519 Phase 1: Periodic shadow-build & retired-relation reaper.
+        {
+            let now_for_reaper = current_epoch_ms();
+            if now_for_reaper.saturating_sub(last_shadow_reaper_ms) >= SHADOW_REAPER_INTERVAL_MS {
+                BackgroundWorker::transaction(AssertUnwindSafe(|| {
+                    if let Err(e) = crate::refresh::shadow_lifecycle::reap_abandoned_shadow_builds()
+                    {
+                        pgrx::warning!("pg_trickle: shadow build reaper failed: {}", e);
+                    }
+                }));
+                last_shadow_reaper_ms = now_for_reaper;
             }
         }
 

@@ -1027,6 +1027,19 @@ fn recover_from_crash() {
             updated
         );
     }
+
+    match crate::refresh::shadow_lifecycle::reap_abandoned_shadow_builds() {
+        Ok(reaped) if reaped > 0 => {
+            log!(
+                "pg_trickle: crash recovery — reaped {} abandoned shadow build(s)",
+                reaped
+            );
+        }
+        Err(e) => {
+            log!("pg_trickle: shadow-build crash recovery failed: {}", e);
+        }
+        _ => {}
+    }
 }
 
 // ── CDC Transition Health Check (EC-20) ────────────────────────────────────

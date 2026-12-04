@@ -563,6 +563,119 @@ pub static PGS_SCHEDULED_STATEMENT_TIMEOUT_MS: GucSetting<i32> = GucSetting::<i3
 /// v0.87: Pressure threshold for deferring non-urgent scheduled work.
 pub static PGS_LOAD_SHED_THRESHOLD: GucSetting<f64> = GucSetting::<f64>::new(0.80);
 
+/// Controls FULL refresh execution strategy: `'locked'` (default), `'shadow_preferred'`, `'shadow_required'`, or `'auto'`.
+pub static PGS_FULL_REFRESH_STRATEGY: GucSetting<Option<std::ffi::CString>> =
+    GucSetting::<Option<std::ffi::CString>>::new(Some(c"locked"));
+
+/// Availability fallback policy when a shadow FULL refresh is ineligible or aborts: `'defer'` (default) or `'locked'`.
+pub static PGS_SHADOW_FULL_FALLBACK: GucSetting<Option<std::ffi::CString>> =
+    GucSetting::<Option<std::ffi::CString>>::new(Some(c"defer"));
+
+/// Minimum live relation size in bytes for `'auto'` full_refresh_strategy to prefer shadow FULL (default 64 MB).
+pub static PGS_SHADOW_FULL_MIN_BYTES: GucSetting<i32> = GucSetting::<i32>::new(67_108_864);
+
+/// Per-lock wait in milliseconds for Phase 1 source SHARE acquisition (0 = NOWAIT, default 25 ms).
+pub static PGS_SHADOW_SNAPSHOT_LOCK_WAIT_MS: GucSetting<i32> = GucSetting::<i32>::new(25);
+
+/// Absolute phase deadline in milliseconds across Phase 1 snapshot fencing retries (default 5,000 ms).
+pub static PGS_SHADOW_SNAPSHOT_DEADLINE_MS: GucSetting<i32> = GucSetting::<i32>::new(5_000);
+
+/// Per-lock wait in milliseconds for Phase 4 cutover ACCESS EXCLUSIVE acquisition (0 = NOWAIT, default 25 ms).
+pub static PGS_SHADOW_CUTOVER_LOCK_WAIT_MS: GucSetting<i32> = GucSetting::<i32>::new(25);
+
+/// Absolute phase deadline in milliseconds across Phase 4 cutover lock retries (default 10,000 ms).
+pub static PGS_SHADOW_CUTOVER_DEADLINE_MS: GucSetting<i32> = GucSetting::<i32>::new(10_000);
+
+/// Maximum Phase 3 catch-up rounds before aborting with SHADOW_CATCHUP_NONCONVERGENT (default 10).
+pub static PGS_SHADOW_MAX_CATCHUP_ROUNDS: GucSetting<i32> = GucSetting::<i32>::new(10);
+
+/// Maximum consecutive HeldBack or zero-progress Phase 3 rounds before aborting cleanly (default 3).
+pub static PGS_SHADOW_MAX_NO_PROGRESS_ROUNDS: GucSetting<i32> = GucSetting::<i32>::new(3);
+
+/// Pending CDC row threshold at which Phase 3 transitions to cutover when not held back (default 10,000).
+pub static PGS_SHADOW_CATCHUP_CUTOVER_ROWS: GucSetting<i32> = GucSetting::<i32>::new(10_000);
+
+/// Hard ceiling in seconds on total shadow FULL build elapsed time (default 1,800 s / 30 min).
+pub static PGS_SHADOW_MAX_BUILD_DURATION_S: GucSetting<i32> = GucSetting::<i32>::new(1_800);
+
+/// Hard ceiling in bytes on pinned source change-buffer growth during an active shadow build (default 2 GB).
+pub static PGS_SHADOW_MAX_PIN_BUFFER_BYTES: GucSetting<f64> =
+    GucSetting::<f64>::new(2_147_483_648.0);
+
+/// Required free disk space multiplier relative to live relation size before starting a shadow FULL build (default 2.5).
+pub static PGS_SHADOW_MIN_DISK_HEADROOM_FACTOR: GucSetting<f64> = GucSetting::<f64>::new(2.5);
+
+/// Maximum simultaneous shadow FULL builds per database (default 1).
+pub static PGS_SHADOW_MAX_CONCURRENT_BUILDS: GucSetting<i32> = GucSetting::<i32>::new(1);
+
+/// Maximum un-dropped RETIRED_PENDING_DROP generations per stream table before blocking new builds (default 1).
+pub static PGS_SHADOW_MAX_PENDING_RETIREMENTS: GucSetting<i32> = GucSetting::<i32>::new(1);
+
+/// Safety cap on Phase 3.5 downstream diff staging row count (default 5,000,000).
+pub static PGS_SHADOW_MAX_DIFF_ROWS: GucSetting<i32> = GucSetting::<i32>::new(5_000_000);
+
+/// Full refresh availability strategy enum (`pg_trickle.full_refresh_strategy`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FullRefreshStrategy {
+    Locked,
+    ShadowPreferred,
+    ShadowRequired,
+    Auto,
+}
+
+impl FullRefreshStrategy {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Locked => "locked",
+            Self::ShadowPreferred => "shadow_preferred",
+            Self::ShadowRequired => "shadow_required",
+            Self::Auto => "auto",
+        }
+    }
+}
+
+pub(crate) fn normalize_full_refresh_strategy(value: Option<String>) -> FullRefreshStrategy {
+    match value
+        .as_deref()
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("shadow_preferred") => FullRefreshStrategy::ShadowPreferred,
+        Some("shadow_required") => FullRefreshStrategy::ShadowRequired,
+        Some("auto") => FullRefreshStrategy::Auto,
+        _ => FullRefreshStrategy::Locked,
+    }
+}
+
+/// Shadow FULL fallback policy enum (`pg_trickle.shadow_full_fallback`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShadowFullFallback {
+    Defer,
+    Locked,
+}
+
+impl ShadowFullFallback {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Defer => "defer",
+            Self::Locked => "locked",
+        }
+    }
+}
+
+pub(crate) fn normalize_shadow_full_fallback(value: Option<String>) -> ShadowFullFallback {
+    match value
+        .as_deref()
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("locked") => ShadowFullFallback::Locked,
+        _ => ShadowFullFallback::Defer,
+    }
+}
+
 /// Register all scheduler-related GUC variables.
 pub fn register_scheduler_gucs() {
     GucRegistry::define_int_guc(
@@ -1275,6 +1388,183 @@ pub fn register_scheduler_gucs() {
         GucContext::Suset,
         GucFlags::default(),
     );
+
+    // ── Availability-preserving shadow FULL GUCs (#1519 Phase 1) ──────────
+    GucRegistry::define_string_guc(
+        c"pg_trickle.full_refresh_strategy",
+        c"FULL refresh availability strategy: locked, shadow_preferred, shadow_required, or auto.",
+        c"Controls whether FULL refreshes use the existing blocking path ('locked', default) \
+           or the availability-preserving shadow build protocol ('shadow_preferred', \
+           'shadow_required', or size-based 'auto').",
+        &PGS_FULL_REFRESH_STRATEGY,
+        GucContext::Suset,
+        GucFlags::default(),
+    );
+
+    GucRegistry::define_string_guc(
+        c"pg_trickle.shadow_full_fallback",
+        c"Fallback policy when shadow FULL is ineligible or aborts: defer or locked.",
+        c"Controls fallback under 'shadow_preferred' and 'auto': 'defer' (default) skips/retries \
+           without blocking readers/writers; 'locked' runs blocking FULL. Ignored by 'shadow_required'.",
+        &PGS_SHADOW_FULL_FALLBACK,
+        GucContext::Suset,
+        GucFlags::default(),
+    );
+
+    GucRegistry::define_int_guc(
+        c"pg_trickle.shadow_full_min_bytes",
+        c"Minimum live relation size in bytes for 'auto' full_refresh_strategy.",
+        c"When full_refresh_strategy = 'auto', relations smaller than this threshold may use \
+           ordinary locked FULL while larger relations prefer shadow FULL. Default: 67108864 (64 MB).",
+        &PGS_SHADOW_FULL_MIN_BYTES,
+        0,
+        i32::MAX,
+        GucContext::Suset,
+        GucFlags::default(),
+    );
+
+    GucRegistry::define_int_guc(
+        c"pg_trickle.shadow_snapshot_lock_wait_ms",
+        c"Per-lock wait (ms) for Phase 1 source SHARE lock acquisition (0 = NOWAIT).",
+        c"Maximum lock wait per source/buffer during Phase 1 snapshot fencing. Default: 25 ms.",
+        &PGS_SHADOW_SNAPSHOT_LOCK_WAIT_MS,
+        0,
+        60_000,
+        GucContext::Suset,
+        GucFlags::default(),
+    );
+
+    GucRegistry::define_int_guc(
+        c"pg_trickle.shadow_snapshot_deadline_ms",
+        c"Absolute phase deadline (ms) across Phase 1 snapshot fencing retries.",
+        c"Caps total retry duration when acquiring Phase 1 source SHARE locks. Default: 5000 ms.",
+        &PGS_SHADOW_SNAPSHOT_DEADLINE_MS,
+        100,
+        600_000,
+        GucContext::Suset,
+        GucFlags::default(),
+    );
+
+    GucRegistry::define_int_guc(
+        c"pg_trickle.shadow_cutover_lock_wait_ms",
+        c"Per-lock wait (ms) for Phase 4 cutover ACCESS EXCLUSIVE lock acquisition (0 = NOWAIT).",
+        c"Maximum lock wait per target relation during Phase 4 atomic cutover. Default: 25 ms.",
+        &PGS_SHADOW_CUTOVER_LOCK_WAIT_MS,
+        0,
+        60_000,
+        GucContext::Suset,
+        GucFlags::default(),
+    );
+
+    GucRegistry::define_int_guc(
+        c"pg_trickle.shadow_cutover_deadline_ms",
+        c"Absolute phase deadline (ms) across Phase 4 cutover lock retries.",
+        c"Caps total retry duration when acquiring Phase 4 cutover locks. Default: 10000 ms.",
+        &PGS_SHADOW_CUTOVER_DEADLINE_MS,
+        100,
+        600_000,
+        GucContext::Suset,
+        GucFlags::default(),
+    );
+
+    GucRegistry::define_int_guc(
+        c"pg_trickle.shadow_max_catchup_rounds",
+        c"Maximum Phase 3 catch-up rounds before aborting shadow FULL.",
+        c"Prevents unbounded catch-up loops under sustained write load. Default: 10.",
+        &PGS_SHADOW_MAX_CATCHUP_ROUNDS,
+        1,
+        1_000,
+        GucContext::Suset,
+        GucFlags::default(),
+    );
+
+    GucRegistry::define_int_guc(
+        c"pg_trickle.shadow_max_no_progress_rounds",
+        c"Maximum consecutive HeldBack or zero-progress Phase 3 rounds before aborting.",
+        c"Aborts a stalled shadow catch-up cleanly instead of pinning CDC indefinitely. Default: 3.",
+        &PGS_SHADOW_MAX_NO_PROGRESS_ROUNDS,
+        1,
+        1_000,
+        GucContext::Suset,
+        GucFlags::default(),
+    );
+
+    GucRegistry::define_int_guc(
+        c"pg_trickle.shadow_catchup_cutover_rows",
+        c"Pending CDC row threshold to transition from Phase 3 catch-up to cutover.",
+        c"When not held back and pending CDC rows are at or below this count, cutover begins. Default: 10000.",
+        &PGS_SHADOW_CATCHUP_CUTOVER_ROWS,
+        0,
+        10_000_000,
+        GucContext::Suset,
+        GucFlags::default(),
+    );
+
+    GucRegistry::define_int_guc(
+        c"pg_trickle.shadow_max_build_duration_s",
+        c"Hard ceiling (seconds) on total elapsed shadow FULL build time.",
+        c"Bounds snapshot xmin horizon and live freshness lag during a shadow build. Default: 1800 s.",
+        &PGS_SHADOW_MAX_BUILD_DURATION_S,
+        10,
+        86_400,
+        GucContext::Suset,
+        GucFlags::default(),
+    );
+
+    GucRegistry::define_float_guc(
+        c"pg_trickle.shadow_max_pin_buffer_bytes",
+        c"Hard ceiling (bytes) on pinned source change-buffer size during a shadow build.",
+        c"Aborts an active shadow build if pinned change buffers exceed this byte budget. Default: 2147483648 (2 GB).",
+        &PGS_SHADOW_MAX_PIN_BUFFER_BYTES,
+        0.0,
+        1e15,
+        GucContext::Suset,
+        GucFlags::default(),
+    );
+
+    GucRegistry::define_float_guc(
+        c"pg_trickle.shadow_min_disk_headroom_factor",
+        c"Required free disk space multiplier relative to live relation size for shadow FULL.",
+        c"Accounts for shadow heap, indexes, sort temp, diff staging, pinned CDC, WAL, and retired storage. Default: 2.5.",
+        &PGS_SHADOW_MIN_DISK_HEADROOM_FACTOR,
+        1.0,
+        100.0,
+        GucContext::Suset,
+        GucFlags::default(),
+    );
+
+    GucRegistry::define_int_guc(
+        c"pg_trickle.shadow_max_concurrent_builds",
+        c"Per-database concurrency cap on simultaneous shadow FULL builds.",
+        c"Limits concurrent background shadow FULL builds per database. Default: 1.",
+        &PGS_SHADOW_MAX_CONCURRENT_BUILDS,
+        1,
+        32,
+        GucContext::Suset,
+        GucFlags::default(),
+    );
+
+    GucRegistry::define_int_guc(
+        c"pg_trickle.shadow_max_pending_retirements",
+        c"Maximum RETIRED_PENDING_DROP generations per stream table before blocking new builds.",
+        c"Prevents unbounded retired-table accumulation when long-running readers pin older generations. Default: 1.",
+        &PGS_SHADOW_MAX_PENDING_RETIREMENTS,
+        1,
+        100,
+        GucContext::Suset,
+        GucFlags::default(),
+    );
+
+    GucRegistry::define_int_guc(
+        c"pg_trickle.shadow_max_diff_rows",
+        c"Safety cap on Phase 3.5 downstream diff staging row volume.",
+        c"Aborts shadow cutover staging if downstream diff rows exceed this limit. Default: 5000000.",
+        &PGS_SHADOW_MAX_DIFF_ROWS,
+        0,
+        1_000_000_000,
+        GucContext::Suset,
+        GucFlags::default(),
+    );
 }
 
 // ── Accessor functions ────────────────────────────────────────────────────
@@ -1586,4 +1876,151 @@ pub fn pg_trickle_scheduler_job_retention_seconds() -> i32 {
     PGS_SCHEDULER_JOB_RETENTION_SECONDS
         .get()
         .clamp(60, 2_592_000)
+}
+
+/// Returns the configured FULL refresh availability strategy.
+pub fn pg_trickle_full_refresh_strategy() -> FullRefreshStrategy {
+    normalize_full_refresh_strategy(
+        PGS_FULL_REFRESH_STRATEGY
+            .get()
+            .and_then(|cs| cs.to_str().ok().map(str::to_owned)),
+    )
+}
+
+/// Returns the configured shadow FULL fallback policy.
+pub fn pg_trickle_shadow_full_fallback() -> ShadowFullFallback {
+    normalize_shadow_full_fallback(
+        PGS_SHADOW_FULL_FALLBACK
+            .get()
+            .and_then(|cs| cs.to_str().ok().map(str::to_owned)),
+    )
+}
+
+/// Returns the minimum relation size in bytes for `auto` shadow FULL.
+pub fn pg_trickle_shadow_full_min_bytes() -> i64 {
+    i64::from(PGS_SHADOW_FULL_MIN_BYTES.get().max(0))
+}
+
+/// Returns the Phase 1 per-lock SHARE wait in milliseconds (0 = NOWAIT).
+pub fn pg_trickle_shadow_snapshot_lock_wait_ms() -> i32 {
+    PGS_SHADOW_SNAPSHOT_LOCK_WAIT_MS.get().clamp(0, 60_000)
+}
+
+/// Returns the Phase 1 absolute deadline in milliseconds.
+pub fn pg_trickle_shadow_snapshot_deadline_ms() -> i32 {
+    PGS_SHADOW_SNAPSHOT_DEADLINE_MS.get().clamp(100, 600_000)
+}
+
+/// Returns the Phase 4 per-lock ACCESS EXCLUSIVE wait in milliseconds (0 = NOWAIT).
+pub fn pg_trickle_shadow_cutover_lock_wait_ms() -> i32 {
+    PGS_SHADOW_CUTOVER_LOCK_WAIT_MS.get().clamp(0, 60_000)
+}
+
+/// Returns the Phase 4 absolute cutover deadline in milliseconds.
+pub fn pg_trickle_shadow_cutover_deadline_ms() -> i32 {
+    PGS_SHADOW_CUTOVER_DEADLINE_MS.get().clamp(100, 600_000)
+}
+
+/// Returns the maximum Phase 3 catch-up rounds.
+pub fn pg_trickle_shadow_max_catchup_rounds() -> i32 {
+    PGS_SHADOW_MAX_CATCHUP_ROUNDS.get().clamp(1, 1_000)
+}
+
+/// Returns the maximum consecutive no-progress Phase 3 rounds.
+pub fn pg_trickle_shadow_max_no_progress_rounds() -> i32 {
+    PGS_SHADOW_MAX_NO_PROGRESS_ROUNDS.get().clamp(1, 1_000)
+}
+
+/// Returns the Phase 3 convergence threshold in pending CDC rows.
+pub fn pg_trickle_shadow_catchup_cutover_rows() -> i32 {
+    PGS_SHADOW_CATCHUP_CUTOVER_ROWS.get().clamp(0, 10_000_000)
+}
+
+/// Returns the hard ceiling in seconds on total shadow build duration.
+pub fn pg_trickle_shadow_max_build_duration_s() -> i32 {
+    PGS_SHADOW_MAX_BUILD_DURATION_S.get().clamp(10, 86_400)
+}
+
+/// Returns the hard ceiling in bytes on pinned source change-buffer growth.
+pub fn pg_trickle_shadow_max_pin_buffer_bytes() -> u64 {
+    let v = PGS_SHADOW_MAX_PIN_BUFFER_BYTES.get();
+    if !v.is_finite() || v <= 0.0 {
+        0
+    } else {
+        v.min(1e15) as u64
+    }
+}
+
+/// Returns the required free disk space multiplier relative to live relation size.
+pub fn pg_trickle_shadow_min_disk_headroom_factor() -> f64 {
+    let v = PGS_SHADOW_MIN_DISK_HEADROOM_FACTOR.get();
+    if !v.is_finite() {
+        2.5
+    } else {
+        v.clamp(1.0, 100.0)
+    }
+}
+
+/// Returns the per-database concurrent shadow FULL build limit.
+pub fn pg_trickle_shadow_max_concurrent_builds() -> i32 {
+    PGS_SHADOW_MAX_CONCURRENT_BUILDS.get().clamp(1, 32)
+}
+
+/// Returns the per-stream-table pending retirement limit.
+pub fn pg_trickle_shadow_max_pending_retirements() -> i32 {
+    PGS_SHADOW_MAX_PENDING_RETIREMENTS.get().clamp(1, 100)
+}
+
+/// Returns the Phase 3.5 downstream diff staging row cap.
+pub fn pg_trickle_shadow_max_diff_rows() -> i64 {
+    i64::from(PGS_SHADOW_MAX_DIFF_ROWS.get().clamp(0, 1_000_000_000))
+}
+
+#[cfg(test)]
+mod shadow_guc_tests {
+    use super::*;
+
+    #[test]
+    fn test_normalize_full_refresh_strategy() {
+        assert_eq!(
+            normalize_full_refresh_strategy(None),
+            FullRefreshStrategy::Locked
+        );
+        assert_eq!(
+            normalize_full_refresh_strategy(Some("locked".into())),
+            FullRefreshStrategy::Locked
+        );
+        assert_eq!(
+            normalize_full_refresh_strategy(Some(" SHADOW_PREFERRED ".into())),
+            FullRefreshStrategy::ShadowPreferred
+        );
+        assert_eq!(
+            normalize_full_refresh_strategy(Some("shadow_required".into())),
+            FullRefreshStrategy::ShadowRequired
+        );
+        assert_eq!(
+            normalize_full_refresh_strategy(Some("auto".into())),
+            FullRefreshStrategy::Auto
+        );
+        assert_eq!(
+            normalize_full_refresh_strategy(Some("bogus".into())),
+            FullRefreshStrategy::Locked
+        );
+    }
+
+    #[test]
+    fn test_normalize_shadow_full_fallback() {
+        assert_eq!(
+            normalize_shadow_full_fallback(None),
+            ShadowFullFallback::Defer
+        );
+        assert_eq!(
+            normalize_shadow_full_fallback(Some("defer".into())),
+            ShadowFullFallback::Defer
+        );
+        assert_eq!(
+            normalize_shadow_full_fallback(Some("LOCKED".into())),
+            ShadowFullFallback::Locked
+        );
+    }
 }
