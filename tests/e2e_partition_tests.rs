@@ -10184,6 +10184,24 @@ async fn test_nullable_partition_keys_and_moves_preserve_differential_rows() {
 
 #[tokio::test]
 async fn test_retention_create_omitted_cutoff_uses_source_driven_trim() {
+    let release_sql = include_str!(concat!(
+        "../sql/archive/pg_trickle--",
+        env!("CARGO_PKG_VERSION"),
+        ".sql"
+    ));
+    assert!(
+        release_sql.contains(
+            "\"name\" text, \"query\" text, \"policy\" text, \"source_column\" text, \"cutoff\" text DEFAULT NULL,"
+        ),
+        "release install SQL must default cutoff"
+    );
+    assert!(
+        include_str!("../sql/archive/pg_trickle--0.110.2.sql").contains(
+            "CREATE FUNCTION pgtrickle.\"create_stream_table_with_retention\"(\n    \"name\" text, \"query\" text, \"policy\" text, \"source_column\" text, \"cutoff\" text DEFAULT NULL,"
+        ),
+        "0.110.2 install SQL must default cutoff"
+    );
+
     let db = E2eDb::new().await.with_extension().await;
     e2e::disable_scheduler(&db).await;
     let defaults: i16 = db.query_scalar(
