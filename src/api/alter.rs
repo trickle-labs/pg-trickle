@@ -724,17 +724,17 @@ fn resume_or_rollback_shadow_build(pgt_id: i64, schema: &str) -> Result<(), PgTr
     .map_err(|e| PgTrickleError::SpiError(e.to_string()))
 }
 
-/// Reject replacement when relation-local authorization cannot be retained.
-fn ensure_storage_authorization_is_replaceable(st: &StreamTableMeta) -> Result<(), PgTrickleError> {
+/// Read-only check verifying that relation-local authorization (table/column ACLs,
+/// RLS, policies, and default privileges) can be safely preserved across a storage
+/// replacement without acquiring `ACCESS EXCLUSIVE`.
+pub(crate) fn check_storage_authorization_is_replaceable(
+    st: &StreamTableMeta,
+) -> Result<(), PgTrickleError> {
     let table = format!(
         "{}.{}",
         quote_identifier(&st.pgt_schema),
         quote_identifier(&st.pgt_name)
     );
-    // Lock descendants too, so their authorization cannot change before the drop.
-    // nosemgrep: rust.spi.run.dynamic-format — both identifiers are quote_identifier-escaped.
-    Spi::run(&format!("LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE"))
-        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
     let protected = Spi::get_one_with_args::<bool>(
         "WITH RECURSIVE relations(oid) AS (\
              SELECT $1::oid UNION ALL \
@@ -754,7 +754,10 @@ fn ensure_storage_authorization_is_replaceable(st: &StreamTableMeta) -> Result<(
                 OR EXISTS (SELECT 1 FROM pg_catalog.pg_policy p WHERE p.polrelid = c.oid)\
          ) OR EXISTS (\
              SELECT 1 FROM pg_catalog.pg_default_acl d \
-             WHERE d.defaclrole = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = current_user) \
+             WHERE d.defaclrole IN (\
+                     (SELECT relowner FROM pg_catalog.pg_class WHERE oid = $1),\
+                     (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = current_user)\
+                   ) \
                AND d.defaclobjtype = 'r' \
                AND d.defaclnamespace IN (0, (SELECT relnamespace FROM pg_catalog.pg_class WHERE oid = $1))\
          )",
@@ -768,6 +771,20 @@ fn ensure_storage_authorization_is_replaceable(st: &StreamTableMeta) -> Result<(
         )));
     }
     Ok(())
+}
+
+/// Reject replacement when relation-local authorization cannot be retained.
+fn ensure_storage_authorization_is_replaceable(st: &StreamTableMeta) -> Result<(), PgTrickleError> {
+    let table = format!(
+        "{}.{}",
+        quote_identifier(&st.pgt_schema),
+        quote_identifier(&st.pgt_name)
+    );
+    // Lock descendants too, so their authorization cannot change before the drop.
+    // nosemgrep: rust.spi.run.dynamic-format — both identifiers are quote_identifier-escaped.
+    Spi::run(&format!("LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE"))
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+    check_storage_authorization_is_replaceable(st)
 }
 
 /// Publish a fully populated shadow relation under the stream-table name.

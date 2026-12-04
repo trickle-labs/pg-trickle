@@ -39,6 +39,10 @@ pub(crate) mod merge;
 pub(crate) mod orchestrator;
 pub(crate) mod phd1;
 pub(crate) mod pipeline;
+pub(crate) mod shadow_build;
+pub(crate) mod shadow_catchup;
+pub(crate) mod shadow_cutover;
+pub(crate) mod shadow_eligibility;
 pub(crate) mod shadow_lifecycle;
 pub(crate) mod sql_fragments;
 pub(crate) mod vectorized_agg;
@@ -957,6 +961,14 @@ pub(crate) fn test_atomicity_barrier(
         "before_upstream_lock" => 5,
         "before_downstream_capture" => 6,
         "bounded_source_probed" => 7,
+        "shadow_preparing" => 101,
+        "shadow_after_pin" => 102,
+        "shadow_building" => 103,
+        "shadow_indexing" => 104,
+        "shadow_before_catchup" => 105,
+        "shadow_after_catchup" => 106,
+        "shadow_in_cutover_lock" => 107,
+        "shadow_retired_pending_drop" => 108,
         _ => return None,
     };
     let Ok(lock_id) = i32::try_from(st.pgt_id) else {
@@ -1483,6 +1495,107 @@ thread_local! {
 /// Record the temp blocks written for the currently-executing refresh.
 pub(crate) fn set_last_temp_blks_written(blks: i64) {
     LAST_TEMP_BLKS_WRITTEN.with(|c| c.set(blks));
+}
+
+/// Pause or fail at a named shadow-build phase checkpoint in TEST-MODE.
+pub(crate) fn shadow_test_barrier(pgt_id: i64, pgt_name: &str, phase: &str) {
+    let chaos_table = crate::config::pg_trickle_test_chaos_for_table();
+    if chaos_table.is_empty() || chaos_table != pgt_name {
+        return;
+    }
+    let chaos_phase = crate::config::pg_trickle_test_chaos_phase();
+    let fail_phase = format!("fail_{phase}");
+    if chaos_phase == fail_phase {
+        pgrx::error!(
+            "PGT_TEST_FAILPOINT_REACHED table={} phase={}",
+            pgt_name,
+            fail_phase
+        );
+    }
+    if chaos_phase != phase {
+        return;
+    }
+    let lock_phase = match phase {
+        "shadow_preparing" => 101,
+        "shadow_after_pin" => 102,
+        "shadow_building" => 103,
+        "shadow_indexing" => 104,
+        "shadow_before_catchup" => 105,
+        "shadow_after_catchup" => 106,
+        "shadow_in_cutover_lock" => 107,
+        "shadow_retired_pending_drop" => 108,
+        _ => return,
+    };
+    let Ok(lock_id) = i32::try_from(pgt_id) else {
+        return;
+    };
+    let _ = Spi::get_one_with_args::<bool>(
+        "SELECT pg_catalog.pg_advisory_xact_lock($1, $2) IS NULL",
+        &[lock_id.into(), lock_phase.into()],
+    );
+}
+
+thread_local! {
+    static DEFER_FULL_FALLBACK_TO_SHADOW: Cell<bool> = const { Cell::new(false) };
+    static SKIP_ELECTIVE_FULL_FALLBACK: Cell<bool> = const { Cell::new(false) };
+    static PENDING_ELECTIVE_FULL_REASON: RefCell<Option<FullRefreshReason>> =
+        const { RefCell::new(None) };
+    static PENDING_SHADOW_REDIRECT: RefCell<Option<(&'static str, String, String)>> =
+        const { RefCell::new(None) };
+}
+
+pub(crate) fn should_defer_full_fallback_to_shadow() -> bool {
+    DEFER_FULL_FALLBACK_TO_SHADOW.with(Cell::get)
+}
+
+pub(crate) fn should_skip_elective_full_fallback() -> bool {
+    SKIP_ELECTIVE_FULL_FALLBACK.with(Cell::get)
+}
+
+pub(crate) fn set_pending_elective_full_reason(reason: Option<FullRefreshReason>) {
+    PENDING_ELECTIVE_FULL_REASON.with(|slot| *slot.borrow_mut() = reason);
+}
+
+pub(crate) fn take_pending_elective_full_reason() -> Option<FullRefreshReason> {
+    PENDING_ELECTIVE_FULL_REASON.with(|slot| slot.borrow_mut().take())
+}
+
+pub(crate) fn set_pending_shadow_redirect(info: Option<(&'static str, String, String)>) {
+    PENDING_SHADOW_REDIRECT.with(|slot| *slot.borrow_mut() = info);
+}
+
+pub(crate) fn has_pending_shadow_redirect() -> bool {
+    PENDING_SHADOW_REDIRECT.with(|slot| slot.borrow().is_some())
+}
+
+pub(crate) fn take_pending_shadow_redirect() -> Option<(&'static str, String, String)> {
+    PENDING_SHADOW_REDIRECT.with(|slot| slot.borrow_mut().take())
+}
+
+pub(crate) fn with_shadow_full_redirect<T>(f: impl FnOnce() -> T) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            DEFER_FULL_FALLBACK_TO_SHADOW.with(|c| c.set(false));
+            PENDING_ELECTIVE_FULL_REASON.with(|slot| *slot.borrow_mut() = None);
+        }
+    }
+    DEFER_FULL_FALLBACK_TO_SHADOW.with(|c| c.set(true));
+    PENDING_SHADOW_REDIRECT.with(|slot| *slot.borrow_mut() = None);
+    let _reset = Reset;
+    f()
+}
+
+pub(crate) fn with_skip_elective_full_fallback<T>(f: impl FnOnce() -> T) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            SKIP_ELECTIVE_FULL_FALLBACK.with(|c| c.set(false));
+        }
+    }
+    SKIP_ELECTIVE_FULL_FALLBACK.with(|c| c.set(true));
+    let _reset = Reset;
+    f()
 }
 
 /// Take the temp blocks written by the most recent differential refresh.

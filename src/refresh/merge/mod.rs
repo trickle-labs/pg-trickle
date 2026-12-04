@@ -69,6 +69,39 @@ fn is_independent_union_all(tree: &dvm::parser::OpTree) -> bool {
 }
 
 pub fn execute_full_refresh(st: &StreamTableMeta) -> Result<(i64, i64), PgTrickleError> {
+    if crate::refresh::should_defer_full_fallback_to_shadow()
+        && crate::refresh::current_graph_refresh_id().is_none()
+        && !st.needs_reinit
+    {
+        let reason = crate::refresh::take_pending_elective_full_reason();
+        let (trigger_kind, reason_code, reason_detail) = match reason {
+            Some(r) => {
+                let kind = if matches!(
+                    r.code,
+                    crate::refresh::FullRefreshReasonCode::DeltaRatioExceeded
+                        | crate::refresh::FullRefreshReasonCode::CostModelPreferredFull
+                        | crate::refresh::FullRefreshReasonCode::AggregateSaturation
+                        | crate::refresh::FullRefreshReasonCode::DeltaEstimateExceeded
+                        | crate::refresh::FullRefreshReasonCode::WorkMemCapExceeded
+                ) {
+                    "ELECTIVE_AUTO"
+                } else {
+                    "SCHEDULED_FULL"
+                };
+                (kind, r.code.as_str().to_string(), r.detail)
+            }
+            None => (
+                "SCHEDULED_FULL",
+                "CONFIGURED_FULL".to_string(),
+                "FULL refresh redirected to shadow executor".to_string(),
+            ),
+        };
+        return Err(PgTrickleError::ShadowFullRedirect {
+            trigger_kind,
+            reason_code,
+            reason_detail,
+        });
+    }
     crate::refresh::ensure_scoped_full_policy(st, "differential strategy fallback")?;
     let result = execute_full_refresh_target(st)?;
     let _window_plan = crate::window_state::prepare_for_protected_refresh(st)?;
@@ -78,6 +111,19 @@ pub fn execute_full_refresh(st: &StreamTableMeta) -> Result<(i64, i64), PgTrickl
 pub(crate) fn execute_full_refresh_target(
     st: &StreamTableMeta,
 ) -> Result<(i64, i64), PgTrickleError> {
+    if crate::config::pg_trickle_full_refresh_strategy()
+        == crate::config::FullRefreshStrategy::ShadowRequired
+        && st.is_populated
+        && !st.needs_reinit
+    {
+        return Err(PgTrickleError::ShadowBuildAborted {
+            code: "SHADOW_REQUIRED_INELIGIBLE_CONTEXT".to_string(),
+            detail: format!(
+                "cannot execute blocking FULL refresh on {}.{} while pg_trickle.full_refresh_strategy = 'shadow_required'",
+                st.pgt_schema, st.pgt_name
+            ),
+        });
+    }
     crate::dvm::retention::ensure_retention_capture(st.pgt_id)?;
     crate::refresh::ensure_scoped_full_policy(st, "full refresh")?;
     crate::cdc::validate_stream_table_row_identity(st)?;
@@ -1959,13 +2005,12 @@ fn execute_differential_refresh_inner(
             schema,
             name,
         );
-        StreamTableMeta::set_refresh_reason(
-            st.pgt_id,
-            &crate::refresh::FullRefreshReason::new(
-                crate::refresh::FullRefreshReasonCode::SourceTruncated,
-                "A source TRUNCATE cannot be represented as a differential delta.",
-            ),
-        )?;
+        let reason = crate::refresh::FullRefreshReason::new(
+            crate::refresh::FullRefreshReasonCode::SourceTruncated,
+            "A source TRUNCATE cannot be represented as a differential delta.",
+        );
+        crate::refresh::set_pending_elective_full_reason(Some(reason.clone()));
+        StreamTableMeta::set_refresh_reason(st.pgt_id, &reason)?;
         return execute_full_refresh(st);
     }
 
@@ -2010,6 +2055,7 @@ fn execute_differential_refresh_inner(
         || requested_mode.as_deref() != Some("AUTO")
         || crate::refresh::current_full_policy() == crate::refresh::FullPolicy::Error
         || crate::refresh::is_retention_catchup()
+        || crate::refresh::should_skip_elective_full_fallback()
         || unreconstructible_history;
     // Only additive UNION ALL scans can safely use one combined denominator.
     // In a join, a tiny changed dimension could affect most of the output,
@@ -2292,6 +2338,7 @@ fn execute_differential_refresh_inner(
             fallback_reason.detail,
         );
         StreamTableMeta::set_refresh_reason(st.pgt_id, &fallback_reason)?;
+        crate::refresh::set_pending_elective_full_reason(Some(fallback_reason.clone()));
         let t_full_start = Instant::now();
         let result = execute_full_refresh(st);
         let full_ms = t_full_start.elapsed().as_secs_f64() * 1000.0;
@@ -2353,16 +2400,15 @@ fn execute_differential_refresh_inner(
                 total_change_count,
                 st_group_count,
             );
-            StreamTableMeta::set_refresh_reason(
-                st.pgt_id,
-                &crate::refresh::FullRefreshReason::new(
-                    crate::refresh::FullRefreshReasonCode::AggregateSaturation,
-                    format!(
-                        "{} changes affected at least {} aggregate groups.",
-                        total_change_count, st_group_count
-                    ),
+            let reason = crate::refresh::FullRefreshReason::new(
+                crate::refresh::FullRefreshReasonCode::AggregateSaturation,
+                format!(
+                    "{} changes affected at least {} aggregate groups.",
+                    total_change_count, st_group_count
                 ),
-            )?;
+            );
+            crate::refresh::set_pending_elective_full_reason(Some(reason.clone()));
+            StreamTableMeta::set_refresh_reason(st.pgt_id, &reason)?;
             let t_full_start = Instant::now();
             let result = execute_full_refresh(st);
             let full_ms = t_full_start.elapsed().as_secs_f64() * 1000.0;
@@ -3222,14 +3268,13 @@ fn execute_differential_refresh_inner(
     );
 
     // ── SCAL-3: Work-mem cap exceeded — fall back to FULL ───────────
-    if work_mem_cap_exceeded {
-        StreamTableMeta::set_refresh_reason(
-            st.pgt_id,
-            &crate::refresh::FullRefreshReason::new(
-                crate::refresh::FullRefreshReasonCode::WorkMemCapExceeded,
-                "The differential plan exceeded the configured work-memory cap.",
-            ),
-        )?;
+    if work_mem_cap_exceeded && !crate::refresh::should_skip_elective_full_fallback() {
+        let reason = crate::refresh::FullRefreshReason::new(
+            crate::refresh::FullRefreshReasonCode::WorkMemCapExceeded,
+            "The differential plan exceeded the configured work-memory cap.",
+        );
+        crate::refresh::set_pending_elective_full_reason(Some(reason.clone()));
+        StreamTableMeta::set_refresh_reason(st.pgt_id, &reason)?;
         delta_stage.cleanup_bounded_views()?;
         let t_full_start = Instant::now();
         let result = execute_full_refresh(st);
@@ -3272,6 +3317,7 @@ fn execute_differential_refresh_inner(
     };
     if let Some(estimate) = delta_estimate
         && estimate > max_estimate as i64
+        && !crate::refresh::should_skip_elective_full_fallback()
     {
         pgrx::notice!(
             "[pg_trickle] PH-E1: Delta output estimate ({} rows) exceeds \
@@ -3281,15 +3327,14 @@ fn execute_differential_refresh_inner(
             st.pgt_schema,
             st.pgt_name,
         );
-        StreamTableMeta::set_refresh_reason(
-            st.pgt_id,
-            &crate::refresh::FullRefreshReason::new(
-                crate::refresh::FullRefreshReasonCode::DeltaEstimateExceeded,
-                format!(
-                    "The estimated differential output ({estimate}) exceeded the configured limit ({max_estimate})."
-                ),
+        let reason = crate::refresh::FullRefreshReason::new(
+            crate::refresh::FullRefreshReasonCode::DeltaEstimateExceeded,
+            format!(
+                "The estimated differential output ({estimate}) exceeded the configured limit ({max_estimate})."
             ),
-        )?;
+        );
+        crate::refresh::set_pending_elective_full_reason(Some(reason.clone()));
+        StreamTableMeta::set_refresh_reason(st.pgt_id, &reason)?;
         delta_stage.cleanup_bounded_views()?;
         let t_full_start = Instant::now();
         let result = execute_full_refresh(st);
