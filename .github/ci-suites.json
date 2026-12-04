@@ -9320,6 +9320,42 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_differential_bound_tests::test_issue_1566_bounded_refresh_writes_zero_pg_rewrite_rows": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "Bounded-source staging / pg_catalog.pg_rewrite bloat regression",
+      "assertion": "Bounded differential refreshes across keyed, signed-bag, keyless, and DISTINCT shapes write zero pg_rewrite tuples and keep relation size unchanged",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_differential_bound_tests::test_issue_1566_bounded_stage_scan_rejects_unauthorized_calls": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "Bounded-source SRF capability gate / SECURITY DEFINER isolation",
+      "assertion": "_bounded_stage_scan rejects direct calls outside refresh, forged LSN probes inside refresh, and disarms after failure",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_differential_bound_tests::test_issue_1566_non_superuser_bounded_join_excludes_future_writes": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "Non-superuser bounded join / concurrent write frontier isolation",
+      "assertion": "Non-superuser owner bounded join refresh excludes concurrent future writes without pgtrickle_changes grants or pg_rewrite writes",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_differential_bound_tests::test_manual_writer_fence_ignores_unrelated_capture_relation": {
       "allocation": "full_only",
       "features": "pg18",
