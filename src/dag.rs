@@ -2308,6 +2308,16 @@ impl ExecutionUnitDag {
     /// going through `build_from_st_dag`.
     #[cfg(test)]
     pub fn from_units_for_test(units: Vec<ExecutionUnit>) -> Self {
+        Self::from_units_and_edges_for_test(units, Vec::new())
+    }
+
+    /// Build an `ExecutionUnitDag` from `ExecutionUnit`s and explicit
+    /// `(upstream, downstream)` edges.  For unit tests only.
+    #[cfg(test)]
+    pub fn from_units_and_edges_for_test(
+        units: Vec<ExecutionUnit>,
+        edges: Vec<(ExecutionUnitId, ExecutionUnitId)>,
+    ) -> Self {
         let mut dag = ExecutionUnitDag {
             units: HashMap::new(),
             edges: HashMap::new(),
@@ -2319,6 +2329,10 @@ impl ExecutionUnitDag {
                 dag.pgt_to_unit.insert(pgt_id, unit.id);
             }
             dag.units.insert(unit.id, unit);
+        }
+        for (up, down) in edges {
+            dag.edges.entry(up).or_default().push(down);
+            dag.reverse_edges.entry(down).or_default().push(up);
         }
         dag
     }

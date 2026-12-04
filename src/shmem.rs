@@ -105,6 +105,8 @@ pub struct DatabaseSchedulerSlot {
     pub drain_seen_epoch: u64,
     pub inline_pgt_id: i64,
     pub queue_depth: u32,
+    pub blocked_units: u32,
+    pub feasible_at_risk: u32,
     pub last_tick_oldest_xmin: u64,
     pub last_tick_safe_lsn_u64: u64,
 }
@@ -414,6 +416,32 @@ pub fn adaptive_worker_target(
     Some(table.adaptive.target.max(min).clamp(min, max))
 }
 
+/// Aggregate `(queue_depth + blocked_units, feasible_at_risk)` across all
+/// running database schedulers in `registry`.
+pub fn aggregate_cluster_adaptive_demand(registry: &DatabaseSchedulerRegistry) -> (u32, u32) {
+    let mut queue_depth = 0u32;
+    let mut feasible_at_risk = 0u32;
+    for slot in &registry.slots {
+        if slot.database_oid != 0 && slot.running {
+            queue_depth = queue_depth
+                .saturating_add(slot.queue_depth)
+                .saturating_add(slot.blocked_units);
+            feasible_at_risk = feasible_at_risk.saturating_add(slot.feasible_at_risk);
+        }
+    }
+    (queue_depth, feasible_at_risk)
+}
+
+/// Read cluster-wide `(queue_depth + blocked_units, feasible_at_risk)` across
+/// all running database schedulers.
+pub fn cluster_adaptive_demand() -> (u32, u32) {
+    if !is_shmem_available() {
+        return (0, 0);
+    }
+    let registry = DATABASE_SCHEDULER_REGISTRY.share();
+    aggregate_cluster_adaptive_demand(&registry)
+}
+
 /// Snapshot adaptive worker diagnostics without exposing the lock guard.
 pub fn adaptive_worker_state() -> AdaptiveWorkerState {
     if !is_shmem_available() {
@@ -422,11 +450,16 @@ pub fn adaptive_worker_state() -> AdaptiveWorkerState {
     WORKER_SLOT_TABLE.share().adaptive
 }
 
-/// Advance the cluster adaptive target after one bounded scheduler sample.
-/// CPU protection wins over growth, and a target moves by at most one worker
-/// after three matching observations.
+/// Pure state transition for [`adjust_adaptive_worker_target`].
+///
+/// Advances `state` for one bounded scheduler sample. CPU protection (>70%)
+/// shrinks the target toward `min`; saturation (`active >= state.target` with
+/// waiting work, `queue_depth > 2 * state.target`, or `feasible_at_risk > 0`)
+/// grows it toward `max`; complete idleness (`queue_depth == 0 && active == 0`)
+/// shrinks toward `min`. Changes require three matching observations.
 #[allow(clippy::too_many_arguments)]
-pub fn adjust_adaptive_worker_target(
+pub fn step_adaptive_worker_state(
+    state: &mut AdaptiveWorkerState,
     enabled: bool,
     hard_limit: u32,
     configured_min: u32,
@@ -437,14 +470,9 @@ pub fn adjust_adaptive_worker_target(
     active: u32,
     now_ms: u64,
 ) -> AdaptiveWorkerState {
-    if !is_shmem_available() {
-        return AdaptiveWorkerState::default();
-    }
     let hard_limit = hard_limit.max(1);
     let min = configured_min.max(1).min(hard_limit);
     let max = configured_max.max(min).min(hard_limit);
-    let mut table = WORKER_SLOT_TABLE.exclusive();
-    let state = &mut table.adaptive;
     if state.target == 0 {
         state.target = min;
     }
@@ -462,7 +490,10 @@ pub fn adjust_adaptive_worker_target(
 
     let signal = if cpu_percent.is_some_and(|cpu| cpu > 70) {
         -1
-    } else if feasible_at_risk > 0 || queue_depth > state.target.saturating_mul(2) {
+    } else if feasible_at_risk > 0
+        || queue_depth > state.target.saturating_mul(2)
+        || (active >= state.target && queue_depth > 0)
+    {
         1
     } else if queue_depth == 0 && active == 0 {
         -1
@@ -489,6 +520,39 @@ pub fn adjust_adaptive_worker_target(
         state.consecutive = 0;
     }
     *state
+}
+
+/// Advance the cluster adaptive target after one bounded scheduler sample.
+/// CPU protection wins over growth, and a target moves by at most one worker
+/// after three matching observations.
+#[allow(clippy::too_many_arguments)]
+pub fn adjust_adaptive_worker_target(
+    enabled: bool,
+    hard_limit: u32,
+    configured_min: u32,
+    configured_max: u32,
+    cpu_percent: Option<u8>,
+    feasible_at_risk: u32,
+    queue_depth: u32,
+    active: u32,
+    now_ms: u64,
+) -> AdaptiveWorkerState {
+    if !is_shmem_available() {
+        return AdaptiveWorkerState::default();
+    }
+    let mut table = WORKER_SLOT_TABLE.exclusive();
+    step_adaptive_worker_state(
+        &mut table.adaptive,
+        enabled,
+        hard_limit,
+        configured_min,
+        configured_max,
+        cpu_percent,
+        feasible_at_risk,
+        queue_depth,
+        active,
+        now_ms,
+    )
 }
 
 /// Pure worker-capacity helper used by the scheduler and unit tests.
@@ -2806,5 +2870,131 @@ mod tests {
         // Multiple updates preserve monotonicity
         meta.last_scheduler_wake = 1120;
         assert_eq!(meta.last_scheduler_wake, 1120);
+    }
+
+    // ── Adaptive worker target transitions ───────────────────────────────
+
+    #[test]
+    fn test_step_adaptive_worker_disabled_sets_max() {
+        let mut state = super::AdaptiveWorkerState::default();
+        let res = super::step_adaptive_worker_state(&mut state, false, 4, 1, 8, None, 0, 0, 0, 100);
+        assert_eq!(res.target, 4);
+        assert_eq!(res.signal, 0);
+        assert_eq!(res.consecutive, 0);
+    }
+
+    #[test]
+    fn test_step_adaptive_worker_scales_up_when_target_saturated_with_waiting_unit() {
+        // Simulates 1 long refresh holding the single permitted worker
+        // (active == 1, target == 1) while 1 unrelated unit is waiting.
+        let mut state = super::AdaptiveWorkerState {
+            target: 1,
+            ..Default::default()
+        };
+        for tick in 1..=2 {
+            let res = super::step_adaptive_worker_state(
+                &mut state,
+                true,
+                4,
+                1,
+                8,
+                None,
+                0,
+                1,
+                1,
+                tick * 100,
+            );
+            assert_eq!(res.target, 1);
+            assert_eq!(res.signal, 1);
+            assert_eq!(res.consecutive, tick as u8);
+        }
+        // Third observation advances target from 1 to 2.
+        let res = super::step_adaptive_worker_state(&mut state, true, 4, 1, 8, None, 0, 1, 1, 300);
+        assert_eq!(res.target, 2);
+        assert_eq!(res.consecutive, 0);
+    }
+
+    #[test]
+    fn test_step_adaptive_worker_does_not_scale_up_without_waiting_work() {
+        let mut state = super::AdaptiveWorkerState {
+            target: 1,
+            ..Default::default()
+        };
+        for tick in 1..=5 {
+            let res = super::step_adaptive_worker_state(
+                &mut state,
+                true,
+                4,
+                1,
+                8,
+                None,
+                0,
+                0,
+                1,
+                tick * 100,
+            );
+            assert_eq!(res.target, 1);
+            assert_eq!(res.signal, 0);
+        }
+    }
+
+    #[test]
+    fn test_step_adaptive_worker_cpu_protection_beats_saturation() {
+        let mut state = super::AdaptiveWorkerState {
+            target: 2,
+            ..Default::default()
+        };
+        for tick in 1..=3 {
+            super::step_adaptive_worker_state(
+                &mut state,
+                true,
+                4,
+                1,
+                8,
+                Some(85),
+                1,
+                5,
+                2,
+                tick * 100,
+            );
+        }
+        assert_eq!(state.target, 1);
+    }
+
+    #[test]
+    fn test_aggregate_cluster_adaptive_demand_preserves_demand_across_idle_dbs() {
+        let mut registry = super::DatabaseSchedulerRegistry::default();
+        // DB 1 (e.g. postgres): running, completely idle.
+        registry.slots[0] = super::DatabaseSchedulerSlot {
+            database_oid: 5,
+            scheduler_pid: 68,
+            running: true,
+            queue_depth: 0,
+            blocked_units: 0,
+            feasible_at_risk: 0,
+            ..Default::default()
+        };
+        // DB 2: running, 1 capacity-blocked unit and 1 at-risk ST.
+        registry.slots[1] = super::DatabaseSchedulerSlot {
+            database_oid: 16384,
+            scheduler_pid: 80,
+            running: true,
+            queue_depth: 1,
+            blocked_units: 2,
+            feasible_at_risk: 1,
+            ..Default::default()
+        };
+        // DB 3: stopped (running=false) — stale counters must be ignored.
+        registry.slots[2] = super::DatabaseSchedulerSlot {
+            database_oid: 16385,
+            scheduler_pid: 0,
+            running: false,
+            queue_depth: 9,
+            blocked_units: 9,
+            feasible_at_risk: 9,
+            ..Default::default()
+        };
+
+        assert_eq!(super::aggregate_cluster_adaptive_demand(&registry), (3, 1));
     }
 }
