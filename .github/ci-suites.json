@@ -9191,7 +9191,7 @@
       "features": "pg18",
       "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
       "risk_surface": "CDC cardinality / forced differential refresh",
-      "assertion": "Complete CDC window cardinality and defining query equivalence",
+      "assertion": "Complete CDC window cardinality, no elective fallback, defining query equivalence",
       "isolation": "parallel",
       "dual_reason": null,
       "cfg_note": null,
@@ -22985,6 +22985,18 @@
       "cfg_note": null,
       "observed_light_s": null,
       "observed_full_s": 4.806
+    },
+    "e2e_scheduler_tests::test_scheduler_nonfanout_snapshot_poll_failure_isolated": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "Scheduler polling / nonfanout path",
+      "assertion": "Failed remote poll does not starve independent materialized-view refresh",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
     },
     "e2e_scheduler_tests::test_scheduler_paused_atomic_member_stays_stale_until_resume": {
       "allocation": "full_only",
