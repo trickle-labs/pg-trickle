@@ -5,7 +5,7 @@
 # a (N rows) -> sa (1:1, 10 s) -> ga (SUM over sa, 10 s); independent t -> st (1:1, 5 s) gets
 # 10 rows every 5 s. One DELETE of 90 % of a makes the next refresh of sa long (~100 s with the
 # default N). st must keep refreshing meanwhile: longest gap between its refreshes <= 30 s.
-# Expected to FAIL until #1565 is fixed (main at 3732349: 0 refreshes of st, gap ~120 s).
+# Fixed by #1572: main at 3732349 fails (0 refreshes of st, gap ~114 s), 0241d8e passes.
 #   IMAGE=... ./1565-long-refresh-stalls-others.sh [N]      (N default 4 000 000, ~5 min)
 #   PG_EXTRA="-c pg_trickle.adaptive_workers=off" ... to try settings
 cd "$(dirname "$0")" && source ./common.sh
