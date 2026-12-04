@@ -21,6 +21,10 @@ claim to bound PostgreSQL or source-table disk growth; set it to `0` to disable
 the warning.
 `pg_trickle.load_shed_threshold` (default `0.80`, `0` disables) defers only
 non-urgent scheduled work under the documented load-pressure proxy.
+The proxy uses client-backend connections for connection capacity and counts
+only active client backends for runnable and lock-wait pressure; PostgreSQL
+background workers, parallel workers, and pg_trickle refresh workers do not
+contribute to application load.
 Deferral is bounded: after polling backs off to its maximum factor of sixteen,
 ordinary work is admitted at most once per sixteen configured scheduler intervals,
 even when in-flight workers wake the coordinator more often.

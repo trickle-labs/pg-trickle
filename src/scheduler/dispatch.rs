@@ -1433,23 +1433,6 @@ pub fn reconcile_parallel_state() {
         );
         shmem::bump_reconcile_epoch();
     }
-
-    // Step 3: Prune old completed jobs (keep last 1 hour)
-    match SchedulerJob::prune_completed(
-        config::pg_trickle_scheduler_job_retention_seconds() as i64,
-        config::pg_trickle_scheduler_maintenance_batch_size(),
-    ) {
-        Ok(count) if count > 0 => {
-            info!(
-                "pg_trickle: parallel reconciliation — pruned {} old job(s)",
-                count
-            );
-        }
-        Ok(_) => {}
-        Err(e) => {
-            warning!("pg_trickle: parallel reconciliation — prune error: {}", e);
-        }
-    }
 }
 
 // ── Unit tests ─────────────────────────────────────────────────────────────

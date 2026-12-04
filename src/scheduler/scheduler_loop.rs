@@ -47,33 +47,21 @@ fn sample_load_snapshot() -> LoadSnapshot {
     let available_cpus = std::thread::available_parallelism()
         .map(|count| count.get() as u64)
         .unwrap_or(1);
-    let sampling_window_ms = i64::from(
-        config::pg_trickle_scheduler_interval_ms()
-            .max(1)
-            .saturating_mul(2),
-    );
-    let fallback = LoadSnapshot::new(
-        0,
-        1,
-        0,
-        available_cpus,
-        0,
-        shmem::active_worker_count() as u64,
-    );
+    let fallback = LoadSnapshot::new(0, 1, 0, available_cpus, 0);
     BackgroundWorker::transaction(AssertUnwindSafe(|| {
         Spi::connect(|client| {
             client
                 .select(
                     "SELECT count(*) FILTER (WHERE backend_type = 'client backend')::bigint, \
                             current_setting('max_connections')::bigint, \
-                            count(*) FILTER (WHERE backend_type NOT LIKE 'pg_trickle%' \
-                                              AND (state = 'active' OR state_change >= \
-                                                   clock_timestamp() - $1 * INTERVAL '1 millisecond'))::bigint, \
-                            count(*) FILTER (WHERE backend_type NOT LIKE 'pg_trickle%' \
+                            count(*) FILTER (WHERE backend_type = 'client backend' \
+                                              AND state = 'active')::bigint, \
+                            count(*) FILTER (WHERE backend_type = 'client backend' \
+                                              AND state = 'active' \
                                               AND wait_event_type = 'Lock')::bigint \
                             FROM pg_stat_activity",
                     None,
-                    &[sampling_window_ms.into()],
+                    &[],
                 )
                 .ok()
                 .map(|rows| {
@@ -86,7 +74,6 @@ fn sample_load_snapshot() -> LoadSnapshot {
                         value(3),
                         available_cpus.max(1),
                         value(4),
-                        shmem::active_worker_count() as u64,
                     )
                 })
                 .unwrap_or(fallback)
@@ -568,6 +555,7 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
     // pg_trickle.history_prune_interval_seconds GUC instead of the
     // previous hard-coded 24-hour constant.
     let mut last_history_cleanup_ms: u64 = 0;
+    let mut last_scheduler_job_prune_ms: u64 = 0;
     // DF-G2: Dog-feeding auto-apply — timestamp-gated, rate-limited.
     let mut last_auto_apply_ms: u64 = 0;
     const AUTO_APPLY_INTERVAL_MS: u64 = 10 * 60 * 1000; // 10 minutes
@@ -731,15 +719,6 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
             continue;
         }
 
-        if !config::pg_trickle_enabled() {
-            parallel_state.capacity_blocked_units = 0;
-            crate::shmem::update_database_scheduler(database_oid, |slot| {
-                slot.blocked_units = 0;
-                slot.feasible_at_risk = 0;
-            });
-            continue;
-        }
-
         // Check that pg_trickle is still installed in this database.  It can
         // be dropped at any time via DROP EXTENSION, which removes the schema
         // and all catalog tables.  Without this guard the very next SPI query
@@ -763,6 +742,34 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
             crate::shmem::set_scheduler_meta(0, false, 0);
             crate::shmem::unregister_database_scheduler(database_oid, my_pid);
             return;
+        }
+
+        // Prune terminal jobs at the configured scheduler cadence instead
+        // of only during startup reconciliation. The batch remains bounded.
+        let job_prune_now_ms = current_epoch_ms();
+        if job_prune_now_ms.saturating_sub(last_scheduler_job_prune_ms) >= scheduler_interval_ms {
+            last_scheduler_job_prune_ms = job_prune_now_ms;
+            BackgroundWorker::transaction(AssertUnwindSafe(
+                || match SchedulerJob::prune_completed(
+                    config::pg_trickle_scheduler_job_retention_seconds() as i64,
+                    config::pg_trickle_scheduler_maintenance_batch_size(),
+                ) {
+                    Ok(count) if count > 0 => {
+                        info!("pg_trickle: pruned {} old scheduler job(s)", count);
+                    }
+                    Ok(_) => {}
+                    Err(error) => warning!("pg_trickle: scheduler job prune error: {}", error),
+                },
+            ));
+        }
+
+        if !config::pg_trickle_enabled() {
+            parallel_state.capacity_blocked_units = 0;
+            crate::shmem::update_database_scheduler(database_oid, |slot| {
+                slot.blocked_units = 0;
+                slot.feasible_at_risk = 0;
+            });
+            continue;
         }
 
         // Lossless CDC pause: keep capture active, but do not consume buffers

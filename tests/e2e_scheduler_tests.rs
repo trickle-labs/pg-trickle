@@ -31,6 +31,83 @@ async fn configure_fast_scheduler(db: &E2eDb) {
     );
 }
 
+async fn scheduler_load_deferrals(db: &E2eDb) -> u64 {
+    let detail: String = db
+        .query_scalar(
+            "SELECT detail FROM pgtrickle.health_check() \
+             WHERE check_name = 'scheduler_load'",
+        )
+        .await;
+    detail
+        .split_once("cumulative_deferrals=")
+        .and_then(|(_, count)| count.split(';').next())
+        .and_then(|count| count.parse().ok())
+        .expect("scheduler_load detail contains cumulative deferrals")
+}
+
+#[tokio::test]
+async fn test_scheduler_idle_polling_clients_do_not_trigger_load_shedding() {
+    let db = E2eDb::new_on_postgres_db().await.with_extension().await;
+    configure_fast_scheduler(&db).await;
+    db.alter_system_set_and_wait("pg_trickle.load_shed_threshold", "0.8", "0.8")
+        .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let before = scheduler_load_deferrals(&db).await;
+    let pool = db.pool.clone();
+    let poller = tokio::spawn(async move {
+        loop {
+            sqlx::query("SELECT pg_sleep(0.01)")
+                .execute(&pool)
+                .await
+                .expect("run background-poll probe");
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+    });
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    poller.abort();
+    let _ = poller.await;
+
+    let after = scheduler_load_deferrals(&db).await;
+    assert!(
+        after.saturating_sub(before) <= 5,
+        "briefly active polling clients should not keep the scheduler deferred: {before} -> {after}"
+    );
+}
+
+#[tokio::test]
+async fn test_scheduler_prunes_expired_jobs_during_runtime() {
+    let db = E2eDb::new_on_postgres_db().await.with_extension().await;
+    configure_fast_scheduler(&db).await;
+    db.alter_system_set_and_wait("pg_trickle.scheduler_job_retention_seconds", "60", "60")
+        .await;
+
+    let job_id: i64 = db
+        .query_scalar(
+            "INSERT INTO pgtrickle.pgt_scheduler_jobs \
+                (dag_version, unit_key, unit_kind, member_pgt_ids, root_pgt_id, \
+                 status, scheduler_pid, finished_at) \
+             VALUES (1, 'retention-test', 'singleton', ARRAY[]::bigint[], 0, \
+                     'SUCCEEDED', pg_backend_pid(), now() - interval '2 hours') \
+             RETURNING job_id",
+        )
+        .await;
+    let pruned = db
+        .wait_for_condition(
+            "runtime scheduler job pruning",
+            &format!(
+                "SELECT NOT EXISTS (SELECT 1 FROM pgtrickle.pgt_scheduler_jobs WHERE job_id = {job_id})"
+            ),
+            Duration::from_secs(10),
+            Duration::from_millis(100),
+        )
+        .await;
+    assert!(
+        pruned,
+        "expired terminal jobs should be pruned after startup"
+    );
+}
+
 #[tokio::test]
 async fn test_scheduler_retries_full_when_upstream_is_locked() {
     let db = E2eDb::new_on_postgres_db().await.with_extension().await;
