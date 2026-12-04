@@ -1378,24 +1378,15 @@ fn check_skip_needed(st: &StreamTableMeta) -> bool {
     let pgt_id = st.pgt_id;
 
     // FOR UPDATE SKIP LOCKED requires read_only=false (mutating SPI context).
-    // Returns Some(pgt_id) if lock acquired, None if row is locked by another session.
-    let spi_result: pgrx::spi::Result<bool> = Spi::connect(|client| {
-        let mut rows = client.select(
-            "SELECT pgt_id, in_shadow_build FROM pgtrickle.pgt_stream_tables \
-             WHERE pgt_id = $1 FOR UPDATE SKIP LOCKED",
-            None,
-            &[pgt_id.into()],
-        )?;
-        if let Some(row) = rows.next() {
-            let in_shadow = row.get::<bool>(2)?.unwrap_or(false);
-            Ok(!in_shadow)
-        } else {
-            Ok(false)
-        }
-    });
+    // A row is available only when its lock is acquired and no shadow build is active.
+    let spi_result = Spi::get_one_with_args::<bool>(
+        "SELECT NOT in_shadow_build FROM pgtrickle.pgt_stream_tables \
+         WHERE pgt_id = $1 FOR UPDATE SKIP LOCKED",
+        &[pgt_id.into()],
+    );
 
     let row_found = match spi_result {
-        Ok(available) => available,
+        Ok(available) => available.unwrap_or(false),
         Err(e) => {
             // SAF-1: Log the SPI error instead of silently treating it as
             // "locked". We still skip (return true) to be conservative — a
