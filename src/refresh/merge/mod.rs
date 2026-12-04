@@ -941,7 +941,6 @@ struct MaterializedApplyPlanner {
     work_mem: String,
     join_collapse_limit: String,
     from_collapse_limit: String,
-    temp_file_limit: String,
 }
 
 impl MaterializedApplyPlanner {
@@ -953,8 +952,7 @@ impl MaterializedApplyPlanner {
                             current_setting('enable_seqscan') = 'on',
                             current_setting('work_mem'),
                             current_setting('join_collapse_limit'),
-                            current_setting('from_collapse_limit'),
-                            current_setting('temp_file_limit')",
+                            current_setting('from_collapse_limit')",
                     None,
                     &[],
                 )
@@ -985,12 +983,6 @@ impl MaterializedApplyPlanner {
                     .ok_or_else(|| {
                         PgTrickleError::InternalError("missing from_collapse_limit".into())
                     })?,
-                temp_file_limit: row
-                    .get::<String>(6)
-                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-                    .ok_or_else(|| {
-                        PgTrickleError::InternalError("missing temp_file_limit".into())
-                    })?,
             })
         })
     }
@@ -1008,13 +1000,11 @@ impl MaterializedApplyPlanner {
         Spi::run_with_args(
             "SELECT pg_catalog.set_config('work_mem', $1, true),
                     pg_catalog.set_config('join_collapse_limit', $2, true),
-                    pg_catalog.set_config('from_collapse_limit', $3, true),
-                    pg_catalog.set_config('temp_file_limit', $4, true)",
+                    pg_catalog.set_config('from_collapse_limit', $3, true)",
             &[
                 self.work_mem.as_str().into(),
                 self.join_collapse_limit.as_str().into(),
                 self.from_collapse_limit.as_str().into(),
-                self.temp_file_limit.as_str().into(),
             ],
         )
         .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
@@ -4159,8 +4149,8 @@ fn execute_differential_refresh_inner(
                 );
                 // The private state has produced a complete public delta.
                 // Count and analyze it before the separate target MERGE.
-                // nosemgrep: rust.spi.query.dynamic-format — generated temp relation name.
                 let delta_rows =
+                    // nosemgrep: rust.spi.query.dynamic-format — delta_table is a generated temp relation name.
                     Spi::get_one::<i64>(&format!("SELECT count(*) FROM {delta_table}"))
                         .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
                         .ok_or_else(|| {
