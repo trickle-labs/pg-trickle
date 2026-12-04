@@ -949,6 +949,38 @@ async fn test_set_operation_with_nulls() {
     db.assert_st_matches_query("set_null_st", q).await;
 }
 
+#[tokio::test]
+async fn test_union_all_differential_uses_first_branch_column_names() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE union_alias_src (a INT PRIMARY KEY, b TEXT)")
+        .await;
+    db.execute("INSERT INTO union_alias_src VALUES (1, 'one'), (2, 'two')")
+        .await;
+
+    let query = "SELECT a, b || 'x' AS c FROM union_alias_src \
+                 UNION ALL SELECT a, b || 'y' FROM union_alias_src \
+                 UNION ALL SELECT a, b || 'z' AS another_name FROM union_alias_src";
+    db.create_st("union_alias_st", query, "1m", "DIFFERENTIAL")
+        .await;
+    let output_name: String = db
+        .query_scalar(
+            "SELECT column_name::text FROM information_schema.columns \
+             WHERE table_name = 'union_alias_st' AND column_name::text !~ '^__pgt_' \
+             ORDER BY ordinal_position OFFSET 1 LIMIT 1",
+        )
+        .await;
+    assert_eq!(
+        output_name, "c",
+        "UNION output names come from its first branch"
+    );
+    db.assert_st_matches_query("union_alias_st", query).await;
+
+    db.execute("INSERT INTO union_alias_src VALUES (3, 'three')")
+        .await;
+    refresh_st_differential(&db, "union_alias_st").await;
+    db.assert_st_matches_query("union_alias_st", query).await;
+}
+
 // ═══════════════════════════════════════════════════════════════════════
 // REL-101-1 / REL-101-3: durable, private per-branch multiplicity state
 //

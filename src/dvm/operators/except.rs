@@ -34,10 +34,17 @@ pub fn diff_except(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, PgT
     let cols = &left_result.columns;
     let col_refs: Vec<String> = cols.iter().map(|c| quote_ident(c)).collect();
     let col_list = col_refs.join(", ");
+    let right_col_refs: Vec<String> = right_result
+        .columns
+        .iter()
+        .map(|c| quote_ident(c))
+        .collect();
+    let right_col_list = right_col_refs.join(", ");
 
     // Hash all columns for the row_id
     let hash_exprs: Vec<String> = cols.iter().map(|c| quote_ident(c)).collect();
     let row_id_expr = build_hash_expr_for_domain("SET_KEY", &hash_exprs);
+    let right_row_id_expr = build_hash_expr_for_domain("SET_KEY", &right_col_refs);
 
     let st_table = ctx
         .st_qualified_name
@@ -55,11 +62,11 @@ pub fn diff_except(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, PgT
          \n\
          UNION ALL\n\
          \n\
-         SELECT {row_id_expr} AS __pgt_row_id, {col_list},\n\
+         SELECT {right_row_id_expr} AS __pgt_row_id, {right_col_list},\n\
          SUM(CASE WHEN __pgt_action = 'I' THEN 1 ELSE -1 END) AS __net_count,\n\
          'R' AS __branch\n\
          FROM {right_cte}\n\
-         GROUP BY {col_list}",
+         GROUP BY {right_col_list}",
         left_cte = left_result.cte_name,
         right_cte = right_result.cte_name,
     );

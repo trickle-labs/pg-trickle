@@ -35,9 +35,6 @@ pub fn diff_union_all(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
     for child in child_results.iter().skip(1) {
         validate_set_operation("UNION ALL", &child_results[0].schema, &child.schema)?;
     }
-    let col_refs: Vec<String> = output_cols.iter().map(|c| quote_ident(c)).collect();
-    let col_list = col_refs.join(", ");
-
     let cte_name = ctx.next_cte_name("union");
 
     // Build UNION ALL of all child deltas with prefixed row IDs
@@ -49,6 +46,19 @@ pub fn diff_union_all(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
                 "SET_KEY",
                 &[format!("{}::int4", i + 1), "__pgt_row_id".to_string()],
             );
+            let col_list = result
+                .columns
+                .iter()
+                .zip(&output_cols)
+                .map(|(column, output)| {
+                    if column == output {
+                        quote_ident(column)
+                    } else {
+                        format!("{} AS {}", quote_ident(column), quote_ident(output))
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
             format!(
                 "SELECT {row_id_expr} \
                  AS __pgt_row_id,\n\
@@ -135,14 +145,24 @@ mod tests {
     }
 
     #[test]
-    fn test_diff_union_all_rejects_mismatched_aliases_before_union_sql() {
+    fn test_diff_union_all_maps_different_aliases_by_position() {
         let mut ctx = test_ctx();
         let tree = union_all(vec![
-            scan(1, "left_t", "public", "l", &["id"]),
-            scan(2, "right_t", "public", "r", &["other_id"]),
+            project(
+                vec![colref("id")],
+                vec!["id"],
+                scan(1, "left_t", "public", "l", &["id"]),
+            ),
+            project(
+                vec![colref("id")],
+                vec!["other_id"],
+                scan(2, "right_t", "public", "r", &["id"]),
+            ),
         ]);
-        let error = diff_union_all(&mut ctx, &tree).unwrap_err();
-        assert!(error.to_string().contains("alias mismatch"));
+        let result = diff_union_all(&mut ctx, &tree).unwrap();
+        let sql = ctx.build_with_query(&result.cte_name);
+        assert_eq!(result.columns, vec!["id"]);
+        assert!(sql.contains("\"other_id\" AS \"id\""), "{sql}");
     }
 
     #[test]

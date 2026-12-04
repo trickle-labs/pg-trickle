@@ -127,6 +127,7 @@ impl RelationSchema {
 }
 
 /// Validate the positional schema contract required by SQL set operations.
+/// Output names come from the first input and do not need to match later inputs.
 pub fn validate_set_operation(
     operator: &str,
     left: &RelationSchema,
@@ -143,16 +144,6 @@ pub fn validate_set_operation(
     }
 
     for (position, (left_column, right_column)) in left.0.iter().zip(&right.0).enumerate() {
-        if left_column.name != right_column.name {
-            return Err(PgTrickleError::TypeMismatch(format!(
-                "{operator}: column {} alias mismatch (left {}, right {}; schemas: [{}] vs [{}])",
-                position + 1,
-                left_column.name,
-                right_column.name,
-                left.describe(),
-                right.describe()
-            )));
-        }
         if left_column.provenance != right_column.provenance {
             return Err(PgTrickleError::TypeMismatch(format!(
                 "{operator}: column {} internal-column provenance mismatch (schemas: [{}] vs [{}])",
@@ -211,13 +202,13 @@ mod tests {
     }
 
     #[test]
-    fn rejects_arity_alias_type_and_internal_mismatches() {
+    fn rejects_arity_type_and_internal_mismatches_but_accepts_alias_differences() {
         assert!(
             validate_set_operation("UNION ALL", &schema("id", 23), &RelationSchema::default())
                 .is_err()
         );
         assert!(
-            validate_set_operation("UNION ALL", &schema("id", 23), &schema("other", 23)).is_err()
+            validate_set_operation("UNION ALL", &schema("id", 23), &schema("other", 23)).is_ok()
         );
         assert!(validate_set_operation("UNION ALL", &schema("id", 23), &schema("id", 25)).is_err());
         let internal = schema("id", 23).with_internal("__pgt_count", 20);
