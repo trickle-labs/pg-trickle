@@ -2,6 +2,13 @@
   "policy_version": 2,
   "generated_from": "sql/archive/pg_trickle--0.109.0.sql",
   "functions": {
+    "pgtrickle._bounded_stage_scan(bigint, oid, pg_lsn, smallint)": {
+      "schema": "pgtrickle",
+      "name": "_bounded_stage_scan",
+      "identity_arguments": "bigint, oid, pg_lsn, smallint",
+      "class": "public_read",
+      "execution_policy": "capability_specific"
+    },
     "pgtrickle._centroid_candidate_sql(oid, text, text)": {
       "schema": "pgtrickle",
       "name": "_centroid_candidate_sql",

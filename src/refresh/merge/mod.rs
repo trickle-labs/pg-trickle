@@ -833,7 +833,7 @@ fn parse_and_enforce_distinct_aggregate_bounds(
             ))
         };
         let observed = with_stream_owner(st, || {
-            distinct_aggregate_max_values(&check, buffer, source.as_deref())
+            distinct_aggregate_max_values(&check, buffer, source.as_deref(), &stage)
         });
         let observed = match observed {
             Ok(value) => value,
@@ -859,6 +859,7 @@ fn distinct_aggregate_max_values(
     check: &DistinctAggBoundCheck,
     buffer: &str,
     bounded_source: Option<&str>,
+    delta_stage: &crate::refresh::delta_stage::DeltaStage,
 ) -> Result<i64, PgTrickleError> {
     let q = crate::api::quote_identifier;
     let relation = bounded_source
@@ -921,7 +922,13 @@ fn distinct_aggregate_max_values(
                FROM {source} {where_clause}{group_by}) __pgt_distinct_bound",
         arg = check.argument_sql,
     );
+    let sql = if bounded_source.is_some() {
+        delta_stage.rewrite_bounded_sql(&sql)?
+    } else {
+        sql
+    };
 
+    // nosemgrep: rust.spi.query.dynamic-format -- check SQL is generated from validated catalog identifiers and bounded CTEs.
     Spi::get_one::<i64>(&sql)
         .map_err(|e| PgTrickleError::SpiError(format!("DISTINCT aggregate bound check: {e}")))?
         .ok_or_else(|| {
@@ -3101,11 +3108,22 @@ fn execute_differential_refresh_inner(
         );
     }
 
-    // Lazily stage bounded historical views ONLY for sources actually
-    // referenced by the generated delta/MERGE SQL. Delta-only queries pass
-    // an empty set and skip bounded-source view DDL completely.
+    // Lazily prepare bounded historical CTEs ONLY for sources actually
+    // referenced by the generated delta/MERGE SQL, and inline them directly
+    // into the query without creating temporary catalog views.
     let bounded_stage_start = Instant::now();
     delta_stage.ensure_bounded_sources(st, &resolved.required_bounded_sources)?;
+    if !resolved.required_bounded_sources.is_empty()
+        && !crate::refresh::current_graph_sources_locked()
+    {
+        let old_delta = resolved.resolved_delta_sql.clone();
+        let new_delta = delta_stage.rewrite_bounded_sql(&old_delta)?;
+        resolved.trigger_using_sql = resolved
+            .trigger_using_sql
+            .replacen(&old_delta, &new_delta, 1);
+        resolved.merge_sql = resolved.merge_sql.replacen(&old_delta, &new_delta, 1);
+        resolved.resolved_delta_sql = new_delta;
+    }
     let mut t_bounded_stage = bounded_stage_start.elapsed();
 
     // ── PERF-5: Analyze the relations actually used by delta execution ──
@@ -3938,7 +3956,7 @@ fn execute_differential_refresh_inner(
                 )
             )
         });
-        let finalize = crate::refresh::vectorized_agg::algebraic_finalize_sql(
+        let mut finalize = crate::refresh::vectorized_agg::algebraic_finalize_sql(
             &plan,
             &target,
             &accumulator,
@@ -3959,6 +3977,7 @@ fn execute_differential_refresh_inner(
             let vec_bound_start = Instant::now();
             delta_stage
                 .ensure_bounded_sources(st, &std::collections::HashSet::from([plan.source_oid]))?;
+            finalize = delta_stage.rewrite_bounded_sql(&finalize)?;
             t_bounded_stage += vec_bound_start.elapsed();
         }
         Some((plan, accumulator, raw_delta, finalize, insert_only_minmax))

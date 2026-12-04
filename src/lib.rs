@@ -2326,6 +2326,25 @@ ALTER FUNCTION pgtrickle.attach_embedding_outbox(text, text, integer, integer)
     requires = ["pg_trickle_acl_policy"],
 );
 
+// ── v0.109.0: static bounded future-CDC / polling snapshot scanner ────────
+
+extension_sql!(
+    r#"
+CREATE FUNCTION pgtrickle._bounded_stage_scan(
+    "pgt_id" bigint,
+    "source_oid" oid,
+    "new_lsn" pg_lsn,
+    "mode" smallint
+)
+RETURNS SETOF record
+LANGUAGE c STABLE STRICT SECURITY DEFINER
+SET search_path TO pgtrickle, pg_catalog, pg_temp
+AS 'MODULE_PATHNAME', '_bounded_stage_scan_wrapper';
+"#,
+    name = "pg_trickle_bounded_stage_scan",
+    requires = ["pg_trickle_catalog"],
+);
+
 // ── v0.84.0: explicit SQL ACL policy ─────────────────────────────────
 
 extension_sql!(
@@ -2532,11 +2551,15 @@ GRANT EXECUTE ON FUNCTION pgtrickle._centroid_delta(real[], smallint) TO PUBLIC;
 GRANT EXECUTE ON FUNCTION pgtrickle._centroid_init_raw(double precision[], integer) TO PUBLIC;
 GRANT EXECUTE ON FUNCTION pgtrickle._centroid_init(double precision[], integer) TO PUBLIC;
 
+-- Capability-gated bounded future-CDC / polling snapshot scanner.
+GRANT EXECUTE ON FUNCTION pgtrickle._bounded_stage_scan(bigint, oid, pg_lsn, smallint) TO PUBLIC;
+
 SELECT pgtrickle._signal_launcher_rescan();
 
 "#,
     name = "pg_trickle_acl_policy",
     requires = [
+        "pg_trickle_bounded_stage_scan",
         "pg_trickle_event_triggers",
         "pg_trickle_pause_resume",
         "pg_trickle_refresh_if_stale",

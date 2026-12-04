@@ -653,7 +653,7 @@ fn stage_centroid_delta(
         buffers.source_tables(),
     )?;
     buffers.ensure_bounded_sources(st, &delta_result.required_bounded_sources)?;
-    let delta = delta_result.delta_sql;
+    let delta = buffers.rewrite_bounded_sql(&delta_result.delta_sql)?;
     let table = crate::refresh::with_stream_owner(st, || {
         let name = format!("__pgt_delta_{}_{}", st.pgt_id, nonce);
         let table = format!("pg_temp.{}", crate::sql_builder::ident(&name));
