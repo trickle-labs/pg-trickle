@@ -13,7 +13,6 @@ use crate::error::PgTrickleError;
 use crate::refresh::shadow_lifecycle::FrozenSourceEntry;
 use pgrx::prelude::*;
 use sha2::{Digest, Sha256};
-use std::ffi::CString;
 
 /// Result of §5.1 preflight eligibility evaluation for a stream table.
 #[derive(Debug, Clone)]
@@ -247,8 +246,9 @@ pub(crate) fn check_disk_headroom(
     }
 }
 
+#[cfg(unix)]
 fn filesystem_available_bytes(path: &str) -> Result<u64, PgTrickleError> {
-    let c_path = CString::new(path).map_err(|_| {
+    let c_path = std::ffi::CString::new(path).map_err(|_| {
         PgTrickleError::InternalError("data_directory contains interior NUL byte".into())
     })?;
     // SAFETY: `statvfs` writes to a stack-allocated `libc::statvfs` struct for
@@ -266,6 +266,12 @@ fn filesystem_available_bytes(path: &str) -> Result<u64, PgTrickleError> {
         let bavail = stat.f_bavail as u64;
         Ok(bavail.saturating_mul(frsize))
     }
+}
+
+#[cfg(not(unix))]
+fn filesystem_available_bytes(_path: &str) -> Result<u64, PgTrickleError> {
+    // Non-Unix targets lack POSIX `statvfs`; skip the OS free-space probe.
+    Ok(u64::MAX)
 }
 
 /// Compute a deterministic SHA-256 canonical storage-contract fingerprint
