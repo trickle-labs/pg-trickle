@@ -194,31 +194,32 @@ pub fn compute_effective_gc_lsn(
     }
 
     let mut min_lsn: Option<(u64, String)> = None;
-    let mut consider = |raw: &str| {
-        if raw == "0/0" {
-            return;
-        }
+    let mut consider = |raw: &str| -> bool {
         let Ok(parsed) = lsn_to_u64(raw) else {
-            return;
+            return false;
         };
         if parsed == 0 {
-            return;
+            return false;
         }
         match &min_lsn {
             Some((best, _)) if parsed >= *best => {}
             _ => min_lsn = Some((parsed, raw.to_string())),
         }
+        true
     };
 
     for lsn in consumer_lsns.iter().flatten() {
-        consider(lsn);
+        if !consider(lsn) {
+            return None;
+        }
     }
 
     for pin in active_pins {
         if pin.state.is_pre_cutover_active()
             && let Some(lsn) = pin.pin_lsn.as_deref()
+            && !consider(lsn)
         {
-            consider(lsn);
+            return None;
         }
     }
 
@@ -1146,6 +1147,26 @@ mod tests {
         }];
         assert_eq!(
             compute_effective_gc_lsn(&[Some("0/500")], &missing_pin, false),
+            None
+        );
+
+        // Consumer initialized at baseline 0/0 has not yet consumed > 0/0 rows,
+        // so sibling LSN 0/500 must NOT pull the minimum above 0/0.
+        assert_eq!(
+            compute_effective_gc_lsn(&[Some("0/500"), Some("0/0")], &[], false),
+            None
+        );
+        assert_eq!(
+            compute_effective_gc_lsn(&[Some("0/500"), Some("0/0")], &[], true),
+            None
+        );
+        let zero_pin = vec![ActiveShadowPin {
+            build_id: 3,
+            state: ShadowBuildState::Building,
+            pin_lsn: Some("0/0".into()),
+        }];
+        assert_eq!(
+            compute_effective_gc_lsn(&[Some("0/500")], &zero_pin, false),
             None
         );
     }
