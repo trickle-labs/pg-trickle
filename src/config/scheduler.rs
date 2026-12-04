@@ -1240,7 +1240,8 @@ pub fn register_scheduler_gucs() {
           before_receipt, before_replay, before_ack, after_slot_advance, \
           before_slot_retirement, after_slot_retirement, slot_retirement_kept, \
           before_slot_adoption, snapshot_after_metadata, before_upstream_lock; \
-          before_downstream_capture, after_apply and during_finalize inject a failure after their barrier; \
+          before_downstream_capture, bounded_source_probed; \
+          after_apply and during_finalize inject a failure after their barrier; \
           control phases run the finalization barrier without failure and inject \
           their named semantic control. \
           Requires SELECT pg_reload_conf() after ALTER SYSTEM SET. Default: \

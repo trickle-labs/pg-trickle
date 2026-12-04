@@ -46,6 +46,9 @@ pub(crate) struct CachedMergeTemplate {
     pub(crate) parameterized_merge_sql: Arc<str>,
     /// Source OIDs for LSN placeholder resolution.
     pub(crate) source_oids: Vec<u32>,
+    /// Source OIDs whose bounded historical stage (`__pgt_bound_*`) is
+    /// referenced by the cached delta/MERGE SQL template.
+    pub(crate) required_bounded_sources: HashSet<u32>,
     /// Cleanup template with `__PGS_{PREV,NEW}_LSN_{oid}__` tokens.
     pub(crate) cleanup_sql_template: Arc<str>,
 
@@ -2633,6 +2636,7 @@ pub fn prewarm_merge_cache(st: &StreamTableMeta) {
         merge_sql_template: merge_template.into(),
         parameterized_merge_sql: parameterized_merge_sql.into(),
         source_oids: source_oids.clone(),
+        required_bounded_sources: delta_result.required_bounded_sources.clone(),
         cleanup_sql_template: cleanup_template.into(),
         trigger_delete_template: trigger_delete_template.into(),
         trigger_update_template: trigger_update_template.into(),

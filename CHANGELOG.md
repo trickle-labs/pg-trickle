@@ -225,6 +225,9 @@ Run `ALTER EXTENSION pg_trickle UPDATE` after installing the 0.87.12 files.
 
 ### Fixes
 
+- Restore differential refresh performance for bounded historical sources by
+  staging inverse views only when generated maintenance SQL reads them, and by
+  limiting signed-bag reconstruction to affected row identities (#1552).
 - Stop an `ERROR` raised during a sequential scheduled refresh
   (`pg_trickle.parallel_refresh_mode = 'off'`), such as a `lock_timeout` while
   a FULL refresh waits for a long-running reader, from aborting the scheduler

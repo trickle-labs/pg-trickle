@@ -113,7 +113,7 @@ pub(crate) fn pgvector_binary_senders()
 }
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 // ── Delta template cache ─────────────────────────────────────────────
@@ -136,6 +136,8 @@ struct CachedDeltaTemplate {
     output_columns: Vec<String>,
     /// Deduplicated source table OIDs.
     source_oids: Vec<u32>,
+    /// Source OIDs whose bounded historical relation is referenced by the template.
+    required_bounded_sources: HashSet<u32>,
     /// Whether the delta output is already deduplicated per __pgt_row_id.
     is_deduplicated: bool,
     /// A-2: Whether the delta includes `__pgt_key_changed` boolean column.
@@ -631,6 +633,11 @@ pub struct DeltaQueryResult {
     pub output_columns: Vec<String>,
     /// Deduplicated source table OIDs (from both main tree and CTE registry).
     pub source_oids: Vec<u32>,
+    /// Source OIDs whose bounded historical relation (`__pgt_bound_*`) is
+    /// actually referenced by `delta_sql`. Empty for pure delta-only queries.
+    pub required_bounded_sources: HashSet<u32>,
+    /// Cache path used while generating the delta template.
+    pub cache_path: DeltaTemplateCachePath,
     /// When true, the delta has at most one row per `__pgt_row_id`,
     /// so the MERGE can skip the outer DISTINCT ON + ORDER BY.
     pub is_deduplicated: bool,
@@ -643,6 +650,25 @@ pub struct DeltaQueryResult {
     /// (COUNT, SUM, AVG, STDDEV, etc.), enabling the explicit DML fast-path
     /// at refresh time instead of MERGE.
     pub is_all_algebraic: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DeltaTemplateCachePath {
+    Uncached,
+    Miss,
+    L1Hit,
+    L2Hit,
+}
+
+impl DeltaTemplateCachePath {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Uncached => "uncached",
+            Self::Miss => "miss",
+            Self::L1Hit => "l1_hit",
+            Self::L2Hit => "l2_hit",
+        }
+    }
 }
 
 /// Generate the full delta SQL query for a defining query.
@@ -1004,14 +1030,35 @@ fn generate_delta_query_impl(
         pgrx::log!("[pg_trickle] dvm_generated_delta_sql={json}");
     }
 
+    let required_bounded_sources = ctx.required_bounded_sources(&delta_sql);
+
     Ok(DeltaQueryResult {
         delta_sql,
         output_columns,
         source_oids,
+        required_bounded_sources,
+        cache_path: DeltaTemplateCachePath::Uncached,
         is_deduplicated: diff_dedup,
         has_key_changed: diff_has_key_changed,
         is_all_algebraic: result.tree.is_all_algebraic_agg(),
     })
+}
+
+/// Derive which source OIDs' bounded historical stages (`__pgt_bound_{pgt_id}_{oid}`)
+/// are referenced by a cached delta SQL template.
+pub(crate) fn extract_required_bounded_sources(
+    pgt_id: i64,
+    source_oids: &[u32],
+    sql: &str,
+) -> HashSet<u32> {
+    source_oids
+        .iter()
+        .copied()
+        .filter(|&oid| {
+            let name = crate::refresh::delta_stage::DeltaStage::bounded_table_name(pgt_id, oid);
+            diff::contains_bounded_source_ref(sql, &name)
+        })
+        .collect()
 }
 
 /// Generate the full delta SQL query, using a per-session cache to avoid
@@ -1141,6 +1188,8 @@ pub fn generate_delta_query_cached(
             delta_sql,
             output_columns: entry.output_columns,
             source_oids: entry.source_oids,
+            required_bounded_sources: entry.required_bounded_sources,
+            cache_path: DeltaTemplateCachePath::L1Hit,
             is_deduplicated: entry.is_deduplicated,
             has_key_changed: entry.has_key_changed,
             is_all_algebraic: entry.is_all_algebraic,
@@ -1158,6 +1207,8 @@ pub fn generate_delta_query_cached(
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
 
+        let required_bounded_sources =
+            extract_required_bounded_sources(pgt_id, &ct.source_oids, &ct.delta_sql_template);
         let entry = CachedDeltaTemplate {
             defining_query_hash: query_hash,
             statistics_epoch: ct.statistics_epoch.clone(),
@@ -1165,6 +1216,7 @@ pub fn generate_delta_query_cached(
             delta_sql_template: ct.delta_sql_template.clone(),
             output_columns: ct.output_columns.clone(),
             source_oids: ct.source_oids.clone(),
+            required_bounded_sources: required_bounded_sources.clone(),
             is_deduplicated: ct.is_deduplicated,
             has_key_changed: ct.has_key_changed,
             is_all_algebraic: ct.is_all_algebraic,
@@ -1182,6 +1234,8 @@ pub fn generate_delta_query_cached(
             delta_sql,
             output_columns: ct.output_columns,
             source_oids: ct.source_oids,
+            required_bounded_sources,
+            cache_path: DeltaTemplateCachePath::L2Hit,
             is_deduplicated: ct.is_deduplicated,
             has_key_changed: ct.has_key_changed,
             is_all_algebraic: ct.is_all_algebraic,
@@ -1301,6 +1355,7 @@ pub fn generate_delta_query_cached(
 
         let (template_sql, output_columns, diff_dedup, diff_has_key_changed) =
             ctx.differentiate_with_columns(&result.tree)?;
+        let required_bounded_sources = ctx.required_bounded_sources(&template_sql);
 
         Ok(CachedDeltaTemplate {
             defining_query_hash: query_hash,
@@ -1309,6 +1364,7 @@ pub fn generate_delta_query_cached(
             delta_sql_template: template_sql,
             output_columns,
             source_oids,
+            required_bounded_sources,
             is_deduplicated: diff_dedup,
             has_key_changed: diff_has_key_changed,
             is_all_algebraic: result.tree.is_all_algebraic_agg(),
@@ -1319,6 +1375,7 @@ pub fn generate_delta_query_cached(
     let template_sql = entry.delta_sql_template.clone();
     let output_columns = entry.output_columns.clone();
     let source_oids = entry.source_oids.clone();
+    let required_bounded_sources = entry.required_bounded_sources.clone();
 
     // Store in cache (QW-5: with LRU eviction).
     l1_insert_delta_template(pgt_id, entry.clone());
@@ -1352,6 +1409,8 @@ pub fn generate_delta_query_cached(
         delta_sql,
         output_columns,
         source_oids,
+        required_bounded_sources,
+        cache_path: DeltaTemplateCachePath::Miss,
         is_deduplicated: entry.is_deduplicated,
         has_key_changed: entry.has_key_changed,
         is_all_algebraic: entry.is_all_algebraic,
@@ -3010,6 +3069,7 @@ mod tests {
             delta_sql_template: "WITH cte AS (SELECT 1) SELECT * FROM cte".to_string(),
             output_columns: vec!["id".to_string()],
             source_oids: vec![42],
+            required_bounded_sources: HashSet::new(),
             is_deduplicated: true,
             has_key_changed: false,
             is_all_algebraic: false,
@@ -3038,6 +3098,7 @@ mod tests {
             delta_sql_template: "SELECT 1".to_string(),
             output_columns: vec![],
             source_oids: vec![],
+            required_bounded_sources: HashSet::new(),
             is_deduplicated: false,
             has_key_changed: false,
             is_all_algebraic: false,
@@ -3068,6 +3129,7 @@ mod tests {
             delta_sql_template: "SELECT 1".to_string(),
             output_columns: vec![],
             source_oids: vec![],
+            required_bounded_sources: HashSet::new(),
             is_deduplicated: true,
             has_key_changed: true,
             is_all_algebraic: false,
@@ -3081,6 +3143,14 @@ mod tests {
         // Cleanup
         invalidate_delta_cache(pgt_id);
         assert!(!delta_has_key_changed(pgt_id));
+    }
+
+    #[test]
+    fn test_extract_required_bounded_sources_matches_exact_oids() {
+        let sql = "WITH rescan AS (SELECT * FROM pg_temp.\"__pgt_bound_12_70\" s) \
+                   SELECT * FROM pg_temp.\"__pgt_cdc_12_7\" c LEFT JOIN rescan r ON true";
+        let required = extract_required_bounded_sources(12, &[7, 70, 700], sql);
+        assert_eq!(required, HashSet::from([70]));
     }
 
     // ── OpTree::needs_pgt_count() (unit, no PG parse) ──────────────
