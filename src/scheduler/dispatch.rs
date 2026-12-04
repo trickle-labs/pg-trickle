@@ -39,6 +39,15 @@ unsafe extern "C-unwind" {
     fn postgres_die(signal: i32);
 }
 
+/// Install PostgreSQL's native `die()` SIGTERM handler while signals are blocked.
+pub(crate) fn install_postgres_sigterm_handler() {
+    // SAFETY: Called in a registered background worker before SIGHUP unblocking.
+    // `postgres_die` is PostgreSQL's native SIGTERM handler.
+    unsafe {
+        pg_sys::pqsignal_be(pg_sys::SIGTERM as i32, Some(postgres_die));
+    }
+}
+
 // ── Dynamic Refresh Worker (Phase 3) ──────────────────────────────────────
 
 /// Spawn a dynamic refresh worker for a specific job.
@@ -113,11 +122,7 @@ pub extern "C-unwind" fn pg_trickle_refresh_worker_main(_arg: pg_sys::Datum) {
     // Install it while signals are still blocked, before pgrx's SIGHUP
     // registration unblocks them. Do not rely on PostgreSQL 18's default
     // bgworker SIGTERM handler: it raises FATAL inside the signal handler.
-    // SAFETY: We are in a registered background worker and signals are still
-    // blocked. postgres_die is PostgreSQL 18's native SIGTERM handler.
-    unsafe {
-        pg_sys::pqsignal_be(pg_sys::SIGTERM as i32, Some(postgres_die));
-    }
+    install_postgres_sigterm_handler();
     BackgroundWorker::attach_signal_handlers(SignalWakeFlags::SIGHUP);
 
     // Parse bgw_extra: "db_name\0job_id"
@@ -272,7 +277,15 @@ pub extern "C-unwind" fn pg_trickle_refresh_worker_main(_arg: pg_sys::Datum) {
     // Without catch_unwind, the panic propagates to #[pg_guard] and the
     // worker exits — leaving the job stuck in RUNNING and the ST never
     // transitioning to ERROR.
+    let mut shadow_defer_detail: Option<(String, String)> = None;
     let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        if job.unit_kind == "singleton"
+            && config::pg_trickle_full_refresh_strategy() != config::FullRefreshStrategy::Locked
+        {
+            let (out, detail) = execute_worker_singleton_with_shadow_support(&job);
+            shadow_defer_detail = detail;
+            return out;
+        }
         if job.unit_kind == "repeatable_read_group" {
             // pgrx takes a snapshot before entering each transaction closure.
             let configured = BackgroundWorker::transaction(AssertUnwindSafe(|| {
@@ -314,7 +327,13 @@ pub extern "C-unwind" fn pg_trickle_refresh_worker_main(_arg: pg_sys::Datum) {
             Some(message),
             Some("40001".to_owned()),
         ),
-        Ok(o) => (o, None, None),
+        Ok(o) => (
+            o,
+            shadow_defer_detail
+                .as_ref()
+                .map(|(code, detail)| format!("{code}: {detail}")),
+            None,
+        ),
         Err(panic_payload) => {
             // ERR-1d: The refresh transaction panicked (PG ERROR). Extract
             // the error message from the panic payload and treat this as a
@@ -483,11 +502,313 @@ pub extern "C-unwind" fn pg_trickle_refresh_worker_main(_arg: pg_sys::Datum) {
     shmem::release_worker_slot(database_oid, job_id, generation);
 }
 
+/// Try running differential refresh with elective FULL fallbacks suppressed.
+/// Returns `Ok(outcome)` if execution finished without needing a non-elective FULL,
+/// or `Err(())` if it redirected to FULL anyway.
+fn try_differential_without_elective_fallback(job: &SchedulerJob) -> Result<RefreshOutcome, ()> {
+    let mut blocked_on_full = false;
+    let out = BackgroundWorker::transaction(AssertUnwindSafe(|| {
+        if !crate::api::scheduler_control::admit_scheduler_targets(&job.member_pgt_ids) {
+            return RefreshOutcome::RetryableFailure;
+        }
+        let subtxn = super::SubTransaction::begin();
+        let out = crate::refresh::with_shadow_full_redirect(|| {
+            crate::refresh::with_skip_elective_full_fallback(|| execute_worker_singleton(job))
+        });
+        if crate::refresh::has_pending_shadow_redirect() {
+            let _ = crate::refresh::take_pending_shadow_redirect();
+            blocked_on_full = true;
+            subtxn.rollback();
+            return RefreshOutcome::RetryableFailure;
+        }
+        subtxn.commit();
+        out
+    }));
+    if blocked_on_full { Err(()) } else { Ok(out) }
+}
+
+/// Run normal locked singleton execution (without shadow FULL redirect).
+fn run_locked_singleton_fallback(job: &SchedulerJob) -> RefreshOutcome {
+    BackgroundWorker::transaction(AssertUnwindSafe(|| {
+        if !crate::api::scheduler_control::admit_scheduler_targets(&job.member_pgt_ids) {
+            return RefreshOutcome::RetryableFailure;
+        }
+        execute_worker_singleton(job)
+    }))
+}
+
+/// Resolve shadow policy / abort fallback into a concrete worker outcome.
+fn resolve_shadow_defer_or_elective(
+    job: &SchedulerJob,
+    trigger_kind: crate::refresh::shadow_lifecycle::ShadowTriggerKind,
+    code: String,
+    detail: String,
+) -> (RefreshOutcome, Option<(String, String)>) {
+    if trigger_kind == crate::refresh::shadow_lifecycle::ShadowTriggerKind::ElectiveAuto
+        && let Ok(out) = try_differential_without_elective_fallback(job)
+    {
+        return (out, None);
+    }
+    (RefreshOutcome::RetryableFailure, Some((code, detail)))
+}
+
+/// Execute a singleton worker job with transparent Phase 2 shadow FULL redirection
+/// when `pg_trickle.full_refresh_strategy` is not `locked`.
+fn execute_worker_singleton_with_shadow_support(
+    job: &SchedulerJob,
+) -> (RefreshOutcome, Option<(String, String)>) {
+    use crate::refresh::shadow_build::{
+        abort_current_transaction_cleanly, abort_shadow_build_cleanly, execute_shadow_indexing,
+        execute_snapshot_fencing_and_bulk_build, prepare_shadow_build,
+    };
+    use crate::refresh::shadow_catchup::execute_shadow_catchup;
+    use crate::refresh::shadow_cutover::execute_shadow_cutover_and_retire;
+    use crate::refresh::shadow_eligibility::{
+        ShadowAbortFallbackDecision, ShadowEligibility, ShadowExecutionDecision,
+        check_shadow_eligibility, decide_full_refresh_execution, decide_runtime_abort_fallback,
+    };
+    use crate::refresh::shadow_lifecycle::ShadowTriggerKind;
+    use crate::refresh::{FullRefreshReason, FullRefreshReasonCode};
+
+    let strategy = config::pg_trickle_full_refresh_strategy();
+    let fallback = config::pg_trickle_shadow_full_fallback();
+    let min_bytes = config::pg_trickle_shadow_full_min_bytes();
+
+    // First pass: run normally inside a subtransaction while intercepting any
+    // FULL refresh entrypoint cleanly via ShadowFullRedirect.
+    let mut redirected: Option<(&'static str, String, String)> = None;
+    let first_outcome = BackgroundWorker::transaction(AssertUnwindSafe(|| -> RefreshOutcome {
+        if !crate::api::scheduler_control::admit_scheduler_targets(&job.member_pgt_ids) {
+            return RefreshOutcome::RetryableFailure;
+        }
+        let subtxn = super::SubTransaction::begin();
+        let out = crate::refresh::with_shadow_full_redirect(|| execute_worker_singleton(job));
+        if crate::refresh::has_pending_shadow_redirect() {
+            redirected = crate::refresh::take_pending_shadow_redirect();
+            subtxn.rollback();
+            return RefreshOutcome::RetryableFailure;
+        }
+        subtxn.commit();
+        out
+    }));
+
+    let Some((trigger_kind_str, reason_code, reason_detail)) = redirected else {
+        return (first_outcome, None);
+    };
+
+    let trigger_kind =
+        ShadowTriggerKind::parse(trigger_kind_str).unwrap_or(ShadowTriggerKind::ScheduledFull);
+    let full_reason = FullRefreshReason::new(
+        FullRefreshReasonCode::from_str(&reason_code)
+            .unwrap_or(FullRefreshReasonCode::ConfiguredFull),
+        reason_detail.clone(),
+    );
+
+    // Preflight eligibility & §5.2 strategy resolution before creating any shadow state.
+    let preflight_step = BackgroundWorker::transaction(AssertUnwindSafe(|| {
+        let Some(st) = load_st_by_id(job.root_pgt_id) else {
+            return Ok(None);
+        };
+        let elig = check_shadow_eligibility(&st, false)?;
+        let decision = match &elig {
+            ShadowEligibility::Eligible(info) => decide_full_refresh_execution(
+                strategy,
+                fallback,
+                false,
+                info.live_bytes,
+                min_bytes,
+                None,
+            ),
+            ShadowEligibility::Ineligible { code, detail } => decide_full_refresh_execution(
+                strategy,
+                fallback,
+                false,
+                0,
+                min_bytes,
+                Some((code, detail.as_str())),
+            ),
+        };
+        Ok::<_, crate::error::PgTrickleError>(Some((st, decision)))
+    }));
+
+    let (st, preflight_decision) = match preflight_step {
+        Ok(Some(pair)) => pair,
+        Ok(None) => return (RefreshOutcome::PermanentFailure, None),
+        Err(e) => {
+            return resolve_shadow_defer_or_elective(
+                job,
+                trigger_kind,
+                "SHADOW_PREFLIGHT_ERROR".to_string(),
+                e.to_string(),
+            );
+        }
+    };
+
+    match preflight_decision {
+        ShadowExecutionDecision::LockedFull => {
+            return (run_locked_singleton_fallback(job), None);
+        }
+        ShadowExecutionDecision::Defer { code, detail } => {
+            return resolve_shadow_defer_or_elective(job, trigger_kind, code, detail);
+        }
+        ShadowExecutionDecision::Error { code, detail } => {
+            return (RefreshOutcome::PermanentFailure, Some((code, detail)));
+        }
+        ShadowExecutionDecision::ShadowFull => {}
+    }
+
+    // Phase 0: Create build row, acquire worker-lifetime owner lock, and create
+    // private unindexed shadow table with DML guard + stripped grants.
+    let mut ctx = match prepare_shadow_build(job.root_pgt_id, trigger_kind, full_reason, false) {
+        Ok(Ok(ctx)) => ctx,
+        Ok(Err(ShadowEligibility::Ineligible { code, detail })) => {
+            return match decide_full_refresh_execution(
+                strategy,
+                fallback,
+                false,
+                0,
+                min_bytes,
+                Some((code, detail.as_str())),
+            ) {
+                ShadowExecutionDecision::LockedFull => (run_locked_singleton_fallback(job), None),
+                ShadowExecutionDecision::Error { code, detail } => {
+                    (RefreshOutcome::PermanentFailure, Some((code, detail)))
+                }
+                ShadowExecutionDecision::Defer { code, detail } => {
+                    resolve_shadow_defer_or_elective(job, trigger_kind, code, detail)
+                }
+                ShadowExecutionDecision::ShadowFull => (
+                    RefreshOutcome::RetryableFailure,
+                    Some((code.to_string(), detail)),
+                ),
+            };
+        }
+        Ok(Err(ShadowEligibility::Eligible(_))) => {
+            return (
+                RefreshOutcome::RetryableFailure,
+                Some((
+                    "SHADOW_PREPARE_FAILED".to_string(),
+                    "unexpected prepare result".to_string(),
+                )),
+            );
+        }
+        Err(crate::error::PgTrickleError::RefreshSkipped(msg)) => {
+            return (
+                RefreshOutcome::RetryableFailure,
+                Some(("SHADOW_SKIPPED".to_string(), msg)),
+            );
+        }
+        Err(e) => {
+            return match decide_runtime_abort_fallback(
+                strategy,
+                fallback,
+                trigger_kind == ShadowTriggerKind::ElectiveAuto,
+                false,
+                "SHADOW_PREPARE_ERROR",
+                &e.to_string(),
+            ) {
+                ShadowAbortFallbackDecision::LockedFull => {
+                    (run_locked_singleton_fallback(job), None)
+                }
+                ShadowAbortFallbackDecision::ReturnToDifferentialOrDefer => {
+                    resolve_shadow_defer_or_elective(
+                        job,
+                        trigger_kind,
+                        "SHADOW_PREPARE_ERROR".to_string(),
+                        e.to_string(),
+                    )
+                }
+                ShadowAbortFallbackDecision::Defer { code, detail } => {
+                    (RefreshOutcome::RetryableFailure, Some((code, detail)))
+                }
+                ShadowAbortFallbackDecision::Error { code, detail } => {
+                    (RefreshOutcome::PermanentFailure, Some((code, detail)))
+                }
+            };
+        }
+    };
+
+    // Phases 1–4 + Phase 6: Run with panic safety so any unexpected PG ERROR
+    // rolls back cleanly and cleans up the shadow build + owner lock before returning.
+    let pipeline_res = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        execute_snapshot_fencing_and_bulk_build(&mut ctx, &st)?;
+        execute_shadow_indexing(&mut ctx, &st)?;
+        execute_shadow_catchup(&mut ctx, &st)?;
+        execute_shadow_cutover_and_retire(&mut ctx, job.tick_watermark_lsn.as_deref())?;
+        Ok::<(), crate::error::PgTrickleError>(())
+    }));
+
+    match pipeline_res {
+        Ok(Ok(())) => (RefreshOutcome::Success, None),
+        Ok(Err(err)) => {
+            let (code, detail) = match &err {
+                crate::error::PgTrickleError::ShadowBuildAborted { code, detail } => {
+                    (code.clone(), detail.clone())
+                }
+                other => ("SHADOW_BUILD_FAILED".to_string(), other.to_string()),
+            };
+            let code = abort_shadow_build_cleanly(&ctx, &code, &detail, true);
+            match decide_runtime_abort_fallback(
+                strategy,
+                fallback,
+                trigger_kind == ShadowTriggerKind::ElectiveAuto,
+                false,
+                &code,
+                &detail,
+            ) {
+                ShadowAbortFallbackDecision::LockedFull => {
+                    (run_locked_singleton_fallback(job), None)
+                }
+                ShadowAbortFallbackDecision::ReturnToDifferentialOrDefer => {
+                    resolve_shadow_defer_or_elective(job, trigger_kind, code, detail)
+                }
+                ShadowAbortFallbackDecision::Defer { code, detail } => {
+                    (RefreshOutcome::RetryableFailure, Some((code, detail)))
+                }
+                ShadowAbortFallbackDecision::Error { code, detail } => {
+                    (RefreshOutcome::PermanentFailure, Some((code, detail)))
+                }
+            }
+        }
+        Err(payload) => {
+            abort_current_transaction_cleanly();
+            let (msg, _) = extract_panic_details(&payload);
+            let fallback_code = if msg.contains("canceling statement") {
+                "SHADOW_CANCELLED"
+            } else {
+                "SHADOW_BUILD_PANIC"
+            };
+            let code = abort_shadow_build_cleanly(&ctx, fallback_code, &msg, true);
+            match decide_runtime_abort_fallback(
+                strategy,
+                fallback,
+                trigger_kind == ShadowTriggerKind::ElectiveAuto,
+                false,
+                &code,
+                &msg,
+            ) {
+                ShadowAbortFallbackDecision::LockedFull => {
+                    (run_locked_singleton_fallback(job), None)
+                }
+                ShadowAbortFallbackDecision::ReturnToDifferentialOrDefer => {
+                    resolve_shadow_defer_or_elective(job, trigger_kind, code, msg)
+                }
+                ShadowAbortFallbackDecision::Defer { code, detail } => {
+                    (RefreshOutcome::RetryableFailure, Some((code, detail)))
+                }
+                ShadowAbortFallbackDecision::Error { code, detail } => {
+                    (RefreshOutcome::PermanentFailure, Some((code, detail)))
+                }
+            }
+        }
+    }
+}
+
 /// ERR-1d: Extract a human-readable error message from a caught panic payload.
 ///
 /// Panics from PostgreSQL ERRORs are represented as `CaughtError` in pgrx.
 /// We try to downcast to known types; if that fails, we produce a generic message.
-pub(super) fn extract_panic_details(
+pub(crate) fn extract_panic_details(
     payload: &Box<dyn std::any::Any + Send>,
 ) -> (String, Option<String>) {
     use pgrx::pg_sys::panic::CaughtError;
@@ -1087,6 +1408,20 @@ pub(super) fn parallel_dispatch_tick(
         // Check if unit is due for refresh only after admission. Schedule
         // discovery performs SPI reads that deferred work does not need.
         if !is_unit_due(unit, dag) {
+            continue;
+        }
+
+        // Skip units with an active in-progress shadow build.
+        let member_in_shadow = Spi::get_one_with_args::<bool>(
+            "SELECT EXISTS (
+                 SELECT 1 FROM pgtrickle.pgt_stream_tables
+                  WHERE pgt_id = ANY($1) AND in_shadow_build
+             )",
+            &[unit.member_pgt_ids.clone().into()],
+        )
+        .unwrap_or(Some(false))
+        .unwrap_or(false);
+        if member_in_shadow {
             continue;
         }
 

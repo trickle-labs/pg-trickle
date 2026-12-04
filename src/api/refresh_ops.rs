@@ -297,6 +297,19 @@ fn refresh_stream_table_impl(
     // rows, producing incorrect aggregate deltas.
     let st = StreamTableMeta::get_by_name(&schema, &table_name)?;
 
+    let in_shadow = Spi::get_one_with_args::<bool>(
+        "SELECT in_shadow_build FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1",
+        &[st.pgt_id.into()],
+    )
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+    .unwrap_or(false);
+    if in_shadow {
+        return Err(PgTrickleError::RefreshSkipped(format!(
+            "{}.{} — a shadow FULL build is already in progress",
+            schema, table_name,
+        )));
+    }
+
     // Transaction-level advisory lock is released automatically at
     // transaction end (commit or rollback); no explicit unlock needed.
     refresh::with_refresh_context(refresh::RefreshContext::manual(), || {
@@ -699,6 +712,30 @@ fn execute_manual_full_refresh_target(
     lock_sources: bool,
     distance_snapshot_prepared: bool,
 ) -> Result<(i64, i64), PgTrickleError> {
+    if schema == st.pgt_schema && table_name == st.pgt_name && st.is_populated && !st.needs_reinit {
+        let strategy = crate::config::pg_trickle_full_refresh_strategy();
+        let fallback = crate::config::pg_trickle_shadow_full_fallback();
+        let blocks_manual_full = strategy == crate::config::FullRefreshStrategy::ShadowRequired
+            || (matches!(
+                strategy,
+                crate::config::FullRefreshStrategy::ShadowPreferred
+                    | crate::config::FullRefreshStrategy::Auto
+            ) && fallback == crate::config::ShadowFullFallback::Defer);
+        if blocks_manual_full {
+            let code = if strategy == crate::config::FullRefreshStrategy::ShadowRequired {
+                "SHADOW_REQUIRED_INELIGIBLE_TX_BLOCK"
+            } else {
+                "SHADOW_INELIGIBLE_TX_BLOCK"
+            };
+            return Err(PgTrickleError::ShadowBuildAborted {
+                code: code.to_string(),
+                detail: format!(
+                    "cannot execute blocking manual FULL refresh on {schema}.{table_name} inside a transaction block with full_refresh_strategy='{}'",
+                    strategy.as_str()
+                ),
+            });
+        }
+    }
     refresh::ensure_scoped_full_policy(st, "manual refresh")?;
     refresh::set_effective_mode("FULL");
     crate::cdc::validate_stream_table_row_identity(st)?;

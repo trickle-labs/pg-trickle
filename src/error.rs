@@ -441,6 +441,20 @@ pub enum PgTrickleError {
          call pgtrickle.reinitialize_stream_table() to recover"
     )]
     StSourceFrontierMissing(i64),
+
+    /// #1519 Phase 2: Redirect an elective or scheduled FULL fallback out of
+    /// a single-transaction differential refresh into the multi-transaction
+    /// shadow FULL executor.
+    #[error("shadow FULL redirect ({trigger_kind}): {reason_code} — {reason_detail}")]
+    ShadowFullRedirect {
+        trigger_kind: &'static str,
+        reason_code: String,
+        reason_detail: String,
+    },
+
+    /// #1519 Phase 2: Clean shadow FULL build abort or ineligibility deferral.
+    #[error("{code}: {detail}")]
+    ShadowBuildAborted { code: String, detail: String },
 }
 
 impl PgTrickleError {
@@ -463,7 +477,8 @@ impl PgTrickleError {
             | PgTrickleError::WalTransitionError(_)
             | PgTrickleError::SafeFrontierUnavailable { .. }
             | PgTrickleError::CdcCutoverUnproven { .. }
-            | PgTrickleError::RefreshSkipped(_) => true,
+            | PgTrickleError::RefreshSkipped(_)
+            | PgTrickleError::ShadowBuildAborted { .. } => true,
             // F29 (G8.6): Classify SPI errors by SQLSTATE for retry decisions.
             // Only truly transient errors (serialization, lock, connection) are
             // retryable. Permission errors (42xxx), constraint violations (23xxx),
@@ -508,6 +523,8 @@ impl PgTrickleError {
                     | PgTrickleError::CdcStateInvalid { .. }
                     | PgTrickleError::WindowStateInvalid { .. }
                     | PgTrickleError::CdcCutoverUnproven { .. }
+                    | PgTrickleError::ShadowBuildAborted { .. }
+                    | PgTrickleError::ShadowFullRedirect { .. }
             ),
         }
     }
@@ -847,6 +864,9 @@ impl PgTrickleError {
             PgTrickleError::CdcStateInvalid { .. } | PgTrickleError::WindowStateInvalid { .. } => {
                 PgTrickleErrorKind::Schema
             }
+
+            PgTrickleError::ShadowFullRedirect { .. }
+            | PgTrickleError::ShadowBuildAborted { .. } => PgTrickleErrorKind::System,
         }
     }
 }

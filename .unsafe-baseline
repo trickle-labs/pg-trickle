@@ -28,11 +28,13 @@ src/monitor/alert.rs 1
 src/phase0_bgw.rs 21
 src/refresh/delta_stage.rs 4
 src/refresh/pipeline.rs 10
+src/refresh/shadow_build.rs 11
+src/refresh/shadow_eligibility.rs 1
 src/refresh/vectorized_agg.rs 10
 src/scheduler/citus.rs 1
 src/scheduler/dispatch.rs 8
 src/scheduler/mod.rs 12
 src/scheduler/scheduler_loop.rs 5
-src/shmem.rs 52
+src/shmem.rs 56
 src/wal_decoder.rs 5
 
