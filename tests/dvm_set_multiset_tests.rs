@@ -172,6 +172,10 @@ async fn apply_except_delta(db: &TestDb, st_table: &str, delta_sql: &str) {
 }
 
 fn project_left(oid: u32, table: &str, alias: &str) -> OpTree {
+    project_with_aliases(oid, table, alias, ["grp", "label"])
+}
+
+fn project_with_aliases(oid: u32, table: &str, alias: &str, aliases: [&str; 2]) -> OpTree {
     OpTree::Project {
         expressions: vec![
             pg_trickle::dvm::parser::Expr::ColumnRef {
@@ -183,7 +187,7 @@ fn project_left(oid: u32, table: &str, alias: &str) -> OpTree {
                 column_name: "label".to_string(),
             },
         ],
-        aliases: vec!["grp".to_string(), "label".to_string()],
+        aliases: aliases.iter().map(|name| (*name).to_string()).collect(),
         child: Box::new(scan_with_pk(
             oid,
             table,
@@ -404,6 +408,73 @@ async fn test_diff_union_all_preserves_cross_branch_duplicates_and_rejects_prefi
 }
 
 #[tokio::test]
+async fn test_diff_union_all_reads_later_branch_columns_by_position() {
+    let db = setup_setop_db().await;
+    db.execute(
+        "CREATE TABLE public.union_alias_st (
+            __pgt_row_id BYTEA PRIMARY KEY,
+            grp INT,
+            label TEXT
+        )",
+    )
+    .await;
+
+    let right = OpTree::Project {
+        expressions: vec![
+            pg_trickle::dvm::parser::Expr::ColumnRef {
+                table_alias: None,
+                column_name: "grp".to_string(),
+            },
+            pg_trickle::dvm::parser::Expr::ColumnRef {
+                table_alias: None,
+                column_name: "label".to_string(),
+            },
+        ],
+        aliases: vec!["other_grp".to_string(), "other_label".to_string()],
+        child: Box::new(scan_with_pk(
+            2,
+            "right_src",
+            "r",
+            vec![int_col("id"), int_col("grp"), text_col("label")],
+            &["id"],
+        )),
+    };
+    let tree = OpTree::UnionAll {
+        children: vec![project_left(1, "left_src", "l"), right],
+    };
+    let delta_sql = make_pair_ctx(None)
+        .differentiate(&tree)
+        .expect("UNION ALL with later-branch aliases should differentiate");
+
+    db.execute("INSERT INTO public.left_src VALUES (1, 10, 'left')")
+        .await;
+    db.execute("INSERT INTO public.right_src VALUES (2, 20, 'right')")
+        .await;
+    db.execute(
+        "INSERT INTO pgtrickle_changes.changes_1 (lsn, action, __pgt_row_id, id, grp, label) VALUES
+         ('0/1', 'I', pgtrickle.test_int_to_row_id(1), 1, 10, 'left')",
+    )
+    .await;
+    db.execute(
+        "INSERT INTO pgtrickle_changes.changes_2 (lsn, action, __pgt_row_id, id, grp, label) VALUES
+         ('0/1', 'I', pgtrickle.test_int_to_row_id(2), 2, 20, 'right')",
+    )
+    .await;
+    let apply_sql = format!(
+        "WITH delta AS ({delta_sql})
+         INSERT INTO public.union_alias_st (__pgt_row_id, grp, label)
+         SELECT __pgt_row_id, grp, label FROM delta WHERE __pgt_action = 'I'"
+    );
+    db.execute(&apply_sql).await;
+    db.assert_sets_equal(
+        "public.union_alias_st",
+        "(SELECT grp, label FROM public.left_src UNION ALL SELECT grp, label FROM public.right_src)",
+        &["grp", "label"],
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn test_diff_intersect_multi_round_transitions_nulls_and_negative_control() {
     let db = setup_setop_db().await;
     db.execute(
@@ -419,7 +490,12 @@ async fn test_diff_intersect_multi_round_transitions_nulls_and_negative_control(
 
     let tree = OpTree::Intersect {
         left: Box::new(project_left(1, "left_src", "l")),
-        right: Box::new(project_left(2, "right_src", "r")),
+        right: Box::new(project_with_aliases(
+            2,
+            "right_src",
+            "r",
+            ["other_grp", "other_label"],
+        )),
         all: false,
     };
     let delta_sql = make_pair_ctx(None)
@@ -535,12 +611,22 @@ async fn test_diff_except_and_except_all_hidden_state_and_negative_controls() {
 
     let set_tree = OpTree::Except {
         left: Box::new(project_left(1, "left_src", "l")),
-        right: Box::new(project_left(2, "right_src", "r")),
+        right: Box::new(project_with_aliases(
+            2,
+            "right_src",
+            "r",
+            ["other_grp", "other_label"],
+        )),
         all: false,
     };
     let all_tree = OpTree::Except {
         left: Box::new(project_left(1, "left_src", "l")),
-        right: Box::new(project_left(2, "right_src", "r")),
+        right: Box::new(project_with_aliases(
+            2,
+            "right_src",
+            "r",
+            ["other_grp", "other_label"],
+        )),
         all: true,
     };
     let set_delta = make_pair_ctx(Some("exct_set_st"))

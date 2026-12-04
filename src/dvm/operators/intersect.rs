@@ -35,6 +35,12 @@ pub fn diff_intersect(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
     let cols = &left_result.columns;
     let col_refs: Vec<String> = cols.iter().map(|c| quote_ident(c)).collect();
     let col_list = col_refs.join(", ");
+    let right_col_refs: Vec<String> = right_result
+        .columns
+        .iter()
+        .map(|c| quote_ident(c))
+        .collect();
+    let right_col_list = right_col_refs.join(", ");
 
     let row_id_expr = if col_refs.len() == 1 {
         format!(
@@ -43,6 +49,14 @@ pub fn diff_intersect(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
         )
     } else {
         crate::hash::build_row_identity_expr("SET_KEY", &col_refs)
+    };
+    let right_row_id_expr = if right_col_refs.len() == 1 {
+        format!(
+            "pgtrickle.encode_row_id_v3('SET_KEY', ROW({}))",
+            right_col_refs[0]
+        )
+    } else {
+        crate::hash::build_row_identity_expr("SET_KEY", &right_col_refs)
     };
     let state_table = ctx.setop_state_relation.clone().ok_or_else(|| {
         PgTrickleError::InternalError(
@@ -61,11 +75,11 @@ pub fn diff_intersect(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
          \n\
          UNION ALL\n\
          \n\
-         SELECT {row_id_expr} AS __pgt_row_id, {col_list},\n\
+         SELECT {right_row_id_expr} AS __pgt_row_id, {right_col_list},\n\
          SUM(CASE WHEN __pgt_action = 'I' THEN 1::bigint ELSE -1::bigint END) AS __net_count,\n\
          'R' AS __branch\n\
          FROM {right_cte}\n\
-         GROUP BY {col_list}",
+         GROUP BY {right_col_list}",
         left_cte = left_result.cte_name,
         right_cte = right_result.cte_name,
     );
