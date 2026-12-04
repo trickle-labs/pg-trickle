@@ -2539,6 +2539,20 @@ jobs:
         id: run-suite
         run: python3 scripts/ci_pr_suite.py --shard ${{ matrix.shard }}
 
+      - name: Run Phase 0 two-BGW qualification
+        if: matrix.shard == 2 && steps.run-suite.outcome == 'success'
+        env:
+          BUILDX_CACHE_SCOPE: pgtrickle-e2e-phase0
+          PGS_E2E_FEATURES: phase0-test-hooks
+        run: |
+          ./tests/build_e2e_image.sh
+          cargo nextest run --profile ci \
+            --features pg18,phase0-test-hooks \
+            --test e2e_shadow_primitives_tests \
+            --test-threads 1 \
+            --retries 0 \
+            -E 'test(/^test_q1_/)'
+
       - name: Repeat failure-recovery schedules
         id: run-repetition
         if: >

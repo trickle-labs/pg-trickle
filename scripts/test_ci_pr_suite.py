@@ -29,6 +29,7 @@ class AllocationTests(unittest.TestCase):
             "e2e_dag_operations_tests", "e2e_dag_concurrent_tests",
             "e2e_monitoring_tests", "e2e_stmt_cdc_tests", "e2e_ownership_tests",
             "e2e_scheduler_tests", "e2e_dvm_failpoint_tests",
+            "e2e_shadow_primitives_tests",
         ):
             self.assertIn(name, full)
 
@@ -107,6 +108,7 @@ class AllocationTests(unittest.TestCase):
     def test_shards_cover_each_target_once_and_keep_witnesses_isolated(self):
         self.assertTrue({
             "e2e_drain_mode_tests", "e2e_long_txn_visibility_tests",
+            "e2e_shadow_primitives_tests",
         } <= ci_pr_suite.SCHEDULER_ISOLATED)
         shards = []
         policy = json.loads((ci_pr_suite.ROOT / ".github/ci-suites.json").read_text())

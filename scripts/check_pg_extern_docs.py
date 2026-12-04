@@ -41,6 +41,11 @@ ALLOWED_MISSING: set[str] = {
     # not intended to be called directly by users.
     "_on_ddl_end",
     "_on_sql_drop",
+    # Internal Phase 0 qualification hooks; omitted from the public SQL reference.
+    "_phase0_bgw_start",
+    "_phase0_bgw_release_discovery",
+    "_phase0_bgw_release_pin",
+    "_phase0_bgw_status",
     # Internal launcher rescan signal — called by the background worker.
     "_signal_launcher_rescan",
     # IVM trigger plumbing — called by PostgreSQL trigger machinery,

@@ -1516,6 +1516,8 @@ pub fn record_refresh_mode(is_differential: bool) {
 /// Register shared memory allocations. Called from `_PG_init()`.
 pub fn init_shared_memory() {
     pg_shmem_init!(PGS_STATE);
+    #[cfg(feature = "phase0-test-hooks")]
+    crate::phase0_bgw::init_shared_memory();
     // SCAL-3: Dedicated per-concern locks.
     pg_shmem_init!(SCHEDULER_META_STATE);
     pg_shmem_init!(DATABASE_SCHEDULER_REGISTRY);
