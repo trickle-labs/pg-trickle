@@ -1700,6 +1700,18 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "dvm_set_multiset_tests::test_diff_union_all_reads_later_branch_columns_by_position": {
+      "allocation": "dvm_component",
+      "features": "pg18 (pg_stub)",
+      "harness": "testcontainers stock PG 18.6 (dvm component)",
+      "risk_surface": "Operator delta SQL generation & multiset execution semantics",
+      "assertion": "Execution against live PG 18 tables vs defining-query oracle + mutant rejection",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "dvm_window_scalar_subquery_tests::test_diff_scalar_subquery_executes_inner_change_recompute": {
       "allocation": "dvm_component",
       "features": "pg18 (pg_stub)",
@@ -23983,6 +23995,18 @@
       "cfg_note": null,
       "observed_light_s": 0.956,
       "observed_full_s": 9.978
+    },
+    "e2e_set_operation_tests::test_union_all_differential_uses_first_branch_column_names": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "SQL API, catalog metadata, manual DVM refresh, partition/view/error semantics",
+      "assertion": "Manual refresh / extension SQL assertions without bgworker dependency",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
     },
     "e2e_shadow_lifecycle_tests::test_shadow_lifecycle_schema_privileges_and_gucs": {
       "allocation": "full_only",
