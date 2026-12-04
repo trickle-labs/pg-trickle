@@ -1282,6 +1282,127 @@ async fn test_issue_1486_pipeline_apply_uses_indexed_target_probes() {
     }
 }
 
+/// Witness the downstream CDC publication plan (`INSERT INTO changes_pgt_*`)
+/// when `planner_aggressive = on` triggers delta-generation hints. Restoring
+/// apply-phase planner settings must survive `with_stream_owner` exit so
+/// publishing to a downstream consumer probes the indexed stream table rather
+/// than scanning it sequentially.
+#[cfg(not(feature = "light-e2e"))]
+#[tokio::test]
+async fn test_issue_1486_downstream_capture_uses_indexed_target_probes() {
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
+    db.execute("CREATE TABLE src1486_pub (id int PRIMARY KEY, v int)")
+        .await;
+    db.execute("INSERT INTO src1486_pub SELECT g, g FROM generate_series(1, 100000) g")
+        .await;
+    db.execute("ANALYZE src1486_pub").await;
+    let silver_query = "SELECT id, v FROM src1486_pub";
+    let gold_query =
+        "SELECT count(*)::bigint AS cnt, COALESCE(sum(v), 0)::bigint AS total FROM silver1486_st";
+    db.create_st("silver1486_st", silver_query, "1h", "DIFFERENTIAL")
+        .await;
+    db.create_st("gold1486_st", gold_query, "1h", "DIFFERENTIAL")
+        .await;
+    db.execute(
+        "SELECT pgtrickle.pause_scheduler(ARRAY['public.silver1486_st', 'public.gold1486_st'])",
+    )
+    .await;
+    db.execute("ANALYZE silver1486_st").await;
+    db.execute("ANALYZE gold1486_st").await;
+    db.execute("UPDATE src1486_pub SET v = -v WHERE id <= 500")
+        .await;
+
+    let mut tx = db.pool.begin().await.expect("begin inspected refresh");
+    for statement in [
+        "LOAD 'auto_explain'",
+        "SET LOCAL auto_explain.log_min_duration = 0",
+        "SET LOCAL auto_explain.log_analyze = on",
+        "SET LOCAL auto_explain.log_timing = off",
+        "SET LOCAL auto_explain.log_nested_statements = on",
+        "SET LOCAL auto_explain.log_format = 'text'",
+        "SET LOCAL pg_trickle.refresh_strategy = 'differential'",
+        "SET LOCAL pg_trickle.merge_join_strategy = 'auto'",
+        "SET LOCAL pg_trickle.planner_aggressive = on",
+        "SET LOCAL pg_trickle.analyze_before_delta = on",
+        "SET LOCAL pg_trickle.merge_seqscan_threshold = 0.01",
+        "SET LOCAL enable_nestloop = on",
+        "SET LOCAL enable_seqscan = on",
+    ] {
+        sqlx::query(statement)
+            .execute(&mut *tx)
+            .await
+            .expect("configure production plan witness");
+    }
+    sqlx::query("SELECT pgtrickle.refresh_stream_table('silver1486_st')")
+        .execute(&mut *tx)
+        .await
+        .expect("refresh stream table with downstream consumer");
+    let (action, strategy): (String, String) = sqlx::query_as(
+        "SELECT h.action, h.merge_strategy_used
+           FROM pgtrickle.pgt_refresh_history h
+           JOIN pgtrickle.pgt_stream_tables t USING (pgt_id)
+          WHERE t.pgt_name = 'silver1486_st'
+          ORDER BY h.refresh_id DESC LIMIT 1",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("verify actual refresh strategy");
+    assert_eq!(action, "DIFFERENTIAL");
+    assert_eq!(strategy, "explicit_dml");
+    let settings: (String, String) = sqlx::query_as(
+        "SELECT current_setting('enable_nestloop'), current_setting('enable_seqscan')",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("read caller planner settings");
+    assert_eq!(settings, ("on".to_string(), "on".to_string()));
+    tx.commit().await.expect("commit upstream refresh");
+
+    db.refresh_st("gold1486_st").await;
+    db.assert_st_matches_query("silver1486_st", silver_query)
+        .await;
+    db.assert_st_matches_query("gold1486_st", gold_query).await;
+
+    let logs = std::process::Command::new("docker")
+        .args(["logs", db.container_id()])
+        .output()
+        .expect("read installed PostgreSQL container logs");
+    assert!(logs.status.success(), "docker logs failed");
+    let logs = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&logs.stdout),
+        String::from_utf8_lossy(&logs.stderr)
+    );
+    let plans: Vec<_> = logs
+        .split("Query Text: ")
+        .filter(|plan| {
+            plan.lines().next().is_some_and(|sql| {
+                sql.contains("INSERT INTO")
+                    && sql.contains("changes_pgt_")
+                    && sql.contains("silver1486_st")
+            })
+        })
+        .collect();
+    assert!(
+        plans.len() >= 2,
+        "expected delete and insert downstream CDC capture plans, got {}:\n{logs}",
+        plans.len()
+    );
+    for plan in plans {
+        let indexed_target = plan.lines().any(|line| {
+            (line.contains("Index Scan using") || line.contains("Bitmap Heap Scan on"))
+                && line.contains("silver1486_st")
+        });
+        let sequential_target = plan
+            .lines()
+            .any(|line| line.contains("Seq Scan on") && line.contains("silver1486_st"));
+        assert!(
+            indexed_target && !sequential_target,
+            "downstream CDC capture scanned target sequentially: {plan}"
+        );
+    }
+}
+
 async fn last_bounded_sources_staged(db: &E2eDb, st: &str) -> i64 {
     sqlx::query_scalar(
         "SELECT COALESCE((h.refresh_reason_detail::jsonb->>'bounded_sources_staged')::bigint, -1)

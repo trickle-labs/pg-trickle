@@ -9186,6 +9186,18 @@
       "observed_light_s": null,
       "observed_full_s": 5.346
     },
+    "e2e_differential_bound_tests::test_issue_1486_downstream_capture_uses_indexed_target_probes": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "Downstream ST-to-ST CDC publication / apply-phase planner scoping",
+      "assertion": "Downstream changes_pgt_* publication uses indexed target probes and defining query equivalence",
+      "isolation": "dedicated_instance",
+      "dual_reason": null,
+      "cfg_note": "#[cfg(not(feature = \"light-e2e\"))]",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_differential_bound_tests::test_issue_1486_forced_diff_counts_the_complete_window": {
       "allocation": "full_only",
       "features": "pg18",
