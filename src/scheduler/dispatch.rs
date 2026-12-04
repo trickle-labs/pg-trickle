@@ -594,6 +594,9 @@ pub(super) struct ParallelDispatchState {
     pub(super) adaptive_poll_ms: u64,
     /// DAG-2: Number of worker completions observed in the last dispatch tick.
     pub(super) completions_this_tick: u32,
+    /// Number of ready execution units blocked by cluster worker capacity in
+    /// the last dispatch tick.
+    pub(super) capacity_blocked_units: u32,
 }
 
 impl ParallelDispatchState {
@@ -605,6 +608,7 @@ impl ParallelDispatchState {
             eu_dag: None,
             adaptive_poll_ms: ADAPTIVE_POLL_MIN_MS,
             completions_this_tick: 0,
+            capacity_blocked_units: 0,
         }
     }
 
@@ -630,6 +634,7 @@ impl ParallelDispatchState {
 
         self.unit_states.clear();
         self.dag_version = dag_version;
+        self.capacity_blocked_units = 0;
 
         for unit in eu_dag.units() {
             let upstream_count = eu_dag.get_upstream_units(unit.id).len();
@@ -768,8 +773,12 @@ pub(super) fn parallel_dispatch_tick(
 ) {
     let eu_dag = match &state.eu_dag {
         Some(d) => d,
-        None => return,
+        None => {
+            state.capacity_blocked_units = 0;
+            return;
+        }
     };
+    state.capacity_blocked_units = 0;
 
     let max_cluster = config::pg_trickle_max_dynamic_refresh_workers().max(1) as u32;
     let par_workers = config::pg_trickle_max_parallel_workers();
@@ -1119,8 +1128,11 @@ pub(super) fn parallel_dispatch_tick(
 
     // ── Step 3: Dispatch ready units within budget ───────────────────────
     let mut ready_queue = ready_queue;
+    let mut capacity_deferred_units: HashSet<ExecutionUnitId> = HashSet::new();
     while let Some(uid) = ready_queue.pop_front() {
         if state.per_db_inflight >= max_per_db {
+            capacity_deferred_units.insert(uid);
+            capacity_deferred_units.extend(ready_queue.iter().copied());
             break;
         }
 
@@ -1139,6 +1151,8 @@ pub(super) fn parallel_dispatch_tick(
         let Some(slot) =
             shmem::reserve_worker_slot(capacity, database_oid, 0, scheduler_pid, now_ms)
         else {
+            capacity_deferred_units.insert(uid);
+            state.capacity_blocked_units = state.capacity_blocked_units.saturating_add(1);
             info!(
                 "pg_trickle: parallel dispatch — worker capacity exhausted ({}/{})",
                 shmem::worker_slot_counts().0 + shmem::worker_slot_counts().1,
@@ -1206,34 +1220,96 @@ pub(super) fn parallel_dispatch_tick(
         );
     }
 
-    // ── Step 4: Reset cycle state when the wave is fully complete ────────
-    // A dispatch wave completes when all in-flight workers have finished AND
-    // nothing new was dispatched in Step 3 (per_db_inflight is still 0 after
-    // the dispatch loop).  At that point `succeeded = true` on every unit
-    // that ran this wave, and we can clear those flags so units become
-    // eligible for the next scheduled wave.
+    // ── Step 4: Reset wave state for completed components ────────────────
+    // A component wave completes when every unit in that weakly connected
+    // component of the execution-unit DAG has finished (none in-flight and
+    // none deferred for worker capacity in Step 3), and at least one unit
+    // succeeded.  Resetting per component instead of waiting for the whole
+    // database to go idle prevents a single long-running refresh from
+    // stalling unrelated stream tables on shorter schedules.
     //
     // Placing the reset HERE (after dispatch) rather than before Step 2 is
     // critical for cascade correctness.  With a two-unit cascade A → B:
-    //   • A completes in Step 1 → per_db_inflight drops to 0, B.remaining=0.
-    //   • Step 2 sees B ready; Step 3 dispatches B → per_db_inflight becomes 1.
-    //   • Reset check: per_db_inflight == 1 → no reset.  B runs correctly.
-    // If the reset were placed before Step 2, per_db_inflight would be 0 at
+    //   • A completes in Step 1 → B.remaining=0.
+    //   • Step 2 sees B ready; Step 3 dispatches B → B.inflight=Some(..).
+    //   • Reset check: component {A, B} has an in-flight unit → no reset.
+    // If the reset were placed before Step 2, {A, B} would appear idle at
     // that point (B not yet dispatched), causing B.remaining_upstreams to be
     // restored to 1 — blocking B forever in a cascade.
-    if state.per_db_inflight == 0 {
-        let any_done = state.unit_states.values().any(|us| us.succeeded);
-        if any_done {
-            for (&uid, us) in state.unit_states.iter_mut() {
-                us.succeeded = false;
-                us.remaining_upstreams = eu_dag.get_upstream_units(uid).len();
+    let reset_units =
+        reset_completed_components(&mut state.unit_states, eu_dag, &capacity_deferred_units);
+    if reset_units > 0 {
+        info!(
+            "pg_trickle: parallel dispatch — wave complete, reset {} unit(s)",
+            reset_units
+        );
+    }
+}
+
+/// Reset wave state (`succeeded = false`, `remaining_upstreams = indegree`) for
+/// every weakly connected component of `eu_dag` that has no in-flight unit,
+/// no unit deferred due to worker capacity, and at least one unit marked
+/// `succeeded`.
+pub(super) fn reset_completed_components(
+    unit_states: &mut HashMap<ExecutionUnitId, UnitDispatchState>,
+    eu_dag: &ExecutionUnitDag,
+    capacity_deferred_units: &HashSet<ExecutionUnitId>,
+) -> usize {
+    let mut visited: HashSet<ExecutionUnitId> = HashSet::with_capacity(unit_states.len());
+    let mut stack: Vec<ExecutionUnitId> = Vec::new();
+    let mut component: Vec<ExecutionUnitId> = Vec::new();
+    let mut reset_count = 0usize;
+
+    let all_unit_ids: Vec<ExecutionUnitId> = unit_states.keys().copied().collect();
+    for start_uid in all_unit_ids {
+        if !visited.insert(start_uid) {
+            continue;
+        }
+
+        component.clear();
+        stack.push(start_uid);
+
+        let mut has_inflight = false;
+        let mut has_capacity_deferred = false;
+        let mut any_done = false;
+
+        while let Some(uid) = stack.pop() {
+            component.push(uid);
+            if let Some(us) = unit_states.get(&uid) {
+                if us.inflight_job_id.is_some() {
+                    has_inflight = true;
+                }
+                if us.succeeded {
+                    any_done = true;
+                }
             }
-            info!(
-                "pg_trickle: parallel dispatch — wave complete, reset {} unit(s)",
-                state.unit_states.len()
-            );
+            if capacity_deferred_units.contains(&uid) {
+                has_capacity_deferred = true;
+            }
+
+            for neighbor in eu_dag
+                .get_upstream_units(uid)
+                .into_iter()
+                .chain(eu_dag.get_downstream_units(uid))
+            {
+                if unit_states.contains_key(&neighbor) && visited.insert(neighbor) {
+                    stack.push(neighbor);
+                }
+            }
+        }
+
+        if !has_inflight && !has_capacity_deferred && any_done {
+            for &uid in &component {
+                if let Some(us) = unit_states.get_mut(&uid) {
+                    us.succeeded = false;
+                    us.remaining_upstreams = eu_dag.get_upstream_units(uid).len();
+                    reset_count += 1;
+                }
+            }
         }
     }
+
+    reset_count
 }
 
 fn pressure_aware_worker_limit(max_per_db: u32, under_application_pressure: bool) -> u32 {
@@ -1511,5 +1587,177 @@ mod tests {
         assert_eq!(state.dag_version, 0);
         assert_eq!(state.adaptive_poll_ms, ADAPTIVE_POLL_MIN_MS);
         assert_eq!(state.completions_this_tick, 0);
+        assert_eq!(state.capacity_blocked_units, 0);
+    }
+
+    // ── Per-component partial wave reset tests ────────────────────────────
+
+    fn make_test_unit(id: u64, pgt_id: i64) -> ExecutionUnit {
+        ExecutionUnit {
+            id: ExecutionUnitId(id),
+            kind: crate::dag::ExecutionUnitKind::Singleton,
+            member_pgt_ids: vec![pgt_id],
+            root_pgt_id: pgt_id,
+            label: format!("u{id}"),
+        }
+    }
+
+    #[test]
+    fn test_reset_completed_components_resets_idle_component_while_other_inflight() {
+        // Component 1: sa(1) -> ga(2), sa is in-flight.
+        // Component 2: st(3), st succeeded this wave and is idle.
+        // Expected: only st resets; sa and ga keep their wave state.
+        let u1 = ExecutionUnitId(1);
+        let u2 = ExecutionUnitId(2);
+        let u3 = ExecutionUnitId(3);
+        let eu_dag = ExecutionUnitDag::from_units_and_edges_for_test(
+            vec![
+                make_test_unit(1, 1),
+                make_test_unit(2, 2),
+                make_test_unit(3, 3),
+            ],
+            vec![(u1, u2)],
+        );
+
+        let mut state = ParallelDispatchState::new();
+        state.rebuild(eu_dag, 1);
+        state.unit_states.get_mut(&u1).unwrap().inflight_job_id = Some(100);
+        state.per_db_inflight = 1;
+        state.unit_states.get_mut(&u3).unwrap().succeeded = true;
+
+        let reset = reset_completed_components(
+            &mut state.unit_states,
+            state.eu_dag.as_ref().unwrap(),
+            &HashSet::new(),
+        );
+        assert_eq!(reset, 1);
+        assert!(!state.unit_states[&u3].succeeded);
+        assert_eq!(state.unit_states[&u3].remaining_upstreams, 0);
+        assert_eq!(state.unit_states[&u1].inflight_job_id, Some(100));
+        assert_eq!(state.unit_states[&u2].remaining_upstreams, 1);
+    }
+
+    #[test]
+    fn test_reset_completed_components_preserves_active_cascade_component() {
+        // Component 1: slow(1) is in-flight.
+        // Component 2: fast_up(2) -> fast_down(3); fast_up succeeded and
+        // fast_down is in-flight. Neither component may reset.
+        let u1 = ExecutionUnitId(1);
+        let u2 = ExecutionUnitId(2);
+        let u3 = ExecutionUnitId(3);
+        let eu_dag = ExecutionUnitDag::from_units_and_edges_for_test(
+            vec![
+                make_test_unit(1, 1),
+                make_test_unit(2, 2),
+                make_test_unit(3, 3),
+            ],
+            vec![(u2, u3)],
+        );
+
+        let mut state = ParallelDispatchState::new();
+        state.rebuild(eu_dag, 1);
+        state.unit_states.get_mut(&u1).unwrap().inflight_job_id = Some(101);
+        state.unit_states.get_mut(&u2).unwrap().succeeded = true;
+        state.unit_states.get_mut(&u3).unwrap().remaining_upstreams = 0;
+        state.unit_states.get_mut(&u3).unwrap().inflight_job_id = Some(102);
+        state.per_db_inflight = 2;
+
+        let reset = reset_completed_components(
+            &mut state.unit_states,
+            state.eu_dag.as_ref().unwrap(),
+            &HashSet::new(),
+        );
+        assert_eq!(reset, 0);
+        assert!(state.unit_states[&u2].succeeded);
+        assert_eq!(state.unit_states[&u3].remaining_upstreams, 0);
+
+        // Once fast_down completes, Component 2 resets while Component 1 stays in-flight.
+        state.unit_states.get_mut(&u3).unwrap().inflight_job_id = None;
+        state.unit_states.get_mut(&u3).unwrap().succeeded = true;
+        state.per_db_inflight = 1;
+
+        let reset = reset_completed_components(
+            &mut state.unit_states,
+            state.eu_dag.as_ref().unwrap(),
+            &HashSet::new(),
+        );
+        assert_eq!(reset, 2);
+        assert!(!state.unit_states[&u2].succeeded);
+        assert!(!state.unit_states[&u3].succeeded);
+        assert_eq!(state.unit_states[&u2].remaining_upstreams, 0);
+        assert_eq!(state.unit_states[&u3].remaining_upstreams, 1);
+        assert_eq!(state.unit_states[&u1].inflight_job_id, Some(101));
+    }
+
+    #[test]
+    fn test_reset_completed_components_preserves_diamond_with_one_branch_inflight() {
+        // Diamond: A(1) -> B(2), A(1) -> C(3), B(2) -> D(4), C(3) -> D(4).
+        // A and B succeeded, C is still in-flight, D waiting on C (remaining=1).
+        // Unrelated E(5) succeeded and is idle.
+        let u_a = ExecutionUnitId(1);
+        let u_b = ExecutionUnitId(2);
+        let u_c = ExecutionUnitId(3);
+        let u_d = ExecutionUnitId(4);
+        let u_e = ExecutionUnitId(5);
+        let eu_dag = ExecutionUnitDag::from_units_and_edges_for_test(
+            vec![
+                make_test_unit(1, 1),
+                make_test_unit(2, 2),
+                make_test_unit(3, 3),
+                make_test_unit(4, 4),
+                make_test_unit(5, 5),
+            ],
+            vec![(u_a, u_b), (u_a, u_c), (u_b, u_d), (u_c, u_d)],
+        );
+
+        let mut state = ParallelDispatchState::new();
+        state.rebuild(eu_dag, 1);
+        state.unit_states.get_mut(&u_a).unwrap().succeeded = true;
+        state.unit_states.get_mut(&u_b).unwrap().remaining_upstreams = 0;
+        state.unit_states.get_mut(&u_b).unwrap().succeeded = true;
+        state.unit_states.get_mut(&u_c).unwrap().remaining_upstreams = 0;
+        state.unit_states.get_mut(&u_c).unwrap().inflight_job_id = Some(200);
+        state.unit_states.get_mut(&u_d).unwrap().remaining_upstreams = 1;
+        state.unit_states.get_mut(&u_e).unwrap().succeeded = true;
+        state.per_db_inflight = 1;
+
+        let reset = reset_completed_components(
+            &mut state.unit_states,
+            state.eu_dag.as_ref().unwrap(),
+            &HashSet::new(),
+        );
+        assert_eq!(reset, 1);
+        assert!(!state.unit_states[&u_e].succeeded);
+        assert!(state.unit_states[&u_a].succeeded);
+        assert!(state.unit_states[&u_b].succeeded);
+        assert_eq!(state.unit_states[&u_d].remaining_upstreams, 1);
+    }
+
+    #[test]
+    fn test_reset_completed_components_skips_component_with_capacity_deferred_unit() {
+        // A(1) -> B(2): A succeeded, B became ready (remaining=0) and due,
+        // but was deferred because worker slots were full. Do not reset A/B
+        // so B dispatches immediately once a worker slot opens.
+        let u1 = ExecutionUnitId(1);
+        let u2 = ExecutionUnitId(2);
+        let eu_dag = ExecutionUnitDag::from_units_and_edges_for_test(
+            vec![make_test_unit(1, 1), make_test_unit(2, 2)],
+            vec![(u1, u2)],
+        );
+
+        let mut state = ParallelDispatchState::new();
+        state.rebuild(eu_dag, 1);
+        state.unit_states.get_mut(&u1).unwrap().succeeded = true;
+        state.unit_states.get_mut(&u2).unwrap().remaining_upstreams = 0;
+
+        let deferred = HashSet::from([u2]);
+        let reset = reset_completed_components(
+            &mut state.unit_states,
+            state.eu_dag.as_ref().unwrap(),
+            &deferred,
+        );
+        assert_eq!(reset, 0);
+        assert!(state.unit_states[&u1].succeeded);
+        assert_eq!(state.unit_states[&u2].remaining_upstreams, 0);
     }
 }

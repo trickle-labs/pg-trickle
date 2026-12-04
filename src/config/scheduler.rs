@@ -118,7 +118,7 @@ pub static PGS_MAX_DYNAMIC_REFRESH_WORKERS: GucSetting<i32> = GucSetting::<i32>:
 /// Worker admission remains bounded by `max_dynamic_refresh_workers`; the
 /// adaptive target starts at the configured floor and moves one worker at a
 /// time after three matching observations.
-pub static PGS_ADAPTIVE_WORKERS: GucSetting<bool> = GucSetting::<bool>::new(true);
+pub static PGS_ADAPTIVE_WORKERS: GucSetting<bool> = GucSetting::<bool>::new(false);
 
 /// v0.90.0: Lower bound for adaptive worker demand.
 pub static PGS_ADAPTIVE_WORKERS_MIN: GucSetting<i32> = GucSetting::<i32>::new(1);

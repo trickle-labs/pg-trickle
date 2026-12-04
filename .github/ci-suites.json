@@ -22746,6 +22746,18 @@
       "observed_light_s": 0.834,
       "observed_full_s": null
     },
+    "e2e_scheduler_tests::test_adaptive_workers_scales_up_when_long_refresh_blocks_unrelated_unit": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "bgworker scheduler / shmem / adaptive worker target",
+      "assertion": "Adaptive worker target scales above 1 when a long refresh blocks unrelated due units",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": 21.5
+    },
     "e2e_scheduler_tests::test_cdc_hold_pause_preserves_dml_until_resume": {
       "allocation": "full_only",
       "features": "pg18",
@@ -22769,6 +22781,18 @@
       "cfg_note": null,
       "observed_light_s": null,
       "observed_full_s": 6.215
+    },
+    "e2e_scheduler_tests::test_parallel_long_refresh_does_not_stall_unrelated_stream_table": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "bgworker scheduler / shmem / parallel dispatch wave reset",
+      "assertion": "Per-component wave reset lets unrelated stream tables refresh while a slow unit runs",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": 21.1
     },
     "e2e_scheduler_tests::test_pause_resume_scheduler_basic": {
       "allocation": "full_only",

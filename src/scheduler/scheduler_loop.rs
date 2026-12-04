@@ -715,22 +715,26 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
                  WHERE status = 'QUEUED'",
             )
         }));
-        let queued_depth_count = queued_depth
-            .as_ref()
-            .ok()
-            .and_then(|depth| *depth)
-            .unwrap_or(0)
-            .max(0) as u32;
         if let Ok(Some(depth)) = queued_depth {
             crate::shmem::update_database_scheduler(database_oid, |slot| {
                 slot.queue_depth = depth.max(0) as u32;
             });
         }
         if crate::shmem::scheduler_check_and_complete_drain(database_oid) {
+            parallel_state.capacity_blocked_units = 0;
+            crate::shmem::update_database_scheduler(database_oid, |slot| {
+                slot.blocked_units = 0;
+                slot.feasible_at_risk = 0;
+            });
             continue;
         }
 
         if !config::pg_trickle_enabled() {
+            parallel_state.capacity_blocked_units = 0;
+            crate::shmem::update_database_scheduler(database_oid, |slot| {
+                slot.blocked_units = 0;
+                slot.feasible_at_risk = 0;
+            });
             continue;
         }
 
@@ -764,6 +768,11 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
         if config::pg_trickle_cdc_paused()
             && config::pg_trickle_cdc_capture_mode() == config::CdcCaptureMode::Hold
         {
+            parallel_state.capacity_blocked_units = 0;
+            crate::shmem::update_database_scheduler(database_oid, |slot| {
+                slot.blocked_units = 0;
+                slot.feasible_at_risk = 0;
+            });
             continue;
         }
 
@@ -861,14 +870,19 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
         .flatten()
         .unwrap_or(0)
         .max(0) as u32;
+        shmem::update_database_scheduler(database_oid, |slot| {
+            slot.blocked_units = parallel_state.capacity_blocked_units;
+            slot.feasible_at_risk = feasible_at_risk;
+        });
+        let (cluster_queue_depth, cluster_feasible_at_risk) = shmem::cluster_adaptive_demand();
         shmem::adjust_adaptive_worker_target(
             config::pg_trickle_adaptive_workers(),
             config::pg_trickle_max_dynamic_refresh_workers().max(1) as u32,
             config::pg_trickle_adaptive_workers_min().max(1) as u32,
             config::pg_trickle_adaptive_workers_max().max(1) as u32,
             None, // v0.87 has no valid host CPU sample on this platform.
-            feasible_at_risk,
-            queued_depth_count,
+            cluster_feasible_at_risk,
+            cluster_queue_depth,
             shmem::active_worker_count(),
             now_ms,
         );
@@ -893,6 +907,10 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
                     error
                 );
             }
+            parallel_state.capacity_blocked_units = 0;
+            shmem::update_database_scheduler(database_oid, |slot| {
+                slot.blocked_units = 0;
+            });
             capture_gate_blocked = true;
             continue;
         }
@@ -1411,8 +1429,11 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
             // Step B2: Build execution unit DAG for parallel-refresh awareness.
             let parallel_mode = config::pg_trickle_parallel_refresh_mode();
             match parallel_mode {
-                config::ParallelRefreshMode::Off => {}
+                config::ParallelRefreshMode::Off => {
+                    parallel_state.capacity_blocked_units = 0;
+                }
                 config::ParallelRefreshMode::DryRun => {
+                    parallel_state.capacity_blocked_units = 0;
                     let eu_dag = ExecutionUnitDag::build_from_st_dag(dag_ref, |pgt_id| {
                         load_st_by_id(pgt_id).map(|st| st.refresh_mode)
                     });
@@ -1451,6 +1472,9 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
                         pressure_state.deferred(),
                         load_shed_buffer_guards,
                     );
+                    shmem::update_database_scheduler(database_oid, |slot| {
+                        slot.blocked_units = parallel_state.capacity_blocked_units;
+                    });
 
                     // Prune retry states for STs that no longer exist.
                     if let Some(ref eu) = parallel_state.eu_dag {

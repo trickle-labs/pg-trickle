@@ -2887,3 +2887,270 @@ async fn test_scheduled_reinitialize_arms_automatic_partition_retention() {
         .await
     );
 }
+
+#[tokio::test]
+async fn test_parallel_long_refresh_does_not_stall_unrelated_stream_table() {
+    let db = E2eDb::new_on_postgres_db().await.with_extension().await;
+    configure_fast_scheduler(&db).await;
+
+    assert_eq!(
+        db.show_setting("pg_trickle.adaptive_workers").await,
+        "off",
+        "pg_trickle.adaptive_workers must default to off"
+    );
+
+    db.alter_system_set_and_wait("pg_trickle.load_shed_threshold", "0", "0")
+        .await;
+    db.alter_system_set_and_wait("pg_trickle.parallel_refresh_mode", "'on'", "on")
+        .await;
+    db.alter_system_set_and_wait("pg_trickle.max_dynamic_refresh_workers", "4", "4")
+        .await;
+    db.alter_system_set_and_wait("pg_trickle.max_concurrent_refreshes", "4", "4")
+        .await;
+
+    db.execute_seq(&[
+        "CREATE TABLE slow1565_src (id INT PRIMARY KEY, delay_seconds FLOAT8 NOT NULL)",
+        "INSERT INTO slow1565_src VALUES (1, 0)",
+        "CREATE TABLE fast1565_src (id SERIAL PRIMARY KEY, val INT NOT NULL)",
+        "INSERT INTO fast1565_src (val) VALUES (10)",
+    ])
+    .await;
+
+    db.create_st(
+        "slow1565_st",
+        "SELECT pg_sleep(max(delay_seconds))::text AS slept, count(*)::bigint AS n FROM slow1565_src",
+        "2s",
+        "FULL",
+    )
+    .await;
+    db.create_st(
+        "slow1565_down",
+        "SELECT n FROM slow1565_st",
+        "2s",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.create_st(
+        "fast1565_st",
+        "SELECT id, val FROM fast1565_src",
+        "1s",
+        "DIFFERENTIAL",
+    )
+    .await;
+
+    // Trigger a long refresh on slow1565_st (12 s inside PgSleep).
+    db.execute("INSERT INTO slow1565_src VALUES (2, 12)").await;
+    assert!(
+        db.wait_for_condition(
+            "slow1565_st worker enters pg_sleep",
+            "SELECT EXISTS (
+                SELECT 1 FROM pg_stat_activity
+                WHERE datname = current_database()
+                  AND backend_type = 'pg_trickle refresh worker'
+                  AND wait_event = 'PgSleep'
+            )",
+            Duration::from_secs(60),
+            Duration::from_millis(50),
+        )
+        .await
+    );
+
+    // While slow1565_st is in flight, an unrelated stream table must be
+    // able to complete multiple independent refresh waves on its own schedule.
+    db.execute("INSERT INTO fast1565_src (val) VALUES (20)")
+        .await;
+    assert!(
+        db.wait_for_condition(
+            "fast1565_st applies first wave during slow refresh",
+            "SELECT EXISTS (SELECT 1 FROM fast1565_st WHERE val = 20)",
+            Duration::from_secs(8),
+            Duration::from_millis(50),
+        )
+        .await
+    );
+
+    db.execute("INSERT INTO fast1565_src (val) VALUES (30)")
+        .await;
+    assert!(
+        db.wait_for_condition(
+            "fast1565_st applies second wave during slow refresh",
+            "SELECT EXISTS (SELECT 1 FROM fast1565_st WHERE val = 30)",
+            Duration::from_secs(8),
+            Duration::from_millis(50),
+        )
+        .await
+    );
+
+    let slow_still_sleeping: bool = db
+        .query_scalar(
+            "SELECT EXISTS (
+                SELECT 1 FROM pg_stat_activity
+                WHERE datname = current_database()
+                  AND backend_type = 'pg_trickle refresh worker'
+                  AND wait_event = 'PgSleep'
+            )",
+        )
+        .await;
+    assert!(
+        slow_still_sleeping,
+        "fast1565_st must complete both waves before slow1565_st finishes its 12s refresh"
+    );
+
+    // Clear the artificial delay after the running refresh so downstream catches up cleanly.
+    db.execute("UPDATE slow1565_src SET delay_seconds = 0 WHERE id = 2")
+        .await;
+    assert!(
+        db.wait_for_condition(
+            "slow1565_down converges after slow1565_st finishes",
+            "SELECT EXISTS (SELECT 1 FROM slow1565_down WHERE n = 2)",
+            Duration::from_secs(60),
+            Duration::from_millis(100),
+        )
+        .await
+    );
+}
+
+#[tokio::test]
+async fn test_adaptive_workers_scales_up_when_long_refresh_blocks_unrelated_unit() {
+    let db = E2eDb::new_on_postgres_db().await.with_extension().await;
+    configure_fast_scheduler(&db).await;
+
+    db.alter_system_set_and_wait("pg_trickle.load_shed_threshold", "0", "0")
+        .await;
+    db.alter_system_set_and_wait("pg_trickle.parallel_refresh_mode", "'on'", "on")
+        .await;
+    db.alter_system_set_and_wait("pg_trickle.max_dynamic_refresh_workers", "4", "4")
+        .await;
+    db.alter_system_set_and_wait("pg_trickle.max_concurrent_refreshes", "4", "4")
+        .await;
+    db.alter_system_set_and_wait("pg_trickle.adaptive_workers_min", "1", "1")
+        .await;
+    db.alter_system_set_and_wait("pg_trickle.adaptive_workers_max", "4", "4")
+        .await;
+    db.alter_system_set_and_wait("pg_trickle.adaptive_workers", "on", "on")
+        .await;
+
+    // Wait until the idle adaptive target shrinks down to adaptive_workers_min = 1.
+    assert!(
+        db.wait_for_condition(
+            "idle adaptive target shrinks to 1",
+            "SELECT adaptive_target = 1 FROM pgtrickle.worker_pool_status()",
+            Duration::from_secs(30),
+            Duration::from_millis(50),
+        )
+        .await
+    );
+
+    db.execute_seq(&[
+        "CREATE TABLE adap1565_slow_src (id INT PRIMARY KEY, delay_seconds FLOAT8 NOT NULL)",
+        "INSERT INTO adap1565_slow_src VALUES (1, 0)",
+        "CREATE TABLE adap1565_fast_src (id SERIAL PRIMARY KEY, val INT NOT NULL)",
+        "INSERT INTO adap1565_fast_src (val) VALUES (10)",
+    ])
+    .await;
+
+    db.create_st(
+        "adap1565_slow_st",
+        "SELECT pg_sleep(max(delay_seconds))::text AS slept, count(*)::bigint AS n FROM adap1565_slow_src",
+        "2s",
+        "FULL",
+    )
+    .await;
+    db.create_st(
+        "adap1565_fast_st",
+        "SELECT id, val FROM adap1565_fast_src",
+        "1s",
+        "DIFFERENTIAL",
+    )
+    .await;
+
+    // Wait for idle shrinkage again after initial creation activity.
+    assert!(
+        db.wait_for_condition(
+            "idle adaptive target returns to 1",
+            "SELECT adaptive_target = 1 FROM pgtrickle.worker_pool_status()",
+            Duration::from_secs(30),
+            Duration::from_millis(50),
+        )
+        .await
+    );
+
+    // Saturate the single permitted worker with a 12s refresh.
+    db.execute("INSERT INTO adap1565_slow_src VALUES (2, 12)")
+        .await;
+    assert!(
+        db.wait_for_condition(
+            "adap1565_slow_st worker enters pg_sleep",
+            "SELECT EXISTS (
+                SELECT 1 FROM pg_stat_activity
+                WHERE datname = current_database()
+                  AND backend_type = 'pg_trickle refresh worker'
+                  AND wait_event = 'PgSleep'
+            )",
+            Duration::from_secs(60),
+            Duration::from_millis(50),
+        )
+        .await
+    );
+
+    // Introduce due work on the unrelated fast ST; adaptive_target must grow
+    // above 1 and let adap1565_fast_st refresh while adap1565_slow_st still sleeps.
+    db.execute("INSERT INTO adap1565_fast_src (val) VALUES (99)")
+        .await;
+    let fast_refreshed = db
+        .wait_for_condition(
+            "adap1565_fast_st refreshes during slow refresh under adaptive_workers=on",
+            "SELECT EXISTS (SELECT 1 FROM adap1565_fast_st WHERE val = 99)",
+            Duration::from_secs(8),
+            Duration::from_millis(50),
+        )
+        .await;
+    if !fast_refreshed {
+        let pool_status: String = db
+            .query_scalar("SELECT row_to_json(w)::text FROM pgtrickle.worker_pool_status() w")
+            .await;
+        let jobs: String = db
+            .query_scalar(
+                "SELECT COALESCE(json_agg(j)::text, '[]') FROM pgtrickle.pgt_scheduler_jobs j",
+            )
+            .await;
+        panic!(
+            "adap1565_fast_st did not refresh within 8s; worker_pool_status={pool_status}, jobs={jobs}"
+        );
+    }
+
+    let target_after: i32 = db
+        .query_scalar("SELECT adaptive_target FROM pgtrickle.worker_pool_status()")
+        .await;
+    assert!(
+        target_after >= 2,
+        "adaptive_target must scale up above 1 when waiting units are blocked (got {target_after})"
+    );
+
+    let slow_still_sleeping: bool = db
+        .query_scalar(
+            "SELECT EXISTS (
+                SELECT 1 FROM pg_stat_activity
+                WHERE datname = current_database()
+                  AND backend_type = 'pg_trickle refresh worker'
+                  AND wait_event = 'PgSleep'
+            )",
+        )
+        .await;
+    assert!(
+        slow_still_sleeping,
+        "adap1565_fast_st must finish before adap1565_slow_st finishes its 12s refresh"
+    );
+
+    db.execute("UPDATE adap1565_slow_src SET delay_seconds = 0 WHERE id = 2")
+        .await;
+    assert!(
+        db.wait_for_condition(
+            "adap1565_slow_st finishes cleanly",
+            "SELECT EXISTS (SELECT 1 FROM adap1565_slow_st WHERE n = 2)",
+            Duration::from_secs(60),
+            Duration::from_millis(100),
+        )
+        .await
+    );
+}
