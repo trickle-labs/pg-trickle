@@ -659,6 +659,11 @@ pub(crate) fn lock_alter_target(pgt_id: i64) -> Result<(), PgTrickleError> {
 /// Roll back an abandoned private shadow build while preserving the old live
 /// relation. Normal SQL-call failures also roll back transactionally.
 fn resume_or_rollback_shadow_build(pgt_id: i64, schema: &str) -> Result<(), PgTrickleError> {
+    let _ = crate::refresh::shadow_lifecycle::abort_pre_cutover_shadow_build_for_st(
+        pgt_id,
+        "SHADOW_ALTER_QUERY",
+        "Stream table query altered",
+    )?;
     let in_progress = Spi::get_one_with_args::<bool>(
         "SELECT in_shadow_build FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1",
         &[pgt_id.into()],
@@ -3568,6 +3573,11 @@ pub(crate) fn execute_drop_stream_table(qualified_name: &str) -> Result<(), PgTr
     .ok_or_else(|| PgTrickleError::NotFound(qualified_name.to_string()))?;
     let st = StreamTableMeta::get_by_id(st.pgt_id)?
         .ok_or_else(|| PgTrickleError::NotFound(qualified_name.to_string()))?;
+    let _ = crate::refresh::shadow_lifecycle::abort_pre_cutover_shadow_build_for_st(
+        st.pgt_id,
+        "SHADOW_STREAM_DROPPED",
+        "Stream table dropped",
+    )?;
     let deps = StDependency::get_for_st(st.pgt_id)?;
     #[cfg(not(test))]
     for dep in &deps {

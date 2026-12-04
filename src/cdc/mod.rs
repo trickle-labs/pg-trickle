@@ -1536,6 +1536,29 @@ pub fn compact_change_buffer(
         return Ok(CompactionResult::BelowThreshold);
     }
 
+    // Acquire unified per-source retention lock BEFORE reading catalog facts
+    // or shadow-build pins (#1519 I-4).
+    let got_lock = crate::refresh::shadow_lifecycle::acquire_retention_xact_lock(
+        pg_sys::Oid::from(source_oid),
+        false,
+    )?;
+    if !got_lock {
+        pgrx::debug1!(
+            "[pg_trickle] C-4: skipping compaction for changes_{} (retention lock busy)",
+            source_oid,
+        );
+        crate::shmem::increment_cdc_compact_contended();
+        return Ok(CompactionResult::Contended);
+    }
+
+    if crate::refresh::shadow_lifecycle::is_source_pinned_by_shadow_build(source_oid)? {
+        pgrx::debug1!(
+            "[pg_trickle] #1519 I-4: skipping compaction for changes_{} (pinned by active shadow build)",
+            source_oid,
+        );
+        return Ok(CompactionResult::BelowThreshold);
+    }
+
     // ponytail: keep shared/keyless histories intact; compact them only with
     // a multiplicity-preserving algorithm that respects every consumer frontier.
     let (has_immediate_unique_identity, has_single_consumer, has_truncate_barrier) = Spi::connect(
@@ -1579,26 +1602,6 @@ pub fn compact_change_buffer(
     );
     if !can_compact {
         return Ok(CompactionResult::BelowThreshold);
-    }
-
-    // Advisory lock keyed on source OID to serialise with refresh.
-    // Use a fixed namespace offset to avoid collisions with other locks.
-    let lock_key = 0x5047_5400_i64 | (source_oid as i64);
-    let got_lock = Spi::get_one_with_args::<bool>(
-        "SELECT pg_try_advisory_xact_lock($1::bigint)",
-        &[lock_key.into()],
-    )
-    .unwrap_or(Some(false))
-    .unwrap_or(false);
-
-    if !got_lock {
-        pgrx::debug1!(
-            "[pg_trickle] C-4: skipping compaction for changes_{} (advisory lock busy)",
-            source_oid,
-        );
-        // COR-4: Return Contended instead of Ok(0) so callers can observe lock contention.
-        crate::shmem::increment_cdc_compact_contended();
-        return Ok(CompactionResult::Contended);
     }
 
     // Keep the minimal endpoints for each identity: nothing for I→D, both for
@@ -1692,6 +1695,34 @@ pub fn compact_st_change_buffer(
         return Ok(0);
     }
 
+    let Some(st_relid) = Spi::get_one_with_args::<pg_sys::Oid>(
+        "SELECT pgt_relid FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1",
+        &[pgt_id.into()],
+    )
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+    else {
+        return Ok(0);
+    };
+
+    // Acquire unified per-source retention lock BEFORE reading catalog facts
+    // or shadow-build pins (#1519 I-4).
+    let got_lock = crate::refresh::shadow_lifecycle::acquire_retention_xact_lock(st_relid, false)?;
+    if !got_lock {
+        pgrx::debug1!(
+            "[pg_trickle] DAG-5: skipping ST buffer compaction for changes_pgt_{} (retention lock busy)",
+            pgt_id,
+        );
+        return Ok(0);
+    }
+
+    if crate::refresh::shadow_lifecycle::is_source_pinned_by_shadow_build(st_relid.to_u32())? {
+        pgrx::debug1!(
+            "[pg_trickle] #1519 I-4: skipping ST buffer compaction for changes_pgt_{} (pinned by active shadow build)",
+            pgt_id,
+        );
+        return Ok(0);
+    }
+
     // The row-id index is the ST equivalent of a source primary key. Keep the
     // same verified one-consumer and no-reset-window gate for both buffers.
     let (has_immediate_unique_identity, has_single_consumer, has_truncate_barrier) = Spi::connect(
@@ -1742,24 +1773,6 @@ pub fn compact_st_change_buffer(
         has_truncate_barrier,
     );
     if !can_compact {
-        return Ok(0);
-    }
-
-    // Advisory lock keyed on pgt_id to serialise with refresh.
-    // Use a different namespace offset from base-table compaction to avoid collisions.
-    let lock_key = compact_st_advisory_lock_key(pgt_id);
-    let got_lock = Spi::get_one_with_args::<bool>(
-        "SELECT pg_try_advisory_xact_lock($1::bigint)",
-        &[lock_key.into()],
-    )
-    .unwrap_or(Some(false))
-    .unwrap_or(false);
-
-    if !got_lock {
-        pgrx::debug1!(
-            "[pg_trickle] DAG-5: skipping ST buffer compaction for changes_pgt_{} (advisory lock busy)",
-            pgt_id,
-        );
         return Ok(0);
     }
 
@@ -1818,13 +1831,7 @@ fn build_st_compact_sql(change_schema: &str, pgt_id: i64, prev_lsn: &str, new_ls
     )
 }
 
-/// DAG-5: Compute the advisory lock key for ST buffer compaction.
-///
-/// Uses a different namespace offset (0x5047_5500) from base-table compaction
-/// (0x5047_5400) to avoid collisions.
-fn compact_st_advisory_lock_key(pgt_id: i64) -> i64 {
-    0x5047_5500_i64 | pgt_id
-}
+// Compaction uses unified (RETENTION_LOCK_NS, source_oid) in shadow_lifecycle.
 
 /// Task 3.3: Check whether the given source table's effective refresh schedule
 /// warrants auto-partitioning (>= 30 s).
@@ -1902,6 +1909,21 @@ pub fn detach_consumed_partitions(
     source_oid: u32,
     safe_lsn: &str,
 ) -> Result<u32, PgTrickleError> {
+    if !crate::refresh::shadow_lifecycle::acquire_retention_xact_lock(
+        pg_sys::Oid::from(source_oid),
+        false,
+    )? {
+        return Ok(0);
+    }
+    let oid_key = source_oid.to_string();
+    let pins =
+        crate::refresh::shadow_lifecycle::active_shadow_pins_for_source(source_oid, &oid_key)?;
+    let Some(effective_safe_lsn) =
+        crate::refresh::shadow_lifecycle::compute_effective_gc_lsn(&[Some(safe_lsn)], &pins, false)
+    else {
+        return Ok(0);
+    };
+    let safe_lsn = effective_safe_lsn.as_str();
     // Find child partitions with range upper bound <= safe_lsn.
     // pg_catalog.pg_partition_upper_bound() is PG 14+ but we need to
     // parse pg_get_expr(relpartbound) for portability.
@@ -4306,28 +4328,15 @@ mod tests {
     }
 
     #[test]
-    fn test_compact_st_advisory_lock_key_different_from_base_table() {
-        // ST compaction uses 0x5047_5500, base-table uses 0x5047_5400.
-        let st_key = compact_st_advisory_lock_key(42);
-        let base_key = 0x5047_5400_i64 | 42;
+    fn test_retention_lock_ns_distinct_from_scheduler_locks() {
         assert_ne!(
-            st_key, base_key,
-            "ST and base-table lock keys must not collide"
+            crate::refresh::shadow_lifecycle::RETENTION_LOCK_NS,
+            1346851927
         );
-    }
-
-    #[test]
-    fn test_compact_st_advisory_lock_key_embeds_pgt_id() {
-        assert_eq!(compact_st_advisory_lock_key(0), 0x5047_5500);
-        assert_eq!(compact_st_advisory_lock_key(1), 0x5047_5501);
-        assert_eq!(compact_st_advisory_lock_key(255), 0x5047_55FF);
-    }
-
-    #[test]
-    fn test_compact_st_advisory_lock_key_different_pgt_ids_differ() {
-        let k1 = compact_st_advisory_lock_key(1);
-        let k2 = compact_st_advisory_lock_key(2);
-        assert_ne!(k1, k2, "Different pgt_ids must produce different keys");
+        assert_ne!(
+            crate::refresh::shadow_lifecycle::RETENTION_LOCK_NS,
+            1346851928
+        );
     }
 
     // ── #536: classify_holdback unit tests ─────────────────────────

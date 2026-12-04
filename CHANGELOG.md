@@ -223,6 +223,15 @@ Run `ALTER EXTENSION pg_trickle UPDATE` after installing the 0.87.12 files.
 
 ## [Unreleased]
 
+### Added
+
+- Add durable shadow-build lifecycle catalog (`pgtrickle.pgt_shadow_builds`),
+  worker ownership session advisory locking, unified per-source CDC retention
+  synchronization across GC, compaction, partition detach, and
+  `reset_fuse(..., 'skip_changes')`, background crash reaper and retirement
+  cleanup, `pgtrickle.cancel_shadow_refresh(name)`, and section 6.5 shadow
+  build operational GUCs (Phase 1 of #1519 / #1558, part of #1486).
+
 ### Fixes
 
 - Restore differential refresh performance for bounded historical sources by

@@ -938,6 +938,68 @@ CREATE TABLE IF NOT EXISTS pgtrickle.pgt_ann_maintenance_claims (
 REVOKE ALL ON TABLE pgtrickle.pgt_ann_maintenance_claims FROM PUBLIC;
 SELECT pg_catalog.pg_extension_config_dump('pgtrickle.pgt_ann_maintenance_claims', 'WHERE false');
 
+CREATE TABLE IF NOT EXISTS pgtrickle.pgt_shadow_builds (
+    build_id              BIGSERIAL PRIMARY KEY,
+    pgt_id                BIGINT NOT NULL,
+    pgt_schema            TEXT NOT NULL,
+    pgt_name              TEXT NOT NULL,
+    generation            BIGINT NOT NULL,
+    state                 TEXT NOT NULL CHECK (state IN (
+                              'PREPARING', 'SNAPSHOT_FENCING', 'BUILDING',
+                              'INDEXING', 'CATCHING_UP', 'STAGING_DIFF',
+                              'CUTOVER', 'RETIRED_PENDING_DROP',
+                              'COMPLETED', 'ABORTING', 'ABORTED', 'FAILED'
+                          )),
+    trigger_kind          TEXT NOT NULL CHECK (trigger_kind IN (
+                              'SCHEDULED_FULL', 'MANUAL_FULL', 'ELECTIVE_AUTO'
+                          )),
+    owner_lock_key        BIGINT NOT NULL,
+    worker_pid            INT,
+    helper_pid            INT,
+    live_relid            OID NOT NULL,
+    shadow_relid          OID,
+    shadow_table_name     TEXT NOT NULL,
+    diff_relid            OID,
+    diff_table_name       TEXT,
+    retired_relid         OID,
+    retired_table_name    TEXT,
+    start_contract_gen    BIGINT NOT NULL,
+    storage_fingerprint   BYTEA NOT NULL,
+    shadow_fingerprint    BYTEA,
+    frozen_sources        JSONB NOT NULL,
+    frozen_downstreams    BIGINT[] NOT NULL DEFAULT '{}',
+    diff_from_frontier    JSONB,
+    diff_to_frontier      JSONB,
+    baseline_frontier     JSONB,
+    shadow_frontier       JSONB,
+    pin_frontier          JSONB,
+    catchup_rounds        INT NOT NULL DEFAULT 0,
+    no_progress_rounds    INT NOT NULL DEFAULT 0,
+    last_catchup_rows     BIGINT NOT NULL DEFAULT 0,
+    snapshot_queue_ms     BIGINT,
+    snapshot_hold_ms      BIGINT,
+    bulk_build_ms         BIGINT,
+    index_build_ms        BIGINT,
+    catchup_total_ms      BIGINT,
+    diff_stage_ms         BIGINT,
+    cutover_queue_ms      BIGINT,
+    cutover_hold_ms       BIGINT,
+    cutover_commit_ms     BIGINT,
+    error_code            TEXT,
+    error_detail          TEXT,
+    started_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+    completed_at          TIMESTAMPTZ
+);
+CREATE UNIQUE INDEX IF NOT EXISTS pgt_shadow_builds_one_active_per_st_idx
+    ON pgtrickle.pgt_shadow_builds (pgt_id)
+    WHERE state NOT IN ('COMPLETED', 'ABORTED', 'FAILED');
+CREATE INDEX IF NOT EXISTS pgt_shadow_builds_active_pins_idx
+    ON pgtrickle.pgt_shadow_builds (pgt_id)
+    WHERE pin_frontier IS NOT NULL OR state = 'SNAPSHOT_FENCING';
+REVOKE ALL ON TABLE pgtrickle.pgt_shadow_builds FROM PUBLIC;
+SELECT pg_catalog.pg_extension_config_dump('pgtrickle.pgt_shadow_builds', 'WHERE false');
+
 -- CIT-2: Cross-node advisory lock table for distributed stream table refresh.
 -- Uses INSERT … ON CONFLICT DO NOTHING for atomic acquisition; timestamp-based
 -- lease expiry handles crashed holders without requiring heartbeats.
@@ -2050,6 +2112,14 @@ CREATE FUNCTION pgtrickle.list_ann_maintenance_requests(after_request_id bigint,
 RETURNS SETOF jsonb STRICT SECURITY DEFINER
 SET search_path TO pgtrickle, pg_catalog, pg_temp
 LANGUAGE c AS 'MODULE_PATHNAME', 'list_ann_maintenance_requests_wrapper';
+/* </end connected objects> */
+
+/* <begin connected objects> */
+-- pg_trickle::api::cancel_shadow_refresh
+CREATE FUNCTION pgtrickle.cancel_shadow_refresh(name text)
+RETURNS boolean STRICT SECURITY DEFINER
+SET search_path TO pgtrickle, pg_catalog, pg_temp
+LANGUAGE c AS 'MODULE_PATHNAME', 'cancel_shadow_refresh_wrapper';
 /* </end connected objects> */
 
 /* <begin connected objects> */
@@ -4853,6 +4923,7 @@ REVOKE EXECUTE ON FUNCTION pgtrickle.bulk_drop_stream_tables(text[]) FROM PUBLIC
 REVOKE EXECUTE ON FUNCTION pgtrickle.canary_begin(text, text) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION pgtrickle.canary_diff(text) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION pgtrickle.canary_promote(text) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION pgtrickle.cancel_shadow_refresh(text) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION pgtrickle.create_or_replace_stream_table(text, text, text, text, boolean, text, text, text, boolean, boolean, text, integer, double precision, text, boolean, text, text) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION pgtrickle.create_stream_table(text, text, text, text, boolean, text, text, text, boolean, boolean, text, integer, double precision, text, boolean, text, integer, text, text) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION pgtrickle.create_stream_table_batch(text, text, text, boolean, text, integer, double precision) FROM PUBLIC;

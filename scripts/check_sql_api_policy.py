@@ -103,6 +103,7 @@ _OWNER_LIFECYCLE_PREFIXES = (
 )
 
 _OWNER_LIFECYCLE_NAMES = {
+    "cancel_shadow_refresh",
     "embedding_stream_table",
     "embedding_stream_table_v2",
     "exec_stream_ddl",

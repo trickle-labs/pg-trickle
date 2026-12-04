@@ -28,6 +28,7 @@ Complete reference for all SQL functions, views, and catalog tables provided by 
     - [pgtrickle.refresh\_stream\_table](#pgtricklerefresh_stream_table)
     - [pgtrickle.repair\_stream\_table](#pgtricklerepair_stream_table)
     - [pgtrickle.reinitialize\_stream\_table](#pgtricklereinitialize_stream_table)
+    - [pgtrickle.cancel\_shadow\_refresh](#pgtricklecancel_shadow_refresh)
   - [Integration Contracts](#integration-contracts)
     - [pgtrickle.integration\_capabilities](#pgtrickleintegration_capabilities)
     - [pgtrickle.stream\_table\_contract](#pgtricklestream_table_contract)
@@ -1851,6 +1852,24 @@ other accepted changes use an atomic shadow rebuild.
 
 Explicitly repair and reinitialize a stream table after a destructive or
 ambiguous source-schema change.
+
+---
+
+### pgtrickle.cancel_shadow_refresh
+
+Cancel an active pre-cutover shadow FULL build for a stream table.
+
+```sql
+SELECT pgtrickle.cancel_shadow_refresh(name => 'my_st');
+```
+
+| Parameter | Type | Description |
+|---|---|---|
+| `name` | `text` | Stream table name (schema-qualified or on `search_path`). |
+
+Returns `true` if an active pre-cutover shadow build was marked `ABORTING` (and
+cleaned up immediately if idle), or `false` if no pre-cutover shadow build is
+active or cutover has already committed (`RETIRED_PENDING_DROP`).
 
 ```sql
 pgtrickle.reinitialize_stream_table(name text) → text

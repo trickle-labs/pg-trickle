@@ -247,6 +247,13 @@
       "class": "owner_lifecycle",
       "execution_policy": "definer_owner_checked"
     },
+    "pgtrickle.cancel_shadow_refresh(text)": {
+      "schema": "pgtrickle",
+      "name": "cancel_shadow_refresh",
+      "identity_arguments": "text",
+      "class": "owner_lifecycle",
+      "execution_policy": "definer_owner_checked"
+    },
     "pgtrickle.cdc_pause_status()": {
       "schema": "pgtrickle",
       "name": "cdc_pause_status",

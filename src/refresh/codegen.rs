@@ -295,28 +295,12 @@ pub(crate) fn drain_pending_cleanups() {
             continue;
         }
 
-        // D-1: Per-source advisory lock around min-frontier computation + DML.
-        //
-        // Without this lock, two concurrent refresh workers serving different
-        // stream tables that share the same source OID can both compute the
-        // same min-frontier, then both delete the same rows.  That is safe
-        // (DELETE of already-deleted rows is a no-op) but wastes work and
-        // can cause spurious "no rows found" in timing-sensitive tests.
-        //
-        // With the lock: exactly one worker owns the cleanup window for each
-        // source OID per transaction.  The other worker skips and lets the
-        // owner handle cleanup; the skipped rows will be cleaned in the next
-        // cycle.  `pg_try_advisory_xact_lock` is non-blocking (returns false
-        // on contention) and the lock is released automatically at transaction
-        // end — no explicit unlock required.
-        //
-        // The lock key is the source OID cast to bigint.  OIDs are 32-bit, so
-        // the bigint is always non-negative and unique per source table.
-        let lock_acquired =
-            // nosemgrep: rust.spi.query.dynamic-format — oid is a u32 from internal catalog lookup, not user input
-            Spi::get_one::<bool>(&format!("SELECT pg_try_advisory_xact_lock({oid}::bigint)"))
-                .unwrap_or(Some(false))
-                .unwrap_or(false);
+        // D-1 / #1519 I-4: Unified per-source retention lock around min-frontier + shadow-pin computation + DML.
+        let lock_acquired = crate::refresh::shadow_lifecycle::acquire_retention_xact_lock(
+            pg_sys::Oid::from(oid),
+            false,
+        )
+        .unwrap_or(false);
         if !lock_acquired {
             pgrx::debug1!(
                 "[pg_trickle] D-1: cleanup advisory lock contended for OID {}, \
@@ -326,29 +310,18 @@ pub(crate) fn drain_pending_cleanups() {
             continue;
         }
 
-        // Compute the minimum frontier LSN across ALL stream tables that
-        // depend on this source OID.  Only entries at or below this LSN
-        // have been consumed by every consumer and are safe to delete.
-        //
-        // We extract each ST's frontier for this source from the JSONB
-        // `frontier->'sources'->'OID'->>'lsn'` path.  STs with NULL
-        // frontiers (never refreshed) are excluded — they need a FULL
-        // refresh first and won't read from the change buffer.
-        let min_lsn: Option<String> = Spi::get_one::<String>(&format!(
-            "SELECT MIN((st.frontier->'sources'->'{oid}'->>'lsn')::pg_lsn)::TEXT \
-             FROM pgtrickle.pgt_stream_tables st \
-             JOIN pgtrickle.pgt_dependencies dep ON dep.pgt_id = st.pgt_id \
-             WHERE dep.source_relid = {oid} \
-               AND dep.source_type = 'TABLE' \
-               AND st.frontier IS NOT NULL \
-               AND st.frontier->'sources'->'{oid}'->>'lsn' IS NOT NULL",
-        ))
-        .unwrap_or(None);
-
-        let safe_lsn = match min_lsn {
+        let oid_key = oid.to_string();
+        let safe_lsn = match crate::refresh::shadow_lifecycle::compute_locked_source_safe_gc_lsn(
+            oid,
+            &oid_key,
+            &["TABLE"],
+            false,
+        )
+        .ok()
+        .flatten()
+        {
             Some(lsn) if lsn != "0/0" => lsn,
             _ => {
-                // No consumers with a frontier, or all at 0/0 — nothing to clean.
                 pgrx::debug1!(
                     "[pg_trickle] Deferred cleanup: no safe threshold for {}, skipping",
                     buf_name,
@@ -467,79 +440,57 @@ pub(crate) fn cleanup_change_buffers_by_frontier(change_schema: &str, source_oid
         return;
     }
 
-    let values_list = source_oids
-        .iter()
-        .filter(|&&oid| {
-            // Restore serializes frontier rewinds with both cleanup paths.
-            Spi::get_one_with_args::<bool>(
-                "SELECT pg_try_advisory_xact_lock($1::bigint)",
-                &[i64::from(oid).into()],
+    let mut sorted_oids: Vec<u32> = source_oids.to_vec();
+    sorted_oids.sort_unstable();
+    sorted_oids.dedup();
+
+    let locked_oids: Vec<u32> = sorted_oids
+        .into_iter()
+        .filter(|&oid| {
+            crate::refresh::shadow_lifecycle::acquire_retention_xact_lock(
+                pg_sys::Oid::from(oid),
+                false,
             )
-            .ok()
-            .flatten()
             .unwrap_or(false)
         })
-        .map(|oid| {
-            let buf_name = crate::cdc::buffer_base_name_for_oid(pg_sys::Oid::from(*oid));
-            format!("({oid}::oid, '{buf_name}')")
-        })
-        .collect::<Vec<_>>()
-        .join(",");
+        .collect();
 
-    if values_list.is_empty() {
+    if locked_oids.is_empty() {
         return;
     }
 
-    let metadata = Spi::connect(|client| -> Vec<(u32, bool, Option<String>)> {
-        let sql = format!(
-            "WITH src(source_oid, buf_name) AS (
-                 VALUES {values_list}
-             )
-             SELECT
-                 s.source_oid::int8,
-                 EXISTS(
-                     SELECT 1
-                     FROM pg_class c
-                     JOIN pg_namespace n ON n.oid = c.relnamespace
-                     WHERE n.nspname = '{schema}'
-                       AND c.relname = s.buf_name
-                       AND c.relkind IN ('r', 'p')
-                 ) AS table_exists,
-                 (
-                     SELECT MIN((st.frontier->'sources'->(s.source_oid::text)->>'lsn')::pg_lsn)::text
-                     FROM pgtrickle.pgt_stream_tables st
-                     JOIN pgtrickle.pgt_dependencies dep ON dep.pgt_id = st.pgt_id
-                     WHERE dep.source_relid = s.source_oid
-                       AND dep.source_type IN ('TABLE', 'FOREIGN_TABLE', 'MATVIEW')
-                       AND st.frontier IS NOT NULL
-                       AND st.frontier->'sources'->(s.source_oid::text)->>'lsn' IS NOT NULL
-                 ) AS min_lsn
-             FROM src s",
-            values_list = values_list,
-            schema = change_schema,
-        );
-
-        let mut out = Vec::new();
-        if let Ok(rows) = client.select(&sql, None, &[]) {
-            for row in rows {
-                let oid = row.get::<i64>(1).unwrap_or(None).unwrap_or(0) as u32;
-                let table_exists = row.get::<bool>(2).unwrap_or(None).unwrap_or(false);
-                let min_lsn = row.get::<String>(3).unwrap_or(None);
-                out.push((oid, table_exists, min_lsn));
-            }
-        }
-        out
-    });
-
-    for (oid, table_exists, min_lsn) in metadata {
+    for oid in locked_oids {
         // CITUS-4: Compute stable buffer name.
         let buf_name = crate::cdc::buffer_base_name_for_oid(pg_sys::Oid::from(oid));
+
+        let table_exists = Spi::get_one_with_args::<bool>(
+            "SELECT EXISTS(
+                 SELECT 1
+                   FROM pg_class c
+                   JOIN pg_namespace n ON n.oid = c.relnamespace
+                  WHERE n.nspname = $1
+                    AND c.relname = $2
+                    AND c.relkind IN ('r', 'p')
+             )",
+            &[change_schema.into(), buf_name.as_str().into()],
+        )
+        .unwrap_or(Some(false))
+        .unwrap_or(false);
 
         if !table_exists {
             continue;
         }
 
-        let safe_lsn = match min_lsn {
+        let oid_key = oid.to_string();
+        let safe_lsn = match crate::refresh::shadow_lifecycle::compute_locked_source_safe_gc_lsn(
+            oid,
+            &oid_key,
+            &["TABLE", "FOREIGN_TABLE", "MATVIEW"],
+            false,
+        )
+        .ok()
+        .flatten()
+        {
             Some(lsn) if lsn != "0/0" => lsn,
             _ => continue,
         };
@@ -632,6 +583,27 @@ pub(crate) fn cleanup_st_change_buffers_by_frontier(
     for &upstream_pgt_id in st_source_pgt_ids {
         let key = format!("pgt_{upstream_pgt_id}");
 
+        let Some(upstream_relid) = Spi::get_one_with_args::<pg_sys::Oid>(
+            "SELECT pgt_relid FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1",
+            &[upstream_pgt_id.into()],
+        )
+        .ok()
+        .flatten() else {
+            continue;
+        };
+
+        // Acquire unified per-source retention lock BEFORE reading consumer
+        // frontiers or shadow pins (#1519 I-4).
+        if !crate::refresh::shadow_lifecycle::acquire_retention_xact_lock(upstream_relid, false)
+            .unwrap_or(false)
+        {
+            pgrx::debug1!(
+                "[pg_trickle] ST buffer cleanup retention lock contended for pgt_id={}, skipping",
+                upstream_pgt_id
+            );
+            continue;
+        }
+
         // Check that the ST change buffer table exists.
         if let Err(e) = crate::cdc::validate_st_change_buffer(upstream_pgt_id, change_schema) {
             pgrx::warning!(
@@ -642,45 +614,15 @@ pub(crate) fn cleanup_st_change_buffers_by_frontier(
             continue;
         }
 
-        // ST-ST-6: Check if any downstream consumer has a NULL or missing
-        // frontier for this ST source.  If so, skip cleanup — that consumer
-        // hasn't consumed any data from this buffer yet and we must not
-        // delete rows it still needs.
-        let has_uninitialized_consumer = Spi::get_one::<bool>(&format!(
-            "SELECT EXISTS( \
-               SELECT 1 FROM pgtrickle.pgt_stream_tables st \
-               JOIN pgtrickle.pgt_dependencies dep ON dep.pgt_id = st.pgt_id \
-               WHERE dep.source_type = 'STREAM_TABLE' \
-                 AND dep.source_relid = ( \
-                     SELECT pgt_relid FROM pgtrickle.pgt_stream_tables WHERE pgt_id = {upstream_pgt_id} \
-                 ) \
-                 AND (st.frontier IS NULL \
-                      OR st.frontier->'sources'->'{key}'->>'lsn' IS NULL) \
-             )",
-        ))
-        .unwrap_or(Some(false))
-        .unwrap_or(false);
-
-        if has_uninitialized_consumer {
-            continue;
-        }
-
-        // Compute the minimum frontier LSN for this ST source across ALL
-        // downstream consumers.
-        let min_lsn: Option<String> = Spi::get_one::<String>(&format!(
-            "SELECT MIN((st.frontier->'sources'->'{key}'->>'lsn')::pg_lsn)::TEXT \
-             FROM pgtrickle.pgt_stream_tables st \
-             JOIN pgtrickle.pgt_dependencies dep ON dep.pgt_id = st.pgt_id \
-             WHERE dep.source_type = 'STREAM_TABLE' \
-               AND dep.source_relid = ( \
-                   SELECT pgt_relid FROM pgtrickle.pgt_stream_tables WHERE pgt_id = {upstream_pgt_id} \
-               ) \
-               AND st.frontier IS NOT NULL \
-               AND st.frontier->'sources'->'{key}'->>'lsn' IS NOT NULL",
-        ))
-        .unwrap_or(None);
-
-        let safe_lsn = match min_lsn {
+        let safe_lsn = match crate::refresh::shadow_lifecycle::compute_locked_source_safe_gc_lsn(
+            upstream_relid.to_u32(),
+            &key,
+            &["STREAM_TABLE"],
+            true,
+        )
+        .ok()
+        .flatten()
+        {
             Some(lsn) if lsn != "0/0" => lsn,
             _ => continue,
         };

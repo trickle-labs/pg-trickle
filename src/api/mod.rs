@@ -3697,6 +3697,22 @@ fn view_evolution_status() -> TableIterator<
     TableIterator::new(rows)
 }
 
+/// Cancel an active pre-cutover shadow FULL build for `name`.
+///
+/// Returns `true` if a pre-cutover build was marked `ABORTING` (and cleaned up
+/// if idle), or `false` if no pre-cutover build is active or cutover has
+/// already committed (`RETIRED_PENDING_DROP`).
+#[pg_extern(schema = "pgtrickle", security_definer)]
+#[search_path(pgtrickle, pg_catalog, pg_temp)]
+fn cancel_shadow_refresh(name: &str) -> bool {
+    let result =
+        helpers::resolve_owned_stream_table(name, security_context::EntryContext::SecurityDefiner)
+            .and_then(|(_schema, _table, st)| {
+                crate::refresh::shadow_lifecycle::cancel_shadow_refresh_for_st(st.pgt_id)
+            });
+    result.unwrap_or_else(|e| raise_error_with_context(e))
+}
+
 // ── v0.36.0: Drain mode (A35) ─────────────────────────────────────────────
 
 /// A35 (v0.36.0): Signal the scheduler to gracefully quiesce and wait for all
