@@ -231,6 +231,13 @@ their own frontiers and the buffered deltas they still need.
 
 **Lifecycle.** ST change buffers are created automatically when a stream table gains its first downstream consumer (`create_st_change_buffer_table()`), and dropped when the last downstream consumer is removed (`drop_st_change_buffer_table()`). Existing ST-to-ST dependencies have their buffers auto-created on the first scheduler tick. Consumed rows are cleaned up by `cleanup_st_change_buffers_by_frontier()` after each successful downstream refresh.
 
+Capture continues while any non-IMMEDIATE downstream ST is active or any
+output-delta consumer remains registered. If every downstream ST is suspended
+or errored and no output-delta consumer remains, pg_trickle marks those STs
+`needs_reinit` and clears the unused buffer. Resuming them performs a protected
+reinitialization, while an active sibling keeps the shared buffer available
+for replay.
+
 #### Frontier Visibility Holdback (Issue #536)
 
 The CDC frontier (`pgt_stream_tables.frontier`) is advanced based on **LSN ordering** while the change buffer is read under standard **MVCC visibility**. These two dimensions are orthogonal: a change buffer row may have an LSN below the new frontier yet still be invisible (uncommitted) at the moment the scheduler queries the buffer.

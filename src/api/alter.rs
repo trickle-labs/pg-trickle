@@ -4329,6 +4329,8 @@ fn set_stream_table_storage_policy(
 ///
 /// A-2: First-class wrapper that sets the stream table status to SUSPENDED.
 /// Use `pgtrickle.resume_stream_table()` to re-enable refreshes.
+/// If all consumers of an upstream stream-table buffer are suspended, that
+/// buffer is cleared and those consumers are marked for reinitialization.
 ///
 /// Only ACTIVE stream tables can be paused. Already-SUSPENDED or ERROR
 /// stream tables will return an error.
@@ -4412,6 +4414,16 @@ fn pause_stream_table_impl(name: &str) -> Result<(), PgTrickleError> {
         .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
     }
     for dep in &deps {
+        if dep.source_type == "STREAM_TABLE" {
+            let upstream_pgt_id =
+                StreamTableMeta::pgt_id_for_relid(dep.source_relid).ok_or_else(|| {
+                    PgTrickleError::NotFound(format!(
+                        "upstream stream table for relation OID {}",
+                        dep.source_relid.to_u32()
+                    ))
+                })?;
+            cdc::sync_st_change_buffer_capture(upstream_pgt_id)?;
+        }
         if matches!(dep.source_type.as_str(), "TABLE" | "FOREIGN_TABLE") {
             cdc::sync_capture_body_for_source(dep.source_relid)?;
         }
