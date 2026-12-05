@@ -865,11 +865,12 @@ async fn test_shadow_lifecycle_drop_st_survives_and_reaper_cleans_abandoned_and_
         .await
         .unwrap();
         let live_owner_key = owner_lock_key_for(live_build_id);
-        let acquired: bool = sqlx::query_scalar("SELECT pg_catalog.pg_try_advisory_lock($1::bigint)")
-            .bind(live_owner_key)
-            .fetch_one(&mut *owner_conn)
-            .await
-            .unwrap();
+        let acquired: bool =
+            sqlx::query_scalar("SELECT pg_catalog.pg_try_advisory_lock($1::bigint)")
+                .bind(live_owner_key)
+                .fetch_one(&mut *owner_conn)
+                .await
+                .unwrap();
         assert!(acquired, "owner session lock must be acquired");
         sqlx::query(
             "INSERT INTO pgtrickle.pgt_shadow_builds (
@@ -910,19 +911,24 @@ async fn test_shadow_lifecycle_drop_st_survives_and_reaper_cleans_abandoned_and_
             let accepted: bool = db
                 .query_scalar("SELECT pgtrickle.cancel_shadow_refresh('public.st_live_owner')")
                 .await;
-            assert!(accepted, "public cancel API must accept a pre-cutover build");
-            let (state, code, detail): (String, Option<String>, Option<String>) =
-                sqlx::query_as(
-                    "SELECT state, error_code, error_detail
+            assert!(
+                accepted,
+                "public cancel API must accept a pre-cutover build"
+            );
+            let (state, code, detail): (String, Option<String>, Option<String>) = sqlx::query_as(
+                "SELECT state, error_code, error_detail
                        FROM pgtrickle.pgt_shadow_builds WHERE build_id = $1",
-                )
-                .bind(live_build_id)
-                .fetch_one(&db.pool)
-                .await
-                .unwrap();
+            )
+            .bind(live_build_id)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
             assert_eq!(state, "ABORTING");
             assert_eq!(code.as_deref(), Some("SHADOW_CANCELLED"));
-            assert_eq!(detail.as_deref(), Some("Cancelled by cancel_shadow_refresh()"));
+            assert_eq!(
+                detail.as_deref(),
+                Some("Cancelled by cancel_shadow_refresh()")
+            );
         }
 
         // Simulate owner exit by releasing its lock. The real periodic reaper
@@ -957,7 +963,10 @@ async fn test_shadow_lifecycle_drop_st_survives_and_reaper_cleans_abandoned_and_
         .unwrap();
         if cancelled {
             assert_eq!(code.as_deref(), Some("SHADOW_CANCELLED"));
-            assert_eq!(detail.as_deref(), Some("Cancelled by cancel_shadow_refresh()"));
+            assert_eq!(
+                detail.as_deref(),
+                Some("Cancelled by cancel_shadow_refresh()")
+            );
         } else {
             assert_eq!(code.as_deref(), Some("SHADOW_WORKER_CRASHED"));
         }
