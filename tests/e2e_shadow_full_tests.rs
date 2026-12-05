@@ -1380,7 +1380,13 @@ async fn test_shadow_full_failpoints_rollback_cleanly_at_every_phase() {
 
     // fail_shadow_preparing rolls back Txn 0 cleanly before pgt_shadow_builds commits;
     // verify the failpoint job failure and zero leaked state, then test Txn 1..4 failpoints.
+    // A clean scheduled retry between failures resets the bounded per-table retry state.
     {
+        let prev_max_id: i64 = db
+            .query_scalar(&format!(
+                "SELECT COALESCE(max(build_id), 0) FROM pgtrickle.pgt_shadow_builds WHERE pgt_id = {pgt_id}"
+            ))
+            .await;
         set_shadow_chaos(&db, "fp_st", "fail_shadow_preparing").await;
         db.execute(
             "INSERT INTO public.src_fp SELECT COALESCE(max(id), 0) + 1, 1 FROM public.src_fp",
@@ -1402,6 +1408,8 @@ async fn test_shadow_full_failpoints_rollback_cleanly_at_every_phase() {
             let diag = dump_shadow_diagnostics(&db, pgt_id).await;
             panic!("fail_shadow_preparing did not trigger\n{diag}");
         }
+        db.alter_system_set_and_wait("pg_trickle.scheduler_interval_ms", "60000", "60000")
+            .await;
         clear_shadow_chaos(&db).await;
         let zero_partial: i64 = db
             .query_scalar(&format!(
@@ -1411,6 +1419,23 @@ async fn test_shadow_full_failpoints_rollback_cleanly_at_every_phase() {
         assert_eq!(
             zero_partial, 0,
             "fail_shadow_preparing rollback must leave 0 pgt_shadow_builds rows"
+        );
+        let recovered_cond = format!(
+            "SELECT EXISTS (
+                 SELECT 1 FROM pgtrickle.pgt_shadow_builds
+                  WHERE pgt_id = {pgt_id} AND build_id > {prev_max_id} AND state = 'COMPLETED'
+             )"
+        );
+        db.alter_system_set_and_wait("pg_trickle.scheduler_interval_ms", "100", "100")
+            .await;
+        assert!(
+            db.wait_for_condition(
+                "post-preparing recovery",
+                &recovered_cond,
+                SCHEDULER_TIMEOUT,
+                POLL_INTERVAL
+            )
+            .await
         );
     }
 
@@ -1503,6 +1528,24 @@ async fn test_shadow_full_failpoints_rollback_cleanly_at_every_phase() {
             leaked_names.is_empty(),
             "leaked private relations after {fail_phase}: {leaked_names:?}"
         );
+
+        let recovered_cond = format!(
+            "SELECT EXISTS (
+                 SELECT 1 FROM pgtrickle.pgt_shadow_builds
+                  WHERE pgt_id = {pgt_id} AND build_id > {prev_max_id} AND state = 'COMPLETED'
+             )"
+        );
+        db.alter_system_set_and_wait("pg_trickle.scheduler_interval_ms", "100", "100")
+            .await;
+        assert!(
+            db.wait_for_condition(
+                &format!("post-failpoint recovery for {fail_phase}"),
+                &recovered_cond,
+                SCHEDULER_TIMEOUT,
+                POLL_INTERVAL
+            )
+            .await
+        );
     }
     db.alter_system_set_and_wait("pg_trickle.scheduler_interval_ms", "100", "100")
         .await;
@@ -1519,6 +1562,8 @@ async fn test_shadow_full_failpoints_rollback_cleanly_at_every_phase() {
               WHERE pgt_id = {pgt_id} AND build_id > {prev_max} AND state = 'COMPLETED'
          )"
     );
+    db.execute("INSERT INTO public.src_fp SELECT COALESCE(max(id), 0) + 1, 1 FROM public.src_fp")
+        .await;
     assert!(
         db.wait_for_condition(
             "post-failpoint COMPLETED recovery",
