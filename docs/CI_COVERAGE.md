@@ -1313,3 +1313,14 @@ Each `case_allocations` entry records `allocation`, `features`, `harness`, `risk
 - A `#[cfg(feature = "e2e-unsafe-test-hooks")]` case deviates from `asan_only`, or an `#[ignore]` case deviates from `scheduled_only`.
 - Any `"dual"` allocation lacks a non-empty `dual_reason`, or `LIGHT_E2E_TESTS` / `DVM_TESTS` / `pr_full_case_allowlist` / `SERIAL_CASES` drifts from `case_allocations`.
 - Any E2E or DVM test fails, hangs, or is skipped in `light-e2e-tests` (`run_light_e2e_tests.sh`), `e2e-sensitive-gate` (`ci_pr_suite.py`), `integration-tests` (`run_dvm_integration_tests.sh`), or `e2e-nightly`: shard owners / PR authors investigate directly against the failing `(binary, test)` owner listed in `.github/ci-suites.json`.
+
+---
+
+## Field Regression Tier (`.github/workflows/field-regressions.yml`)
+
+Alongside unit/integration tests (fast PR feedback) and deterministic Rust E2E tests (exact concurrency, invariant, and chaos testing), `pg_trickle` maintains a permanent **field regression tier** under [tests/repro/field-regressions/](../tests/repro/field-regressions/README.md).
+
+- **Purpose**: Replays realistic, scale-sensitive, end-to-end production workloads contributed from real deployments (`#1488`, `#1552`, `#1565`, `#1486`) inside standalone containers against arbitrary compatible images (`IMAGE=...`), including historical releases and release candidates.
+- **PR behavior**: Pull requests touching `tests/repro/field-regressions/**` or the workflow run only lightweight static checks (`bash -n`, `shellcheck -x`, `scripts/test_field_regressions.py`) via an unprivileged `pull_request` job; the 25–45 minute container workloads are **not** added to ordinary PRs, and fork PR code is never executed via `pull_request_target`.
+- **Scheduled & manual execution**: [field-regressions.yml](../.github/workflows/field-regressions.yml) builds the candidate extension package once, runs all 6 matrix variants (`1488-on`, `1552-sum`, `1552-max`, `1565-adaptive-off`, `1565-adaptive-on`, `1486-holdback`) nightly at `06:00 UTC` or on `workflow_dispatch` (with optional `cases`, `variants`, and `image_ref` overrides), posts a summary table, and retains per-case diagnostic artifacts (`meta.json`, `postgres.log`, `refresh_history.csv`, `scheduler_jobs.csv`, `pg_stat_statements.csv`, `correctness.txt`) for 30 days.
+- **Release qualification**: [release.yml](../.github/workflows/release.yml) executes the full field regression suite (`field-regressions` in [v0.109.0-qualification.json](../tests/release/v0.109.0-qualification.json)) against the exact `pg_trickle_release_candidate:local` image assembled from the Linux release archive (`qualification-field-regressions`). Any `FAIL` (exit `1`), `INCONCLUSIVE` (exit `2`), or `ERROR` (exit `3`) blocks release publication.

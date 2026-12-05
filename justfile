@@ -473,6 +473,16 @@ test-correctness-gate: build-e2e-image
 test-correctness-gate-fast:
     ./scripts/run_e2e_tests.sh --test e2e_correctness_gate_tests --no-capture
 
+# Run field regression suite (rebuilds E2E Docker image first, ~30 min)
+[group: "test"]
+test-field-regressions variants="all": build-e2e-image
+    ./tests/repro/field-regressions/run_all.sh --variants {{variants}}
+
+# Run field regression suite, skip Docker image rebuild
+[group: "test"]
+test-field-regressions-fast variants="all":
+    ./tests/repro/field-regressions/run_all.sh --variants {{variants}}
+
 # v0.87.2: validate and replay the permanent DVM regression corpus.
 [group: "dvm"]
 dvm-corpus: build-e2e-image

@@ -1068,6 +1068,32 @@
       "e2e_image": "pg_trickle_e2e_pgvector:0.8.7",
       "nextest_retries": 0,
       "workload": "exact-package 384-dimensional 1k/10k/100k source-row subscription matrix plus 100k-row analyzed trigger-free controls at 384/768 dimensions; not a RAG benchmark"
+    },
+    {
+      "id": "field-regressions",
+      "kind": "measurement",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": false,
+      "requires_postgresql": true,
+      "suite_version": "0.109.0",
+      "command": "python3 scripts/run_release_field_regressions.py",
+      "command_argv": [
+        "python3",
+        "scripts/run_release_field_regressions.py"
+      ],
+      "measurement_file": "qualification-logs/raw/field-regressions.json",
+      "e2e_image": "pg_trickle_release_candidate:local",
+      "required_field_cases": [
+        "1488-on",
+        "1552-sum",
+        "1552-max",
+        "1565-adaptive-off",
+        "1565-adaptive-on",
+        "1486-holdback"
+      ],
+      "workload": "exact-package field regression qualification: #1488 fused-chain delta loss, #1552 bounded-source SUM/MAX materialization, #1565 scheduler starvation (adaptive off/on), and #1486 unrelated-session frontier holdback"
     }
   ],
   "artifacts": [
