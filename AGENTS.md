@@ -117,24 +117,73 @@ Use the relevant recipe from the [justfile](justfile):
 ## Adaptive engineering
 
 Apply the installed [AASE skills](https://github.com/grove/adaptive-agentic-software-engineering/tree/29cd50e89b9ad9918715dbdf8546b413996c2292/skills)
-to maximize independently verified engineering outcomes within the project's
-existing policies and authorized scope.
+within this project's existing policies and authorized scope.
 
-- Use `aase-deliver` to own and execute complete authorized objectives.
-- Use `aase-reassess` when evidence challenges the current implementation strategy.
-- Use `aase-review` for independent verification and review.
-- Use `aase-resume` to recover and continue interrupted work.
-- Use `aase-assess` to identify constraints on reliable and efficient delivery.
+- `aase-deliver`: own and execute the authorized outcome.
+- `aase-reassess`: investigate a material challenge to the implementation strategy.
+- `aase-review`: independently challenge correctness and evidence.
+- `aase-resume`: recover and continue interrupted work.
+- `aase-assess`: identify constraints on reliable, efficient delivery.
 
-Continue authorized work across intermediate completions without routine human
-steering. Adapt implementation strategies while preserving product contracts,
-correctness, durability and verification requirements.
+### Own the authorized capability
 
-Reuse existing specifications, issues, PRs, tests and tooling. Introduce
-additional complexity only when justified by evidence.
+For substantial work, prefer one complete capability or milestone as the unit
+of delegation. The primary agent owns its trajectory, coordination, verification
+and delivery. Ordinary known fixes remain focused tasks. Establish the outcome,
+acceptance, scope, budget and delegated endpoint in the existing owning issue or
+plan. Use one logical capability-level Goal where the client supports it;
+otherwise retain the objective in the existing work record.
 
-Existing project policies and authority boundaries take precedence. Skill use
-does not authorize commits, merges or releases.
+Explicit user authorization may cover the commits and PRs needed for the whole
+objective, consistent with the workflow and contributor policy. Merge only when
+separately and explicitly delegated (including as part of the initial objective),
+after independent review and all applicable checks cover the actual candidate
+and current integration base. Reconcile and revalidate affected evidence when
+either changes. Do not write directly to main or self-approve. Product guarantees,
+new scope, verification-policy changes, privileged actions and release decisions
+remain with their authorized owners. Installing skills or launching a Goal grants
+no additional permissions.
+
+Continue after each issue, PR or runnable increment while defensible authorized
+work remains. Reconcile actual main, open PRs, outstanding acceptance and active
+ownership; select the next ready action. Delegate only independently ready work
+that benefits the critical path, in isolated branches or worktrees with one owner
+per coupled change. Use existing issue/PR records for material decisions, actual
+evidence, assignments, blockers and the next action. On resumption, verify active
+work before claiming overlapping scope. If review or CI is pending, advance
+unaffected work; otherwise record the dependency and resumption condition.
+Stop on completion, interruption, budget exhaustion or a genuine blocker.
+Do not assume automatic background execution or resumption.
+
+### Reassess and verify independently
+
+Adapt the plan, not the product contract. Reassess when repeated special cases,
+duplicated refresh/CDC mechanisms, failed composition, resource regressions or
+stalled delivery challenge the approach, even if local tests pass. Fix known
+defects directly. For unresolved structural questions, obtain independent
+findings before choosing a strategy; compare retaining, consolidating and a
+narrow alternative using the existing `aase-reassess` procedure. Reuse proven
+mechanisms and keep investigations bounded.
+
+Where supported, use the Codex specialists
+[pg_trickle_architect](.codex/agents/pg_trickle_architect.toml) for structural
+investigation and [pg_trickle_verifier](.codex/agents/pg_trickle_verifier.toml)
+for separate-context correctness and evidence review. Scale independent review
+to contract impact, especially DVM semantics, CDC, concurrency, recovery, SQL
+security, upgrades, and changes to verification or operating policy. An ordinary
+fix does not require two specialists. The owner directs each reviewer to the
+current project instructions, relevant contracts, exact revision, scope and
+budget. Use actual independent findings, not a self-review or simulated delegate.
+Specialists do not edit shared work, integrate or recursively delegate. Check
+effective client permissions and discovery; role text is not a sandbox. Use an
+available independent reviewer if native delegation is unavailable. Missing
+required assurance blocks affected integration, not unrelated ready work.
+
+Optimize independently verified outcomes per total engineering effort, not agent
+activity or PR count. Reuse existing plans, issues, PRs, tests and tooling; record
+material rework, costs and human interventions when observable. Preserve
+correctness, durability, availability, required checks and honest evidence.
+Do not add standing roles, trackers or reports without a demonstrated need.
 
 ## Agent skills
 
