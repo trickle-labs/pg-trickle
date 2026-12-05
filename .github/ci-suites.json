@@ -7726,6 +7726,18 @@
       "observed_light_s": 1.334,
       "observed_full_s": 5.336
     },
+    "e2e_dag_operations_tests::test_suspended_consumers_stop_upstream_buffer_capture_and_reinitialize": {
+      "allocation": "dual",
+      "features": "light-e2e (packaged ext) + pg18 (full container)",
+      "harness": "stock PG 18.6 packaged extension + custom E2E container",
+      "risk_surface": "CDC buffer lifecycle / regression witness",
+      "assertion": "Both runtimes retain deltas for active siblings, clear unneeded history, and reinitialize suspended consumers on resume",
+      "isolation": "parallel",
+      "dual_reason": "Exercises suspended-consumer CDC buffer lifecycle in both light-e2e and full-e2e.",
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_dag_topology_tests::test_deep_linear_5_layers": {
       "allocation": "dual",
       "features": "light-e2e (packaged ext) + pg18 (full container)",
