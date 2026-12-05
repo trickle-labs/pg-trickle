@@ -580,7 +580,9 @@ pub(crate) fn get_active_shadow_build_for_st(
 }
 
 /// CAS state transition enforcing `from.can_transition_to(to)` in Rust and
-/// `(build_id, generation, state)` in SQL.
+/// `(build_id, generation, state)` in SQL. Once ABORTING has a reason, keep
+/// it through terminal cleanup, even when a caller observed stale state.
+/// A committed cancellation finishes as ABORTED rather than FAILED.
 pub(crate) fn transition_shadow_build_state(
     build_id: i64,
     generation: i64,
@@ -602,9 +604,15 @@ pub(crate) fn transition_shadow_build_state(
         let updated = client
             .update(
                 "UPDATE pgtrickle.pgt_shadow_builds
-                    SET state = $4,
-                        error_code = COALESCE($5, error_code),
-                        error_detail = COALESCE($6, error_detail),
+                    SET state = CASE
+                            WHEN state = 'ABORTING' AND error_code = 'SHADOW_CANCELLED'
+                            THEN 'ABORTED' ELSE $4 END,
+                        error_code = CASE
+                            WHEN state = 'ABORTING' AND error_code IS NOT NULL
+                            THEN error_code ELSE COALESCE($5, error_code) END,
+                        error_detail = CASE
+                            WHEN state = 'ABORTING' AND error_code IS NOT NULL
+                            THEN error_detail ELSE COALESCE($6, error_detail) END,
                         pin_frontier = CASE WHEN $7 THEN NULL ELSE pin_frontier END,
                         completed_at = CASE WHEN $8 THEN now() ELSE completed_at END,
                         updated_at = now()
