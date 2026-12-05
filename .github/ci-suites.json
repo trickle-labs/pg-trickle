@@ -23000,6 +23000,18 @@
       "observed_light_s": null,
       "observed_full_s": 4.359
     },
+    "e2e_scheduler_tests::test_scheduler_idle_polling_clients_do_not_trigger_load_shedding": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "scheduler load shedding / client backend activity",
+      "assertion": "Idle polling clients do not trigger scheduler deferrals",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": 12.756
+    },
     "e2e_scheduler_tests::test_scheduler_fused_chain_preserves_backlog_and_frontier": {
       "allocation": "full_only",
       "features": "pg18",
@@ -23095,6 +23107,18 @@
       "cfg_note": null,
       "observed_light_s": null,
       "observed_full_s": 11.722
+    },
+    "e2e_scheduler_tests::test_scheduler_prunes_expired_jobs_during_runtime": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "runtime scheduler job retention / background worker",
+      "assertion": "Runtime scheduler loop prunes expired terminal jobs",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": 6.132
     },
     "e2e_scheduler_tests::test_scheduler_records_and_cleans_up_effective_full_fallback": {
       "allocation": "full_only",
