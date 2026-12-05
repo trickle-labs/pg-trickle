@@ -693,6 +693,12 @@ jobs:
         with:
           ref: ${{ needs.release-qualification-contract.outputs.candidate_commit }}
 
+      - name: Prepare runner disk space
+        run: bash scripts/ci_prepare_disk.sh
+
+      - name: Setup pgrx environment
+        uses: ./.github/actions/setup-pgrx
+
       - name: Cache Bookworm builder target artifacts
         uses: actions/cache@v6
         with:
@@ -743,6 +749,138 @@ jobs:
           name: light-e2e-package
           path: target/release/pg_trickle-pg18
           retention-days: 1
+          if-no-files-found: error
+
+  phase0-sensitive-qualification:
+    name: Sensitive Phase 0 two-BGW qualification
+    needs: [light-e2e-package, release-qualification-contract]
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft && needs.release-qualification-contract.outputs.runtime == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      PGT_RELEASE_CANDIDATE_COMMIT: ${{ needs.release-qualification-contract.outputs.candidate_commit }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.release-qualification-contract.outputs.candidate_commit }}
+
+      - name: Prepare runner disk space
+        run: bash scripts/ci_prepare_disk.sh
+
+      - name: Setup pgrx environment
+        uses: ./.github/actions/setup-pgrx
+
+      - name: Cache Bookworm builder target artifacts
+        uses: actions/cache@v6
+        with:
+          path: target/builder-release
+          key: v1-builder-release-pg18-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            v1-builder-release-pg18-
+
+      - name: Pull builder image from GHCR
+        run: |
+          if docker pull ghcr.io/trickle-labs/pg-trickle/builder:pg18 2>/dev/null; then
+            docker tag ghcr.io/trickle-labs/pg-trickle/builder:pg18 pg_trickle_builder:pg18
+            echo "Builder image pulled from GHCR"
+          else
+            echo "::warning::Builder image not in GHCR; will build locally."
+          fi
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Initialize immutable Phase 0 test reports
+        id: init-reports
+        run: |
+          report_dir="${{ runner.temp }}/ci-test-reports/phase0-two-bgw"
+          echo "PGT_TEST_REPORT_DIR=$report_dir" >> "$GITHUB_ENV"
+          python3 scripts/ci_test_reports.py init \
+            --dir "$report_dir" \
+            --nextest-junit target/nextest/ci/junit.xml \
+            --clean
+
+      - name: Package Phase 0 extension and verify candidate provenance
+        env:
+          PGT_BUILDER_TARGET_DIR: /build/target/builder-release
+          PGT_EXTENSION_OUT_DIR: ${{ github.workspace }}/target/phase0-package
+          PGT_PACKAGE_FEATURES: pg18,phase0-test-hooks
+        run: |
+          rm -rf target/phase0-package target/light-e2e/pg_trickle-pg18 target/builder-release/release/pg_trickle-pg18
+          bash ./scripts/run_light_e2e_tests.sh --package-in-builder --package-only
+          python3 scripts/candidate_provenance.py verify \
+            --package-dir target/phase0-package \
+            --expected-commit "$PGT_RELEASE_CANDIDATE_COMMIT" \
+            --expected-platform linux/amd64 \
+            --expected-pg-major 18 \
+            --max-glibc 2.36 \
+            --expected-profile release \
+            --expected-instrumentation none \
+            --require-feature pg18 \
+            --require-feature phase0-test-hooks \
+            --forbid-feature e2e-unsafe-test-hooks
+
+      - name: Assemble E2E Docker image from verified Phase 0 package
+        env:
+          BUILDX_CACHE_SCOPE: pgtrickle-e2e
+        run: |
+          ./tests/build_e2e_image.sh \
+            --from-package target/phase0-package \
+            --expected-commit "$PGT_RELEASE_CANDIDATE_COMMIT"
+
+      - name: Run all Phase 0 two-BGW witnesses
+        id: run-phase0
+        run: |
+          python3 scripts/ci_test_reports.py exec-nextest \
+            --dir "$PGT_TEST_REPORT_DIR" \
+            --label phase0-two-bgw \
+            --target e2e_shadow_primitives_tests \
+            --expected-case e2e_shadow_primitives_tests::test_q1_bgw_helper_termination_rolls_back_uncommitted_pin \
+            --expected-case e2e_shadow_primitives_tests::test_q1_bgw_builder_registration_failure_releases_helper \
+            --expected-case e2e_shadow_primitives_tests::test_q1_bgw_builder_termination_rolls_back_helper_pin \
+            --expected-case e2e_shadow_primitives_tests::test_q1_dynamic_worker_spawn_fails_cleanly_when_postgres_slots_are_exhausted \
+            --expected-case e2e_shadow_primitives_tests::test_q1_phase0_bgw_pair_bypasses_saturated_extension_worker_quota \
+            --expected-case e2e_shadow_primitives_tests::test_q1_two_bgw_handoff_imports_post_discovery_read_committed_snapshot \
+            -- cargo nextest run --profile ci \
+              --features pg18,phase0-test-hooks \
+              --test e2e_shadow_primitives_tests \
+              --test-threads 1 \
+              --retries 0 \
+              -E 'test(/^test_q1_/)'
+
+      - name: Aggregate and verify Phase 0 test reports
+        if: always() && steps.init-reports.outcome == 'success'
+        run: |
+          args=(
+            --dir "$PGT_TEST_REPORT_DIR"
+            --output "$PGT_TEST_REPORT_DIR/aggregated.junit.xml"
+            --summary-json "$PGT_TEST_REPORT_DIR/summary.json"
+            --expected-commit "$GITHUB_SHA"
+            --expected-run-id "$GITHUB_RUN_ID"
+            --expected-run-attempt "$GITHUB_RUN_ATTEMPT"
+            --expected-invocations 1
+            --expected-tests 6
+            --require-label phase0-two-bgw
+            --require-target e2e_shadow_primitives_tests
+          )
+          for case in \
+            e2e_shadow_primitives_tests::test_q1_bgw_helper_termination_rolls_back_uncommitted_pin \
+            e2e_shadow_primitives_tests::test_q1_bgw_builder_registration_failure_releases_helper \
+            e2e_shadow_primitives_tests::test_q1_bgw_builder_termination_rolls_back_helper_pin \
+            e2e_shadow_primitives_tests::test_q1_dynamic_worker_spawn_fails_cleanly_when_postgres_slots_are_exhausted \
+            e2e_shadow_primitives_tests::test_q1_phase0_bgw_pair_bypasses_saturated_extension_worker_quota \
+            e2e_shadow_primitives_tests::test_q1_two_bgw_handoff_imports_post_discovery_read_committed_snapshot; do
+            args+=(--require-case "$case" --require-passed-case "$case")
+          done
+          python3 scripts/ci_test_reports.py aggregate "${args[@]}"
+
+      - name: Upload Phase 0 test report summary
+        if: always() && steps.init-reports.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: phase0-two-bgw-report
+          path: ${{ runner.temp }}/ci-test-reports/phase0-two-bgw
+          retention-days: 14
           if-no-files-found: error
 
   release-evidence-runtime:
@@ -2539,20 +2677,6 @@ jobs:
         id: run-suite
         run: python3 scripts/ci_pr_suite.py --shard ${{ matrix.shard }}
 
-      - name: Run Phase 0 two-BGW qualification
-        if: matrix.shard == 2 && steps.run-suite.outcome == 'success'
-        env:
-          BUILDX_CACHE_SCOPE: pgtrickle-e2e-phase0
-          PGS_E2E_FEATURES: phase0-test-hooks
-        run: |
-          ./tests/build_e2e_image.sh
-          cargo nextest run --profile ci \
-            --features pg18,phase0-test-hooks \
-            --test e2e_shadow_primitives_tests \
-            --test-threads 1 \
-            --retries 0 \
-            -E 'test(/^test_q1_/)'
-
       - name: Repeat failure-recovery schedules
         id: run-repetition
         if: >
@@ -2608,14 +2732,14 @@ jobs:
           annotate_only: true
           commit: ${{ github.event.pull_request.head.sha }}
 
-      - name: Upload sensitive E2E test report summary
+      - name: Upload sensitive E2E immutable test reports
         if: always() && steps.init-reports.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
-          name: sensitive-e2e-report-summary-${{ matrix.shard }}
-          path: ${{ runner.temp }}/ci-test-reports/sensitive-shard-${{ matrix.shard }}/summary.json
+          name: sensitive-e2e-report-${{ matrix.shard }}
+          path: ${{ runner.temp }}/ci-test-reports/sensitive-shard-${{ matrix.shard }}
           retention-days: 14
-          if-no-files-found: ignore
+          if-no-files-found: error
 
   pr-correctness:
     name: PR correctness
@@ -2630,6 +2754,7 @@ jobs:
       - release-evidence-runtime
       - lsn-candidate-runtime
       - e2e-sensitive-gate
+      - phase0-sensitive-qualification
       - unsafe-boundary-asan
       - production-recovery-qualification
       - shipping-image-upgrade

@@ -33,6 +33,7 @@ def check(needs: dict, *, draft: bool) -> list[str]:
             "release-evidence-runtime",
             "lsn-candidate-runtime",
             "e2e-sensitive-gate",
+            "phase0-sensitive-qualification",
         })
         for name in (
             "unsafe_boundary_changed",
