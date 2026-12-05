@@ -244,6 +244,7 @@ class AllocationTests(unittest.TestCase):
         self.assertIn("--require-feature phase0-test-hooks", phase0)
         package_script = (ci_pr_suite.ROOT / "scripts/run_light_e2e_tests.sh").read_text()
         self.assertIn('PACKAGE_FEATURES="${PGT_PACKAGE_FEATURES:-pg18}"', package_script)
+        self.assertIn('chown "${HOST_UID}:${HOST_GID}" /build/tests/generated/schema.rs', package_script)
         self.assertIn('cargo pgrx package --features "${PGT_PACKAGE_FEATURES:-pg18}"', package_script)
         self.assertIn('--features "${PACKAGE_FEATURES}"', package_script)
         self.assertIn("--features pg18,phase0-test-hooks", phase0)

@@ -268,6 +268,9 @@ package_extension_in_builder() {
                 exit 1
             done
             [[ "$package_ok" == true ]]
+            if [[ -f /build/tests/generated/schema.rs ]]; then
+                chown "${HOST_UID}:${HOST_GID}" /build/tests/generated/schema.rs
+            fi
             pg_version_line="$(/usr/bin/pg_config --version)"
             printf "%s\n" "$pg_version_line" > "${CARGO_TARGET_DIR}/release/pg_trickle-pg18/.pg_config_version"
             rm -rf /build/target/light-e2e/pg_trickle-pg18
