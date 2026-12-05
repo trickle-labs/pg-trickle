@@ -33,6 +33,50 @@ async fn test_drop_removes_storage_table() {
 }
 
 #[tokio::test]
+async fn test_drop_removes_dml_guard_function_so_schema_can_be_dropped() {
+    let db = E2eDb::new().await.with_extension().await;
+
+    db.execute("CREATE SCHEMA dr_guard").await;
+    db.execute("CREATE TABLE dr_guard.src (id INT PRIMARY KEY)")
+        .await;
+    db.create_st("dr_guard.st", "SELECT id FROM dr_guard.src", "1m", "FULL")
+        .await;
+    db.execute(
+        "CREATE FUNCTION dr_guard._pgt_guard_legacy() RETURNS trigger \
+         LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$",
+    )
+    .await;
+
+    let guards_before: i64 = db
+        .query_scalar(
+            "SELECT count(*) FROM pg_catalog.pg_proc p \
+             JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+             WHERE n.nspname = 'dr_guard' \
+               AND pg_catalog.starts_with(p.proname::text, '_pgt_guard_')",
+        )
+        .await;
+    assert_eq!(guards_before, 2);
+
+    db.drop_st("dr_guard.st").await;
+
+    let guards_after: i64 = db
+        .query_scalar(
+            "SELECT count(*) FROM pg_catalog.pg_proc p \
+             JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+             WHERE n.nspname = 'dr_guard' \
+               AND pg_catalog.starts_with(p.proname::text, '_pgt_guard_')",
+        )
+        .await;
+    assert_eq!(
+        guards_after, 0,
+        "drop_stream_table should remove its guard function"
+    );
+
+    db.execute("DROP TABLE dr_guard.src").await;
+    db.execute("DROP SCHEMA dr_guard").await;
+}
+
+#[tokio::test]
 async fn test_drop_removes_catalog_entry() {
     let db = E2eDb::new().await.with_extension().await;
 

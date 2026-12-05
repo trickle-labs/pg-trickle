@@ -699,6 +699,8 @@ fn resume_or_rollback_shadow_build(pgt_id: i64, schema: &str) -> Result<(), PgTr
     .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
     .unwrap_or(false);
     if exists {
+        let shadow_relid = get_table_oid(schema, &shadow_name)?;
+        let guard_functions = dml_guard_function_identities(shadow_relid)?;
         let shadow = format!(
             "{}.{}",
             quote_identifier(schema),
@@ -707,6 +709,7 @@ fn resume_or_rollback_shadow_build(pgt_id: i64, schema: &str) -> Result<(), PgTr
         // nosemgrep: rust.spi.run.dynamic-format — shadow is a validated private identifier.
         Spi::run(&format!("DROP TABLE {shadow} CASCADE"))
             .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        cleanup_dml_guard_functions(schema, &guard_functions)?;
     }
     Spi::run_with_args(
         "UPDATE pgtrickle.pgt_stream_tables
@@ -804,6 +807,7 @@ fn atomic_swap_shadow_table(
             "shadow swap identity changed for {schema}.{table_name}"
         )));
     }
+    let old_guard_functions = dml_guard_function_identities(old_relid)?;
     let mut downstream_ids = StDependency::get_downstream_pgt_ids(old_relid)?;
     downstream_ids.sort_unstable();
     for downstream_id in &downstream_ids {
@@ -901,6 +905,7 @@ fn atomic_swap_shadow_table(
     // nosemgrep: rust.spi.run.dynamic-format — backup is a quote_identifier-escaped private relation.
     Spi::run(&format!("DROP TABLE {backup} RESTRICT"))
         .map_err(|e| PgTrickleError::SpiError(format!("failed to remove old stream table: {e}")))?;
+    cleanup_dml_guard_functions(schema, &old_guard_functions)?;
 
     let shadow_index = quote_identifier(&format!("{shadow_name}_row_id_idx"));
     let stream_index = quote_identifier(&format!("{table_name}_row_id_idx"));
@@ -1765,6 +1770,7 @@ fn alter_stream_table_partition_key(
 
     // Detach pgt_relid so the sql_drop event trigger does not delete the
     // catalog row when we drop the old table.
+    let old_guard_functions = dml_guard_function_identities(st.pgt_relid)?;
     Spi::run_with_args(
         "UPDATE pgtrickle.pgt_stream_tables \
          SET pgt_relid = 0 WHERE pgt_id = $1",
@@ -1780,6 +1786,7 @@ fn alter_stream_table_partition_key(
     );
     Spi::run(&drop_sql)
         .map_err(|e| PgTrickleError::SpiError(format!("Failed to drop storage table: {e}")))?;
+    cleanup_dml_guard_functions(schema, &old_guard_functions)?;
 
     // Recompute auxiliary column needs from the defining query.
     let needs_pgt_count = crate::dvm::query_needs_pgt_count(&st.defining_query);
@@ -3648,6 +3655,7 @@ pub(crate) fn execute_drop_stream_table(qualified_name: &str) -> Result<(), PgTr
     crate::setop_state::drop_for_stream(st.pgt_id)?;
 
     // Drop the storage table
+    let guard_functions = dml_guard_function_identities(st.pgt_relid)?;
     let drop_sql = format!(
         "DROP TABLE IF EXISTS {}.{} CASCADE",
         quote_identifier(&schema),
@@ -3655,6 +3663,7 @@ pub(crate) fn execute_drop_stream_table(qualified_name: &str) -> Result<(), PgTr
     );
     Spi::run(&drop_sql)
         .map_err(|e| PgTrickleError::SpiError(format!("Failed to drop storage table: {}", e)))?;
+    cleanup_dml_guard_functions(&schema, &guard_functions)?;
 
     // Delete catalog entries (cascade handles pgt_dependencies)
     StreamTableMeta::delete(st.pgt_id)?;
