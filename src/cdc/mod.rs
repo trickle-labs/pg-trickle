@@ -1493,16 +1493,19 @@ pub fn count_downstream_st_consumers(pgt_id: i64) -> Result<i64, PgTrickleError>
 ///
 /// When every downstream ST is suspended or errored, those consumers need a
 /// protected reinitialization on resume, so their stale buffered deltas can be
-/// discarded. Output-delta consumers still require capture until dropped.
+/// discarded. A pending retention detach is temporary and still needs history;
+/// output-delta consumers require capture until dropped.
 pub fn sync_st_change_buffer_capture(pgt_id: i64) -> Result<bool, PgTrickleError> {
-    let has_active_consumer = Spi::get_one_with_args::<bool>(
+    let has_buffer_consumer = Spi::get_one_with_args::<bool>(
         "SELECT EXISTS (\
              SELECT 1 FROM pgtrickle.pgt_dependencies d \
              JOIN pgtrickle.pgt_stream_tables upstream ON upstream.pgt_relid = d.source_relid \
              JOIN pgtrickle.pgt_stream_tables downstream ON downstream.pgt_id = d.pgt_id \
              WHERE upstream.pgt_id = $1 AND d.source_type = 'STREAM_TABLE' \
                AND downstream.refresh_mode <> 'IMMEDIATE' \
-               AND downstream.status IN ('ACTIVE', 'INITIALIZING')\
+               AND (downstream.status IN ('ACTIVE', 'INITIALIZING') \
+                    OR (downstream.status = 'SUSPENDED' \
+                        AND downstream.refresh_reason LIKE 'RETENTION_DETACH:%'))\
          ) OR EXISTS (\
              SELECT 1 FROM pgtrickle.pgt_output_delta_consumers \
              WHERE pgt_id = $1 AND state <> 'DROPPED'\
@@ -1512,7 +1515,7 @@ pub fn sync_st_change_buffer_capture(pgt_id: i64) -> Result<bool, PgTrickleError
     .map_err(|e| PgTrickleError::SpiError(format!("downstream consumer discovery: {e}")))?
     .unwrap_or(false);
 
-    if has_active_consumer {
+    if has_buffer_consumer {
         return Ok(true);
     }
 
