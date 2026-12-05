@@ -2572,6 +2572,7 @@ async fn test_compaction_single_consumer_stream_preserves_latest_payload() {
 #[tokio::test]
 async fn test_compaction_keyless_source_and_stream_preserve_duplicates() {
     let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE compact_src (val INT)").await;
     db.execute("INSERT INTO compact_src SELECT generate_series(1, 100)")
         .await;
