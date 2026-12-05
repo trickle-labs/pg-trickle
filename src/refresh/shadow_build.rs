@@ -960,7 +960,7 @@ pub(crate) fn abort_shadow_build_cleanly(
                     preserve_existing_reason = true;
                 }
             } else {
-                let _ = transition_shadow_build_state(
+                let transitioned = transition_shadow_build_state(
                     ctx.build_id,
                     ctx.generation,
                     state,
@@ -968,6 +968,19 @@ pub(crate) fn abort_shadow_build_cleanly(
                     Some(error_code),
                     Some(error_detail),
                 )?;
+                // A cancel request may win the CAS after this worker's first read.
+                if !transitioned
+                    && let Some(code) = Spi::get_one_with_args::<String>(
+                        "SELECT error_code
+                           FROM pgtrickle.pgt_shadow_builds
+                          WHERE build_id = $1 AND generation = $2 AND state = 'ABORTING'",
+                        &[ctx.build_id.into(), ctx.generation.into()],
+                    )
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                {
+                    effective_code = code;
+                    preserve_existing_reason = true;
+                }
             }
         }
 
