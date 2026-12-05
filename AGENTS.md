@@ -114,6 +114,28 @@ Use the relevant recipe from the [justfile](justfile):
 - For design plans, read [plans/PLAN.md](plans/PLAN.md).
 - For dbt work, follow [dbt-pgtrickle/AGENTS.md](dbt-pgtrickle/AGENTS.md).
 
+## Adaptive engineering
+
+Apply the installed [AASE skills](https://github.com/grove/adaptive-agentic-software-engineering/tree/29cd50e89b9ad9918715dbdf8546b413996c2292/skills)
+to maximize independently verified engineering outcomes within the project's
+existing policies and authorized scope.
+
+- Use `aase-deliver` to own and execute complete authorized objectives.
+- Use `aase-reassess` when evidence challenges the current implementation strategy.
+- Use `aase-review` for independent verification and review.
+- Use `aase-resume` to recover and continue interrupted work.
+- Use `aase-assess` to identify constraints on reliable and efficient delivery.
+
+Continue authorized work across intermediate completions without routine human
+steering. Adapt implementation strategies while preserving product contracts,
+correctness, durability and verification requirements.
+
+Reuse existing specifications, issues, PRs, tests and tooling. Introduce
+additional complexity only when justified by evidence.
+
+Existing project policies and authority boundaries take precedence. Skill use
+does not authorize commits, merges or releases.
+
 ## Agent skills
 
 ### Issue tracker
