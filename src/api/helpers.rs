@@ -270,6 +270,26 @@ pub(crate) fn cleanup_dml_guard_functions(
     identities: &[String],
 ) -> Result<(), PgTrickleError> {
     for identity in identities {
+        let unused = Spi::get_one_with_args::<bool>(
+            "SELECT pg_catalog.to_regprocedure($1) IS NULL OR (
+                     NOT EXISTS (
+                         SELECT 1 FROM pg_catalog.pg_trigger t
+                          WHERE t.tgfoid = pg_catalog.to_regprocedure($1)::oid
+                     )
+                 AND NOT EXISTS (
+                         SELECT 1 FROM pg_catalog.pg_depend d
+                          WHERE d.refclassid = 'pg_catalog.pg_proc'::pg_catalog.regclass
+                            AND d.refobjid = pg_catalog.to_regprocedure($1)::oid
+                            AND d.deptype <> 'i'
+                     )
+                 )",
+            &[identity.as_str().into()],
+        )
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+        .unwrap_or(false);
+        if !unused {
+            continue;
+        }
         // nosemgrep: rust.spi.run.dynamic-format — identity was built from catalog names quoted by quote_identifier.
         Spi::run(&format!("DROP FUNCTION IF EXISTS {identity}")).map_err(|e| {
             PgTrickleError::SpiError(format!("Failed to drop DML guard function {identity}: {e}"))
