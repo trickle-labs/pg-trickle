@@ -1324,3 +1324,47 @@ Alongside unit/integration tests (fast PR feedback) and deterministic Rust E2E t
 - **PR behavior**: Pull requests touching `tests/repro/field-regressions/**` or the workflow run only lightweight static checks (`bash -n`, `shellcheck -x`, `scripts/test_field_regressions.py`) via an unprivileged `pull_request` job; the 25–45 minute container workloads are **not** added to ordinary PRs, and fork PR code is never executed via `pull_request_target`.
 - **Scheduled & manual execution**: [field-regressions.yml](../.github/workflows/field-regressions.yml) builds the candidate extension package once, runs all 6 matrix variants (`1488-on`, `1552-sum`, `1552-max`, `1565-adaptive-off`, `1565-adaptive-on`, `1486-holdback`) nightly at `06:00 UTC` or on `workflow_dispatch` (with optional `cases`, `variants`, and `image_ref` overrides), posts a summary table, and retains per-case diagnostic artifacts (`meta.json`, `postgres.log`, `refresh_history.csv`, `scheduler_jobs.csv`, `pg_stat_statements.csv`, `correctness.txt`) for 30 days.
 - **Release qualification**: [release.yml](../.github/workflows/release.yml) executes the full field regression suite (`field-regressions` in [v0.109.0-qualification.json](../tests/release/v0.109.0-qualification.json)) against the exact `pg_trickle_release_candidate:local` image assembled from the Linux release archive (`qualification-field-regressions`). Any `FAIL` (exit `1`), `INCONCLUSIVE` (exit `2`), or `ERROR` (exit `3`) blocks release publication.
+
+## Issue #1588: Sensitive E2E critical path and S1 image review
+
+### Dec 5 CI baseline
+
+The five successful, first-attempt PR runs below are the frozen pre-change sample. `scripts/ci_run_metrics.py` reports a median CI wall time of **50.7 min**, nearest-rank p90 **67.9 min**, and median **136.3 runner-minutes** for this purposive five-run sample. These runs are from five different PR heads, so this is descriptive baseline data rather than a source-matched experiment. The broader Dec 5 cohort in the issue was seven successful first attempts (49.3 min median, 64.2 min interpolated p90).
+
+| CI run | Sensitive shard 1 | Sensitive shard 2 | Phase 0 within shard 2 | CI elapsed | Sensitive shard 2 runner wait |
+|---|---:|---:|---:|---:|---:|
+| [47516544757](https://github.com/trickle-labs/pg-trickle/actions/runs/47516544757) | 30:56 | 37:05 | 7:49 | 45:20 | 0:03 |
+| [47548137723](https://github.com/trickle-labs/pg-trickle/actions/runs/47548137723) | 31:11 | 43:15 | 11:25 | 67:56 | 5:05 |
+| [47555120132](https://github.com/trickle-labs/pg-trickle/actions/runs/47555120132) | 30:39 | 42:51 | 11:11 | 50:42 | 0:03 |
+| [47559910452](https://github.com/trickle-labs/pg-trickle/actions/runs/47559910452) | 27:57 | 40:34 | 8:49 | 49:18 | 0:02 |
+| [47561202675](https://github.com/trickle-labs/pg-trickle/actions/runs/47561202675) | 31:02 | 42:04 | 9:37 | 61:43 | 9:07 |
+| **Median** | **30:56** | **42:04** | **9:37** | **50:42** | **0:03** |
+
+The measured Phase 0 command ran the same six cases serially with `--test-threads 1` and `--retries 0`. Per-test timings from the five run logs show the time is in required fixture startup and those assertions, not long fixed sleeps:
+
+| Required Phase 0 case | Median case time |
+|---|---:|
+| `test_q1_bgw_builder_registration_failure_releases_helper` | 21.501 s |
+| `test_q1_bgw_builder_termination_rolls_back_helper_pin` | 1.997 s |
+| `test_q1_bgw_helper_termination_rolls_back_uncommitted_pin` | 1.912 s |
+| `test_q1_dynamic_worker_spawn_fails_cleanly_when_postgres_slots_are_exhausted` | 4.861 s |
+| `test_q1_phase0_bgw_pair_bypasses_saturated_extension_worker_quota` | 5.090 s |
+| `test_q1_two_bgw_handoff_imports_post_discovery_read_committed_snapshot` | 1.826 s |
+
+All six use separate restartable PostgreSQL 18.7 instances. The builder-registration case changes `max_worker_processes`, restarts the server and waits for its scheduler (bounded at 30 seconds); the physical-slot case also restarts after setting cluster-wide limits. Their startup/restart work is part of each case time and remains required. The quota case uses a 30-second `pg_sleep` worker as a live saturation witness, then checks that the reserved Phase 0 pair completes without waiting for that worker. The handoff and termination cases poll the exact shared-memory phase with a 10 ms interval under existing bounded waits. No timeout, retry, worker limit, expected phase, or negative control was changed.
+
+Across these runs, the full Phase 0 command took a median 37.359 seconds inside an 8–11 minute job step. Every job reported `Builder image not found: pg_trickle_builder:pg18`; the local builder toolchain compilation ranged from 1:44 to 2:43 (median 2:00), followed by a feature-enabled extension build of 3:09–5:00 (median 3:56). This makes the serial step a poor fit for an otherwise long shard. Rebalancing it onto shard 1 would raise that lane from a 30:56 median to roughly 40:33 while leaving shard 2 near 31:45; it projects only about 1:31 off the slower of the two lanes. A separate Phase 0 lane has more opportunity to hide the ~9:37 serial cost, but adds a runner and feature-package work. Its hosted queue and total runner-minute trade-off are recorded below.
+
+The six case timings above are for `e2e_shadow_primitives_tests`; they include the dedicated-instance startup/restart work. The sample contains successful first attempts only. A separate failure remains visible in [run 47561348796](https://github.com/trickle-labs/pg-trickle/actions/runs/47561348796) and is not counted as passing timing evidence.
+
+The separate lane builds `pg18,phase0-test-hooks` from the exact release candidate commit and verifies its own package provenance before assembling the Phase 0 image. The ordinary light/full candidate package remains unchanged, so test-only hooks do not enter those packages. The six witnesses remain dedicated, serial and zero-retry. Full immutable invocation metadata and JUnit are retained for Phase 0 and both sensitive shards; this exposes each case duration and preserves failures for later rebalancing.
+
+### S1 decision
+
+The inspected [S1 workflow](../.github/workflows/s1-qualification.yml) pins its ARM64 SDK to PostgreSQL 18.4 and Rust 1.98.0, and its exact control/candidate image builds preserve MDM and React source pins, library hashes, per-run evidence, and separate supervised 300-admission workloads. [Run 47561202438](https://github.com/trickle-labs/pg-trickle/actions/runs/47561202438) measured the SDK build at 1:52 and the exact image builds at 8:46; [run 47555120049](https://github.com/trickle-labs/pg-trickle/actions/runs/47555120049) measured exact image builds at 14:33. The default E2E builder used by the Phase 0 workflow has a different PostgreSQL base (18.6) and an unpinned Rust `stable` channel, so it is not interchangeable with the S1 SDK.
+
+No S1 cache or image reuse change is included. Although the workflow records `docker image inspect` output, an SDK manifest, exact dependency hashes and source archives, it does not validate a reusable cached image against the complete S1 build-input set. Skipping a fresh control build without that binding would weaken the exact-image contract; adding a cache would require its own content-addressing, wrong/stale artifact, cold/warm and untrusted-PR tests before claiming net savings. Fresh S1 builds, all 300 admissions, thresholds, paired scheduling and supervisor checks remain unchanged. This CI-only PR does not select the S1 workflow, so there is no S1 after-run; no separate S1 PR is justified by the available evidence.
+
+### Hosted after-results
+
+To be filled from ready-PR run evidence after the new gate completes. The baseline above is a five-run descriptive cohort; it must not be presented as a source-matched median or used to claim a stable after p90.

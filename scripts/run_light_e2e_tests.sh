@@ -8,6 +8,7 @@ PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 BUILDER_IMAGE="${BUILDER_IMAGE:-pg_trickle_builder:pg18}"
 DOCKER_PLATFORM="${DOCKER_PLATFORM:-linux/$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')}"
 LIGHT_E2E_PACKAGE_DIR="${PGT_EXTENSION_OUT_DIR:-${PROJECT_DIR}/target/light-e2e/pg_trickle-pg18}"
+PACKAGE_FEATURES="${PGT_PACKAGE_FEATURES:-pg18}"
 LIGHT_E2E_LABEL_TEST="com.pgtrickle.test=true"
 LIGHT_E2E_LABEL_SUITE="com.pgtrickle.suite=light-e2e"
 
@@ -244,6 +245,7 @@ package_extension_in_builder() {
         -e HOST_UID="${host_uid}" \
         -e HOST_GID="${host_gid}" \
         -e BUILDER_TARGET_DIR="${builder_target_dir}" \
+        -e PGT_PACKAGE_FEATURES="${PACKAGE_FEATURES}" \
         -e CARGO_NET_GIT_FETCH_WITH_CLI="${CARGO_NET_GIT_FETCH_WITH_CLI:-true}" \
         -e CARGO_NET_RETRY="${CARGO_NET_RETRY:-5}" \
         -v "${PROJECT_DIR}:/build" \
@@ -253,7 +255,7 @@ package_extension_in_builder() {
             export CARGO_TARGET_DIR="${BUILDER_TARGET_DIR}"
             package_ok=false
             for attempt in 1 2 3; do
-                if cargo pgrx package --pg-config /usr/bin/pg_config >/tmp/pgt-light-e2e-package.log 2> >(tee /tmp/pgt-light-e2e-package.err >&2); then
+                if cargo pgrx package --features "${PGT_PACKAGE_FEATURES:-pg18}" --pg-config /usr/bin/pg_config >/tmp/pgt-light-e2e-package.log 2> >(tee /tmp/pgt-light-e2e-package.err >&2); then
                     package_ok=true
                     break
                 fi
@@ -281,7 +283,7 @@ package_extension_in_builder() {
     python3 "${PROJECT_DIR}/scripts/candidate_provenance.py" emit \
         --package-dir "${LIGHT_E2E_PACKAGE_DIR}" \
         --repo-root "${PROJECT_DIR}" \
-        --features pg18 \
+        --features "${PACKAGE_FEATURES}" \
         --cargo-profile release \
         --instrumentation none \
         --pg-version-text "${pg_version_text}" \
@@ -302,11 +304,11 @@ package_extension() {
 
     echo "Packaging extension with pg_config: $pg_config_path"
     rm -rf "${PROJECT_DIR}/target/release/pg_trickle-pg18"
-    cargo pgrx package --pg-config "$pg_config_path"
+    cargo pgrx package --features "${PACKAGE_FEATURES}" --pg-config "$pg_config_path"
     python3 "${PROJECT_DIR}/scripts/candidate_provenance.py" emit \
         --package-dir "${PROJECT_DIR}/target/release/pg_trickle-pg18" \
         --repo-root "${PROJECT_DIR}" \
-        --features pg18 \
+        --features "${PACKAGE_FEATURES}" \
         --cargo-profile release \
         --instrumentation none \
         --pg-version-text "${pg_version_text}" \

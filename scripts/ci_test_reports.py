@@ -579,6 +579,9 @@ def aggregate_reports(
     require_labels: list[str] | None = None,
     require_targets: list[str] | None = None,
     require_cases: list[str] | None = None,
+    require_passed_cases: list[str] | None = None,
+    expected_invocations: int | None = None,
+    expected_tests: int | None = None,
 ) -> dict[str, Any]:
     """Validate all immutable invocation reports and emit a single aggregated JUnit + JSON summary."""
     errors: list[str] = []
@@ -602,6 +605,10 @@ def aggregate_reports(
 
     meta_paths = sorted(invocations_dir.glob("*.meta.json"))
     xml_files = {p.name for p in invocations_dir.glob("*.junit.xml")}
+    if expected_invocations is not None and len(meta_paths) != expected_invocations:
+        errors.append(
+            f"invocation count {len(meta_paths)} != expected {expected_invocations}"
+        )
     if not meta_paths:
         errors.append("no test invocation reports recorded")
 
@@ -611,6 +618,7 @@ def aggregate_reports(
     seen_labels: set[str] = set()
     observed_targets: set[str] = set()
     observed_cases: set[str] = set()
+    passed_cases: set[str] = set()
     total_tests = 0
     total_passed = 0
     total_failed = 0
@@ -692,6 +700,8 @@ def aggregate_reports(
                 errors.append(f"{inv_id}: duplicate test case {case['id']!r} inside one invocation")
             intra_seen.add(case["id"])
             observed_cases.add(case["id"])
+            if case["status"] == "passed":
+                passed_cases.add(case["id"])
             if "::" in case["id"]:
                 observed_targets.add(case["id"].split("::", 1)[0])
             if case["status"] in {"failed", "error"}:
@@ -744,6 +754,11 @@ def aggregate_reports(
     for case_id in require_cases or []:
         if case_id not in observed_cases:
             errors.append(f"missing required test case: {case_id!r}")
+    for case_id in require_passed_cases or []:
+        if case_id not in passed_cases:
+            errors.append(f"required test case did not pass: {case_id!r}")
+    if expected_tests is not None and total_tests != expected_tests:
+        errors.append(f"test count {total_tests} != expected {expected_tests}")
 
     aggregated_root.attrib.update(
         {
@@ -831,6 +846,9 @@ def main() -> int:
     p_agg.add_argument("--require-label", action="append", default=[])
     p_agg.add_argument("--require-target", action="append", default=[])
     p_agg.add_argument("--require-case", action="append", default=[])
+    p_agg.add_argument("--require-passed-case", action="append", default=[])
+    p_agg.add_argument("--expected-invocations", type=int)
+    p_agg.add_argument("--expected-tests", type=int)
 
     args = parser.parse_args()
     if args.subcommand == "init":
@@ -886,6 +904,9 @@ def main() -> int:
         require_labels=args.require_label,
         require_targets=args.require_target,
         require_cases=args.require_case,
+        require_passed_cases=args.require_passed_case,
+        expected_invocations=args.expected_invocations,
+        expected_tests=args.expected_tests,
     )
     print(json.dumps(summary, indent=2))
     if summary["errors"]:

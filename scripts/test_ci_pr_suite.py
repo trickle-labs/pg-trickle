@@ -213,6 +213,58 @@ class AllocationTests(unittest.TestCase):
         self.assertIn("args+=(--test-threads 1 --retries 0)", nightly)
         self.assertIn("args+=(--run-ignored all)", nightly)
 
+    def test_phase0_uses_an_exact_candidate_package_and_keeps_every_witness(self):
+        workflow = (ci_pr_suite.ROOT / ".github/workflows/ci.yml").read_text()
+        phase0 = workflow.split("  phase0-sensitive-qualification:\n")[1].split(
+            "  release-evidence-runtime:\n"
+        )[0]
+        sensitive = workflow.split("  e2e-sensitive-gate:\n")[1].split("  pr-correctness:")[0]
+        witness_cases = re.findall(
+            r"async fn (test_q1_\w+)",
+            (ci_pr_suite.ROOT / "tests/e2e_shadow_primitives_tests.rs").read_text(),
+        )
+        expected_cases = [
+            "test_q1_bgw_helper_termination_rolls_back_uncommitted_pin",
+            "test_q1_bgw_builder_registration_failure_releases_helper",
+            "test_q1_bgw_builder_termination_rolls_back_helper_pin",
+            "test_q1_dynamic_worker_spawn_fails_cleanly_when_postgres_slots_are_exhausted",
+            "test_q1_phase0_bgw_pair_bypasses_saturated_extension_worker_quota",
+            "test_q1_two_bgw_handoff_imports_post_discovery_read_committed_snapshot",
+        ]
+
+        self.assertIn("needs: [light-e2e-package, release-qualification-contract]", phase0)
+        self.assertNotIn("e2e-sensitive-gate", phase0.split("    needs:", 1)[1].split("\n", 1)[0])
+        self.assertIn("run: bash scripts/ci_prepare_disk.sh", phase0)
+        self.assertIn("uses: ./.github/actions/setup-pgrx", phase0)
+        self.assertIn("PGT_PACKAGE_FEATURES: pg18,phase0-test-hooks", phase0)
+        self.assertIn("PGT_BUILDER_TARGET_DIR: /build/target/builder-release", phase0)
+        self.assertIn("docker pull ghcr.io/trickle-labs/pg-trickle/builder:pg18", phase0)
+        self.assertIn("--from-package target/phase0-package", phase0)
+        self.assertIn("--expected-commit \"$PGT_RELEASE_CANDIDATE_COMMIT\"", phase0)
+        self.assertIn("--require-feature phase0-test-hooks", phase0)
+        package_script = (ci_pr_suite.ROOT / "scripts/run_light_e2e_tests.sh").read_text()
+        self.assertIn('PACKAGE_FEATURES="${PGT_PACKAGE_FEATURES:-pg18}"', package_script)
+        self.assertIn('cargo pgrx package --features "${PGT_PACKAGE_FEATURES:-pg18}"', package_script)
+        self.assertIn('--features "${PACKAGE_FEATURES}"', package_script)
+        self.assertIn("--features pg18,phase0-test-hooks", phase0)
+        self.assertIn("--test-threads 1", phase0)
+        self.assertIn("--retries 0", phase0)
+        self.assertIn("-E 'test(/^test_q1_/)'", phase0)
+        self.assertEqual(len(witness_cases), 6)
+        self.assertCountEqual(witness_cases, expected_cases)
+        for case in expected_cases:
+            qualified = f"e2e_shadow_primitives_tests::{case}"
+            self.assertIn(f"--expected-case {qualified}", phase0)
+            self.assertIn(f"--require-case \"$case\" --require-passed-case \"$case\"", phase0)
+        self.assertIn("--expected-invocations 1", phase0)
+        self.assertIn("--expected-tests 6", phase0)
+        self.assertNotIn("Run Phase 0 two-BGW qualification", sensitive)
+        report_upload = sensitive.split("      - name: Upload sensitive E2E immutable test reports\n")[1]
+        self.assertIn("path: ${{ runner.temp }}/ci-test-reports/sensitive-shard-${{ matrix.shard }}", report_upload)
+        self.assertIn("if-no-files-found: error", report_upload)
+        pr = workflow.split("  pr-correctness:\n")[1]
+        self.assertIn("- phase0-sensitive-qualification", pr.split("    runs-on:", 1)[0])
+
     def test_pure_tier_rejects_installed_tests_and_conflicting_allocation(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -630,6 +682,7 @@ class VerdictTests(unittest.TestCase):
         for name in (
             "light-e2e-package", "light-e2e-tests",
             "release-evidence-runtime", "lsn-candidate-runtime", "e2e-sensitive-gate",
+            "phase0-sensitive-qualification",
         ):
             ready[name]["result"] = "success"
         self.assertEqual(check_ci_results.check(ready, draft=False), [])

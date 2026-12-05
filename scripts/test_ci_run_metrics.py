@@ -5,7 +5,18 @@ from pathlib import Path
 from ci_run_metrics import parse_workflow_dag, summarize, summarize_cohort, summarize_pr
 
 
+ROOT = Path(__file__).resolve().parent.parent
+
+
 class MetricsTests(unittest.TestCase):
+    def test_ci_critical_path_includes_the_separate_phase0_gate(self):
+        dag = parse_workflow_dag(ROOT / ".github/workflows/ci.yml")
+        self.assertEqual(
+            dag["phase0-sensitive-qualification"]["needs"],
+            ["light-e2e-package", "release-qualification-contract"],
+        )
+        self.assertIn("phase0-sensitive-qualification", dag["pr-correctness"]["needs"])
+
     def test_queue_execution_and_skipped_jobs_are_separate(self):
         run = {
             "status": "completed", "conclusion": "success", "html_url": "fixture",

@@ -216,6 +216,53 @@ class TestReportAccounting(unittest.TestCase):
                 "test a ... ok\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n"
             )
 
+    def test_aggregate_requires_exact_passed_witness_inventory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            report_dir = root / "reports"
+            junit = root / "junit.xml"
+            reports.init_report_dir(report_dir, commit_sha="sha1", run_id="r1")
+            reports.run_nextest_invocation(
+                report_dir=report_dir,
+                label="phase0-two-bgw",
+                command=_mock_nextest_cmd(
+                    junit,
+                    _junit_xml("pg_trickle::e2e_shadow_primitives_tests", [
+                        ("test_a", "passed", 0.1),
+                        ("test_b", "skipped", 0.0),
+                    ]),
+                    0,
+                ),
+                nextest_junit=junit,
+                expected_targets=["e2e_shadow_primitives_tests"],
+                expected_cases=["e2e_shadow_primitives_tests::test_a", "e2e_shadow_primitives_tests::test_b"],
+            )
+
+            summary = reports.aggregate_reports(
+                report_dir,
+                output_junit=root / "aggregate.xml",
+                expected_invocations=1,
+                expected_tests=2,
+                require_labels=["phase0-two-bgw"],
+                require_targets=["e2e_shadow_primitives_tests"],
+                require_cases=["e2e_shadow_primitives_tests::test_a", "e2e_shadow_primitives_tests::test_b"],
+                require_passed_cases=["e2e_shadow_primitives_tests::test_a", "e2e_shadow_primitives_tests::test_b"],
+            )
+            self.assertEqual(summary["verdict"], "failed")
+            self.assertIn(
+                "required test case did not pass: 'e2e_shadow_primitives_tests::test_b'",
+                summary["errors"],
+            )
+
+            duplicate = reports.aggregate_reports(
+                report_dir,
+                output_junit=root / "duplicate.xml",
+                expected_invocations=2,
+                expected_tests=2,
+            )
+            self.assertEqual(duplicate["verdict"], "failed")
+            self.assertIn("invocation count 1 != expected 2", duplicate["errors"])
+
     def test_negative_controls_fail_closed(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
