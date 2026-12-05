@@ -475,6 +475,25 @@ pub(crate) fn prevalidate_publication_bindings(
     Ok(())
 }
 
+/// Read-only check verifying no pg_trickle publication binding blocks storage replacement.
+pub(crate) fn check_storage_replacement_allowed_readonly(
+    meta: &StreamTableMeta,
+) -> Result<(), PgTrickleError> {
+    if load_publication_binding(meta.pgt_id)?.is_none()
+        && load_legacy_publication_name(meta.pgt_id)?.is_none()
+    {
+        return Ok(());
+    }
+    Err(PgTrickleError::InvalidArgument(format!(
+        "cannot replace storage for stream table {}.{} while downstream publication '{}' is attached; drop the publication first",
+        meta.pgt_schema,
+        meta.pgt_name,
+        meta.downstream_publication_name
+            .as_deref()
+            .unwrap_or("<unknown>"),
+    )))
+}
+
 pub(crate) fn ensure_storage_replacement_allowed(
     meta: &StreamTableMeta,
 ) -> Result<(), PgTrickleError> {

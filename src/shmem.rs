@@ -1577,6 +1577,410 @@ pub fn record_refresh_mode(is_differential: bool) {
     }
 }
 
+/// Maximum concurrent shadow snapshot handoff slots across the cluster.
+pub const MAX_SHADOW_HANDOFFS: usize = 32;
+
+/// Shared-memory handoff state between Phase 1 Helper BGW and Builder BGW.
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Default)]
+#[repr(u8)]
+pub enum ShadowHandoffState {
+    #[default]
+    Idle = 0,
+    Exported = 1,
+    Imported = 2,
+    PinCommitted = 3,
+    Aborted = 4,
+}
+
+/// Fixed-size shared-memory slot for two-BGW snapshot export/import coordination.
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+pub struct ShadowHandoffSlot {
+    pub build_id: i64,
+    pub generation: i64,
+    pub database_oid: u32,
+    pub state: ShadowHandoffState,
+    pub helper_pid: i32,
+    pub builder_pid: i32,
+    pub snapshot_len: u8,
+    pub snapshot_id: [u8; 64],
+    pub lsn_len: u8,
+    pub baseline_lsn: [u8; 32],
+    pub snapshot_queue_ms: i64,
+    pub snapshot_hold_ms: i64,
+    pub abort_code_len: u8,
+    pub abort_code: [u8; 64],
+}
+
+impl Default for ShadowHandoffSlot {
+    fn default() -> Self {
+        Self {
+            build_id: 0,
+            generation: 0,
+            database_oid: 0,
+            state: ShadowHandoffState::Idle,
+            helper_pid: 0,
+            builder_pid: 0,
+            snapshot_len: 0,
+            snapshot_id: [0; 64],
+            lsn_len: 0,
+            baseline_lsn: [0; 32],
+            snapshot_queue_ms: 0,
+            snapshot_hold_ms: 0,
+            abort_code_len: 0,
+            abort_code: [0; 64],
+        }
+    }
+}
+
+/// Owned snapshot of a `ShadowHandoffSlot` safe for callers outside the LwLock.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct ShadowHandoffSnapshot {
+    pub build_id: i64,
+    pub generation: i64,
+    pub state: ShadowHandoffState,
+    pub helper_pid: i32,
+    pub builder_pid: i32,
+    pub snapshot_id: String,
+    pub baseline_lsn: String,
+    pub snapshot_queue_ms: i64,
+    pub snapshot_hold_ms: i64,
+    pub abort_code: String,
+}
+
+#[derive(Debug, Copy, Clone)]
+pub struct ShadowHandoffTable {
+    pub slots: [ShadowHandoffSlot; MAX_SHADOW_HANDOFFS],
+}
+
+impl Default for ShadowHandoffTable {
+    fn default() -> Self {
+        Self {
+            slots: [ShadowHandoffSlot::default(); MAX_SHADOW_HANDOFFS],
+        }
+    }
+}
+
+// SAFETY: ShadowHandoffTable contains only fixed-size primitive fields and arrays.
+unsafe impl PGRXSharedMemory for ShadowHandoffTable {}
+
+/// Shared-memory table coordinating Helper/Builder snapshot handoffs.
+// SAFETY: PgLwLock::new requires a static CStr name.
+pub static SHADOW_HANDOFF_TABLE: PgLwLock<ShadowHandoffTable> =
+    unsafe { PgLwLock::new(c"pg_trickle_shadow_handoffs") };
+
+fn copy_ascii_bytes<const N: usize>(value: &str, dest: &mut [u8; N]) -> Option<u8> {
+    let bytes = value.as_bytes();
+    if bytes.len() > N {
+        return None;
+    }
+    dest.fill(0);
+    dest[..bytes.len()].copy_from_slice(bytes);
+    Some(bytes.len() as u8)
+}
+
+fn read_ascii_bytes<const N: usize>(bytes: &[u8; N], len: u8) -> String {
+    let bounded = usize::from(len).min(N);
+    String::from_utf8_lossy(&bytes[..bounded]).into_owned()
+}
+
+pub(crate) fn allocate_shadow_handoff_in_table(
+    table: &mut ShadowHandoffTable,
+    build_id: i64,
+    generation: i64,
+    database_oid: u32,
+    builder_pid: i32,
+) -> Option<usize> {
+    if build_id <= 0 {
+        return None;
+    }
+    if let Some(idx) = table
+        .slots
+        .iter()
+        .position(|s| s.build_id == build_id && s.generation == generation)
+    {
+        table.slots[idx].builder_pid = builder_pid;
+        return Some(idx);
+    }
+    let idx = table.slots.iter().position(|s| s.build_id == 0)?;
+    table.slots[idx] = ShadowHandoffSlot {
+        build_id,
+        generation,
+        database_oid,
+        state: ShadowHandoffState::Idle,
+        builder_pid,
+        ..Default::default()
+    };
+    Some(idx)
+}
+
+pub(crate) fn register_shadow_helper_in_table(
+    table: &mut ShadowHandoffTable,
+    build_id: i64,
+    generation: i64,
+    helper_pid: i32,
+) -> bool {
+    if let Some(slot) = table
+        .slots
+        .iter_mut()
+        .find(|s| s.build_id == build_id && s.generation == generation)
+    {
+        slot.helper_pid = helper_pid;
+        true
+    } else {
+        false
+    }
+}
+
+pub(crate) fn publish_shadow_export_in_table(
+    table: &mut ShadowHandoffTable,
+    build_id: i64,
+    generation: i64,
+    snapshot_id: &str,
+    baseline_lsn: &str,
+    snapshot_queue_ms: i64,
+) -> Option<i32> {
+    let slot = table
+        .slots
+        .iter_mut()
+        .find(|s| s.build_id == build_id && s.generation == generation)?;
+    if slot.state != ShadowHandoffState::Idle {
+        return None;
+    }
+    slot.snapshot_len = copy_ascii_bytes(snapshot_id, &mut slot.snapshot_id)?;
+    slot.lsn_len = copy_ascii_bytes(baseline_lsn, &mut slot.baseline_lsn)?;
+    slot.snapshot_queue_ms = snapshot_queue_ms;
+    slot.state = ShadowHandoffState::Exported;
+    Some(slot.builder_pid)
+}
+
+pub(crate) fn mark_shadow_imported_in_table(
+    table: &mut ShadowHandoffTable,
+    build_id: i64,
+    generation: i64,
+) -> Option<i32> {
+    let slot = table
+        .slots
+        .iter_mut()
+        .find(|s| s.build_id == build_id && s.generation == generation)?;
+    if slot.state != ShadowHandoffState::Exported {
+        return None;
+    }
+    slot.state = ShadowHandoffState::Imported;
+    Some(slot.helper_pid)
+}
+
+pub(crate) fn mark_shadow_pin_committed_in_table(
+    table: &mut ShadowHandoffTable,
+    build_id: i64,
+    generation: i64,
+    snapshot_hold_ms: i64,
+) -> Option<i32> {
+    let slot = table
+        .slots
+        .iter_mut()
+        .find(|s| s.build_id == build_id && s.generation == generation)?;
+    if slot.state != ShadowHandoffState::Imported {
+        return None;
+    }
+    slot.snapshot_hold_ms = snapshot_hold_ms;
+    slot.state = ShadowHandoffState::PinCommitted;
+    Some(slot.builder_pid)
+}
+
+pub(crate) fn abort_shadow_handoff_in_table(
+    table: &mut ShadowHandoffTable,
+    build_id: i64,
+    generation: i64,
+    code: &str,
+) -> (i32, i32) {
+    let Some(slot) = table
+        .slots
+        .iter_mut()
+        .find(|s| s.build_id == build_id && s.generation == generation)
+    else {
+        return (0, 0);
+    };
+    if slot.state != ShadowHandoffState::PinCommitted {
+        slot.state = ShadowHandoffState::Aborted;
+        if let Some(len) = copy_ascii_bytes(code, &mut slot.abort_code) {
+            slot.abort_code_len = len;
+        }
+    }
+    (slot.helper_pid, slot.builder_pid)
+}
+
+pub(crate) fn read_shadow_handoff_in_table(
+    table: &ShadowHandoffTable,
+    build_id: i64,
+    generation: i64,
+) -> Option<ShadowHandoffSnapshot> {
+    let slot = table
+        .slots
+        .iter()
+        .find(|s| s.build_id == build_id && s.generation == generation)?;
+    Some(ShadowHandoffSnapshot {
+        build_id: slot.build_id,
+        generation: slot.generation,
+        state: slot.state,
+        helper_pid: slot.helper_pid,
+        builder_pid: slot.builder_pid,
+        snapshot_id: read_ascii_bytes(&slot.snapshot_id, slot.snapshot_len),
+        baseline_lsn: read_ascii_bytes(&slot.baseline_lsn, slot.lsn_len),
+        snapshot_queue_ms: slot.snapshot_queue_ms,
+        snapshot_hold_ms: slot.snapshot_hold_ms,
+        abort_code: read_ascii_bytes(&slot.abort_code, slot.abort_code_len),
+    })
+}
+
+pub(crate) fn release_shadow_handoff_in_table(
+    table: &mut ShadowHandoffTable,
+    build_id: i64,
+    generation: i64,
+) {
+    for slot in &mut table.slots {
+        if slot.build_id == build_id && slot.generation == generation {
+            *slot = ShadowHandoffSlot::default();
+        }
+    }
+}
+
+pub fn wake_backend_pid(pid: i32) {
+    if pid <= 0 {
+        return;
+    }
+    // SAFETY: BackendPidGetProc returns a valid shared PGPROC pointer if `pid`
+    // is currently attached, or NULL on benign backend-exit races.
+    let proc_ptr = unsafe { pg_sys::BackendPidGetProc(pid) };
+    if !proc_ptr.is_null() {
+        // SAFETY: `proc_ptr` is non-null from BackendPidGetProc and `procLatch`
+        // is PostgreSQL's shared-memory process latch for cross-backend wakeups.
+        unsafe { pg_sys::SetLatch(&raw mut (*proc_ptr).procLatch) };
+    }
+}
+
+pub fn backend_pid_is_live(pid: i32) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    // SAFETY: BackendPidGetProc safely probes shared PGPROC for an active PID.
+    unsafe { !pg_sys::BackendPidGetProc(pid).is_null() }
+}
+
+pub fn allocate_shadow_handoff_slot(
+    build_id: i64,
+    generation: i64,
+    database_oid: u32,
+    builder_pid: i32,
+) -> bool {
+    if !is_shmem_available() {
+        return false;
+    }
+    let mut table = SHADOW_HANDOFF_TABLE.exclusive();
+    allocate_shadow_handoff_in_table(&mut table, build_id, generation, database_oid, builder_pid)
+        .is_some()
+}
+
+pub fn register_shadow_helper_pid(build_id: i64, generation: i64, helper_pid: i32) -> bool {
+    if !is_shmem_available() {
+        return false;
+    }
+    let mut table = SHADOW_HANDOFF_TABLE.exclusive();
+    register_shadow_helper_in_table(&mut table, build_id, generation, helper_pid)
+}
+
+pub fn publish_shadow_handoff_export(
+    build_id: i64,
+    generation: i64,
+    snapshot_id: &str,
+    baseline_lsn: &str,
+    snapshot_queue_ms: i64,
+) -> bool {
+    if !is_shmem_available() {
+        return false;
+    }
+    let builder_pid = {
+        let mut table = SHADOW_HANDOFF_TABLE.exclusive();
+        publish_shadow_export_in_table(
+            &mut table,
+            build_id,
+            generation,
+            snapshot_id,
+            baseline_lsn,
+            snapshot_queue_ms,
+        )
+    };
+    if let Some(pid) = builder_pid {
+        wake_backend_pid(pid);
+        true
+    } else {
+        false
+    }
+}
+
+pub fn mark_shadow_handoff_imported(build_id: i64, generation: i64) -> bool {
+    if !is_shmem_available() {
+        return false;
+    }
+    let helper_pid = {
+        let mut table = SHADOW_HANDOFF_TABLE.exclusive();
+        mark_shadow_imported_in_table(&mut table, build_id, generation)
+    };
+    if let Some(pid) = helper_pid {
+        wake_backend_pid(pid);
+        true
+    } else {
+        false
+    }
+}
+
+pub fn mark_shadow_handoff_pin_committed(
+    build_id: i64,
+    generation: i64,
+    snapshot_hold_ms: i64,
+) -> bool {
+    if !is_shmem_available() {
+        return false;
+    }
+    let builder_pid = {
+        let mut table = SHADOW_HANDOFF_TABLE.exclusive();
+        mark_shadow_pin_committed_in_table(&mut table, build_id, generation, snapshot_hold_ms)
+    };
+    if let Some(pid) = builder_pid {
+        wake_backend_pid(pid);
+        true
+    } else {
+        false
+    }
+}
+
+pub fn abort_shadow_handoff(build_id: i64, generation: i64, code: &str) {
+    if !is_shmem_available() {
+        return;
+    }
+    let (helper_pid, builder_pid) = {
+        let mut table = SHADOW_HANDOFF_TABLE.exclusive();
+        abort_shadow_handoff_in_table(&mut table, build_id, generation, code)
+    };
+    wake_backend_pid(helper_pid);
+    wake_backend_pid(builder_pid);
+}
+
+pub fn read_shadow_handoff(build_id: i64, generation: i64) -> Option<ShadowHandoffSnapshot> {
+    if !is_shmem_available() {
+        return None;
+    }
+    let table = SHADOW_HANDOFF_TABLE.share();
+    read_shadow_handoff_in_table(&table, build_id, generation)
+}
+
+pub fn release_shadow_handoff_slot(build_id: i64, generation: i64) {
+    if !is_shmem_available() {
+        return;
+    }
+    let mut table = SHADOW_HANDOFF_TABLE.exclusive();
+    release_shadow_handoff_in_table(&mut table, build_id, generation);
+}
+
 /// Register shared memory allocations. Called from `_PG_init()`.
 pub fn init_shared_memory() {
     pg_shmem_init!(PGS_STATE);
@@ -1647,6 +2051,7 @@ pub fn init_shared_memory() {
     pg_shmem_init!(LAUNCHER_LAST_DB_COUNT);
     pg_shmem_init!(LAUNCHER_LAST_ACTIVE_COUNT);
     pg_shmem_init!(LAUNCHER_LAST_SCAN_EPOCH_SECS);
+    pg_shmem_init!(SHADOW_HANDOFF_TABLE);
     SHMEM_INITIALIZED.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
@@ -2996,5 +3401,53 @@ mod tests {
         };
 
         assert_eq!(super::aggregate_cluster_adaptive_demand(&registry), (3, 1));
+    }
+
+    #[test]
+    fn test_shadow_handoff_slot_lifecycle_transitions() {
+        let mut table = super::ShadowHandoffTable::default();
+        assert!(super::allocate_shadow_handoff_in_table(&mut table, 42, 1, 16384, 1001).is_some());
+        // Duplicate allocation for same (build_id, generation) updates builder_pid idempotently.
+        assert!(super::allocate_shadow_handoff_in_table(&mut table, 42, 1, 16384, 1002).is_some());
+
+        assert!(super::register_shadow_helper_in_table(
+            &mut table, 42, 1, 2001
+        ));
+        let builder = super::publish_shadow_export_in_table(
+            &mut table,
+            42,
+            1,
+            "00000004-00000001-1",
+            "0/12345",
+            12,
+        )
+        .expect("export succeeds");
+        assert_eq!(builder, 1002);
+
+        let snap = super::read_shadow_handoff_in_table(&table, 42, 1).expect("slot present");
+        assert_eq!(snap.state, super::ShadowHandoffState::Exported);
+        assert_eq!(snap.snapshot_id, "00000004-00000001-1");
+        assert_eq!(snap.baseline_lsn, "0/12345");
+        assert_eq!(snap.snapshot_queue_ms, 12);
+
+        let helper = super::mark_shadow_imported_in_table(&mut table, 42, 1).expect("imported");
+        assert_eq!(helper, 2001);
+
+        let builder2 =
+            super::mark_shadow_pin_committed_in_table(&mut table, 42, 1, 25).expect("committed");
+        assert_eq!(builder2, 1002);
+
+        let snap2 = super::read_shadow_handoff_in_table(&table, 42, 1).expect("slot present");
+        assert_eq!(snap2.state, super::ShadowHandoffState::PinCommitted);
+        assert_eq!(snap2.snapshot_hold_ms, 25);
+
+        // Cannot transition PinCommitted -> Aborted or Exported -> PinCommitted out of order.
+        assert!(
+            super::mark_shadow_pin_committed_in_table(&mut table, 42, 1, 30).is_none(),
+            "PinCommitted cannot re-commit"
+        );
+
+        super::release_shadow_handoff_in_table(&mut table, 42, 1);
+        assert!(super::read_shadow_handoff_in_table(&table, 42, 1).is_none());
     }
 }

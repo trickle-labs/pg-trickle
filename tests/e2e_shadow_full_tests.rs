@@ -1,0 +1,1576 @@
+//! End-to-end tests for `#1519 Phase 2` / `#1559`: minimal same-query
+//! availability-preserving shadow FULL refresh (scans, projections, filters,
+//! `UNION ALL`, zero downstream consumers) running in the live PostgreSQL
+//! background scheduler and worker processes.
+
+mod e2e;
+
+use e2e::E2eDb;
+use sqlx::{AssertSqlSafe, Postgres, pool::PoolConnection};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, AtomicI64, Ordering},
+};
+use std::time::Duration;
+
+const SCHEDULER_TIMEOUT: Duration = Duration::from_secs(45);
+const POLL_INTERVAL: Duration = Duration::from_millis(200);
+
+fn phase_lock_code(phase: &str) -> i32 {
+    match phase {
+        "shadow_preparing" => 101,
+        "shadow_after_pin" => 102,
+        "shadow_building" => 103,
+        "shadow_indexing" => 104,
+        "shadow_before_catchup" => 105,
+        "shadow_after_catchup" => 106,
+        "shadow_in_cutover_lock" => 107,
+        "shadow_retired_pending_drop" => 108,
+        other => panic!("unknown shadow test barrier phase '{other}'"),
+    }
+}
+
+async fn configure_fast_scheduler(db: &E2eDb, strategy: &str) {
+    db.alter_system_set_and_wait("pg_trickle.scheduler_interval_ms", "100", "100")
+        .await;
+    db.alter_system_set_and_wait("pg_trickle.min_schedule_seconds", "1", "1")
+        .await;
+    db.alter_system_set_and_wait(
+        "pg_trickle.full_refresh_strategy",
+        &format!("'{strategy}'"),
+        strategy,
+    )
+    .await;
+    assert!(
+        db.wait_for_scheduler(SCHEDULER_TIMEOUT).await,
+        "background scheduler did not start within {:?}",
+        SCHEDULER_TIMEOUT
+    );
+}
+
+async fn pgt_id_of(db: &E2eDb, st_name: &str) -> i64 {
+    db.query_scalar(&format!(
+        "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = '{st_name}'"
+    ))
+    .await
+}
+
+async fn set_shadow_chaos(db: &E2eDb, st_name: &str, phase: &str) {
+    db.alter_system_set_and_wait(
+        "pg_trickle.test_chaos_for_table",
+        &format!("'{st_name}'"),
+        st_name,
+    )
+    .await;
+    db.alter_system_set_and_wait("pg_trickle.test_chaos_phase", &format!("'{phase}'"), phase)
+        .await;
+}
+
+async fn clear_shadow_chaos(db: &E2eDb) {
+    db.alter_system_set_and_wait("pg_trickle.test_chaos_for_table", "''", "")
+        .await;
+    db.alter_system_set_and_wait(
+        "pg_trickle.test_chaos_phase",
+        "'before_apply'",
+        "before_apply",
+    )
+    .await;
+}
+
+async fn hold_shadow_barrier(
+    db: &E2eDb,
+    pgt_id: i64,
+    phase: &str,
+) -> (PoolConnection<Postgres>, i32) {
+    let code = phase_lock_code(phase);
+    let mut conn = db.pool.acquire().await.expect("acquire barrier conn");
+    let pid: i32 = sqlx::query_scalar("SELECT pg_catalog.pg_backend_pid()")
+        .fetch_one(&mut *conn)
+        .await
+        .expect("query barrier pid");
+    let acquired: bool =
+        sqlx::query_scalar("SELECT pg_catalog.pg_try_advisory_lock($1::int, $2::int)")
+            .bind(pgt_id as i32)
+            .bind(code)
+            .fetch_one(&mut *conn)
+            .await
+            .expect("acquire barrier lock");
+    assert!(acquired, "failed to hold shadow barrier ({pgt_id}, {code})");
+    (conn, pid)
+}
+
+async fn dump_shadow_diagnostics(db: &E2eDb, pgt_id: i64) -> String {
+    let builds: Vec<(i64, String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT build_id, state, error_code, error_detail
+           FROM pgtrickle.pgt_shadow_builds WHERE pgt_id = $1 ORDER BY build_id DESC LIMIT 10",
+    )
+    .bind(pgt_id)
+    .fetch_all(&db.pool)
+    .await
+    .unwrap_or_default();
+    type DiagJobRow = (i64, String, String, Option<String>, Option<String>);
+    let jobs: Vec<DiagJobRow> = sqlx::query_as(
+        "SELECT job_id, unit_kind, status, outcome_code, outcome_detail
+           FROM pgtrickle.pgt_scheduler_jobs WHERE root_pgt_id = $1 ORDER BY job_id DESC LIMIT 10",
+    )
+    .bind(pgt_id)
+    .fetch_all(&db.pool)
+    .await
+    .unwrap_or_default();
+    let history: Vec<(i64, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT refresh_id, action, status, error_message
+           FROM pgtrickle.pgt_refresh_history WHERE pgt_id = $1 ORDER BY refresh_id DESC LIMIT 10",
+    )
+    .bind(pgt_id)
+    .fetch_all(&db.pool)
+    .await
+    .unwrap_or_default();
+    let logs = std::process::Command::new("docker")
+        .args(["logs", "--tail", "250", db.container_id()])
+        .output()
+        .map(|o| {
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            )
+        })
+        .unwrap_or_default();
+    format!("builds={builds:?}\njobs={jobs:?}\nhistory={history:?}\ndocker_logs:\n{logs}")
+}
+
+async fn wait_for_shadow_barrier(db: &E2eDb, pgt_id: i64, phase: &str, blocker_pid: i32) {
+    let code = phase_lock_code(phase);
+    let cond = format!(
+        "SELECT EXISTS (
+             SELECT 1
+               FROM pg_catalog.pg_locks l
+              WHERE l.locktype = 'advisory'
+                AND l.classid = {pgt_id}
+                AND l.objid = {code}
+                AND NOT l.granted
+                AND {blocker_pid} = ANY(pg_catalog.pg_blocking_pids(l.pid))
+         )"
+    );
+    if !db
+        .wait_for_condition(
+            "shadow barrier arrival",
+            &cond,
+            SCHEDULER_TIMEOUT,
+            Duration::from_millis(50),
+        )
+        .await
+    {
+        let diag = dump_shadow_diagnostics(db, pgt_id).await;
+        panic!("worker never reached shadow barrier '{phase}' for pgt_id={pgt_id}\n{diag}");
+    }
+}
+
+async fn release_shadow_barrier(mut conn: PoolConnection<Postgres>, pgt_id: i64, phase: &str) {
+    let code = phase_lock_code(phase);
+    let released: bool =
+        sqlx::query_scalar("SELECT pg_catalog.pg_advisory_unlock($1::int, $2::int)")
+            .bind(pgt_id as i32)
+            .bind(code)
+            .fetch_one(&mut *conn)
+            .await
+            .expect("unlock shadow barrier");
+    assert!(released, "shadow barrier ({pgt_id}, {code}) was not held");
+    drop(conn);
+}
+
+async fn wait_for_shadow_build_state(
+    db: &E2eDb,
+    pgt_id: i64,
+    expected_states: &[&str],
+) -> (i64, i64, String, Option<String>) {
+    let states_sql = expected_states
+        .iter()
+        .map(|s| format!("'{s}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let cond = format!(
+        "SELECT EXISTS (
+             SELECT 1 FROM pgtrickle.pgt_shadow_builds
+              WHERE pgt_id = {pgt_id} AND state IN ({states_sql})
+         )"
+    );
+    if !db
+        .wait_for_condition(
+            &format!("pgt_shadow_builds state in [{states_sql}]"),
+            &cond,
+            SCHEDULER_TIMEOUT,
+            POLL_INTERVAL,
+        )
+        .await
+    {
+        let diag = dump_shadow_diagnostics(db, pgt_id).await;
+        panic!(
+            "timed out waiting for pgt_id={pgt_id} shadow build in states [{states_sql}]\n{diag}"
+        );
+    }
+    sqlx::query_as(AssertSqlSafe(format!(
+        "SELECT build_id, generation, state, error_code
+           FROM pgtrickle.pgt_shadow_builds
+          WHERE pgt_id = {pgt_id} AND state IN ({states_sql})
+          ORDER BY build_id DESC
+          LIMIT 1"
+    )))
+    .fetch_one(&db.pool)
+    .await
+    .expect("fetch shadow build row")
+}
+
+/// Exact §7.1 oracle: verify symmetric multiset equality between `live_st` and
+/// a fresh locked FULL reference stream table INCLUDING `__pgt_row_id` and all
+/// user columns.
+async fn assert_exact_row_id_and_columns_oracle(db: &E2eDb, live_st: &str, defining_query: &str) {
+    let ref_name = format!("__oracle_ref_{}", live_st.replace('.', "_"));
+    db.execute(&format!(
+        "DO $$ BEGIN PERFORM pgtrickle.drop_stream_table('{ref_name}'); EXCEPTION WHEN OTHERS THEN NULL; END $$;"
+    ))
+    .await;
+    db.create_st(&ref_name, defining_query, "1h", "FULL").await;
+
+    let diff_count: i64 = db
+        .query_scalar(&format!(
+            "SELECT count(*) FROM (
+                 (SELECT * FROM {live_st} EXCEPT ALL SELECT * FROM {ref_name})
+                 UNION ALL
+                 (SELECT * FROM {ref_name} EXCEPT ALL SELECT * FROM {live_st})
+             ) diff"
+        ))
+        .await;
+    assert_eq!(
+        diff_count, 0,
+        "shadow-refreshed {live_st} diverged from locked FULL oracle (columns + __pgt_row_id)"
+    );
+    db.execute(&format!("SELECT pgtrickle.drop_stream_table('{ref_name}')"))
+        .await;
+}
+
+// ── Test 1: Exact §7.1 Multiset + __pgt_row_id Oracle Under Concurrent DML ─────
+
+#[tokio::test]
+async fn test_shadow_full_oracle_exact_multiset_and_row_id_under_concurrent_dml() {
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
+
+    // Create a non-superuser stream owner to test Phase 2a grant containment and Phase 4 OWNER TO.
+    db.execute("CREATE ROLE shadow_owner LOGIN NOSUPERUSER")
+        .await;
+    db.execute("GRANT USAGE ON SCHEMA pgtrickle TO shadow_owner")
+        .await;
+    db.execute("GRANT pgtrickle_admin TO shadow_owner").await;
+    db.execute("GRANT pgtrickle_operator TO shadow_owner").await;
+    db.execute("GRANT USAGE, CREATE ON SCHEMA public TO shadow_owner")
+        .await;
+    db.execute("GRANT CREATE ON DATABASE postgres TO shadow_owner")
+        .await;
+
+    let mut owner_conn = db.pool.acquire().await.expect("owner conn");
+    sqlx::query("SET ROLE shadow_owner")
+        .execute(&mut *owner_conn)
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE TABLE public.src_sales_a (
+             id INT PRIMARY KEY,
+             grp TEXT NOT NULL,
+             val INT NOT NULL
+         )",
+    )
+    .execute(&mut *owner_conn)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TABLE public.src_sales_b (
+             id INT PRIMARY KEY,
+             grp TEXT NOT NULL,
+             val INT NOT NULL
+         )",
+    )
+    .execute(&mut *owner_conn)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO public.src_sales_a SELECT g, 'g' || (g % 5), g * 10 FROM generate_series(1, 40) g",
+    )
+    .execute(&mut *owner_conn)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO public.src_sales_b SELECT g, 'g' || (g % 3), g * 5 FROM generate_series(1, 30) g",
+    )
+    .execute(&mut *owner_conn)
+    .await
+    .unwrap();
+
+    let defining_query = "
+        SELECT id, grp, val AS amount FROM public.src_sales_a WHERE val >= 100
+        UNION ALL
+        SELECT id + 100000 AS id, grp, val * 2 AS amount FROM public.src_sales_b WHERE val > 20
+    ";
+
+    sqlx::query("SELECT pgtrickle.create_stream_table('public.sales_union_st', $1, '1s', 'FULL')")
+        .bind(defining_query)
+        .execute(&mut *owner_conn)
+        .await
+        .unwrap();
+    sqlx::query("CREATE INDEX idx_sales_union_grp ON public.sales_union_st (grp, id)")
+        .execute(&mut *owner_conn)
+        .await
+        .unwrap();
+    sqlx::query("RESET ROLE")
+        .execute(&mut *owner_conn)
+        .await
+        .unwrap();
+    drop(owner_conn);
+
+    // Disable auto-schedule temporarily via chaos barrier so we control first shadow run cleanly.
+    let pgt_id = pgt_id_of(&db, "sales_union_st").await;
+    let (initial_gen, query_hash): (i64, i64) = sqlx::query_as(
+        "SELECT contract_generation, defining_query_hash
+           FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1",
+    )
+    .bind(pgt_id)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+
+    // Seed comparable prior refresh history (#1516 cost evidence carry-forward test).
+    db.execute(&format!(
+        "INSERT INTO pgtrickle.pgt_refresh_history
+            (pgt_id, data_timestamp, start_time, end_time, action, status,
+             rows_inserted, rows_deleted, was_full_fallback,
+             plan_identity, contract_generation, refresh_reason_detail)
+         VALUES ({pgt_id}, now() - interval '2 seconds', now() - interval '3 seconds',
+                 now() - interval '2 seconds', 'DIFFERENTIAL', 'COMPLETED',
+                 5, 2, FALSE,
+                 {query_hash}, {initial_gen},
+                 jsonb_build_object('plan_identity', {query_hash}, 'contract_generation', {initial_gen})::text)"
+    ))
+    .await;
+
+    let (barrier_conn, blocker_pid) = hold_shadow_barrier(&db, pgt_id, "shadow_building").await;
+    set_shadow_chaos(&db, "sales_union_st", "shadow_building").await;
+    configure_fast_scheduler(&db, "shadow_preferred").await;
+    db.execute("INSERT INTO public.src_sales_a VALUES (999, 'g0', 999)")
+        .await;
+
+    wait_for_shadow_barrier(&db, pgt_id, "shadow_building", blocker_pid).await;
+
+    // Run continuous concurrent DML + concurrent readers across BUILDING..CUTOVER.
+    let stop_writers = Arc::new(AtomicBool::new(false));
+    let reader_queries = Arc::new(AtomicI64::new(0));
+    let pool_w = db.pool.clone();
+    let pool_r = db.pool.clone();
+    let stop_w_clone = Arc::clone(&stop_writers);
+    let stop_r_clone = Arc::clone(&stop_writers);
+    let reads_clone = Arc::clone(&reader_queries);
+
+    let writer_handle = tokio::spawn(async move {
+        let mut seq = 1000_i32;
+        while !stop_w_clone.load(Ordering::Relaxed) {
+            seq += 1;
+            let _ = sqlx::query(
+                "INSERT INTO public.src_sales_a VALUES ($1, $2, $3)
+                 ON CONFLICT (id) DO UPDATE SET val = EXCLUDED.val",
+            )
+            .bind(seq)
+            .bind(format!("g{}", seq % 5))
+            .bind(seq * 3)
+            .execute(&pool_w)
+            .await;
+            let _ = sqlx::query("UPDATE public.src_sales_a SET val = val + 1 WHERE id = $1")
+                .bind((seq % 40) + 1)
+                .execute(&pool_w)
+                .await;
+            let _ = sqlx::query("DELETE FROM public.src_sales_b WHERE id = $1")
+                .bind((seq % 10) + 1)
+                .execute(&pool_w)
+                .await;
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    });
+
+    let reader_handle = tokio::spawn(async move {
+        while !stop_r_clone.load(Ordering::Relaxed) {
+            let cnt: i64 = sqlx::query_scalar("SELECT count(*) FROM public.sales_union_st")
+                .fetch_one(&pool_r)
+                .await
+                .expect("concurrent reader must never fail or be locked out");
+            assert!(
+                cnt > 0,
+                "live ST must never appear empty during shadow FULL"
+            );
+            reads_clone.fetch_add(1, Ordering::Relaxed);
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    });
+
+    clear_shadow_chaos(&db).await;
+    release_shadow_barrier(barrier_conn, pgt_id, "shadow_building").await;
+
+    let (build_id, _gen, state, err_code) =
+        wait_for_shadow_build_state(&db, pgt_id, &["COMPLETED"]).await;
+    assert_eq!(state, "COMPLETED");
+    assert!(err_code.is_none(), "unexpected error_code: {err_code:?}");
+
+    stop_writers.store(true, Ordering::Relaxed);
+    writer_handle.await.unwrap();
+    reader_handle.await.unwrap();
+    assert!(
+        reader_queries.load(Ordering::Relaxed) >= 3,
+        "concurrent readers should complete throughout shadow build"
+    );
+
+    // Wait for one clean scheduler cycle after writers stop so final state reflects latest DML,
+    // OR let next shadow build settle cleanly. Disable chaos first; wait one cycle cleanly.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    // Pause scheduler briefly (ALTER SYSTEM scheduler_interval_ms = 60000) and check exact oracle!
+    db.alter_system_set_and_wait("pg_trickle.scheduler_interval_ms", "60000", "60000")
+        .await;
+    // Wait until any in-flight build settles to COMPLETED.
+    let settle_cond = format!(
+        "SELECT NOT COALESCE((SELECT in_shadow_build FROM pgtrickle.pgt_stream_tables WHERE pgt_id = {pgt_id}), FALSE)"
+    );
+    assert!(
+        db.wait_for_condition(
+            "in_shadow_build cleared",
+            &settle_cond,
+            SCHEDULER_TIMEOUT,
+            POLL_INTERVAL
+        )
+        .await
+    );
+
+    // Run a final clean shadow FULL on quiescent sources so exact §7.1 oracle verifies latest committed sources.
+    let max_build_before: i64 = db
+        .query_scalar(&format!(
+            "SELECT COALESCE(max(build_id), 0) FROM pgtrickle.pgt_shadow_builds WHERE pgt_id = {pgt_id}"
+        ))
+        .await;
+    db.execute(
+        "INSERT INTO public.src_sales_a VALUES (999999, 'quiescent', 500)
+         ON CONFLICT (id) DO UPDATE SET val = EXCLUDED.val",
+    )
+    .await;
+    db.alter_system_set_and_wait("pg_trickle.scheduler_interval_ms", "100", "100")
+        .await;
+    let cond_next = format!(
+        "SELECT EXISTS (
+             SELECT 1 FROM pgtrickle.pgt_shadow_builds
+              WHERE pgt_id = {pgt_id} AND build_id > {max_build_before} AND state = 'COMPLETED'
+         )"
+    );
+    assert!(
+        db.wait_for_condition(
+            "quiescent verification build",
+            &cond_next,
+            SCHEDULER_TIMEOUT,
+            POLL_INTERVAL
+        )
+        .await
+    );
+    db.alter_system_set_and_wait("pg_trickle.scheduler_interval_ms", "60000", "60000")
+        .await;
+    assert!(
+        db.wait_for_condition(
+            "post-oracle settle",
+            &settle_cond,
+            SCHEDULER_TIMEOUT,
+            POLL_INTERVAL
+        )
+        .await
+    );
+
+    // 1. Verify cloned user B-tree index + restored non-superuser ownership + contract_generation bump
+    //    + #1516 cost evidence carry-forward BEFORE oracle creates/drops an auxiliary ref ST on shared sources!
+    let owner_name: String = db
+        .query_scalar(
+            "SELECT pg_catalog.pg_get_userbyid(relowner)::text
+               FROM pg_catalog.pg_class
+              WHERE oid = 'public.sales_union_st'::regclass",
+        )
+        .await;
+    assert_eq!(owner_name, "shadow_owner");
+
+    let has_cloned_idx: bool = db
+        .query_scalar(
+            "SELECT EXISTS (
+                 SELECT 1 FROM pg_catalog.pg_index i
+                 JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
+                 WHERE i.indrelid = 'public.sales_union_st'::regclass
+                   AND c.relname = 'idx_sales_union_grp'
+                   AND i.indisvalid
+             )",
+        )
+        .await;
+    assert!(
+        has_cloned_idx,
+        "cloned user B-tree index idx_sales_union_grp must exist on swapped live table"
+    );
+
+    let new_gen: i64 = db
+        .query_scalar(&format!(
+            "SELECT contract_generation FROM pgtrickle.pgt_stream_tables WHERE pgt_id = {pgt_id}"
+        ))
+        .await;
+    assert!(
+        new_gen > initial_gen,
+        "cutover must preserve _bump_contract_generation()"
+    );
+
+    let carried_rows: i64 = db
+        .query_scalar(&format!(
+            "SELECT count(*) FROM pgtrickle.pgt_refresh_history
+              WHERE pgt_id = {pgt_id}
+                AND action = 'DIFFERENTIAL'
+                AND status = 'COMPLETED'
+                AND contract_generation = {new_gen}"
+        ))
+        .await;
+    if carried_rows < 1 {
+        type HistRow = (
+            i64,
+            String,
+            String,
+            Option<i64>,
+            Option<i64>,
+            Option<String>,
+        );
+        let hist_rows: Vec<HistRow> = sqlx::query_as(
+            "SELECT refresh_id, action, status, plan_identity, contract_generation, refresh_reason_detail
+               FROM pgtrickle.pgt_refresh_history
+              WHERE pgt_id = $1
+              ORDER BY refresh_id",
+        )
+        .bind(pgt_id)
+        .fetch_all(&db.pool)
+        .await
+        .unwrap_or_default();
+        panic!(
+            "#1516 comparable cost evidence must be carried forward across contract_generation bump (initial_gen={initial_gen}, new_gen={new_gen}, query_hash={query_hash}, hist={hist_rows:?})"
+        );
+    }
+
+    // 2. Check exact §7.1 multiset + __pgt_row_id oracle against fresh locked FULL reference ST!
+    assert_exact_row_id_and_columns_oracle(&db, "public.sales_union_st", defining_query).await;
+
+    // 3. No leaked private __pgt_shadow_* or __pgt_retired_* relations!
+    let leaked: i64 = db
+        .query_scalar(&format!(
+            "SELECT count(*) FROM pg_catalog.pg_class c
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+             WHERE n.nspname = 'public'
+               AND (c.relname LIKE '__pgt_shadow_{pgt_id}_%' OR c.relname LIKE '__pgt_retired_{pgt_id}_%')"
+        ))
+        .await;
+    assert_eq!(
+        leaked, 0,
+        "no leaked shadow/retired relations allowed after completion"
+    );
+    let _ = build_id;
+}
+
+// ── Test 2: Catch-Up HeldBack, 2PC Prepared Xacts, Monotonic Frontier ─────────
+
+#[tokio::test]
+async fn test_shadow_full_catchup_heldback_2pc_and_monotonic_frontier() {
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
+    db.execute("CREATE TABLE public.src_2pc (id INT PRIMARY KEY, note TEXT)")
+        .await;
+    db.execute("INSERT INTO public.src_2pc SELECT g, 'init_' || g FROM generate_series(1, 20) g")
+        .await;
+
+    let query = "SELECT id, note FROM public.src_2pc WHERE id > 0";
+    db.create_st("public.st_2pc", query, "1s", "FULL").await;
+    let pgt_id = pgt_id_of(&db, "st_2pc").await;
+
+    // Allow long catch-up retries while writer holds tx open briefly.
+    db.alter_system_set_and_wait("pg_trickle.shadow_max_no_progress_rounds", "200", "200")
+        .await;
+    db.alter_system_set_and_wait("pg_trickle.shadow_max_catchup_rounds", "200", "200")
+        .await;
+
+    let (barrier_conn, blocker_pid) =
+        hold_shadow_barrier(&db, pgt_id, "shadow_before_catchup").await;
+    set_shadow_chaos(&db, "st_2pc", "shadow_before_catchup").await;
+    configure_fast_scheduler(&db, "shadow_preferred").await;
+    db.execute("INSERT INTO public.src_2pc VALUES (21, 'trigger_shadow')")
+        .await;
+    wait_for_shadow_barrier(&db, pgt_id, "shadow_before_catchup", blocker_pid).await;
+
+    // Record pin_frontier before catch-up starts.
+    let pin_lsn_initial: String = db
+        .query_scalar(&format!(
+            "SELECT pin_frontier::text FROM pgtrickle.pgt_shadow_builds
+              WHERE pgt_id = {pgt_id} AND state = 'CATCHING_UP'
+              ORDER BY build_id DESC LIMIT 1"
+        ))
+        .await;
+
+    // 1. Open uncommitted writer (allocates xid / writes to table) to test HeldBack behavior.
+    let mut held_writer = db.pool.acquire().await.expect("held writer");
+    sqlx::query("BEGIN")
+        .execute(&mut *held_writer)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO public.src_2pc VALUES (501, 'held_writer_row')")
+        .execute(&mut *held_writer)
+        .await
+        .unwrap();
+
+    // 2. Prepare two 2PC transactions before releasing catch-up: one to COMMIT, one to ROLLBACK.
+    let mut tpc_commit = db.pool.acquire().await.expect("2pc commit conn");
+    sqlx::query("BEGIN")
+        .execute(&mut *tpc_commit)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO public.src_2pc VALUES (601, 'tpc_commit_row')")
+        .execute(&mut *tpc_commit)
+        .await
+        .unwrap();
+    sqlx::query("PREPARE TRANSACTION 'shadow_2pc_c1'")
+        .execute(&mut *tpc_commit)
+        .await
+        .unwrap();
+    let mut tpc_abort = db.pool.acquire().await.expect("2pc abort conn");
+    sqlx::query("BEGIN").execute(&mut *tpc_abort).await.unwrap();
+    sqlx::query("INSERT INTO public.src_2pc VALUES (701, 'tpc_abort_row')")
+        .execute(&mut *tpc_abort)
+        .await
+        .unwrap();
+    sqlx::query("PREPARE TRANSACTION 'shadow_2pc_a1'")
+        .execute(&mut *tpc_abort)
+        .await
+        .unwrap();
+
+    // Let catch-up start running while held_writer holds its XID open.
+    clear_shadow_chaos(&db).await;
+    release_shadow_barrier(barrier_conn, pgt_id, "shadow_before_catchup").await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+
+    // Shadow build must STILL be CATCHING_UP (must not prematurely cut over!) and pin_frontier stays monotonic.
+    let (state_mid, pin_mid): (String, String) = sqlx::query_as(
+        "SELECT state, pin_frontier::text FROM pgtrickle.pgt_shadow_builds
+          WHERE pgt_id = $1 ORDER BY build_id DESC LIMIT 1",
+    )
+    .bind(pgt_id)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        state_mid, "CATCHING_UP",
+        "HeldBack active writer must prevent premature cutover"
+    );
+    assert_eq!(
+        pin_mid, pin_lsn_initial,
+        "pin_frontier must not change/rewind during catch-up"
+    );
+
+    // Resolve all in-flight transactions cleanly.
+    sqlx::query("COMMIT")
+        .execute(&mut *held_writer)
+        .await
+        .unwrap();
+    drop(held_writer);
+    sqlx::query("COMMIT PREPARED 'shadow_2pc_c1'")
+        .execute(&mut *tpc_commit)
+        .await
+        .unwrap();
+    sqlx::query("ROLLBACK PREPARED 'shadow_2pc_a1'")
+        .execute(&mut *tpc_abort)
+        .await
+        .unwrap();
+
+    let (_bid, _gen, final_state, err_code) =
+        wait_for_shadow_build_state(&db, pgt_id, &["COMPLETED"]).await;
+    assert_eq!(final_state, "COMPLETED");
+    assert!(err_code.is_none());
+
+    // Pause scheduler and verify exact §7.1 oracle after settling.
+    db.alter_system_set_and_wait("pg_trickle.scheduler_interval_ms", "60000", "60000")
+        .await;
+    let settle_cond = format!(
+        "SELECT NOT COALESCE((SELECT in_shadow_build FROM pgtrickle.pgt_stream_tables WHERE pgt_id = {pgt_id}), FALSE)"
+    );
+    assert!(
+        db.wait_for_condition(
+            "st_2pc settle",
+            &settle_cond,
+            SCHEDULER_TIMEOUT,
+            POLL_INTERVAL
+        )
+        .await
+    );
+    assert_exact_row_id_and_columns_oracle(&db, "public.st_2pc", query).await;
+
+    let has_committed_2pc: bool = db
+        .query_scalar("SELECT EXISTS (SELECT 1 FROM public.st_2pc WHERE id = 601)")
+        .await;
+    let has_aborted_2pc: bool = db
+        .query_scalar("SELECT EXISTS (SELECT 1 FROM public.st_2pc WHERE id = 701)")
+        .await;
+    assert!(has_committed_2pc, "COMMIT PREPARED row must be present");
+    assert!(!has_aborted_2pc, "ROLLBACK PREPARED row must not leak");
+}
+
+// ── Test 3: Shadow Relation Privacy, DML Guard, and Ownership Restoration ────
+
+#[tokio::test]
+async fn test_shadow_full_privacy_and_ownership_enforcement() {
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
+    db.execute("CREATE ROLE shadow_priv_owner LOGIN NOSUPERUSER")
+        .await;
+    db.execute("GRANT USAGE ON SCHEMA pgtrickle TO shadow_priv_owner")
+        .await;
+    db.execute("GRANT pgtrickle_admin TO shadow_priv_owner")
+        .await;
+    db.execute("GRANT pgtrickle_operator TO shadow_priv_owner")
+        .await;
+    db.execute("GRANT USAGE, CREATE ON SCHEMA public TO shadow_priv_owner")
+        .await;
+
+    let mut owner_conn = db.pool.acquire().await.expect("owner conn");
+    sqlx::query("SET ROLE shadow_priv_owner")
+        .execute(&mut *owner_conn)
+        .await
+        .unwrap();
+    sqlx::query("CREATE TABLE public.src_priv (id INT PRIMARY KEY, v TEXT)")
+        .execute(&mut *owner_conn)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO public.src_priv VALUES (1, 'a'), (2, 'b')")
+        .execute(&mut *owner_conn)
+        .await
+        .unwrap();
+    sqlx::query(
+        "SELECT pgtrickle.create_stream_table('public.priv_st', 'SELECT id, v FROM public.src_priv', '1s', 'FULL')",
+    )
+    .execute(&mut *owner_conn)
+    .await
+    .unwrap();
+    sqlx::query("RESET ROLE")
+        .execute(&mut *owner_conn)
+        .await
+        .unwrap();
+
+    let pgt_id = pgt_id_of(&db, "priv_st").await;
+    let (barrier_conn, blocker_pid) =
+        hold_shadow_barrier(&db, pgt_id, "shadow_before_catchup").await;
+    set_shadow_chaos(&db, "priv_st", "shadow_before_catchup").await;
+    configure_fast_scheduler(&db, "shadow_preferred").await;
+    db.execute("INSERT INTO public.src_priv VALUES (3, 'trigger')")
+        .await;
+    wait_for_shadow_barrier(&db, pgt_id, "shadow_before_catchup", blocker_pid).await;
+
+    let shadow_tbl: String = db
+        .query_scalar(&format!(
+            "SELECT shadow_table_name FROM pgtrickle.pgt_stream_tables WHERE pgt_id = {pgt_id}"
+        ))
+        .await;
+
+    // Non-superuser stream owner must NOT be able to read, write, alter, drop, or disable guard on shadow relation.
+    sqlx::query("SET ROLE shadow_priv_owner")
+        .execute(&mut *owner_conn)
+        .await
+        .unwrap();
+
+    for attempt in [
+        format!("SELECT count(*) FROM public.\"{shadow_tbl}\""),
+        format!("INSERT INTO public.\"{shadow_tbl}\" (id, v) VALUES (99, 'bad')"),
+        format!("DELETE FROM public.\"{shadow_tbl}\""),
+        format!("ALTER TABLE public.\"{shadow_tbl}\" DISABLE TRIGGER ALL"),
+        format!("DROP TABLE public.\"{shadow_tbl}\""),
+    ] {
+        let res = sqlx::query(AssertSqlSafe(attempt.clone()))
+            .execute(&mut *owner_conn)
+            .await;
+        assert!(
+            res.is_err(),
+            "non-superuser owner should not succeed on private shadow relation: {attempt}"
+        );
+    }
+    sqlx::query("RESET ROLE")
+        .execute(&mut *owner_conn)
+        .await
+        .unwrap();
+    drop(owner_conn);
+
+    clear_shadow_chaos(&db).await;
+    release_shadow_barrier(barrier_conn, pgt_id, "shadow_before_catchup").await;
+    wait_for_shadow_build_state(&db, pgt_id, &["COMPLETED"]).await;
+
+    let final_owner: String = db
+        .query_scalar(
+            "SELECT pg_catalog.pg_get_userbyid(relowner)::text
+               FROM pg_catalog.pg_class WHERE oid = 'public.priv_st'::regclass",
+        )
+        .await;
+    assert_eq!(final_owner, "shadow_priv_owner");
+}
+
+// ── Test 4: Fingerprint Drift & DDL Topology Rejection ───────────────────────
+
+#[tokio::test]
+async fn test_shadow_full_fingerprint_drift_and_ddl_topology_abort() {
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
+    db.execute("CREATE TABLE public.src_drift (id INT PRIMARY KEY, val INT)")
+        .await;
+    db.execute("INSERT INTO public.src_drift VALUES (1, 10), (2, 20)")
+        .await;
+    db.create_st(
+        "public.drift_st",
+        "SELECT id, val FROM public.src_drift",
+        "1s",
+        "FULL",
+    )
+    .await;
+    let pgt_id = pgt_id_of(&db, "drift_st").await;
+
+    // 1. Add an eligible B-tree index on `live` mid-build -> Phase 4 catches SHADOW_STORAGE_DRIFT.
+    let (barrier_conn, blocker_pid) = hold_shadow_barrier(&db, pgt_id, "shadow_indexing").await;
+    set_shadow_chaos(&db, "drift_st", "shadow_indexing").await;
+    configure_fast_scheduler(&db, "shadow_required").await;
+    db.alter_system_set_and_wait("pg_trickle.max_consecutive_errors", "50", "50")
+        .await;
+    db.execute("INSERT INTO public.src_drift VALUES (3, 30)")
+        .await;
+    wait_for_shadow_barrier(&db, pgt_id, "shadow_indexing", blocker_pid).await;
+
+    db.execute("CREATE INDEX idx_drift_live_val ON public.drift_st (val)")
+        .await;
+
+    clear_shadow_chaos(&db).await;
+    release_shadow_barrier(barrier_conn, pgt_id, "shadow_indexing").await;
+
+    let (_bid, _gen, st1, code1) =
+        wait_for_shadow_build_state(&db, pgt_id, &["FAILED", "ABORTED"]).await;
+    assert_eq!(st1, "FAILED");
+    assert_eq!(code1.as_deref(), Some("SHADOW_STORAGE_DRIFT"));
+
+    // Next scheduled build WITH the index cloned completes cleanly!
+    db.execute("INSERT INTO public.src_drift VALUES (4, 40)")
+        .await;
+    let (_bid2, _gen2, st2, _) = wait_for_shadow_build_state(&db, pgt_id, &["COMPLETED"]).await;
+    assert_eq!(st2, "COMPLETED");
+
+    // 2. Test DDL topology guard: CREATE TABLE child INHERITS (src) fails during active build.
+    let (topo_barrier, topo_pid) = hold_shadow_barrier(&db, pgt_id, "shadow_before_catchup").await;
+    set_shadow_chaos(&db, "drift_st", "shadow_before_catchup").await;
+    db.execute("INSERT INTO public.src_drift VALUES (5, 50)")
+        .await;
+    wait_for_shadow_barrier(&db, pgt_id, "shadow_before_catchup", topo_pid).await;
+
+    let inherits_res = db.pool.acquire().await.unwrap();
+    let mut inherits_conn = inherits_res;
+    let err = sqlx::query("CREATE TABLE public.src_drift_child () INHERITS (public.src_drift)")
+        .execute(&mut *inherits_conn)
+        .await
+        .expect_err("attaching inheritance child while source is pinned must fail");
+    let err_msg = err.to_string();
+    assert!(
+        err_msg.contains("SHADOW_SOURCE_TOPOLOGY_CHANGED"),
+        "expected SHADOW_SOURCE_TOPOLOGY_CHANGED, got: {err_msg}"
+    );
+    drop(inherits_conn);
+
+    clear_shadow_chaos(&db).await;
+    release_shadow_barrier(topo_barrier, pgt_id, "shadow_before_catchup").await;
+}
+
+// ── Test 5: TRUNCATE Barrier, Resource Budgets, and Cancel Fencing ───────────
+
+#[tokio::test]
+async fn test_shadow_full_truncate_barrier_budgets_and_cancel() {
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
+    db.execute("CREATE TABLE public.src_trunc (id INT PRIMARY KEY, v TEXT)")
+        .await;
+    db.execute("INSERT INTO public.src_trunc SELECT g, 'row_' || g FROM generate_series(1, 50) g")
+        .await;
+    db.create_st(
+        "public.trunc_st",
+        "SELECT id, v FROM public.src_trunc",
+        "1s",
+        "FULL",
+    )
+    .await;
+    let pgt_id = pgt_id_of(&db, "trunc_st").await;
+
+    // 1. TRUNCATE on source during CATCHING_UP must fail closed with SHADOW_TRUNCATE_BARRIER.
+    let (barrier_conn, blocker_pid) =
+        hold_shadow_barrier(&db, pgt_id, "shadow_before_catchup").await;
+    set_shadow_chaos(&db, "trunc_st", "shadow_before_catchup").await;
+    configure_fast_scheduler(&db, "shadow_required").await;
+    db.alter_system_set_and_wait("pg_trickle.max_consecutive_errors", "50", "50")
+        .await;
+    db.execute("INSERT INTO public.src_trunc VALUES (51, 'trigger_trunc')")
+        .await;
+    wait_for_shadow_barrier(&db, pgt_id, "shadow_before_catchup", blocker_pid).await;
+
+    db.execute("TRUNCATE public.src_trunc").await;
+    clear_shadow_chaos(&db).await;
+    release_shadow_barrier(barrier_conn, pgt_id, "shadow_before_catchup").await;
+
+    let (_bid, _gen, st, err) =
+        wait_for_shadow_build_state(&db, pgt_id, &["FAILED", "ABORTED"]).await;
+    assert_eq!(st, "FAILED");
+    assert_eq!(err.as_deref(), Some("SHADOW_TRUNCATE_BARRIER"));
+
+    // 2. Use a fresh ST without unconsumed TRUNCATEs to verify shadow_max_pin_buffer_bytes.
+    db.execute("CREATE TABLE public.src_budget (id INT PRIMARY KEY, v TEXT)")
+        .await;
+    db.execute(
+        "INSERT INTO public.src_budget SELECT g, 'new_' || g FROM generate_series(1, 100) g",
+    )
+    .await;
+    db.create_st(
+        "public.budget_st",
+        "SELECT id, v FROM public.src_budget",
+        "1s",
+        "FULL",
+    )
+    .await;
+    let budget_pgt_id = pgt_id_of(&db, "budget_st").await;
+
+    let (pin_barrier, pin_pid) =
+        hold_shadow_barrier(&db, budget_pgt_id, "shadow_before_catchup").await;
+    set_shadow_chaos(&db, "budget_st", "shadow_before_catchup").await;
+    db.alter_system_set_and_wait("pg_trickle.shadow_max_pin_buffer_bytes", "1", "1")
+        .await;
+    db.execute("INSERT INTO public.src_budget VALUES (9998, 'trigger_pin_budget')")
+        .await;
+    wait_for_shadow_barrier(&db, budget_pgt_id, "shadow_before_catchup", pin_pid).await;
+    db.execute("INSERT INTO public.src_budget VALUES (9999, 'exceed_pin_budget')")
+        .await;
+    clear_shadow_chaos(&db).await;
+    release_shadow_barrier(pin_barrier, budget_pgt_id, "shadow_before_catchup").await;
+
+    let (_b2, _g2, st2, err2) = wait_for_shadow_build_state(&db, budget_pgt_id, &["FAILED"]).await;
+    assert_eq!(st2, "FAILED");
+    assert_eq!(err2.as_deref(), Some("SHADOW_PIN_BUFFER_EXCEEDED"));
+    db.alter_system_set_and_wait(
+        "pg_trickle.shadow_max_pin_buffer_bytes",
+        "1073741824",
+        "1.07374e+09",
+    )
+    .await;
+
+    // 3. Cancel in BUILDING vs RETIRED_PENDING_DROP:
+    let (cancel_barrier, cancel_pid) =
+        hold_shadow_barrier(&db, budget_pgt_id, "shadow_building").await;
+    set_shadow_chaos(&db, "budget_st", "shadow_building").await;
+    db.execute("INSERT INTO public.src_budget VALUES (10001, 'trigger_cancel')")
+        .await;
+    wait_for_shadow_barrier(&db, budget_pgt_id, "shadow_building", cancel_pid).await;
+
+    let cancelled: bool = db
+        .query_scalar("SELECT pgtrickle.cancel_shadow_refresh('public.budget_st')")
+        .await;
+    assert!(cancelled, "cancel_shadow_refresh must succeed pre-cutover");
+    clear_shadow_chaos(&db).await;
+    release_shadow_barrier(cancel_barrier, budget_pgt_id, "shadow_building").await;
+
+    let cond_aborted = format!(
+        "SELECT EXISTS (
+             SELECT 1 FROM pgtrickle.pgt_shadow_builds
+              WHERE pgt_id = {budget_pgt_id} AND state IN ('ABORTED', 'FAILED') AND error_code = 'SHADOW_CANCELLED'
+         )"
+    );
+    assert!(
+        db.wait_for_condition(
+            "cancel recorded",
+            &cond_aborted,
+            SCHEDULER_TIMEOUT,
+            POLL_INTERVAL
+        )
+        .await
+    );
+
+    // Pause in RETIRED_PENDING_DROP (post-cutover): cancel MUST return false.
+    let (ret_barrier, ret_pid) =
+        hold_shadow_barrier(&db, budget_pgt_id, "shadow_retired_pending_drop").await;
+    set_shadow_chaos(&db, "budget_st", "shadow_retired_pending_drop").await;
+    db.execute("INSERT INTO public.src_budget VALUES (10002, 'trigger_retired')")
+        .await;
+    wait_for_shadow_barrier(&db, budget_pgt_id, "shadow_retired_pending_drop", ret_pid).await;
+
+    let cancel_after_cutover: bool = db
+        .query_scalar("SELECT pgtrickle.cancel_shadow_refresh('public.budget_st')")
+        .await;
+    assert!(
+        !cancel_after_cutover,
+        "cancel_shadow_refresh must return false once cutover committed RETIRED_PENDING_DROP"
+    );
+    clear_shadow_chaos(&db).await;
+    release_shadow_barrier(ret_barrier, budget_pgt_id, "shadow_retired_pending_drop").await;
+    wait_for_shadow_build_state(&db, budget_pgt_id, &["COMPLETED"]).await;
+}
+
+// ── Test 6: Strategy Matrix & Strict No-Fallback Under shadow_required ───────
+
+#[tokio::test]
+async fn test_shadow_full_strategy_matrix_and_no_fallback_under_shadow_required() {
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
+    db.execute("CREATE TABLE public.src_strat (id INT PRIMARY KEY, grp TEXT, val INT)")
+        .await;
+    db.execute("INSERT INTO public.src_strat VALUES (1, 'a', 10), (2, 'b', 20)")
+        .await;
+
+    // Default full_refresh_strategy MUST be 'locked'.
+    assert_eq!(
+        db.show_setting("pg_trickle.full_refresh_strategy").await,
+        "locked"
+    );
+
+    db.create_st(
+        "public.strat_eligible_st",
+        "SELECT id, grp, val FROM public.src_strat",
+        "1s",
+        "FULL",
+    )
+    .await;
+    db.create_st(
+        "public.strat_inelig_st",
+        "SELECT grp, sum(val) AS total FROM public.src_strat GROUP BY grp",
+        "1s",
+        "FULL",
+    )
+    .await;
+
+    // 1. Under 'locked' (default), scheduler runs normal FULL with zero pgt_shadow_builds rows.
+    configure_fast_scheduler(&db, "locked").await;
+    let init_ts: Option<String> = db
+        .query_scalar_opt("SELECT data_timestamp::text FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'strat_eligible_st'")
+        .await;
+    db.execute("INSERT INTO public.src_strat VALUES (3, 'a', 30)")
+        .await;
+    assert!(
+        db.wait_for_auto_refresh_since("strat_eligible_st", init_ts, SCHEDULER_TIMEOUT)
+            .await
+    );
+    let shadow_rows_locked: i64 = db
+        .query_scalar("SELECT count(*) FROM pgtrickle.pgt_shadow_builds")
+        .await;
+    assert_eq!(
+        shadow_rows_locked, 0,
+        "default 'locked' strategy must not create shadow builds"
+    );
+
+    // 2. Under 'auto' with high shadow_full_min_bytes, tiny table still takes locked FULL.
+    db.alter_system_set_and_wait(
+        "pg_trickle.shadow_full_min_bytes",
+        "1073741824",
+        "1073741824",
+    )
+    .await;
+    db.alter_system_set_and_wait("pg_trickle.full_refresh_strategy", "'auto'", "auto")
+        .await;
+    let auto_ts1: Option<String> = db
+        .query_scalar_opt("SELECT data_timestamp::text FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'strat_eligible_st'")
+        .await;
+    db.execute("INSERT INTO public.src_strat VALUES (4, 'b', 40)")
+        .await;
+    assert!(
+        db.wait_for_auto_refresh_since("strat_eligible_st", auto_ts1, SCHEDULER_TIMEOUT)
+            .await
+    );
+    let shadow_rows_auto_small: i64 = db
+        .query_scalar("SELECT count(*) FROM pgtrickle.pgt_shadow_builds")
+        .await;
+    assert_eq!(shadow_rows_auto_small, 0);
+
+    // Lower shadow_full_min_bytes = 0 -> 'auto' now picks shadow FULL cleanly!
+    db.alter_system_set_and_wait("pg_trickle.shadow_full_min_bytes", "0", "0")
+        .await;
+    db.execute("INSERT INTO public.src_strat VALUES (50, 'auto_shadow', 500)")
+        .await;
+    let elig_id = pgt_id_of(&db, "strat_eligible_st").await;
+    wait_for_shadow_build_state(&db, elig_id, &["COMPLETED"]).await;
+
+    // 3. Under 'shadow_required':
+    //    (a) manual refresh_stream_table('public.strat_eligible_st') refuses blocking FULL!
+    //    (b) ineligible aggregate ST ('strat_inelig_st') never falls back to locked FULL!
+    db.alter_system_set_and_wait(
+        "pg_trickle.full_refresh_strategy",
+        "'shadow_required'",
+        "shadow_required",
+    )
+    .await;
+    let mut manual_conn = db.pool.acquire().await.unwrap();
+    let manual_err =
+        sqlx::query("SELECT pgtrickle.refresh_stream_table('public.strat_eligible_st')")
+            .execute(&mut *manual_conn)
+            .await
+            .expect_err(
+                "manual FULL under shadow_required must fail instead of taking ACCESS EXCLUSIVE",
+            );
+    assert!(
+        manual_err.to_string().contains("shadow_required"),
+        "expected shadow_required rejection, got: {manual_err}"
+    );
+    drop(manual_conn);
+
+    let before_inelig_refreshes: i64 = db
+        .query_scalar(
+            "SELECT count(*) FROM pgtrickle.pgt_refresh_history h
+              JOIN pgtrickle.pgt_stream_tables st ON st.pgt_id = h.pgt_id
+             WHERE st.pgt_name = 'strat_inelig_st' AND h.status = 'COMPLETED'
+               AND h.end_time > now() - interval '1 second'",
+        )
+        .await;
+    let _ = before_inelig_refreshes;
+    let inelig_ts_before: Option<String> = db
+        .query_scalar_opt("SELECT data_timestamp::text FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'strat_inelig_st'")
+        .await;
+    db.execute("INSERT INTO public.src_strat VALUES (5, 'c', 50)")
+        .await;
+    tokio::time::sleep(Duration::from_millis(1800)).await;
+    let inelig_ts_after: Option<String> = db
+        .query_scalar_opt("SELECT data_timestamp::text FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'strat_inelig_st'")
+        .await;
+    assert_eq!(
+        inelig_ts_before, inelig_ts_after,
+        "ineligible aggregate ST must defer cleanly rather than silently running locked FULL under shadow_required"
+    );
+}
+
+// ── Test 7: Retirement Overlap Gate & Post-Commit Deferred Drop ──────────────
+
+#[tokio::test]
+async fn test_shadow_full_retirement_overlap_gate_and_post_commit_drop() {
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
+    db.execute("CREATE TABLE public.src_ret (id INT PRIMARY KEY, v INT)")
+        .await;
+    db.execute("INSERT INTO public.src_ret VALUES (1, 100), (2, 200)")
+        .await;
+    db.create_st(
+        "public.retire_st",
+        "SELECT id, v FROM public.src_ret",
+        "1s",
+        "FULL",
+    )
+    .await;
+    let pgt_id = pgt_id_of(&db, "retire_st").await;
+
+    db.alter_system_set_and_wait("pg_trickle.shadow_max_pending_retirements", "1", "1")
+        .await;
+
+    let (ret_barrier, ret_pid) =
+        hold_shadow_barrier(&db, pgt_id, "shadow_retired_pending_drop").await;
+    set_shadow_chaos(&db, "retire_st", "shadow_retired_pending_drop").await;
+    configure_fast_scheduler(&db, "shadow_required").await;
+    db.alter_system_set_and_wait("pg_trickle.max_consecutive_errors", "50", "50")
+        .await;
+    db.execute("INSERT INTO public.src_ret VALUES (3, 300)")
+        .await;
+    wait_for_shadow_barrier(&db, pgt_id, "shadow_retired_pending_drop", ret_pid).await;
+
+    let (b1_id, b1_gen, _, _): (i64, i64, String, Option<String>) =
+        wait_for_shadow_build_state(&db, pgt_id, &["RETIRED_PENDING_DROP"]).await;
+    let retired_name = format!("__pgt_retired_{pgt_id}_{b1_gen}");
+
+    // Pin __pgt_retired_* with an open REPEATABLE READ reader so Phase 6 cannot drop it yet.
+    let mut reader_conn = db.pool.acquire().await.expect("reader conn");
+    sqlx::query("BEGIN ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *reader_conn)
+        .await
+        .unwrap();
+    let _: i64 = sqlx::query_scalar(AssertSqlSafe(format!(
+        "SELECT count(*) FROM public.\"{retired_name}\""
+    )))
+    .fetch_one(&mut *reader_conn)
+    .await
+    .unwrap();
+
+    clear_shadow_chaos(&db).await;
+    release_shadow_barrier(ret_barrier, pgt_id, "shadow_retired_pending_drop").await;
+    db.execute("INSERT INTO public.src_ret VALUES (4, 400)")
+        .await;
+
+    // Give scheduler/reaper a moment: build 1 must remain RETIRED_PENDING_DROP, and no build 2 may start!
+    tokio::time::sleep(Duration::from_millis(2000)).await;
+    let b1_state_pinned: String = db
+        .query_scalar(&format!(
+            "SELECT state FROM pgtrickle.pgt_shadow_builds WHERE build_id = {b1_id}"
+        ))
+        .await;
+    assert_eq!(b1_state_pinned, "RETIRED_PENDING_DROP");
+    let count_later_builds: i64 = db
+        .query_scalar(&format!(
+            "SELECT count(*) FROM pgtrickle.pgt_shadow_builds WHERE pgt_id = {pgt_id} AND build_id > {b1_id}"
+        ))
+        .await;
+    assert_eq!(
+        count_later_builds, 0,
+        "shadow_max_pending_retirements=1 must block new build while retired relation is pinned"
+    );
+
+    // Commit reader txn -> reaper drops __pgt_retired_* -> build 1 becomes COMPLETED -> next build runs!
+    sqlx::query("COMMIT")
+        .execute(&mut *reader_conn)
+        .await
+        .unwrap();
+    drop(reader_conn);
+
+    let b1_done_cond = format!(
+        "SELECT state = 'COMPLETED' FROM pgtrickle.pgt_shadow_builds WHERE build_id = {b1_id}"
+    );
+    assert!(
+        db.wait_for_condition(
+            "retired build COMPLETED",
+            &b1_done_cond,
+            SCHEDULER_TIMEOUT,
+            POLL_INTERVAL
+        )
+        .await
+    );
+    let b2_started_cond = format!(
+        "SELECT EXISTS (SELECT 1 FROM pgtrickle.pgt_shadow_builds WHERE pgt_id = {pgt_id} AND build_id > {b1_id} AND state = 'COMPLETED')"
+    );
+    assert!(
+        db.wait_for_condition(
+            "next build unblocked after retirement",
+            &b2_started_cond,
+            SCHEDULER_TIMEOUT,
+            POLL_INTERVAL
+        )
+        .await
+    );
+}
+
+// ── Test 8: Crash Recovery Across Phases, Concurrent Drop, & #1540 Non-Interference ─
+
+#[tokio::test]
+async fn test_shadow_full_crash_recovery_concurrent_drop_and_unrelated_1540() {
+    let mut db = E2eDb::new_dedicated().await.with_extension().await;
+    db.execute("CREATE TABLE public.src_crash (id INT PRIMARY KEY, v INT)")
+        .await;
+    db.execute("INSERT INTO public.src_crash SELECT g, g * 10 FROM generate_series(1, 25) g")
+        .await;
+    db.execute("CREATE TABLE public.src_unrel (id INT PRIMARY KEY, v TEXT)")
+        .await;
+    db.execute("INSERT INTO public.src_unrel VALUES (1, 'u1')")
+        .await;
+
+    db.create_st(
+        "public.crash_st",
+        "SELECT id, v FROM public.src_crash",
+        "1s",
+        "FULL",
+    )
+    .await;
+    db.create_st(
+        "public.unrelated_diff_st",
+        "SELECT id, v FROM public.src_unrel",
+        "1s",
+        "DIFFERENTIAL",
+    )
+    .await;
+    let crash_id = pgt_id_of(&db, "crash_st").await;
+
+    // 1. Pause crash_st in CATCHING_UP and verify unrelated_diff_st keeps advancing (#1540).
+    let (catch_barrier, catch_pid) =
+        hold_shadow_barrier(&db, crash_id, "shadow_before_catchup").await;
+    set_shadow_chaos(&db, "crash_st", "shadow_before_catchup").await;
+    configure_fast_scheduler(&db, "shadow_preferred").await;
+    db.execute("INSERT INTO public.src_crash VALUES (26, 260)")
+        .await;
+    wait_for_shadow_barrier(&db, crash_id, "shadow_before_catchup", catch_pid).await;
+
+    let unrel_ts_before: Option<String> = db
+        .query_scalar_opt("SELECT data_timestamp::text FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'unrelated_diff_st'")
+        .await;
+    db.execute("INSERT INTO public.src_unrel VALUES (2, 'u2_while_shadow_paused')")
+        .await;
+    assert!(
+        db.wait_for_auto_refresh_since("unrelated_diff_st", unrel_ts_before, SCHEDULER_TIMEOUT)
+            .await,
+        "#1540: unrelated differential ST must keep progressing without holdback during shadow FULL"
+    );
+    let unrel_has_row: bool = db
+        .query_scalar("SELECT EXISTS (SELECT 1 FROM public.unrelated_diff_st WHERE id = 2)")
+        .await;
+    assert!(unrel_has_row);
+
+    // 2. Restart PostgreSQL hard mid-CATCHING_UP (simulating crash) -> reaper cleans up abandoned build & shadow relation!
+    clear_shadow_chaos(&db).await;
+    drop(catch_barrier);
+    let restarted = tokio::process::Command::new("docker")
+        .args(["restart", db.container_id()])
+        .output()
+        .await
+        .expect("docker restart");
+    assert!(
+        restarted.status.success(),
+        "docker restart failed: {}",
+        String::from_utf8_lossy(&restarted.stderr)
+    );
+    db.pool = db.reconnect_after_restart().await;
+    assert!(db.wait_for_scheduler(SCHEDULER_TIMEOUT).await);
+
+    // Reaper transitions abandoned build -> ABORTED and recovers live crash_st into a fresh COMPLETED build.
+    let cond_recovered = format!(
+        "SELECT EXISTS (
+             SELECT 1 FROM pgtrickle.pgt_shadow_builds
+              WHERE pgt_id = {crash_id} AND state = 'ABORTED'
+         ) AND NOT COALESCE((SELECT in_shadow_build FROM pgtrickle.pgt_stream_tables WHERE pgt_id = {crash_id}), TRUE)"
+    );
+    assert!(
+        db.wait_for_condition(
+            "reaper aborted crashed build",
+            &cond_recovered,
+            SCHEDULER_TIMEOUT,
+            POLL_INTERVAL
+        )
+        .await
+    );
+    wait_for_shadow_build_state(&db, crash_id, &["COMPLETED"]).await;
+
+    // 3. Concurrent drop_stream_table while shadow build is paused in BUILDING succeeds cleanly & leaves no leaked tables.
+    let (drop_barrier, drop_pid) = hold_shadow_barrier(&db, crash_id, "shadow_building").await;
+    set_shadow_chaos(&db, "crash_st", "shadow_building").await;
+    db.execute("INSERT INTO public.src_crash VALUES (27, 270)")
+        .await;
+    wait_for_shadow_barrier(&db, crash_id, "shadow_building", drop_pid).await;
+
+    db.execute("SELECT pgtrickle.drop_stream_table('public.crash_st')")
+        .await;
+    clear_shadow_chaos(&db).await;
+    release_shadow_barrier(drop_barrier, crash_id, "shadow_building").await;
+
+    let cond_drop_cleaned = format!(
+        "SELECT count(*) = 0 FROM pg_catalog.pg_class c
+           JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = 'public'
+            AND (c.relname = 'crash_st' OR c.relname LIKE '__pgt_shadow_{crash_id}_%')"
+    );
+    assert!(
+        db.wait_for_condition(
+            "dropped ST shadow cleanup",
+            &cond_drop_cleaned,
+            SCHEDULER_TIMEOUT,
+            POLL_INTERVAL
+        )
+        .await
+    );
+}
+
+// ── Test 9: Failpoints Roll Back Cleanly Across Every Pre-Cutover Phase ──────
+
+#[tokio::test]
+async fn test_shadow_full_failpoints_rollback_cleanly_at_every_phase() {
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
+    db.execute("CREATE TABLE public.src_fp (id INT PRIMARY KEY, v INT)")
+        .await;
+    db.execute("INSERT INTO public.src_fp SELECT g, g FROM generate_series(1, 20) g")
+        .await;
+    db.create_st(
+        "public.fp_st",
+        "SELECT id, v FROM public.src_fp",
+        "1s",
+        "FULL",
+    )
+    .await;
+    let pgt_id = pgt_id_of(&db, "fp_st").await;
+    configure_fast_scheduler(&db, "shadow_required").await;
+    db.alter_system_set_and_wait("pg_trickle.max_consecutive_errors", "50", "50")
+        .await;
+
+    // fail_shadow_preparing rolls back Txn 0 cleanly before pgt_shadow_builds commits;
+    // verify the failpoint job failure and zero leaked state, then test Txn 1..4 failpoints.
+    // A clean scheduled retry between failures resets the bounded per-table retry state.
+    {
+        let prev_max_id: i64 = db
+            .query_scalar(&format!(
+                "SELECT COALESCE(max(build_id), 0) FROM pgtrickle.pgt_shadow_builds WHERE pgt_id = {pgt_id}"
+            ))
+            .await;
+        set_shadow_chaos(&db, "fp_st", "fail_shadow_preparing").await;
+        db.execute(
+            "INSERT INTO public.src_fp SELECT COALESCE(max(id), 0) + 1, 1 FROM public.src_fp",
+        )
+        .await;
+        let prep_cond = "SELECT EXISTS (
+             SELECT 1 FROM pgtrickle.pgt_scheduler_jobs
+              WHERE outcome_detail LIKE '%fail_shadow_preparing%'
+         )";
+        if !db
+            .wait_for_condition(
+                "fail_shadow_preparing hit",
+                prep_cond,
+                SCHEDULER_TIMEOUT,
+                POLL_INTERVAL,
+            )
+            .await
+        {
+            let diag = dump_shadow_diagnostics(&db, pgt_id).await;
+            panic!("fail_shadow_preparing did not trigger\n{diag}");
+        }
+        db.alter_system_set_and_wait("pg_trickle.scheduler_interval_ms", "60000", "60000")
+            .await;
+        clear_shadow_chaos(&db).await;
+        let zero_partial: i64 = db
+            .query_scalar(&format!(
+                "SELECT count(*) FROM pgtrickle.pgt_shadow_builds WHERE pgt_id = {pgt_id}"
+            ))
+            .await;
+        assert_eq!(
+            zero_partial, 0,
+            "fail_shadow_preparing rollback must leave 0 pgt_shadow_builds rows"
+        );
+        let recovered_cond = format!(
+            "SELECT EXISTS (
+                 SELECT 1 FROM pgtrickle.pgt_shadow_builds
+                  WHERE pgt_id = {pgt_id} AND build_id > {prev_max_id} AND state = 'COMPLETED'
+             )"
+        );
+        db.alter_system_set_and_wait("pg_trickle.scheduler_interval_ms", "100", "100")
+            .await;
+        assert!(
+            db.wait_for_condition(
+                "post-preparing recovery",
+                &recovered_cond,
+                SCHEDULER_TIMEOUT,
+                POLL_INTERVAL
+            )
+            .await
+        );
+    }
+
+    for fail_phase in [
+        "fail_shadow_after_pin",
+        "fail_shadow_building",
+        "fail_shadow_indexing",
+        "fail_shadow_in_cutover_lock",
+    ] {
+        db.alter_system_set_and_wait("pg_trickle.scheduler_interval_ms", "60000", "60000")
+            .await;
+        let idle_cond = format!(
+            "SELECT NOT COALESCE((SELECT in_shadow_build FROM pgtrickle.pgt_stream_tables WHERE pgt_id = {pgt_id}), TRUE)"
+        );
+        assert!(
+            db.wait_for_condition(
+                "pre-failpoint idle",
+                &idle_cond,
+                SCHEDULER_TIMEOUT,
+                POLL_INTERVAL
+            )
+            .await
+        );
+        let prev_max_id: i64 = db
+            .query_scalar(&format!(
+                "SELECT COALESCE(max(build_id), 0) FROM pgtrickle.pgt_shadow_builds WHERE pgt_id = {pgt_id}"
+            ))
+            .await;
+
+        set_shadow_chaos(&db, "fp_st", fail_phase).await;
+        // Trigger source write and re-enable fast scheduler.
+        db.execute(
+            "INSERT INTO public.src_fp SELECT COALESCE(max(id), 0) + 1, 1 FROM public.src_fp",
+        )
+        .await;
+        db.alter_system_set_and_wait("pg_trickle.scheduler_interval_ms", "100", "100")
+            .await;
+
+        let cond_aborted = format!(
+            "SELECT EXISTS (
+                 SELECT 1 FROM pgtrickle.pgt_shadow_builds
+                  WHERE pgt_id = {pgt_id}
+                    AND build_id > {prev_max_id}
+                    AND state IN ('FAILED', 'ABORTED')
+             )"
+        );
+        assert!(
+            db.wait_for_condition(
+                &format!("failpoint cleanup for {fail_phase}"),
+                &cond_aborted,
+                SCHEDULER_TIMEOUT,
+                POLL_INTERVAL
+            )
+            .await,
+            "failpoint {fail_phase} did not abort and clean up cleanly"
+        );
+        db.alter_system_set_and_wait("pg_trickle.scheduler_interval_ms", "60000", "60000")
+            .await;
+        let settled_cond = format!(
+            "SELECT NOT COALESCE((SELECT in_shadow_build FROM pgtrickle.pgt_stream_tables WHERE pgt_id = {pgt_id}), TRUE)
+             AND NOT EXISTS (
+                 SELECT 1 FROM pgtrickle.pgt_shadow_builds
+                  WHERE pgt_id = {pgt_id}
+                    AND state NOT IN ('COMPLETED', 'ABORTED', 'FAILED')
+             )"
+        );
+        assert!(
+            db.wait_for_condition(
+                &format!("failpoint quiescent for {fail_phase}"),
+                &settled_cond,
+                SCHEDULER_TIMEOUT,
+                POLL_INTERVAL
+            )
+            .await
+        );
+        clear_shadow_chaos(&db).await;
+
+        let leaked_names: Vec<String> = sqlx::query_scalar(
+            "SELECT c.relname::text FROM pg_catalog.pg_class c
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+             WHERE n.nspname = 'public'
+               AND (c.relname LIKE $1 OR c.relname LIKE $2)",
+        )
+        .bind(format!("__pgt_shadow_{pgt_id}_%"))
+        .bind(format!("__pgt_retired_{pgt_id}_%"))
+        .fetch_all(&db.pool)
+        .await
+        .expect("query leaked private relations");
+        assert!(
+            leaked_names.is_empty(),
+            "leaked private relations after {fail_phase}: {leaked_names:?}"
+        );
+
+        let recovered_cond = format!(
+            "SELECT EXISTS (
+                 SELECT 1 FROM pgtrickle.pgt_shadow_builds
+                  WHERE pgt_id = {pgt_id} AND build_id > {prev_max_id} AND state = 'COMPLETED'
+             )"
+        );
+        db.alter_system_set_and_wait("pg_trickle.scheduler_interval_ms", "100", "100")
+            .await;
+        assert!(
+            db.wait_for_condition(
+                &format!("post-failpoint recovery for {fail_phase}"),
+                &recovered_cond,
+                SCHEDULER_TIMEOUT,
+                POLL_INTERVAL
+            )
+            .await
+        );
+    }
+    db.alter_system_set_and_wait("pg_trickle.scheduler_interval_ms", "100", "100")
+        .await;
+
+    // After surviving every phase abort, the next clean shadow FULL succeeds to COMPLETED!
+    let prev_max: i64 = db
+        .query_scalar(&format!(
+            "SELECT COALESCE(max(build_id), 0) FROM pgtrickle.pgt_shadow_builds WHERE pgt_id = {pgt_id}"
+        ))
+        .await;
+    let recovered_cond = format!(
+        "SELECT EXISTS (
+             SELECT 1 FROM pgtrickle.pgt_shadow_builds
+              WHERE pgt_id = {pgt_id} AND build_id > {prev_max} AND state = 'COMPLETED'
+         )"
+    );
+    db.execute("INSERT INTO public.src_fp SELECT COALESCE(max(id), 0) + 1, 1 FROM public.src_fp")
+        .await;
+    assert!(
+        db.wait_for_condition(
+            "post-failpoint COMPLETED recovery",
+            &recovered_cond,
+            SCHEDULER_TIMEOUT,
+            POLL_INTERVAL
+        )
+        .await
+    );
+}

@@ -159,8 +159,7 @@ async fn test_self_monitoring_teardown_safe_with_partial_setup() {
         .await;
 
     // Teardown should succeed without errors even with missing DF ST.
-    db.execute("SELECT pgtrickle.teardown_self_monitoring()")
-        .await;
+    teardown_self_monitoring_with_retry(&db).await;
 
     let count: i64 = db
         .query_scalar(

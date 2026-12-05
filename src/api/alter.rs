@@ -724,6 +724,55 @@ fn resume_or_rollback_shadow_build(pgt_id: i64, schema: &str) -> Result<(), PgTr
     .map_err(|e| PgTrickleError::SpiError(e.to_string()))
 }
 
+/// Read-only check verifying that relation-local authorization (table/column ACLs,
+/// RLS, policies, and default privileges) can be safely preserved across a storage
+/// replacement without acquiring `ACCESS EXCLUSIVE`.
+pub(crate) fn check_storage_authorization_is_replaceable(
+    st: &StreamTableMeta,
+) -> Result<(), PgTrickleError> {
+    let table = format!(
+        "{}.{}",
+        quote_identifier(&st.pgt_schema),
+        quote_identifier(&st.pgt_name)
+    );
+    let protected = Spi::get_one_with_args::<bool>(
+        "WITH RECURSIVE relations(oid) AS (\
+             SELECT $1::oid UNION ALL \
+             SELECT i.inhrelid FROM pg_catalog.pg_inherits i \
+             JOIN relations r ON i.inhparent = r.oid\
+         ) \
+         SELECT EXISTS (\
+             SELECT 1 FROM relations r JOIN pg_catalog.pg_class c ON c.oid = r.oid \
+             WHERE (c.relacl IS NOT NULL AND (\
+                    EXISTS (SELECT * FROM pg_catalog.aclexplode(c.relacl) \
+                            EXCEPT SELECT * FROM pg_catalog.aclexplode(pg_catalog.acldefault('r', c.relowner))) \
+                 OR EXISTS (SELECT * FROM pg_catalog.aclexplode(pg_catalog.acldefault('r', c.relowner)) \
+                            EXCEPT SELECT * FROM pg_catalog.aclexplode(c.relacl)))) \
+                OR c.relrowsecurity OR c.relforcerowsecurity \
+                OR EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a \
+                           WHERE a.attrelid = c.oid AND a.attacl IS NOT NULL AND a.attacl <> '{}'::aclitem[]) \
+                OR EXISTS (SELECT 1 FROM pg_catalog.pg_policy p WHERE p.polrelid = c.oid)\
+         ) OR EXISTS (\
+             SELECT 1 FROM pg_catalog.pg_default_acl d \
+             WHERE d.defaclrole IN (\
+                     (SELECT relowner FROM pg_catalog.pg_class WHERE oid = $1),\
+                     (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = current_user)\
+                   ) \
+               AND d.defaclobjtype = 'r' \
+               AND d.defaclnamespace IN (0, (SELECT relnamespace FROM pg_catalog.pg_class WHERE oid = $1))\
+         )",
+        &[st.pgt_relid.into()],
+    )
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+    .unwrap_or(true);
+    if protected {
+        return Err(PgTrickleError::InvalidArgument(format!(
+            "cannot replace storage for {table}: table or partition grants, row security, policies, or default table privileges cannot be preserved; remove them explicitly before ALTER and reapply them afterward"
+        )));
+    }
+    Ok(())
+}
+
 /// Reject replacement when row-security policies or unmappable partition grants would be lost.
 fn ensure_storage_authorization_is_replaceable(
     st: &StreamTableMeta,
@@ -734,10 +783,6 @@ fn ensure_storage_authorization_is_replaceable(
         quote_identifier(&st.pgt_schema),
         quote_identifier(&st.pgt_name)
     );
-    // Lock descendants too, so their authorization cannot change before the drop.
-    // nosemgrep: rust.spi.run.dynamic-format — both identifiers are quote_identifier-escaped.
-    Spi::run(&format!("LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE"))
-        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
     let protected = Spi::get_one_with_args::<bool>(
         "WITH RECURSIVE relations(oid) AS (\
              SELECT $1::oid UNION ALL \
