@@ -360,11 +360,13 @@ def main() -> None:
         "wal-retirement", "wal-retirement-upgrade", "pgvector-0.8.1", "pgvector-0.8.7",
         "pgvector-catalog-upgrade", "live-rag-100k", "subscription-scale-100k",
         "centroid-cost-matrix", "partition-retention", "retention-upgrade-1084",
+        "field-regressions",
     }
     contract = json.loads((prior.ROOT / "tests/release/v0.109.0-qualification.json").read_text())
     check_retirement_contract(contract)
     check_retention_contract(contract)
     check_pgvector_contract(contract)
+    check_field_regressions_contract(contract)
     check_ann_packaging_workflow((prior.ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8"))
     prior.shared.require(
         "would_replace_stream_table_storage" not in
@@ -380,6 +382,39 @@ def main() -> None:
     check_subscription_scale_contract(contract)
     check_pgvector_upgrade_script((prior.ROOT / "scripts/qualify_live_package_upgrade.sh").read_text(encoding="utf-8"))
     prior.main()
+
+
+FIELD_REGRESSION_CASES = [
+    "1488-on",
+    "1552-sum",
+    "1552-max",
+    "1565-adaptive-off",
+    "1565-adaptive-on",
+    "1486-holdback",
+]
+
+
+def check_field_regressions_contract(contract: dict) -> None:
+    suite = next((item for item in contract["required_suites"] if item["id"] == "field-regressions"), None)
+    workflow = (prior.ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    prior.shared.require(
+        suite is not None
+        and suite.get("kind") == "measurement"
+        and suite.get("artifact_id") == "linux-amd64"
+        and suite.get("required") is True
+        and suite.get("runtime") is True
+        and suite.get("upgrade") is False
+        and suite.get("requires_postgresql") is True
+        and suite.get("suite_version") == "0.109.0"
+        and suite.get("command_argv") == ["python3", "scripts/run_release_field_regressions.py"]
+        and suite.get("measurement_file") == "qualification-logs/raw/field-regressions.json"
+        and suite.get("e2e_image") == "pg_trickle_release_candidate:local"
+        and suite.get("required_field_cases") == FIELD_REGRESSION_CASES
+        and "qualification-field-regressions:" in workflow
+        and "--suite field-regressions" in workflow
+        and "needs.qualification-field-regressions.result" in workflow,
+        "release qualification must run all required field regressions against the exact release candidate package",
+    )
 
 
 if __name__ == "__main__":

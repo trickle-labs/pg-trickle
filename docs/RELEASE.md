@@ -9,8 +9,16 @@ triggers the [Release workflow](https://github.com/trickle-labs/pg-trickle/blob/
 
 1. Runs version-sync and release qualification checks for the exact tag.
 2. Builds extension packages for Linux (amd64 and arm64), macOS (arm64), and Windows (amd64).
-3. Smoke-tests and qualifies the packaged Linux amd64 candidate against PostgreSQL 18.
+3. Smoke-tests and qualifies the packaged Linux amd64 candidate against PostgreSQL 18 (including heavy vector/RAG suites, ASan unsafe-boundary suites, and the standalone field regression suite).
 4. Creates the GitHub Release and publishes the CNPG extension image only after qualification succeeds.
+
+### Field Regression Release Gate
+
+Beginning with `v0.109.0`, `release.yml` runs `qualification-field-regressions` (`scripts/run_release_suite.py --suite field-regressions`) against `pg_trickle_release_candidate:local` built directly from `dist/release-linux-amd64/*.tar.gz`:
+
+- **Required variants**: `1488-on`, `1552-sum`, `1552-max`, `1565-adaptive-off`, `1565-adaptive-on`, and `1486-holdback` (covering `#1488`, `#1552`, `#1565`, and `#1486`).
+- **Exact-package attestation**: Every container run attests the installed candidate payload via `scripts/release_install_attestation.py` and binds `qualification-logs/raw/field-regressions.json` into `RELEASE-EVIDENCE.json`.
+- **Fail-closed semantics**: Only `PASS` (exit `0`) qualifies a release; `FAIL` (exit `1`), `INCONCLUSIVE` (exit `2`), and `ERROR` (exit `3`) all mark the suite failed and block release publication without silent waivers. See [tests/repro/field-regressions/README.md](../tests/repro/field-regressions/README.md) for investigation procedures.
 
 The release evidence binds each archive digest to the candidate commit. The
 Linux amd64 archive receives the packaged live-runtime suites; Linux arm64,
