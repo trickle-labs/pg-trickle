@@ -268,6 +268,55 @@ async fn test_cor_replaces_query_same_schema() {
     assert!(populated);
 }
 
+#[tokio::test]
+async fn test_cor_replaces_query_preserves_reader_grants() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE ROLE cor1569_reader NOLOGIN").await;
+    db.execute("GRANT USAGE ON SCHEMA public TO cor1569_reader")
+        .await;
+    db.execute("CREATE TABLE cor1569_src (id INT PRIMARY KEY, value INT)")
+        .await;
+    db.execute("INSERT INTO cor1569_src VALUES (1, 10), (2, 20)")
+        .await;
+
+    create_or_replace(
+        &db,
+        "cor1569_st",
+        "SELECT id, value FROM cor1569_src",
+        "1m",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.execute("GRANT SELECT ON cor1569_st TO cor1569_reader")
+        .await;
+    create_or_replace(
+        &db,
+        "cor1569_st",
+        "SELECT id, value, value * 2 AS doubled FROM cor1569_src",
+        "1m",
+        "DIFFERENTIAL",
+    )
+    .await;
+
+    assert!(
+        db.query_scalar::<bool>(
+            "SELECT has_table_privilege('cor1569_reader', 'cor1569_st', 'SELECT')"
+        )
+        .await
+    );
+    let mut tx = db.pool.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE cor1569_reader")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let rows: Vec<i32> = sqlx::query_scalar("SELECT id FROM cor1569_st ORDER BY id")
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(rows, vec![1, 2]);
+    tx.rollback().await.unwrap();
+}
+
 // ── 5. Replaces query with new columns (compatible schema) ─────────────
 
 #[tokio::test]

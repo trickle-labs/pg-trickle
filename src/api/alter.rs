@@ -724,8 +724,11 @@ fn resume_or_rollback_shadow_build(pgt_id: i64, schema: &str) -> Result<(), PgTr
     .map_err(|e| PgTrickleError::SpiError(e.to_string()))
 }
 
-/// Reject replacement when relation-local authorization cannot be retained.
-fn ensure_storage_authorization_is_replaceable(st: &StreamTableMeta) -> Result<(), PgTrickleError> {
+/// Reject replacement when row-security policies or unmappable partition grants would be lost.
+fn ensure_storage_authorization_is_replaceable(
+    st: &StreamTableMeta,
+    preserve_partition_grants: bool,
+) -> Result<(), PgTrickleError> {
     let table = format!(
         "{}.{}",
         quote_identifier(&st.pgt_schema),
@@ -743,29 +746,149 @@ fn ensure_storage_authorization_is_replaceable(st: &StreamTableMeta) -> Result<(
          ) \
          SELECT EXISTS (\
              SELECT 1 FROM relations r JOIN pg_catalog.pg_class c ON c.oid = r.oid \
-             WHERE (c.relacl IS NOT NULL AND (\
+             WHERE (NOT $2::boolean AND r.oid <> $1::oid AND c.relacl IS NOT NULL AND (\
                     EXISTS (SELECT * FROM pg_catalog.aclexplode(c.relacl) \
                             EXCEPT SELECT * FROM pg_catalog.aclexplode(pg_catalog.acldefault('r', c.relowner))) \
                  OR EXISTS (SELECT * FROM pg_catalog.aclexplode(pg_catalog.acldefault('r', c.relowner)) \
                             EXCEPT SELECT * FROM pg_catalog.aclexplode(c.relacl)))) \
                 OR c.relrowsecurity OR c.relforcerowsecurity \
-                OR EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a \
-                           WHERE a.attrelid = c.oid AND a.attacl IS NOT NULL AND a.attacl <> '{}'::aclitem[]) \
+                OR (NOT $2::boolean AND r.oid <> $1::oid AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a \
+                           WHERE a.attrelid = c.oid AND a.attacl IS NOT NULL AND a.attacl <> '{}'::aclitem[])) \
                 OR EXISTS (SELECT 1 FROM pg_catalog.pg_policy p WHERE p.polrelid = c.oid)\
-         ) OR EXISTS (\
-             SELECT 1 FROM pg_catalog.pg_default_acl d \
-             WHERE d.defaclrole = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = current_user) \
-               AND d.defaclobjtype = 'r' \
-               AND d.defaclnamespace IN (0, (SELECT relnamespace FROM pg_catalog.pg_class WHERE oid = $1))\
          )",
-        &[st.pgt_relid.into()],
+        &[st.pgt_relid.into(), preserve_partition_grants.into()],
     )
     .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
     .unwrap_or(true);
     if protected {
         return Err(PgTrickleError::InvalidArgument(format!(
-            "cannot replace storage for {table}: table or partition grants, row security, policies, or default table privileges cannot be preserved; remove them explicitly before ALTER and reapply them afterward"
+            "cannot replace storage for {table}: row security or policies cannot be preserved{}",
+            if preserve_partition_grants {
+                ""
+            } else {
+                "; grants on individual partitions cannot be preserved during repartitioning"
+            }
         )));
+    }
+    Ok(())
+}
+
+/// Build GRANT statements for ACL entries that still apply to a replacement relation.
+fn storage_grant_statements(
+    old_relid: pg_sys::Oid,
+    new_relid: Option<pg_sys::Oid>,
+    schema: &str,
+    table_name: &str,
+    target_columns: &[String],
+) -> Result<Vec<String>, PgTrickleError> {
+    Spi::get_one_with_args::<Vec<String>>(
+        "WITH RECURSIVE old_relations(oid, path) AS (\
+             SELECT $1::oid, ARRAY[]::text[] \
+             UNION ALL \
+             SELECT i.inhrelid, (r.path || pg_catalog.pg_get_expr(c.relpartbound, c.oid)) COLLATE \"default\" \
+             FROM old_relations r \
+             JOIN pg_catalog.pg_inherits i ON i.inhparent = r.oid \
+             JOIN pg_catalog.pg_class c ON c.oid = i.inhrelid\
+         ), new_relations(oid, path) AS (\
+             SELECT $2::oid, ARRAY[]::text[] WHERE $2::oid IS NOT NULL \
+             UNION ALL \
+             SELECT i.inhrelid, (r.path || pg_catalog.pg_get_expr(c.relpartbound, c.oid)) COLLATE \"default\" \
+             FROM new_relations r \
+             JOIN pg_catalog.pg_inherits i ON i.inhparent = r.oid \
+             JOIN pg_catalog.pg_class c ON c.oid = i.inhrelid\
+         ), matched(old_oid, new_oid) AS (\
+             SELECT o.oid, n.oid \
+             FROM old_relations o LEFT JOIN new_relations n ON n.path = o.path \
+             WHERE ($2::oid IS NULL AND o.path = ARRAY[]::text[]) OR n.oid IS NOT NULL\
+         ), table_privileges AS (\
+             SELECT m.new_oid, a.grantee, a.privilege_type, bool_or(a.is_grantable) AS is_grantable \
+             FROM matched m JOIN pg_catalog.pg_class c ON c.oid = m.old_oid \
+             CROSS JOIN LATERAL pg_catalog.aclexplode(c.relacl) a \
+             WHERE a.grantee <> c.relowner \
+             GROUP BY m.new_oid, a.grantee, a.privilege_type\
+         ), column_privileges AS (\
+             SELECT m.new_oid, a.attname::text AS column_name, x.grantee, x.privilege_type, \
+                    bool_or(x.is_grantable) AS is_grantable \
+             FROM matched m \
+             JOIN pg_catalog.pg_attribute a ON a.attrelid = m.old_oid \
+             CROSS JOIN LATERAL pg_catalog.aclexplode(a.attacl) x \
+             LEFT JOIN pg_catalog.pg_attribute target \
+               ON target.attrelid = m.new_oid AND target.attname = a.attname \
+                  AND target.attnum > 0 AND NOT target.attisdropped \
+             JOIN pg_catalog.pg_class old_table ON old_table.oid = m.old_oid \
+             WHERE a.attnum > 0 AND NOT a.attisdropped AND x.grantee <> old_table.relowner \
+               AND ((m.new_oid IS NOT NULL AND target.attname IS NOT NULL) \
+                    OR (m.new_oid IS NULL AND a.attname::text = ANY($5::text[]))) \
+             GROUP BY m.new_oid, a.attname, x.grantee, x.privilege_type\
+         ), commands AS (\
+             SELECT pg_catalog.format(\
+                 'GRANT %s ON TABLE %I.%I TO %s%s', p.privilege_type, \
+                 COALESCE(new_ns.nspname::text, $3::text), \
+                 COALESCE(new_table.relname::text, $4::text), \
+                 CASE WHEN p.grantee = 0 THEN 'PUBLIC' ELSE pg_catalog.quote_ident(role.rolname::text) END, \
+                 CASE WHEN p.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END) AS command \
+             FROM table_privileges p \
+             LEFT JOIN pg_catalog.pg_class new_table ON new_table.oid = p.new_oid \
+             LEFT JOIN pg_catalog.pg_namespace new_ns ON new_ns.oid = new_table.relnamespace \
+             LEFT JOIN pg_catalog.pg_roles role ON role.oid = p.grantee \
+             UNION ALL \
+             SELECT pg_catalog.format(\
+                 'GRANT %s (%I) ON TABLE %I.%I TO %s%s', p.privilege_type, p.column_name, \
+                 COALESCE(new_ns.nspname::text, $3::text), \
+                 COALESCE(new_table.relname::text, $4::text), \
+                 CASE WHEN p.grantee = 0 THEN 'PUBLIC' ELSE pg_catalog.quote_ident(role.rolname::text) END, \
+                 CASE WHEN p.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END) \
+             FROM column_privileges p \
+             LEFT JOIN pg_catalog.pg_class new_table ON new_table.oid = p.new_oid \
+             LEFT JOIN pg_catalog.pg_namespace new_ns ON new_ns.oid = new_table.relnamespace \
+             LEFT JOIN pg_catalog.pg_roles role ON role.oid = p.grantee\
+         ) SELECT COALESCE(array_agg(command ORDER BY command), ARRAY[]::text[]) FROM commands",
+        &[
+            old_relid.into(),
+            new_relid.into(),
+            schema.into(),
+            table_name.into(),
+            target_columns.to_vec().into(),
+        ],
+    )
+    .map_err(|error| PgTrickleError::SpiError(error.to_string()))
+    .map(|commands| commands.unwrap_or_default())
+}
+
+/// Remove defaults applied at shadow creation before restoring the old ACL.
+fn clear_storage_grants(relid: pg_sys::Oid) -> Result<(), PgTrickleError> {
+    let commands = Spi::get_one_with_args::<Vec<String>>(
+        "WITH RECURSIVE relations(oid) AS (\
+             SELECT $1::oid UNION ALL \
+             SELECT i.inhrelid FROM pg_catalog.pg_inherits i \
+             JOIN relations r ON i.inhparent = r.oid\
+         ) SELECT COALESCE(array_agg(command ORDER BY command), ARRAY[]::text[]) FROM (\
+             SELECT DISTINCT pg_catalog.format(\
+                 'REVOKE ALL PRIVILEGES ON TABLE %I.%I FROM %s', \
+                 n.nspname::text, c.relname::text, \
+                 CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_catalog.quote_ident(role.rolname::text) END\
+             ) AS command \
+             FROM relations r JOIN pg_catalog.pg_class c ON c.oid = r.oid \
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+             CROSS JOIN LATERAL pg_catalog.aclexplode(c.relacl) a \
+             LEFT JOIN pg_catalog.pg_roles role ON role.oid = a.grantee \
+             WHERE a.grantee <> c.relowner\
+         ) grants",
+        &[relid.into()],
+    )
+    .map_err(|error| PgTrickleError::SpiError(error.to_string()))?
+    .unwrap_or_default();
+    for command in commands {
+        // nosemgrep: rust.spi.run.dynamic-format — identifiers and grantees are catalog-derived and SQL-quoted.
+        Spi::run(&command).map_err(|error| PgTrickleError::SpiError(error.to_string()))?;
+    }
+    Ok(())
+}
+
+fn apply_storage_grants(commands: Vec<String>) -> Result<(), PgTrickleError> {
+    for command in commands {
+        // nosemgrep: rust.spi.run.dynamic-format — statements are built from quoted catalog identifiers and fixed ACL privilege names.
+        Spi::run(&command).map_err(|error| PgTrickleError::SpiError(error.to_string()))?;
     }
     Ok(())
 }
@@ -1325,7 +1448,7 @@ fn alter_stream_table_query(
 
     // ── Phase 3: Build isolated shadow storage ──
     publication::ensure_storage_replacement_allowed(&st)?;
-    ensure_storage_authorization_is_replaceable(&st)?;
+    ensure_storage_authorization_is_replaceable(&st, true)?;
     pgrx::warning!("pg_trickle: ALTER QUERY requires a protected shadow rebuild: {rebuild_reason}");
     let shadow_name = format!("__pgt_shadow_{}", st.pgt_id);
     let original_owner = relation_owner(st.pgt_relid)?;
@@ -1365,6 +1488,10 @@ fn alter_stream_table_query(
             fix_vector_aggregate_column_types(schema, &shadow_name, &parsed.tree)
         })?;
     }
+    let grant_commands =
+        storage_grant_statements(st.pgt_relid, Some(new_pgt_relid), schema, &shadow_name, &[])?;
+    clear_storage_grants(new_pgt_relid)?;
+    apply_storage_grants(grant_commands)?;
     set_relation_owner(schema, &shadow_name, original_owner)?;
 
     // ── Phase 4: Update catalog & set up new infrastructure ──
@@ -1685,7 +1812,7 @@ fn alter_stream_table_partition_key(
     let st = &locked_st;
     check_stream_table_ownership(st.pgt_relid, schema, table_name)?;
     publication::ensure_storage_replacement_allowed(st)?;
-    ensure_storage_authorization_is_replaceable(st)?;
+    ensure_storage_authorization_is_replaceable(st, false)?;
 
     // Lock the *existing* relation before inspecting dependent stream tables.
     // A concurrent CREATE may still hold an ACCESS SHARE lock while adding
@@ -1732,6 +1859,12 @@ fn alter_stream_table_partition_key(
     if let Some(pk) = new_partition_key {
         validate_partition_key(pk, &columns)?;
     }
+    let target_columns = columns
+        .iter()
+        .map(|column| column.name.clone())
+        .collect::<Vec<_>>();
+    let grant_commands =
+        storage_grant_statements(st.pgt_relid, None, schema, table_name, &target_columns)?;
 
     pgrx::warning!(
         "pg_trickle: ALTER partition_by on {schema}.{table_name} requires full storage rebuild. \
@@ -1789,6 +1922,9 @@ fn alter_stream_table_partition_key(
         new_partition_key,
         st.storage_fillfactor, // HOT-1: preserve fillfactor
     )?;
+
+    clear_storage_grants(new_pgt_relid)?;
+    apply_storage_grants(grant_commands)?;
 
     // LSEC-8: restore the exact original owner before repopulation.
     set_relation_owner(schema, table_name, original_owner)?;
