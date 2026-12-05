@@ -1367,4 +1367,21 @@ No S1 cache or image reuse change is included. Although the workflow records `do
 
 ### Hosted after-results
 
-To be filled from ready-PR run evidence after the new gate completes. The baseline above is a five-run descriptive cohort; it must not be presented as a source-matched median or used to claim a stable after p90.
+The first corrected ready-PR run was [47578395286](https://github.com/trickle-labs/pg-trickle/actions/runs/47578395286), for PR head `a4ed578e46c0b38dc4ec5f28dde76c70e55a6446`. It exercised the new gate and both unchanged sensitive shards. This is one after run, not a matched sample; the five baseline runs are from different PR heads.
+
+| Measure | Five-run baseline median | Corrected pilot run |
+|---|---:|---:|
+| CI wall time | 50:42 | 52:14 |
+| Total selected CI runner time | 136.3 min | 168.1 min |
+| Sensitive shard 1 elapsed | 30:56 | 30:14 |
+| Sensitive shard 2 elapsed | 42:04 | 30:26 |
+| Phase 0 elapsed on its runner | 9:37 inside shard 2 | 7:26 on its own runner |
+| Phase 0 runner queue after eligibility | included in shard 2 | 3:48 |
+
+The Phase 0 lane completed 28:28 after the CI run began, while shard 2 completed at 52:05, so it did not extend this run's critical path. The critical path was 52:14 and included 5:14 of runner wait for the ordinary package and 4:23 for sensitive shard 2. Although shard 2 was 11:38 shorter than the baseline median, this single unmatched run did not reduce end-to-end CI wall time: it was 1:32 longer than the baseline median. Total selected runner time was 31.8 minutes higher, but the PR heads and selected test inventories differ, so that aggregate is not a causal cost comparison. These measurements justify keeping this as a pilot; they do not establish a stable wall-time or p90 improvement.
+
+The new job built and provenance-verified the `pg18,phase0-test-hooks` package for the release candidate, assembled its image, and passed one serial, zero-retry invocation containing exactly the six required witnesses. The immutable [Phase 0 report](https://github.com/trickle-labs/pg-trickle/actions/runs/47578395286/artifacts/15957319557) records 6/6 passed, zero skips, zero failures, zero errors and zero reruns (39.666 seconds total case time). Per-case times were 23.938 s registration failure/release, 2.002 s builder termination, 1.823 s helper termination, 4.824 s physical-slot exhaustion, 5.170 s quota bypass, and 1.909 s snapshot handoff. Both shard report artifacts retain full invocation metadata and JUnit: [shard 1](https://github.com/trickle-labs/pg-trickle/actions/runs/47578395286/artifacts/15958624130) and [shard 2](https://github.com/trickle-labs/pg-trickle/actions/runs/47578395286/artifacts/15958852769). Shard 1 passed 504/504 tests across 11 invocations. Shard 2 passed 491/492 across 10 invocations; its only failure was `test_shadow_full_truncate_barrier_budgets_and_cancel`, which timed out after 45 seconds waiting for the cancellation record. It ran with zero retries and remains visible in the report. The identical test and timeout also failed in [run 47561348796](https://github.com/trickle-labs/pg-trickle/actions/runs/47561348796) on another PR. This PR changes only CI scripts and workflow selection; the shadow-refresh implementation and that test oracle are unchanged.
+
+The earlier first attempt, [run 47576803425](https://github.com/trickle-labs/pg-trickle/actions/runs/47576803425), exposed a builder ownership issue before tests ran: feature-enabled packaging created the ignored `tests/generated/schema.rs` as root, preventing host Cargo from rewriting it. Its immutable [Phase 0 report](https://github.com/trickle-labs/pg-trickle/actions/runs/47576803425/artifacts/15956972541) records zero of six tests and rejects the missing JUnit evidence. The packaging script now returns that generated file to the runner UID/GID; the corrected run above passed package compilation, provenance verification and all six Phase 0 tests. The first run was cancelled by the newer commit after 21:15, with 131.6 runner-minutes used, six jobs cancelled and two failed jobs. The failed attempt and cancellation remain documented rather than counted as passing timing evidence.
+
+The after sample is one run, below the preferred ten pairs. No p90 or stable percentage-improvement claim is made. S1 was not selected by this PR run and remains unchanged, as described above.
