@@ -842,88 +842,132 @@ async fn test_shadow_lifecycle_drop_st_survives_and_reaper_cleans_abandoned_and_
         )
         .await as u32;
 
-    // 1. Live owner session lock protects an active shadow build from the periodic reaper.
-    let live_shadow_name = format!("__pgt_shadow_{live_pgt_id}_10");
-    db.execute(&format!("CREATE TABLE public.{live_shadow_name} (id int)"))
-        .await;
-    let live_shadow_oid = db
-        .query_scalar::<i64>(&format!(
-            "SELECT 'public.{live_shadow_name}'::regclass::oid::bigint"
-        ))
-        .await as u32;
+    // 1. A live owner lock protects a build; after release the reaper must
+    // distinguish an abandoned build from an explicitly cancelled one.
+    for cancelled in [false, true] {
+        let generation: i64 = if cancelled { 11 } else { 10 };
+        let live_shadow_name = format!("__pgt_shadow_{live_pgt_id}_{generation}");
+        db.execute(&format!("CREATE TABLE public.{live_shadow_name} (id int)"))
+            .await;
+        let live_shadow_oid: i64 = db
+            .query_scalar(&format!(
+                "SELECT 'public.{live_shadow_name}'::regclass::oid::bigint"
+            ))
+            .await;
 
-    let live_build_id = insert_shadow_build_row(
-        &db,
-        ShadowBuildInsert {
-            pgt_id: live_pgt_id,
-            schema: "public",
-            name: "st_live_owner",
-            live_relid,
-            state: "PREPARING",
-            shadow_relid: Some(live_shadow_oid),
-            shadow_table_name: &live_shadow_name,
-            diff_relid: None,
-            diff_table_name: None,
-            retired_relid: None,
-            retired_table_name: None,
-            frozen_sources_json: "[]",
-            pin_frontier_json: None,
-        },
-    )
-    .await;
-    let live_owner_key = owner_lock_key_for(live_build_id);
-
-    // Hold the worker-lifetime session advisory lock on a dedicated connection, then move to BUILDING.
-    let mut owner_conn = db.pool.acquire().await.expect("acquire owner connection");
-    let acquired: bool = sqlx::query_scalar("SELECT pg_catalog.pg_try_advisory_lock($1::bigint)")
-        .bind(live_owner_key)
-        .fetch_one(&mut *owner_conn)
-        .await
-        .unwrap();
-    assert!(acquired, "owner session lock must be acquired");
-    db.execute(&format!(
-        "UPDATE pgtrickle.pgt_shadow_builds SET state = 'BUILDING' WHERE build_id = {live_build_id}"
-    ))
-    .await;
-
-    // Wait longer than one 5s reaper tick while owner lock is held and prove the build was NOT reaped.
-    tokio::time::sleep(Duration::from_secs(6)).await;
-    let live_state: String = db
-        .query_scalar(&format!(
-            "SELECT state FROM pgtrickle.pgt_shadow_builds WHERE build_id = {live_build_id}"
-        ))
-        .await;
-    assert_eq!(
-        live_state, "BUILDING",
-        "periodic reaper must not abort a build whose owner_lock_key is actively held"
-    );
-
-    // Release owner lock -> periodic reaper aborts the orphaned build and drops __pgt_shadow_*.
-    let unlocked: bool = sqlx::query_scalar("SELECT pg_catalog.pg_advisory_unlock($1::bigint)")
-        .bind(live_owner_key)
-        .fetch_one(&mut *owner_conn)
-        .await
-        .unwrap();
-    assert!(unlocked);
-    drop(owner_conn);
-
-    let reaped_live = db
-        .wait_for_condition(
-            "reaper cleans newly unheld orphaned build",
-            &format!(
-                "SELECT state = 'ABORTED' FROM pgtrickle.pgt_shadow_builds WHERE build_id = {live_build_id}"
-            ),
-            Duration::from_secs(20),
-            Duration::from_millis(250),
+        // Reserve the build identity and acquire the owner session lock before
+        // publishing the inventory row, so the reaper cannot race fixture setup.
+        let mut owner_conn = db.pool.acquire().await.expect("acquire owner connection");
+        let live_build_id: i64 = sqlx::query_scalar(
+            "SELECT nextval(pg_get_serial_sequence('pgtrickle.pgt_shadow_builds', 'build_id'))",
         )
-        .await;
-    assert!(reaped_live, "periodic reaper must abort abandoned build");
-    let shadow_exists: bool = db
-        .query_scalar(&format!(
-            "SELECT pg_catalog.to_regclass('public.{live_shadow_name}') IS NOT NULL"
-        ))
-        .await;
-    assert!(!shadow_exists, "reaper must drop orphaned shadow table");
+        .fetch_one(&mut *owner_conn)
+        .await
+        .unwrap();
+        let live_owner_key = owner_lock_key_for(live_build_id);
+        let acquired: bool = sqlx::query_scalar("SELECT pg_catalog.pg_try_advisory_lock($1::bigint)")
+            .bind(live_owner_key)
+            .fetch_one(&mut *owner_conn)
+            .await
+            .unwrap();
+        assert!(acquired, "owner session lock must be acquired");
+        sqlx::query(
+            "INSERT INTO pgtrickle.pgt_shadow_builds (
+                 build_id, pgt_id, pgt_schema, pgt_name, generation, state,
+                 trigger_kind, owner_lock_key, live_relid, shadow_relid,
+                 shadow_table_name, start_contract_gen, storage_fingerprint,
+                 frozen_sources
+             ) VALUES (
+                 $1, $2, 'public', 'st_live_owner', $3, 'BUILDING',
+                 'MANUAL_FULL', $4, $5::bigint::oid, $6::bigint::oid,
+                 $7, 1, decode('01', 'hex'), '[]'::jsonb
+             )",
+        )
+        .bind(live_build_id)
+        .bind(live_pgt_id)
+        .bind(generation)
+        .bind(live_owner_key)
+        .bind(i64::from(live_relid))
+        .bind(live_shadow_oid)
+        .bind(&live_shadow_name)
+        .execute(&mut *owner_conn)
+        .await
+        .unwrap();
+
+        // Wait past a reaper tick; a live owner must not be reaped.
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        let live_state: String = db
+            .query_scalar(&format!(
+                "SELECT state FROM pgtrickle.pgt_shadow_builds WHERE build_id = {live_build_id}"
+            ))
+            .await;
+        assert_eq!(
+            live_state, "BUILDING",
+            "periodic reaper must respect the worker's owner lock"
+        );
+
+        if cancelled {
+            let accepted: bool = db
+                .query_scalar("SELECT pgtrickle.cancel_shadow_refresh('public.st_live_owner')")
+                .await;
+            assert!(accepted, "public cancel API must accept a pre-cutover build");
+            let (state, code, detail): (String, Option<String>, Option<String>) =
+                sqlx::query_as(
+                    "SELECT state, error_code, error_detail
+                       FROM pgtrickle.pgt_shadow_builds WHERE build_id = $1",
+                )
+                .bind(live_build_id)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+            assert_eq!(state, "ABORTING");
+            assert_eq!(code.as_deref(), Some("SHADOW_CANCELLED"));
+            assert_eq!(detail.as_deref(), Some("Cancelled by cancel_shadow_refresh()"));
+        }
+
+        // Simulate owner exit by releasing its lock. The real periodic reaper
+        // must drop the private relation and finalize the recorded outcome.
+        let unlocked: bool = sqlx::query_scalar("SELECT pg_catalog.pg_advisory_unlock($1::bigint)")
+            .bind(live_owner_key)
+            .fetch_one(&mut *owner_conn)
+            .await
+            .unwrap();
+        assert!(unlocked);
+        drop(owner_conn);
+
+        assert!(
+            db.wait_for_condition(
+                "reaper cleans newly unheld shadow build",
+                &format!(
+                    "SELECT state = 'ABORTED' FROM pgtrickle.pgt_shadow_builds WHERE build_id = {live_build_id}"
+                ),
+                Duration::from_secs(20),
+                Duration::from_millis(250),
+            )
+            .await,
+            "periodic reaper must finalize abandoned/cancelled build"
+        );
+        let (code, detail): (Option<String>, Option<String>) = sqlx::query_as(
+            "SELECT error_code, error_detail
+               FROM pgtrickle.pgt_shadow_builds WHERE build_id = $1",
+        )
+        .bind(live_build_id)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        if cancelled {
+            assert_eq!(code.as_deref(), Some("SHADOW_CANCELLED"));
+            assert_eq!(detail.as_deref(), Some("Cancelled by cancel_shadow_refresh()"));
+        } else {
+            assert_eq!(code.as_deref(), Some("SHADOW_WORKER_CRASHED"));
+        }
+        let shadow_exists: bool = db
+            .query_scalar(&format!(
+                "SELECT pg_catalog.to_regclass('public.{live_shadow_name}') IS NOT NULL"
+            ))
+            .await;
+        assert!(!shadow_exists, "reaper must drop orphaned shadow table");
+    }
 
     // 2. Non-cascading drop survival + RETIRED_PENDING_DROP AccessShareLock deferral.
     let retired_name = format!("__pgt_retired_{reap_pgt_id}_1");

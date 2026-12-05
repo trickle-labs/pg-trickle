@@ -234,6 +234,8 @@ Run `ALTER EXTENSION pg_trickle UPDATE` after installing the 0.87.12 files.
 
 ### Fixes
 
+- Preserve the recorded reason for a shadow FULL refresh cancellation when
+  cleanup is completed by the crash reaper (#1589).
 - Keep idle/background backends and pg_trickle refresh workers out of
   application load shedding, and prune expired terminal scheduler jobs in
   bounded batches during runtime (#1574).
