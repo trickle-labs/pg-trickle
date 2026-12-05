@@ -15,6 +15,30 @@ async fn pause_self_monitoring(db: &E2eDb) {
     .await;
 }
 
+async fn teardown_self_monitoring_with_retry(db: &E2eDb) {
+    for attempt in 0..3 {
+        match db
+            .try_execute("SELECT pgtrickle.teardown_self_monitoring()")
+            .await
+        {
+            Ok(()) => break,
+            Err(error) => {
+                let deadlock = error
+                    .as_database_error()
+                    .and_then(|database_error| database_error.code())
+                    .as_deref()
+                    == Some("40P01");
+                assert!(
+                    deadlock && attempt < 2,
+                    "self-monitoring teardown failed on attempt {}: {error}",
+                    attempt + 1
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(100 * (attempt + 1))).await;
+            }
+        }
+    }
+}
+
 // ── DF-F3: E2E test — setup/teardown cycle ──────────────────────────────────
 
 #[tokio::test]
@@ -98,27 +122,7 @@ async fn test_self_monitoring_teardown_drops_all_stream_tables() {
     pause_self_monitoring(&db).await;
 
     // Retry the complete teardown if concurrent scheduler DDL still deadlocks.
-    for attempt in 0..3 {
-        match db
-            .try_execute("SELECT pgtrickle.teardown_self_monitoring()")
-            .await
-        {
-            Ok(()) => break,
-            Err(error) => {
-                let deadlock = error
-                    .as_database_error()
-                    .and_then(|database_error| database_error.code())
-                    .as_deref()
-                    == Some("40P01");
-                assert!(
-                    deadlock && attempt < 2,
-                    "self-monitoring teardown failed on attempt {}: {error}",
-                    attempt + 1
-                );
-                tokio::time::sleep(std::time::Duration::from_millis(100 * (attempt + 1))).await;
-            }
-        }
-    }
+    teardown_self_monitoring_with_retry(&db).await;
 
     let after: i64 = db
         .query_scalar(
@@ -250,8 +254,7 @@ async fn test_self_monitoring_full_lifecycle() {
     pause_self_monitoring(&db).await;
 
     // Teardown.
-    db.execute("SELECT pgtrickle.teardown_self_monitoring()")
-        .await;
+    teardown_self_monitoring_with_retry(&db).await;
 
     let count_after: i64 = db
         .query_scalar("SELECT count(*) FROM pgtrickle.self_monitoring_status() WHERE exists")
