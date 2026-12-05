@@ -1489,6 +1489,78 @@ pub fn count_downstream_st_consumers(pgt_id: i64) -> Result<i64, PgTrickleError>
     .ok_or_else(|| PgTrickleError::InternalError("downstream consumer count returned NULL".into()))
 }
 
+/// Keep an ST change buffer only while at least one consumer can use its deltas.
+///
+/// When every downstream ST is suspended or errored, those consumers need a
+/// protected reinitialization on resume, so their stale buffered deltas can be
+/// discarded. Output-delta consumers still require capture until dropped.
+pub fn sync_st_change_buffer_capture(pgt_id: i64) -> Result<bool, PgTrickleError> {
+    let has_active_consumer = Spi::get_one_with_args::<bool>(
+        "SELECT EXISTS (\
+             SELECT 1 FROM pgtrickle.pgt_dependencies d \
+             JOIN pgtrickle.pgt_stream_tables upstream ON upstream.pgt_relid = d.source_relid \
+             JOIN pgtrickle.pgt_stream_tables downstream ON downstream.pgt_id = d.pgt_id \
+             WHERE upstream.pgt_id = $1 AND d.source_type = 'STREAM_TABLE' \
+               AND downstream.refresh_mode <> 'IMMEDIATE' \
+               AND downstream.status IN ('ACTIVE', 'INITIALIZING')\
+         ) OR EXISTS (\
+             SELECT 1 FROM pgtrickle.pgt_output_delta_consumers \
+             WHERE pgt_id = $1 AND state <> 'DROPPED'\
+         )",
+        &[pgt_id.into()],
+    )
+    .map_err(|e| PgTrickleError::SpiError(format!("downstream consumer discovery: {e}")))?
+    .unwrap_or(false);
+
+    if has_active_consumer {
+        return Ok(true);
+    }
+
+    Spi::run_with_args(
+        "UPDATE pgtrickle.pgt_stream_tables downstream \
+         SET needs_reinit = true, updated_at = now() \
+         WHERE downstream.status IN ('SUSPENDED', 'ERROR') AND NOT downstream.needs_reinit \
+           AND EXISTS (\
+             SELECT 1 FROM pgtrickle.pgt_dependencies d \
+             JOIN pgtrickle.pgt_stream_tables upstream ON upstream.pgt_relid = d.source_relid \
+             WHERE d.pgt_id = downstream.pgt_id AND upstream.pgt_id = $1 \
+               AND d.source_type = 'STREAM_TABLE' \
+               AND downstream.refresh_mode <> 'IMMEDIATE'\
+           )",
+        &[pgt_id.into()],
+    )
+    .map_err(|e| {
+        PgTrickleError::SpiError(format!(
+            "marking suspended downstream tables for reinit: {e}"
+        ))
+    })?;
+
+    let change_schema = crate::config::pg_trickle_change_buffer_schema();
+    let buffer = crate::sql_builder::qualified(&change_schema, &format!("changes_pgt_{pgt_id}"));
+    let exists = Spi::get_one_with_args::<bool>(
+        "SELECT to_regclass($1) IS NOT NULL",
+        &[buffer.clone().into()],
+    )
+    .map_err(|e| PgTrickleError::SpiError(format!("checking stream-table buffer {buffer}: {e}")))?
+    .unwrap_or(false);
+    if exists {
+        Spi::run(&format!("TRUNCATE TABLE {buffer}")) // nosemgrep: rust.spi.run.dynamic-format — buffer uses quoted schema and a numeric stream-table ID.
+            .map_err(|e| {
+                PgTrickleError::SpiError(format!(
+                    "clearing inactive stream-table buffer {buffer}: {e}"
+                ))
+            })?;
+        // Buffer validation requires its registry sentinel after the clear.
+        restore_registered_sentinel(
+            &change_schema,
+            &format!("changes_pgt_{pgt_id}"),
+            "STREAM_TABLE",
+            pgt_id,
+        )?;
+    }
+    Ok(false)
+}
+
 // QUAL-3: CompactionResult moved to src/cdc/compact.rs.
 pub use compact::CompactionResult;
 

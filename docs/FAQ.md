@@ -738,6 +738,12 @@ However, a growing change buffer increases:
 
 The monitoring system emits a `buffer_growth_warning` NOTIFY alert if buffers grow unexpectedly.
 
+When every consumer of an upstream stream table is suspended or errored,
+pg_trickle marks those consumers `needs_reinit` and clears the upstream
+stream-table buffer. Their next resume rebuilds from current source data. If an
+active sibling or output-delta consumer still needs the buffer, capture
+continues so it can consume the shared deltas.
+
 ### How does pg_trickle ensure deltas are applied in the right order across cascading stream tables?
 
 The scheduler uses **topological ordering** from the dependency DAG. When ST B depends on ST A:

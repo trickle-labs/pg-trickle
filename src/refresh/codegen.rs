@@ -1413,7 +1413,7 @@ pub fn has_downstream_st_consumers(pgt_id: i64) -> bool {
 
 /// A failed catalog read is not proof that no output needs publication.
 pub(crate) fn has_downstream_st_consumers_checked(pgt_id: i64) -> Result<bool, PgTrickleError> {
-    Ok(crate::cdc::count_downstream_st_consumers(pgt_id)? > 0)
+    crate::cdc::sync_st_change_buffer_capture(pgt_id)
 }
 
 /// Resolve LSN placeholders in a SQL template with actual frontier values.
