@@ -430,9 +430,7 @@ async fn test_control_plane_survives_df_st_suspension() {
 
     // Drop all DF STs — simulate suspension.
     pause_self_monitoring(&db).await;
-    db.try_execute("SELECT pgtrickle.teardown_self_monitoring()")
-        .await
-        .expect("teardown self-monitoring while preserving the user stream");
+    teardown_self_monitoring_with_retry(&db).await;
 
     // User ST should still refresh successfully.
     db.execute("INSERT INTO src VALUES (3, 30)").await;
