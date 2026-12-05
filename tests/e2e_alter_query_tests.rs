@@ -336,6 +336,16 @@ async fn test_alter_query_same_schema() {
     db.create_st("aq_same_st", "SELECT id, val FROM aq_same", "1m", "FULL")
         .await;
 
+    let guards_before: i64 = db
+        .query_scalar(
+            "SELECT count(*) FROM pg_catalog.pg_proc p \
+             JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+             WHERE n.nspname = 'public' \
+               AND pg_catalog.starts_with(p.proname::text, '_pgt_guard_')",
+        )
+        .await;
+    assert_eq!(guards_before, 1);
+
     assert_eq!(db.count("public.aq_same_st").await, 3);
 
     // Change WHERE clause — same output columns
@@ -352,8 +362,32 @@ async fn test_alter_query_same_schema() {
     // Should have only 2 rows now (id=2, id=3)
     assert_eq!(db.count("public.aq_same_st").await, 2);
 
+    let guards_after_alter: i64 = db
+        .query_scalar(
+            "SELECT count(*) FROM pg_catalog.pg_proc p \
+             JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+             WHERE n.nspname = 'public' \
+               AND pg_catalog.starts_with(p.proname::text, '_pgt_guard_')",
+        )
+        .await;
+    assert_eq!(
+        guards_after_alter, guards_before,
+        "ALTER QUERY should replace the old guard function along with the old storage table"
+    );
+
     db.assert_st_matches_query("aq_same_st", "SELECT id, val FROM aq_same WHERE id > 1")
         .await;
+
+    db.drop_st("aq_same_st").await;
+    let guards_after_drop: i64 = db
+        .query_scalar(
+            "SELECT count(*) FROM pg_catalog.pg_proc p \
+             JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+             WHERE n.nspname = 'public' \
+               AND pg_catalog.starts_with(p.proname::text, '_pgt_guard_')",
+        )
+        .await;
+    assert_eq!(guards_after_drop, guards_before - 1);
 }
 
 #[tokio::test]
