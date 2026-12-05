@@ -159,6 +159,128 @@ async fn test_suspend_middle_layer_blocks_downstream() {
     assert_ops_pipeline_correct(&db).await;
 }
 
+/// Preserve a shared upstream buffer for active siblings, then discard it and
+/// require full reinitialization once every downstream ST is suspended.
+#[tokio::test]
+async fn test_suspended_consumers_stop_upstream_buffer_capture_and_reinitialize() {
+    let db = E2eDb::new().await.with_extension().await;
+    disable_scheduler(&db).await;
+    db.execute("CREATE TABLE suspend_buffer_src (id integer PRIMARY KEY, value integer NOT NULL)")
+        .await;
+    db.execute("INSERT INTO suspend_buffer_src VALUES (1, 10)")
+        .await;
+    db.create_st(
+        "suspend_buffer_upstream",
+        "SELECT id, value FROM suspend_buffer_src",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    for name in ["suspend_buffer_downstream_a", "suspend_buffer_downstream_b"] {
+        db.create_st(
+            name,
+            "SELECT id, value FROM suspend_buffer_upstream",
+            "1h",
+            "DIFFERENTIAL",
+        )
+        .await;
+    }
+    let upstream_id: i64 = db
+        .query_scalar(
+            "SELECT pgt_id FROM pgtrickle.pgt_stream_tables \
+             WHERE pgt_name = 'suspend_buffer_upstream'",
+        )
+        .await;
+    let buffer = format!("pgtrickle_changes.changes_pgt_{upstream_id}");
+
+    db.execute("INSERT INTO suspend_buffer_src VALUES (2, 20)")
+        .await;
+    db.refresh_st_with_retry("suspend_buffer_upstream").await;
+    let buffered_before_pause: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT count(*)::bigint FROM {buffer} WHERE action IN ('I', 'D')"
+    )))
+    .fetch_one(&db.pool)
+    .await
+    .expect("count initial upstream deltas");
+    assert!(buffered_before_pause > 0);
+
+    db.execute("SELECT pgtrickle.pause_stream_table('suspend_buffer_downstream_a')")
+        .await;
+    let first_needs_reinit: bool = db
+        .query_scalar(
+            "SELECT needs_reinit FROM pgtrickle.pgt_stream_tables \
+             WHERE pgt_name = 'suspend_buffer_downstream_a'",
+        )
+        .await;
+    assert!(
+        !first_needs_reinit,
+        "the active sibling keeps replay possible"
+    );
+    let retained_deltas: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT count(*)::bigint FROM {buffer} WHERE action IN ('I', 'D')"
+    )))
+    .fetch_one(&db.pool)
+    .await
+    .expect("count shared upstream deltas");
+    assert_eq!(retained_deltas, buffered_before_pause);
+
+    db.execute("UPDATE suspend_buffer_src SET value = 30 WHERE id = 2")
+        .await;
+    db.refresh_st_with_retry("suspend_buffer_upstream").await;
+    db.execute("SELECT pgtrickle.pause_stream_table('suspend_buffer_downstream_b')")
+        .await;
+
+    let suspended_reinit: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT pgt_name, needs_reinit FROM pgtrickle.pgt_stream_tables \
+         WHERE pgt_name IN ('suspend_buffer_downstream_a', 'suspend_buffer_downstream_b') \
+         ORDER BY pgt_name",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .expect("read suspended consumer rebuild markers");
+    assert_eq!(
+        suspended_reinit,
+        vec![
+            ("suspend_buffer_downstream_a".into(), true),
+            ("suspend_buffer_downstream_b".into(), true),
+        ]
+    );
+    let cleared_deltas: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT count(*)::bigint FROM {buffer} WHERE action IN ('I', 'D')"
+    )))
+    .fetch_one(&db.pool)
+    .await
+    .expect("count cleared upstream deltas");
+    assert_eq!(cleared_deltas, 0);
+
+    db.execute("INSERT INTO suspend_buffer_src VALUES (3, 40)")
+        .await;
+    db.refresh_st_with_retry("suspend_buffer_upstream").await;
+    let still_empty: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT count(*)::bigint FROM {buffer} WHERE action IN ('I', 'D')"
+    )))
+    .fetch_one(&db.pool)
+    .await
+    .expect("count buffer after suspended refresh");
+    assert_eq!(still_empty, 0);
+
+    for name in ["suspend_buffer_downstream_a", "suspend_buffer_downstream_b"] {
+        db.execute(&format!("SELECT pgtrickle.resume_stream_table('{name}')"))
+            .await;
+        let needs_reinit: bool = sqlx::query_scalar(
+            "SELECT needs_reinit FROM pgtrickle.pgt_stream_tables WHERE pgt_name = $1",
+        )
+        .bind(name)
+        .fetch_one(&db.pool)
+        .await
+        .expect("read resume rebuild marker");
+        assert!(needs_reinit, "resume must retain the rebuild requirement");
+        db.refresh_st_until_converged(name).await;
+        db.assert_st_matches_query(name, "SELECT id, value FROM suspend_buffer_upstream")
+            .await;
+    }
+}
+
 // ═══════════════════════════════════════════════════════════════════════════
 // Test 3.2 — ALTER schedule mid-pipeline
 // ═══════════════════════════════════════════════════════════════════════════

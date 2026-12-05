@@ -116,7 +116,7 @@ Use the relevant recipe from the [justfile](justfile):
 
 ## Adaptive engineering
 
-Apply the installed [AASE skills](https://github.com/grove/adaptive-agentic-software-engineering/tree/29cd50e89b9ad9918715dbdf8546b413996c2292/skills)
+Apply the installed [AASE skills](https://github.com/grove/adaptive-agentic-software-engineering/tree/c2f2d20a995140c32b9b4090cb93e5b7f7a3ef45/skills)
 within this project's existing policies and authorized scope.
 
 - `aase-deliver`: own and execute the authorized outcome.
@@ -139,19 +139,29 @@ objective, consistent with the workflow and contributor policy. Merge only when
 separately and explicitly delegated (including as part of the initial objective),
 after independent review and all applicable checks cover the actual candidate
 and current integration base. Reconcile and revalidate affected evidence when
-either changes. Do not write directly to main or self-approve. Product guarantees,
-new scope, verification-policy changes, privileged actions and release decisions
-remain with their authorized owners. Installing skills or launching a Goal grants
-no additional permissions.
+either changes. Do not write directly to main or self-approve. Adapt internal
+strategy, not the accepted envelope: changes to accepted behavior (including
+availability and concurrency), compatibility, failure/recovery semantics,
+resource limits, required assurance or the approved delivery budget need explicit
+authorization from the responsible owner before affected work proceeds, even
+within the same named capability. New scope, policy changes, privileged actions
+and releases remain separately authorized. Continue unaffected work within
+existing authority. Installing skills or launching a Goal grants no permissions.
 
 Continue after each issue, PR or runnable increment while defensible authorized
 work remains. Reconcile actual main, open PRs, outstanding acceptance and active
 ownership; select the next ready action. Delegate only independently ready work
 that benefits the critical path, in isolated branches or worktrees with one owner
 per coupled change. Use existing issue/PR records for material decisions, actual
-evidence, assignments, blockers and the next action. On resumption, verify active
-work before claiming overlapping scope. If review or CI is pending, advance
-unaffected work; otherwise record the dependency and resumption condition.
+evidence, assignments, blockers and the next action. Use `aase-resume` to reconcile
+actual ownership. Confirm one authoritative owner and that conflicting execution
+has stopped, relinquished scope or is enforceably excluded before overlapping
+mutations or integration. Use enforced atomic claims/transfers where available;
+otherwise have the authorized coordinator or maintainer resolve contested claims.
+An issue assignment, comment or expired session alone is not a lock. Hold only
+contested work until resolved; recheck ownership before shared changes and merge.
+If review or CI is pending, advance unaffected work; otherwise record the
+resumption condition.
 Stop on completion, interruption, budget exhaustion or a genuine blocker.
 Do not assume automatic background execution or resumption.
 
@@ -171,19 +181,30 @@ investigation and [pg_trickle_verifier](.codex/agents/pg_trickle_verifier.toml)
 for separate-context correctness and evidence review. Scale independent review
 to contract impact, especially DVM semantics, CDC, concurrency, recovery, SQL
 security, upgrades, and changes to verification or operating policy. An ordinary
-fix does not require two specialists. The owner directs each reviewer to the
-current project instructions, relevant contracts, exact revision, scope and
-budget. Use actual independent findings, not a self-review or simulated delegate.
+fix does not require two specialists. Use the `aase-review` minimum evidence
+handoff in the existing issue/PR: acceptance contract, exact candidate/base,
+actual diff and affected paths, risks, executed checks and evidence locations,
+independent expectation basis, review scope and budget. The reviewer derives
+expectations before relying on the author's explanation where practical. Use
+actual independent findings, not a self-review or simulated delegate.
 Specialists do not edit shared work, integrate or recursively delegate. Check
-effective client permissions and discovery; role text is not a sandbox. Use an
-available independent reviewer if native delegation is unavailable. Missing
-required assurance blocks affected integration, not unrelated ready work.
+effective client permissions; role text is not a sandbox. Before relying on
+these newly configured specialists for required independent assurance, follow
+the [AASE operational check](https://github.com/grove/adaptive-agentic-software-engineering/blob/c2f2d20a995140c32b9b4090cb93e5b7f7a3ef45/agents/README.md#independence-and-permissions)
+in the actual client: verify discovery, separate-context execution, skill access,
+read-only shared-work boundaries and attributable findings on a pinned revision.
+Use an isolated counterexample where practical. Until demonstrated, use an
+independently qualified reviewer instead. Missing required assurance blocks
+affected integration, not unrelated ready work.
 
 Optimize independently verified outcomes per total engineering effort, not agent
 activity or PR count. Reuse existing plans, issues, PRs, tests and tooling; record
-material rework, costs and human interventions when observable. Preserve
-correctness, durability, availability, required checks and honest evidence.
-Do not add standing roles, trackers or reports without a demonstrated need.
+material rework, costs and human interventions when observable. For initial use,
+record an available comparable baseline and an acceptance-preserving retain,
+narrow or reject criterion before execution; see the [AASE adoption guide](https://github.com/grove/adaptive-agentic-software-engineering/blob/c2f2d20a995140c32b9b4090cb93e5b7f7a3ef45/adoption/README.md#evaluate-the-adoption).
+Preserve correctness, durability, availability, required checks and honest
+evidence. Do not add standing roles, trackers or reports without a demonstrated
+need.
 
 ## Agent skills
 

@@ -13,6 +13,15 @@ Read current project instructions, mandatory policies, the authorized objective,
 acceptance conditions and affected contracts. Pin the examined head and base or
 equivalent artifact identity. Identify any mismatch with the supplied evidence.
 
+Recover the minimum handoff from the existing issue/PR: governing acceptance
+contract and applicable constraints, actual diff and exact head/base, affected
+behavioral paths, known risks and unresolved questions, review scope and budget,
+executed checks with actual results and evidence locations (including missing,
+failed or stale checks), and the contract/reference/examples from which an
+independent expectation can be derived. Inspect these rather than accept a
+persuasive summary; if required inputs cannot be recovered, report the affected
+claim as blocked. No separate handoff document is required.
+
 Use read-only access to shared work. Reproductions may write to authorized isolated
 scratch. Do not change shared code, expected results, permissions or policy while
 reviewing. A request for review does not authorize merge or a formal approval
@@ -21,9 +30,11 @@ on behalf of another person.
 ## Derive expectations
 
 Derive required behavior from the contract and relevant external specification,
-not just from what the implementation admits. Inspect the actual diff and normal
-caller path. Consider boundaries, failure, cancellation, retry, resource use,
-security and compatibility where relevant. Scope review to material risks.
+not just from what the implementation admits. Where practical, establish those
+expectations before relying on the author's implementation explanation or
+preferred solution. Inspect the actual diff and normal caller path. Consider
+boundaries, failure, cancellation, retry, resource use, security and compatibility
+where relevant. Scope review to material risks.
 
 Check whether expected results reuse the production implementation, fixtures
 pretend to be observations, or assertions miss reachable failure paths. Inspect

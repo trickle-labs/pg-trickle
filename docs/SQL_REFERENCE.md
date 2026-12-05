@@ -1561,7 +1561,12 @@ SELECT pgtrickle.resume_stream_table('order_totals');
 **Notes:**
 - Only active (`ACTIVE`) stream tables can be paused; errors if the ST is already
   `SUSPENDED` or in `ERROR` state.
-- When CDC continuity is provable, pausing leaves capture active and the saved frontier intact so resume can replay accumulated changes. Change buffers can grow while the stream is paused.
+- Base-table CDC capture remains active when continuity is provable, so those
+  source buffers can grow and resume can replay their changes. An upstream
+  stream-table buffer is retained while any active sibling consumer or
+  output-delta consumer needs it. When all downstream stream tables are
+  suspended or errored, pg_trickle clears that buffer and marks them for
+  reinitialization; resume then rebuilds them from current source data.
 - Use `pgtrickle.resume_stream_table(name)` to re-enable automated refreshes.
 - Emits a `paused` event on the `pg_trickle_alert` NOTIFY channel.
 

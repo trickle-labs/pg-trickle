@@ -15,9 +15,16 @@ evidence that an action completed.
 
 Inspect uncommitted work and active assignments before creating another worker or
 editing overlapping files. A stale timestamp, expired session or missing heartbeat
-does not by itself prove the previous worker stopped. Resolve ownership through
-the existing coordination mechanism. Hold only the affected work if overlap cannot
-be ruled out; continue independently ready work where authorized.
+does not by itself prove the previous worker stopped. Use the existing
+coordination mechanism to confirm a single authoritative owner and establish
+that conflicting execution has stopped, relinquished the scope or is enforceably
+excluded from affecting it. Use an atomic claim or transfer with an enforced
+generation/fence where supported; an unenforced assignment or token is not a lock.
+Otherwise resolve contested ownership through the authorized coordinator or
+maintainer. Do not self-assign contested work or create a new lock service.
+If ownership remains ambiguous, block overlapping mutations and integration,
+record the blocker and resumption condition, and continue unaffected authorized
+work. Reconfirm ownership before shared mutations and integration.
 
 ## Reconcile evidence and obligations
 

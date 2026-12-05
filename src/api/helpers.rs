@@ -226,6 +226,122 @@ pub(super) fn install_dml_guard_trigger(
     Ok(())
 }
 
+/// Find pg_trickle's guard functions attached to a storage relation.
+///
+/// Guard functions are named from the relation name at creation time, which
+/// can differ from its current name after a protected shadow-table swap.
+pub(crate) fn dml_guard_function_identities(
+    relid: pg_sys::Oid,
+) -> Result<Vec<String>, PgTrickleError> {
+    Spi::connect(|client| {
+        let rows = client.select(
+            "SELECT DISTINCT pn.nspname::text, p.proname::text
+               FROM pg_catalog.pg_trigger t
+               JOIN pg_catalog.pg_class r ON r.oid = t.tgrelid
+               JOIN pg_catalog.pg_namespace rn ON rn.oid = r.relnamespace
+               JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
+               JOIN pg_catalog.pg_namespace pn ON pn.oid = p.pronamespace
+              WHERE t.tgrelid = $1
+                AND t.tgname::text IN ('pgt_dml_guard', 'pgt_truncate_guard')
+                AND pn.oid = rn.oid
+                AND pg_catalog.starts_with(p.proname::text, '_pgt_guard_')
+              ORDER BY pn.nspname::text, p.proname::text",
+            None,
+            &[relid.into()],
+        )?;
+        let mut identities = Vec::new();
+        for row in rows {
+            let schema = row.get::<String>(1)?.unwrap_or_default();
+            let name = row.get::<String>(2)?.unwrap_or_default();
+            identities.push(format!(
+                "{}.{}()",
+                quote_identifier(&schema),
+                quote_identifier(&name)
+            ));
+        }
+        Ok(identities)
+    })
+    .map_err(|e: pgrx::spi::Error| PgTrickleError::SpiError(e.to_string()))
+}
+
+/// Drop guard functions after their storage relation has removed its triggers.
+pub(crate) fn cleanup_dml_guard_functions(
+    schema: &str,
+    identities: &[String],
+) -> Result<(), PgTrickleError> {
+    for identity in identities {
+        let unused = Spi::get_one_with_args::<bool>(
+            "SELECT pg_catalog.to_regprocedure($1) IS NULL OR (
+                     NOT EXISTS (
+                         SELECT 1 FROM pg_catalog.pg_trigger t
+                          WHERE t.tgfoid = pg_catalog.to_regprocedure($1)::oid
+                     )
+                 AND NOT EXISTS (
+                         SELECT 1 FROM pg_catalog.pg_depend d
+                          WHERE d.refclassid = 'pg_catalog.pg_proc'::pg_catalog.regclass
+                            AND d.refobjid = pg_catalog.to_regprocedure($1)::oid
+                            AND d.deptype <> 'i'
+                     )
+                 )",
+            &[identity.as_str().into()],
+        )
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+        .unwrap_or(false);
+        if !unused {
+            continue;
+        }
+        // nosemgrep: rust.spi.run.dynamic-format — identity was built from catalog names quoted by quote_identifier.
+        Spi::run(&format!("DROP FUNCTION IF EXISTS {identity}")).map_err(|e| {
+            PgTrickleError::SpiError(format!("Failed to drop DML guard function {identity}: {e}"))
+        })?;
+    }
+
+    // Remove guard functions orphaned by older pg_trickle versions. Restrict
+    // this cleanup to unreferenced functions with the reserved guard prefix.
+    let orphaned = Spi::connect(|client| {
+        let rows = client.select(
+            "SELECT p.proname::text
+               FROM pg_catalog.pg_proc p
+               JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+              WHERE n.nspname = $1
+                AND p.pronargs = 0
+                AND p.prokind = 'f'
+                AND p.proowner = (
+                    SELECT e.extowner FROM pg_catalog.pg_extension e
+                     WHERE e.extname = 'pg_trickle'
+                )
+                AND pg_catalog.starts_with(p.proname::text, '_pgt_guard_')
+                AND NOT EXISTS (
+                    SELECT 1 FROM pg_catalog.pg_trigger t WHERE t.tgfoid = p.oid
+                )
+                AND NOT EXISTS (
+                    SELECT 1 FROM pg_catalog.pg_depend d
+                     WHERE d.refclassid = 'pg_catalog.pg_proc'::pg_catalog.regclass
+                       AND d.refobjid = p.oid AND d.deptype <> 'i'
+                )
+              ORDER BY p.proname::text",
+            None,
+            &[schema.into()],
+        )?;
+        let mut names = Vec::new();
+        for row in rows {
+            names.push(row.get::<String>(1)?.unwrap_or_default());
+        }
+        Ok(names)
+    })
+    .map_err(|e: pgrx::spi::Error| PgTrickleError::SpiError(e.to_string()))?;
+    for name in orphaned {
+        let identity = format!("{}.{}()", quote_identifier(schema), quote_identifier(&name));
+        // nosemgrep: rust.spi.run.dynamic-format — identity is built from the target schema and catalog function names quoted by quote_identifier.
+        Spi::run(&format!("DROP FUNCTION IF EXISTS {identity}")).map_err(|e| {
+            PgTrickleError::SpiError(format!(
+                "Failed to drop orphaned DML guard function {identity}: {e}"
+            ))
+        })?;
+    }
+    Ok(())
+}
+
 /// Set up CDC tracking for a base table source.
 ///
 /// Creates a change buffer table and a CDC trigger on the source table
