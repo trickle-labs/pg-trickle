@@ -23,6 +23,7 @@ runtime:
   - '!adrs/**'
   - '!dbt-pgtrickle/**'
   - '!tests/release/**'
+  - '!tests/repro/field-regressions/**'
   - '!.github/**'
   - '!LICENSE'
   - '!.gitignore'
