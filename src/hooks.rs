@@ -473,6 +473,14 @@ pub extern "C-unwind" fn pg_trickle_on_ddl_end_wrapper(
 
     for cmd in &commands {
         #[cfg(not(test))]
+        if matches!(
+            cmd.kind,
+            DdlCommandKind::AlterTable | DdlCommandKind::CreateTable
+        ) {
+            ensure_no_active_shadow_source_topology_change()
+                .unwrap_or_else(|e| pgrx::error!("{}", e));
+        }
+        #[cfg(not(test))]
         if matches!(cmd.kind, DdlCommandKind::AlterTable)
             && !matches!(alter_table_hint, AlterTableHint::DetachPartitionConcurrent)
         {
@@ -494,6 +502,43 @@ pub extern "C-unwind" fn pg_trickle_on_ddl_end_wrapper(
     #[cfg(test)]
     let _ = trigger_state_change;
     pg_sys::Datum::null()
+}
+
+#[cfg(not(test))]
+fn ensure_no_active_shadow_source_topology_change() -> Result<(), PgTrickleError> {
+    let table_exists = Spi::get_one::<bool>(
+        "SELECT pg_catalog.to_regclass('pgtrickle.pgt_shadow_builds') IS NOT NULL",
+    )
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+    .unwrap_or(false);
+    if !table_exists {
+        return Ok(());
+    }
+    let changed = Spi::get_one::<bool>(
+        "SELECT EXISTS (
+             SELECT 1
+               FROM pgtrickle.pgt_shadow_builds b,
+                    pg_catalog.jsonb_array_elements(b.frozen_sources) AS elem,
+                    pg_catalog.pg_inherits i
+              WHERE b.state IN (
+                        'SNAPSHOT_FENCING', 'BUILDING', 'INDEXING',
+                        'CATCHING_UP', 'STAGING_DIFF', 'CUTOVER'
+                    )
+                AND (
+                    i.inhparent = (elem->>'source_oid')::oid
+                    OR i.inhrelid = (elem->>'source_oid')::oid
+                )
+         )",
+    )
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+    .unwrap_or(false);
+    if changed {
+        return Err(PgTrickleError::ShadowBuildAborted {
+            code: "SHADOW_SOURCE_TOPOLOGY_CHANGED".to_string(),
+            detail: "cannot modify inheritance or partition topology of a source table referenced by an active shadow FULL build".to_string(),
+        });
+    }
+    Ok(())
 }
 
 #[cfg(not(test))]

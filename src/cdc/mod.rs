@@ -3394,6 +3394,27 @@ impl SourceFrontiers {
 }
 
 impl WriterFences {
+    /// Seed `WriterFences` from Phase 1's proven writer-free fence (`F_0`).
+    ///
+    /// Every fenced source and buffer OID starts with an empty active-writer
+    /// map `{}` so Round 1 treats any writer observed after Phase 1 released
+    /// `SHARE` as starting at `F_0` rather than `0/0`.
+    pub(crate) fn seeded_from_fence(
+        baseline_lsn: &str,
+        fenced_oids: &[u32],
+    ) -> Result<Self, PgTrickleError> {
+        let previous_candidate =
+            crate::version::lsn_to_u64(baseline_lsn).map_err(frontier_error)?;
+        let mut relations = HashMap::with_capacity(fenced_oids.len());
+        for &oid in fenced_oids {
+            relations.insert(oid, HashMap::new());
+        }
+        Ok(Self {
+            previous_candidate,
+            relations,
+        })
+    }
+
     fn transition_writer_fences(&self, oid: u32, vxid: &str) -> u64 {
         self.relations.get(&oid).map_or(0, |writers| {
             writers
@@ -4377,5 +4398,15 @@ mod tests {
         // but we handle it safely).
         assert!(classify_holdback(200, 100));
         assert!(classify_holdback(200, 1));
+    }
+
+    #[test]
+    fn test_writer_fences_seeded_from_phase1_fence() {
+        let fences = WriterFences::seeded_from_fence("0/200", &[101, 202]).expect("valid lsn");
+        // Fenced OIDs with empty writer map bound new writers at F_0 = 0x200.
+        assert_eq!(fences.transition_writer_fences(101, "3/45"), 0x200);
+        assert_eq!(fences.transition_writer_fences(202, "9/1"), 0x200);
+        // Unobserved OIDs still fail closed to 0.
+        assert_eq!(fences.transition_writer_fences(999, "3/45"), 0);
     }
 }

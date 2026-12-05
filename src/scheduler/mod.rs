@@ -1378,15 +1378,15 @@ fn check_skip_needed(st: &StreamTableMeta) -> bool {
     let pgt_id = st.pgt_id;
 
     // FOR UPDATE SKIP LOCKED requires read_only=false (mutating SPI context).
-    // Returns Some(pgt_id) if lock acquired, None if row is locked by another session.
-    let spi_result = Spi::get_one_with_args::<i64>(
-        "SELECT pgt_id FROM pgtrickle.pgt_stream_tables \
+    // A row is available only when its lock is acquired and no shadow build is active.
+    let spi_result = Spi::get_one_with_args::<bool>(
+        "SELECT NOT in_shadow_build FROM pgtrickle.pgt_stream_tables \
          WHERE pgt_id = $1 FOR UPDATE SKIP LOCKED",
         &[pgt_id.into()],
     );
 
     let row_found = match spi_result {
-        Ok(opt) => opt.is_some(),
+        Ok(available) => available.unwrap_or(false),
         Err(e) => {
             // SAF-1: Log the SPI error instead of silently treating it as
             // "locked". We still skip (return true) to be conservative — a
@@ -3286,6 +3286,15 @@ fn execute_scheduled_refresh(
     if st.status != StStatus::Active && st.status != StStatus::Initializing {
         return RefreshOutcome::Success;
     }
+    let in_shadow = Spi::get_one_with_args::<bool>(
+        "SELECT in_shadow_build FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1",
+        &[st.pgt_id.into()],
+    )
+    .unwrap_or(None)
+    .unwrap_or(false);
+    if in_shadow {
+        return RefreshOutcome::RetryableFailure;
+    }
     let action = if st.needs_reinit {
         RefreshAction::Reinitialize
     } else {
@@ -4023,6 +4032,19 @@ fn execute_scheduled_refresh(
             // the after-apply and during-finalize atomicity witnesses.
             if let crate::error::PgTrickleError::TestAtomicityFailpoint(message) = &e {
                 return RefreshOutcome::AtomicityTestFailure(message.clone());
+            }
+            if let crate::error::PgTrickleError::ShadowFullRedirect {
+                trigger_kind,
+                reason_code,
+                reason_detail,
+            } = e
+            {
+                refresh::set_pending_shadow_redirect(Some((
+                    trigger_kind,
+                    reason_code,
+                    reason_detail,
+                )));
+                return RefreshOutcome::RetryableFailure;
             }
             // A failed publication/finalization must abort the transaction,
             // not commit the applied rows along with an ERROR catalog state.

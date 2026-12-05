@@ -1691,6 +1691,47 @@ fn setup_storage_table(
     // HOT-1: heap fillfactor for HOT-friendly differential updates.
     fillfactor: Option<i32>,
 ) -> Result<pg_sys::Oid, PgTrickleError> {
+    setup_storage_table_with_options(
+        schema,
+        table_name,
+        columns,
+        needs_pgt_count,
+        needs_dual_count,
+        has_keyless_source,
+        refresh_mode,
+        parsed_tree,
+        avg_aux_columns,
+        sum2_aux_columns,
+        covar_aux_columns,
+        nonnull_aux_columns,
+        statistical_aux_types,
+        partition_key,
+        fillfactor,
+        false,
+    )
+}
+
+/// Set up a storage table with optional `defer_indexes` (used by shadow FULL
+/// builds to defer `__pgt_row_id` and secondary index creation until Phase 2b).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn setup_storage_table_with_options(
+    schema: &str,
+    table_name: &str,
+    columns: &[ColumnDef],
+    needs_pgt_count: bool,
+    needs_dual_count: bool,
+    has_keyless_source: bool,
+    refresh_mode: RefreshMode,
+    parsed_tree: Option<&crate::dvm::ParseResult>,
+    avg_aux_columns: &[(String, String, String)],
+    sum2_aux_columns: &[(String, String)],
+    covar_aux_columns: &[(String, String)],
+    nonnull_aux_columns: &[(String, String)],
+    statistical_aux_types: &[(String, String)],
+    partition_key: Option<&str>,
+    fillfactor: Option<i32>,
+    defer_indexes: bool,
+) -> Result<pg_sys::Oid, PgTrickleError> {
     let storage_needs_pgt_count = needs_pgt_count;
     // INTERSECT/EXCEPT admission is guarded for incremental modes.  FULL
     // storage must therefore contain only defining-query columns, even when
@@ -1755,76 +1796,25 @@ fn setup_storage_table(
 
     let pgt_relid = get_table_oid(schema, table_name)?;
 
-    // Create index on __pgt_row_id (EC-06: non-unique for keyless sources)
-    //
-    // A-4 / AUTO-IDX-2: Cover small, bounded output schemas when the combined
-    // identity and included values fit conservatively within a B-tree tuple.
-    //
-    // A1-1: PostgreSQL does not support global UNIQUE indexes on partitioned
-    // tables. Force a non-unique index when the storage table is partitioned.
-    let auto_index = crate::config::pg_trickle_auto_index();
-    const COVERING_INDEX_MAX_COLUMNS: usize = 8;
-    let identity_columns = crate::api::helpers::row_identity_columns(columns, parsed_tree);
-    let identity_bounded = crate::api::helpers::row_identity_is_bounded(&identity_columns);
-    let covering_columns = [identity_columns.as_slice(), columns].concat();
-    let include_clause = if auto_index
-        && columns.len() <= COVERING_INDEX_MAX_COLUMNS
-        && !columns.is_empty()
-        && crate::api::helpers::row_identity_is_bounded(&covering_columns)
-    {
-        let include_cols: Vec<String> = columns
-            .iter()
-            .map(|c| quote_identifier(&c.name).to_string())
-            .collect();
-        format!(" INCLUDE ({})", include_cols.join(", "))
-    } else {
-        String::new()
-    };
-    let is_partitioned = partition_key.is_some();
-    let index_key = if identity_bounded {
-        "__pgt_row_id".to_string()
-    } else {
-        "pgtrickle.row_probe_v1(__pgt_row_id)".to_string()
-    };
-    let row_id_index_name = format!("{}_row_id_idx", table_name);
-    let index_sql = if has_keyless_source || is_partitioned || !identity_bounded {
-        format!(
-            "CREATE INDEX IF NOT EXISTS {} ON {}.{} ({index_key}){include_clause}",
-            quote_identifier(&row_id_index_name),
-            quote_identifier(schema),
-            quote_identifier(table_name),
-        )
-    } else {
-        format!(
-            "CREATE UNIQUE INDEX IF NOT EXISTS {} ON {}.{} ({index_key}){include_clause}",
-            quote_identifier(&row_id_index_name),
-            quote_identifier(schema),
-            quote_identifier(table_name),
-        )
-    };
-    Spi::run(&index_sql)
-        .map_err(|e| PgTrickleError::SpiError(format!("Failed to create row_id index: {}", e)))?;
-
-    let replica_identity_sql = if identity_bounded && !has_keyless_source && !is_partitioned {
-        format!(
-            "ALTER TABLE {}.{} REPLICA IDENTITY USING INDEX {}",
-            quote_identifier(schema),
-            quote_identifier(table_name),
-            quote_identifier(&row_id_index_name),
-        )
-    } else {
-        format!(
-            "ALTER TABLE {}.{} REPLICA IDENTITY FULL",
-            quote_identifier(schema),
-            quote_identifier(table_name),
-        )
-    };
-    Spi::run(&replica_identity_sql).map_err(|e| {
-        PgTrickleError::SpiError(format!("Failed to configure row identity replication: {e}"))
-    })?;
-
-    // DML guard trigger
+    // DML guard trigger (always installed immediately at table creation, even
+    // when index creation is deferred for shadow builds).
     install_dml_guard_trigger(schema, table_name)?;
+
+    if defer_indexes {
+        return Ok(pgt_relid);
+    }
+
+    let auto_index = crate::config::pg_trickle_auto_index();
+    let is_partitioned = partition_key.is_some();
+    create_storage_row_id_index_and_replica_identity(
+        schema,
+        table_name,
+        columns,
+        has_keyless_source,
+        is_partitioned,
+        parsed_tree,
+        auto_index,
+    )?;
 
     // AUTO-IDX-1: Auto-create indexes on GROUP BY / DISTINCT columns.
     // Gated behind pg_trickle.auto_index GUC (default true).
@@ -1876,6 +1866,167 @@ fn setup_storage_table(
     }
 
     Ok(pgt_relid)
+}
+
+const COVERING_INDEX_MAX_COLUMNS: usize = 8;
+
+/// Create the `__pgt_row_id` index (unique/non-unique/covering/hash-probe) and
+/// configure `REPLICA IDENTITY` on a stream table or shadow relation.
+pub(crate) fn create_storage_row_id_index_and_replica_identity(
+    schema: &str,
+    table_name: &str,
+    columns: &[ColumnDef],
+    has_keyless_source: bool,
+    is_partitioned: bool,
+    parsed_tree: Option<&crate::dvm::ParseResult>,
+    auto_index: bool,
+) -> Result<(), PgTrickleError> {
+    let identity_columns = crate::api::helpers::row_identity_columns(columns, parsed_tree);
+    let identity_bounded = crate::api::helpers::row_identity_is_bounded(&identity_columns);
+    let covering_columns = [identity_columns.as_slice(), columns].concat();
+    let include_clause = if auto_index
+        && columns.len() <= COVERING_INDEX_MAX_COLUMNS
+        && !columns.is_empty()
+        && crate::api::helpers::row_identity_is_bounded(&covering_columns)
+    {
+        let include_cols: Vec<String> = columns
+            .iter()
+            .map(|c| quote_identifier(&c.name).to_string())
+            .collect();
+        format!(" INCLUDE ({})", include_cols.join(", "))
+    } else {
+        String::new()
+    };
+    let index_key = if identity_bounded {
+        "__pgt_row_id".to_string()
+    } else {
+        "pgtrickle.row_probe_v1(__pgt_row_id)".to_string()
+    };
+    let row_id_index_name = format!("{}_row_id_idx", table_name);
+    let index_sql = if has_keyless_source || is_partitioned || !identity_bounded {
+        format!(
+            "CREATE INDEX IF NOT EXISTS {} ON {}.{} ({index_key}){include_clause}",
+            quote_identifier(&row_id_index_name),
+            quote_identifier(schema),
+            quote_identifier(table_name),
+        )
+    } else {
+        format!(
+            "CREATE UNIQUE INDEX IF NOT EXISTS {} ON {}.{} ({index_key}){include_clause}",
+            quote_identifier(&row_id_index_name),
+            quote_identifier(schema),
+            quote_identifier(table_name),
+        )
+    };
+    Spi::run(&index_sql)
+        .map_err(|e| PgTrickleError::SpiError(format!("Failed to create row_id index: {}", e)))?;
+
+    let replica_identity_sql = if identity_bounded && !has_keyless_source && !is_partitioned {
+        format!(
+            "ALTER TABLE {}.{} REPLICA IDENTITY USING INDEX {}",
+            quote_identifier(schema),
+            quote_identifier(table_name),
+            quote_identifier(&row_id_index_name),
+        )
+    } else {
+        format!(
+            "ALTER TABLE {}.{} REPLICA IDENTITY FULL",
+            quote_identifier(schema),
+            quote_identifier(table_name),
+        )
+    };
+    Spi::run(&replica_identity_sql).map_err(|e| {
+        PgTrickleError::SpiError(format!("Failed to configure row identity replication: {e}"))
+    })?;
+    Ok(())
+}
+
+/// Strip all `PUBLIC` and `pg_default_acl` grants from an extension-owned
+/// private shadow relation so only its owner retains privileges.
+pub(crate) fn strip_non_owner_table_grants(
+    relid: pg_sys::Oid,
+    schema: &str,
+    table_name: &str,
+) -> Result<(), PgTrickleError> {
+    let qualified = format!(
+        "{}.{}",
+        quote_identifier(schema),
+        quote_identifier(table_name)
+    );
+    // nosemgrep: rust.spi.run.dynamic-format — qualified uses quote_identifier on catalog names.
+    Spi::run(&format!("REVOKE ALL ON TABLE {qualified} FROM PUBLIC"))
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+
+    let extra_grantees: Vec<Option<String>> = Spi::connect(|client| {
+        let rows = client.select(
+            "SELECT DISTINCT CASE WHEN a.grantee = 0 THEN NULL ELSE r.rolname::text END
+               FROM pg_catalog.pg_class c,
+                    LATERAL pg_catalog.aclexplode(COALESCE(c.relacl, '{}'::aclitem[])) a
+               LEFT JOIN pg_catalog.pg_roles r ON r.oid = a.grantee
+              WHERE c.oid = $1
+                AND a.grantee <> c.relowner",
+            None,
+            &[relid.into()],
+        )?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.get::<String>(1)?);
+        }
+        Ok(out)
+    })
+    .map_err(|e: pgrx::spi::Error| PgTrickleError::SpiError(e.to_string()))?;
+
+    for grantee in extra_grantees {
+        match grantee {
+            None => {
+                // nosemgrep: rust.spi.run.dynamic-format — qualified uses quote_identifier on catalog names.
+                Spi::run(&format!("REVOKE ALL ON TABLE {qualified} FROM PUBLIC"))
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+            }
+            Some(role) => {
+                // nosemgrep: rust.spi.run.dynamic-format — identifiers are escaped via quote_identifier.
+                Spi::run(&format!(
+                    "REVOKE ALL ON TABLE {qualified} FROM {}",
+                    quote_identifier(&role)
+                ))
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Create an extension-owned, unindexed private shadow relation in Phase 0
+/// (`defer_indexes = true`), with `PUBLIC`/default grants stripped and DML guard
+/// triggers installed immediately.
+pub(crate) fn setup_shadow_storage_relation(
+    st: &StreamTableMeta,
+    shadow_table_name: &str,
+) -> Result<pg_sys::Oid, PgTrickleError> {
+    let qualified_live = format!(
+        "{}.{}",
+        quote_identifier(&st.pgt_schema),
+        quote_identifier(&st.pgt_name),
+    );
+    let qualified_shadow = format!(
+        "{}.{}",
+        quote_identifier(&st.pgt_schema),
+        quote_identifier(shadow_table_name),
+    );
+    let fillfactor_clause = st
+        .storage_fillfactor
+        .map(|ff| format!(" WITH (fillfactor = {})", ff.clamp(10, 100)))
+        .unwrap_or_default();
+    // nosemgrep: rust.spi.run.dynamic-format — schema and relation names are quote_identifier-escaped.
+    Spi::run(&format!(
+        "CREATE TABLE {qualified_shadow} (LIKE {qualified_live} INCLUDING DEFAULTS){fillfactor_clause}"
+    ))
+    .map_err(|e| PgTrickleError::SpiError(format!("Failed to create shadow storage table: {e}")))?;
+
+    let shadow_relid = get_table_oid(&st.pgt_schema, shadow_table_name)?;
+    strip_non_owner_table_grants(shadow_relid, &st.pgt_schema, shadow_table_name)?;
+    install_dml_guard_trigger(&st.pgt_schema, shadow_table_name)?;
+    Ok(shadow_relid)
 }
 
 /// Insert catalog entry and dependency edges for a new stream table.
