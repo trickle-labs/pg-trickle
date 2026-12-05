@@ -9704,6 +9704,18 @@
       "observed_light_s": 0.883,
       "observed_full_s": null
     },
+    "e2e_drop_tests::test_drop_removes_dml_guard_function_so_schema_can_be_dropped": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "SQL API, catalog metadata, DML guard lifecycle, schema cleanup",
+      "assertion": "Dropping a stream table removes its guard function and permits DROP SCHEMA",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": 1.0,
+      "observed_full_s": null
+    },
     "e2e_drop_tests::test_drop_removes_storage_table": {
       "allocation": "light_only",
       "features": "light-e2e",
