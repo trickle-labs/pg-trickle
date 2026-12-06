@@ -1125,11 +1125,6 @@ fn alter_stream_table_query(
     new_query: &str,
     caller_search_path: &str,
 ) -> Result<(), PgTrickleError> {
-    lock_alter_target(st.pgt_id)?;
-    resume_or_rollback_shadow_build(st.pgt_id, schema)?;
-    let st = StreamTableMeta::get_by_id(st.pgt_id)?
-        .ok_or_else(|| PgTrickleError::NotFound(format!("pgt_id={}", st.pgt_id)))?;
-
     // ── Phase 0: Validate & classify ──
     //
     // LSEC-7 (v0.87.9): the caller's exact search_path is now captured once
@@ -1162,17 +1157,47 @@ fn alter_stream_table_query(
     })?;
     let rewritten_query = rw.query;
 
-    // Cycle detection on the new dependency set (ALTER-aware: replaces
-    // the existing ST's edges rather than creating a sentinel node).
-    // Pass the proposed query so monotonicity of the altered ST's new
-    // query is checked when it participates in a cycle.
-    check_for_cycles_alter(st.pgt_id, &vq.source_relids, &rewritten_query)?;
-
     // Get the current storage table columns (excluding internal __pgt_* columns)
     let old_columns = get_storage_table_columns(schema, table_name)?;
 
-    // Diff source dependencies
-    let old_deps = StDependency::get_for_st(st.pgt_id).unwrap_or_default();
+    let observed_old_deps = StDependency::get_for_st(st.pgt_id)?;
+    let mut topology_sources: Vec<_> = observed_old_deps
+        .iter()
+        .map(|dep| (dep.source_relid, dep.source_type.clone()))
+        .collect();
+    topology_sources.extend(vq.source_relids.iter().cloned());
+    StDependency::lock_stream_table_consumer((st.pgt_id, st.pgt_relid), &topology_sources)?;
+
+    let locked_st = StreamTableMeta::get_by_id(st.pgt_id)?
+        .ok_or_else(|| PgTrickleError::NotFound(format!("pgt_id={}", st.pgt_id)))?;
+    if locked_st.pgt_relid != st.pgt_relid
+        || locked_st.contract_generation != st.contract_generation
+    {
+        return Err(PgTrickleError::InvalidArgument(format!(
+            "stream table {schema}.{table_name} changed while ALTER QUERY was being prepared; retry"
+        )));
+    }
+    let old_deps = StDependency::get_for_st(st.pgt_id)?;
+    let mut observed_edges = observed_old_deps
+        .iter()
+        .map(|dep| (dep.source_relid.to_u32(), dep.source_type.as_str()))
+        .collect::<Vec<_>>();
+    let mut locked_edges = old_deps
+        .iter()
+        .map(|dep| (dep.source_relid.to_u32(), dep.source_type.as_str()))
+        .collect::<Vec<_>>();
+    observed_edges.sort_unstable();
+    locked_edges.sort_unstable();
+    if observed_edges != locked_edges {
+        return Err(PgTrickleError::InvalidArgument(format!(
+            "dependencies of {schema}.{table_name} changed while ALTER QUERY was being prepared; retry"
+        )));
+    }
+
+    check_for_cycles_alter(st.pgt_id, &vq.source_relids, &rewritten_query)?;
+    resume_or_rollback_shadow_build(st.pgt_id, schema)?;
+    let st = StreamTableMeta::get_by_id(st.pgt_id)?
+        .ok_or_else(|| PgTrickleError::NotFound(format!("pgt_id={}", st.pgt_id)))?;
     let dep_diff = diff_dependencies(&old_deps, &vq.source_relids);
 
     let classification = classify_alter_query(
@@ -3565,18 +3590,27 @@ fn order_bulk_drop_target_ids(
         }
 
         states.insert(pgt_id, VisitState::Visiting);
-        for downstream_id in downstream_by_id.get(&pgt_id).into_iter().flatten() {
-            visit(*downstream_id, downstream_by_id, states, ordered)?;
+        if let Some(downstream_ids) = downstream_by_id.get(&pgt_id) {
+            let mut downstream_ids = downstream_ids.clone();
+            downstream_ids.sort_unstable();
+            for downstream_id in downstream_ids {
+                visit(downstream_id, downstream_by_id, states, ordered)?;
+            }
         }
         states.insert(pgt_id, VisitState::Visited);
         ordered.push(pgt_id);
         Ok(())
     }
 
+    // The plan is rebuilt after topology locks are acquired. Canonicalize
+    // traversal order so independent targets and siblings cannot produce
+    // different plans solely due to HashMap or catalog iteration order.
+    let mut target_ids = target_ids.to_vec();
+    target_ids.sort_unstable();
     let mut states = std::collections::HashMap::with_capacity(target_ids.len());
     let mut ordered = Vec::with_capacity(target_ids.len());
     for pgt_id in target_ids {
-        visit(*pgt_id, downstream_by_id, &mut states, &mut ordered)?;
+        visit(pgt_id, downstream_by_id, &mut states, &mut ordered)?;
     }
     Ok(ordered)
 }
@@ -3705,6 +3739,57 @@ pub(crate) fn prevalidate_publication_bindings_for_drop(
     publication::prevalidate_publication_bindings(&metas)
 }
 
+fn stream_table_source_is_live(source_relid: pg_sys::Oid) -> Result<bool, PgTrickleError> {
+    Spi::get_one_with_args::<bool>(
+        "SELECT EXISTS (SELECT 1 FROM pgtrickle.pgt_stream_tables WHERE pgt_relid = $1)",
+        &[source_relid.into()],
+    )
+    .map(|exists| exists.unwrap_or(false))
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))
+}
+
+fn dependency_edge_keys(deps: &[StDependency]) -> Vec<(u32, String)> {
+    let mut edges = deps
+        .iter()
+        .map(|dep| (dep.source_relid.to_u32(), dep.source_type.clone()))
+        .collect::<Vec<_>>();
+    edges.sort_unstable();
+    edges
+}
+
+/// Lock all participants before a cascade starts dropping any relation.
+pub(crate) fn lock_drop_stream_table_plan(names: &[String]) -> Result<(), PgTrickleError> {
+    let mut consumers = Vec::with_capacity(names.len());
+    let mut sources = Vec::new();
+    let mut observed_edges = Vec::with_capacity(names.len());
+
+    for name in names {
+        let (schema, table_name) = parse_qualified_name(name)?;
+        let st = StreamTableMeta::get_by_name(&schema, &table_name)?;
+        let deps = StDependency::get_for_st(st.pgt_id)?;
+        consumers.push((st.pgt_id, st.pgt_relid));
+        observed_edges.push((st.pgt_id, name.clone(), dependency_edge_keys(&deps)));
+        for dep in deps {
+            if dep.source_type == "STREAM_TABLE" && !stream_table_source_is_live(dep.source_relid)?
+            {
+                continue;
+            }
+            sources.push((dep.source_relid, dep.source_type));
+        }
+    }
+
+    StDependency::lock_stream_table_consumers(&consumers, &sources)?;
+
+    for (pgt_id, name, observed) in observed_edges {
+        if dependency_edge_keys(&StDependency::get_for_st(pgt_id)?) != observed {
+            return Err(PgTrickleError::InvalidArgument(format!(
+                "dependencies of {name} changed while drop was being prepared; retry"
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn drop_stream_table_impl(name: &str, cascade: bool) -> Result<(), PgTrickleError> {
     // LSEC-7/LSEC-9 (v0.87.9): `drop_stream_table` is SECURITY DEFINER, so
     // resolve the caller-controlled name under the original caller's
@@ -3722,23 +3807,29 @@ pub(crate) fn drop_stream_table_impl(name: &str, cascade: bool) -> Result<(), Pg
         )));
     }
     prevalidate_publication_bindings_for_drop(&plan.ordered_names, &caller_search_path)?;
+    lock_drop_stream_table_plan(&plan.ordered_names)?;
+    let locked_plan = build_drop_plan(&[name.to_string()], &caller_search_path)?;
+    if locked_plan.ordered_names != plan.ordered_names {
+        return Err(PgTrickleError::InvalidArgument(format!(
+            "downstream topology of {name} changed while drop was being prepared; retry"
+        )));
+    }
     for qualified_name in &plan.ordered_names {
         execute_drop_stream_table(qualified_name)?;
     }
     Ok(())
 }
 
-/// Execute one already-planned, already-authorized drop. No ownership check
-/// and no downstream traversal happens here — [`build_drop_plan`] already
-/// did both, for every target in the plan, before any mutation began.
+/// Execute one target from a topology-locked drop plan.
+/// Authorization and downstream traversal were completed before the first mutation.
 pub(crate) fn execute_drop_stream_table(qualified_name: &str) -> Result<(), PgTrickleError> {
     let (schema, table_name) = parse_qualified_name(qualified_name)?;
     let st = StreamTableMeta::get_by_name(&schema, &table_name)?;
     let caller =
         security_context::capture_caller_context(security_context::EntryContext::SecurityDefiner)?;
-    let deps = StDependency::get_for_st(st.pgt_id).unwrap_or_default();
+    let observed_deps = StDependency::get_for_st(st.pgt_id)?;
     if st.refresh_mode.is_immediate() {
-        let source_oids = deps
+        let source_oids = observed_deps
             .iter()
             .filter(|dep| crate::ivm::is_ivm_trigger_source(&dep.source_type))
             .map(|dep| dep.source_relid)
@@ -3746,27 +3837,45 @@ pub(crate) fn execute_drop_stream_table(qualified_name: &str) -> Result<(), PgTr
         cdc::lock_source_relations(&source_oids)?;
     }
 
-    // Serialize all pg_trickle lifecycle operations for this stream and
-    // validate the publication before dropping any public object.
-    Spi::run_with_args(
-        "SELECT pg_catalog.pg_advisory_xact_lock($1)",
-        &[st.pgt_id.into()],
-    )
-    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-    Spi::get_one_with_args::<i64>(
-        "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1 FOR UPDATE",
-        &[st.pgt_id.into()],
-    )
-    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-    .ok_or_else(|| PgTrickleError::NotFound(qualified_name.to_string()))?;
+    let mut topology_sources = Vec::with_capacity(observed_deps.len());
+    for dep in &observed_deps {
+        // Logical restores can leave an orphaned source OID until the ST is recreated.
+        if dep.source_type == "STREAM_TABLE"
+            && !Spi::get_one_with_args::<bool>(
+                "SELECT EXISTS (SELECT 1 FROM pgtrickle.pgt_stream_tables WHERE pgt_relid = $1)",
+                &[dep.source_relid.into()],
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+            .unwrap_or(false)
+        {
+            continue;
+        }
+        topology_sources.push((dep.source_relid, dep.source_type.clone()));
+    }
+    StDependency::lock_stream_table_consumer((st.pgt_id, st.pgt_relid), &topology_sources)?;
     let st = StreamTableMeta::get_by_id(st.pgt_id)?
         .ok_or_else(|| PgTrickleError::NotFound(qualified_name.to_string()))?;
+    let deps = StDependency::get_for_st(st.pgt_id)?;
+    let mut observed_edges = observed_deps
+        .iter()
+        .map(|dep| (dep.source_relid.to_u32(), dep.source_type.as_str()))
+        .collect::<Vec<_>>();
+    let mut locked_edges = deps
+        .iter()
+        .map(|dep| (dep.source_relid.to_u32(), dep.source_type.as_str()))
+        .collect::<Vec<_>>();
+    observed_edges.sort_unstable();
+    locked_edges.sort_unstable();
+    if observed_edges != locked_edges {
+        return Err(PgTrickleError::InvalidArgument(format!(
+            "dependencies of {qualified_name} changed while drop was being prepared; retry"
+        )));
+    }
     let _ = crate::refresh::shadow_lifecycle::abort_pre_cutover_shadow_build_for_st(
         st.pgt_id,
         "SHADOW_STREAM_DROPPED",
         "Stream table dropped",
     )?;
-    let deps = StDependency::get_for_st(st.pgt_id)?;
     #[cfg(not(test))]
     for dep in &deps {
         if dep.source_type == "TABLE"
@@ -4637,6 +4746,18 @@ mod tests {
         let pos_30 = ordered.iter().position(|id| *id == 30).unwrap();
         assert!(pos_20 < pos_10);
         assert!(pos_30 < ordered.len());
+    }
+
+    #[test]
+    fn test_order_bulk_drop_target_ids_is_deterministic() {
+        let first = std::collections::HashMap::from([(1, vec![3, 2]), (4, vec![5])]);
+        let second = std::collections::HashMap::from([(4, vec![5]), (1, vec![2, 3])]);
+
+        let before = order_bulk_drop_target_ids(&[4, 5, 3, 2, 1], &first).unwrap();
+        let after = order_bulk_drop_target_ids(&[1, 2, 3, 4, 5], &second).unwrap();
+
+        assert_eq!(before, vec![2, 3, 1, 5, 4]);
+        assert_eq!(before, after);
     }
 
     #[test]

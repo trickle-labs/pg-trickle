@@ -24250,6 +24250,42 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_shadow_full_tests::test_issue_1560_staging_diff_publishes_after_downstream_advances": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + dynamic bgworkers)",
+      "risk_surface": "Phase 3.5 staged row images, fresh L_pub downstream CDC, and manual operator APIs",
+      "assertion": "Deferred gold advances during staging, consumes fresh L_pub, both tables match source oracles, gold avoids FULL rebuild, and manual plus legacy transaction APIs work",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_shadow_full_tests::test_issue_1560_new_downstream_during_staging_fails_closed": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + dynamic bgworkers)",
+      "risk_surface": "Topology fencing between Phase 3.5 and Phase 4 cutover",
+      "assertion": "A newly registered downstream changes the frozen topology, aborts with SHADOW_TOPOLOGY_DRIFT, and preserves the old live relation",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_shadow_full_tests::test_issue_1560_frontier_invariants_fail_closed": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + dynamic bgworkers)",
+      "risk_surface": "Phase 3.5 diff_from_frontier and diff_to_frontier invariants at Phase 4 cutover",
+      "assertion": "Either staged frontier mismatch aborts fail-closed and preserves the old live relation",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_shadow_lifecycle_tests::test_shadow_lifecycle_schema_privileges_and_gucs": {
       "allocation": "full_only",
       "features": "pg18",

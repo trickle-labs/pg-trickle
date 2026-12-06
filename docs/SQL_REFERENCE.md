@@ -29,6 +29,9 @@ Complete reference for all SQL functions, views, and catalog tables provided by 
     - [pgtrickle.repair\_stream\_table](#pgtricklerepair_stream_table)
     - [pgtrickle.reinitialize\_stream\_table](#pgtricklereinitialize_stream_table)
     - [pgtrickle.cancel\_shadow\_refresh](#pgtricklecancel_shadow_refresh)
+    - [pgtrickle.start\_shadow\_full\_refresh](#pgtricklestart_shadow_full_refresh)
+    - [pgtrickle.refresh\_stream\_table\_concurrent](#pgtricklerefresh_stream_table_concurrent)
+    - [pgtrickle.shadow\_build\_status](#pgtrickleshadow_build_status)
   - [Integration Contracts](#integration-contracts)
     - [pgtrickle.integration\_capabilities](#pgtrickleintegration_capabilities)
     - [pgtrickle.stream\_table\_contract](#pgtricklestream_table_contract)
@@ -1876,6 +1879,58 @@ SELECT pgtrickle.cancel_shadow_refresh(name => 'my_st');
 Returns `true` if an active pre-cutover shadow build was marked `ABORTING` (and
 cleaned up immediately if idle), or `false` if no pre-cutover shadow build is
 active or cutover has already committed (`RETIRED_PENDING_DROP`).
+
+---
+
+### pgtrickle.start_shadow_full_refresh
+
+Start an operator-requested shadow FULL refresh in a background worker and
+return its `build_id`.
+
+```sql
+pgtrickle.start_shadow_full_refresh(name text) → bigint
+```
+
+The stream table must pass the shadow FULL eligibility checks. This call must
+run outside an explicit transaction block. Use the build ID with
+`pgtrickle.shadow_build_status()` to inspect progress; use
+`pgtrickle.cancel_shadow_refresh(name)` to cancel before cutover.
+
+---
+
+### pgtrickle.refresh_stream_table_concurrent
+
+Start a shadow FULL refresh and wait for its terminal result.
+
+```sql
+CALL pgtrickle.refresh_stream_table_concurrent('my_st');
+```
+
+This procedure requires `READ COMMITTED` isolation and must run as a top-level
+`CALL`, outside an explicit transaction block. It raises an error if the build
+is aborted or fails. The existing `pgtrickle.refresh_stream_table(name)` stays
+synchronous and remains usable inside an explicit transaction.
+
+PostgreSQL 18.7 replans generic and custom SQL `PREPARE` statements and
+PL/pgSQL cached plans after cutover renames the relation and again after the
+retired relation is dropped. Applications do not need to `DEALLOCATE` these
+plans. Open cursors can hold relation locks long enough to hit the bounded
+cutover timeout. Use a fresh statement snapshot when reading after cutover:
+an older `REPEATABLE READ` or `SERIALIZABLE` snapshot that first resolves the
+stream-table name after cutover can see zero rows in the new heap.
+
+---
+
+### pgtrickle.shadow_build_status
+
+Return progress and outcome metadata for the 100 most recent shadow FULL
+builds, including build ID, stream-table name, lifecycle state, trigger kind,
+phase timings, and error details.
+
+```sql
+SELECT build_id, pgt_name, state, error_code, error_detail
+FROM pgtrickle.shadow_build_status();
+```
 
 ```sql
 pgtrickle.reinitialize_stream_table(name text) → text
