@@ -678,6 +678,25 @@ class VerdictTests(unittest.TestCase):
         self.assertEqual(check_ci_results.check(ready, draft=False), [])
         self.assertEqual(check_ci_results.check(draft, draft=True), [])
 
+    def test_metadata_only_and_draft_then_ready_then_draft(self):
+        metadata_only = self.needs(runtime=False)
+        self.assertEqual(check_ci_results.check(metadata_only, draft=True), [])
+        self.assertEqual(check_ci_results.check(metadata_only, draft=False), [])
+        failed_contract = copy.deepcopy(metadata_only)
+        failed_contract["release-qualification-contract"]["result"] = "failure"
+        self.assertIn(
+            "release-qualification-contract: failure",
+            check_ci_results.check(failed_contract, draft=False),
+        )
+        missing_pgv = PgvectorVerdictTests().needs(shared=False, direct=False)
+        self.assertEqual(check_ci_results.check_pgvector(missing_pgv, draft=True), [])
+        self.assertEqual(check_ci_results.check_pgvector(missing_pgv, draft=False), [])
+        mixed_draft = self.needs(
+            runtime=True, shipping_upgrade=True, published_upgrade=True, windows_compile=True
+        )
+        self.assertEqual(check_ci_results.check(mixed_draft, draft=True), [])
+        self.assertIn("light-e2e-tests: skipped", check_ci_results.check(mixed_draft, draft=False))
+
     def test_test_only_ready_pr_allows_selective_skips_while_keeping_core_gates(self):
         ready = self.needs(shipping_upgrade=False, published_upgrade=False, windows_compile=False)
         for name in (
@@ -864,6 +883,22 @@ def _matches_some_with_excludes(patterns: list[str], files: list[str]) -> bool:
     return False
 
 
+def _load_paths_ignore(workflow_path: Path) -> list[str]:
+    lines = workflow_path.read_text(encoding="utf-8").splitlines()
+    patterns: list[str] = []
+    in_ignore = False
+    for raw in lines:
+        if raw.strip() == "paths-ignore:":
+            in_ignore = True
+            continue
+        if in_ignore:
+            if raw.strip().startswith("- "):
+                patterns.append(raw.strip()[2:].strip().strip("'\""))
+            elif raw.strip() and not raw.strip().startswith("#"):
+                break
+    return patterns
+
+
 def _load_s1_paths(root: Path = ci_pr_suite.ROOT) -> list[str]:
     lines = (root / ".github/workflows/s1-qualification.yml").read_text(encoding="utf-8").splitlines()
     patterns: list[str] = []
@@ -881,10 +916,51 @@ def _load_s1_paths(root: Path = ci_pr_suite.ROOT) -> list[str]:
 
 
 class PathSelectionTests(unittest.TestCase):
-    def evaluate(self, changed_files: list[str]) -> dict[str, bool]:
+    PR_1586_COHORT = [
+        ".agents/skills/aase-assess/LICENSE",
+        ".agents/skills/aase-assess/SKILL.md",
+        ".agents/skills/aase-deliver/LICENSE",
+        ".agents/skills/aase-deliver/SKILL.md",
+        ".agents/skills/aase-reassess/LICENSE",
+        ".agents/skills/aase-reassess/SKILL.md",
+        ".agents/skills/aase-resume/LICENSE",
+        ".agents/skills/aase-resume/SKILL.md",
+        ".agents/skills/aase-review/LICENSE",
+        ".agents/skills/aase-review/SKILL.md",
+        ".codex/agents/pg_trickle_architect.toml",
+        ".codex/agents/pg_trickle_verifier.toml",
+        "AGENTS.md",
+    ]
+
+    def evaluate(
+        self,
+        changed_files: list[str],
+        *,
+        diff_complete: bool = True,
+        changed_file_count: int | None = None,
+    ) -> dict[str, bool]:
         filters = _load_ci_paths()
-        matched = {name: _matches_some_with_excludes(pats, changed_files) for name, pats in filters.items()}
         s1_patterns = _load_s1_paths()
+        incomplete = (
+            not diff_complete
+            or not changed_files
+            or any(not path or path.strip() != path or "=>" in path or "..." in path for path in changed_files)
+            or (changed_file_count is not None and (changed_file_count < 1 or changed_file_count > 2500))
+        )
+        if incomplete:
+            return {
+                "runtime": True,
+                "pgvector": True,
+                "shipping_upgrade": True,
+                "published_upgrade": True,
+                "windows_compile": True,
+                "failure_recovery": True,
+                "unsafe_boundary": True,
+                "production_recovery": True,
+                "intersect_mutants": True,
+                "s1": True,
+            }
+        matched = {name: _matches_some_with_excludes(pats, changed_files) for name, pats in filters.items()}
         return {
             "runtime": matched["runtime"] or matched["harness"],
             "pgvector": matched["pgvector_shared"] or matched["pgvector_direct"],
@@ -897,6 +973,121 @@ class PathSelectionTests(unittest.TestCase):
             "intersect_mutants": matched["intersect_mutants"],
             "s1": _matches_some_with_excludes(s1_patterns, changed_files),
         }
+
+    def test_pr_1586_and_agent_metadata_only_cohorts_skip_runtime_while_retaining_contracts(self):
+        filters = _load_ci_paths()
+        for catch_all in (
+            "runtime",
+            "pgvector_shared",
+            "shipping_upgrade_shared",
+            "published_upgrade_shared",
+            "windows_compile_shared",
+        ):
+            pats = filters[catch_all]
+            for forbidden_blanket in ("!.agents/**", "!.codex/**", "!**/*.toml", "!**/LICENSE"):
+                self.assertNotIn(forbidden_blanket, pats, f"{catch_all} has blanket exclusion {forbidden_blanket}")
+            for required_narrow in (
+                "!.agents/skills/openwiki/**",
+                "!.agents/skills/*/SKILL.md",
+                "!.agents/skills/*/LICENSE",
+                "!.codex/config.toml",
+                "!.codex/agents/*.toml",
+            ):
+                self.assertIn(required_narrow, pats, f"{catch_all} missing {required_narrow}")
+
+        for files in (
+            self.PR_1586_COHORT,
+            [".agents/skills/aase-assess/SKILL.md"],
+            [".agents/skills/aase-deliver/LICENSE"],
+            [".codex/agents/pg_trickle_architect.toml"],
+            [".github/skills/create-pull-request/SKILL.md"],
+            [
+                ".agents/skills/openwiki/SKILL.md",
+                ".agents/skills/openwiki/.openwiki-install.json",
+                ".agents/skills/openwiki/agents/openai.yaml",
+                ".codex/config.toml",
+            ],
+        ):
+            with self.subTest(files=files):
+                result = self.evaluate(files)
+                self.assertFalse(any(result.values()), result)
+
+        # Neither ci.yml nor secret-scan.yml blanket-ignores AASE skills or .codex/agents/*.toml,
+        # so release-qualification-contract (with check_agent_metadata.py + Verus) and Gitleaks still run.
+        ci_ignores = _load_paths_ignore(ci_pr_suite.ROOT / ".github/workflows/ci.yml")
+        secret_ignores = _load_paths_ignore(ci_pr_suite.ROOT / ".github/workflows/secret-scan.yml")
+        self.assertTrue(any(not _matches_some_with_excludes(ci_ignores, [p]) for p in self.PR_1586_COHORT))
+        self.assertTrue(any(not _matches_some_with_excludes(secret_ignores, [p]) for p in self.PR_1586_COHORT))
+        ci_text = (ci_pr_suite.ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        self.assertIn("python3 scripts/check_agent_metadata.py", ci_text)
+
+    def test_mixed_agent_metadata_and_runtime_selects_full_gates(self):
+        mixed_dvm = self.evaluate(self.PR_1586_COHORT + ["src/dvm/operators/join.rs"])
+        for expected in ("runtime", "pgvector", "published_upgrade", "windows_compile", "s1"):
+            self.assertTrue(mixed_dvm[expected], f"mixed DVM missed {expected}: {mixed_dvm}")
+        self.assertFalse(mixed_dvm["shipping_upgrade"])
+
+        mixed_sched = self.evaluate([".codex/agents/pg_trickle_verifier.toml", "src/scheduler/mod.rs"])
+        for expected in (
+            "runtime", "pgvector", "shipping_upgrade", "published_upgrade",
+            "windows_compile", "failure_recovery", "unsafe_boundary", "production_recovery", "s1",
+        ):
+            self.assertTrue(mixed_sched[expected], f"mixed scheduler missed {expected}: {mixed_sched}")
+
+        mixed_pgv = self.evaluate([".agents/skills/aase-assess/LICENSE", "tests/e2e_pgvector_tests.rs"])
+        self.assertTrue(mixed_pgv["runtime"])
+        self.assertTrue(mixed_pgv["pgvector"])
+
+    def test_executable_unclassified_rename_delete_and_incomplete_diff_fail_closed(self):
+        for files in (
+            [".agents/skills/aase-deliver/scripts/run.sh"],
+            [".agents/skills/aase-deliver/tool.py"],
+            [".agents/skills/aase-deliver/hooks/pre.sh"],
+            [".agents/skills/aase-deliver/LICENSE.sh"],
+            [".agents/skills/aase-deliver/nested/LICENSE"],
+            [".agents/skills/LICENSE"],
+            [".agents/tools/helper.rs"],
+            [".agents/unknown.json"],
+            [".codex/hooks/pre_tool.sh"],
+            [".codex/hooks.toml"],
+            [".codex/shared.toml"],
+            [".codex/agents/helper.sh"],
+            [".codex/agents/nested/agent.toml"],
+            [".claude/hooks/post.sh"],
+            # Renames in either direction (metadata <-> runtime / unclassified)
+            [".codex/agents/pg_trickle_architect.toml", "src/hooks.rs"],
+            ["src/hooks.rs", ".agents/skills/aase-assess/LICENSE"],
+            [".agents/skills/aase-assess/LICENSE", ".agents/skills/aase-assess/run.sh"],
+            # Deletion of runtime file alongside metadata edit
+            ["src/hooks.rs", ".codex/agents/pg_trickle_verifier.toml"],
+        ):
+            with self.subTest(files=files):
+                result = self.evaluate(files)
+                for key in ("runtime", "pgvector", "shipping_upgrade", "published_upgrade", "windows_compile"):
+                    self.assertTrue(result[key], f"{files} missed {key}: {result}")
+
+        dvm_delete = self.evaluate(["src/dvm/operators/aggregate.rs", ".codex/agents/pg_trickle_verifier.toml"])
+        for key in ("runtime", "pgvector", "published_upgrade", "windows_compile", "s1"):
+            self.assertTrue(dvm_delete[key], f"DVM deletion missed {key}: {dvm_delete}")
+        self.assertFalse(dvm_delete["shipping_upgrade"])
+
+        # Incomplete/empty/truncated diffs must fail closed.
+        for kwargs in (
+            {"changed_files": [], "diff_complete": True},
+            {"changed_files": self.PR_1586_COHORT, "diff_complete": False},
+            {"changed_files": self.PR_1586_COHORT, "changed_file_count": 0},
+            {"changed_files": self.PR_1586_COHORT, "changed_file_count": 2501},
+            {"changed_files": ["src/{old.rs => new.rs}"]},
+            {"changed_files": ["..."]},
+        ):
+            with self.subTest(kwargs=kwargs):
+                result = self.evaluate(**kwargs)
+                self.assertTrue(all(result.values()), f"incomplete diff did not fail closed: {result}")
+
+        ci_text = (ci_pr_suite.ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        pgv_text = (ci_pr_suite.ROOT / ".github/workflows/pgvector-conformance.yml").read_text(encoding="utf-8")
+        self.assertIn("github.event.pull_request.changed_files > 2500", ci_text)
+        self.assertIn("github.event.pull_request.changed_files > 2500", pgv_text)
 
     def test_docs_only_and_excluded_surfaces_skip_runtime_and_qualification(self):
         for files in (

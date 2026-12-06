@@ -83,12 +83,12 @@ jobs:
       pull-requests: read
     outputs:
       candidate_commit: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
-      runtime: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.runtime == 'true' || steps.paths.outputs.harness == 'true' }}
+      runtime: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.runtime == 'true' || steps.paths.outputs.harness == 'true' || (github.event_name == 'pull_request' && (github.event.pull_request.changed_files == null || github.event.pull_request.changed_files < 1 || github.event.pull_request.changed_files > 2500)) }}
       benchmarks: ${{ steps.paths.outputs.benchmarks }}
       shipping: ${{ steps.paths.outputs.shipping }}
-      shipping_upgrade: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.shipping == 'true' || steps.paths.outputs.shipping_upgrade_shared == 'true' || steps.paths.outputs.shipping_upgrade_direct == 'true' }}
-      published_upgrade: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.published_upgrade_shared == 'true' || steps.paths.outputs.published_upgrade_direct == 'true' }}
-      windows_compile: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.windows_compile_shared == 'true' || steps.paths.outputs.windows_compile_direct == 'true' }}
+      shipping_upgrade: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.shipping == 'true' || steps.paths.outputs.shipping_upgrade_shared == 'true' || steps.paths.outputs.shipping_upgrade_direct == 'true' || (github.event_name == 'pull_request' && (github.event.pull_request.changed_files == null || github.event.pull_request.changed_files < 1 || github.event.pull_request.changed_files > 2500)) }}
+      published_upgrade: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.published_upgrade_shared == 'true' || steps.paths.outputs.published_upgrade_direct == 'true' || (github.event_name == 'pull_request' && (github.event.pull_request.changed_files == null || github.event.pull_request.changed_files < 1 || github.event.pull_request.changed_files > 2500)) }}
+      windows_compile: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.windows_compile_shared == 'true' || steps.paths.outputs.windows_compile_direct == 'true' || (github.event_name == 'pull_request' && (github.event.pull_request.changed_files == null || github.event.pull_request.changed_files < 1 || github.event.pull_request.changed_files > 2500)) }}
       monitoring: ${{ steps.paths.outputs.monitoring }}
       getting_started: ${{ steps.paths.outputs.getting_started }}
       failure_recovery_changed: ${{ steps.paths.outputs.failure_recovery_changed }}
@@ -129,6 +129,7 @@ jobs:
           bash scripts/check_sql_builder.sh
           python3 scripts/check_fuzz_targets.py
           python3 scripts/check_monitoring_contract.py
+          python3 scripts/check_agent_metadata.py
 
       - name: Validate release evidence and rejection controls
         run: |

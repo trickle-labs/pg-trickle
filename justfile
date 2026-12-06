@@ -58,7 +58,7 @@ clippy:
 # Check formatting and run clippy
 # CI-004: docs-lint is now the final step; all local lint checks match CI.
 [group: "lint"]
-lint: fmt-check clippy security-definer-check privilege-boundary-check docs-lint check-sql-builder check-fuzz-targets monitoring-contract
+lint: fmt-check clippy security-definer-check privilege-boundary-check docs-lint check-sql-builder check-fuzz-targets monitoring-contract agent-metadata-check
 
 # Alias for consistency with prior documentation.
 [group: "lint"]
@@ -157,6 +157,9 @@ v0-104-release-gate:
 
 monitoring-contract:
     python3 scripts/check_monitoring_contract.py
+
+agent-metadata-check:
+    python3 scripts/check_agent_metadata.py
 
 # DOC-004 (v0.75.0): Scan Dockerfile examples for stale pg_trickle image tags.
 [group: "lint"]
