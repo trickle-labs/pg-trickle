@@ -19,6 +19,25 @@ or durability of committed changes for performance. Data loss is unacceptable.
 
 ### Pull requests
 
+Use a draft-first, local-preflight workflow for iterative autonomous delivery:
+
+- Open iterative work as a draft PR (`gh pr create --draft`) so hosted CI runs
+  fast feedback (`release-qualification-contract`, plus `unit-tests` and
+  `integration-tests` when runtime/harness paths change) without queuing
+  ready-only E2E, `pgvector`, `S1`, `shipping`, or `windows` jobs.
+- Run local preflight checks before pushing or marking ready: `just fmt`,
+  `just lint` (including `agent-metadata-check`),
+  `python3 -m unittest discover -s scripts -p 'test_*.py'`, `just test-unit`,
+  and the relevant `just test-integration` / `just test-dvm` / `just test-light-e2e`
+  tiers for runtime/SQL changes.
+- Mark the PR ready (`gh pr ready`) once the candidate is coherent and local
+  preflight passes, preserving full current-SHA hosted qualification (`PR correctness`,
+  `pgvector compatibility verdict`, and applicable companion workflows) before merge.
+- Never suppress, hide, or auto-retry first-attempt failures. Do not mandate
+  batching unrelated changes into one PR, and do not bypass ready validation for
+  urgent fixes when an immediate ready PR is appropriate. Keep superseded-run
+  auto-cancellation and immutable report/artifact evidence retention intact.
+
 For PR creation or description updates:
 
 1. Remove any stale temporary body file, for example `rm -f /tmp/pr_TICKETNAME.md`.

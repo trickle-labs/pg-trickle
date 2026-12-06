@@ -103,12 +103,16 @@ Structure the body using this template:
 
 ### Step 5 — Create or Update the PR
 
-**New PR:**
+**New PR (prefer `--draft` for iterative autonomous work; mark ready with `gh pr ready` once local preflight passes and the candidate is coherent):**
 ```bash
-gh pr create \
+gh pr create --draft \
   --title "<type>(<scope>): <summary>" \
   --body-file /tmp/pr_<TICKETNAME>.md \
   --base main
+```
+Once coherent and preflighted (or immediately for a focused, ready urgent fix):
+```bash
+gh pr ready
 ```
 
 **Fix garbled description on existing PR:**

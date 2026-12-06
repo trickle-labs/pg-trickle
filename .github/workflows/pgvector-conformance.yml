@@ -23,7 +23,7 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      pgvector_shared: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.pgvector_shared == 'true' }}
+      pgvector_shared: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.pgvector_shared == 'true' || (github.event_name == 'pull_request' && (github.event.pull_request.changed_files == null || github.event.pull_request.changed_files < 1 || github.event.pull_request.changed_files > 2500)) }}
       pgvector_direct: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.pgvector_direct == 'true' }}
     steps:
       - uses: actions/checkout@v7

@@ -1387,3 +1387,75 @@ The earlier first attempt, [run 47576803425](https://github.com/trickle-labs/pg-
 The after sample is one run, below the preferred ten pairs. No p90 or stable percentage-improvement claim is made. S1 was not selected by this PR run and remains unchanged, as described above.
 
 The active `main` ruleset was inspected on 2026-12-06: it requires linear history, but defines no required status checks and requires zero approving reviews. Classic branch protection is unset. The 24 passing checks in the final run therefore document observed CI results; they are not enforced merge requirements under the current repository ruleset.
+
+---
+
+## Issue #1593: Agent metadata classification and draft-first workflow
+
+### 1. Agent-file inventory and dependency verification
+
+Repository-wide inspection (`git ls-files` and references across `Cargo.toml`, `build.rs`, `src/`, `tests/`, `benchmarks/`, `Dockerfile.ghcr`, and `.dockerignore`) established the checked-in agent surfaces and confirmed zero build/runtime coupling:
+
+| Surface | Path pattern | Build / runtime / Docker consumer | Classification |
+|---|---|---|---|
+| Root / package instructions | `AGENTS.md`, `dbt-pgtrickle/AGENTS.md`, `docs/agents/*.md` | None (`!**/*.md`, `.dockerignore` excludes `docs/`) | Non-runtime Markdown |
+| OpenWiki knowledge base & MCP | `openwiki/**`, `.openwikiignore`, `.agents/skills/openwiki/**`, `.codex/config.toml` | Local Codex stdio MCP only | Non-runtime (existing exclusions) |
+| Repository & agent skills | `.github/skills/*/SKILL.md`, `.github/skills/*/REVIEW_CHECKLIST.md`, `.agents/skills/*/SKILL.md` | None (`.github/` ignored by `.dockerignore`; `build.rs` watches only `sql/archive` and `scripts/gen_test_schema.py`) | Non-runtime skill instructions (`SKILL.md` schema-checked) |
+| Skill license files | `.agents/skills/*/LICENSE` | None | Non-runtime plain text (`LICENSE`, non-executable, no `#!`) |
+| Declarative Codex agents | `.codex/agents/*.toml` | None | Non-runtime declarative TOML (strict key allowlist, `name == stem`) |
+| Unclassified / executable agent files | e.g. `.agents/skills/*/scripts/*`, `.agents/**/tool.py`, `.codex/hooks/**`, `.codex/shared.toml`, `.codex/agents/nested/*.toml` | Potentially executable or shared config | **Fail-closed runtime** (not excluded) |
+
+### 2. Old vs. new selector reproduction on PR #1586 and negative controls
+
+Reproducing the exact 13-file [PR #1586](https://github.com/trickle-labs/pg-trickle/pull/1586) cohort at head `2951e1c2abaa9b5596bc053191248c0a747bb1d8` (5 `.agents/skills/aase-*/LICENSE`, 5 `.agents/skills/aase-*/SKILL.md`, `.codex/agents/pg_trickle_architect.toml`, `.codex/agents/pg_trickle_verifier.toml`, and `AGENTS.md`) against `.github/ci-paths.yml` and `.github/workflows/*.yml`:
+
+- **Why the old selector ran runtime/pgvector**: `!**/*.md` already excluded `SKILL.md` and `AGENTS.md`, and `ci.yml` `paths-ignore` excluded `**/AGENTS.md`. However, the five `.agents/skills/aase-*/LICENSE` files and two `.codex/agents/*.toml` files matched the `**` catch-all in `runtime`, `pgvector_shared`, `shipping_upgrade_shared`, `published_upgrade_shared`, and `windows_compile_shared`.
+- **New narrow exclusions**: `!.agents/skills/*/SKILL.md`, `!.agents/skills/*/LICENSE`, and `!.codex/agents/*.toml` are added symmetrically to all five catch-all filters (`runtime`, `pgvector_shared`, `shipping_upgrade_shared`, `published_upgrade_shared`, `windows_compile_shared`), with no blanket `.agents/**` or `.codex/**` exclusions.
+- **Incomplete/truncated diff guard**: `ci.yml` and `pgvector-conformance.yml` force `runtime`, `shipping_upgrade`, `published_upgrade`, `windows_compile`, and `pgvector_shared` to `true` if a PR diff has `changed_files` missing, `< 1`, or `> 2500` (approaching GitHub's 3,000-file `pulls.listFiles` pagination cap).
+
+| Workflow / Gate | Cohort A: PR `#1586` (Old Selector) | Cohort A: PR `#1586` (New Selector) | Cohort B: `#1586` + `src/dvm/operators/join.rs` (Negative Control) | Cohort C: `#1586` + `src/scheduler/mod.rs` or `.codex/hooks/pre.sh` | Rationale |
+|---|---|---|---|---|---|
+| `ci.yml` `release-qualification-contract` | **Run** | **Run** (`+ check_agent_metadata.py`) | **Run** | **Run** | Retains static contracts, TOML/skill validation, and pinned Verus/formal proofs; skips `cargo fmt` and OTel collector when `runtime == false` |
+| `ci.yml` `unit-tests`, `integration-tests` | **Run** | **Skip** | **Run** | **Run** | Pure Rust / component PG tests unnecessary when no Rust/SQL/harness/unclassified path changes |
+| `ci.yml` `light-e2e-*`, `e2e-sensitive-gate`, `phase0-*`, `release-evidence-runtime`, `lsn-candidate-runtime` | **Run** | **Skip** | **Run** | **Run** | Ready runtime gates skipped only for metadata-only; mixed/unknown/incomplete diffs select full gates |
+| `ci.yml` `windows-compile-gate`, `published_upgrade` | **Run** | **Skip** | **Run** | **Run** | Narrow exclusions mirror `runtime`; mixed `src/**` changes retain both gates |
+| `ci.yml` `shipping-image-upgrade` | **Run** | **Skip** | **Skip** (`!src/dvm/operators/**`) | **Run** | Retains shipping/scheduler/unclassified fail-closed coverage |
+| `ci.yml` `unsafe-boundary-asan`, `production-recovery-qualification` | **Skip** | **Skip** | **Skip** | **Run** (for `src/scheduler/mod.rs`) | Subsystem predicates preserved unchanged |
+| `ci.yml` `PR correctness` | **Pass** | **Pass** | **Pass** (requires all selected) | **Pass** (requires all selected) | Emits stable aggregate verdict; fails closed on contract failure or missing output |
+| `pgvector-conformance.yml` `select` + `pgvector compatibility verdict` | **Run** (`shared=true`) | **Run** (`shared=false`) | **Run** (`shared=true`) | **Run** (`shared=true`) | Stable verdict on metadata-only without building `0.8.1`/`0.8.7`; mixed runtime retains both |
+| `pgvector-conformance.yml` `installed-extension` (`0.8.1` & `0.8.7`) | **Run** | **Skip** | **Run** | **Run** | Avoids ~20.2 runner-minutes on metadata-only changes |
+| `secret-scan.yml` (`gitleaks`) | **Run** | **Run** | **Run** | **Run** | `.agents/skills/**` and `.codex/agents/*.toml` remain scanned for leaked credentials |
+| `s1-qualification.yml` (`S1 ARM64`) | **Skip** | **Skip** | **Run** | **Run** (`src/scheduler/mod.rs`) | S1 positive `paths:` filter unchanged |
+
+### 3. Static agent metadata & TOML contract (`scripts/check_agent_metadata.py`)
+
+`scripts/check_agent_metadata.py` runs in `just lint` (`agent-metadata-check`) and unconditionally in `ci.yml` (`release-qualification-contract`):
+
+- Validates `.codex/agents/*.toml` via `tomllib`: requires non-empty `name == <stem>`, `description`, and `developer_instructions`, enforces an allowlist of declarative keys (`name`, `description`, `developer_instructions`, `model`, `model_reasoning_effort`), and rejects executable/hook/MCP keys (`command`, `args`, `hooks`, `mcp_servers`, `env`, `shell`, `exec`, `tools`).
+- Validates `.codex/config.toml` via `tomllib` and `.agents/skills/**` JSON/YAML metadata files.
+- Validates `.agents/skills/*/SKILL.md` and `.github/skills/*/SKILL.md` YAML frontmatter (`name == <skill_dir>`, non-empty `description`, non-empty instructions body) and `.agents/skills/*/LICENSE` (non-empty UTF-8 plain text).
+- Rejects symlinks, NUL bytes, executable permission bits (`0o111`), and `#!` shebangs on all reviewed agent metadata files.
+
+### 4. Baseline measurements, superseded cancellations, and hosted status
+
+Collected via `gh api` and `scripts/ci_run_metrics.py` on Dec 6, 2026:
+
+- **PR #1586 (`2951e1c2abaa9b5596bc053191248c0a747bb1d8`, before `#1593`)**:
+  - `CI` ([47660776991](https://github.com/trickle-labs/pg-trickle/actions/runs/47660776991)): `41.167` min wall (`41m11s`), `15` active jobs, `134.235` runner-minutes (`ubuntu-latest` + `2.017`m `windows-2022`), `0.699`m summed runner wait; critical path `release-qualification-contract` (`4.167`m exec) → `light-e2e-package` (`4.533`m) → `e2e-sensitive-gate (2/2)` (`32.150`m) → `pr-correctness` (`0.117`m).
+  - `pgvector compatibility` ([47660776797](https://github.com/trickle-labs/pg-trickle/actions/runs/47660776797)): `10.417` min wall (`10m26s`), `4` active jobs, `20.200` runner-minutes, `0.166`m summed wait.
+  - `Secret scanning` ([47660776775](https://github.com/trickle-labs/pg-trickle/actions/runs/47660776775)): `0.817` min wall (`50s`), `1` active job, `0.767` runner-minutes, `0.033`m wait.
+  - Combined PR total: `41.167` min wall, `20` active jobs, `155.202` total runner-minutes (`153.185` `ubuntu-latest` + `2.017` `windows-2022`).
+- **Four superseded cancelled `CI` runs after `#1591`** (`202.881` summed execution runner-minutes):
+  - `47630795314`: `cancelled`, `5.033`m wall, `7.249`m execution, `12` active / `10` cancelled jobs.
+  - `47631508524`: `cancelled`, `39.200`m wall, `152.516`m execution, `17` active / `1` cancelled job.
+  - `47634714632`: `cancelled`, `14.267`m wall, `40.716`m execution, `17` active / `11` cancelled jobs.
+  - `47635905587`: `cancelled`, `3.283`m wall, `2.400`m execution, `30` active / `29` cancelled jobs.
+
+### 5. Draft-first/local-preflight workflow, merge requirements, and remaining limitations
+
+- **Draft-first / local-preflight workflow**: Documented in `AGENTS.md` and `.github/skills/create-pull-request/SKILL.md`. Iterative work uses draft PRs plus local preflight (`just fmt`, `just lint`, `python3 -m unittest discover -s scripts -p 'test_*.py'`, `just test-unit`, and applicable integration/light-E2E tiers) before marking ready (`gh pr ready`), preserving full current-SHA merge validation, first-attempt failure visibility, independent PR scoping, urgent-fix readiness, superseded-run cancellation, and evidence retention.
+- **Repository merge requirements**: Read-only REST inspection of `rulesets/13289237` (`Protect main`, `enforcement: active`) and `branches/main/protection` (`404`) confirmed linear history and PR requirement remain active with zero required status checks and zero required approvals; no repository settings were modified.
+- **Remaining limitations**:
+  1. Because the `#1593` implementation PR itself modifies `.github/ci-paths.yml` and `.github/workflows/*.yml`, its hosted run exercises the fail-closed policy/harness gate rather than a metadata-only PR; live hosted metadata-only after-measurements (~4–5 min target driven by ~4.2m `release-qualification-contract` + ~20s `pgvector` select/verdict + ~50s `secret-scan`) must be observed after `#1593` lands on `main` (e.g. re-running PR `#1586`).
+  2. `ci.yml` retains `paths-ignore` for OpenWiki-only and `**/AGENTS.md`-only edits (`docs/agents/openwiki.md`), which remains a blocker if `PR correctness` is made an unconditional required check.
+  3. Pinned Verus formal proofs (~3.5m inside `release-qualification-contract`) continue to run on triggered metadata-only PRs as part of the unconditional static/proof contract.
