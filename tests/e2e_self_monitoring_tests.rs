@@ -428,13 +428,18 @@ async fn test_control_plane_survives_df_st_suspension() {
 
     db.execute("SELECT pgtrickle.setup_self_monitoring()").await;
 
-    // Drop all DF STs — simulate suspension.
+    // Drop all DF STs — simulate suspension. As in the other teardown
+    // tests, retry the whole transaction if scheduler DDL deadlocks.
     pause_self_monitoring(&db).await;
     teardown_self_monitoring_with_retry(&db).await;
+    let remaining: i64 = db
+        .query_scalar("SELECT count(*) FROM pgtrickle.self_monitoring_status() WHERE exists")
+        .await;
+    assert_eq!(remaining, 0, "all DF STs should be removed");
 
     // User ST should still refresh successfully.
     db.execute("INSERT INTO src VALUES (3, 30)").await;
-    db.refresh_st("user_st").await;
+    db.refresh_st_with_retry("user_st").await;
 
     let count: i64 = db.count("user_st").await;
     assert_eq!(count, 3, "user ST should still work after DF teardown");

@@ -1137,6 +1137,7 @@ SELECT pgtrickle.create_or_replace_stream_table(
 **Notes:**
 - Mirrors PostgreSQL's `CREATE OR REPLACE` convention (`CREATE OR REPLACE VIEW`, `CREATE OR REPLACE FUNCTION`).
 - Never drops the stream table — even for incompatible schema changes, the ALTER QUERY path rebuilds storage in place while preserving the catalog entry (`pgt_id`).
+- Carries table grants and grants on columns that remain in the output to the replacement storage. Row-level security settings and policies still block replacement because they are not copied.
 - For migration scripts that should **not** modify an existing definition, use [`create_stream_table_if_not_exists`](#pgtricklecreate_stream_table_if_not_exists) instead.
 
 ---
