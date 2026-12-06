@@ -98,6 +98,157 @@ pub fn spawn_refresh_worker(
     Ok(())
 }
 
+/// Spawn a user-requested shadow FULL build outside the scheduler's policy path.
+pub(crate) fn spawn_manual_shadow_worker(
+    db_name: &str,
+    pgt_id: i64,
+    build_id: i64,
+) -> Result<(), crate::error::PgTrickleError> {
+    let extra = format!("{db_name}|{pgt_id}|{build_id}");
+    if extra.len() > 128 {
+        return Err(crate::error::PgTrickleError::InternalError(
+            "manual shadow worker extra exceeds PostgreSQL's 128 byte limit".into(),
+        ));
+    }
+    BackgroundWorkerBuilder::new("pg_trickle manual shadow FULL worker")
+        .set_function("pg_trickle_manual_shadow_worker_main")
+        .set_library("pg_trickle")
+        .enable_spi_access()
+        .set_extra(&extra)
+        .set_restart_time(None)
+        .load_dynamic()
+        .map_err(|_| {
+            crate::error::PgTrickleError::InternalError(
+                "failed to register manual shadow FULL worker".into(),
+            )
+        })?;
+    Ok(())
+}
+
+/// Run one explicitly requested shadow FULL build to completion.
+#[pg_guard]
+#[unsafe(no_mangle)]
+pub extern "C-unwind" fn pg_trickle_manual_shadow_worker_main(_arg: pg_sys::Datum) {
+    install_postgres_sigterm_handler();
+    BackgroundWorker::attach_signal_handlers(SignalWakeFlags::SIGHUP);
+    let extra = BackgroundWorker::get_extra();
+    let mut fields = extra.split('|');
+    let (Some(db_name), Some(pgt_id), Some(build_id), None) =
+        (fields.next(), fields.next(), fields.next(), fields.next())
+    else {
+        warning!(
+            "pg_trickle manual shadow worker: malformed extra '{}'; exiting",
+            extra
+        );
+        return;
+    };
+    let (Ok(pgt_id), Ok(build_id)) = (pgt_id.parse::<i64>(), build_id.parse::<i64>()) else {
+        warning!(
+            "pg_trickle manual shadow worker: invalid IDs in extra '{}'; exiting",
+            extra
+        );
+        return;
+    };
+
+    BackgroundWorker::connect_worker_to_spi(Some(db_name), None);
+    log!(
+        "manual shadow FULL worker started (db='{}', pgt_id={}, build_id={})",
+        db_name,
+        pgt_id,
+        build_id
+    );
+    let _ = BackgroundWorker::transaction(AssertUnwindSafe(|| {
+        Spi::run("SET application_name = 'pg_trickle_manual_shadow'")
+    }));
+
+    let reason = crate::refresh::FullRefreshReason::new(
+        crate::refresh::FullRefreshReasonCode::ConfiguredFull,
+        "operator requested concurrent shadow FULL refresh",
+    );
+    let prepared = crate::refresh::shadow_build::prepare_shadow_build(
+        pgt_id,
+        crate::refresh::shadow_lifecycle::ShadowTriggerKind::ManualFull,
+        reason,
+        false,
+        Some(build_id),
+    );
+    let mut ctx = match prepared {
+        Ok(Ok(ctx)) => ctx,
+        Ok(Err(crate::refresh::shadow_eligibility::ShadowEligibility::Ineligible {
+            code,
+            detail,
+        })) => {
+            warning!(
+                "manual shadow FULL build {} for pgt_id={} became ineligible ({}): {}",
+                build_id,
+                pgt_id,
+                code,
+                detail
+            );
+            return;
+        }
+        Ok(Err(crate::refresh::shadow_eligibility::ShadowEligibility::Eligible(_))) => {
+            warning!(
+                "manual shadow FULL build {} for pgt_id={} returned invalid eligibility state",
+                build_id,
+                pgt_id
+            );
+            return;
+        }
+        Err(error) => {
+            warning!(
+                "manual shadow FULL build {} for pgt_id={} failed during preparation: {}",
+                build_id,
+                pgt_id,
+                error
+            );
+            return;
+        }
+    };
+    let st = BackgroundWorker::transaction(AssertUnwindSafe(|| load_st_by_id(pgt_id)));
+    let Some(st) = st else {
+        let _ = crate::refresh::shadow_build::abort_shadow_build_cleanly(
+            &ctx,
+            "SHADOW_ST_DROPPED",
+            "stream table disappeared after manual build preparation",
+            true,
+        );
+        return;
+    };
+    let pipeline = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        crate::refresh::shadow_build::execute_snapshot_fencing_and_bulk_build(&mut ctx, &st)?;
+        crate::refresh::shadow_build::execute_shadow_indexing(&mut ctx, &st)?;
+        crate::refresh::shadow_catchup::execute_shadow_catchup(&mut ctx, &st)?;
+        crate::refresh::shadow_cutover::execute_shadow_diff_staging(&mut ctx)?;
+        crate::refresh::shadow_cutover::execute_shadow_cutover_and_retire(&mut ctx, None)?;
+        Ok::<(), crate::error::PgTrickleError>(())
+    }));
+    match pipeline {
+        Ok(Ok(())) => info!("manual shadow FULL build {} completed", build_id),
+        Ok(Err(error)) => {
+            let (code, detail) = match &error {
+                crate::error::PgTrickleError::ShadowBuildAborted { code, detail } => {
+                    (code.clone(), detail.clone())
+                }
+                other => ("SHADOW_BUILD_FAILED".into(), other.to_string()),
+            };
+            crate::refresh::shadow_build::abort_shadow_build_cleanly(&ctx, &code, &detail, true);
+            warning!("manual shadow FULL build {} failed: {}", build_id, detail);
+        }
+        Err(payload) => {
+            crate::refresh::shadow_build::abort_current_transaction_cleanly();
+            let (detail, _) = extract_panic_details(&payload);
+            crate::refresh::shadow_build::abort_shadow_build_cleanly(
+                &ctx,
+                "SHADOW_BUILD_PANIC",
+                &detail,
+                true,
+            );
+            warning!("manual shadow FULL build {} panicked: {}", build_id, detail);
+        }
+    }
+}
+
 /// Main entry point for a dynamic refresh worker (Phase 3).
 ///
 /// Each refresh worker:
@@ -659,74 +810,77 @@ fn execute_worker_singleton_with_shadow_support(
 
     // Phase 0: Create build row, acquire worker-lifetime owner lock, and create
     // private unindexed shadow table with DML guard + stripped grants.
-    let mut ctx = match prepare_shadow_build(job.root_pgt_id, trigger_kind, full_reason, false) {
-        Ok(Ok(ctx)) => ctx,
-        Ok(Err(ShadowEligibility::Ineligible { code, detail })) => {
-            return match decide_full_refresh_execution(
-                strategy,
-                fallback,
-                false,
-                0,
-                min_bytes,
-                Some((code, detail.as_str())),
-            ) {
-                ShadowExecutionDecision::LockedFull => (run_locked_singleton_fallback(job), None),
-                ShadowExecutionDecision::Error { code, detail } => {
-                    (RefreshOutcome::PermanentFailure, Some((code, detail)))
-                }
-                ShadowExecutionDecision::Defer { code, detail } => {
-                    resolve_shadow_defer_or_elective(job, trigger_kind, code, detail)
-                }
-                ShadowExecutionDecision::ShadowFull => (
+    let mut ctx =
+        match prepare_shadow_build(job.root_pgt_id, trigger_kind, full_reason, false, None) {
+            Ok(Ok(ctx)) => ctx,
+            Ok(Err(ShadowEligibility::Ineligible { code, detail })) => {
+                return match decide_full_refresh_execution(
+                    strategy,
+                    fallback,
+                    false,
+                    0,
+                    min_bytes,
+                    Some((code, detail.as_str())),
+                ) {
+                    ShadowExecutionDecision::LockedFull => {
+                        (run_locked_singleton_fallback(job), None)
+                    }
+                    ShadowExecutionDecision::Error { code, detail } => {
+                        (RefreshOutcome::PermanentFailure, Some((code, detail)))
+                    }
+                    ShadowExecutionDecision::Defer { code, detail } => {
+                        resolve_shadow_defer_or_elective(job, trigger_kind, code, detail)
+                    }
+                    ShadowExecutionDecision::ShadowFull => (
+                        RefreshOutcome::RetryableFailure,
+                        Some((code.to_string(), detail)),
+                    ),
+                };
+            }
+            Ok(Err(ShadowEligibility::Eligible(_))) => {
+                return (
                     RefreshOutcome::RetryableFailure,
-                    Some((code.to_string(), detail)),
-                ),
-            };
-        }
-        Ok(Err(ShadowEligibility::Eligible(_))) => {
-            return (
-                RefreshOutcome::RetryableFailure,
-                Some((
-                    "SHADOW_PREPARE_FAILED".to_string(),
-                    "unexpected prepare result".to_string(),
-                )),
-            );
-        }
-        Err(crate::error::PgTrickleError::RefreshSkipped(msg)) => {
-            return (
-                RefreshOutcome::RetryableFailure,
-                Some(("SHADOW_SKIPPED".to_string(), msg)),
-            );
-        }
-        Err(e) => {
-            return match decide_runtime_abort_fallback(
-                strategy,
-                fallback,
-                trigger_kind == ShadowTriggerKind::ElectiveAuto,
-                false,
-                "SHADOW_PREPARE_ERROR",
-                &e.to_string(),
-            ) {
-                ShadowAbortFallbackDecision::LockedFull => {
-                    (run_locked_singleton_fallback(job), None)
-                }
-                ShadowAbortFallbackDecision::ReturnToDifferentialOrDefer => {
-                    resolve_shadow_defer_or_elective(
-                        job,
-                        trigger_kind,
-                        "SHADOW_PREPARE_ERROR".to_string(),
-                        e.to_string(),
-                    )
-                }
-                ShadowAbortFallbackDecision::Defer { code, detail } => {
-                    (RefreshOutcome::RetryableFailure, Some((code, detail)))
-                }
-                ShadowAbortFallbackDecision::Error { code, detail } => {
-                    (RefreshOutcome::PermanentFailure, Some((code, detail)))
-                }
-            };
-        }
-    };
+                    Some((
+                        "SHADOW_PREPARE_FAILED".to_string(),
+                        "unexpected prepare result".to_string(),
+                    )),
+                );
+            }
+            Err(crate::error::PgTrickleError::RefreshSkipped(msg)) => {
+                return (
+                    RefreshOutcome::RetryableFailure,
+                    Some(("SHADOW_SKIPPED".to_string(), msg)),
+                );
+            }
+            Err(e) => {
+                return match decide_runtime_abort_fallback(
+                    strategy,
+                    fallback,
+                    trigger_kind == ShadowTriggerKind::ElectiveAuto,
+                    false,
+                    "SHADOW_PREPARE_ERROR",
+                    &e.to_string(),
+                ) {
+                    ShadowAbortFallbackDecision::LockedFull => {
+                        (run_locked_singleton_fallback(job), None)
+                    }
+                    ShadowAbortFallbackDecision::ReturnToDifferentialOrDefer => {
+                        resolve_shadow_defer_or_elective(
+                            job,
+                            trigger_kind,
+                            "SHADOW_PREPARE_ERROR".to_string(),
+                            e.to_string(),
+                        )
+                    }
+                    ShadowAbortFallbackDecision::Defer { code, detail } => {
+                        (RefreshOutcome::RetryableFailure, Some((code, detail)))
+                    }
+                    ShadowAbortFallbackDecision::Error { code, detail } => {
+                        (RefreshOutcome::PermanentFailure, Some((code, detail)))
+                    }
+                };
+            }
+        };
 
     // Phases 1–4 + Phase 6: Run with panic safety so any unexpected PG ERROR
     // rolls back cleanly and cleans up the shadow build + owner lock before returning.
@@ -734,6 +888,7 @@ fn execute_worker_singleton_with_shadow_support(
         execute_snapshot_fencing_and_bulk_build(&mut ctx, &st)?;
         execute_shadow_indexing(&mut ctx, &st)?;
         execute_shadow_catchup(&mut ctx, &st)?;
+        crate::refresh::shadow_cutover::execute_shadow_diff_staging(&mut ctx)?;
         execute_shadow_cutover_and_retire(&mut ctx, job.tick_watermark_lsn.as_deref())?;
         Ok::<(), crate::error::PgTrickleError>(())
     }));

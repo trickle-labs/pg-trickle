@@ -2008,6 +2008,48 @@ COMMENT ON FUNCTION pgtrickle."refresh_if_stale"(text, interval) IS
     requires = [refresh_stream_table],
 );
 
+// ── OP-6: Concurrent shadow FULL operator API ───────────────────────
+
+extension_sql!(
+    r#"
+CREATE OR REPLACE PROCEDURE pgtrickle."refresh_stream_table_concurrent"(p_name text)
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_build_id bigint;
+    v_state text;
+    v_error_code text;
+    v_error_detail text;
+BEGIN
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'refresh_stream_table_concurrent requires READ COMMITTED isolation';
+    END IF;
+
+    SELECT pgtrickle.start_shadow_full_refresh(p_name) INTO v_build_id;
+    LOOP
+        SELECT s.state, s.error_code, s.error_detail
+          INTO v_state, v_error_code, v_error_detail
+          FROM pgtrickle.shadow_build_status() s
+         WHERE s.build_id = v_build_id;
+
+        IF v_state = 'COMPLETED' THEN
+            RETURN;
+        ELSIF v_state IN ('ABORTED', 'FAILED') THEN
+            RAISE EXCEPTION 'concurrent shadow FULL build % ended in % (%): %',
+                v_build_id, v_state, v_error_code, v_error_detail;
+        END IF;
+        PERFORM pg_catalog.pg_sleep(0.1);
+    END LOOP;
+END;
+$$;
+
+COMMENT ON PROCEDURE pgtrickle."refresh_stream_table_concurrent"(text) IS
+    'Start and wait for an operator-requested concurrent shadow FULL refresh. Requires READ COMMITTED isolation.';
+"#,
+    name = "pg_trickle_refresh_stream_table_concurrent",
+    requires = [start_shadow_full_refresh, shadow_build_status],
+);
+
 // ── OP-5: stream_table_definition ────────────────────────────────────
 
 extension_sql!(
@@ -2412,6 +2454,9 @@ REVOKE EXECUTE ON FUNCTION pgtrickle.canary_begin(text, text) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION pgtrickle.canary_diff(text) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION pgtrickle.canary_promote(text) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION pgtrickle.cancel_shadow_refresh(text) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION pgtrickle.start_shadow_full_refresh(text) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION pgtrickle.shadow_build_status() FROM PUBLIC;
+REVOKE EXECUTE ON PROCEDURE pgtrickle.refresh_stream_table_concurrent(text) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION pgtrickle.create_or_replace_stream_table(text, text, text, text, boolean, text, text, text, boolean, boolean, text, integer, double precision, text, boolean, text, text) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION pgtrickle.create_stream_table(text, text, text, text, boolean, text, text, text, boolean, boolean, text, integer, double precision, text, boolean, text, integer, text, text) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION pgtrickle.create_stream_table_batch(text, text, text, boolean, text, integer, double precision) FROM PUBLIC;
@@ -2610,6 +2655,9 @@ GRANT EXECUTE ON FUNCTION pgtrickle.resume_stream_table(text) TO pgtrickle_opera
 GRANT EXECUTE ON FUNCTION pgtrickle.repair_stream_table(text) TO pgtrickle_operator;
 GRANT EXECUTE ON FUNCTION pgtrickle.reinitialize_stream_table(text) TO pgtrickle_operator;
 GRANT EXECUTE ON FUNCTION pgtrickle.cancel_shadow_refresh(text) TO pgtrickle_operator;
+GRANT EXECUTE ON FUNCTION pgtrickle.start_shadow_full_refresh(text) TO pgtrickle_operator;
+GRANT EXECUTE ON FUNCTION pgtrickle.shadow_build_status() TO pgtrickle_operator;
+GRANT EXECUTE ON PROCEDURE pgtrickle.refresh_stream_table_concurrent(text) TO pgtrickle_operator;
 GRANT EXECUTE ON FUNCTION pgtrickle.drain(integer) TO pgtrickle_operator;
 
 GRANT EXECUTE ON FUNCTION pgtrickle.create_stream_table(

@@ -473,6 +473,58 @@ Orchestrates the complete refresh cycle:
  └──────────────────────┘
 ```
 
+#### Shadow FULL with downstream stream tables
+
+The availability-preserving shadow FULL path keeps the public relation in
+place while it builds and catches up private storage. After catch-up converges,
+Phase 3.5 freezes the direct deferred stream-table consumers and stages the
+signed row-image difference between the live and shadow results in a logged,
+private relation under `pgtrickle_changes`. `pg_trickle.shadow_max_diff_rows`
+limits staged row images; exceeding the cap aborts before cutover and leaves
+the old live storage intact. Catch-up does not resume after staging.
+
+At Phase 4, cutover takes advisory locks and `FOR UPDATE` catalog-row locks for
+the upstream stream table and its current direct consumers in `pgt_id` order.
+It verifies the frozen topology and both recorded frontiers, publishes staged
+rows to `changes_pgt_<id>` with a fresh `pg_current_wal_insert_lsn()`, swaps
+storage, and updates dependent `source_relid` values in one transaction. A
+consumer can refresh while the diff is staged: its next differential refresh
+sees the fresh publication LSN even if it advanced before cutover. A changed
+topology or frontier fails closed.
+
+Dependency registration, query alteration, and drop take `FOR SHARE` locks on
+upstream stream-table catalog rows before changing `pgt_dependencies`. This
+serializes edge changes with cutover's row locks.
+
+The swap is atomic. `READ COMMITTED` readers see the old or new materialized
+contents on successive statements. Cutover's bounded `ACCESS EXCLUSIVE` lock
+waits for existing readers that hold relation locks (including long-running
+`REPEATABLE READ` transactions); it never exposes an empty or partially swapped
+relation. Live data may remain stale during the background build while readers
+stay available. If a pre-cutover build fails, the previous live relation
+remains authoritative.
+
+Operators can start an asynchronous build with
+`pgtrickle.start_shadow_full_refresh(name)`, inspect it with
+`pgtrickle.shadow_build_status()`, cancel it before cutover with
+`pgtrickle.cancel_shadow_refresh(name)`, or block until completion with
+`CALL pgtrickle.refresh_stream_table_concurrent(name)`. The procedure requires
+`READ COMMITTED`; the existing synchronous `refresh_stream_table()` API
+remains available inside explicit transactions.
+
+PostgreSQL 18.7 testing found that generic and custom SQL `PREPARE` statements
+and PL/pgSQL cached plans are replanned after the relation rename and again
+after retirement, so callers do not need to `DEALLOCATE` them manually. Readers
+queued behind cutover and multi-table joins resolve the new relation after the
+lock is released. An open cursor can hold a relation lock and delay cutover
+until its bounded lock timeout. A pre-existing `REPEATABLE READ` or
+`SERIALIZABLE` snapshot that first resolves the name after cutover can see zero
+rows because the new heap's tuples are newer than that snapshot. The same
+zero-row result is possible for a long `READ COMMITTED` statement whose
+PL/pgSQL function defers relation lookup until after cutover; the supported
+reader guarantee applies to statements that resolve the relation at or after
+cutover with a fresh statement snapshot.
+
 ### 8. Background Worker & Scheduling (`src/scheduler/`)
 
 #### Registration & Lifecycle

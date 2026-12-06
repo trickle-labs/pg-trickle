@@ -611,7 +611,7 @@ pub static PGS_SHADOW_MAX_CONCURRENT_BUILDS: GucSetting<i32> = GucSetting::<i32>
 /// Maximum un-dropped RETIRED_PENDING_DROP generations per stream table before blocking new builds (default 1).
 pub static PGS_SHADOW_MAX_PENDING_RETIREMENTS: GucSetting<i32> = GucSetting::<i32>::new(1);
 
-/// Safety cap on Phase 3.5 downstream diff staging row count (default 5,000,000).
+/// Maximum signed row images staged for downstream consumers in Phase 3.5; larger diffs fail closed (default 5,000,000).
 pub static PGS_SHADOW_MAX_DIFF_ROWS: GucSetting<i32> = GucSetting::<i32>::new(5_000_000);
 
 /// Full refresh availability strategy enum (`pg_trickle.full_refresh_strategy`).

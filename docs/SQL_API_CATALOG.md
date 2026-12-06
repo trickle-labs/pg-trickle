@@ -4,7 +4,7 @@
 
 # SQL API Reference — pg_trickle
 
-**185 SQL-callable functions** discovered via `#[pg_extern]` in `src/`.
+**187 SQL-callable functions** discovered via `#[pg_extern]` in `src/`.
 
 See [docs/SQL_REFERENCE.md](SQL_REFERENCE.md) for full signatures and examples.
 
@@ -157,6 +157,7 @@ See [docs/SQL_REFERENCE.md](SQL_REFERENCE.md) for full signatures and examples.
 | `pgtrickle.set_stream_table_sla()` | `pgtrickle` | `` | Accepts an interval and stores it as `freshness_deadline_ms`. |
 | `pgtrickle.set_stream_table_storage_policy()` | `pgtrickle` | `` | # Example ```sql SELECT pgtrickle.set_stream_table_storage_policy('my_schema.my_st', true, 'hot'); ```. |
 | `pgtrickle.setup_self_monitoring()` | `pgtrickle` | `` | UX-2: Emits a warm-up hint if `pgt_refresh_history` has fewer than 50 rows. |
+| `pgtrickle.shadow_build_status()` | `pgtrickle` | `SetOf row` | Return the 100 most recent shadow FULL builds, including active build progress. |
 | `pgtrickle.shared_buffer_stats()` | `pgtrickle` | `SetOf row` | Example: ```sql SELECT * FROM pgtrickle.shared_buffer_stats(); ```. |
 | `pgtrickle.sla_summary()` | `pgtrickle` | `SetOf row` | Returns per-stream-table statistics: p50/p99 refresh latency, freshness lag, error rate, and remaining error budget. |
 | `pgtrickle.slot_health()` | `pgtrickle` | `SetOf row` | Returns trigger/slot name, source table, active status, retained WAL bytes, and the CDC mode (`trigger`, `wal`, or `transitioning`). |
@@ -165,6 +166,7 @@ See [docs/SQL_REFERENCE.md](SQL_REFERENCE.md) for full signatures and examples.
 | `pgtrickle.source_stable_name()` | `pgtrickle` | `text (nullable)` | Returns `NULL` when the relation no longer exists (e.g. |
 | `pgtrickle.st_auto_threshold()` | `pgtrickle` | `double precision (nullable)` | Returns the per-ST `auto_threshold` if set, otherwise the global `pg_trickle.differential_max_change_ratio` GUC. |
 | `pgtrickle.st_refresh_stats()` | `pgtrickle` | `SetOf row` | This is the primary monitoring function, exposed as `pgtrickle.st_refresh_stats()`. |
+| `pgtrickle.start_shadow_full_refresh()` | `pgtrickle` | `bigint` | Start an asynchronous operator-requested shadow FULL build and return its build ID. |
 | `pgtrickle.stat_reset()` | `pgtrickle` | `` | Reset cumulative diagnostics for one owned stream table without deleting immutable refresh history or operational error state. |
 | `pgtrickle.stat_reset_all()` | `pgtrickle` | `` | Reset cumulative diagnostics for all stream tables. |
 | `pgtrickle.stream_table_contract()` | `pgtrickle` | `SetOf row` | Return the versioned semantic contract for one stream table. |

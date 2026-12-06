@@ -144,7 +144,7 @@ See [docs/CONFIGURATION.md](CONFIGURATION.md) for full descriptions and usage ex
 | `pg_trickle.shadow_max_build_duration_s` | `int4` | `1800` | Hard ceiling in seconds on total shadow FULL build elapsed time (default 1,800 s / 30 min). |
 | `pg_trickle.shadow_max_catchup_rounds` | `int4` | `10` | Maximum Phase 3 catch-up rounds before aborting with SHADOW_CATCHUP_NONCONVERGENT (default 10). |
 | `pg_trickle.shadow_max_concurrent_builds` | `int4` | `1` | Maximum simultaneous shadow FULL builds per database (default 1). |
-| `pg_trickle.shadow_max_diff_rows` | `int4` | `5000000` | Safety cap on Phase 3.5 downstream diff staging row count (default 5,000,000). |
+| `pg_trickle.shadow_max_diff_rows` | `int4` | `5000000` | Maximum signed row images staged for downstream consumers in Phase 3.5; larger diffs fail closed (default 5,000,000). |
 | `pg_trickle.shadow_max_no_progress_rounds` | `int4` | `3` | Maximum consecutive HeldBack or zero-progress Phase 3 rounds before aborting cleanly (default 3). |
 | `pg_trickle.shadow_max_pending_retirements` | `int4` | `1` | Maximum un-dropped RETIRED_PENDING_DROP generations per stream table before blocking new builds (default 1). |
 | `pg_trickle.shadow_max_pin_buffer_bytes` | `float8` | `2_147_483_648.0` | Hard ceiling in bytes on pinned source change-buffer growth during an active shadow build (default 2 GB). |
