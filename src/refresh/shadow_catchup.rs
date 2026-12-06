@@ -351,14 +351,13 @@ pub(crate) fn execute_shadow_catchup(
                         ctx.build_id,
                         ctx.generation,
                         ShadowBuildState::CatchingUp,
-                        ShadowBuildState::Cutover,
+                        ShadowBuildState::StagingDiff,
                         None,
                         None,
                     )? {
                         return Err(PgTrickleError::ShadowBuildAborted {
                             code: "SHADOW_CANCELLED".to_string(),
-                            detail: "shadow build cancelled at catch-up -> cutover transition"
-                                .to_string(),
+                            detail: "shadow build cancelled at catch-up completion".to_string(),
                         });
                     }
                     Ok(CatchupResult::Converged { applied_rows })

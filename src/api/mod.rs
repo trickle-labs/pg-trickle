@@ -2058,6 +2058,7 @@ fn insert_catalog_and_deps(
     defining_search_path: &str,
     orchestration_mode: &str,
 ) -> Result<i64, PgTrickleError> {
+    StDependency::lock_stream_table_sources(&vq.source_relids)?;
     let topk_limit = vq
         .topk_info
         .as_ref()
@@ -3864,6 +3865,121 @@ fn cancel_shadow_refresh(name: &str) -> bool {
     result.unwrap_or_else(|e| raise_error_with_context(e))
 }
 
+/// Start an asynchronous operator-requested shadow FULL build and return its build ID.
+#[pg_extern(schema = "pgtrickle", security_definer)]
+#[search_path(pgtrickle, pg_catalog, pg_temp)]
+fn start_shadow_full_refresh(name: &str) -> i64 {
+    let result = (|| -> Result<i64, PgTrickleError> {
+        let (_schema, _table, st) = helpers::resolve_owned_stream_table(
+            name,
+            security_context::EntryContext::SecurityDefiner,
+        )?;
+        // SAFETY: IsTransactionBlock reads the current PostgreSQL backend's transaction state.
+        let in_tx_block = unsafe { pg_sys::IsTransactionBlock() };
+        match crate::refresh::shadow_eligibility::check_shadow_eligibility(&st, in_tx_block)? {
+            crate::refresh::shadow_eligibility::ShadowEligibility::Eligible(_) => {}
+            crate::refresh::shadow_eligibility::ShadowEligibility::Ineligible { code, detail } => {
+                return Err(PgTrickleError::InvalidArgument(format!(
+                    "shadow FULL is unavailable for {}.{} ({code}): {detail}",
+                    st.pgt_schema, st.pgt_name
+                )));
+            }
+        }
+        let build_id = Spi::get_one::<i64>(
+            "SELECT nextval(pg_catalog.pg_get_serial_sequence(\
+                 'pgtrickle.pgt_shadow_builds', 'build_id')::regclass)",
+        )
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+        .ok_or_else(|| PgTrickleError::InternalError("build ID sequence returned NULL".into()))?;
+        let database = Spi::get_one::<String>("SELECT current_database()::text")
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+            .ok_or_else(|| {
+                PgTrickleError::InternalError("current_database() returned NULL".into())
+            })?;
+        crate::scheduler::spawn_manual_shadow_worker(&database, st.pgt_id, build_id)?;
+
+        for _ in 0..100 {
+            let exists = Spi::get_one_with_args::<bool>(
+                "SELECT EXISTS (SELECT 1 FROM pgtrickle.pgt_shadow_builds WHERE build_id = $1)",
+                &[build_id.into()],
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+            .unwrap_or(false);
+            if exists {
+                return Ok(build_id);
+            }
+            Spi::run("SELECT pg_catalog.pg_sleep(0.1)")
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        }
+        Err(PgTrickleError::InternalError(format!(
+            "manual shadow worker did not create build {build_id} within 10 seconds"
+        )))
+    })();
+    result.unwrap_or_else(|e| raise_error_with_context(e))
+}
+
+/// Return the 100 most recent shadow FULL builds, including active build progress.
+#[allow(clippy::type_complexity)]
+#[pg_extern(schema = "pgtrickle", security_definer)]
+#[search_path(pgtrickle, pg_catalog, pg_temp)]
+fn shadow_build_status() -> TableIterator<
+    'static,
+    (
+        name!(build_id, i64),
+        name!(pgt_id, i64),
+        name!(pgt_name, String),
+        name!(state, String),
+        name!(trigger_kind, String),
+        name!(started_at, TimestampWithTimeZone),
+        name!(updated_at, TimestampWithTimeZone),
+        name!(error_code, Option<String>),
+        name!(error_detail, Option<String>),
+        name!(diff_stage_ms, Option<i64>),
+        name!(cutover_queue_ms, Option<i64>),
+        name!(cutover_hold_ms, Option<i64>),
+        name!(cutover_commit_ms, Option<i64>),
+    ),
+> {
+    let rows = Spi::connect(|client| {
+        let table = client.select(
+            "SELECT build_id, pgt_id, pgt_name, state, trigger_kind, started_at, updated_at, \
+                    error_code, error_detail, diff_stage_ms, cutover_queue_ms, \
+                    cutover_hold_ms, cutover_commit_ms \
+               FROM pgtrickle.pgt_shadow_builds ORDER BY build_id DESC LIMIT 100",
+            None,
+            &[],
+        )?;
+        let mut result = Vec::with_capacity(table.len());
+        for row in table {
+            result.push((
+                row.get::<i64>(1)?
+                    .ok_or(pgrx::spi::SpiError::NoTupleTable)?,
+                row.get::<i64>(2)?
+                    .ok_or(pgrx::spi::SpiError::NoTupleTable)?,
+                row.get::<String>(3)?
+                    .ok_or(pgrx::spi::SpiError::NoTupleTable)?,
+                row.get::<String>(4)?
+                    .ok_or(pgrx::spi::SpiError::NoTupleTable)?,
+                row.get::<String>(5)?
+                    .ok_or(pgrx::spi::SpiError::NoTupleTable)?,
+                row.get::<TimestampWithTimeZone>(6)?
+                    .ok_or(pgrx::spi::SpiError::NoTupleTable)?,
+                row.get::<TimestampWithTimeZone>(7)?
+                    .ok_or(pgrx::spi::SpiError::NoTupleTable)?,
+                row.get::<String>(8)?,
+                row.get::<String>(9)?,
+                row.get::<i64>(10)?,
+                row.get::<i64>(11)?,
+                row.get::<i64>(12)?,
+                row.get::<i64>(13)?,
+            ));
+        }
+        Ok::<_, pgrx::spi::Error>(result)
+    })
+    .unwrap_or_else(|e| pgrx::error!("shadow_build_status: {e}"));
+    TableIterator::new(rows)
+}
+
 // ── v0.36.0: Drain mode (A35) ─────────────────────────────────────────────
 
 /// A35 (v0.36.0): Signal the scheduler to gracefully quiesce and wait for all
@@ -4204,6 +4320,12 @@ fn bulk_drop_stream_tables_impl(names: Vec<Option<String>>) -> Result<i32, PgTri
     )?;
     let ordered_names = alter::plan_drop_stream_tables(&canonical_names, &caller_search_path)?;
     alter::prevalidate_publication_bindings_for_drop(&ordered_names, &caller_search_path)?;
+    alter::lock_drop_stream_table_plan(&ordered_names)?;
+    if alter::plan_drop_stream_tables(&canonical_names, &caller_search_path)? != ordered_names {
+        return Err(PgTrickleError::InvalidArgument(
+            "stream-table topology changed while bulk drop was being prepared; retry".into(),
+        ));
+    }
 
     for name in &ordered_names {
         alter::execute_drop_stream_table(name)?;

@@ -241,10 +241,15 @@ pub(crate) fn prepare_shadow_build(
     trigger_kind: ShadowTriggerKind,
     full_reason: FullRefreshReason,
     is_in_tx_block: bool,
+    reserved_build_id: Option<i64>,
 ) -> Result<Result<ShadowBuildContext, ShadowEligibility>, PgTrickleError> {
     let started_at = Instant::now();
     let result = BackgroundWorker::transaction(AssertUnwindSafe(
         || -> Result<Result<ShadowBuildContext, ShadowEligibility>, PgTrickleError> {
+            // Serialize Phase 0 admission so concurrent requests cannot all
+            // pass the per-database active-build limit before inserting rows.
+            Spi::run("SELECT pg_catalog.pg_advisory_xact_lock(1346841682, 1519)")
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
             Spi::run_with_args(
                 "SELECT pg_catalog.pg_advisory_xact_lock($1)",
                 &[pgt_id.into()],
@@ -304,10 +309,12 @@ pub(crate) fn prepare_shadow_build(
 
             let build_id = Spi::get_one_with_args::<i64>(
                 "INSERT INTO pgtrickle.pgt_shadow_builds (
-                     pgt_id, pgt_schema, pgt_name, generation, state, trigger_kind,
+                     build_id, pgt_id, pgt_schema, pgt_name, generation, state, trigger_kind,
                      owner_lock_key, worker_pid, live_relid, shadow_table_name,
                      start_contract_gen, storage_fingerprint, frozen_sources
                  ) VALUES (
+                     COALESCE($12::bigint, nextval(pg_catalog.pg_get_serial_sequence(
+                         'pgtrickle.pgt_shadow_builds', 'build_id')::regclass)),
                      $1, $2, $3, $4, 'PREPARING', $5,
                      0, $6, $7, $8,
                      $9, $10, $11::jsonb
@@ -325,6 +332,7 @@ pub(crate) fn prepare_shadow_build(
                     st.contract_generation.into(),
                     preflight.storage_fingerprint.as_slice().into(),
                     frozen_json.as_str().into(),
+                    reserved_build_id.into(),
                 ],
             )
             .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
@@ -960,7 +968,7 @@ pub(crate) fn abort_shadow_build_cleanly(
                     preserve_existing_reason = true;
                 }
             } else {
-                let _ = transition_shadow_build_state(
+                let transitioned = transition_shadow_build_state(
                     ctx.build_id,
                     ctx.generation,
                     state,
@@ -968,6 +976,54 @@ pub(crate) fn abort_shadow_build_cleanly(
                     Some(error_code),
                     Some(error_detail),
                 )?;
+                if !transitioned {
+                    let latest: Option<(String, Option<String>)> = Spi::connect(|client| {
+                        let mut rows = client.select(
+                            "SELECT state, error_code
+                               FROM pgtrickle.pgt_shadow_builds
+                              WHERE build_id = $1 AND generation = $2",
+                            None,
+                            &[ctx.build_id.into(), ctx.generation.into()],
+                        )?;
+                        if let Some(row) = rows.next() {
+                            Ok(Some((
+                                row.get::<String>(1)?.unwrap_or_default(),
+                                row.get::<String>(2)?,
+                            )))
+                        } else {
+                            Ok(None)
+                        }
+                    })
+                    .map_err(|e: pgrx::spi::Error| PgTrickleError::SpiError(e.to_string()))?;
+
+                    if let Some((raw, latest_code)) = latest
+                        && let Some(latest_state) = ShadowBuildState::parse(&raw)
+                    {
+                        if latest_state == ShadowBuildState::RetiredPendingDrop
+                            || latest_state.is_terminal()
+                        {
+                            if let Some(code) = latest_code {
+                                effective_code = code;
+                            }
+                            return Ok(());
+                        }
+                        if latest_state == ShadowBuildState::Aborting {
+                            if let Some(code) = latest_code {
+                                effective_code = code;
+                                preserve_existing_reason = true;
+                            }
+                        } else if !transition_shadow_build_state(
+                            ctx.build_id,
+                            ctx.generation,
+                            latest_state,
+                            ShadowBuildState::Aborting,
+                            Some(error_code),
+                            Some(error_detail),
+                        )? {
+                            return Ok(());
+                        }
+                    }
+                }
             }
         }
 

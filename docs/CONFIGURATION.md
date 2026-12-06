@@ -643,6 +643,35 @@ SET pg_trickle.refresh_strategy = 'auto';
 
 ---
 
+### Concurrent shadow FULL refresh
+
+Operators can start an asynchronous build with
+`SELECT pgtrickle.start_shadow_full_refresh('my_st')`, inspect its lifecycle
+with `SELECT * FROM pgtrickle.shadow_build_status()`, and cancel a pre-cutover
+build with `SELECT pgtrickle.cancel_shadow_refresh('my_st')`. To wait for a
+terminal result, use the top-level procedure
+`CALL pgtrickle.refresh_stream_table_concurrent('my_st')`. It requires
+`READ COMMITTED` isolation and cannot start inside an explicit transaction
+block. The existing synchronous `refresh_stream_table()` API remains usable
+inside explicit transactions.
+
+During Phase 3.5, pg_trickle records the direct deferred stream-table consumers
+and stages signed row images for the difference between live and shadow
+storage. `pg_trickle.shadow_max_diff_rows` (default 5,000,000) caps the number
+of staged row images. A larger diff fails the build before cutover, preserving
+the old live relation. Consumers may refresh during staging; cutover publishes
+the staged rows with a new WAL LSN so their next differential refresh does not
+skip the swap.
+
+The public table remains available while the build runs, though its data may
+be stale until atomic cutover. Cutover needs a brief bounded `ACCESS EXCLUSIVE`
+lock and waits for existing relation readers; configure
+`pg_trickle.shadow_cutover_lock_wait_ms` and
+`pg_trickle.shadow_cutover_deadline_ms` for the deployment's read-transaction
+lengths. Topology or frontier drift aborts safely and keeps existing storage.
+
+---
+
 ### pg_trickle.cost_model_safety_margin
 
 Safety margin for the predictive cost model that decides FULL vs. DIFFERENTIAL.

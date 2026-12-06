@@ -1798,6 +1798,95 @@ impl StDependency {
         .map_err(|e: pgrx::spi::SpiError| PgTrickleError::SpiError(e.to_string()))
     }
 
+    /// Lock every upstream stream-table catalog row before changing dependency
+    /// edges, in `pgt_id` order so cutover and topology changes share an order.
+    pub fn lock_stream_table_sources(
+        sources: &[(pg_sys::Oid, String)],
+    ) -> Result<(), PgTrickleError> {
+        Self::lock_stream_table_topology(&[], sources)
+    }
+
+    /// Lock an existing consumer and all stream-table sources in the same
+    /// `pgt_id` order used by shadow cutover.
+    pub fn lock_stream_table_consumer(
+        consumer: (i64, pg_sys::Oid),
+        sources: &[(pg_sys::Oid, String)],
+    ) -> Result<(), PgTrickleError> {
+        Self::lock_stream_table_topology(&[consumer], sources)
+    }
+
+    /// Lock a full drop plan together so a node never upgrades from a source
+    /// share lock to a consumer update lock after destructive DDL begins.
+    pub fn lock_stream_table_consumers(
+        consumers: &[(i64, pg_sys::Oid)],
+        sources: &[(pg_sys::Oid, String)],
+    ) -> Result<(), PgTrickleError> {
+        Self::lock_stream_table_topology(consumers, sources)
+    }
+
+    fn lock_stream_table_topology(
+        consumers: &[(i64, pg_sys::Oid)],
+        sources: &[(pg_sys::Oid, String)],
+    ) -> Result<(), PgTrickleError> {
+        let mut participants = std::collections::BTreeMap::new();
+        for (relid, source_type) in sources {
+            if source_type != "STREAM_TABLE" {
+                continue;
+            }
+            let pgt_id = StreamTableMeta::pgt_id_for_relid(*relid).ok_or_else(|| {
+                PgTrickleError::InvalidArgument(format!(
+                    "stream-table source OID {} changed while updating dependencies",
+                    relid.to_u32()
+                ))
+            })?;
+            if let Some((old_relid, _)) = participants.get(&pgt_id) {
+                if *old_relid != *relid {
+                    return Err(PgTrickleError::InternalError(format!(
+                        "multiple storage OIDs resolved to stream table pgt_id={pgt_id}"
+                    )));
+                }
+            } else {
+                participants.insert(pgt_id, (*relid, false));
+            }
+        }
+
+        for &(consumer_id, consumer_relid) in consumers {
+            if let Some((old_relid, is_consumer)) = participants.get_mut(&consumer_id) {
+                if *old_relid != consumer_relid {
+                    return Err(PgTrickleError::InternalError(format!(
+                        "consumer pgt_id={consumer_id} is also listed with another storage OID"
+                    )));
+                }
+                *is_consumer = true;
+            } else {
+                participants.insert(consumer_id, (consumer_relid, true));
+            }
+        }
+
+        for pgt_id in participants.keys() {
+            Spi::run_with_args(
+                "SELECT pg_catalog.pg_advisory_xact_lock($1)",
+                &[(*pgt_id).into()],
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        }
+        for (pgt_id, (expected_relid, is_consumer)) in participants {
+            let lock = if is_consumer { "UPDATE" } else { "SHARE" };
+            let sql = format!(
+                "SELECT pgt_relid FROM pgtrickle.pgt_stream_tables \
+                 WHERE pgt_id = $1 FOR {lock}"
+            );
+            let actual_relid = Spi::get_one_with_args::<pg_sys::Oid>(&sql, &[pgt_id.into()])
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+            if actual_relid != Some(expected_relid) {
+                return Err(PgTrickleError::InvalidArgument(format!(
+                    "stream-table topology participant pgt_id={pgt_id} changed storage while updating dependencies"
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// Insert a dependency edge with column snapshot and schema fingerprint.
     pub fn insert_with_snapshot(
         pgt_id: i64,

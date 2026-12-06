@@ -969,6 +969,7 @@ pub(crate) fn test_atomicity_barrier(
         "shadow_after_catchup" => 106,
         "shadow_in_cutover_lock" => 107,
         "shadow_retired_pending_drop" => 108,
+        "shadow_staging_diff" => 109,
         _ => return None,
     };
     let Ok(lock_id) = i32::try_from(st.pgt_id) else {
@@ -1524,6 +1525,7 @@ pub(crate) fn shadow_test_barrier(pgt_id: i64, pgt_name: &str, phase: &str) {
         "shadow_after_catchup" => 106,
         "shadow_in_cutover_lock" => 107,
         "shadow_retired_pending_drop" => 108,
+        "shadow_staging_diff" => 109,
         _ => return,
     };
     let Ok(lock_id) = i32::try_from(pgt_id) else {

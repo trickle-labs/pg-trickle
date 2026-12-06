@@ -871,6 +871,39 @@ timeouts and run it outside latency-sensitive workloads.
 
 ---
 
+## Concurrent Shadow FULL Refresh
+
+Check recent shadow builds and their phase errors:
+
+```sql
+SELECT build_id, pgt_name, state, error_code, error_detail,
+       diff_stage_ms, cutover_queue_ms, cutover_hold_ms
+FROM pgtrickle.shadow_build_status()
+ORDER BY build_id DESC;
+```
+
+| Error | Meaning and action |
+|---|---|
+| `SHADOW_DIFF_TOO_LARGE` | The staged live-to-shadow row-image diff exceeded `pg_trickle.shadow_max_diff_rows`. Confirm disk headroom, then raise the cap if the workload permits or use the existing synchronous refresh path. |
+| `SHADOW_TOPOLOGY_DRIFT` | A downstream was added, removed, or changed after the consumer set was frozen. Let the DDL finish and retry the build. |
+| `SHADOW_FRONTIER_MISMATCH` | The live or shadow frontier changed after diff staging. The build aborted to avoid publishing a diff for the wrong data cut; retry after upstream refresh activity settles. |
+| `SHADOW_CUTOVER_TIMEOUT` | Existing readers or lock contention exceeded the cutover deadline. Inspect `pg_stat_activity` and the cutover lock settings, then retry during a quieter period. |
+
+On PostgreSQL 18.7, generic/custom SQL `PREPARE` statements and PL/pgSQL
+cached plans are replanned after the cutover rename and after the retired
+relation is dropped. Open cursors can keep relation locks and cause a bounded
+cutover timeout. `READ COMMITTED` statements that resolve the stream-table
+name with a fresh statement snapshot see complete contents; an older
+`REPEATABLE READ` or `SERIALIZABLE` snapshot that first resolves the name after
+cutover can see zero rows. A long statement can also retain an older snapshot
+while a PL/pgSQL function defers relation lookup until after cutover.
+
+`pgtrickle.cancel_shadow_refresh(name)` only cancels before cutover. After
+`RETIRED_PENDING_DROP`, cutover is committed and the old storage is retired
+asynchronously. The concurrent procedure must be called at `READ COMMITTED`;
+the original `refresh_stream_table()` remains the synchronous transaction-safe
+option.
+
 ## General Diagnostic Workflow
 
 When investigating any issue, follow this sequence:

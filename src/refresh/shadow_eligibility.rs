@@ -636,7 +636,11 @@ pub(crate) fn check_shadow_eligibility(
             )
         );
     }
-    if st.window_strategy.is_some() {
+    if st
+        .window_strategy
+        .as_ref()
+        .is_some_and(|plan| !plan.nodes.is_empty())
+    {
         ineligible!(
             "WINDOW_STATE",
             "window-state stream tables are ineligible in Phase 2 shadow FULL".to_string()
@@ -1224,26 +1228,36 @@ pub(crate) fn check_shadow_eligibility(
         );
     }
 
-    // Downstream consumers (Phase 2 = zero downstreams)
-    let has_downstreams = !crate::catalog::StDependency::get_downstream_pgt_ids(st.pgt_relid)?
-        .is_empty()
-        || Spi::get_one_with_args::<bool>(
-            "SELECT EXISTS (
-                 SELECT 1 FROM pgtrickle.pgt_output_delta_consumers
-                  WHERE pgt_id = $1 AND state <> 'DROPPED'
-             ) OR EXISTS (
-                 SELECT 1 FROM pgtrickle.pgt_distance_subscriptions
-                  WHERE pgt_id = $1
-             )",
-            &[st.pgt_id.into()],
-        )
-        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-        .unwrap_or(true)
+    // Phase 3 propagates deferred ST consumers through the shadow diff.
+    let has_non_st_consumers = Spi::get_one_with_args::<bool>(
+        "SELECT EXISTS (
+             SELECT 1 FROM pgtrickle.pgt_output_delta_consumers
+              WHERE pgt_id = $1 AND state <> 'DROPPED'
+         ) OR EXISTS (
+             SELECT 1 FROM pgtrickle.pgt_distance_subscriptions
+              WHERE pgt_id = $1
+         )",
+        &[st.pgt_id.into()],
+    )
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+    .unwrap_or(true)
         || crate::api::outbox::get_outbox_table_name(st.pgt_id)?.is_some();
-    if has_downstreams {
+    let has_immediate_downstream = Spi::get_one_with_args::<bool>(
+        "SELECT EXISTS (
+             SELECT 1 FROM pgtrickle.pgt_dependencies d
+             JOIN pgtrickle.pgt_stream_tables downstream USING (pgt_id)
+              WHERE d.source_relid = $1
+                AND d.source_type = 'STREAM_TABLE'
+                AND downstream.refresh_mode = 'IMMEDIATE'
+         )",
+        &[st.pgt_relid.into()],
+    )
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+    .unwrap_or(true);
+    if has_non_st_consumers || has_immediate_downstream {
         ineligible!(
             "DOWNSTREAM_CONSUMERS",
-            "downstream consumers are ineligible in Phase 2 shadow FULL".to_string()
+            "only deferred stream-table consumers are supported by shadow FULL".to_string()
         );
     }
 

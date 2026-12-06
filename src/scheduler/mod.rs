@@ -103,6 +103,7 @@ pub mod tier;
 pub mod watermark;
 
 // CQ-10-01: Re-export public items from decomposed scheduler submodules.
+pub(crate) use dispatch::spawn_manual_shadow_worker;
 pub use dispatch::{reconcile_parallel_state, spawn_refresh_worker};
 pub use scheduler_loop::{
     pg_trickle_launcher_main, pg_trickle_scheduler_main, register_launcher_worker,

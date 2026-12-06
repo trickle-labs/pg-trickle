@@ -1,4 +1,4 @@
-# pg_trickle unsafe { block baseline — generated 2026-12-04
+# pg_trickle unsafe { block baseline — generated 2026-12-05
 # Tracks `grep -c "unsafe {"` counts per source file.
 # Files with 0 unsafe blocks are omitted.
 #
@@ -7,7 +7,7 @@
 #
 # Files and their unsafe block counts:
 src/api/helpers.rs 20
-src/api/mod.rs 1
+src/api/mod.rs 2
 src/api/publication.rs 2
 src/api/recovery.rs 1
 src/api/scheduler_control.rs 1

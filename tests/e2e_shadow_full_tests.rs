@@ -26,6 +26,7 @@ fn phase_lock_code(phase: &str) -> i32 {
         "shadow_after_catchup" => 106,
         "shadow_in_cutover_lock" => 107,
         "shadow_retired_pending_drop" => 108,
+        "shadow_staging_diff" => 109,
         other => panic!("unknown shadow test barrier phase '{other}'"),
     }
 }
@@ -978,15 +979,18 @@ async fn test_shadow_full_truncate_barrier_budgets_and_cancel() {
               WHERE pgt_id = {budget_pgt_id} AND state IN ('ABORTED', 'FAILED') AND error_code = 'SHADOW_CANCELLED'
          )"
     );
-    assert!(
-        db.wait_for_condition(
+    if !db
+        .wait_for_condition(
             "cancel recorded",
             &cond_aborted,
             SCHEDULER_TIMEOUT,
-            POLL_INTERVAL
+            POLL_INTERVAL,
         )
         .await
-    );
+    {
+        let diag = dump_shadow_diagnostics(&db, budget_pgt_id).await;
+        panic!("cancelled shadow build did not reach a terminal state\n{diag}");
+    }
 
     // Pause in RETIRED_PENDING_DROP (post-cutover): cancel MUST return false.
     let (ret_barrier, ret_pid) =
@@ -1573,4 +1577,378 @@ async fn test_shadow_full_failpoints_rollback_cleanly_at_every_phase() {
         )
         .await
     );
+}
+
+// ── Issue #1560: deferred downstream diff publication and operator APIs ──
+
+#[tokio::test]
+async fn test_issue_1560_staging_diff_publishes_after_downstream_advances() {
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
+    db.execute("CREATE TABLE public.issue1560_src (id INT PRIMARY KEY, val INT NOT NULL)")
+        .await;
+    db.execute("INSERT INTO public.issue1560_src VALUES (1, 10)")
+        .await;
+    db.create_st(
+        "issue1560_silver",
+        "SELECT id, val FROM public.issue1560_src",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.create_st(
+        "issue1560_gold",
+        "SELECT id, val * 2 AS doubled FROM public.issue1560_silver",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    configure_fast_scheduler(&db, "locked").await;
+
+    let silver_id = pgt_id_of(&db, "issue1560_silver").await;
+    let gold_id = pgt_id_of(&db, "issue1560_gold").await;
+    let gold_full_rebuilds_before: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pgtrickle.pgt_refresh_history \
+          WHERE pgt_id = $1 AND status = 'COMPLETED' \
+            AND (action IN ('FULL', 'REINITIALIZE') OR was_full_fallback)",
+    )
+    .bind(gold_id)
+    .fetch_one(&db.pool)
+    .await
+    .expect("count gold FULL rebuilds before silver cutover");
+    db.execute("UPDATE public.issue1560_src SET val = 15 WHERE id = 1")
+        .await;
+    db.execute("SELECT pgtrickle.refresh_stream_table('issue1560_silver')")
+        .await;
+    db.execute("UPDATE public.issue1560_src SET val = 20 WHERE id = 1")
+        .await;
+
+    let (stage_conn, stage_blocker) =
+        hold_shadow_barrier(&db, silver_id, "shadow_staging_diff").await;
+    set_shadow_chaos(&db, "issue1560_silver", "shadow_staging_diff").await;
+    let build_id: i64 = db
+        .query_scalar("SELECT pgtrickle.start_shadow_full_refresh('issue1560_silver')")
+        .await;
+    wait_for_shadow_barrier(&db, silver_id, "shadow_staging_diff", stage_blocker).await;
+
+    let staged: (String, Vec<i64>, String) = sqlx::query_as(
+        "SELECT diff_table_name, frozen_downstreams, state \
+           FROM pgtrickle.pgt_shadow_builds WHERE build_id = $1",
+    )
+    .bind(build_id)
+    .fetch_one(&db.pool)
+    .await
+    .expect("read Phase 3.5 staging state");
+    assert_eq!(staged.2, "STAGING_DIFF");
+    assert_eq!(staged.1, vec![gold_id]);
+    let staged_has_lsn: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM information_schema.columns \
+          WHERE table_schema = 'pgtrickle_changes' AND table_name = $1 AND column_name = 'lsn')",
+    )
+    .bind(&staged.0)
+    .fetch_one(&db.pool)
+    .await
+    .expect("inspect staged diff columns");
+    assert!(
+        !staged_has_lsn,
+        "staged row images must not carry publication LSNs"
+    );
+    let quoted_diff_name = format!("\"{}\"", staged.0.replace('"', "\"\""));
+    let staged_rows: i64 = db
+        .query_scalar(&format!(
+            "SELECT count(*) FROM pgtrickle_changes.{}",
+            quoted_diff_name
+        ))
+        .await;
+    assert_eq!(
+        staged_rows, 2,
+        "the changed silver row must stage a delete and insert"
+    );
+
+    // gold can consume existing silver changes while Phase 3.5 is held.
+    db.execute("SELECT pgtrickle.refresh_stream_table('issue1560_gold')")
+        .await;
+    let gold_sum: i64 = db
+        .query_scalar("SELECT sum(doubled)::bigint FROM public.issue1560_gold")
+        .await;
+    assert_eq!(gold_sum, 30);
+    let silver_source_key = format!("pgt_{silver_id}");
+    let old_frontier: String = sqlx::query_scalar(
+        "SELECT frontier->'sources'->($1::text)->>'lsn' \
+           FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $2",
+    )
+    .bind(&silver_source_key)
+    .bind(gold_id)
+    .fetch_one(&db.pool)
+    .await
+    .expect("read gold frontier before cutover");
+
+    release_shadow_barrier(stage_conn, silver_id, "shadow_staging_diff").await;
+    clear_shadow_chaos(&db).await;
+    let (_, _, state, error) = wait_for_shadow_build_state(&db, silver_id, &["COMPLETED"]).await;
+    assert_eq!(state, "COMPLETED");
+    assert!(error.is_none(), "unexpected build error: {error:?}");
+
+    let published_lsn: String = db
+        .query_scalar(&format!(
+            "SELECT max(lsn)::text FROM pgtrickle_changes.changes_pgt_{silver_id}"
+        ))
+        .await;
+    let is_fresh: bool = sqlx::query_scalar("SELECT $1::pg_lsn > $2::pg_lsn")
+        .bind(&published_lsn)
+        .bind(&old_frontier)
+        .fetch_one(&db.pool)
+        .await
+        .expect("compare publication LSN with gold frontier");
+    assert!(
+        is_fresh,
+        "published LSN must be newer than gold's prior frontier"
+    );
+
+    db.execute("SELECT pgtrickle.refresh_stream_table('issue1560_gold')")
+        .await;
+    let silver_oracle_diff: i64 = db
+        .query_scalar(
+            "SELECT count(*) FROM (
+                 (SELECT id, val FROM public.issue1560_silver
+                  EXCEPT ALL SELECT id, val FROM public.issue1560_src)
+                 UNION ALL
+                 (SELECT id, val FROM public.issue1560_src
+                  EXCEPT ALL SELECT id, val FROM public.issue1560_silver)
+             ) diff",
+        )
+        .await;
+    assert_eq!(silver_oracle_diff, 0, "silver must match its source oracle");
+    let oracle_diff: i64 = db
+        .query_scalar(
+            "SELECT count(*) FROM (
+                 (SELECT id, doubled FROM public.issue1560_gold
+                  EXCEPT ALL SELECT id, val * 2 AS doubled FROM public.issue1560_src)
+                 UNION ALL
+                 (SELECT id, val * 2 AS doubled FROM public.issue1560_src
+                  EXCEPT ALL SELECT id, doubled FROM public.issue1560_gold)
+             ) diff",
+        )
+        .await;
+    assert_eq!(oracle_diff, 0, "gold must match its source oracle");
+    let gold_full_rebuilds_after: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pgtrickle.pgt_refresh_history \
+          WHERE pgt_id = $1 AND status = 'COMPLETED' \
+            AND (action IN ('FULL', 'REINITIALIZE') OR was_full_fallback)",
+    )
+    .bind(gold_id)
+    .fetch_one(&db.pool)
+    .await
+    .expect("count gold FULL rebuilds after silver cutover");
+    assert_eq!(
+        gold_full_rebuilds_after, gold_full_rebuilds_before,
+        "silver shadow FULL must not trigger a FULL rebuild of gold"
+    );
+    let gold_frontier: String = sqlx::query_scalar(
+        "SELECT frontier->'sources'->($1::text)->>'lsn' \
+           FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $2",
+    )
+    .bind(&silver_source_key)
+    .bind(gold_id)
+    .fetch_one(&db.pool)
+    .await
+    .expect("read gold frontier after publication");
+    let consumed_publication: bool = sqlx::query_scalar("SELECT $1::pg_lsn >= $2::pg_lsn")
+        .bind(&gold_frontier)
+        .bind(&published_lsn)
+        .fetch_one(&db.pool)
+        .await
+        .expect("compare gold frontier with publication LSN");
+    assert!(
+        consumed_publication,
+        "gold frontier must advance through L_pub"
+    );
+
+    // Exercise the wait procedure, status API, and the legacy explicit-tx API.
+    db.execute("CALL pgtrickle.refresh_stream_table_concurrent('issue1560_silver')")
+        .await;
+    let latest_state: String = db
+        .query_scalar(
+            "SELECT state FROM pgtrickle.shadow_build_status() \
+              WHERE pgt_name = 'issue1560_silver' ORDER BY build_id DESC LIMIT 1",
+        )
+        .await;
+    assert_eq!(latest_state, "COMPLETED");
+    db.execute_seq(&[
+        "BEGIN",
+        "SELECT pgtrickle.refresh_stream_table('issue1560_gold')",
+        "COMMIT",
+    ])
+    .await;
+}
+
+#[tokio::test]
+async fn test_issue_1560_new_downstream_during_staging_fails_closed() {
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
+    db.execute("CREATE TABLE public.issue1560_drift_src (id INT PRIMARY KEY, val INT NOT NULL)")
+        .await;
+    db.execute("INSERT INTO public.issue1560_drift_src VALUES (1, 10)")
+        .await;
+    db.create_st(
+        "issue1560_drift_silver",
+        "SELECT id, val FROM public.issue1560_drift_src",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.create_st(
+        "issue1560_drift_gold",
+        "SELECT id, val * 2 AS doubled FROM public.issue1560_drift_silver",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    configure_fast_scheduler(&db, "locked").await;
+    let silver_id = pgt_id_of(&db, "issue1560_drift_silver").await;
+    let old_relid: i64 = db
+        .query_scalar(&format!(
+            "SELECT pgt_relid::bigint FROM pgtrickle.pgt_stream_tables WHERE pgt_id = {silver_id}"
+        ))
+        .await;
+    db.execute("INSERT INTO public.issue1560_drift_src VALUES (2, 20)")
+        .await;
+
+    let (stage_conn, blocker_pid) =
+        hold_shadow_barrier(&db, silver_id, "shadow_staging_diff").await;
+    set_shadow_chaos(&db, "issue1560_drift_silver", "shadow_staging_diff").await;
+    let build_id: i64 = db
+        .query_scalar("SELECT pgtrickle.start_shadow_full_refresh('issue1560_drift_silver')")
+        .await;
+    wait_for_shadow_barrier(&db, silver_id, "shadow_staging_diff", blocker_pid).await;
+
+    db.create_st(
+        "issue1560_drift_late_gold",
+        "SELECT id, val FROM public.issue1560_drift_silver",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    release_shadow_barrier(stage_conn, silver_id, "shadow_staging_diff").await;
+    clear_shadow_chaos(&db).await;
+
+    let (_, _, state, error_code) = wait_for_shadow_build_state(&db, silver_id, &["FAILED"]).await;
+    assert_eq!(state, "FAILED");
+    let actual_code: Option<String> = sqlx::query_scalar(
+        "SELECT error_code FROM pgtrickle.pgt_shadow_builds WHERE build_id = $1",
+    )
+    .bind(build_id)
+    .fetch_one(&db.pool)
+    .await
+    .expect("read topology drift error");
+    assert_eq!(actual_code.as_deref(), Some("SHADOW_TOPOLOGY_DRIFT"));
+    assert_eq!(error_code.as_deref(), Some("SHADOW_TOPOLOGY_DRIFT"));
+    let live_relid: i64 = db
+        .query_scalar(&format!(
+            "SELECT pgt_relid::bigint FROM pgtrickle.pgt_stream_tables WHERE pgt_id = {silver_id}"
+        ))
+        .await;
+    assert_eq!(
+        live_relid, old_relid,
+        "failed cutover must preserve live storage"
+    );
+    let drift_edges: i64 = db
+        .query_scalar(&format!(
+            "SELECT count(*)::bigint FROM pgtrickle.pgt_dependencies \
+              WHERE pgt_id = (SELECT pgt_id FROM pgtrickle.pgt_stream_tables \
+                              WHERE pgt_name = 'issue1560_drift_late_gold') \
+                AND source_relid = {old_relid}"
+        ))
+        .await;
+    assert_eq!(
+        drift_edges, 1,
+        "new dependency remains attached to old live storage"
+    );
+}
+
+#[tokio::test]
+async fn test_issue_1560_frontier_invariants_fail_closed() {
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
+    db.execute("CREATE TABLE public.issue1560_frontier_src (id INT PRIMARY KEY, val INT NOT NULL)")
+        .await;
+    db.execute("INSERT INTO public.issue1560_frontier_src VALUES (1, 10)")
+        .await;
+    db.create_st(
+        "issue1560_frontier_silver",
+        "SELECT id, val FROM public.issue1560_frontier_src",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.create_st(
+        "issue1560_frontier_gold",
+        "SELECT id, val * 2 AS doubled FROM public.issue1560_frontier_silver",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    configure_fast_scheduler(&db, "locked").await;
+    let silver_id = pgt_id_of(&db, "issue1560_frontier_silver").await;
+    let old_relid: i64 = db
+        .query_scalar(&format!(
+            "SELECT pgt_relid::bigint FROM pgtrickle.pgt_stream_tables WHERE pgt_id = {silver_id}"
+        ))
+        .await;
+
+    for corrupt_shadow_frontier in [false, true] {
+        let (stage_conn, blocker_pid) =
+            hold_shadow_barrier(&db, silver_id, "shadow_staging_diff").await;
+        set_shadow_chaos(&db, "issue1560_frontier_silver", "shadow_staging_diff").await;
+        let build_id: i64 = db
+            .query_scalar("SELECT pgtrickle.start_shadow_full_refresh('issue1560_frontier_silver')")
+            .await;
+        wait_for_shadow_barrier(&db, silver_id, "shadow_staging_diff", blocker_pid).await;
+
+        if corrupt_shadow_frontier {
+            let staged_from: String = sqlx::query_scalar(
+                "SELECT diff_from_frontier::text FROM pgtrickle.pgt_shadow_builds WHERE build_id = $1",
+            )
+            .bind(build_id)
+            .fetch_one(&db.pool)
+            .await
+            .expect("read staged live frontier");
+            sqlx::query(
+                "UPDATE pgtrickle.pgt_shadow_builds \
+                    SET diff_from_frontier = $1::jsonb, diff_to_frontier = '{}'::jsonb \
+                  WHERE build_id = $2",
+            )
+            .bind(staged_from)
+            .bind(build_id)
+            .execute(&db.pool)
+            .await
+            .expect("corrupt staged shadow frontier");
+        } else {
+            sqlx::query(
+                "UPDATE pgtrickle.pgt_shadow_builds SET diff_from_frontier = '{}'::jsonb \
+                  WHERE build_id = $1",
+            )
+            .bind(build_id)
+            .execute(&db.pool)
+            .await
+            .expect("corrupt staged live frontier");
+        }
+
+        clear_shadow_chaos(&db).await;
+        release_shadow_barrier(stage_conn, silver_id, "shadow_staging_diff").await;
+        let (_, _, state, error_code) =
+            wait_for_shadow_build_state(&db, silver_id, &["FAILED"]).await;
+        assert_eq!(state, "FAILED");
+        assert_eq!(
+            error_code.as_deref(),
+            Some("SHADOW_FRONTIER_MISMATCH"),
+            "both diff_from_frontier and diff_to_frontier must be checked"
+        );
+        let current_relid: i64 = db
+            .query_scalar(&format!(
+                "SELECT pgt_relid::bigint FROM pgtrickle.pgt_stream_tables WHERE pgt_id = {silver_id}"
+            ))
+            .await;
+        assert_eq!(
+            current_relid, old_relid,
+            "failed cutover preserves live storage"
+        );
+    }
 }
