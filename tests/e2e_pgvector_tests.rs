@@ -5645,6 +5645,9 @@ async fn test_ann_churn_tracks_immediate_changes_and_preserves_unknown_triggers(
 #[tokio::test]
 async fn test_ann_churn_preserves_concurrent_work_and_unknown_rewrites() {
     let db = E2eDb::new().await.with_extension().await;
+    // Drive refreshes ourselves so a background reinitialization cannot rewrite
+    // the index between requesting and claiming maintenance after a restore.
+    disable_scheduler(&db).await;
     setup_pgvector(&db).await;
     db.execute("CREATE TABLE ann_churn_source (id int PRIMARY KEY, embedding vector(3))")
         .await;
@@ -5777,7 +5780,7 @@ async fn test_ann_churn_preserves_concurrent_work_and_unknown_rewrites() {
             .await
             .expect("inspect restore");
     assert!(after_restore["known_operations_since_reported_coverage"].is_null());
-    db.refresh_st("ann_churn_stream").await;
+    db.refresh_st_with_retry("ann_churn_stream").await;
     db.execute("UPDATE pgtrickle.pgt_ann_maintenance_claims SET next_eligible_at = clock_timestamp() - interval '1 second'").await;
     let renewed: i64 = db.query_scalar(request_sql).await;
     sqlx::query("SELECT pgtrickle.claim_ann_maintenance($1)")
