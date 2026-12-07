@@ -180,6 +180,8 @@ async fn test_v108_output_delta_owner_can_read_payload_without_change_buffer_acc
 async fn test_v108_snapshot_restore_reinitializes_downstream_and_invalidates_consumer() {
     let prefix = "v108_snapshot_restore";
     let (db, consumer, _) = active_consumer(prefix).await;
+    // Prevent the background scheduler from acting on needs_reinit before we assert and manually refresh.
+    e2e::disable_scheduler(&db).await;
     let upstream_fqn = format!("public.{prefix}_stream");
     let downstream = format!("{prefix}_downstream");
     db.execute(&format!(
