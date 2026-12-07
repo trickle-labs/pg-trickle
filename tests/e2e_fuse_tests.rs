@@ -641,22 +641,53 @@ async fn test_fuse_exact_streak_survives_postgres_restart() {
         assert_eq!(observation, ("armed".into(), expected));
     }
 
-    // Each batch is queued with the node paused. Wait for the actual scheduled
-    // refresh to commit, then drain/pause the node before checking the streak.
-    // The schedule leaves time to pause before a subsequent empty observation.
+    async fn make_fuse_due(db: &E2eDb) {
+        db.execute(
+            "UPDATE pgtrickle.pgt_stream_tables
+             SET last_refresh_at = now() - interval '2 hours'
+             WHERE pgt_name = 'fuse_restart_st'",
+        )
+        .await;
+    }
+
+    // Each batch is queued with the node paused. Backdating last_refresh_at
+    // makes the 20s schedule immediately due on resume; once the scheduler
+    // commits the refresh it resets last_refresh_at to now(), leaving a 20s
+    // guard window to pause before any subsequent empty observation.
     async fn observe_batch(db: &E2eDb, first: i32, last: i32, expected: i32) {
+        let prev_refresh_id: i64 = db
+            .query_scalar(
+                "SELECT COALESCE(MAX(h.refresh_id), 0)
+                 FROM pgtrickle.pgt_refresh_history h
+                 JOIN pgtrickle.pgt_stream_tables s ON s.pgt_id = h.pgt_id
+                 WHERE s.pgt_name = 'fuse_restart_st'
+                   AND h.initiated_by = 'SCHEDULER'
+                   AND h.status = 'COMPLETED'",
+            )
+            .await;
         db.execute(&format!(
             "INSERT INTO fuse_restart_src SELECT n FROM generate_series({first},{last}) n"
         ))
         .await;
+        make_fuse_due(db).await;
         db.execute("SELECT pgtrickle.resume_scheduler(ARRAY['public.fuse_restart_st'])")
             .await;
         assert!(
             db.wait_for_condition(
                 "scheduled fuse batch applied",
-                &format!("SELECT EXISTS (SELECT 1 FROM fuse_restart_st WHERE id={last})"),
+                &format!(
+                    "SELECT EXISTS (SELECT 1 FROM fuse_restart_st WHERE id={last})
+                     AND EXISTS (
+                         SELECT 1 FROM pgtrickle.pgt_refresh_history h
+                         JOIN pgtrickle.pgt_stream_tables s ON s.pgt_id = h.pgt_id
+                         WHERE s.pgt_name = 'fuse_restart_st'
+                           AND h.initiated_by = 'SCHEDULER'
+                           AND h.status = 'COMPLETED'
+                           AND h.refresh_id > {prev_refresh_id}
+                     )"
+                ),
                 Duration::from_secs(90),
-                Duration::from_millis(100),
+                Duration::from_millis(50),
             )
             .await
         );
@@ -703,6 +734,7 @@ async fn test_fuse_exact_streak_survives_postgres_restart() {
     // Queue the third consecutive breach before enabling the new scheduler.
     db.execute("INSERT INTO fuse_restart_src SELECT n FROM generate_series(63,82) n")
         .await;
+    make_fuse_due(&db).await;
     db.alter_system_set_and_wait("pg_trickle.enabled", "on", "on")
         .await;
     assert!(db.wait_for_scheduler(Duration::from_secs(90)).await);
