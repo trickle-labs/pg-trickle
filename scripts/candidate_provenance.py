@@ -229,6 +229,8 @@ def emit_provenance(
     pg_version_text: str,
     build_host: str,
     instrumentation: str,
+    run_id: str | None = None,
+    run_attempt: str | None = None,
     output_path: Path | None = None,
     require_clean_repo: Path | None = None,
 ) -> dict[str, object]:
@@ -272,6 +274,8 @@ def emit_provenance(
     provenance = {
         "schema_version": SCHEMA_VERSION,
         "candidate_commit": candidate_commit,
+        "run_id": run_id.strip() if run_id and run_id.strip() else None,
+        "run_attempt": run_attempt.strip() if run_attempt and run_attempt.strip() else None,
         "created_at": datetime.now(timezone.utc).isoformat(),
         "platform": elf["platform"],
         "arch": elf["arch"],
@@ -295,6 +299,8 @@ def verify_provenance(
     package_dir: Path,
     provenance_path: Path | None = None,
     expected_commit: str | None = None,
+    expected_run_id: str | None = None,
+    expected_run_attempt: str | None = None,
     expected_platform: str | None = None,
     expected_pg_major: int | None = None,
     expected_pg_minor: int | None = None,
@@ -319,6 +325,17 @@ def verify_provenance(
         raise ValueError(f"invalid candidate_commit in provenance: {commit!r}")
     if expected_commit is not None and commit != expected_commit:
         raise ValueError(f"stale candidate provenance: expected commit {expected_commit}, got {commit}")
+
+    if expected_run_id is not None:
+        actual_run_id = provenance.get("run_id")
+        if actual_run_id != expected_run_id:
+            raise ValueError(f"stale candidate provenance run_id: expected {expected_run_id!r}, got {actual_run_id!r}")
+    if expected_run_attempt is not None:
+        actual_run_attempt = provenance.get("run_attempt")
+        if actual_run_attempt != expected_run_attempt:
+            raise ValueError(
+                f"stale candidate provenance run_attempt: expected {expected_run_attempt!r}, got {actual_run_attempt!r}"
+            )
 
     profile = provenance.get("cargo_profile")
     if profile != expected_profile:
@@ -386,6 +403,160 @@ def verify_provenance(
     return provenance
 
 
+_IMAGE_PG_MARKER = "---PG_TRICKLE_PG_VERSION---"
+_IMAGE_VECTOR_CONTROL_MARKER = "---PG_TRICKLE_VECTOR_CONTROL---"
+_IMAGE_VECTOR_SO_MARKER = "---PG_TRICKLE_VECTOR_SO---"
+_IMAGE_STAT_MARKER = "---PG_TRICKLE_STAT---"
+_IMAGE_SHA_MARKER = "---PG_TRICKLE_SHA256---"
+
+
+def verify_pgvector_image_output(
+    *,
+    output: str,
+    provenance: dict[str, object],
+    expected_pgvector_version: str,
+    expected_pg_major: int = 18,
+) -> dict[str, object]:
+    """Verify assembled pgvector container image output against verified package provenance."""
+    sections: dict[str, str] = {}
+    markers = (
+        _IMAGE_PG_MARKER,
+        _IMAGE_VECTOR_CONTROL_MARKER,
+        _IMAGE_VECTOR_SO_MARKER,
+        _IMAGE_STAT_MARKER,
+        _IMAGE_SHA_MARKER,
+    )
+    current_key: str | None = None
+    current_lines: list[str] = []
+    for line in output.splitlines():
+        if line in markers:
+            if current_key is not None:
+                sections[current_key] = "\n".join(current_lines)
+            current_key = line
+            current_lines = []
+        elif current_key is not None:
+            current_lines.append(line)
+    if current_key is not None:
+        sections[current_key] = "\n".join(current_lines)
+
+    missing_sections = [m for m in markers if m not in sections]
+    if missing_sections:
+        raise ValueError(f"incomplete pgvector image inspection output; missing {missing_sections}")
+
+    pg_info = _parse_pg_version(sections[_IMAGE_PG_MARKER])
+    if pg_info["major"] != expected_pg_major:
+        raise ValueError(
+            f"installed PostgreSQL major mismatch: expected {expected_pg_major}, got {pg_info['major']!r}"
+        )
+
+    vc_match = _CONTROL_VERSION_RE.search(sections[_IMAGE_VECTOR_CONTROL_MARKER])
+    if not vc_match:
+        raise ValueError("installed vector.control is missing default_version")
+    installed_pgvector = vc_match.group(1)
+    if installed_pgvector != expected_pgvector_version:
+        raise ValueError(
+            f"installed pgvector version mismatch: expected {expected_pgvector_version!r}, got {installed_pgvector!r}"
+        )
+
+    vso_parts = sections[_IMAGE_VECTOR_SO_MARKER].strip().split("\t", 2)
+    if len(vso_parts) != 3:
+        raise ValueError(f"unexpected vector.so stat output: {sections[_IMAGE_VECTOR_SO_MARKER]!r}")
+    vso_bytes, vso_type, vso_path = vso_parts
+    if vso_path != "/usr/lib/postgresql/18/lib/vector.so" or vso_type != "regular file" or int(vso_bytes) <= 0:
+        raise ValueError(f"invalid installed vector.so entry: {sections[_IMAGE_VECTOR_SO_MARKER]!r}")
+
+    expected_files = provenance.get("files")
+    if not isinstance(expected_files, list) or not expected_files:
+        raise ValueError("provenance manifest is missing payload file list")
+
+    stat_lines = [line for line in sections[_IMAGE_STAT_MARKER].splitlines() if line]
+    sha_lines = [line for line in sections[_IMAGE_SHA_MARKER].splitlines() if line]
+    if len(stat_lines) != len(expected_files) or len(sha_lines) != len(expected_files):
+        raise ValueError(
+            f"expected {len(expected_files)} installed pg_trickle files, observed {len(stat_lines)} stat and {len(sha_lines)} sha256 entries"
+        )
+
+    for expected, stat_line, sha_line in zip(expected_files, stat_lines, sha_lines):
+        expected_path = f"/{expected['path']}"
+        stat_parts = stat_line.split("\t", 2)
+        if len(stat_parts) != 3:
+            raise ValueError(f"unexpected stat line format: {stat_line!r}")
+        size_text, file_type, stat_path = stat_parts
+        if stat_path != expected_path:
+            raise ValueError(f"installed file path mismatch: expected {expected_path!r}, got {stat_path!r}")
+        if file_type not in ("regular file", "regular empty file"):
+            raise ValueError(f"installed path is not a regular file ({file_type}): {expected_path!r}")
+        if int(size_text) != int(expected["bytes"]):
+            raise ValueError(
+                f"installed file size mismatch for {expected_path}: expected {expected['bytes']}, got {size_text}"
+            )
+        sha_parts = sha_line.split(None, 1)
+        if len(sha_parts) != 2:
+            raise ValueError(f"unexpected sha256sum line format: {sha_line!r}")
+        digest, sha_path = sha_parts
+        if sha_path != expected_path:
+            raise ValueError(f"sha256sum path mismatch: expected {expected_path!r}, got {sha_path!r}")
+        if digest != expected["sha256"]:
+            raise ValueError(
+                f"installed file SHA-256 mismatch for {expected_path}: expected {expected['sha256']}, got {digest}"
+            )
+
+    return {
+        "pg_version": pg_info,
+        "pgvector_version": installed_pgvector,
+        "verified_files": len(expected_files),
+        "payload_digest": provenance["payload_digest"],
+    }
+
+
+def verify_pgvector_image(
+    *,
+    image: str,
+    provenance: dict[str, object],
+    expected_pgvector_version: str,
+    expected_pg_major: int = 18,
+    platform: str | None = None,
+) -> dict[str, object]:
+    """Inspect a built pgvector E2E Docker image against verified candidate provenance."""
+    expected_files = provenance.get("files")
+    if not isinstance(expected_files, list) or not expected_files:
+        raise ValueError("provenance manifest is missing payload file list")
+    paths: list[str] = []
+    for entry in expected_files:
+        rel = str(entry["path"])
+        if "\n" in rel or "\0" in rel or "\t" in rel:
+            raise ValueError(f"unsupported character in candidate path: {rel!r}")
+        paths.append(f"/{rel}")
+
+    script = "\n".join(
+        [
+            f'printf "%s\\n" "{_IMAGE_PG_MARKER}"',
+            "pg_config --version",
+            f'printf "%s\\n" "{_IMAGE_VECTOR_CONTROL_MARKER}"',
+            "cat /usr/share/postgresql/18/extension/vector.control",
+            f'printf "%s\\n" "{_IMAGE_VECTOR_SO_MARKER}"',
+            'stat -c "%s\t%F\t%n" /usr/lib/postgresql/18/lib/vector.so',
+            f'printf "%s\\n" "{_IMAGE_STAT_MARKER}"',
+            'stat -c "%s\t%F\t%n" -- "$@"',
+            f'printf "%s\\n" "{_IMAGE_SHA_MARKER}"',
+            'sha256sum -- "$@"',
+        ]
+    )
+    cmd = ["docker", "run", "--rm"]
+    if platform:
+        cmd.extend(["--platform", platform])
+    cmd.extend(["--entrypoint", "sh", image, "-eu", "-c", script, "verify-pgvector-image", *paths])
+    completed = subprocess.run(cmd, check=False, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if completed.returncode != 0:
+        raise RuntimeError(completed.stderr.strip() or f"docker run verification failed with {completed.returncode}")
+    return verify_pgvector_image_output(
+        output=completed.stdout,
+        provenance=provenance,
+        expected_pgvector_version=expected_pgvector_version,
+        expected_pg_major=expected_pg_major,
+    )
+
+
 def _detect_pg_version_text(pg_config_bin: str | None) -> str:
     cmd = [pg_config_bin or "pg_config", "--version"]
     completed = subprocess.run(cmd, check=True, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -408,11 +579,15 @@ def main(argv: list[str] | None = None) -> int:
     emit_p.add_argument("--pg-config", default=os.environ.get("PG_CONFIG", "pg_config"))
     emit_p.add_argument("--pg-version-text")
     emit_p.add_argument("--build-host", default=os.environ.get("PGT_BUILD_HOST", "host"))
+    emit_p.add_argument("--run-id", default=os.environ.get("GITHUB_RUN_ID"))
+    emit_p.add_argument("--run-attempt", default=os.environ.get("GITHUB_RUN_ATTEMPT"))
 
     verify_p = sub.add_parser("verify", help="Verify candidate provenance and compiled binary identity")
     verify_p.add_argument("--package-dir", type=Path, required=True)
     verify_p.add_argument("--provenance-path", type=Path)
     verify_p.add_argument("--expected-commit", default=os.environ.get("PGT_RELEASE_CANDIDATE_COMMIT"))
+    verify_p.add_argument("--expected-run-id", default=os.environ.get("PGT_EXPECTED_RUN_ID"))
+    verify_p.add_argument("--expected-run-attempt", default=os.environ.get("PGT_EXPECTED_RUN_ATTEMPT"))
     verify_p.add_argument("--expected-platform")
     verify_p.add_argument("--expected-pg-major", type=int, default=18)
     verify_p.add_argument("--expected-pg-minor", type=int)
@@ -427,6 +602,28 @@ def main(argv: list[str] | None = None) -> int:
     )
     verify_p.add_argument("--expected-extension-version")
 
+    img_p = sub.add_parser("verify-pgvector-image", help="Verify built pgvector image matches verified provenance")
+    img_p.add_argument("--image", required=True)
+    img_p.add_argument("--expected-pgvector-version", required=True)
+    img_p.add_argument("--package-dir", type=Path, required=True)
+    img_p.add_argument("--provenance-path", type=Path)
+    img_p.add_argument("--expected-commit", default=os.environ.get("PGT_RELEASE_CANDIDATE_COMMIT"))
+    img_p.add_argument("--expected-run-id", default=os.environ.get("PGT_EXPECTED_RUN_ID"))
+    img_p.add_argument("--expected-run-attempt", default=os.environ.get("PGT_EXPECTED_RUN_ATTEMPT"))
+    img_p.add_argument("--expected-platform")
+    img_p.add_argument("--expected-pg-major", type=int, default=18)
+    img_p.add_argument("--expected-pg-minor", type=int)
+    img_p.add_argument("--max-glibc")
+    img_p.add_argument("--expected-profile", default="release")
+    img_p.add_argument("--expected-instrumentation", default="none")
+    img_p.add_argument("--require-feature", action="append", default=[])
+    img_p.add_argument(
+        "--forbid-feature",
+        action="append",
+        default=["e2e-unsafe-test-hooks", "pg_test"],
+    )
+    img_p.add_argument("--expected-extension-version")
+
     args = parser.parse_args(argv)
     if args.command == "emit":
         commit = args.candidate_commit or _git_output(args.repo_root.resolve(), "rev-parse", "HEAD")
@@ -440,6 +637,8 @@ def main(argv: list[str] | None = None) -> int:
             pg_version_text=pg_version_text,
             build_host=args.build_host,
             instrumentation=args.instrumentation,
+            run_id=args.run_id,
+            run_attempt=args.run_attempt,
             output_path=args.output,
             require_clean_repo=args.repo_root.resolve() if args.require_clean else None,
         )
@@ -454,6 +653,8 @@ def main(argv: list[str] | None = None) -> int:
         package_dir=args.package_dir,
         provenance_path=args.provenance_path,
         expected_commit=args.expected_commit or None,
+        expected_run_id=args.expected_run_id or None,
+        expected_run_attempt=args.expected_run_attempt or None,
         expected_platform=args.expected_platform,
         expected_pg_major=args.expected_pg_major,
         expected_pg_minor=args.expected_pg_minor,
@@ -464,6 +665,19 @@ def main(argv: list[str] | None = None) -> int:
         forbidden_features=args.forbid_feature,
         expected_extension_version=args.expected_extension_version,
     )
+    if args.command == "verify-pgvector-image":
+        img_result = verify_pgvector_image(
+            image=args.image,
+            provenance=provenance,
+            expected_pgvector_version=args.expected_pgvector_version,
+            expected_pg_major=args.expected_pg_major,
+            platform=args.expected_platform,
+        )
+        print(
+            f"Pgvector image identity OK: image={args.image} pgvector={img_result['pgvector_version']} "
+            f"files={img_result['verified_files']} digest={img_result['payload_digest'][:12]}"
+        )
+        return 0
     print(
         f"Candidate provenance OK: commit={provenance['candidate_commit'][:12]} "
         f"platform={provenance['platform']} pg={provenance['pg_config']['major']}.{provenance['pg_config']['minor']} "

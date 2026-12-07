@@ -72,7 +72,7 @@ def check_pgvector(needs: dict, *, draft: bool, event_name: str = "pull_request"
     direct = _validate_bool_output(outputs, "select", "pgvector_direct", errors)
     required = {"select"}
     if event_name in {"schedule", "workflow_dispatch"} or (not draft and (shared or direct)):
-        required.add("installed-extension")
+        required.update({"package-extension", "installed-extension"})
     for name in sorted(required | needs.keys()):
         result = needs.get(name, {}).get("result", "missing")
         if result in {"failure", "cancelled"} or (name in required and result != "success"):

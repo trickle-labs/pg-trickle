@@ -253,6 +253,7 @@ package_extension_in_builder() {
         "${BUILDER_IMAGE}" \
         bash -lc 'set -euo pipefail
             export CARGO_TARGET_DIR="${BUILDER_TARGET_DIR}"
+            rm -rf "${CARGO_TARGET_DIR}/release/pg_trickle-pg18"
             package_ok=false
             for attempt in 1 2 3; do
                 if cargo pgrx package --features "${PGT_PACKAGE_FEATURES:-pg18}" --pg-config /usr/bin/pg_config >/tmp/pgt-light-e2e-package.log 2> >(tee /tmp/pgt-light-e2e-package.err >&2); then

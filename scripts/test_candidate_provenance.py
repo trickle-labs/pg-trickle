@@ -132,11 +132,17 @@ class CandidateProvenanceTests(unittest.TestCase):
                 pg_version_text="PostgreSQL 18.6 (Debian 18.6-1.pgdg12+1)",
                 build_host="pg_trickle_builder:pg18",
                 instrumentation="none",
+                run_id="47631222219",
+                run_attempt="1",
             )
             self.assertEqual(provenance["elf"]["max_glibc"], "2.34")
+            self.assertEqual(provenance["run_id"], "47631222219")
+            self.assertEqual(provenance["run_attempt"], "1")
             verified = candidate_provenance.verify_provenance(
                 package_dir=pkg,
                 expected_commit=self.COMMIT,
+                expected_run_id="47631222219",
+                expected_run_attempt="1",
                 expected_platform="linux/amd64",
                 expected_pg_major=18,
                 expected_pg_minor=6,
@@ -146,6 +152,193 @@ class CandidateProvenanceTests(unittest.TestCase):
                 expected_extension_version="0.20.0",
             )
             self.assertEqual(verified["payload_digest"], provenance["payload_digest"])
+
+    def test_negative_control_rejects_stale_run_id_or_attempt(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = write_sample_package(Path(tmp))
+            candidate_provenance.emit_provenance(
+                package_dir=pkg,
+                candidate_commit=self.COMMIT,
+                features=["pg18"],
+                cargo_profile="release",
+                pg_version_text="PostgreSQL 18.6",
+                build_host="builder",
+                instrumentation="none",
+                run_id="1001",
+                run_attempt="1",
+            )
+            with self.assertRaisesRegex(ValueError, "stale candidate provenance run_id"):
+                candidate_provenance.verify_provenance(
+                    package_dir=pkg,
+                    expected_commit=self.COMMIT,
+                    expected_run_id="1002",
+                    expected_run_attempt="1",
+                )
+            with self.assertRaisesRegex(ValueError, "stale candidate provenance run_attempt"):
+                candidate_provenance.verify_provenance(
+                    package_dir=pkg,
+                    expected_commit=self.COMMIT,
+                    expected_run_id="1001",
+                    expected_run_attempt="2",
+                )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = write_sample_package(Path(tmp))
+            candidate_provenance.emit_provenance(
+                package_dir=pkg,
+                candidate_commit=self.COMMIT,
+                features=["pg18"],
+                cargo_profile="release",
+                pg_version_text="PostgreSQL 18.6",
+                build_host="builder",
+                instrumentation="none",
+            )
+            with self.assertRaisesRegex(ValueError, "stale candidate provenance run_id"):
+                candidate_provenance.verify_provenance(
+                    package_dir=pkg,
+                    expected_commit=self.COMMIT,
+                    expected_run_id="1001",
+                )
+
+    def test_verify_pgvector_image_output_accepts_valid_and_rejects_mismatches(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = write_sample_package(Path(tmp))
+            provenance = candidate_provenance.emit_provenance(
+                package_dir=pkg,
+                candidate_commit=self.COMMIT,
+                features=["pg18"],
+                cargo_profile="release",
+                pg_version_text="PostgreSQL 18.6",
+                build_host="builder",
+                instrumentation="none",
+                run_id="555",
+                run_attempt="1",
+            )
+            files = provenance["files"]
+            stat_lines = "\n".join(f"{entry['bytes']}\tregular file\t/{entry['path']}" for entry in files)
+            sha_lines = "\n".join(f"{entry['sha256']}  /{entry['path']}" for entry in files)
+
+            def render_output(
+                *,
+                pg_ver: str = "PostgreSQL 18.7 (Debian 18.7-1.pgdg12+1)",
+                vec_ver: str = "0.8.1",
+                vec_so: str = "123456\tregular file\t/usr/lib/postgresql/18/lib/vector.so",
+                stat_blk: str = stat_lines,
+                sha_blk: str = sha_lines,
+            ) -> str:
+                return "\n".join([
+                    candidate_provenance._IMAGE_PG_MARKER,
+                    pg_ver,
+                    candidate_provenance._IMAGE_VECTOR_CONTROL_MARKER,
+                    f"default_version = '{vec_ver}'",
+                    candidate_provenance._IMAGE_VECTOR_SO_MARKER,
+                    vec_so,
+                    candidate_provenance._IMAGE_STAT_MARKER,
+                    stat_blk,
+                    candidate_provenance._IMAGE_SHA_MARKER,
+                    sha_blk,
+                ])
+
+            for vec_ver in ("0.8.1", "0.8.7"):
+                ok = candidate_provenance.verify_pgvector_image_output(
+                    output=render_output(vec_ver=vec_ver),
+                    provenance=provenance,
+                    expected_pgvector_version=vec_ver,
+                    expected_pg_major=18,
+                )
+                self.assertEqual(ok["pgvector_version"], vec_ver)
+                self.assertEqual(ok["verified_files"], len(files))
+
+            with self.assertRaisesRegex(ValueError, "installed pgvector version mismatch"):
+                candidate_provenance.verify_pgvector_image_output(
+                    output=render_output(vec_ver="0.8.1"),
+                    provenance=provenance,
+                    expected_pgvector_version="0.8.7",
+                )
+            with self.assertRaisesRegex(ValueError, "installed PostgreSQL major mismatch"):
+                candidate_provenance.verify_pgvector_image_output(
+                    output=render_output(pg_ver="PostgreSQL 17.4"),
+                    provenance=provenance,
+                    expected_pgvector_version="0.8.1",
+                )
+            with self.assertRaisesRegex(ValueError, "invalid installed vector.so"):
+                candidate_provenance.verify_pgvector_image_output(
+                    output=render_output(vec_so="123\tsymbolic link\t/usr/lib/postgresql/18/lib/vector.so"),
+                    provenance=provenance,
+                    expected_pgvector_version="0.8.1",
+                )
+            tampered_sha = sha_lines.replace(files[0]["sha256"], "0" * 64, 1)
+            with self.assertRaisesRegex(ValueError, "installed file SHA-256 mismatch"):
+                candidate_provenance.verify_pgvector_image_output(
+                    output=render_output(sha_blk=tampered_sha),
+                    provenance=provenance,
+                    expected_pgvector_version="0.8.1",
+                )
+            symlink_stat = stat_lines.replace("regular file", "symbolic link", 1)
+            with self.assertRaisesRegex(ValueError, "not a regular file"):
+                candidate_provenance.verify_pgvector_image_output(
+                    output=render_output(stat_blk=symlink_stat),
+                    provenance=provenance,
+                    expected_pgvector_version="0.8.1",
+                )
+            with self.assertRaisesRegex(ValueError, "incomplete pgvector image inspection"):
+                candidate_provenance.verify_pgvector_image_output(
+                    output="partial",
+                    provenance=provenance,
+                    expected_pgvector_version="0.8.1",
+                )
+
+    def test_build_e2e_image_from_package_rejects_missing_or_stale_provenance(self) -> None:
+        import subprocess
+
+        repo_root = Path(__file__).resolve().parent.parent
+        build_script = repo_root / "tests/build_e2e_image.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = write_sample_package(Path(tmp))
+            res_missing = subprocess.run(
+                [
+                    "bash",
+                    str(build_script),
+                    "--from-package",
+                    str(pkg),
+                    "--expected-commit",
+                    self.COMMIT,
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(res_missing.returncode, 0)
+            self.assertIn("missing candidate provenance", res_missing.stderr)
+
+            candidate_provenance.emit_provenance(
+                package_dir=pkg,
+                candidate_commit=self.COMMIT,
+                features=["pg18"],
+                cargo_profile="release",
+                pg_version_text="PostgreSQL 18.6",
+                build_host="builder",
+                instrumentation="none",
+                run_id="9001",
+                run_attempt="1",
+            )
+            res_wrong_run = subprocess.run(
+                [
+                    "bash",
+                    str(build_script),
+                    "--from-package",
+                    str(pkg),
+                    "--expected-commit",
+                    self.COMMIT,
+                    "--expected-run-id",
+                    "9002",
+                    "--expected-run-attempt",
+                    "1",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(res_wrong_run.returncode, 0)
+            self.assertIn("stale candidate provenance run_id", res_wrong_run.stderr)
 
     def test_negative_control_rejects_stale_commit_and_missing_manifest(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -36,9 +36,75 @@ jobs:
           predicate-quantifier: some-with-excludes
           filters: .github/ci-paths.yml
 
+  package-extension:
+    name: Package pgvector candidate extension
+    needs: select
+    if: >
+      github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && !github.event.pull_request.draft &&
+       (needs.select.outputs.pgvector_shared == 'true' ||
+        needs.select.outputs.pgvector_direct == 'true'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Verify checked-out commit matches workflow SHA
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Prepare runner disk space
+        run: bash scripts/ci_prepare_disk.sh
+      - name: Cache Bookworm builder target artifacts
+        uses: actions/cache@v6
+        with:
+          path: target/builder-release
+          key: v1-builder-release-pg18-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            v1-builder-release-pg18-
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        continue-on-error: true
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Pull builder image from GHCR
+        run: |
+          if docker pull ghcr.io/trickle-labs/pg-trickle/builder:pg18 2>/dev/null; then
+            docker tag ghcr.io/trickle-labs/pg-trickle/builder:pg18 pg_trickle_builder:pg18
+            echo "Builder image pulled from GHCR"
+          else
+            echo "::warning::Builder image not in GHCR; will build locally."
+          fi
+      - name: Package extension and emit verified provenance
+        env:
+          PGT_RELEASE_CANDIDATE_COMMIT: ${{ github.sha }}
+          PGT_BUILDER_TARGET_DIR: /build/target/builder-release
+          PGT_EXTENSION_OUT_DIR: ${{ github.workspace }}/target/release/pg_trickle-pg18
+        run: |
+          rm -rf target/release/pg_trickle-pg18 target/light-e2e/pg_trickle-pg18
+          bash ./scripts/run_light_e2e_tests.sh --package-in-builder --package-only
+          python3 scripts/candidate_provenance.py verify \
+            --package-dir target/release/pg_trickle-pg18 \
+            --expected-commit "$GITHUB_SHA" \
+            --expected-run-id "$GITHUB_RUN_ID" \
+            --expected-run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --expected-platform linux/amd64 \
+            --expected-pg-major 18 \
+            --max-glibc 2.36 \
+            --expected-profile release \
+            --expected-instrumentation none \
+            --require-feature pg18 \
+            --forbid-feature e2e-unsafe-test-hooks
+      - name: Upload pgvector candidate package
+        uses: actions/upload-artifact@v7
+        with:
+          name: pgvector-extension-package
+          path: target/release/pg_trickle-pg18
+          retention-days: 1
+          if-no-files-found: error
+
   installed-extension:
     name: PostgreSQL 18 / pgvector ${{ matrix.pgvector }}
-    needs: select
+    needs: [select, package-extension]
     if: >
       github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' && !github.event.pull_request.draft &&
@@ -52,7 +118,11 @@ jobs:
         pgvector: ["0.8.1", "0.8.7"]
     steps:
       - uses: actions/checkout@v7
+      - name: Verify checked-out commit matches workflow SHA
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - uses: ./.github/actions/setup-pgrx
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
       - name: Initialize immutable test reports
         id: init-reports
         run: |
@@ -62,17 +132,41 @@ jobs:
             --dir "$report_dir" \
             --nextest-junit target/nextest/ci/junit.xml \
             --clean
-      - name: Pull builder image when available
-        run: |
-          if docker pull ghcr.io/trickle-labs/pg-trickle/builder:pg18 2>/dev/null; then
-            docker tag ghcr.io/trickle-labs/pg-trickle/builder:pg18 pg_trickle_builder:pg18
-          fi
-      - name: Build packaged extension and pgvector image
+      - name: Remove cached extension package
+        run: rm -rf target/release/pg_trickle-pg18
+      - name: Download verified extension package
+        uses: actions/download-artifact@v8
+        with:
+          name: pgvector-extension-package
+          path: target/release/pg_trickle-pg18
+      - name: Assemble pgvector image from verified package
         env:
           PGVECTOR_VERSION: ${{ matrix.pgvector }}
+          BUILDX_CACHE_SCOPE: pgtrickle-e2e
+          PGT_RELEASE_CANDIDATE_COMMIT: ${{ github.sha }}
+          PGT_EXPECTED_RUN_ID: ${{ github.run_id }}
+          PGT_EXPECTED_RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
-          ./tests/build_e2e_image.sh
+          ./tests/build_e2e_image.sh \
+            --from-package target/release/pg_trickle-pg18 \
+            --expected-commit "$GITHUB_SHA" \
+            --expected-run-id "$GITHUB_RUN_ID" \
+            --expected-run-attempt "$GITHUB_RUN_ATTEMPT"
           ./tests/build_e2e_pgvector_image.sh "$PGVECTOR_VERSION"
+          python3 scripts/candidate_provenance.py verify-pgvector-image \
+            --image "pg_trickle_e2e_pgvector:${PGVECTOR_VERSION}" \
+            --expected-pgvector-version "${PGVECTOR_VERSION}" \
+            --package-dir target/release/pg_trickle-pg18 \
+            --expected-commit "$GITHUB_SHA" \
+            --expected-run-id "$GITHUB_RUN_ID" \
+            --expected-run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --expected-platform linux/amd64 \
+            --expected-pg-major 18 \
+            --max-glibc 2.36 \
+            --expected-profile release \
+            --expected-instrumentation none \
+            --require-feature pg18 \
+            --forbid-feature e2e-unsafe-test-hooks
       - name: Run bounded installed-extension conformance
         id: run-bounded
         env:
@@ -132,6 +226,7 @@ jobs:
     if: always()
     needs:
       - select
+      - package-extension
       - installed-extension
     runs-on: ubuntu-latest
     timeout-minutes: 5
