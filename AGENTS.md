@@ -17,6 +17,25 @@ or durability of committed changes for performance. Data loss is unacceptable.
   staging and commit commands in the final response, with a message summarizing
   the changes. Separate unrelated changes into separate commits when useful.
 
+### Delivery, coordination, and evidence
+
+- **Reconcile before editing:** Before modifying coupled code or resuming
+  in-flight work, inspect the owning GitHub issue, open PRs (`gh pr list`), and
+  current `main`/branch state against actual code and checks. Keep handoff
+  state (current revision, completed/unexecuted checks, blockers, next action)
+  in the owning issue or PR rather than creating ad-hoc root handoff files.
+- **Preserve commitments:** You may adapt internal implementation strategy
+  within an authorized issue, but do not change accepted behavior, defaults
+  (such as `pg_trickle.full_refresh_strategy`), compatibility/upgrade
+  guarantees, failure/recovery semantics, resource bounds, or required
+  assurance without explicit owner authorization.
+- **Report truthful, revision-bound evidence:** Record exact commands, observed
+  pass/fail/skipped/unexecuted counts, examined head/base SHA, and any checks
+  not run. Distinguish static inspection, synthetic-buffer component tests
+  (`just test-dvm`), and installed-extension E2E/CI results; do not represent
+  self-review as independent review, and revalidate affected checks after head
+  or base changes.
+
 ### Pull requests
 
 Use a draft-first, local-preflight workflow for iterative autonomous delivery:
@@ -94,13 +113,21 @@ Use the relevant recipe from the [justfile](justfile):
 | Scope | Command | Infrastructure |
 |-------|---------|----------------|
 | Pure Rust unit tests in `src/` | `just test-unit` | No database |
+| DVM component execution tests (synthetic buffers; does not load extension/triggers/workers) | `just test-dvm` | Testcontainers |
 | Integration tests in `tests/` | `just test-integration` | Testcontainers |
 | Eligible E2E tests | `just test-light-e2e` | Packaged extension mounted into stock PostgreSQL |
+| Targeted full E2E binary (zero retries) | `scripts/run_e2e_tests.sh --test <target> --retries 0 --no-fail-fast` | Docker E2E image |
 | Full E2E tests | `just test-e2e` | Rebuilds the custom Docker image |
+| DVM oracle negative controls | `just dvm-negative-controls` | Rebuilds the custom Docker image |
 | Unit, integration, full E2E, and pgrx tests | `just test-all` | Docker and pgrx |
 | Ignored TPC-H tests | `just test-tpch` | Rebuilds the custom Docker image |
 | dbt integration | `just test-dbt` | Docker and dbt |
 
+- Read [docs/CI_COVERAGE.md](docs/CI_COVERAGE.md) for what each test layer
+  actually proves and how PR tiers are allocated. Every new `tests/e2e_*.rs`
+  target must be allocated in [.github/ci-suites.json](.github/ci-suites.json)
+  or [scripts/run_light_e2e_tests.sh](scripts/run_light_e2e_tests.sh) and pass
+  `python3 scripts/ci_pr_suite.py --list` before CI will accept it.
 - Use Testcontainers for integration and E2E tests, never a local PostgreSQL
   instance. Use `#[tokio::test]`, name tests
   `test_<component>_<scenario>_<expected>`, and cover success and failure paths.
@@ -130,7 +157,14 @@ Use the relevant recipe from the [justfile](justfile):
   statement-level AFTER triggers to capture changes into
   `pgtrickle_changes.changes_<oid>` in the source transaction. Preserve that
   atomicity when changing trigger-based capture.
-- For design plans, read [plans/PLAN.md](plans/PLAN.md).
+- For design plans and document naming conventions, read
+  [plans/PLAN.md](plans/PLAN.md) and [plans/README.md](plans/README.md).
+- For test-tier proof boundaries and PR CI allocation, read
+  [docs/CI_COVERAGE.md](docs/CI_COVERAGE.md).
+- For DVM oracle negative controls, read
+  [tests/corpus/dvm_negative_controls/README.md](tests/corpus/dvm_negative_controls/README.md).
+- For S1 qualification, merge-vs-release floors, and exact-revision paired
+  comparisons, read [benchmarks/s1/README.md](benchmarks/s1/README.md).
 - For dbt work, follow [dbt-pgtrickle/AGENTS.md](dbt-pgtrickle/AGENTS.md).
 
 ## Agent skills
