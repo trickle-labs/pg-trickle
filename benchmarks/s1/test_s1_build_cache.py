@@ -322,7 +322,7 @@ class S1BuildCacheTests(unittest.TestCase):
                 encoding="utf-8",
             )
             (qual / "candidate-300/summary.json").write_text(
-                json.dumps({"cases_per_minute": 44.2, "elapsed_seconds": 407.0, "admissions": 300, "s1_result": "PASS_OWNER_APPROVED_FLOOR"}),
+                json.dumps({"cases_per_minute": 44.2, "due_p95_seconds": 62.5, "peak_memory_bytes": 1914368000, "admissions": 300, "s1_result": "PASS_OWNER_APPROVED_FLOOR"}),
                 encoding="utf-8",
             )
             summary = s1_build_cache.summarize_run(
@@ -332,6 +332,7 @@ class S1BuildCacheTests(unittest.TestCase):
             )
             self.assertIn("candidate", summary["build_phases"])
             self.assertEqual(summary["workload_execution"]["candidate-300"]["cases_per_minute"], 44.2)
+            self.assertEqual(summary["workload_execution"]["candidate-300"]["due_p95_seconds"], 62.5)
             self.assertEqual(summary["build_options"]["s1_cargo_build_jobs"], 4)
 
 
