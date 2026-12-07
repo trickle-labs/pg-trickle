@@ -1650,6 +1650,13 @@ The updated [pgvector-conformance.yml](.github/workflows/pgvector-conformance.ym
 
 - `scripts/test_candidate_provenance.py` verifies `run_id`/`run_attempt` binding, `verify_pgvector_image_output()` rejection of mismatched `pgvector` version, wrong PG major, invalid/symlinked `vector.so`, tampered `pg_trickle.so` SHA-256, and `tests/build_e2e_image.sh --from-package` rejection of missing provenance and stale `run_id` artifacts.
 - `scripts/test_ci_pr_suite.py` (`PgvectorVerdictTests`, `PathSelectionTests`) verifies fail-closed rejection when `package-extension` or `installed-extension` is failed, cancelled, skipped, or missing, while preserving draft/non-pgvector skips.
-- **Hosted after-measurement status**: Initial PR creation runs on GitHub Actions to measure real hosted wall time, queue/orchestration delay, artifact transfer size, and net runner-minute delta against the `n=15` baseline cohort above; until hosted runs complete, no hosted after-timing improvement is claimed.
->>>>>>> 6e693963 (ci: build pgvector candidate package once with verified provenance (#1595))
->>>>>>> 90cfbb74 (ci: build pgvector candidate package once with verified provenance (#1595))
+- **Hosted after-measurement ([`47769675515`](https://github.com/trickle-labs/pg-trickle/actions/runs/47769675515), `6e693963`, merge SHA `5de78608`)**:
+  - **Wall time**: `12.80m` (vs. `13.63m` baseline median / `16.88m` p90; runner wait `0.20m`).
+  - **Summed runner-minutes**: **`18.87m`** (vs. `23.20m` baseline median / `26.28m` p90; **`-4.33m` / `-18.7%`**).
+  - **Artifact & transfer**: `pgvector-extension-package` = `8,111,198` bytes (`7.74 MiB`, `159` files, digest `61bd3f572db7`); upload `2.0s`, downloads `2.0s` (`0.8.1`) and `1.0s` (`0.8.7`).
+  - **Step comparison against `n=15` baseline medians**:
+    - `Package pgvector candidate extension`: `257.0s` (`4.28m`: `36.0s` pull builder, `202.0s` package + provenance, `2.0s` upload; host `setup-pgrx` omitted).
+    - `0.8.1`: `12.0s` buildx + `2.0s` download + `32.0s` `--from-package` + `build_e2e_pgvector_image.sh` + `verify-pgvector-image` (`46.0s` total vs. `333.0s` baseline median pull+build); `44/44` bounded (`219.0s`) + `1/1` drift (`78.0s`) = `45/45` passed, `0` skipped, `0` flaky reruns.
+    - `0.8.7`: `11.0s` buildx + `1.0s` download + `24.0s` `--from-package` + `build_e2e_pgvector_image.sh` + `verify-pgvector-image` (`36.0s` total vs. `303.0s` baseline median pull+build); `44/44` bounded (`263.0s`) + `1/1` drift (`122.0s`) = `45/45` passed, `0` skipped, `0` flaky reruns.
+    - Combined build/assembly runner time dropped from `636.0s` (`10.60m`) to `339.0s` (`5.65m`, **`-46.7%`**).
+  - **Companion `CI` & first-attempt accounting**: Initial draft trigger (`47769669924` / `47769669902`) was cancelled immediately when marked ready (`47769675515` / `47769675634`). Companion `CI` run [`47769675634`](https://github.com/trickle-labs/pg-trickle/actions/runs/47769675634) (`41.10m` wall, `143.27m` runner) passed 13/14 active jobs and recorded one unrelated failure in `Release evidence runtime controls` (`e2e_refresh_atomicity_tests::test_refresh_after_apply_failure_rolls_back` timed out waiting for `after_apply` barrier at `16.15m`). Sample limitation: `n=1` hosted after-run (below the 10-pair target until additional post-merge runs accumulate).
