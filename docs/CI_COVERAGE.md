@@ -1548,3 +1548,52 @@ All 11 full-trace property tests (`e2e_property_zset_tests`, `e2e_property_dag_t
     - `e2e_dag_topology_tests::test_multi_source_diamond`: `15.11s` → **`5.94s`** (`-60.7%`)
     - `e2e_ec01_property_tests::test_ec01_join_diff_vs_full_converges_under_random_co_deletes`: `22.63s` → **`17.55s`** (`-22.4%`)
   - Sample size caveat: `47767527746` is a single ready-PR after run (`n=1`, below `p90` threshold); matched `n>=6` after-cohort p90 can only be aggregated once this PR merges to `main`. Note also the empirical floor: even with a `5s` shard balance (`31.82m` vs. `31.90m`) and `-60%` to `-94%` on the targeted slow cases, total shard elapsed dropped from `33.61m` to `31.90m` (`-1.71m`), confirming the irreducible per-DB `fsync=on`/container/isolation floor documented above.
+
+---
+
+## Issue #1595 (Workstream B): Provenance-safe S1 build acceleration
+
+### 1. Pre-change hosted baseline cohort & BuildKit serialization root cause
+
+Collected from the GitHub Actions API (`s1-qualification.yml`) across 20 consecutive completed runs (`13` successes, `7` concurrency cancellations [`47635905529`](https://github.com/trickle-labs/pg-trickle/actions/runs/47635905529), [`47634714573`](https://github.com/trickle-labs/pg-trickle/actions/runs/47634714573), [`47631508537`](https://github.com/trickle-labs/pg-trickle/actions/runs/47631508537), [`47630795047`](https://github.com/trickle-labs/pg-trickle/actions/runs/47630795047), [`47573996749`](https://github.com/trickle-labs/pg-trickle/actions/runs/47573996749), [`47568402351`](https://github.com/trickle-labs/pg-trickle/actions/runs/47568402351), [`47564615288`](https://github.com/trickle-labs/pg-trickle/actions/runs/47564615288) wasting `138.74m` runner-minutes):
+
+- **Successful cohort (`n=13`)**:
+  - **Wall time**: median `48.35m`, nearest-rank p90 `50.72m` (summed runner-minutes median `48.22m`, p90 `50.22m`).
+  - **Per-step medians / nearest-rank p90s (`n=13`, build steps strictly separated from workloads)**:
+
+| Step | Median (s) | p90 (s) | Category |
+|---|---:|---:|---|
+| `Build native ARM64 SDK` | 161.0 | 170.0 | Build (toolchain + `cargo-pgrx 0.18.0`) |
+| `Build exact control and candidate images` | 826.0 | 870.0 | Build (control + candidate + MDM + React) |
+| `Check temporary-server isolation...` | 6.0 | 7.0 | Pre-workload check |
+| `Check actual MDM grants and candidate JIT behavior` | 28.0 | 29.0 | Pre-workload check |
+| `Qualify corrected control, unchanged 300 admissions` | 1,075.0 | 1,099.0 | Workload execution (frozen, sequential) |
+| `Qualify candidate, unchanged 300 admissions` | 755.0 | 787.0 | Workload execution (frozen, sequential) |
+
+- **Sample limitations**: Of the 13 successful runs, 10 ran in `47.1m–51.3m` (for example [`47631222494`](https://github.com/trickle-labs/pg-trickle/actions/runs/47631222494) on 4-vCPU `ARM Neoverse-N2`, 15.57 GiB RAM) while 3 (`47561202438`, `47561348754`, `47582240494`) ran in `33.2m–35.1m`; build comparisons must therefore normalize host CPU/platform metadata and never compare workload rates across unequal resource profiles.
+- **Root-cause BuildKit log inspection ([`47631222494`](https://github.com/trickle-labs/pg-trickle/actions/runs/47631222494))**:
+  1. `build-sdk.log` (`162s`): rebuilt `postgres:18.4-bookworm` + `apt-get` (`27.2s`) + `rustup 1.98.0` (`7.6s`) + `cargo install cargo-pgrx 0.18.0` (`122.4s`) from cold state on every ephemeral VM.
+  2. `build-control.log` (`528s`): all three independent stages (`react`, `trickle`, `mdm`) shared `--mount=type=cache,id=s1-arm64-registry,sharing=locked` for their entire `cargo build` / `cargo pgrx package` invocations. BuildKit serialized all three (`react` `86.5s` -> `trickle` `306.0s` while `mdm` waited -> `mdm` `135.5s`; `86.5 + 306.0 + 135.5 = 528.0s`), with each capped at `CARGO_BUILD_JOBS=2` on a 4-vCPU host while `pg_trickle`'s `codegen-units=1` / `lto="fat"` compile used 1 CPU for `213s`.
+  3. `build-candidate.log` (`301s`): reused `react` and `mdm` BuildKit layers (`0s`), spending `31.7s` on dependency delta compilation and `266.9s` compiling/linking `pg_trickle`.
+
+### 2. Implemented build acceleration, provenance contract, and instrumentation
+
+Without altering `Cargo.toml` release flags (`opt-level = 3`, `lto = "fat"`, `codegen-units = 1`), `rustc 1.98.0`, `cargo-pgrx 0.18.0`, `postgres:18.4-bookworm@sha256:efef99...`, `tests/Dockerfile.builder` isolation (never substituting the unpinned general E2E builder), frozen 300-admission workloads, acceptance thresholds, or sequential runtime execution:
+
+1. **Per-stage BuildKit cache IDs & safe 4-CPU parallelism (`benchmarks/s1/Dockerfile`)**:
+   - Separated registry/git cache IDs across `trickle`, `mdm`, and `react` (`s1-${TARGETARCH}-registry-{trickle,mdm,react}`) so `react` and `mdm` run concurrently during `trickle`'s single-core LTO/codegen phase instead of serializing behind `sharing=locked`.
+   - Parameterized `ARG S1_CARGO_BUILD_JOBS=4` (`trickle`) and `ARG S1_AUX_CARGO_BUILD_JOBS=2` (`mdm`, `react`), matching the 4-vCPU / 15.57 GiB ARM64 runner without altering compiler options or output binary identity.
+2. **Content-addressed, provenance-verified SDK cache (`benchmarks/s1/s1_build_cache.py`)**:
+   - `sdk-contract` hashes `benchmarks/s1/Dockerfile.arm64-sdk` (requiring `@sha256:` pinned `postgres:18.4-bookworm`, `rustc 1.98.0`, `cargo-pgrx 0.18.0`, `postgresql-server-dev-18`), `benchmarks/s1/Dockerfile.dockerignore`, and `linux/arm64` / `aarch64` into an exact content-addressed cache key (no fallback `restore-keys`).
+   - `restore-sdk` verifies schema version, exact `sdk_input_digest`, trust context (`is_fork == false` and expected repository), tarball byte size and SHA-256, `docker load` image ID/arch, container `uname -m`, `rustc -V`, `cargo pgrx --version`, `pg_config --version`, and exact `/sdk-manifest.txt` SHA-256. Any missing, stale, tampered, or untrusted cache removes any bad image and fails closed to a fresh `Dockerfile.arm64-sdk` rebuild.
+   - `save-sdk` refuses to write cache artifacts on fork or foreign repositories; `.github/workflows/s1-qualification.yml` additionally gates `actions/cache/save@v6` with `!github.event.pull_request.head.repo.fork`.
+   - Fresh exact `s1-control:qualification` (`cargo clean -p pg_trickle --release`) and `s1-candidate:qualification` builds remain mandatory on every run alongside `control-libraries.sha256` / `candidate-libraries.sha256` identity checks.
+3. **Independent build & resource telemetry (`run-measured-build`, `summarize-run`)**:
+   - Samples `/proc/stat` and `/proc/meminfo` at 1 Hz during `sdk`, `control`, and `candidate` builds, parses BuildKit per-stage and `trickle` dependency vs. crate durations, and writes `_s1/evidence/build-timings.json` (included in `SHA256SUMS`), keeping `workload_execution` strictly separate from `build_phases`.
+
+### 3. Negative controls and validation status
+
+- `benchmarks/s1/test_s1_build_cache.py` verifies real `Dockerfile.arm64-sdk` contract parsing, unpinned `FROM` rejection, stale `sdk_input_digest`, incomplete/missing/symlinked cache files, tampered tarball SHA-256, wrong platform/arch/`rustc`/`cargo-pgrx`/`pg_config`/manifest SHA-256, fail-closed `cold_fallback` with image cleanup, fork/untrusted `save_sdk` refusal, BuildKit log parsing, and `summarize_run` phase separation.
+- `scripts/test_ci_pr_suite.py` verifies `s1-qualification.yml` and `benchmarks/s1/Dockerfile` retain all frozen harness/library/fork-trust checks.
+- **Hosted after-measurement status**: Initial PR creation runs on GitHub Actions (`ubuntu-24.04-arm`) to record cold/warm SDK cache behavior, BuildKit stage parallelism, CPU/memory utilization, and build wall-time delta against the `n=13` baseline cohort above; build acceleration is reported separately from unchanged 300-admission throughput qualification.
+>>>>>>> 116fae4c (ci: parallelize S1 BuildKit stages and add provenance-verified SDK cache (#1595))
