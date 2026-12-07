@@ -30,10 +30,10 @@ can pick up stale content from a previous session.
 
 Before writing the PR body, collect:
 
-1. `git log main..HEAD --oneline` — commits included in the PR
+1. `git log main..HEAD --oneline` — commits included in the PR (note exact head and base SHAs)
 2. `git diff main --stat` — files changed
-3. Relevant plans or issues referenced by the branch name or commit messages
-4. Check for an existing PR: `gh pr list --head <branch>`
+3. Owning GitHub issue(s) and relevant plans (acceptance criteria, preserved defaults/constraints, exclusions)
+4. Check for an existing PR (`gh pr list --head <branch>`) and overlapping open PRs (`gh pr list --state open`) touching the same paths or fixtures
 
 ### Step 2 — Choose a Title
 
@@ -53,12 +53,18 @@ Keep the title under 72 characters.
 
 ### Step 3 — Write the PR Description
 
-Structure the body using this template:
+Follow `.github/pull_request_template.md` (preserve its headings and checklist
+order). Under `## Testing`, record exact commands run, observed
+pass/fail/skipped/unexecuted counts, examined head/base SHAs, and any checks
+not run or still pending in CI — never claim an unrun check passed, and do not
+represent author self-checks as independent review:
 
 ```markdown
 ## Summary
 
 <!-- 2-4 sentences: what changed and why -->
+
+Fixes # <!-- issue number, if applicable -->
 
 ## Changes
 
@@ -67,14 +73,17 @@ Structure the body using this template:
 
 ## Testing
 
-<!-- How the change was verified -->
-- `just test-unit` — passes
-- `just test-integration` — passes
-- `just test-e2e` — passes (include relevant test names if targeted)
+<!-- Exact commands, observed outcomes, examined head/base SHAs, and checks not run -->
+- `just fmt && just lint` — <observed result>
+- `just test-unit` — <observed count/result, or "not run (<reason>)">
+- `just test-dvm` / `just test-integration` / `just test-light-e2e` / `scripts/run_e2e_tests.sh --test <target> --retries 0 --no-fail-fast` — <observed result, or "not run (<reason>)">
 
-## Notes
+## Code review checklist
+<!-- Use the checklist items from .github/pull_request_template.md -->
 
-<!-- Optional: migration steps, rollback plan, known limitations, follow-up issues -->
+## Notes for reviewer
+
+<!-- Preserved invariants/defaults, unexecuted checks or limits, independent review focus, follow-up issues -->
 ```
 
 ### Step 4 — Write Description Using `create_file` Tool
@@ -138,9 +147,11 @@ If the body is garbled, re-run Step 3–5.
 ## Checklist Before Opening the PR
 
 - [ ] `just fmt && just lint` passes with zero warnings
-- [ ] Relevant test tier passes (`just test-unit` / `just test-integration` / `just test-e2e`)
+- [ ] `python3 -m unittest discover -s scripts -p 'test_*.py'` passes when scripts, CI, or agent metadata changed
+- [ ] Relevant test tier passes (`just test-unit` / `just test-dvm` / `just test-integration` / `just test-light-e2e` / targeted `scripts/run_e2e_tests.sh` / `just test-e2e`) and any unrun checks or limits are stated explicitly
+- [ ] `python3 scripts/ci_pr_suite.py --list` passes if a new `tests/e2e_*.rs` target was added
 - [ ] No `unwrap()` / `panic!()` in non-test code paths
 - [ ] All `unsafe` blocks have `// SAFETY:` comments
 - [ ] PR title follows conventional commit format
-- [ ] PR body written via `create_file` tool (not heredoc / echo)
+- [ ] PR body follows `.github/pull_request_template.md` and was written via `create_file` tool (not heredoc / echo)
 - [ ] Live PR body verified with `gh pr view`
