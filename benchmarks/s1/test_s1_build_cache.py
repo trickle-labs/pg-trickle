@@ -335,6 +335,52 @@ class S1BuildCacheTests(unittest.TestCase):
             self.assertEqual(summary["workload_execution"]["candidate-300"]["due_p95_seconds"], 62.5)
             self.assertEqual(summary["build_options"]["s1_cargo_build_jobs"], 4)
 
+    def test_run_measured_build_failure_and_cold_save_summary(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ev = root / "evidence"
+            qual = root / "qualification"
+            ev.mkdir()
+            (qual / "control-300").mkdir(parents=True)
+            sdk_metrics = ev / "build-sdk-metrics.json"
+            s1_build_cache.run_measured_build(
+                phase="sdk",
+                cmd=["python3", "-c", "print('#1 [sdk 1/1] RUN ok\\n#1 DONE 2.5s')"],
+                log_path=ev / "build-sdk.log",
+                metrics_path=sdk_metrics,
+            )
+            fail_metrics = ev / "build-control-metrics.json"
+            with self.assertRaisesRegex(RuntimeError, "failed with exit code 2"):
+                s1_build_cache.run_measured_build(
+                    phase="control",
+                    cmd=["python3", "-c", "import sys; sys.exit(2)"],
+                    log_path=ev / "build-control.log",
+                    metrics_path=fail_metrics,
+                )
+            recorded = json.loads(fail_metrics.read_text(encoding="utf-8"))
+            self.assertEqual(recorded["exit_code"], 2)
+            self.assertGreaterEqual(recorded["wall_seconds"], 0.0)
+
+            (ev / "sdk-cache-status.json").write_text(
+                json.dumps({"status": "cold_miss", "cache_hit": False, "cache_save": {"saved": True, "save_seconds": 9.5}}),
+                encoding="utf-8",
+            )
+            (qual / "control-300/summary.json").write_text(
+                json.dumps({"cases_per_minute": 24.5, "due_p95_seconds": 89.3, "peak_memory_bytes": 1804480512, "admissions": 300, "s1_result": "BASELINE_COMPLETE"}),
+                encoding="utf-8",
+            )
+            summary = s1_build_cache.summarize_run(
+                evidence_dir=ev,
+                qualification_dir=qual,
+                output_path=ev / "build-timings.json",
+            )
+            self.assertAlmostEqual(
+                summary["total_build_seconds"],
+                round(summary["build_phases"]["sdk"]["wall_seconds"] + recorded["wall_seconds"] + 9.5, 3),
+                places=3,
+            )
+            self.assertEqual(summary["workload_execution"]["control-300"]["s1_result"], "BASELINE_COMPLETE")
+
 
 if __name__ == "__main__":
     unittest.main()
