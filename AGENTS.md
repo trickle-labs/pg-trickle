@@ -144,9 +144,10 @@ Use the relevant recipe from the [justfile](justfile):
   in [tests/Dockerfile.e2e](tests/Dockerfile.e2e).
 - Check [scripts/run_light_e2e_tests.sh](scripts/run_light_e2e_tests.sh) for light
   E2E eligibility. It packages the extension with `cargo pgrx package`.
-- The targeted full E2E runner does not rebuild its image. Build with
-  `just build-e2e-image` before running it unless the existing image is
-  verified to match the candidate. Record the image/package identity and use
+- Rebuild stale E2E images with `just build-e2e-image` before using any
+  runner that skips the build, including the targeted full E2E runner.
+  Verify the image matches the candidate before reuse; record the
+  image/package identity and use
   [candidate provenance checks](scripts/candidate_provenance.py) where
   applicable. `just test-dbt-fast` skips the dbt image rebuild.
 - `just test-all` excludes ignored TPC-H tests. Use `TPCH_CYCLES` to control the
