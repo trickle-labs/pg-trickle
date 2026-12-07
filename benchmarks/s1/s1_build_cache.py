@@ -738,7 +738,8 @@ def summarize_run(
         if summary is not None:
             workloads[label] = {
                 "cases_per_minute": summary.get("cases_per_minute"),
-                "elapsed_seconds": summary.get("elapsed_seconds"),
+                "due_p95_seconds": summary.get("due_p95_seconds"),
+                "peak_memory_bytes": summary.get("peak_memory_bytes"),
                 "admissions": summary.get("admissions"),
                 "s1_result": summary.get("s1_result"),
             }
