@@ -783,7 +783,7 @@ class VerdictTests(unittest.TestCase):
 
 
 class PgvectorVerdictTests(unittest.TestCase):
-    def needs(self, *, shared=False, direct=False, installed="skipped", select="success"):
+    def needs(self, *, shared=False, direct=False, package="skipped", installed="skipped", select="success"):
         return {
             "select": {
                 "result": select,
@@ -792,6 +792,7 @@ class PgvectorVerdictTests(unittest.TestCase):
                     "pgvector_direct": str(direct).lower(),
                 },
             },
+            "package-extension": {"result": package, "outputs": {}},
             "installed-extension": {"result": installed, "outputs": {}},
         }
 
@@ -812,14 +813,20 @@ class PgvectorVerdictTests(unittest.TestCase):
             ("schedule", False, False),
             ("workflow_dispatch", False, False),
         ):
-            for status in ("skipped", "failure", "cancelled", "missing"):
-                with self.subTest(event_name=event_name, shared=shared, direct=direct, status=status):
-                    needs = self.needs(shared=shared, direct=direct, installed=status)
-                    if status == "missing":
-                        del needs["installed-extension"]
-                    errors = check_ci_results.check_pgvector(needs, draft=False, event_name=event_name)
-                    self.assertIn(f"installed-extension: {status}", errors)
-            ok = self.needs(shared=shared, direct=direct, installed="success")
+            for job_name in ("package-extension", "installed-extension"):
+                for status in ("skipped", "failure", "cancelled", "missing"):
+                    with self.subTest(event_name=event_name, shared=shared, direct=direct, job_name=job_name, status=status):
+                        kwargs = {"shared": shared, "direct": direct, "package": "success", "installed": "success"}
+                        if job_name == "package-extension":
+                            kwargs["package"] = status
+                        else:
+                            kwargs["installed"] = status
+                        needs = self.needs(**kwargs)
+                        if status == "missing":
+                            del needs[job_name]
+                        errors = check_ci_results.check_pgvector(needs, draft=False, event_name=event_name)
+                        self.assertIn(f"{job_name}: {status}", errors)
+            ok = self.needs(shared=shared, direct=direct, package="success", installed="success")
             self.assertEqual(check_ci_results.check_pgvector(ok, draft=False, event_name=event_name), [])
 
     def test_missing_or_invalid_selection_fails_closed(self):
@@ -1140,7 +1147,13 @@ class PathSelectionTests(unittest.TestCase):
         ci_wf = self.evaluate([".github/workflows/ci.yml"])
         for key in ("runtime", "shipping_upgrade", "published_upgrade", "windows_compile", "failure_recovery", "unsafe_boundary", "intersect_mutants"):
             self.assertTrue(ci_wf[key], f"ci.yml missed {key}: {ci_wf}")
-        for path in (".github/workflows/pgvector-conformance.yml", "scripts/ci_test_reports.py"):
+        for path in (
+            ".github/workflows/pgvector-conformance.yml",
+            "scripts/ci_test_reports.py",
+            "scripts/candidate_provenance.py",
+            "scripts/run_light_e2e_tests.sh",
+            "tests/Dockerfile.e2e-from-package",
+        ):
             with self.subTest(path=path):
                 result = self.evaluate([path])
                 self.assertTrue(result["pgvector"], f"{path} missed pgvector: {result}")
@@ -1213,6 +1226,20 @@ class PathSelectionTests(unittest.TestCase):
         self.assertIn("!github.event.pull_request.draft", pgv)
         self.assertIn("filters: .github/ci-paths.yml", pgv)
         self.assertIn("python3 scripts/check_ci_results.py --workflow pgvector", pgv)
+        self.assertIn("package-extension:", pgv)
+        pkg_job = pgv.split("  package-extension:\n", 1)[1].split("  installed-extension:\n", 1)[0]
+        self.assertIn("needs: select", pkg_job)
+        self.assertNotIn("setup-pgrx", pkg_job)
+        self.assertIn("bash ./scripts/run_light_e2e_tests.sh --package-in-builder --package-only", pkg_job)
+        self.assertIn("--expected-run-id \"$GITHUB_RUN_ID\"", pkg_job)
+        self.assertIn("--expected-run-attempt \"$GITHUB_RUN_ATTEMPT\"", pkg_job)
+        inst_job = pgv.split("  installed-extension:\n", 1)[1].split("  pgvector-verdict:\n", 1)[0]
+        self.assertIn("needs: [select, package-extension]", inst_job)
+        self.assertIn("--from-package target/release/pg_trickle-pg18", inst_job)
+        self.assertIn("verify-pgvector-image", inst_job)
+        verdict_job = pgv.split("  pgvector-verdict:\n", 1)[1]
+        self.assertIn("- package-extension", verdict_job)
+        self.assertIn("- installed-extension", verdict_job)
         self.assertIn("ci_test_reports.py aggregate", pgv)
         self.assertIn("--nextest-junit target/nextest/ci/junit.xml", pgv)
         for step_id in ("run-bounded", "run-drift"):

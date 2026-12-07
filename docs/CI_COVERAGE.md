@@ -1607,3 +1607,49 @@ Without altering `Cargo.toml` release flags (`opt-level = 3`, `lto = "fat"`, `co
     - `Build exact control and candidate images`: **`438.0s` (`7.30m`)** total (`control` `238.29s` [`react` `96.3s` + `mdm` `125.3s` concurrent inside `trickle` `236.1s` (`84.30s` deps/fetch + `149.67s` crate compile/link); `cpu_avg=58.5%`, `mem_peak=4,548.7 MiB`], `candidate` `199.15s` [`trickle` `197.6s` (`9.11s` deps/fetch + `186.32s` crate compile/link), `10` cached steps; `cpu_avg=30.5%`, `mem_peak=5,553.9 MiB`]). Combined `total_build_seconds` (`460.39s` / `7.67m` vs. `161.0s + 826.0s = 987.0s` baseline median) drops **`-53.4%`** overall and **`-29.4%` to `-32.0%`** against baseline `Neoverse-V3` SDK+image builds (`~138s` + `514s–539s`).
     - **Workload execution (reported separately)**: `control-300` `31.73/min` (`794s`, `due_p95=74.22s`, `peak_memory_bytes=1928216576`), `candidate-300` `56.72/min` (`574s`, `due_p95=104.88s`, `peak_memory_bytes=2007724032`, `PASS_OWNER_APPROVED_FLOOR`).
   - **After-sample limitations**: Hosted after-evidence currently reflects `n=1` cold-SDK (`47771037589`) + `n=1` warm-SDK (`47775633869`) `S1` runs, both assigned to `ARM Neoverse-V3` runners (no `Neoverse-N2` after-sample observed); single-runner sequential execution (`qualify` + policy check) keeps runner-minutes ≈ job wall time, and `~29s–36s` host/workload variance across `n=1` runs partially offsets the `~93s` SDK cache win in total wall time (`31.67m` vs. `31.98m`).
+
+---
+
+## Issue #1595 (Workstream A): Verified pgvector build-once/test-many
+
+### 1. Pre-change hosted baseline cohort (20 recent `pgvector compatibility` runs)
+
+Collected from the GitHub Actions API (`pgvector-conformance.yml`) across 20 consecutive completed runs (`15` full-matrix successes, `1` fast non-pgvector skip [`47767527652`](https://github.com/trickle-labs/pg-trickle/actions/runs/47767527652) at `0.55m` wall / `0.25m` runner, `3` full-matrix cancellations [`47635905515`](https://github.com/trickle-labs/pg-trickle/actions/runs/47635905515), [`47634714618`](https://github.com/trickle-labs/pg-trickle/actions/runs/47634714618), [`47630795072`](https://github.com/trickle-labs/pg-trickle/actions/runs/47630795072) wasting `35.73m` runner-minutes, and `1` fast-skip cancellation [`47767521966`](https://github.com/trickle-labs/pg-trickle/actions/runs/47767521966)):
+
+- **Full-matrix successful cohort (`n=15`, `0.8.1` + `0.8.7`)**:
+  - **Wall time**: median `13.63m`, nearest-rank p90 `16.88m` (sample spans `47578395217` through `47713155625`).
+  - **Summed runner-minutes**: median `23.20m`, nearest-rank p90 `26.28m`.
+  - **Per-step medians / nearest-rank p90s (`n=15`)**:
+
+| Job / Step | Median (s) | p90 (s) | Notes |
+|---|---:|---:|---|
+| `0.8.1` `setup-pgrx` | 36.0 | 52.0 | Host Rust + cargo-pgrx + PostgreSQL 18 headers |
+| `0.8.1` `Pull builder image` | 26.0 | 31.0 | Pulls `ghcr.io/trickle-labs/pg-trickle/builder:pg18` |
+| `0.8.1` `Build packaged extension and pgvector image` | 307.0 | 327.0 | Compiles `pg_trickle` from scratch inside `Dockerfile.e2e` + `build_e2e_pgvector_image.sh` (~4s) |
+| `0.8.1` `Run bounded installed-extension conformance` | 255.0 | 271.0 | Compiles `e2e_pgvector*` test binaries (~119s) + 44 bounded tests |
+| `0.8.1` `Run long centroid CDC window qualification` | 118.0 | 123.0 | Ignored 384-D diverse centroid drift witness |
+| `0.8.7` `setup-pgrx` | 35.0 | 50.0 | Host Rust + cargo-pgrx + PostgreSQL 18 headers |
+| `0.8.7` `Pull builder image` | 26.0 | 32.0 | Pulls `ghcr.io/trickle-labs/pg-trickle/builder:pg18` |
+| `0.8.7` `Build packaged extension and pgvector image` | 277.0 | 320.0 | Duplicate compilation of identical `pg_trickle` extension |
+| `0.8.7` `Run bounded installed-extension conformance` | 225.0 | 259.0 | Compiles `e2e_pgvector*` test binaries + 44 bounded tests |
+| `0.8.7` `Run long centroid CDC window qualification` | 96.0 | 124.0 | Ignored 384-D diverse centroid drift witness |
+
+- **Sample limitations**: The 15 full-matrix runs come from multiple PR heads and one scheduled `main` run (`47651941512`) under shared `ubuntu-latest` runner queues (`wait` ranged from `0.15m` to `8.72m`). Look-up of [`47631222219`](https://github.com/trickle-labs/pg-trickle/actions/runs/47631222219) confirmed `build_e2e_image.sh` compiled `pg_trickle` in ~243s (`0.8.1`) and ~257s (`0.8.7`), while `build_e2e_pgvector_image.sh` took ~4s per matrix job.
+
+### 2. Compatibility audit and verified build-once/test-many architecture
+
+Source inspection of `Cargo.toml`, `build.rs`, and `src/` confirmed zero compile-time dependency on `pgvector` C headers: `pg_trickle` resolves `pgvector` types, casts, and operators dynamically via PostgreSQL SPI/catalog lookups at runtime. Both matrix jobs previously compiled identical `pg18` release packages inside `pg_trickle_builder:pg18` (`postgres:18.6`, Debian Bookworm, `glibc <= 2.36`) before installing onto `postgres:18.7-bookworm` (`tests/Dockerfile.e2e` `runtime-base`) and overlaying `pgvector/pgvector:0.8.1-pg18` or `0.8.7-pg18` (`tests/Dockerfile.e2e-pgvector`).
+
+The updated [pgvector-conformance.yml](.github/workflows/pgvector-conformance.yml) introduces a dedicated `package-extension` job:
+
+1. **Single verified compilation (`package-extension`)**: Runs `scripts/run_light_e2e_tests.sh --package-in-builder --package-only` inside `pg_trickle_builder:pg18` (without host `setup-pgrx`), clears any stale `CARGO_TARGET_DIR/release/pg_trickle-pg18`, verifies `git rev-parse HEAD == $GITHUB_SHA`, binds `candidate-provenance.json` to `(candidate_commit, run_id, run_attempt, linux/amd64, pg18, release, instrumentation=none, max_glibc <= 2.36, payload_digest)`, and uploads `pgvector-extension-package`.
+2. **Verified consumer assembly (`installed-extension` for `0.8.1` & `0.8.7`)**: Downloads `pgvector-extension-package` into a cleared `target/release/pg_trickle-pg18`, assembles `pg_trickle_e2e:latest` via `tests/build_e2e_image.sh --from-package --expected-commit "$GITHUB_SHA" --expected-run-id "$GITHUB_RUN_ID" --expected-run-attempt "$GITHUB_RUN_ATTEMPT"` (reusing `BUILDX_CACHE_SCOPE=pgtrickle-e2e` for `runtime-base`), layers the exact pinned `pgvector` image via `tests/build_e2e_pgvector_image.sh`, and runs `scripts/candidate_provenance.py verify-pgvector-image` to attest every installed `pg_trickle` file digest/size, `pg_config` major `18`, `vector.control` `default_version`, and `vector.so` inside the final container image before executing all 44 bounded cases and the ignored 384-D centroid drift test.
+3. **Fail-closed selector and verdict**: `.github/ci-paths.yml` (`pgvector_direct`) now includes `scripts/candidate_provenance.py`, `scripts/run_light_e2e_tests.sh`, `scripts/ci_prepare_disk.sh`, and `tests/Dockerfile.e2e-from-package`; `scripts/check_ci_results.py` (`check_pgvector`) requires both `package-extension` and `installed-extension` to succeed whenever selected.
+
+### 3. Negative controls and validation status
+
+- `scripts/test_candidate_provenance.py` verifies `run_id`/`run_attempt` binding, `verify_pgvector_image_output()` rejection of mismatched `pgvector` version, wrong PG major, invalid/symlinked `vector.so`, tampered `pg_trickle.so` SHA-256, and `tests/build_e2e_image.sh --from-package` rejection of missing provenance and stale `run_id` artifacts.
+- `scripts/test_ci_pr_suite.py` (`PgvectorVerdictTests`, `PathSelectionTests`) verifies fail-closed rejection when `package-extension` or `installed-extension` is failed, cancelled, skipped, or missing, while preserving draft/non-pgvector skips.
+- **Hosted after-measurement status**: Initial PR creation runs on GitHub Actions to measure real hosted wall time, queue/orchestration delay, artifact transfer size, and net runner-minute delta against the `n=15` baseline cohort above; until hosted runs complete, no hosted after-timing improvement is claimed.
+>>>>>>> 6e693963 (ci: build pgvector candidate package once with verified provenance (#1595))
+>>>>>>> 90cfbb74 (ci: build pgvector candidate package once with verified provenance (#1595))

@@ -36,6 +36,8 @@ DOCKER_PLATFORM="${DOCKER_PLATFORM:-${DOCKER_DEFAULT_PLATFORM:-linux/$(uname -m 
 
 FROM_PACKAGE_DIR=""
 EXPECTED_COMMIT="${PGT_RELEASE_CANDIDATE_COMMIT:-}"
+EXPECTED_RUN_ID="${PGT_EXPECTED_RUN_ID:-}"
+EXPECTED_RUN_ATTEMPT="${PGT_EXPECTED_RUN_ATTEMPT:-}"
 EXTRA_ARGS=()
 
 while (($# > 0)); do
@@ -53,6 +55,22 @@ while (($# > 0)); do
             EXPECTED_COMMIT="${1:-}"
             if [[ -z "${EXPECTED_COMMIT}" ]]; then
                 echo "ERROR: --expected-commit requires a 40-char commit SHA" >&2
+                exit 1
+            fi
+            ;;
+        --expected-run-id)
+            shift
+            EXPECTED_RUN_ID="${1:-}"
+            if [[ -z "${EXPECTED_RUN_ID}" ]]; then
+                echo "ERROR: --expected-run-id requires a run ID" >&2
+                exit 1
+            fi
+            ;;
+        --expected-run-attempt)
+            shift
+            EXPECTED_RUN_ATTEMPT="${1:-}"
+            if [[ -z "${EXPECTED_RUN_ATTEMPT}" ]]; then
+                echo "ERROR: --expected-run-attempt requires a run attempt" >&2
                 exit 1
             fi
             ;;
@@ -95,6 +113,12 @@ if [[ -n "${FROM_PACKAGE_DIR}" ]]; then
     )
     if [[ -n "${EXPECTED_COMMIT}" ]]; then
         verify_cmd+=(--expected-commit "${EXPECTED_COMMIT}")
+    fi
+    if [[ -n "${EXPECTED_RUN_ID}" ]]; then
+        verify_cmd+=(--expected-run-id "${EXPECTED_RUN_ID}")
+    fi
+    if [[ -n "${EXPECTED_RUN_ATTEMPT}" ]]; then
+        verify_cmd+=(--expected-run-attempt "${EXPECTED_RUN_ATTEMPT}")
     fi
     "${verify_cmd[@]}"
 
