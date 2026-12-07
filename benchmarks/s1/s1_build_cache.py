@@ -23,7 +23,7 @@ DEFAULT_TRUSTED_REPOSITORY = "trickle-labs/pg-trickle"
 _FROM_PINNED_RE = re.compile(r"^FROM\s+([^\s@]+@(sha256:[0-9a-f]{64}))\s*$", re.M)
 _RUST_VERSION_RE = re.compile(r"--default-toolchain\s+([0-9]+\.[0-9]+\.[0-9]+)\b")
 _PGRX_VERSION_RE = re.compile(r"cargo-pgrx\s+--version\s+([0-9]+\.[0-9]+\.[0-9]+)\b")
-_PG_VERSION_RE = re.compile(r"PostgreSQL\s+([0-9]+\.[0-9]+)\b")
+_PG_VERSION_RE = re.compile(r"PostgreSQL\s+([0-9]+)\.([0-9]+)\b")
 _APT_INSTALL_RE = re.compile(r"apt-get install -y --no-install-recommends\s+(.*?)\s*&&", re.S)
 _STAGE_STEP_RE = re.compile(r"^#(\d+)\s+\[([^\s\]]+)\s+(\d+/\d+)\]\s+(.*)$")
 _DONE_RE = re.compile(r"^#(\d+)\s+DONE\s+([0-9.]+)s\s*$")
@@ -99,10 +99,11 @@ def compute_sdk_contract(
         raise ValueError("Dockerfile.arm64-sdk must pin FROM base image with @sha256 digest")
     base_image_ref = from_match.group(1)
     base_image_digest = from_match.group(2)
-    pg_base_match = re.search(r"postgres:([0-9]+\.[0-9]+)-", base_image_ref)
+    pg_base_match = re.search(r"postgres:(([0-9]+)\.[0-9]+)-", base_image_ref)
     if not pg_base_match:
         raise ValueError(f"could not parse PostgreSQL version from pinned base image {base_image_ref!r}")
     pg_version = pg_base_match.group(1)
+    pg_major = pg_base_match.group(2)
 
     rust_match = _RUST_VERSION_RE.search(text)
     if not rust_match:
@@ -131,6 +132,7 @@ def compute_sdk_contract(
         "expected_platform": expected_platform,
         "expected_arch": expected_arch,
         "pg_version": pg_version,
+        "pg_major": pg_major,
         "rust_version": rust_version,
         "pgrx_version": pgrx_version,
         "apt_packages": sorted(apt_tokens),
@@ -166,6 +168,7 @@ def verify_sdk_cache_files(
         "expected_platform",
         "expected_arch",
         "pg_version",
+        "pg_major",
         "rust_version",
         "pgrx_version",
         "apt_packages",
@@ -288,8 +291,14 @@ def verify_sdk_runtime_output(
 
     pg_out = sections[_SDK_PG_MARKER].strip()
     pg_match = _PG_VERSION_RE.search(pg_out)
-    if not pg_match or pg_match.group(1) != contract["pg_version"]:
-        raise ValueError(f"SDK pg_config mismatch: expected {contract['pg_version']!r}, got {pg_out!r}")
+    expected_pg_major = contract.get("pg_major") or str(contract["pg_version"]).split(".", 1)[0]
+    if not pg_match or pg_match.group(1) != expected_pg_major:
+        raise ValueError(f"SDK pg_config major mismatch: expected PostgreSQL {expected_pg_major}.x, got {pg_out!r}")
+    if expected_provenance is not None and expected_provenance.get("pg_config_version"):
+        if pg_out != expected_provenance["pg_config_version"]:
+            raise ValueError(
+                f"SDK pg_config version mismatch: expected {expected_provenance['pg_config_version']!r}, got {pg_out!r}"
+            )
 
     return {
         "image_id": image_id,
@@ -297,7 +306,9 @@ def verify_sdk_runtime_output(
         "arch": uname_arch,
         "rust_version": contract["rust_version"],
         "pgrx_version": contract["pgrx_version"],
-        "pg_version": contract["pg_version"],
+        "pg_version": f"{pg_match.group(1)}.{pg_match.group(2)}",
+        "pg_major": pg_match.group(1),
+        "pg_config_version": pg_out,
         "sdk_manifest_sha256": manifest_sha,
     }
 
@@ -492,6 +503,7 @@ def save_sdk(
         "created_at": datetime.now(timezone.utc).isoformat(),
         "image_tag": image_tag,
         "image_id": verified["image_id"],
+        "pg_config_version": verified["pg_config_version"],
         "sdk_manifest_sha256": manifest_sha,
         "tarball_bytes": tarball_bytes,
         "tarball_sha256": tarball_sha256,
