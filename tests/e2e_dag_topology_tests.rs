@@ -150,8 +150,9 @@ async fn test_fanout_4_leaves() {
 /// Tests wide fan-out at L1 that converges at L2 via a 3-way join.
 #[tokio::test]
 async fn test_fanout_then_converge() {
-    let db = E2eDb::new().await.with_extension().await;
+    let mut db = E2eDb::new().await.with_extension().await;
     disable_scheduler(&db).await;
+    db.alter_db_set_and_reconnect("jit", "off").await;
 
     db.execute(
         "CREATE TABLE foc_src (
@@ -368,8 +369,9 @@ async fn test_deep_linear_5_layers() {
 /// ```
 #[tokio::test]
 async fn test_multi_source_diamond() {
-    let db = E2eDb::new().await.with_extension().await;
+    let mut db = E2eDb::new().await.with_extension().await;
     disable_scheduler(&db).await;
+    db.alter_db_set_and_reconnect("jit", "off").await;
 
     db.execute(
         "CREATE TABLE msd_left (
@@ -559,7 +561,8 @@ async fn test_prop_fanout_leaf_independence() {
 }
 
 async fn run_fanout_trace(seed: u64, config: &TraceConfig) {
-    let db = E2eDb::new().await.with_extension().await;
+    let mut db = E2eDb::new().await.with_extension().await;
+    db.alter_db_set_and_reconnect("jit", "off").await;
     let mut rng = SeededRng::new(seed);
     let mut ids = TrackedIds::new();
 
@@ -680,8 +683,9 @@ async fn test_prop_deep_chain_small_trace() {
 }
 
 async fn run_deep_chain_trace(seed: u64, config: &TraceConfig) {
-    let db = E2eDb::new().await.with_extension().await;
+    let mut db = E2eDb::new().await.with_extension().await;
     disable_scheduler(&db).await;
+    db.alter_db_set_and_reconnect("jit", "off").await;
     let mut rng = SeededRng::new(seed);
     let mut ids = TrackedIds::new();
 

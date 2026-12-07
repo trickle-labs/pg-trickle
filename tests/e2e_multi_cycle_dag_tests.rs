@@ -375,7 +375,8 @@ async fn test_mc_dag_group_elimination_revival() {
 /// Exercises the change buffer with a high volume of CDC entries.
 #[tokio::test]
 async fn test_mc_dag_bulk_mutation_stress() {
-    let db = E2eDb::new().await.with_extension().await;
+    let mut db = E2eDb::new().await.with_extension().await;
+    db.alter_db_set_and_reconnect("jit", "off").await;
     setup_3_layer_pipeline(&db).await;
     assert_pipeline_correct(&db).await;
 
@@ -427,7 +428,8 @@ async fn test_mc_dag_bulk_mutation_stress() {
 /// base → L1a + L1b → L2 (JOIN).
 #[tokio::test]
 async fn test_mc_dag_diamond_multi_cycle() {
-    let db = E2eDb::new().await.with_extension().await;
+    let mut db = E2eDb::new().await.with_extension().await;
+    db.alter_db_set_and_reconnect("jit", "off").await;
     setup_diamond_pipeline(&db).await;
     db.assert_st_matches_query("dm_l2", DM_L2_QUERY).await;
 

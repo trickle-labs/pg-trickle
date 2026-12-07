@@ -40,8 +40,9 @@ async fn test_prop_zset_id_cancellation() {
 }
 
 async fn run_id_cancellation(seed: u64, config: TraceConfig) {
-    let db = E2eDb::new().await.with_extension().await;
+    let mut db = E2eDb::new().await.with_extension().await;
     e2e::disable_scheduler(&db).await;
+    db.alter_db_set_and_reconnect("jit", "off").await;
     let mut rng = SeededRng::new(seed);
     let mut ids = TrackedIds::new();
 
@@ -56,12 +57,17 @@ async fn run_id_cancellation(seed: u64, config: TraceConfig) {
     .await;
 
     let groups = ["x", "y", "z"];
+    let mut init_values = Vec::with_capacity(config.initial_rows);
     for _ in 0..config.initial_rows {
         let id = ids.alloc();
         let grp = *rng.choose(&groups);
         let val = rng.i32_range(1, 100);
+        init_values.push(format!("({id}, '{grp}', {val})"));
+    }
+    if !init_values.is_empty() {
         db.execute(&format!(
-            "INSERT INTO zset_cancel_src (id, grp, val) VALUES ({id}, '{grp}', {val})"
+            "INSERT INTO zset_cancel_src (id, grp, val) VALUES {}",
+            init_values.join(", ")
         ))
         .await;
     }
@@ -143,8 +149,9 @@ async fn test_prop_zset_multi_update_coalesce() {
 }
 
 async fn run_multi_update_coalesce(seed: u64, config: TraceConfig) {
-    let db = E2eDb::new().await.with_extension().await;
+    let mut db = E2eDb::new().await.with_extension().await;
     e2e::disable_scheduler(&db).await;
+    db.alter_db_set_and_reconnect("jit", "off").await;
     let mut rng = SeededRng::new(seed);
     let mut ids = TrackedIds::new();
 
@@ -157,12 +164,17 @@ async fn run_multi_update_coalesce(seed: u64, config: TraceConfig) {
     )
     .await;
 
+    let mut init_values = Vec::with_capacity(config.initial_rows);
     for _ in 0..config.initial_rows {
         let id = ids.alloc();
         let name = rng.gen_alpha(5);
         let val = rng.i32_range(1, 100);
+        init_values.push(format!("({id}, '{name}', {val})"));
+    }
+    if !init_values.is_empty() {
         db.execute(&format!(
-            "INSERT INTO zset_coalesce_src (id, name, val) VALUES ({id}, '{name}', {val})"
+            "INSERT INTO zset_coalesce_src (id, name, val) VALUES {}",
+            init_values.join(", ")
         ))
         .await;
     }
@@ -245,8 +257,9 @@ async fn test_prop_zset_fanin_three_source_join() {
 }
 
 async fn run_fanin_three_source(seed: u64, config: TraceConfig) {
-    let db = E2eDb::new().await.with_extension().await;
+    let mut db = E2eDb::new().await.with_extension().await;
     e2e::disable_scheduler(&db).await;
+    db.alter_db_set_and_reconnect("jit", "off").await;
     let mut rng = SeededRng::new(seed);
 
     let groups = ["north", "south", "east", "west"];
@@ -268,23 +281,23 @@ async fn run_fanin_three_source(seed: u64, config: TraceConfig) {
 
     // Seed initial data — ensure all groups exist in all tables.
     for (i, tbl) in tables.iter().enumerate() {
+        let mut init_values = Vec::with_capacity(groups.len() + config.initial_rows);
         for grp in &groups {
             let id = id_sets[i].alloc();
             let val = rng.i32_range(1, 50);
-            db.execute(&format!(
-                "INSERT INTO {tbl} (id, grp, val) VALUES ({id}, '{grp}', {val})"
-            ))
-            .await;
+            init_values.push(format!("({id}, '{grp}', {val})"));
         }
         for _ in 0..config.initial_rows {
             let id = id_sets[i].alloc();
             let grp = *rng.choose(&groups);
             let val = rng.i32_range(1, 50);
-            db.execute(&format!(
-                "INSERT INTO {tbl} (id, grp, val) VALUES ({id}, '{grp}', {val})"
-            ))
-            .await;
+            init_values.push(format!("({id}, '{grp}', {val})"));
         }
+        db.execute(&format!(
+            "INSERT INTO {tbl} (id, grp, val) VALUES {}",
+            init_values.join(", ")
+        ))
+        .await;
     }
 
     // Create per-source aggregate STs.
@@ -389,8 +402,9 @@ async fn test_prop_zset_weight_storm() {
 }
 
 async fn run_weight_storm(seed: u64, config: TraceConfig) {
-    let db = E2eDb::new().await.with_extension().await;
+    let mut db = E2eDb::new().await.with_extension().await;
     e2e::disable_scheduler(&db).await;
+    db.alter_db_set_and_reconnect("jit", "off").await;
     let mut rng = SeededRng::new(seed);
     let mut ids = TrackedIds::new();
 
@@ -404,12 +418,17 @@ async fn run_weight_storm(seed: u64, config: TraceConfig) {
     .await;
 
     let categories = ["a", "b", "c", "d", "e"];
+    let mut init_values = Vec::with_capacity(config.initial_rows);
     for _ in 0..config.initial_rows {
         let id = ids.alloc();
         let cat = *rng.choose(&categories);
         let val = rng.i32_range(1, 100);
+        init_values.push(format!("({id}, '{cat}', {val})"));
+    }
+    if !init_values.is_empty() {
         db.execute(&format!(
-            "INSERT INTO zset_storm_src (id, cat, val) VALUES ({id}, '{cat}', {val})"
+            "INSERT INTO zset_storm_src (id, cat, val) VALUES {}",
+            init_values.join(", ")
         ))
         .await;
     }

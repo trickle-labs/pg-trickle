@@ -78,9 +78,10 @@ async fn test_prop_noop_cycles_do_not_drift() {
 }
 
 async fn run_linear_mixed_trace(seed: u64, config: TraceConfig) {
-    let db = E2eDb::new().await.with_extension().await;
+    let mut db = E2eDb::new().await.with_extension().await;
     // Disable background scheduler to prevent races with manual refreshes.
     e2e::disable_scheduler(&db).await;
+    db.alter_db_set_and_reconnect("jit", "off").await;
     let mut rng = SeededRng::new(seed);
     let mut ids = TrackedIds::new();
 
@@ -95,9 +96,10 @@ async fn run_linear_mixed_trace(seed: u64, config: TraceConfig) {
 }
 
 async fn run_diamond_mixed_trace(seed: u64, config: TraceConfig) {
-    let db = E2eDb::new().await.with_extension().await;
+    let mut db = E2eDb::new().await.with_extension().await;
     // Disable background scheduler to prevent races with manual refreshes.
     e2e::disable_scheduler(&db).await;
+    db.alter_db_set_and_reconnect("jit", "off").await;
     let mut rng = SeededRng::new(seed);
     let mut ids = TrackedIds::new();
 
@@ -112,9 +114,10 @@ async fn run_diamond_mixed_trace(seed: u64, config: TraceConfig) {
 }
 
 async fn run_linear_noop_trace(seed: u64, config: TraceConfig) {
-    let db = E2eDb::new().await.with_extension().await;
+    let mut db = E2eDb::new().await.with_extension().await;
     // Disable background scheduler to prevent races with manual refreshes.
     e2e::disable_scheduler(&db).await;
+    db.alter_db_set_and_reconnect("jit", "off").await;
     let mut rng = SeededRng::new(seed);
     let mut ids = TrackedIds::new();
 
@@ -146,12 +149,17 @@ async fn setup_linear_pipeline(
     )
     .await;
 
+    let mut init_values = Vec::with_capacity(initial_rows);
     for _ in 0..initial_rows {
         let id = ids.alloc();
         let grp = *rng.choose(&LINEAR_GROUPS);
         let val = rng.i32_range(1, 40);
+        init_values.push(format!("({id}, '{grp}', {val})"));
+    }
+    if !init_values.is_empty() {
         db.execute(&format!(
-            "INSERT INTO prop_lin_src (id, grp, val) VALUES ({id}, '{grp}', {val})"
+            "INSERT INTO prop_lin_src (id, grp, val) VALUES {}",
+            init_values.join(", ")
         ))
         .await;
     }
@@ -194,12 +202,17 @@ async fn setup_diamond_pipeline(
     )
     .await;
 
+    let mut init_values = Vec::with_capacity(initial_rows);
     for _ in 0..initial_rows {
         let id = ids.alloc();
         let grp = *rng.choose(&DIAMOND_GROUPS);
         let val = rng.i32_range(1, 50);
+        init_values.push(format!("({id}, '{grp}', {val})"));
+    }
+    if !init_values.is_empty() {
         db.execute(&format!(
-            "INSERT INTO prop_dia_src (id, grp, val) VALUES ({id}, '{grp}', {val})"
+            "INSERT INTO prop_dia_src (id, grp, val) VALUES {}",
+            init_values.join(", ")
         ))
         .await;
     }
@@ -353,9 +366,10 @@ async fn test_prop_refresh_order_variation_converges() {
 }
 
 async fn run_order_variation_trace(seed: u64, config: TraceConfig) {
-    let db = E2eDb::new().await.with_extension().await;
+    let mut db = E2eDb::new().await.with_extension().await;
     // Disable background scheduler to prevent races with manual refreshes.
     e2e::disable_scheduler(&db).await;
+    db.alter_db_set_and_reconnect("jit", "off").await;
     let mut rng = SeededRng::new(seed);
     let mut ids = TrackedIds::new();
 
@@ -375,9 +389,9 @@ async fn run_order_variation_trace(seed: u64, config: TraceConfig) {
         order.swap(1, j);
 
         for name in order {
-            db.refresh_st_until_converged(name).await;
+            db.refresh_st_with_retry(name).await;
         }
-        db.refresh_st_until_converged("prop_ord_apex").await;
+        db.refresh_st_with_retry("prop_ord_apex").await;
 
         assert_st_query_invariants(&db, &ORDER_INVARIANTS, seed, cycle, &step).await;
     }
@@ -398,12 +412,17 @@ async fn setup_order_variation_pipeline(
     )
     .await;
 
+    let mut init_values = Vec::with_capacity(initial_rows);
     for _ in 0..initial_rows {
         let id = ids.alloc();
         let grp = *rng.choose(&ORDER_GROUPS);
         let val = rng.i32_range(1, 50);
+        init_values.push(format!("({id}, '{grp}', {val})"));
+    }
+    if !init_values.is_empty() {
         db.execute(&format!(
-            "INSERT INTO prop_ord_src (id, grp, val) VALUES ({id}, '{grp}', {val})"
+            "INSERT INTO prop_ord_src (id, grp, val) VALUES {}",
+            init_values.join(", ")
         ))
         .await;
     }

@@ -46,7 +46,6 @@ SCHEDULER_ISOLATED = {
     "e2e_long_txn_visibility_tests",
     "e2e_shadow_full_tests",
     "e2e_shadow_lifecycle_tests",
-    "e2e_shadow_primitives_tests",
     "e2e_dvm_failpoint_tests",
 }
 
