@@ -1459,3 +1459,74 @@ Collected via `gh api` and `scripts/ci_run_metrics.py` on Dec 6, 2026:
   1. Because the `#1593` implementation PR itself modifies `.github/ci-paths.yml` and `.github/workflows/*.yml`, its hosted run exercises the fail-closed policy/harness gate rather than a metadata-only PR; live hosted metadata-only after-measurements (~4–5 min target driven by ~4.2m `release-qualification-contract` + ~20s `pgvector` select/verdict + ~50s `secret-scan`) must be observed after `#1593` lands on `main` (e.g. re-running PR `#1586`).
   2. `ci.yml` retains `paths-ignore` for OpenWiki-only and `**/AGENTS.md`-only edits (`docs/agents/openwiki.md`), which remains a blocker if `PR correctness` is made an unconditional required check.
   3. Pinned Verus formal proofs (~3.5m inside `release-qualification-contract`) continue to run on triggered metadata-only PRs as part of the unconditional static/proof contract.
+
+---
+
+## Issue #1594: Sensitive E2E profiling, non-production optimizations, and shard rebalancing
+
+### 1. Reproducible baseline profile (`n=6` post-#1591 green runs)
+
+Collected from GitHub Actions artifacts (`sensitive-e2e-report-1`, `sensitive-e2e-report-2`, workflow run/job JSON) across six consecutive passing `CI` runs prior to `#1594` (`47584130950`, `47588758637`, `47631222222`, `47636146177`, `47660776991`, `47713155626`), summarized with `scripts/ci_run_metrics.py --cohort post-1591-baseline`:
+
+| Metric | Value (`n=6`) |
+|---|---|
+| `all_green_samples` / `failed_or_cancelled_samples` | `6` / `0` |
+| `ci_wall_median_minutes` / `p90` | `43.325m` / `49.517m` |
+| `total_runner_median_minutes` / `p90` | `170.843m` / `193.385m` |
+| `summed_wait_median_minutes` | `0.781m` |
+| `Sensitive E2E gate (1/2)` job exec median | `29.73m` (`[29.70, 29.65, 30.38, 31.42, 29.65, 29.75]`) |
+| `Sensitive E2E gate (2/2)` job exec median | `33.61m` (`[32.68, 33.02, 34.20, 35.27, 32.15, 36.08]`) |
+
+Critical path (exemplar `47660776991`, `41.167m` wall): `release-qualification-contract` (`4.167m`) → `light-e2e-package` (`4.533m`) → `Sensitive E2E gate (2/2)` (`32.150m` exec; overall `n=6` median `33.61m`) → `PR correctness` (`0.117m`). Test-phase test counts on `47713155626`: Shard 1 `504 passed, 0 failed, 0 skipped`, Shard 2 `530 passed, 0 failed, 0 skipped` (`1,034` total).
+
+Invocation breakdown (`n=6` median wall durations per JUnit `.meta.json`):
+
+- **Shard 1 (`1728.8s` = `28.81m` summed invocations; `628.2s` non-parallel)**:
+  - `shard-1-parallel`: `1100.6s` (4 threads; `3617.4s` summed testcase time; top binaries: `e2e_shared_buffer_tests` `298.7s`, `e2e_v108_conformance_tests` `242.8s`, `e2e_differential_bound_tests` `231.3s`, `e2e_property_dag_tests` `230.7s`, `e2e_self_monitoring_tests` `225.3s`, `e2e_property_snapshot_tests` `199.4s`, `e2e_fuse_tests` `153.3s`)
+  - Non-parallel (`628.2s`): `shard-1-atomicity` (`150.8s`), `e2e_dag_autorefresh_tests` (`104.6s`), `shard-1-serial` (`94.8s`), `failure-recovery-attempt-1` (`84.4s`), `failure-recovery-attempt-2` (`80.3s`), `e2e_v107_wal_transition_tests` (`47.4s`), `e2e_drain_mode_tests` (`23.8s`), `e2e_ownership_tests` (`15.2s`), `e2e_dvm_failpoint_tests` (`14.7s`), `e2e_rls_wal_tests` (`12.2s`).
+- **Shard 2 (`1932.2s` = `32.20m` summed invocations; `910.3s` non-parallel)**:
+  - `shard-2-parallel`: `1022.0s` (4 threads; `3216.5s` summed testcase time; top binaries: `e2e_pgvector_tests` `1072.7s`, `e2e_property_zset_tests` `235.9s`, `e2e_outbox_tests` `168.6s`, `e2e_concurrent_tests` `141.0s`, `e2e_dag_topology_tests` `123.5s`)
+  - Non-parallel (`910.3s` — `282.1s` heavier than Shard 1): `e2e_scheduler_tests` (`229.4s`), `e2e_mixed_scheduling_tests` (`147.2s`), `e2e_long_txn_visibility_tests` (`116.5s`), `e2e_shadow_full_tests` (`95.7s`), `e2e_shadow_lifecycle_tests` (`54.4s`), `e2e_bootstrap_gating_tests` (`54.2s`), `e2e_bgworker_tests` (`54.0s`), `e2e_shadow_primitives_tests` (`46.7s`), `e2e_watermark_gating_tests` (`38.4s`), `e2e_mixed_mode_dag_tests` (`22.7s`), `e2e_dvm_strategy_tests` (`22.6s`), `e2e_v078_tests` (`17.6s`), `e2e_polling_baseline_tests` (`7.7s`), `shard-2-serial` (`3.2s`).
+
+### 2. Root causes, non-production optimizations, and local matched comparisons
+
+Zero production source files (`src/**`) were modified. All seeds, cycle counts, inputs, multiset/schema oracles (`assert_st_query_invariants`), `SCHEDULER_ISOLATED` boundaries, `SERIAL_CASES`, and `failure-recovery` repetitions remain identical:
+
+1. **PostgreSQL 18 LLVM JIT on tiny multi-join differential deltas**:
+   - Profiling `zset_fanin_apex` inside `e2e_property_zset_tests::test_prop_zset_fanin_three_source_join` showed PostgreSQL 18 spending `12,576.50ms` in `materialize` (`12,659.35ms` total) for a 7-branch, 3-way join delta SQL whose planner estimate exceeded `jit_above_cost = 100000`. Running `ANALYZE` alone did not resolve it (`13,004.34ms`), whereas setting `ALTER DATABASE ... SET jit = off` + reconnect reduced `materialize` to `40.04ms` (`123.65ms` total, `314x` speedup on `materialize`). While graph refreshes already scope `jit = off` for small deltas in production (`src/refresh/merge/mod.rs`), standalone multi-join property/DAG stream tables were compiling LLVM IR on every tiny cycle.
+   - Added `db.alter_db_set_and_reconnect("jit", "off").await`, batched pre-ST initial `INSERT` statements while keeping exact `SeededRng` draws and order, and replaced redundant `refresh_st_until_converged` polling loops (under `disable_scheduler`) with `refresh_st_with_retry` where invariants already assert convergence immediately afterward (`tests/e2e_property_zset_tests.rs`, `tests/e2e_property_dag_tests.rs`, `tests/e2e_property_snapshot_tests.rs`, `tests/e2e_dag_topology_tests.rs`, `tests/e2e_ec01_property_tests.rs`, `tests/e2e_multi_cycle_dag_tests.rs`). Over `900+` other E2E tests and `e2e_v104_conformance_tests::test_graph_small_delta_jit_scope_preserves_caller_setting_and_hint_opt_out` continue exercising `jit = on`.
+2. **Idle scheduler timer polling waits in `tests/e2e_fuse_tests.rs`**:
+   - `test_fuse_exact_streak_survives_postgres_restart` spent ~100s waiting through 5 real 20s schedule intervals (`4` pre-restart observations + `1` post-restart).
+   - Added `make_fuse_due(&db)` (backdating `last_refresh_at = now() - interval '2 hours'` while paused/disabled) and tightened `observe_batch` to require a matching `'SCHEDULER'` + `'COMPLETED'` row in `pgtrickle.pgt_refresh_history`, preserving `schedule => '20s'`, `pause_scheduler`/`resume_scheduler` guards, below-ceiling streak reset, `docker restart`, persisted streak `= 2`, and post-restart blow at `= 3`.
+3. **Shard 1 vs. Shard 2 rebalancing (`.github/ci-suites.json` & `scripts/ci_pr_suite.py`)**:
+   - Moved `e2e_long_txn_visibility_tests` (`116.5s` isolated CI median) and `e2e_v078_tests` (`17.6s` isolated CI median) out of `pr_full_shard_2` into Shard 1 (`134.1s` isolated shift; Shard 1 `54` targets / Shard 2 `48` targets; `102` total targets unchanged), and removed the duplicate `"e2e_shadow_primitives_tests"` entry in `scripts/ci_pr_suite.py` `SCHEDULER_ISOLATED`.
+
+Selected matched local case timings (macOS Docker `--retries 0`, identical seeds/cycles/assertions):
+
+| Test case | CI baseline med (`n=6`) | Local before | Local after | Change (local / vs. CI) |
+|---|---|---|---|---|
+| `e2e_property_zset_tests::test_prop_zset_fanin_three_source_join` | `136.29s` | `176.766s` | `26.349s` | `-85.1%` local (`-80.7%` vs. CI) |
+| `e2e_fuse_tests::test_fuse_exact_streak_survives_postgres_restart` | `111.64s` | `114.709s` | `11.404s` (isolated) | `-90.1%` local (`-89.8%` vs. CI) |
+| `e2e_property_dag_tests::test_prop_refresh_order_variation_converges` | `111.07s` | `177.085s` | `23.346s` | `-86.8%` local (`-79.0%` vs. CI) |
+| `e2e_property_snapshot_tests::test_prop_diamond_same_cycle_multi_source_changes` | `73.46s` | — | `21.749s` | `-70.4%` vs. CI |
+| `e2e_property_snapshot_tests::test_prop_cross_source_skewed_churn_no_drift` | `67.24s` | — | `17.021s` | `-74.7%` vs. CI |
+| `e2e_property_snapshot_tests::test_prop_two_source_atomic_consistency` | `60.34s` | — | `21.035s` | `-65.1%` vs. CI |
+| `e2e_property_dag_tests::test_prop_diamond_mixed_trace` | `59.87s` | — | `17.686s` | `-70.5%` vs. CI |
+| `e2e_dag_topology_tests::test_fanout_then_converge` | `25.86s` | `28.631s` | `3.323s` | `-88.4%` local (`-87.2%` vs. CI) |
+| `e2e_dag_topology_tests::test_multi_source_diamond` | `15.11s` | `15.057s` | `3.117s` | `-79.3%` local (`-79.4%` vs. CI) |
+| `e2e_multi_cycle_dag_tests::test_mc_dag_diamond_multi_cycle` | `18.86s` | `31.651s` | `16.059s` | `-49.3%` local |
+| `e2e_multi_cycle_dag_tests::test_mc_dag_bulk_mutation_stress` | `—` | `18.280s` | `10.673s` | `-41.6%` local |
+| `e2e_ec01_property_tests::test_ec01_join_diff_vs_full_converges_under_random_co_deletes` | `22.63s` | `33.268s` | `26.120s` | `-21.5%` local |
+
+All 11 full-trace property tests (`e2e_property_zset_tests`, `e2e_property_dag_tests`, `e2e_property_snapshot_tests`) passed together in `68.979s` local wall time; all 14 tests across `e2e_dag_topology_tests`, `e2e_ec01_property_tests`, and `e2e_multi_cycle_dag_tests` passed together in `45.117s` local wall time.
+
+### 3. Negative controls and preflight verification
+
+- **Restart streak-loss negative control (`e2e_fuse_tests::test_fuse_exact_streak_survives_postgres_restart`)**: Temporarily injected `UPDATE pgtrickle.pgt_stream_tables SET fuse_over_ceiling_cycles = 0` immediately after `docker restart`; run failed as expected (exit `100`) before reverting.
+- **CDC delete-miss negative control (`e2e_property_zset_tests::test_prop_zset_id_cancellation`)**: Temporarily disabled user triggers around a phantom row `DELETE` in cycle 1 under `jit = off` + batched initial inserts; oracle caught the divergence and failed (exit `100`) before reverting.
+- **Clean post-edit checks**: `just fmt`, `just lint` (`cargo clippy --all-targets --features pg18 -- -D warnings`, SQL builder, privilege boundaries, monitoring contract, `check_agent_metadata.py`), `just test-unit` (`2752 passed; 0 failed`), `python3 -m unittest discover -s scripts -p 'test_ci_pr_suite.py'` (`51 passed`), and all modified E2E binaries plus `e2e_v104_conformance_tests::test_graph_small_delta_jit_scope_preserves_caller_setting_and_hint_opt_out` exited `0` with `--retries 0` (when run with `--shared-container` matching CI `shard-1-parallel`; an earlier non-shared local `e2e_fuse_tests` run exited `0` once and hit one transient Docker Desktop port-mapping error on `5432/tcp` when launching 12 concurrent full containers simultaneously before confirming `12/12` DB tests passed in `35s` under `--shared-container`).
+
+### 4. Residual irreducible floor and hosted after-cohort status
+
+- **Irreducible shard floor**: Beyond the `~200s` first-invocation build step and `19` sequential `--test-threads 1` isolated/serial/atomicity/recovery container runs per shard (`~760–775s` balanced per shard), the parallel phases (`~300–400` DB tests per shard across `max-threads = 4`) average `~5–10s` per test on `ubuntu-latest` creating fresh WAL-logged databases via `CREATE DATABASE ... TEMPLATE` with `fsync = 'on'` (explicitly asserted by `e2e_pgvector_tests` line `3176`), `pg_reload_conf()`, and synchronous `DROP DATABASE`. Achieving a `>= 15%` single-shard reduction without changing production code or relaxing isolation/coverage would require eliminating those per-test DB/container isolation guarantees, so expected hosted critical-path gain is `~2.5–3.5m` (`~8–11%` per shard, bringing Shard 1 and Shard 2 to near-equal `~29m` execution while cutting total `e2e-sensitive-gate (2/2)` wait).
+- **Hosted after-cohort**: Pending ready PR execution of `Sensitive E2E gate` on the `#1594` PR; once hosted CI completes on `ubuntu-latest`, matched cohort results (`ci_run_metrics.py` median/p90, queue wait, failure/flake/cancellation counts) should be recorded here.
