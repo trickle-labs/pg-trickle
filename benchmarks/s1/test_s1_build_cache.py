@@ -33,7 +33,7 @@ class S1BuildCacheTests(unittest.TestCase):
                 s1_build_cache._SDK_PGRX_MARKER,
                 "cargo-pgrx 0.18.0",
                 s1_build_cache._SDK_PG_MARKER,
-                "PostgreSQL 18.4 (Debian 18.4-1.pgdg12+1)",
+                "PostgreSQL 18.7 (Debian 18.7-1.pgdg12+5)",
             ]
         )
         return "sha256:" + "a" * 64 + " linux/arm64\n", runtime, manifest_sha
@@ -49,6 +49,7 @@ class S1BuildCacheTests(unittest.TestCase):
             "created_at": "2026-12-07T07:00:00+00:00",
             "image_tag": "s1-arm64-sdk:qualification",
             "image_id": "sha256:" + "a" * 64,
+            "pg_config_version": "PostgreSQL 18.7 (Debian 18.7-1.pgdg12+5)",
             "sdk_manifest_sha256": manifest_sha,
             "tarball_bytes": len(tar_bytes),
             "tarball_sha256": hashlib.sha256(tar_bytes).hexdigest(),
@@ -67,6 +68,7 @@ class S1BuildCacheTests(unittest.TestCase):
         self.assertEqual(contract["expected_platform"], "linux/arm64")
         self.assertEqual(contract["expected_arch"], "aarch64")
         self.assertEqual(contract["pg_version"], "18.4")
+        self.assertEqual(contract["pg_major"], "18")
         self.assertEqual(contract["rust_version"], "1.98.0")
         self.assertEqual(contract["pgrx_version"], "0.18.0")
         self.assertTrue(contract["base_image_digest"].startswith("sha256:"))
@@ -127,7 +129,11 @@ class S1BuildCacheTests(unittest.TestCase):
     def test_runtime_verification_rejects_wrong_arch_toolchain_pg_or_manifest(self) -> None:
         contract = s1_build_cache.compute_sdk_contract(REPO_ROOT)
         inspect_ok, runtime_ok, manifest_sha = self._sample_runtime_output()
-        prov = {"image_id": "sha256:" + "a" * 64, "sdk_manifest_sha256": manifest_sha}
+        prov = {
+            "image_id": "sha256:" + "a" * 64,
+            "pg_config_version": "PostgreSQL 18.7 (Debian 18.7-1.pgdg12+5)",
+            "sdk_manifest_sha256": manifest_sha,
+        }
 
         verified = s1_build_cache.verify_sdk_runtime_output(
             inspect_output=inspect_ok,
@@ -165,10 +171,17 @@ class S1BuildCacheTests(unittest.TestCase):
                 contract=contract,
                 expected_provenance=prov,
             )
-        with self.assertRaisesRegex(ValueError, "pg_config mismatch"):
+        with self.assertRaisesRegex(ValueError, "pg_config major mismatch"):
             s1_build_cache.verify_sdk_runtime_output(
                 inspect_output=inspect_ok,
-                runtime_output=runtime_ok.replace("PostgreSQL 18.4", "PostgreSQL 18.6"),
+                runtime_output=runtime_ok.replace("PostgreSQL 18.7", "PostgreSQL 17.4"),
+                contract=contract,
+                expected_provenance=prov,
+            )
+        with self.assertRaisesRegex(ValueError, "pg_config version mismatch"):
+            s1_build_cache.verify_sdk_runtime_output(
+                inspect_output=inspect_ok,
+                runtime_output=runtime_ok.replace("PostgreSQL 18.7", "PostgreSQL 18.6"),
                 contract=contract,
                 expected_provenance=prov,
             )
