@@ -287,6 +287,13 @@ class CandidateProvenanceTests(unittest.TestCase):
                     provenance=provenance,
                     expected_pgvector_version="0.8.1",
                 )
+            truncated_sha = "\n".join(sha_lines.splitlines()[:-1])
+            with self.assertRaisesRegex(ValueError, "installed pg_trickle files"):
+                candidate_provenance.verify_pgvector_image_output(
+                    output=render_output(sha_blk=truncated_sha),
+                    provenance=provenance,
+                    expected_pgvector_version="0.8.1",
+                )
 
     def test_build_e2e_image_from_package_rejects_missing_or_stale_provenance(self) -> None:
         import subprocess
@@ -294,6 +301,22 @@ class CandidateProvenanceTests(unittest.TestCase):
         repo_root = Path(__file__).resolve().parent.parent
         build_script = repo_root / "tests/build_e2e_image.sh"
         with tempfile.TemporaryDirectory() as tmp:
+            missing_dir = Path(tmp) / "does-not-exist"
+            res_no_dir = subprocess.run(
+                [
+                    "bash",
+                    str(build_script),
+                    "--from-package",
+                    str(missing_dir),
+                    "--expected-commit",
+                    self.COMMIT,
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(res_no_dir.returncode, 0)
+            self.assertIn("candidate package directory not found", res_no_dir.stderr)
+
             pkg = write_sample_package(Path(tmp))
             res_missing = subprocess.run(
                 [
@@ -434,6 +457,29 @@ class CandidateProvenanceTests(unittest.TestCase):
                     package_dir=pkg,
                     forbidden_features=[],
                     expected_instrumentation="none",
+                )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = write_sample_package(Path(tmp))
+            candidate_provenance.emit_provenance(
+                package_dir=pkg,
+                candidate_commit=self.COMMIT,
+                features=["default"],
+                cargo_profile="debug",
+                pg_version_text="PostgreSQL 18.6",
+                build_host="debug-builder",
+                instrumentation="none",
+            )
+            with self.assertRaisesRegex(ValueError, "cargo_profile mismatch"):
+                candidate_provenance.verify_provenance(
+                    package_dir=pkg,
+                    expected_profile="release",
+                )
+            with self.assertRaisesRegex(ValueError, "missing required feature flag 'pg18'"):
+                candidate_provenance.verify_provenance(
+                    package_dir=pkg,
+                    expected_profile="debug",
+                    required_features=["pg18"],
                 )
 
 

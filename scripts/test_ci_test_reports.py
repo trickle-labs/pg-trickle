@@ -361,6 +361,63 @@ class TestReportAccounting(unittest.TestCase):
             self.assertEqual(s6["verdict"], "failed")
             self.assertTrue(any("missing_expected_cases" in err for err in s6["errors"]))
 
+    def test_pgvector_report_rejects_incomplete_labels_and_run_mismatch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shared_junit = root / "nextest.xml"
+            bounded_xml = _junit_xml("pg_trickle::e2e_pgvector_tests", [("test_pgvector_compat_installed_version", "passed", 0.5)])
+            report_dir = root / "pgvector-0.8.1"
+            reports.init_report_dir(report_dir, commit_sha="a" * 40, run_id="47854928147", run_attempt="1")
+            reports.run_nextest_invocation(
+                report_dir=report_dir,
+                label="pgvector-bounded",
+                command=_mock_nextest_cmd(shared_junit, bounded_xml, 0),
+                nextest_junit=shared_junit,
+            )
+
+            missing_drift = reports.aggregate_reports(
+                report_dir,
+                output_junit=root / "agg-missing.xml",
+                expected_commit="a" * 40,
+                expected_run_id="47854928147",
+                expected_run_attempt="1",
+                require_labels=["pgvector-bounded", "pgvector-centroid-drift"],
+            )
+            self.assertEqual(missing_drift["verdict"], "failed")
+            self.assertTrue(any("pgvector-centroid-drift" in err for err in missing_drift["errors"]))
+
+            drift_xml = _junit_xml(
+                "pg_trickle::e2e_pgvector_tests",
+                [("test_centroid_diverse_384_dimensional_drift_matches_native_avg", "passed", 2.0)],
+            )
+            reports.run_nextest_invocation(
+                report_dir=report_dir,
+                label="pgvector-centroid-drift",
+                command=_mock_nextest_cmd(shared_junit, drift_xml, 0),
+                nextest_junit=shared_junit,
+            )
+
+            ok = reports.aggregate_reports(
+                report_dir,
+                output_junit=root / "agg-ok.xml",
+                expected_commit="a" * 40,
+                expected_run_id="47854928147",
+                expected_run_attempt="1",
+                require_labels=["pgvector-bounded", "pgvector-centroid-drift"],
+            )
+            self.assertEqual(ok["verdict"], "passed")
+
+            wrong_run = reports.aggregate_reports(
+                report_dir,
+                output_junit=root / "agg-wrong-run.xml",
+                expected_commit="a" * 40,
+                expected_run_id="99999999999",
+                expected_run_attempt="1",
+                require_labels=["pgvector-bounded", "pgvector-centroid-drift"],
+            )
+            self.assertEqual(wrong_run["verdict"], "failed")
+            self.assertTrue(any("stale manifest run_id" in err for err in wrong_run["errors"]))
+
 
 if __name__ == "__main__":
     unittest.main()
