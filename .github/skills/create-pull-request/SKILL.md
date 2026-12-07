@@ -30,10 +30,27 @@ can pick up stale content from a previous session.
 
 Before writing the PR body, collect:
 
-1. `git log main..HEAD --oneline` — commits included in the PR (note exact head and base SHAs)
-2. `git diff main --stat` — files changed
-3. Owning GitHub issue(s) and relevant plans (acceptance criteria, preserved defaults/constraints, exclusions)
-4. Check for an existing PR (`gh pr list --head <branch>`) and overlapping open PRs (`gh pr list --state open`) touching the same paths or fixtures
+1. Check for an existing PR (`gh pr list --head <branch>`). For an existing
+   PR, inspect its actual base and published head with `gh pr view <number>`;
+   reconcile them with the local candidate before updating its evidence.
+2. For a new PR targeting `main`, collect the candidate and fetched base:
+   ```bash
+   git fetch origin main
+   git status --short
+   git rev-parse HEAD origin/main
+   git merge-base origin/main HEAD
+   git log origin/main..HEAD --oneline
+   git diff origin/main...HEAD --stat
+   ```
+   Use the actual target base for existing PRs. Do not present uncommitted
+   changes or an unpublished head as the published PR diff. If tests used a
+   dirty tree, identify the tested changes and do not claim clean-SHA evidence.
+3. Inspect the owning GitHub issue(s) and relevant plans (acceptance criteria,
+   preserved defaults/constraints, exclusions).
+4. Inspect overlapping open PRs (`gh pr list --state open --limit 100`;
+   paginate if truncated). Use `gh pr view <number>` and
+   `gh pr diff <number>` for relevant candidates; check semantic dependencies,
+   shared invariants, and fixtures, not only changed paths.
 
 ### Step 2 — Choose a Title
 
@@ -53,38 +70,19 @@ Keep the title under 72 characters.
 
 ### Step 3 — Write the PR Description
 
-Follow `.github/pull_request_template.md` (preserve its headings and checklist
-order). Under `## Testing`, record exact commands run, observed
-pass/fail/skipped/unexecuted counts, examined head/base SHAs, and any checks
-not run or still pending in CI — never claim an unrun check passed, and do not
-represent author self-checks as independent review:
+Use [the canonical PR template](../../pull_request_template.md) as the source
+of truth; preserve its headings and checklist order rather than maintaining a
+second copy here.
 
-```markdown
-## Summary
-
-<!-- 2-4 sentences: what changed and why -->
-
-Fixes # <!-- issue number, if applicable -->
-
-## Changes
-
-<!-- Bullet list of the most important changes -->
-- …
-
-## Testing
-
-<!-- Exact commands, observed outcomes, examined head/base SHAs, and checks not run -->
-- `just fmt && just lint` — <observed result>
-- `just test-unit` — <observed count/result, or "not run (<reason>)">
-- `just test-dvm` / `just test-integration` / `just test-light-e2e` / `scripts/run_e2e_tests.sh --test <target> --retries 0 --no-fail-fast` — <observed result, or "not run (<reason>)">
-
-## Code review checklist
-<!-- Use the checklist items from .github/pull_request_template.md -->
-
-## Notes for reviewer
-
-<!-- Preserved invariants/defaults, unexecuted checks or limits, independent review focus, follow-up issues -->
-```
+Under `## Testing`, record exact commands, observed counts and outcomes,
+examined head/base SHAs, and any working-tree changes. Distinguish failed,
+skipped, pending, not run, and not applicable with reasons. For installed
+checks, identify the tested package/image and its binding to the candidate.
+Select every applicable verification layer using AGENTS.md and
+docs/CI_COVERAGE.md; component or light-E2E success cannot replace required
+installed-extension or full-harness qualification. Never mark an unrun check
+as passed or represent author self-checks as independent review. Revalidate
+affected checks if the head or base changes.
 
 ### Step 4 — Write Description Using `create_file` Tool
 
@@ -147,8 +145,9 @@ If the body is garbled, re-run Step 3–5.
 ## Checklist Before Opening the PR
 
 - [ ] `just fmt && just lint` passes with zero warnings
-- [ ] `python3 -m unittest discover -s scripts -p 'test_*.py'` passes when scripts, CI, or agent metadata changed
-- [ ] Relevant test tier passes (`just test-unit` / `just test-dvm` / `just test-integration` / `just test-light-e2e` / targeted `scripts/run_e2e_tests.sh` / `just test-e2e`) and any unrun checks or limits are stated explicitly
+- [ ] `python3 -m unittest discover -s scripts -p 'test_*.py'` passes
+- [ ] Every applicable verification layer passes as required by AGENTS.md and docs/CI_COVERAGE.md; non-runtime omissions and any unrun checks or limits are explicit
+- [ ] Evidence identifies the examined head/base SHAs and, where applicable, the tested package/image and source binding
 - [ ] `python3 scripts/ci_pr_suite.py --list` passes if a new `tests/e2e_*.rs` target was added
 - [ ] No `unwrap()` / `panic!()` in non-test code paths
 - [ ] All `unsafe` blocks have `// SAFETY:` comments
