@@ -332,6 +332,12 @@ operations.
   requests. Algebraic centroid maintenance remains experimental and opt-in.
   Existing L2 helper behavior is preserved.
 
+### Security
+
+- Update `serde_json` to at least 1.0.157 to fix RawValue validation and
+  stack-overflow vulnerabilities (RUSTSEC-2026-0649 and RUSTSEC-2026-0650;
+  #1609 and #1610). No SQL API or schema changes are required.
+
 ### Stronger checks behind the scenes
 
 This release expands tests for overlapping transactions, duplicate rows,

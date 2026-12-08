@@ -38,7 +38,8 @@ e2e-unsafe-test-hooks = []
 pgrx = "=0.18.0"
 vstd = { git = "https://github.com/verus-lang/verus", rev = "2e59154" }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# RUSTSEC-2026-0649 / RUSTSEC-2026-0650: require validated RawValue deserialization.
+serde_json = "1.0.157"
 xxhash-rust = { version = "0.8", features = ["xxh64", "xxh3"] }
 thiserror = "2"
 sha2 = "0.11"
@@ -54,6 +55,8 @@ libc = "0.2"
 
 
 [dev-dependencies]
+# Exercise RawValue security regressions explicitly in test builds.
+serde_json = { version = "1.0.157", features = ["raw_value"] }
 pgrx-tests = "=0.18.0"
 testcontainers = "0.27"
 testcontainers-modules = { version = "0.15", features = ["postgres"] }
