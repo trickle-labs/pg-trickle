@@ -1,0 +1,83 @@
+[
+  {
+    "build_id": 1,
+    "pgt_id": 8,
+    "pgt_schema": "silver_2",
+    "pgt_name": "umsatzstatistik",
+    "generation": 1,
+    "state": "FAILED",
+    "trigger_kind": "MANUAL_FULL",
+    "owner_lock_key": 5999357653610921985,
+    "worker_pid": 4600,
+    "helper_pid": 4601,
+    "live_relid": "29541",
+    "shadow_relid": "29754",
+    "shadow_table_name": "__pgt_shadow_8_1",
+    "diff_relid": null,
+    "diff_table_name": null,
+    "retired_relid": null,
+    "retired_table_name": null,
+    "start_contract_gen": 7,
+    "storage_fingerprint": "\\x08aafa2f89441410c11ea074cc92459e483268f9f3bc241e85fd9e1a028e2b9a",
+    "shadow_fingerprint": "\\x1d7eaf645470717df38390dc118afbbefe509bae0be20f023e70b1ffc58e10c1",
+    "frozen_sources": [
+      {
+        "relkind": "r",
+        "buffer_oid": 29553,
+        "source_oid": 29388
+      },
+      {
+        "relkind": "r",
+        "buffer_oid": 29575,
+        "source_oid": 29456
+      }
+    ],
+    "frozen_downstreams": [],
+    "diff_from_frontier": null,
+    "diff_to_frontier": null,
+    "baseline_frontier": {
+      "sources": {
+        "29388": {
+          "lsn": "31/9FD49000",
+          "snapshot_ts": "1796754475Z"
+        },
+        "29456": {
+          "lsn": "31/9FD49000",
+          "snapshot_ts": "1796754475Z"
+        }
+      },
+      "data_timestamp": "1796754475Z"
+    },
+    "shadow_frontier": {
+      "sources": {
+        "29388": {
+          "lsn": "42/D834A427",
+          "snapshot_ts": "1796757913Z"
+        },
+        "29456": {
+          "lsn": "42/D834A427",
+          "snapshot_ts": "1796757913Z"
+        }
+      },
+      "data_timestamp": "1796757913Z"
+    },
+    "pin_frontier": null,
+    "catchup_rounds": 10,
+    "no_progress_rounds": 0,
+    "last_catchup_rows": 87000,
+    "snapshot_queue_ms": 79,
+    "snapshot_hold_ms": 12,
+    "bulk_build_ms": 758113,
+    "index_build_ms": 498406,
+    "catchup_total_ms": null,
+    "diff_stage_ms": null,
+    "cutover_queue_ms": null,
+    "cutover_hold_ms": null,
+    "cutover_commit_ms": null,
+    "error_code": "SHADOW_CATCHUP_NONCONVERGENT",
+    "error_detail": "shadow catch-up exceeded shadow_max_catchup_rounds (10) without converging",
+    "started_at": "2026-12-08T18:27:54.44695+00:00",
+    "updated_at": "2026-12-08T19:25:23.135697+00:00",
+    "completed_at": "2026-12-08T19:25:23.135697+00:00"
+  }
+]
