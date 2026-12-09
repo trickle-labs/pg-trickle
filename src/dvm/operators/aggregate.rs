@@ -1391,12 +1391,12 @@ FROM {new_rescan_cte} n{new_presence}",
         // produced for the child). We need data columns only (excluding
         // __pgt_action, __pgt_row_id).
         let child_result = ctx.diff_node(child)?;
-        let delta_data_cols: Vec<String> = child_result
-            .columns
-            .iter()
-            .map(|c| quote_ident(c))
-            .collect();
-        let delta_col_list = delta_data_cols.join(", ");
+        let child_input = ctx.positional_cte_input(
+            &child_result.cte_name,
+            &child_result.columns,
+            "__pgt_agg_old_input",
+        );
+        let delta_col_list = child_input.col_refs.join(", ");
 
         // Use the same alias for the old_rescan wrapper as the original
         // FROM expression so qualified column refs resolve correctly.
@@ -1420,7 +1420,7 @@ FROM {new_rescan_cte} n{new_presence}",
              SELECT {delta_col_list} FROM {child_delta} WHERE __pgt_action = 'D'\
              ) {old_alias}{group_by}",
             selects = rescan_selects.join(",\n       "),
-            child_delta = child_result.cte_name,
+            child_delta = child_input.from_sql,
             old_alias = quote_ident(&old_rescan_alias),
             group_by = group_by_sql,
         );
@@ -2451,9 +2451,14 @@ pub fn diff_aggregate(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
     } else {
         // ── Standard path: differentiate child first ───────────────────
         let child_result = ctx.diff_node_in_intermediate(child)?;
+        let child_input = ctx.positional_cte_input(
+            &child_result.cte_name,
+            &child_result.columns,
+            "__pgt_agg_input",
+        );
 
         // Resolve group-by expressions against child CTE's column names.
-        let child_cols = &child_result.columns;
+        let child_cols = &child_input.column_names;
         let group_resolved: Vec<String> = group_by
             .iter()
             .map(|e| resolve_group_col(e, child_cols))
@@ -2586,7 +2591,7 @@ pub fn diff_aggregate(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
         let delta_sql = format!(
             "SELECT {selects}\nFROM {child_cte}{group_by}",
             selects = delta_selects.join(",\n       "),
-            child_cte = child_result.cte_name,
+            child_cte = child_input.from_sql,
             group_by = group_by_clause,
         );
         ctx.add_cte(delta_cte.clone(), delta_sql);

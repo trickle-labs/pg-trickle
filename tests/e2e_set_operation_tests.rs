@@ -981,6 +981,150 @@ async fn test_union_all_differential_uses_first_branch_column_names() {
     db.assert_st_matches_query("union_alias_st", query).await;
 }
 
+#[tokio::test]
+async fn test_union_all_differential_duplicate_columns_by_position() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE union_dup_src (a INT PRIMARY KEY, b TEXT, d TEXT)")
+        .await;
+    db.execute(
+        "INSERT INTO union_dup_src VALUES (1, 'one', 'd1'), (2, 'two', 'd2'), (3, NULL, 'd3')",
+    )
+    .await;
+
+    // 1. Exact #1613 repro: bare column repeated in later branch + 3rd branch + qualified column refs.
+    let q_bare = "SELECT d.a, d.b, d.b AS c FROM union_dup_src d \
+                  UNION ALL SELECT d.a, d.b, d.b FROM union_dup_src d \
+                  UNION ALL SELECT a, b, b FROM union_dup_src";
+    db.create_st("union_dup_bare_st", q_bare, "1m", "DIFFERENTIAL")
+        .await;
+    db.assert_st_matches_query("union_dup_bare_st", q_bare)
+        .await;
+
+    // 2. Different columns with identical explicit aliases in a later branch:
+    // ensures positional binding preserves both distinct values rather than reading the first twice.
+    let q_aliased = "SELECT a, b, d AS c FROM union_dup_src \
+                     UNION ALL SELECT a, b AS x, d AS x FROM union_dup_src \
+                     UNION ALL SELECT a, d AS x, b AS x FROM union_dup_src";
+    db.create_st("union_dup_alias_st", q_aliased, "1m", "DIFFERENTIAL")
+        .await;
+    db.assert_st_matches_query("union_dup_alias_st", q_aliased)
+        .await;
+
+    // 3. Nested CTE / subquery (with and without column aliases) / UNION (dedup).
+    let q_nested = "WITH sub AS (SELECT a, b, b FROM union_dup_src) \
+                    SELECT a, b, b AS c FROM union_dup_src \
+                    UNION ALL SELECT x, y, z FROM sub AS s(x, y, z) \
+                    UNION ALL SELECT x, y, z FROM (SELECT a, b, b FROM union_dup_src) AS r(x, y, z) \
+                    UNION ALL SELECT * FROM (SELECT a, b, b FROM union_dup_src) q WHERE a > 0";
+    db.create_st("union_dup_nested_st", q_nested, "1m", "DIFFERENTIAL")
+        .await;
+    db.assert_st_matches_query("union_dup_nested_st", q_nested)
+        .await;
+
+    let q_union_dedup = "SELECT a, b, b AS c FROM union_dup_src \
+                         UNION SELECT a, b, b FROM union_dup_src";
+    db.create_st("union_dedup_dup_st", q_union_dedup, "1m", "DIFFERENTIAL")
+        .await;
+    db.assert_st_matches_query("union_dedup_dup_st", q_union_dedup)
+        .await;
+
+    // 4. IMMEDIATE mode uses the same DVM pipeline via transition tables.
+    db.execute(&format!(
+        "SELECT pgtrickle.create_stream_table('union_dup_imm_st', $${q_bare}$$, NULL, 'IMMEDIATE')"
+    ))
+    .await;
+    db.assert_st_matches_query("union_dup_imm_st", q_bare).await;
+
+    // Exercise INSERT, UPDATE (including NULL <-> non-NULL), and DELETE in DIFFERENTIAL & IMMEDIATE modes.
+    db.execute("INSERT INTO union_dup_src VALUES (4, 'four', 'd4')")
+        .await;
+    db.execute("UPDATE union_dup_src SET b = 'two_v2', d = 'd2_v2' WHERE a = 2")
+        .await;
+    db.execute("UPDATE union_dup_src SET b = 'three_v2' WHERE a = 3")
+        .await;
+    db.execute("DELETE FROM union_dup_src WHERE a = 1").await;
+
+    db.assert_st_matches_query("union_dup_imm_st", q_bare).await;
+
+    for (st_name, query) in [
+        ("union_dup_bare_st", q_bare),
+        ("union_dup_alias_st", q_aliased),
+        ("union_dup_nested_st", q_nested),
+        ("union_dedup_dup_st", q_union_dedup),
+    ] {
+        refresh_st_differential(&db, st_name).await;
+        e2e::oracle::assert_effective_refresh_mode(&db, st_name, "DIFFERENTIAL")
+            .await
+            .unwrap();
+        db.assert_st_matches_query(st_name, query).await;
+    }
+
+    // 5. Composite PK where a repeated bare column (`b`) is part of the PRIMARY KEY.
+    db.execute("CREATE TABLE union_dup_comp_src (a INT, b TEXT, PRIMARY KEY (a, b))")
+        .await;
+    db.execute("INSERT INTO union_dup_comp_src VALUES (1, 'x'), (2, 'y')")
+        .await;
+    let q_comp = "SELECT a, b, b AS c FROM union_dup_comp_src \
+                  UNION ALL SELECT a, b, b FROM union_dup_comp_src";
+    db.create_st("union_dup_comp_st", q_comp, "1m", "DIFFERENTIAL")
+        .await;
+    db.assert_st_matches_query("union_dup_comp_st", q_comp)
+        .await;
+
+    db.execute("INSERT INTO union_dup_comp_src VALUES (3, 'z')")
+        .await;
+    db.execute("UPDATE union_dup_comp_src SET b = 'y2' WHERE a = 2")
+        .await;
+    db.execute("DELETE FROM union_dup_comp_src WHERE a = 1")
+        .await;
+    refresh_st_differential(&db, "union_dup_comp_st").await;
+    e2e::oracle::assert_effective_refresh_mode(&db, "union_dup_comp_st", "DIFFERENTIAL")
+        .await
+        .unwrap();
+    db.assert_st_matches_query("union_dup_comp_st", q_comp)
+        .await;
+}
+
+#[tokio::test]
+async fn test_intersect_and_except_duplicate_right_branch_columns_auto_mode() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE setop_dup_a (a INT PRIMARY KEY, b TEXT, d TEXT)")
+        .await;
+    db.execute("CREATE TABLE setop_dup_b (a INT PRIMARY KEY, b TEXT, d TEXT)")
+        .await;
+    db.execute("INSERT INTO setop_dup_a VALUES (1, 'same', 'same'), (2, 'left_b', 'left_d'), (3, NULL, NULL)")
+        .await;
+    db.execute("INSERT INTO setop_dup_b VALUES (1, 'same', 'other'), (2, 'left_b', 'left_d'), (3, NULL, 'nonnull')")
+        .await;
+
+    let q_isect = "SELECT a, b, b AS c FROM setop_dup_a INTERSECT SELECT a, b, b FROM setop_dup_b";
+    let q_except =
+        "SELECT a, b, d AS c FROM setop_dup_a EXCEPT SELECT a, b AS x, d AS x FROM setop_dup_b";
+    db.create_st("isect_dup_auto_st", q_isect, "1m", "AUTO")
+        .await;
+    db.create_st("except_dup_auto_st", q_except, "1m", "AUTO")
+        .await;
+    db.assert_st_matches_query("isect_dup_auto_st", q_isect)
+        .await;
+    db.assert_st_matches_query("except_dup_auto_st", q_except)
+        .await;
+
+    db.execute("INSERT INTO setop_dup_b VALUES (4, 'four', 'four')")
+        .await;
+    db.execute("INSERT INTO setop_dup_a VALUES (4, 'four', 'four')")
+        .await;
+    db.execute("UPDATE setop_dup_b SET d = NULL WHERE a = 3")
+        .await;
+    db.execute("DELETE FROM setop_dup_b WHERE a = 2").await;
+
+    db.refresh_st("isect_dup_auto_st").await;
+    db.refresh_st("except_dup_auto_st").await;
+    db.assert_st_matches_query("isect_dup_auto_st", q_isect)
+        .await;
+    db.assert_st_matches_query("except_dup_auto_st", q_except)
+        .await;
+}
+
 // ═══════════════════════════════════════════════════════════════════════
 // REL-101-1 / REL-101-3: durable, private per-branch multiplicity state
 //

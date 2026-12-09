@@ -1999,16 +1999,27 @@ fn row_id_keys_match_output(key_columns: &[String], output_columns: &[String]) -
 pub(crate) fn row_id_expr_for_tree(defining_query: &str, tree: Option<&parser::OpTree>) -> String {
     let key_cols = tree.and_then(parser::OpTree::row_id_key_columns);
     let domain = tree.map(row_identity_domain).unwrap_or("SCAN_KEY");
+    row_id_expr_for_tree_with_cols(defining_query, tree, key_cols.as_deref(), None, domain)
+}
+
+fn row_id_expr_for_tree_with_cols(
+    defining_query: &str,
+    tree: Option<&parser::OpTree>,
+    key_cols: Option<&[String]>,
+    sub_cols_override: Option<&[String]>,
+    domain: &str,
+) -> String {
     match key_cols {
-        Some(cols) if domain == "WINDOW_KEY" => window_row_identity_expr("sub", &cols),
-        Some(cols) if !key_cols_have_unsupported_types(defining_query, &cols) => {
-            if cols.len() == 1 {
+        Some(cols) if domain == "WINDOW_KEY" => window_row_identity_expr("sub", cols),
+        Some(cols) if !key_cols_have_unsupported_types(defining_query, cols) => {
+            let hash_cols = sub_cols_override.unwrap_or(cols);
+            if hash_cols.len() == 1 {
                 format!(
                     "pgtrickle.encode_row_id_v3('{domain}', ROW(sub.{}))",
-                    diff::quote_ident(&cols[0]),
+                    diff::quote_ident(&hash_cols[0]),
                 )
             } else {
-                let array_items: Vec<String> = cols
+                let array_items: Vec<String> = hash_cols
                     .iter()
                     .map(|c| format!("sub.{}", diff::quote_ident(c)))
                     .collect();
@@ -2076,19 +2087,21 @@ fn is_scalar_aggregate_root(tree: &parser::OpTree) -> bool {
 /// ready to be prefixed with `INSERT INTO schema.table`.
 pub fn try_union_all_refresh_sql(defining_query: &str) -> Option<String> {
     // A UNION ALL inside an EXCEPT/INTERSECT is not the complete query.
-    if !matches!(
-        parse_defining_query(defining_query).ok()?,
-        parser::OpTree::UnionAll { .. }
-    ) {
+    let parser::OpTree::UnionAll { children } = parse_defining_query(defining_query).ok()? else {
+        return None;
+    };
+    let (with_prefix, union_body) = match split_leading_with_clause(defining_query) {
+        Some((with_sql, body_sql)) => (Some(with_sql), body_sql),
+        None => (None, defining_query),
+    };
+    let branches = split_top_level_union_all(union_body)?;
+    if branches.len() != children.len() {
         return None;
     }
-    let branches = split_top_level_union_all(defining_query)?;
 
     let mut parts = Vec::new();
-    for (i, branch_sql) in branches.iter().enumerate() {
+    for (i, (branch_sql, tree)) in branches.iter().zip(&children).enumerate() {
         let idx = i + 1;
-        // Parse the branch to determine its row-id key columns.
-        let tree = parse_defining_query(branch_sql).ok()?;
         let key_cols = tree.row_id_key_columns()?;
 
         // Bail out if any key column is a parser-internal synthetic name
@@ -2100,21 +2113,152 @@ pub fn try_union_all_refresh_sql(defining_query: &str) -> Option<String> {
             return None;
         }
 
+        let branch_query_for_types =
+            with_prefix.map_or_else(|| branch_sql.clone(), |w| format!("{w} {branch_sql}"));
+        let branch_cols = tree.output_columns();
+        let (sub_clause, mapped_key_cols) = if diff::has_duplicate_column_names(&branch_cols) {
+            let unique_cols = diff::unique_positional_column_names(&branch_cols);
+            let mut used = vec![false; branch_cols.len()];
+            let mapped: Vec<String> = key_cols
+                .iter()
+                .map(|key| {
+                    branch_cols
+                        .iter()
+                        .enumerate()
+                        .find_map(|(pos, col)| {
+                            (!used[pos] && col == key).then(|| {
+                                used[pos] = true;
+                                unique_cols[pos].clone()
+                            })
+                        })
+                        .unwrap_or_else(|| key.clone())
+                })
+                .collect();
+            let alias_list = unique_cols
+                .iter()
+                .map(|c| diff::quote_ident(c))
+                .collect::<Vec<_>>()
+                .join(", ");
+            (format!("({branch_sql}) sub({alias_list})"), Some(mapped))
+        } else {
+            (format!("({branch_sql}) sub"), None)
+        };
+
         // Keep the branch identity formula aligned with its differential DVM.
         // A branch can be keyless, a join, a window, or a scalar aggregate;
         // these use different domains and some need a non-column sentinel.
-        let child_hash = row_id_expr_for_tree(branch_sql, Some(&tree));
+        let child_hash = row_id_expr_for_tree_with_cols(
+            &branch_query_for_types,
+            Some(tree),
+            Some(&key_cols),
+            mapped_key_cols.as_deref(),
+            row_identity_domain(tree),
+        );
 
         // Wrap with branch prefix (matching diff_union_all's idx = i + 1).
         let row_id_expr =
             crate::hash::build_row_identity_expr("SET_KEY", &[format!("{idx}::int4"), child_hash]);
 
         parts.push(format!(
-            "SELECT {row_id_expr} AS __pgt_row_id, sub.* FROM ({branch_sql}) sub",
+            "SELECT {row_id_expr} AS __pgt_row_id, sub.* FROM {sub_clause}",
         ));
     }
 
-    Some(parts.join("\nUNION ALL\n"))
+    let union_sql = parts.join("\nUNION ALL\n");
+    Some(match with_prefix {
+        Some(with_sql) => format!("{with_sql}\n{union_sql}"),
+        None => union_sql,
+    })
+}
+
+fn has_keyword_at(bytes: &[u8], pos: usize, keyword: &[u8]) -> bool {
+    let end = pos + keyword.len();
+    bytes.len() >= end
+        && bytes[pos..end].eq_ignore_ascii_case(keyword)
+        && (pos == 0 || !(bytes[pos - 1].is_ascii_alphanumeric() || bytes[pos - 1] == b'_'))
+        && (end >= bytes.len() || !(bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_'))
+}
+
+/// Split a leading `WITH [RECURSIVE] ...` clause from a query at `depth == 0`.
+/// Returns `(with_prefix, body)` if the query begins with `WITH`, else `None`.
+fn split_leading_with_clause(query: &str) -> Option<(&str, &str)> {
+    let trimmed = query.trim_start();
+    let leading_ws = query.len() - trimmed.len();
+    let bytes = trimmed.as_bytes();
+    if !has_keyword_at(bytes, 0, b"WITH") {
+        return None;
+    }
+
+    let len = bytes.len();
+    let mut i = 4;
+    let mut depth: i32 = 0;
+    let mut in_single_quote = false;
+    let mut in_double_quote = false;
+
+    while i < len {
+        let ch = bytes[i];
+        if in_single_quote {
+            if ch == b'\'' {
+                if i + 1 < len && bytes[i + 1] == b'\'' {
+                    i += 2;
+                    continue;
+                }
+                in_single_quote = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_double_quote {
+            if ch == b'"' {
+                if i + 1 < len && bytes[i + 1] == b'"' {
+                    i += 2;
+                    continue;
+                }
+                in_double_quote = false;
+            }
+            i += 1;
+            continue;
+        }
+
+        match ch {
+            b'\'' => in_single_quote = true,
+            b'"' => in_double_quote = true,
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    let mut after = i + 1;
+                    while after < len && bytes[after].is_ascii_whitespace() {
+                        after += 1;
+                    }
+                    if after < len {
+                        if has_keyword_at(bytes, after, b"AS") {
+                            // Closing paren of CTE column alias list `cte(c1, c2) AS (...)`
+                            i = after + 2;
+                            continue;
+                        }
+                        if bytes[after] == b',' {
+                            i = after + 1;
+                            continue;
+                        }
+                        if has_keyword_at(bytes, after, b"SEARCH")
+                            || has_keyword_at(bytes, after, b"CYCLE")
+                        {
+                            return None;
+                        }
+                        return Some((
+                            query[..leading_ws + i + 1].trim(),
+                            query[leading_ws + after..].trim(),
+                        ));
+                    }
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+
+    None
 }
 
 /// Returns `true` if the column name is a parser-internal synthetic alias
@@ -3379,12 +3523,41 @@ mod tests {
         assert!(!is_scalar_aggregate_root(&s));
     }
 
+    #[test]
+    fn test_split_leading_with_clause_handles_aliases_and_multiple_ctes() {
+        let q1 = "WITH sub AS (SELECT a, b, b FROM t) SELECT a, b, b AS c FROM t UNION ALL SELECT x, y, z FROM sub AS s(x, y, z)";
+        let (w1, b1) = split_leading_with_clause(q1).expect("should split CTE");
+        assert_eq!(w1, "WITH sub AS (SELECT a, b, b FROM t)");
+        assert_eq!(
+            b1,
+            "SELECT a, b, b AS c FROM t UNION ALL SELECT x, y, z FROM sub AS s(x, y, z)"
+        );
+
+        let q2 = "WITH a(x, y) AS (SELECT 1, 2), b AS MATERIALIZED (SELECT 3, 4) SELECT * FROM a UNION ALL SELECT * FROM b";
+        let (w2, b2) = split_leading_with_clause(q2).expect("should split multi CTE");
+        assert_eq!(
+            w2,
+            "WITH a(x, y) AS (SELECT 1, 2), b AS MATERIALIZED (SELECT 3, 4)"
+        );
+        assert_eq!(b2, "SELECT * FROM a UNION ALL SELECT * FROM b");
+
+        assert_eq!(
+            split_leading_with_clause("SELECT 1 UNION ALL SELECT 2"),
+            None
+        );
+    }
+
     // ── P2 property / fuzz tests ──────────────────────────────────────────
 
     proptest! {
         #[test]
         fn prop_split_top_level_union_all_no_panic(input in ".*") {
             let _ = split_top_level_union_all(&input);
+        }
+
+        #[test]
+        fn prop_split_leading_with_clause_no_panic(input in ".*") {
+            let _ = split_leading_with_clause(&input);
         }
 
         #[test]

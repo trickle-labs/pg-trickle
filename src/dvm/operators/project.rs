@@ -189,12 +189,18 @@ pub fn diff_project(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, Pg
     let unwrapped = unwrap_transparent(child);
     let resolution_child = unwrap_transparent(differential_child);
     let positional_columns = positional_project_columns(expressions, child_cols);
+    let child_input = positional_columns.is_none().then(|| {
+        ctx.positional_cte_input(&child_result.cte_name, child_cols, "__pgt_project_input")
+    });
+    let resolve_cols = child_input
+        .as_ref()
+        .map_or(child_cols.as_slice(), |input| input.column_names.as_slice());
     let resolve_project_expr = |index: usize, expr: &Expr| {
         positional_columns
             .as_ref()
             .and_then(|columns| columns.get(index))
             .map_or_else(
-                || resolve_expr_to_child_in_tree(expr, child_cols, resolution_child),
+                || resolve_expr_to_child_in_tree(expr, resolve_cols, resolution_child),
                 |column| quote_ident(column),
             )
     };
@@ -376,9 +382,16 @@ pub fn diff_project(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, Pg
     let proj_cols_str = proj_cols.join(", ");
     let child_cte = &child_result.cte_name;
     let from_source = positional_columns.as_ref().map_or_else(
-        || child_cte.clone(),
+        || {
+            child_input
+                .as_ref()
+                .map_or_else(|| child_cte.clone(), |input| input.from_sql.clone())
+        },
         |columns| {
             let mut aliases = vec!["__pgt_row_id".to_string(), "__pgt_action".to_string()];
+            if ctx.cte_has_key_changed_before_columns(child_cte) {
+                aliases.push("__pgt_key_changed".to_string());
+            }
             aliases.extend(columns.iter().cloned());
             aliases.extend(child_cols.iter().skip(columns.len()).cloned());
             format!(
