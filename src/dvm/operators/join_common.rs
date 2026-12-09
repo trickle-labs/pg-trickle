@@ -44,6 +44,38 @@ pub(crate) fn snapshot_join_column_name(source_alias: &str, column_name: &str) -
 
 // ── Snapshot SQL generation ─────────────────────────────────────────────
 
+fn format_subquery_snapshot_with_aliases(
+    inner: &str,
+    child_alias: &str,
+    child_cols: &[String],
+    selects: &[String],
+) -> String {
+    if crate::dvm::diff::has_duplicate_column_names(child_cols) {
+        let ordinal_cols = (1..=child_cols.len())
+            .map(|i| format!("col{i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return format!(
+            "(SELECT {} FROM {} AS __sub({ordinal_cols}))",
+            selects.join(", "),
+            inner,
+        );
+    }
+
+    let inner_selects: Vec<String> = child_cols
+        .iter()
+        .enumerate()
+        .map(|(i, c)| format!("{} AS col{}", quote_ident(c), i + 1))
+        .collect();
+    format!(
+        "(SELECT {} FROM (SELECT {} FROM {} {}) __sub)",
+        selects.join(", "),
+        inner_selects.join(", "),
+        inner,
+        quote_ident(child_alias),
+    )
+}
+
 /// Build a SQL expression for the current snapshot of an operator subtree.
 ///
 /// For `Scan` nodes, returns the quoted `"schema"."table"` reference.
@@ -244,18 +276,7 @@ pub fn build_snapshot_sql(op: &OpTree) -> String {
                     .collect();
                 // Wrap inner snapshot with ordinal column names
                 let child_cols = child.output_columns();
-                let inner_selects: Vec<String> = child_cols
-                    .iter()
-                    .enumerate()
-                    .map(|(i, c)| format!("{} AS col{}", quote_ident(c), i + 1))
-                    .collect();
-                format!(
-                    "(SELECT {} FROM (SELECT {} FROM {} {}) __sub)",
-                    selects.join(", "),
-                    inner_selects.join(", "),
-                    inner,
-                    quote_ident(child_alias),
-                )
+                format_subquery_snapshot_with_aliases(&inner, child_alias, &child_cols, &selects)
             }
         }
         OpTree::Aggregate {
@@ -1043,24 +1064,13 @@ pub fn build_pre_change_snapshot_sql(
                 );
                 let child_alias = child.alias();
                 let child_cols = child.output_columns();
-                let inner_selects: Vec<String> = child_cols
-                    .iter()
-                    .enumerate()
-                    .map(|(i, c)| format!("{} AS col{}", quote_ident(c), i + 1))
-                    .collect();
                 let output_columns = op.output_columns();
                 let selects: Vec<String> = output_columns
                     .iter()
                     .enumerate()
                     .map(|(i, alias)| format!("__sub.col{} AS {}", i + 1, quote_ident(alias)))
                     .collect();
-                format!(
-                    "(SELECT {} FROM (SELECT {} FROM {} {}) __sub)",
-                    selects.join(", "),
-                    inner_selects.join(", "),
-                    inner,
-                    quote_ident(child_alias),
-                )
+                format_subquery_snapshot_with_aliases(&inner, child_alias, &child_cols, &selects)
             }
         }
         OpTree::Aggregate {

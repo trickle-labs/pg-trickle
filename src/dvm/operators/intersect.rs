@@ -9,7 +9,7 @@
 //! `__pgt_count_r`).  When the minimum crosses the 0 boundary, emit
 //! INSERT or DELETE actions.
 
-use crate::dvm::diff::{DiffContext, DiffResult, quote_ident};
+use crate::dvm::diff::{DiffContext, DiffResult, positional_projection_list, quote_ident};
 use crate::dvm::parser::OpTree;
 use crate::dvm::schema::validate_set_operation;
 use crate::error::PgTrickleError;
@@ -33,30 +33,32 @@ pub fn diff_intersect(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
     validate_set_operation("INTERSECT", &left_result.schema, &right_result.schema)?;
 
     let cols = &left_result.columns;
-    let col_refs: Vec<String> = cols.iter().map(|c| quote_ident(c)).collect();
-    let col_list = col_refs.join(", ");
-    let right_col_refs: Vec<String> = right_result
-        .columns
-        .iter()
-        .map(|c| quote_ident(c))
-        .collect();
-    let right_col_list = right_col_refs.join(", ");
+    let left_input = ctx.positional_cte_input(&left_result.cte_name, cols, "__pgt_isect_left");
+    let right_input = ctx.positional_cte_input(
+        &right_result.cte_name,
+        &right_result.columns,
+        "__pgt_isect_right",
+    );
+    let col_list = left_input.col_refs.join(", ");
+    let right_col_list = right_input.col_refs.join(", ");
+    let final_col_list =
+        positional_projection_list(&left_input.column_names, &left_input.col_refs, cols);
 
-    let row_id_expr = if col_refs.len() == 1 {
+    let row_id_expr = if left_input.col_refs.len() == 1 {
         format!(
             "pgtrickle.encode_row_id_v3('SET_KEY', ROW({}))",
-            col_refs[0]
+            left_input.col_refs[0]
         )
     } else {
-        crate::hash::build_row_identity_expr("SET_KEY", &col_refs)
+        crate::hash::build_row_identity_expr("SET_KEY", &left_input.col_refs)
     };
-    let right_row_id_expr = if right_col_refs.len() == 1 {
+    let right_row_id_expr = if right_input.col_refs.len() == 1 {
         format!(
             "pgtrickle.encode_row_id_v3('SET_KEY', ROW({}))",
-            right_col_refs[0]
+            right_input.col_refs[0]
         )
     } else {
-        crate::hash::build_row_identity_expr("SET_KEY", &right_col_refs)
+        crate::hash::build_row_identity_expr("SET_KEY", &right_input.col_refs)
     };
     let state_table = ctx.setop_state_relation.clone().ok_or_else(|| {
         PgTrickleError::InternalError(
@@ -70,7 +72,7 @@ pub fn diff_intersect(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
         "SELECT {row_id_expr} AS __pgt_row_id, {col_list},\n\
          SUM(CASE WHEN __pgt_action = 'I' THEN 1::bigint ELSE -1::bigint END) AS __net_count,\n\
          'L' AS __branch\n\
-         FROM {left_cte}\n\
+         FROM {left_from}\n\
          GROUP BY {col_list}\n\
          \n\
          UNION ALL\n\
@@ -78,30 +80,26 @@ pub fn diff_intersect(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
          SELECT {right_row_id_expr} AS __pgt_row_id, {right_col_list},\n\
          SUM(CASE WHEN __pgt_action = 'I' THEN 1::bigint ELSE -1::bigint END) AS __net_count,\n\
          'R' AS __branch\n\
-         FROM {right_cte}\n\
+         FROM {right_from}\n\
          GROUP BY {right_col_list}",
-        left_cte = left_result.cte_name,
-        right_cte = right_result.cte_name,
+        left_from = left_input.from_sql,
+        right_from = right_input.from_sql,
     );
     ctx.add_cte(delta_cte.clone(), delta_sql);
 
     // CTE 2: Merge with private state. The public ST contains visible rows only.
     let merge_cte = ctx.next_cte_name("isect_merge");
-    let d_cols = cols
+    let d_cols = left_input
+        .col_refs
         .iter()
-        .map(|c| format!("d.{}", quote_ident(c)))
+        .map(|c| format!("d.{c}"))
         .collect::<Vec<_>>()
         .join(", ");
 
     let tuple_eq = cols
         .iter()
-        .map(|c| {
-            format!(
-                "st.{} IS NOT DISTINCT FROM d.{}",
-                quote_ident(c),
-                quote_ident(c)
-            )
-        })
+        .zip(&left_input.col_refs)
+        .map(|(c, d_ref)| format!("st.{} IS NOT DISTINCT FROM d.{d_ref}", quote_ident(c)))
         .collect::<Vec<_>>()
         .join(" AND ");
     let merge_sql = format!(
@@ -129,7 +127,7 @@ pub fn diff_intersect(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
               WHEN (old_count_l = 0 OR old_count_r = 0)\n\
                    AND new_count_l > 0 AND new_count_r > 0 THEN 'I'\n\
               ELSE 'S' END AS __pgt_action,\n\
-         {col_list}, new_count_l AS __pgt_count_l,\n\
+         {final_col_list}, new_count_l AS __pgt_count_l,\n\
          new_count_r AS __pgt_count_r\n\
          FROM {merge_cte}\n\
          WHERE new_count_l <> old_count_l OR new_count_r <> old_count_r",
@@ -346,5 +344,29 @@ mod tests {
             true,
         );
         assert!(diff_intersect(&mut ctx_all, &tree_all).is_err());
+    }
+
+    #[test]
+    fn test_diff_intersect_reads_right_branch_duplicate_columns_by_position() {
+        let mut ctx = test_ctx_with_st("public", "st");
+        let left = project(
+            vec![colref("a"), colref("b"), colref("b")],
+            vec!["a", "b", "c"],
+            scan(1, "t1", "public", "t1", &["a", "b"]),
+        );
+        let right = project(
+            vec![colref("a"), colref("b"), colref("b")],
+            vec!["a", "b", "b"],
+            scan(2, "t2", "public", "t2", &["a", "b"]),
+        );
+        let tree = intersect(left, right, false);
+        let result = diff_intersect(&mut ctx, &tree).unwrap();
+        let sql = ctx.build_with_query(&result.cte_name);
+
+        assert_sql_contains(
+            &sql,
+            "AS __pgt_isect_right(\"__pgt_row_id\", \"__pgt_action\", \"a\", \"__pgt_pos_1\", \"__pgt_pos_2\")",
+        );
+        assert_sql_contains(&sql, "GROUP BY \"a\", \"__pgt_pos_1\", \"__pgt_pos_2\"");
     }
 }
