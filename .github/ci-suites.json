@@ -27416,6 +27416,18 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_upgrade_tests::test_upgrade_v109_catalog_parity_and_dependent_views": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "e2e-nightly",
+      "risk_surface": "Heavyweight fuzzing, TPC-H/benchmark scale, chaos, or long-running metamorphic checks",
+      "assertion": "Extended corpus/metamorphic/scale SLA and convergence oracle",
+      "isolation": "scheduled",
+      "dual_reason": null,
+      "cfg_note": "#[ignore]",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_user_trigger_tests::test_before_trigger_modifies_new": {
       "allocation": "full_only",
       "features": "pg18",

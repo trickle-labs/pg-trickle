@@ -587,38 +587,38 @@ SELECT pg_catalog.pg_extension_config_dump('pgtrickle.pgt_centroid_states', 'WHE
 SELECT pg_catalog.pg_extension_config_dump('pgtrickle.pgt_centroid_groups', 'WHERE false');
 
 CREATE FUNCTION pgtrickle._centroid_initialization_sql("query" text)
-RETURNS text STABLE LANGUAGE c AS 'MODULE_PATHNAME', '_centroid_initialization_sql_wrapper';
+RETURNS text STABLE STRICT LANGUAGE c AS 'MODULE_PATHNAME', '_centroid_initialization_sql_wrapper';
 
 CREATE FUNCTION pgtrickle._centroid_staging_sql("query" text)
-RETURNS text STABLE LANGUAGE c AS 'MODULE_PATHNAME', '_centroid_staging_sql_wrapper';
+RETURNS text STABLE STRICT LANGUAGE c AS 'MODULE_PATHNAME', '_centroid_staging_sql_wrapper';
 
 CREATE FUNCTION pgtrickle._centroid_stage_state("stream_table" oid)
-RETURNS text SECURITY DEFINER SET search_path TO pgtrickle, pg_catalog, pg_temp
+RETURNS text STRICT SECURITY DEFINER SET search_path TO pgtrickle, pg_catalog, pg_temp
 LANGUAGE c AS 'MODULE_PATHNAME', '_centroid_stage_state_wrapper';
 REVOKE ALL ON FUNCTION pgtrickle._centroid_stage_state(oid) FROM PUBLIC;
 
 CREATE FUNCTION pgtrickle._centroid_prepare_state("stream_table" oid)
-RETURNS text SECURITY DEFINER SET search_path TO pgtrickle, pg_catalog, pg_temp
+RETURNS text STRICT SECURITY DEFINER SET search_path TO pgtrickle, pg_catalog, pg_temp
 LANGUAGE c AS 'MODULE_PATHNAME', '_centroid_prepare_state_wrapper';
 REVOKE ALL ON FUNCTION pgtrickle._centroid_prepare_state(oid) FROM PUBLIC;
 
 CREATE FUNCTION pgtrickle._centroid_delta_sql("stream_table" oid, "previous" text, "next" text)
-RETURNS text SECURITY DEFINER SET search_path TO pgtrickle, pg_catalog, pg_temp
+RETURNS text STRICT SECURITY DEFINER SET search_path TO pgtrickle, pg_catalog, pg_temp
 LANGUAGE c AS 'MODULE_PATHNAME', '_centroid_delta_sql_wrapper';
 REVOKE ALL ON FUNCTION pgtrickle._centroid_delta_sql(oid, text, text) FROM PUBLIC;
 
 CREATE FUNCTION pgtrickle._centroid_stage_delta("stream_table" oid, "previous" text, "next" text)
-RETURNS text SECURITY DEFINER SET search_path TO pgtrickle, pg_catalog, pg_temp
+RETURNS text STRICT SECURITY DEFINER SET search_path TO pgtrickle, pg_catalog, pg_temp
 LANGUAGE c AS 'MODULE_PATHNAME', '_centroid_stage_delta_wrapper';
 REVOKE ALL ON FUNCTION pgtrickle._centroid_stage_delta(oid, text, text) FROM PUBLIC;
 
 CREATE FUNCTION pgtrickle._centroid_stage_candidates("stream_table" oid, "previous" text, "next" text)
-RETURNS text SECURITY DEFINER SET search_path TO pgtrickle, pg_catalog, pg_temp
+RETURNS text STRICT SECURITY DEFINER SET search_path TO pgtrickle, pg_catalog, pg_temp
 LANGUAGE c AS 'MODULE_PATHNAME', '_centroid_stage_candidates_wrapper';
 REVOKE ALL ON FUNCTION pgtrickle._centroid_stage_candidates(oid, text, text) FROM PUBLIC;
 
 CREATE FUNCTION pgtrickle._centroid_candidate_sql("stream_table" oid, "previous" text, "next" text)
-RETURNS text SECURITY DEFINER SET search_path TO pgtrickle, pg_catalog, pg_temp
+RETURNS text STRICT SECURITY DEFINER SET search_path TO pgtrickle, pg_catalog, pg_temp
 LANGUAGE c AS 'MODULE_PATHNAME', '_centroid_candidate_sql_wrapper';
 REVOKE ALL ON FUNCTION pgtrickle._centroid_candidate_sql(oid, text, text) FROM PUBLIC;
 
@@ -1899,7 +1899,82 @@ FROM broken_immediate;
 -- Status overview view (ERR-1d: last_error_message and last_error_at are
 -- included via st.* from pgt_stream_tables)
 CREATE OR REPLACE VIEW pgtrickle.stream_tables_info AS
-SELECT st.*,
+SELECT st.pgt_id,
+       st.pgt_relid,
+       st.pgt_name,
+       st.pgt_schema,
+       st.defining_query,
+       st.original_query,
+       st.schedule,
+       st.refresh_mode,
+       st.requested_refresh_mode,
+       st.status,
+       st.is_populated,
+       st.data_timestamp,
+       st.frontier,
+       st.tentative_frontier,
+       st.last_refresh_at,
+       st.consecutive_errors,
+       st.needs_reinit,
+       st.auto_threshold,
+       st.last_full_ms,
+       st.functions_used,
+       st.topk_limit,
+       st.topk_order_by,
+       st.topk_offset,
+       st.diamond_consistency,
+       st.diamond_schedule_policy,
+       st.has_keyless_source,
+       st.function_hashes,
+       st.requested_cdc_mode,
+       st.is_append_only,
+       st.scc_id,
+       st.last_fixpoint_iterations,
+       st.max_differential_joins,
+       st.max_delta_fraction,
+       st.pooler_compatibility_mode,
+       st.refresh_tier,
+       st.effective_refresh_mode,
+       st.fuse_mode,
+       st.fuse_state,
+       st.fuse_ceiling,
+       st.fuse_sensitivity,
+       st.blown_at,
+       st.blow_reason,
+       st.last_error_message,
+       st.last_error_at,
+       st.self_heal_work_mem_percent,
+       st.self_heal_lock_backoff_exponent,
+       st.self_heal_success_streak,
+       st.last_error_code,
+       st.last_error_retryable,
+       st.downstream_publication_name,
+       st.freshness_deadline_ms,
+       st.target_freshness_mode,
+       st.refresh_reason,
+       st.refresh_reason_detail,
+       st.st_partition_key,
+       st.in_shadow_build,
+       st.shadow_table_name,
+       st.st_placement,
+       st.temporal_mode,
+       st.storage_backend,
+       st.post_refresh_action,
+       st.reindex_drift_threshold,
+       st.rows_changed_since_last_reindex,
+       st.last_reindex_at,
+       st.column_lineage,
+       st.defining_query_hash,
+       st.storage_fillfactor,
+       st.query_complexity_class,
+       st.row_identity_version,
+       st.row_probe_version,
+       st.window_strategy,
+       st.created_at,
+       st.updated_at,
+       st.defining_search_path,
+       st.orchestration_mode,
+       st.contract_generation,
        now() - st.last_refresh_at AS staleness,
        CASE WHEN st.schedule IS NOT NULL
                  AND st.schedule !~ '[\s@]'
@@ -1907,7 +1982,12 @@ SELECT st.*,
                  pgtrickle.parse_duration_seconds(st.schedule)
             ELSE NULL::boolean
        END AS stale,
-       CASE WHEN st.topk_limit IS NOT NULL THEN TRUE ELSE FALSE END AS is_topk
+       CASE WHEN st.topk_limit IS NOT NULL THEN TRUE ELSE FALSE END AS is_topk,
+       st.recovery_generation,
+       st.ann_refresh_epoch,
+       st.ann_churn_generation,
+       st.ann_churn_operations,
+       st.fuse_over_ceiling_cycles
 FROM pgtrickle.pgt_stream_tables st;
 /* </end connected objects> */
 
@@ -2120,6 +2200,76 @@ CREATE FUNCTION pgtrickle.cancel_shadow_refresh(name text)
 RETURNS boolean STRICT SECURITY DEFINER
 SET search_path TO pgtrickle, pg_catalog, pg_temp
 LANGUAGE c AS 'MODULE_PATHNAME', 'cancel_shadow_refresh_wrapper';
+/* </end connected objects> */
+
+/* <begin connected objects> */
+-- pg_trickle::api::start_shadow_full_refresh
+CREATE FUNCTION pgtrickle."start_shadow_full_refresh"(
+	"name" TEXT /* & str */
+) RETURNS bigint /* i64 */
+STRICT SECURITY DEFINER
+SET search_path TO pgtrickle, pg_catalog, pg_temp
+LANGUAGE c /* Rust */
+AS 'MODULE_PATHNAME', 'start_shadow_full_refresh_wrapper';
+/* </end connected objects> */
+
+/* <begin connected objects> */
+-- pg_trickle::api::shadow_build_status
+CREATE FUNCTION pgtrickle."shadow_build_status"() RETURNS TABLE (
+	"build_id" bigint,  /* i64 */
+	"pgt_id" bigint,  /* i64 */
+	"pgt_name" TEXT,  /* String */
+	"state" TEXT,  /* String */
+	"trigger_kind" TEXT,  /* String */
+	"started_at" timestamp with time zone,  /* TimestampWithTimeZone */
+	"updated_at" timestamp with time zone,  /* TimestampWithTimeZone */
+	"error_code" TEXT,  /* Option < String > */
+	"error_detail" TEXT,  /* Option < String > */
+	"diff_stage_ms" bigint,  /* Option < i64 > */
+	"cutover_queue_ms" bigint,  /* Option < i64 > */
+	"cutover_hold_ms" bigint,  /* Option < i64 > */
+	"cutover_commit_ms" bigint  /* Option < i64 > */
+)
+STRICT SECURITY DEFINER
+SET search_path TO pgtrickle, pg_catalog, pg_temp
+LANGUAGE c /* Rust */
+AS 'MODULE_PATHNAME', 'shadow_build_status_wrapper';
+/* </end connected objects> */
+
+/* <begin connected objects> */
+CREATE OR REPLACE PROCEDURE pgtrickle."refresh_stream_table_concurrent"(p_name text)
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_build_id bigint;
+    v_state text;
+    v_error_code text;
+    v_error_detail text;
+BEGIN
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'refresh_stream_table_concurrent requires READ COMMITTED isolation';
+    END IF;
+
+    SELECT pgtrickle.start_shadow_full_refresh(p_name) INTO v_build_id;
+    LOOP
+        SELECT s.state, s.error_code, s.error_detail
+          INTO v_state, v_error_code, v_error_detail
+          FROM pgtrickle.shadow_build_status() s
+         WHERE s.build_id = v_build_id;
+
+        IF v_state = 'COMPLETED' THEN
+            RETURN;
+        ELSIF v_state IN ('ABORTED', 'FAILED') THEN
+            RAISE EXCEPTION 'concurrent shadow FULL build % ended in % (%): %',
+                v_build_id, v_state, v_error_code, v_error_detail;
+        END IF;
+        PERFORM pg_catalog.pg_sleep(0.1);
+    END LOOP;
+END;
+$$;
+
+COMMENT ON PROCEDURE pgtrickle."refresh_stream_table_concurrent"(text) IS
+    'Start and wait for an operator-requested concurrent shadow FULL refresh. Requires READ COMMITTED isolation.';
 /* </end connected objects> */
 
 /* <begin connected objects> */
@@ -4802,6 +4952,10 @@ GRANT EXECUTE ON FUNCTION pgtrickle.pause_stream_table(text) TO pgtrickle_operat
 GRANT EXECUTE ON FUNCTION pgtrickle.resume_stream_table(text) TO pgtrickle_operator;
 GRANT EXECUTE ON FUNCTION pgtrickle.repair_stream_table(text) TO pgtrickle_operator;
 GRANT EXECUTE ON FUNCTION pgtrickle.reinitialize_stream_table(text) TO pgtrickle_operator;
+GRANT EXECUTE ON FUNCTION pgtrickle.cancel_shadow_refresh(text) TO pgtrickle_operator;
+GRANT EXECUTE ON FUNCTION pgtrickle.start_shadow_full_refresh(text) TO pgtrickle_operator;
+GRANT EXECUTE ON FUNCTION pgtrickle.shadow_build_status() TO pgtrickle_operator;
+GRANT EXECUTE ON PROCEDURE pgtrickle.refresh_stream_table_concurrent(text) TO pgtrickle_operator;
 GRANT EXECUTE ON FUNCTION pgtrickle.drain(integer) TO pgtrickle_operator;
 
 GRANT EXECUTE ON FUNCTION pgtrickle.create_stream_table(
@@ -4935,6 +5089,9 @@ REVOKE EXECUTE ON FUNCTION pgtrickle.canary_begin(text, text) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION pgtrickle.canary_diff(text) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION pgtrickle.canary_promote(text) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION pgtrickle.cancel_shadow_refresh(text) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION pgtrickle.start_shadow_full_refresh(text) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION pgtrickle.shadow_build_status() FROM PUBLIC;
+REVOKE EXECUTE ON PROCEDURE pgtrickle.refresh_stream_table_concurrent(text) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION pgtrickle.create_or_replace_stream_table(text, text, text, text, boolean, text, text, text, boolean, boolean, text, integer, double precision, text, boolean, text, text) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION pgtrickle.create_stream_table(text, text, text, text, boolean, text, text, text, boolean, boolean, text, integer, double precision, text, boolean, text, integer, text, text) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION pgtrickle.create_stream_table_batch(text, text, text, boolean, text, integer, double precision) FROM PUBLIC;

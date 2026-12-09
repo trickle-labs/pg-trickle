@@ -397,6 +397,34 @@ UPDATED_VERSION="$(psql "SELECT extversion FROM pg_extension WHERE extname = 'pg
     echo "extension update reported $UPDATED_VERSION, expected $TO_VERSION" >&2
     exit 1
 }
+
+if [[ "$TO_VERSION" == "0.109.0" && ( "$FROM_VERSION" == "0.108.3" || "$FROM_VERSION" == "0.108.4" ) ]]; then
+    cat > "$WORK_DIR/docker-psql" <<EOF
+#!/usr/bin/env bash
+exec docker exec "$CONTAINER_ID" psql -U postgres "\$@"
+EOF
+    chmod +x "$WORK_DIR/docker-psql"
+
+    psql "CREATE DATABASE parity_fresh" >/dev/null
+    docker exec "$CONTAINER_ID" psql -X -v ON_ERROR_STOP=1 -U postgres -d parity_fresh \
+        -Atc "CREATE EXTENSION pg_trickle VERSION '${TO_VERSION}' CASCADE" >/dev/null
+
+    python3 scripts/catalog_manifest.py dump \
+        --psql "$WORK_DIR/docker-psql" \
+        --database parity_fresh \
+        --output "$WORK_DIR/parity_fresh.json"
+    python3 scripts/catalog_manifest.py dump \
+        --psql "$WORK_DIR/docker-psql" \
+        --database postgres \
+        --output "$WORK_DIR/parity_upgraded.json"
+    python3 scripts/catalog_manifest.py parity \
+        --allow-table-ordinal-drift \
+        --allow-path '$.constraints.pgtrickle.pgt_distance_subscriptions.pgt_distance_subscriptions_op_check.*' \
+        --allow-path '$.constraints.pgtrickle.pgt_distance_subscriptions.pgt_distance_subscriptions_threshold_check.*' \
+        "$WORK_DIR/parity_fresh.json" \
+        "$WORK_DIR/parity_upgraded.json"
+    psql "DROP DATABASE parity_fresh" >/dev/null
+fi
 if [[ "$VECTOR_UPGRADE" == true ]]; then
     VECTOR_AFTER="$(psql "SELECT s.pgt_id::text || '|' || s.pgt_relid::text || '|' || s.defining_query || '|' ||
         i.indexrelid::text || '|' || pg_relation_filenode(i.indexrelid)::text || '|' || pg_get_indexdef(i.indexrelid)

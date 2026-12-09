@@ -1143,6 +1143,13 @@
       "class": "admin_global",
       "execution_policy": "capability_specific"
     },
+    "pgtrickle.shadow_build_status()": {
+      "schema": "pgtrickle",
+      "name": "shadow_build_status",
+      "identity_arguments": "",
+      "class": "owner_lifecycle",
+      "execution_policy": "definer_owner_checked"
+    },
     "pgtrickle.shared_buffer_stats()": {
       "schema": "pgtrickle",
       "name": "shared_buffer_stats",
@@ -1198,6 +1205,13 @@
       "identity_arguments": "",
       "class": "public_read",
       "execution_policy": "capability_specific"
+    },
+    "pgtrickle.start_shadow_full_refresh(text)": {
+      "schema": "pgtrickle",
+      "name": "start_shadow_full_refresh",
+      "identity_arguments": "text",
+      "class": "owner_lifecycle",
+      "execution_policy": "definer_owner_checked"
     },
     "pgtrickle.stat_reset(bigint)": {
       "schema": "pgtrickle",
