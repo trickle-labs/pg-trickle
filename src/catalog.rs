@@ -3436,11 +3436,8 @@ impl RefreshRecord {
         was_full_fallback: bool,
         tick_watermark_lsn: Option<&str>,
     ) -> Result<i64, PgTrickleError> {
-        Self::settle_visibility_timestamps()?;
-        // Settlement runs before the new row is inserted, so refresh the
-        // bounded summary now to include any rows that became visible since
-        // the last refresh.
-        let _ = Self::update_freshness_state(pgt_id);
+        // Keep global history settlement in the scheduler's short maintenance
+        // transaction; a long FULL refresh would otherwise hold these row locks.
         let source_commit_at = Self::source_commit_at(pgt_id, tick_watermark_lsn)?;
         let refresh_id = Spi::get_one_with_args::<i64>(
             "INSERT INTO pgtrickle.pgt_refresh_history \

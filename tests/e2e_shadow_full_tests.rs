@@ -591,7 +591,7 @@ async fn test_shadow_full_catchup_heldback_2pc_and_monotonic_frontier() {
     // Allow long catch-up retries while writer holds tx open briefly.
     db.alter_system_set_and_wait("pg_trickle.shadow_max_no_progress_rounds", "200", "200")
         .await;
-    db.alter_system_set_and_wait("pg_trickle.shadow_max_catchup_rounds", "200", "200")
+    db.alter_system_set_and_wait("pg_trickle.shadow_max_catchup_rounds", "20", "20")
         .await;
 
     let (barrier_conn, blocker_pid) =
@@ -689,6 +689,11 @@ async fn test_shadow_full_catchup_heldback_2pc_and_monotonic_frontier() {
         wait_for_shadow_build_state(&db, pgt_id, &["COMPLETED"]).await;
     assert_eq!(final_state, "COMPLETED");
     assert!(err_code.is_none());
+    let diagnostics = dump_shadow_diagnostics(&db, pgt_id).await;
+    assert!(
+        diagnostics.contains("SHADOW_CATCHUP_START") && diagnostics.contains("max_rounds=20"),
+        "shadow background worker must observe the configured 20-round limit\n{diagnostics}"
+    );
 
     // Pause scheduler and verify exact §7.1 oracle after settling.
     db.alter_system_set_and_wait("pg_trickle.scheduler_interval_ms", "60000", "60000")
@@ -958,6 +963,15 @@ async fn test_shadow_full_truncate_barrier_budgets_and_cancel() {
     )
     .await;
 
+    let live_rows_before_cancel: Vec<(i32, String)> =
+        sqlx::query_as("SELECT id, v FROM public.budget_st ORDER BY id")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+    let live_relid_before_cancel: i64 = db
+        .query_scalar("SELECT 'public.budget_st'::regclass::oid::bigint")
+        .await;
+
     // 3. Cancel in BUILDING vs RETIRED_PENDING_DROP:
     let (cancel_barrier, cancel_pid) =
         hold_shadow_barrier(&db, budget_pgt_id, "shadow_building").await;
@@ -991,6 +1005,47 @@ async fn test_shadow_full_truncate_barrier_budgets_and_cancel() {
         let diag = dump_shadow_diagnostics(&db, budget_pgt_id).await;
         panic!("cancelled shadow build did not reach a terminal state\n{diag}");
     }
+
+    let live_rows_after_cancel: Vec<(i32, String)> =
+        sqlx::query_as("SELECT id, v FROM public.budget_st ORDER BY id")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(live_rows_after_cancel, live_rows_before_cancel);
+    let live_relid_after_cancel: i64 = db
+        .query_scalar("SELECT 'public.budget_st'::regclass::oid::bigint")
+        .await;
+    assert_eq!(live_relid_after_cancel, live_relid_before_cancel);
+    let (pin_cleared, private_storage_exists): (bool, bool) = sqlx::query_as(
+        "SELECT b.pin_frontier IS NULL,
+                EXISTS (SELECT 1 FROM pg_catalog.pg_class c
+                         WHERE c.oid IN (b.shadow_relid, b.diff_relid))
+           FROM pgtrickle.pgt_shadow_builds b
+          WHERE b.pgt_id = $1 AND b.error_code = 'SHADOW_CANCELLED'
+          ORDER BY b.build_id DESC LIMIT 1",
+    )
+    .bind(budget_pgt_id)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(
+        pin_cleared,
+        "cancelled build must release its CDC retention pin"
+    );
+    assert!(
+        !private_storage_exists,
+        "cancelled build must drop private shadow and diff storage"
+    );
+    let build_metadata_cleared: bool = db
+        .query_scalar(&format!(
+            "SELECT NOT in_shadow_build AND shadow_table_name IS NULL
+               FROM pgtrickle.pgt_stream_tables WHERE pgt_id = {budget_pgt_id}"
+        ))
+        .await;
+    assert!(
+        build_metadata_cleared,
+        "cancelled build must clear the live stream table's shadow metadata"
+    );
 
     // Pause in RETIRED_PENDING_DROP (post-cutover): cancel MUST return false.
     let (ret_barrier, ret_pid) =

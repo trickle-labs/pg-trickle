@@ -368,6 +368,92 @@ async fn test_auto_refresh_differential_mode() {
         .await;
 }
 
+/// A locked FULL refresh must not stop an unrelated scheduled stream.
+#[tokio::test]
+async fn test_scheduler_progresses_while_capture_heartbeat_is_locked() {
+    let db = E2eDb::new_on_postgres_db().await.with_extension().await;
+    configure_fast_scheduler(&db).await;
+
+    db.execute(
+        "CREATE FUNCTION public.capture_lock_slow_value(v INT) RETURNS INT \
+         LANGUAGE plpgsql VOLATILE STRICT AS $$ \
+         BEGIN PERFORM pg_sleep(0.05); RETURN v; END $$",
+    )
+    .await;
+    db.execute("CREATE TABLE public.capture_lock_full_src (id INT PRIMARY KEY, val INT)")
+        .await;
+    db.execute(
+        "INSERT INTO public.capture_lock_full_src \
+         SELECT g, g * 10 FROM generate_series(1, 200) g",
+    )
+    .await;
+    db.create_st(
+        "slow_capture_lock_full_st",
+        "SELECT id, capture_lock_slow_value(val) AS val \
+         FROM public.capture_lock_full_src",
+        "1h",
+        "FULL",
+    )
+    .await;
+
+    db.execute("CREATE TABLE public.capture_lock_src (id INT PRIMARY KEY, val INT)")
+        .await;
+    db.execute("INSERT INTO public.capture_lock_src VALUES (1, 10)")
+        .await;
+    db.create_st(
+        "capture_lock_st",
+        "SELECT id, val FROM public.capture_lock_src",
+        "1s",
+        "DIFFERENTIAL",
+    )
+    .await;
+
+    let refresh = {
+        let pool = db.pool.clone();
+        tokio::spawn(async move {
+            sqlx::query("SELECT pgtrickle.refresh_stream_table('slow_capture_lock_full_st')")
+                .execute(&pool)
+                .await
+        })
+    };
+    let full_refresh_active = db
+        .wait_for_condition(
+            "manual locked FULL refresh is active",
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
+             WHERE state = 'active' AND query LIKE '%refresh_stream_table%' \
+             AND query LIKE '%slow_capture_lock_full_st%')",
+            Duration::from_secs(10),
+            Duration::from_millis(50),
+        )
+        .await;
+
+    db.execute("INSERT INTO public.capture_lock_src VALUES (2, 20)")
+        .await;
+    let progressed_while_locked = db
+        .wait_for_condition(
+            "unrelated scheduled refresh completed during FULL",
+            "SELECT EXISTS (SELECT 1 FROM public.capture_lock_st WHERE id = 2) \
+             AND EXISTS (SELECT 1 FROM pg_stat_activity \
+                 WHERE state = 'active' AND query LIKE '%refresh_stream_table%' \
+                 AND query LIKE '%slow_capture_lock_full_st%')",
+            Duration::from_secs(15),
+            Duration::from_millis(100),
+        )
+        .await;
+    let refresh_result = tokio::time::timeout(Duration::from_secs(30), refresh)
+        .await
+        .expect("locked FULL refresh did not finish")
+        .expect("locked FULL refresh task failed");
+    refresh_result.expect("locked FULL refresh failed");
+
+    assert!(
+        full_refresh_active && progressed_while_locked,
+        "unrelated scheduled stream must refresh while the locked FULL is still active"
+    );
+    assert_eq!(db.count("public.capture_lock_st").await, 2);
+    assert_eq!(db.count("public.slow_capture_lock_full_st").await, 200);
+}
+
 /// Verify that the scheduler writes refresh history records for
 /// successful auto-refreshes (unlike manual refresh which does not).
 #[tokio::test]

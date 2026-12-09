@@ -3221,27 +3221,7 @@ fn execute_differential_refresh_inner(
     let apply_planner = MaterializedApplyPlanner::capture()?;
 
     // ── P5-1 / P5-2: Delta-specific planner hints from GUCs ────────
-    {
-        let delta_wm = tuning.delta_work_mem_mb;
-        if delta_wm > 0 {
-            let work_mem_sql = format!("SET LOCAL work_mem = '{delta_wm}MB'");
-            if let Err(e) = Spi::run(&work_mem_sql) {
-                pgrx::warning!(
-                    "[pg_trickle] P5-1: failed to SET LOCAL work_mem = '{delta_wm}MB': {}. \
-                     Falling back to session work_mem.",
-                    e
-                );
-            }
-        }
-        if !crate::config::pg_trickle_delta_enable_nestloop()
-            && let Err(e) = Spi::run("SET LOCAL enable_nestloop = off")
-        {
-            pgrx::debug1!(
-                "[pg_trickle] P5-2: failed to SET LOCAL enable_nestloop = off: {}",
-                e
-            );
-        }
-    }
+    crate::refresh::apply_delta_execution_settings(tuning);
 
     // ── D-1: Conditional planner hints based on delta size ───────────
     // Large deltas benefit from hash joins over nested loops. Apply

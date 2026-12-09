@@ -452,14 +452,19 @@ pub fn drop_replication_slot(slot_name: &str) -> Result<(), PgTrickleError> {
     Ok(())
 }
 
-fn locked_capture_owner() -> Result<Option<String>, PgTrickleError> {
-    Spi::get_one::<String>(
+fn locked_capture_owner(skip_locked: bool) -> Result<Option<String>, PgTrickleError> {
+    let lock_clause = if skip_locked {
+        "FOR SHARE SKIP LOCKED"
+    } else {
+        "FOR SHARE"
+    };
+    Spi::get_one::<String>(&format!(
         "SELECT (SELECT instance_id::text FROM pgtrickle.pgt_capture_instance
          WHERE singleton AND state='ACTIVE'
            AND database_oid=(SELECT oid FROM pg_database WHERE datname=current_database())
            AND system_identifier=(SELECT system_identifier::text FROM pg_control_system())
-         FOR SHARE)",
-    )
+         {lock_clause})"
+    ))
     .map_err(|e| PgTrickleError::SpiError(format!("WAL retirement capture ownership: {e}")))
 }
 
@@ -498,7 +503,7 @@ fn reserve_slot_cleanup(source_oid: pg_sys::Oid, slot_name: &str) -> Result<(), 
         }
         Some(true) => {}
     }
-    let owner = locked_capture_owner()?.ok_or_else(|| {
+    let owner = locked_capture_owner(false)?.ok_or_else(|| {
         PgTrickleError::ReplicationSlotError(format!(
             "slot '{slot_name}' retirement requires active capture ownership"
         ))
@@ -539,7 +544,7 @@ fn reserve_slot_cleanup(source_oid: pg_sys::Oid, slot_name: &str) -> Result<(), 
 /// Phase 0 only: the scheduler session lock excludes local creation/adoption.
 pub fn drain_retired_replication_slots() -> Result<(), PgTrickleError> {
     use crate::receipt::{RetiredSlotAction, RetiredSlotState};
-    let Some(owner) = locked_capture_owner()? else {
+    let Some(owner) = locked_capture_owner(true)? else {
         return Ok(());
     };
     let pending = Spi::connect(|client| {
@@ -3235,7 +3240,7 @@ pub fn finish_wal_transition(
         return Err(wal_capture_unavailable());
     }
     test_wal_receipt_barrier(source_oid, "before_slot_adoption", Some(slot_name))?;
-    let owner = locked_capture_owner()?.ok_or_else(|| {
+    let owner = locked_capture_owner(false)?.ok_or_else(|| {
         PgTrickleError::WalTransitionError(format!(
             "slot '{slot_name}' adoption requires active capture ownership"
         ))

@@ -255,16 +255,29 @@ pub(crate) fn update_cost_model_summary_for_sts(pgt_ids: &[i64]) -> Result<(), P
 
 fn update_cost_model_summary(pgt_ids: &[i64], backfill: bool) -> Result<(), PgTrickleError> {
     let sql = "
+        WITH eligible AS MATERIALIZED (
+            SELECT s.pgt_id
+            FROM pgtrickle.pgt_refresh_summary s
+            WHERE s.pgt_id = ANY($1::bigint[])
+               OR ($2::boolean AND NOT EXISTS (
+                   SELECT 1 FROM pgtrickle.pgt_cost_model_summary c WHERE c.pgt_id = s.pgt_id
+               ))
+        ), locked_streams AS MATERIALIZED (
+            SELECT st.pgt_id, st.last_full_ms
+            FROM pgtrickle.pgt_stream_tables st
+            JOIN eligible e USING (pgt_id)
+            FOR KEY SHARE OF st SKIP LOCKED
+        )
         INSERT INTO pgtrickle.pgt_cost_model_summary
             (pgt_id, avg_full_ms, avg_diff_ms, sample_count, updated_at)
         SELECT
-            s.pgt_id,
+            st.pgt_id,
             COALESCE(full_samples.avg_full_ms, st.last_full_ms),
             diff_samples.avg_diff_ms,
             diff_samples.sample_count,
             now()
-        FROM pgtrickle.pgt_refresh_summary s
-        JOIN pgtrickle.pgt_stream_tables st USING (pgt_id)
+        FROM locked_streams st
+        JOIN pgtrickle.pgt_refresh_summary s USING (pgt_id)
         LEFT JOIN LATERAL (
             SELECT AVG(full_ms) AS avg_full_ms
             FROM (
@@ -300,10 +313,6 @@ fn update_cost_model_summary(pgt_ids: &[i64], backfill: bool) -> Result<(), PgTr
                 LIMIT 10
             ) recent_diff
         ) diff_samples ON true
-        WHERE s.pgt_id = ANY($1::bigint[])
-           OR ($2::boolean AND NOT EXISTS (
-               SELECT 1 FROM pgtrickle.pgt_cost_model_summary c WHERE c.pgt_id = s.pgt_id
-           ))
         ON CONFLICT (pgt_id) DO UPDATE
             SET avg_full_ms   = EXCLUDED.avg_full_ms,
                 avg_diff_ms   = EXCLUDED.avg_diff_ms,
@@ -629,6 +638,46 @@ mod tests {
         )
         .expect("reset cost history");
         assert!(query_refresh_history_stats(pgt_id, 1_000).is_none());
+    }
+
+    #[pg_test]
+    fn test_cost_model_summary_backfill_adds_missing_row() {
+        Spi::run("CREATE TABLE public.cost_backfill_src (id INT PRIMARY KEY)")
+            .expect("create source");
+        Spi::run("INSERT INTO public.cost_backfill_src VALUES (1)").expect("seed source");
+        Spi::run(
+            "SELECT pgtrickle.create_stream_table(
+                'public.cost_backfill_st',
+                'SELECT id FROM public.cost_backfill_src',
+                schedule => '1h',
+                refresh_mode => 'DIFFERENTIAL'
+            )",
+        )
+        .expect("create stream table");
+
+        let pgt_id = Spi::get_one::<i64>(
+            "SELECT pgt_id FROM pgtrickle.pgt_stream_tables
+              WHERE pgt_schema = 'public' AND pgt_name = 'cost_backfill_st'",
+        )
+        .expect("read pgt_id")
+        .expect("stream table exists");
+        Spi::run_with_args(
+            "DELETE FROM pgtrickle.pgt_cost_model_summary WHERE pgt_id = $1",
+            &[pgt_id.into()],
+        )
+        .expect("remove cost summary");
+
+        batch_update_cost_model_summary();
+
+        let restored = Spi::get_one_with_args::<bool>(
+            "SELECT EXISTS (
+                SELECT 1 FROM pgtrickle.pgt_cost_model_summary WHERE pgt_id = $1
+            )",
+            &[pgt_id.into()],
+        )
+        .expect("check backfilled summary")
+        .unwrap_or(false);
+        assert!(restored, "missing cost summary row should be backfilled");
     }
 
     fn read_cost_summary(pgt_id: i64) -> (f64, f64, i32) {

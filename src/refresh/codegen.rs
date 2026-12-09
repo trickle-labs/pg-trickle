@@ -670,6 +670,29 @@ pub(crate) const PLANNER_HINT_NESTLOOP_THRESHOLD: i64 = 100;
 /// Minimum delta rows before raising `work_mem` for hash joins.
 pub(crate) const PLANNER_HINT_WORKMEM_THRESHOLD: i64 = 10_000;
 
+/// Apply explicit delta-execution settings shared by live and shadow refreshes.
+pub(crate) fn apply_delta_execution_settings(tuning: &crate::catalog::RefreshRuntimeTuning) {
+    let delta_wm = tuning.delta_work_mem_mb;
+    if delta_wm > 0 {
+        let work_mem_sql = format!("SET LOCAL work_mem = '{delta_wm}MB'");
+        if let Err(e) = Spi::run(&work_mem_sql) {
+            pgrx::warning!(
+                "[pg_trickle] P5-1: failed to SET LOCAL work_mem = '{delta_wm}MB': {}. \
+                 Falling back to session work_mem.",
+                e
+            );
+        }
+    }
+    if !crate::config::pg_trickle_delta_enable_nestloop()
+        && let Err(e) = Spi::run("SET LOCAL enable_nestloop = off")
+    {
+        pgrx::debug1!(
+            "[pg_trickle] P5-2: failed to SET LOCAL enable_nestloop: {}",
+            e
+        );
+    }
+}
+
 /// Minimum Scan-node count before deep-join planner hints activate.
 /// At 5+ tables the delta SQL generates cascading L₀ snapshot CTEs
 /// whose intermediate hash joins can spill multi-GB temp files under

@@ -1983,33 +1983,52 @@ fn check_interval_elapsed(pgt_id: i64) -> bool {
 }
 
 const LOAD_SHED_BUFFER_GUARD_SAMPLE_MS: u64 = 10_000;
+const LOAD_SHED_BUFFER_GUARD_LOCK_TIMEOUT_SQL: &str =
+    "SELECT pg_catalog.set_config('lock_timeout', '100ms', true)";
 
 fn load_shed_buffer_guard_sample_due(last_sample_ms: u64, now_ms: u64) -> bool {
     last_sample_ms == 0 || now_ms.saturating_sub(last_sample_ms) >= LOAD_SHED_BUFFER_GUARD_SAMPLE_MS
 }
 
+const LOAD_SHED_BUFFER_GUARD_SQL: &str = "
+    WITH candidate_buffers AS MATERIALIZED (
+        SELECT DISTINCT d.pgt_id, cb.oid AS buffer_oid
+        FROM pgtrickle.pgt_dependencies d
+        JOIN pgtrickle.pgt_change_tracking ct ON ct.source_relid = d.source_relid
+        JOIN pg_class cb ON cb.relname = 'changes_' || ct.source_stable_name
+        JOIN pg_namespace n ON n.oid = cb.relnamespace AND n.nspname = $2
+    )
+    SELECT DISTINCT pgt_id
+    FROM candidate_buffers
+    WHERE pg_total_relation_size(buffer_oid) >= $1
+";
+
 /// Stream tables whose source buffer reached the storage guard.
 fn load_shed_buffer_guard_ids() -> Option<HashSet<i64>> {
     let change_schema = config::pg_trickle_change_buffer_schema();
     let budget = config::pg_trickle_memory_budget().change_buffer_bytes as i64;
-    Spi::connect(|client| {
-        let rows = client
-            .select(
-                "SELECT DISTINCT d.pgt_id \
-                 FROM pgtrickle.pgt_dependencies d \
-                 JOIN pgtrickle.pgt_change_tracking ct ON ct.source_relid = d.source_relid \
-                 JOIN pg_class cb ON cb.relname = 'changes_' || ct.source_stable_name \
-                 JOIN pg_namespace n ON n.oid = cb.relnamespace AND n.nspname = $2 \
-                 WHERE pg_total_relation_size(cb.oid) >= $1",
-                None,
-                &[budget.into(), change_schema.trim_matches('"').into()],
+    let subtxn = SubTransaction::begin();
+    let result = catch_unwind_at_pg_boundary(|| {
+        Spi::connect(|client| {
+            client
+                .select(LOAD_SHED_BUFFER_GUARD_LOCK_TIMEOUT_SQL, None, &[])
+                .ok()?;
+            let rows = client
+                .select(
+                    LOAD_SHED_BUFFER_GUARD_SQL,
+                    None,
+                    &[budget.into(), change_schema.trim_matches('"').into()],
+                )
+                .ok()?;
+            Some(
+                rows.filter_map(|row| row.get::<i64>(1).ok().flatten())
+                    .collect(),
             )
-            .ok()?;
-        Some(
-            rows.filter_map(|row| row.get::<i64>(1).ok().flatten())
-                .collect(),
-        )
-    })
+        })
+    });
+    // Keep the temporary lock timeout out of the rest of the scheduler tick.
+    subtxn.rollback();
+    result.ok().flatten()
 }
 
 /// Work that must bypass application-load deferral.
@@ -4485,6 +4504,25 @@ mod tests {
         assert!(load_shed_buffer_guard_sample_due(0, 1));
         assert!(!load_shed_buffer_guard_sample_due(1, 10_000));
         assert!(load_shed_buffer_guard_sample_due(1, 10_001));
+    }
+
+    #[test]
+    fn load_shed_buffer_guard_sizes_only_materialized_candidates() {
+        let materialized = LOAD_SHED_BUFFER_GUARD_SQL
+            .find("candidate_buffers AS MATERIALIZED")
+            .expect("buffer candidates stay materialized");
+        let schema_filter = LOAD_SHED_BUFFER_GUARD_SQL
+            .find("n.nspname = $2")
+            .expect("candidates are limited to the change-buffer schema");
+        let relation_size = LOAD_SHED_BUFFER_GUARD_SQL
+            .find("pg_total_relation_size(buffer_oid)")
+            .expect("candidate buffer sizes are checked");
+        assert!(materialized < schema_filter && schema_filter < relation_size);
+    }
+
+    #[test]
+    fn load_shed_buffer_guard_lock_timeout_is_transaction_local() {
+        assert!(LOAD_SHED_BUFFER_GUARD_LOCK_TIMEOUT_SQL.contains("'lock_timeout', '100ms', true"));
     }
 
     #[test]

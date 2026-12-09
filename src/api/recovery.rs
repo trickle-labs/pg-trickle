@@ -196,7 +196,7 @@ fn quarantine_instance(
     .map_err(|e| PgTrickleError::SpiError(e.to_string()))
 }
 
-fn ensure_capture_instance() -> Result<CaptureGate, PgTrickleError> {
+fn ensure_capture_instance(update_heartbeat: bool) -> Result<CaptureGate, PgTrickleError> {
     let database_oid = current_database_oid()?;
     let system_identifier = current_system_identifier()?;
     let existing = load_instance_state()?;
@@ -236,28 +236,34 @@ fn ensure_capture_instance() -> Result<CaptureGate, PgTrickleError> {
         return Ok(CaptureGate::Quiesced);
     }
 
-    Spi::run(
-        "WITH available AS (
-             SELECT singleton
-               FROM pgtrickle.pgt_capture_instance
-              WHERE singleton
-              FOR UPDATE SKIP LOCKED
-         )
-         UPDATE pgtrickle.pgt_capture_instance AS instance
-            SET last_seen_at = now()
-           FROM available
-          WHERE instance.singleton = available.singleton",
-    )
-    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+    if update_heartbeat {
+        Spi::run(
+            "WITH available AS (
+                 SELECT singleton
+                   FROM pgtrickle.pgt_capture_instance
+                  WHERE singleton
+                  FOR UPDATE SKIP LOCKED
+             )
+             UPDATE pgtrickle.pgt_capture_instance AS instance
+                SET last_seen_at = now()
+               FROM available
+              WHERE instance.singleton = available.singleton",
+        )
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+    }
     Ok(CaptureGate::Ready)
 }
 
 pub(crate) fn capture_gate_allows_work() -> Result<bool, PgTrickleError> {
-    Ok(matches!(ensure_capture_instance()?, CaptureGate::Ready))
+    // Scheduler checks must not wait behind a user transaction holding the heartbeat row.
+    Ok(matches!(
+        ensure_capture_instance(false)?,
+        CaptureGate::Ready
+    ))
 }
 
 pub(crate) fn assert_capture_ready() -> Result<(), PgTrickleError> {
-    match ensure_capture_instance()? {
+    match ensure_capture_instance(true)? {
         CaptureGate::Ready => Ok(()),
         CaptureGate::Quiesced => Err(PgTrickleError::InvalidArgument(
             "pg_trickle capture is quiesced; run pgtrickle.resume_all() after the upgrade".into(),
@@ -312,7 +318,7 @@ fn overall_status(checks: &[serde_json::Value]) -> &'static str {
 }
 
 fn validate_recovery_impl() -> Result<serde_json::Value, PgTrickleError> {
-    let gate = ensure_capture_instance()?;
+    let gate = ensure_capture_instance(true)?;
     let mut checks = Vec::new();
 
     if gate == CaptureGate::Quarantined {
@@ -859,7 +865,7 @@ pub fn quiesce(timeout_s: default!(i32, 60)) -> bool {
 /// Resume all capture and refresh dispatch after a completed upgrade.
 #[pg_extern(schema = "pgtrickle")]
 pub fn resume_all() -> bool {
-    let gate = match ensure_capture_instance() {
+    let gate = match ensure_capture_instance(true) {
         Ok(gate) => gate,
         Err(error) => super::raise_error_with_context(error),
     };
@@ -974,7 +980,7 @@ pub fn recover_capture_instance() -> String {
 
 fn preflight_upgrade_impl() -> Result<serde_json::Value, PgTrickleError> {
     let mut checks = Vec::new();
-    let instance = ensure_capture_instance()?;
+    let instance = ensure_capture_instance(true)?;
     checks.push(check(
         "capture_instance",
         if instance == CaptureGate::Quarantined {

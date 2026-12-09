@@ -45,7 +45,7 @@ See [docs/CONFIGURATION.md](CONFIGURATION.md) for full descriptions and usage ex
 | `pg_trickle.deep_join_l0_scan_threshold` | `int4` | `4` | Default: 4 (matches the previously hardcoded `DEEP_JOIN_L0_SCAN_THRESHOLD`). |
 | `pg_trickle.default_schedule_seconds` | `int4` | `1` | Default: 1 s. |
 | `pg_trickle.delta_amplification_threshold` | `float8` | `100.0` | Set to 0.0 to disable amplification detection. |
-| `pg_trickle.delta_enable_nestloop` | `bool` | `true` | When enabled, `SET LOCAL enable_nestloop = off` is applied inside `execute_delta_sql` before running the generated delta SQL. |
+| `pg_trickle.delta_enable_nestloop` | `bool` | `true` | When disabled, `SET LOCAL enable_nestloop = off` is applied before running generated delta SQL, including shadow catch-up. |
 | `pg_trickle.delta_work_mem` | `int4` | `0` | Set to 0 (default) to inherit the session `work_mem`. |
 | `pg_trickle.delta_work_mem_cap_mb` | `int4` | `256` | PERF-004 (v0.70.0): Default changed from 0 (disabled) to 256 MB. |
 | `pg_trickle.diff_output_format` | `text` | `"split"` | Controls how the DI-2 aggregate UPDATE-split surfaces changes: - `"split"` (default): Emit DELETE+INSERT pairs for aggregate UPDATEs. |

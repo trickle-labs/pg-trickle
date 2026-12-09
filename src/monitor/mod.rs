@@ -38,6 +38,10 @@ pub mod tree;
 pub use alert::*;
 pub use health::check_change_buffer_sizes;
 
+fn bounded_buffer_count_sql(buffer: &str, limit: i64) -> String {
+    format!("(SELECT count(*)::bigint FROM (SELECT 1 FROM {buffer} LIMIT {limit}) AS bounded)")
+}
+
 // ── SQL-exposed monitoring functions ───────────────────────────────────────
 
 /// Return per-ST refresh statistics aggregated from the refresh history table.
@@ -1984,12 +1988,15 @@ pub fn check_slot_health_and_alert() {
         // Build a single UNION ALL query covering all tracked buffers.
         // SAFETY: buf names are derived from PostgreSQL OIDs (numeric) and the
         // schema name comes from a server-controlled GUC — neither is user input.
+        // Only the threshold decision is needed here, so stop after threshold + 1 rows.
+        let limit = config::pg_trickle_buffer_alert_threshold().saturating_add(1);
         let union_parts: Vec<String> = sources
             .iter()
             .enumerate()
             .map(|(i, (_, buf))| {
                 format!(
-                    "SELECT {i}::int AS idx, count(*)::bigint AS cnt FROM {buf}" // nosemgrep: rust.spi.query.dynamic-format
+                    "SELECT {i}::int AS idx, {} AS cnt", // nosemgrep: rust.spi.query.dynamic-format
+                    bounded_buffer_count_sql(buf, limit)
                 )
             })
             .collect();
@@ -2406,6 +2413,14 @@ mod tests {
     use super::alert::build_alert_payload;
     use super::tree::render_dependency_tree;
     use super::*;
+
+    #[test]
+    fn test_bounded_buffer_count_stops_at_limit() {
+        assert_eq!(
+            bounded_buffer_count_sql("\"pgtrickle_changes\".\"changes_123\"", 1001),
+            "(SELECT count(*)::bigint FROM (SELECT 1 FROM \"pgtrickle_changes\".\"changes_123\" LIMIT 1001) AS bounded)"
+        );
+    }
 
     #[test]
     fn test_alert_event_as_str() {

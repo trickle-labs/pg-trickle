@@ -366,8 +366,8 @@ pub static PGS_DVM_DECISION_TRACE: GucSetting<bool> = GucSetting::<bool>::new(fa
 
 /// P5-1: `work_mem` override (in MB) for delta SQL execution.
 ///
-/// When non-zero, `SET LOCAL work_mem = '<N>MB'` is applied inside
-/// `execute_delta_sql` before running the generated delta SQL. This
+/// When non-zero, `SET LOCAL work_mem = '<N>MB'` is applied before running
+/// generated delta SQL, including shadow catch-up. This
 /// allows tuning delta execution memory independently of the session
 /// `work_mem` without a server restart.
 ///
@@ -376,8 +376,8 @@ pub static PGS_DELTA_WORK_MEM: GucSetting<i32> = GucSetting::<i32>::new(0);
 
 /// P5-2: Disable nested-loop joins during delta SQL execution.
 ///
-/// When enabled, `SET LOCAL enable_nestloop = off` is applied inside
-/// `execute_delta_sql` before running the generated delta SQL. Useful
+/// When disabled, `SET LOCAL enable_nestloop = off` is applied before running
+/// generated delta SQL, including shadow catch-up. Useful
 /// diagnostic for planner regressions on large right-side joins before
 /// planner statistics are reliable.
 pub static PGS_DELTA_ENABLE_NESTLOOP: GucSetting<bool> = GucSetting::<bool>::new(true);
@@ -926,9 +926,9 @@ pub fn register_dvm_gucs() {
     GucRegistry::define_int_guc(
         c"pg_trickle.delta_work_mem",
         c"work_mem (MB) for delta SQL execution (0 = inherit session work_mem).",
-        c"When non-zero, SET LOCAL work_mem is applied before running the \
-           delta SQL. Allows tuning delta execution memory independently \
-           of session work_mem without a server restart.",
+        c"When non-zero, SET LOCAL work_mem is applied before running generated \
+           delta SQL, including shadow catch-up. Allows tuning delta execution \
+           memory independently of session work_mem without a server restart.",
         &PGS_DELTA_WORK_MEM,
         0,    // min (0 = disabled)
         8192, // max (8 GB)
@@ -941,8 +941,8 @@ pub fn register_dvm_gucs() {
         c"pg_trickle.delta_enable_nestloop",
         c"Allow nested-loop joins during delta SQL execution (default on).",
         c"When false, SET LOCAL enable_nestloop = off is applied before running \
-           the delta SQL. Useful for diagnosing planner regressions on large \
-           right-side joins.",
+           generated delta SQL, including shadow catch-up. Useful for diagnosing \
+           planner regressions on large right-side joins.",
         &PGS_DELTA_ENABLE_NESTLOOP,
         GucContext::Suset,
         GucFlags::default(),
