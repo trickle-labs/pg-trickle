@@ -414,6 +414,14 @@ EOF
             --allow-path '$.constraints.pgtrickle.pgt_distance_subscriptions.pgt_distance_subscriptions_threshold_check.is_validated'
         )
     fi
+    if [[ "$TO_VERSION" == "0.109.0" ]] && grep -q 'would_replace_stream_table_storage' "$UPGRADE_DIR/pg_trickle--0.109.0.sql" 2>/dev/null; then
+        # Raw pgrx dev/CI packages export this v0.110.2 preflight helper prior to
+        # release packaging swapping in sql/archive/pg_trickle--0.109.0.sql.
+        PARITY_ALLOW_ARGS+=(
+            --allow-path '$.extension_membership.function pgtrickle.would_replace_stream_table_storage(text,text)'
+            --allow-path '$.routines.pgtrickle.would_replace_stream_table_storage(name text, query text)'
+        )
+    fi
 
     psql "CREATE DATABASE parity_fresh" >/dev/null
     docker exec "$CONTAINER_ID" psql -X -v ON_ERROR_STOP=1 -U postgres -d parity_fresh \
