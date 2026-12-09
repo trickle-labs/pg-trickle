@@ -24320,6 +24320,30 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_shadow_full_tests::test_shadow_staging_deadline_cancels_statement_and_cleans_private_relations": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "Phase 3.5 statement timeout, transaction rollback, and private staging cleanup",
+      "assertion": "A staging statement beyond the build deadline fails with SHADOW_BUILD_TIMEOUT, removes private state, preserves live output and downstream state, and clears the build flag",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_shadow_full_tests::test_shadow_diff_bounded_explain_compare_wide_unique_row_ids": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "Bounded Phase 3.5 occurrence-window versus unique-row-ID narrow-pair SQL on wide nullable rows",
+      "assertion": "Sparse, moderate, and dense 20K-row comparisons produce identical signed multisets and retain EXPLAIN buffer, width, sort, temp, and execution measurements",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_shadow_lifecycle_tests::test_shadow_lifecycle_schema_privileges_and_gucs": {
       "allocation": "full_only",
       "features": "pg18",

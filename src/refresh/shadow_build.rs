@@ -1034,6 +1034,45 @@ pub(crate) fn abort_shadow_build_cleanly(
             false,
         );
 
+        let staged_diff = Spi::connect(|client| {
+            let mut rows = client.select(
+                "SELECT diff_relid, diff_table_name FROM pgtrickle.pgt_shadow_builds \
+                  WHERE build_id = $1 AND generation = $2",
+                None,
+                &[ctx.build_id.into(), ctx.generation.into()],
+            )?;
+            if let Some(row) = rows.next() {
+                Ok(Some((row.get::<pg_sys::Oid>(1)?, row.get::<String>(2)?)))
+            } else {
+                Ok(None)
+            }
+        })
+        .map_err(|e: pgrx::spi::Error| PgTrickleError::SpiError(e.to_string()))?;
+        if let Some((Some(diff_relid), Some(diff_name))) = staged_diff {
+            match verify_and_drop_private_relation(
+                &crate::config::pg_trickle_change_buffer_schema(),
+                &diff_name,
+                diff_relid,
+                false,
+            )? {
+                crate::refresh::shadow_lifecycle::DropPrivateResult::Dropped
+                | crate::refresh::shadow_lifecycle::DropPrivateResult::AlreadyGone => {
+                    Spi::run_with_args(
+                        "UPDATE pgtrickle.pgt_shadow_builds \
+                            SET diff_relid = NULL, diff_table_name = NULL \
+                          WHERE build_id = $1 AND generation = $2",
+                        &[ctx.build_id.into(), ctx.generation.into()],
+                    )
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+                }
+                crate::refresh::shadow_lifecycle::DropPrivateResult::DeferredHoldersActive => {
+                    return Err(PgTrickleError::InternalError(
+                        "private shadow diff unexpectedly has active holders during abort".into(),
+                    ));
+                }
+            }
+        }
+
         let _ = Spi::run_with_args(
             "UPDATE pgtrickle.pgt_stream_tables
                 SET in_shadow_build = FALSE,

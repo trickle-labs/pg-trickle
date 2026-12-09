@@ -37,63 +37,226 @@ pub(crate) fn execute_shadow_diff_staging(
     }
 
     let start = Instant::now();
-    let staged = BackgroundWorker::transaction(AssertUnwindSafe(|| {
-        crate::catalog::StDependency::lock_stream_table_sources(&[(
-            ctx.live_relid,
-            "STREAM_TABLE".to_string(),
-        )])?;
-        let mut downstreams = crate::catalog::StDependency::get_downstream_pgt_ids(ctx.live_relid)?;
-        downstreams.sort_unstable();
-        downstreams.dedup();
+    let max_build_duration_s = crate::config::pg_trickle_shadow_max_build_duration_s() as u64;
+    let staged = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        BackgroundWorker::transaction(AssertUnwindSafe(|| {
+            set_shadow_build_statement_timeout(ctx, max_build_duration_s, "Phase 3.5 staging")?;
+            crate::catalog::StDependency::lock_stream_table_sources(&[(
+                ctx.live_relid,
+                "STREAM_TABLE".to_string(),
+            )])?;
+            let mut downstreams =
+                crate::catalog::StDependency::get_downstream_pgt_ids(ctx.live_relid)?;
+            downstreams.sort_unstable();
+            downstreams.dedup();
 
-        let has_immediate = Spi::get_one_with_args::<bool>(
-            "SELECT EXISTS (
+            let has_immediate = Spi::get_one_with_args::<bool>(
+                "SELECT EXISTS (
                  SELECT 1 FROM pgtrickle.pgt_dependencies d
                  JOIN pgtrickle.pgt_stream_tables downstream USING (pgt_id)
                   WHERE d.source_relid = $1
                     AND d.source_type = 'STREAM_TABLE'
                     AND downstream.refresh_mode = 'IMMEDIATE'
              )",
-            &[ctx.live_relid.into()],
-        )
-        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-        .unwrap_or(true);
-        if has_immediate {
-            return Err(PgTrickleError::ShadowBuildAborted {
-                code: "SHADOW_TOPOLOGY_DRIFT".to_string(),
-                detail: "an IMMEDIATE downstream cannot consume a deferred shadow diff".into(),
-            });
-        }
-
-        let live = StreamTableMeta::get_by_id(ctx.pgt_id)?.ok_or_else(|| {
-            PgTrickleError::ShadowBuildAborted {
-                code: "SHADOW_ST_DROPPED".into(),
-                detail: "stream table disappeared at Phase 3.5".into(),
+                &[ctx.live_relid.into()],
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+            .unwrap_or(true);
+            if has_immediate {
+                return Err(PgTrickleError::ShadowBuildAborted {
+                    code: "SHADOW_TOPOLOGY_DRIFT".to_string(),
+                    detail: "an IMMEDIATE downstream cannot consume a deferred shadow diff".into(),
+                });
             }
-        })?;
-        let from_frontier =
-            live.frontier
-                .as_ref()
-                .ok_or_else(|| PgTrickleError::ShadowBuildAborted {
-                    code: "SHADOW_FRONTIER_MISMATCH".into(),
-                    detail: "live frontier is missing at Phase 3.5".into(),
-                })?;
-        let from_json = from_frontier.to_json().map_err(|e| {
-            PgTrickleError::InternalError(format!("serialize live diff frontier: {e}"))
-        })?;
-        let to_json = ctx.shadow_frontier.to_json().map_err(|e| {
-            PgTrickleError::InternalError(format!("serialize shadow diff frontier: {e}"))
-        })?;
 
-        if downstreams.is_empty() {
-            let stage_ms = start.elapsed().as_millis() as i64;
-            Spi::run_with_args(
-                "UPDATE pgtrickle.pgt_shadow_builds
+            let live = StreamTableMeta::get_by_id(ctx.pgt_id)?.ok_or_else(|| {
+                PgTrickleError::ShadowBuildAborted {
+                    code: "SHADOW_ST_DROPPED".into(),
+                    detail: "stream table disappeared at Phase 3.5".into(),
+                }
+            })?;
+            let from_frontier =
+                live.frontier
+                    .as_ref()
+                    .ok_or_else(|| PgTrickleError::ShadowBuildAborted {
+                        code: "SHADOW_FRONTIER_MISMATCH".into(),
+                        detail: "live frontier is missing at Phase 3.5".into(),
+                    })?;
+            let from_json = from_frontier.to_json().map_err(|e| {
+                PgTrickleError::InternalError(format!("serialize live diff frontier: {e}"))
+            })?;
+            let to_json = ctx.shadow_frontier.to_json().map_err(|e| {
+                PgTrickleError::InternalError(format!("serialize shadow diff frontier: {e}"))
+            })?;
+
+            if downstreams.is_empty() {
+                let stage_ms = start.elapsed().as_millis() as i64;
+                Spi::run_with_args(
+                    "UPDATE pgtrickle.pgt_shadow_builds
                     SET frozen_downstreams = '{}', diff_from_frontier = $1::jsonb,
                         diff_to_frontier = $2::jsonb, diff_stage_ms = $3,
                         updated_at = now()
                   WHERE build_id = $4 AND generation = $5 AND state = 'STAGING_DIFF'",
+                    &[
+                        from_json.as_str().into(),
+                        to_json.as_str().into(),
+                        stage_ms.into(),
+                        ctx.build_id.into(),
+                        ctx.generation.into(),
+                    ],
+                )
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+                return Ok::<_, PgTrickleError>(downstreams);
+            }
+
+            let change_schema = crate::config::pg_trickle_change_buffer_schema();
+            let diff_name = format!("__pgt_shadow_diff_{}_{}", ctx.pgt_id, ctx.generation);
+            let q_schema = quote_identifier(&change_schema);
+            let q_diff = quote_identifier(&diff_name);
+            let q_live = format!(
+                "{}.{}",
+                quote_identifier(&ctx.pgt_schema),
+                quote_identifier(&ctx.pgt_name)
+            );
+            let q_shadow = format!(
+                "{}.{}",
+                quote_identifier(&ctx.pgt_schema),
+                quote_identifier(&ctx.shadow_table_name)
+            );
+            let columns = Spi::connect(|client| {
+                let rows = client.select(
+                    "SELECT a.attname::text FROM pg_catalog.pg_attribute a \
+                 WHERE a.attrelid = $1 AND a.attnum > 0 AND NOT a.attisdropped \
+                   AND NOT pg_catalog.starts_with(a.attname::text, '__pgt_') \
+                 ORDER BY a.attnum",
+                    None,
+                    &[ctx.live_relid.into()],
+                )?;
+                let mut columns = Vec::with_capacity(rows.len());
+                for row in rows {
+                    let column = row
+                        .get::<String>(1)?
+                        .ok_or(pgrx::spi::SpiError::NoTupleTable)?;
+                    columns.push(column);
+                }
+                Ok(columns)
+            })
+            .map_err(|e: pgrx::spi::Error| PgTrickleError::SpiError(e.to_string()))?;
+            let quoted_cols = columns
+                .iter()
+                .map(|c| quote_identifier(c))
+                .collect::<Vec<_>>();
+            let old_cols = quoted_cols
+                .iter()
+                .map(|c| format!("old.{c}"))
+                .collect::<Vec<_>>();
+            let new_cols = quoted_cols
+                .iter()
+                .map(|c| format!("new.{c}"))
+                .collect::<Vec<_>>();
+            let old_cols = old_cols.join(", ");
+            let new_cols = new_cols.join(", ");
+            let changed = columns
+                .iter()
+                .map(|c| {
+                    let q = quote_identifier(c);
+                    crate::refresh::codegen::observable_change_sql(
+                        &format!("old.{q}"),
+                        &format!("new.{q}"),
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" OR ");
+            let changed = if changed.is_empty() {
+                "FALSE"
+            } else {
+                &changed
+            };
+            let live_row_id_match =
+                crate::refresh::codegen::build_row_id_match("old.__pgt_row_id", "new.__pgt_row_id");
+            let shadow_row_id_match =
+                crate::refresh::codegen::build_row_id_match("new.__pgt_row_id", "old.__pgt_row_id");
+
+            set_shadow_build_statement_timeout(ctx, max_build_duration_s, "Phase 3.5 staging")?;
+            let unique_row_ids = shadow_diff_has_unique_row_ids(
+                ctx.live_relid,
+                ctx.shadow_relid,
+                &q_live,
+                &q_shadow,
+            )?;
+            let max_diff_rows = crate::config::pg_trickle_shadow_max_diff_rows();
+            let diff_probe_limit = max_diff_rows.saturating_add(1);
+
+            Spi::run(&format!(
+                "CREATE TABLE {q_schema}.{q_diff} AS \
+             SELECT 'I'::character(1) AS action, __pgt_row_id, {} \
+               FROM {q_live} WITH NO DATA",
+                quoted_cols.join(", ")
+            ))
+            .map_err(|e| PgTrickleError::SpiError(format!("create shadow diff table: {e}")))?;
+            // nosemgrep: rust.spi.run.dynamic-format — both names are internal and quote_identifier-escaped.
+            Spi::run(&format!(
+                "REVOKE ALL ON TABLE {q_schema}.{q_diff} FROM PUBLIC"
+            ))
+            .map_err(|e| PgTrickleError::SpiError(format!("secure shadow diff table: {e}")))?;
+
+            let insert_sql = build_shadow_diff_insert_sql(
+                &q_schema,
+                &q_diff,
+                &q_live,
+                &q_shadow,
+                &quoted_cols,
+                &old_cols,
+                &new_cols,
+                changed,
+                live_row_id_match,
+                shadow_row_id_match,
+                unique_row_ids,
+                diff_probe_limit,
+            );
+            set_shadow_build_statement_timeout(ctx, max_build_duration_s, "Phase 3.5 staging")?;
+            crate::refresh::shadow_test_barrier(ctx.pgt_id, &ctx.pgt_name, "shadow_diff_insert");
+            Spi::run(&insert_sql).map_err(|e| {
+                PgTrickleError::SpiError(format!("stage shadow downstream diff: {e}"))
+            })?;
+
+            // nosemgrep: rust.spi.query.dynamic-format — both names are internal and quote_identifier-escaped.
+            set_shadow_build_statement_timeout(ctx, max_build_duration_s, "Phase 3.5 staging")?;
+            let diff_rows =
+                Spi::get_one::<i64>(&format!("SELECT count(*) FROM {q_schema}.{q_diff}"))
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                    .unwrap_or(0);
+            let diff_relid = Spi::get_one_with_args::<pg_sys::Oid>(
+                "SELECT pg_catalog.to_regclass($1)::oid",
+                &[format!("{change_schema}.{diff_name}").as_str().into()],
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+            .ok_or_else(|| {
+                PgTrickleError::InternalError("shadow diff relation OID missing".into())
+            })?;
+            if diff_rows > max_diff_rows {
+                // A returned Rust Err commits; remove the capped relation before reporting the failure.
+                verify_and_drop_private_relation(&change_schema, &diff_name, diff_relid, false)?;
+                return Err(PgTrickleError::ShadowBuildAborted {
+                    code: "SHADOW_DIFF_TOO_LARGE".into(),
+                    detail: format!(
+                        "Phase 3.5 diff has at least {diff_rows} row images, above pg_trickle.shadow_max_diff_rows ({max_diff_rows})"
+                    ),
+                });
+            }
+
+            let stage_ms = start.elapsed().as_millis() as i64;
+            Spi::run_with_args(
+                "UPDATE pgtrickle.pgt_shadow_builds
+                SET diff_relid = $1, diff_table_name = $2,
+                    frozen_downstreams = $3, diff_from_frontier = $4::jsonb,
+                    diff_to_frontier = $5::jsonb, diff_stage_ms = $6,
+                    updated_at = now()
+              WHERE build_id = $7 AND generation = $8 AND state = 'STAGING_DIFF'",
                 &[
+                    diff_relid.into(),
+                    diff_name.as_str().into(),
+                    downstreams.clone().into(),
                     from_json.as_str().into(),
                     to_json.as_str().into(),
                     stage_ms.into(),
@@ -102,154 +265,33 @@ pub(crate) fn execute_shadow_diff_staging(
                 ],
             )
             .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-            return Ok::<_, PgTrickleError>(downstreams);
-        }
-
-        let change_schema = crate::config::pg_trickle_change_buffer_schema();
-        let diff_name = format!("__pgt_shadow_diff_{}_{}", ctx.pgt_id, ctx.generation);
-        let q_schema = quote_identifier(&change_schema);
-        let q_diff = quote_identifier(&diff_name);
-        let q_live = format!(
-            "{}.{}",
-            quote_identifier(&ctx.pgt_schema),
-            quote_identifier(&ctx.pgt_name)
-        );
-        let q_shadow = format!(
-            "{}.{}",
-            quote_identifier(&ctx.pgt_schema),
-            quote_identifier(&ctx.shadow_table_name)
-        );
-        let columns = Spi::connect(|client| {
-            let rows = client.select(
-                "SELECT a.attname::text FROM pg_catalog.pg_attribute a \
-                 WHERE a.attrelid = $1 AND a.attnum > 0 AND NOT a.attisdropped \
-                   AND NOT pg_catalog.starts_with(a.attname::text, '__pgt_') \
-                 ORDER BY a.attnum",
-                None,
-                &[ctx.live_relid.into()],
-            )?;
-            let mut columns = Vec::with_capacity(rows.len());
-            for row in rows {
-                let column = row
-                    .get::<String>(1)?
-                    .ok_or(pgrx::spi::SpiError::NoTupleTable)?;
-                columns.push(column);
-            }
-            Ok(columns)
-        })
-        .map_err(|e: pgrx::spi::Error| PgTrickleError::SpiError(e.to_string()))?;
-        let quoted_cols = columns
-            .iter()
-            .map(|c| quote_identifier(c))
-            .collect::<Vec<_>>();
-        let old_cols = quoted_cols
-            .iter()
-            .map(|c| format!("old.{c}"))
-            .collect::<Vec<_>>();
-        let new_cols = quoted_cols
-            .iter()
-            .map(|c| format!("new.{c}"))
-            .collect::<Vec<_>>();
-        let old_cols = old_cols.join(", ");
-        let new_cols = new_cols.join(", ");
-        let changed = columns
-            .iter()
-            .map(|c| {
-                let q = quote_identifier(c);
-                crate::refresh::codegen::observable_change_sql(
-                    &format!("old.{q}"),
-                    &format!("new.{q}"),
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(" OR ");
-        let changed = if changed.is_empty() {
-            "FALSE"
-        } else {
-            &changed
-        };
-        let live_row_id_match =
-            crate::refresh::codegen::build_row_id_match("old.__pgt_row_id", "new.__pgt_row_id");
-        let shadow_row_id_match =
-            crate::refresh::codegen::build_row_id_match("new.__pgt_row_id", "old.__pgt_row_id");
-
-        let unique_row_ids =
-            shadow_diff_has_unique_row_ids(ctx.live_relid, ctx.shadow_relid, &q_live, &q_shadow)?;
-        let max_diff_rows = crate::config::pg_trickle_shadow_max_diff_rows();
-        let diff_probe_limit = max_diff_rows.saturating_add(1);
-
-        Spi::run(&format!(
-            "CREATE TABLE {q_schema}.{q_diff} AS \
-             SELECT 'I'::character(1) AS action, __pgt_row_id, {} \
-               FROM {q_live} WITH NO DATA",
-            quoted_cols.join(", ")
-        ))
-        .map_err(|e| PgTrickleError::SpiError(format!("create shadow diff table: {e}")))?;
-        // nosemgrep: rust.spi.run.dynamic-format — both names are internal and quote_identifier-escaped.
-        Spi::run(&format!(
-            "REVOKE ALL ON TABLE {q_schema}.{q_diff} FROM PUBLIC"
-        ))
-        .map_err(|e| PgTrickleError::SpiError(format!("secure shadow diff table: {e}")))?;
-
-        let insert_sql = build_shadow_diff_insert_sql(
-            &q_schema,
-            &q_diff,
-            &q_live,
-            &q_shadow,
-            &quoted_cols,
-            &old_cols,
-            &new_cols,
-            changed,
-            live_row_id_match,
-            shadow_row_id_match,
-            unique_row_ids,
-            diff_probe_limit,
-        );
-        Spi::run(&insert_sql)
-            .map_err(|e| PgTrickleError::SpiError(format!("stage shadow downstream diff: {e}")))?;
-
-        // nosemgrep: rust.spi.query.dynamic-format — both names are internal and quote_identifier-escaped.
-        let diff_rows = Spi::get_one::<i64>(&format!("SELECT count(*) FROM {q_schema}.{q_diff}"))
-            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-            .unwrap_or(0);
-        if diff_rows > max_diff_rows {
-            return Err(PgTrickleError::ShadowBuildAborted {
-                code: "SHADOW_DIFF_TOO_LARGE".into(),
-                detail: format!(
-                    "Phase 3.5 diff has at least {diff_rows} row images, above pg_trickle.shadow_max_diff_rows ({max_diff_rows})"
-                ),
-            });
-        }
-
-        let diff_relid = Spi::get_one_with_args::<pg_sys::Oid>(
-            "SELECT pg_catalog.to_regclass($1)::oid",
-            &[format!("{change_schema}.{diff_name}").as_str().into()],
-        )
-        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-        .ok_or_else(|| PgTrickleError::InternalError("shadow diff relation OID missing".into()))?;
-        let stage_ms = start.elapsed().as_millis() as i64;
-        Spi::run_with_args(
-            "UPDATE pgtrickle.pgt_shadow_builds
-                SET diff_relid = $1, diff_table_name = $2,
-                    frozen_downstreams = $3, diff_from_frontier = $4::jsonb,
-                    diff_to_frontier = $5::jsonb, diff_stage_ms = $6,
-                    updated_at = now()
-              WHERE build_id = $7 AND generation = $8 AND state = 'STAGING_DIFF'",
-            &[
-                diff_relid.into(),
-                diff_name.as_str().into(),
-                downstreams.clone().into(),
-                from_json.as_str().into(),
-                to_json.as_str().into(),
-                stage_ms.into(),
-                ctx.build_id.into(),
-                ctx.generation.into(),
-            ],
-        )
-        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-        Ok::<_, PgTrickleError>(downstreams)
+            Ok::<_, PgTrickleError>(downstreams)
+        }))
     }));
 
+    let staged = match staged {
+        Ok(Ok(downstreams)) => Ok(downstreams),
+        Ok(Err(error)) => Err(map_build_deadline_error(
+            error,
+            ctx,
+            max_build_duration_s,
+            "Phase 3.5 staging",
+        )),
+        Err(payload) => {
+            abort_current_transaction_cleanly();
+            let (_, sqlstate) = extract_panic_error(&payload);
+            if sqlstate.as_deref() == Some("57014")
+                && shadow_build_deadline_near(ctx, max_build_duration_s)
+            {
+                Err(shadow_build_timeout_error(
+                    max_build_duration_s,
+                    "Phase 3.5 staging",
+                ))
+            } else {
+                std::panic::resume_unwind(payload)
+            }
+        }
+    };
     let downstreams = staged?;
     if downstreams.is_empty() {
         return BackgroundWorker::transaction(AssertUnwindSafe(|| {
@@ -287,6 +329,55 @@ pub(crate) fn execute_shadow_diff_staging(
         }
         Ok(())
     }))
+}
+
+fn shadow_statement_timeout_ms(started_at: Instant, max_duration: Duration) -> Option<u64> {
+    let remaining = max_duration.checked_sub(started_at.elapsed())?;
+    Some(remaining.as_millis().clamp(1, u64::MAX as u128) as u64)
+}
+
+fn set_shadow_build_statement_timeout(
+    ctx: &ShadowBuildContext,
+    max_build_duration_s: u64,
+    phase: &str,
+) -> Result<(), PgTrickleError> {
+    let timeout_ms =
+        shadow_statement_timeout_ms(ctx.started_at, Duration::from_secs(max_build_duration_s))
+            .ok_or_else(|| shadow_build_timeout_error(max_build_duration_s, phase))?;
+    let timeout = format!("{timeout_ms}ms");
+    Spi::run_with_args(
+        "SELECT pg_catalog.set_config('statement_timeout', $1, true)",
+        &[timeout.as_str().into()],
+    )
+    .map_err(|e| PgTrickleError::SpiError(format!("set shadow build statement timeout: {e}")))
+}
+
+fn shadow_build_deadline_near(ctx: &ShadowBuildContext, max_build_duration_s: u64) -> bool {
+    ctx.started_at.elapsed() + Duration::from_millis(1) >= Duration::from_secs(max_build_duration_s)
+}
+
+fn map_build_deadline_error(
+    error: PgTrickleError,
+    ctx: &ShadowBuildContext,
+    max_build_duration_s: u64,
+    phase: &str,
+) -> PgTrickleError {
+    if matches!(error, PgTrickleError::SpiError(_))
+        && shadow_build_deadline_near(ctx, max_build_duration_s)
+    {
+        shadow_build_timeout_error(max_build_duration_s, phase)
+    } else {
+        error
+    }
+}
+
+fn shadow_build_timeout_error(max_build_duration_s: u64, phase: &str) -> PgTrickleError {
+    PgTrickleError::ShadowBuildAborted {
+        code: "SHADOW_BUILD_TIMEOUT".to_string(),
+        detail: format!(
+            "shadow build exceeded shadow_max_build_duration_s ({max_build_duration_s}s) during {phase}"
+        ),
+    }
 }
 
 fn shadow_diff_has_unique_row_ids(
@@ -463,6 +554,7 @@ pub(crate) fn execute_shadow_cutover_and_retire(
     ctx: &mut ShadowBuildContext,
     tick_watermark: Option<&str>,
 ) -> Result<(), PgTrickleError> {
+    let max_build_duration_s = crate::config::pg_trickle_shadow_max_build_duration_s() as u64;
     let lock_wait_ms = crate::config::pg_trickle_shadow_cutover_lock_wait_ms();
     let deadline_ms =
         u64::try_from(crate::config::pg_trickle_shadow_cutover_deadline_ms()).unwrap_or(10_000);
@@ -471,6 +563,12 @@ pub(crate) fn execute_shadow_cutover_and_retire(
     let retired_table_name = format!("__pgt_retired_{}_{}", ctx.pgt_id, ctx.generation);
 
     loop {
+        if ctx.started_at.elapsed() >= Duration::from_secs(max_build_duration_s) {
+            return Err(shadow_build_timeout_error(
+                max_build_duration_s,
+                "Phase 4 cutover",
+            ));
+        }
         if Instant::now() >= deadline {
             return Err(PgTrickleError::ShadowBuildAborted {
                 code: "SHADOW_CUTOVER_TIMEOUT".to_string(),
@@ -509,10 +607,25 @@ pub(crate) fn execute_shadow_cutover_and_retire(
                 }));
                 break;
             }
-            Ok(Err(e)) => return Err(e),
+            Ok(Err(e)) => {
+                return Err(map_build_deadline_error(
+                    e,
+                    ctx,
+                    max_build_duration_s,
+                    "Phase 4 cutover",
+                ));
+            }
             Err(payload) => {
                 abort_current_transaction_cleanly();
                 let (msg, sqlstate) = extract_panic_error(&payload);
+                if sqlstate.as_deref() == Some("57014")
+                    && shadow_build_deadline_near(ctx, max_build_duration_s)
+                {
+                    return Err(shadow_build_timeout_error(
+                        max_build_duration_s,
+                        "Phase 4 cutover",
+                    ));
+                }
                 if is_retryable_lock_or_deadlock(sqlstate.as_deref(), &msg)
                     && Instant::now() < deadline
                 {
@@ -593,6 +706,8 @@ fn execute_single_cutover_attempt(
     queue_start: Instant,
     tick_watermark: Option<&str>,
 ) -> Result<(), PgTrickleError> {
+    let max_build_duration_s = crate::config::pg_trickle_shadow_max_build_duration_s() as u64;
+    set_shadow_build_statement_timeout(ctx, max_build_duration_s, "Phase 4 cutover")?;
     // Lock the topology in pgt_id order. Dependency writers take FOR SHARE on
     // the source row before changing an edge, so this freezes the edge set.
     let mut current_downstreams =
@@ -839,6 +954,7 @@ fn execute_single_cutover_attempt(
             quote_identifier(&format!("changes_pgt_{}", ctx.pgt_id))
         );
         // nosemgrep: rust.spi.run.dynamic-format — q_buffer is built from catalog names escaped with quote_identifier.
+        set_shadow_build_statement_timeout(ctx, max_build_duration_s, "Phase 4 cutover")?;
         Spi::run(&format!("LOCK TABLE {q_buffer} IN ROW EXCLUSIVE MODE"))
             .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
 
@@ -883,6 +999,7 @@ fn execute_single_cutover_attempt(
             )
         };
         // nosemgrep: rust.spi.run.dynamic-format — every interpolated relation and column name is quote_identifier-escaped or catalog-generated.
+        set_shadow_build_statement_timeout(ctx, max_build_duration_s, "Phase 4 cutover")?;
         Spi::run(&format!(
             "WITH published AS MATERIALIZED ( \
                      SELECT pg_catalog.pg_current_wal_insert_lsn() AS l_pub \
@@ -925,11 +1042,13 @@ fn execute_single_cutover_attempt(
     }
     let nowait = if lock_wait_ms == 0 { " NOWAIT" } else { "" };
     // nosemgrep: rust.spi.run.dynamic-format — identifiers are escaped via quote_identifier.
+    set_shadow_build_statement_timeout(ctx, max_build_duration_s, "Phase 4 cutover")?;
     Spi::run(&format!(
         "LOCK TABLE {qualified_live} IN ACCESS EXCLUSIVE MODE{nowait}"
     ))
     .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
     // nosemgrep: rust.spi.run.dynamic-format — identifiers are escaped via quote_identifier.
+    set_shadow_build_statement_timeout(ctx, max_build_duration_s, "Phase 4 cutover")?;
     Spi::run(&format!(
         "LOCK TABLE {qualified_shadow} IN ACCESS EXCLUSIVE MODE{nowait}"
     ))
@@ -1328,7 +1447,8 @@ pub(crate) fn carry_forward_cost_evidence(
 
 #[cfg(test)]
 mod shadow_diff_sql_tests {
-    use super::build_shadow_diff_insert_sql;
+    use super::{build_shadow_diff_insert_sql, shadow_statement_timeout_ms};
+    use std::time::{Duration, Instant};
 
     fn query(unique_row_ids: bool) -> String {
         build_shadow_diff_insert_sql(
@@ -1363,5 +1483,20 @@ mod shadow_diff_sql_tests {
         assert!(sql.contains("row_number() OVER (PARTITION BY old.__pgt_row_id"));
         assert!(sql.contains("row_number() OVER (PARTITION BY new.__pgt_row_id"));
         assert!(sql.contains("LIMIT 3"));
+    }
+
+    #[test]
+    fn test_shadow_staging_statement_timeout_tracks_remaining_build_budget() {
+        let start = Instant::now() - Duration::from_millis(50);
+        let timeout_ms = shadow_statement_timeout_ms(start, Duration::from_millis(100))
+            .expect("budget should have time remaining");
+        assert!((1..=50).contains(&timeout_ms));
+        assert!(
+            shadow_statement_timeout_ms(
+                Instant::now() - Duration::from_secs(1),
+                Duration::from_millis(10),
+            )
+            .is_none()
+        );
     }
 }

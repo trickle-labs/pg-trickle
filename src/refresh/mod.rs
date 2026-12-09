@@ -1526,6 +1526,7 @@ pub(crate) fn shadow_test_barrier(pgt_id: i64, pgt_name: &str, phase: &str) {
         "shadow_in_cutover_lock" => 107,
         "shadow_retired_pending_drop" => 108,
         "shadow_staging_diff" => 109,
+        "shadow_diff_insert" => 110,
         _ => return,
     };
     let Ok(lock_id) = i32::try_from(pgt_id) else {
