@@ -2429,19 +2429,36 @@ impl OpTree {
                     return (position < aliases.len()).then(|| vec![position]);
                 }
                 let child_out = child.output_columns();
+                if child_out.len() == aliases.len()
+                    && expressions.len() == aliases.len()
+                    && expressions.iter().zip(&child_out).all(|(expr, cname)| {
+                        matches!(
+                            expr,
+                            Expr::ColumnRef { column_name, .. } if column_name == cname
+                        )
+                    })
+                {
+                    // Full 1:1 positional passthrough preserves child key ordinals
+                    // directly without ambiguous name lookup, even when child_out
+                    // contains duplicate column names.
+                    return child.row_id_key_positions();
+                }
                 if child_out.len() != aliases.len() {
                     if matches!(unwrapped, OpTree::CteScan { .. }) {
                         return Some((0..aliases.len()).collect());
                     }
                     // Try expression-based key column mapping: for each child
-                    // key position, find the Project expression that outputs
-                    // that child column (as a plain ColumnRef) and keep its
-                    // expression ordinal.
+                    // key position whose child column name is unique, find the
+                    // Project expression that outputs that child column (as a
+                    // plain ColumnRef) and keep its expression ordinal.
                     if let Some(child_key_positions) = child.row_id_key_positions() {
                         let mapped: Vec<usize> = child_key_positions
                             .iter()
                             .filter_map(|&child_pos| {
                                 let key_name = child_out.get(child_pos)?;
+                                if child_out.iter().filter(|c| *c == key_name).count() != 1 {
+                                    return None;
+                                }
                                 let pos = expressions.iter().position(|expr| {
                                     matches!(
                                         expr,
@@ -2478,6 +2495,10 @@ impl OpTree {
                                 all_resolved = false;
                                 break;
                             };
+                            if child_out.iter().filter(|c| *c == key_name).count() != 1 {
+                                all_resolved = false;
+                                break;
+                            }
                             if let Some(pos) =
                                 expressions.iter().enumerate().find_map(|(pos, expr)| {
                                     (!used_positions[pos]

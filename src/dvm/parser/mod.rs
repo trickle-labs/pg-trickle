@@ -3259,6 +3259,74 @@ mod tests {
         assert_eq!(obscured_pk_proj.row_id_key_positions(), Some(vec![0, 1]));
     }
 
+    #[test]
+    fn test_row_id_key_positions_preserved_through_multiple_projection_layers() {
+        let scan = scan_with_pk("t", 1, &["a", "b"], &["a"]);
+        // Layer 1: SELECT b AS x, a AS x FROM t -> PK `a` is at position 1.
+        let inner_proj = OpTree::Project {
+            expressions: vec![col("b"), col("a")],
+            aliases: vec!["x".to_string(), "x".to_string()],
+            child: Box::new(scan),
+        };
+        assert_eq!(inner_proj.row_id_key_positions(), Some(vec![1]));
+
+        // Layer 2 (positional passthrough Project over Subquery with duplicate names `["x", "x"]`):
+        // must keep position [1], not fall back to first-match position [0].
+        let subq_dup = OpTree::Subquery {
+            alias: "s".to_string(),
+            column_aliases: vec![],
+            child: Box::new(inner_proj.clone()),
+        };
+        let outer_passthrough_dup = OpTree::Project {
+            expressions: vec![col("x"), col("x")],
+            aliases: vec!["x".to_string(), "x".to_string()],
+            child: Box::new(subq_dup.clone()),
+        };
+        assert_eq!(outer_passthrough_dup.row_id_key_positions(), Some(vec![1]));
+
+        // Layer 3 (second positional passthrough renaming ["x", "x"] -> ["y", "z"]):
+        let outer_realiased = OpTree::Project {
+            expressions: vec![col("x"), col("x")],
+            aliases: vec!["y".to_string(), "z".to_string()],
+            child: Box::new(OpTree::Subquery {
+                alias: "s2".to_string(),
+                column_aliases: vec![],
+                child: Box::new(outer_passthrough_dup),
+            }),
+        };
+        assert_eq!(outer_realiased.row_id_key_positions(), Some(vec![1]));
+        assert_eq!(
+            outer_realiased.row_id_key_columns(),
+            Some(vec!["z".to_string()])
+        );
+
+        // Non-passthrough narrowing projection referencing ambiguous name `"x"` must fail closed
+        // instead of guessing occurrence 0 (`b`).
+        let ambiguous_narrow = OpTree::Project {
+            expressions: vec![col("x")],
+            aliases: vec!["only_x".to_string()],
+            child: Box::new(subq_dup),
+        };
+        assert_eq!(ambiguous_narrow.row_id_key_positions(), None);
+
+        // Unique column aliasing via Subquery `AS s(p, q)` followed by an outer projection preserves [1].
+        let subq_unique = OpTree::Subquery {
+            alias: "s".to_string(),
+            column_aliases: vec!["p".to_string(), "q".to_string()],
+            child: Box::new(inner_proj),
+        };
+        let outer_named = OpTree::Project {
+            expressions: vec![col("p"), col("q")],
+            aliases: vec!["payload".to_string(), "id".to_string()],
+            child: Box::new(subq_unique),
+        };
+        assert_eq!(outer_named.row_id_key_positions(), Some(vec![1]));
+        assert_eq!(
+            outer_named.row_id_key_columns(),
+            Some(vec!["id".to_string()])
+        );
+    }
+
     // ── OpTree::node_kind tests ─────────────────────────────────────
 
     #[test]

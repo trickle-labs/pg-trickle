@@ -1153,34 +1153,54 @@ async fn test_union_all_pk_hidden_behind_duplicate_alias_and_commented_with() {
     db.assert_st_matches_query("pk_dup_diff_st", q_pk_hidden)
         .await;
 
-    async fn assert_full_diff_row_ids_match(db: &E2eDb) {
+    // 1b. Nested positional passthrough subquery branch (`SELECT * FROM (SELECT b AS x, a AS x FROM pk_dup_t) AS s`).
+    let q_pk_nested = "SELECT b AS payload, a AS id FROM pk_dup_t \
+                       UNION ALL \
+                       SELECT * FROM ( \
+                           SELECT b AS x, a AS x FROM pk_dup_t \
+                       ) AS s";
+    db.create_st("pk_nested_full_st", q_pk_nested, "1m", "FULL")
+        .await;
+    db.create_st("pk_nested_diff_st", q_pk_nested, "1m", "DIFFERENTIAL")
+        .await;
+    db.assert_st_matches_query("pk_nested_full_st", q_pk_nested)
+        .await;
+    db.assert_st_matches_query("pk_nested_diff_st", q_pk_nested)
+        .await;
+
+    async fn assert_full_diff_row_ids_match(db: &E2eDb, full_st: &str, diff_st: &str) {
         let mismatch: i64 = db
-            .query_scalar(
+            .query_scalar(&format!(
                 "SELECT count(*) FROM (
-                    (SELECT __pgt_row_id, payload, id FROM pk_dup_full_st
+                    (SELECT __pgt_row_id, payload, id FROM {full_st}
                      EXCEPT ALL
-                     SELECT __pgt_row_id, payload, id FROM pk_dup_diff_st)
+                     SELECT __pgt_row_id, payload, id FROM {diff_st})
                     UNION ALL
-                    (SELECT __pgt_row_id, payload, id FROM pk_dup_diff_st
+                    (SELECT __pgt_row_id, payload, id FROM {diff_st}
                      EXCEPT ALL
-                     SELECT __pgt_row_id, payload, id FROM pk_dup_full_st)
-                ) diff",
-            )
+                     SELECT __pgt_row_id, payload, id FROM {full_st})
+                ) diff"
+            ))
             .await;
         assert_eq!(
             mismatch, 0,
-            "FULL (try_union_all_refresh_sql) and DIFFERENTIAL (diff_union_all) must compute identical __pgt_row_id values"
+            "FULL ({full_st}) and DIFFERENTIAL ({diff_st}) must compute identical __pgt_row_id values"
         );
-        let total: i64 = db.query_scalar("SELECT count(*) FROM pk_dup_diff_st").await;
+        let total: i64 = db
+            .query_scalar(&format!("SELECT count(*) FROM {diff_st}"))
+            .await;
         let unique_ids: i64 = db
-            .query_scalar("SELECT count(DISTINCT __pgt_row_id) FROM pk_dup_diff_st")
+            .query_scalar(&format!(
+                "SELECT count(DISTINCT __pgt_row_id) FROM {diff_st}"
+            ))
             .await;
         assert_eq!(
             unique_ids, total,
-            "every row must have a distinct __pgt_row_id even when payload values collide"
+            "every row in {diff_st} must have a distinct __pgt_row_id even when payload values collide"
         );
     }
-    assert_full_diff_row_ids_match(&db).await;
+    assert_full_diff_row_ids_match(&db, "pk_dup_full_st", "pk_dup_diff_st").await;
+    assert_full_diff_row_ids_match(&db, "pk_nested_full_st", "pk_nested_diff_st").await;
 
     // 2. Leading WITH clause containing block comments between CTE alias list and AS,
     // plus nested block comments, line comments, dollar-quotes, and E-strings.
@@ -1208,12 +1228,20 @@ async fn test_union_all_pk_hidden_behind_duplicate_alias_and_commented_with() {
 
     db.refresh_st("pk_dup_full_st").await;
     refresh_st_differential(&db, "pk_dup_diff_st").await;
+    db.refresh_st("pk_nested_full_st").await;
+    refresh_st_differential(&db, "pk_nested_diff_st").await;
     refresh_st_differential(&db, "with_comment_diff_st").await;
 
     e2e::oracle::assert_effective_refresh_mode(&db, "pk_dup_full_st", "FULL")
         .await
         .unwrap();
     e2e::oracle::assert_effective_refresh_mode(&db, "pk_dup_diff_st", "DIFFERENTIAL")
+        .await
+        .unwrap();
+    e2e::oracle::assert_effective_refresh_mode(&db, "pk_nested_full_st", "FULL")
+        .await
+        .unwrap();
+    e2e::oracle::assert_effective_refresh_mode(&db, "pk_nested_diff_st", "DIFFERENTIAL")
         .await
         .unwrap();
     e2e::oracle::assert_effective_refresh_mode(&db, "with_comment_diff_st", "DIFFERENTIAL")
@@ -1224,9 +1252,14 @@ async fn test_union_all_pk_hidden_behind_duplicate_alias_and_commented_with() {
         .await;
     db.assert_st_matches_query("pk_dup_diff_st", q_pk_hidden)
         .await;
+    db.assert_st_matches_query("pk_nested_full_st", q_pk_nested)
+        .await;
+    db.assert_st_matches_query("pk_nested_diff_st", q_pk_nested)
+        .await;
     db.assert_st_matches_query("with_comment_diff_st", q_with_comments)
         .await;
-    assert_full_diff_row_ids_match(&db).await;
+    assert_full_diff_row_ids_match(&db, "pk_dup_full_st", "pk_dup_diff_st").await;
+    assert_full_diff_row_ids_match(&db, "pk_nested_full_st", "pk_nested_diff_st").await;
 }
 
 // ═══════════════════════════════════════════════════════════════════════
