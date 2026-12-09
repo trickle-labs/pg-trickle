@@ -264,6 +264,12 @@ start while another Docker container or host PostgreSQL process is active. A sub
 `--qualification-id` so earlier budget and incomplete-attempt records remain
 intact.
 
+Only with explicit one-time owner authorization, `--override-memory-gate-once`
+can waive Docker total and `MemAvailable` shortfalls for a single insert-shadow
+arm. It requires a fresh qualification ID and an explicit prebuilt image; it
+keeps the 8 GiB container cap and does not waive CPU, disk, or PostgreSQL profile
+checks. Such a run carries additional OOM risk and may not be comparable.
+
 The coordinator's disk watchdog reads the runner's two-second host free-space
 samples and cancels the active process group if free space falls below the
 current reserve or the samples become more than 25 seconds old. Keep the runner

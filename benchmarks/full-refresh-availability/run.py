@@ -81,6 +81,7 @@ QUALIFICATION_STARTUP_PROFILE = {
     "log_line_prefix": "%m [%p] app=%a db=%d user=%u ",
 }
 COORDINATOR_ID_ENV = "PGTRICKLE_FFAVAIL_COORDINATOR_ID"
+MEMORY_OVERRIDE_ENV = "PGTRICKLE_FFAVAIL_MEMORY_OVERRIDE_ONCE"
 TERMINAL = {"COMPLETED", "ABORTED", "FAILED"}
 PAYLOADS = 52
 SOURCE_WRITER_RATE = 5.0
@@ -115,6 +116,24 @@ def linux_mem_available_bytes(meminfo: str) -> int:
 
 def full_scale_run_authorized(rows: int, qualification_id: str | None, coordinator_id: str | None) -> bool:
     return rows != ROWS[-1] or bool(qualification_id and qualification_id == coordinator_id)
+
+
+def memory_gate_override_authorized(rows: int, mode: str, strategy: str,
+                                   qualification_id: str | None,
+                                   coordinator_id: str | None,
+                                   memory_override_id: str | None) -> bool:
+    return (
+        rows == ROWS[-1]
+        and mode == "insert" and strategy == "shadow"
+        and bool(qualification_id)
+        and qualification_id == coordinator_id == memory_override_id
+    )
+
+
+def classify_memory_gate_blockers(blockers: list[str], override_requested: bool) -> tuple[list[str], list[str], bool]:
+    memory = [item for item in blockers if item.startswith(("Docker total memory", "Docker VM MemAvailable"))]
+    other = [item for item in blockers if item not in memory]
+    return memory, other, override_requested and bool(memory) and not other
 
 
 def write_headroom_monitor(path: Path, minimum_free_bytes: int) -> None:
@@ -2345,6 +2364,18 @@ def self_check() -> None:
     assert not docker_memory_exceeds_cap(CONTAINER_MEMORY_BYTES - 1)
     assert not docker_memory_exceeds_cap(CONTAINER_MEMORY_BYTES)
     assert docker_memory_exceeds_cap(CONTAINER_MEMORY_BYTES + 1)
+    assert memory_gate_override_authorized(ROWS[-1], "insert", "shadow", "q", "q", "q")
+    assert not memory_gate_override_authorized(ROWS[-1], "mixed", "shadow", "q", "q", "q")
+    assert not memory_gate_override_authorized(ROWS[-1], "insert", "locked", "q", "q", "q")
+    assert not memory_gate_override_authorized(ROWS[-1] - 1, "insert", "shadow", "q", "q", "q")
+    assert not memory_gate_override_authorized(ROWS[-1], "insert", "shadow", "q", "q", "other")
+    assert classify_memory_gate_blockers(["Docker total memory short", "Docker VM MemAvailable short"], True) == (
+        ["Docker total memory short", "Docker VM MemAvailable short"], [], True,
+    )
+    assert classify_memory_gate_blockers(["Docker total memory short", "disk short"], True) == (
+        ["Docker total memory short"], ["disk short"], False,
+    )
+    assert not classify_memory_gate_blockers(["Docker total memory short"], False)[2]
     assert linux_mem_available_bytes("MemTotal: 10 kB\nMemAvailable: 7 kB\n") == 7 * 1024
     try:
         linux_mem_available_bytes("MemTotal: 10 kB\n")
@@ -2726,7 +2757,7 @@ def self_check() -> None:
     assert percentile([0, 10], 0.5) == 5
 
 
-def run_preflight_only(image: str) -> int:
+def run_preflight_only(image: str, allow_memory_shortfall_once: bool = False) -> int:
     for executable in ("docker", "psql", "pg_isready", "pgrep"):
         if shutil.which(executable) is None:
             raise RunError(f"required preflight executable not found: {executable}")
@@ -2864,8 +2895,23 @@ def run_preflight_only(image: str) -> int:
                     cleanup_errors.append(f"failed to remove {container}: {removed.stdout[-1000:]}")
     if cleanup_errors:
         raise RunError("preflight cleanup failed: " + "; ".join(cleanup_errors))
+    memory_blockers, other_blockers, override_used = classify_memory_gate_blockers(
+        report["blockers"], allow_memory_shortfall_once,
+    )
+    report["memory_gate_override_once"] = {
+        "requested": allow_memory_shortfall_once,
+        "used": override_used,
+        "overridden_blockers": memory_blockers if override_used else [],
+    }
+    report_path = os.environ.get("PGTRICKLE_FFAVAIL_PREFLIGHT_REPORT")
+    if report_path:
+        destination = Path(report_path)
+        if destination.exists():
+            raise RunError(f"preflight evidence already exists: {destination}")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(report, indent=2), flush=True)
-    return 2 if report["blockers"] else 0
+    return 2 if other_blockers or (memory_blockers and not allow_memory_shortfall_once) else 0
 
 
 def main() -> int:
@@ -2888,6 +2934,10 @@ def main() -> int:
     checks = parser.add_mutually_exclusive_group()
     checks.add_argument("--self-check", action="store_true", help="assert harness shape and percentile calculations, then exit")
     checks.add_argument("--preflight-only", action="store_true", help="verify the empty-PostgreSQL qualification profile, then exit")
+    parser.add_argument(
+        "--override-memory-gate-once", action="store_true",
+        help="allow only the coordinator-authorized insert-shadow memory shortfall during preflight",
+    )
     args = parser.parse_args()
     if args.self_check:
         self_check()
@@ -2895,10 +2945,17 @@ def main() -> int:
         return 0
     if args.preflight_only:
         try:
-            return run_preflight_only(args.image)
+            if args.override_memory_gate_once and not memory_gate_override_authorized(
+                args.rows, args.mode, args.strategy, args.qualification_id,
+                os.environ.get(COORDINATOR_ID_ENV), os.environ.get(MEMORY_OVERRIDE_ENV),
+            ):
+                parser.error("memory gate override requires the matching coordinator-authorized 25M insert-shadow attempt")
+            return run_preflight_only(args.image, args.override_memory_gate_once)
         except (RunError, OSError, ValueError, IndexError, subprocess.CalledProcessError) as exc:
             print(f"Preflight blocked: {exc}", file=sys.stderr)
             return 1
+    if args.override_memory_gate_once:
+        parser.error("--override-memory-gate-once is accepted only for the coordinator's preflight step")
     if not full_scale_run_authorized(args.rows, args.qualification_id, os.environ.get(COORDINATOR_ID_ENV)):
         parser.error("25M qualification arms must be launched by qualify-25m-1612.py")
     if args.batch_min < 1000 or args.batch_max > 20000 or args.batch_min > args.batch_max:
@@ -2933,6 +2990,10 @@ def main() -> int:
     pin_buffer_setting_text: str | None = None
     profile_sources: dict[str, Any] | None = None
     postgres_startup_profile: dict[str, Any] | None = None
+    memory_override = memory_gate_override_authorized(
+        args.rows, args.mode, args.strategy, args.qualification_id,
+        os.environ.get(COORDINATOR_ID_ENV), os.environ.get(MEMORY_OVERRIDE_ENV),
+    )
     try:
         data_dir = create_host_data_dir(args.host_data_dir)
         (data_dir / "pg").mkdir()
@@ -2947,12 +3008,19 @@ def main() -> int:
         (out / "hardware.json").write_text(json.dumps(hardware, indent=2) + "\n", encoding="utf-8")
         if not isinstance(hardware.get("docker_ncpu"), int) or hardware["docker_ncpu"] < CONTAINER_CPUS:
             raise RunError(f"Docker must expose at least {CONTAINER_CPUS} CPUs before qualification")
-        if not docker_memory_exceeds_cap(hardware.get("docker_mem_total")):
+        if not docker_memory_exceeds_cap(hardware.get("docker_mem_total")) and not memory_override:
             raise RunError(
                 f"Docker must expose more than {CONTAINER_MEMORY_BYTES} bytes to leave overhead beyond "
                 f"the container cap; "
                 f"it reports {hardware.get('docker_mem_total')} bytes"
             )
+        if memory_override:
+            (out / "memory-gate-override.json").write_text(json.dumps({
+                "authorized_once": True,
+                "qualification_id": args.qualification_id,
+                "docker_memory_total_bytes": hardware.get("docker_mem_total"),
+                "container_memory_cap_bytes": CONTAINER_MEMORY_BYTES,
+            }, indent=2) + "\n", encoding="utf-8")
         command(["docker", "image", "inspect", args.image])
         existing = command(["docker", "ps", "-aq", "--filter", "name=^/ffavail-1561$"], check=False).stdout.strip()
         if existing:

@@ -23,6 +23,8 @@ PLAN = ROOT / "plans/PLAN_FULL_REFRESH_AVAILABILITY.md"
 RESULTS = ROOT / "benchmarks/full-refresh-availability/results"
 DEFAULT_LEDGER = RESULTS / "qualification-budget-1612.json"
 LEDGER = DEFAULT_LEDGER
+MEMORY_OVERRIDE_ENV = "PGTRICKLE_FFAVAIL_MEMORY_OVERRIDE_ONCE"
+COORDINATOR_ID_ENV = "PGTRICKLE_FFAVAIL_COORDINATOR_ID"
 AGGREGATE_SECONDS = 12 * 60 * 60
 MAX_ATTEMPTS = 4
 CLEANUP_RESERVE_SECONDS = 600
@@ -553,14 +555,22 @@ def main() -> int:
         "--single-insert-shadow", action="store_true",
         help="run only insert-shadow and defer every other qualification arm",
     )
-    parser.add_argument("--image", default="pg_trickle_e2e:latest", help="prebuilt PostgreSQL 18.7 candidate image")
+    parser.add_argument("--image", help="prebuilt PostgreSQL 18.7 candidate image")
     parser.add_argument("--qualification-id", help="unique ledger/artifact suffix for this separately authorized run")
+    parser.add_argument(
+        "--override-memory-gate-once", action="store_true",
+        help="one-time memory-headroom override for the authorized single insert-shadow arm",
+    )
     args = parser.parse_args()
+    image_was_explicit = args.image is not None
+    args.image = args.image or "pg_trickle_e2e:latest"
     if args.self_check:
         self_check()
         print("coordinator self-check passed: disk watchdog, attempt order, and aggregate limits")
         return 0
     if args.preflight_only:
+        if args.override_memory_gate_once:
+            parser.error("--override-memory-gate-once is only for a full single-arm attempt")
         if args.qualification_id:
             parser.error("--qualification-id is only used for qualification attempts, not preflight-only checks")
         self_check()
@@ -570,6 +580,12 @@ def main() -> int:
         )
     if args.qualification_id and not re.fullmatch(r"[A-Za-z0-9_.-]+", args.qualification_id):
         parser.error("qualification-id may contain only letters, digits, dot, underscore, and hyphen")
+    if args.override_memory_gate_once and not args.single_insert_shadow:
+        parser.error("--override-memory-gate-once requires --single-insert-shadow")
+    if args.override_memory_gate_once and not args.qualification_id:
+        parser.error("--override-memory-gate-once requires a unique --qualification-id")
+    if args.override_memory_gate_once and (not image_was_explicit or args.image == "pg_trickle_e2e:latest"):
+        parser.error("the memory override requires an explicit unique prebuilt image; shared latest will not be rebuilt")
     global LEDGER
     if args.qualification_id:
         LEDGER = RESULTS / f"qualification-budget-1612-{args.qualification_id}.json"
@@ -590,6 +606,7 @@ def main() -> int:
             f"1612-{args.qualification_id}" if args.qualification_id
             else f"1612-{int(time.time())}-{os.getpid()}"
         ),
+        "memory_gate_override_once": bool(args.override_memory_gate_once),
     }
     LEDGER.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -623,14 +640,33 @@ def main() -> int:
             raise RuntimeError("Docker preflight exceeded the aggregate deadline") from exc
         if existing or active_jobs:
             raise RuntimeError("an ffavail container or labelled qualification job already exists; inspect it before starting")
-        for command in (
-            ["python3", str(RUNNER), "--self-check"],
-            ["just", "build-e2e-image"],
-            ["python3", str(RUNNER), "--preflight-only"],
-        ):
+        preflight_env = os.environ.copy()
+        preflight_command = ["python3", str(RUNNER), "--preflight-only", "--image", args.image]
+        preflight_report: Path | None = None
+        if args.override_memory_gate_once:
+            preflight_report = RESULTS / f"qualification-preflight-1612-{args.qualification_id}.json"
+            if preflight_report.exists():
+                raise RuntimeError(f"memory override preflight evidence already exists: {preflight_report}")
+            preflight_env[COORDINATOR_ID_ENV] = f"1612-{args.qualification_id}-attempt-1"
+            preflight_env[MEMORY_OVERRIDE_ENV] = f"1612-{args.qualification_id}-attempt-1"
+            preflight_env["PGTRICKLE_FFAVAIL_PREFLIGHT_REPORT"] = str(preflight_report)
+            preflight_command.extend([
+                "--rows", "25000000", "--mode", "insert", "--strategy", "shadow",
+                "--qualification-id", f"1612-{args.qualification_id}-attempt-1",
+                "--override-memory-gate-once",
+            ])
+        for command in (["python3", str(RUNNER), "--self-check"],):
             code = run_step(command, deadline)
             if code:
                 raise RuntimeError(f"preflight step failed ({code}): {' '.join(command)}")
+        if not image_was_explicit:
+            command = ["just", "build-e2e-image"]
+            code = run_step(command, deadline)
+            if code:
+                raise RuntimeError(f"preflight step failed ({code}): {' '.join(command)}")
+        code = run_step(preflight_command, deadline, env=preflight_env)
+        if code:
+            raise RuntimeError(f"preflight step failed ({code}): {' '.join(preflight_command)}")
 
         attempts = selected_attempts(args.single_insert_shadow)
         for attempt_number, (label, mode, strategy, seed) in enumerate(attempts, 1):
@@ -645,7 +681,7 @@ def main() -> int:
             if data_dir.exists():
                 raise RuntimeError(f"host data directory already exists: {data_dir}")
             command = [
-                "python3", str(RUNNER), "--rows", "25000000", "--mode", mode,
+                "python3", str(RUNNER), "--image", args.image, "--rows", "25000000", "--mode", mode,
                 "--strategy", strategy, "--seed", str(seed), "--batch-min", "1000",
                 "--batch-max", "1000", "--build-timeout-seconds", "7200",
                 "--artifact-dir", str(artifact), "--qualification-id", qualification_id,
@@ -657,6 +693,7 @@ def main() -> int:
                 "artifact_dir": str(artifact.relative_to(ROOT)), "command": command,
                 "qualification_id": qualification_id, "host_data_dir": str(data_dir),
                 "started_at_epoch": time.time(),
+                "memory_gate_override_once": bool(args.override_memory_gate_once),
             }
             ledger["attempts"].append(record)
             ledger["attempts_started"] = int(ledger["attempts_started"]) + 1
@@ -664,7 +701,9 @@ def main() -> int:
             save_ledger(ledger)
             case_dir = artifact / f"run-1-{mode}-{strategy}"
             attempt_env = os.environ.copy()
-            attempt_env["PGTRICKLE_FFAVAIL_COORDINATOR_ID"] = qualification_id
+            attempt_env[COORDINATOR_ID_ENV] = qualification_id
+            if args.override_memory_gate_once:
+                attempt_env[MEMORY_OVERRIDE_ENV] = qualification_id
             code = run_step(
                 command, deadline,
                 disk_watchdog=(case_dir / "headroom-monitor.json", case_dir / "host-disk-samples.jsonl"),
