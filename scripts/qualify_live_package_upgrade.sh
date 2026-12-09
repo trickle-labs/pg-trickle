@@ -439,7 +439,8 @@ EOF
         "${PARITY_ALLOW_ARGS[@]}" \
         "$WORK_DIR/parity_fresh.json" \
         "$WORK_DIR/parity_upgraded.json"
-    psql "DROP DATABASE parity_fresh" >/dev/null
+    psql "ALTER DATABASE parity_fresh WITH ALLOW_CONNECTIONS false" >/dev/null
+    psql "DROP DATABASE parity_fresh WITH (FORCE)" >/dev/null
 fi
 if [[ "$VECTOR_UPGRADE" == true ]]; then
     VECTOR_AFTER="$(psql "SELECT s.pgt_id::text || '|' || s.pgt_relid::text || '|' || s.defining_query || '|' ||
