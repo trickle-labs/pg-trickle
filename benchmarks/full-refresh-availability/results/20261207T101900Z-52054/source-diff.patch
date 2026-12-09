@@ -1,0 +1,279 @@
+diff --git a/src/api/recovery.rs b/src/api/recovery.rs
+index 3104e96a..6f4cfa84 100644
+--- a/src/api/recovery.rs
++++ b/src/api/recovery.rs
+@@ -196,7 +196,7 @@ fn quarantine_instance(
+     .map_err(|e| PgTrickleError::SpiError(e.to_string()))
+ }
+ 
+-fn ensure_capture_instance() -> Result<CaptureGate, PgTrickleError> {
++fn ensure_capture_instance(update_heartbeat: bool) -> Result<CaptureGate, PgTrickleError> {
+     let database_oid = current_database_oid()?;
+     let system_identifier = current_system_identifier()?;
+     let existing = load_instance_state()?;
+@@ -236,28 +236,34 @@ fn ensure_capture_instance() -> Result<CaptureGate, PgTrickleError> {
+         return Ok(CaptureGate::Quiesced);
+     }
+ 
+-    Spi::run(
+-        "WITH available AS (
+-             SELECT singleton
+-               FROM pgtrickle.pgt_capture_instance
+-              WHERE singleton
+-              FOR UPDATE SKIP LOCKED
+-         )
+-         UPDATE pgtrickle.pgt_capture_instance AS instance
+-            SET last_seen_at = now()
+-           FROM available
+-          WHERE instance.singleton = available.singleton",
+-    )
+-    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
++    if update_heartbeat {
++        Spi::run(
++            "WITH available AS (
++                 SELECT singleton
++                   FROM pgtrickle.pgt_capture_instance
++                  WHERE singleton
++                  FOR UPDATE SKIP LOCKED
++             )
++             UPDATE pgtrickle.pgt_capture_instance AS instance
++                SET last_seen_at = now()
++               FROM available
++              WHERE instance.singleton = available.singleton",
++        )
++        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
++    }
+     Ok(CaptureGate::Ready)
+ }
+ 
+ pub(crate) fn capture_gate_allows_work() -> Result<bool, PgTrickleError> {
+-    Ok(matches!(ensure_capture_instance()?, CaptureGate::Ready))
++    // Scheduler checks must not wait behind a user transaction holding the heartbeat row.
++    Ok(matches!(
++        ensure_capture_instance(false)?,
++        CaptureGate::Ready
++    ))
+ }
+ 
+ pub(crate) fn assert_capture_ready() -> Result<(), PgTrickleError> {
+-    match ensure_capture_instance()? {
++    match ensure_capture_instance(true)? {
+         CaptureGate::Ready => Ok(()),
+         CaptureGate::Quiesced => Err(PgTrickleError::InvalidArgument(
+             "pg_trickle capture is quiesced; run pgtrickle.resume_all() after the upgrade".into(),
+@@ -312,7 +318,7 @@ fn overall_status(checks: &[serde_json::Value]) -> &'static str {
+ }
+ 
+ fn validate_recovery_impl() -> Result<serde_json::Value, PgTrickleError> {
+-    let gate = ensure_capture_instance()?;
++    let gate = ensure_capture_instance(true)?;
+     let mut checks = Vec::new();
+ 
+     if gate == CaptureGate::Quarantined {
+@@ -859,7 +865,7 @@ pub fn quiesce(timeout_s: default!(i32, 60)) -> bool {
+ /// Resume all capture and refresh dispatch after a completed upgrade.
+ #[pg_extern(schema = "pgtrickle")]
+ pub fn resume_all() -> bool {
+-    let gate = match ensure_capture_instance() {
++    let gate = match ensure_capture_instance(true) {
+         Ok(gate) => gate,
+         Err(error) => super::raise_error_with_context(error),
+     };
+@@ -974,7 +980,7 @@ pub fn recover_capture_instance() -> String {
+ 
+ fn preflight_upgrade_impl() -> Result<serde_json::Value, PgTrickleError> {
+     let mut checks = Vec::new();
+-    let instance = ensure_capture_instance()?;
++    let instance = ensure_capture_instance(true)?;
+     checks.push(check(
+         "capture_instance",
+         if instance == CaptureGate::Quarantined {
+diff --git a/src/dvm/parser/types.rs b/src/dvm/parser/types.rs
+index f7a73de1..254117f5 100644
+--- a/src/dvm/parser/types.rs
++++ b/src/dvm/parser/types.rs
+@@ -624,6 +624,14 @@ impl AggExpr {
+         if self.is_distinct || !matches!(self.function, AggFunc::Sum | AggFunc::Avg) {
+             return false;
+         }
++        // The analyzed argument type survives expressions and subquery/project wrappers.
++        if let Some(argument) = self
++            .analyzed_argument
++            .as_ref()
++            .filter(|argument| argument.type_oid != 0)
++        {
++            return matches!(argument.type_oid, 700 | 701 | 1700);
++        }
+         let mut source = child;
+         while let OpTree::Filter { child, .. } = source {
+             source = child;
+@@ -886,6 +894,55 @@ mod classify_agg_strategy_tests {
+     }
+ }
+ 
++#[cfg(test)]
++mod incremental_nonfinite_state_tests {
++    use super::*;
++
++    fn aggregate(type_oid: u32) -> AggExpr {
++        AggExpr {
++            analyzed_argument: Some(AnalyzedAggregateArgument {
++                location: 0,
++                type_oid,
++                typmod: -1,
++                type_schema: "pg_catalog".into(),
++                type_name: "numeric".into(),
++            }),
++            function: AggFunc::Sum,
++            argument: Some(Expr::Raw("value + 0".into())),
++            alias: "total".into(),
++            is_distinct: false,
++            second_arg: None,
++            filter: None,
++            order_within_group: None,
++            statistical_support: None,
++        }
++    }
++
++    fn wrapped_source() -> OpTree {
++        OpTree::Subquery {
++            alias: "input".into(),
++            column_aliases: Vec::new(),
++            child: Box::new(OpTree::Scan {
++                table_oid: 1,
++                table_name: "source".into(),
++                schema: "public".into(),
++                columns: Vec::new(),
++                pk_columns: Vec::new(),
++                alias: "s".into(),
++            }),
++        }
++    }
++
++    #[test]
++    fn test_sum_special_state_uses_analyzed_argument_type_through_subquery() {
++        let child = wrapped_source();
++        assert!(aggregate(700).uses_incremental_nonfinite_state(&child));
++        assert!(aggregate(701).uses_incremental_nonfinite_state(&child));
++        assert!(aggregate(1700).uses_incremental_nonfinite_state(&child));
++        assert!(!aggregate(23).uses_incremental_nonfinite_state(&child));
++    }
++}
++
+ #[cfg(test)]
+ mod is_all_algebraic_agg_tests {
+     use super::*;
+diff --git a/src/refresh/shadow_catchup.rs b/src/refresh/shadow_catchup.rs
+index 7c412679..4b52a434 100644
+--- a/src/refresh/shadow_catchup.rs
++++ b/src/refresh/shadow_catchup.rs
+@@ -534,6 +534,12 @@ fn apply_shadow_catchup_window(
+ 
+     // 3. Stage bounded CDC window (lazy bounded-source views; skips full inverse copy unless needed).
+     let mut delta_stage = DeltaStage::prepare(st, &dependencies, prev_frontier, new_frontier)?;
++    // Fresh CDC temp tables lack statistics; catch-up DVM can otherwise choose quadratic joins.
++    for table in delta_stage.source_tables().values() {
++        // nosemgrep: rust.spi.run.dynamic-format — source_tables contains only quoted pg_temp relation names created above.
++        Spi::run(&format!("ANALYZE {table}"))
++            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
++    }
+ 
+     // 4. Generate concrete DVM delta SQL without touching live MERGE_TEMPLATE_CACHE.
+     let delta_result = dvm::generate_delta_query_staged(
+diff --git a/tests/e2e_bgworker_tests.rs b/tests/e2e_bgworker_tests.rs
+index b18e6c66..8a25dc66 100644
+--- a/tests/e2e_bgworker_tests.rs
++++ b/tests/e2e_bgworker_tests.rs
+@@ -368,6 +368,92 @@ async fn test_auto_refresh_differential_mode() {
+         .await;
+ }
+ 
++/// A locked FULL refresh must not stop an unrelated scheduled stream.
++#[tokio::test]
++async fn test_scheduler_progresses_while_capture_heartbeat_is_locked() {
++    let db = E2eDb::new_on_postgres_db().await.with_extension().await;
++    configure_fast_scheduler(&db).await;
++
++    db.execute(
++        "CREATE FUNCTION public.capture_lock_slow_value(v INT) RETURNS INT \
++         LANGUAGE plpgsql VOLATILE STRICT AS $$ \
++         BEGIN PERFORM pg_sleep(0.05); RETURN v; END $$",
++    )
++    .await;
++    db.execute("CREATE TABLE public.capture_lock_full_src (id INT PRIMARY KEY, val INT)")
++        .await;
++    db.execute(
++        "INSERT INTO public.capture_lock_full_src \
++         SELECT g, g * 10 FROM generate_series(1, 200) g",
++    )
++    .await;
++    db.create_st(
++        "slow_capture_lock_full_st",
++        "SELECT id, capture_lock_slow_value(val) AS val \
++         FROM public.capture_lock_full_src",
++        "1h",
++        "FULL",
++    )
++    .await;
++
++    db.execute("CREATE TABLE public.capture_lock_src (id INT PRIMARY KEY, val INT)")
++        .await;
++    db.execute("INSERT INTO public.capture_lock_src VALUES (1, 10)")
++        .await;
++    db.create_st(
++        "capture_lock_st",
++        "SELECT id, val FROM public.capture_lock_src",
++        "1s",
++        "DIFFERENTIAL",
++    )
++    .await;
++
++    let refresh = {
++        let pool = db.pool.clone();
++        tokio::spawn(async move {
++            sqlx::query("SELECT pgtrickle.refresh_stream_table('slow_capture_lock_full_st')")
++                .execute(&pool)
++                .await
++        })
++    };
++    let full_refresh_active = db
++        .wait_for_condition(
++            "manual locked FULL refresh is active",
++            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
++             WHERE state = 'active' AND query LIKE '%refresh_stream_table%' \
++             AND query LIKE '%slow_capture_lock_full_st%')",
++            Duration::from_secs(10),
++            Duration::from_millis(50),
++        )
++        .await;
++
++    db.execute("INSERT INTO public.capture_lock_src VALUES (2, 20)")
++        .await;
++    let progressed_while_locked = db
++        .wait_for_condition(
++            "unrelated scheduled refresh completed during FULL",
++            "SELECT EXISTS (SELECT 1 FROM public.capture_lock_st WHERE id = 2) \
++             AND EXISTS (SELECT 1 FROM pg_stat_activity \
++                 WHERE state = 'active' AND query LIKE '%refresh_stream_table%' \
++                 AND query LIKE '%slow_capture_lock_full_st%')",
++            Duration::from_secs(15),
++            Duration::from_millis(100),
++        )
++        .await;
++    let refresh_result = tokio::time::timeout(Duration::from_secs(30), refresh)
++        .await
++        .expect("locked FULL refresh did not finish")
++        .expect("locked FULL refresh task failed");
++    refresh_result.expect("locked FULL refresh failed");
++
++    assert!(
++        full_refresh_active && progressed_while_locked,
++        "unrelated scheduled stream must refresh while the locked FULL is still active"
++    );
++    assert_eq!(db.count("public.capture_lock_st").await, 2);
++    assert_eq!(db.count("public.slow_capture_lock_full_st").await, 200);
++}
++
+ /// Verify that the scheduler writes refresh history records for
+ /// successful auto-refreshes (unlike manual refresh which does not).
+ #[tokio::test]

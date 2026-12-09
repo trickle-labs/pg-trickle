@@ -1,0 +1,1 @@
+benchmarks/full-refresh-availability/run.py --rows 100000 --mode both --seed 1561 --build-timeout-seconds 600

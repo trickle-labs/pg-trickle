@@ -1,0 +1,27 @@
+{
+  "run_id": "20261207T162625Z-43183",
+  "mode": "insert",
+  "strategy": "locked",
+  "rows": 25000000,
+  "seed": 1561,
+  "outcome": "ABORTED",
+  "refresh_state": "ABORTED",
+  "refresh_started_at": "2026-12-07T16:43:53.910132+00:00",
+  "last_lock_snapshot_at": "2026-12-07T16:57:01.765608+00:00",
+  "scheduler_wait": {
+    "application_name": "pg_trickle_scheduler",
+    "wait_event_type": "Lock",
+    "wait_event": "transactionid",
+    "blocking_application_name": "ffavail-locked-full",
+    "pending_slot_retirements": 0
+  },
+  "follow_up_issue": "https://github.com/trickle-labs/pg-trickle/issues/1602",
+  "commit_sha": "3bcd530f4d9dbe1a0fb37cab5a676f5f750098ce",
+  "source_diff_sha256": "ee42780b43acf2668c13eecdb55e1e7a82ee76e116471ea15de07aac830303f5",
+  "runner_sha256": "5bfd53051fad5fb412854abb4d1c38924ddd96b20e31bc285c03bb0ad8a1fc01",
+  "image_id": "sha256:52939914fa8948532fb0c629aac49451cb59c647714b7b0886168120ba2abc1a",
+  "postgresql": "18.7",
+  "hardware": "../hardware.json",
+  "command": "python3 benchmarks/full-refresh-availability/run.py --rows 25000000 --mode both --seed 1561 --batch-min 1000 --batch-max 1000",
+  "raw_measurements": "pgbench/"
+}

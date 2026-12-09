@@ -1,0 +1,110 @@
+{
+  "differential_cycles": {
+    "silver": 5,
+    "gold": 5
+  },
+  "cycle_history": [
+    {
+      "pgt_name": "umsatzstatistik",
+      "action": "NO_DATA",
+      "status": "COMPLETED",
+      "start_time": "2026-12-06T13:24:10.923743+00:00",
+      "duration_ms": 76.912
+    },
+    {
+      "pgt_name": "umsatz_kunde_monat",
+      "action": "DIFFERENTIAL",
+      "status": "COMPLETED",
+      "start_time": "2026-12-06T13:24:11.056107+00:00",
+      "duration_ms": 7343.194
+    },
+    {
+      "pgt_name": "umsatzstatistik",
+      "action": "DIFFERENTIAL",
+      "status": "COMPLETED",
+      "start_time": "2026-12-06T13:24:18.769231+00:00",
+      "duration_ms": 1450.961
+    },
+    {
+      "pgt_name": "umsatz_kunde_monat",
+      "action": "NO_DATA",
+      "status": "COMPLETED",
+      "start_time": "2026-12-06T13:24:20.26433+00:00",
+      "duration_ms": 34.213
+    },
+    {
+      "pgt_name": "umsatzstatistik",
+      "action": "NO_DATA",
+      "status": "COMPLETED",
+      "start_time": "2026-12-06T13:24:20.66869+00:00",
+      "duration_ms": 13.197
+    },
+    {
+      "pgt_name": "umsatz_kunde_monat",
+      "action": "DIFFERENTIAL",
+      "status": "COMPLETED",
+      "start_time": "2026-12-06T13:24:20.703554+00:00",
+      "duration_ms": 5499.542
+    },
+    {
+      "pgt_name": "umsatzstatistik",
+      "action": "DIFFERENTIAL",
+      "status": "COMPLETED",
+      "start_time": "2026-12-06T13:24:26.719669+00:00",
+      "duration_ms": 924
+    },
+    {
+      "pgt_name": "umsatz_kunde_monat",
+      "action": "NO_DATA",
+      "status": "COMPLETED",
+      "start_time": "2026-12-06T13:24:27.666261+00:00",
+      "duration_ms": 27.526
+    },
+    {
+      "pgt_name": "umsatzstatistik",
+      "action": "DIFFERENTIAL",
+      "status": "COMPLETED",
+      "start_time": "2026-12-06T13:24:28.155098+00:00",
+      "duration_ms": 927.385
+    },
+    {
+      "pgt_name": "umsatz_kunde_monat",
+      "action": "DIFFERENTIAL",
+      "status": "COMPLETED",
+      "start_time": "2026-12-06T13:24:29.106479+00:00",
+      "duration_ms": 5186.649
+    },
+    {
+      "pgt_name": "umsatzstatistik",
+      "action": "DIFFERENTIAL",
+      "status": "COMPLETED",
+      "start_time": "2026-12-06T13:24:34.627392+00:00",
+      "duration_ms": 1819.216
+    },
+    {
+      "pgt_name": "umsatz_kunde_monat",
+      "action": "DIFFERENTIAL",
+      "status": "COMPLETED",
+      "start_time": "2026-12-06T13:24:36.469131+00:00",
+      "duration_ms": 5371.358
+    },
+    {
+      "pgt_name": "umsatzstatistik",
+      "action": "DIFFERENTIAL",
+      "status": "COMPLETED",
+      "start_time": "2026-12-06T13:24:42.169653+00:00",
+      "duration_ms": 1447.284
+    },
+    {
+      "pgt_name": "umsatz_kunde_monat",
+      "action": "DIFFERENTIAL",
+      "status": "COMPLETED",
+      "start_time": "2026-12-06T13:24:43.641376+00:00",
+      "duration_ms": 5838.774
+    }
+  ],
+  "bounded_temp_copy_calls_before": 0,
+  "bounded_temp_copy_calls_after": 0,
+  "bounded_temp_copy_call_delta": 0,
+  "passed": true
+}

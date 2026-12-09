@@ -1,0 +1,492 @@
+{
+  "run_id": 2,
+  "mode": "insert",
+  "strategy": "shadow",
+  "rows": 25000000,
+  "seed": 1561,
+  "started_at": "2026-12-07T12:00:37.592310+00:00",
+  "outcome": "FAIL",
+  "topology": {
+    "silver": 11714961408,
+    "silver_pgt_id": 8,
+    "gold": 408707072,
+    "gold_pgt_id": 9,
+    "silver_refresh_mode": "DIFFERENTIAL",
+    "source_a": 7656284160,
+    "source_b": 665853952,
+    "gold_consumers": 1,
+    "gold_consumer_names": [
+      "gold_2.umsatz_kunde_monat"
+    ],
+    "wal_bytes_start": 229278786213,
+    "strategy": "locked",
+    "pg_version": "18.7 (Debian 18.7-1.pgdg12+2)",
+    "initial_rows": 25000000,
+    "source_a_rows": 23000000,
+    "source_b_rows": 2000000
+  },
+  "workload_config": {
+    "silver_configured_refresh_mode": "DIFFERENTIAL",
+    "locked_full_request": "session-local pg_trickle.force_full_refresh=on",
+    "cdc_trigger_mode": "statement",
+    "source_writer_clients": 2,
+    "source_writer_target_tps": 5.0,
+    "other_writer_clients": 1,
+    "other_writer_target_tps": 1.0,
+    "unrelated_stream_schedule_seconds": 1,
+    "silver_reader_clients": 4,
+    "gold_reader_clients": 2,
+    "batch_min_rows": 1000,
+    "batch_max_rows": 1000,
+    "startup_warmup_seconds": 10,
+    "differential_cycle_writer_target_tps": 0.5,
+    "resource_sampler_interval_seconds": 10,
+    "resource_sampler_parallel_workers": 0,
+    "resource_sampling_method": "relation sizes and pg_stat_all_tables.n_live_tup; writer progress from pg_stat_activity; silver freshness from data_timestamp",
+    "lock_sampler_interval_seconds": 0.1
+  },
+  "headroom": {
+    "available_bytes_before_refresh": 248600514560,
+    "required_2_5x_bytes": 29287403520,
+    "sufficient": true
+  },
+  "writer_startup": {
+    "initial_rows": 25000000,
+    "largest_committed_source_id": 25053000
+  },
+  "refresh_plan_evidence": {
+    "auto_explain_plan_records": 5716,
+    "phase_plan_records": {
+      "bulk_build": 1,
+      "catch_up": 8,
+      "downstream_diff_staging": 0,
+      "differential_refresh": 8,
+      "silver_differential_refresh": 8,
+      "gold_differential_refresh": 0,
+      "locked_full_refresh": 0
+    },
+    "actual_analyze_buffer_plan_records": {
+      "bulk_build": 1,
+      "catch_up": 8,
+      "downstream_diff_staging": 0,
+      "differential_refresh": 8,
+      "silver_differential_refresh": 8,
+      "gold_differential_refresh": 0,
+      "locked_full_refresh": 0
+    },
+    "row_id_index_plan_records": {
+      "bulk_build": 0,
+      "catch_up": 3,
+      "downstream_diff_staging": 0,
+      "differential_refresh": 3,
+      "silver_differential_refresh": 3,
+      "gold_differential_refresh": 0,
+      "locked_full_refresh": 0
+    },
+    "plan_examples": {
+      "bulk_build": {
+        "query": "INSERT INTO \"silver_2\".\"__pgt_shadow_8_1\" (\"__pgt_row_id\", \"fa_nr_src\", \"satz_id\", \"erst_ae_dat\", \"satz_art\", \"kto_nr\", \"stat_menge\", \"ges_wert\", \"konto_roh\", \"ingested_at\", \"payload_001\", \"payload_002\", \"payload_003\", \"payload_004\", \"payload_005\", \"payload_006\", \"payload_007\", \"payload_008\", \"payload_009\", \"payload_010\", \"payload_011\", \"payload_012\", \"payload_013\", \"payload_014\", \"payload_015\", \"payload_016\", \"payload_017\", \"payload_018\", \"payload_019\", \"payload_020\", \"payload_021\", \"payload_02",
+        "execution_time_ms": 930989.239,
+        "indexes": [],
+        "actual": true,
+        "buffers": true
+      },
+      "catch_up": {
+        "query": "INSERT INTO pg_temp.\"__pgt_delta_8\" SELECT * FROM (SELECT __pgt_row_id, CASE WHEN __pgt_weight > 0 THEN 'I' ELSE 'D' END AS __pgt_action, \"fa_nr_src\", \"satz_id\", \"erst_ae_dat\", \"satz_art\", \"kto_nr\", \"stat_menge\", \"ges_wert\", \"konto_roh\", \"ingested_at\", \"payload_001\", \"payload_002\", \"payload_003\", \"payload_004\", \"payload_005\", \"payload_006\", \"payload_007\", \"payload_008\", \"payload_009\", \"payload_010\", \"payload_011\", \"payload_012\", \"payload_013\", \"payload_014\", \"payload_015\", \"payload_016\", \"payloa",
+        "execution_time_ms": 968545.055,
+        "indexes": [],
+        "actual": true,
+        "buffers": true
+      },
+      "downstream_diff_staging": null,
+      "differential_refresh": {
+        "query": "INSERT INTO pg_temp.\"__pgt_delta_8\" SELECT * FROM (SELECT __pgt_row_id, CASE WHEN __pgt_weight > 0 THEN 'I' ELSE 'D' END AS __pgt_action, \"fa_nr_src\", \"satz_id\", \"erst_ae_dat\", \"satz_art\", \"kto_nr\", \"stat_menge\", \"ges_wert\", \"konto_roh\", \"ingested_at\", \"payload_001\", \"payload_002\", \"payload_003\", \"payload_004\", \"payload_005\", \"payload_006\", \"payload_007\", \"payload_008\", \"payload_009\", \"payload_010\", \"payload_011\", \"payload_012\", \"payload_013\", \"payload_014\", \"payload_015\", \"payload_016\", \"payloa",
+        "execution_time_ms": 968545.055,
+        "indexes": [],
+        "actual": true,
+        "buffers": true
+      },
+      "silver_differential_refresh": {
+        "query": "INSERT INTO pg_temp.\"__pgt_delta_8\" SELECT * FROM (SELECT __pgt_row_id, CASE WHEN __pgt_weight > 0 THEN 'I' ELSE 'D' END AS __pgt_action, \"fa_nr_src\", \"satz_id\", \"erst_ae_dat\", \"satz_art\", \"kto_nr\", \"stat_menge\", \"ges_wert\", \"konto_roh\", \"ingested_at\", \"payload_001\", \"payload_002\", \"payload_003\", \"payload_004\", \"payload_005\", \"payload_006\", \"payload_007\", \"payload_008\", \"payload_009\", \"payload_010\", \"payload_011\", \"payload_012\", \"payload_013\", \"payload_014\", \"payload_015\", \"payload_016\", \"payloa",
+        "execution_time_ms": 968545.055,
+        "indexes": [],
+        "actual": true,
+        "buffers": true
+      },
+      "gold_differential_refresh": null,
+      "locked_full_refresh": null
+    },
+    "phase_evidence_method": "auto_explain JSON Query Text matched to shadow target, staged delta, diff table, and refresh target relations within the refresh time window; raw server log retained",
+    "shadow_relation_mentions": 37,
+    "shadow_diff_relation_mentions": 0,
+    "bounded_source_temp_mentions": 0,
+    "actual_buffer_plan_markers": 81850,
+    "raw_log_file": "../postgres-server.log.gz",
+    "note": "auto_explain is configured with nested statements, ANALYZE, BUFFERS, and JSON; inspect the raw log for per-phase plans."
+  },
+  "refresh": {
+    "build_id": 1,
+    "state": "ABORTED",
+    "elapsed_ms": 7203420,
+    "started_epoch_us": 1796645960677173,
+    "finished_epoch_us": 1796653164118478,
+    "latest": {
+      "build_id": 1,
+      "pgt_id": 8,
+      "pgt_schema": "silver_2",
+      "pgt_name": "umsatzstatistik",
+      "generation": 1,
+      "state": "ABORTED",
+      "trigger_kind": "MANUAL_FULL",
+      "owner_lock_key": 5999357653610921985,
+      "worker_pid": 3081,
+      "helper_pid": 3082,
+      "live_relid": "18753",
+      "shadow_relid": "18984",
+      "shadow_table_name": "__pgt_shadow_8_1",
+      "diff_relid": null,
+      "diff_table_name": null,
+      "retired_relid": null,
+      "retired_table_name": null,
+      "start_contract_gen": 7,
+      "storage_fingerprint": "\\xba769b989e81893f33be07ec1c57f912b1364ccc7a80fe2231337837a9eba49e",
+      "shadow_fingerprint": "\\x96c1a966d96ac83331394fef7ef2c08822ef6bf53225e65fe25ed10066cc7cd3",
+      "frozen_sources": [
+        {
+          "relkind": "r",
+          "buffer_oid": 18765,
+          "source_oid": 18600
+        },
+        {
+          "relkind": "r",
+          "buffer_oid": 18787,
+          "source_oid": 18668
+        }
+      ],
+      "frozen_downstreams": [],
+      "diff_from_frontier": null,
+      "diff_to_frontier": null,
+      "baseline_frontier": {
+        "sources": {
+          "18600": {
+            "lsn": "32/85757460",
+            "snapshot_ts": "1796645961Z"
+          },
+          "18668": {
+            "lsn": "32/85757460",
+            "snapshot_ts": "1796645961Z"
+          }
+        },
+        "data_timestamp": "1796645961Z"
+      },
+      "shadow_frontier": {
+        "sources": {
+          "18600": {
+            "lsn": "40/3B4C6D07",
+            "snapshot_ts": "1796649022Z"
+          },
+          "18668": {
+            "lsn": "40/3B4C6D07",
+            "snapshot_ts": "1796649022Z"
+          }
+        },
+        "data_timestamp": "1796649022Z"
+      },
+      "pin_frontier": null,
+      "catchup_rounds": 2,
+      "no_progress_rounds": 0,
+      "last_catchup_rows": 7678000,
+      "snapshot_queue_ms": 75,
+      "snapshot_hold_ms": 13,
+      "bulk_build_ms": 931321,
+      "index_build_ms": 597340,
+      "catchup_total_ms": null,
+      "diff_stage_ms": null,
+      "cutover_queue_ms": null,
+      "cutover_hold_ms": null,
+      "cutover_commit_ms": null,
+      "error_code": "SHADOW_CANCELLED",
+      "error_detail": "Cancelled by cancel_shadow_refresh()",
+      "started_at": "2026-12-07T12:19:21.155987+00:00",
+      "updated_at": "2026-12-07T14:19:22.081485+00:00",
+      "completed_at": "2026-12-07T14:19:22.081485+00:00"
+    },
+    "status_sample_count": 22724,
+    "status_file": "build-status.jsonl",
+    "catchup_probe": {
+      "state": "COMMITTED",
+      "after_baseline_frontier": true,
+      "sql": "UPDATE ffsrc_2.erp_sales_a SET stat_menge = stat_menge + 0.01, ges_wert = ges_wert + 0.01, ingested_at = clock_timestamp() WHERE satz_id = 1",
+      "result": ""
+    }
+  },
+  "oracle_immediate": {
+    "passed": false,
+    "skipped": "refresh did not complete; no cutover occurred"
+  },
+  "differential_cycles": {
+    "passed": false,
+    "skipped": "refresh did not complete; no cutover occurred"
+  },
+  "differential_plan_evidence": {
+    "auto_explain_plan_records": 0,
+    "phase_plan_records": {
+      "bulk_build": 0,
+      "catch_up": 0,
+      "downstream_diff_staging": 0,
+      "differential_refresh": 0,
+      "silver_differential_refresh": 0,
+      "gold_differential_refresh": 0,
+      "locked_full_refresh": 0
+    },
+    "actual_analyze_buffer_plan_records": {
+      "bulk_build": 0,
+      "catch_up": 0,
+      "downstream_diff_staging": 0,
+      "differential_refresh": 0,
+      "silver_differential_refresh": 0,
+      "gold_differential_refresh": 0,
+      "locked_full_refresh": 0
+    },
+    "row_id_index_plan_records": {
+      "bulk_build": 0,
+      "catch_up": 0,
+      "downstream_diff_staging": 0,
+      "differential_refresh": 0,
+      "silver_differential_refresh": 0,
+      "gold_differential_refresh": 0,
+      "locked_full_refresh": 0
+    },
+    "plan_examples": {
+      "bulk_build": null,
+      "catch_up": null,
+      "downstream_diff_staging": null,
+      "differential_refresh": null,
+      "silver_differential_refresh": null,
+      "gold_differential_refresh": null,
+      "locked_full_refresh": null
+    },
+    "phase_evidence_method": "auto_explain JSON Query Text matched to shadow target, staged delta, diff table, and refresh target relations within the refresh time window; raw server log retained",
+    "shadow_relation_mentions": 0,
+    "shadow_diff_relation_mentions": 0,
+    "bounded_source_temp_mentions": 0,
+    "actual_buffer_plan_markers": 0,
+    "raw_log_file": "../postgres-server.log.gz",
+    "note": "auto_explain is configured with nested statements, ANALYZE, BUFFERS, and JSON; inspect the raw log for per-phase plans."
+  },
+  "oracle_after_five_cycles": {
+    "passed": false,
+    "skipped": "refresh did not complete; no cutover occurred"
+  },
+  "latencies_ms": {
+    "writer": {
+      "samples": 35621,
+      "p50_ms": 90.504,
+      "p95_ms": 516.789,
+      "p99_ms": 1242.702000000001,
+      "max_ms": 5842.397,
+      "measurement_method": "pgbench per-transaction log"
+    },
+    "reader_silver": {
+      "samples": 9994,
+      "p50_ms": 2575.6885,
+      "p95_ms": 4345.973850000003,
+      "p99_ms": 6635.844999999999,
+      "max_ms": 12799.042,
+      "measurement_method": "pgbench per-transaction log"
+    },
+    "reader_gold": {
+      "samples": 3789380,
+      "p50_ms": 3.247,
+      "p95_ms": 7.198,
+      "p99_ms": 11.547,
+      "max_ms": 795.364,
+      "measurement_method": "pgbench per-transaction log"
+    },
+    "other_writer": {
+      "samples": 7113,
+      "p50_ms": 10.669,
+      "p95_ms": 25.327999999999964,
+      "p99_ms": 58.81768000000002,
+      "max_ms": 1175.545,
+      "measurement_method": "pgbench per-transaction log"
+    }
+  },
+  "application_disruption": {
+    "writer": {
+      "baseline_p50_ms": 62.6935,
+      "transactions_during_refresh": 35568,
+      "excess_latency_ms": 3697643.43
+    },
+    "reader_silver": {
+      "baseline_p50_ms": 1893.326,
+      "transactions_during_refresh": 9978,
+      "excess_latency_ms": 8391322.425999999
+    },
+    "reader_gold": {
+      "baseline_p50_ms": 2.187,
+      "transactions_during_refresh": 3781780,
+      "excess_latency_ms": 6244363.046000001
+    },
+    "other_writer": {
+      "baseline_p50_ms": 9.228,
+      "transactions_during_refresh": 7101,
+      "excess_latency_ms": 37232.886
+    }
+  },
+  "lock_metrics": {
+    "method": "sampled pg_locks intervals; resolution uses the median observed sample interval (ms)",
+    "observed_sample_interval_ms": 68.426,
+    "source_writer_wait_ms": {
+      "samples": 0,
+      "p50_ms": null,
+      "p95_ms": null,
+      "p99_ms": null,
+      "max_ms": null
+    },
+    "silver_reader_wait_ms": {
+      "samples": 0,
+      "p50_ms": null,
+      "p95_ms": null,
+      "p99_ms": null,
+      "max_ms": null
+    },
+    "gold_reader_wait_ms": {
+      "samples": 0,
+      "p50_ms": null,
+      "p95_ms": null,
+      "p99_ms": null,
+      "max_ms": null
+    },
+    "source_share_lock_hold_ms": {
+      "samples": 0,
+      "p50_ms": null,
+      "p95_ms": null,
+      "p99_ms": null,
+      "max_ms": null
+    },
+    "silver_access_exclusive_lock_hold_ms": {
+      "samples": 0,
+      "p50_ms": null,
+      "p95_ms": null,
+      "p99_ms": null,
+      "max_ms": null
+    }
+  },
+  "resource_metrics": {
+    "samples": 685,
+    "peaks": {
+      "database_bytes": 75524216511.0,
+      "wal_bytes": 298653018316.0,
+      "wal_files_bytes": 4294967296.0,
+      "pinned_buffer_bytes": 12178751488.0,
+      "pinned_buffer_rows": 35444033.0,
+      "pin_relation_bytes": 14748336128.0
+    },
+    "freshness_method": "latest ffavail-writer state_change/query_start from pg_stat_activity versus silver pgt_stream_tables.data_timestamp",
+    "retention_pin_method": "pg_stat_all_tables.n_live_tup row estimate plus heap and total relation sizes; no CDC heap scan",
+    "retention_pin_growth": {
+      "buffer_bytes_over_first_sample": 12178751488.0,
+      "buffer_rows_over_first_sample": 35444033.0
+    },
+    "wal_generated_bytes": 69338674913.0,
+    "peak_database_plus_wal_bytes": 79802406591,
+    "silver_staleness_ms": {
+      "samples": 685,
+      "p50_ms": 4463468.081,
+      "p95_ms": 7632900.6954,
+      "p99_ms": 7935570.977879999,
+      "max_ms": 8025455.347
+    },
+    "gold_refresh_age_ms": {
+      "samples": 685,
+      "p50_ms": 3885581.874,
+      "p95_ms": 7055415.276199999,
+      "p99_ms": 7357834.463159999,
+      "max_ms": 7447729.237
+    },
+    "unrelated_stream_progress": {
+      "completed_refreshes_during_sampling": 585,
+      "last_refresh_observed_at": "2026-12-07 14:18:38.611724+00"
+    }
+  },
+  "workload_coverage": {
+    "source_writer_transactions": 35621,
+    "silver_reader_transactions": 9994,
+    "gold_reader_transactions": 3789380,
+    "unrelated_stream_refreshes": 585,
+    "passed": true
+  },
+  "plan_evidence": {
+    "auto_explain_plan_records": 5737,
+    "phase_plan_records": {
+      "bulk_build": 1,
+      "catch_up": 8,
+      "downstream_diff_staging": 0,
+      "differential_refresh": 8,
+      "silver_differential_refresh": 8,
+      "gold_differential_refresh": 0,
+      "locked_full_refresh": 0
+    },
+    "actual_analyze_buffer_plan_records": {
+      "bulk_build": 1,
+      "catch_up": 8,
+      "downstream_diff_staging": 0,
+      "differential_refresh": 8,
+      "silver_differential_refresh": 8,
+      "gold_differential_refresh": 0,
+      "locked_full_refresh": 0
+    },
+    "row_id_index_plan_records": {
+      "bulk_build": 0,
+      "catch_up": 3,
+      "downstream_diff_staging": 0,
+      "differential_refresh": 3,
+      "silver_differential_refresh": 3,
+      "gold_differential_refresh": 0,
+      "locked_full_refresh": 0
+    },
+    "plan_examples": {
+      "bulk_build": {
+        "query": "INSERT INTO \"silver_2\".\"__pgt_shadow_8_1\" (\"__pgt_row_id\", \"fa_nr_src\", \"satz_id\", \"erst_ae_dat\", \"satz_art\", \"kto_nr\", \"stat_menge\", \"ges_wert\", \"konto_roh\", \"ingested_at\", \"payload_001\", \"payload_002\", \"payload_003\", \"payload_004\", \"payload_005\", \"payload_006\", \"payload_007\", \"payload_008\", \"payload_009\", \"payload_010\", \"payload_011\", \"payload_012\", \"payload_013\", \"payload_014\", \"payload_015\", \"payload_016\", \"payload_017\", \"payload_018\", \"payload_019\", \"payload_020\", \"payload_021\", \"payload_02",
+        "execution_time_ms": 930989.239,
+        "indexes": [],
+        "actual": true,
+        "buffers": true
+      },
+      "catch_up": {
+        "query": "INSERT INTO pg_temp.\"__pgt_delta_8\" SELECT * FROM (SELECT __pgt_row_id, CASE WHEN __pgt_weight > 0 THEN 'I' ELSE 'D' END AS __pgt_action, \"fa_nr_src\", \"satz_id\", \"erst_ae_dat\", \"satz_art\", \"kto_nr\", \"stat_menge\", \"ges_wert\", \"konto_roh\", \"ingested_at\", \"payload_001\", \"payload_002\", \"payload_003\", \"payload_004\", \"payload_005\", \"payload_006\", \"payload_007\", \"payload_008\", \"payload_009\", \"payload_010\", \"payload_011\", \"payload_012\", \"payload_013\", \"payload_014\", \"payload_015\", \"payload_016\", \"payloa",
+        "execution_time_ms": 968545.055,
+        "indexes": [],
+        "actual": true,
+        "buffers": true
+      },
+      "downstream_diff_staging": null,
+      "differential_refresh": {
+        "query": "INSERT INTO pg_temp.\"__pgt_delta_8\" SELECT * FROM (SELECT __pgt_row_id, CASE WHEN __pgt_weight > 0 THEN 'I' ELSE 'D' END AS __pgt_action, \"fa_nr_src\", \"satz_id\", \"erst_ae_dat\", \"satz_art\", \"kto_nr\", \"stat_menge\", \"ges_wert\", \"konto_roh\", \"ingested_at\", \"payload_001\", \"payload_002\", \"payload_003\", \"payload_004\", \"payload_005\", \"payload_006\", \"payload_007\", \"payload_008\", \"payload_009\", \"payload_010\", \"payload_011\", \"payload_012\", \"payload_013\", \"payload_014\", \"payload_015\", \"payload_016\", \"payloa",
+        "execution_time_ms": 968545.055,
+        "indexes": [],
+        "actual": true,
+        "buffers": true
+      },
+      "silver_differential_refresh": {
+        "query": "INSERT INTO pg_temp.\"__pgt_delta_8\" SELECT * FROM (SELECT __pgt_row_id, CASE WHEN __pgt_weight > 0 THEN 'I' ELSE 'D' END AS __pgt_action, \"fa_nr_src\", \"satz_id\", \"erst_ae_dat\", \"satz_art\", \"kto_nr\", \"stat_menge\", \"ges_wert\", \"konto_roh\", \"ingested_at\", \"payload_001\", \"payload_002\", \"payload_003\", \"payload_004\", \"payload_005\", \"payload_006\", \"payload_007\", \"payload_008\", \"payload_009\", \"payload_010\", \"payload_011\", \"payload_012\", \"payload_013\", \"payload_014\", \"payload_015\", \"payload_016\", \"payloa",
+        "execution_time_ms": 968545.055,
+        "indexes": [],
+        "actual": true,
+        "buffers": true
+      },
+      "gold_differential_refresh": null,
+      "locked_full_refresh": null
+    },
+    "phase_evidence_method": "auto_explain JSON Query Text matched to shadow target, staged delta, diff table, and refresh target relations within the refresh time window; raw server log retained",
+    "shadow_relation_mentions": 37,
+    "shadow_diff_relation_mentions": 0,
+    "bounded_source_temp_mentions": 0,
+    "actual_buffer_plan_markers": 81906,
+    "raw_log_file": "../postgres-server.log.gz",
+    "note": "auto_explain is configured with nested statements, ANALYZE, BUFFERS, and JSON; inspect the raw log for per-phase plans."
+  },
+  "finished_at": "2026-12-07T14:19:44.509428+00:00",
+  "artifact_path": "benchmarks/full-refresh-availability/results/20261207T101900Z-52054/run-2-insert-shadow"
+}

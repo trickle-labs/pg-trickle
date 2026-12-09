@@ -1,0 +1,109 @@
+[
+  {
+    "build_id": 1,
+    "pgt_id": 8,
+    "pgt_schema": "silver_2",
+    "pgt_name": "umsatzstatistik",
+    "generation": 1,
+    "state": "COMPLETED",
+    "trigger_kind": "MANUAL_FULL",
+    "owner_lock_key": 5999357653610921985,
+    "worker_pid": 398,
+    "helper_pid": 399,
+    "live_relid": "18675",
+    "shadow_relid": "18864",
+    "shadow_table_name": "__pgt_shadow_8_1",
+    "diff_relid": null,
+    "diff_table_name": null,
+    "retired_relid": "18675",
+    "retired_table_name": "__pgt_retired_8_1",
+    "start_contract_gen": 8,
+    "storage_fingerprint": "\\x05905c21170d61f47f90a5d0ea2b9f784e5970857c10f9693ec47cfc5bfc2773",
+    "shadow_fingerprint": "\\x8bdec2505ad154d0c7e3dc6c5dc3098f24c4e999fe314dcc3acccd477b68e195",
+    "frozen_sources": [
+      {
+        "relkind": "r",
+        "buffer_oid": 18687,
+        "source_oid": 18526
+      },
+      {
+        "relkind": "r",
+        "buffer_oid": 18709,
+        "source_oid": 18594
+      }
+    ],
+    "frozen_downstreams": [
+      9
+    ],
+    "diff_from_frontier": {
+      "sources": {
+        "18526": {
+          "lsn": "0/40C9A2B0",
+          "snapshot_ts": "1796631476Z"
+        },
+        "18594": {
+          "lsn": "0/40C9A2B0",
+          "snapshot_ts": "1796631476Z"
+        }
+      },
+      "data_timestamp": "1796631476Z"
+    },
+    "diff_to_frontier": {
+      "sources": {
+        "18526": {
+          "lsn": "0/55144BCF",
+          "snapshot_ts": "1796631505Z"
+        },
+        "18594": {
+          "lsn": "0/55144BCF",
+          "snapshot_ts": "1796631505Z"
+        }
+      },
+      "data_timestamp": "1796631505Z"
+    },
+    "baseline_frontier": {
+      "sources": {
+        "18526": {
+          "lsn": "0/4B204048",
+          "snapshot_ts": "1796631492Z"
+        },
+        "18594": {
+          "lsn": "0/4B204048",
+          "snapshot_ts": "1796631492Z"
+        }
+      },
+      "data_timestamp": "1796631492Z"
+    },
+    "shadow_frontier": {
+      "sources": {
+        "18526": {
+          "lsn": "0/55144BCF",
+          "snapshot_ts": "1796631505Z"
+        },
+        "18594": {
+          "lsn": "0/55144BCF",
+          "snapshot_ts": "1796631505Z"
+        }
+      },
+      "data_timestamp": "1796631505Z"
+    },
+    "pin_frontier": null,
+    "catchup_rounds": 2,
+    "no_progress_rounds": 0,
+    "last_catchup_rows": 24000,
+    "snapshot_queue_ms": 25,
+    "snapshot_hold_ms": 11,
+    "bulk_build_ms": 3998,
+    "index_build_ms": 3481,
+    "catchup_total_ms": 8755,
+    "diff_stage_ms": 9279,
+    "cutover_queue_ms": 2114,
+    "cutover_hold_ms": 92,
+    "cutover_commit_ms": 2123,
+    "error_code": null,
+    "error_detail": null,
+    "started_at": "2026-12-07T08:18:12.156064+00:00",
+    "updated_at": "2026-12-07T08:18:40.404864+00:00",
+    "completed_at": "2026-12-07T08:18:40.404864+00:00"
+  }
+]

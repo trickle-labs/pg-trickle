@@ -1,0 +1,246 @@
+{
+  "frontier": {
+    "sources": {
+      "18476": {
+        "lsn": "0/47CB829F",
+        "snapshot_ts": "1796564656Z"
+      },
+      "18544": {
+        "lsn": "0/47CB829F",
+        "snapshot_ts": "1796564656Z"
+      }
+    },
+    "data_timestamp": "1796564656Z"
+  },
+  "source_snapshot_method": "materialized independent source tables from current rows unchanged after the exact committed frontier plus the first post-frontier CDC image per primary key when its action is delete",
+  "silver": {
+    "different_rows": 0,
+    "user_column_different_rows": 0,
+    "row_identity_different_rows": 0,
+    "output_and_identity_different_rows": 0,
+    "internal_state_different_rows_by_column": {},
+    "raw_internal_state_different_rows_by_column": {},
+    "internal_state_samples_by_column": {},
+    "internal_state_normalization": "special-state finite subtotal strings cast to numeric; nan/pos/neg counts remain exact",
+    "columns_compared": [
+      "fa_nr_src",
+      "satz_id",
+      "erst_ae_dat",
+      "satz_art",
+      "kto_nr",
+      "stat_menge",
+      "ges_wert",
+      "konto_roh",
+      "ingested_at",
+      "payload_001",
+      "payload_002",
+      "payload_003",
+      "payload_004",
+      "payload_005",
+      "payload_006",
+      "payload_007",
+      "payload_008",
+      "payload_009",
+      "payload_010",
+      "payload_011",
+      "payload_012",
+      "payload_013",
+      "payload_014",
+      "payload_015",
+      "payload_016",
+      "payload_017",
+      "payload_018",
+      "payload_019",
+      "payload_020",
+      "payload_021",
+      "payload_022",
+      "payload_023",
+      "payload_024",
+      "payload_025",
+      "payload_026",
+      "payload_027",
+      "payload_028",
+      "payload_029",
+      "payload_030",
+      "payload_031",
+      "payload_032",
+      "payload_033",
+      "payload_034",
+      "payload_035",
+      "payload_036",
+      "payload_037",
+      "payload_038",
+      "payload_039",
+      "payload_040",
+      "payload_041",
+      "payload_042",
+      "payload_043",
+      "payload_044",
+      "payload_045",
+      "payload_046",
+      "payload_047",
+      "payload_048",
+      "payload_049",
+      "payload_050",
+      "payload_051",
+      "payload_052",
+      "__pgt_row_id"
+    ],
+    "live_only_internal_columns": [],
+    "reference_only_internal_columns": [],
+    "passed": true
+  },
+  "gold": {
+    "different_rows": 2000,
+    "user_column_different_rows": 0,
+    "row_identity_different_rows": 0,
+    "output_and_identity_different_rows": 0,
+    "internal_state_different_rows_by_column": {
+      "__pgt_aux_nonnull_menge": 0,
+      "__pgt_aux_nonnull_wert": 0,
+      "__pgt_aux_special_menge": 2000,
+      "__pgt_aux_special_wert": 2000,
+      "__pgt_count": 0
+    },
+    "raw_internal_state_different_rows_by_column": {
+      "__pgt_aux_special_menge": 2000,
+      "__pgt_aux_special_wert": 2000
+    },
+    "internal_state_samples_by_column": {
+      "__pgt_aux_special_menge": [
+        {
+          "row_id": "\\x0303000000040401800000000000000104018000000000031512020180040301800001f4ff",
+          "fa_nr_src": 1,
+          "jahrmonat": 202002,
+          "satz_art": 4,
+          "kto_nr": 500,
+          "actual_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 10.00}",
+          "reference_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 120.00}",
+          "actual_finite": 10.0,
+          "reference_finite": 120.0
+        },
+        {
+          "row_id": "\\x0303000000040401800000000000000104018000000000031513020180000301800003e8ff",
+          "fa_nr_src": 1,
+          "jahrmonat": 202003,
+          "satz_art": 0,
+          "kto_nr": 1000,
+          "actual_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 20.00}",
+          "reference_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 240.00}",
+          "actual_finite": 20.0,
+          "reference_finite": 240.0
+        },
+        {
+          "row_id": "\\x030300000004040180000000000000020401800000000003151102018001030180000001ff",
+          "fa_nr_src": 2,
+          "jahrmonat": 202001,
+          "satz_art": 1,
+          "kto_nr": 1,
+          "actual_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 0.02}",
+          "reference_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 0.24}",
+          "actual_finite": 0.02,
+          "reference_finite": 0.24
+        },
+        {
+          "row_id": "\\x0303000000040401800000000000000204018000000000031512020180050301800001f5ff",
+          "fa_nr_src": 2,
+          "jahrmonat": 202002,
+          "satz_art": 5,
+          "kto_nr": 501,
+          "actual_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 10.02}",
+          "reference_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 120.24}",
+          "actual_finite": 10.02,
+          "reference_finite": 120.24
+        },
+        {
+          "row_id": "\\x030300000004040180000000000000030401800000000003151102018002030180000002ff",
+          "fa_nr_src": 3,
+          "jahrmonat": 202001,
+          "satz_art": 2,
+          "kto_nr": 2,
+          "actual_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 0.04}",
+          "reference_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 0.48}",
+          "actual_finite": 0.04,
+          "reference_finite": 0.48
+        }
+      ],
+      "__pgt_aux_special_wert": [
+        {
+          "row_id": "\\x0303000000040401800000000000000104018000000000031512020180040301800001f4ff",
+          "fa_nr_src": 1,
+          "jahrmonat": 202002,
+          "satz_art": 4,
+          "kto_nr": 500,
+          "actual_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": -10.00}",
+          "reference_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": -120.00}",
+          "actual_finite": -10.0,
+          "reference_finite": -120.0
+        },
+        {
+          "row_id": "\\x0303000000040401800000000000000104018000000000031513020180000301800003e8ff",
+          "fa_nr_src": 1,
+          "jahrmonat": 202003,
+          "satz_art": 0,
+          "kto_nr": 1000,
+          "actual_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 20.00}",
+          "reference_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 240.00}",
+          "actual_finite": 20.0,
+          "reference_finite": 240.0
+        },
+        {
+          "row_id": "\\x030300000004040180000000000000020401800000000003151102018001030180000001ff",
+          "fa_nr_src": 2,
+          "jahrmonat": 202001,
+          "satz_art": 1,
+          "kto_nr": 1,
+          "actual_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 0.02}",
+          "reference_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 0.24}",
+          "actual_finite": 0.02,
+          "reference_finite": 0.24
+        },
+        {
+          "row_id": "\\x0303000000040401800000000000000204018000000000031512020180050301800001f5ff",
+          "fa_nr_src": 2,
+          "jahrmonat": 202002,
+          "satz_art": 5,
+          "kto_nr": 501,
+          "actual_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 10.02}",
+          "reference_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 120.24}",
+          "actual_finite": 10.02,
+          "reference_finite": 120.24
+        },
+        {
+          "row_id": "\\x030300000004040180000000000000030401800000000003151102018002030180000002ff",
+          "fa_nr_src": 3,
+          "jahrmonat": 202001,
+          "satz_art": 2,
+          "kto_nr": 2,
+          "actual_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 0.04}",
+          "reference_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 0.48}",
+          "actual_finite": 0.04,
+          "reference_finite": 0.48
+        }
+      ]
+    },
+    "internal_state_normalization": "special-state finite subtotal strings cast to numeric; nan/pos/neg counts remain exact",
+    "columns_compared": [
+      "fa_nr_src",
+      "jahrmonat",
+      "satz_art",
+      "kto_nr",
+      "menge",
+      "wert",
+      "saetze",
+      "__pgt_row_id",
+      "__pgt_aux_nonnull_menge",
+      "__pgt_aux_nonnull_wert",
+      "__pgt_aux_special_menge",
+      "__pgt_aux_special_wert",
+      "__pgt_count"
+    ],
+    "live_only_internal_columns": [],
+    "reference_only_internal_columns": [],
+    "passed": false
+  },
+  "passed": false
+}

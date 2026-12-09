@@ -1,0 +1,75 @@
+diff --git a/src/dvm/parser/types.rs b/src/dvm/parser/types.rs
+index f7a73de1..254117f5 100644
+--- a/src/dvm/parser/types.rs
++++ b/src/dvm/parser/types.rs
+@@ -624,6 +624,14 @@ impl AggExpr {
+         if self.is_distinct || !matches!(self.function, AggFunc::Sum | AggFunc::Avg) {
+             return false;
+         }
++        // The analyzed argument type survives expressions and subquery/project wrappers.
++        if let Some(argument) = self
++            .analyzed_argument
++            .as_ref()
++            .filter(|argument| argument.type_oid != 0)
++        {
++            return matches!(argument.type_oid, 700 | 701 | 1700);
++        }
+         let mut source = child;
+         while let OpTree::Filter { child, .. } = source {
+             source = child;
+@@ -886,6 +894,55 @@ mod classify_agg_strategy_tests {
+     }
+ }
+ 
++#[cfg(test)]
++mod incremental_nonfinite_state_tests {
++    use super::*;
++
++    fn aggregate(type_oid: u32) -> AggExpr {
++        AggExpr {
++            analyzed_argument: Some(AnalyzedAggregateArgument {
++                location: 0,
++                type_oid,
++                typmod: -1,
++                type_schema: "pg_catalog".into(),
++                type_name: "numeric".into(),
++            }),
++            function: AggFunc::Sum,
++            argument: Some(Expr::Raw("value + 0".into())),
++            alias: "total".into(),
++            is_distinct: false,
++            second_arg: None,
++            filter: None,
++            order_within_group: None,
++            statistical_support: None,
++        }
++    }
++
++    fn wrapped_source() -> OpTree {
++        OpTree::Subquery {
++            alias: "input".into(),
++            column_aliases: Vec::new(),
++            child: Box::new(OpTree::Scan {
++                table_oid: 1,
++                table_name: "source".into(),
++                schema: "public".into(),
++                columns: Vec::new(),
++                pk_columns: Vec::new(),
++                alias: "s".into(),
++            }),
++        }
++    }
++
++    #[test]
++    fn test_sum_special_state_uses_analyzed_argument_type_through_subquery() {
++        let child = wrapped_source();
++        assert!(aggregate(700).uses_incremental_nonfinite_state(&child));
++        assert!(aggregate(701).uses_incremental_nonfinite_state(&child));
++        assert!(aggregate(1700).uses_incremental_nonfinite_state(&child));
++        assert!(!aggregate(23).uses_incremental_nonfinite_state(&child));
++    }
++}
++
+ #[cfg(test)]
+ mod is_all_algebraic_agg_tests {
+     use super::*;

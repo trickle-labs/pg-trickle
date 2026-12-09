@@ -1,0 +1,59 @@
+[
+  {
+    "build_id": 1,
+    "pgt_id": 6,
+    "pgt_schema": "silver_2",
+    "pgt_name": "umsatzstatistik",
+    "generation": 1,
+    "state": "FAILED",
+    "trigger_kind": "MANUAL_FULL",
+    "owner_lock_key": 5999357653610921985,
+    "worker_pid": 279,
+    "helper_pid": 280,
+    "live_relid": "18465",
+    "shadow_relid": "18601",
+    "shadow_table_name": "__pgt_shadow_6_1",
+    "diff_relid": null,
+    "diff_table_name": null,
+    "retired_relid": null,
+    "retired_table_name": null,
+    "start_contract_gen": 8,
+    "storage_fingerprint": "\\xae2f6da5afaee342452f7af22c6650fcdff07610d22bee9cd050ead2eca55cbb",
+    "shadow_fingerprint": null,
+    "frozen_sources": [
+      {
+        "relkind": "r",
+        "buffer_oid": 18477,
+        "source_oid": 18318
+      },
+      {
+        "relkind": "r",
+        "buffer_oid": 18495,
+        "source_oid": 18386
+      }
+    ],
+    "frozen_downstreams": [],
+    "diff_from_frontier": null,
+    "diff_to_frontier": null,
+    "baseline_frontier": null,
+    "shadow_frontier": null,
+    "pin_frontier": null,
+    "catchup_rounds": 0,
+    "no_progress_rounds": 0,
+    "last_catchup_rows": 0,
+    "snapshot_queue_ms": null,
+    "snapshot_hold_ms": null,
+    "bulk_build_ms": null,
+    "index_build_ms": null,
+    "catchup_total_ms": null,
+    "diff_stage_ms": null,
+    "cutover_queue_ms": null,
+    "cutover_hold_ms": null,
+    "cutover_commit_ms": null,
+    "error_code": "SHADOW_SNAPSHOT_TIMEOUT",
+    "error_detail": "shadow snapshot handoff aborted",
+    "started_at": "2026-12-06T12:16:09.084934+00:00",
+    "updated_at": "2026-12-06T12:16:14.531475+00:00",
+    "completed_at": "2026-12-06T12:16:14.531475+00:00"
+  }
+]

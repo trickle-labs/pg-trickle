@@ -1,0 +1,235 @@
+{
+  "run_id": "20261206T171043Z-72675",
+  "started_at": "2026-12-06T17:10:43.921000+00:00",
+  "interrupted_at": "2026-12-06T21:03:05.746184+00:00",
+  "rows": 25000000,
+  "mode": "both",
+  "seed": 1561,
+  "commit_sha": "3bcd530f4d9dbe1a0fb37cab5a676f5f750098ce",
+  "postgres_version": "18.7 (Debian 18.7-1.pgdg12+2)",
+  "runner_sha256": "b207e3cc80afa1eec4b44490a676a0447d434b70e91ac3b0d2ff8543431a3e8e",
+  "source_diff_sha256": "ea046c038f9b1c490f3a943390aba1e13afe337d58fc8e9e799ee54663f9a2c9",
+  "hardware": {
+    "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+    "machine": "arm64",
+    "logical_cpus": 10,
+    "memory_bytes": "34359738368",
+    "docker_server_version": "29.10.1",
+    "docker_ncpu": 10,
+    "docker_mem_total": 8319438848
+  },
+  "default_full_refresh_strategy": "locked",
+  "qualification_status": "INCOMPLETE",
+  "interruption_reason": "The requested both-mode run was stopped during the old runner's full-width exact comparison after its insert-mode shadow build had already failed before cutover. Mixed mode was not started. The comparison was not a cutover oracle and is excluded; the shadow failure row and all measurements are retained.",
+  "availability_denominator": {
+    "locked": {
+      "attempts": 1,
+      "completed": 1,
+      "passed_correctness_and_cycles": 0,
+      "completion_rate_pct": 100.0,
+      "pass_rate_pct": 0.0,
+      "outcomes": [
+        "FAIL"
+      ]
+    },
+    "shadow": {
+      "attempts": 1,
+      "completed": 0,
+      "passed_correctness_and_cycles": 0,
+      "completion_rate_pct": 0.0,
+      "pass_rate_pct": 0.0,
+      "outcomes": [
+        "FAIL"
+      ]
+    }
+  },
+  "reproduction_command": "benchmarks/full-refresh-availability/run.py --rows 25000000 --mode both --seed 1561 --batch-min 1000 --batch-max 1000",
+  "hardware_file": "hardware.json",
+  "postgres_log_file": "postgres-server.log.gz",
+  "locked_attempt_summary_file": "run-1-insert-locked/summary.json",
+  "shadow_attempt_raw_files": [
+    "run-2-insert-shadow/shadow-builds.json",
+    "run-2-insert-shadow/refresh-history.json",
+    "run-2-insert-shadow/build-status.jsonl.gz",
+    "run-2-insert-shadow/resource-samples.tsv.gz",
+    "run-2-insert-shadow/lock-samples.tsv.gz",
+    "run-2-insert-shadow/pg-settings.json",
+    "run-2-insert-shadow/pgbench/ (compressed text samples)"
+  ],
+  "locked_attempt": {
+    "outcome": "FAIL",
+    "refresh": {
+      "state": "COMPLETED",
+      "started_epoch_us": 1796578128114523,
+      "refresh_call_ms": 2562363,
+      "commit_ms": 1073,
+      "elapsed_ms": 2563436,
+      "output": [
+        "NOTICE:  schema \"pg_temp\" does not exist, skipping",
+        "INFO:  Stream table silver_1.umsatzstatistik refreshed (FULL)",
+        ""
+      ],
+      "finished_epoch_us": 1796580691631167
+    },
+    "immediate_exact_frontier_oracle_passed": true,
+    "differential_cycles": {
+      "passed": false,
+      "error": "Command '['psql', '-h', '127.0.0.1', '-p', '57914', '-U', 'postgres', '-d', 'postgres', '-X', '-qAt', '-v', 'ON_ERROR_STOP=1', '-c', \"SELECT pgtrickle.alter_stream_table('silver_1.umsatzstatistik', refresh_mode => 'DIFFERENTIAL', schedule => '1s')\"]' timed out after 3600 seconds"
+    },
+    "oracle_after_five_cycles": {
+      "passed": false,
+      "skipped": "fewer than five completed differential cycles"
+    }
+  },
+  "shadow_attempt": {
+    "outcome": "FAIL",
+    "state": "FAILED",
+    "build_id": 1,
+    "error_code": "SHADOW_PIN_BUFFER_EXCEEDED",
+    "error_detail": "pinned change buffers (3254026240 bytes) exceeded limit (2147483648 bytes)",
+    "snapshot_queue_ms": 49,
+    "snapshot_hold_ms": 22,
+    "bulk_build_ms": 961534,
+    "index_build_ms": 643562,
+    "catchup_total_ms": null,
+    "diff_stage_ms": null,
+    "cutover_queue_ms": null,
+    "cutover_hold_ms": null,
+    "cutover_commit_ms": null,
+    "started_at": "2026-12-06T20:09:02.149817+00:00",
+    "completed_at": "2026-12-06T20:35:47.93245+00:00",
+    "oracle_immediate": {
+      "passed": false,
+      "status": "INTERRUPTED; no cutover occurred"
+    },
+    "differential_cycles": {
+      "passed": false,
+      "status": "NOT_RUN; no cutover occurred"
+    },
+    "latencies_ms": {
+      "writer": {
+        "samples": 7741,
+        "p50_ms": 92.707,
+        "p95_ms": 535.161,
+        "p99_ms": 978.0388000000006,
+        "max_ms": 3194.532,
+        "measurement_method": "pgbench per-transaction log"
+      },
+      "reader_silver": {
+        "samples": 2432,
+        "p50_ms": 1964.3265000000001,
+        "p95_ms": 5019.544649999996,
+        "p99_ms": 6792.363990000003,
+        "max_ms": 9405.376,
+        "measurement_method": "pgbench per-transaction log"
+      },
+      "reader_gold": {
+        "samples": 907628,
+        "p50_ms": 2.991,
+        "p95_ms": 6.877,
+        "p99_ms": 11.912,
+        "max_ms": 513.216,
+        "measurement_method": "pgbench per-transaction log"
+      },
+      "other_writer": {
+        "samples": 1469,
+        "p50_ms": 11.362,
+        "p95_ms": 25.673999999999996,
+        "p99_ms": 87.08359999999992,
+        "max_ms": 347.597,
+        "measurement_method": "pgbench per-transaction log"
+      }
+    },
+    "lock_metrics": {
+      "method": "sampled pg_locks intervals; resolution uses the median observed sample interval (ms)",
+      "observed_sample_interval_ms": 69.078,
+      "source_writer_wait_ms": {
+        "samples": 0,
+        "p50_ms": null,
+        "p95_ms": null,
+        "p99_ms": null,
+        "max_ms": null
+      },
+      "silver_reader_wait_ms": {
+        "samples": 0,
+        "p50_ms": null,
+        "p95_ms": null,
+        "p99_ms": null,
+        "max_ms": null
+      },
+      "gold_reader_wait_ms": {
+        "samples": 0,
+        "p50_ms": null,
+        "p95_ms": null,
+        "p99_ms": null,
+        "max_ms": null
+      },
+      "source_share_lock_hold_ms": {
+        "samples": 0,
+        "p50_ms": null,
+        "p95_ms": null,
+        "p99_ms": null,
+        "max_ms": null
+      },
+      "silver_access_exclusive_lock_hold_ms": {
+        "samples": 0,
+        "p50_ms": null,
+        "p95_ms": null,
+        "p99_ms": null,
+        "max_ms": null
+      }
+    },
+    "resource_metrics": {
+      "samples": 136,
+      "peaks": {
+        "database_bytes": 38365222591.0,
+        "wal_bytes": 265963237815.0,
+        "wal_files_bytes": 4294967296.0,
+        "pinned_buffer_bytes": 2588880000.0,
+        "pinned_buffer_rows": 7705000.0,
+        "pin_relation_bytes": 3241517056.0
+      },
+      "retention_pin_growth": {
+        "buffer_bytes_over_first_sample": 2588880000.0,
+        "buffer_rows_over_first_sample": 7705000.0
+      },
+      "wal_generated_bytes": 26344305537.0,
+      "peak_database_plus_wal_bytes": 42660189887,
+      "silver_staleness_ms": {
+        "samples": 136,
+        "p50_ms": 11439466.2955,
+        "p95_ms": 12176315.321,
+        "p99_ms": 12256741.3894,
+        "max_ms": 12279194.056
+      },
+      "gold_refresh_age_ms": {
+        "samples": 136,
+        "p50_ms": 1011176.304,
+        "p95_ms": 1754536.066,
+        "p99_ms": 1839274.6222,
+        "max_ms": 1862743.957
+      },
+      "unrelated_stream_progress": {
+        "completed_refreshes_during_sampling": 374,
+        "last_refresh_observed_at": "2026-12-06 20:33:00.873756+00"
+      }
+    },
+    "refresh_plan_evidence": {
+      "actual_analyze_buffer_plan_records": {
+        "bulk_build": 1,
+        "catch_up": 0,
+        "downstream_diff_staging": 0
+      },
+      "source": "run-2 server-log slice and auto_explain; no cutover plan exists"
+    }
+  },
+  "freshness_measurement": {
+    "status": "INVALID_FOR_COMPARISON",
+    "reason": "The old runner used the harness start timestamp for initial rows across sequential strategy attempts; the current runner anchors source MAX(ingested_at) at each dataset setup completion."
+  },
+  "runtime_pg_settings_file": "run-2-insert-shadow/pg-settings.json",
+  "attempted_modes": [
+    "insert"
+  ],
+  "build_timeout_seconds": 7200
+}

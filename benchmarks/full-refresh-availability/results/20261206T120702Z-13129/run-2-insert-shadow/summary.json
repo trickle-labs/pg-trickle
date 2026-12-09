@@ -1,0 +1,12 @@
+{
+  "run_id": 2,
+  "mode": "insert",
+  "strategy": "shadow",
+  "rows": 100000,
+  "seed": 1561,
+  "started_at": "2026-12-06T12:07:25.356758+00:00",
+  "outcome": "ERROR",
+  "error": "name 'total_rows' is not defined",
+  "finished_at": "2026-12-06T12:07:39.311939+00:00",
+  "artifact_path": "benchmarks/full-refresh-availability/results/20261206T120702Z-13129/run-2-insert-shadow"
+}

@@ -1,0 +1,21 @@
+{
+  "run_id": 4,
+  "mode": "mixed",
+  "strategy": "shadow",
+  "rows": 25000000,
+  "seed": 1662,
+  "started_at": "2026-12-07T16:03:29Z",
+  "finished_at": "2026-12-07T16:17:51+00:00",
+  "outcome": "ABORTED",
+  "error": "Stopped during setup because the existing pg_trickle_e2e:latest image used the pre-fix capture gate; no shadow build or measured refresh started.",
+  "refresh": {
+    "state": "NOT_STARTED",
+    "reason": "setup aborted before workload start"
+  },
+  "artifact_path": "benchmarks/full-refresh-availability/results/20261207T101900Z-52054/run-4-mixed-shadow",
+  "workload_config": {
+    "image": "pg_trickle_e2e:latest",
+    "image_id": "sha256:2dab9197a94c08d32e38859fcfc59d4649c2f341865a7e67074dd13806eea9eb",
+    "paired_matrix_rerun": "Both insert and mixed workloads will be rerun after rebuilding the image."
+  }
+}

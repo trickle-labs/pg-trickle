@@ -1,0 +1,2932 @@
+{
+  "allow_alter_system": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "allow_in_place_tablespaces": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "allow_system_table_mods": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "application_name": {
+    "setting": "ffavail-control",
+    "unit": null,
+    "source": "client"
+  },
+  "archive_cleanup_command": {
+    "setting": "",
+    "unit": null,
+    "source": "default"
+  },
+  "archive_command": {
+    "setting": "(disabled)",
+    "unit": null,
+    "source": "default"
+  },
+  "archive_library": {
+    "setting": "",
+    "unit": null,
+    "source": "default"
+  },
+  "archive_mode": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "archive_timeout": {
+    "setting": "0",
+    "unit": "s",
+    "source": "default"
+  },
+  "array_nulls": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "authentication_timeout": {
+    "setting": "60",
+    "unit": "s",
+    "source": "default"
+  },
+  "auto_explain.log_analyze": {
+    "setting": "on",
+    "unit": null,
+    "source": "command line"
+  },
+  "auto_explain.log_buffers": {
+    "setting": "on",
+    "unit": null,
+    "source": "command line"
+  },
+  "auto_explain.log_format": {
+    "setting": "json",
+    "unit": null,
+    "source": "command line"
+  },
+  "auto_explain.log_level": {
+    "setting": "log",
+    "unit": null,
+    "source": "default"
+  },
+  "auto_explain.log_min_duration": {
+    "setting": "10",
+    "unit": "ms",
+    "source": "command line"
+  },
+  "auto_explain.log_nested_statements": {
+    "setting": "on",
+    "unit": null,
+    "source": "command line"
+  },
+  "auto_explain.log_parameter_max_length": {
+    "setting": "-1",
+    "unit": "B",
+    "source": "default"
+  },
+  "auto_explain.log_settings": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "auto_explain.log_timing": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "auto_explain.log_triggers": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "auto_explain.log_verbose": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "auto_explain.log_wal": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "auto_explain.sample_rate": {
+    "setting": "1",
+    "unit": null,
+    "source": "default"
+  },
+  "autovacuum": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "autovacuum_analyze_scale_factor": {
+    "setting": "0.1",
+    "unit": null,
+    "source": "default"
+  },
+  "autovacuum_analyze_threshold": {
+    "setting": "50",
+    "unit": null,
+    "source": "default"
+  },
+  "autovacuum_freeze_max_age": {
+    "setting": "200000000",
+    "unit": null,
+    "source": "default"
+  },
+  "autovacuum_max_workers": {
+    "setting": "3",
+    "unit": null,
+    "source": "default"
+  },
+  "autovacuum_multixact_freeze_max_age": {
+    "setting": "400000000",
+    "unit": null,
+    "source": "default"
+  },
+  "autovacuum_naptime": {
+    "setting": "60",
+    "unit": "s",
+    "source": "default"
+  },
+  "autovacuum_vacuum_cost_delay": {
+    "setting": "2",
+    "unit": "ms",
+    "source": "default"
+  },
+  "autovacuum_vacuum_cost_limit": {
+    "setting": "-1",
+    "unit": null,
+    "source": "default"
+  },
+  "autovacuum_vacuum_insert_scale_factor": {
+    "setting": "0.2",
+    "unit": null,
+    "source": "default"
+  },
+  "autovacuum_vacuum_insert_threshold": {
+    "setting": "1000",
+    "unit": null,
+    "source": "default"
+  },
+  "autovacuum_vacuum_max_threshold": {
+    "setting": "100000000",
+    "unit": null,
+    "source": "default"
+  },
+  "autovacuum_vacuum_scale_factor": {
+    "setting": "0.2",
+    "unit": null,
+    "source": "default"
+  },
+  "autovacuum_vacuum_threshold": {
+    "setting": "50",
+    "unit": null,
+    "source": "default"
+  },
+  "autovacuum_work_mem": {
+    "setting": "-1",
+    "unit": "kB",
+    "source": "default"
+  },
+  "autovacuum_worker_slots": {
+    "setting": "16",
+    "unit": null,
+    "source": "configuration file"
+  },
+  "backend_flush_after": {
+    "setting": "0",
+    "unit": "8kB",
+    "source": "default"
+  },
+  "backslash_quote": {
+    "setting": "safe_encoding",
+    "unit": null,
+    "source": "default"
+  },
+  "backtrace_functions": {
+    "setting": "",
+    "unit": null,
+    "source": "default"
+  },
+  "bgwriter_delay": {
+    "setting": "200",
+    "unit": "ms",
+    "source": "default"
+  },
+  "bgwriter_flush_after": {
+    "setting": "64",
+    "unit": "8kB",
+    "source": "default"
+  },
+  "bgwriter_lru_maxpages": {
+    "setting": "100",
+    "unit": null,
+    "source": "default"
+  },
+  "bgwriter_lru_multiplier": {
+    "setting": "2",
+    "unit": null,
+    "source": "default"
+  },
+  "block_size": {
+    "setting": "8192",
+    "unit": null,
+    "source": "default"
+  },
+  "bonjour": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "bonjour_name": {
+    "setting": "",
+    "unit": null,
+    "source": "default"
+  },
+  "bytea_output": {
+    "setting": "hex",
+    "unit": null,
+    "source": "default"
+  },
+  "check_function_bodies": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "checkpoint_completion_target": {
+    "setting": "0.9",
+    "unit": null,
+    "source": "default"
+  },
+  "checkpoint_flush_after": {
+    "setting": "32",
+    "unit": "8kB",
+    "source": "default"
+  },
+  "checkpoint_timeout": {
+    "setting": "300",
+    "unit": "s",
+    "source": "default"
+  },
+  "checkpoint_warning": {
+    "setting": "30",
+    "unit": "s",
+    "source": "default"
+  },
+  "client_connection_check_interval": {
+    "setting": "0",
+    "unit": "ms",
+    "source": "default"
+  },
+  "client_encoding": {
+    "setting": "UTF8",
+    "unit": null,
+    "source": "default"
+  },
+  "client_min_messages": {
+    "setting": "notice",
+    "unit": null,
+    "source": "default"
+  },
+  "cluster_name": {
+    "setting": "",
+    "unit": null,
+    "source": "default"
+  },
+  "commit_delay": {
+    "setting": "0",
+    "unit": null,
+    "source": "default"
+  },
+  "commit_siblings": {
+    "setting": "5",
+    "unit": null,
+    "source": "default"
+  },
+  "commit_timestamp_buffers": {
+    "setting": "256",
+    "unit": "8kB",
+    "source": "default"
+  },
+  "composite_type_mismatch": {
+    "setting": "error",
+    "unit": null,
+    "source": "default"
+  },
+  "compute_query_id": {
+    "setting": "auto",
+    "unit": null,
+    "source": "default"
+  },
+  "config_file": {
+    "setting": "/var/lib/postgresql/18/docker/postgresql.conf",
+    "unit": null,
+    "source": "override"
+  },
+  "constraint_exclusion": {
+    "setting": "partition",
+    "unit": null,
+    "source": "default"
+  },
+  "cpu_index_tuple_cost": {
+    "setting": "0.005",
+    "unit": null,
+    "source": "default"
+  },
+  "cpu_operator_cost": {
+    "setting": "0.0025",
+    "unit": null,
+    "source": "default"
+  },
+  "cpu_tuple_cost": {
+    "setting": "0.01",
+    "unit": null,
+    "source": "default"
+  },
+  "createrole_self_grant": {
+    "setting": "",
+    "unit": null,
+    "source": "default"
+  },
+  "cursor_tuple_fraction": {
+    "setting": "0.1",
+    "unit": null,
+    "source": "default"
+  },
+  "data_checksums": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "data_directory": {
+    "setting": "/var/lib/postgresql/18/docker",
+    "unit": null,
+    "source": "override"
+  },
+  "data_directory_mode": {
+    "setting": "0700",
+    "unit": null,
+    "source": "default"
+  },
+  "data_sync_retry": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "DateStyle": {
+    "setting": "ISO, MDY",
+    "unit": null,
+    "source": "configuration file"
+  },
+  "deadlock_timeout": {
+    "setting": "50",
+    "unit": "ms",
+    "source": "command line"
+  },
+  "debug_assertions": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "debug_discard_caches": {
+    "setting": "0",
+    "unit": null,
+    "source": "default"
+  },
+  "debug_io_direct": {
+    "setting": "",
+    "unit": null,
+    "source": "default"
+  },
+  "debug_logical_replication_streaming": {
+    "setting": "buffered",
+    "unit": null,
+    "source": "default"
+  },
+  "debug_parallel_query": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "debug_pretty_print": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "debug_print_parse": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "debug_print_plan": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "debug_print_rewritten": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "default_statistics_target": {
+    "setting": "100",
+    "unit": null,
+    "source": "default"
+  },
+  "default_table_access_method": {
+    "setting": "heap",
+    "unit": null,
+    "source": "default"
+  },
+  "default_tablespace": {
+    "setting": "",
+    "unit": null,
+    "source": "default"
+  },
+  "default_text_search_config": {
+    "setting": "pg_catalog.english",
+    "unit": null,
+    "source": "configuration file"
+  },
+  "default_toast_compression": {
+    "setting": "pglz",
+    "unit": null,
+    "source": "default"
+  },
+  "default_transaction_deferrable": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "default_transaction_isolation": {
+    "setting": "read committed",
+    "unit": null,
+    "source": "default"
+  },
+  "default_transaction_read_only": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "dynamic_library_path": {
+    "setting": "$libdir",
+    "unit": null,
+    "source": "default"
+  },
+  "dynamic_shared_memory_type": {
+    "setting": "posix",
+    "unit": null,
+    "source": "configuration file"
+  },
+  "effective_cache_size": {
+    "setting": "524288",
+    "unit": "8kB",
+    "source": "default"
+  },
+  "effective_io_concurrency": {
+    "setting": "16",
+    "unit": null,
+    "source": "default"
+  },
+  "enable_async_append": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "enable_bitmapscan": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "enable_distinct_reordering": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "enable_gathermerge": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "enable_group_by_reordering": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "enable_hashagg": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "enable_hashjoin": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "enable_incremental_sort": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "enable_indexonlyscan": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "enable_indexscan": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "enable_material": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "enable_memoize": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "enable_mergejoin": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "enable_nestloop": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "enable_parallel_append": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "enable_parallel_hash": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "enable_partition_pruning": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "enable_partitionwise_aggregate": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "enable_partitionwise_join": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "enable_presorted_aggregate": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "enable_self_join_elimination": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "enable_seqscan": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "enable_sort": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "enable_tidscan": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "escape_string_warning": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "event_source": {
+    "setting": "PostgreSQL",
+    "unit": null,
+    "source": "default"
+  },
+  "event_triggers": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "exit_on_error": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "extension_control_path": {
+    "setting": "$system",
+    "unit": null,
+    "source": "default"
+  },
+  "external_pid_file": {
+    "setting": "",
+    "unit": null,
+    "source": "default"
+  },
+  "extra_float_digits": {
+    "setting": "1",
+    "unit": null,
+    "source": "default"
+  },
+  "file_copy_method": {
+    "setting": "copy",
+    "unit": null,
+    "source": "default"
+  },
+  "file_extend_method": {
+    "setting": "posix_fallocate",
+    "unit": null,
+    "source": "default"
+  },
+  "from_collapse_limit": {
+    "setting": "8",
+    "unit": null,
+    "source": "default"
+  },
+  "fsync": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "full_page_writes": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "geqo": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "geqo_effort": {
+    "setting": "5",
+    "unit": null,
+    "source": "default"
+  },
+  "geqo_generations": {
+    "setting": "0",
+    "unit": null,
+    "source": "default"
+  },
+  "geqo_pool_size": {
+    "setting": "0",
+    "unit": null,
+    "source": "default"
+  },
+  "geqo_seed": {
+    "setting": "0",
+    "unit": null,
+    "source": "default"
+  },
+  "geqo_selection_bias": {
+    "setting": "2",
+    "unit": null,
+    "source": "default"
+  },
+  "geqo_threshold": {
+    "setting": "12",
+    "unit": null,
+    "source": "default"
+  },
+  "gin_fuzzy_search_limit": {
+    "setting": "0",
+    "unit": null,
+    "source": "default"
+  },
+  "gin_pending_list_limit": {
+    "setting": "4096",
+    "unit": "kB",
+    "source": "default"
+  },
+  "gss_accept_delegation": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "hash_mem_multiplier": {
+    "setting": "2",
+    "unit": null,
+    "source": "default"
+  },
+  "hba_file": {
+    "setting": "/var/lib/postgresql/18/docker/pg_hba.conf",
+    "unit": null,
+    "source": "override"
+  },
+  "hot_standby": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "hot_standby_feedback": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "huge_page_size": {
+    "setting": "0",
+    "unit": "kB",
+    "source": "default"
+  },
+  "huge_pages": {
+    "setting": "try",
+    "unit": null,
+    "source": "default"
+  },
+  "huge_pages_status": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "icu_validation_level": {
+    "setting": "warning",
+    "unit": null,
+    "source": "default"
+  },
+  "ident_file": {
+    "setting": "/var/lib/postgresql/18/docker/pg_ident.conf",
+    "unit": null,
+    "source": "override"
+  },
+  "idle_in_transaction_session_timeout": {
+    "setting": "0",
+    "unit": "ms",
+    "source": "default"
+  },
+  "idle_replication_slot_timeout": {
+    "setting": "0",
+    "unit": "s",
+    "source": "default"
+  },
+  "idle_session_timeout": {
+    "setting": "0",
+    "unit": "ms",
+    "source": "default"
+  },
+  "ignore_checksum_failure": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "ignore_invalid_pages": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "ignore_system_indexes": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "in_hot_standby": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "integer_datetimes": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "IntervalStyle": {
+    "setting": "postgres",
+    "unit": null,
+    "source": "default"
+  },
+  "io_combine_limit": {
+    "setting": "16",
+    "unit": "8kB",
+    "source": "default"
+  },
+  "io_max_combine_limit": {
+    "setting": "16",
+    "unit": "8kB",
+    "source": "default"
+  },
+  "io_max_concurrency": {
+    "setting": "64",
+    "unit": null,
+    "source": "default"
+  },
+  "io_method": {
+    "setting": "worker",
+    "unit": null,
+    "source": "default"
+  },
+  "io_workers": {
+    "setting": "3",
+    "unit": null,
+    "source": "default"
+  },
+  "jit": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "jit_above_cost": {
+    "setting": "100000",
+    "unit": null,
+    "source": "default"
+  },
+  "jit_debugging_support": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "jit_dump_bitcode": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "jit_expressions": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "jit_inline_above_cost": {
+    "setting": "500000",
+    "unit": null,
+    "source": "default"
+  },
+  "jit_optimize_above_cost": {
+    "setting": "500000",
+    "unit": null,
+    "source": "default"
+  },
+  "jit_profiling_support": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "jit_provider": {
+    "setting": "llvmjit",
+    "unit": null,
+    "source": "default"
+  },
+  "jit_tuple_deforming": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "join_collapse_limit": {
+    "setting": "8",
+    "unit": null,
+    "source": "default"
+  },
+  "krb_caseins_users": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "krb_server_keyfile": {
+    "setting": "FILE:/etc/postgresql-common/krb5.keytab",
+    "unit": null,
+    "source": "default"
+  },
+  "lc_messages": {
+    "setting": "en_US.utf8",
+    "unit": null,
+    "source": "configuration file"
+  },
+  "lc_monetary": {
+    "setting": "en_US.utf8",
+    "unit": null,
+    "source": "configuration file"
+  },
+  "lc_numeric": {
+    "setting": "en_US.utf8",
+    "unit": null,
+    "source": "configuration file"
+  },
+  "lc_time": {
+    "setting": "en_US.utf8",
+    "unit": null,
+    "source": "configuration file"
+  },
+  "listen_addresses": {
+    "setting": "*",
+    "unit": null,
+    "source": "configuration file"
+  },
+  "lo_compat_privileges": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "local_preload_libraries": {
+    "setting": "",
+    "unit": null,
+    "source": "default"
+  },
+  "lock_timeout": {
+    "setting": "0",
+    "unit": "ms",
+    "source": "default"
+  },
+  "log_autovacuum_min_duration": {
+    "setting": "600000",
+    "unit": "ms",
+    "source": "default"
+  },
+  "log_checkpoints": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "log_connections": {
+    "setting": "",
+    "unit": null,
+    "source": "default"
+  },
+  "log_destination": {
+    "setting": "stderr",
+    "unit": null,
+    "source": "default"
+  },
+  "log_directory": {
+    "setting": "log",
+    "unit": null,
+    "source": "default"
+  },
+  "log_disconnections": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "log_duration": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "log_error_verbosity": {
+    "setting": "default",
+    "unit": null,
+    "source": "default"
+  },
+  "log_executor_stats": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "log_file_mode": {
+    "setting": "0600",
+    "unit": null,
+    "source": "default"
+  },
+  "log_filename": {
+    "setting": "postgresql-%Y-%m-%d_%H%M%S.log",
+    "unit": null,
+    "source": "default"
+  },
+  "log_hostname": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "log_line_prefix": {
+    "setting": "%m [%p] app=%a db=%d user=%u ",
+    "unit": null,
+    "source": "command line"
+  },
+  "log_lock_failures": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "log_lock_waits": {
+    "setting": "on",
+    "unit": null,
+    "source": "command line"
+  },
+  "log_min_duration_sample": {
+    "setting": "-1",
+    "unit": "ms",
+    "source": "default"
+  },
+  "log_min_duration_statement": {
+    "setting": "-1",
+    "unit": "ms",
+    "source": "default"
+  },
+  "log_min_error_statement": {
+    "setting": "error",
+    "unit": null,
+    "source": "default"
+  },
+  "log_min_messages": {
+    "setting": "warning",
+    "unit": null,
+    "source": "default"
+  },
+  "log_parameter_max_length": {
+    "setting": "-1",
+    "unit": "B",
+    "source": "default"
+  },
+  "log_parameter_max_length_on_error": {
+    "setting": "0",
+    "unit": "B",
+    "source": "default"
+  },
+  "log_parser_stats": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "log_planner_stats": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "log_recovery_conflict_waits": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "log_replication_commands": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "log_rotation_age": {
+    "setting": "1440",
+    "unit": "min",
+    "source": "default"
+  },
+  "log_rotation_size": {
+    "setting": "10240",
+    "unit": "kB",
+    "source": "default"
+  },
+  "log_startup_progress_interval": {
+    "setting": "10000",
+    "unit": "ms",
+    "source": "default"
+  },
+  "log_statement": {
+    "setting": "none",
+    "unit": null,
+    "source": "default"
+  },
+  "log_statement_sample_rate": {
+    "setting": "1",
+    "unit": null,
+    "source": "default"
+  },
+  "log_statement_stats": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "log_temp_files": {
+    "setting": "-1",
+    "unit": "kB",
+    "source": "default"
+  },
+  "log_timezone": {
+    "setting": "Etc/UTC",
+    "unit": null,
+    "source": "configuration file"
+  },
+  "log_transaction_sample_rate": {
+    "setting": "0",
+    "unit": null,
+    "source": "default"
+  },
+  "log_truncate_on_rotation": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "logging_collector": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "logical_decoding_work_mem": {
+    "setting": "65536",
+    "unit": "kB",
+    "source": "default"
+  },
+  "maintenance_io_concurrency": {
+    "setting": "16",
+    "unit": null,
+    "source": "default"
+  },
+  "maintenance_work_mem": {
+    "setting": "1048576",
+    "unit": "kB",
+    "source": "command line"
+  },
+  "max_active_replication_origins": {
+    "setting": "10",
+    "unit": null,
+    "source": "default"
+  },
+  "max_connections": {
+    "setting": "100",
+    "unit": null,
+    "source": "configuration file"
+  },
+  "max_files_per_process": {
+    "setting": "1000",
+    "unit": null,
+    "source": "default"
+  },
+  "max_function_args": {
+    "setting": "100",
+    "unit": null,
+    "source": "default"
+  },
+  "max_identifier_length": {
+    "setting": "63",
+    "unit": null,
+    "source": "default"
+  },
+  "max_index_keys": {
+    "setting": "32",
+    "unit": null,
+    "source": "default"
+  },
+  "max_locks_per_transaction": {
+    "setting": "64",
+    "unit": null,
+    "source": "default"
+  },
+  "max_logical_replication_workers": {
+    "setting": "4",
+    "unit": null,
+    "source": "default"
+  },
+  "max_notify_queue_pages": {
+    "setting": "1048576",
+    "unit": null,
+    "source": "default"
+  },
+  "max_parallel_apply_workers_per_subscription": {
+    "setting": "2",
+    "unit": null,
+    "source": "default"
+  },
+  "max_parallel_maintenance_workers": {
+    "setting": "2",
+    "unit": null,
+    "source": "default"
+  },
+  "max_parallel_workers": {
+    "setting": "16",
+    "unit": null,
+    "source": "command line"
+  },
+  "max_parallel_workers_per_gather": {
+    "setting": "4",
+    "unit": null,
+    "source": "command line"
+  },
+  "max_pred_locks_per_page": {
+    "setting": "2",
+    "unit": null,
+    "source": "default"
+  },
+  "max_pred_locks_per_relation": {
+    "setting": "-2",
+    "unit": null,
+    "source": "default"
+  },
+  "max_pred_locks_per_transaction": {
+    "setting": "64",
+    "unit": null,
+    "source": "default"
+  },
+  "max_prepared_transactions": {
+    "setting": "10",
+    "unit": null,
+    "source": "configuration file"
+  },
+  "max_replication_slots": {
+    "setting": "10",
+    "unit": null,
+    "source": "configuration file"
+  },
+  "max_slot_wal_keep_size": {
+    "setting": "-1",
+    "unit": "MB",
+    "source": "default"
+  },
+  "max_stack_depth": {
+    "setting": "2048",
+    "unit": "kB",
+    "source": "default"
+  },
+  "max_standby_archive_delay": {
+    "setting": "30000",
+    "unit": "ms",
+    "source": "default"
+  },
+  "max_standby_streaming_delay": {
+    "setting": "30000",
+    "unit": "ms",
+    "source": "default"
+  },
+  "max_sync_workers_per_subscription": {
+    "setting": "2",
+    "unit": null,
+    "source": "default"
+  },
+  "max_wal_senders": {
+    "setting": "10",
+    "unit": null,
+    "source": "default"
+  },
+  "max_wal_size": {
+    "setting": "4096",
+    "unit": "MB",
+    "source": "command line"
+  },
+  "max_worker_processes": {
+    "setting": "64",
+    "unit": null,
+    "source": "command line"
+  },
+  "md5_password_warnings": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "min_dynamic_shared_memory": {
+    "setting": "0",
+    "unit": "MB",
+    "source": "default"
+  },
+  "min_parallel_index_scan_size": {
+    "setting": "64",
+    "unit": "8kB",
+    "source": "default"
+  },
+  "min_parallel_table_scan_size": {
+    "setting": "1024",
+    "unit": "8kB",
+    "source": "default"
+  },
+  "min_wal_size": {
+    "setting": "80",
+    "unit": "MB",
+    "source": "configuration file"
+  },
+  "multixact_member_buffers": {
+    "setting": "32",
+    "unit": "8kB",
+    "source": "default"
+  },
+  "multixact_offset_buffers": {
+    "setting": "16",
+    "unit": "8kB",
+    "source": "default"
+  },
+  "notify_buffers": {
+    "setting": "16",
+    "unit": "8kB",
+    "source": "default"
+  },
+  "num_os_semaphores": {
+    "setting": "230",
+    "unit": null,
+    "source": "default"
+  },
+  "oauth_validator_libraries": {
+    "setting": "",
+    "unit": null,
+    "source": "default"
+  },
+  "output_plugin_libraries": {
+    "setting": "pgoutput, test_decoding",
+    "unit": null,
+    "source": "default"
+  },
+  "parallel_leader_participation": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "parallel_setup_cost": {
+    "setting": "1000",
+    "unit": null,
+    "source": "default"
+  },
+  "parallel_tuple_cost": {
+    "setting": "0.1",
+    "unit": null,
+    "source": "default"
+  },
+  "password_encryption": {
+    "setting": "scram-sha-256",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_stat_statements.max": {
+    "setting": "100000",
+    "unit": null,
+    "source": "command line"
+  },
+  "pg_stat_statements.save": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_stat_statements.track": {
+    "setting": "all",
+    "unit": null,
+    "source": "command line"
+  },
+  "pg_stat_statements.track_planning": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_stat_statements.track_utility": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.adaptive_batch_coalescing": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.adaptive_merge_strategy": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.adaptive_workers": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.adaptive_workers_max": {
+    "setting": "8",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.adaptive_workers_min": {
+    "setting": "1",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.agg_diff_cardinality_threshold": {
+    "setting": "1000",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.aggregate_fast_path": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.algebraic_drift_reset_cycles": {
+    "setting": "0",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.allow_circular": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.analyze_before_delta": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.auto_backoff": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.auto_index": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.backpressure_consecutive_limit": {
+    "setting": "3",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.block_source_ddl": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.buffer_alert_threshold": {
+    "setting": "1000000",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.buffer_partitioning": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.cdc_capture_mode": {
+    "setting": "discard",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.cdc_mode": {
+    "setting": "trigger",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.cdc_paused": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.cdc_trigger_mode": {
+    "setting": "statement",
+    "unit": null,
+    "source": "command line"
+  },
+  "pg_trickle.change_buffer_durability": {
+    "setting": "logged",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.change_buffer_schema": {
+    "setting": "pgtrickle_changes",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.citus_st_lock_lease_ms": {
+    "setting": "60000",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.citus_worker_retry_ticks": {
+    "setting": "5",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.cleanup_use_truncate": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.columnar_backend": {
+    "setting": "none",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.commit_timestamp_tracking": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.compact_threshold": {
+    "setting": "100000",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.connection_pooler_mode": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.cost_cache_capacity": {
+    "setting": "256",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.cost_model_safety_margin": {
+    "setting": "0.8",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.deep_join_l0_scan_threshold": {
+    "setting": "4",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.default_schedule_seconds": {
+    "setting": "1",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.delta_amplification_threshold": {
+    "setting": "100",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.delta_enable_nestloop": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.delta_work_mem": {
+    "setting": "256",
+    "unit": null,
+    "source": "command line"
+  },
+  "pg_trickle.delta_work_mem_cap_mb": {
+    "setting": "256",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.diff_output_format": {
+    "setting": "split",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.differential_max_change_ratio": {
+    "setting": "0.15",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.disk_headroom_mb": {
+    "setting": "1024",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.distinct_agg_max_values_per_group": {
+    "setting": "10000",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.drain_timeout": {
+    "setting": "60",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.drain_timeout_max_seconds": {
+    "setting": "86400",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.dvm_decision_trace": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.enable_centroid_state": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.enable_change_buffer_fanout": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.enable_fused_refresh": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.enable_output_delta_qualification": {
+    "setting": "on",
+    "unit": null,
+    "source": "configuration file"
+  },
+  "pg_trickle.enable_trace_propagation": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.enable_vector_agg": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.enabled": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.enforce_backpressure": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.experimental_graph_v1": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.explain_annotations": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.force_full_refresh": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.foreign_table_polling": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.frontier_holdback_mode": {
+    "setting": "xmin",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.frontier_holdback_probe_cache_ms": {
+    "setting": "250",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.frontier_holdback_warn_seconds": {
+    "setting": "60",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.full_refresh_strategy": {
+    "setting": "locked",
+    "unit": null,
+    "source": "command line"
+  },
+  "pg_trickle.fuse_default_ceiling": {
+    "setting": "0",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.fused_refresh_max_delta_rows": {
+    "setting": "500000",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.history_prune_interval_seconds": {
+    "setting": "60",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.history_retention_days": {
+    "setting": "90",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.invalidation_ring_capacity": {
+    "setting": "1024",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.ivm_recursive_max_depth": {
+    "setting": "100",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.ivm_topk_max_limit": {
+    "setting": "1000",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.ivm_use_enr": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.l1_cache_max_entries": {
+    "setting": "256",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.lag_aware_scheduling": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.load_shed_threshold": {
+    "setting": "0.8",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.log_delta_sql": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.log_format": {
+    "setting": "text",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.log_merge_sql": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.matview_polling": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.max_buffer_rows": {
+    "setting": "1000000",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.max_bulk_api_items": {
+    "setting": "256",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.max_change_buffer_alert_rows": {
+    "setting": "0",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.max_concurrent_refreshes": {
+    "setting": "4",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.max_consecutive_errors": {
+    "setting": "3",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.max_control_targets": {
+    "setting": "64",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.max_delta_estimate_rows": {
+    "setting": "0",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.max_diff_ctes": {
+    "setting": "1000",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.max_dynamic_refresh_workers": {
+    "setting": "4",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.max_fixpoint_iterations": {
+    "setting": "100",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.max_grouping_set_branches": {
+    "setting": "64",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.max_parallel_workers": {
+    "setting": "0",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.max_parse_depth": {
+    "setting": "64",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.max_parse_nodes": {
+    "setting": "100000",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.memory_budget_mb": {
+    "setting": "256",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.merge_join_strategy": {
+    "setting": "auto",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.merge_planner_hints": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.merge_seqscan_threshold": {
+    "setting": "0.001",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.merge_strategy": {
+    "setting": "auto",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.merge_strategy_threshold": {
+    "setting": "0.01",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.merge_work_mem_mb": {
+    "setting": "64",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.metrics_bind_address": {
+    "setting": "127.0.0.1",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.metrics_port": {
+    "setting": "0",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.metrics_request_timeout_ms": {
+    "setting": "5000",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.min_schedule_seconds": {
+    "setting": "1",
+    "unit": null,
+    "source": "command line"
+  },
+  "pg_trickle.notify_coalesce_ms": {
+    "setting": "250",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.online_schema_evolution": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.otel_endpoint": {
+    "setting": "",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.parallel_refresh_mode": {
+    "setting": "on",
+    "unit": null,
+    "source": "command line"
+  },
+  "pg_trickle.part3_max_scan_count": {
+    "setting": "5",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.per_database_worker_quota": {
+    "setting": "0",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.pipeline_batch_size": {
+    "setting": "4096",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.planner_aggressive": {
+    "setting": "off",
+    "unit": null,
+    "source": "command line"
+  },
+  "pg_trickle.prediction_min_samples": {
+    "setting": "5",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.prediction_ratio": {
+    "setting": "1.5",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.prediction_window": {
+    "setting": "60",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.publication_lag_warn_bytes": {
+    "setting": "0",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.refresh_strategy": {
+    "setting": "auto",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.reindex_drift_threshold": {
+    "setting": "0.2",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.schedule_alert_cooldown_seconds": {
+    "setting": "300",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.schedule_recommendation_min_samples": {
+    "setting": "20",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.scheduled_lock_timeout_ms": {
+    "setting": "30000",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.scheduled_statement_timeout_ms": {
+    "setting": "900000",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.scheduler_drain_timeout": {
+    "setting": "30",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.scheduler_interval_ms": {
+    "setting": "100",
+    "unit": null,
+    "source": "command line"
+  },
+  "pg_trickle.scheduler_job_retention_seconds": {
+    "setting": "3600",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.scheduler_maintenance_batch_size": {
+    "setting": "1000",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.self_heal_lock_timeout": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.self_heal_oom": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.self_monitoring_auto_apply": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.shadow_catchup_cutover_rows": {
+    "setting": "10000",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.shadow_cutover_deadline_ms": {
+    "setting": "10000",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.shadow_cutover_lock_wait_ms": {
+    "setting": "25",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.shadow_full_fallback": {
+    "setting": "defer",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.shadow_full_min_bytes": {
+    "setting": "67108864",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.shadow_max_build_duration_s": {
+    "setting": "7200",
+    "unit": null,
+    "source": "command line"
+  },
+  "pg_trickle.shadow_max_catchup_rounds": {
+    "setting": "10",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.shadow_max_concurrent_builds": {
+    "setting": "1",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.shadow_max_diff_rows": {
+    "setting": "5000000",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.shadow_max_no_progress_rounds": {
+    "setting": "3",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.shadow_max_pending_retirements": {
+    "setting": "1",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.shadow_max_pin_buffer_bytes": {
+    "setting": "1.71799e+10",
+    "unit": null,
+    "source": "command line"
+  },
+  "pg_trickle.shadow_min_disk_headroom_factor": {
+    "setting": "2.5",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.shadow_snapshot_deadline_ms": {
+    "setting": "120000",
+    "unit": null,
+    "source": "command line"
+  },
+  "pg_trickle.shadow_snapshot_lock_wait_ms": {
+    "setting": "250",
+    "unit": null,
+    "source": "command line"
+  },
+  "pg_trickle.sla_window_hours": {
+    "setting": "24",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.slot_lag_critical_threshold_mb": {
+    "setting": "1024",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.slot_lag_warning_threshold_mb": {
+    "setting": "100",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.spill_consecutive_limit": {
+    "setting": "3",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.spill_threshold_blocks": {
+    "setting": "0",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.template_cache": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.template_cache_max_age_hours": {
+    "setting": "168",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.template_cache_max_bytes": {
+    "setting": "0",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.template_cache_max_entries": {
+    "setting": "0",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.temporal_stream_tables": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.test_chaos_for_table": {
+    "setting": "",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.test_chaos_phase": {
+    "setting": "",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.tick_watermark_enabled": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.tiered_scheduling": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.trace_id": {
+    "setting": "",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.unlogged_buffers": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.use_prepared_statements": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.use_sqlstate_classification": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.user_triggers": {
+    "setting": "auto",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.validate_delta_invariants": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.volatile_function_policy": {
+    "setting": "reject",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.wal_max_changes_per_poll": {
+    "setting": "10000",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.wal_max_lag_bytes": {
+    "setting": "65536",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.wal_transition_timeout": {
+    "setting": "300",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.warn_join_sources": {
+    "setting": "6",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.warn_write_path_overhead_us": {
+    "setting": "0",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.watermark_holdback_timeout": {
+    "setting": "0",
+    "unit": null,
+    "source": "default"
+  },
+  "pg_trickle.worker_pool_size": {
+    "setting": "0",
+    "unit": null,
+    "source": "default"
+  },
+  "plan_cache_mode": {
+    "setting": "auto",
+    "unit": null,
+    "source": "default"
+  },
+  "port": {
+    "setting": "5432",
+    "unit": null,
+    "source": "default"
+  },
+  "post_auth_delay": {
+    "setting": "0",
+    "unit": "s",
+    "source": "default"
+  },
+  "pre_auth_delay": {
+    "setting": "0",
+    "unit": "s",
+    "source": "default"
+  },
+  "primary_conninfo": {
+    "setting": "",
+    "unit": null,
+    "source": "default"
+  },
+  "primary_slot_name": {
+    "setting": "",
+    "unit": null,
+    "source": "default"
+  },
+  "quote_all_identifiers": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "random_page_cost": {
+    "setting": "4",
+    "unit": null,
+    "source": "default"
+  },
+  "recovery_end_command": {
+    "setting": "",
+    "unit": null,
+    "source": "default"
+  },
+  "recovery_init_sync_method": {
+    "setting": "fsync",
+    "unit": null,
+    "source": "default"
+  },
+  "recovery_min_apply_delay": {
+    "setting": "0",
+    "unit": "ms",
+    "source": "default"
+  },
+  "recovery_prefetch": {
+    "setting": "try",
+    "unit": null,
+    "source": "default"
+  },
+  "recovery_target": {
+    "setting": "",
+    "unit": null,
+    "source": "default"
+  },
+  "recovery_target_action": {
+    "setting": "pause",
+    "unit": null,
+    "source": "default"
+  },
+  "recovery_target_inclusive": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "recovery_target_lsn": {
+    "setting": "",
+    "unit": null,
+    "source": "default"
+  },
+  "recovery_target_name": {
+    "setting": "",
+    "unit": null,
+    "source": "default"
+  },
+  "recovery_target_time": {
+    "setting": "",
+    "unit": null,
+    "source": "default"
+  },
+  "recovery_target_timeline": {
+    "setting": "latest",
+    "unit": null,
+    "source": "default"
+  },
+  "recovery_target_xid": {
+    "setting": "",
+    "unit": null,
+    "source": "default"
+  },
+  "recursive_worktable_factor": {
+    "setting": "10",
+    "unit": null,
+    "source": "default"
+  },
+  "remove_temp_files_after_crash": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "reserved_connections": {
+    "setting": "0",
+    "unit": null,
+    "source": "default"
+  },
+  "restart_after_crash": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "restore_command": {
+    "setting": "",
+    "unit": null,
+    "source": "default"
+  },
+  "restrict_nonsystem_relation_kind": {
+    "setting": "",
+    "unit": null,
+    "source": "default"
+  },
+  "row_security": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "scram_iterations": {
+    "setting": "4096",
+    "unit": null,
+    "source": "default"
+  },
+  "search_path": {
+    "setting": "\"$user\", public",
+    "unit": null,
+    "source": "default"
+  },
+  "segment_size": {
+    "setting": "131072",
+    "unit": "8kB",
+    "source": "default"
+  },
+  "send_abort_for_crash": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "send_abort_for_kill": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "seq_page_cost": {
+    "setting": "1",
+    "unit": null,
+    "source": "default"
+  },
+  "serializable_buffers": {
+    "setting": "32",
+    "unit": "8kB",
+    "source": "default"
+  },
+  "server_encoding": {
+    "setting": "UTF8",
+    "unit": null,
+    "source": "default"
+  },
+  "server_version": {
+    "setting": "18.7 (Debian 18.7-1.pgdg12+2)",
+    "unit": null,
+    "source": "default"
+  },
+  "server_version_num": {
+    "setting": "180007",
+    "unit": null,
+    "source": "default"
+  },
+  "session_preload_libraries": {
+    "setting": "",
+    "unit": null,
+    "source": "default"
+  },
+  "session_replication_role": {
+    "setting": "origin",
+    "unit": null,
+    "source": "default"
+  },
+  "shared_buffers": {
+    "setting": "131072",
+    "unit": "8kB",
+    "source": "command line"
+  },
+  "shared_memory_size": {
+    "setting": "1134",
+    "unit": "MB",
+    "source": "default"
+  },
+  "shared_memory_size_in_huge_pages": {
+    "setting": "567",
+    "unit": null,
+    "source": "default"
+  },
+  "shared_memory_type": {
+    "setting": "mmap",
+    "unit": null,
+    "source": "default"
+  },
+  "shared_preload_libraries": {
+    "setting": "pg_trickle,pg_stat_statements,auto_explain",
+    "unit": null,
+    "source": "command line"
+  },
+  "ssl": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "ssl_ca_file": {
+    "setting": "",
+    "unit": null,
+    "source": "default"
+  },
+  "ssl_cert_file": {
+    "setting": "server.crt",
+    "unit": null,
+    "source": "default"
+  },
+  "ssl_ciphers": {
+    "setting": "HIGH:MEDIUM:+3DES:!aNULL",
+    "unit": null,
+    "source": "default"
+  },
+  "ssl_crl_dir": {
+    "setting": "",
+    "unit": null,
+    "source": "default"
+  },
+  "ssl_crl_file": {
+    "setting": "",
+    "unit": null,
+    "source": "default"
+  },
+  "ssl_dh_params_file": {
+    "setting": "",
+    "unit": null,
+    "source": "default"
+  },
+  "ssl_groups": {
+    "setting": "X25519:prime256v1",
+    "unit": null,
+    "source": "default"
+  },
+  "ssl_key_file": {
+    "setting": "server.key",
+    "unit": null,
+    "source": "default"
+  },
+  "ssl_library": {
+    "setting": "OpenSSL",
+    "unit": null,
+    "source": "default"
+  },
+  "ssl_max_protocol_version": {
+    "setting": "",
+    "unit": null,
+    "source": "default"
+  },
+  "ssl_min_protocol_version": {
+    "setting": "TLSv1.2",
+    "unit": null,
+    "source": "default"
+  },
+  "ssl_passphrase_command": {
+    "setting": "",
+    "unit": null,
+    "source": "default"
+  },
+  "ssl_passphrase_command_supports_reload": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "ssl_prefer_server_ciphers": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "ssl_tls13_ciphers": {
+    "setting": "",
+    "unit": null,
+    "source": "default"
+  },
+  "standard_conforming_strings": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "statement_timeout": {
+    "setting": "0",
+    "unit": "ms",
+    "source": "default"
+  },
+  "stats_fetch_consistency": {
+    "setting": "cache",
+    "unit": null,
+    "source": "default"
+  },
+  "subtransaction_buffers": {
+    "setting": "256",
+    "unit": "8kB",
+    "source": "default"
+  },
+  "summarize_wal": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "superuser_reserved_connections": {
+    "setting": "3",
+    "unit": null,
+    "source": "default"
+  },
+  "sync_replication_slots": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "synchronize_seqscans": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "synchronized_standby_slots": {
+    "setting": "",
+    "unit": null,
+    "source": "default"
+  },
+  "synchronous_commit": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "synchronous_standby_names": {
+    "setting": "",
+    "unit": null,
+    "source": "default"
+  },
+  "syslog_facility": {
+    "setting": "local0",
+    "unit": null,
+    "source": "default"
+  },
+  "syslog_ident": {
+    "setting": "postgres",
+    "unit": null,
+    "source": "default"
+  },
+  "syslog_sequence_numbers": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "syslog_split_messages": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "tcp_keepalives_count": {
+    "setting": "9",
+    "unit": null,
+    "source": "default"
+  },
+  "tcp_keepalives_idle": {
+    "setting": "7200",
+    "unit": "s",
+    "source": "default"
+  },
+  "tcp_keepalives_interval": {
+    "setting": "75",
+    "unit": "s",
+    "source": "default"
+  },
+  "tcp_user_timeout": {
+    "setting": "0",
+    "unit": "ms",
+    "source": "default"
+  },
+  "temp_buffers": {
+    "setting": "1024",
+    "unit": "8kB",
+    "source": "default"
+  },
+  "temp_file_limit": {
+    "setting": "-1",
+    "unit": "kB",
+    "source": "default"
+  },
+  "temp_tablespaces": {
+    "setting": "",
+    "unit": null,
+    "source": "default"
+  },
+  "TimeZone": {
+    "setting": "UTC",
+    "unit": null,
+    "source": "command line"
+  },
+  "timezone_abbreviations": {
+    "setting": "Default",
+    "unit": null,
+    "source": "default"
+  },
+  "trace_connection_negotiation": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "trace_notify": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "trace_sort": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "track_activities": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "track_activity_query_size": {
+    "setting": "1024",
+    "unit": "B",
+    "source": "default"
+  },
+  "track_commit_timestamp": {
+    "setting": "on",
+    "unit": null,
+    "source": "configuration file"
+  },
+  "track_cost_delay_timing": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "track_counts": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "track_functions": {
+    "setting": "none",
+    "unit": null,
+    "source": "default"
+  },
+  "track_io_timing": {
+    "setting": "on",
+    "unit": null,
+    "source": "command line"
+  },
+  "track_wal_io_timing": {
+    "setting": "on",
+    "unit": null,
+    "source": "command line"
+  },
+  "transaction_buffers": {
+    "setting": "256",
+    "unit": "8kB",
+    "source": "default"
+  },
+  "transaction_deferrable": {
+    "setting": "off",
+    "unit": null,
+    "source": "override"
+  },
+  "transaction_isolation": {
+    "setting": "read committed",
+    "unit": null,
+    "source": "override"
+  },
+  "transaction_read_only": {
+    "setting": "off",
+    "unit": null,
+    "source": "override"
+  },
+  "transaction_timeout": {
+    "setting": "0",
+    "unit": "ms",
+    "source": "default"
+  },
+  "transform_null_equals": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "unix_socket_directories": {
+    "setting": "/var/run/postgresql",
+    "unit": null,
+    "source": "default"
+  },
+  "unix_socket_group": {
+    "setting": "",
+    "unit": null,
+    "source": "default"
+  },
+  "unix_socket_permissions": {
+    "setting": "0777",
+    "unit": null,
+    "source": "default"
+  },
+  "update_process_title": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "vacuum_buffer_usage_limit": {
+    "setting": "2048",
+    "unit": "kB",
+    "source": "default"
+  },
+  "vacuum_cost_delay": {
+    "setting": "0",
+    "unit": "ms",
+    "source": "default"
+  },
+  "vacuum_cost_limit": {
+    "setting": "200",
+    "unit": null,
+    "source": "default"
+  },
+  "vacuum_cost_page_dirty": {
+    "setting": "20",
+    "unit": null,
+    "source": "default"
+  },
+  "vacuum_cost_page_hit": {
+    "setting": "1",
+    "unit": null,
+    "source": "default"
+  },
+  "vacuum_cost_page_miss": {
+    "setting": "2",
+    "unit": null,
+    "source": "default"
+  },
+  "vacuum_failsafe_age": {
+    "setting": "1600000000",
+    "unit": null,
+    "source": "default"
+  },
+  "vacuum_freeze_min_age": {
+    "setting": "50000000",
+    "unit": null,
+    "source": "default"
+  },
+  "vacuum_freeze_table_age": {
+    "setting": "150000000",
+    "unit": null,
+    "source": "default"
+  },
+  "vacuum_max_eager_freeze_failure_rate": {
+    "setting": "0.03",
+    "unit": null,
+    "source": "default"
+  },
+  "vacuum_multixact_failsafe_age": {
+    "setting": "1600000000",
+    "unit": null,
+    "source": "default"
+  },
+  "vacuum_multixact_freeze_min_age": {
+    "setting": "5000000",
+    "unit": null,
+    "source": "default"
+  },
+  "vacuum_multixact_freeze_table_age": {
+    "setting": "150000000",
+    "unit": null,
+    "source": "default"
+  },
+  "vacuum_truncate": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "wal_block_size": {
+    "setting": "8192",
+    "unit": null,
+    "source": "default"
+  },
+  "wal_buffers": {
+    "setting": "2048",
+    "unit": "8kB",
+    "source": "default"
+  },
+  "wal_compression": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "wal_consistency_checking": {
+    "setting": "",
+    "unit": null,
+    "source": "default"
+  },
+  "wal_decode_buffer_size": {
+    "setting": "524288",
+    "unit": "B",
+    "source": "default"
+  },
+  "wal_init_zero": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "wal_keep_size": {
+    "setting": "0",
+    "unit": "MB",
+    "source": "default"
+  },
+  "wal_level": {
+    "setting": "logical",
+    "unit": null,
+    "source": "command line"
+  },
+  "wal_log_hints": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "wal_receiver_create_temp_slot": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  },
+  "wal_receiver_status_interval": {
+    "setting": "10",
+    "unit": "s",
+    "source": "default"
+  },
+  "wal_receiver_timeout": {
+    "setting": "60000",
+    "unit": "ms",
+    "source": "default"
+  },
+  "wal_recycle": {
+    "setting": "on",
+    "unit": null,
+    "source": "default"
+  },
+  "wal_retrieve_retry_interval": {
+    "setting": "5000",
+    "unit": "ms",
+    "source": "default"
+  },
+  "wal_segment_size": {
+    "setting": "16777216",
+    "unit": "B",
+    "source": "default"
+  },
+  "wal_sender_timeout": {
+    "setting": "60000",
+    "unit": "ms",
+    "source": "default"
+  },
+  "wal_skip_threshold": {
+    "setting": "2048",
+    "unit": "kB",
+    "source": "default"
+  },
+  "wal_summary_keep_time": {
+    "setting": "14400",
+    "unit": "min",
+    "source": "default"
+  },
+  "wal_sync_method": {
+    "setting": "fdatasync",
+    "unit": null,
+    "source": "default"
+  },
+  "wal_writer_delay": {
+    "setting": "200",
+    "unit": "ms",
+    "source": "default"
+  },
+  "wal_writer_flush_after": {
+    "setting": "128",
+    "unit": "8kB",
+    "source": "default"
+  },
+  "work_mem": {
+    "setting": "65536",
+    "unit": "kB",
+    "source": "command line"
+  },
+  "xmlbinary": {
+    "setting": "base64",
+    "unit": null,
+    "source": "default"
+  },
+  "xmloption": {
+    "setting": "content",
+    "unit": null,
+    "source": "default"
+  },
+  "zero_damaged_pages": {
+    "setting": "off",
+    "unit": null,
+    "source": "default"
+  }
+}

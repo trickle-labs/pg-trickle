@@ -1,0 +1,4 @@
+{
+  "passed": false,
+  "error": "Command '['psql', '-h', '127.0.0.1', '-p', '57914', '-U', 'postgres', '-d', 'postgres', '-X', '-qAt', '-v', 'ON_ERROR_STOP=1', '-c', \"SELECT pgtrickle.alter_stream_table('silver_1.umsatzstatistik', refresh_mode => 'DIFFERENTIAL', schedule => '1s')\"]' timed out after 3600 seconds"
+}

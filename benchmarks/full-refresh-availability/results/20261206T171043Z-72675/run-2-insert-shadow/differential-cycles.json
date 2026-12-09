@@ -1,0 +1,4 @@
+{
+  "passed": false,
+  "skipped": "shadow FULL failed before cutover; no differential cycles"
+}

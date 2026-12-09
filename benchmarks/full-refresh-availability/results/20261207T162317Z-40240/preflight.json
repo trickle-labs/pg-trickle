@@ -1,0 +1,15 @@
+{
+  "run_id": "20261207T162317Z-40240",
+  "started_at": "2026-12-07T16:23:17Z",
+  "finished_at": "2026-12-07T16:24:48+00:00",
+  "commit_sha": "3bcd530f4d9dbe1a0fb37cab5a676f5f750098ce",
+  "image": "pg_trickle_e2e:latest",
+  "image_id": "sha256:52939914fa8948532fb0c629aac49451cb59c647714b7b0886168120ba2abc1a",
+  "command": "benchmarks/full-refresh-availability/run.py --rows 25000000 --mode both --seed 1561 --batch-min 1000 --batch-max 1000",
+  "status": "PREFLIGHT_FAILED_NO_WORKLOAD_ATTEMPTED",
+  "error": "Exact comparator self-check expected total/identity/user differences 3/2/1 but observed 3/2/3. No dataset setup, strategy arm, or shadow build started. The user-only counter included missing identities; comparator fixed before the full matrix rerun.",
+  "source_diff_sha256": "ee42780b43acf2668c13eecdb55e1e7a82ee76e116471ea15de07aac830303f5",
+  "runner_sha256": "e47a8a512414bdbb13e672f77f348aa12750777cdb669ddfe894b9a517da9bcf",
+  "artifact_path": "benchmarks/full-refresh-availability/results/20261207T162317Z-40240",
+  "hardware_artifact": "benchmarks/full-refresh-availability/results/20261207T162317Z-40240/hardware.json"
+}
