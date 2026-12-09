@@ -298,14 +298,17 @@ pub fn diff_project(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, Pg
         // For ST sources without PK, the change buffer's row identity is the
         // upstream ST's row_id (a different formula), so recomputing here
         // ensures the MERGE ON clause can match rows correctly.
-        match op.row_id_key_columns() {
-            Some(key_cols) if !key_cols.is_empty() => {
-                let hash_cols: Vec<String> = projection_key_indices(aliases, &key_cols)
-                    .into_iter()
-                    .flatten()
-                    .map(|pos| resolve_project_expr(pos, &expressions[pos]))
+        match op.row_id_key_positions() {
+            Some(key_positions) if !key_positions.is_empty() => {
+                let hash_cols: Vec<String> = key_positions
+                    .iter()
+                    .filter_map(|&pos| {
+                        expressions
+                            .get(pos)
+                            .map(|expr| resolve_project_expr(pos, expr))
+                    })
                     .collect();
-                if hash_cols.is_empty() || hash_cols.len() != key_cols.len() {
+                if hash_cols.is_empty() || hash_cols.len() != key_positions.len() {
                     // Not all key columns could be resolved — fall back
                     "__pgt_row_id".to_string()
                 } else {
@@ -691,21 +694,6 @@ fn positional_project_columns(expressions: &[Expr], child_cols: &[String]) -> Op
             .map(|index| format!("__pgt_project_col_{index}"))
             .collect(),
     )
-}
-
-fn projection_key_indices(aliases: &[String], key_columns: &[String]) -> Option<Vec<usize>> {
-    let mut used = vec![false; aliases.len()];
-    key_columns
-        .iter()
-        .map(|key| {
-            let index = aliases
-                .iter()
-                .enumerate()
-                .find_map(|(index, alias)| (!used[index] && alias == key).then_some(index))?;
-            used[index] = true;
-            Some(index)
-        })
-        .collect()
 }
 
 fn resolve_expr_to_child(expr: &Expr, child_cols: &[String]) -> String {

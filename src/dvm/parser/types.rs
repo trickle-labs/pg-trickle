@@ -2337,10 +2337,17 @@ impl OpTree {
     /// - **Window**: pass-through (non-window) columns
     /// - **Join/UnionAll/RecursiveCte**: returns `None` (no simple column list)
     ///
+    /// Return the 0-based output column positions used to compute the row ID
+    /// for this operator tree node, matching the FULL refresh hash formula.
+    ///
+    /// Preserving ordinal positions rather than recovering key columns by
+    /// output name avoids misidentifying duplicate output aliases (e.g.
+    /// `SELECT b AS x, a AS x FROM t` where `a` is the primary key at index 1).
+    ///
     /// Returns `None` for operators whose row-id computation is too complex
     /// to express as a simple column-hash expression (e.g., joins combine
     /// two sub-hashes).  Callers should fall back to a generic hash.
-    pub fn row_id_key_columns(&self) -> Option<Vec<String>> {
+    pub fn row_id_key_positions(&self) -> Option<Vec<usize>> {
         match self {
             OpTree::Scan {
                 columns,
@@ -2349,13 +2356,16 @@ impl OpTree {
             } => {
                 // Use PK columns if available (matches the CDC trigger identity).
                 if !pk_columns.is_empty() {
-                    return Some(pk_columns.clone());
+                    return pk_columns
+                        .iter()
+                        .map(|pk| columns.iter().position(|c| c.name == *pk))
+                        .collect();
                 }
                 // Keyless table (S10): use all columns as content hash key,
                 // matching the all-column identity computed by the CDC trigger.
-                Some(columns.iter().map(|c| c.name.clone()).collect())
+                Some((0..columns.len()).collect())
             }
-            OpTree::Filter { child, .. } => child.row_id_key_columns(),
+            OpTree::Filter { child, .. } => child.row_id_key_positions(),
             OpTree::Project {
                 child,
                 aliases,
@@ -2384,14 +2394,16 @@ impl OpTree {
                     // both FULL and DIFFERENTIAL refreshes, including when
                     // the projection keeps the same number of columns but
                     // replaces one with a computed expression.
-                    return Some(aliases.clone());
+                    return Some((0..aliases.len()).collect());
                 }
                 if matches!(
                     unwrapped,
                     OpTree::InnerJoin { .. } | OpTree::LeftJoin { .. } | OpTree::FullJoin { .. }
                 ) {
-                    let pk_aliases = join_pk_aliases(expressions, aliases, unwrapped);
-                    return Some(pk_aliases.unwrap_or_else(|| aliases.clone()));
+                    return Some(
+                        join_pk_expr_indices_for(expressions, unwrapped)
+                            .unwrap_or_else(|| (0..aliases.len()).collect()),
+                    );
                 }
                 // LATERAL results have no natural key, so use the complete
                 // visible row as their identity. The differential Project
@@ -2402,206 +2414,121 @@ impl OpTree {
                     unwrapped,
                     OpTree::LateralFunction { .. } | OpTree::LateralSubquery { .. }
                 ) {
-                    return Some(aliases.clone());
+                    return Some((0..aliases.len()).collect());
                 }
                 // For semi-join/anti-join children (EXISTS / NOT EXISTS / IN),
-                // use all projected output columns as a content hash.  A semi-join
-                // filters the left side without changing its cardinality or
-                // introducing new columns, so the projected output is a stable
-                // identifier as long as it is unique — which it typically is
-                // (the left table's PK columns are usually projected).  Both the
-                // FULL refresh (hash from projected columns) and  the DIFFERENTIAL
-                // refresh (row_id recomputed in diff_project) then use the same
-                // formula, preventing the row_id mismatch that would leave stale
-                // rows in the stream table after a differential refresh.
+                // use all projected output columns as a content hash.
                 if matches!(unwrapped, OpTree::SemiJoin { .. } | OpTree::AntiJoin { .. }) {
-                    return Some(aliases.clone());
+                    return Some((0..aliases.len()).collect());
                 }
                 // The MDM source-key encoder deliberately turns source PK values
                 // into a visible, stable key even when the raw PK is not selected.
                 // Prefer that output over positional inference: equal input/output
                 // arity does not mean input column N produced output column N.
                 if let Some(position) = expressions.iter().position(is_mdm_source_key_expr) {
-                    return aliases.get(position).cloned().map(|alias| vec![alias]);
+                    return (position < aliases.len()).then(|| vec![position]);
                 }
-                // Project may drop or rename columns — map child's key
-                // column names through the aliasing, then verify they're in
-                // the output. E.g., Aggregate GROUP BY "name" → Project
-                // alias "region" at the same position.
                 let child_out = child.output_columns();
-                // When a Project narrows a CTE scan (e.g., SELECT id, name
-                // FROM cte where the CTE produces [id, parent_id, name]),
-                // positional mapping is unreliable — child_out[1] is
-                // "parent_id" but aliases[1] is "name". In that specific
-                // CTE case, fall back to content-hashing the projected
-                // columns, which matches the CteScan wrapper's formula.
-                //
-                // For other narrowing projections (notably the EC-03 window
-                // subquery-lift rewrite), hashing only the projected aliases
-                // SAFETY: Parse-tree pointer from PostgreSQL's raw_parser; valid within current memory context.
-                // is unsafe because the derived output may not be unique
-                // (e.g., CASE/CAST/COALESCE over row_number()) and initial
-                // population would hit duplicate __pgt_row_id values. Those
-                // shapes must fall back to the generic row_number()-based
-                // hash via `None` instead.
-                //
-                // Exception: Project(Filter(Scan)) where the Filter exposes
-                // WHERE-clause columns in its output (needed by the predicate
-                // but not in the SELECT list). Standard positional mapping is
-                // unreliable here, but we can still recover the correct
-                // PK-based row_id by mapping child key columns through the
-                // explicit Project expressions. This case is critical for
-                // queries like `SELECT id, val AS vb FROM t WHERE side >= 2`
-                // where the differential refresh uses PK-based hash(id) and
-                // the full refresh must produce the same value.
                 if child_out.len() != aliases.len() {
-                    // A keyless source has no stable key outside its visible
-                    // row content. When a projection narrows it, hash the
-                    // downstream output so FULL and DIFFERENTIAL use the
-                    // same identity at the stream-table boundary.
-                    if matches!(
-                        unwrapped,
-                        OpTree::Scan {
-                            pk_columns,
-                            ..
-                        } if pk_columns.is_empty()
-                    ) {
-                        return Some(aliases.clone());
-                    }
                     if matches!(unwrapped, OpTree::CteScan { .. }) {
-                        return Some(aliases.clone());
+                        return Some((0..aliases.len()).collect());
                     }
                     // Try expression-based key column mapping: for each child
-                    // key column, find the Project expression that outputs it
-                    // (as a plain ColumnRef) and map to the corresponding alias.
-                    if let Some(child_keys) = child.row_id_key_columns() {
-                        let mapped: Vec<String> = child_keys
+                    // key position, find the Project expression that outputs
+                    // that child column (as a plain ColumnRef) and keep its
+                    // expression ordinal.
+                    if let Some(child_key_positions) = child.row_id_key_positions() {
+                        let mapped: Vec<usize> = child_key_positions
                             .iter()
-                            .filter_map(|k| {
+                            .filter_map(|&child_pos| {
+                                let key_name = child_out.get(child_pos)?;
                                 let pos = expressions.iter().position(|expr| {
                                     matches!(
                                         expr,
                                         Expr::ColumnRef { column_name, .. }
-                                            if column_name == k
+                                            if column_name == key_name
                                     )
                                 })?;
-                                aliases.get(pos).cloned()
+                                (pos < aliases.len()).then_some(pos)
                             })
                             .collect();
-                        let out = self.output_columns();
-                        // A nested narrowing projection over a prior
-                        // projection may retain only part of a composite
-                        // child key. Use the retained columns so full and
-                        // differential refreshes share the same row-id
-                        // expression; keyless storage handles any duplicate
-                        // row IDs that result.
                         let is_nested_projection = matches!(
                             child.as_ref(),
                             OpTree::Subquery { child: nested, .. }
                                 if matches!(nested.as_ref(), OpTree::Project { .. })
                         );
                         if !mapped.is_empty()
-                            && (mapped.len() == child_keys.len() || is_nested_projection)
-                            && mapped.iter().all(|m| out.contains(m))
+                            && (mapped.len() == child_key_positions.len() || is_nested_projection)
                         {
                             return Some(mapped);
                         }
                     }
                     // A projected table row without its PK uses its visible
                     // columns in DIFFERENTIAL refresh; FULL must match.
-                    return matches!(unwrapped, OpTree::Scan { .. }).then(|| aliases.clone());
+                    return matches!(unwrapped, OpTree::Scan { .. })
+                        .then(|| (0..aliases.len()).collect());
                 }
-                match child.row_id_key_columns() {
-                    Some(keys) => {
+                match child.row_id_key_positions() {
+                    Some(child_key_positions) => {
                         let mut used_positions = vec![false; expressions.len()];
-                        let mapped: Vec<String> = keys
-                            .iter()
-                            .map(|k| {
-                                if let Some(pos) =
-                                    expressions.iter().enumerate().find_map(|(pos, expr)| {
-                                        (!used_positions[pos]
-                                            && matches!(
-                                                expr,
-                                                Expr::ColumnRef { column_name, .. }
-                                                    if column_name == k
-                                            ))
-                                        .then_some(pos)
-                                    })
-                                {
-                                    used_positions[pos] = true;
-                                    return aliases.get(pos).cloned().unwrap_or_else(|| k.clone());
-                                }
-                                k.clone()
-                            })
-                            .collect();
-                        let out = self.output_columns();
-                        if mapped.iter().all(|k| out.contains(k)) {
+                        let mut mapped = Vec::with_capacity(child_key_positions.len());
+                        let mut all_resolved = true;
+                        for &child_pos in &child_key_positions {
+                            let Some(key_name) = child_out.get(child_pos) else {
+                                all_resolved = false;
+                                break;
+                            };
+                            if let Some(pos) =
+                                expressions.iter().enumerate().find_map(|(pos, expr)| {
+                                    (!used_positions[pos]
+                                        && matches!(
+                                            expr,
+                                            Expr::ColumnRef { column_name, .. }
+                                                if column_name == key_name
+                                        ))
+                                    .then_some(pos)
+                                })
+                            {
+                                used_positions[pos] = true;
+                                mapped.push(pos);
+                            } else {
+                                all_resolved = false;
+                                break;
+                            }
+                        }
+                        if all_resolved && mapped.iter().all(|&pos| pos < aliases.len()) {
                             Some(mapped)
                         } else if matches!(
                             unwrapped,
                             OpTree::Scan { pk_columns, .. } if !pk_columns.is_empty()
                         ) {
-                            Some(aliases.clone())
+                            Some((0..aliases.len()).collect())
                         } else {
                             None
                         }
                     }
-                    _ => None,
+                    None => None,
                 }
             }
             OpTree::Distinct { child } => {
                 // Distinct hashes all child output columns.
-                Some(child.output_columns())
+                Some((0..child.output_columns().len()).collect())
             }
             OpTree::Intersect { left, .. } | OpTree::Except { left, .. } => {
                 // INTERSECT/EXCEPT hash all output columns (like Distinct).
-                Some(left.output_columns())
+                Some((0..left.output_columns().len()).collect())
             }
             OpTree::Aggregate { group_by, .. } => {
-                let cols: Vec<String> = group_by.iter().map(|e| e.output_name()).collect();
-                if cols.is_empty() {
-                    // Scalar aggregate: an empty key is the complete singleton identity.
-                    Some(Vec::new())
-                } else {
-                    Some(cols)
-                }
+                // GROUP BY expressions always occupy positions 0..group_by.len().
+                Some((0..group_by.len()).collect())
             }
-            OpTree::Subquery {
-                child,
-                column_aliases,
-                ..
-            } => {
-                let keys = child.row_id_key_columns()?;
-                if column_aliases.is_empty() {
-                    return Some(keys);
-                }
-                let child_columns = child.output_columns();
-                let output_columns = apply_column_aliases(&child_columns, column_aliases);
-                keys.into_iter()
-                    .map(|key| {
-                        let mut matches = child_columns
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, column)| *column == &key);
-                        let (index, _) = matches.next()?;
-                        if matches.next().is_some() {
-                            return None;
-                        }
-                        output_columns.get(index).cloned()
-                    })
-                    .collect()
+            OpTree::Subquery { child, .. } => {
+                // Subquery column_aliases preserves ordinal positions 1:1.
+                child.row_id_key_positions()
             }
-            OpTree::CteScan {
-                columns,
-                cte_def_aliases,
-                column_aliases,
-                ..
-            } => {
+            OpTree::CteScan { .. } => {
                 // CTE scan: use every visible CTE column as the content key.
-                // Keep the key names aligned with the definition/reference
-                // aliases used by both snapshot and differential projections.
-                let definition_columns = apply_column_aliases(columns, cte_def_aliases);
-                Some(apply_column_aliases(&definition_columns, column_aliases))
+                Some((0..self.output_columns().len()).collect())
             }
             OpTree::Window {
                 child,
@@ -2624,17 +2551,21 @@ impl OpTree {
                 let mapped = child_keys
                     .iter()
                     .map(|key| {
-                        let mut matches = pass_through.iter().filter(|(expr, _)| {
+                        let mut matches = pass_through.iter().enumerate().filter(|(_, (expr, _))| {
                             matches!(expr, Expr::ColumnRef { column_name, .. } if column_name == key)
                         });
-                        let alias = matches.next().map(|(_, alias)| alias.clone())?;
-                        matches.next().is_none().then_some(alias)
+                        let (pos, _) = matches.next()?;
+                        matches.next().is_none().then_some(pos)
                     })
                     .collect::<Option<Vec<_>>>()?;
                 let mut unique = std::collections::HashSet::with_capacity(mapped.len());
                 mapped
                     .iter()
-                    .all(|name| !name.is_empty() && unique.insert(name.as_str()))
+                    .all(|&pos| {
+                        pass_through.get(pos).is_some_and(|(_, name)| {
+                            !name.is_empty() && unique.insert(name.as_str())
+                        })
+                    })
                     .then_some(mapped)
             }
             OpTree::LateralFunction { .. } => {
@@ -2645,25 +2576,33 @@ impl OpTree {
             OpTree::LateralSubquery { .. } => {
                 // Use content-hash for row IDs so that the initial population
                 // and differential refresh produce consistent __pgt_row_id values.
-                let cols = self.output_columns();
-                if cols.is_empty() { None } else { Some(cols) }
+                let len = self.output_columns().len();
+                (len > 0).then(|| (0..len).collect())
             }
             OpTree::ScalarSubquery { child, .. } => {
                 // Scalar subquery row identity comes from the visible outer
-                // child columns only. The scalar value itself changes for all
-                // rows simultaneously and is not part of row identity.
-                //
-                // Use the outer child's visible output columns rather than
-                // its internal row-id strategy, because the full-refresh path
-                // can only hash columns present in the outer SELECT. The
-                // differential operator recomputes the same visible-column
-                // hash for both outer-row deltas and scalar-change rewrites.
-                let cols = child.output_columns();
-                if cols.is_empty() { None } else { Some(cols) }
+                // child columns only.
+                let len = child.output_columns().len();
+                (len > 0).then(|| (0..len).collect())
             }
             // Join, UnionAll, RecursiveCte: complex hash, no simple column list
             _ => None,
         }
+    }
+
+    /// Return the column names used to compute the row ID for this operator
+    /// tree node, matching the FULL refresh hash formula.
+    ///
+    /// Returns `None` for operators whose row-id computation is too complex
+    /// to express as a simple column-hash expression (e.g., joins combine
+    /// two sub-hashes).  Callers should fall back to a generic hash.
+    pub fn row_id_key_columns(&self) -> Option<Vec<String>> {
+        let positions = self.row_id_key_positions()?;
+        let out = self.output_columns();
+        positions
+            .into_iter()
+            .map(|pos| out.get(pos).cloned())
+            .collect()
     }
 
     /// Get the output columns of this operator node.

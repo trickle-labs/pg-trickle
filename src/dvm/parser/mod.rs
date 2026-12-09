@@ -3218,6 +3218,47 @@ mod tests {
         assert_eq!(outer.row_id_key_columns(), Some(vec!["grp".to_string()]));
     }
 
+    #[test]
+    fn test_row_id_key_positions_distinguishes_pk_hidden_behind_duplicate_alias() {
+        let scan = scan_with_pk("t", 1, &["a", "b"], &["a"]);
+        // SELECT b AS x, a AS x FROM t  (PK `a` is at position 1, payload `b` at position 0)
+        let dup_alias_proj = OpTree::Project {
+            expressions: vec![col("b"), col("a")],
+            aliases: vec!["x".to_string(), "x".to_string()],
+            child: Box::new(scan.clone()),
+        };
+        assert_eq!(dup_alias_proj.row_id_key_positions(), Some(vec![1]));
+        assert_eq!(
+            dup_alias_proj.row_id_key_columns(),
+            Some(vec!["x".to_string()])
+        );
+
+        // Subquery renaming `a` -> `p` and `b` -> `q` still preserves PK position 1.
+        let subq = OpTree::Subquery {
+            alias: "sub".to_string(),
+            column_aliases: vec!["p".to_string(), "q".to_string()],
+            child: Box::new(dup_alias_proj),
+        };
+        assert_eq!(subq.row_id_key_positions(), Some(vec![1]));
+        assert_eq!(subq.row_id_key_columns(), Some(vec!["q".to_string()]));
+
+        // SELECT b AS a, (a + 1) AS y FROM t — PK `a` is NOT projected directly as a bare column,
+        // so aliasing `b` as `a` must NOT trick row_id_key_positions() into selecting index 0.
+        let obscured_pk_proj = OpTree::Project {
+            expressions: vec![
+                col("b"),
+                Expr::BinaryOp {
+                    op: "+".to_string(),
+                    left: Box::new(col("a")),
+                    right: Box::new(Expr::Literal("1".to_string())),
+                },
+            ],
+            aliases: vec!["a".to_string(), "y".to_string()],
+            child: Box::new(scan),
+        };
+        assert_eq!(obscured_pk_proj.row_id_key_positions(), Some(vec![0, 1]));
+    }
+
     // ── OpTree::node_kind tests ─────────────────────────────────────
 
     #[test]

@@ -1006,3 +1006,124 @@ async fn test_diff_intersect_and_except_read_right_branch_duplicate_columns_by_p
     )
     .await;
 }
+
+#[tokio::test]
+async fn test_diff_union_all_pk_hidden_behind_duplicate_alias_keeps_distinct_row_ids() {
+    let db = setup_setop_db().await;
+    db.execute(
+        "CREATE TABLE public.pk_dup_st (
+            __pgt_row_id BYTEA PRIMARY KEY,
+            payload INT NOT NULL,
+            id INT NOT NULL
+        )",
+    )
+    .await;
+
+    let col_ref = |name: &str| pg_trickle::dvm::parser::Expr::ColumnRef {
+        table_alias: None,
+        column_name: name.to_string(),
+    };
+    let branch_0 = OpTree::Project {
+        expressions: vec![col_ref("grp"), col_ref("id")],
+        aliases: vec!["payload".to_string(), "id".to_string()],
+        child: Box::new(scan_with_pk(
+            1,
+            "left_src",
+            "l",
+            vec![int_col("id"), int_col("grp"), text_col("label")],
+            &["id"],
+        )),
+    };
+    // PK `id` is at position 1, hidden behind duplicate alias `x` (while non-PK `grp` is at position 0).
+    let branch_1 = OpTree::Project {
+        expressions: vec![col_ref("grp"), col_ref("id")],
+        aliases: vec!["x".to_string(), "x".to_string()],
+        child: Box::new(scan_with_pk(
+            1,
+            "left_src",
+            "r",
+            vec![int_col("id"), int_col("grp"), text_col("label")],
+            &["id"],
+        )),
+    };
+    assert_eq!(branch_1.row_id_key_positions(), Some(vec![1]));
+
+    let tree = OpTree::UnionAll {
+        children: vec![branch_0, branch_1],
+    };
+    let delta_sql = make_single_ctx("pk_dup_st")
+        .differentiate(&tree)
+        .expect("UNION ALL with PK hidden behind duplicate alias should differentiate");
+
+    // Two rows with identical payload (100) and distinct PKs (1, 2).
+    db.execute("INSERT INTO public.left_src VALUES (1, 100, 'a'), (2, 100, 'b')")
+        .await;
+    db.execute(
+        "INSERT INTO pgtrickle_changes.changes_1 (lsn, action, __pgt_row_id, id, grp, label) VALUES
+         ('0/1', 'I', pgtrickle.test_int_to_row_id(1), 1, 100, 'a'),
+         ('0/2', 'I', pgtrickle.test_int_to_row_id(2), 2, 100, 'b')",
+    )
+    .await;
+
+    db.execute(&format!(
+        "WITH delta AS ({delta_sql})
+         INSERT INTO public.pk_dup_st (__pgt_row_id, payload, id)
+         SELECT __pgt_row_id, payload, id FROM delta WHERE __pgt_action = 'I'"
+    ))
+    .await;
+
+    let oracle_query = "(SELECT grp AS payload, id FROM public.left_src UNION ALL SELECT grp AS x, id AS x FROM public.left_src)";
+    db.assert_sets_equal(
+        "(SELECT payload, id FROM public.pk_dup_st)",
+        oracle_query,
+        &["payload", "id"],
+    )
+    .await;
+
+    let distinct_row_ids: i64 =
+        sqlx::query_scalar("SELECT count(DISTINCT __pgt_row_id) FROM public.pk_dup_st")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        distinct_row_ids, 4,
+        "each branch/PK row must receive a unique __pgt_row_id even when payload (100) collides"
+    );
+
+    // Update row 1's payload and delete row 2 in Round 2.
+    db.execute("TRUNCATE pgtrickle_changes.changes_1 RESTART IDENTITY")
+        .await;
+    db.execute("UPDATE public.left_src SET grp = 200 WHERE id = 1")
+        .await;
+    db.execute("DELETE FROM public.left_src WHERE id = 2").await;
+    db.execute(
+        "INSERT INTO pgtrickle_changes.changes_1
+            (lsn, action, __pgt_row_id, id, grp, label)
+         VALUES
+            ('0/3', 'D', pgtrickle.test_int_to_row_id(1), 1, 100, 'a'),
+            ('0/3', 'I', pgtrickle.test_int_to_row_id(1), 1, 200, 'a'),
+            ('0/4', 'D', pgtrickle.test_int_to_row_id(2), 2, 100, 'b')",
+    )
+    .await;
+
+    db.execute(&format!(
+        "WITH delta AS ({delta_sql})
+         DELETE FROM public.pk_dup_st s USING delta d
+         WHERE d.__pgt_action = 'D' AND s.__pgt_row_id = d.__pgt_row_id"
+    ))
+    .await;
+    db.execute(&format!(
+        "WITH delta AS ({delta_sql})
+         INSERT INTO public.pk_dup_st (__pgt_row_id, payload, id)
+         SELECT __pgt_row_id, payload, id FROM delta WHERE __pgt_action = 'I'
+         ON CONFLICT (__pgt_row_id) DO UPDATE SET payload = EXCLUDED.payload, id = EXCLUDED.id"
+    ))
+    .await;
+
+    db.assert_sets_equal(
+        "(SELECT payload, id FROM public.pk_dup_st)",
+        oracle_query,
+        &["payload", "id"],
+    )
+    .await;
+}

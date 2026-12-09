@@ -1119,10 +1119,114 @@ async fn test_intersect_and_except_duplicate_right_branch_columns_auto_mode() {
 
     db.refresh_st("isect_dup_auto_st").await;
     db.refresh_st("except_dup_auto_st").await;
+    e2e::oracle::assert_effective_refresh_mode(&db, "isect_dup_auto_st", "FULL")
+        .await
+        .unwrap();
+    e2e::oracle::assert_effective_refresh_mode(&db, "except_dup_auto_st", "FULL")
+        .await
+        .unwrap();
     db.assert_st_matches_query("isect_dup_auto_st", q_isect)
         .await;
     db.assert_st_matches_query("except_dup_auto_st", q_except)
         .await;
+}
+
+#[tokio::test]
+async fn test_union_all_pk_hidden_behind_duplicate_alias_and_commented_with() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE pk_dup_t (a INT PRIMARY KEY, b INT NOT NULL)")
+        .await;
+    db.execute("INSERT INTO pk_dup_t VALUES (1, 100), (2, 100)")
+        .await;
+
+    // 1. Primary key (`a`) hidden behind the second occurrence of duplicate alias `x`.
+    let q_pk_hidden = "SELECT b AS payload, a AS id FROM pk_dup_t \
+                       UNION ALL \
+                       SELECT b AS x, a AS x FROM pk_dup_t";
+    db.create_st("pk_dup_full_st", q_pk_hidden, "1m", "FULL")
+        .await;
+    db.create_st("pk_dup_diff_st", q_pk_hidden, "1m", "DIFFERENTIAL")
+        .await;
+
+    db.assert_st_matches_query("pk_dup_full_st", q_pk_hidden)
+        .await;
+    db.assert_st_matches_query("pk_dup_diff_st", q_pk_hidden)
+        .await;
+
+    async fn assert_full_diff_row_ids_match(db: &E2eDb) {
+        let mismatch: i64 = db
+            .query_scalar(
+                "SELECT count(*) FROM (
+                    (SELECT __pgt_row_id, payload, id FROM pk_dup_full_st
+                     EXCEPT ALL
+                     SELECT __pgt_row_id, payload, id FROM pk_dup_diff_st)
+                    UNION ALL
+                    (SELECT __pgt_row_id, payload, id FROM pk_dup_diff_st
+                     EXCEPT ALL
+                     SELECT __pgt_row_id, payload, id FROM pk_dup_full_st)
+                ) diff",
+            )
+            .await;
+        assert_eq!(
+            mismatch, 0,
+            "FULL (try_union_all_refresh_sql) and DIFFERENTIAL (diff_union_all) must compute identical __pgt_row_id values"
+        );
+        let total: i64 = db.query_scalar("SELECT count(*) FROM pk_dup_diff_st").await;
+        let unique_ids: i64 = db
+            .query_scalar("SELECT count(DISTINCT __pgt_row_id) FROM pk_dup_diff_st")
+            .await;
+        assert_eq!(
+            unique_ids, total,
+            "every row must have a distinct __pgt_row_id even when payload values collide"
+        );
+    }
+    assert_full_diff_row_ids_match(&db).await;
+
+    // 2. Leading WITH clause containing block comments between CTE alias list and AS,
+    // plus nested block comments, line comments, dollar-quotes, and E-strings.
+    let q_with_comments = "WITH c(a, b) /* outer /* inner ) AS ( */ comment */ AS (
+            -- line comment with ) AS (
+            SELECT a, b FROM pk_dup_t WHERE $q$) AS ($q$ <> E'ok\\\\)'
+        )
+        SELECT a, b, b AS c FROM c
+        UNION ALL
+        SELECT a, b, b FROM c";
+    db.create_st(
+        "with_comment_diff_st",
+        q_with_comments,
+        "1m",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.assert_st_matches_query("with_comment_diff_st", q_with_comments)
+        .await;
+
+    // Mutate base table across INSERT, UPDATE, and DELETE.
+    db.execute("INSERT INTO pk_dup_t VALUES (3, 100)").await;
+    db.execute("UPDATE pk_dup_t SET b = 200 WHERE a = 1").await;
+    db.execute("DELETE FROM pk_dup_t WHERE a = 2").await;
+
+    db.refresh_st("pk_dup_full_st").await;
+    refresh_st_differential(&db, "pk_dup_diff_st").await;
+    refresh_st_differential(&db, "with_comment_diff_st").await;
+
+    e2e::oracle::assert_effective_refresh_mode(&db, "pk_dup_full_st", "FULL")
+        .await
+        .unwrap();
+    e2e::oracle::assert_effective_refresh_mode(&db, "pk_dup_diff_st", "DIFFERENTIAL")
+        .await
+        .unwrap();
+    e2e::oracle::assert_effective_refresh_mode(&db, "with_comment_diff_st", "DIFFERENTIAL")
+        .await
+        .unwrap();
+
+    db.assert_st_matches_query("pk_dup_full_st", q_pk_hidden)
+        .await;
+    db.assert_st_matches_query("pk_dup_diff_st", q_pk_hidden)
+        .await;
+    db.assert_st_matches_query("with_comment_diff_st", q_with_comments)
+        .await;
+    assert_full_diff_row_ids_match(&db).await;
 }
 
 // ═══════════════════════════════════════════════════════════════════════
