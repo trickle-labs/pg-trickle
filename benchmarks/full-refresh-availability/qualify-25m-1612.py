@@ -31,6 +31,9 @@ AGGREGATE_SECONDS = 12 * 60 * 60
 MAX_ATTEMPTS = 4
 CLEANUP_RESERVE_SECONDS = 600
 EARLY_DISK_RESERVE_BYTES = 11_000_000_000 * 115 * 25 // 1_000
+LARGE_DIFF_IMAGE_LIMIT = 25_000_000
+LARGE_DIFF_MIN_INITIAL_FREE_BYTES = 500_000_000_000
+IMMUTABLE_IMAGE_ID_RE = re.compile(r"sha256:[0-9a-f]{64}")
 ATTEMPTS = (
     ("insert shadow", "insert", "shadow", 1561),
     ("mixed shadow", "mixed", "shadow", 1662),
@@ -83,7 +86,13 @@ def disk_watchdog_error(
     return None
 
 
-def attempt_passed(summary: dict[str, object], mode: str, strategy: str, seed: int) -> bool:
+def attempt_passed(
+    summary: dict[str, object],
+    mode: str,
+    strategy: str,
+    seed: int,
+    large_diff_profile: bool = False,
+) -> bool:
     runs = summary.get("runs")
     if not isinstance(runs, list) or len(runs) != 1 or not isinstance(runs[0], dict):
         return False
@@ -113,9 +122,13 @@ def attempt_passed(summary: dict[str, object], mode: str, strategy: str, seed: i
     if not all(isinstance(value, int) for value in disk_values):
         return False
     initial_reserve, available_before, refresh_reserve, setup_reserve, setup_free = disk_values
-    if (initial_reserve != EARLY_DISK_RESERVE_BYTES or available_before < initial_reserve
-            or refresh_reserve > initial_reserve or setup_reserve != initial_reserve
-            or setup_free < initial_reserve):
+    expected_setup_reserve = (
+        LARGE_DIFF_MIN_INITIAL_FREE_BYTES if large_diff_profile else initial_reserve
+    )
+    expected_initial_free = max(initial_reserve, expected_setup_reserve)
+    if (initial_reserve != EARLY_DISK_RESERVE_BYTES or available_before < expected_initial_free
+            or refresh_reserve > initial_reserve or setup_reserve != expected_setup_reserve
+            or setup_free < expected_setup_reserve):
         return False
     if strategy == "shadow" and not isinstance(catchup, dict):
         return False
@@ -132,6 +145,7 @@ def attempt_passed(summary: dict[str, object], mode: str, strategy: str, seed: i
             "max_no_progress_rounds": 3, "cutover_rows_threshold": 10_000,
             "cutover_lock_wait_ms": 25, "cutover_deadline_ms": 10_000,
             "max_build_duration_s": 7200, "max_pin_buffer_bytes": 17_179_869_184,
+            "max_diff_rows": LARGE_DIFF_IMAGE_LIMIT if large_diff_profile else 5_000_000,
             "disk_headroom_factor": 2.5,
         }
         and limits.get("cpus") == 10
@@ -343,6 +357,39 @@ def selected_attempts(single_insert_shadow: bool) -> tuple[tuple[str, str, str, 
     return ATTEMPTS[:1] if single_insert_shadow else ATTEMPTS
 
 
+def large_diff_profile_error(
+    *,
+    preflight_only: bool,
+    single_insert_shadow: bool,
+    image_was_explicit: bool,
+    image: str,
+    qualification_id: str | None,
+    memory_override: bool,
+) -> str | None:
+    if memory_override:
+        return "the large-diff profile cannot use the consumed memory-gate override"
+    if not image_was_explicit or IMMUTABLE_IMAGE_ID_RE.fullmatch(image) is None:
+        return "the large-diff profile requires an explicit immutable sha256 image ID"
+    if not preflight_only and not single_insert_shadow:
+        return "the large-diff profile is limited to --single-insert-shadow"
+    if not preflight_only and not qualification_id:
+        return "the large-diff profile requires a unique --qualification-id"
+    return None
+
+
+def assert_no_active_host_workloads() -> None:
+    containers = subprocess.run(
+        ["docker", "ps", "-q"], cwd=ROOT, text=True,
+        capture_output=True, check=True, timeout=10,
+    ).stdout.strip()
+    postgres = subprocess.run(
+        ["pgrep", "-x", "postgres"], cwd=ROOT, text=True,
+        capture_output=True, check=False, timeout=10,
+    )
+    if containers or postgres.returncode == 0 and postgres.stdout.strip():
+        raise RuntimeError("active Docker or host PostgreSQL workloads found immediately before the arm")
+
+
 def qualification_summary(ledger: dict[str, object]) -> dict[str, object]:
     attempts = ledger.get("attempts")
     if not isinstance(attempts, list):
@@ -531,6 +578,7 @@ def self_check() -> None:
             "max_no_progress_rounds": 3, "cutover_rows_threshold": 10_000,
             "cutover_lock_wait_ms": 25, "cutover_deadline_ms": 10_000,
             "max_build_duration_s": 7200, "max_pin_buffer_bytes": 17_179_869_184,
+            "max_diff_rows": 5_000_000,
             "disk_headroom_factor": 2.5,
         },
         "container_resource_limits": {"cpus": 10, "memory_bytes": 8 * 1024**3},
@@ -566,6 +614,39 @@ def self_check() -> None:
     }
     valid_summary["runs"][0]["seed"] = 1561
     assert attempt_passed(valid_summary, "insert", "shadow", 1561)
+    large_summary = json.loads(json.dumps(valid_summary))
+    large_summary["qualification_profile"]["max_diff_rows"] = LARGE_DIFF_IMAGE_LIMIT
+    large_summary["available_disk_bytes_before"] = 500_000_000_000
+    large_summary["runs"][0]["setup_headroom_preflight"].update({
+        "available_bytes_before_setup": LARGE_DIFF_MIN_INITIAL_FREE_BYTES,
+        "minimum_free_bytes": LARGE_DIFF_MIN_INITIAL_FREE_BYTES,
+    })
+    assert attempt_passed(large_summary, "insert", "shadow", 1561, True)
+    large_summary["available_disk_bytes_before"] -= 1
+    assert not attempt_passed(large_summary, "insert", "shadow", 1561, True)
+    large_summary["available_disk_bytes_before"] += 1
+    assert not attempt_passed(large_summary, "insert", "shadow", 1561)
+    image_id = "sha256:" + "a" * 64
+    assert large_diff_profile_error(
+        preflight_only=True, single_insert_shadow=False, image_was_explicit=True,
+        image=image_id, qualification_id=None, memory_override=False,
+    ) is None
+    assert large_diff_profile_error(
+        preflight_only=False, single_insert_shadow=True, image_was_explicit=True,
+        image=image_id, qualification_id="attempt-a", memory_override=False,
+    ) is None
+    assert large_diff_profile_error(
+        preflight_only=False, single_insert_shadow=False, image_was_explicit=True,
+        image=image_id, qualification_id="attempt-a", memory_override=False,
+    ) is not None
+    assert large_diff_profile_error(
+        preflight_only=False, single_insert_shadow=True, image_was_explicit=True,
+        image="pg_trickle_e2e:latest", qualification_id="attempt-a", memory_override=False,
+    ) is not None
+    assert large_diff_profile_error(
+        preflight_only=False, single_insert_shadow=True, image_was_explicit=True,
+        image=image_id, qualification_id="attempt-a", memory_override=True,
+    ) is not None
     valid_summary["runs"][0]["catchup_telemetry"].pop("pending_probe_telemetry_complete")
     assert not attempt_passed(valid_summary, "insert", "shadow", 1561)
     valid_summary["runs"][0]["catchup_telemetry"]["pending_probe_telemetry_complete"] = True
@@ -607,6 +688,10 @@ def main() -> int:
         "--single-insert-shadow", action="store_true",
         help="run only insert-shadow and defer every other qualification arm",
     )
+    parser.add_argument(
+        "--large-diff-profile", action="store_true",
+        help="explicitly opt into the bounded 25M signed-image profile for one insert-shadow arm",
+    )
     parser.add_argument("--image", help="prebuilt PostgreSQL 18.7 candidate image")
     parser.add_argument("--qualification-id", help="unique ledger/artifact suffix for this separately authorized run")
     parser.add_argument(
@@ -616,6 +701,17 @@ def main() -> int:
     args = parser.parse_args()
     image_was_explicit = args.image is not None
     args.image = args.image or "pg_trickle_e2e:latest"
+    if args.large_diff_profile:
+        error = large_diff_profile_error(
+            preflight_only=args.preflight_only,
+            single_insert_shadow=args.single_insert_shadow,
+            image_was_explicit=image_was_explicit,
+            image=args.image,
+            qualification_id=args.qualification_id,
+            memory_override=args.override_memory_gate_once,
+        )
+        if error:
+            parser.error(error)
     if args.self_check:
         self_check()
         print("coordinator self-check passed: disk watchdog, attempt order, and aggregate limits")
@@ -626,10 +722,10 @@ def main() -> int:
         if args.qualification_id:
             parser.error("--qualification-id is only used for qualification attempts, not preflight-only checks")
         self_check()
-        return run_step(
-            ["python3", str(RUNNER), "--preflight-only", "--image", args.image],
-            time.monotonic() + 30 * 60,
-        )
+        preflight = ["python3", str(RUNNER), "--preflight-only", "--image", args.image]
+        if args.large_diff_profile:
+            preflight.append("--large-diff-profile")
+        return run_step(preflight, time.monotonic() + 30 * 60)
     if args.qualification_id and not re.fullmatch(r"[A-Za-z0-9_.-]+", args.qualification_id):
         parser.error("qualification-id may contain only letters, digits, dot, underscore, and hyphen")
     if args.override_memory_gate_once and not args.single_insert_shadow:
@@ -659,6 +755,7 @@ def main() -> int:
             else f"1612-{int(time.time())}-{os.getpid()}"
         ),
         "memory_gate_override_once": bool(args.override_memory_gate_once),
+        "large_diff_profile_opted_in": bool(args.large_diff_profile),
     }
     LEDGER.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -694,14 +791,17 @@ def main() -> int:
             raise RuntimeError("an ffavail container or labelled qualification job already exists; inspect it before starting")
         preflight_env = os.environ.copy()
         preflight_command = ["python3", str(RUNNER), "--preflight-only", "--image", args.image]
+        if args.large_diff_profile:
+            preflight_command.append("--large-diff-profile")
         preflight_report: Path | None = None
-        if args.override_memory_gate_once:
+        if args.override_memory_gate_once or args.large_diff_profile:
             preflight_report = RESULTS / f"qualification-preflight-1612-{args.qualification_id}.json"
             if preflight_report.exists():
-                raise RuntimeError(f"memory override preflight evidence already exists: {preflight_report}")
+                raise RuntimeError(f"preflight evidence already exists: {preflight_report}")
+            preflight_env["PGTRICKLE_FFAVAIL_PREFLIGHT_REPORT"] = str(preflight_report)
+        if args.override_memory_gate_once:
             preflight_env[COORDINATOR_ID_ENV] = f"1612-{args.qualification_id}-attempt-1"
             preflight_env[MEMORY_OVERRIDE_ENV] = f"1612-{args.qualification_id}-attempt-1"
-            preflight_env["PGTRICKLE_FFAVAIL_PREFLIGHT_REPORT"] = str(preflight_report)
             preflight_command.extend([
                 "--rows", "25000000", "--mode", "insert", "--strategy", "shadow",
                 "--qualification-id", f"1612-{args.qualification_id}-attempt-1",
@@ -719,6 +819,25 @@ def main() -> int:
         code = run_step(preflight_command, deadline, env=preflight_env)
         if code:
             raise RuntimeError(f"preflight step failed ({code}): {' '.join(preflight_command)}")
+        if preflight_report:
+            preflight_result = json.loads(preflight_report.read_text(encoding="utf-8"))
+            if args.large_diff_profile and (
+                preflight_result.get("large_diff_profile_opted_in") is not True
+                or preflight_result.get("qualification_profile", {}).get("max_diff_rows")
+                != LARGE_DIFF_IMAGE_LIMIT
+                or preflight_result.get("docker_available_resources", {}).get("memory_total_bytes", 0)
+                < 10 * 1024**3
+                or preflight_result.get("docker_available_resources", {}).get("memory_available_bytes_at_preflight", 0)
+                <= 8 * 1024**3
+                or preflight_result.get("disk_headroom", {}).get("available_bytes", 0)
+                < LARGE_DIFF_MIN_INITIAL_FREE_BYTES
+                or preflight_result.get("container_resource_limits") != {
+                    "cpus": 10, "memory_bytes": 8 * 1024**3, "shared_memory_bytes": 2 * 1024**3,
+                }
+            ):
+                raise RuntimeError("large-diff preflight evidence does not establish the required profile and resources")
+            ledger["large_diff_preflight"] = preflight_result
+            save_ledger(ledger)
 
         attempts = selected_attempts(args.single_insert_shadow)
         for attempt_number, (label, mode, strategy, seed) in enumerate(attempts, 1):
@@ -739,6 +858,8 @@ def main() -> int:
                 "--artifact-dir", str(artifact), "--qualification-id", qualification_id,
                 "--host-data-dir", str(data_dir),
             ]
+            if args.large_diff_profile:
+                command.append("--large-diff-profile")
             record: dict[str, object] = {
                 "number": attempt_number, "label": label, "mode": mode,
                 "strategy": strategy, "seed": seed, "state": "RUNNING",
@@ -757,6 +878,8 @@ def main() -> int:
             if args.override_memory_gate_once:
                 attempt_env[MEMORY_OVERRIDE_ENV] = qualification_id
             watchdog_errors: list[str] = []
+            if args.large_diff_profile:
+                assert_no_active_host_workloads()
             code = run_step(
                 command, deadline,
                 disk_watchdog=(
@@ -771,7 +894,9 @@ def main() -> int:
             try:
                 candidate = json.loads((artifact / "summary.json").read_text(encoding="utf-8"))
                 result = candidate if isinstance(candidate, dict) else None
-                passed = result is not None and attempt_passed(result, mode, strategy, seed) and not cleanup_errors
+                passed = result is not None and attempt_passed(
+                    result, mode, strategy, seed, args.large_diff_profile
+                ) and not cleanup_errors
             except (OSError, json.JSONDecodeError, TypeError):
                 passed = False
             runs = result.get("runs") if result else None

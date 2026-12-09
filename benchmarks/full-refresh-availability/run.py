@@ -12,6 +12,7 @@ import math
 import os
 import platform
 import re
+import secrets
 import shutil
 import signal
 import socket
@@ -36,12 +37,18 @@ DISK_HEADROOM_FACTOR = 2.5
 CONTAINER_CPUS = 10
 CONTAINER_MEMORY_BYTES = 8 * 1024**3
 PIN_BUFFER_LIMIT_BYTES = 16 * 1024**3
+DEFAULT_DIFF_IMAGE_LIMIT = 5_000_000
+LARGE_DIFF_IMAGE_LIMIT = 25_000_000
+LARGE_DIFF_MIN_INITIAL_FREE_BYTES = 500_000_000_000
+LARGE_DIFF_MIN_DOCKER_MEMORY_BYTES = 10 * 1024**3
+LARGE_DIFF_MIN_MEM_AVAILABLE_BYTES = 8 * 1024**3
 QUALIFICATION_PROFILE = {
     "default_strategy": "locked", "max_concurrent_builds": 1,
     "max_catchup_rounds": 20,
     "max_no_progress_rounds": 3, "cutover_rows_threshold": 10_000,
     "cutover_lock_wait_ms": 25, "cutover_deadline_ms": 10_000,
     "max_build_duration_s": 7200, "max_pin_buffer_bytes": PIN_BUFFER_LIMIT_BYTES,
+    "max_diff_rows": DEFAULT_DIFF_IMAGE_LIMIT,
     "disk_headroom_factor": 2.5,
 }
 QUALIFICATION_STARTUP_SETTINGS = (
@@ -56,7 +63,9 @@ QUALIFICATION_STARTUP_SETTINGS = (
     "pg_trickle.shadow_snapshot_lock_wait_ms=250", "pg_trickle.shadow_snapshot_deadline_ms=120000",
     "pg_trickle.shadow_max_build_duration_s=7200",
     f"pg_trickle.shadow_max_pin_buffer_bytes={PIN_BUFFER_LIMIT_BYTES}",
-    "pg_trickle.shadow_max_catchup_rounds=20", "auto_explain.log_min_duration=10ms",
+    "pg_trickle.shadow_max_catchup_rounds=20",
+    f"pg_trickle.shadow_max_diff_rows={DEFAULT_DIFF_IMAGE_LIMIT}",
+    "auto_explain.log_min_duration=10ms",
     "auto_explain.log_analyze=on", "auto_explain.log_buffers=on",
     "auto_explain.log_nested_statements=on", "auto_explain.log_format=json", "timezone=UTC",
     "log_lock_waits=on", "deadlock_timeout=50ms",
@@ -88,6 +97,86 @@ SOURCE_WRITER_RATE = 5.0
 OTHER_WRITER_RATE = 1.0
 LOCK_LOG_WAIT_THRESHOLD_MS = 50.0
 SILVER_READER_WAIT_LIMIT_MS = 50.0
+_DATABASE_PASSWORD: str | None = None
+
+
+def qualification_startup_settings(max_diff_rows: int = DEFAULT_DIFF_IMAGE_LIMIT) -> tuple[str, ...]:
+    if max_diff_rows not in {DEFAULT_DIFF_IMAGE_LIMIT, LARGE_DIFF_IMAGE_LIMIT}:
+        raise RunError(f"unsupported signed-image limit: {max_diff_rows}")
+    key = "pg_trickle.shadow_max_diff_rows="
+    return tuple(item for item in QUALIFICATION_STARTUP_SETTINGS if not item.startswith(key)) + (
+        f"{key}{max_diff_rows}",
+    )
+
+
+def is_immutable_image_id(image: str) -> bool:
+    return re.fullmatch(r"sha256:[0-9a-f]{64}", image) is not None
+
+
+def redact_container_inspect(inspect: Any) -> Any:
+    if not isinstance(inspect, dict):
+        return inspect
+    safe = json.loads(json.dumps(inspect))
+    sensitive_value = re.compile(
+        r"(?i)(password|passwd|passfile|token|secret|sslpassword|sslkey|sslcert)(?:\s*=\s*|\s+)"
+        r"('[^']*'|\"[^\"]*\"|[^\s,;]+)"
+    )
+    connection_uri = re.compile(r"(?i)postgres(?:ql)?://[^\s,;]+")
+
+    def redact_fields(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {
+                key: "<redacted>" if re.search(
+                    r"password|passwd|secret|token|credential|conninfo|connection|passfile", key, re.I
+                ) else redact_fields(item)
+                for key, item in value.items()
+            }
+        elif isinstance(value, list):
+            return [redact_fields(item) for item in value]
+        elif isinstance(value, str):
+            redacted = sensitive_value.sub(r"\1=<redacted>", value)
+            return connection_uri.sub("<redacted connection URI>", redacted)
+        return value
+
+    safe = redact_fields(safe)
+    config = safe.get("Config")
+    if isinstance(config, dict):
+        config.pop("Env", None)
+    return safe
+
+
+def redact_pg_settings(settings: Any) -> Any:
+    if not isinstance(settings, dict):
+        raise RunError("PostgreSQL settings capture is not an object")
+    safe = json.loads(json.dumps(settings))
+    sensitive_key = re.compile(r"password|passwd|secret|token|credential|conninfo|passfile|command", re.I)
+    sensitive_value = re.compile(
+        r"(?i)(password|passwd|passfile|token|secret|sslpassword|sslkey|sslcert)(?:\s*=\s*|\s+)"
+        r"('[^']*'|\"[^\"]*\"|[^\s,;]+)"
+    )
+    connection_uri = re.compile(r"(?i)postgres(?:ql)?://[^\s,;]+")
+    for key, entry in safe.items():
+        if sensitive_key.search(key):
+            if isinstance(entry, dict) and "setting" in entry:
+                entry["setting"] = "<redacted>"
+            else:
+                safe[key] = "<redacted>"
+        elif isinstance(entry, dict) and isinstance(entry.get("setting"), str):
+            redacted = sensitive_value.sub(r"\1=<redacted>", entry["setting"])
+            entry["setting"] = connection_uri.sub("<redacted connection URI>", redacted)
+    return safe
+
+
+def new_database_password() -> str:
+    global _DATABASE_PASSWORD
+    _DATABASE_PASSWORD = secrets.token_urlsafe(32)
+    return _DATABASE_PASSWORD
+
+
+def database_password() -> str:
+    if _DATABASE_PASSWORD is None:
+        raise RunError("temporary PostgreSQL password has not been initialized")
+    return _DATABASE_PASSWORD
 
 
 class RunError(RuntimeError):
@@ -174,7 +263,7 @@ def distribution(samples: list[float]) -> dict[str, float | int | None]:
 
 def psql_command(host: str, port: int, sql: str, *, timeout: int = 3600, app: str = "ffavail-control") -> str:
     env = os.environ.copy()
-    env.update({"PGPASSWORD": "ffavail", "PGAPPNAME": app})
+    env.update({"PGPASSWORD": database_password(), "PGAPPNAME": app})
     result = command(
         ["psql", "-h", host, "-p", str(port), "-U", "postgres", "-d", "postgres", "-X", "-qAt", "-v", "ON_ERROR_STOP=1", "-c", sql],
         env=env,
@@ -197,7 +286,7 @@ def create_host_data_dir(requested: Path | None = None) -> Path:
 class PsqlSession:
     def __init__(self, host: str, port: int, app: str):
         env = os.environ.copy()
-        env.update({"PGPASSWORD": "ffavail", "PGAPPNAME": app})
+        env.update({"PGPASSWORD": database_password(), "PGAPPNAME": app})
         self.proc = subprocess.Popen(
             ["psql", "-h", host, "-p", str(port), "-U", "postgres", "-d", "postgres", "-X", "-qAt", "-v", "ON_ERROR_STOP=1"],
             stdin=subprocess.PIPE,
@@ -389,8 +478,10 @@ CREATE SCHEMA {src}; CREATE SCHEMA {silver}; CREATE SCHEMA {gold}; CREATE SCHEMA
 CREATE SCHEMA IF NOT EXISTS ffavail;
 CREATE TABLE IF NOT EXISTS ffavail.lock_samples (
   run_id integer, sampled_at timestamptz, application_name text, pid integer,
+  backend_type text,
   wait_event_type text, wait_event text, locktype text, relation_name text,
-  mode text, granted boolean, blockers integer[], query text);
+  mode text, granted boolean, blockers integer[], blocker_processes jsonb,
+  shadow_phase text);
 CREATE TABLE IF NOT EXISTS ffavail.resource_samples (
   run_id integer, sampled_at timestamptz, database_bytes bigint, wal_bytes bigint,
   wal_files_bytes bigint, pinned_buffer_bytes bigint, pinned_buffer_rows bigint, pin_relation_bytes bigint,
@@ -536,10 +627,32 @@ INSERT INTO {other}.source (k, v) VALUES ((random() * 1000)::integer, (random() 
 """,
         "lock_sampler.sql": f"""SET auto_explain.log_min_duration = -1;
 INSERT INTO ffavail.lock_samples
-SELECT :run_id, statement_timestamp(), a.application_name, a.pid,
+SELECT :run_id, statement_timestamp(), a.application_name, a.pid, a.backend_type,
        a.wait_event_type, a.wait_event, l.locktype,
        CASE WHEN c.oid IS NULL THEN NULL ELSE format('%I.%I', n.nspname, c.relname) END,
-       l.mode, l.granted, pg_blocking_pids(a.pid), left(a.query, 240)
+       l.mode, l.granted, pg_blocking_pids(a.pid),
+       coalesce((SELECT json_agg(json_build_object(
+                   'pid', b.pid, 'application_name', b.application_name,
+                   'backend_type', b.backend_type,
+                   'shadow_build_id', sb.build_id,
+                   'shadow_phase', sb.state) ORDER BY b.pid)
+                   FROM unnest(pg_blocking_pids(a.pid)) AS blocker(pid)
+                   JOIN pg_stat_activity b ON b.pid = blocker.pid
+                   LEFT JOIN LATERAL (
+                     SELECT active.build_id, active.state
+                       FROM pgtrickle.pgt_shadow_builds active
+                      WHERE active.pgt_id = (
+                          SELECT st.pgt_id FROM pgtrickle.pgt_stream_tables st
+                           WHERE st.pgt_schema = '{silver}' AND st.pgt_name = 'umsatzstatistik')
+                        AND active.state NOT IN ('COMPLETED', 'FAILED', 'CANCELLED', 'ABORTED')
+                        AND blocker.pid IN (active.worker_pid, active.helper_pid)
+                      ORDER BY active.build_id DESC LIMIT 1
+                   ) sb ON true), '[]'::json),
+       (SELECT sb.state FROM pgtrickle.pgt_shadow_builds sb
+          JOIN pgtrickle.pgt_stream_tables st USING (pgt_id)
+         WHERE st.pgt_schema = '{silver}' AND st.pgt_name = 'umsatzstatistik'
+           AND sb.state NOT IN ('COMPLETED', 'FAILED', 'CANCELLED')
+         ORDER BY sb.build_id DESC LIMIT 1)
   FROM pg_stat_activity a
   LEFT JOIN pg_locks l ON l.pid = a.pid AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
   LEFT JOIN pg_class c ON c.oid = l.relation
@@ -616,7 +729,7 @@ def pgbench_args(host: str, port: int, script: Path, prefix: Path, *, clients: i
 
 def workload_env() -> dict[str, str]:
     env = os.environ.copy()
-    env.update({"PGPASSWORD": "ffavail", "PGAPPNAME": "ffavail-pgbench"})
+    env.update({"PGPASSWORD": database_password(), "PGAPPNAME": "ffavail-pgbench"})
     return env
 
 
@@ -691,7 +804,7 @@ def setup_run(host: str, port: int, run: int, rows: int, workdir: Path, load_tim
     sql_path = workdir / "setup.sql"
     sql_path.write_text(initialize_sql(run, rows, load_timestamp) + create_metric_functions(run), encoding="utf-8")
     env = os.environ.copy()
-    env.update({"PGPASSWORD": "ffavail", "PGAPPNAME": f"ffavail-setup-{run}"})
+    env.update({"PGPASSWORD": database_password(), "PGAPPNAME": f"ffavail-setup-{run}"})
     with sql_path.open("rb") as stream:
         result = subprocess.run(["psql", "-h", host, "-p", str(port), "-U", "postgres", "-d", "postgres", "-X", "-q", "-v", "ON_ERROR_STOP=1"],
                                 stdin=stream, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -748,7 +861,11 @@ def set_full_refresh_strategy(host: str, port: int, strategy: str) -> None:
         raise RunError(f"expected full_refresh_strategy={strategy} after reload, got {actual}")
 
 
-def verify_qualification_profile(host: str, port: int) -> tuple[dict[str, Any], str, dict[str, Any]]:
+def verify_qualification_profile(
+    host: str,
+    port: int,
+    max_diff_rows: int = DEFAULT_DIFF_IMAGE_LIMIT,
+) -> tuple[dict[str, Any], str, dict[str, Any]]:
     raw = psql_command(host, port, """SELECT json_build_object(
       'profile', json_build_object(
         'default_strategy', current_setting('pg_trickle.full_refresh_strategy'),
@@ -760,23 +877,28 @@ def verify_qualification_profile(host: str, port: int) -> tuple[dict[str, Any], 
         'cutover_deadline_ms', current_setting('pg_trickle.shadow_cutover_deadline_ms')::integer,
         'max_build_duration_s', current_setting('pg_trickle.shadow_max_build_duration_s')::integer,
         'max_pin_buffer_bytes', pgtrickle._shadow_max_pin_buffer_bytes(),
+        'max_diff_rows', current_setting('pg_trickle.shadow_max_diff_rows')::integer,
         'disk_headroom_factor', current_setting('pg_trickle.shadow_min_disk_headroom_factor')::numeric
       ),
       'pin_buffer_setting_text', current_setting('pg_trickle.shadow_max_pin_buffer_bytes'),
       'profile_sources', json_build_object(
         'max_catchup_rounds', (SELECT source FROM pg_settings WHERE name = 'pg_trickle.shadow_max_catchup_rounds'),
         'max_build_duration_s', (SELECT source FROM pg_settings WHERE name = 'pg_trickle.shadow_max_build_duration_s'),
-        'max_pin_buffer_bytes', (SELECT source FROM pg_settings WHERE name = 'pg_trickle.shadow_max_pin_buffer_bytes')
+        'max_pin_buffer_bytes', (SELECT source FROM pg_settings WHERE name = 'pg_trickle.shadow_max_pin_buffer_bytes'),
+        'max_diff_rows', (SELECT source FROM pg_settings WHERE name = 'pg_trickle.shadow_max_diff_rows')
       )
     )::text""")
     try:
         observed = json.loads(raw)
     except json.JSONDecodeError as exc:
         raise RunError(f"qualification profile response is invalid JSON: {exc}") from exc
-    return validate_qualification_profile(observed)
+    return validate_qualification_profile(observed, max_diff_rows)
 
 
-def validate_qualification_profile(observed: Any) -> tuple[dict[str, Any], str, dict[str, Any]]:
+def validate_qualification_profile(
+    observed: Any,
+    expected_diff_rows: int = DEFAULT_DIFF_IMAGE_LIMIT,
+) -> tuple[dict[str, Any], str, dict[str, Any]]:
     if not isinstance(observed, dict):
         raise RunError("qualification profile response is missing or invalid")
     profile = observed.get("profile")
@@ -792,17 +914,22 @@ def validate_qualification_profile(observed: Any) -> tuple[dict[str, Any], str, 
         raise RunError(f"effective pin-buffer byte limit {pin_bytes} exceeds {PIN_BUFFER_LIMIT_BYTES}")
     expected_sources = {
         "max_catchup_rounds": "command line", "max_build_duration_s": "command line",
-        "max_pin_buffer_bytes": "command line",
+        "max_pin_buffer_bytes": "command line", "max_diff_rows": "command line",
     }
     if sources != expected_sources:
         raise RunError(f"qualification setting sources mismatch: expected {expected_sources}, observed {sources}")
-    if profile != QUALIFICATION_PROFILE:
-        raise RunError(f"qualification profile mismatch: expected {QUALIFICATION_PROFILE}, observed {profile}")
+    expected_profile = {**QUALIFICATION_PROFILE, "max_diff_rows": expected_diff_rows}
+    if profile != expected_profile:
+        raise RunError(f"qualification profile mismatch: expected {expected_profile}, observed {profile}")
     return profile, display, sources
 
 
-def verify_qualification_startup_profile(host: str, port: int) -> dict[str, Any]:
-    names = [item.partition("=")[0] for item in QUALIFICATION_STARTUP_SETTINGS]
+def verify_qualification_startup_profile(
+    host: str,
+    port: int,
+    startup_settings: tuple[str, ...] = QUALIFICATION_STARTUP_SETTINGS,
+) -> dict[str, Any]:
+    names = [item.partition("=")[0] for item in startup_settings]
     names_sql = ", ".join("'" + name.replace("'", "''") + "'" for name in names)
     raw = psql_command(host, port, f"""SELECT json_build_object(
       'settings', json_build_object(
@@ -1049,6 +1176,7 @@ def run_shadow(host: str, port: int, schema: str, *, run: int, timeout: int,
         if row is None:
             time.sleep(0.2)
             continue
+        row["sampled_at"] = utc_now()
         with status_path.open("a", encoding="utf-8") as status_file:
             status_file.write(json.dumps(row, default=str) + "\n")
         sampled_count += 1
@@ -1086,6 +1214,7 @@ def run_shadow(host: str, port: int, schema: str, *, run: int, timeout: int,
         while time.monotonic() < cancel_deadline:
             row = status_row(host, port, build_id)
             if row:
+                row["sampled_at"] = utc_now()
                 with status_path.open("a", encoding="utf-8") as status_file:
                     status_file.write(json.dumps(row, default=str) + "\n")
                 sampled_count += 1
@@ -1549,7 +1678,7 @@ def export_run_tables(host: str, port: int, run: int, out: Path) -> None:
     for table, file in [("lock_samples", "lock-samples.tsv"), ("resource_samples", "resource-samples.tsv")]:
         sql = f"COPY (SELECT * FROM ffavail.{table} WHERE run_id={run} ORDER BY sampled_at) TO STDOUT WITH (FORMAT csv, HEADER true, DELIMITER E'\\t')"
         env = os.environ.copy()
-        env.update({"PGPASSWORD": "ffavail", "PGAPPNAME": "ffavail-export"})
+        env.update({"PGPASSWORD": database_password(), "PGAPPNAME": "ffavail-export"})
         result = subprocess.run(["psql", "-h", host, "-p", str(port), "-U", "postgres", "-d", "postgres", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-c", sql],
                                env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=7200)
         if result.returncode:
@@ -1563,7 +1692,9 @@ def export_run_tables(host: str, port: int, run: int, out: Path) -> None:
       FROM pgtrickle.pgt_shadow_builds b WHERE pgt_schema='silver_{run}' AND pgt_name='umsatzstatistik'""")
     (out / "shadow-builds.json").write_text(json.dumps(json.loads(builds), indent=2) + "\n", encoding="utf-8")
     config = psql_command(host, port, """SELECT json_object_agg(name, json_build_object('setting',setting,'unit',unit,'source',source))::text FROM pg_settings""")
-    (out / "pg-settings.json").write_text(json.dumps(json.loads(config), indent=2) + "\n", encoding="utf-8")
+    (out / "pg-settings.json").write_text(
+        json.dumps(redact_pg_settings(json.loads(config)), indent=2) + "\n", encoding="utf-8"
+    )
     wal = psql_command(host, port, "SELECT wal_bytes::text FROM pg_stat_wal")
     (out / "wal-final.json").write_text(json.dumps({"wal_bytes": int(wal)}, indent=2) + "\n", encoding="utf-8")
     vacuum = psql_command(host, port, f"""SELECT coalesce(json_agg(row_to_json(v) ORDER BY schemaname,relname)::text, '[]')
@@ -1709,19 +1840,51 @@ def pgbench_latencies(out: Path, refresh: dict[str, Any],
 
 
 def lock_wait_stats(path: Path) -> dict[str, Any]:
+    def empty_diagnostics() -> dict[str, Any]:
+        return {
+            "lock_kind": {
+                name: {"sample_rows": 0, "waiter_pids": [], "blockers": [], "phases": []}
+                for name in ("relation_extension", "relation_level", "snapshot_fencing_candidate", "other_source_wait")
+            },
+            "causality": {
+                name: {"sample_rows": 0, "waiter_pids": [], "blockers": [], "phases": []}
+                for name in ("writer_to_writer", "refresh_strategy_attributable",
+                             "shadow_induced_candidate", "unattributed_writer_wait")
+            },
+        }
+
     if not path.exists():
         return {
             "method": "sampled pg_locks intervals; raw rows in lock-samples.tsv",
             "sampler_samples": 0,
             "source_writer_wait_ms": distribution([]),
+            "source_writer_wait_by_causality": {},
+            "shadow_worker_pid_samples": [],
             "silver_reader_wait_ms": distribution([]),
             "gold_reader_wait_ms": distribution([]),
+            "diagnostic_classification": empty_diagnostics(),
         }
     import csv
     rows = list(csv.DictReader(path.open(encoding="utf-8"), delimiter="\t"))
     sample_times: set[dt.datetime] = set()
     events: dict[tuple[str, str, str, str], list[dt.datetime]] = {}
     holds: dict[tuple[str, str, str], list[dt.datetime]] = {}
+    causal_events: dict[tuple[str, str, str, str, str], list[dt.datetime]] = {}
+    shadow_worker_pid_samples: list[dict[str, Any]] = []
+    diagnostic_classification = empty_diagnostics()
+
+    def record(bucket: dict[str, Any], row: dict[str, str], blockers: list[Any]) -> None:
+        bucket["sample_rows"] += 1
+        pid = row.get("pid")
+        if pid and pid not in bucket["waiter_pids"]:
+            bucket["waiter_pids"].append(pid)
+        phase = row.get("shadow_phase") or "unknown"
+        if phase not in bucket["phases"]:
+            bucket["phases"].append(phase)
+        for blocker in blockers:
+            if blocker not in bucket["blockers"]:
+                bucket["blockers"].append(blocker)
+
     for row in rows:
         try:
             stamp = dt.datetime.fromisoformat(row["sampled_at"])
@@ -1730,6 +1893,58 @@ def lock_wait_stats(path: Path) -> dict[str, Any]:
         sample_times.add(stamp)
         app, relation, mode, granted = row.get("application_name", ""), row.get("relation_name", ""), row.get("mode", ""), row.get("granted", "")
         if granted == "f" and row.get("wait_event_type") == "Lock":
+            if app == "ffavail-writer":
+                try:
+                    blockers = json.loads(row.get("blocker_processes") or "[]")
+                except json.JSONDecodeError:
+                    blockers = []
+                if not isinstance(blockers, list):
+                    blockers = []
+                locktype = row.get("locktype", "")
+                phase = row.get("shadow_phase", "")
+                if locktype == "extend":
+                    lock_kind = "relation_extension"
+                elif locktype == "relation":
+                    lock_kind = "relation_level"
+                elif phase == "SNAPSHOT_FENCING" and locktype in {"transactionid", "virtualxid"}:
+                    lock_kind = "snapshot_fencing_candidate"
+                else:
+                    lock_kind = "other_source_wait"
+                record(diagnostic_classification["lock_kind"][lock_kind], row, blockers)
+                blocker_apps = {
+                    str(item.get("application_name", ""))
+                    for item in blockers if isinstance(item, dict)
+                }
+                blocker_types = {
+                    str(item.get("backend_type", "")).lower()
+                    for item in blockers if isinstance(item, dict)
+                }
+                shadow_blockers = [item for item in blockers if isinstance(item, dict)
+                                   and item.get("shadow_build_id") is not None]
+                if shadow_blockers:
+                    for blocker in shadow_blockers:
+                        shadow_worker_pid_samples.append({
+                            "sampled_at": stamp.isoformat(),
+                            "pid": str(blocker.get("pid", "")),
+                            "build_id": blocker.get("shadow_build_id"),
+                            "phase": blocker.get("shadow_phase") or phase or "unknown",
+                        })
+                if blockers and len(shadow_blockers) == len(blockers):
+                    causality = "refresh_strategy_attributable"
+                elif (blockers and not shadow_blockers
+                      and all(item.get("application_name") == "ffavail-writer"
+                              for item in blockers if isinstance(item, dict))
+                      and all(isinstance(item, dict) for item in blockers)):
+                    causality = "writer_to_writer"
+                elif phase and any("background worker" in kind for kind in blocker_types):
+                    causality = "shadow_induced_candidate"
+                else:
+                    causality = "unattributed_writer_wait"
+                record(diagnostic_classification["causality"][causality], row, blockers)
+                if app == "ffavail-writer":
+                    phase_key = phase or "unknown"
+                    key = (causality, phase_key, row.get("pid", ""), relation, mode)
+                    causal_events.setdefault(key, []).append(stamp)
             if app == "ffavail-writer" and mode == "RowExclusiveLock":
                 key = ("source_writer", row.get("pid", ""), relation, mode)
                 events.setdefault(key, []).append(stamp)
@@ -1764,6 +1979,16 @@ def lock_wait_stats(path: Path) -> dict[str, Any]:
 
     for key, stamps in events.items():
         waits[key[0]].extend(sampled_intervals(stamps))
+    source_writer_wait_by_causality: dict[str, Any] = {}
+    causal_durations: dict[str, dict[str, list[float]]] = {}
+    for (causality, phase, _pid, _relation, _mode), stamps in causal_events.items():
+        causal_durations.setdefault(causality, {}).setdefault(phase, []).extend(sampled_intervals(stamps))
+    for causality, phases in causal_durations.items():
+        source_writer_wait_by_causality[causality] = {
+            "phases": {phase: distribution(durations) for phase, durations in sorted(phases.items())},
+            "samples": sum(item["samples"] for item in
+                           (distribution(durations) for durations in phases.values())),
+        }
     hold_durations = {"source_share": [], "target_access_exclusive": []}
     for (_, relation, mode), stamps in holds.items():
         durations = sampled_intervals(stamps)
@@ -1776,10 +2001,13 @@ def lock_wait_stats(path: Path) -> dict[str, Any]:
         "sampler_samples": len(sample_times),
         "observed_sample_interval_ms": period_ms,
         "source_writer_wait_ms": distribution(waits["source_writer"]),
+        "source_writer_wait_by_causality": source_writer_wait_by_causality,
+        "shadow_worker_pid_samples": shadow_worker_pid_samples,
         "silver_reader_wait_ms": distribution(waits["silver_reader"]),
         "gold_reader_wait_ms": distribution(waits["gold_reader"]),
         "source_share_lock_hold_ms": distribution(hold_durations["source_share"]),
         "silver_access_exclusive_lock_hold_ms": distribution(hold_durations["target_access_exclusive"]),
+        "diagnostic_classification": diagnostic_classification,
     }
 
 
@@ -1838,23 +2066,149 @@ def resource_stats(path: Path) -> dict[str, Any]:
             }}
 
 
-def lock_wait_log_stats(log_slice: bytes) -> dict[str, Any]:
+def lock_wait_log_stats(
+    log_slice: bytes,
+    build_status_path: Path | None = None,
+    shadow_worker_pid_samples: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     apps = {
         "ffavail-writer": "source_writer",
         "ffavail-reader-silver": "silver_reader",
         "ffavail-reader-gold": "gold_reader",
     }
     pattern = re.compile(
-        r"app=(ffavail-writer|ffavail-reader-silver|ffavail-reader-gold)\b.*?"
-        r"\bLOG:\s+process\s+\d+\s+(?:still waiting|acquired)\b.*?"
-        r"\bafter\s+([\d.]+)\s+ms\b",
+        r"\[(\d+)\].*?\bapp=(ffavail-writer|ffavail-reader-silver|ffavail-reader-gold)\b.*?"
+        r"\bLOG:\s+process\s+(\d+)\s+"
+        r"(still waiting|acquired)\s+(?:for\s+)?(\w+)"
+        r"(?:\s+on\s+(.*?))?\s+after\s+([\d.]+)\s+ms\b",
         re.IGNORECASE,
     )
+    detail_pattern = re.compile(
+        r"\[(\d+)\].*?\bapp=(ffavail-writer|ffavail-reader-silver|ffavail-reader-gold)\b.*?"
+        r"\bDETAIL:\s+Process holding the lock:\s+([\d, ]+)",
+        re.IGNORECASE,
+    )
+    identity_pattern = re.compile(r"\[(\d+)\].*?\bapp=([^ ]+)")
+    pid_app = {
+        match.group(1): match.group(2).lower()
+        for line in log_slice.decode("utf-8", errors="replace").splitlines()
+        if (match := identity_pattern.search(line))
+    }
+    phase_samples: list[tuple[int, str]] = []
+    if build_status_path and build_status_path.exists():
+        try:
+            for raw in build_status_path.read_text(encoding="utf-8").splitlines():
+                sample = json.loads(raw)
+                sampled_at = dt.datetime.fromisoformat(sample["sampled_at"])
+                if sampled_at.tzinfo is None:
+                    sampled_at = sampled_at.replace(tzinfo=dt.timezone.utc)
+                phase_samples.append((int(sampled_at.timestamp() * 1_000_000), str(sample["state"])))
+        except (OSError, TypeError, ValueError, KeyError, json.JSONDecodeError):
+            phase_samples = []
+    phase_samples.sort()
+    worker_samples: list[tuple[int, str, str, Any]] = []
+    for sample in shadow_worker_pid_samples or []:
+        try:
+            sampled_at = dt.datetime.fromisoformat(str(sample["sampled_at"]))
+            if sampled_at.tzinfo is None:
+                sampled_at = sampled_at.replace(tzinfo=dt.timezone.utc)
+            worker_samples.append((int(sampled_at.timestamp() * 1_000_000),
+                                   str(sample["pid"]), str(sample["phase"]), sample.get("build_id")))
+        except (TypeError, ValueError, KeyError):
+            continue
     waits: dict[str, list[float]] = {name: [] for name in apps.values()}
+    events: list[dict[str, Any]] = []
+    pending: dict[tuple[str, str], list[int]] = {}
+    pending_waits: dict[tuple[str, str, str, str], list[int]] = {}
     for line in log_slice.decode("utf-8", errors="replace").splitlines():
         match = pattern.search(line)
         if match:
-            waits[apps[match.group(1).lower()]].append(float(match.group(2)))
+            log_pid, app, waiter_pid, status, mode, target, duration = match.groups()
+            waits[apps[app.lower()]].append(float(duration))
+            target = target or "unknown"
+            lower_target = target.lower()
+            if lower_target.startswith("extension of relation"):
+                lock_kind = "relation_extension"
+            elif lower_target.startswith("relation "):
+                lock_kind = "relation_level"
+            elif lower_target.startswith(("transaction ", "virtualxid ", "virtual transaction")):
+                lock_kind = "transaction_or_virtualxid"
+            else:
+                lock_kind = "other"
+            line_epoch_us = postgres_log_epoch_us(line)
+            phase = "unknown"
+            if line_epoch_us is not None:
+                prior = [sample for sample in phase_samples if sample[0] <= line_epoch_us]
+                if prior and line_epoch_us - prior[-1][0] <= 1_000_000:
+                    phase = prior[-1][1]
+            if phase == "SNAPSHOT_FENCING" and lock_kind == "transaction_or_virtualxid":
+                lock_kind = "snapshot_fencing_candidate"
+            events.append({
+                "application_name": app.lower(), "log_pid": log_pid,
+                "waiter_pid": waiter_pid, "blocker_pid": None,
+                "event": status.lower(), "mode": mode,
+                "lock_target": target, "lock_kind": lock_kind,
+                "wait_ms": float(duration), "phase": phase,
+                "causality": "unknown", "timestamp_epoch_us": line_epoch_us,
+            })
+            if status.lower() == "still waiting":
+                pending.setdefault((app.lower(), log_pid), []).append(len(events) - 1)
+                pending_waits.setdefault((app.lower(), waiter_pid, mode.lower(), target.lower()), []).append(
+                    len(events) - 1
+                )
+            elif status.lower() == "acquired":
+                wait_key = (app.lower(), waiter_pid, mode.lower(), target.lower())
+                wait_indices = pending_waits.get(wait_key, [])
+                if wait_indices:
+                    wait_index = wait_indices.pop(0)
+                    if not wait_indices:
+                        del pending_waits[wait_key]
+                    events[wait_index]["completed_wait_ms"] = float(duration)
+                    events[-1]["paired_wait"] = True
+            continue
+        detail = detail_pattern.search(line)
+        if detail:
+            log_pid, app, holders = detail.groups()
+            pending_indices = pending.get((app.lower(), log_pid), [])
+            if pending_indices:
+                index = pending_indices.pop(0)
+                blocker_pids = re.findall(r"\d+", holders)
+                events[index]["blocker_pids"] = blocker_pids
+                events[index]["blocker_pid"] = blocker_pids[0] if blocker_pids else None
+    for event in events:
+        blocker_pids = event.get("blocker_pids") or ([event["blocker_pid"]] if event["blocker_pid"] else [])
+        blocker_apps = [pid_app.get(pid) for pid in blocker_pids]
+        event["blocker_application_names"] = blocker_apps
+        event["blocker_application_name"] = blocker_apps[0] if len(blocker_apps) == 1 else None
+        if event["event"] == "acquired":
+            event["causality"] = "completion_record" if event.get("paired_wait") else (
+                "unattributed_writer_wait" if event["application_name"] == "ffavail-writer"
+                else "not_source_writer"
+            )
+            continue
+        if event["application_name"] != "ffavail-writer":
+            event["causality"] = "not_source_writer"
+            continue
+        epoch_us = event.get("timestamp_epoch_us")
+        matched_workers = [min(
+            (sample for sample in worker_samples
+             if sample[1] == blocker_pid and epoch_us is not None
+             and abs(sample[0] - epoch_us) <= 1_000_000),
+            key=lambda sample: abs(sample[0] - epoch_us) if epoch_us is not None else 0,
+            default=None,
+        ) for blocker_pid in blocker_pids]
+        exact_workers = [sample for sample in matched_workers if sample is not None]
+        if (blocker_pids and len(exact_workers) == len(blocker_pids)
+                and len({(sample[2], sample[3]) for sample in exact_workers}) == 1):
+            event["causality"] = "refresh_strategy_attributable"
+            event["phase"] = exact_workers[0][2]
+            event["shadow_build_id"] = exact_workers[0][3]
+        elif blocker_pids and all(app == "ffavail-writer" for app in blocker_apps):
+            event["causality"] = "writer_to_writer"
+        elif any(app and "pg_trickle" in app for app in blocker_apps):
+            event["causality"] = "shadow_induced_candidate"
+        else:
+            event["causality"] = "unattributed_writer_wait"
     return {
         "threshold_ms": LOCK_LOG_WAIT_THRESHOLD_MS,
         "waits": {
@@ -1865,6 +2219,7 @@ def lock_wait_log_stats(log_slice: bytes) -> dict[str, Any]:
             for name, samples in waits.items()
         },
         "method": "log_lock_waits events; PostgreSQL logs waits at or above deadlock_timeout",
+        "events": events,
     }
 
 
@@ -1926,16 +2281,21 @@ def availability_acceptance(
     sql_errors: list[dict[str, str]],
 ) -> dict[str, Any]:
     if rows < 25_000_000:
-        return {"assessed": False, "passed": True, "reason": "reduced-scale runs are smoke evidence only"}
+        return {"assessed": False, "status": "NOT_ASSESSED", "passed": True,
+                "reason": "reduced-scale runs are smoke evidence only"}
 
     lock_samples = lock_metrics.get("sampler_samples", 0)
     waits = lock_metrics
     logged = lock_logs.get("waits", {})
-    source = waits.get("source_writer_wait_ms", {})
     silver_reader = waits.get("silver_reader_wait_ms", {})
-    source_logs = logged.get("source_writer", {})
     reader_logs = logged.get("silver_reader", {})
-    source_observed = source.get("samples", 0) > 0 or source_logs.get("events", 0) > 0
+    source_logs = logged.get("source_writer", {})
+    all_source_events = [event for event in lock_logs.get("events", [])
+                         if event.get("application_name") == "ffavail-writer"
+                         and (event.get("event") == "still waiting"
+                              or (event.get("event") == "acquired" and not event.get("paired_wait")))]
+    source_observed = (waits.get("source_writer_wait_ms", {}).get("samples", 0) > 0
+                       or bool(all_source_events))
     reader_observed = silver_reader.get("samples", 0) > 0 or reader_logs.get("events", 0) > 0
     resource_freshness = resource.get("silver_staleness_ms", {})
     gold_freshness = resource.get("gold_refresh_age_ms", {})
@@ -1950,23 +2310,101 @@ def availability_acceptance(
         "workload_has_no_sql_errors": not sql_errors,
     }
     if strategy == "shadow":
-        checks["source_writer_has_no_observed_wait"] = not source_observed
+        by_causality = waits.get("source_writer_wait_by_causality", {})
+        classifications = lock_metrics.get("diagnostic_classification", {}).get("causality", {})
+        sampled_strategy = by_causality.get("refresh_strategy_attributable", {}).get("phases", {})
+        sampled_candidates = sum(classifications.get(name, {}).get("sample_rows", 0)
+                                 for name in ("shadow_induced_candidate", "unattributed_writer_wait"))
+        classified_sample_rows = sum(bucket.get("sample_rows", 0)
+                                     for bucket in classifications.values())
+        source_wait_events = [event for event in all_source_events
+                              if event.get("causality") != "writer_to_writer"]
+        strategy_events = [event for event in source_wait_events
+                           if event.get("causality") == "refresh_strategy_attributable"]
+        uncertain_events = [event for event in source_wait_events
+                            if event.get("causality") in {
+                                "shadow_induced_candidate", "unattributed_writer_wait", "unknown"
+                            }]
+        phase_failures: list[str] = []
+        uncertainty: list[str] = []
+        for phase, stats in sampled_strategy.items():
+            if phase == "SNAPSHOT_FENCING":
+                if stats.get("max_ms") is not None and stats["max_ms"] >= 100:
+                    phase_failures.append("sampled SNAPSHOT_FENCING wait reached 100 ms")
+            elif phase in {"BUILDING", "INDEXING", "CATCHING_UP", "STAGING_DIFF", "CUTOVER"}:
+                if stats.get("samples", 0) > 0:
+                    phase_failures.append(f"sampled refresh-attributable wait during {phase}")
+            elif stats.get("samples", 0) > 0:
+                uncertainty.append(f"refresh-attributable sample has ungoverned phase {phase}")
+        for event in strategy_events:
+            phase = event.get("phase", "unknown")
+            duration = event.get("completed_wait_ms", event.get("wait_ms"))
+            if phase == "SNAPSHOT_FENCING":
+                if duration is not None and duration >= 100:
+                    phase_failures.append("logged SNAPSHOT_FENCING wait reached 100 ms")
+                elif event.get("completed_wait_ms") is None:
+                    uncertainty.append("SNAPSHOT_FENCING wait has no completion log")
+            elif phase in {"BUILDING", "INDEXING", "CATCHING_UP", "STAGING_DIFF", "CUTOVER"}:
+                phase_failures.append(f"logged refresh-attributable wait during {phase}")
+            else:
+                uncertainty.append(f"refresh-attributable log has ungoverned phase {phase}")
+        if sampled_candidates:
+            uncertainty.append("one or more sampled source-writer waits lack exact refresh attribution")
+        if waits.get("source_writer_wait_ms", {}).get("samples", 0) and not classified_sample_rows:
+            uncertainty.append("sampled source-writer waits have no attribution records")
+        if uncertain_events:
+            uncertainty.append("one or more logged source-writer waits lack exact refresh attribution")
+        checks["refresh_attributable_source_wait_thresholds"] = not phase_failures
+        checks["source_wait_attribution_complete"] = not uncertainty
         checks["silver_reader_wait_below_50ms"] = (
             silver_reader.get("max_ms") is None
             and reader_logs.get("max_logged_wait_ms") is None
         )
+        ordinary_samples = classifications.get("writer_to_writer", {})
+        ordinary_events = [event for event in all_source_events
+                           if event.get("causality") == "writer_to_writer"]
+        source_contention = {
+            "writer_to_writer_sample_rows": ordinary_samples.get("sample_rows", 0),
+            "writer_to_writer_phases": ordinary_samples.get("phases", []),
+            "writer_to_writer_log_events": len(ordinary_events),
+            "writer_to_writer_completed_log_events": sum(
+                event.get("completed_wait_ms") is not None for event in ordinary_events
+            ),
+            "writer_to_writer_uncompleted_log_events": sum(
+                event.get("completed_wait_ms") is None for event in ordinary_events
+            ),
+            "writer_to_writer_log_wait_ms": distribution([
+                float(event.get("completed_wait_ms", event.get("wait_ms", 0)))
+                for event in ordinary_events
+            ]),
+        }
     else:
         checks["locked_control_observed_source_writer_wait"] = source_observed
         checks["locked_control_observed_silver_reader_wait"] = reader_observed
+        source_contention = {"observed_source_writer_wait": source_observed}
+        phase_failures = []
+        uncertainty = []
+    failed_checks = [name for name, passed in checks.items()
+                     if not passed and name != "source_wait_attribution_complete"]
+    status = ("FAIL" if failed_checks or phase_failures else
+              "INCONCLUSIVE" if uncertainty else "PASS")
     return {
         "assessed": True,
-        "passed": all(checks.values()),
+        "status": status,
+        "passed": status == "PASS",
         "checks": checks,
         "reader_wait_limit_ms": SILVER_READER_WAIT_LIMIT_MS,
-        "source_writer_target_ms": 0,
+        "source_writer_limits_ms": {
+            "SNAPSHOT_FENCING": "<100",
+            "BUILDING": 0, "INDEXING": 0, "CATCHING_UP": 0,
+            "STAGING_DIFF": 0, "CUTOVER": 0,
+        },
+        "source_writer_contention": source_contention,
+        "source_writer_attribution_uncertainties": uncertainty,
+        "source_writer_threshold_failures": phase_failures,
         "lock_sampler_interval_ms": lock_metrics.get("observed_sample_interval_ms"),
         "lock_log_wait_threshold_ms": lock_logs.get("threshold_ms"),
-        "note": "0 writer wait means no sampled or logged wait; the 50 ms server log threshold and sampled lock intervals are retained as measurement limits.",
+        "note": "Refresh-strategy waits use the phase thresholds. Ordinary writer-to-writer waits are reported separately; candidate and unattributed waits make the result inconclusive. Raw PostgreSQL logs and lock samples retain waiter, blocker, relation, and phase evidence.",
     }
 
 
@@ -2218,7 +2656,7 @@ def host_hardware(data_dir: Path, image: str, container: str) -> dict[str, Any]:
     try:
         docker = json.loads(info.stdout)
     except json.JSONDecodeError:
-        docker = {"raw": info.stdout}
+        docker = {}
     details: dict[str, Any] = {
         "captured_at": utc_now(), "platform": platform.platform(), "machine": platform.machine(),
         "processor": platform.processor(), "logical_cpus": os.cpu_count(), "hostname": socket.gethostname(),
@@ -2238,7 +2676,10 @@ def host_hardware(data_dir: Path, image: str, container: str) -> dict[str, Any]:
         except (OSError, StopIteration, ValueError):
             details["memory_bytes"] = None
     inspect = command(["docker", "inspect", container], check=False)
-    details["container_inspect"] = json.loads(inspect.stdout)[0] if inspect.returncode == 0 else None
+    details["container_inspect"] = (
+        redact_container_inspect(json.loads(inspect.stdout)[0])
+        if inspect.returncode == 0 else None
+    )
     return details
 
 
@@ -2321,7 +2762,10 @@ def write_report_append(summary: dict[str, Any], command_line: str) -> None:
         availability = run.get("availability_acceptance", {})
         unrelated = run.get("unrelated_stream_metrics", {})
         lines.append(
-            f"- Availability gates: assessed `{availability.get('assessed')}`, passed `{availability.get('passed')}`, checks `{availability.get('checks', {})}`; "
+            f"- Availability gates: assessed `{availability.get('assessed')}`, status `{availability.get('status', 'unknown')}`, "
+            f"passed `{availability.get('passed')}`, checks `{availability.get('checks', {})}`; "
+            f"source-writer attribution `{availability.get('source_writer_contention', {})}`, "
+            f"uncertainties `{availability.get('source_writer_attribution_uncertainties', [])}`; "
             f"source writer lock-log events `{run.get('lock_wait_log_metrics', {}).get('waits', {}).get('source_writer', {}).get('events', 'n/a')}`, "
             f"silver reader lock-log events `{run.get('lock_wait_log_metrics', {}).get('waits', {}).get('silver_reader', {}).get('events', 'n/a')}`; "
             f"unrelated refreshes during measured FULL `{unrelated.get('completed_refreshes_during_full', 'n/a')}`, "
@@ -2402,6 +2846,35 @@ def self_check() -> None:
         "time_units": {"auto_explain.log_min_duration": "ms", "deadlock_timeout": "ms"},
     }
     assert validate_qualification_startup_profile(startup_profile) == QUALIFICATION_STARTUP_PROFILE
+    assert qualification_startup_settings()[-1] == f"pg_trickle.shadow_max_diff_rows={DEFAULT_DIFF_IMAGE_LIMIT}"
+    assert qualification_startup_settings(LARGE_DIFF_IMAGE_LIMIT)[-1] == (
+        f"pg_trickle.shadow_max_diff_rows={LARGE_DIFF_IMAGE_LIMIT}"
+    )
+    assert is_immutable_image_id("sha256:" + "a" * 64)
+    assert not is_immutable_image_id("pg_trickle_e2e:latest")
+    safe_inspect = redact_container_inspect({
+        "Config": {"Env": ["POSTGRES_PASSWORD=secret"], "Args": ["--token secret"]},
+        "ConnectionInfo": "password=secret",
+    })
+    assert "Env" not in safe_inspect["Config"]
+    assert safe_inspect["ConnectionInfo"] == "<redacted>"
+    assert "secret" not in json.dumps(safe_inspect)
+    safe_settings = redact_pg_settings({
+        "primary_conninfo": {"setting": "host=db password=" + "redaction-fixture", "source": "configuration file"},
+        "restore_command": {"setting": "fetch --token secret", "source": "configuration file"},
+        "application_name": {"setting": "password=secret client", "source": "default"},
+        "application_name_uri": {"setting": "postgresql://user:" + "redaction-fixture" + "@host/db", "source": "default"},
+    })
+    assert "secret" not in json.dumps(safe_settings)
+    with tempfile.TemporaryDirectory() as temporary:
+        raw = Path(temporary) / "host-disk-samples.jsonl"
+        raw.write_text('{"free_bytes":123}\n', encoding="utf-8")
+        compress_raw_artifacts(Path(temporary))
+        compressed = raw.with_name(raw.name + ".gz")
+        assert not raw.exists() and compressed.exists()
+        with gzip.open(compressed, "rt", encoding="utf-8") as source:
+            assert source.read() == '{"free_bytes":123}\n'
+        assert not compressed.with_name(compressed.name + ".partial").exists()
     for key, value in (
         ("work_mem_bytes", QUALIFICATION_STARTUP_PROFILE["work_mem_bytes"] + 1024),
         ("auto_explain_log_min_duration_ms", 10_000),
@@ -2437,7 +2910,7 @@ def self_check() -> None:
 
     expected_sources = {
         "max_catchup_rounds": "command line", "max_build_duration_s": "command line",
-        "max_pin_buffer_bytes": "command line",
+        "max_pin_buffer_bytes": "command line", "max_diff_rows": "command line",
     }
 
     def observed_profile() -> dict[str, Any]:
@@ -2451,6 +2924,10 @@ def self_check() -> None:
     assert validate_qualification_profile(valid_profile) == (
         QUALIFICATION_PROFILE, "17179900000", expected_sources,
     )
+    assert validate_qualification_profile(
+        {**valid_profile, "profile": {**QUALIFICATION_PROFILE, "max_diff_rows": LARGE_DIFF_IMAGE_LIMIT}},
+        LARGE_DIFF_IMAGE_LIMIT,
+    )[0]["max_diff_rows"] == LARGE_DIFF_IMAGE_LIMIT
 
     def reject_profile(changes: dict[str, Any] | None = None, **metadata: Any) -> str:
         observed = observed_profile()
@@ -2469,6 +2946,7 @@ def self_check() -> None:
     assert "mismatch" in reject_profile({"max_catchup_rounds": 21})
     assert "mismatch" in reject_profile({"max_no_progress_rounds": 4})
     assert "mismatch" in reject_profile({"max_build_duration_s": 7201})
+    assert "mismatch" in reject_profile({"max_diff_rows": LARGE_DIFF_IMAGE_LIMIT})
     assert "mismatch" in reject_profile({"cutover_rows_threshold": 10_001})
     assert "mismatch" in reject_profile({"cutover_lock_wait_ms": 26})
     assert "mismatch" in reject_profile({"cutover_deadline_ms": 10_001})
@@ -2634,6 +3112,46 @@ def self_check() -> None:
     assert len(plan_evidence["catchup_plan_details"]["cdc_staging"]) == 1
     assert len(plan_evidence["catchup_plan_details"]["bounded_source_dvm_plans"]) == 1
     assert plan_evidence["bounded_source_dvm_plan_records"] == 1
+    import csv
+    with tempfile.TemporaryDirectory() as temporary:
+        sample_path = Path(temporary) / "lock-samples.tsv"
+        fields = ["run_id", "sampled_at", "application_name", "pid", "backend_type",
+                  "wait_event_type", "wait_event", "locktype", "relation_name", "mode",
+                  "granted", "blockers", "blocker_processes", "shadow_phase"]
+        rows = [
+            {"run_id": 1, "sampled_at": "2026-01-01T00:00:00+00:00", "application_name": "ffavail-writer",
+             "pid": 7, "backend_type": "client backend", "wait_event_type": "Lock", "wait_event": "extend",
+             "locktype": "extend", "relation_name": "public.erp_sales_a", "mode": "RowExclusiveLock",
+             "granted": "f", "blockers": "{10}", "blocker_processes": json.dumps([
+                 {"pid": 10, "application_name": "pg_trickle", "backend_type": "background worker",
+                  "shadow_build_id": 12, "shadow_phase": "STAGING_DIFF"}]), "shadow_phase": "STAGING_DIFF"},
+            {"run_id": 1, "sampled_at": "2026-01-01T00:00:00.100000+00:00", "application_name": "ffavail-writer",
+             "pid": 8, "backend_type": "client backend", "wait_event_type": "Lock", "wait_event": "extend",
+             "locktype": "extend", "relation_name": "public.erp_sales_a", "mode": "RowExclusiveLock",
+             "granted": "f", "blockers": "{10,11}", "blocker_processes": json.dumps([
+                 {"pid": 10, "application_name": "pg_trickle", "backend_type": "background worker",
+                  "shadow_build_id": 12, "shadow_phase": "STAGING_DIFF"},
+                 {"pid": 11, "application_name": "ffavail-other-writer", "backend_type": "client backend"}]),
+             "shadow_phase": "STAGING_DIFF"},
+            {"run_id": 1, "sampled_at": "2026-01-01T00:00:00.200000+00:00", "application_name": "ffavail-writer",
+             "pid": 9, "backend_type": "client backend", "wait_event_type": "Lock", "wait_event": "relation",
+             "locktype": "relation", "relation_name": "public.erp_sales_a", "mode": "RowExclusiveLock",
+             "granted": "f", "blockers": "{13}", "blocker_processes": json.dumps([
+                 {"pid": 13, "application_name": "ffavail-writer", "backend_type": "client backend"}]),
+             "shadow_phase": "STAGING_DIFF"},
+        ]
+        with sample_path.open("w", encoding="utf-8", newline="") as output:
+            writer = csv.DictWriter(output, fieldnames=fields, delimiter="\t")
+            writer.writeheader()
+            writer.writerows(rows)
+        sampled_locks = lock_wait_stats(sample_path)
+        causes = sampled_locks["diagnostic_classification"]["causality"]
+        assert causes["refresh_strategy_attributable"]["sample_rows"] == 1
+        assert causes["shadow_induced_candidate"]["sample_rows"] == 1
+        assert causes["writer_to_writer"]["sample_rows"] == 1
+        assert sampled_locks["diagnostic_classification"]["lock_kind"]["relation_extension"]["sample_rows"] == 2
+        assert sampled_locks["diagnostic_classification"]["lock_kind"]["relation_level"]["sample_rows"] == 1
+        assert {item["pid"] for item in sampled_locks["shadow_worker_pid_samples"]} == {"10"}
     wait_log = b'''2026-01-01 00:00:00.000 UTC [7] app=ffavail-reader-silver db=postgres user=postgres LOG: process 7 still waiting for AccessShareLock on relation 42 after 50.6 ms
 2026-01-01 00:00:00.001 UTC [7] app=ffavail-reader-silver db=postgres user=postgres LOG: process 7 acquired AccessShareLock on relation 42 after 55.2 ms
 '''
@@ -2641,10 +3159,65 @@ def self_check() -> None:
         wait_log + wait_log.replace(b"ffavail-reader-silver", b"FFAVAIL-READER-SILVER")
     )
     assert parsed_wait_logs["waits"]["silver_reader"] == {"events": 4, "max_logged_wait_ms": 55.2}
+    source_wait = lock_wait_log_stats(
+        b"2026-01-01 00:00:00.000 UTC [7] app=ffavail-writer db=postgres user=postgres "
+        b"LOG: process 7 still waiting for ExclusiveLock on extension of relation 17913 of database 5 after 88.294 ms\n"
+        b"2026-01-01 00:00:00.000 UTC [7] app=ffavail-writer db=postgres user=postgres "
+        b"DETAIL: Process holding the lock: 8. Lock wait queue: 7.\n"
+        b"2026-01-01 00:00:00.000 UTC [8] app=ffavail-writer db=postgres user=postgres LOG: writer transaction\n"
+    )
+    assert source_wait["events"][0]["lock_kind"] == "relation_extension"
+    assert source_wait["events"][0]["blocker_pid"] == "8"
+    assert source_wait["events"][0]["causality"] == "writer_to_writer"
+    with tempfile.TemporaryDirectory() as temporary:
+        status_path = Path(temporary) / "build-status.jsonl"
+        status_path.write_text(json.dumps({
+            "sampled_at": "2026-01-01T00:00:00+00:00", "state": "SNAPSHOT_FENCING",
+        }) + "\n", encoding="utf-8")
+        fenced_wait = lock_wait_log_stats(
+            b"2026-01-01 00:00:00.000 UTC [9] app=ffavail-writer db=postgres user=postgres "
+            b"LOG: process 9 still waiting for ShareLock on transaction 42 after 50.1 ms\n"
+            b"2026-01-01 00:00:00.000 UTC [9] app=ffavail-writer db=postgres user=postgres "
+            b"DETAIL: Process holding the lock: 10. Lock wait queue: 9.\n"
+            b"2026-01-01 00:00:00.000 UTC [10] app=pg_trickle db=postgres user=postgres LOG: worker\n",
+            status_path,
+        )
+        assert fenced_wait["events"][0]["lock_kind"] == "snapshot_fencing_candidate"
+        assert fenced_wait["events"][0]["phase"] == "SNAPSHOT_FENCING"
+        assert fenced_wait["events"][0]["causality"] == "shadow_induced_candidate"
+        worker_samples = [{
+            "sampled_at": "2026-01-01T00:00:00+00:00", "pid": "10",
+            "build_id": 12, "phase": "SNAPSHOT_FENCING",
+        }]
+        attributed_wait = lock_wait_log_stats(
+            b"2026-01-01 00:00:00.000 UTC [9] app=ffavail-writer db=postgres user=postgres "
+            b"LOG: process 9 still waiting for ShareLock on transaction 42 after 50.1 ms\n"
+            b"2026-01-01 00:00:00.000 UTC [9] app=ffavail-writer db=postgres user=postgres "
+            b"DETAIL: Process holding the lock: 10. Lock wait queue: 9.\n"
+            b"2026-01-01 00:00:00.080 UTC [9] app=ffavail-writer db=postgres user=postgres "
+            b"LOG: process 9 acquired ShareLock on transaction 42 after 80.0 ms\n"
+            b"2026-01-01 00:00:00.000 UTC [10] app=pg_trickle db=postgres user=postgres LOG: worker\n",
+            status_path, worker_samples,
+        )
+        assert attributed_wait["events"][0]["causality"] == "refresh_strategy_attributable"
+        assert attributed_wait["events"][0]["completed_wait_ms"] == 80.0
+        assert attributed_wait["events"][0]["shadow_build_id"] == 12
+        mixed_wait = lock_wait_log_stats(
+            b"2026-01-01 00:00:00.000 UTC [9] app=ffavail-writer db=postgres user=postgres "
+            b"LOG: process 9 still waiting for ShareLock on transaction 42 after 50.1 ms\n"
+            b"2026-01-01 00:00:00.000 UTC [9] app=ffavail-writer db=postgres user=postgres "
+            b"DETAIL: Process holding the lock: 10, 11. Lock wait queue: 9.\n"
+            b"2026-01-01 00:00:00.000 UTC [10] app=pg_trickle db=postgres user=postgres LOG: worker\n"
+            b"2026-01-01 00:00:00.000 UTC [11] app=ffavail-writer db=postgres user=postgres LOG: writer\n",
+            status_path, worker_samples,
+        )
+        assert mixed_wait["events"][0]["blocker_pids"] == ["10", "11"]
+        assert mixed_wait["events"][0]["causality"] == "shadow_induced_candidate"
     no_wait_lock_metrics = {
         "sampler_samples": 20,
         "source_writer_wait_ms": distribution([]),
         "silver_reader_wait_ms": distribution([]),
+        "diagnostic_classification": {"causality": {}},
     }
     no_wait_logs = lock_wait_log_stats(b"")
     other_progress = {"completed_refreshes_during_full": 3}
@@ -2663,10 +3236,93 @@ def self_check() -> None:
     )["passed"]
     writer_waits = dict(no_wait_lock_metrics)
     writer_waits["source_writer_wait_ms"] = distribution([10])
-    assert not availability_acceptance(
+    assert availability_acceptance(
         25_000_000, "shadow", writer_waits, no_wait_logs,
         other_progress, sampled_freshness, workload, [],
-    )["passed"]
+    )["status"] == "INCONCLUSIVE"
+    ordinary_waits = dict(no_wait_lock_metrics)
+    ordinary_waits.update({
+        "source_writer_wait_ms": distribution([68.6]),
+        "source_writer_wait_by_causality": {
+            "writer_to_writer": {"phases": {"STAGING_DIFF": distribution([68.6])}}
+        },
+        "diagnostic_classification": {"causality": {
+            "writer_to_writer": {"sample_rows": 1, "phases": ["STAGING_DIFF"]},
+            "refresh_strategy_attributable": {"sample_rows": 0, "phases": []},
+            "shadow_induced_candidate": {"sample_rows": 0, "phases": []},
+            "unattributed_writer_wait": {"sample_rows": 0, "phases": []},
+        }},
+    })
+    ordinary_result = availability_acceptance(
+        25_000_000, "shadow", ordinary_waits, no_wait_logs,
+        other_progress, sampled_freshness, workload, [],
+    )
+    assert ordinary_result["status"] == "PASS"
+    assert ordinary_result["source_writer_contention"]["writer_to_writer_sample_rows"] == 1
+    phase_one_wait = dict(no_wait_lock_metrics)
+    phase_one_wait.update({
+        "source_writer_wait_ms": distribution([80]),
+        "source_writer_wait_by_causality": {
+            "refresh_strategy_attributable": {"phases": {"SNAPSHOT_FENCING": distribution([80])}}
+        },
+        "diagnostic_classification": {"causality": {
+            "writer_to_writer": {"sample_rows": 0},
+            "refresh_strategy_attributable": {"sample_rows": 1},
+            "shadow_induced_candidate": {"sample_rows": 0},
+            "unattributed_writer_wait": {"sample_rows": 0},
+        }},
+    })
+    assert availability_acceptance(
+        25_000_000, "shadow", phase_one_wait, no_wait_logs,
+        other_progress, sampled_freshness, workload, [],
+    )["status"] == "PASS"
+    phase_one_at_limit = json.loads(json.dumps(phase_one_wait))
+    phase_one_at_limit["source_writer_wait_by_causality"]["refresh_strategy_attributable"]["phases"] = {
+        "SNAPSHOT_FENCING": distribution([100])
+    }
+    assert availability_acceptance(
+        25_000_000, "shadow", phase_one_at_limit, no_wait_logs,
+        other_progress, sampled_freshness, workload, [],
+    )["status"] == "FAIL"
+    phase_two_wait = json.loads(json.dumps(phase_one_wait))
+    phase_two_wait["source_writer_wait_by_causality"]["refresh_strategy_attributable"]["phases"] = {
+        "BUILDING": distribution([10])
+    }
+    assert availability_acceptance(
+        25_000_000, "shadow", phase_two_wait, no_wait_logs,
+        other_progress, sampled_freshness, workload, [],
+    )["status"] == "FAIL"
+    assert availability_acceptance(
+        25_000_000, "shadow", no_wait_lock_metrics, fenced_wait,
+        other_progress, sampled_freshness, workload, [],
+    )["status"] == "INCONCLUSIVE"
+    incomplete_phase_one = lock_wait_log_stats(
+        b"2026-01-01 00:00:00.000 UTC [9] app=ffavail-writer db=postgres user=postgres "
+        b"LOG: process 9 still waiting for ShareLock on transaction 42 after 50.1 ms\n"
+        b"2026-01-01 00:00:00.000 UTC [9] app=ffavail-writer db=postgres user=postgres "
+        b"DETAIL: Process holding the lock: 10. Lock wait queue: 9.\n",
+        status_path, worker_samples,
+    )
+    assert availability_acceptance(
+        25_000_000, "shadow", no_wait_lock_metrics, incomplete_phase_one,
+        other_progress, sampled_freshness, workload, [],
+    )["status"] == "INCONCLUSIVE"
+    cutover_worker_samples = [{
+        "sampled_at": "2026-01-01T00:00:00+00:00", "pid": "10",
+        "build_id": 12, "phase": "CUTOVER",
+    }]
+    cutover_wait = lock_wait_log_stats(
+        b"2026-01-01 00:00:00.000 UTC [9] app=ffavail-writer db=postgres user=postgres "
+        b"LOG: process 9 still waiting for ShareLock on relation 42 after 50.1 ms\n"
+        b"2026-01-01 00:00:00.000 UTC [9] app=ffavail-writer db=postgres user=postgres "
+        b"DETAIL: Process holding the lock: 10. Lock wait queue: 9.\n"
+        b"2026-01-01 00:00:00.000 UTC [10] app=pg_trickle db=postgres user=postgres LOG: worker\n",
+        status_path, cutover_worker_samples,
+    )
+    assert availability_acceptance(
+        25_000_000, "shadow", no_wait_lock_metrics, cutover_wait,
+        other_progress, sampled_freshness, workload, [],
+    )["status"] == "FAIL"
     reader_waits = dict(no_wait_lock_metrics)
     reader_waits["silver_reader_wait_ms"] = distribution([50])
     assert not availability_acceptance(
@@ -2769,7 +3425,12 @@ def self_check() -> None:
     assert percentile([0, 10], 0.5) == 5
 
 
-def run_preflight_only(image: str, allow_memory_shortfall_once: bool = False) -> int:
+def run_preflight_only(
+    image: str,
+    allow_memory_shortfall_once: bool = False,
+    max_diff_rows: int = DEFAULT_DIFF_IMAGE_LIMIT,
+    large_diff_profile: bool = False,
+) -> int:
     for executable in ("docker", "psql", "pg_isready", "pgrep"):
         if shutil.which(executable) is None:
             raise RunError(f"required preflight executable not found: {executable}")
@@ -2789,27 +3450,35 @@ def run_preflight_only(image: str, allow_memory_shortfall_once: bool = False) ->
         data_dir = Path(temp_dir)
         pg_data = data_dir / "pg"
         pg_data.mkdir()
+        password = new_database_password()
+        startup_settings = qualification_startup_settings(max_diff_rows)
         required_disk = initial_disk_reserve_bytes(ROWS[-1])
+        if large_diff_profile:
+            required_disk = max(required_disk, LARGE_DIFF_MIN_INITIAL_FREE_BYTES)
         available_disk = shutil.disk_usage(data_dir).free
         if available_disk < required_disk:
             raise RunError(
                 f"insufficient disk headroom for qualification preflight: need {required_disk} bytes, "
                 f"have {available_disk}"
             )
-        command(["docker", "image", "inspect", image])
+        image_id = command(["docker", "image", "inspect", image, "--format", "{{.Id}}"])
+        if is_immutable_image_id(image) and image_id.stdout.strip() != image:
+            raise RunError("preflight image ID did not resolve to the same immutable local image")
         if command(["docker", "ps", "-aq", "--filter", f"name=^/{container}$"]).stdout.strip():
             raise RunError(f"preflight container name already exists: {container}")
 
         docker_args = [
             "docker", "run", "-d", "--name", container, "--shm-size=2g",
             f"--cpus={CONTAINER_CPUS}", f"--memory={CONTAINER_MEMORY_BYTES}",
-            "-p", "127.0.0.1::5432", "-e", "POSTGRES_PASSWORD=ffavail",
+            "-p", "127.0.0.1::5432", "-e", "POSTGRES_PASSWORD",
             "-v", f"{pg_data}:/var/lib/postgresql", image, "postgres",
         ]
-        for setting in QUALIFICATION_STARTUP_SETTINGS:
+        for setting in startup_settings:
             docker_args.extend(["-c", setting])
         try:
-            command(docker_args)
+            docker_env = os.environ.copy()
+            docker_env["POSTGRES_PASSWORD"] = password
+            command(docker_args, env=docker_env)
             container_started = True
             hardware = host_hardware(data_dir, image, container)
             inspect = hardware.get("container_inspect") or {}
@@ -2840,8 +3509,8 @@ def run_preflight_only(image: str, allow_memory_shortfall_once: bool = False) ->
             version, default_strategy = version_and_strategy.split("\t", 1)
             if not version.startswith("18.7") or default_strategy != "locked":
                 raise RunError(f"expected PostgreSQL 18.7 and default locked strategy, got {version}, {default_strategy}")
-            profile, pin_display, sources = verify_qualification_profile(host, port)
-            startup_profile = verify_qualification_startup_profile(host, port)
+            profile, pin_display, sources = verify_qualification_profile(host, port, max_diff_rows)
+            startup_profile = verify_qualification_startup_profile(host, port, startup_settings)
             set_full_refresh_strategy(host, port, "shadow_required")
             shadow_strategy, effective_pin, effective_rounds = psql_command(
                 host, port,
@@ -2868,12 +3537,21 @@ def run_preflight_only(image: str, allow_memory_shortfall_once: bool = False) ->
                     f"Docker VM MemAvailable {docker_mem_available} bytes after PostgreSQL startup does not exceed "
                     f"the {CONTAINER_MEMORY_BYTES}-byte container cap"
                 )
+            if large_diff_profile and (
+                not isinstance(docker_memory, int)
+                or docker_memory < LARGE_DIFF_MIN_DOCKER_MEMORY_BYTES
+            ):
+                blockers.append(
+                    f"large-diff profile requires at least {LARGE_DIFF_MIN_DOCKER_MEMORY_BYTES} bytes "
+                    f"of Docker VM memory; observed {docker_memory}"
+                )
             report = {
                 "profile_verified": True,
                 "postgres_version": version,
                 "default_strategy": default_strategy,
                 "shadow_strategy": shadow_strategy,
                 "qualification_profile": profile,
+                "large_diff_profile_opted_in": large_diff_profile,
                 "pin_buffer_setting_text": pin_display,
                 "effective_pin_buffer_bytes": PIN_BUFFER_LIMIT_BYTES,
                 "qualification_profile_sources": sources,
@@ -2897,6 +3575,11 @@ def run_preflight_only(image: str, allow_memory_shortfall_once: bool = False) ->
                     "required_bytes": required_disk,
                     "sufficient": available_disk >= required_disk,
                 },
+                "large_diff_resource_minima": {
+                    "docker_memory_total_bytes": LARGE_DIFF_MIN_DOCKER_MEMORY_BYTES,
+                    "docker_mem_available_bytes_exclusive": LARGE_DIFF_MIN_MEM_AVAILABLE_BYTES,
+                    "initial_free_bytes": LARGE_DIFF_MIN_INITIAL_FREE_BYTES,
+                } if large_diff_profile else None,
                 "no_workload_or_dataset_started": True,
                 "blockers": blockers,
             }
@@ -2933,7 +3616,12 @@ def main() -> int:
     parser.add_argument("--strategy", choices=("locked", "shadow", "both"), default="both",
                         help="run one arm for staged qualification, or both for a matched comparison")
     parser.add_argument("--seed", type=int, default=1561)
-    parser.add_argument("--image", default="pg_trickle_e2e:latest")
+    parser.add_argument("--image")
+    parser.add_argument(
+        "--large-diff-profile",
+        action="store_true",
+        help="explicitly opt into the 25M signed-image qualification profile",
+    )
     parser.add_argument("--qualification-id", help=argparse.SUPPRESS)
     parser.add_argument("--host-data-dir", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--artifact-dir", type=Path)
@@ -2951,23 +3639,45 @@ def main() -> int:
         help="allow only the coordinator-authorized insert-shadow memory shortfall during preflight",
     )
     args = parser.parse_args()
+    image_was_explicit = args.image is not None
+    args.image = args.image or "pg_trickle_e2e:latest"
+    max_diff_rows = LARGE_DIFF_IMAGE_LIMIT if args.large_diff_profile else DEFAULT_DIFF_IMAGE_LIMIT
+    startup_settings = qualification_startup_settings(max_diff_rows)
     if args.self_check:
         self_check()
         print("self-check passed: topology, exact oracle comparison, workload parsing, plans, and percentiles")
         return 0
     if args.preflight_only:
         try:
+            if args.large_diff_profile and (
+                not image_was_explicit or not is_immutable_image_id(args.image)
+            ):
+                parser.error("--large-diff-profile preflight requires an explicit immutable sha256 image ID")
             if args.override_memory_gate_once and not memory_gate_override_authorized(
                 args.rows, args.mode, args.strategy, args.qualification_id,
                 os.environ.get(COORDINATOR_ID_ENV), os.environ.get(MEMORY_OVERRIDE_ENV),
             ):
                 parser.error("memory gate override requires the matching coordinator-authorized 25M insert-shadow attempt")
-            return run_preflight_only(args.image, args.override_memory_gate_once)
+            if args.large_diff_profile and args.override_memory_gate_once:
+                parser.error("--large-diff-profile cannot use the consumed memory-gate override")
+            return run_preflight_only(
+                args.image,
+                args.override_memory_gate_once,
+                max_diff_rows,
+                args.large_diff_profile,
+            )
         except (RunError, OSError, ValueError, IndexError, subprocess.CalledProcessError) as exc:
             print(f"Preflight blocked: {exc}", file=sys.stderr)
             return 1
     if args.override_memory_gate_once:
         parser.error("--override-memory-gate-once is accepted only for the coordinator's preflight step")
+    if args.large_diff_profile:
+        if not image_was_explicit or not is_immutable_image_id(args.image):
+            parser.error("--large-diff-profile requires an explicit immutable sha256 image ID")
+        if (args.rows, args.mode, args.strategy) != (ROWS[-1], "insert", "shadow"):
+            parser.error("--large-diff-profile is limited to the single 25M insert-shadow arm")
+        if args.qualification_id != os.environ.get(COORDINATOR_ID_ENV):
+            parser.error("--large-diff-profile requires the matching coordinator-authorized attempt ID")
     if not full_scale_run_authorized(args.rows, args.qualification_id, os.environ.get(COORDINATOR_ID_ENV)):
         parser.error("25M qualification arms must be launched by qualify-25m-1612.py")
     if args.batch_min < 1000 or args.batch_max > 20000 or args.batch_min > args.batch_max:
@@ -3009,11 +3719,16 @@ def main() -> int:
     try:
         data_dir = create_host_data_dir(args.host_data_dir)
         (data_dir / "pg").mkdir()
+        password = new_database_password()
         free_before = shutil.disk_usage(data_dir).free
         initial_reserve = initial_disk_reserve_bytes(args.rows)
-        if free_before < initial_reserve:
+        required_initial_free = max(
+            initial_reserve,
+            LARGE_DIFF_MIN_INITIAL_FREE_BYTES if args.large_diff_profile else initial_reserve,
+        )
+        if free_before < required_initial_free:
             raise RunError(
-                f"insufficient disk space before PostgreSQL setup: need at least {initial_reserve} free bytes "
+                f"insufficient disk space before PostgreSQL setup: need at least {required_initial_free} free bytes "
                 f"to preserve the 2.5x reserve for the largest accepted silver size, have {free_before}"
             )
         hardware = host_hardware(data_dir, args.image, container)
@@ -3033,19 +3748,23 @@ def main() -> int:
                 "docker_memory_total_bytes": hardware.get("docker_mem_total"),
                 "container_memory_cap_bytes": CONTAINER_MEMORY_BYTES,
             }, indent=2) + "\n", encoding="utf-8")
-        command(["docker", "image", "inspect", args.image])
+        image_inspect = command(["docker", "image", "inspect", args.image, "--format", "{{.Id}}"])
+        if args.large_diff_profile and image_inspect.stdout.strip() != args.image:
+            raise RunError("large-diff image ID did not resolve to the same immutable local image")
         existing = command(["docker", "ps", "-aq", "--filter", "name=^/ffavail-1561$"], check=False).stdout.strip()
         if existing:
             raise RunError(f"qualification container {container} already exists; inspect or clean it before starting another attempt")
         docker_args = ["docker", "run", "-d", "--name", container, "--shm-size=2g",
                        f"--cpus={CONTAINER_CPUS}", f"--memory={CONTAINER_MEMORY_BYTES}",
-                       "-p", "127.0.0.1::5432", "-e", "POSTGRES_PASSWORD=ffavail",
+                       "-p", "127.0.0.1::5432", "-e", "POSTGRES_PASSWORD",
                        "-v", f"{data_dir / 'pg'}:/var/lib/postgresql", args.image, "postgres"]
         if args.qualification_id:
             docker_args[2:2] = ["--label", f"pg_trickle.qualification_id={args.qualification_id}"]
-        for setting in QUALIFICATION_STARTUP_SETTINGS:
+        for setting in startup_settings:
             docker_args.extend(["-c", setting])
-        command(docker_args)
+        docker_env = os.environ.copy()
+        docker_env["POSTGRES_PASSWORD"] = password
+        command(docker_args, env=docker_env)
         container_started = True
         hardware = host_hardware(data_dir, args.image, container)
         container_host_config = (hardware.get("container_inspect") or {}).get("HostConfig", {})
@@ -3072,8 +3791,10 @@ def main() -> int:
             raise RunError(f"qualification requires PostgreSQL 18.7, got {pg_version}")
         if strategy_default != "locked":
             raise RunError(f"expected full_refresh_strategy=locked, got {strategy_default}")
-        qualification_profile, pin_buffer_setting_text, profile_sources = verify_qualification_profile(host, port)
-        postgres_startup_profile = verify_qualification_startup_profile(host, port)
+        qualification_profile, pin_buffer_setting_text, profile_sources = verify_qualification_profile(
+            host, port, max_diff_rows
+        )
+        postgres_startup_profile = verify_qualification_startup_profile(host, port, startup_settings)
         modes = ["insert", "mixed"] if args.mode == "both" else [args.mode]
         strategies = ["locked", "shadow"] if args.strategy == "both" else [args.strategy]
         global_run = 0
@@ -3099,15 +3820,19 @@ def main() -> int:
                     set_full_refresh_strategy(host, port, requested_strategy)
                     result["requested_refresh_strategy"] = requested_strategy
                     setup_free_bytes = shutil.disk_usage(data_dir).free
+                    setup_minimum_free = max(
+                        initial_reserve,
+                        LARGE_DIFF_MIN_INITIAL_FREE_BYTES if args.large_diff_profile else initial_reserve,
+                    )
                     result["setup_headroom_preflight"] = {
                         "available_bytes_before_setup": setup_free_bytes,
-                        "minimum_free_bytes": initial_reserve,
-                        "sufficient": setup_free_bytes >= initial_reserve,
+                        "minimum_free_bytes": setup_minimum_free,
+                        "sufficient": setup_free_bytes >= setup_minimum_free,
                     }
                     monitor_path = case_dir / "headroom-monitor.json"
                     write_headroom_monitor(monitor_path, initial_reserve)
                     if not result["setup_headroom_preflight"]["sufficient"]:
-                        raise RunError("disk free space fell below the setup reserve before initial dataset construction")
+                        raise RunError("disk free space fell below the preflight budget before initial dataset construction")
                     setup_started_at = utc_now()
                     topology = setup_run(host, port, global_run, args.rows, case_dir, load_timestamp)
                     setup_finished_at = utc_now()
@@ -3270,7 +3995,10 @@ def main() -> int:
                     result["latencies_ms"], result["application_disruption"] = pgbench_latencies(
                         case_dir, refresh, log_slice)
                     result["lock_metrics"] = lock_wait_stats(case_dir / "lock-samples.tsv")
-                    result["lock_wait_log_metrics"] = lock_wait_log_stats(log_slice)
+                    result["lock_wait_log_metrics"] = lock_wait_log_stats(
+                        log_slice, case_dir / "build-status.jsonl",
+                        result["lock_metrics"].get("shadow_worker_pid_samples", []),
+                    )
                     result["resource_metrics"] = resource_stats(case_dir / "resource-samples.tsv")
                     result["unrelated_stream_metrics"] = unrelated_stream_metrics(
                         case_dir / "refresh-history.json", global_run, refresh)
@@ -3307,7 +4035,25 @@ def main() -> int:
                         silver_pgt_id=topology["silver_pgt_id"], gold_schema=f"gold_{global_run}",
                         gold_pgt_id=topology["gold_pgt_id"], shadow_build=strategy == "shadow",
                     )
-                    result["outcome"] = "PASS" if refresh.get("state") == "COMPLETED" and result.get("oracle_immediate", {}).get("passed") and result.get("oracle_after_five_cycles", {}).get("passed") and result.get("differential_cycles", {}).get("passed") and result.get("workload_coverage", {}).get("passed") and result.get("resource_evidence_complete") and result.get("availability_acceptance", {}).get("passed") and (strategy != "shadow" or result.get("catchup_telemetry", {}).get("worker_configuration_verified") and result.get("catchup_telemetry", {}).get("pending_probe_telemetry_complete")) else "FAIL"
+                    non_availability_passed = (
+                        refresh.get("state") == "COMPLETED"
+                        and result.get("oracle_immediate", {}).get("passed")
+                        and result.get("oracle_after_five_cycles", {}).get("passed")
+                        and result.get("differential_cycles", {}).get("passed")
+                        and result.get("workload_coverage", {}).get("passed")
+                        and result.get("resource_evidence_complete")
+                        and (strategy != "shadow" or (
+                            result.get("catchup_telemetry", {}).get("worker_configuration_verified")
+                            and result.get("catchup_telemetry", {}).get("pending_probe_telemetry_complete")
+                        ))
+                    )
+                    if non_availability_passed and result.get("availability_acceptance", {}).get("passed"):
+                        result["outcome"] = "PASS"
+                    elif (non_availability_passed
+                          and result.get("availability_acceptance", {}).get("status") == "INCONCLUSIVE"):
+                        result["outcome"] = "INCOMPLETE"
+                    else:
+                        result["outcome"] = "FAIL"
                 except KeyboardInterrupt:
                     interrupted = True
                     result["outcome"] = "ABORTED"
