@@ -2195,10 +2195,22 @@ def compress_raw_artifacts(out: Path) -> None:
         if path.suffix not in {".log", ".tsv", ".jsonl"} and not pgbench_sample:
             continue
         compressed = path.with_name(path.name + ".gz")
-        with path.open("rb") as source, compressed.open("wb") as raw_target:
+        partial = compressed.with_name(compressed.name + ".partial")
+        with path.open("rb") as source, partial.open("wb") as raw_target:
             with gzip.GzipFile(filename="", mode="wb", fileobj=raw_target, mtime=0) as target:
                 shutil.copyfileobj(source, target)
+        os.replace(partial, compressed)
         path.unlink()
+
+
+def write_runner_phase(case_dir: Path, phase: str) -> None:
+    marker = case_dir / "runner-state.json"
+    temporary = marker.with_suffix(".tmp")
+    try:
+        temporary.write_text(json.dumps({"phase": phase, "updated_at": utc_now()}) + "\n", encoding="utf-8")
+        temporary.replace(marker)
+    except OSError as exc:
+        print(f"WARNING: runner lifecycle marker could not be updated: {exc}", file=sys.stderr)
 
 
 def host_hardware(data_dir: Path, image: str, container: str) -> dict[str, Any]:
@@ -3077,6 +3089,7 @@ def main() -> int:
                 result: dict[str, Any] = {"run_id": global_run, "mode": mode, "strategy": strategy,
                                           "rows": args.rows, "seed": mode_seed, "started_at": case_started,
                                           "outcome": "INCOMPLETE"}
+                write_runner_phase(case_dir, "workload")
                 build_id_file = case_dir / "build-id.txt"
                 jobs: Workloads | None = None
                 disk_sampler = HostDiskSampler(data_dir, case_dir / "host-disk-samples.jsonl")
@@ -3412,6 +3425,8 @@ def main() -> int:
                           "runs": [{"mode": r.get("mode"), "strategy": r.get("strategy"), "outcome": r.get("outcome")} for r in run_outputs]}, indent=2))
         return 0 if all_pass else 1
     finally:
+        if "case_dir" in locals() and isinstance(case_dir, Path) and case_dir.exists():
+            write_runner_phase(case_dir, "finalizing")
         if active_disk_sampler:
             active_disk_sampler.close()
         if tailer:
@@ -3429,6 +3444,8 @@ def main() -> int:
             compress_raw_artifacts(out)
         except OSError as exc:
             print(f"WARNING: raw artifacts could not be compressed; uncompressed evidence is retained: {exc}", file=sys.stderr)
+        if "case_dir" in locals() and isinstance(case_dir, Path) and case_dir.exists():
+            write_runner_phase(case_dir, "finished")
 
 
 if __name__ == "__main__":

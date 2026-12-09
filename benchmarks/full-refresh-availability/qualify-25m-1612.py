@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import gzip
 import hashlib
 import json
 import os
 import re
 import signal
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -38,14 +40,38 @@ ATTEMPTS = (
 # The prior insert locked result used 10 rounds; the prior mixed control used a different seed and aborted.
 
 
-def disk_watchdog_error(monitor_path: Path, samples_path: Path) -> str | None:
+def disk_watchdog_error(
+    monitor_path: Path,
+    samples_path: Path,
+    lifecycle_path: Path | None = None,
+    watch_path: Path | None = None,
+) -> str | None:
     if not monitor_path.exists():
         return None
     try:
         minimum_free = int(json.loads(monitor_path.read_text(encoding="utf-8"))["minimum_free_bytes"])
-        lines = samples_path.read_text(encoding="utf-8").splitlines()
+        phase = "workload"
+        if lifecycle_path and lifecycle_path.exists():
+            phase = json.loads(lifecycle_path.read_text(encoding="utf-8"))["phase"]
+        if phase in {"finalizing", "finished"}:
+            if watch_path:
+                disk_path = watch_path if watch_path.exists() else watch_path.parent
+                free_bytes = shutil.disk_usage(disk_path).free
+                if free_bytes < minimum_free:
+                    return f"host free space {free_bytes} fell below the 2.5x reserve {minimum_free} during {phase}"
+            return None
+        if samples_path.exists():
+            lines = samples_path.read_text(encoding="utf-8").splitlines()
+        elif samples_path.with_name(samples_path.name + ".gz").exists():
+            compressed = samples_path.with_name(samples_path.name + ".gz")
+            with gzip.open(compressed, "rt", encoding="utf-8") as source:
+                lines = source.read().splitlines()
+        else:
+            return "disk watchdog has no host free-space samples while the workload is active"
         sample = json.loads(lines[-1])
         sampled_at = dt.datetime.fromisoformat(sample["sampled_at"])
+        if sampled_at.tzinfo is None:
+            sampled_at = sampled_at.replace(tzinfo=dt.timezone.utc)
         age_seconds = (dt.datetime.now(dt.timezone.utc) - sampled_at).total_seconds()
         free_bytes = int(sample["free_bytes"])
     except (OSError, TypeError, ValueError, KeyError, IndexError, json.JSONDecodeError) as exc:
@@ -145,8 +171,13 @@ def attempt_passed(summary: dict[str, object], mode: str, strategy: str, seed: i
     )
 
 
+def attempt_outcome(database_outcome: object, exit_code: int, passed: bool) -> object:
+    return "INCOMPLETE" if database_outcome == "PASS" and (exit_code or not passed) else database_outcome
+
+
 def run_step(command: list[str], deadline: float,
-             disk_watchdog: tuple[Path, Path] | None = None,
+             disk_watchdog: tuple[Path, Path, Path, Path] | None = None,
+             watchdog_errors: list[str] | None = None,
              env: dict[str, str] | None = None) -> int:
     remaining = deadline - time.monotonic()
     if remaining <= CLEANUP_RESERVE_SECONDS:
@@ -179,6 +210,8 @@ def run_step(command: list[str], deadline: float,
             if disk_watchdog:
                 reason = disk_watchdog_error(*disk_watchdog)
                 if reason:
+                    if watchdog_errors is not None:
+                        watchdog_errors.append(reason)
                     print(f"Disk watchdog: {reason}; interrupting the active attempt", flush=True)
                     stop_step()
                     return 1
@@ -395,6 +428,7 @@ def self_check() -> None:
     with tempfile.TemporaryDirectory() as temporary:
         monitor = Path(temporary) / "headroom-monitor.json"
         samples = Path(temporary) / "host-disk-samples.jsonl"
+        lifecycle = Path(temporary) / "runner-state.json"
         monitor.write_text(json.dumps({"minimum_free_bytes": 100}), encoding="utf-8")
         sample = {"sampled_at": dt.datetime.now(dt.timezone.utc).isoformat(), "free_bytes": 100}
         samples.write_text(json.dumps(sample) + "\n", encoding="utf-8")
@@ -406,6 +440,24 @@ def self_check() -> None:
         sample["free_bytes"] = 100
         samples.write_text(json.dumps(sample) + "\n", encoding="utf-8")
         assert "stale" in (disk_watchdog_error(monitor, samples) or "")
+        samples.unlink()
+        compressed = samples.with_name(samples.name + ".gz")
+        with gzip.open(compressed, "wt", encoding="utf-8") as target:
+            target.write(json.dumps({"sampled_at": dt.datetime.now(dt.timezone.utc).isoformat(), "free_bytes": 100}) + "\n")
+        assert disk_watchdog_error(monitor, samples) is None
+        compressed.unlink()
+        assert "no host free-space samples" in (disk_watchdog_error(monitor, samples) or "")
+        lifecycle.write_text(json.dumps({"phase": "finalizing"}), encoding="utf-8")
+        original_disk_usage = shutil.disk_usage
+        try:
+            shutil.disk_usage = lambda _: type("DiskUsage", (), {"free": 100})()
+            assert disk_watchdog_error(monitor, samples, lifecycle, Path(temporary)) is None
+            shutil.disk_usage = lambda _: type("DiskUsage", (), {"free": 99})()
+            assert "during finalizing" in (disk_watchdog_error(monitor, samples, lifecycle, Path(temporary)) or "")
+        finally:
+            shutil.disk_usage = original_disk_usage
+    assert attempt_outcome("FAIL", 1, False) == "FAIL"
+    assert attempt_outcome("PASS", 1, False) == "INCOMPLETE"
     assert MAX_ATTEMPTS == 4 and AGGREGATE_SECONDS == 12 * 60 * 60
     assert [(mode, strategy, seed) for _, mode, strategy, seed in ATTEMPTS] == [
         ("insert", "shadow", 1561), ("mixed", "shadow", 1662),
@@ -704,9 +756,14 @@ def main() -> int:
             attempt_env[COORDINATOR_ID_ENV] = qualification_id
             if args.override_memory_gate_once:
                 attempt_env[MEMORY_OVERRIDE_ENV] = qualification_id
+            watchdog_errors: list[str] = []
             code = run_step(
                 command, deadline,
-                disk_watchdog=(case_dir / "headroom-monitor.json", case_dir / "host-disk-samples.jsonl"),
+                disk_watchdog=(
+                    case_dir / "headroom-monitor.json", case_dir / "host-disk-samples.jsonl",
+                    case_dir / "runner-state.json", data_dir,
+                ),
+                watchdog_errors=watchdog_errors,
                 env=attempt_env,
             )
             cleanup_errors = cleanup_attempt(qualification_id, data_dir)
@@ -719,15 +776,14 @@ def main() -> int:
                 passed = False
             runs = result.get("runs") if result else None
             run_result = runs[0] if isinstance(runs, list) and runs and isinstance(runs[0], dict) else {}
-            outcome = run_result.get("outcome", "INCOMPLETE")
-            if outcome == "PASS" and (code or not passed):
-                outcome = "INCOMPLETE"
+            outcome = attempt_outcome(run_result.get("outcome", "INCOMPLETE"), code, passed)
             record.update({
                 "state": "FINISHED", "outcome": outcome,
                 "refresh_state": (run_result.get("refresh") or {}).get("state")
                     if isinstance(run_result.get("refresh"), dict) else None,
                 "exit_code": code, "passed": bool(code == 0 and passed),
                 "cleanup_errors": cleanup_errors,
+                "watchdog_errors": watchdog_errors,
                 "summary_file": str((artifact / "summary.json").relative_to(ROOT))
                     if result is not None else None,
                 "comparison_signature": comparison_signature(result) if result is not None else None,
