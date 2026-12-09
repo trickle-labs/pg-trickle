@@ -141,6 +141,15 @@ class TestUpgradeCompleteness(unittest.TestCase):
                 res = self._run_checker(ROOT_DIR, from_ver, "0.109.0")
                 self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
 
+    def test_repair_v01090_script_is_in_place_and_non_destructive(self) -> None:
+        repair_sql = (ROOT_DIR / "scripts" / "repair_v01090_upgrade.sql").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("CREATE OR REPLACE FUNCTION pgtrickle._centroid_init(", repair_sql)
+        self.assertNotIn("DROP FUNCTION", repair_sql.upper())
+        self.assertNotIn("DROP AGGREGATE", repair_sql.upper())
+        self.assertNotIn("ALTER EXTENSION PG_TRICKLE DROP", repair_sql.upper())
+
 
 if __name__ == "__main__":
     unittest.main()
