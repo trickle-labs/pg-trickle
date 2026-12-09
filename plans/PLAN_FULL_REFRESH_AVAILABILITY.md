@@ -1413,6 +1413,37 @@ Availability denominator by strategy:
 
 This coordinator record does not close #1612 or #1561 by itself.
 
+### #1612 retry diagnosis and remediation (2026-12-09)
+
+The 25M attempt completed shadow catch-up and failed before cutover in Phase 3.5. Treat this as an observed implementation failure, not a correctness pass: the exact post-cutover oracle and five downstream cycles did not run.
+
+#### Findings from the retained attempt
+
+- Catch-up converged within the existing profile: 20 rounds captured, 14 progress rounds, 6 held-back rounds, 18,027,002 applied delta rows versus an 18,026,960 estimate, and 8,000 final pending rows below the 10,000 cutover threshold. The 16 GiB retention pin remained within budget. This does not support changing catch-up limits.
+- Phase 3.5 compared 25,000,000 old live rows with 43,090,000 shadow rows. The executed `row_number()` plan produced 1 delete plus 18,090,001 inserts: 18,090,002 logical row images, above the unchanged 5,000,000 default. The staged image count is therefore a real safety-limit failure, not cardinality amplification introduced by the query. Since the build failed before cutover, no independent old-to-shadow oracle result exists for this attempt.
+- The captured plan sorted both wide relations before matching duplicate `__pgt_row_id` occurrences. The old and shadow external sorts used 8,266,528 KB and 14,234,528 KB of disk respectively; the sort plan width was 313 and the CTE scans exposed width 1,808. The root plan reported 7,481,831 temporary blocks read and 7,482,215 written (8 KiB blocks), with a 46,716,230,864-byte peak temporary directory and 3,321,970 ms execution time. The runner's sampled temp-I/O totals were zero, so those aggregate metrics do not replace the actual `auto_explain` plan evidence.
+- The attempt also recorded about 45.0 GB WAL and a 122.4 GB peak host data-volume increase. Raising the row-image cap would let this workload proceed into a large staging and publication transaction; no such default change is authorized here.
+- Source writer waits are a separate availability observation. The retained logs show writer backends contending with each other on `ExclusiveLock` for an extension of `erp_sales_a` before Phase 3.5 began. They do not show a Phase 3.5 or cutover table lock causing those waits. The acceptance gate continues to fail on any observed source-writer wait; do not exempt extension locks. A future authorized qualification should correlate lock snapshots by PID, application, relation and statement with host disk and storage telemetry around the wait. Missing a short wait in the 68.6 ms median sampler is not proof that it did not happen.
+- The coordinator's later missing-sample signal occurred during artifact compression: the runner removed the raw JSONL after producing gzip, while the coordinator still expected the raw path. That cleanup watchdog was distinct from the database's `SHADOW_DIFF_TOO_LARGE` result.
+
+#### Phase 3.5 implementation
+
+The staged diff now uses a narrow `__pgt_row_id`/`ctid` full join only when runtime catalog checks prove both relations are ordinary, non-inherited heaps with non-null bytea row IDs and row IDs are unique. Uniqueness is proven by a valid immediate unique bytea B-tree index or by a valid row-probe B-tree plus a duplicate-free probe scan. The row probe is a deterministic function of the full row ID; exact row IDs still drive the join. Duplicate IDs, missing proof, partitioned relations, and other unsupported shapes retain occurrence-number matching. No index plan is forced.
+
+The fast path fetches full rows only after matching narrow tuple identifiers and emits the same delete/insert images for changed rows. Both paths stop staging at `shadow_max_diff_rows + 1`; an over-limit transaction reports that lower bound and rolls back before metadata publication or cutover. The configured 5,000,000 default and the source-writer availability gate remain unchanged. Deterministic E2E cases cover nullable 61-column rows, duplicate and empty inputs, exact multiset/row-ID oracles, downstream publication, five differential cycles, and old-live preservation when the cap is exceeded.
+
+The alternatives do not change the decision: `EXCEPT ALL` still needs to compare wide rows and can sort or hash the same large relation; a larger cap changes the accepted resource bound; deriving the diff from catch-up CDC is not proven equivalent when old live storage differs from the source snapshot. Segmented staging could reduce per-transaction work later, but it must preserve atomic visibility, crash cleanup, retention pins, and a total logical-image cap. It would not remove the 18,090,002 required row images in this attempt.
+
+#### Coordinator finalization
+
+Each runner case now records `workload`, `finalizing`, and `finished` lifecycle states. While workload is active, missing, stale, or low free-space samples still interrupt the attempt. During finalization, the coordinator checks current free space on the data volume even if its sample file is being compressed or the sample is stale; aggregate and process deadlines remain active until runner exit. It can read the completed gzip sample when the raw JSONL has been removed. Compression writes a `.gz.partial`, atomically renames it, then removes the raw file, so interruption leaves the raw evidence available. Watchdog and cleanup errors are recorded separately and do not replace a database `FAIL` or `ERROR` outcome.
+
+#### Qualification boundary and evidence
+
+No further 25M qualification or large dataset load was started. The measured logical diff exceeds the current cap, so a new 25M attempt must wait for a separately authorized decision on the safety limit or a correctness-preserving approach that lowers the logical image count. Keep the existing qualification profile, 7,200-second timeout, 16 GiB pin, 20 catch-up rounds, disk reserve, locked default, and availability thresholds intact unless their owner explicitly changes them.
+
+The original 56-entry evidence manifest and its matching byte-for-byte plan snapshot (`benchmarks/full-refresh-availability/results/qualification-plan-snapshot-1612-retry-20261209-a.md`) remain unchanged locally for full-bundle verification. The complete 236 MiB attempt bundle, including raw pgbench logs and the interrupted partial gzip, also remains local. A selected portable subset is committed with the [portable evidence manifest](../benchmarks/full-refresh-availability/results/qualification-portable-evidence-1612-retry-20261209-a.sha256); it includes a cleaned copy of the diagnosis ([qualification-diagnosis-1612-retry-20261209-a.md](../benchmarks/full-refresh-availability/results/qualification-diagnosis-1612-retry-20261209-a.md)), command and metrics-only hardware records, summaries, PostgreSQL settings, round metrics, lock samples, build-state samples, and server log. The original Docker capture and duplicate runner snapshot stay local; the captured runner SHA256 matches `benchmarks/full-refresh-availability/run.py` at base commit `6655a9bf2f4510ce53b4518eab6ee30fcaa654aa`. The portable manifest verifies only those committed files; it does not claim to cover the local-only bundle. The added remediation evidence is not an independent review or a 25M installed-extension qualification.
+
 ### #1612 verifier correction and preflight-only result (2026-12-09)
 
 - Root cause: the first attempt compared the intended 16 GiB integer with PostgreSQL's rounded `GUC_REAL` display text. `GucSetting<f64>` stored the exact `2^34` value and the catch-up getter converted it to the same exact `u64`; only the text display rounded to `1.71799e+10` (`17179900000` when parsed as an integer).
@@ -1421,3 +1452,58 @@ This coordinator record does not close #1612 or #1561 by itself.
 - The small preflight observed `17179869184` bytes before and after selecting `shadow_required`, with 20 catch-up rounds. It verified all startup profile settings and units, source provenance, CPU/memory/shared-memory container caps, and the existing seven-case frontier oracle. The focused catch-up E2E passed, including the worker log check for exact pin bytes and `max_rounds=20`; the lifecycle GUC E2E passed with defaults `locked` and 10 rounds.
 - Preflight exit 2 is an environment blocker, not a profile failure: Docker reports 8,319,438,848 total bytes (7.748 GiB), 270,495,744 bytes below the 8 GiB container cap. After empty PostgreSQL startup, Docker VM `MemAvailable` is 7,536,902,144 bytes (7.019 GiB), 1,004 MiB below that cap. The current disk report has 242,109,444,096 free bytes against the unchanged 31,625,000,000-byte requirement.
 - No 25M dataset or qualification workload was started. Attempt 1 remains `INCOMPLETE` with its original checksum-verified evidence and consumed authorization. Do not begin another full-scale attempt until separately authorized and Docker memory plus overhead are sufficient; recheck active host workloads immediately beforehand.
+- The retry preflight-only result is [qualification-preflight-1612-retry-20261209-a.json](../benchmarks/full-refresh-availability/results/qualification-preflight-1612-retry-20261209-a.json).
+
+### Harness run 20261209T141203Z-79896 (2026-12-09T14:12:03.925083+00:00)
+
+- Dataset: `25000000` rows; workloads: `insert`; seed: `1561`.
+- Commit: `6655a9bf2f4510ce53b4518eab6ee30fcaa654aa`; source diff SHA256: `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`; runner SHA256: `404c373188a180d9e9274a5b7cce17ec76ebba7737b5963f275e70cb21f2b1d4`; image ID: `sha256:ba010b428744287beaeeb4519ac00466cd8144e66748b4e1c65fa61d1b43a67d`; PostgreSQL: `18.7 (Debian 18.7-1.pgdg12+2)`; silver size: `11714961408` bytes.
+- Hardware: `macOS-27.2.1-arm64-arm-64bit-Mach-O` `arm64`; 10 logical CPUs; 34359738368 host RAM bytes; Docker 29.10.1 (10 CPUs, 8319438848 RAM bytes). [Portable metrics-only hardware summary](../benchmarks/full-refresh-availability/results/qualification-hardware-1612-retry-20261209-a.json); the original Docker capture remains local.
+- Runtime PostgreSQL settings: [`shadow/insert`](../benchmarks/full-refresh-availability/results/1612-retry-20261209-a-attempt-1-insert-shadow/run-1-insert-shadow/pg-settings.json).
+- Per-attempt workload configuration and raw measurements: [`shadow/insert`](../benchmarks/full-refresh-availability/results/1612-retry-20261209-a-attempt-1-insert-shadow/run-1-insert-shadow/summary.json).
+- Qualification result: **INCOMPLETE**.
+- Availability denominator: `{'locked': {'attempts': 0, 'completed': 0, 'passed_correctness_and_cycles': 0, 'completion_rate_pct': None, 'pass_rate_pct': None, 'outcomes_in_denominator': []}, 'shadow': {'attempts': 1, 'completed': 0, 'passed_correctness_and_cycles': 0, 'completion_rate_pct': 0.0, 'pass_rate_pct': 0.0, 'outcomes_in_denominator': ['FAIL']}}`; all attempted strategy runs are counted, including failures.
+- Reproduction: `python3 benchmarks/full-refresh-availability/run.py --image pg_trickle_e2e:1612-pin-preflight-20261209-amd64 --rows 25000000 --mode insert --strategy shadow --seed 1561 --batch-min 1000 --batch-max 1000 --build-timeout-seconds 7200 --artifact-dir /Users/grove/projects/pg-trickle1/benchmarks/full-refresh-availability/results/1612-retry-20261209-a-attempt-1-insert-shadow --qualification-id 1612-retry-20261209-a-attempt-1 --host-data-dir /var/folders/vq/593qxcm57l90w1dlpywl_7nw0000gn/T/pgtrickle-ffavail-data-1612-retry-20261209-a-attempt-1`.
+- Raw artifacts: [`benchmarks/full-refresh-availability/results/1612-retry-20261209-a-attempt-1-insert-shadow`](../benchmarks/full-refresh-availability/results/1612-retry-20261209-a-attempt-1-insert-shadow).
+
+| Mode | Strategy | Outcome | Refresh ms | Silver reader p99 ms | Writer p99 ms | Exact oracle | Differential cycles | #1552 temp copies | #1552 gold staged |
+|---|---|---:|---:|---:|---:|---|---:|---:|---|
+| insert | shadow | FAIL | 7001344 | 3784.960140000002 | 954.0480000000014 | failed/missing | silver 0/gold 0 | n/a | n/a |
+- `insert/shadow` latency ms: writer p50/p95/p99/max=59.400999999999996/222.14139999999972/954.0480000000014/5701.364; silver reader p50/p95/p99/max=1385.412/2284.8035/3784.960140000002/16215.474; gold reader p50/p95/p99/max=2.231/4.301/7.577/684.274; unrelated writer p50/p95/p99/max=6.608/18.475949999999994/54.83630000000021/629.601. Lock queue p95 ms: writer None, silver reader None, gold reader None; lock hold p95 ms: source 68.573, target None; commit ms: None; freshness p95 ms: silver 4219102.3809, gold 6887585.1553; WAL bytes 45001149469.0; peak DB+WAL bytes 66492102335; retention pin growth bytes 6177841152.0; temp bytes/files 0.0/0.0; host disk minimum free bytes 125627498496; unrelated completed refreshes 1770; EXPLAIN/ANALYZE/BUFFERS records 10870 refresh, 0 differential; shadow stage queue/hold ms: snapshot 74/21, cutover None/None; bulk/index/catch-up/diff stage ms: 756047/543638/2348928/None; actual EXPLAIN/ANALYZE/BUFFERS bulk/catch-up/diff-stage/differential plans: 1/1761/2/0; catch-up row-id index plans 12; later silver/gold differential plans 0/0.
+- Availability gates: assessed `True`, passed `False`, checks `{'lock_monitor_sampled': True, 'source_writer_and_readers_ran': True, 'unrelated_stream_completed_during_full': True, 'freshness_was_sampled': True, 'workload_has_no_sql_errors': True, 'source_writer_has_no_observed_wait': False, 'silver_reader_wait_below_50ms': True}`; source writer lock-log events `8`, silver reader lock-log events `0`; unrelated refreshes during measured FULL `1779`, max refresh duration `758.451 ms`, max completion gap `24585.836 ms`.
+- Shadow catch-up telemetry: worker max rounds `20`; rounds captured `20`; staged CDC estimate `18026960`; applied delta rows `18027002`; termination `{'state': 'FAILED', 'reason_code': 'SHADOW_DIFF_TOO_LARGE', 'reason': 'Phase 3.5 diff has 18090002 rows, above pg_trickle.shadow_max_diff_rows (5000000)', 'progress_rounds': 14, 'rounds_remaining_of_20': 6, 'elapsed_ms': 7001344, 'approx_duration_budget_remaining_ms': 198656, 'peak_reported_pin_bytes': 7454187520, 'pin_budget_remaining_bytes': 9725681664}`; round details: [`round-metrics.json`](../benchmarks/full-refresh-availability/results/1612-retry-20261209-a-attempt-1-insert-shadow/run-1-insert-shadow/round-metrics.json).
+- Shadow catch-up witness: `COMMITTED`; after baseline frontier `True`; result ``.
+- Shadow attempt `1`: `FAILED`; build `1`; error `SHADOW_DIFF_TOO_LARGE`; details: `Phase 3.5 diff has 18090002 rows, above pg_trickle.shadow_max_diff_rows (5000000)`.
+
+This run is recorded as observed. Failed, deferred, aborted, and incomplete attempts are included.
+### Coordinated #1612 qualification sequence (2026-12-09T16:26:22.573225+00:00)
+
+- Result: **INCOMPLETE**; all four planned arms passed: `False`; matching candidate, image, hardware, and PostgreSQL configuration: `True`.
+- Aggregate runner status: `STOPPED`; stop reason: `insert shadow exited 1 or failed an acceptance gate`.
+- Coordinator SHA256: `e6c15a44ab64132e59a593734364106bd192268d44838aeab37286fe1dc48900`; source: [`benchmarks/full-refresh-availability/results/qualification-coordinator-1612-retry-20261209-a.py`](../benchmarks/full-refresh-availability/results/qualification-coordinator-1612-retry-20261209-a.py).
+- Machine-readable sequence record: [`benchmarks/full-refresh-availability/results/qualification-summary-1612-20261209T162622.573153Z.json`](../benchmarks/full-refresh-availability/results/qualification-summary-1612-20261209T162622.573153Z.json).
+- Availability counts include every launched attempt, including failures, aborts, and incomplete runs; deferred arms are listed separately and are not measured attempts.
+
+| Arm | State | Outcome | Refresh state | Passed gates | Raw summary |
+|---|---|---|---|---:|---|
+| insert shadow | FINISHED | FAIL | FAILED | False | [`summary.json`](../benchmarks/full-refresh-availability/results/1612-retry-20261209-a-attempt-1-insert-shadow/summary.json) |
+| mixed shadow | DEFERRED | DEFERRED | n/a | False | n/a |
+| mixed locked control | DEFERRED | DEFERRED | n/a | False | n/a |
+| insert locked control | DEFERRED | DEFERRED | n/a | False | n/a |
+
+Availability denominator by strategy:
+- `locked`: 0 attempts, 0 completed, 0 passed; outcomes `[]`.
+- `shadow`: 1 attempts, 0 completed, 0 passed; outcomes `['FAIL']`.
+
+This coordinator record does not close #1612 or #1561 by itself.
+
+### Remediation candidate checks (2026-12-09)
+
+The code and harness checks below ran against working-tree candidate based on `6655a9bf2f4510ce53b4518eab6ee30fcaa654aa`. The binary source and E2E-test diff SHA256 was `75285bbcad8b82557a36b504bb9545599ce5aff69261968f560cc0d647f01f35`; the availability-runner, coordinator, and watchdog-test diff SHA256 was `bd1849cf2cfbaa86015e53b85c094c55b0ec5fd6759e169f8aba657bbe173193`. These hashes bind the working-tree diffs to the stated base; the E2E image below was built directly from that candidate workspace.
+
+- `DYLD_LIBRARY_PATH=/private/tmp/codex-llhttp-compat just --shell /opt/homebrew/bin/bash fmt` and the matching `lint` command passed; lint emitted zero warnings. The temporary library path works around the host Cargo/libgit2 and Homebrew llhttp version mismatch.
+- `DYLD_LIBRARY_PATH=/private/tmp/codex-llhttp-compat /opt/homebrew/bin/bash scripts/run_unit_tests.sh pg18` passed: 2,760 passed, 0 failed.
+- `python3 -m unittest discover -s scripts -p 'test_*.py'` passed: 239 tests, 1 skipped. The focused `scripts.test_shadow_qualification_watchdog` suite passed all 4 tests.
+- `python3 benchmarks/full-refresh-availability/run.py --self-check`, `python3 benchmarks/full-refresh-availability/qualify-25m-1612.py --self-check`, `python3 scripts/ci_pr_suite.py --list`, and `git diff --check` passed.
+- The final E2E image was `sha256:aa29cba5af3c4b7959e9437b949210942f8723572f5a901c73d0ac74f1e56f66` (`linux/amd64`, built 2026-12-09 18:37:25 UTC) from the candidate source and test diff above. `DYLD_LIBRARY_PATH=/private/tmp/codex-llhttp-compat /opt/homebrew/bin/bash scripts/run_e2e_tests.sh --test e2e_shadow_full_tests --retries 0 --no-fail-fast` passed all 17 tests, with 0 skipped. An earlier run exposed an assertion that expected private relation inventory to be cleared; the test was corrected to verify the relations were dropped and the active marker cleared, then the suite passed against the rebuilt image.
+- The E2E result covers small deterministic fixtures and five differential cycles; it does not provide the missing 25M exact oracle, five post-cutover cycles, or a passing source-writer availability result. The candidate checks are revision-bound implementation evidence, not scale qualification.

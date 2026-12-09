@@ -1,0 +1,83 @@
+[
+  {
+    "build_id": 1,
+    "pgt_id": 1,
+    "pgt_schema": "silver_1",
+    "pgt_name": "umsatzstatistik",
+    "generation": 1,
+    "state": "FAILED",
+    "trigger_kind": "MANUAL_FULL",
+    "owner_lock_key": 5999357653610921985,
+    "worker_pid": 247,
+    "helper_pid": 250,
+    "live_relid": "18079",
+    "shadow_relid": "18306",
+    "shadow_table_name": "__pgt_shadow_1_1",
+    "diff_relid": null,
+    "diff_table_name": null,
+    "retired_relid": null,
+    "retired_table_name": null,
+    "start_contract_gen": 7,
+    "storage_fingerprint": "\\x7ff60bbd979bb648f6da3dd04e6c67484e10ae5f8bbbcb83206dd676be9e768d",
+    "shadow_fingerprint": "\\x72e93849db280fdd491ab6f84091958eaeb40cc8b1da9c54c30aea6cad7eeee1",
+    "frozen_sources": [
+      {
+        "relkind": "r",
+        "buffer_oid": 18091,
+        "source_oid": 17913
+      },
+      {
+        "relkind": "r",
+        "buffer_oid": 18113,
+        "source_oid": 17981
+      }
+    ],
+    "frozen_downstreams": [],
+    "diff_from_frontier": null,
+    "diff_to_frontier": null,
+    "baseline_frontier": {
+      "sources": {
+        "17913": {
+          "lsn": "A/42514E88",
+          "snapshot_ts": "1796826550Z"
+        },
+        "17981": {
+          "lsn": "A/42514E88",
+          "snapshot_ts": "1796826550Z"
+        }
+      },
+      "data_timestamp": "1796826550Z"
+    },
+    "shadow_frontier": {
+      "sources": {
+        "17913": {
+          "lsn": "1B/B616B5B7",
+          "snapshot_ts": "1796830197Z"
+        },
+        "17981": {
+          "lsn": "1B/B616B5B7",
+          "snapshot_ts": "1796830197Z"
+        }
+      },
+      "data_timestamp": "1796830197Z"
+    },
+    "pin_frontier": null,
+    "catchup_rounds": 14,
+    "no_progress_rounds": 0,
+    "last_catchup_rows": 13000,
+    "snapshot_queue_ms": 74,
+    "snapshot_hold_ms": 21,
+    "bulk_build_ms": 756047,
+    "index_build_ms": 543638,
+    "catchup_total_ms": 2348928,
+    "diff_stage_ms": null,
+    "cutover_queue_ms": null,
+    "cutover_hold_ms": null,
+    "cutover_commit_ms": null,
+    "error_code": "SHADOW_DIFF_TOO_LARGE",
+    "error_detail": "Phase 3.5 diff has 18090002 rows, above pg_trickle.shadow_max_diff_rows (5000000)",
+    "started_at": "2026-12-09T14:29:09.776009+00:00",
+    "updated_at": "2026-12-09T16:25:49.716217+00:00",
+    "completed_at": "2026-12-09T16:25:49.716217+00:00"
+  }
+]
