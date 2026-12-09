@@ -1391,3 +1391,33 @@ This run is recorded as observed. Failed, deferred, aborted, and incomplete atte
 - `mixed/locked` latency ms: writer p50/p95/p99/max=n/a/n/a/n/a/n/a; silver reader p50/p95/p99/max=n/a/n/a/n/a/n/a; gold reader p50/p95/p99/max=n/a/n/a/n/a/n/a; unrelated writer p50/p95/p99/max=n/a/n/a/n/a/n/a. Lock queue p95 ms: writer n/a, silver reader n/a, gold reader n/a; lock hold p95 ms: source n/a, target n/a; commit ms: 786; freshness p95 ms: silver n/a, gold n/a; WAL bytes n/a; peak DB+WAL bytes n/a; retention pin growth bytes n/a; unrelated completed refreshes n/a; EXPLAIN/ANALYZE/BUFFERS records 8075 refresh, 0 differential; shadow stage queue/hold ms: snapshot n/a/n/a, cutover n/a/n/a; bulk/index/catch-up/diff stage ms: n/a/n/a/n/a/n/a; actual EXPLAIN/ANALYZE/BUFFERS bulk/catch-up/diff-stage/differential plans: 0/0/0/0; catch-up row-id index plans 0; later silver/gold differential plans 0/0.
 
 This run is recorded as observed. Failed, deferred, aborted, and incomplete attempts are included.
+### Coordinated #1612 qualification sequence (2026-12-09T08:13:57.713375+00:00)
+
+- Result: **INCOMPLETE**; all four planned arms passed: `False`; matching candidate, image, hardware, and PostgreSQL configuration: `False`.
+- Aggregate runner status: `STOPPED`; stop reason: `startup profile validation failure; attempt remained INCOMPLETE before dataset setup`.
+- Coordinator SHA256: `f702f4528d0d7476d460797a8050712bce420f620eb23df5a53516c2748c4808`; source: [`benchmarks/full-refresh-availability/results/qualification-coordinator-1612-1796803808-18248.py`](../benchmarks/full-refresh-availability/results/qualification-coordinator-1612-1796803808-18248.py).
+- Machine-readable sequence record: [`benchmarks/full-refresh-availability/results/qualification-summary-1612-20261209T081357.713317Z.json`](../benchmarks/full-refresh-availability/results/qualification-summary-1612-20261209T081357.713317Z.json).
+- Availability counts include every launched attempt, including failures, aborts, and incomplete runs; deferred arms are listed separately and are not measured attempts.
+- Attempt 1 classification is `startup profile validation failure`; startup validation stopped before dataset setup, so this attempt exercised no catch-up work.
+
+| Arm | State | Outcome | Refresh state | Passed gates | Raw summary |
+|---|---|---|---|---:|---|
+| insert shadow | FINISHED | INCOMPLETE | n/a | False | [artifact directory](../benchmarks/full-refresh-availability/results/1612-attempt-1-insert-shadow) |
+| mixed shadow | DEFERRED | DEFERRED | n/a | False | n/a |
+| mixed locked control | DEFERRED | DEFERRED | n/a | False | n/a |
+| insert locked control | DEFERRED | DEFERRED | n/a | False | n/a |
+
+Availability denominator by strategy:
+- `locked`: 0 attempts, 0 completed, 0 passed; outcomes `[]`.
+- `shadow`: 1 attempts, 0 completed, 0 passed; outcomes `['INCOMPLETE']`.
+
+This coordinator record does not close #1612 or #1561 by itself.
+
+### #1612 verifier correction and preflight-only result (2026-12-09)
+
+- Root cause: the first attempt compared the intended 16 GiB integer with PostgreSQL's rounded `GUC_REAL` display text. `GucSetting<f64>` stored the exact `2^34` value and the catch-up getter converted it to the same exact `u64`; only the text display rounded to `1.71799e+10` (`17179900000` when parsed as an integer).
+- The corrected harness reads the exact integer through `pgtrickle._shadow_max_pin_buffer_bytes()`, the same getter used in the catch-up safety check, and verifies the startup setting source. The no-dataset report is [qualification-preflight-1612-20261209.json](../benchmarks/full-refresh-availability/results/qualification-preflight-1612-20261209.json).
+- The installed test image was `pg_trickle_e2e:1612-pin-preflight-20261209-amd64`, image ID `sha256:ba010b428744287beaeeb4519ac00466cd8144e66748b4e1c65fa61d1b43a67d`, `linux/amd64`, matching the prior attempt. It was built from this workspace's `src/` diff (`05f7bdc88ffff08a2084d69bd684934abd44dbe13002c3602359e533ba596eb2`) using the repository E2E Dockerfile with one Cargo build job; the E2E binary compiled from the current test diff (`03be4a52878eeb130f0c30c3a3f543d82b15e2359ad9d092aa180bec30dc374c`).
+- The small preflight observed `17179869184` bytes before and after selecting `shadow_required`, with 20 catch-up rounds. It verified all startup profile settings and units, source provenance, CPU/memory/shared-memory container caps, and the existing seven-case frontier oracle. The focused catch-up E2E passed, including the worker log check for exact pin bytes and `max_rounds=20`; the lifecycle GUC E2E passed with defaults `locked` and 10 rounds.
+- Preflight exit 2 is an environment blocker, not a profile failure: Docker reports 8,319,438,848 total bytes (7.748 GiB), 270,495,744 bytes below the 8 GiB container cap. After empty PostgreSQL startup, Docker VM `MemAvailable` is 7,536,902,144 bytes (7.019 GiB), 1,004 MiB below that cap. The current disk report has 242,109,444,096 free bytes against the unchanged 31,625,000,000-byte requirement.
+- No 25M dataset or qualification workload was started. Attempt 1 remains `INCOMPLETE` with its original checksum-verified evidence and consumed authorization. Do not begin another full-scale attempt until separately authorized and Docker memory plus overhead are sufficient; recheck active host workloads immediately beforehand.

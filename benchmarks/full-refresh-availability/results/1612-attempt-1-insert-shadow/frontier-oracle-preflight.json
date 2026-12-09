@@ -1,0 +1,15 @@
+{
+  "passed": true,
+  "frontier": "0/10",
+  "cases": [
+    "unchanged",
+    "insert",
+    "update",
+    "delete",
+    "repeated update",
+    "delete then reinsert",
+    "change exactly at frontier"
+  ],
+  "compared_columns": 61,
+  "comparison": "EXCEPT ALL in both directions over all 61 source columns"
+}
