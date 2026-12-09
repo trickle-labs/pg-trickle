@@ -33,6 +33,53 @@ ROWS = (100_000, 1_000_000, 5_000_000, 25_000_000)
 SILVER_SIZE_TARGET_BYTES = 11_000_000_000
 SILVER_SIZE_TOLERANCE = 0.15
 DISK_HEADROOM_FACTOR = 2.5
+CONTAINER_CPUS = 10
+CONTAINER_MEMORY_BYTES = 8 * 1024**3
+PIN_BUFFER_LIMIT_BYTES = 16 * 1024**3
+QUALIFICATION_PROFILE = {
+    "default_strategy": "locked", "max_concurrent_builds": 1,
+    "max_catchup_rounds": 20,
+    "max_no_progress_rounds": 3, "cutover_rows_threshold": 10_000,
+    "cutover_lock_wait_ms": 25, "cutover_deadline_ms": 10_000,
+    "max_build_duration_s": 7200, "max_pin_buffer_bytes": PIN_BUFFER_LIMIT_BYTES,
+    "disk_headroom_factor": 2.5,
+}
+QUALIFICATION_STARTUP_SETTINGS = (
+    "shared_preload_libraries=pg_trickle,pg_stat_statements,auto_explain", "wal_level=logical",
+    "max_worker_processes=64", "max_parallel_workers=16", "max_parallel_workers_per_gather=4",
+    "shared_buffers=1GB", "work_mem=64MB", "maintenance_work_mem=1GB", "max_wal_size=4GB",
+    "pg_trickle.delta_work_mem=256",
+    "track_io_timing=on", "track_wal_io_timing=on", "pg_stat_statements.track=all",
+    "pg_stat_statements.max=100000", "pg_trickle.cdc_trigger_mode=statement",
+    "pg_trickle.parallel_refresh_mode=on", "pg_trickle.planner_aggressive=off",
+    "pg_trickle.scheduler_interval_ms=100", "pg_trickle.min_schedule_seconds=1",
+    "pg_trickle.shadow_snapshot_lock_wait_ms=250", "pg_trickle.shadow_snapshot_deadline_ms=120000",
+    "pg_trickle.shadow_max_build_duration_s=7200",
+    f"pg_trickle.shadow_max_pin_buffer_bytes={PIN_BUFFER_LIMIT_BYTES}",
+    "pg_trickle.shadow_max_catchup_rounds=20", "auto_explain.log_min_duration=10ms",
+    "auto_explain.log_analyze=on", "auto_explain.log_buffers=on",
+    "auto_explain.log_nested_statements=on", "auto_explain.log_format=json", "timezone=UTC",
+    "log_lock_waits=on", "deadlock_timeout=50ms",
+    "log_line_prefix=%m [%p] app=%a db=%d user=%u ",
+)
+QUALIFICATION_STARTUP_PROFILE = {
+    "shared_preload_libraries": "pg_trickle,pg_stat_statements,auto_explain",
+    "wal_level": "logical", "max_worker_processes": 64,
+    "max_parallel_workers": 16, "max_parallel_workers_per_gather": 4,
+    "shared_buffers_bytes": 1024**3, "work_mem_bytes": 64 * 1024**2,
+    "maintenance_work_mem_bytes": 1024**3, "max_wal_size_bytes": 4 * 1024**3,
+    "delta_work_mem_mb": 256, "track_io_timing": True,
+    "track_wal_io_timing": True, "pg_stat_statements_track": "all",
+    "pg_stat_statements_max": 100_000, "cdc_trigger_mode": "statement",
+    "parallel_refresh_mode": True, "planner_aggressive": False,
+    "scheduler_interval_ms": 100, "min_schedule_seconds": 1,
+    "shadow_snapshot_lock_wait_ms": 250, "shadow_snapshot_deadline_ms": 120_000,
+    "auto_explain_log_min_duration_ms": 10, "auto_explain_log_analyze": True,
+    "auto_explain_log_buffers": True, "auto_explain_log_nested_statements": True,
+    "auto_explain_log_format": "json", "timezone": "UTC",
+    "log_lock_waits": True, "deadlock_timeout_ms": 50,
+    "log_line_prefix": "%m [%p] app=%a db=%d user=%u ",
+}
 COORDINATOR_ID_ENV = "PGTRICKLE_FFAVAIL_COORDINATOR_ID"
 TERMINAL = {"COMPLETED", "ABORTED", "FAILED"}
 PAYLOADS = 52
@@ -53,6 +100,17 @@ def utc_now() -> str:
 def initial_disk_reserve_bytes(rows: int) -> int:
     max_expected_silver = SILVER_SIZE_TARGET_BYTES * (1 + SILVER_SIZE_TOLERANCE) * rows / ROWS[-1]
     return math.ceil(max_expected_silver * DISK_HEADROOM_FACTOR)
+
+
+def docker_memory_exceeds_cap(memory_bytes: Any) -> bool:
+    return type(memory_bytes) is int and memory_bytes > CONTAINER_MEMORY_BYTES
+
+
+def linux_mem_available_bytes(meminfo: str) -> int:
+    match = re.search(r"^MemAvailable:\s+(\d+)\s+kB$", meminfo, re.MULTILINE)
+    if not match:
+        raise RunError("Docker VM MemAvailable is missing or invalid")
+    return int(match.group(1)) * 1024
 
 
 def full_scale_run_authorized(rows: int, qualification_id: str | None, coordinator_id: str | None) -> bool:
@@ -671,31 +729,124 @@ def set_full_refresh_strategy(host: str, port: int, strategy: str) -> None:
         raise RunError(f"expected full_refresh_strategy={strategy} after reload, got {actual}")
 
 
-def verify_qualification_profile(host: str, port: int) -> dict[str, Any]:
+def verify_qualification_profile(host: str, port: int) -> tuple[dict[str, Any], str, dict[str, Any]]:
     raw = psql_command(host, port, """SELECT json_build_object(
-      'default_strategy', current_setting('pg_trickle.full_refresh_strategy'),
-      'max_concurrent_builds', current_setting('pg_trickle.shadow_max_concurrent_builds')::integer,
-      'max_catchup_rounds', current_setting('pg_trickle.shadow_max_catchup_rounds')::integer,
-      'max_no_progress_rounds', current_setting('pg_trickle.shadow_max_no_progress_rounds')::integer,
-      'cutover_rows_threshold', current_setting('pg_trickle.shadow_catchup_cutover_rows')::integer,
-      'cutover_lock_wait_ms', current_setting('pg_trickle.shadow_cutover_lock_wait_ms')::integer,
-      'cutover_deadline_ms', current_setting('pg_trickle.shadow_cutover_deadline_ms')::integer,
-      'max_build_duration_s', current_setting('pg_trickle.shadow_max_build_duration_s')::integer,
-      'max_pin_buffer_bytes', current_setting('pg_trickle.shadow_max_pin_buffer_bytes')::numeric,
-      'disk_headroom_factor', current_setting('pg_trickle.shadow_min_disk_headroom_factor')::numeric
+      'profile', json_build_object(
+        'default_strategy', current_setting('pg_trickle.full_refresh_strategy'),
+        'max_concurrent_builds', current_setting('pg_trickle.shadow_max_concurrent_builds')::integer,
+        'max_catchup_rounds', current_setting('pg_trickle.shadow_max_catchup_rounds')::integer,
+        'max_no_progress_rounds', current_setting('pg_trickle.shadow_max_no_progress_rounds')::integer,
+        'cutover_rows_threshold', current_setting('pg_trickle.shadow_catchup_cutover_rows')::integer,
+        'cutover_lock_wait_ms', current_setting('pg_trickle.shadow_cutover_lock_wait_ms')::integer,
+        'cutover_deadline_ms', current_setting('pg_trickle.shadow_cutover_deadline_ms')::integer,
+        'max_build_duration_s', current_setting('pg_trickle.shadow_max_build_duration_s')::integer,
+        'max_pin_buffer_bytes', pgtrickle._shadow_max_pin_buffer_bytes(),
+        'disk_headroom_factor', current_setting('pg_trickle.shadow_min_disk_headroom_factor')::numeric
+      ),
+      'pin_buffer_setting_text', current_setting('pg_trickle.shadow_max_pin_buffer_bytes'),
+      'profile_sources', json_build_object(
+        'max_catchup_rounds', (SELECT source FROM pg_settings WHERE name = 'pg_trickle.shadow_max_catchup_rounds'),
+        'max_build_duration_s', (SELECT source FROM pg_settings WHERE name = 'pg_trickle.shadow_max_build_duration_s'),
+        'max_pin_buffer_bytes', (SELECT source FROM pg_settings WHERE name = 'pg_trickle.shadow_max_pin_buffer_bytes')
+      )
     )::text""")
-    actual = json.loads(raw)
-    expected = {
-        "default_strategy": "locked", "max_concurrent_builds": 1,
-        "max_catchup_rounds": 20,
-        "max_no_progress_rounds": 3, "cutover_rows_threshold": 10_000,
-        "cutover_lock_wait_ms": 25, "cutover_deadline_ms": 10_000,
-        "max_build_duration_s": 7200, "max_pin_buffer_bytes": 17_179_869_184,
-        "disk_headroom_factor": 2.5,
+    try:
+        observed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise RunError(f"qualification profile response is invalid JSON: {exc}") from exc
+    return validate_qualification_profile(observed)
+
+
+def validate_qualification_profile(observed: Any) -> tuple[dict[str, Any], str, dict[str, Any]]:
+    if not isinstance(observed, dict):
+        raise RunError("qualification profile response is missing or invalid")
+    profile = observed.get("profile")
+    display = observed.get("pin_buffer_setting_text")
+    sources = observed.get("profile_sources")
+    if (not isinstance(profile, dict) or type(display) is not str or not display
+            or not isinstance(sources, dict)):
+        raise RunError("qualification profile or pin-buffer diagnostic is missing or invalid")
+    pin_bytes = profile.get("max_pin_buffer_bytes")
+    if type(pin_bytes) is not int:
+        raise RunError("effective pin-buffer byte limit is missing or is not an integer")
+    if pin_bytes > PIN_BUFFER_LIMIT_BYTES:
+        raise RunError(f"effective pin-buffer byte limit {pin_bytes} exceeds {PIN_BUFFER_LIMIT_BYTES}")
+    expected_sources = {
+        "max_catchup_rounds": "command line", "max_build_duration_s": "command line",
+        "max_pin_buffer_bytes": "command line",
     }
-    if actual != expected:
-        raise RunError(f"qualification profile mismatch: expected {expected}, observed {actual}")
-    return actual
+    if sources != expected_sources:
+        raise RunError(f"qualification setting sources mismatch: expected {expected_sources}, observed {sources}")
+    if profile != QUALIFICATION_PROFILE:
+        raise RunError(f"qualification profile mismatch: expected {QUALIFICATION_PROFILE}, observed {profile}")
+    return profile, display, sources
+
+
+def verify_qualification_startup_profile(host: str, port: int) -> dict[str, Any]:
+    names = [item.partition("=")[0] for item in QUALIFICATION_STARTUP_SETTINGS]
+    names_sql = ", ".join("'" + name.replace("'", "''") + "'" for name in names)
+    raw = psql_command(host, port, f"""SELECT json_build_object(
+      'settings', json_build_object(
+        'shared_preload_libraries', current_setting('shared_preload_libraries'),
+        'wal_level', current_setting('wal_level'),
+        'max_worker_processes', current_setting('max_worker_processes')::integer,
+        'max_parallel_workers', current_setting('max_parallel_workers')::integer,
+        'max_parallel_workers_per_gather', current_setting('max_parallel_workers_per_gather')::integer,
+        'shared_buffers_bytes', pg_size_bytes(current_setting('shared_buffers')),
+        'work_mem_bytes', pg_size_bytes(current_setting('work_mem')),
+        'maintenance_work_mem_bytes', pg_size_bytes(current_setting('maintenance_work_mem')),
+        'max_wal_size_bytes', pg_size_bytes(current_setting('max_wal_size')),
+        'delta_work_mem_mb', current_setting('pg_trickle.delta_work_mem')::integer,
+        'track_io_timing', current_setting('track_io_timing')::boolean,
+        'track_wal_io_timing', current_setting('track_wal_io_timing')::boolean,
+        'pg_stat_statements_track', current_setting('pg_stat_statements.track'),
+        'pg_stat_statements_max', current_setting('pg_stat_statements.max')::integer,
+        'cdc_trigger_mode', current_setting('pg_trickle.cdc_trigger_mode'),
+        'parallel_refresh_mode', current_setting('pg_trickle.parallel_refresh_mode')::boolean,
+        'planner_aggressive', current_setting('pg_trickle.planner_aggressive')::boolean,
+        'scheduler_interval_ms', current_setting('pg_trickle.scheduler_interval_ms')::integer,
+        'min_schedule_seconds', current_setting('pg_trickle.min_schedule_seconds')::integer,
+        'shadow_snapshot_lock_wait_ms', current_setting('pg_trickle.shadow_snapshot_lock_wait_ms')::integer,
+        'shadow_snapshot_deadline_ms', current_setting('pg_trickle.shadow_snapshot_deadline_ms')::integer,
+        'auto_explain_log_min_duration_ms', (SELECT setting::integer FROM pg_settings WHERE name = 'auto_explain.log_min_duration'),
+        'auto_explain_log_analyze', current_setting('auto_explain.log_analyze')::boolean,
+        'auto_explain_log_buffers', current_setting('auto_explain.log_buffers')::boolean,
+        'auto_explain_log_nested_statements', current_setting('auto_explain.log_nested_statements')::boolean,
+        'auto_explain_log_format', current_setting('auto_explain.log_format'),
+        'timezone', current_setting('timezone'),
+        'log_lock_waits', current_setting('log_lock_waits')::boolean,
+        'deadlock_timeout_ms', (SELECT setting::integer FROM pg_settings WHERE name = 'deadlock_timeout'),
+        'log_line_prefix', current_setting('log_line_prefix')
+      ),
+      'sources', (SELECT json_object_agg(lower(name), source) FROM pg_settings WHERE lower(name) = ANY(ARRAY[{names_sql}]::text[])),
+      'time_units', json_build_object(
+        'auto_explain.log_min_duration', (SELECT unit FROM pg_settings WHERE name = 'auto_explain.log_min_duration'),
+        'deadlock_timeout', (SELECT unit FROM pg_settings WHERE name = 'deadlock_timeout')
+      )
+    )::text""")
+    try:
+        observed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise RunError(f"PostgreSQL startup profile response is invalid JSON: {exc}") from exc
+    return validate_qualification_startup_profile(observed, names)
+
+
+def validate_qualification_startup_profile(observed: Any, names: list[str] | None = None) -> dict[str, Any]:
+    if not isinstance(observed, dict):
+        raise RunError("PostgreSQL startup profile response is missing or invalid")
+    names = names or [item.partition("=")[0] for item in QUALIFICATION_STARTUP_SETTINGS]
+    settings = observed.get("settings")
+    expected_sources = {name: "command line" for name in names}
+    sources = observed.get("sources")
+    if settings != QUALIFICATION_STARTUP_PROFILE:
+        raise RunError(
+            f"PostgreSQL startup profile mismatch: expected {QUALIFICATION_STARTUP_PROFILE}, observed {settings}"
+        )
+    if sources != expected_sources:
+        raise RunError(f"PostgreSQL startup setting sources mismatch: expected command line, observed {sources}")
+    if observed.get("time_units") != {"auto_explain.log_min_duration": "ms", "deadlock_timeout": "ms"}:
+        raise RunError(f"PostgreSQL startup time units mismatch: {observed.get('time_units')}")
+    return settings
 
 
 def postgres_log_epoch_us(line: str) -> int | None:
@@ -810,9 +961,11 @@ def parse_shadow_catchup_events(log_slice: bytes) -> dict[str, Any]:
         "baseline_frontier_epoch_us": baseline_frontier_epoch_us,
         "worker_configuration_verified": bool(config and config == {
             "build_id": config.get("build_id"), "generation": config.get("generation"),
-            "max_rounds": 20, "max_no_progress_rounds": 3,
-            "max_build_duration_s": 7200, "max_pin_buffer_bytes": 17_179_869_184,
-            "cutover_rows_threshold": 10_000,
+            "max_rounds": QUALIFICATION_PROFILE["max_catchup_rounds"],
+            "max_no_progress_rounds": QUALIFICATION_PROFILE["max_no_progress_rounds"],
+            "max_build_duration_s": QUALIFICATION_PROFILE["max_build_duration_s"],
+            "max_pin_buffer_bytes": QUALIFICATION_PROFILE["max_pin_buffer_bytes"],
+            "cutover_rows_threshold": QUALIFICATION_PROFILE["cutover_rows_threshold"],
         }),
         "rounds": rounds,
         "abort_events": aborts,
@@ -2188,6 +2341,113 @@ def write_report_append(summary: dict[str, Any], command_line: str) -> None:
 
 
 def self_check() -> None:
+    assert not docker_memory_exceeds_cap(None)
+    assert not docker_memory_exceeds_cap(CONTAINER_MEMORY_BYTES - 1)
+    assert not docker_memory_exceeds_cap(CONTAINER_MEMORY_BYTES)
+    assert docker_memory_exceeds_cap(CONTAINER_MEMORY_BYTES + 1)
+    assert linux_mem_available_bytes("MemTotal: 10 kB\nMemAvailable: 7 kB\n") == 7 * 1024
+    try:
+        linux_mem_available_bytes("MemTotal: 10 kB\n")
+    except RunError:
+        pass
+    else:
+        raise AssertionError("missing Docker VM MemAvailable was accepted")
+    startup_names = [item.partition("=")[0] for item in QUALIFICATION_STARTUP_SETTINGS]
+    startup_profile = {
+        "settings": dict(QUALIFICATION_STARTUP_PROFILE),
+        "sources": {name: "command line" for name in startup_names},
+        "time_units": {"auto_explain.log_min_duration": "ms", "deadlock_timeout": "ms"},
+    }
+    assert validate_qualification_startup_profile(startup_profile) == QUALIFICATION_STARTUP_PROFILE
+    for key, value in (
+        ("work_mem_bytes", QUALIFICATION_STARTUP_PROFILE["work_mem_bytes"] + 1024),
+        ("auto_explain_log_min_duration_ms", 10_000),
+    ):
+        invalid = {**startup_profile, "settings": {**QUALIFICATION_STARTUP_PROFILE, key: value}}
+        try:
+            validate_qualification_startup_profile(invalid)
+        except RunError:
+            pass
+        else:
+            raise AssertionError(f"unintended startup value was accepted: {key}={value}")
+    for key, value in (
+        ("shared_buffers", "configuration file"),
+        ("deadlock_timeout", "s"),
+    ):
+        invalid = {**startup_profile}
+        if key == "deadlock_timeout":
+            invalid["time_units"] = {**startup_profile["time_units"], key: value}
+        else:
+            invalid["sources"] = {**startup_profile["sources"], key: value}
+        try:
+            validate_qualification_startup_profile(invalid)
+        except RunError:
+            pass
+        else:
+            raise AssertionError(f"unintended startup metadata was accepted: {key}={value}")
+    try:
+        validate_qualification_startup_profile({"settings": None})
+    except RunError:
+        pass
+    else:
+        raise AssertionError("missing startup profile was accepted")
+
+    expected_sources = {
+        "max_catchup_rounds": "command line", "max_build_duration_s": "command line",
+        "max_pin_buffer_bytes": "command line",
+    }
+
+    def observed_profile() -> dict[str, Any]:
+        return {
+            "profile": dict(QUALIFICATION_PROFILE),
+            "pin_buffer_setting_text": "17179900000",
+            "profile_sources": dict(expected_sources),
+        }
+
+    valid_profile = observed_profile()
+    assert validate_qualification_profile(valid_profile) == (
+        QUALIFICATION_PROFILE, "17179900000", expected_sources,
+    )
+
+    def reject_profile(changes: dict[str, Any] | None = None, **metadata: Any) -> str:
+        observed = observed_profile()
+        observed["profile"].update(changes or {})
+        observed.update(metadata)
+        try:
+            validate_qualification_profile(observed)
+        except RunError as exc:
+            return str(exc)
+        raise AssertionError(f"invalid qualification profile was accepted: {observed}")
+
+    assert "exceeds" in reject_profile({"max_pin_buffer_bytes": PIN_BUFFER_LIMIT_BYTES + 1})
+    assert "mismatch" in reject_profile({"max_pin_buffer_bytes": PIN_BUFFER_LIMIT_BYTES - 1})
+    assert "mismatch" in reject_profile({"max_pin_buffer_bytes": PIN_BUFFER_LIMIT_BYTES // 2})
+    assert "mismatch" in reject_profile({"max_catchup_rounds": 19})
+    assert "mismatch" in reject_profile({"max_catchup_rounds": 21})
+    assert "mismatch" in reject_profile({"max_no_progress_rounds": 4})
+    assert "mismatch" in reject_profile({"max_build_duration_s": 7201})
+    assert "mismatch" in reject_profile({"cutover_rows_threshold": 10_001})
+    assert "mismatch" in reject_profile({"cutover_lock_wait_ms": 26})
+    assert "mismatch" in reject_profile({"cutover_deadline_ms": 10_001})
+    assert "mismatch" in reject_profile({"disk_headroom_factor": 2.4})
+    assert "mismatch" in reject_profile({"default_strategy": "shadow_required"})
+    assert "mismatch" in reject_profile({"unexpected_setting": 1})
+    assert "sources mismatch" in reject_profile(profile_sources={**expected_sources, "max_pin_buffer_bytes": "session"})
+    for invalid in (
+        None,
+        {},
+        {**observed_profile(), "profile": {**QUALIFICATION_PROFILE, "max_pin_buffer_bytes": None}},
+        {**observed_profile(), "profile": {**QUALIFICATION_PROFILE, "max_pin_buffer_bytes": 17_179_869_184.0}},
+        {**observed_profile(), "pin_buffer_setting_text": ""},
+        {**observed_profile(), "profile_sources": {"max_pin_buffer_bytes": "command line"}},
+    ):
+        try:
+            validate_qualification_profile(invalid)
+        except RunError:
+            pass
+        else:
+            raise AssertionError(f"unverifiable qualification profile was accepted: {invalid}")
+
     for rows in ROWS:
         assert rows in ROWS
     assert len(columns()) == 61
@@ -2410,6 +2670,16 @@ def self_check() -> None:
 2026-01-01 00:00:02 UTC [9] LOG: [pg_trickle] SHADOW_CATCHUP_ABORT build_id=7 generation=1 reason_code=SHADOW_BUILD_TIMEOUT elapsed_s=7201 duration_remaining_s=-1 pinned_buffer_bytes=2000 pin_budget_remaining_bytes=17179867184 rounds_remaining=18 no_progress_rounds=0 no_progress_rounds_remaining=3 cdc_input_rows_estimate=100 delta_materialized_rows=80 applied_delta_rows=75 cdc_staging_ms=10 dvm_generation_ms=1 bounded_source_ms=0 delta_materialization_ms=50 shadow_apply_ms=20
 ''')
     assert telemetry["worker_configuration_verified"]
+    assert telemetry["worker_configuration"]["max_rounds"] == 20
+    assert telemetry["worker_configuration"]["max_pin_buffer_bytes"] == PIN_BUFFER_LIMIT_BYTES
+    bad_worker_limit = parse_shadow_catchup_events(
+        b'''2026-01-01 00:00:00 UTC [9] LOG: [pg_trickle] SHADOW_CATCHUP_START build_id=7 generation=1 baseline_frontier_ts=1767225600Z max_rounds=20 max_no_progress_rounds=3 max_build_duration_s=7200 max_pin_buffer_bytes=17179869185 cutover_rows_threshold=10000'''
+    )
+    assert not bad_worker_limit["worker_configuration_verified"]
+    bad_worker_rounds = parse_shadow_catchup_events(
+        b'''2026-01-01 00:00:00 UTC [9] LOG: [pg_trickle] SHADOW_CATCHUP_START build_id=7 generation=1 baseline_frontier_ts=1767225600Z max_rounds=21 max_no_progress_rounds=3 max_build_duration_s=7200 max_pin_buffer_bytes=17179869184 cutover_rows_threshold=10000'''
+    )
+    assert not bad_worker_rounds["worker_configuration_verified"]
     assert telemetry["rounds"][0]["applied_delta_rows"] == 75
     assert telemetry["rounds"][0]["frontier_before"] == '{"sources":{"42":{"lsn":"0/10"}},"data_timestamp":"t0"}'
     assert telemetry["rounds"][0]["frontier_after"] == '{"sources":{"42":{"lsn":"0/20"}},"data_timestamp":"t1"}'
@@ -2456,6 +2726,148 @@ def self_check() -> None:
     assert percentile([0, 10], 0.5) == 5
 
 
+def run_preflight_only(image: str) -> int:
+    for executable in ("docker", "psql", "pg_isready", "pgrep"):
+        if shutil.which(executable) is None:
+            raise RunError(f"required preflight executable not found: {executable}")
+    active_containers = command(["docker", "ps", "-q"]).stdout.strip()
+    if active_containers:
+        raise RunError("active Docker containers found; preflight will not compete with other workloads")
+    local_postgres = command(["pgrep", "-x", "postgres"], check=False)
+    if local_postgres.returncode == 0 and local_postgres.stdout.strip():
+        raise RunError("a host PostgreSQL process is active; preflight will not compete with it")
+
+    container = f"ffavail-profile-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+    host, port = "127.0.0.1", 0
+    container_started = False
+    report: dict[str, Any] = {}
+    cleanup_errors: list[str] = []
+    with tempfile.TemporaryDirectory(prefix="pgtrickle-ffavail-preflight-") as temp_dir:
+        data_dir = Path(temp_dir)
+        pg_data = data_dir / "pg"
+        pg_data.mkdir()
+        required_disk = initial_disk_reserve_bytes(ROWS[-1])
+        available_disk = shutil.disk_usage(data_dir).free
+        if available_disk < required_disk:
+            raise RunError(
+                f"insufficient disk headroom for qualification preflight: need {required_disk} bytes, "
+                f"have {available_disk}"
+            )
+        command(["docker", "image", "inspect", image])
+        if command(["docker", "ps", "-aq", "--filter", f"name=^/{container}$"]).stdout.strip():
+            raise RunError(f"preflight container name already exists: {container}")
+
+        docker_args = [
+            "docker", "run", "-d", "--name", container, "--shm-size=2g",
+            f"--cpus={CONTAINER_CPUS}", f"--memory={CONTAINER_MEMORY_BYTES}",
+            "-p", "127.0.0.1::5432", "-e", "POSTGRES_PASSWORD=ffavail",
+            "-v", f"{pg_data}:/var/lib/postgresql", image, "postgres",
+        ]
+        for setting in QUALIFICATION_STARTUP_SETTINGS:
+            docker_args.extend(["-c", setting])
+        try:
+            command(docker_args)
+            container_started = True
+            hardware = host_hardware(data_dir, image, container)
+            inspect = hardware.get("container_inspect") or {}
+            host_config = inspect.get("HostConfig") or {}
+            if (host_config.get("NanoCpus") != CONTAINER_CPUS * 1_000_000_000
+                    or host_config.get("Memory") != CONTAINER_MEMORY_BYTES
+                    or host_config.get("ShmSize") != 2 * 1024**3):
+                raise RunError(
+                    f"Docker container limits differ from the qualification profile: "
+                    f"NanoCpus={host_config.get('NanoCpus')} Memory={host_config.get('Memory')} "
+                    f"ShmSize={host_config.get('ShmSize')}"
+                )
+            port_text = command(["docker", "port", container, "5432/tcp"]).stdout.strip()
+            if not port_text:
+                raise RunError("Docker did not publish the preflight PostgreSQL port")
+            port_text = port_text.splitlines()[0]
+            port = int(port_text.rsplit(":", 1)[1])
+            wait_ready(host, port, 300)
+            docker_mem_available = linux_mem_available_bytes(
+                command(["docker", "exec", container, "cat", "/proc/meminfo"]).stdout
+            )
+            verify_exact_diff_comparator(host, port)
+            frontier = verify_frontier_source_reconstruction(host, port)
+            version_and_strategy = psql_command(
+                host, port,
+                "SELECT current_setting('server_version') || E'\\t' || current_setting('pg_trickle.full_refresh_strategy')",
+            )
+            version, default_strategy = version_and_strategy.split("\t", 1)
+            if not version.startswith("18.7") or default_strategy != "locked":
+                raise RunError(f"expected PostgreSQL 18.7 and default locked strategy, got {version}, {default_strategy}")
+            profile, pin_display, sources = verify_qualification_profile(host, port)
+            startup_profile = verify_qualification_startup_profile(host, port)
+            set_full_refresh_strategy(host, port, "shadow_required")
+            shadow_strategy, effective_pin, effective_rounds = psql_command(
+                host, port,
+                "SELECT current_setting('pg_trickle.full_refresh_strategy') || E'\\t' || "
+                "pgtrickle._shadow_max_pin_buffer_bytes() || E'\\t' || "
+                "current_setting('pg_trickle.shadow_max_catchup_rounds')::integer",
+            ).split("\t")
+            if (shadow_strategy != "shadow_required" or int(effective_pin) != PIN_BUFFER_LIMIT_BYTES
+                    or int(effective_rounds) != QUALIFICATION_PROFILE["max_catchup_rounds"]):
+                raise RunError("shadow_required profile changed or became unverifiable after strategy selection")
+
+            docker_memory = hardware.get("docker_mem_total")
+            docker_cpus = hardware.get("docker_ncpu")
+            blockers = []
+            if not isinstance(docker_cpus, int) or docker_cpus < CONTAINER_CPUS:
+                blockers.append(f"Docker exposes fewer than {CONTAINER_CPUS} CPUs")
+            if not docker_memory_exceeds_cap(docker_memory):
+                blockers.append(
+                    f"Docker total memory {docker_memory} bytes does not exceed the "
+                    f"{CONTAINER_MEMORY_BYTES}-byte container cap, leaving no Docker/PostgreSQL overhead"
+                )
+            if not docker_memory_exceeds_cap(docker_mem_available):
+                blockers.append(
+                    f"Docker VM MemAvailable {docker_mem_available} bytes after PostgreSQL startup does not exceed "
+                    f"the {CONTAINER_MEMORY_BYTES}-byte container cap"
+                )
+            report = {
+                "profile_verified": True,
+                "postgres_version": version,
+                "default_strategy": default_strategy,
+                "shadow_strategy": shadow_strategy,
+                "qualification_profile": profile,
+                "pin_buffer_setting_text": pin_display,
+                "effective_pin_buffer_bytes": PIN_BUFFER_LIMIT_BYTES,
+                "qualification_profile_sources": sources,
+                "postgres_startup_profile": startup_profile,
+                "postgres_startup_profile_verified": True,
+                "effective_pin_bytes_after_shadow_strategy": int(effective_pin),
+                "effective_round_limit_after_shadow_strategy": int(effective_rounds),
+                "frontier_oracle_preflight": frontier,
+                "container_resource_limits": {
+                    "cpus": CONTAINER_CPUS,
+                    "memory_bytes": host_config.get("Memory"),
+                    "shared_memory_bytes": host_config.get("ShmSize"),
+                },
+                "docker_available_resources": {
+                    "cpus": docker_cpus,
+                    "memory_total_bytes": docker_memory,
+                    "memory_available_bytes_at_preflight": docker_mem_available,
+                },
+                "disk_headroom": {
+                    "available_bytes": available_disk,
+                    "required_bytes": required_disk,
+                    "sufficient": available_disk >= required_disk,
+                },
+                "no_workload_or_dataset_started": True,
+                "blockers": blockers,
+            }
+        finally:
+            if container_started:
+                removed = command(["docker", "rm", "-f", container], check=False)
+                if removed.returncode:
+                    cleanup_errors.append(f"failed to remove {container}: {removed.stdout[-1000:]}")
+    if cleanup_errors:
+        raise RunError("preflight cleanup failed: " + "; ".join(cleanup_errors))
+    print(json.dumps(report, indent=2), flush=True)
+    return 2 if report["blockers"] else 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rows", type=int, choices=ROWS, default=25_000_000)
@@ -2473,12 +2885,20 @@ def main() -> int:
     parser.add_argument("--batch-min", type=int, default=1000)
     parser.add_argument("--batch-max", type=int, default=20000)
     parser.add_argument("--keep-container", action="store_true")
-    parser.add_argument("--self-check", action="store_true", help="assert harness shape and percentile calculations, then exit")
+    checks = parser.add_mutually_exclusive_group()
+    checks.add_argument("--self-check", action="store_true", help="assert harness shape and percentile calculations, then exit")
+    checks.add_argument("--preflight-only", action="store_true", help="verify the empty-PostgreSQL qualification profile, then exit")
     args = parser.parse_args()
     if args.self_check:
         self_check()
         print("self-check passed: topology, exact oracle comparison, workload parsing, plans, and percentiles")
         return 0
+    if args.preflight_only:
+        try:
+            return run_preflight_only(args.image)
+        except (RunError, OSError, ValueError, IndexError, subprocess.CalledProcessError) as exc:
+            print(f"Preflight blocked: {exc}", file=sys.stderr)
+            return 1
     if not full_scale_run_authorized(args.rows, args.qualification_id, os.environ.get(COORDINATOR_ID_ENV)):
         parser.error("25M qualification arms must be launched by qualify-25m-1612.py")
     if args.batch_min < 1000 or args.batch_max > 20000 or args.batch_min > args.batch_max:
@@ -2510,6 +2930,9 @@ def main() -> int:
     active_disk_sampler: HostDiskSampler | None = None
     container_started = False
     qualification_profile: dict[str, Any] | None = None
+    pin_buffer_setting_text: str | None = None
+    profile_sources: dict[str, Any] | None = None
+    postgres_startup_profile: dict[str, Any] | None = None
     try:
         data_dir = create_host_data_dir(args.host_data_dir)
         (data_dir / "pg").mkdir()
@@ -2522,42 +2945,38 @@ def main() -> int:
             )
         hardware = host_hardware(data_dir, args.image, container)
         (out / "hardware.json").write_text(json.dumps(hardware, indent=2) + "\n", encoding="utf-8")
+        if not isinstance(hardware.get("docker_ncpu"), int) or hardware["docker_ncpu"] < CONTAINER_CPUS:
+            raise RunError(f"Docker must expose at least {CONTAINER_CPUS} CPUs before qualification")
+        if not docker_memory_exceeds_cap(hardware.get("docker_mem_total")):
+            raise RunError(
+                f"Docker must expose more than {CONTAINER_MEMORY_BYTES} bytes to leave overhead beyond "
+                f"the container cap; "
+                f"it reports {hardware.get('docker_mem_total')} bytes"
+            )
         command(["docker", "image", "inspect", args.image])
         existing = command(["docker", "ps", "-aq", "--filter", "name=^/ffavail-1561$"], check=False).stdout.strip()
         if existing:
             raise RunError(f"qualification container {container} already exists; inspect or clean it before starting another attempt")
-        docker_args = ["docker", "run", "-d", "--name", container, "--shm-size=2g", "--cpus=10", "--memory=8g",
+        docker_args = ["docker", "run", "-d", "--name", container, "--shm-size=2g",
+                       f"--cpus={CONTAINER_CPUS}", f"--memory={CONTAINER_MEMORY_BYTES}",
                        "-p", "127.0.0.1::5432", "-e", "POSTGRES_PASSWORD=ffavail",
                        "-v", f"{data_dir / 'pg'}:/var/lib/postgresql", args.image, "postgres"]
         if args.qualification_id:
             docker_args[2:2] = ["--label", f"pg_trickle.qualification_id={args.qualification_id}"]
-        settings = [
-            "shared_preload_libraries=pg_trickle,pg_stat_statements,auto_explain", "wal_level=logical",
-            "max_worker_processes=64", "max_parallel_workers=16", "max_parallel_workers_per_gather=4",
-            "shared_buffers=1GB", "work_mem=64MB", "maintenance_work_mem=1GB", "max_wal_size=4GB",
-            "pg_trickle.delta_work_mem=256",
-            "track_io_timing=on", "track_wal_io_timing=on", "pg_stat_statements.track=all",
-            "pg_stat_statements.max=100000", "pg_trickle.cdc_trigger_mode=statement",
-            "pg_trickle.parallel_refresh_mode=on", "pg_trickle.planner_aggressive=off",
-            "pg_trickle.scheduler_interval_ms=100", "pg_trickle.min_schedule_seconds=1",
-            "pg_trickle.shadow_snapshot_lock_wait_ms=250", "pg_trickle.shadow_snapshot_deadline_ms=120000",
-            "pg_trickle.shadow_max_build_duration_s=7200",
-            "pg_trickle.shadow_max_pin_buffer_bytes=17179869184",
-            "pg_trickle.shadow_max_catchup_rounds=20", "auto_explain.log_min_duration=10ms",
-            "auto_explain.log_analyze=on", "auto_explain.log_buffers=on",
-                    "auto_explain.log_nested_statements=on",
-                    "auto_explain.log_format=json", "timezone=UTC",
-            "log_lock_waits=on", "deadlock_timeout=50ms",
-            "log_line_prefix=%m [%p] app=%a db=%d user=%u ",
-        ]
-        for setting in settings:
+        for setting in QUALIFICATION_STARTUP_SETTINGS:
             docker_args.extend(["-c", setting])
         command(docker_args)
         container_started = True
         hardware = host_hardware(data_dir, args.image, container)
         container_host_config = (hardware.get("container_inspect") or {}).get("HostConfig", {})
-        if container_host_config.get("NanoCpus") != 10_000_000_000 or container_host_config.get("Memory") != 8 * 1024**3:
-            raise RunError(f"expected Docker limits of 10 CPUs and 8 GiB RAM, got NanoCpus={container_host_config.get('NanoCpus')} Memory={container_host_config.get('Memory')}")
+        if (container_host_config.get("NanoCpus") != CONTAINER_CPUS * 1_000_000_000
+                or container_host_config.get("Memory") != CONTAINER_MEMORY_BYTES
+                or container_host_config.get("ShmSize") != 2 * 1024**3):
+            raise RunError(
+                f"expected Docker limits of {CONTAINER_CPUS} CPUs, 8 GiB RAM, and 2 GiB shared memory, "
+                f"got NanoCpus={container_host_config.get('NanoCpus')} "
+                f"Memory={container_host_config.get('Memory')} ShmSize={container_host_config.get('ShmSize')}"
+            )
         (out / "hardware.json").write_text(json.dumps(hardware, indent=2) + "\n", encoding="utf-8")
         port_text = command(["docker", "port", container, "5432/tcp"]).stdout.strip().splitlines()[0]
         port = int(port_text.rsplit(":", 1)[1])
@@ -2573,7 +2992,8 @@ def main() -> int:
             raise RunError(f"qualification requires PostgreSQL 18.7, got {pg_version}")
         if strategy_default != "locked":
             raise RunError(f"expected full_refresh_strategy=locked, got {strategy_default}")
-        qualification_profile = verify_qualification_profile(host, port)
+        qualification_profile, pin_buffer_setting_text, profile_sources = verify_qualification_profile(host, port)
+        postgres_startup_profile = verify_qualification_startup_profile(host, port)
         modes = ["insert", "mixed"] if args.mode == "both" else [args.mode]
         strategies = ["locked", "shadow"] if args.strategy == "both" else [args.strategy]
         global_run = 0
@@ -2893,6 +3313,10 @@ def main() -> int:
                    "initial_ingested_at": load_timestamp,
                    "default_full_refresh_strategy": strategy_default, "image": args.image,
                    "qualification_profile": qualification_profile,
+                   "pin_buffer_setting_text": pin_buffer_setting_text,
+                   "qualification_profile_sources": profile_sources,
+                   "postgres_startup_profile": postgres_startup_profile,
+                   "postgres_startup_profile_verified": postgres_startup_profile is not None,
                    "qualification_id": args.qualification_id,
                    "image_id": (hardware.get("container_inspect") or {}).get("Image"),
                    "source_diff_sha256": hashlib.sha256(source_diff.encode("utf-8")).hexdigest(),

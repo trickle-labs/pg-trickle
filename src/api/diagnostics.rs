@@ -6,6 +6,21 @@
 use super::*;
 use std::cmp::Ordering;
 
+/// **Internal**: exact effective pin-buffer limit consumed by the shadow catch-up safety check.
+///
+/// This is an internal qualification diagnostic because the GUC's `SHOW` text is
+/// formatted as a real number and may not retain every byte of the configured value.
+#[pg_extern(schema = "pgtrickle", stable)]
+fn _shadow_max_pin_buffer_bytes() -> i64 {
+    crate::config::pg_trickle_shadow_max_pin_buffer_bytes() as i64
+}
+
+extension_sql!(
+    r#"REVOKE ALL ON FUNCTION pgtrickle._shadow_max_pin_buffer_bytes() FROM PUBLIC;"#,
+    name = "pg_trickle_shadow_pin_limit_privileges",
+    requires = [_shadow_max_pin_buffer_bytes],
+);
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct SchemaVersionAuditRow {
     version: String,

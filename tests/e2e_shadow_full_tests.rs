@@ -579,6 +579,26 @@ async fn test_shadow_full_oracle_exact_multiset_and_row_id_under_concurrent_dml(
 #[tokio::test]
 async fn test_shadow_full_catchup_heldback_2pc_and_monotonic_frontier() {
     let db = E2eDb::new_dedicated_instance().await.with_extension().await;
+    db.alter_system_set_and_wait(
+        "pg_trickle.shadow_max_pin_buffer_bytes",
+        "17179869185",
+        "1.71799e+10",
+    )
+    .await;
+    let over_limit_pin_bytes: i64 = db
+        .query_scalar("SELECT pgtrickle._shadow_max_pin_buffer_bytes()")
+        .await;
+    assert_eq!(over_limit_pin_bytes, 17_179_869_185);
+    db.alter_system_set_and_wait(
+        "pg_trickle.shadow_max_pin_buffer_bytes",
+        "17179869184",
+        "1.71799e+10",
+    )
+    .await;
+    let effective_pin_bytes: i64 = db
+        .query_scalar("SELECT pgtrickle._shadow_max_pin_buffer_bytes()")
+        .await;
+    assert_eq!(effective_pin_bytes, 17_179_869_184);
     db.execute("CREATE TABLE public.src_2pc (id INT PRIMARY KEY, note TEXT)")
         .await;
     db.execute("INSERT INTO public.src_2pc SELECT g, 'init_' || g FROM generate_series(1, 20) g")
@@ -691,8 +711,10 @@ async fn test_shadow_full_catchup_heldback_2pc_and_monotonic_frontier() {
     assert!(err_code.is_none());
     let diagnostics = dump_shadow_diagnostics(&db, pgt_id).await;
     assert!(
-        diagnostics.contains("SHADOW_CATCHUP_START") && diagnostics.contains("max_rounds=20"),
-        "shadow background worker must observe the configured 20-round limit\n{diagnostics}"
+        diagnostics.contains("SHADOW_CATCHUP_START")
+            && diagnostics.contains("max_rounds=20")
+            && diagnostics.contains("max_pin_buffer_bytes=17179869184"),
+        "shadow background worker must observe the exact pin limit and 20-round cap\n{diagnostics}"
     );
 
     // Pause scheduler and verify exact §7.1 oracle after settling.

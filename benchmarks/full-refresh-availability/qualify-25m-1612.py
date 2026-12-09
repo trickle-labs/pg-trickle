@@ -8,6 +8,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -19,7 +20,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 RUNNER = ROOT / "benchmarks/full-refresh-availability/run.py"
 PLAN = ROOT / "plans/PLAN_FULL_REFRESH_AVAILABILITY.md"
-LEDGER = ROOT / "benchmarks/full-refresh-availability/results/qualification-budget-1612.json"
+RESULTS = ROOT / "benchmarks/full-refresh-availability/results"
+DEFAULT_LEDGER = RESULTS / "qualification-budget-1612.json"
+LEDGER = DEFAULT_LEDGER
 AGGREGATE_SECONDS = 12 * 60 * 60
 MAX_ATTEMPTS = 4
 CLEANUP_RESERVE_SECONDS = 600
@@ -94,6 +97,7 @@ def attempt_passed(summary: dict[str, object], mode: str, strategy: str, seed: i
         and summary.get("silver_size_matches_11gb_within_15pct") is True
         and summary.get("headroom_2_5x_sufficient_each_run") is True
         and summary.get("evidence_complete") is True
+        and summary.get("postgres_startup_profile_verified") is True
         and profile == {
             "default_strategy": "locked", "max_concurrent_builds": 1,
             "max_catchup_rounds": 20,
@@ -300,6 +304,10 @@ def availability_summary(attempts: list[dict[str, object]]) -> dict[str, object]
     return availability
 
 
+def selected_attempts(single_insert_shadow: bool) -> tuple[tuple[str, str, str, int], ...]:
+    return ATTEMPTS[:1] if single_insert_shadow else ATTEMPTS
+
+
 def qualification_summary(ledger: dict[str, object]) -> dict[str, object]:
     attempts = ledger.get("attempts")
     if not isinstance(attempts, list):
@@ -401,6 +409,8 @@ def self_check() -> None:
         ("insert", "shadow", 1561), ("mixed", "shadow", 1662),
         ("mixed", "locked", 1662), ("insert", "locked", 1561),
     ]
+    assert selected_attempts(True) == ATTEMPTS[:1]
+    assert selected_attempts(False) == ATTEMPTS
     deferred_ledger: dict[str, object] = {"attempts": []}
     defer_unstarted(deferred_ledger, "prior shadow arm failed")
     assert len(deferred_ledger["attempts"]) == 4
@@ -456,6 +466,7 @@ def self_check() -> None:
     valid_summary = {
         "rows": 25_000_000, "silver_size_matches_11gb_within_15pct": True,
         "headroom_2_5x_sufficient_each_run": True, "evidence_complete": True,
+        "postgres_startup_profile_verified": True,
         "initial_disk_reserve_bytes": EARLY_DISK_RESERVE_BYTES,
         "available_disk_bytes_before": 100_000_000_000,
         "headroom_2_5x_bytes": 30_000_000_000,
@@ -516,6 +527,9 @@ def self_check() -> None:
     valid_summary["evidence_complete"] = False
     assert not attempt_passed(valid_summary, "insert", "shadow", 1561)
     valid_summary["evidence_complete"] = True
+    valid_summary["postgres_startup_profile_verified"] = False
+    assert not attempt_passed(valid_summary, "insert", "shadow", 1561)
+    valid_summary["postgres_startup_profile_verified"] = True
     valid_summary["silver_size_matches_11gb_within_15pct"] = False
     assert not attempt_passed(valid_summary, "insert", "shadow", 1561)
     valid_summary["silver_size_matches_11gb_within_15pct"] = True
@@ -532,12 +546,33 @@ def self_check() -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--self-check", action="store_true", help="check coordinator disk and budget guards, then exit")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--self-check", action="store_true", help="check coordinator disk and budget guards, then exit")
+    modes.add_argument("--preflight-only", action="store_true", help="verify the empty-PostgreSQL profile without starting an arm")
+    modes.add_argument(
+        "--single-insert-shadow", action="store_true",
+        help="run only insert-shadow and defer every other qualification arm",
+    )
+    parser.add_argument("--image", default="pg_trickle_e2e:latest", help="prebuilt PostgreSQL 18.7 candidate image")
+    parser.add_argument("--qualification-id", help="unique ledger/artifact suffix for this separately authorized run")
     args = parser.parse_args()
     if args.self_check:
         self_check()
         print("coordinator self-check passed: disk watchdog, attempt order, and aggregate limits")
         return 0
+    if args.preflight_only:
+        if args.qualification_id:
+            parser.error("--qualification-id is only used for qualification attempts, not preflight-only checks")
+        self_check()
+        return run_step(
+            ["python3", str(RUNNER), "--preflight-only", "--image", args.image],
+            time.monotonic() + 30 * 60,
+        )
+    if args.qualification_id and not re.fullmatch(r"[A-Za-z0-9_.-]+", args.qualification_id):
+        parser.error("qualification-id may contain only letters, digits, dot, underscore, and hyphen")
+    global LEDGER
+    if args.qualification_id:
+        LEDGER = RESULTS / f"qualification-budget-1612-{args.qualification_id}.json"
     if LEDGER.exists():
         print(f"Qualification ledger already exists at {LEDGER}; inspect it before any separately authorized retry.", file=sys.stderr)
         return 1
@@ -546,8 +581,15 @@ def main() -> int:
     ledger: dict[str, object] = {
         "status": "ACTIVE", "attempts_started": 0, "attempts": [],
         "aggregate_budget_seconds": AGGREGATE_SECONDS,
+        "scope": (
+            "single insert-shadow arm" if args.single_insert_shadow
+            else "four-arm qualification sequence"
+        ),
         "started_at_epoch": time.time(),
-        "qualification_id": f"1612-{int(time.time())}-{os.getpid()}",
+        "qualification_id": (
+            f"1612-{args.qualification_id}" if args.qualification_id
+            else f"1612-{int(time.time())}-{os.getpid()}"
+        ),
     }
     LEDGER.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -581,13 +623,21 @@ def main() -> int:
             raise RuntimeError("Docker preflight exceeded the aggregate deadline") from exc
         if existing or active_jobs:
             raise RuntimeError("an ffavail container or labelled qualification job already exists; inspect it before starting")
-        for command in (["python3", str(RUNNER), "--self-check"], ["just", "build-e2e-image"]):
+        for command in (
+            ["python3", str(RUNNER), "--self-check"],
+            ["just", "build-e2e-image"],
+            ["python3", str(RUNNER), "--preflight-only"],
+        ):
             code = run_step(command, deadline)
             if code:
                 raise RuntimeError(f"preflight step failed ({code}): {' '.join(command)}")
 
-        for attempt_number, (label, mode, strategy, seed) in enumerate(ATTEMPTS, 1):
-            artifact = ROOT / f"benchmarks/full-refresh-availability/results/1612-attempt-{attempt_number}-{mode}-{strategy}"
+        attempts = selected_attempts(args.single_insert_shadow)
+        for attempt_number, (label, mode, strategy, seed) in enumerate(attempts, 1):
+            artifact_suffix = (
+                f"1612-{args.qualification_id}" if args.qualification_id else "1612"
+            )
+            artifact = RESULTS / f"{artifact_suffix}-attempt-{attempt_number}-{mode}-{strategy}"
             if artifact.exists():
                 raise RuntimeError(f"attempt artifact already exists: {artifact}")
             qualification_id = f"{ledger['qualification_id']}-attempt-{attempt_number}"
@@ -652,6 +702,15 @@ def main() -> int:
                 save_ledger(ledger)
                 return 1
 
+        if args.single_insert_shadow:
+            ledger["status"] = "SINGLE_ARM_COMPLETED"
+            ledger["stop_reason"] = "authorized insert-shadow arm completed; every other arm remains deferred"
+            elapsed = int(time.monotonic() - started)
+            print(
+                f"Authorized single arm passed its gates; no subsequent arm was started; elapsed {elapsed}s.",
+                flush=True,
+            )
+            return 0
         if qualification_summary(ledger)["status"] != "SCALE_QUALIFIED":
             ledger["status"] = "STOPPED"
             ledger["stop_reason"] = "a required arm failed or candidate/configuration evidence did not match"

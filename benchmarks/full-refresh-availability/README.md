@@ -235,6 +235,35 @@ Run the bounded coordinator after authorizing the future qualification window:
 python3 benchmarks/full-refresh-availability/qualify-25m-1612.py
 ```
 
+For a separately authorized insert-only attempt, select just that arm so the
+coordinator records every later arm as deferred and cannot advance the matrix:
+
+```sh
+python3 benchmarks/full-refresh-availability/qualify-25m-1612.py --single-insert-shadow --qualification-id retry-20261209-a
+```
+
+Use a fresh `--qualification-id` for each separately authorized attempt so the
+prior incomplete attempt and consumed budget remain unchanged.
+
+Verify a built candidate on an empty PostgreSQL instance without creating a
+qualification ledger or starting an arm:
+
+```sh
+python3 benchmarks/full-refresh-availability/qualify-25m-1612.py --preflight-only
+```
+
+The preflight checks the exact integer pin limit through the same runtime getter
+used by shadow catch-up, the startup GUC sources and units, PostgreSQL settings,
+container CPU/memory/shared-memory caps, and the existing disk reserve. It exits
+with status 2 when Docker's total or currently available memory does not exceed
+the configured 8 GiB container cap, because that would leave no memory for Docker
+or PostgreSQL overhead. The report keeps the configured container cap separate
+from Docker's reported total and currently available memory; passing this check
+does not substitute for the attempt's runtime memory telemetry. It refuses to
+start while another Docker container or host PostgreSQL process is active. A subsequent authorized attempt must use a fresh
+`--qualification-id` so earlier budget and incomplete-attempt records remain
+intact.
+
 The coordinator's disk watchdog reads the runner's two-second host free-space
 samples and cancels the active process group if free space falls below the
 current reserve or the samples become more than 25 seconds old. Keep the runner
