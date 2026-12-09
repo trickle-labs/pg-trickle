@@ -250,6 +250,50 @@ async fn assert_exact_row_id_and_columns_oracle(db: &E2eDb, live_st: &str, defin
         .await;
 }
 
+async fn start_shadow_until_diff_stage(
+    db: &E2eDb,
+    pgt_id: i64,
+    st_name: &str,
+) -> (i64, PoolConnection<Postgres>) {
+    let (stage_conn, blocker_pid) = hold_shadow_barrier(db, pgt_id, "shadow_staging_diff").await;
+    set_shadow_chaos(db, st_name, "shadow_staging_diff").await;
+    let build_id: i64 = db
+        .query_scalar(&format!(
+            "SELECT pgtrickle.start_shadow_full_refresh('{st_name}')"
+        ))
+        .await;
+    wait_for_shadow_barrier(db, pgt_id, "shadow_staging_diff", blocker_pid).await;
+    (build_id, stage_conn)
+}
+
+async fn wait_for_shadow_build_terminal(
+    db: &E2eDb,
+    build_id: i64,
+) -> (String, Option<String>, Option<String>) {
+    let condition = format!(
+        "SELECT EXISTS (SELECT 1 FROM pgtrickle.pgt_shadow_builds
+          WHERE build_id = {build_id} AND state IN ('COMPLETED', 'FAILED', 'ABORTED'))"
+    );
+    assert!(
+        db.wait_for_condition(
+            "specific shadow build terminal state",
+            &condition,
+            SCHEDULER_TIMEOUT,
+            POLL_INTERVAL,
+        )
+        .await,
+        "shadow build {build_id} did not reach a terminal state"
+    );
+    sqlx::query_as(
+        "SELECT state, error_code, error_detail FROM pgtrickle.pgt_shadow_builds
+          WHERE build_id = $1",
+    )
+    .bind(build_id)
+    .fetch_one(&db.pool)
+    .await
+    .expect("read terminal shadow build")
+}
+
 // ── Test 1: Exact §7.1 Multiset + __pgt_row_id Oracle Under Concurrent DML ─────
 
 #[tokio::test]
@@ -2028,4 +2072,305 @@ async fn test_issue_1560_frontier_invariants_fail_closed() {
             "failed cutover preserves live storage"
         );
     }
+}
+
+#[tokio::test]
+async fn test_shadow_diff_wide_rows_limit_and_five_downstream_cycles() {
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
+    let mut definitions = vec!["id INT PRIMARY KEY".to_string()];
+    for column in 1..=60 {
+        let nullable = if column == 1 { "" } else { " NOT NULL" };
+        definitions.push(format!("payload_{column:02} TEXT{nullable}"));
+    }
+    db.execute(&format!(
+        "CREATE TABLE public.shadow_wide_src ({})",
+        definitions.join(", ")
+    ))
+    .await;
+    let row = |id: i32, first: &str| {
+        let mut values = vec![id.to_string(), first.to_string()];
+        values.extend((2..=60).map(|_| "'base'".to_string()));
+        values.join(", ")
+    };
+    db.execute(&format!(
+        "INSERT INTO public.shadow_wide_src VALUES ({}), ({})",
+        row(1, "NULL"),
+        row(2, "'x'")
+    ))
+    .await;
+    let defining_query = "SELECT * FROM public.shadow_wide_src";
+    db.create_st("wide_silver", defining_query, "1h", "DIFFERENTIAL")
+        .await;
+    db.create_st(
+        "wide_gold",
+        "SELECT coalesce(sum(length(payload_01)), 0)::bigint AS total FROM public.wide_silver",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    configure_fast_scheduler(&db, "shadow_required").await;
+    db.alter_system_set_and_wait("pg_trickle.shadow_max_diff_rows", "2", "2")
+        .await;
+    let silver_id = pgt_id_of(&db, "wide_silver").await;
+
+    let (build_id, stage_conn) = start_shadow_until_diff_stage(&db, silver_id, "wide_silver").await;
+    let diff_name: String = db
+        .query_scalar(&format!(
+            "SELECT diff_table_name FROM pgtrickle.pgt_shadow_builds WHERE build_id = {build_id}"
+        ))
+        .await;
+    let diff_relation = format!("pgtrickle_changes.\"{}\"", diff_name.replace('"', "\"\""));
+    assert_eq!(
+        db.count(&diff_relation).await,
+        0,
+        "identical wide rows produce no diff"
+    );
+    release_shadow_barrier(stage_conn, silver_id, "shadow_staging_diff").await;
+    clear_shadow_chaos(&db).await;
+    let (state, code, detail) = wait_for_shadow_build_terminal(&db, build_id).await;
+    assert_eq!(
+        state, "COMPLETED",
+        "baseline shadow build: {code:?} {detail:?}"
+    );
+
+    db.execute("UPDATE public.shadow_wide_src SET payload_01 = 'changed' WHERE id = 1")
+        .await;
+    let (build_id, stage_conn) = start_shadow_until_diff_stage(&db, silver_id, "wide_silver").await;
+    let unique_row_id_indexes: bool = db
+        .query_scalar(&format!(
+            "SELECT count(DISTINCT i.indrelid) = 2
+               FROM pg_catalog.pg_index i
+               JOIN pg_catalog.pg_attribute a
+                 ON a.attrelid = i.indrelid AND a.attname = '__pgt_row_id'
+               JOIN pg_catalog.pg_class ix ON ix.oid = i.indexrelid
+               JOIN pg_catalog.pg_am am ON am.oid = ix.relam
+               JOIN pg_catalog.pg_opclass opc ON opc.oid = i.indclass[0]
+               JOIN pg_catalog.pg_namespace opn ON opn.oid = opc.opcnamespace
+              WHERE i.indrelid IN (
+                        SELECT live_relid FROM pgtrickle.pgt_shadow_builds WHERE build_id = {build_id}
+                        UNION ALL
+                        SELECT shadow_relid FROM pgtrickle.pgt_shadow_builds WHERE build_id = {build_id}
+                    )
+                AND i.indisunique AND i.indisvalid AND i.indisready AND i.indimmediate
+                AND i.indpred IS NULL AND i.indexprs IS NULL AND i.indnkeyatts = 1
+                AND i.indkey[0] = a.attnum AND a.attnotnull
+                AND am.amname = 'btree' AND opn.nspname = 'pg_catalog'
+                AND opc.opcname = 'bytea_ops' AND opc.opcintype = 'pg_catalog.bytea'::regtype
+                AND opc.opcdefault"
+        ))
+        .await;
+    assert!(
+        unique_row_id_indexes,
+        "wide fixture must exercise the narrow unique-row Phase 3.5 path"
+    );
+    let diff_name: String = db
+        .query_scalar(&format!(
+            "SELECT diff_table_name FROM pgtrickle.pgt_shadow_builds WHERE build_id = {build_id}"
+        ))
+        .await;
+    let diff_relation = format!("pgtrickle_changes.\"{}\"", diff_name.replace('"', "\"\""));
+    let staged_images: Vec<(String, i32, Option<String>)> = sqlx::query_as(AssertSqlSafe(format!(
+        "SELECT action, id, payload_01 FROM {diff_relation} ORDER BY action"
+    )))
+    .fetch_all(&db.pool)
+    .await
+    .expect("read wide staged row images");
+    assert_eq!(
+        staged_images,
+        vec![
+            ("D".to_string(), 1, None),
+            ("I".to_string(), 1, Some("changed".to_string())),
+        ]
+    );
+    let staged_has_lsn: bool = db.query_scalar(&format!(
+        "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'pgtrickle_changes' AND table_name = '{diff_name}' AND column_name = 'lsn')"
+    )).await;
+    assert!(!staged_has_lsn, "staged row images must not publish an LSN");
+    release_shadow_barrier(stage_conn, silver_id, "shadow_staging_diff").await;
+    clear_shadow_chaos(&db).await;
+    let (state, code, detail) = wait_for_shadow_build_terminal(&db, build_id).await;
+    assert_eq!(state, "COMPLETED", "wide shadow build: {code:?} {detail:?}");
+    assert_exact_row_id_and_columns_oracle(&db, "public.wide_silver", defining_query).await;
+    db.execute("SELECT pgtrickle.refresh_stream_table('public.wide_gold')")
+        .await;
+    assert_eq!(
+        db.query_scalar::<i64>("SELECT total FROM public.wide_gold")
+            .await,
+        8
+    );
+
+    for cycle in 1..=5 {
+        let value = format!("cycle-{cycle}-{}", "x".repeat(cycle));
+        db.execute(&format!(
+            "UPDATE public.shadow_wide_src SET payload_01 = '{value}' WHERE id = 1"
+        ))
+        .await;
+        db.execute("SELECT pgtrickle.refresh_stream_table('public.wide_silver')")
+            .await;
+        db.execute("SELECT pgtrickle.refresh_stream_table('public.wide_gold')")
+            .await;
+        assert_exact_row_id_and_columns_oracle(&db, "public.wide_silver", defining_query).await;
+        assert_eq!(
+            db.query_scalar::<i64>("SELECT total FROM public.wide_gold")
+                .await,
+            value.len() as i64 + 1,
+            "gold must consume downstream cycle {cycle}"
+        );
+    }
+
+    let published_lsn: String = db
+        .query_scalar(&format!(
+            "SELECT max(lsn)::text FROM pgtrickle_changes.changes_pgt_{silver_id}"
+        ))
+        .await;
+    db.alter_system_set_and_wait("pg_trickle.shadow_max_diff_rows", "1", "1")
+        .await;
+    db.execute("UPDATE public.shadow_wide_src SET payload_01 = NULL WHERE id = 1")
+        .await;
+    let failed_build: i64 = db
+        .query_scalar("SELECT pgtrickle.start_shadow_full_refresh('wide_silver')")
+        .await;
+    let (state, code, detail) = wait_for_shadow_build_terminal(&db, failed_build).await;
+    assert_eq!(state, "FAILED");
+    assert_eq!(code.as_deref(), Some("SHADOW_DIFF_TOO_LARGE"));
+    assert!(
+        detail
+            .as_deref()
+            .unwrap_or_default()
+            .contains("at least 2 row images"),
+        "failure must stop after the cap plus one image: {detail:?}"
+    );
+    let private_relations_dropped: bool = db
+        .query_scalar(&format!(
+            "SELECT to_regclass(format('%I.%I', pgt_schema, shadow_table_name)) IS NULL
+                    AND (diff_table_name IS NULL OR
+                         to_regclass(format('%I.%I', 'pgtrickle_changes', diff_table_name)) IS NULL)
+               FROM pgtrickle.pgt_shadow_builds WHERE build_id = {failed_build}"
+        ))
+        .await;
+    assert!(
+        private_relations_dropped,
+        "failed build must drop its private relations"
+    );
+    let shadow_flag_cleared: bool = db
+        .query_scalar(&format!(
+            "SELECT NOT in_shadow_build AND shadow_table_name IS NULL
+               FROM pgtrickle.pgt_stream_tables WHERE pgt_id = {silver_id}"
+        ))
+        .await;
+    assert!(
+        shadow_flag_cleared,
+        "failed build must clear the active shadow marker"
+    );
+    assert_eq!(
+        db.query_scalar::<Option<String>>("SELECT payload_01 FROM public.wide_silver WHERE id = 1")
+            .await
+            .as_deref(),
+        Some("cycle-5-xxxxx")
+    );
+    assert_eq!(
+        db.query_scalar::<i64>("SELECT total FROM public.wide_gold")
+            .await,
+        14
+    );
+    assert_eq!(
+        db.query_scalar::<String>(&format!(
+            "SELECT max(lsn)::text FROM pgtrickle_changes.changes_pgt_{silver_id}"
+        ))
+        .await,
+        published_lsn,
+        "failed oversized staging cannot publish downstream changes"
+    );
+}
+
+#[tokio::test]
+async fn test_shadow_diff_empty_relation_duplicate_multiplicity_and_nulls() {
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
+    db.execute("CREATE TABLE public.shadow_dupe_src (value TEXT)")
+        .await;
+    let defining_query = "SELECT value FROM public.shadow_dupe_src";
+    db.create_st("dupe_silver", defining_query, "1h", "DIFFERENTIAL")
+        .await;
+    db.create_st(
+        "dupe_gold",
+        "SELECT count(*)::bigint AS row_count FROM public.dupe_silver",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    configure_fast_scheduler(&db, "shadow_required").await;
+    let silver_id = pgt_id_of(&db, "dupe_silver").await;
+
+    let (build_id, stage_conn) = start_shadow_until_diff_stage(&db, silver_id, "dupe_silver").await;
+    let diff_name: String = db
+        .query_scalar(&format!(
+            "SELECT diff_table_name FROM pgtrickle.pgt_shadow_builds WHERE build_id = {build_id}"
+        ))
+        .await;
+    let diff_relation = format!("pgtrickle_changes.\"{}\"", diff_name.replace('"', "\"\""));
+    assert_eq!(
+        db.count(&diff_relation).await,
+        0,
+        "empty relations produce no diff"
+    );
+    release_shadow_barrier(stage_conn, silver_id, "shadow_staging_diff").await;
+    clear_shadow_chaos(&db).await;
+    let (state, code, detail) = wait_for_shadow_build_terminal(&db, build_id).await;
+    assert_eq!(
+        state, "COMPLETED",
+        "empty shadow build: {code:?} {detail:?}"
+    );
+
+    db.execute("INSERT INTO public.shadow_dupe_src VALUES (NULL), (NULL), ('x'), ('x')")
+        .await;
+    let (build_id, stage_conn) = start_shadow_until_diff_stage(&db, silver_id, "dupe_silver").await;
+    let diff_name: String = db
+        .query_scalar(&format!(
+            "SELECT diff_table_name FROM pgtrickle.pgt_shadow_builds WHERE build_id = {build_id}"
+        ))
+        .await;
+    let diff_relation = format!("pgtrickle_changes.\"{}\"", diff_name.replace('"', "\"\""));
+    assert_eq!(db.count(&diff_relation).await, 4);
+    release_shadow_barrier(stage_conn, silver_id, "shadow_staging_diff").await;
+    clear_shadow_chaos(&db).await;
+    let (state, code, detail) = wait_for_shadow_build_terminal(&db, build_id).await;
+    assert_eq!(
+        state, "COMPLETED",
+        "duplicate shadow build: {code:?} {detail:?}"
+    );
+    assert_exact_row_id_and_columns_oracle(&db, "public.dupe_silver", defining_query).await;
+
+    db.execute("INSERT INTO public.shadow_dupe_src VALUES (NULL), ('x')")
+        .await;
+    let (build_id, stage_conn) = start_shadow_until_diff_stage(&db, silver_id, "dupe_silver").await;
+    let diff_name: String = db
+        .query_scalar(&format!(
+            "SELECT diff_table_name FROM pgtrickle.pgt_shadow_builds WHERE build_id = {build_id}"
+        ))
+        .await;
+    let diff_relation = format!("pgtrickle_changes.\"{}\"", diff_name.replace('"', "\"\""));
+    let staged_inserts: i64 = db
+        .query_scalar(&format!(
+            "SELECT count(*) FROM {diff_relation} WHERE action = 'I'"
+        ))
+        .await;
+    assert_eq!(
+        staged_inserts, 2,
+        "one extra NULL and one extra x must remain distinct"
+    );
+    release_shadow_barrier(stage_conn, silver_id, "shadow_staging_diff").await;
+    clear_shadow_chaos(&db).await;
+    let (state, code, detail) = wait_for_shadow_build_terminal(&db, build_id).await;
+    assert_eq!(
+        state, "COMPLETED",
+        "duplicate multiplicity build: {code:?} {detail:?}"
+    );
+    assert_exact_row_id_and_columns_oracle(&db, "public.dupe_silver", defining_query).await;
+    db.execute("SELECT pgtrickle.refresh_stream_table('public.dupe_gold')")
+        .await;
+    assert_eq!(
+        db.query_scalar::<i64>("SELECT row_count FROM public.dupe_gold")
+            .await,
+        6
+    );
 }

@@ -173,6 +173,11 @@ pub(crate) fn execute_shadow_diff_staging(
         let shadow_row_id_match =
             crate::refresh::codegen::build_row_id_match("new.__pgt_row_id", "old.__pgt_row_id");
 
+        let unique_row_ids =
+            shadow_diff_has_unique_row_ids(ctx.live_relid, ctx.shadow_relid, &q_live, &q_shadow)?;
+        let max_diff_rows = crate::config::pg_trickle_shadow_max_diff_rows();
+        let diff_probe_limit = max_diff_rows.saturating_add(1);
+
         Spi::run(&format!(
             "CREATE TABLE {q_schema}.{q_diff} AS \
              SELECT 'I'::character(1) AS action, __pgt_row_id, {} \
@@ -186,28 +191,19 @@ pub(crate) fn execute_shadow_diff_staging(
         ))
         .map_err(|e| PgTrickleError::SpiError(format!("secure shadow diff table: {e}")))?;
 
-        let insert_sql = format!(
-            "WITH old_rows AS (
-                 SELECT old.*, row_number() OVER (PARTITION BY old.__pgt_row_id ORDER BY old.tableoid, old.ctid) AS __pgt_occurrence
-                   FROM {q_live} old
-             ), new_rows AS (
-                 SELECT new.*, row_number() OVER (PARTITION BY new.__pgt_row_id ORDER BY new.tableoid, new.ctid) AS __pgt_occurrence
-                   FROM {q_shadow} new
-             ), changes AS (
-                 SELECT 'D'::character(1) AS action, old.__pgt_row_id, {old_cols}
-                   FROM old_rows old LEFT JOIN new_rows new
-                     ON {live_row_id_match} AND old.__pgt_occurrence = new.__pgt_occurrence
-                  WHERE new.__pgt_occurrence IS NULL OR ({changed})
-                 UNION ALL
-                 SELECT 'I'::character(1) AS action, new.__pgt_row_id, {new_cols}
-                   FROM new_rows new LEFT JOIN old_rows old
-                     ON {shadow_row_id_match} AND new.__pgt_occurrence = old.__pgt_occurrence
-                  WHERE old.__pgt_occurrence IS NULL OR ({changed})
-             )
-             INSERT INTO {q_schema}.{q_diff} (action, __pgt_row_id, {})
-             SELECT action, __pgt_row_id, {} FROM changes",
-            quoted_cols.join(", "),
-            columns.iter().map(|c| quote_identifier(c)).collect::<Vec<_>>().join(", ")
+        let insert_sql = build_shadow_diff_insert_sql(
+            &q_schema,
+            &q_diff,
+            &q_live,
+            &q_shadow,
+            &quoted_cols,
+            &old_cols,
+            &new_cols,
+            changed,
+            live_row_id_match,
+            shadow_row_id_match,
+            unique_row_ids,
+            diff_probe_limit,
         );
         Spi::run(&insert_sql)
             .map_err(|e| PgTrickleError::SpiError(format!("stage shadow downstream diff: {e}")))?;
@@ -216,12 +212,11 @@ pub(crate) fn execute_shadow_diff_staging(
         let diff_rows = Spi::get_one::<i64>(&format!("SELECT count(*) FROM {q_schema}.{q_diff}"))
             .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
             .unwrap_or(0);
-        let max_diff_rows = crate::config::pg_trickle_shadow_max_diff_rows();
         if diff_rows > max_diff_rows {
             return Err(PgTrickleError::ShadowBuildAborted {
                 code: "SHADOW_DIFF_TOO_LARGE".into(),
                 detail: format!(
-                    "Phase 3.5 diff has {diff_rows} rows, above pg_trickle.shadow_max_diff_rows ({max_diff_rows})"
+                    "Phase 3.5 diff has at least {diff_rows} row images, above pg_trickle.shadow_max_diff_rows ({max_diff_rows})"
                 ),
             });
         }
@@ -292,6 +287,173 @@ pub(crate) fn execute_shadow_diff_staging(
         }
         Ok(())
     }))
+}
+
+fn shadow_diff_has_unique_row_ids(
+    live_relid: pg_sys::Oid,
+    shadow_relid: pg_sys::Oid,
+    q_live: &str,
+    q_shadow: &str,
+) -> Result<bool, PgTrickleError> {
+    let safe_ctid_lookup = Spi::get_one_with_args::<bool>(
+        "SELECT count(*) = 2
+           FROM pg_catalog.pg_class c
+          WHERE c.oid = ANY (ARRAY[$1::oid, $2::oid])
+            AND c.relkind = 'r'
+            AND NOT EXISTS (
+                SELECT 1 FROM pg_catalog.pg_inherits i
+                 WHERE i.inhparent = c.oid OR i.inhrelid = c.oid
+            )
+            AND EXISTS (
+                SELECT 1 FROM pg_catalog.pg_attribute a
+                 WHERE a.attrelid = c.oid AND a.attname = '__pgt_row_id'
+                   AND a.atttypid = 'pg_catalog.bytea'::regtype AND a.attnotnull
+            )",
+        &[live_relid.into(), shadow_relid.into()],
+    )
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+    .unwrap_or(false);
+    if !safe_ctid_lookup {
+        return Ok(false);
+    }
+
+    let unique_index = Spi::get_one_with_args::<bool>(
+        "SELECT count(DISTINCT i.indrelid) = 2
+           FROM pg_catalog.pg_index i
+           JOIN pg_catalog.pg_attribute a
+             ON a.attrelid = i.indrelid AND a.attname = '__pgt_row_id'
+           JOIN pg_catalog.pg_class ix ON ix.oid = i.indexrelid
+           JOIN pg_catalog.pg_am am ON am.oid = ix.relam
+           JOIN pg_catalog.pg_opclass opc ON opc.oid = i.indclass[0]
+           JOIN pg_catalog.pg_namespace opn ON opn.oid = opc.opcnamespace
+          WHERE i.indrelid = ANY (ARRAY[$1::oid, $2::oid])
+            AND i.indisunique AND i.indisvalid AND i.indisready AND i.indimmediate
+            AND i.indpred IS NULL AND i.indexprs IS NULL
+            AND i.indnkeyatts = 1 AND i.indkey[0] = a.attnum AND a.attnotnull
+            AND am.amname = 'btree' AND opn.nspname = 'pg_catalog'
+            AND opc.opcname = 'bytea_ops' AND opc.opcintype = 'pg_catalog.bytea'::regtype
+            AND opc.opcdefault",
+        &[live_relid.into(), shadow_relid.into()],
+    )
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+    .unwrap_or(false);
+    if unique_index {
+        return Ok(true);
+    }
+
+    let probe_index = Spi::get_one_with_args::<bool>(
+        "SELECT count(DISTINCT i.indrelid) = 2
+           FROM pg_catalog.pg_index i
+           JOIN pg_catalog.pg_class ix ON ix.oid = i.indexrelid
+           JOIN pg_catalog.pg_am am ON am.oid = ix.relam
+           JOIN pg_catalog.pg_opclass opc ON opc.oid = i.indclass[0]
+           JOIN pg_catalog.pg_namespace opn ON opn.oid = opc.opcnamespace
+          WHERE i.indrelid = ANY (ARRAY[$1::oid, $2::oid])
+            AND i.indisvalid AND i.indisready AND i.indpred IS NULL
+            AND i.indnkeyatts = 1 AND i.indkey[0] = 0
+            AND am.amname = 'btree' AND opn.nspname = 'pg_catalog'
+            AND opc.opcintype = 'pg_catalog.bytea'::regtype AND opc.opcdefault
+            AND pg_catalog.pg_get_indexdef(i.indexrelid, 1, false)
+                = 'pgtrickle.row_probe_v1(__pgt_row_id)'",
+        &[live_relid.into(), shadow_relid.into()],
+    )
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+    .unwrap_or(false);
+    if !probe_index {
+        return Ok(false);
+    }
+
+    // Equal row IDs must have equal probes, so a duplicate-free probe index proves unique IDs.
+    let has_duplicate_probe = Spi::get_one::<bool>(&format!(
+        "SELECT EXISTS (
+             SELECT 1 FROM {q_live}
+              GROUP BY pgtrickle.row_probe_v1(__pgt_row_id)
+             HAVING count(*) > 1
+             LIMIT 1
+         ) OR EXISTS (
+             SELECT 1 FROM {q_shadow}
+              GROUP BY pgtrickle.row_probe_v1(__pgt_row_id)
+             HAVING count(*) > 1
+             LIMIT 1
+         )"
+    ))
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+    .unwrap_or(true);
+    Ok(!has_duplicate_probe)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_shadow_diff_insert_sql(
+    q_schema: &str,
+    q_diff: &str,
+    q_live: &str,
+    q_shadow: &str,
+    quoted_cols: &[String],
+    old_cols: &str,
+    new_cols: &str,
+    changed: &str,
+    live_row_id_match: String,
+    shadow_row_id_match: String,
+    unique_row_ids: bool,
+    diff_probe_limit: i64,
+) -> String {
+    let columns = quoted_cols.join(", ");
+    let signed_columns = quoted_cols
+        .iter()
+        .map(|column| format!("signed.{column}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let output_columns = format!("action, __pgt_row_id, {columns}");
+    let changes = if unique_row_ids {
+        format!(
+            "WITH pairs AS (
+                 SELECT old.__pgt_row_id AS old_row_id, old.ctid AS old_tid,
+                        new.__pgt_row_id AS new_row_id, new.ctid AS new_tid
+                   FROM (SELECT __pgt_row_id, ctid FROM {q_live}) old
+                   FULL JOIN (SELECT __pgt_row_id, ctid FROM {q_shadow}) new
+                     ON {live_row_id_match}
+             ), changes AS (
+                 SELECT signed.action, signed.__pgt_row_id, {signed_columns}
+                   FROM pairs
+                   LEFT JOIN {q_live} old ON old.ctid = pairs.old_tid
+                   LEFT JOIN {q_shadow} new ON new.ctid = pairs.new_tid
+                   CROSS JOIN LATERAL (
+                       SELECT 'D'::character(1) AS action, pairs.old_row_id AS __pgt_row_id, {old_cols}
+                        WHERE pairs.old_tid IS NOT NULL
+                          AND (pairs.new_tid IS NULL OR ({changed}))
+                       UNION ALL
+                       SELECT 'I'::character(1) AS action, pairs.new_row_id AS __pgt_row_id, {new_cols}
+                        WHERE pairs.new_tid IS NOT NULL
+                          AND (pairs.old_tid IS NULL OR ({changed}))
+                   ) signed
+             )"
+        )
+    } else {
+        format!(
+            "WITH old_rows AS (
+                 SELECT old.*, row_number() OVER (PARTITION BY old.__pgt_row_id ORDER BY old.tableoid, old.ctid) AS __pgt_occurrence
+                   FROM {q_live} old
+             ), new_rows AS (
+                 SELECT new.*, row_number() OVER (PARTITION BY new.__pgt_row_id ORDER BY new.tableoid, new.ctid) AS __pgt_occurrence
+                   FROM {q_shadow} new
+             ), changes AS (
+                 SELECT 'D'::character(1) AS action, old.__pgt_row_id, {old_cols}
+                   FROM old_rows old LEFT JOIN new_rows new
+                     ON {live_row_id_match} AND old.__pgt_occurrence = new.__pgt_occurrence
+                  WHERE new.__pgt_occurrence IS NULL OR ({changed})
+                 UNION ALL
+                 SELECT 'I'::character(1) AS action, new.__pgt_row_id, {new_cols}
+                   FROM new_rows new LEFT JOIN old_rows old
+                     ON {shadow_row_id_match} AND new.__pgt_occurrence = old.__pgt_occurrence
+                  WHERE old.__pgt_occurrence IS NULL OR ({changed})
+             )"
+        )
+    };
+    format!(
+        "{changes}
+         INSERT INTO {q_schema}.{q_diff} ({output_columns})
+         SELECT {output_columns} FROM changes LIMIT {diff_probe_limit}"
+    )
 }
 
 /// Execute Phase 4 (`CUTOVER`) with bounded `NOWAIT`/short-wait `ACCESS EXCLUSIVE`
@@ -1162,4 +1324,44 @@ pub(crate) fn carry_forward_cost_evidence(
         ],
     )
     .map_err(|e| PgTrickleError::SpiError(e.to_string()))
+}
+
+#[cfg(test)]
+mod shadow_diff_sql_tests {
+    use super::build_shadow_diff_insert_sql;
+
+    fn query(unique_row_ids: bool) -> String {
+        build_shadow_diff_insert_sql(
+            "\"pgtrickle_changes\"",
+            "\"diff\"",
+            "\"public\".\"live\"",
+            "\"public\".\"shadow\"",
+            &["\"value\"".to_string()],
+            "old.\"value\"",
+            "new.\"value\"",
+            "old.\"value\" IS DISTINCT FROM new.\"value\"",
+            "old.__pgt_row_id = new.__pgt_row_id".to_string(),
+            "new.__pgt_row_id = old.__pgt_row_id".to_string(),
+            unique_row_ids,
+            3,
+        )
+    }
+
+    #[test]
+    fn test_shadow_diff_unique_identity_skips_window_and_bounds_output() {
+        let sql = query(true);
+        assert!(sql.contains("FULL JOIN"));
+        assert!(sql.contains("old.ctid AS old_tid"));
+        assert!(sql.contains("signed.\"value\""));
+        assert!(!sql.contains("row_number()"));
+        assert!(sql.contains("LIMIT 3"));
+    }
+
+    #[test]
+    fn test_shadow_diff_duplicate_fallback_preserves_occurrence_matching_and_bounds_output() {
+        let sql = query(false);
+        assert!(sql.contains("row_number() OVER (PARTITION BY old.__pgt_row_id"));
+        assert!(sql.contains("row_number() OVER (PARTITION BY new.__pgt_row_id"));
+        assert!(sql.contains("LIMIT 3"));
+    }
 }
