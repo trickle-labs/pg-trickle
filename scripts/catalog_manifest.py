@@ -47,6 +47,28 @@ def parse_args() -> argparse.Namespace:
         help="Write the diff JSON to this path instead of stdout.",
     )
 
+    parity_parser = subparsers.add_parser(
+        "parity",
+        help="Verify upgraded catalog parity against a fresh install manifest, allowing only documented exceptions.",
+    )
+    parity_parser.add_argument("fresh", help="Fresh install manifest JSON file.")
+    parity_parser.add_argument("upgraded", help="Upgraded install manifest JSON file.")
+    parity_parser.add_argument(
+        "--allow-table-ordinal-drift",
+        action="store_true",
+        help="Ignore physical column ordinal differences on base tables (relkind r/p), never views.",
+    )
+    parity_parser.add_argument(
+        "--allow-path",
+        action="append",
+        default=[],
+        help="Exact JSON diff path (or prefix ending with '.*') to permit as a documented migration exception.",
+    )
+    parity_parser.add_argument(
+        "--output",
+        help="Write the filtered parity diff JSON to this path instead of stdout.",
+    )
+
     return parser.parse_args()
 
 
@@ -360,11 +382,12 @@ def build_manifest(psql: str, database: str | None) -> dict[str, object]:
     routine_rows = run_psql_json_rows(
         psql,
         database,
-        """
+        f"""
         SELECT json_build_object(
             'schema', n.nspname,
             'name', p.proname,
             'identity_arguments', pg_catalog.pg_get_function_identity_arguments(p.oid),
+            'arguments', pg_catalog.pg_get_function_arguments(p.oid),
             'kind', p.prokind,
             'result_type', pg_catalog.pg_get_function_result(p.oid),
             'language', l.lanname,
@@ -620,6 +643,77 @@ def compare(left: object, right: object, path: str = "$") -> dict[str, list[dict
     return diff
 
 
+def _is_allowed_path(
+    path: str,
+    fresh: dict[str, object],
+    *,
+    allow_table_ordinal_drift: bool,
+    allowed_paths: Iterable[str],
+) -> bool:
+    for pattern in allowed_paths:
+        if pattern.endswith(".*"):
+            if path.startswith(pattern[:-1]):
+                return True
+        elif path == pattern:
+            return True
+
+    if allow_table_ordinal_drift and path.startswith("$.columns.") and path.endswith(".ordinal"):
+        parts = path.split(".")
+        # Format: $.columns.<schema>.<rel>.<col>.ordinal
+        if len(parts) == 6:
+            relation_key = f"{parts[2]}.{parts[3]}"
+            relations = fresh.get("relations", {})
+            if isinstance(relations, dict):
+                rel_meta = relations.get(relation_key, {})
+                if isinstance(rel_meta, dict) and rel_meta.get("relkind") in ("r", "p"):
+                    return True
+    return False
+
+
+def filter_parity_diff(
+    fresh: dict[str, object],
+    upgraded: dict[str, object],
+    *,
+    allow_table_ordinal_drift: bool = False,
+    allowed_paths: Iterable[str] = (),
+) -> dict[str, list[dict[str, object] | str]]:
+    raw = compare(fresh, upgraded)
+    patterns = tuple(allowed_paths)
+    return {
+        "left_only": [
+            path
+            for path in raw["left_only"]
+            if not _is_allowed_path(
+                str(path),
+                fresh,
+                allow_table_ordinal_drift=allow_table_ordinal_drift,
+                allowed_paths=patterns,
+            )
+        ],
+        "right_only": [
+            path
+            for path in raw["right_only"]
+            if not _is_allowed_path(
+                str(path),
+                fresh,
+                allow_table_ordinal_drift=allow_table_ordinal_drift,
+                allowed_paths=patterns,
+            )
+        ],
+        "changed": [
+            entry
+            for entry in raw["changed"]
+            if isinstance(entry, dict)
+            and not _is_allowed_path(
+                str(entry["path"]),
+                fresh,
+                allow_table_ordinal_drift=allow_table_ordinal_drift,
+                allowed_paths=patterns,
+            )
+        ],
+    }
+
+
 def write_json(payload: object, output: str | None) -> None:
     rendered = json.dumps(payload, indent=2, sort_keys=True) + "\n"
     if output:
@@ -644,6 +738,18 @@ def main() -> int:
         left = json.loads(Path(args.left).read_text(encoding="utf-8"))
         right = json.loads(Path(args.right).read_text(encoding="utf-8"))
         diff = compare(left, right)
+        write_json(diff, args.output)
+        return 0 if not any(diff.values()) else 1
+
+    if args.command == "parity":
+        fresh = json.loads(Path(args.fresh).read_text(encoding="utf-8"))
+        upgraded = json.loads(Path(args.upgraded).read_text(encoding="utf-8"))
+        diff = filter_parity_diff(
+            fresh,
+            upgraded,
+            allow_table_ordinal_drift=args.allow_table_ordinal_drift,
+            allowed_paths=args.allow_path,
+        )
         write_json(diff, args.output)
         return 0 if not any(diff.values()) else 1
 
