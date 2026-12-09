@@ -2102,7 +2102,12 @@ pub fn try_union_all_refresh_sql(defining_query: &str) -> Option<String> {
     let mut parts = Vec::new();
     for (i, (branch_sql, tree)) in branches.iter().zip(&children).enumerate() {
         let idx = i + 1;
-        let key_cols = tree.row_id_key_columns()?;
+        let key_positions = tree.row_id_key_positions()?;
+        let branch_cols = tree.output_columns();
+        let key_cols: Vec<String> = key_positions
+            .iter()
+            .map(|&pos| branch_cols.get(pos).cloned())
+            .collect::<Option<Vec<_>>>()?;
 
         // Bail out if any key column is a parser-internal synthetic name
         // (e.g. "col_0" from target_alias_for_res_target for expression
@@ -2115,25 +2120,12 @@ pub fn try_union_all_refresh_sql(defining_query: &str) -> Option<String> {
 
         let branch_query_for_types =
             with_prefix.map_or_else(|| branch_sql.clone(), |w| format!("{w} {branch_sql}"));
-        let branch_cols = tree.output_columns();
         let (sub_clause, mapped_key_cols) = if diff::has_duplicate_column_names(&branch_cols) {
             let unique_cols = diff::unique_positional_column_names(&branch_cols);
-            let mut used = vec![false; branch_cols.len()];
-            let mapped: Vec<String> = key_cols
+            let mapped: Vec<String> = key_positions
                 .iter()
-                .map(|key| {
-                    branch_cols
-                        .iter()
-                        .enumerate()
-                        .find_map(|(pos, col)| {
-                            (!used[pos] && col == key).then(|| {
-                                used[pos] = true;
-                                unique_cols[pos].clone()
-                            })
-                        })
-                        .unwrap_or_else(|| key.clone())
-                })
-                .collect();
+                .map(|&pos| unique_cols.get(pos).cloned())
+                .collect::<Option<Vec<_>>>()?;
             let alias_list = unique_cols
                 .iter()
                 .map(|c| diff::quote_ident(c))
@@ -2179,61 +2171,182 @@ fn has_keyword_at(bytes: &[u8], pos: usize, keyword: &[u8]) -> bool {
         && (end >= bytes.len() || !(bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_'))
 }
 
+/// Advance past PostgreSQL whitespace and comments (`--...\n` and nested
+/// `/*...*/`) starting at byte index `pos`. Returns `Err(())` if a block
+/// comment is left unclosed.
+fn skip_pg_ws_and_comments(bytes: &[u8], mut pos: usize) -> Result<usize, ()> {
+    let len = bytes.len();
+    while pos < len {
+        if bytes[pos].is_ascii_whitespace() {
+            pos += 1;
+        } else if bytes[pos..].starts_with(b"--") {
+            pos += 2;
+            while pos < len && bytes[pos] != b'\n' {
+                pos += 1;
+            }
+        } else if bytes[pos..].starts_with(b"/*") {
+            pos += 2;
+            let mut depth = 1_usize;
+            while pos < len && depth > 0 {
+                if bytes[pos..].starts_with(b"/*") {
+                    depth += 1;
+                    pos += 2;
+                } else if bytes[pos..].starts_with(b"*/") {
+                    depth -= 1;
+                    pos += 2;
+                } else {
+                    pos += 1;
+                }
+            }
+            if depth != 0 {
+                return Err(());
+            }
+        } else {
+            break;
+        }
+    }
+    Ok(pos)
+}
+
+/// If `sql` at byte index `pos` starts a PostgreSQL non-token span (whitespace,
+/// `--` line comment, nested `/*...*/` block comment, `E'...'` escape string,
+/// `'...'` string, `"..."` identifier, or `$tag$...$tag$` dollar-quoted string),
+/// return `Ok(Some(next_pos))` positioned right after the span.
+///
+/// Returns `Ok(None)` for ordinary SQL code bytes (such as `(`, `)`, keywords,
+/// or `$1` positional parameters). Returns `Err(())` when a literal,
+/// identifier, dollar-quoted body, or block comment is unclosed.
+fn skip_pg_non_code_span(sql: &str, pos: usize) -> Result<Option<usize>, ()> {
+    let bytes = sql.as_bytes();
+    let len = bytes.len();
+    if pos >= len {
+        return Ok(None);
+    }
+
+    if bytes[pos].is_ascii_whitespace()
+        || bytes[pos..].starts_with(b"--")
+        || bytes[pos..].starts_with(b"/*")
+    {
+        return skip_pg_ws_and_comments(bytes, pos).map(Some);
+    }
+
+    // Escape string literal `E'...'` / `e'...'` at word boundary.
+    if (bytes[pos] == b'e' || bytes[pos] == b'E')
+        && pos + 1 < len
+        && bytes[pos + 1] == b'\''
+        && (pos == 0 || !(bytes[pos - 1].is_ascii_alphanumeric() || bytes[pos - 1] == b'_'))
+    {
+        let mut i = pos + 2;
+        while i < len {
+            if bytes[i] == b'\\' {
+                if i + 1 >= len {
+                    return Err(());
+                }
+                i += 2;
+            } else if bytes[i] == b'\'' {
+                i += 1;
+                if i < len && bytes[i] == b'\'' {
+                    i += 1;
+                    continue;
+                }
+                return Ok(Some(i));
+            } else {
+                i += 1;
+            }
+        }
+        return Err(());
+    }
+
+    // Standard single-quoted string `'...'` (doubled quotes escape quotes).
+    if bytes[pos] == b'\'' {
+        let mut i = pos + 1;
+        while i < len {
+            if bytes[i] == b'\'' {
+                i += 1;
+                if i < len && bytes[i] == b'\'' {
+                    i += 1;
+                    continue;
+                }
+                return Ok(Some(i));
+            }
+            i += 1;
+        }
+        return Err(());
+    }
+
+    // Quoted identifier `"..."` (doubled quotes escape quotes).
+    if bytes[pos] == b'"' {
+        let mut i = pos + 1;
+        while i < len {
+            if bytes[i] == b'"' {
+                i += 1;
+                if i < len && bytes[i] == b'"' {
+                    i += 1;
+                    continue;
+                }
+                return Ok(Some(i));
+            }
+            i += 1;
+        }
+        return Err(());
+    }
+
+    // Dollar-quoted string `$tag$...$tag$` (`$1` placeholders are left as code).
+    if bytes[pos] == b'$' {
+        let mut j = pos + 1;
+        while j < len && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
+            j += 1;
+        }
+        if j < len && bytes[j] == b'$' {
+            let tag = &bytes[pos + 1..j];
+            if tag.is_empty() || !tag[0].is_ascii_digit() {
+                let end = j + 1;
+                let delimiter = &sql[pos..end];
+                let Some(close) = sql[end..].find(delimiter) else {
+                    return Err(());
+                };
+                return Ok(Some(end + close + delimiter.len()));
+            }
+        }
+    }
+
+    Ok(None)
+}
+
 /// Split a leading `WITH [RECURSIVE] ...` clause from a query at `depth == 0`.
 /// Returns `(with_prefix, body)` if the query begins with `WITH`, else `None`.
+/// Fails closed (`None`) on unclosed literals/comments, unbalanced
+/// parentheses, or `SEARCH` / `CYCLE` clauses.
 fn split_leading_with_clause(query: &str) -> Option<(&str, &str)> {
-    let trimmed = query.trim_start();
-    let leading_ws = query.len() - trimmed.len();
-    let bytes = trimmed.as_bytes();
-    if !has_keyword_at(bytes, 0, b"WITH") {
+    let bytes = query.as_bytes();
+    let len = bytes.len();
+    let start = skip_pg_ws_and_comments(bytes, 0).ok()?;
+    if !has_keyword_at(bytes, start, b"WITH") {
         return None;
     }
 
-    let len = bytes.len();
-    let mut i = 4;
+    let mut i = start + 4;
     let mut depth: i32 = 0;
-    let mut in_single_quote = false;
-    let mut in_double_quote = false;
 
     while i < len {
-        let ch = bytes[i];
-        if in_single_quote {
-            if ch == b'\'' {
-                if i + 1 < len && bytes[i + 1] == b'\'' {
-                    i += 2;
-                    continue;
-                }
-                in_single_quote = false;
-            }
-            i += 1;
-            continue;
-        }
-        if in_double_quote {
-            if ch == b'"' {
-                if i + 1 < len && bytes[i + 1] == b'"' {
-                    i += 2;
-                    continue;
-                }
-                in_double_quote = false;
-            }
-            i += 1;
+        if let Some(next) = skip_pg_non_code_span(query, i).ok()? {
+            i = next;
             continue;
         }
 
-        match ch {
-            b'\'' => in_single_quote = true,
-            b'"' => in_double_quote = true,
+        match bytes[i] {
             b'(' => depth += 1,
             b')' => {
                 depth -= 1;
+                if depth < 0 {
+                    return None;
+                }
                 if depth == 0 {
-                    let mut after = i + 1;
-                    while after < len && bytes[after].is_ascii_whitespace() {
-                        after += 1;
-                    }
+                    let after = skip_pg_ws_and_comments(bytes, i + 1).ok()?;
                     if after < len {
                         if has_keyword_at(bytes, after, b"AS") {
-                            // Closing paren of CTE column alias list `cte(c1, c2) AS (...)`
+                            // Closing paren of CTE column alias list
+                            // `cte(c1, c2) /* comment */ AS (...)`.
                             i = after + 2;
                             continue;
                         }
@@ -2246,10 +2359,7 @@ fn split_leading_with_clause(query: &str) -> Option<(&str, &str)> {
                         {
                             return None;
                         }
-                        return Some((
-                            query[..leading_ws + i + 1].trim(),
-                            query[leading_ws + after..].trim(),
-                        ));
+                        return Some((query[..i + 1].trim(), query[after..].trim()));
                     }
                 }
             }
@@ -2270,65 +2380,33 @@ fn is_synthetic_column_name(name: &str) -> bool {
 
 /// Split a SQL query on top-level `UNION ALL` boundaries.
 ///
-/// Returns `None` if the query has no top-level UNION ALL.
-/// Respects parentheses, single-quoted strings, and double-quoted identifiers.
+/// Returns `None` if the query has no top-level UNION ALL, or fails closed
+/// on unbalanced parentheses or unclosed PostgreSQL string/comment spans.
 fn split_top_level_union_all(query: &str) -> Option<Vec<String>> {
     let bytes = query.as_bytes();
     let len = bytes.len();
     let mut parts = Vec::new();
     let mut depth: i32 = 0;
-    let mut in_single_quote = false;
-    let mut in_double_quote = false;
     let mut last_split = 0;
 
     let mut i = 0;
     while i < len {
-        let ch = bytes[i];
-
-        if in_single_quote {
-            if ch == b'\'' {
-                if i + 1 < len && bytes[i + 1] == b'\'' {
-                    i += 2; // escaped quote
-                    continue;
-                }
-                in_single_quote = false;
-            }
-            i += 1;
-            continue;
-        }
-        if in_double_quote {
-            if ch == b'"' {
-                if i + 1 < len && bytes[i + 1] == b'"' {
-                    i += 2;
-                    continue;
-                }
-                in_double_quote = false;
-            }
-            i += 1;
+        if let Some(next) = skip_pg_non_code_span(query, i).ok()? {
+            i = next;
             continue;
         }
 
-        match ch {
-            b'\'' => in_single_quote = true,
-            b'"' => in_double_quote = true,
+        match bytes[i] {
             b'(' => depth += 1,
-            b')' => depth -= 1,
-            _ if depth == 0
-                && i + 5 <= len
-                && bytes[i..i + 5].eq_ignore_ascii_case(b"UNION")
-                && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_')) =>
-            {
-                // Skip whitespace after "UNION"
-                let mut j = i + 5;
-                while j < len && bytes[j].is_ascii_whitespace() {
-                    j += 1;
+            b')' => {
+                depth -= 1;
+                if depth < 0 {
+                    return None;
                 }
-                // Check for "ALL" keyword
-                if j + 3 <= len
-                    && bytes[j..j + 3].eq_ignore_ascii_case(b"ALL")
-                    && (j + 3 >= len
-                        || !(bytes[j + 3].is_ascii_alphanumeric() || bytes[j + 3] == b'_'))
-                {
+            }
+            _ if depth == 0 && has_keyword_at(bytes, i, b"UNION") => {
+                let j = skip_pg_ws_and_comments(bytes, i + 5).ok()?;
+                if has_keyword_at(bytes, j, b"ALL") {
                     parts.push(query[last_split..i].trim().to_string());
                     last_split = j + 3;
                     i = j + 3;
@@ -2341,6 +2419,10 @@ fn split_top_level_union_all(query: &str) -> Option<Vec<String>> {
         i += 1;
     }
 
+    if depth != 0 {
+        return None;
+    }
+
     parts.push(query[last_split..].trim().to_string());
 
     if parts.len() >= 2 { Some(parts) } else { None }
@@ -2348,80 +2430,50 @@ fn split_top_level_union_all(query: &str) -> Option<Vec<String>> {
 
 /// Replace top-level `UNION` (without `ALL`) keywords with `UNION ALL`.
 ///
-/// Returns `None` when no replaceable `UNION` is found.
-/// Respects parentheses, single-quoted strings, and double-quoted identifiers.
+/// Returns `None` when no replaceable `UNION` is found or when lexical
+/// scanning fails closed (unbalanced parentheses or unclosed spans).
 fn replace_top_level_union_with_union_all(query: &str) -> Option<String> {
     let bytes = query.as_bytes();
     let len = bytes.len();
     let mut result = String::new();
     let mut depth: i32 = 0;
-    let mut in_single_quote = false;
-    let mut in_double_quote = false;
     let mut last_copy = 0;
     let mut found = false;
 
     let mut i = 0;
     while i < len {
-        let ch = bytes[i];
-
-        if in_single_quote {
-            if ch == b'\'' {
-                if i + 1 < len && bytes[i + 1] == b'\'' {
-                    i += 2;
-                    continue;
-                }
-                in_single_quote = false;
-            }
-            i += 1;
-            continue;
-        }
-        if in_double_quote {
-            if ch == b'"' {
-                if i + 1 < len && bytes[i + 1] == b'"' {
-                    i += 2;
-                    continue;
-                }
-                in_double_quote = false;
-            }
-            i += 1;
+        if let Some(next) = skip_pg_non_code_span(query, i).ok()? {
+            i = next;
             continue;
         }
 
-        match ch {
-            b'\'' => in_single_quote = true,
-            b'"' => in_double_quote = true,
+        match bytes[i] {
             b'(' => depth += 1,
-            b')' => depth -= 1,
-            _ if depth == 0
-                // Look for UNION keyword at word boundary
-                && i + 5 <= len
-                && bytes[i..i + 5].eq_ignore_ascii_case(b"UNION")
-                && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_'))
-                && (i + 5 >= len
-                    || !(bytes[i + 5].is_ascii_alphanumeric() || bytes[i + 5] == b'_')) =>
-            {
-                // Skip whitespace after UNION
-                let mut j = i + 5;
-                while j < len && bytes[j].is_ascii_whitespace() {
-                    j += 1;
+            b')' => {
+                depth -= 1;
+                if depth < 0 {
+                    return None;
                 }
-                // Check if NOT followed by ALL
-                let has_all = j + 3 <= len
-                    && bytes[j..j + 3].eq_ignore_ascii_case(b"ALL")
-                    && (j + 3 >= len
-                        || !(bytes[j + 3].is_ascii_alphanumeric() || bytes[j + 3] == b'_'));
-                if !has_all {
-                    // Insert " ALL" after UNION
+            }
+            _ if depth == 0 && has_keyword_at(bytes, i, b"UNION") => {
+                let j = skip_pg_ws_and_comments(bytes, i + 5).ok()?;
+                if !has_keyword_at(bytes, j, b"ALL") {
                     result.push_str(&query[last_copy..i + 5]);
                     result.push_str(" ALL");
                     last_copy = i + 5;
                     found = true;
                 }
+                i += 5;
+                continue;
             }
             _ => {}
         }
 
         i += 1;
+    }
+
+    if depth != 0 {
+        return None;
     }
 
     if found {
@@ -3543,6 +3595,75 @@ mod tests {
 
         assert_eq!(
             split_leading_with_clause("SELECT 1 UNION ALL SELECT 2"),
+            None
+        );
+
+        // Comments between CTE column alias list and AS, plus nested block comments and -- comments.
+        let q_comment = "WITH /* lead */ c(a, b) /* outer /* ) AS ( */ comment */ AS (\n  -- inner ) AS ( comment\n  SELECT a, b FROM t\n) SELECT a, b FROM c UNION ALL SELECT a, b FROM c";
+        let (w_c, b_c) = split_leading_with_clause(q_comment).expect("should skip nested comments");
+        assert_eq!(
+            w_c,
+            "WITH /* lead */ c(a, b) /* outer /* ) AS ( */ comment */ AS (\n  -- inner ) AS ( comment\n  SELECT a, b FROM t\n)"
+        );
+        assert_eq!(b_c, "SELECT a, b FROM c UNION ALL SELECT a, b FROM c");
+
+        // Dollar-quoted strings and E'...' escape strings inside CTE bodies must not break depth tracking.
+        let q_quotes = "WITH q AS (SELECT $$) AS ($$ AS s, E'ok\\') AS (' AS e, $1 AS p) SELECT * FROM q UNION ALL SELECT * FROM q";
+        let (w_q, b_q) = split_leading_with_clause(q_quotes).expect("should handle $$ and E'...'");
+        assert_eq!(
+            w_q,
+            "WITH q AS (SELECT $$) AS ($$ AS s, E'ok\\') AS (' AS e, $1 AS p)"
+        );
+        assert_eq!(b_q, "SELECT * FROM q UNION ALL SELECT * FROM q");
+
+        // Positional parameters `$1` must not trigger dollar-quote scanning; comments inside UNION ALL must work.
+        let u_parts = split_top_level_union_all(
+            "SELECT $1, $$UNION ALL$$ FROM t UNION /* note */ ALL SELECT $2, E'\\') UNION ALL' FROM t",
+        )
+        .expect("should handle $1, dollar-quotes, E-strings, and comments between UNION and ALL");
+        assert_eq!(u_parts.len(), 2);
+        assert_eq!(u_parts[0], "SELECT $1, $$UNION ALL$$ FROM t");
+        assert_eq!(u_parts[1], "SELECT $2, E'\\') UNION ALL' FROM t");
+
+        // Fail closed on unclosed spans, unbalanced parens, or SEARCH/CYCLE clauses.
+        assert_eq!(
+            split_leading_with_clause("WITH c AS (SELECT 'unclosed) SELECT 1"),
+            None
+        );
+        assert_eq!(
+            split_leading_with_clause("WITH c AS (SELECT $$unclosed) SELECT 1"),
+            None
+        );
+        assert_eq!(
+            split_leading_with_clause("WITH c AS (SELECT /* outer /* inner */ ) SELECT 1"),
+            None
+        );
+        assert_eq!(
+            split_leading_with_clause("WITH c AS (SELECT E'bad\\') SELECT 1"),
+            None
+        );
+        assert_eq!(
+            split_leading_with_clause(
+                "WITH c AS (SELECT 1) SEARCH DEPTH FIRST BY x SET ord SELECT * FROM c"
+            ),
+            None
+        );
+        assert_eq!(
+            split_leading_with_clause(
+                "WITH c AS (SELECT 1) CYCLE x SET is_cyc USING p SELECT * FROM c"
+            ),
+            None
+        );
+        assert_eq!(
+            split_top_level_union_all("SELECT 1) UNION ALL SELECT 2"),
+            None
+        );
+        assert_eq!(
+            split_top_level_union_all("SELECT 'unclosed UNION ALL SELECT 2"),
+            None
+        );
+        assert_eq!(
+            replace_top_level_union_with_union_all("SELECT 'unclosed UNION SELECT 2"),
             None
         );
     }
