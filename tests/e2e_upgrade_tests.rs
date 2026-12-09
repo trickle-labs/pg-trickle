@@ -3224,8 +3224,57 @@ async fn test_upgrade_v109_catalog_parity_and_dependent_views() {
         .await;
     assert_eq!(invalid_rebase, "INVALID_STATE");
 
+    // 3b. In-place repair script preserves all _centroid_* OIDs and dependent views
+    //     (including OID-bound aggregate + scalar centroid consumers).
+    db.execute("CREATE TABLE public.v109_vec_src (v real[])")
+        .await;
+    db.execute("INSERT INTO public.v109_vec_src VALUES ('{1,2}'::real[])")
+        .await;
+    db.execute(
+        "CREATE VIEW public.dep_centroid_view AS \
+         SELECT pgtrickle._centroid_init(pgtrickle._centroid_delta(v, 1::smallint), 2) AS state \
+         FROM public.v109_vec_src",
+    )
+    .await;
+    let centroid_oids_before: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT p.oid::bigint, p.proname::text \
+         FROM pg_catalog.pg_proc p \
+         JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+         WHERE n.nspname = 'pgtrickle' AND p.proname LIKE '_centroid%' \
+         ORDER BY 1",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .expect("read centroid OIDs before repair");
+    assert!(!centroid_oids_before.is_empty());
+
+    sqlx::raw_sql(include_str!("../scripts/repair_v01090_upgrade.sql"))
+        .execute(&db.pool)
+        .await
+        .expect("execute in-place repair_v01090_upgrade.sql");
+
+    let centroid_oids_after: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT p.oid::bigint, p.proname::text \
+         FROM pg_catalog.pg_proc p \
+         JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+         WHERE n.nspname = 'pgtrickle' AND p.proname LIKE '_centroid%' \
+         ORDER BY 1",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .expect("read centroid OIDs after repair");
+    assert_eq!(
+        centroid_oids_before, centroid_oids_after,
+        "repair_v01090_upgrade.sql must preserve every _centroid* routine OID in place"
+    );
+    let centroid_len: Option<i32> = db
+        .query_scalar("SELECT array_length(state, 1) FROM public.dep_centroid_view")
+        .await;
+    assert_eq!(centroid_len, Some(7));
+
     // 4. Snapshot full upgraded catalog metadata (excluding pre-released v0.110.2
-    //    helper and legacy v0.92 shims) and verify exact parity with fresh install.
+    //    helper and legacy v0.92 shims) and verify exact parity with fresh install,
+    //    including routine implementations, C symbols/library refs, and aggregate bindings.
     type RoutineSnapshot = (
         String,
         String,
@@ -3234,6 +3283,7 @@ async fn test_upgrade_v109_catalog_parity_and_dependent_views() {
         Vec<String>,
         Vec<String>,
         Vec<String>,
+        String,
     );
     let fetch_routine_snapshots = |pool: &sqlx::PgPool| {
         let pool = pool.clone();
@@ -3251,9 +3301,25 @@ async fn test_upgrade_v109_catalog_parity_and_dependent_views() {
                              SELECT acl::text FROM pg_catalog.unnest(p.proacl) AS acl ORDER BY 1 \
                          ), \
                          ARRAY['<DEFAULT>']::text[] \
-                     ) \
+                     ), \
+                     l.lanname::text || ':' || \
+                     CASE \
+                         WHEN l.lanname = 'c' THEN pg_catalog.regexp_replace(COALESCE(p.probin, ''), '^\\$libdir/', '') \
+                         ELSE '' \
+                     END || ':' || \
+                     CASE \
+                         WHEN p.prokind = 'a' THEN \
+                             agg.aggkind::text || '|' || agg.aggnumdirectargs::text || '|' || \
+                             CASE WHEN agg.aggtransfn <> 0 THEN agg.aggtransfn::pg_catalog.regprocedure::text ELSE '' END || '|' || \
+                             CASE WHEN agg.aggfinalfn <> 0 THEN agg.aggfinalfn::pg_catalog.regprocedure::text ELSE '' END || '|' || \
+                             COALESCE(agg.agginitval, '') \
+                         WHEN l.lanname = 'c' THEN pg_catalog.btrim(p.prosrc) \
+                         ELSE pg_catalog.regexp_replace(pg_catalog.btrim(p.prosrc), '\\s+', ' ', 'g') \
+                     END \
                  FROM pg_catalog.pg_proc p \
                  JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+                 JOIN pg_catalog.pg_language l ON l.oid = p.prolang \
+                 LEFT JOIN pg_catalog.pg_aggregate agg ON agg.aggfnoid = p.oid \
                  WHERE n.nspname = 'pgtrickle' \
                    AND p.proname NOT LIKE '%__v092' \
                    AND p.proname <> 'would_replace_stream_table_storage' \
@@ -3291,6 +3357,7 @@ async fn test_upgrade_v109_catalog_parity_and_dependent_views() {
     let upgraded_routines = fetch_routine_snapshots(&db.pool).await;
     let upgraded_view_cols = fetch_view_cols(&db.pool).await;
 
+    db.execute("DROP VIEW public.dep_centroid_view").await;
     db.execute("DROP VIEW public.dep_stream_tables_view").await;
     db.execute("DROP EXTENSION pg_trickle CASCADE").await;
     db.execute(&format!(

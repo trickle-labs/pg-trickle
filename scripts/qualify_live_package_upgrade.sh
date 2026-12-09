@@ -398,12 +398,22 @@ UPDATED_VERSION="$(psql "SELECT extversion FROM pg_extension WHERE extname = 'pg
     exit 1
 }
 
-if [[ "$TO_VERSION" == "0.109.0" && ( "$FROM_VERSION" == "0.108.3" || "$FROM_VERSION" == "0.108.4" ) ]]; then
+if printf '%s\n%s\n' "0.109.0" "$TO_VERSION" | sort -V -C; then
     cat > "$WORK_DIR/docker-psql" <<EOF
 #!/usr/bin/env bash
 exec docker exec "$CONTAINER_ID" psql -U postgres "\$@"
 EOF
     chmod +x "$WORK_DIR/docker-psql"
+
+    PARITY_ALLOW_ARGS=(--allow-table-ordinal-drift)
+    if ! printf '%s\n%s\n' "0.109.0" "$FROM_VERSION" | sort -V -C; then
+        # Migrations crossing < 0.109.0 -> >= 0.109.0 add these CHECK constraints
+        # NOT VALID to preserve existing rows; only is_validated may differ.
+        PARITY_ALLOW_ARGS+=(
+            --allow-path '$.constraints.pgtrickle.pgt_distance_subscriptions.pgt_distance_subscriptions_op_check.is_validated'
+            --allow-path '$.constraints.pgtrickle.pgt_distance_subscriptions.pgt_distance_subscriptions_threshold_check.is_validated'
+        )
+    fi
 
     psql "CREATE DATABASE parity_fresh" >/dev/null
     docker exec "$CONTAINER_ID" psql -X -v ON_ERROR_STOP=1 -U postgres -d parity_fresh \
@@ -418,9 +428,7 @@ EOF
         --database postgres \
         --output "$WORK_DIR/parity_upgraded.json"
     python3 scripts/catalog_manifest.py parity \
-        --allow-table-ordinal-drift \
-        --allow-path '$.constraints.pgtrickle.pgt_distance_subscriptions.pgt_distance_subscriptions_op_check.*' \
-        --allow-path '$.constraints.pgtrickle.pgt_distance_subscriptions.pgt_distance_subscriptions_threshold_check.*' \
+        "${PARITY_ALLOW_ARGS[@]}" \
         "$WORK_DIR/parity_fresh.json" \
         "$WORK_DIR/parity_upgraded.json"
     psql "DROP DATABASE parity_fresh" >/dev/null

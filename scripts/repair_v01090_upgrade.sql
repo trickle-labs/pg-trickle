@@ -33,241 +33,105 @@ BEGIN
 END;
 $$;
 
--- 1. Repair _centroid_* routine parameter names and STRICT attributes if needed.
---    Because PostgreSQL forbids changing input parameter names via
---    CREATE OR REPLACE FUNCTION, only recreate them when drift is detected.
-DO $$
-DECLARE
-    v_needs_repair boolean;
-    v_ext_oid oid;
-    v_stmt text;
-    v_drop_ext_objs text[] := ARRAY[
-        'AGGREGATE pgtrickle._centroid_delta(real[], smallint)',
-        'FUNCTION pgtrickle._centroid_init(double precision[], integer)',
-        'FUNCTION pgtrickle._centroid_finalize(double precision[], integer)',
-        'FUNCTION pgtrickle._centroid_merge(double precision[], double precision[], integer, boolean)',
-        'FUNCTION pgtrickle._centroid_rebase_reason(bigint, bigint, bigint, double precision[], double precision[])',
-        'FUNCTION pgtrickle._centroid_initialization_sql(text)',
-        'FUNCTION pgtrickle._centroid_staging_sql(text)',
-        'FUNCTION pgtrickle._centroid_stage_state(oid)',
-        'FUNCTION pgtrickle._centroid_prepare_state(oid)',
-        'FUNCTION pgtrickle._centroid_delta_sql(oid, text, text)',
-        'FUNCTION pgtrickle._centroid_stage_delta(oid, text, text)',
-        'FUNCTION pgtrickle._centroid_stage_candidates(oid, text, text)',
-        'FUNCTION pgtrickle._centroid_candidate_sql(oid, text, text)',
-        'FUNCTION pgtrickle._centroid_delta_step(double precision[], real[], smallint)',
-        'FUNCTION pgtrickle._centroid_init_raw(double precision[], integer)',
-        'FUNCTION pgtrickle._centroid_finalize_raw(double precision[], integer)',
-        'FUNCTION pgtrickle._centroid_check_count(double precision[], bigint, integer)',
-        'FUNCTION pgtrickle._centroid_merge_raw(double precision[], double precision[], integer, boolean)',
-        'FUNCTION pgtrickle._centroid_rebase_reason_raw(bigint, bigint, bigint, double precision[], double precision[])'
-    ];
-    v_add_ext_objs text[] := ARRAY[
-        'FUNCTION pgtrickle._centroid_initialization_sql(text)',
-        'FUNCTION pgtrickle._centroid_staging_sql(text)',
-        'FUNCTION pgtrickle._centroid_stage_state(oid)',
-        'FUNCTION pgtrickle._centroid_prepare_state(oid)',
-        'FUNCTION pgtrickle._centroid_delta_sql(oid, text, text)',
-        'FUNCTION pgtrickle._centroid_stage_delta(oid, text, text)',
-        'FUNCTION pgtrickle._centroid_stage_candidates(oid, text, text)',
-        'FUNCTION pgtrickle._centroid_candidate_sql(oid, text, text)',
-        'FUNCTION pgtrickle._centroid_delta_step(double precision[], real[], smallint)',
-        'AGGREGATE pgtrickle._centroid_delta(real[], smallint)',
-        'FUNCTION pgtrickle._centroid_init_raw(double precision[], integer)',
-        'FUNCTION pgtrickle._centroid_init(double precision[], integer)',
-        'FUNCTION pgtrickle._centroid_finalize_raw(double precision[], integer)',
-        'FUNCTION pgtrickle._centroid_check_count(double precision[], bigint, integer)',
-        'FUNCTION pgtrickle._centroid_finalize(double precision[], integer)',
-        'FUNCTION pgtrickle._centroid_merge_raw(double precision[], double precision[], integer, boolean)',
-        'FUNCTION pgtrickle._centroid_merge(double precision[], double precision[], integer, boolean)',
-        'FUNCTION pgtrickle._centroid_rebase_reason_raw(bigint, bigint, bigint, double precision[], double precision[])',
-        'FUNCTION pgtrickle._centroid_rebase_reason(bigint, bigint, bigint, double precision[], double precision[])'
-    ];
-    v_obj text;
-    v_is_member boolean;
-BEGIN
-    SELECT oid INTO v_ext_oid
-      FROM pg_catalog.pg_extension
-     WHERE extname = 'pg_trickle';
+-- 1. Repair _centroid_* routine parameter names and STRICT attributes in place.
+--    PostgreSQL permits adding names to previously unnamed parameters via
+--    CREATE OR REPLACE FUNCTION, preserving function OIDs, extension
+--    membership, dependent objects (including pgtrickle._centroid_delta), and
+--    any custom role grants.
+CREATE OR REPLACE FUNCTION pgtrickle._centroid_initialization_sql("query" text)
+RETURNS text STABLE STRICT LANGUAGE c AS 'pg_trickle', '_centroid_initialization_sql_wrapper';
 
-    WITH expected(sig, argnames, is_strict) AS (
-        VALUES
-            ('pgtrickle._centroid_initialization_sql(text)', ARRAY['query'], true),
-            ('pgtrickle._centroid_staging_sql(text)', ARRAY['query'], true),
-            ('pgtrickle._centroid_stage_state(oid)', ARRAY['stream_table'], true),
-            ('pgtrickle._centroid_prepare_state(oid)', ARRAY['stream_table'], true),
-            ('pgtrickle._centroid_delta_sql(oid,text,text)', ARRAY['stream_table','previous','next'], true),
-            ('pgtrickle._centroid_stage_delta(oid,text,text)', ARRAY['stream_table','previous','next'], true),
-            ('pgtrickle._centroid_stage_candidates(oid,text,text)', ARRAY['stream_table','previous','next'], true),
-            ('pgtrickle._centroid_candidate_sql(oid,text,text)', ARRAY['stream_table','previous','next'], true),
-            ('pgtrickle._centroid_delta_step(double precision[],real[],smallint)', ARRAY['state','values','sign'], false),
-            ('pgtrickle._centroid_init_raw(double precision[],integer)', ARRAY['delta','dimensions'], false),
-            ('pgtrickle._centroid_init(double precision[],integer)', ARRAY['delta','dimensions'], false),
-            ('pgtrickle._centroid_finalize_raw(double precision[],integer)', ARRAY['state','dimensions'], false),
-            ('pgtrickle._centroid_check_count(double precision[],bigint,integer)', ARRAY['state','group_count','dimensions'], false),
-            ('pgtrickle._centroid_finalize(double precision[],integer)', ARRAY['state','dimensions'], false),
-            ('pgtrickle._centroid_merge_raw(double precision[],double precision[],integer,boolean)', ARRAY['previous','delta','dimensions','new_group'], false),
-            ('pgtrickle._centroid_merge(double precision[],double precision[],integer,boolean)', ARRAY['previous','delta','dimensions','new_group'], false),
-            ('pgtrickle._centroid_rebase_reason_raw(bigint,bigint,bigint,double precision[],double precision[])', ARRAY['count','operations','changes','sums','magnitudes'], false),
-            ('pgtrickle._centroid_rebase_reason(bigint,bigint,bigint,double precision[],double precision[])', ARRAY['count','operations','changes','sums','magnitudes'], false)
-    )
-    SELECT EXISTS (
-        SELECT 1
-          FROM expected e
-          LEFT JOIN pg_catalog.pg_proc p ON p.oid = to_regprocedure(e.sig)
-         WHERE p.oid IS NULL
-            OR p.proargnames IS DISTINCT FROM e.argnames
-            OR p.proisstrict IS DISTINCT FROM e.is_strict
-    ) INTO v_needs_repair;
+CREATE OR REPLACE FUNCTION pgtrickle._centroid_staging_sql("query" text)
+RETURNS text STABLE STRICT LANGUAGE c AS 'pg_trickle', '_centroid_staging_sql_wrapper';
 
-    IF v_needs_repair THEN
-        FOREACH v_obj IN ARRAY v_drop_ext_objs LOOP
-            IF v_obj LIKE 'AGGREGATE %' THEN
-                SELECT EXISTS (
-                    SELECT 1 FROM pg_catalog.pg_depend d
-                     WHERE d.refobjid = v_ext_oid AND d.deptype = 'e'
-                       AND d.objid = to_regprocedure(regexp_replace(v_obj, '^AGGREGATE ', ''))
-                ) INTO v_is_member;
-            ELSE
-                SELECT EXISTS (
-                    SELECT 1 FROM pg_catalog.pg_depend d
-                     WHERE d.refobjid = v_ext_oid AND d.deptype = 'e'
-                       AND d.objid = to_regprocedure(regexp_replace(v_obj, '^FUNCTION ', ''))
-                ) INTO v_is_member;
-            END IF;
-            IF v_is_member THEN
-                EXECUTE format('ALTER EXTENSION pg_trickle DROP %s', v_obj);
-            END IF;
-        END LOOP;
+CREATE OR REPLACE FUNCTION pgtrickle._centroid_stage_state("stream_table" oid)
+RETURNS text STRICT SECURITY DEFINER SET search_path TO pgtrickle, pg_catalog, pg_temp
+LANGUAGE c AS 'pg_trickle', '_centroid_stage_state_wrapper';
 
-        DROP AGGREGATE IF EXISTS pgtrickle._centroid_delta(real[], smallint);
-        DROP FUNCTION IF EXISTS pgtrickle._centroid_init(double precision[], integer);
-        DROP FUNCTION IF EXISTS pgtrickle._centroid_finalize(double precision[], integer);
-        DROP FUNCTION IF EXISTS pgtrickle._centroid_merge(double precision[], double precision[], integer, boolean);
-        DROP FUNCTION IF EXISTS pgtrickle._centroid_rebase_reason(bigint, bigint, bigint, double precision[], double precision[]);
-        DROP FUNCTION IF EXISTS pgtrickle._centroid_initialization_sql(text);
-        DROP FUNCTION IF EXISTS pgtrickle._centroid_staging_sql(text);
-        DROP FUNCTION IF EXISTS pgtrickle._centroid_stage_state(oid);
-        DROP FUNCTION IF EXISTS pgtrickle._centroid_prepare_state(oid);
-        DROP FUNCTION IF EXISTS pgtrickle._centroid_delta_sql(oid, text, text);
-        DROP FUNCTION IF EXISTS pgtrickle._centroid_stage_delta(oid, text, text);
-        DROP FUNCTION IF EXISTS pgtrickle._centroid_stage_candidates(oid, text, text);
-        DROP FUNCTION IF EXISTS pgtrickle._centroid_candidate_sql(oid, text, text);
-        DROP FUNCTION IF EXISTS pgtrickle._centroid_delta_step(double precision[], real[], smallint);
-        DROP FUNCTION IF EXISTS pgtrickle._centroid_init_raw(double precision[], integer);
-        DROP FUNCTION IF EXISTS pgtrickle._centroid_finalize_raw(double precision[], integer);
-        DROP FUNCTION IF EXISTS pgtrickle._centroid_check_count(double precision[], bigint, integer);
-        DROP FUNCTION IF EXISTS pgtrickle._centroid_merge_raw(double precision[], double precision[], integer, boolean);
-        DROP FUNCTION IF EXISTS pgtrickle._centroid_rebase_reason_raw(bigint, bigint, bigint, double precision[], double precision[]);
+CREATE OR REPLACE FUNCTION pgtrickle._centroid_prepare_state("stream_table" oid)
+RETURNS text STRICT SECURITY DEFINER SET search_path TO pgtrickle, pg_catalog, pg_temp
+LANGUAGE c AS 'pg_trickle', '_centroid_prepare_state_wrapper';
 
-        CREATE FUNCTION pgtrickle._centroid_initialization_sql("query" text)
-        RETURNS text STABLE STRICT LANGUAGE c AS 'pg_trickle', '_centroid_initialization_sql_wrapper';
+CREATE OR REPLACE FUNCTION pgtrickle._centroid_delta_sql("stream_table" oid, "previous" text, "next" text)
+RETURNS text STRICT SECURITY DEFINER SET search_path TO pgtrickle, pg_catalog, pg_temp
+LANGUAGE c AS 'pg_trickle', '_centroid_delta_sql_wrapper';
 
-        CREATE FUNCTION pgtrickle._centroid_staging_sql("query" text)
-        RETURNS text STABLE STRICT LANGUAGE c AS 'pg_trickle', '_centroid_staging_sql_wrapper';
+CREATE OR REPLACE FUNCTION pgtrickle._centroid_stage_delta("stream_table" oid, "previous" text, "next" text)
+RETURNS text STRICT SECURITY DEFINER SET search_path TO pgtrickle, pg_catalog, pg_temp
+LANGUAGE c AS 'pg_trickle', '_centroid_stage_delta_wrapper';
 
-        CREATE FUNCTION pgtrickle._centroid_stage_state("stream_table" oid)
-        RETURNS text STRICT SECURITY DEFINER SET search_path TO pgtrickle, pg_catalog, pg_temp
-        LANGUAGE c AS 'pg_trickle', '_centroid_stage_state_wrapper';
+CREATE OR REPLACE FUNCTION pgtrickle._centroid_stage_candidates("stream_table" oid, "previous" text, "next" text)
+RETURNS text STRICT SECURITY DEFINER SET search_path TO pgtrickle, pg_catalog, pg_temp
+LANGUAGE c AS 'pg_trickle', '_centroid_stage_candidates_wrapper';
 
-        CREATE FUNCTION pgtrickle._centroid_prepare_state("stream_table" oid)
-        RETURNS text STRICT SECURITY DEFINER SET search_path TO pgtrickle, pg_catalog, pg_temp
-        LANGUAGE c AS 'pg_trickle', '_centroid_prepare_state_wrapper';
+CREATE OR REPLACE FUNCTION pgtrickle._centroid_candidate_sql("stream_table" oid, "previous" text, "next" text)
+RETURNS text STRICT SECURITY DEFINER SET search_path TO pgtrickle, pg_catalog, pg_temp
+LANGUAGE c AS 'pg_trickle', '_centroid_candidate_sql_wrapper';
 
-        CREATE FUNCTION pgtrickle._centroid_delta_sql("stream_table" oid, "previous" text, "next" text)
-        RETURNS text STRICT SECURITY DEFINER SET search_path TO pgtrickle, pg_catalog, pg_temp
-        LANGUAGE c AS 'pg_trickle', '_centroid_delta_sql_wrapper';
+CREATE OR REPLACE FUNCTION pgtrickle._centroid_delta_step("state" double precision[], "values" real[], "sign" smallint)
+RETURNS double precision[] IMMUTABLE PARALLEL SAFE
+LANGUAGE c AS 'pg_trickle', '_centroid_delta_step_wrapper';
 
-        CREATE FUNCTION pgtrickle._centroid_stage_delta("stream_table" oid, "previous" text, "next" text)
-        RETURNS text STRICT SECURITY DEFINER SET search_path TO pgtrickle, pg_catalog, pg_temp
-        LANGUAGE c AS 'pg_trickle', '_centroid_stage_delta_wrapper';
+CREATE OR REPLACE FUNCTION pgtrickle._centroid_init_raw("delta" double precision[], "dimensions" integer)
+RETURNS double precision[] IMMUTABLE PARALLEL SAFE
+LANGUAGE c AS 'pg_trickle', '_centroid_init_raw_wrapper';
 
-        CREATE FUNCTION pgtrickle._centroid_stage_candidates("stream_table" oid, "previous" text, "next" text)
-        RETURNS text STRICT SECURITY DEFINER SET search_path TO pgtrickle, pg_catalog, pg_temp
-        LANGUAGE c AS 'pg_trickle', '_centroid_stage_candidates_wrapper';
+CREATE OR REPLACE FUNCTION pgtrickle._centroid_init("delta" double precision[], "dimensions" integer)
+RETURNS double precision[] LANGUAGE SQL IMMUTABLE PARALLEL SAFE AS $fn$
+    SELECT pgtrickle._centroid_init_raw(
+        CASE WHEN $1 IS NULL OR (pg_catalog.cardinality($1) > 0 AND
+                 (pg_catalog.array_ndims($1) IS DISTINCT FROM 1 OR pg_catalog.array_lower($1, 1) IS DISTINCT FROM 1))
+             THEN NULL::double precision[] ELSE $1 END, $2)
+$fn$;
 
-        CREATE FUNCTION pgtrickle._centroid_candidate_sql("stream_table" oid, "previous" text, "next" text)
-        RETURNS text STRICT SECURITY DEFINER SET search_path TO pgtrickle, pg_catalog, pg_temp
-        LANGUAGE c AS 'pg_trickle', '_centroid_candidate_sql_wrapper';
+CREATE OR REPLACE FUNCTION pgtrickle._centroid_finalize_raw("state" double precision[], "dimensions" integer)
+RETURNS real[] IMMUTABLE PARALLEL SAFE
+LANGUAGE c AS 'pg_trickle', '_centroid_finalize_raw_wrapper';
 
-        CREATE FUNCTION pgtrickle._centroid_delta_step("state" double precision[], "values" real[], "sign" smallint)
-        RETURNS double precision[] IMMUTABLE PARALLEL SAFE
-        LANGUAGE c AS 'pg_trickle', '_centroid_delta_step_wrapper';
+CREATE OR REPLACE FUNCTION pgtrickle._centroid_check_count("state" double precision[], "group_count" bigint, "dimensions" integer)
+RETURNS double precision[] IMMUTABLE PARALLEL SAFE
+LANGUAGE c AS 'pg_trickle', '_centroid_check_count_wrapper';
 
-        CREATE AGGREGATE pgtrickle._centroid_delta(real[], smallint) (
-            SFUNC = pgtrickle._centroid_delta_step,
-            STYPE = double precision[],
-            INITCOND = '{}',
-            PARALLEL = UNSAFE
-        );
+CREATE OR REPLACE FUNCTION pgtrickle._centroid_finalize("state" double precision[], "dimensions" integer)
+RETURNS real[] LANGUAGE SQL IMMUTABLE PARALLEL SAFE AS $fn$
+    SELECT pgtrickle._centroid_finalize_raw(
+        CASE WHEN $1 IS NULL OR pg_catalog.array_ndims($1) IS DISTINCT FROM 1
+                   OR pg_catalog.array_lower($1, 1) IS DISTINCT FROM 1
+             THEN NULL::double precision[] ELSE $1 END, $2)
+$fn$;
 
-        CREATE FUNCTION pgtrickle._centroid_init_raw("delta" double precision[], "dimensions" integer)
-        RETURNS double precision[] IMMUTABLE PARALLEL SAFE
-        LANGUAGE c AS 'pg_trickle', '_centroid_init_raw_wrapper';
+CREATE OR REPLACE FUNCTION pgtrickle._centroid_merge_raw("previous" double precision[], "delta" double precision[], "dimensions" integer, "new_group" boolean)
+RETURNS double precision[] IMMUTABLE PARALLEL SAFE
+LANGUAGE c AS 'pg_trickle', '_centroid_merge_raw_wrapper';
 
-        CREATE FUNCTION pgtrickle._centroid_init("delta" double precision[], "dimensions" integer)
-        RETURNS double precision[] LANGUAGE SQL IMMUTABLE PARALLEL SAFE AS $fn$
-            SELECT pgtrickle._centroid_init_raw(
-                CASE WHEN $1 IS NULL OR (pg_catalog.cardinality($1) > 0 AND
-                         (pg_catalog.array_ndims($1) IS DISTINCT FROM 1 OR pg_catalog.array_lower($1, 1) IS DISTINCT FROM 1))
-                     THEN NULL::double precision[] ELSE $1 END, $2)
-        $fn$;
+CREATE OR REPLACE FUNCTION pgtrickle._centroid_merge("previous" double precision[], "delta" double precision[], "dimensions" integer, "new_group" boolean)
+RETURNS double precision[] LANGUAGE SQL IMMUTABLE PARALLEL SAFE AS $fn$
+    SELECT pgtrickle._centroid_merge_raw(
+        CASE WHEN $1 IS NULL OR $2 IS NULL
+                   OR (pg_catalog.cardinality($1) > 0 AND
+                       (pg_catalog.array_ndims($1) IS DISTINCT FROM 1 OR pg_catalog.array_lower($1, 1) IS DISTINCT FROM 1))
+                   OR (pg_catalog.cardinality($2) > 0 AND
+                       (pg_catalog.array_ndims($2) IS DISTINCT FROM 1 OR pg_catalog.array_lower($2, 1) IS DISTINCT FROM 1))
+             THEN NULL::double precision[] ELSE $1 END,
+        $2, $3, $4)
+$fn$;
 
-        CREATE FUNCTION pgtrickle._centroid_finalize_raw("state" double precision[], "dimensions" integer)
-        RETURNS real[] IMMUTABLE PARALLEL SAFE
-        LANGUAGE c AS 'pg_trickle', '_centroid_finalize_raw_wrapper';
+CREATE OR REPLACE FUNCTION pgtrickle._centroid_rebase_reason_raw(
+    "count" bigint, "operations" bigint, "changes" bigint, "sums" double precision[], "magnitudes" double precision[]
+) RETURNS text IMMUTABLE PARALLEL SAFE
+LANGUAGE c AS 'pg_trickle', '_centroid_rebase_reason_raw_wrapper';
 
-        CREATE FUNCTION pgtrickle._centroid_check_count("state" double precision[], "group_count" bigint, "dimensions" integer)
-        RETURNS double precision[] IMMUTABLE PARALLEL SAFE
-        LANGUAGE c AS 'pg_trickle', '_centroid_check_count_wrapper';
-
-        CREATE FUNCTION pgtrickle._centroid_finalize("state" double precision[], "dimensions" integer)
-        RETURNS real[] LANGUAGE SQL IMMUTABLE PARALLEL SAFE AS $fn$
-            SELECT pgtrickle._centroid_finalize_raw(
-                CASE WHEN $1 IS NULL OR pg_catalog.array_ndims($1) IS DISTINCT FROM 1
-                           OR pg_catalog.array_lower($1, 1) IS DISTINCT FROM 1
-                     THEN NULL::double precision[] ELSE $1 END, $2)
-        $fn$;
-
-        CREATE FUNCTION pgtrickle._centroid_merge_raw("previous" double precision[], "delta" double precision[], "dimensions" integer, "new_group" boolean)
-        RETURNS double precision[] IMMUTABLE PARALLEL SAFE
-        LANGUAGE c AS 'pg_trickle', '_centroid_merge_raw_wrapper';
-
-        CREATE FUNCTION pgtrickle._centroid_merge("previous" double precision[], "delta" double precision[], "dimensions" integer, "new_group" boolean)
-        RETURNS double precision[] LANGUAGE SQL IMMUTABLE PARALLEL SAFE AS $fn$
-            SELECT pgtrickle._centroid_merge_raw(
-                CASE WHEN $1 IS NULL OR $2 IS NULL
-                           OR (pg_catalog.cardinality($1) > 0 AND
-                               (pg_catalog.array_ndims($1) IS DISTINCT FROM 1 OR pg_catalog.array_lower($1, 1) IS DISTINCT FROM 1))
-                           OR (pg_catalog.cardinality($2) > 0 AND
-                               (pg_catalog.array_ndims($2) IS DISTINCT FROM 1 OR pg_catalog.array_lower($2, 1) IS DISTINCT FROM 1))
-                     THEN NULL::double precision[] ELSE $1 END,
-                $2, $3, $4)
-        $fn$;
-
-        CREATE FUNCTION pgtrickle._centroid_rebase_reason_raw(
-            "count" bigint, "operations" bigint, "changes" bigint, "sums" double precision[], "magnitudes" double precision[]
-        ) RETURNS text IMMUTABLE PARALLEL SAFE
-        LANGUAGE c AS 'pg_trickle', '_centroid_rebase_reason_raw_wrapper';
-
-        CREATE FUNCTION pgtrickle._centroid_rebase_reason(
-            "count" bigint, "operations" bigint, "changes" bigint, "sums" double precision[], "magnitudes" double precision[]
-        ) RETURNS text LANGUAGE SQL IMMUTABLE PARALLEL SAFE AS $fn$
-            SELECT CASE WHEN pg_catalog.array_ndims($4) IS DISTINCT FROM 1
-                              OR pg_catalog.array_ndims($5) IS DISTINCT FROM 1
-                              OR pg_catalog.array_lower($4, 1) IS DISTINCT FROM 1
-                              OR pg_catalog.array_lower($5, 1) IS DISTINCT FROM 1
-                        THEN 'INVALID_STATE'
-                        ELSE pgtrickle._centroid_rebase_reason_raw($1, $2, $3, $4, $5)
-                   END
-        $fn$;
-
-        FOREACH v_obj IN ARRAY v_add_ext_objs LOOP
-            EXECUTE format('ALTER EXTENSION pg_trickle ADD %s', v_obj);
-        END LOOP;
-    END IF;
-END;
-$$;
+CREATE OR REPLACE FUNCTION pgtrickle._centroid_rebase_reason(
+    "count" bigint, "operations" bigint, "changes" bigint, "sums" double precision[], "magnitudes" double precision[]
+) RETURNS text LANGUAGE SQL IMMUTABLE PARALLEL SAFE AS $fn$
+    SELECT CASE WHEN pg_catalog.array_ndims($4) IS DISTINCT FROM 1
+                      OR pg_catalog.array_ndims($5) IS DISTINCT FROM 1
+                      OR pg_catalog.array_lower($4, 1) IS DISTINCT FROM 1
+                      OR pg_catalog.array_lower($5, 1) IS DISTINCT FROM 1
+                THEN 'INVALID_STATE'
+                ELSE pgtrickle._centroid_rebase_reason_raw($1, $2, $3, $4, $5)
+           END
+$fn$;
 
 REVOKE ALL ON FUNCTION pgtrickle._centroid_stage_state(oid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION pgtrickle._centroid_prepare_state(oid) FROM PUBLIC;

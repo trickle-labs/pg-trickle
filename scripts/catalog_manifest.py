@@ -327,7 +327,11 @@ def build_manifest(psql: str, database: str | None) -> dict[str, object]:
             'relation', rel.relation_identity,
             'name', con.conname,
             'type', con.contype,
-            'definition', pg_catalog.pg_get_constraintdef(con.oid, true),
+            'definition', pg_catalog.regexp_replace(
+                pg_catalog.pg_get_constraintdef(con.oid, true),
+                '\\s+NOT\\s+VALID$',
+                ''
+            ),
             'is_deferrable', con.condeferrable,
             'initially_deferred', con.condeferred,
             'is_validated', con.convalidated
@@ -398,6 +402,65 @@ def build_manifest(psql: str, database: str | None) -> dict[str, object]:
             'leakproof', p.proleakproof,
             'owner', pg_get_userbyid(p.proowner),
             'proconfig', COALESCE(to_json(p.proconfig), '[]'::json),
+            'library', CASE
+                WHEN l.lanname = 'c' THEN CASE
+                    WHEN p.probin IS NULL THEN NULL
+                    WHEN p.probin LIKE '$libdir/%' THEN pg_catalog.substr(p.probin, 9)
+                    ELSE p.probin
+                END
+                ELSE NULL
+            END,
+            'symbol', CASE
+                WHEN l.lanname = 'c' THEN pg_catalog.btrim(p.prosrc)
+                ELSE NULL
+            END,
+            'body_sha256', CASE
+                WHEN p.prokind = 'a' OR l.lanname = 'c' THEN NULL
+                ELSE pg_catalog.encode(
+                    pg_catalog.sha256(
+                        pg_catalog.convert_to(
+                            pg_catalog.regexp_replace(
+                                pg_catalog.btrim(p.prosrc),
+                                '\\s+',
+                                ' ',
+                                'g'
+                            ),
+                            'UTF8'
+                        )
+                    ),
+                    'hex'
+                )
+            END,
+            'source', CASE
+                WHEN p.prokind = 'a' OR l.lanname = 'c' THEN NULL
+                ELSE pg_catalog.regexp_replace(pg_catalog.btrim(p.prosrc), '\\s+', ' ', 'g')
+            END,
+            'aggregate', CASE
+                WHEN p.prokind = 'a' THEN json_build_object(
+                    'kind', agg.aggkind,
+                    'num_direct_args', agg.aggnumdirectargs,
+                    'transfn', CASE WHEN agg.aggtransfn <> 0 THEN agg.aggtransfn::pg_catalog.regprocedure::text ELSE NULL END,
+                    'finalfn', CASE WHEN agg.aggfinalfn <> 0 THEN agg.aggfinalfn::pg_catalog.regprocedure::text ELSE NULL END,
+                    'combinefn', CASE WHEN agg.aggcombinefn <> 0 THEN agg.aggcombinefn::pg_catalog.regprocedure::text ELSE NULL END,
+                    'serialfn', CASE WHEN agg.aggserialfn <> 0 THEN agg.aggserialfn::pg_catalog.regprocedure::text ELSE NULL END,
+                    'deserialfn', CASE WHEN agg.aggdeserialfn <> 0 THEN agg.aggdeserialfn::pg_catalog.regprocedure::text ELSE NULL END,
+                    'mtransfn', CASE WHEN agg.aggmtransfn <> 0 THEN agg.aggmtransfn::pg_catalog.regprocedure::text ELSE NULL END,
+                    'minvtransfn', CASE WHEN agg.aggminvtransfn <> 0 THEN agg.aggminvtransfn::pg_catalog.regprocedure::text ELSE NULL END,
+                    'mfinalfn', CASE WHEN agg.aggmfinalfn <> 0 THEN agg.aggmfinalfn::pg_catalog.regprocedure::text ELSE NULL END,
+                    'sortop', CASE WHEN agg.aggsortop <> 0 THEN agg.aggsortop::pg_catalog.regoperator::text ELSE NULL END,
+                    'final_extra', agg.aggfinalextra,
+                    'mfinal_extra', agg.aggmfinalextra,
+                    'final_modify', agg.aggfinalmodify,
+                    'mfinal_modify', agg.aggmfinalmodify,
+                    'transtype', agg.aggtranstype::pg_catalog.regtype::text,
+                    'transspace', agg.aggtransspace,
+                    'mtranstype', CASE WHEN agg.aggmtranstype <> 0 THEN agg.aggmtranstype::pg_catalog.regtype::text ELSE NULL END,
+                    'mtransspace', agg.aggmtransspace,
+                    'initval', agg.agginitval,
+                    'minitval', agg.aggminitval
+                )
+                ELSE NULL
+            END,
             'dependency_type', dep.deptype,
             'acl', COALESCE((
                 SELECT json_agg(
@@ -425,6 +488,8 @@ def build_manifest(psql: str, database: str | None) -> dict[str, object]:
           ON n.oid = p.pronamespace
         JOIN pg_catalog.pg_language l
           ON l.oid = p.prolang
+        LEFT JOIN pg_catalog.pg_aggregate agg
+          ON agg.aggfnoid = p.oid
         JOIN pg_catalog.pg_depend dep
           ON dep.classid = 'pg_proc'::regclass
          AND dep.objid = p.oid

@@ -29,6 +29,117 @@ class CatalogManifestTests(unittest.TestCase):
         self.assertTrue(len(captured_queries) >= 10)
         for query in captured_queries:
             self.assertNotIn("{ACL_ENTRY_SQL}", query)
+        routine_queries = [q for q in captured_queries if "FROM pg_catalog.pg_proc" in q]
+        self.assertEqual(len(routine_queries), 1)
+        for expected_field in (
+            "'library'",
+            "'symbol'",
+            "'body_sha256'",
+            "'source'",
+            "'aggregate'",
+            "pg_catalog.pg_aggregate",
+        ):
+            self.assertIn(expected_field, routine_queries[0])
+        constraint_queries = [q for q in captured_queries if "FROM pg_catalog.pg_constraint" in q]
+        self.assertEqual(len(constraint_queries), 1)
+        self.assertIn("NOT\\s+VALID$", constraint_queries[0])
+
+    def test_parity_checks_routine_implementations_and_narrow_constraint_exceptions(self) -> None:
+        fresh = {
+            "routines": {
+                "pgtrickle.refresh_stream_table_concurrent(text)": {
+                    "library": None,
+                    "symbol": None,
+                    "body_sha256": "aaa",
+                    "source": "BEGIN RETURN; END;",
+                    "aggregate": None,
+                },
+                "pgtrickle.start_shadow_full_refresh(text)": {
+                    "library": "pg_trickle",
+                    "symbol": "start_shadow_full_refresh_wrapper",
+                    "body_sha256": None,
+                    "source": None,
+                    "aggregate": None,
+                },
+                "pgtrickle._centroid_delta(real[], smallint)": {
+                    "library": None,
+                    "symbol": None,
+                    "body_sha256": None,
+                    "source": None,
+                    "aggregate": {"transfn": "pgtrickle._centroid_delta_step(double precision[],real[],smallint)", "initcond": "{}"},
+                },
+            },
+            "constraints": {
+                "pgtrickle.pgt_distance_subscriptions": {
+                    "pgt_distance_subscriptions_op_check": {
+                        "definition": "CHECK (op = ANY (ARRAY['<->'::text]))",
+                        "is_validated": True,
+                    },
+                    "pgt_distance_subscriptions_threshold_check": {
+                        "definition": "CHECK (threshold <> 'NaN'::double precision)",
+                        "is_validated": True,
+                    },
+                }
+            },
+        }
+        upgraded = {
+            "routines": {
+                "pgtrickle.refresh_stream_table_concurrent(text)": {
+                    "library": None,
+                    "symbol": None,
+                    "body_sha256": "bbb",
+                    "source": "BEGIN PERFORM 1; END;",
+                    "aggregate": None,
+                },
+                "pgtrickle.start_shadow_full_refresh(text)": {
+                    "library": "pg_trickle_other",
+                    "symbol": "wrong_wrapper",
+                    "body_sha256": None,
+                    "source": None,
+                    "aggregate": None,
+                },
+                "pgtrickle._centroid_delta(real[], smallint)": {
+                    "library": None,
+                    "symbol": None,
+                    "body_sha256": None,
+                    "source": None,
+                    "aggregate": {"transfn": "pgtrickle._centroid_delta_other(double precision[],real[],smallint)", "initcond": "{}"},
+                },
+            },
+            "constraints": {
+                "pgtrickle.pgt_distance_subscriptions": {
+                    "pgt_distance_subscriptions_op_check": {
+                        "definition": "CHECK (op = ANY (ARRAY['<->'::text]))",
+                        "is_validated": False,
+                    },
+                    "pgt_distance_subscriptions_threshold_check": {
+                        "definition": "CHECK (threshold > 0.0)",
+                        "is_validated": False,
+                    },
+                }
+            },
+        }
+        diff = catalog_manifest.filter_parity_diff(
+            fresh,
+            upgraded,
+            allowed_paths=[
+                "$.constraints.pgtrickle.pgt_distance_subscriptions.pgt_distance_subscriptions_op_check.is_validated",
+                "$.constraints.pgtrickle.pgt_distance_subscriptions.pgt_distance_subscriptions_threshold_check.is_validated",
+            ],
+        )
+        changed_paths = {entry["path"] for entry in diff["changed"]}
+        self.assertNotIn(
+            "$.constraints.pgtrickle.pgt_distance_subscriptions.pgt_distance_subscriptions_op_check.is_validated",
+            changed_paths,
+        )
+        self.assertIn(
+            "$.constraints.pgtrickle.pgt_distance_subscriptions.pgt_distance_subscriptions_threshold_check.definition",
+            changed_paths,
+        )
+        self.assertIn("$.routines.pgtrickle.refresh_stream_table_concurrent(text).source", changed_paths)
+        self.assertIn("$.routines.pgtrickle.start_shadow_full_refresh(text).library", changed_paths)
+        self.assertIn("$.routines.pgtrickle.start_shadow_full_refresh(text).symbol", changed_paths)
+        self.assertIn("$.routines.pgtrickle._centroid_delta(real[], smallint).aggregate.transfn", changed_paths)
 
     def test_parity_allows_base_table_ordinal_drift_but_rejects_view_and_routine_drift(self) -> None:
         fresh = {
