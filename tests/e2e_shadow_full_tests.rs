@@ -2102,8 +2102,7 @@ async fn test_issue_1560_frontier_invariants_fail_closed() {
 
         clear_shadow_chaos(&db).await;
         release_shadow_barrier(stage_conn, silver_id, "shadow_staging_diff").await;
-        let (_, _, state, error_code) =
-            wait_for_shadow_build_state(&db, silver_id, &["FAILED"]).await;
+        let (state, error_code, _) = wait_for_shadow_build_terminal(&db, build_id).await;
         assert_eq!(state, "FAILED");
         assert_eq!(
             error_code.as_deref(),
