@@ -1536,3 +1536,90 @@ causality was not established. Its summary's 8 waits / 88.294 ms and raw-log
 parser's 6 waits / 56.081 ms discrepancy remains unresolved. This policy
 clarification does not authorize a new full-scale run or change any historical
 artifact or manifest.
+
+### Phase-based disk budget reassessment (2026-12-10; proposal only)
+
+The prior 402 GB component sum is superseded for planning review by the
+phase-lifetime model in
+[`benchmarks/full-refresh-availability/README.md`](../benchmarks/full-refresh-availability/README.md#2026-12-10-phase-based-disk-reassessment-proposal-only-gate-unchanged).
+That model uses the prior attempt's measured 67.376 GB growth at `STAGING_DIFF`
+entry, counts stage plus publication-copy overlap at cutover, and models the
+published buffer with oracle/downstream temporary work. Its adverse peak is
+297,124,946,133 bytes before contingency. Adding 10%, the unchanged
+31,625,000,000-byte reserve, and an illustrative 73,275,162,112-byte stop
+runway yields 431,737,602,859 bytes. This is not a validated resource bound:
+full-scale staging and oracle never completed, WAL slot retention and Docker VM
+free capacity are unknown, and the stop runway extrapolates one observed disk
+rate. Keep the existing 500,000,000,000-byte initial-free-space gate and all
+production/qualification limits unchanged. No qualification or preflight is
+authorized by this reassessment.
+
+### Disk safety follow-up (2026-12-10; active gate unchanged)
+
+The coordinator adds a separate 100,000,000,000-byte soft-stop buffer above the
+exact 31,625,000,000-byte protected reserve, giving a 131,625,000,000-byte
+soft-stop threshold. It samples the host data filesystem every 2 seconds and
+the Docker VM root asynchronously on a 10-second start-to-start cadence;
+missing, invalid, stale, or unreliable telemetry fails closed. Host samples
+older than 10 seconds and Docker VM telemetry missing or stale for 20 seconds
+trigger the emergency path. It targets the exact attempt label, gives
+PostgreSQL a 2-second Docker stop grace, verifies termination, escalates to
+`docker kill` if needed, then cancels the runner process group with short
+waits. Host PGDATA is not deleted until Docker confirms the owned container is
+gone.
+
+The configured worst case for Docker CLI timeouts is 21 seconds (list 4,
+inspect label 4, stop 4, inspect state 3, kill 3, verify state 3); runner
+SIGINT/SIGTERM/SIGKILL waits add 15 seconds. A 20-second VM telemetry
+startup/stale stop plus the coordinator's 2-second poll gives a nominal total
+of 58 seconds when the daemon, kernel, and filesystem respond within their
+command and sampling bounds. This is not guaranteed under uninterruptible I/O
+or a stalled daemon. A real labeled read-only container stopped and was
+verified in 2.136 seconds. A hung synthetic child that ignored SIGINT
+escalated to SIGTERM and stopped in about 5.05 seconds with Docker stop
+mocked. These tests do not prove PostgreSQL cancellation latency. The existing
+300-second path remains for ordinary watchdog/operator cancellation. The fixed
+100 GB cushion is a planning allowance, not a proven maximum write volume after
+a trigger.
+
+The adverse phase estimate plus 10%, reserve, and soft-stop buffer yields a
+calculated candidate of 458,462,440,747 bytes (458.462 GB / 426.98 GiB). The
+expected and conservative arithmetic candidates are 318,359,155,341 bytes and
+424,600,294,697 bytes. None is an approved replacement gate because no
+successful full-scale stage/cutover/oracle run or hard stopping-growth bound
+exists. Keep 500,000,000,000 bytes on both host and Docker VM. The earlier
+389,120,000,000-byte (389.12 GB) and 349 GiB measurements were insufficient.
+A later read-only host measurement before the Rust test build was
+495,941,578,752 bytes free (495.942 GB / 461.88 GiB). The read after the build
+was 488,591,376,384 bytes (488.591 GB / 455.04 GiB). After removing only this
+scratch checkout's generated Cargo build cache, the latest read was
+495,042,641,920 bytes free (495.043 GB / 461.04 GiB), 4,957,358,080 bytes
+(4.957 GB / 4.62 GiB) below the active requirement and 36.580 GB above the
+adverse arithmetic candidate. Neither the earlier 389.12 GB measurement nor
+349 GiB meets the unchanged active gate; the latest measurement also fails it.
+
+Read-only Docker inspection found a VM root with 920,426,311,680 bytes
+available of 977,896,124,416 bytes, and a sparse Docker.raw file with
+994,662,416,384 logical bytes and 9,843,032,064 allocated bytes in the latest
+inspection. Docker reported 16,787,615,744 bytes of memory, 10 CPUs, 3.165 GB
+of images, zero containers, zero local volumes, and 2.47 GB of build cache. An
+earlier inventory's 105.7 GB of local volumes remains historical and untouched
+in this task. The qualification preflight checks for zero replication slots,
+`wal_keep_size=0`, archive mode off, no archive command/library, and the
+observed WAL/checkpoint profile. It does not treat `max_wal_size` as a hard cap
+or remove slots. Focused predicate tests pass, but an isolated PostgreSQL 18
+fixture could not complete its `docker exec` settings query within the 5-second
+CLI bound; the connection reported administrative termination. Thus actual
+candidate runtime WAL state remains unverified and is a preflight prerequisite.
+No large-diff preflight, qualification arm, or lower gate was activated.
+
+The phase estimates with the 10% contingency, protected reserve, and separate
+100 GB stop buffer produce expected, conservative, and adverse arithmetic
+requirements of 318,359,155,341 bytes, 424,600,294,697 bytes, and
+458,462,440,747 bytes. The adverse value is not a defensible replacement gate:
+staging publication, downstream work, oracle overlap, WAL retention, cleanup,
+and post-trigger filesystem growth still lack successful full-scale evidence.
+Retain the 500,000,000,000-byte gate. At the latest measured free space the
+machine is 4,957,358,080 bytes short; the owner-provided 389.12 GB and 349 GiB
+figures are also below the gate. Re-run preflight only after host free space is
+at least 500,000,000,000 bytes and candidate runtime WAL checks pass.

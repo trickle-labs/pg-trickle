@@ -299,6 +299,243 @@ PostgreSQL statement resumable. Temp-file and WAL pressure therefore remain
 host-level abort risks; the bounded E2E tests cover statement cancellation and
 cleanup while preserving the primary termination reason.
 
+### 2026-12-10 phase-based disk reassessment (proposal only; gate unchanged)
+
+The 402 GB table above added component allowances without modeling their phase
+lifetimes. It is retained as the historical planning estimate; the following
+phase model replaces that arithmetic sum for review. It does not change the
+500,000,000,000-byte initial-free-space gate. No successful full-scale staging,
+cutover, downstream verification, or exact oracle exists to calibrate this
+model. GB below means decimal 10^9 bytes; GiB means 2^30 bytes.
+
+#### Measured starting point and previous-attempt evidence
+
+The prior attempt measured free space before dataset setup. At 14:12:09.233 UTC
+it had 248,022,908,928 bytes free. Setup and dataset loading completed at
+14:28:59.990 UTC with 221,254,082,560 bytes free, an increase of
+26,768,826,368 bytes (26.769 GB). At the start of `STAGING_DIFF` at
+15:29:56.930 UTC, free space was 180,647,022,592 bytes: cumulative growth from
+the initial sample was 67,375,886,336 bytes (67.376 GB / 62.73 GiB). That
+baseline already includes dataset construction, live relations and indexes,
+shadow bulk build and indexes, catch-up, retained CDC, WAL, and other setup
+writes. Do not add the live and shadow allowances to it again.
+
+The old-path run reached 122,395,410,432 bytes (122.395 GB / 114.01 GiB) of
+host growth at 16:25:23.137 UTC. The phase failed at about 16:25:49 UTC with
+18,090,002 legitimate signed images, before staging and publication completed.
+At 16:24:50, sampled temporary-directory use was 46,716,230,864 bytes
+(46.716 GB / 43.50 GiB), database relation-size telemetry was 62,213,912,255
+bytes, and the retained CDC relation was 7,454,269,440 bytes for
+6,177,841,152 logical pinned bytes. The maximum sampled retained `pg_wal`
+footprint was 4,294,967,296 bytes at 15:40:14.229 UTC. These relation, temp,
+and WAL measurements overlap host growth samples and must not be summed as
+independent totals. The measured refresh interval generated about
+45,001,149,469 cumulative WAL bytes; this is write volume, not retained
+`pg_wal` storage. The failed run did not measure a successful 25M stage,
+cutover, downstream cycles, or exact frontier oracle.
+
+#### Phase lifetimes and peak estimate
+
+| Phase | Expected peak growth | Conservative peak growth | Adverse peak growth | Simultaneous allocations |
+|---|---:|---:|---:|---|
+| Setup and dataset load | 26.769 GB | 26.769 GB | 26.769 GB | Measured initial relation construction and load. Included in later rows. |
+| Shadow build, index, catch-up; at `STAGING_DIFF` entry | 67.376 GB | 67.376 GB | 67.376 GB | Measured cumulative baseline from before dataset setup; includes live and shadow heaps/indexes and prior CDC/WAL. |
+| Phase 3.5 matching and staging | 92.989 GB | 189.572 GB | 220.356 GB | Baseline + one staged signed-image relation + temp files + extra CDC physical growth to the pin cap + retained-WAL growth + artifacts. |
+| Cutover transaction | 95.898 GB | 199.356 GB | 230.356 GB | Baseline + staged relation and its published change-buffer copy coexisting until commit + extra CDC/WAL + artifacts. No new signed images are created. |
+| Exact frontier oracle and downstream cycles | **169.758 GB** | **266.341 GB** | **297.125 GB** | Baseline + one published change buffer + oracle source/reference relations + phase temp files + extra CDC/WAL + downstream allowance + artifacts. This is the modeled peak. |
+
+These are cumulative incremental growth values from the sample before setup,
+not additional free-space requirements. The separate phase inputs are:
+
+| Input | Expected | Conservative | Adverse | Basis |
+|---|---:|---:|---:|---|
+| Entry baseline | 67.376 GB | 67.376 GB | 67.376 GB | Measured at `STAGING_DIFF` entry; includes dataset setup. |
+| One signed-image relation | 12.909 GB | 56.500 GB | 70 GB | Expected uses measured CDC physical bytes per image (413.07 B) times 25M and 25% margin. Conservative uses the old plan's estimated 1,808-byte projected row width times 25M and 25% margin. Adverse retains the former 70 GB allowance. None is a measured successful stage. |
+| Temporary files at one peak phase | 10 GB | 46.716 GB | 60 GB | 10 GB is an explicit planning assumption, not a 25M extrapolation. Conservative is the prior failed old-path high-water. Adverse allows 28% above it for dense/hash spill and oracle work. `temp_file_limit` was `-1` (unlimited). |
+| Additional physical CDC relation growth | 0 GB | 13.275 GB | 13.275 GB | Expected holds at observed high-water. Other scenarios scale measured 7.454 GB relation / 6.178 GB logical pin ratio to the exact 17,179,869,184-byte (16 GiB) pin cap, then subtract the already-counted 7.454 GB. This is a proxy, not an enforced relation-size ceiling. |
+| Retained WAL beyond baseline | 0.705 GB | 3.705 GB | 7.705 GB | Assumes physical `pg_wal` totals of 5, 8, and 12 GB versus the measured 4.295 GB high-water. These are planning cases, not caps. |
+| Oracle relation copies | 26.769 GB | 26.769 GB | 26.769 GB | Uses measured setup/load growth as a proxy; no full-scale oracle has measured its actual relation/index footprint. |
+| Downstream propagation allowance | 50 GB | 50 GB | 50 GB | Retains the previous allowance because the failed attempt never reached downstream publication. It covers the five sequential differential cycles and final exact oracle as one working allowance, not five concurrent full copies. Accumulation from delayed cleanup remains unmeasured. |
+| Artifacts | 2 GB | 2 GB | 2 GB | Retained allowance for telemetry and reports. The runner removes the PostgreSQL data directory before final artifact compression, so the compression peak does not overlap the database files. |
+
+The estimates use one staging copy during Phase 3.5, two copies during cutover,
+and one published change buffer during downstream/oracle work. The stage is
+dropped in the cutover transaction; after commit, the published buffer remains
+until downstream refresh consumes it. Cutover copies existing signed rows
+one-for-one and does not increase logical image count. The old live heap becomes
+retired after cutover; it is already one of the two heaps in the 67.376 GB
+baseline, so delayed reader cleanup does not add a third heap. Oracle relations
+are built after cutover, while the published buffer and oracle temporary work
+can overlap. The five downstream cycles are sequential, but their aggregate
+storage and retained WAL have not been measured at 25M scale.
+
+On abort, transaction rollback and private-relation cleanup prevent publication,
+but they do not instantly reclaim bytes while a statement/backend/container is
+still alive. Open readers can delay old-relation retirement. Temporary files
+last until their statement or session ends; WAL remains until checkpoints and
+retention conditions permit recycling. The model counts the old live storage
+once and includes temp/WAL allowances, but its delayed-cleanup behavior is not
+a measured full-scale bound.
+
+#### WAL, filesystem, and watchdog limits
+
+The captured PostgreSQL settings were `wal_level=logical`,
+`max_wal_size=4096MB`, `min_wal_size=80MB`, `wal_keep_size=0`,
+`archive_mode=off`, `checkpoint_timeout=300s`,
+`checkpoint_completion_target=0.9`, and `max_slot_wal_keep_size=-1`. The active
+replication-slot count was not captured. `max_wal_size` is a soft limit, and
+`max_slot_wal_keep_size=-1` permits an active slot to retain WAL without a
+configured limit ([WAL settings](https://www.postgresql.org/docs/18/runtime-config-wal.html),
+[replication settings](https://www.postgresql.org/docs/18/runtime-config-replication.html)).
+The failed attempt did not record the slot count. The qualification preflight
+now fails unless there are zero replication slots, `wal_keep_size=0`, archive
+mode is off, and neither an archive command nor archive library is configured.
+It records `max_slot_wal_keep_size`; the historical `-1` value is unbounded but
+is harmless only while the slot count is zero. It also checks the observed
+`max_wal_size`, `min_wal_size`, and checkpoint settings. `max_wal_size=4GB`
+remains a soft checkpoint target, not a hard disk cap. Do not treat 45 GB of
+cumulative WAL as 45 GB of simultaneous disk use.
+
+The runner's PostgreSQL data directory is bind-mounted from a host temp path;
+the host sampler calls `shutil.disk_usage(data_dir)` every two seconds. That
+host filesystem contains `PGDATA`, `pg_wal`, and PostgreSQL temp files. Docker
+images, container writable layers, volumes, and engine metadata live under
+Docker Desktop's Linux VM disk image and are not measured as free capacity by
+the host-path sampler. Docker Desktop reports the VM disk image's actual use
+and maximum separately ([Docker Desktop for Mac storage](https://docs.docker.com/desktop/troubleshoot-and-support/faqs/macfaqs/)).
+The new preflight samples the VM root filesystem with `df` inside the empty
+PostgreSQL container and captures the host backing image's logical and
+allocated size when Docker Desktop exposes `Docker.raw`. It also records the
+non-verbose `docker system df` summary. No Docker volumes or caches were
+removed for this review.
+
+The previous runner used a 2-second sample and 25-second stale limit, then
+SIGINT with a 240-second wait, SIGTERM for 30 seconds, and Docker cleanup that
+could add another 30 seconds. That remains the ordinary cancellation path. The
+largest observed two-second host growth was 489,295,872 bytes in 2.003 seconds
+(about 244 MB/s); its 73.275 GB projection over 300 seconds is historical
+arithmetic, not a guaranteed write-rate ceiling.
+
+#### Contingency and decision
+
+The explicit uncertainty contingency is 10% above each modeled peak, followed
+by the exact protected reserve of 31,625,000,000 bytes (31.625 GB / 29.45
+GiB). The adverse arithmetic gate including a sample-derived cancellation
+runway is 431,737,602,859 bytes (431.738 GB / 402.09 GiB):
+`297,124,946,133 * 1.10 + 31,625,000,000 + 73,275,162,112`.
+Rounded up, that conditional model would require 432,000,000,000 bytes
+(432 GB / 402.33 GiB) initially free. Its stop-runway term assumes the past
+maximum disk-growth rate persists for 300 seconds; that assumption is not a
+hard bound, so 432 GB is a review scenario, not an approved or defensible
+replacement gate.
+
+At the stated 349 GiB (374,735,896,576 bytes / 374.736 GB), subtracting the
+reserve and 10% contingency allows about 311,918,996,887 bytes (311.919 GB)
+of estimated peak growth before any cancellation runway. The adverse modeled
+peak is 297.125 GB, leaving only about 14.794 GB of that allowance. Including
+the sample-derived stop runway raises the conditional requirement to
+431.738 GB, about 57.002 GB above the stated space. The current host `df`
+reading was 389,120,000,000 bytes (389.12 GB / 362.40 GiB) free, below both
+the current 500 GB gate and the conditional adverse gate. A later read-only
+measurement is recorded below. The large-diff qualification preflight has not
+been run.
+
+**Recommendation:** retain the existing exact 500,000,000,000-byte initial
+free-space gate (500 GB / 465.66 GiB) and the 31,625,000,000-byte protected
+reserve. Do not run the next preflight or qualification yet. The phase model
+shows where the old sum double-counted mutually exclusive phases, but the
+adverse stage, oracle, downstream, WAL-retention, Docker-VM, and cancellation
+allowances remain unvalidated. Reconsider the threshold only after the VM disk
+capacity and slot state are observable, an earlier soft-stop is tested, and a
+successful bounded staging/cutover/oracle run supplies phase-specific peaks.
+The 20K-row EXPLAIN evidence removes sort/window operations on the narrow path;
+dense matching reads more shared blocks, and zero temp I/O at 20K does not bound
+25M temp usage. Preserve the exact oracle and all five downstream cycles.
+
+### Disk safety and gate reassessment (2026-12-10; proposal only)
+
+The coordinator now separates the protected reserve from an early soft stop.
+The protected reserve remains exactly **31,625,000,000 bytes**. For the 25M
+arm, the soft-stop threshold is **131,625,000,000 bytes**: the protected reserve
+plus a separate **100,000,000,000-byte** operating buffer. Host-path samples are
+taken every 2 seconds; the Docker VM root is sampled asynchronously on a
+10-second start-to-start cadence so a slow Docker CLI query cannot block host
+sampling. Missing, invalid, future-dated, or stale telemetry fails closed.
+Host samples older than 10 seconds and Docker VM telemetry missing or stale for
+20 seconds are treated as unreliable. Both
+storage boundaries use the same soft-stop and protected-reserve thresholds.
+
+The disk emergency path targets only containers whose
+`pg_trickle.qualification_id` label exactly matches the active attempt. It sends
+Docker `stop` with a 2-second grace period, verifies state, and escalates to
+`docker kill` if needed. It then sends SIGINT, SIGTERM, and SIGKILL to the
+runner's owned process group with short waits. The configured worst case for
+Docker CLI timeouts is 21 seconds (list 4, inspect label 4, stop 4, inspect
+state 3, kill 3, verify state 3); runner SIGINT/SIGTERM/SIGKILL waits add 15
+seconds. A Docker VM telemetry startup/stale stop at 20 seconds plus the
+coordinator's 2-second poll gives a nominal total of 58 seconds when the
+daemon, kernel, and filesystem respond within their command and sampling
+bounds. This is conditional, not a guarantee under uninterruptible I/O or a
+stalled Docker daemon. A real labeled read-only container stopped and was
+verified in 2.136 seconds. The hung-child escalation test took about 5.05
+seconds with Docker stop mocked; it proves runner process escalation, not
+PostgreSQL cancellation. Host PGDATA is retained unless Docker confirms the
+owned container is gone. Database failures remain the primary attempt outcome;
+disk-watchdog reasons are recorded separately. The 100 GB buffer is a planning
+cushion, not a guaranteed maximum post-trigger write volume. Artifact
+finalization occurs after writes stop and has checksum/compression test
+coverage.
+
+The read-only Docker inspection showed 16,787,615,744 bytes of VM memory and 10
+CPUs. A one-shot 64 MiB read-only container measured 920,426,311,680 bytes free
+of 977,896,124,416 on the Docker VM root. The sparse `Docker.raw` image had
+994,662,416,384 logical bytes and 9,843,032,064 allocated bytes.
+`docker system df` reported 3.165 GB of images, no containers or local volumes,
+and 2.47 GB of build cache. An earlier inventory reported 105.7 GB of local
+volumes; that historical reading is preserved, but the current inventory shows
+zero and this task did not remove volumes. The latest host filesystem
+(`/dev/disk3s1`) reading after the Rust test build was **488,591,376,384 bytes
+free** (488.591 GB / 455.04 GiB). After removing only this scratch checkout's
+6.2 GiB generated Cargo build cache, the latest read was 495,042,641,920 bytes
+free (495.043 GB / 461.04 GiB), still below the gate. The earlier
+495,941,578,752-byte reading (495.942 GB) was before that build. PostgreSQL
+bind data, host artifacts, and Docker.raw growth ultimately compete for this
+host space. The VM root had more than 500 GB available, so the
+host filesystem remained the binding capacity boundary. No evidence or Docker
+resources were removed.
+
+Applying the 10% uncertainty contingency to each phase-model peak, then adding
+the exact reserve and 100 GB soft-stop buffer, gives these planning thresholds:
+
+| Scenario | Modeled peak | 10% contingency included | Reserve plus buffer | Calculated initial free space |
+|---|---:|---:|---:|---:|
+| Expected | 169,758,323,037 B | 186,734,155,341 B | 131,625,000,000 B | 318,359,155,341 B (318.359 GB / 296.50 GiB) |
+| Conservative | 266,341,176,997 B | 292,975,294,697 B | 131,625,000,000 B | 424,600,294,697 B (424.600 GB / 395.44 GiB) |
+| Adverse | 297,124,946,133 B | 326,837,440,747 B | 131,625,000,000 B | 458,462,440,747 B (458.462 GB / 426.98 GiB) |
+
+The adverse figure is an arithmetic candidate, not a justified replacement
+gate: the full-scale stage, cutover, downstream cycles, and exact oracle have
+never completed, and a 60-second process-stop target cannot bound disk writes
+while the OS or Docker daemon is unresponsive. Keep the enforced initial gate
+at **500,000,000,000 bytes** on both the host filesystem and Docker VM until
+those uncertainties have measured bounds and the owner approves a change. The
+latest host reading is **4,957,358,080 bytes (4.957 GB / 4.62 GiB) below**
+the active gate, although it is 36.580 GB above the adverse arithmetic
+candidate. The earlier 389.12 GB reading is
+110.88 GB below the active gate and 69.343 GB below that candidate. The 349 GiB
+point (374,735,896,576 bytes) is 125.264 GB below the active gate and 83.727 GB
+below the candidate. Neither earlier reading was sufficient, and the latest
+reading still fails the active gate. The large-diff preflight and every
+qualification arm remain blocked.
+
+Focused tests validate the WAL-profile predicate against expected settings and
+reject configured slots or archiving. A tiny PostgreSQL 18 runtime fixture was
+attempted, but Docker `exec` readiness/profile calls hit the 5-second command
+timeout and the connection reported administrative termination before WAL
+values could be validated. This does not establish candidate-image WAL
+behavior; the next separately approved preflight must verify those settings.
+No replication slot was removed, and no large-diff preflight was run.
+
 ### Bounded Phase 3.5 performance evidence
 
 `test_shadow_diff_bounded_explain_compare_wide_unique_row_ids` uses deterministic
