@@ -1619,7 +1619,18 @@ requirements of 318,359,155,341 bytes, 424,600,294,697 bytes, and
 458,462,440,747 bytes. The adverse value is not a defensible replacement gate:
 staging publication, downstream work, oracle overlap, WAL retention, cleanup,
 and post-trigger filesystem growth still lack successful full-scale evidence.
-Retain the 500,000,000,000-byte gate. At the latest measured free space the
-machine is 4,957,358,080 bytes short; the owner-provided 389.12 GB and 349 GiB
-figures are also below the gate. Re-run preflight only after host free space is
-at least 500,000,000,000 bytes and candidate runtime WAL checks pass.
+Historical pre-run note: at that earlier measurement the machine was
+4,957,358,080 bytes below the 500,000,000,000-byte gate; the owner-provided
+389.12 GB and 349 GiB figures were also below it. This was superseded before
+the 2026-12-10 attempt, whose recorded initial free space is documented below.
+The 500,000,000,000-byte gate remains active.
+
+### Single authorized 25M insert-shadow attempt (2026-12-10)
+
+- Attempt `1612-phase35-20261209-retry01-attempt-1` used the published candidate commit and immutable image recorded in the credential-free summary.
+- Outcome: **FAIL; qualification INCOMPLETE**. The worker exhausted all 20 progressing catch-up rounds with `SHADOW_CATCHUP_NONCONVERGENT`; the saturated pending probe remained above the 10,000-row convergence threshold. It applied 23,461,002 delta rows across 20 progressing and 7 held-back round events.
+- The build consumed 4,736,486 ms and failed before Phase 3.5. Signed-image cardinality and the narrow Phase 3.5 path were not measured. There was no cutover, post-cutover oracle, or downstream differential cycle.
+- The exact 16 GiB pin budget and 7,200-second build limit were verified. Peak worker-reported pin use was 9,695,092,736 bytes. Host disk growth peaked at 72,946,053,120 bytes; the disk soft-stop did not trigger.
+- Availability remains **INCONCLUSIVE** under the approved attribution policy. Ordinary writer-to-writer relation-extension waits are reported separately; sampled source-writer waits without proven attribution remain unresolved.
+- The coordinator stopped after the single insert-shadow arm. The other arms were deferred. Cleanup and watchdog error counts were zero. #1612 and #1561 remain open and unqualified.
+- Full catch-up round metrics, resource measurements, availability classification, and comparison with the previous failed attempt are in the [credential-free attempt summary](../benchmarks/full-refresh-availability/results/1612-phase35-20261210-attempt-1-summary.md). Raw logs remain private and were not committed.
