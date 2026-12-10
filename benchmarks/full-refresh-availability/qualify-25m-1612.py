@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import gzip
 import hashlib
 import json
 import os
@@ -15,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -31,6 +31,13 @@ AGGREGATE_SECONDS = 12 * 60 * 60
 MAX_ATTEMPTS = 4
 CLEANUP_RESERVE_SECONDS = 600
 EARLY_DISK_RESERVE_BYTES = 11_000_000_000 * 115 * 25 // 1_000
+DISK_SOFT_STOP_BUFFER_BYTES = 100_000_000_000
+DISK_SOFT_STOP_FREE_BYTES = EARLY_DISK_RESERVE_BYTES + DISK_SOFT_STOP_BUFFER_BYTES
+DISK_SAMPLE_MAX_AGE_SECONDS = 10
+DISK_VM_SAMPLE_INTERVAL_SECONDS = 10
+DISK_VM_TELEMETRY_STARTUP_GRACE_SECONDS = 20
+DISK_VM_TELEMETRY_STALE_SECONDS = 20
+DISK_EMERGENCY_BUDGET_SECONDS = 60
 LARGE_DIFF_IMAGE_LIMIT = 25_000_000
 LARGE_DIFF_MIN_INITIAL_FREE_BYTES = 500_000_000_000
 IMMUTABLE_IMAGE_ID_RE = re.compile(r"sha256:[0-9a-f]{64}")
@@ -43,47 +50,179 @@ ATTEMPTS = (
 # The prior insert locked result used 10 rounds; the prior mixed control used a different seed and aborted.
 
 
+class DiskWatchdog:
+    def __init__(self, sample_path: Path, watch_path: Path, lifecycle_path: Path,
+                 qualification_id: str, container_name: str,
+                 protected_reserve_bytes: int = EARLY_DISK_RESERVE_BYTES,
+                 soft_stop_free_bytes: int = DISK_SOFT_STOP_FREE_BYTES) -> None:
+        self.sample_path = sample_path
+        self.watch_path = watch_path
+        self.lifecycle_path = lifecycle_path
+        self.qualification_id = qualification_id
+        self.container_name = container_name
+        self.protected_reserve_bytes = protected_reserve_bytes
+        self.soft_stop_free_bytes = soft_stop_free_bytes
+
+
 def disk_watchdog_error(
-    monitor_path: Path,
-    samples_path: Path,
-    lifecycle_path: Path | None = None,
-    watch_path: Path | None = None,
+    sample: dict[str, object] | None,
+    protected_reserve_bytes: int = EARLY_DISK_RESERVE_BYTES,
+    soft_stop_free_bytes: int = DISK_SOFT_STOP_FREE_BYTES,
+    now: dt.datetime | None = None,
+    expected_boundary: str | None = None,
 ) -> str | None:
-    if not monitor_path.exists():
-        return None
+    if sample is None:
+        return "disk watchdog sample is missing or unreliable"
+    if (type(protected_reserve_bytes) is not int or type(soft_stop_free_bytes) is not int
+            or protected_reserve_bytes < 0 or soft_stop_free_bytes < protected_reserve_bytes):
+        return "disk watchdog threshold configuration is invalid"
+    if expected_boundary and sample.get("boundary") != expected_boundary:
+        return f"disk watchdog expected {expected_boundary} telemetry but received another storage boundary"
     try:
-        minimum_free = int(json.loads(monitor_path.read_text(encoding="utf-8"))["minimum_free_bytes"])
-        phase = "workload"
-        if lifecycle_path and lifecycle_path.exists():
-            phase = json.loads(lifecycle_path.read_text(encoding="utf-8"))["phase"]
-        if phase in {"finalizing", "finished"}:
-            if watch_path:
-                disk_path = watch_path if watch_path.exists() else watch_path.parent
-                free_bytes = shutil.disk_usage(disk_path).free
-                if free_bytes < minimum_free:
-                    return f"host free space {free_bytes} fell below the 2.5x reserve {minimum_free} during {phase}"
-            return None
-        if samples_path.exists():
-            lines = samples_path.read_text(encoding="utf-8").splitlines()
-        elif samples_path.with_name(samples_path.name + ".gz").exists():
-            compressed = samples_path.with_name(samples_path.name + ".gz")
-            with gzip.open(compressed, "rt", encoding="utf-8") as source:
-                lines = source.read().splitlines()
-        else:
-            return "disk watchdog has no host free-space samples while the workload is active"
-        sample = json.loads(lines[-1])
-        sampled_at = dt.datetime.fromisoformat(sample["sampled_at"])
+        free_bytes = sample["free_bytes"]
+        total_bytes = sample["total_bytes"]
+        sampled_at = dt.datetime.fromisoformat(str(sample["sampled_at"]))
+        if type(free_bytes) is not int or type(total_bytes) is not int or total_bytes <= 0:
+            return "disk watchdog free-space telemetry is invalid"
+        if free_bytes < 0 or free_bytes > total_bytes:
+            return "disk watchdog free-space telemetry is outside the filesystem capacity"
         if sampled_at.tzinfo is None:
             sampled_at = sampled_at.replace(tzinfo=dt.timezone.utc)
-        age_seconds = (dt.datetime.now(dt.timezone.utc) - sampled_at).total_seconds()
-        free_bytes = int(sample["free_bytes"])
-    except (OSError, TypeError, ValueError, KeyError, IndexError, json.JSONDecodeError) as exc:
-        return f"disk watchdog cannot read its threshold/sample: {exc}"
-    if age_seconds > 25:
-        return f"disk free-space sample is stale ({age_seconds:.1f}s old)"
-    if free_bytes < minimum_free:
-        return f"host free space {free_bytes} fell below the 2.5x reserve {minimum_free}"
+    except (TypeError, ValueError, KeyError):
+        return "disk watchdog sample is missing or unreliable"
+    age_seconds = ((now or dt.datetime.now(dt.timezone.utc)) - sampled_at).total_seconds()
+    if age_seconds < -5 or age_seconds > DISK_SAMPLE_MAX_AGE_SECONDS:
+        return f"disk free-space sample is stale or future-dated ({age_seconds:.1f}s offset)"
+    if free_bytes < protected_reserve_bytes:
+        return f"protected disk reserve crossed: {free_bytes} < {protected_reserve_bytes} bytes"
+    if free_bytes < soft_stop_free_bytes:
+        return f"disk soft-stop threshold reached: {free_bytes} < {soft_stop_free_bytes} bytes"
     return None
+
+
+def docker_vm_root_sample(container_name: str, qualification_id: str) -> dict[str, object]:
+    result = subprocess.run(
+        ["docker", "inspect", "--format", '{{ index .Config.Labels "pg_trickle.qualification_id" }}', container_name],
+        cwd=ROOT, check=True, text=True, capture_output=True, timeout=5,
+    )
+    if result.stdout.strip() != qualification_id:
+        raise RuntimeError("active PostgreSQL container ownership label did not match this qualification")
+    result = subprocess.run(
+        ["docker", "exec", container_name, "df", "-B1", "-P", "/"],
+        cwd=ROOT, check=True, text=True, capture_output=True, timeout=5,
+    )
+    rows = [line.split() for line in result.stdout.splitlines() if line.strip()]
+    if len(rows) < 2 or len(rows[-1]) < 6:
+        raise RuntimeError("Docker VM root filesystem telemetry is invalid")
+    fields = rows[-1]
+    total_bytes, free_bytes = int(fields[-5]), int(fields[-3])
+    return {
+        "sampled_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+        "total_bytes": total_bytes,
+        "free_bytes": free_bytes,
+        "boundary": "docker-vm-root",
+    }
+
+
+class DockerVmDiskSampler:
+    def __init__(self, container_name: str, qualification_id: str) -> None:
+        self.container_name = container_name
+        self.qualification_id = qualification_id
+        self.stop_event = threading.Event()
+        self.lock = threading.Lock()
+        self.sequence = 0
+        self.latest_sample: dict[str, object] | None = None
+        self.latest_error: str | None = None
+        self.thread = threading.Thread(target=self._sample, name="ffavail-docker-disk", daemon=True)
+        self.thread.start()
+
+    def _sample(self) -> None:
+        while not self.stop_event.is_set():
+            sample_started = time.monotonic()
+            try:
+                sample = docker_vm_root_sample(self.container_name, self.qualification_id)
+                error = None
+            except Exception as exc:
+                sample = None
+                error = str(exc)
+            with self.lock:
+                self.sequence += 1
+                self.latest_sample = sample
+                self.latest_error = error
+            interval_remaining = max(
+                0.0, DISK_VM_SAMPLE_INTERVAL_SECONDS - (time.monotonic() - sample_started),
+            )
+            self.stop_event.wait(interval_remaining)
+
+    def snapshot(self) -> tuple[int, dict[str, object] | None, str | None]:
+        with self.lock:
+            return self.sequence, self.latest_sample, self.latest_error
+
+    def close(self) -> bool:
+        self.stop_event.set()
+        self.thread.join(timeout=10)
+        return not self.thread.is_alive()
+
+
+def stop_owned_container(qualification_id: str) -> list[str]:
+    """Stop only the qualification's labeled PostgreSQL container, with bounded Docker calls."""
+    errors: list[str] = []
+    try:
+        listed = subprocess.run(
+            ["docker", "ps", "-aq", "--filter", f"label=pg_trickle.qualification_id={qualification_id}"],
+            cwd=ROOT, check=True, text=True, capture_output=True, timeout=4,
+        ).stdout.split()
+        if not listed:
+            return errors
+        inspected = subprocess.run(
+            ["docker", "inspect", "--format", '{{ index .Config.Labels "pg_trickle.qualification_id" }}', *listed],
+            cwd=ROOT, check=True, text=True, capture_output=True, timeout=4,
+        ).stdout.splitlines()
+        if inspected != [qualification_id] * len(listed):
+            return ["disk emergency refused to stop a container with an unexpected ownership label"]
+        stopped_error: str | None = None
+        try:
+            stopped = subprocess.run(
+                ["docker", "stop", "--time", "2", *listed],
+                cwd=ROOT, text=True, capture_output=True, timeout=4,
+            )
+            if stopped.returncode:
+                stopped_error = f"Docker stop returned {stopped.returncode}: {(stopped.stderr or stopped.stdout).strip()}"
+        except (OSError, subprocess.SubprocessError) as exc:
+            stopped_error = f"Docker stop did not complete within its bound: {exc}"
+        def running_states() -> list[str] | None:
+            try:
+                result = subprocess.run(
+                    ["docker", "inspect", "--format", "{{.State.Running}}", *listed],
+                    cwd=ROOT, check=True, text=True, capture_output=True, timeout=3,
+                )
+            except (OSError, subprocess.SubprocessError) as exc:
+                errors.append(f"Docker stop state is unverified: {exc}")
+                return None
+            states = result.stdout.splitlines()
+            return states if len(states) == len(listed) and all(item in {"true", "false"} for item in states) else None
+
+        states = running_states()
+        if states is None or any(state == "true" for state in states):
+            if states is None:
+                errors.append("Docker could not verify stop state; escalating the exact owned container to kill")
+            try:
+                killed = subprocess.run(
+                    ["docker", "kill", *listed],
+                    cwd=ROOT, text=True, capture_output=True, timeout=3,
+                )
+                if killed.returncode:
+                    errors.append(f"Docker kill returned {killed.returncode}: {(killed.stderr or killed.stdout).strip()}")
+            except (OSError, subprocess.SubprocessError) as exc:
+                errors.append(f"Docker kill exceeded its bound: {exc}")
+            states = running_states()
+            if states is None or any(state == "true" for state in states):
+                errors.append("owned PostgreSQL container was not verified stopped after bounded kill")
+        if stopped_error:
+            errors.append(stopped_error)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        errors.append(f"disk emergency could not verify or stop the owned PostgreSQL container: {exc}")
+    return errors
 
 
 def attempt_passed(
@@ -97,6 +236,8 @@ def attempt_passed(
     if not isinstance(runs, list) or len(runs) != 1 or not isinstance(runs[0], dict):
         return False
     run = runs[0]
+    hardware = summary.get("hardware_specs")
+    disk_safety = summary.get("disk_safety_profile")
     profile = summary.get("qualification_profile")
     limits = summary.get("container_resource_limits")
     topology = run.get("topology")
@@ -110,7 +251,7 @@ def attempt_passed(
     availability = run.get("availability_acceptance")
     catchup = run.get("catchup_telemetry")
     if not all(isinstance(value, dict) for value in (
-        profile, limits, topology, workload_config, headroom, setup_headroom, workload,
+        hardware, disk_safety, profile, limits, topology, workload_config, headroom, setup_headroom, workload,
         oracle_immediate, oracle_after_five, cycles, availability,
     )):
         return False
@@ -126,9 +267,15 @@ def attempt_passed(
         LARGE_DIFF_MIN_INITIAL_FREE_BYTES if large_diff_profile else initial_reserve
     )
     expected_initial_free = max(initial_reserve, expected_setup_reserve)
+    docker_vm_root = hardware.get("docker_vm_root_filesystem")
     if (initial_reserve != EARLY_DISK_RESERVE_BYTES or available_before < expected_initial_free
             or refresh_reserve > initial_reserve or setup_reserve != expected_setup_reserve
-            or setup_free < expected_setup_reserve):
+            or setup_free < expected_setup_reserve
+            or not isinstance(docker_vm_root, dict)
+            or docker_vm_root.get("free_bytes", 0) < expected_initial_free
+            or summary.get("wal_retention_profile_verified") is not True
+            or disk_safety.get("protected_reserve_bytes") != EARLY_DISK_RESERVE_BYTES
+            or disk_safety.get("soft_stop_free_bytes") != DISK_SOFT_STOP_FREE_BYTES):
         return False
     if strategy == "shadow" and not isinstance(catchup, dict):
         return False
@@ -189,14 +336,75 @@ def attempt_outcome(database_outcome: object, exit_code: int, passed: bool) -> o
     return "INCOMPLETE" if database_outcome == "PASS" and (exit_code or not passed) else database_outcome
 
 
+def finalize_disk_watchdog_evidence(sample_path: Path, artifact_dir: Path) -> dict[str, str] | None:
+    if not sample_path.exists():
+        return None
+    destination = artifact_dir / "coordinator-disk-samples.jsonl"
+    temporary = destination.with_suffix(".jsonl.partial")
+    if destination.exists() or temporary.exists():
+        raise RuntimeError(f"disk-watchdog artifact already exists: {destination}")
+    shutil.copyfile(sample_path, temporary)
+    os.replace(temporary, destination)
+    digest = hashlib.sha256(destination.read_bytes()).hexdigest()
+    sample_path.unlink()
+    return {"sample_file": str(destination), "sha256": digest}
+
+
 def run_step(command: list[str], deadline: float,
-             disk_watchdog: tuple[Path, Path, Path, Path] | None = None,
+             disk_watchdog: DiskWatchdog | None = None,
              watchdog_errors: list[str] | None = None,
              env: dict[str, str] | None = None) -> int:
     remaining = deadline - time.monotonic()
     if remaining <= CLEANUP_RESERVE_SECONDS:
         raise RuntimeError("less than ten minutes remain in the aggregate budget; no new step started")
     print("Starting:", " ".join(command), flush=True)
+    if disk_watchdog:
+        try:
+            with disk_watchdog.sample_path.open("x", encoding="utf-8"):
+                pass
+        except OSError as exc:
+            raise RuntimeError(f"cannot create the coordinator disk telemetry file: {exc}") from exc
+
+    last_host_sample_at: float | None = None
+
+    def sample_host_disk() -> str | None:
+        nonlocal last_host_sample_at
+        if disk_watchdog is None:
+            return None
+        sample_started = time.monotonic()
+        try:
+            location = disk_watchdog.watch_path if disk_watchdog.watch_path.exists() else disk_watchdog.watch_path.parent
+            usage = shutil.disk_usage(location)
+            sample: dict[str, object] = {
+                "sampled_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+                "free_bytes": usage.free,
+                "total_bytes": usage.total,
+                "boundary": "host-data-filesystem",
+                "sample_duration_seconds": time.monotonic() - sample_started,
+            }
+            reason = None
+            if last_host_sample_at is not None and sample_started - last_host_sample_at > DISK_SAMPLE_MAX_AGE_SECONDS:
+                reason = "host disk sample interval exceeded ten seconds"
+            elif float(sample["sample_duration_seconds"]) > 5:
+                reason = "host disk telemetry took longer than five seconds and is unreliable"
+            else:
+                reason = disk_watchdog_error(
+                    sample, disk_watchdog.protected_reserve_bytes,
+                    disk_watchdog.soft_stop_free_bytes, expected_boundary="host-data-filesystem",
+                )
+            with disk_watchdog.sample_path.open("a", encoding="utf-8") as sample_file:
+                sample_file.write(json.dumps(sample) + "\n")
+                sample_file.flush()
+            last_host_sample_at = time.monotonic()
+            return reason
+        except (OSError, ValueError) as exc:
+            return f"host disk telemetry is unavailable or unreliable: {exc}"
+
+    initial_disk_error = sample_host_disk()
+    if initial_disk_error:
+        if watchdog_errors is not None:
+            watchdog_errors.append(initial_disk_error)
+        return 1
     process = subprocess.Popen(command, cwd=ROOT, start_new_session=True, env=env)
 
     def signal_step(sig: int) -> None:
@@ -205,29 +413,140 @@ def run_step(command: list[str], deadline: float,
         except ProcessLookupError:
             pass
 
-    def stop_step() -> None:
+    def stop_step(*, disk_emergency: bool = False) -> None:
+        if disk_emergency and disk_watchdog:
+            container_errors = stop_owned_container(
+                disk_watchdog.qualification_id,
+            )
+            if watchdog_errors is not None:
+                watchdog_errors.extend(container_errors)
         signal_step(signal.SIGINT)
         try:
-            process.wait(timeout=240)
+            process.wait(timeout=5 if disk_emergency else 240)
         except subprocess.TimeoutExpired:
             signal_step(signal.SIGTERM)
             try:
-                process.wait(timeout=30)
+                process.wait(timeout=5 if disk_emergency else 30)
             except subprocess.TimeoutExpired:
                 signal_step(signal.SIGKILL)
-                process.wait()
+                try:
+                    process.wait(timeout=5 if disk_emergency else 30)
+                except subprocess.TimeoutExpired:
+                    if watchdog_errors is not None:
+                        watchdog_errors.append("runner process group did not exit after bounded SIGKILL wait")
 
     last_status = time.monotonic()
+    last_disk_sample = time.monotonic() - 2
+    vm_sample_started = time.monotonic()
+    last_vm_update = vm_sample_started
+    vm_sample_seen = False
+    vm_boundary_done = False
+    vm_sequence = 0
+    vm_sampler = (
+        DockerVmDiskSampler(disk_watchdog.container_name, disk_watchdog.qualification_id)
+        if disk_watchdog else None
+    )
     try:
         while process.poll() is None:
             remaining = deadline - time.monotonic()
             if disk_watchdog:
-                reason = disk_watchdog_error(*disk_watchdog)
+                reason: str | None = None
+                if time.monotonic() - last_disk_sample >= 2:
+                    last_disk_sample = time.monotonic()
+                    reason = sample_host_disk()
+
+                try:
+                    lifecycle = json.loads(disk_watchdog.lifecycle_path.read_text(encoding="utf-8"))
+                    phase = lifecycle["phase"]
+                    if phase not in {"workload", "finalizing", "finished"}:
+                        raise ValueError("runner phase is invalid")
+                except FileNotFoundError:
+                    phase = "startup"
+                except (OSError, KeyError, TypeError, json.JSONDecodeError, ValueError) as exc:
+                    reason = reason or f"runner lifecycle telemetry is missing or unreliable: {exc}"
+
+                if reason is None and vm_sampler and phase != "finished":
+                    sequence, vm_sample, vm_error = vm_sampler.snapshot()
+                    if sequence > vm_sequence:
+                        vm_sequence = sequence
+                        last_vm_update = time.monotonic()
+                        if vm_sample is not None:
+                            vm_sample_seen = True
+                            reason = disk_watchdog_error(
+                                vm_sample, disk_watchdog.protected_reserve_bytes,
+                                disk_watchdog.soft_stop_free_bytes, expected_boundary="docker-vm-root",
+                            )
+                            try:
+                                with disk_watchdog.sample_path.open("a", encoding="utf-8") as sample_file:
+                                    sample_file.write(json.dumps(vm_sample) + "\n")
+                                    sample_file.flush()
+                            except OSError as write_exc:
+                                reason = f"coordinator disk telemetry could not be preserved: {write_exc}"
+                        elif phase == "finalizing":
+                            try:
+                                remaining = subprocess.run(
+                                    ["docker", "ps", "-q", "--filter",
+                                     f"label=pg_trickle.qualification_id={disk_watchdog.qualification_id}"],
+                                    cwd=ROOT, check=True, text=True, capture_output=True, timeout=3,
+                                ).stdout.split()
+                            except (OSError, subprocess.SubprocessError) as check_exc:
+                                reason = f"Docker VM disk telemetry is unavailable during finalization: {check_exc}"
+                            else:
+                                if remaining:
+                                    reason = f"Docker VM disk telemetry failed while the owned container remains: {vm_error}"
+                                else:
+                                    vm_boundary_done = True
+                        elif (vm_sample_seen
+                              or time.monotonic() - vm_sample_started >= DISK_VM_TELEMETRY_STARTUP_GRACE_SECONDS):
+                            reason = f"Docker VM disk telemetry is unavailable or unreliable: {vm_error}"
+                        else:
+                            try:
+                                with disk_watchdog.sample_path.open("a", encoding="utf-8") as sample_file:
+                                    sample_file.write(json.dumps({
+                                        "sampled_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+                                        "boundary": "docker-vm-root", "status": "starting",
+                                    }) + "\n")
+                                    sample_file.flush()
+                            except OSError as write_exc:
+                                reason = f"coordinator disk telemetry could not be preserved: {write_exc}"
+                    if (reason is None and not vm_sample_seen and not vm_boundary_done
+                            and time.monotonic() - vm_sample_started >= DISK_VM_TELEMETRY_STARTUP_GRACE_SECONDS):
+                        reason = (
+                            "Docker VM disk telemetry produced no usable sample within "
+                            f"{DISK_VM_TELEMETRY_STARTUP_GRACE_SECONDS} seconds"
+                        )
+                    if (reason is None and vm_sample_seen and not vm_boundary_done
+                            and time.monotonic() - last_vm_update > DISK_VM_TELEMETRY_STALE_SECONDS):
+                        reason = (
+                            "Docker VM disk sample is stale (no update within "
+                            f"{DISK_VM_TELEMETRY_STALE_SECONDS} seconds)"
+                        )
                 if reason:
                     if watchdog_errors is not None:
                         watchdog_errors.append(reason)
-                    print(f"Disk watchdog: {reason}; interrupting the active attempt", flush=True)
-                    stop_step()
+                    print(f"Disk watchdog: {reason}; activating the bounded disk emergency path", flush=True)
+                    emergency_started = time.monotonic()
+                    stop_step(disk_emergency=True)
+                    emergency_elapsed = time.monotonic() - emergency_started
+                    emergency_event: dict[str, object] = {
+                        "sampled_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+                        "boundary": "disk-emergency",
+                        "elapsed_seconds": emergency_elapsed,
+                        "target_seconds": DISK_EMERGENCY_BUDGET_SECONDS,
+                        "completed_within_target": emergency_elapsed <= DISK_EMERGENCY_BUDGET_SECONDS,
+                    }
+                    try:
+                        with disk_watchdog.sample_path.open("a", encoding="utf-8") as sample_file:
+                            sample_file.write(json.dumps(emergency_event) + "\n")
+                            sample_file.flush()
+                    except OSError as exc:
+                        if watchdog_errors is not None:
+                            watchdog_errors.append(f"disk emergency telemetry could not be finalized: {exc}")
+                    if emergency_elapsed > DISK_EMERGENCY_BUDGET_SECONDS and watchdog_errors is not None:
+                        watchdog_errors.append(
+                            f"disk emergency stop exceeded its {DISK_EMERGENCY_BUDGET_SECONDS}s target "
+                            f"({emergency_elapsed:.2f}s)"
+                        )
                     return 1
             if remaining <= CLEANUP_RESERVE_SECONDS:
                 print("Aggregate watchdog: interrupting the active step for cleanup", flush=True)
@@ -241,11 +560,15 @@ def run_step(command: list[str], deadline: float,
         print("Operator interrupt: cancelling the active process group for cleanup", flush=True)
         stop_step()
         raise RuntimeError("operator interrupted the qualification")
+    finally:
+        if vm_sampler and not vm_sampler.close() and watchdog_errors is not None:
+            watchdog_errors.append("Docker VM disk sampler did not stop within its ten-second join bound")
     return process.returncode or 0
 
 
 def cleanup_attempt(qualification_id: str, data_dir: str | Path) -> list[str]:
     errors: list[str] = []
+    container_cleanup_verified = False
     try:
         container_ids = subprocess.run(
             ["docker", "ps", "-aq", "--filter", f"label=pg_trickle.qualification_id={qualification_id}"],
@@ -258,6 +581,13 @@ def cleanup_attempt(qualification_id: str, data_dir: str | Path) -> list[str]:
             )
             if removed.returncode:
                 errors.append(f"Docker cleanup failed: {removed.stdout or removed.stderr}")
+        remaining_ids = subprocess.run(
+            ["docker", "ps", "-aq", "--filter", f"label=pg_trickle.qualification_id={qualification_id}"],
+            cwd=ROOT, check=True, text=True, capture_output=True, timeout=20,
+        ).stdout.split()
+        container_cleanup_verified = not remaining_ids
+        if remaining_ids:
+            errors.append("owned Docker containers remain after cleanup; host data was retained")
     except (OSError, subprocess.SubprocessError) as exc:
         errors.append(f"Docker cleanup could not be verified: {exc}")
 
@@ -267,6 +597,8 @@ def cleanup_attempt(qualification_id: str, data_dir: str | Path) -> list[str]:
         errors.append("host data directory became a symlink; left it untouched")
     elif owned_path is None:
         errors.append("host data directory failed the temp-path ownership check; left it untouched")
+    elif owned_path.exists() and not container_cleanup_verified:
+        errors.append("host data directory retained because Docker container absence was not verified")
     elif owned_path.exists():
         try:
             removed = subprocess.run(["rm", "-rf", str(owned_path)], text=True, capture_output=True, timeout=240)
@@ -473,38 +805,26 @@ def self_check() -> None:
         assert snapshot.read_bytes() == Path(__file__).read_bytes()
         assert digest == hashlib.sha256(snapshot.read_bytes()).hexdigest()
     with tempfile.TemporaryDirectory() as temporary:
-        monitor = Path(temporary) / "headroom-monitor.json"
-        samples = Path(temporary) / "host-disk-samples.jsonl"
-        lifecycle = Path(temporary) / "runner-state.json"
-        monitor.write_text(json.dumps({"minimum_free_bytes": 100}), encoding="utf-8")
-        sample = {"sampled_at": dt.datetime.now(dt.timezone.utc).isoformat(), "free_bytes": 100}
-        samples.write_text(json.dumps(sample) + "\n", encoding="utf-8")
-        assert disk_watchdog_error(monitor, samples) is None
-        sample["free_bytes"] = 99
-        samples.write_text(json.dumps(sample) + "\n", encoding="utf-8")
-        assert "fell below" in (disk_watchdog_error(monitor, samples) or "")
-        sample["sampled_at"] = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=30)).isoformat()
-        sample["free_bytes"] = 100
-        samples.write_text(json.dumps(sample) + "\n", encoding="utf-8")
-        assert "stale" in (disk_watchdog_error(monitor, samples) or "")
-        samples.unlink()
-        compressed = samples.with_name(samples.name + ".gz")
-        with gzip.open(compressed, "wt", encoding="utf-8") as target:
-            target.write(json.dumps({"sampled_at": dt.datetime.now(dt.timezone.utc).isoformat(), "free_bytes": 100}) + "\n")
-        assert disk_watchdog_error(monitor, samples) is None
-        compressed.unlink()
-        assert "no host free-space samples" in (disk_watchdog_error(monitor, samples) or "")
-        lifecycle.write_text(json.dumps({"phase": "finalizing"}), encoding="utf-8")
-        original_disk_usage = shutil.disk_usage
-        try:
-            shutil.disk_usage = lambda _: type("DiskUsage", (), {"free": 100})()
-            assert disk_watchdog_error(monitor, samples, lifecycle, Path(temporary)) is None
-            shutil.disk_usage = lambda _: type("DiskUsage", (), {"free": 99})()
-            assert "during finalizing" in (disk_watchdog_error(monitor, samples, lifecycle, Path(temporary)) or "")
-        finally:
-            shutil.disk_usage = original_disk_usage
+        now = dt.datetime.now(dt.timezone.utc)
+        sample = {"sampled_at": now.isoformat(), "free_bytes": 132_000_000_000,
+                  "total_bytes": 1_000_000_000_000}
+        assert disk_watchdog_error(sample) is None
+        sample["free_bytes"] = DISK_SOFT_STOP_FREE_BYTES - 1
+        assert "soft-stop" in (disk_watchdog_error(sample) or "")
+        sample["free_bytes"] = EARLY_DISK_RESERVE_BYTES - 1
+        assert "protected disk reserve" in (disk_watchdog_error(sample) or "")
+        sample["free_bytes"] = 132_000_000_000
+        sample["sampled_at"] = (now - dt.timedelta(seconds=11)).isoformat()
+        assert "stale" in (disk_watchdog_error(sample, now=now) or "")
+        assert "missing or unreliable" in (disk_watchdog_error(None) or "")
+        sample["sampled_at"] = now.isoformat()
+        sample["free_bytes"] = 1_000_000_000_001
+        assert "outside the filesystem capacity" in (disk_watchdog_error(sample, now=now) or "")
     assert attempt_outcome("FAIL", 1, False) == "FAIL"
     assert attempt_outcome("PASS", 1, False) == "INCOMPLETE"
+    assert EARLY_DISK_RESERVE_BYTES == 31_625_000_000
+    assert DISK_SOFT_STOP_FREE_BYTES == 131_625_000_000
+    assert DISK_EMERGENCY_BUDGET_SECONDS <= 60
     assert MAX_ATTEMPTS == 4 and AGGREGATE_SECONDS == 12 * 60 * 60
     assert [(mode, strategy, seed) for _, mode, strategy, seed in ATTEMPTS] == [
         ("insert", "shadow", 1561), ("mixed", "shadow", 1662),
@@ -568,7 +888,13 @@ def self_check() -> None:
         "rows": 25_000_000, "silver_size_matches_11gb_within_15pct": True,
         "headroom_2_5x_sufficient_each_run": True, "evidence_complete": True,
         "postgres_startup_profile_verified": True,
+        "wal_retention_profile_verified": True,
         "initial_disk_reserve_bytes": EARLY_DISK_RESERVE_BYTES,
+        "disk_safety_profile": {
+            "protected_reserve_bytes": EARLY_DISK_RESERVE_BYTES,
+            "soft_stop_free_bytes": DISK_SOFT_STOP_FREE_BYTES,
+        },
+        "hardware_specs": {"docker_vm_root_filesystem": {"free_bytes": 1_000_000_000_000}},
         "available_disk_bytes_before": 100_000_000_000,
         "headroom_2_5x_bytes": 30_000_000_000,
         "default_full_refresh_strategy": "locked",
@@ -831,6 +1157,9 @@ def main() -> int:
                 <= 8 * 1024**3
                 or preflight_result.get("disk_headroom", {}).get("available_bytes", 0)
                 < LARGE_DIFF_MIN_INITIAL_FREE_BYTES
+                or preflight_result.get("disk_headroom", {}).get("docker_vm_root_available_bytes", 0)
+                < LARGE_DIFF_MIN_INITIAL_FREE_BYTES
+                or preflight_result.get("wal_retention_profile", {}).get("verified") is not True
                 or preflight_result.get("container_resource_limits") != {
                     "cpus": 10, "memory_bytes": 8 * 1024**3, "shared_memory_bytes": 2 * 1024**3,
                 }
@@ -878,17 +1207,40 @@ def main() -> int:
             if args.override_memory_gate_once:
                 attempt_env[MEMORY_OVERRIDE_ENV] = qualification_id
             watchdog_errors: list[str] = []
+            watchdog_sample_path = Path(tempfile.gettempdir()) / f"pgtrickle-ffavail-watchdog-{qualification_id}.jsonl"
+            if watchdog_sample_path.exists():
+                raise RuntimeError(f"attempt-specific disk telemetry already exists: {watchdog_sample_path}")
             if args.large_diff_profile:
                 assert_no_active_host_workloads()
             code = run_step(
                 command, deadline,
-                disk_watchdog=(
-                    case_dir / "headroom-monitor.json", case_dir / "host-disk-samples.jsonl",
-                    case_dir / "runner-state.json", data_dir,
+                disk_watchdog=DiskWatchdog(
+                    sample_path=watchdog_sample_path,
+                    watch_path=data_dir,
+                    lifecycle_path=case_dir / "runner-state.json",
+                    qualification_id=qualification_id,
+                    container_name="ffavail-1561",
                 ),
                 watchdog_errors=watchdog_errors,
                 env=attempt_env,
             )
+            if watchdog_sample_path.exists():
+                try:
+                    evidence = finalize_disk_watchdog_evidence(watchdog_sample_path, artifact)
+                    assert evidence is not None
+                    evidence["sample_file"] = str(Path(evidence["sample_file"]).relative_to(ROOT))
+                    ledger.setdefault("disk_watchdog_evidence", {})
+                    ledger["disk_watchdog_evidence"][qualification_id] = {
+                        **evidence,
+                        "sampling_interval_seconds": 2,
+                        "soft_stop_free_bytes": DISK_SOFT_STOP_FREE_BYTES,
+                        "protected_reserve_bytes": EARLY_DISK_RESERVE_BYTES,
+                    }
+                except OSError as exc:
+                    watchdog_errors.append(
+                        f"coordinator disk telemetry could not be finalized: {exc}; "
+                        f"local sample retained at {watchdog_sample_path}"
+                    )
             cleanup_errors = cleanup_attempt(qualification_id, data_dir)
             result: dict[str, object] | None = None
             try:
@@ -896,7 +1248,7 @@ def main() -> int:
                 result = candidate if isinstance(candidate, dict) else None
                 passed = result is not None and attempt_passed(
                     result, mode, strategy, seed, args.large_diff_profile
-                ) and not cleanup_errors
+                ) and not cleanup_errors and not watchdog_errors
             except (OSError, json.JSONDecodeError, TypeError):
                 passed = False
             runs = result.get("runs") if result else None

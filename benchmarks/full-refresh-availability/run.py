@@ -40,6 +40,7 @@ PIN_BUFFER_LIMIT_BYTES = 16 * 1024**3
 DEFAULT_DIFF_IMAGE_LIMIT = 5_000_000
 LARGE_DIFF_IMAGE_LIMIT = 25_000_000
 LARGE_DIFF_MIN_INITIAL_FREE_BYTES = 500_000_000_000
+DISK_SOFT_STOP_BUFFER_BYTES = 100_000_000_000
 LARGE_DIFF_MIN_DOCKER_MEMORY_BYTES = 10 * 1024**3
 LARGE_DIFF_MIN_MEM_AVAILABLE_BYTES = 8 * 1024**3
 QUALIFICATION_PROFILE = {
@@ -225,13 +226,51 @@ def classify_memory_gate_blockers(blockers: list[str], override_requested: bool)
     return memory, other, override_requested and bool(memory) and not other
 
 
-def write_headroom_monitor(path: Path, minimum_free_bytes: int) -> None:
+def write_headroom_monitor(
+    path: Path,
+    minimum_free_bytes: int,
+    protected_reserve_bytes: int,
+    soft_stop_free_bytes: int,
+) -> None:
     temporary = path.with_suffix(".tmp")
     temporary.write_text(
-        json.dumps({"minimum_free_bytes": minimum_free_bytes}, indent=2) + "\n",
+        json.dumps({
+            "minimum_free_bytes": minimum_free_bytes,
+            "protected_reserve_bytes": protected_reserve_bytes,
+            "soft_stop_free_bytes": soft_stop_free_bytes,
+            "sample_interval_seconds": 2,
+        }, indent=2) + "\n",
         encoding="utf-8",
     )
     temporary.replace(path)
+
+
+def parse_df_root_space(output: str) -> dict[str, int]:
+    rows = [line.split() for line in output.splitlines() if line.strip()]
+    if len(rows) < 2 or len(rows[-1]) < 6:
+        raise RunError("Docker VM root filesystem report is missing capacity columns")
+    try:
+        return {"total_bytes": int(rows[-1][-5]), "free_bytes": int(rows[-1][-3])}
+    except ValueError as exc:
+        raise RunError("Docker VM root filesystem capacity is not an integer") from exc
+
+
+def docker_vm_root_space(container: str) -> dict[str, int]:
+    result = command(["docker", "exec", container, "df", "-B1", "-P", "/"])
+    return parse_df_root_space(result.stdout)
+
+
+def docker_disk_image_stats() -> dict[str, int | None]:
+    stats: dict[str, int | None] = {"logical_bytes": None, "allocated_bytes": None}
+    if sys.platform != "darwin":
+        return stats
+    path = Path.home() / "Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw"
+    try:
+        stat = path.stat()
+        stats.update({"logical_bytes": stat.st_size, "allocated_bytes": stat.st_blocks * 512})
+    except OSError:
+        pass
+    return stats
 
 
 def command(args: list[str], *, check: bool = True, **kwargs: Any) -> subprocess.CompletedProcess[str]:
@@ -993,6 +1032,58 @@ def validate_qualification_startup_profile(observed: Any, names: list[str] | Non
     if observed.get("time_units") != {"auto_explain.log_min_duration": "ms", "deadlock_timeout": "ms"}:
         raise RunError(f"PostgreSQL startup time units mismatch: {observed.get('time_units')}")
     return settings
+
+
+def validate_wal_retention_profile(observed: Any) -> dict[str, Any]:
+    if not isinstance(observed, dict):
+        raise RunError("WAL retention profile is missing or invalid")
+    expected = {
+        "wal_level": "logical",
+        "wal_keep_size_bytes": 0,
+        "archive_mode": "off",
+        "archive_command_configured": False,
+        "archive_library_configured": False,
+        "replication_slot_count": 0,
+        "max_wal_size_bytes": 4 * 1024**3,
+        "min_wal_size_bytes": 80 * 1024**2,
+        "checkpoint_timeout_seconds": 300,
+        "checkpoint_completion_target": 0.9,
+    }
+    differences = {
+        key: {"expected": value, "observed": observed.get(key)}
+        for key, value in expected.items()
+        if observed.get(key) != value
+    }
+    if differences:
+        raise RunError(f"unexpected WAL retention or checkpoint profile: {differences}")
+    slot_limit = observed.get("max_slot_wal_keep_size")
+    if not isinstance(slot_limit, str) or not slot_limit:
+        raise RunError("max_slot_wal_keep_size was not captured")
+    observed["max_slot_wal_keep_size_unbounded"] = slot_limit == "-1"
+    observed["verified"] = True
+    return observed
+
+
+def verify_wal_retention_profile(host: str, port: int) -> dict[str, Any]:
+    raw = psql_command(host, port, """SELECT json_build_object(
+      'wal_level', current_setting('wal_level'),
+      'wal_keep_size_bytes', pg_size_bytes(current_setting('wal_keep_size')),
+      'max_slot_wal_keep_size', current_setting('max_slot_wal_keep_size'),
+      'archive_mode', current_setting('archive_mode'),
+      'archive_command_configured', NULLIF(current_setting('archive_command'), '') IS NOT NULL
+        AND current_setting('archive_command') <> '(disabled)',
+      'archive_library_configured', NULLIF(current_setting('archive_library', true), '') IS NOT NULL,
+      'replication_slot_count', (SELECT count(*) FROM pg_replication_slots)::integer,
+      'active_replication_slot_count', (SELECT count(*) FROM pg_replication_slots WHERE active)::integer,
+      'max_wal_size_bytes', pg_size_bytes(current_setting('max_wal_size')),
+      'min_wal_size_bytes', pg_size_bytes(current_setting('min_wal_size')),
+      'checkpoint_timeout_seconds', extract(epoch FROM current_setting('checkpoint_timeout')::interval)::integer,
+      'checkpoint_completion_target', current_setting('checkpoint_completion_target')::numeric
+    )::text""")
+    try:
+        return validate_wal_retention_profile(json.loads(raw))
+    except json.JSONDecodeError as exc:
+        raise RunError(f"WAL retention profile response is invalid JSON: {exc}") from exc
 
 
 def postgres_log_epoch_us(line: str) -> int | None:
@@ -2665,7 +2756,10 @@ def host_hardware(data_dir: Path, image: str, container: str) -> dict[str, Any]:
         "image": image,
         "docker_server_version": docker.get("ServerVersion"),
         "docker_ncpu": docker.get("NCPU"), "docker_mem_total": docker.get("MemTotal"),
+        "docker_disk_image": docker_disk_image_stats(),
     }
+    storage_summary = command(["docker", "system", "df"], check=False)
+    details["docker_storage_summary"] = storage_summary.stdout.strip() if storage_summary.returncode == 0 else None
     if sys.platform == "darwin":
         for key, name in [("physical_cpus", "hw.physicalcpu"), ("logical_cpus_sysctl", "hw.logicalcpu"), ("memory_bytes", "hw.memsize")]:
             result = command(["sysctl", "-n", name], check=False)
@@ -2982,9 +3076,14 @@ def self_check() -> None:
         temp_path = Path(temp_dir)
         disk_samples = temp_path / "disk-samples.jsonl"
         monitor = temp_path / "headroom-monitor.json"
-        write_headroom_monitor(monitor, initial_disk_reserve_bytes(ROWS[-1]))
-        monitor_reserve = json.loads(monitor.read_text(encoding="utf-8"))["minimum_free_bytes"]
+        initial_reserve = initial_disk_reserve_bytes(ROWS[-1])
+        write_headroom_monitor(monitor, initial_reserve, initial_reserve,
+                               initial_reserve + DISK_SOFT_STOP_BUFFER_BYTES)
+        monitor_settings = json.loads(monitor.read_text(encoding="utf-8"))
+        monitor_reserve = monitor_settings["minimum_free_bytes"]
         assert monitor_reserve == initial_disk_reserve_bytes(ROWS[-1])
+        assert monitor_settings["protected_reserve_bytes"] == 31_625_000_000
+        assert monitor_settings["soft_stop_free_bytes"] == 131_625_000_000
         sample_start = utc_now()
         disk_samples.write_text(json.dumps({"sampled_at": sample_start}) + "\n", encoding="utf-8")
         assert disk_samples_between(disk_samples, sample_start, sample_start) == 1
@@ -3500,6 +3599,7 @@ def run_preflight_only(
             docker_mem_available = linux_mem_available_bytes(
                 command(["docker", "exec", container, "cat", "/proc/meminfo"]).stdout
             )
+            docker_vm_space = docker_vm_root_space(container)
             verify_exact_diff_comparator(host, port)
             frontier = verify_frontier_source_reconstruction(host, port)
             version_and_strategy = psql_command(
@@ -3511,6 +3611,7 @@ def run_preflight_only(
                 raise RunError(f"expected PostgreSQL 18.7 and default locked strategy, got {version}, {default_strategy}")
             profile, pin_display, sources = verify_qualification_profile(host, port, max_diff_rows)
             startup_profile = verify_qualification_startup_profile(host, port, startup_settings)
+            wal_retention_profile = verify_wal_retention_profile(host, port)
             set_full_refresh_strategy(host, port, "shadow_required")
             shadow_strategy, effective_pin, effective_rounds = psql_command(
                 host, port,
@@ -3545,6 +3646,11 @@ def run_preflight_only(
                     f"large-diff profile requires at least {LARGE_DIFF_MIN_DOCKER_MEMORY_BYTES} bytes "
                     f"of Docker VM memory; observed {docker_memory}"
                 )
+            if docker_vm_space["free_bytes"] < required_disk:
+                blockers.append(
+                    f"Docker VM root has {docker_vm_space['free_bytes']} free bytes, below the "
+                    f"{required_disk}-byte disk requirement"
+                )
             report = {
                 "profile_verified": True,
                 "postgres_version": version,
@@ -3557,6 +3663,7 @@ def run_preflight_only(
                 "qualification_profile_sources": sources,
                 "postgres_startup_profile": startup_profile,
                 "postgres_startup_profile_verified": True,
+                "wal_retention_profile": wal_retention_profile,
                 "effective_pin_bytes_after_shadow_strategy": int(effective_pin),
                 "effective_round_limit_after_shadow_strategy": int(effective_rounds),
                 "frontier_oracle_preflight": frontier,
@@ -3574,6 +3681,12 @@ def run_preflight_only(
                     "available_bytes": available_disk,
                     "required_bytes": required_disk,
                     "sufficient": available_disk >= required_disk,
+                    "host_total_bytes": shutil.disk_usage(data_dir).total,
+                    "docker_vm_root_available_bytes": docker_vm_space["free_bytes"],
+                    "docker_vm_root_total_bytes": docker_vm_space["total_bytes"],
+                    "docker_vm_sufficient": docker_vm_space["free_bytes"] >= required_disk,
+                    "docker_disk_image": hardware.get("docker_disk_image"),
+                    "docker_storage_summary": hardware.get("docker_storage_summary"),
                 },
                 "large_diff_resource_minima": {
                     "docker_memory_total_bytes": LARGE_DIFF_MIN_DOCKER_MEMORY_BYTES,
@@ -3712,6 +3825,7 @@ def main() -> int:
     pin_buffer_setting_text: str | None = None
     profile_sources: dict[str, Any] | None = None
     postgres_startup_profile: dict[str, Any] | None = None
+    wal_retention_profile: dict[str, Any] | None = None
     memory_override = memory_gate_override_authorized(
         args.rows, args.mode, args.strategy, args.qualification_id,
         os.environ.get(COORDINATOR_ID_ENV), os.environ.get(MEMORY_OVERRIDE_ENV),
@@ -3767,6 +3881,13 @@ def main() -> int:
         command(docker_args, env=docker_env)
         container_started = True
         hardware = host_hardware(data_dir, args.image, container)
+        docker_vm_space = docker_vm_root_space(container)
+        hardware["docker_vm_root_filesystem"] = docker_vm_space
+        if docker_vm_space["free_bytes"] < required_initial_free:
+            raise RunError(
+                f"Docker VM root has {docker_vm_space['free_bytes']} free bytes, below the "
+                f"{required_initial_free}-byte initial disk requirement"
+            )
         container_host_config = (hardware.get("container_inspect") or {}).get("HostConfig", {})
         if (container_host_config.get("NanoCpus") != CONTAINER_CPUS * 1_000_000_000
                 or container_host_config.get("Memory") != CONTAINER_MEMORY_BYTES
@@ -3795,6 +3916,7 @@ def main() -> int:
             host, port, max_diff_rows
         )
         postgres_startup_profile = verify_qualification_startup_profile(host, port, startup_settings)
+        wal_retention_profile = verify_wal_retention_profile(host, port)
         modes = ["insert", "mixed"] if args.mode == "both" else [args.mode]
         strategies = ["locked", "shadow"] if args.strategy == "both" else [args.strategy]
         global_run = 0
@@ -3830,7 +3952,10 @@ def main() -> int:
                         "sufficient": setup_free_bytes >= setup_minimum_free,
                     }
                     monitor_path = case_dir / "headroom-monitor.json"
-                    write_headroom_monitor(monitor_path, initial_reserve)
+                    soft_stop_free = initial_reserve + (
+                        DISK_SOFT_STOP_BUFFER_BYTES if args.rows == ROWS[-1] else 0
+                    )
+                    write_headroom_monitor(monitor_path, initial_reserve, initial_reserve, soft_stop_free)
                     if not result["setup_headroom_preflight"]["sufficient"]:
                         raise RunError("disk free space fell below the preflight budget before initial dataset construction")
                     setup_started_at = utc_now()
@@ -3868,7 +3993,9 @@ def main() -> int:
                         "required_2_5x_bytes": required_free_bytes,
                         "sufficient": free_before_refresh >= required_free_bytes,
                     }
-                    write_headroom_monitor(monitor_path, required_free_bytes)
+                    write_headroom_monitor(
+                        monitor_path, required_free_bytes, initial_reserve, soft_stop_free,
+                    )
                     if not result["headroom"]["sufficient"]:
                         raise RunError(
                             "insufficient disk headroom before refresh: "
@@ -4144,6 +4271,15 @@ def main() -> int:
                    "qualification_profile_sources": profile_sources,
                    "postgres_startup_profile": postgres_startup_profile,
                    "postgres_startup_profile_verified": postgres_startup_profile is not None,
+                   "wal_retention_profile": wal_retention_profile,
+                   "wal_retention_profile_verified": bool(wal_retention_profile and wal_retention_profile.get("verified")),
+                   "disk_safety_profile": {
+                       "initial_free_gate_bytes": LARGE_DIFF_MIN_INITIAL_FREE_BYTES if args.large_diff_profile else initial_reserve,
+                       "protected_reserve_bytes": initial_reserve,
+                       "soft_stop_buffer_bytes": DISK_SOFT_STOP_BUFFER_BYTES if args.rows == ROWS[-1] else 0,
+                       "soft_stop_free_bytes": initial_reserve + (DISK_SOFT_STOP_BUFFER_BYTES if args.rows == ROWS[-1] else 0),
+                       "sample_interval_seconds": 2,
+                   },
                    "qualification_id": args.qualification_id,
                    "image_id": (hardware.get("container_inspect") or {}).get("Image"),
                    "source_diff_sha256": hashlib.sha256(source_diff.encode("utf-8")).hexdigest(),
@@ -4151,7 +4287,8 @@ def main() -> int:
                    "hardware_specs": {key: hardware.get(key) for key in (
                        "platform", "machine", "processor", "logical_cpus", "physical_cpus",
                        "memory_bytes", "data_mount_total_bytes", "docker_server_version",
-                       "docker_ncpu", "docker_mem_total")},
+                       "docker_ncpu", "docker_mem_total", "docker_disk_image",
+                       "docker_vm_root_filesystem", "docker_storage_summary")},
                    "container_resource_limits": {
                        "cpus": (container_host_config.get("NanoCpus", 0) / 1_000_000_000),
                        "memory_bytes": container_host_config.get("Memory"),
