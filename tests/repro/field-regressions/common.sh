@@ -231,7 +231,7 @@ trap cleanup EXIT
 
 on_err() {
   local lineno="$1" src="$2"
-  [[ $BASHPID != "$$" ]] && return 0
+  [[ ${BASH_SUBSHELL:-0} -gt 0 ]] && return 0
   trap - ERR
   FINAL_STATUS="ERROR"
   FINAL_EXIT_CODE=3

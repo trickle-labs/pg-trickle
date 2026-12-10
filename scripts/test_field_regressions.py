@@ -243,7 +243,8 @@ class CommonHarnessTimeoutAndCleanupTests(unittest.TestCase):
         script = suite / "mock-case.sh"
         script.write_text(
             "#!/usr/bin/env bash\n"
-            'cd "$(dirname "$0")" && source ./common.sh\n'
+            'cd "$(dirname "$0")"\n'
+            "source ./common.sh\n"
             + body,
             encoding="utf-8",
         )
