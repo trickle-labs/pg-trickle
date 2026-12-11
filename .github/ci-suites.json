@@ -17864,6 +17864,18 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_pg_dump_tests::test_dump_restores_cdc_append_only_and_pooler_settings": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "CLI dump and restore of stream table options",
+      "assertion": "Replaying a CLI dump preserves the requested CDC mode, append-only flag and pooler compatibility mode.",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_pg_dump_tests::test_export_definition_psql_gexec_verbatim_and_topk": {
       "allocation": "light_only",
       "features": "light-e2e",
