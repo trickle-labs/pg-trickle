@@ -86,14 +86,6 @@ async fn test_storage_replacement_rejects_individual_authorization_settings() {
         .await;
     for (setup, cleanup) in [
         (
-            "GRANT SELECT ON auth1423_cases_st TO auth1423_individual",
-            "REVOKE ALL ON auth1423_cases_st FROM auth1423_individual",
-        ),
-        (
-            "GRANT SELECT (tenant_id) ON auth1423_cases_st TO auth1423_individual",
-            "REVOKE SELECT (tenant_id) ON auth1423_cases_st FROM auth1423_individual",
-        ),
-        (
             "ALTER TABLE auth1423_cases_st ENABLE ROW LEVEL SECURITY",
             "ALTER TABLE auth1423_cases_st DISABLE ROW LEVEL SECURITY",
         ),
@@ -104,10 +96,6 @@ async fn test_storage_replacement_rejects_individual_authorization_settings() {
         (
             "CREATE POLICY auth1423_policy ON auth1423_cases_st USING (tenant_id = 1)",
             "DROP POLICY auth1423_policy ON auth1423_cases_st",
-        ),
-        (
-            "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO auth1423_individual",
-            "ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE SELECT ON TABLES FROM auth1423_individual",
         ),
     ] {
         db.create_st(
@@ -131,6 +119,155 @@ async fn test_storage_replacement_rejects_individual_authorization_settings() {
         db.execute("SELECT pgtrickle.drop_stream_table('auth1423_cases_st')")
             .await;
     }
+}
+
+#[tokio::test]
+async fn test_storage_replacement_preserves_table_and_column_grants() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE ROLE auth1569_reader NOLOGIN").await;
+    db.execute("GRANT USAGE ON SCHEMA public TO auth1569_reader")
+        .await;
+    db.execute("CREATE TABLE auth1569_src (id INT PRIMARY KEY, tenant_id INT)")
+        .await;
+    db.execute("INSERT INTO auth1569_src VALUES (1, 10), (2, 20)")
+        .await;
+    db.create_st(
+        "auth1569_st",
+        "SELECT id, tenant_id FROM auth1569_src",
+        "1d",
+        "FULL",
+    )
+    .await;
+    db.execute("GRANT SELECT ON auth1569_st TO auth1569_reader WITH GRANT OPTION")
+        .await;
+    db.execute("GRANT UPDATE (tenant_id) ON auth1569_st TO auth1569_reader WITH GRANT OPTION")
+        .await;
+
+    db.execute("SELECT pgtrickle.alter_stream_table('auth1569_st', query => $$SELECT id, tenant_id, tenant_id + 1 AS next_tenant_id FROM auth1569_src WHERE id > 0$$)")
+        .await;
+    let retained: bool = db
+        .query_scalar(
+            "SELECT has_table_privilege('auth1569_reader', 'auth1569_st', 'SELECT') \
+             AND has_column_privilege('auth1569_reader', 'auth1569_st', 'tenant_id', 'UPDATE') \
+             AND EXISTS (SELECT 1 FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) a \
+                         WHERE c.oid = 'auth1569_st'::regclass AND a.grantee = 'auth1569_reader'::regrole \
+                           AND a.privilege_type = 'SELECT' AND a.is_grantable) \
+             AND EXISTS (SELECT 1 FROM pg_attribute col CROSS JOIN LATERAL aclexplode(col.attacl) a \
+                         WHERE col.attrelid = 'auth1569_st'::regclass AND col.attname = 'tenant_id' \
+                           AND a.grantee = 'auth1569_reader'::regrole AND a.privilege_type = 'UPDATE' AND a.is_grantable)",
+        )
+        .await;
+    assert!(
+        retained,
+        "table and surviving column grants, including grant options, must survive"
+    );
+
+    db.execute("SELECT pgtrickle.alter_stream_table('auth1569_st', query => $$SELECT id FROM auth1569_src$$)")
+        .await;
+    assert!(
+        db.query_scalar::<bool>(
+            "SELECT has_table_privilege('auth1569_reader', 'auth1569_st', 'SELECT')"
+        )
+        .await
+    );
+    let columns: Vec<String> = db
+        .query_scalar("SELECT array_agg(attname::text ORDER BY attnum) FROM pg_attribute WHERE attrelid = 'auth1569_st'::regclass AND attnum > 0 AND NOT attisdropped")
+        .await;
+    assert_eq!(columns, vec!["__pgt_row_id", "id"]);
+
+    let mut tx = db.pool.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE auth1569_reader")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let visible: Vec<i32> = sqlx::query_scalar("SELECT id FROM auth1569_st ORDER BY id")
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(visible, vec![1, 2]);
+    tx.rollback().await.unwrap();
+}
+
+#[tokio::test]
+async fn test_storage_replacement_preserves_old_default_grants_only() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE ROLE auth1569_default_old NOLOGIN").await;
+    db.execute("CREATE ROLE auth1569_default_new NOLOGIN").await;
+    db.execute(
+        "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO auth1569_default_old",
+    )
+    .await;
+    db.execute("CREATE TABLE auth1569_defaults_src (id INT PRIMARY KEY, val INT)")
+        .await;
+    db.create_st(
+        "auth1569_defaults_st",
+        "SELECT id, val FROM auth1569_defaults_src",
+        "1d",
+        "FULL",
+    )
+    .await;
+    assert!(
+        db.query_scalar::<bool>(
+            "SELECT has_table_privilege('auth1569_default_old', 'auth1569_defaults_st', 'SELECT')"
+        )
+        .await
+    );
+
+    db.execute(
+        "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO auth1569_default_new",
+    )
+    .await;
+    db.execute("SELECT pgtrickle.alter_stream_table('auth1569_defaults_st', query => $$SELECT id, val FROM auth1569_defaults_src WHERE id > 0$$)")
+        .await;
+
+    assert!(
+        db.query_scalar::<bool>(
+            "SELECT has_table_privilege('auth1569_default_old', 'auth1569_defaults_st', 'SELECT')"
+        )
+        .await
+    );
+    assert!(
+        !db.query_scalar::<bool>(
+            "SELECT has_table_privilege('auth1569_default_new', 'auth1569_defaults_st', 'SELECT')"
+        )
+        .await
+    );
+}
+
+#[tokio::test]
+async fn test_storage_replacement_preserves_matching_partition_grants() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE ROLE auth1569_partition_reader NOLOGIN")
+        .await;
+    db.execute("CREATE TABLE auth1569_partition_src (id INT PRIMARY KEY, tenant_id INT)")
+        .await;
+    db.execute("INSERT INTO auth1569_partition_src VALUES (1, 10), (2, 20)")
+        .await;
+    db.execute("SELECT pgtrickle.create_stream_table(name => 'auth1569_partition_st', query => $$SELECT id, tenant_id FROM auth1569_partition_src$$, schedule => '1d', refresh_mode => 'FULL', partition_by => 'tenant_id')")
+        .await;
+    let old_leaf: String = db
+        .query_scalar(
+            "SELECT inhrelid::regclass::text FROM pg_inherits \
+             WHERE inhparent = 'auth1569_partition_st'::regclass",
+        )
+        .await;
+    db.execute(&format!(
+        "GRANT SELECT ON TABLE {old_leaf} TO auth1569_partition_reader"
+    ))
+    .await;
+
+    db.execute("SELECT pgtrickle.alter_stream_table('auth1569_partition_st', query => $$SELECT id, tenant_id, tenant_id + 1 AS next_tenant_id FROM auth1569_partition_src$$)")
+        .await;
+    let preserved: bool = db
+        .query_scalar(
+            "SELECT has_table_privilege('auth1569_partition_reader', i.inhrelid, 'SELECT') \
+             FROM pg_inherits i WHERE i.inhparent = 'auth1569_partition_st'::regclass",
+        )
+        .await;
+    assert!(
+        preserved,
+        "matching partition grant must survive the shadow swap"
+    );
 }
 
 #[tokio::test]
@@ -199,6 +336,16 @@ async fn test_alter_query_same_schema() {
     db.create_st("aq_same_st", "SELECT id, val FROM aq_same", "1m", "FULL")
         .await;
 
+    let guards_before: i64 = db
+        .query_scalar(
+            "SELECT count(*) FROM pg_catalog.pg_proc p \
+             JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+             WHERE n.nspname = 'public' \
+               AND pg_catalog.starts_with(p.proname::text, '_pgt_guard_')",
+        )
+        .await;
+    assert_eq!(guards_before, 1);
+
     assert_eq!(db.count("public.aq_same_st").await, 3);
 
     // Change WHERE clause — same output columns
@@ -215,8 +362,32 @@ async fn test_alter_query_same_schema() {
     // Should have only 2 rows now (id=2, id=3)
     assert_eq!(db.count("public.aq_same_st").await, 2);
 
+    let guards_after_alter: i64 = db
+        .query_scalar(
+            "SELECT count(*) FROM pg_catalog.pg_proc p \
+             JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+             WHERE n.nspname = 'public' \
+               AND pg_catalog.starts_with(p.proname::text, '_pgt_guard_')",
+        )
+        .await;
+    assert_eq!(
+        guards_after_alter, guards_before,
+        "ALTER QUERY should replace the old guard function along with the old storage table"
+    );
+
     db.assert_st_matches_query("aq_same_st", "SELECT id, val FROM aq_same WHERE id > 1")
         .await;
+
+    db.drop_st("aq_same_st").await;
+    let guards_after_drop: i64 = db
+        .query_scalar(
+            "SELECT count(*) FROM pg_catalog.pg_proc p \
+             JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+             WHERE n.nspname = 'public' \
+               AND pg_catalog.starts_with(p.proname::text, '_pgt_guard_')",
+        )
+        .await;
+    assert_eq!(guards_after_drop, guards_before - 1);
 }
 
 #[tokio::test]

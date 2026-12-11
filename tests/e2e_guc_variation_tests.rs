@@ -363,7 +363,7 @@ async fn test_guc_foreign_table_polling_on_allows_differential() {
     // concurrently with test_guc_foreign_table_polling_off_rejects_differential,
     // which relies on foreign_table_polling being off.
     let _polling_lock = FOREIGN_TABLE_POLLING_LOCK.lock().await;
-    let db = E2eDb::new().await.with_extension().await;
+    let mut db = E2eDb::new().await.with_extension().await;
     let db_name: String = db.query_scalar("SELECT current_database()").await;
 
     db.execute("CREATE EXTENSION IF NOT EXISTS postgres_fdw")
@@ -388,8 +388,8 @@ async fn test_guc_foreign_table_polling_on_allows_differential() {
     )
     .await;
 
-    // Enable polling-based CDC (cluster-wide so it applies across pool connections).
-    db.alter_system_set_and_wait("pg_trickle.foreign_table_polling", "on", "on")
+    // Enable polling-based CDC for this test database only (cluster-safe across shared containers).
+    db.alter_db_set_and_reconnect("pg_trickle.foreign_table_polling", "on")
         .await;
 
     let query = "SELECT grp, SUM(val) AS total FROM ft_poll_remote GROUP BY grp";
@@ -403,7 +403,4 @@ async fn test_guc_foreign_table_polling_on_allows_differential() {
     db.execute("DELETE FROM ft_poll_src WHERE grp = 'b'").await;
     db.refresh_st("ft_poll_st").await;
     db.assert_st_matches_query("ft_poll_st", query).await;
-
-    db.alter_system_reset_and_wait("pg_trickle.foreign_table_polling", "off")
-        .await;
 }

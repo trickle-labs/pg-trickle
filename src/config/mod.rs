@@ -891,4 +891,12 @@ mod tests {
         assert_eq!(ColumnarBackend::None.as_str(), "none");
         assert_eq!(ColumnarBackend::Citus.as_str(), "citus");
     }
+
+    #[test]
+    fn test_adaptive_workers_defaults_to_off() {
+        assert!(
+            !pg_trickle_adaptive_workers(),
+            "pg_trickle.adaptive_workers must default to off as documented"
+        );
+    }
 }

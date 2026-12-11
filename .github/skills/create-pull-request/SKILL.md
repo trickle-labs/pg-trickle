@@ -30,10 +30,27 @@ can pick up stale content from a previous session.
 
 Before writing the PR body, collect:
 
-1. `git log main..HEAD --oneline` — commits included in the PR
-2. `git diff main --stat` — files changed
-3. Relevant plans or issues referenced by the branch name or commit messages
-4. Check for an existing PR: `gh pr list --head <branch>`
+1. Check for an existing PR (`gh pr list --head <branch>`). For an existing
+   PR, inspect its actual base and published head with `gh pr view <number>`;
+   reconcile them with the local candidate before updating its evidence.
+2. For a new PR targeting `main`, collect the candidate and fetched base:
+   ```bash
+   git fetch origin main
+   git status --short
+   git rev-parse HEAD origin/main
+   git merge-base origin/main HEAD
+   git log origin/main..HEAD --oneline
+   git diff origin/main...HEAD --stat
+   ```
+   Use the actual target base for existing PRs. Do not present uncommitted
+   changes or an unpublished head as the published PR diff. If tests used a
+   dirty tree, identify the tested changes and do not claim clean-SHA evidence.
+3. Inspect the owning GitHub issue(s) and relevant plans (acceptance criteria,
+   preserved defaults/constraints, exclusions).
+4. Inspect overlapping open PRs (`gh pr list --state open --limit 100`;
+   paginate if truncated). Use `gh pr view <number>` and
+   `gh pr diff <number>` for relevant candidates; check semantic dependencies,
+   shared invariants, and fixtures, not only changed paths.
 
 ### Step 2 — Choose a Title
 
@@ -53,29 +70,19 @@ Keep the title under 72 characters.
 
 ### Step 3 — Write the PR Description
 
-Structure the body using this template:
+Use [the canonical PR template](../../pull_request_template.md) as the source
+of truth; preserve its headings and checklist order rather than maintaining a
+second copy here.
 
-```markdown
-## Summary
-
-<!-- 2-4 sentences: what changed and why -->
-
-## Changes
-
-<!-- Bullet list of the most important changes -->
-- …
-
-## Testing
-
-<!-- How the change was verified -->
-- `just test-unit` — passes
-- `just test-integration` — passes
-- `just test-e2e` — passes (include relevant test names if targeted)
-
-## Notes
-
-<!-- Optional: migration steps, rollback plan, known limitations, follow-up issues -->
-```
+Under `## Testing`, record exact commands, observed counts and outcomes,
+examined head/base SHAs, and any working-tree changes. Distinguish failed,
+skipped, pending, not run, and not applicable with reasons. For installed
+checks, identify the tested package/image and its binding to the candidate.
+Select every applicable verification layer using AGENTS.md and
+docs/CI_COVERAGE.md; component or light-E2E success cannot replace required
+installed-extension or full-harness qualification. Never mark an unrun check
+as passed or represent author self-checks as independent review. Revalidate
+affected checks if the head or base changes.
 
 ### Step 4 — Write Description Using `create_file` Tool
 
@@ -103,12 +110,16 @@ Structure the body using this template:
 
 ### Step 5 — Create or Update the PR
 
-**New PR:**
+**New PR (prefer `--draft` for iterative autonomous work; mark ready with `gh pr ready` once local preflight passes and the candidate is coherent):**
 ```bash
-gh pr create \
+gh pr create --draft \
   --title "<type>(<scope>): <summary>" \
   --body-file /tmp/pr_<TICKETNAME>.md \
   --base main
+```
+Once coherent and preflighted (or immediately for a focused, ready urgent fix):
+```bash
+gh pr ready
 ```
 
 **Fix garbled description on existing PR:**
@@ -134,9 +145,12 @@ If the body is garbled, re-run Step 3–5.
 ## Checklist Before Opening the PR
 
 - [ ] `just fmt && just lint` passes with zero warnings
-- [ ] Relevant test tier passes (`just test-unit` / `just test-integration` / `just test-e2e`)
+- [ ] `python3 -m unittest discover -s scripts -p 'test_*.py'` passes
+- [ ] Every applicable verification layer passes as required by AGENTS.md and docs/CI_COVERAGE.md; non-runtime omissions and any unrun checks or limits are explicit
+- [ ] Evidence identifies the examined head/base SHAs and, where applicable, the tested package/image and source binding
+- [ ] `python3 scripts/ci_pr_suite.py --list` passes if a new `tests/e2e_*.rs` target was added
 - [ ] No `unwrap()` / `panic!()` in non-test code paths
 - [ ] All `unsafe` blocks have `// SAFETY:` comments
 - [ ] PR title follows conventional commit format
-- [ ] PR body written via `create_file` tool (not heredoc / echo)
+- [ ] PR body follows `.github/pull_request_template.md` and was written via `create_file` tool (not heredoc / echo)
 - [ ] Live PR body verified with `gh pr view`

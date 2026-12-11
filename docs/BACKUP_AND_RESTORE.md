@@ -162,9 +162,11 @@ ORDER BY o.depth, st.pgt_id;
 After `pg_restore` and explicit adoption, drop all restored stream tables in
 the reverse order returned above (use `bulk_drop_stream_tables()` or
 `exec_stream_ddl()`; `DROP STREAM TABLE` is pg_trickle syntax, not PostgreSQL
-syntax). Then remove the leading `DROP STREAM TABLE IF EXISTS` line from each
-saved export and run the remaining `create_stream_table()`/`ALTER` statements
-in the forward order. Finally rebuild capture and validate:
+syntax). Then execute each saved `export_definition()` SQL script verbatim in
+PostgreSQL in the forward dependency order (each exported script already drops
+any existing target via `pgtrickle.drop_stream_table()` if present before
+running `pgtrickle.create_stream_table()` and any `pgtrickle.alter_stream_table()`
+calls). Finally rebuild capture and validate:
 
 ```sql
 SELECT pgtrickle.rebuild_cdc_triggers();

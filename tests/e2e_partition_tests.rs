@@ -657,10 +657,8 @@ async fn test_partition_direct_drop_marks_parent_reinit_and_rebuilds_differentia
 
 #[tokio::test]
 async fn test_partition_drop_with_misaligned_shared_hour_rebuilds_exact_groups() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute(
         "CREATE TABLE shared_hour_events (
             id INT NOT NULL, event_day DATE NOT NULL, occurred TIMESTAMP NOT NULL,
@@ -768,10 +766,8 @@ async fn test_partition_create_child_after_stream_then_direct_drop() {
 
 #[tokio::test]
 async fn test_partition_nested_detach_rebuilds_root_and_downstream() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute(
         "CREATE TABLE nested_detach_source (d DATE NOT NULL, region TEXT NOT NULL, amount INT NOT NULL)
          PARTITION BY RANGE (d)",
@@ -920,10 +916,8 @@ async fn test_partition_nested_detach_rebuilds_root_and_downstream() {
 
 #[tokio::test]
 async fn test_retention_concurrent_detach_preserves_retained_history() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE concurrent_retain_src (id integer NOT NULL, d date NOT NULL, amount integer NOT NULL, PRIMARY KEY(id,d)) PARTITION BY RANGE(d)").await;
     db.execute("CREATE TABLE concurrent_retain_old PARTITION OF concurrent_retain_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
     db.execute("CREATE TABLE concurrent_retain_live PARTITION OF concurrent_retain_src FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')").await;
@@ -1013,10 +1007,8 @@ async fn test_retention_concurrent_detach_preserves_retained_history() {
 
 #[tokio::test]
 async fn test_retention_concurrent_detach_as_source_owner() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE ROLE concurrent_retention_owner LOGIN")
         .await;
     db.execute(
@@ -1075,10 +1067,8 @@ async fn test_retention_concurrent_detach_as_source_owner() {
 
 #[tokio::test]
 async fn test_retention_concurrent_nested_range_with_both_policies() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE nested_concurrent_retention (d date NOT NULL, amount integer NOT NULL) PARTITION BY RANGE(d)").await;
     db.execute("CREATE TABLE nested_concurrent_year PARTITION OF nested_concurrent_retention FOR VALUES FROM ('2025-01-01') TO ('2026-01-01') PARTITION BY RANGE(d)").await;
     db.execute("CREATE TABLE nested_concurrent_old PARTITION OF nested_concurrent_year FOR VALUES FROM ('2025-01-01') TO ('2025-07-01')").await;
@@ -1130,10 +1120,8 @@ async fn test_retention_concurrent_nested_range_with_both_policies() {
 
 #[tokio::test]
 async fn test_retention_concurrent_retain_waits_for_live_writer() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE writer_pending_src (id integer NOT NULL, d date NOT NULL, amount integer NOT NULL, PRIMARY KEY(id,d)) PARTITION BY RANGE(d)").await;
     db.execute("CREATE TABLE writer_pending_old PARTITION OF writer_pending_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
     db.execute("CREATE TABLE writer_pending_live PARTITION OF writer_pending_src FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')").await;
@@ -1227,23 +1215,31 @@ async fn test_retention_concurrent_retain_waits_for_live_writer() {
             .await
             .expect("read rows after next refresh");
     assert_eq!(after, rows);
-    let actions: Vec<(String,String,bool)> = sqlx::query_as("SELECT h.action,h.status,h.was_full_fallback FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING(pgt_id) WHERE s.pgt_name = 'writer_pending_st' ORDER BY h.refresh_id DESC LIMIT 2")
-        .fetch_all(&db.pool).await.expect("read concurrent refresh actions");
+    // Detach has already reconciled the committed writer (rows checked above).
+    // The following refresh must be empty, not a second differential operation.
+    let actions: Vec<(String, String, bool, bool)> = sqlx::query_as(
+        "SELECT h.action,h.status,h.was_full_fallback, \
+                COALESCE(h.delta_row_count = 0 AND h.rows_inserted = 0 AND h.rows_deleted = 0, false) \
+         FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING(pgt_id) \
+         WHERE s.pgt_name = 'writer_pending_st' ORDER BY h.refresh_id DESC LIMIT 2",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .expect("read concurrent refresh actions");
+    assert_eq!(actions.len(), 2);
     assert_eq!(
-        actions,
-        vec![
-            ("DIFFERENTIAL".into(), "COMPLETED".into(), false),
-            ("DIFFERENTIAL".into(), "COMPLETED".into(), false)
-        ]
+        actions[0],
+        ("NO_DATA".into(), "COMPLETED".into(), false, true)
     );
+    assert_eq!(actions[1].0, "DIFFERENTIAL");
+    assert_eq!(actions[1].1, "COMPLETED");
+    assert!(!actions[1].2);
 }
 
 #[tokio::test]
 async fn test_retention_concurrent_retain_retries_failed_second_phase() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE retry_pending_src (id integer NOT NULL, d date NOT NULL, amount integer NOT NULL, PRIMARY KEY(id,d)) PARTITION BY RANGE(d)").await;
     db.execute("CREATE TABLE retry_pending_old PARTITION OF retry_pending_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
     db.execute("CREATE TABLE retry_pending_live PARTITION OF retry_pending_src FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')").await;
@@ -1433,10 +1429,8 @@ async fn test_retention_concurrent_retain_recovers_pending_after_restart() {
 
 #[tokio::test]
 async fn test_retention_concurrent_detach_captures_pending_child_writes() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE pending_retention_src (id integer NOT NULL, d date NOT NULL, amount integer NOT NULL, PRIMARY KEY(id,d)) PARTITION BY RANGE(d)").await;
     db.execute("CREATE TABLE pending_retention_old PARTITION OF pending_retention_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
     db.execute("CREATE TABLE pending_retention_live PARTITION OF pending_retention_src FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')").await;
@@ -1618,10 +1612,8 @@ async fn test_retention_concurrent_detach_captures_pending_child_writes() {
 
 #[tokio::test]
 async fn test_partition_nested_concurrent_detach_suspends_during_pending_phase() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute(
         "CREATE TABLE nested_pending_source (d DATE NOT NULL, region TEXT NOT NULL)
          PARTITION BY RANGE (d)",
@@ -1809,10 +1801,8 @@ async fn test_partition_concurrent_detach_resolves_caller_search_path() {
 
 #[tokio::test]
 async fn test_retained_history_uses_differential_above_auto_fallback_threshold() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE busy_retain_src (id INT NOT NULL, d DATE NOT NULL, amount INT NOT NULL, PRIMARY KEY (id,d)) PARTITION BY RANGE (d)").await;
     db.execute("CREATE TABLE busy_retain_old PARTITION OF busy_retain_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
     db.execute("CREATE TABLE busy_retain_live PARTITION OF busy_retain_src FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')").await;
@@ -1882,10 +1872,8 @@ async fn test_retained_history_uses_differential_above_auto_fallback_threshold()
 
 #[tokio::test]
 async fn test_retained_history_blocks_rebuild_query_change_and_restore() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE retained_guard_src (d DATE NOT NULL, amount INT NOT NULL) PARTITION BY RANGE (d)")
         .await;
     db.execute("CREATE TABLE retained_guard_old PARTITION OF retained_guard_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')")
@@ -2017,10 +2005,8 @@ async fn test_retained_history_blocks_rebuild_query_change_and_restore() {
 
 #[tokio::test]
 async fn test_retained_query_alter_where_rebuilds_live_only_with_sealed_history() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE retain_alter_src (id integer NOT NULL, d date NOT NULL, amount integer NOT NULL, PRIMARY KEY (id,d)) PARTITION BY RANGE (d)").await;
     db.execute("CREATE TABLE retain_alter_2024 PARTITION OF retain_alter_src FOR VALUES FROM ('2024-01-01') TO ('2025-01-01')").await;
     db.execute("CREATE TABLE retain_alter_2025 PARTITION OF retain_alter_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
@@ -2145,10 +2131,8 @@ async fn test_retained_query_alter_where_rebuilds_live_only_with_sealed_history(
 
 #[tokio::test]
 async fn test_retained_live_rebuild_preserves_discontiguous_history_and_downstream() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE live_rebuild_src (id integer NOT NULL, d date NOT NULL, amount integer NOT NULL, PRIMARY KEY (id,d)) PARTITION BY RANGE (d)").await;
     db.execute("CREATE TABLE live_rebuild_2024 PARTITION OF live_rebuild_src FOR VALUES FROM ('2024-01-01') TO ('2025-01-01')").await;
     db.execute("CREATE TABLE live_rebuild_2025 PARTITION OF live_rebuild_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
@@ -2236,10 +2220,8 @@ async fn test_retained_live_rebuild_preserves_discontiguous_history_and_downstre
 
 #[tokio::test]
 async fn test_replay_pause_resume_preserves_frontier_for_regular_stream() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE resume_replay_src (id integer PRIMARY KEY, amount integer NOT NULL)")
         .await;
     db.execute("INSERT INTO resume_replay_src VALUES (1,5)")
@@ -2286,10 +2268,8 @@ async fn test_replay_pause_resume_preserves_frontier_for_regular_stream() {
 
 #[tokio::test]
 async fn test_replay_resume_falls_back_after_reinitialization_required() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute(
         "CREATE TABLE resume_fallback_src (id integer PRIMARY KEY, amount integer NOT NULL)",
     )
@@ -2344,10 +2324,8 @@ async fn test_replay_resume_falls_back_after_reinitialization_required() {
 
 #[tokio::test]
 async fn test_retention_catchup_updates_filtered_downstream() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE trim_filter_src (id INT NOT NULL, d DATE NOT NULL, account TEXT NOT NULL, amount INT NOT NULL, PRIMARY KEY (id,d)) PARTITION BY RANGE (d)").await;
     db.execute("CREATE TABLE trim_filter_old PARTITION OF trim_filter_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
     db.execute("CREATE TABLE trim_filter_live PARTITION OF trim_filter_src FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')").await;
@@ -2391,10 +2369,8 @@ async fn test_retention_catchup_updates_filtered_downstream() {
 
 #[tokio::test]
 async fn test_retention_catchup_applies_keyless_inserts_updates_and_deletes() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE trim_dml_src (id INT NOT NULL, d DATE NOT NULL, account TEXT NOT NULL, amount INT NOT NULL) PARTITION BY RANGE (d)").await;
     db.execute("CREATE TABLE trim_dml_old PARTITION OF trim_dml_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
     db.execute("CREATE TABLE trim_dml_live PARTITION OF trim_dml_src FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')").await;
@@ -2443,10 +2419,8 @@ async fn test_retention_catchup_applies_keyless_inserts_updates_and_deletes() {
 
 #[tokio::test]
 async fn test_protected_downstream_full_retries_locked_upstream_without_deadlock() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE retention_lock_src (id INT PRIMARY KEY, amount INT NOT NULL)")
         .await;
     db.execute("INSERT INTO retention_lock_src VALUES (1,10)")
@@ -2529,10 +2503,8 @@ async fn test_protected_downstream_full_retries_locked_upstream_without_deadlock
 
 #[tokio::test]
 async fn test_retention_cut_and_multisource_full_refresh_do_not_replay() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE mixed_cut_src (id INT NOT NULL, d DATE NOT NULL, account TEXT NOT NULL, amount INT NOT NULL, PRIMARY KEY (id,d)) PARTITION BY RANGE (d)").await;
     db.execute("CREATE TABLE mixed_cut_old PARTITION OF mixed_cut_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
     db.execute("CREATE TABLE mixed_cut_live PARTITION OF mixed_cut_src FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')").await;
@@ -2675,10 +2647,8 @@ async fn test_retention_scoped_dml_distinguishes_partition_ctids() {
 
 #[tokio::test]
 async fn test_retention_utc_hour_fall_back_keeps_distinct_buckets() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE retention_dst_src (id INT NOT NULL, occurred TIMESTAMPTZ NOT NULL, account TEXT NOT NULL, amount INT NOT NULL, PRIMARY KEY(id,occurred)) PARTITION BY RANGE(occurred)").await;
     db.execute("CREATE TABLE retention_dst_old PARTITION OF retention_dst_src FOR VALUES FROM ('2025-11-02 05:00:00+00') TO ('2025-11-02 06:00:00+00')").await;
     db.execute("CREATE TABLE retention_dst_live PARTITION OF retention_dst_src FOR VALUES FROM ('2025-11-02 06:00:00+00') TO ('2025-11-02 08:00:00+00')").await;
@@ -2700,6 +2670,13 @@ async fn test_retention_utc_hour_fall_back_keeps_distinct_buckets() {
             ("2025-11-02 06:00".into(), "b".into(), 7, 1)
         ]
     );
+    let history_before: i64 = db
+        .query_scalar("SELECT COALESCE(max(refresh_id), 0) FROM pgtrickle.pgt_refresh_history")
+        .await;
+    // Leave real CDC work for the pre-detach catch-up: an already-current
+    // stream may correctly report NO_DATA instead of DIFFERENTIAL.
+    db.execute("UPDATE retention_dst_src SET amount = 22 WHERE id = 2")
+        .await;
     let mut conn = db.pool.acquire().await.expect("acquire DST session");
     sqlx::query("SET TIME ZONE 'America/New_York'")
         .execute(&mut *conn)
@@ -2725,7 +2702,14 @@ async fn test_retention_utc_hour_fall_back_keeps_distinct_buckets() {
     db.assert_st_matches_query("retention_dst_trim", query)
         .await;
     let retained: Vec<(String,String,i64,i64)> = sqlx::query_as("SELECT to_char(bucket AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI'),account,total,n FROM retention_dst_keep ORDER BY bucket,account").fetch_all(&db.pool).await.unwrap();
-    assert_eq!(retained, baseline);
+    assert_eq!(
+        retained,
+        vec![
+            ("2025-11-02 05:00".into(), "a".into(), 10, 1),
+            ("2025-11-02 06:00".into(), "a".into(), 22, 1),
+            ("2025-11-02 06:00".into(), "b".into(), 7, 1),
+        ]
+    );
     let error = db.try_execute("ALTER TABLE retention_dst_src ATTACH PARTITION retention_dst_old FOR VALUES FROM ('2025-11-02 01:00:00-04') TO ('2025-11-02 01:00:00-05')").await.expect_err("nonempty historical reattachment must be rejected");
     assert!(
         error
@@ -2741,10 +2725,13 @@ async fn test_retention_utc_hour_fall_back_keeps_distinct_buckets() {
         "{error}"
     );
     for name in ["retention_dst_trim", "retention_dst_keep"] {
-        let action: (String,String,bool) = sqlx::query_as("SELECT h.action,h.status,h.was_full_fallback FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING(pgt_id) WHERE s.pgt_name=$1 ORDER BY h.refresh_id DESC LIMIT 1")
-            .bind(name).fetch_one(&db.pool).await.unwrap();
+        let action: (String,String,bool) = sqlx::query_as("SELECT h.action,h.status,h.was_full_fallback FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING(pgt_id) WHERE s.pgt_name=$1 AND h.refresh_id > $2 ORDER BY h.refresh_id DESC LIMIT 1")
+            .bind(name).bind(history_before).fetch_one(&db.pool).await.unwrap();
         assert_eq!(action, ("DIFFERENTIAL".into(), "COMPLETED".into(), false));
     }
+    let history_before: i64 = db
+        .query_scalar("SELECT COALESCE(max(refresh_id), 0) FROM pgtrickle.pgt_refresh_history")
+        .await;
     db.execute("INSERT INTO retention_dst_src VALUES (4,'2025-11-02 01:45:00-05','a',3),(5,'2025-11-02 02:15:00-05','a',4)").await;
     db.refresh_st("retention_dst_trim").await;
     db.refresh_st("retention_dst_keep").await;
@@ -2752,25 +2739,23 @@ async fn test_retention_utc_hour_fall_back_keeps_distinct_buckets() {
         .await;
     let expected = vec![
         ("2025-11-02 05:00".into(), "a".into(), 10, 1),
-        ("2025-11-02 06:00".into(), "a".into(), 23, 2),
+        ("2025-11-02 06:00".into(), "a".into(), 25, 2),
         ("2025-11-02 06:00".into(), "b".into(), 7, 1),
         ("2025-11-02 07:00".into(), "a".into(), 4, 1),
     ];
     let retained: Vec<(String,String,i64,i64)> = sqlx::query_as("SELECT to_char(bucket AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI'),account,total,n FROM retention_dst_keep ORDER BY bucket,account").fetch_all(&db.pool).await.unwrap();
     assert_eq!(retained, expected);
     for name in ["retention_dst_trim", "retention_dst_keep"] {
-        let action: (String,String,bool) = sqlx::query_as("SELECT h.action,h.status,h.was_full_fallback FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING(pgt_id) WHERE s.pgt_name=$1 ORDER BY h.refresh_id DESC LIMIT 1")
-            .bind(name).fetch_one(&db.pool).await.unwrap();
+        let action: (String,String,bool) = sqlx::query_as("SELECT h.action,h.status,h.was_full_fallback FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING(pgt_id) WHERE s.pgt_name=$1 AND h.refresh_id > $2 ORDER BY h.refresh_id DESC LIMIT 1")
+            .bind(name).bind(history_before).fetch_one(&db.pool).await.unwrap();
         assert_eq!(action, ("DIFFERENTIAL".into(), "COMPLETED".into(), false));
     }
 }
 
 #[tokio::test]
 async fn test_retention_partitioned_output_with_different_key_keeps_all_groups() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE different_key_src (id INT NOT NULL, d DATE NOT NULL, account TEXT, amount INT NOT NULL) PARTITION BY RANGE(d)").await;
     db.execute("CREATE TABLE different_key_old PARTITION OF different_key_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
     db.execute("CREATE TABLE different_key_live PARTITION OF different_key_src FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')").await;
@@ -2848,10 +2833,8 @@ async fn test_retention_partitioned_output_with_different_key_keeps_all_groups()
 
 #[tokio::test]
 async fn test_concurrent_retention_detach_with_partitioned_output_and_downstream() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE concurrent_output_src (id INT NOT NULL, d DATE NOT NULL, amount INT NOT NULL, PRIMARY KEY(id,d)) PARTITION BY RANGE(d)").await;
     db.execute("CREATE TABLE concurrent_output_old PARTITION OF concurrent_output_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
     db.execute("CREATE TABLE concurrent_output_live PARTITION OF concurrent_output_src FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')").await;
@@ -2874,6 +2857,9 @@ async fn test_concurrent_retention_detach_with_partitioned_output_and_downstream
     )
     .await;
     db.execute("SELECT pgtrickle.set_stream_table_partition_retention('concurrent_output_up','TRIM','d','2026-01-01')").await;
+    let history_before: i64 = db
+        .query_scalar("SELECT COALESCE(max(refresh_id), 0) FROM pgtrickle.pgt_refresh_history")
+        .await;
     db.execute("INSERT INTO concurrent_output_src VALUES (3,'2026-06-01',7)")
         .await;
     db.execute(
@@ -2895,8 +2881,35 @@ async fn test_concurrent_retention_detach_with_partitioned_output_and_downstream
         let rows: Vec<(String, i64, i64)> = sqlx::query_as(sql).fetch_all(&db.pool).await.unwrap();
         assert_eq!(rows, vec![("2026-06-01".into(), 27, 2)]);
         db.assert_st_matches_query(name, query).await;
-        let action: (String,String,bool) = sqlx::query_as("SELECT h.action,h.status,h.was_full_fallback FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING(pgt_id) WHERE s.pgt_name=$1 ORDER BY h.refresh_id DESC LIMIT 1").bind(name).fetch_one(&db.pool).await.unwrap();
-        assert_eq!(action, ("DIFFERENTIAL".into(), "COMPLETED".into(), false));
+        // Detach can reconcile the chain before the explicit convergence
+        // refresh. Require actual differential work in this operation's
+        // history, not a DIFFERENTIAL label on a subsequent empty window.
+        let history: Vec<(String, String, bool, bool)> = sqlx::query_as(
+            "SELECT h.action, h.status, h.was_full_fallback, \
+                    COALESCE(h.delta_row_count = 0 AND h.rows_inserted = 0 AND h.rows_deleted = 0, false) \
+             FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING(pgt_id) \
+             WHERE s.pgt_schema = 'public' AND s.pgt_name = $1 AND h.refresh_id > $2 \
+             ORDER BY h.refresh_id",
+        )
+        .bind(name)
+        .bind(history_before)
+        .fetch_all(&db.pool)
+        .await
+        .expect("read retention operation history");
+        assert!(
+            history.iter().any(|(action, status, fallback, _)| {
+                action == "DIFFERENTIAL" && status == "COMPLETED" && !*fallback
+            }),
+            "{name}: no differential retention witness: {history:?}"
+        );
+        assert!(
+            history.iter().all(|(action, status, fallback, empty)| {
+                status == "COMPLETED"
+                    && !*fallback
+                    && (action == "DIFFERENTIAL" || (action == "NO_DATA" && *empty))
+            }),
+            "{name}: unexpected retention history: {history:?}"
+        );
     }
     let state: serde_json::Value = db
         .query_scalar(
@@ -2909,10 +2922,8 @@ async fn test_concurrent_retention_detach_with_partitioned_output_and_downstream
 #[tokio::test]
 #[cfg(feature = "e2e-unsafe-test-hooks")]
 async fn test_retention_capture_multiset_preserves_duplicate_deltas() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE capture_multiset_src (val INT NOT NULL)")
         .await;
     db.create_st(
@@ -3000,10 +3011,8 @@ async fn test_retention_scoped_capture_preserves_duplicate_occurrences() {
 
 #[tokio::test]
 async fn test_aligned_stream_deletes_with_source_without_trim_policy() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE automatic_src (id int NOT NULL, d date NOT NULL, amount int NOT NULL, PRIMARY KEY(id,d)) PARTITION BY RANGE(d)").await;
     db.execute("CREATE TABLE automatic_old PARTITION OF automatic_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
     db.execute("CREATE TABLE automatic_new PARTITION OF automatic_src FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')").await;
@@ -3080,10 +3089,8 @@ async fn test_aligned_stream_deletes_with_source_without_trim_policy() {
 
 #[tokio::test]
 async fn test_legacy_stream_auto_arms_after_a_protected_reinitialization() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE legacy_auto_src (id int NOT NULL, d date NOT NULL, amount int NOT NULL, PRIMARY KEY(id,d)) PARTITION BY RANGE(d)").await;
     db.execute("CREATE TABLE legacy_auto_old PARTITION OF legacy_auto_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
     db.execute("CREATE TABLE legacy_auto_live PARTITION OF legacy_auto_src FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')").await;
@@ -3137,10 +3144,8 @@ async fn test_legacy_stream_auto_arms_after_a_protected_reinitialization() {
 
 #[tokio::test]
 async fn test_unaligned_stream_without_policy_falls_back_to_reinitialize() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE automatic_fallback_src (id int NOT NULL, d date NOT NULL, amount int NOT NULL, PRIMARY KEY(id,d)) PARTITION BY RANGE(d)").await;
     db.execute("CREATE TABLE automatic_fallback_old PARTITION OF automatic_fallback_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
     db.execute("CREATE TABLE automatic_fallback_live PARTITION OF automatic_fallback_src FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')").await;
@@ -3171,10 +3176,8 @@ async fn test_unaligned_stream_without_policy_falls_back_to_reinitialize() {
 
 #[tokio::test]
 async fn test_trim_without_cutoff_deletes_an_aligned_partition_independent_of_age() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE unbounded_trim_source (id integer NOT NULL, d date NOT NULL, amount integer NOT NULL, PRIMARY KEY(id,d)) PARTITION BY RANGE(d)").await;
     db.execute("CREATE TABLE unbounded_trim_earlier PARTITION OF unbounded_trim_source FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
     db.execute("CREATE TABLE unbounded_trim_later PARTITION OF unbounded_trim_source FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')").await;
@@ -3216,10 +3219,8 @@ async fn test_trim_without_cutoff_deletes_an_aligned_partition_independent_of_ag
 
 #[tokio::test]
 async fn test_retain_without_cutoff_seals_source_driven_removal_and_rejects_reattach() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE unbounded_retain_source (id integer NOT NULL, d date NOT NULL, amount integer NOT NULL, PRIMARY KEY(id,d)) PARTITION BY RANGE(d)").await;
     db.execute("CREATE TABLE unbounded_retain_earlier PARTITION OF unbounded_retain_source FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
     db.execute("CREATE TABLE unbounded_retain_later PARTITION OF unbounded_retain_source FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')").await;
@@ -3265,10 +3266,8 @@ async fn test_retain_without_cutoff_seals_source_driven_removal_and_rejects_reat
 
 #[tokio::test]
 async fn test_partition_snapshot_reconciliation_recovers_missed_drop_notification() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE reconcile_src (id int NOT NULL, d date NOT NULL, amount int NOT NULL, PRIMARY KEY(id,d)) PARTITION BY RANGE (d)").await;
     db.execute("CREATE TABLE reconcile_old PARTITION OF reconcile_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
     db.execute("CREATE TABLE reconcile_live PARTITION OF reconcile_src FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')").await;
@@ -3307,10 +3306,8 @@ async fn test_partition_snapshot_reconciliation_recovers_missed_drop_notificatio
 
 #[tokio::test]
 async fn test_retention_aligned_day_key_allows_other_time_bucket_constant_and_max() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE aligned_usage (request_id text NOT NULL, event_day date NOT NULL, occurred_at timestamptz NOT NULL, meter text NOT NULL, scope_path text NOT NULL, value numeric NOT NULL, PRIMARY KEY (request_id, event_day)) PARTITION BY RANGE (event_day)").await;
     db.execute("CREATE TABLE aligned_usage_old PARTITION OF aligned_usage FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
     db.execute("CREATE TABLE aligned_usage_live PARTITION OF aligned_usage FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')").await;
@@ -3352,10 +3349,8 @@ async fn test_retention_aligned_day_key_allows_other_time_bucket_constant_and_ma
 
 #[tokio::test]
 async fn test_retain_aligned_day_key_preserves_expired_computed_groups() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE aligned_retain_src (id int NOT NULL, event_day date NOT NULL, occurred_at timestamptz NOT NULL, amount numeric NOT NULL, PRIMARY KEY (id, event_day)) PARTITION BY RANGE (event_day)").await;
     db.execute("CREATE TABLE aligned_retain_old PARTITION OF aligned_retain_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
     db.execute("CREATE TABLE aligned_retain_live PARTITION OF aligned_retain_src FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')").await;
@@ -3386,10 +3381,8 @@ async fn test_retain_aligned_day_key_preserves_expired_computed_groups() {
 
 #[tokio::test]
 async fn test_retention_trim_requires_unique_index_for_keyed_stream() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE trim_unique_src (id INT NOT NULL, d DATE NOT NULL, amount INT NOT NULL, PRIMARY KEY (id,d)) PARTITION BY RANGE (d)").await;
     db.execute("CREATE TABLE trim_unique_old PARTITION OF trim_unique_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
     db.execute("CREATE TABLE trim_unique_live PARTITION OF trim_unique_src FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')").await;
@@ -3470,10 +3463,8 @@ async fn test_retention_trim_requires_unique_index_for_keyed_stream() {
 
 #[tokio::test]
 async fn test_retention_trim_accepts_keyless_nonunique_identity_index() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE trim_keyless_src (d DATE NOT NULL, amount INT NOT NULL) PARTITION BY RANGE (d)").await;
     db.execute("CREATE TABLE trim_keyless_old PARTITION OF trim_keyless_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
     db.execute("CREATE TABLE trim_keyless_live PARTITION OF trim_keyless_src FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')").await;
@@ -3499,10 +3490,8 @@ async fn test_retention_trim_accepts_keyless_nonunique_identity_index() {
 
 #[tokio::test]
 async fn test_partitioned_stream_downstream_without_retention() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE partitioned_chain_src (id INT PRIMARY KEY, d DATE NOT NULL, amount INT NOT NULL)").await;
     db.execute("INSERT INTO partitioned_chain_src VALUES (1,'2026-06-01',20)")
         .await;
@@ -3550,10 +3539,8 @@ async fn test_partitioned_stream_downstream_without_retention() {
 
 #[tokio::test]
 async fn test_retention_trim_partitioned_stream_storage() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE trim_storage_src (id INT NOT NULL, d DATE NOT NULL, amount INT NOT NULL, PRIMARY KEY (id,d)) PARTITION BY RANGE (d)").await;
     db.execute("CREATE TABLE trim_storage_old PARTITION OF trim_storage_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
     db.execute("CREATE TABLE trim_storage_live PARTITION OF trim_storage_src FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')").await;
@@ -3605,10 +3592,8 @@ async fn test_retention_trim_partitioned_stream_storage() {
 
 #[tokio::test]
 async fn test_retention_trim_keyless_partitioned_storage_maintains_changes() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE trim_partitioned_keyless_src (id INT NOT NULL, d DATE NOT NULL, amount INT NOT NULL) PARTITION BY RANGE (d)").await;
     db.execute("CREATE TABLE trim_partitioned_keyless_old PARTITION OF trim_partitioned_keyless_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
     db.execute("CREATE TABLE trim_partitioned_keyless_live PARTITION OF trim_partitioned_keyless_src FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')").await;
@@ -3665,10 +3650,8 @@ async fn test_retention_trim_keyless_partitioned_storage_maintains_changes() {
 #[tokio::test]
 #[cfg(feature = "e2e-unsafe-test-hooks")]
 async fn test_retention_trim_detach_preserves_live_groups_and_downstream() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE trim_cut_src (id INT NOT NULL, d DATE NOT NULL, account TEXT NOT NULL, amount INT NOT NULL, PRIMARY KEY (id,d)) PARTITION BY RANGE (d)").await;
     db.execute("CREATE TABLE trim_cut_old PARTITION OF trim_cut_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
     db.execute("CREATE TABLE trim_cut_live PARTITION OF trim_cut_src FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')").await;
@@ -3874,10 +3857,8 @@ async fn test_retention_trim_detach_preserves_live_groups_and_downstream() {
 #[tokio::test]
 #[cfg(feature = "e2e-unsafe-test-hooks")]
 async fn test_retention_trim_utc_hour_bounds_before_postgres_epoch() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE trim_hour_src (id INT NOT NULL, d TIMESTAMPTZ NOT NULL, account TEXT NOT NULL, amount INT NOT NULL, PRIMARY KEY (id,d)) PARTITION BY RANGE (d)").await;
     db.execute("CREATE TABLE trim_hour_old PARTITION OF trim_hour_src FOR VALUES FROM ('1999-12-31 23:00:00+00') TO ('2000-01-01 00:00:00+00')").await;
     db.execute("CREATE TABLE trim_hour_live PARTITION OF trim_hour_src FOR VALUES FROM ('2000-01-01 00:00:00+00') TO ('2000-01-01 02:00:00+00')").await;
@@ -4274,12 +4255,10 @@ async fn test_retention_prepare_drains_writer_before_choosing_cdc_cut() {
 
 #[tokio::test]
 async fn test_retention_downstream_capture_preserves_null_groups() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
+    let mut db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+    db.alter_db_set_and_reconnect("pg_trickle.refresh_strategy", "'differential'")
         .await;
-    db.execute("ALTER SYSTEM SET pg_trickle.refresh_strategy = 'differential'")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
     db.execute("CREATE TABLE null_retention_src (id INT NOT NULL, d DATE NOT NULL, account INT, amount INT, PRIMARY KEY(id,d)) PARTITION BY RANGE(d)").await;
     db.execute("CREATE TABLE null_retention_old PARTITION OF null_retention_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
     db.execute("CREATE TABLE null_retention_live PARTITION OF null_retention_src FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')").await;
@@ -4382,12 +4361,10 @@ async fn test_retention_downstream_capture_preserves_null_groups() {
 
 #[tokio::test]
 async fn test_retention_preserves_nonfinite_numeric_aggregates() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
+    let mut db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+    db.alter_db_set_and_reconnect("pg_trickle.refresh_strategy", "'differential'")
         .await;
-    db.execute("ALTER SYSTEM SET pg_trickle.refresh_strategy = 'differential'")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
     db.execute("CREATE TABLE special_retention_src (id INT NOT NULL, d DATE NOT NULL, account INT NOT NULL, amount NUMERIC NOT NULL, PRIMARY KEY (id,d)) PARTITION BY RANGE (d)").await;
     db.execute("CREATE TABLE special_retention_old PARTITION OF special_retention_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
     db.execute("CREATE TABLE special_retention_live PARTITION OF special_retention_src FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')").await;
@@ -4526,9 +4503,7 @@ async fn test_retention_preserves_nonfinite_numeric_aggregates() {
 #[tokio::test]
 async fn test_retention_rejects_inexact_floating_sum() {
     let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE retention_float_src (id INT NOT NULL, d DATE NOT NULL, val DOUBLE PRECISION, PRIMARY KEY(id,d)) PARTITION BY RANGE(d)").await;
     db.execute("CREATE TABLE retention_float_old PARTITION OF retention_float_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
     db.execute("CREATE TABLE retention_float_live PARTITION OF retention_float_src FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')").await;
@@ -4608,6 +4583,12 @@ async fn test_retention_rejects_inexact_floating_sum() {
 
     #[cfg(not(feature = "light-e2e"))]
     {
+        db.execute(
+            "DO $$ BEGIN \
+               EXECUTE format('ALTER DATABASE %I RESET pg_trickle.enabled', current_database()); \
+             END $$",
+        )
+        .await;
         db.execute("ALTER SYSTEM SET pg_trickle.scheduler_interval_ms = 100")
             .await;
         db.execute("ALTER SYSTEM SET pg_trickle.min_schedule_seconds = 1")
@@ -4631,6 +4612,7 @@ async fn test_retention_rejects_inexact_floating_sum() {
         db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
             .await;
         db.execute("SELECT pg_reload_conf()").await;
+        e2e::disable_scheduler(&db).await;
         let after_scheduler: Vec<(String, f64, i64)> =
             sqlx::query_as("SELECT d::text,total,n FROM float_legacy ORDER BY d")
                 .fetch_all(&db.pool)
@@ -4660,9 +4642,7 @@ async fn test_retention_rejects_inexact_floating_sum() {
 #[tokio::test]
 async fn test_retention_rejects_nondeterministic_group_collations() {
     let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE COLLATION retention_case_insensitive (provider = icu, locale = 'und-u-ks-level2', deterministic = false)").await;
     db.execute("CREATE TABLE collation_retention_src (id INT NOT NULL, d DATE NOT NULL, account TEXT COLLATE retention_case_insensitive NOT NULL, amount INT NOT NULL, PRIMARY KEY(id,d)) PARTITION BY RANGE(d)").await;
     db.execute("CREATE TABLE collation_retention_old PARTITION OF collation_retention_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
@@ -4750,6 +4730,12 @@ async fn test_retention_rejects_nondeterministic_group_collations() {
 
     #[cfg(not(feature = "light-e2e"))]
     {
+        db.execute(
+            "DO $$ BEGIN \
+               EXECUTE format('ALTER DATABASE %I RESET pg_trickle.enabled', current_database()); \
+             END $$",
+        )
+        .await;
         db.execute("ALTER SYSTEM SET pg_trickle.scheduler_interval_ms = 100")
             .await;
         db.execute("ALTER SYSTEM SET pg_trickle.min_schedule_seconds = 1")
@@ -4800,12 +4786,10 @@ async fn test_retention_rejects_array_group_identity() {
 
 #[tokio::test]
 async fn test_retention_reordered_aliased_group_keys() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
+    let mut db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+    db.alter_db_set_and_reconnect("pg_trickle.refresh_strategy", "'differential'")
         .await;
-    db.execute("ALTER SYSTEM SET pg_trickle.refresh_strategy = 'differential'")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
     db.execute("CREATE TABLE alias_retention_src (id INT NOT NULL, d DATE NOT NULL, account INT NOT NULL, amount INT NOT NULL, PRIMARY KEY (id,d)) PARTITION BY RANGE (d)").await;
     db.execute("CREATE TABLE alias_retention_old PARTITION OF alias_retention_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
     db.execute("CREATE TABLE alias_retention_live PARTITION OF alias_retention_src FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')").await;
@@ -4924,10 +4908,8 @@ async fn test_retention_reordered_aliased_group_keys() {
 #[tokio::test]
 #[cfg(feature = "e2e-unsafe-test-hooks")]
 async fn test_retention_hourly_tutorial_policies() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE retention_hour_example (occurred timestamp NOT NULL, account_id integer NOT NULL, amount numeric NOT NULL) PARTITION BY RANGE (occurred)").await;
     db.execute("CREATE TABLE retention_hour_old PARTITION OF retention_hour_example FOR VALUES FROM ('2025-01-01') TO ('2025-02-01')").await;
     db.execute("CREATE TABLE retention_hour_live PARTITION OF retention_hour_example FOR VALUES FROM ('2025-02-01') TO ('2025-03-01')").await;
@@ -4974,10 +4956,8 @@ async fn test_retention_hourly_tutorial_policies() {
 #[tokio::test]
 #[cfg(feature = "e2e-unsafe-test-hooks")]
 async fn test_retention_nested_partition_subtree_and_leaf_safety() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE retention_nested_src (d date NOT NULL, account text NOT NULL, amount integer NOT NULL) PARTITION BY RANGE (d)").await;
     db.execute("CREATE TABLE retention_nested_old PARTITION OF retention_nested_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01') PARTITION BY LIST (account)").await;
     db.execute(
@@ -5023,10 +5003,8 @@ async fn test_retention_nested_partition_subtree_and_leaf_safety() {
 #[tokio::test]
 #[cfg(feature = "e2e-unsafe-test-hooks")]
 async fn test_retention_rejects_stream_owner_subject_to_rls() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE ROLE retention_rls_owner LOGIN BYPASSRLS")
         .await;
     db.execute("GRANT pgtrickle_admin TO retention_rls_owner")
@@ -5079,10 +5057,8 @@ async fn test_retention_rejects_stream_owner_subject_to_rls() {
 #[tokio::test]
 #[cfg(feature = "e2e-unsafe-test-hooks")]
 async fn test_retention_enable_drains_direct_partition_writer_without_replay() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE retention_enable_src (id integer NOT NULL, d date NOT NULL, amount integer NOT NULL, PRIMARY KEY(id,d)) PARTITION BY RANGE(d)").await;
     db.execute("CREATE TABLE retention_enable_old PARTITION OF retention_enable_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
     db.execute("INSERT INTO retention_enable_src VALUES (1,'2025-06-01',10)")
@@ -5145,10 +5121,8 @@ async fn test_retention_enable_drains_direct_partition_writer_without_replay() {
 #[tokio::test]
 #[cfg(feature = "e2e-unsafe-test-hooks")]
 async fn test_retention_off_restores_source_capture_mode() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE retention_off_src (d date NOT NULL, amount integer NOT NULL) PARTITION BY RANGE(d)").await;
     db.execute("CREATE TABLE retention_off_child PARTITION OF retention_off_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
     db.execute("INSERT INTO retention_off_src VALUES ('2025-06-01',10)")
@@ -5236,10 +5210,8 @@ async fn test_retention_off_restores_source_capture_mode() {
 #[tokio::test]
 #[cfg(feature = "e2e-unsafe-test-hooks")]
 async fn test_retention_captures_direct_partition_writes() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE retention_direct_src (id integer NOT NULL, d date NOT NULL, amount integer NOT NULL, PRIMARY KEY(id,d)) PARTITION BY RANGE (d)").await;
     db.execute("CREATE TABLE retention_direct_old PARTITION OF retention_direct_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
     db.execute("CREATE TABLE retention_direct_live PARTITION OF retention_direct_src FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')").await;
@@ -5421,10 +5393,8 @@ async fn test_retention_captures_direct_partition_writes() {
 #[tokio::test]
 #[cfg(feature = "e2e-unsafe-test-hooks")]
 async fn test_retention_nested_unaligned_shared_group_fails_closed() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE retention_shared_src (occurred timestamp NOT NULL, account text NOT NULL, amount integer NOT NULL) PARTITION BY RANGE (occurred)").await;
     db.execute("CREATE TABLE retention_shared_day PARTITION OF retention_shared_src FOR VALUES FROM ('2025-01-01') TO ('2025-01-02') PARTITION BY RANGE (occurred)").await;
     db.execute("CREATE TABLE retention_shared_first PARTITION OF retention_shared_day FOR VALUES FROM ('2025-01-01 00:00') TO ('2025-01-01 00:30')").await;
@@ -5483,10 +5453,8 @@ async fn test_retention_nested_unaligned_shared_group_fails_closed() {
 #[tokio::test]
 #[cfg(feature = "e2e-unsafe-test-hooks")]
 async fn test_retention_nested_aligned_range_leaves() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE retention_nested_range_src (occurred timestamp NOT NULL, account text NOT NULL, amount integer NOT NULL) PARTITION BY RANGE (occurred)").await;
     db.execute("CREATE TABLE retention_nested_range_old PARTITION OF retention_nested_range_src FOR VALUES FROM ('2025-01-01') TO ('2025-02-01') PARTITION BY RANGE (occurred)").await;
     db.execute("CREATE TABLE retention_nested_range_first PARTITION OF retention_nested_range_old FOR VALUES FROM ('2025-01-01') TO ('2025-01-15')").await;
@@ -5605,10 +5573,8 @@ async fn test_retention_nested_aligned_range_leaves() {
 #[tokio::test]
 #[cfg(feature = "e2e-unsafe-test-hooks")]
 async fn test_retention_trim_updates_immediate_downstream() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE retention_immediate_src (d date NOT NULL, account text NOT NULL, amount integer NOT NULL) PARTITION BY RANGE (d)").await;
     db.execute("CREATE TABLE retention_immediate_old PARTITION OF retention_immediate_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
     db.execute("CREATE TABLE retention_immediate_live PARTITION OF retention_immediate_src FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')").await;
@@ -5644,10 +5610,8 @@ async fn test_retention_trim_updates_immediate_downstream() {
 #[tokio::test]
 #[cfg(feature = "e2e-unsafe-test-hooks")]
 async fn test_retention_truncate_cannot_delete_sealed_history() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE retention_truncate_src (d date NOT NULL, account text NOT NULL, amount integer NOT NULL) PARTITION BY RANGE (d)").await;
     db.execute("CREATE TABLE retention_truncate_old PARTITION OF retention_truncate_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
     db.execute("CREATE TABLE retention_truncate_live PARTITION OF retention_truncate_src FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')").await;
@@ -5844,10 +5808,8 @@ async fn test_retention_scheduled_refresh_preserves_sealed_history() {
 #[tokio::test]
 #[cfg(feature = "e2e-unsafe-test-hooks")]
 async fn test_retention_automatic_detach_multiple_streams_and_savepoint_retry() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE retention_auto_src (id INT NOT NULL, d DATE NOT NULL, account TEXT NOT NULL, amount INT NOT NULL, PRIMARY KEY (id,d)) PARTITION BY RANGE (d)").await;
     db.execute("CREATE TABLE retention_auto_old PARTITION OF retention_auto_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
     db.execute("CREATE TABLE retention_auto_live PARTITION OF retention_auto_src FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')").await;
@@ -6057,10 +6019,8 @@ async fn test_retention_automatic_detach_multiple_streams_and_savepoint_retry() 
 #[tokio::test]
 #[cfg(feature = "e2e-unsafe-test-hooks")]
 async fn test_retention_automatic_multi_drop_preserves_policies_and_downstream() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE retention_drop_src (id INT NOT NULL, d DATE NOT NULL, account TEXT NOT NULL, amount INT NOT NULL, PRIMARY KEY (id,d)) PARTITION BY RANGE (d)").await;
     db.execute("CREATE TABLE retention_drop_2024 PARTITION OF retention_drop_src FOR VALUES FROM ('2024-01-01') TO ('2025-01-01')").await;
     db.execute("CREATE TABLE retention_drop_2025 PARTITION OF retention_drop_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
@@ -6207,10 +6167,8 @@ async fn test_retention_automatic_multi_drop_preserves_policies_and_downstream()
 #[tokio::test]
 #[cfg(feature = "e2e-unsafe-test-hooks")]
 async fn test_retention_drop_resolves_non_superuser_search_path() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE ROLE retention_tenant_owner LOGIN").await;
     db.execute("CREATE ROLE retention_table_owner LOGIN").await;
     db.execute("CREATE SCHEMA retention_tenant AUTHORIZATION retention_tenant_owner")
@@ -6286,10 +6244,8 @@ async fn test_retention_drop_resolves_non_superuser_search_path() {
 #[tokio::test]
 #[cfg(feature = "e2e-unsafe-test-hooks")]
 async fn test_retention_trim_partial_partition_uses_safe_reinitialization() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE retention_partial_src (id INT NOT NULL, d DATE NOT NULL, amount INT NOT NULL, PRIMARY KEY (id,d)) PARTITION BY RANGE (d)").await;
     db.execute("CREATE TABLE retention_partial_old PARTITION OF retention_partial_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
     db.execute("CREATE TABLE retention_partial_live PARTITION OF retention_partial_src FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')").await;
@@ -6333,10 +6289,8 @@ async fn test_retention_trim_partial_partition_uses_safe_reinitialization() {
 #[tokio::test]
 #[cfg(feature = "e2e-unsafe-test-hooks")]
 async fn test_retention_configuration_serializes_with_concurrent_detach() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE retention_race_src (id INT NOT NULL, d DATE NOT NULL, amount INT NOT NULL, PRIMARY KEY (id,d)) PARTITION BY RANGE (d)").await;
     db.execute("CREATE TABLE retention_race_old PARTITION OF retention_race_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
     db.execute("INSERT INTO retention_race_src VALUES (1,'2025-06-01',10)")
@@ -6434,10 +6388,8 @@ async fn test_retention_configuration_serializes_with_concurrent_detach() {
 #[tokio::test]
 #[cfg(feature = "e2e-unsafe-test-hooks")]
 async fn test_retention_public_api_validates_alignment_cutoff_index_and_owner() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE retention_api_src (id INT NOT NULL, event_day DATE NOT NULL, occurred TIMESTAMP NOT NULL, account TEXT NOT NULL, amount INT NOT NULL, PRIMARY KEY (id,event_day)) PARTITION BY RANGE (event_day)").await;
     db.execute("CREATE TABLE retention_api_old PARTITION OF retention_api_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
     db.execute("CREATE TABLE retention_api_live PARTITION OF retention_api_src FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')").await;
@@ -6549,10 +6501,8 @@ async fn test_retention_public_api_validates_alignment_cutoff_index_and_owner() 
 
 #[tokio::test]
 async fn test_retention_eligibility_diagnostics_report_construct_and_contract_hint() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute(
         "CREATE TABLE retention_diag_ev (
             event_day DATE NOT NULL,
@@ -6678,7 +6628,7 @@ async fn test_retention_eligibility_diagnostics_report_construct_and_contract_hi
 #[tokio::test]
 #[cfg(feature = "e2e-unsafe-test-hooks")]
 async fn test_retention_rejects_non_durable_partition_trees() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
+    let db = E2eDb::new().await.with_extension().await;
     db.execute("CREATE EXTENSION IF NOT EXISTS postgres_fdw")
         .await;
     db.execute("CREATE SERVER retention_foreign_server FOREIGN DATA WRAPPER postgres_fdw OPTIONS (dbname 'unused')").await;
@@ -6719,7 +6669,7 @@ async fn test_retention_rejects_non_durable_partition_trees() {
 #[tokio::test]
 #[cfg(feature = "e2e-unsafe-test-hooks")]
 async fn test_retention_candidates_use_actual_postgresql_query_trees() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
+    let db = E2eDb::new().await.with_extension().await;
     db.execute(
         "CREATE TABLE retention_parse_ts (event_day DATE NOT NULL, occurred TIMESTAMP NOT NULL, \
          account TEXT NOT NULL, amount INT NOT NULL) PARTITION BY RANGE (occurred)",
@@ -6797,7 +6747,7 @@ async fn test_retention_candidates_use_actual_postgresql_query_trees() {
 #[tokio::test]
 #[cfg(feature = "e2e-unsafe-test-hooks")]
 async fn test_retention_layout_validates_actual_partition_catalog() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
+    let db = E2eDb::new().await.with_extension().await;
     db.execute(
         "CREATE TABLE layout_source (t TIMESTAMP NOT NULL, amount INT) PARTITION BY RANGE (t)",
     )
@@ -6973,7 +6923,7 @@ async fn test_retention_layout_validates_actual_partition_catalog() {
 
 #[tokio::test]
 async fn test_partition_snapshot_decodes_timestamp_bounds_without_session_timezone() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
+    let db = E2eDb::new().await.with_extension().await;
     db.execute("CREATE TABLE saved_bounds (t TIMESTAMPTZ NOT NULL) PARTITION BY RANGE (t)")
         .await;
     db.execute(
@@ -7876,12 +7826,12 @@ async fn test_partitioned_st_differential_refresh_updates_and_deletes() {
     )
     .await;
 
-    db.refresh_st("order_totals").await;
+    db.refresh_st_with_retry("order_totals").await;
 
     // Update a row — A1-3: predicate covers only the updated date's partition
     db.execute("UPDATE orders SET amount = 150 WHERE order_date = '2026-01-01'")
         .await;
-    db.refresh_st("order_totals").await;
+    db.refresh_st_with_retry("order_totals").await;
 
     let jan1_total: String = db
         .query_scalar("SELECT total::text FROM order_totals WHERE order_date = '2026-01-01'")
@@ -7891,7 +7841,7 @@ async fn test_partitioned_st_differential_refresh_updates_and_deletes() {
     // Delete a row — A1-2: empty groups are removed by differential
     db.execute("DELETE FROM orders WHERE order_date = '2026-03-01'")
         .await;
-    db.refresh_st("order_totals").await;
+    db.refresh_st_with_retry("order_totals").await;
 
     let count: i64 = db.count("order_totals").await;
     assert_eq!(
@@ -8018,9 +7968,7 @@ async fn test_partitioned_st_validate_partition_key_error() {
 #[tokio::test]
 async fn test_partitioned_st_partition_key_in_explain_plan() {
     let db = E2eDb::new().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    e2e::disable_scheduler(&db).await;
 
     db.execute(
         "CREATE TABLE explain_src (
@@ -8115,8 +8063,7 @@ async fn test_partitioned_st_partition_key_in_explain_plan() {
 
 #[tokio::test]
 async fn test_partitioned_st_empty_delta_skips_merge() {
-    // A1-2: when no source changes exist, extract_partition_range returns None
-    // and the MERGE is skipped entirely. Validate via row count stability.
+    // No source changes must leave partitioned storage unchanged.
     let db = E2eDb::new().await.with_extension().await;
 
     db.execute(
@@ -9236,16 +9183,39 @@ async fn test_alter_st_partition_key_serializes_concurrent_downstream_registrati
 
     // Complete downstream creation, but deliberately keep its transaction
     // uncommitted while the repartition request begins.
-    let mut create_tx = db.pool.begin().await.expect("begin dependent creation");
-    sqlx::query(
-        "SELECT pgtrickle.create_stream_table(
-            'guard_race_down',
-            'SELECT id FROM guard_race_up',
-            '1m', 'DIFFERENTIAL')",
-    )
-    .execute(&mut *create_tx)
-    .await
-    .expect("create downstream stream table inside transaction");
+    // The upstream scheduler can hold its catalog row before this fixture
+    // starts the CREATE/ALTER race. Retry only that fail-fast metadata error,
+    // in a fresh transaction; keep the successful CREATE uncommitted.
+    let create_deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut create_tx = loop {
+        let mut tx = db.pool.begin().await.expect("begin dependent creation");
+        match sqlx::query(
+            "SELECT pgtrickle.create_stream_table(
+                'guard_race_down',
+                'SELECT id FROM guard_race_up',
+                '1m', 'DIFFERENTIAL')",
+        )
+        .execute(&mut *tx)
+        .await
+        {
+            Ok(_) => break tx,
+            Err(sqlx::Error::Database(e))
+                if e.code().as_deref() == Some("55P03")
+                    && e.message()
+                        .starts_with("lock timeout: upstream stream-table metadata") =>
+            {
+                tx.rollback()
+                    .await
+                    .expect("rollback failed dependent creation");
+                assert!(
+                    std::time::Instant::now() < create_deadline,
+                    "timed out acquiring upstream metadata for dependent creation"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            Err(e) => panic!("create downstream stream table inside transaction: {e:?}"),
+        }
+    };
     let creator_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
         .fetch_one(&mut *create_tx)
         .await
@@ -9294,6 +9264,34 @@ async fn test_alter_st_partition_key_serializes_concurrent_downstream_registrati
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    // A timeout alone cannot distinguish a missed indirect lock dependency
+    // from a genuine lock-ordering problem. Preserve the assertion and report
+    // the actual blocker chain and lock state before the transactions unwind.
+    if !observed_wait {
+        let diagnostics = sqlx::query_scalar::<_, String>(
+            "WITH RECURSIVE blockers(pid) AS (
+                VALUES ($1::integer), ($2::integer)
+                UNION
+                SELECT b.pid FROM blockers w
+                CROSS JOIN LATERAL unnest(pg_catalog.pg_blocking_pids(w.pid)) AS b(pid)
+             )
+             SELECT jsonb_build_object(
+                'activity', (SELECT jsonb_agg(jsonb_build_object(
+                    'pid', a.pid, 'backend_type', a.backend_type, 'state', a.state,
+                    'wait_event_type', a.wait_event_type, 'wait_event', a.wait_event,
+                    'blocking_pids', pg_catalog.pg_blocking_pids(a.pid),
+                    'query', a.query))
+                    FROM pg_catalog.pg_stat_activity a
+                    WHERE a.pid IN (SELECT pid FROM blockers)),
+                'locks', (SELECT jsonb_agg(to_jsonb(l)) FROM pg_catalog.pg_locks l
+                    WHERE l.pid IN (SELECT pid FROM blockers)))::text",
+        )
+        .bind(alter_pid)
+        .bind(creator_pid)
+        .fetch_one(&db.pool)
+        .await;
+        eprintln!("concurrent registration lock diagnostics: {diagnostics:?}");
     }
     assert!(
         observed_wait,
@@ -9842,4 +9840,400 @@ async fn test_scale2_multi_db_worker_pool_hot_tier_refreshes_within_sla() {
     hot_db
         .execute("ALTER SYSTEM RESET pg_trickle.tiered_scheduling")
         .await;
+}
+
+/// A NULL partition key is a real value in the default partition, not
+/// evidence that a delta is empty. Also cover moving a stable row identity
+/// between distinct partitions when the normalized delta has only a new image.
+#[tokio::test]
+async fn test_partitioned_stream_nullable_and_moving_keys_remain_exact() {
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+
+    for (suffix, partition_by, bound) in [
+        ("range", "k", "FOR VALUES FROM (1) TO (10)"),
+        ("list", "LIST:k", "FOR VALUES IN (1)"),
+        (
+            "composite",
+            "k, bucket",
+            "FOR VALUES FROM (1, 0) TO (10, 100)",
+        ),
+    ] {
+        let source = format!("nullpart_src_{suffix}");
+        let stream = format!("nullpart_st_{suffix}");
+        db.execute(&format!(
+            "CREATE TABLE {source} (id int PRIMARY KEY, k int, bucket int, v int)"
+        ))
+        .await;
+        let query = format!("SELECT id, k, bucket, v FROM {source}");
+        db.create_st_partitioned(&stream, &query, "1h", "DIFFERENTIAL", partition_by)
+            .await;
+        db.execute(&format!(
+            "CREATE TABLE {stream}_named PARTITION OF {stream} {bound}"
+        ))
+        .await;
+        for mutation in [
+            format!("INSERT INTO {source} VALUES (1,NULL,1,10),(2,1,1,20),(3,NULL,NULL,30)"),
+            format!("UPDATE {source} SET v = v + 1 WHERE id = 1"),
+            format!("UPDATE {source} SET k = 1, bucket = 1 WHERE id = 1"),
+            format!("UPDATE {source} SET k = NULL, bucket = NULL WHERE id = 2"),
+            format!("DELETE FROM {source} WHERE id IN (2,3)"),
+        ] {
+            db.execute(&mutation).await;
+            db.try_execute_with_config(
+                &[
+                    "SET pg_trickle.refresh_strategy = 'differential'",
+                    "SET pg_trickle.merge_strategy = 'merge'",
+                ],
+                &format!("SELECT pgtrickle.refresh_stream_table('{stream}')"),
+            )
+            .await
+            .expect("real differential partitioned refresh");
+            db.assert_st_matches_query(&stream, &query).await;
+            let action: String = db
+                .query_scalar(&format!(
+                    "SELECT h.action FROM pgtrickle.pgt_refresh_history h
+                 JOIN pgtrickle.pgt_stream_tables st USING (pgt_id)
+                 WHERE st.pgt_name = '{stream}' AND h.initiated_by = 'MANUAL'
+                 ORDER BY h.refresh_id DESC LIMIT 1"
+                ))
+                .await;
+            assert_eq!(action, "DIFFERENTIAL", "{suffix}: {mutation}");
+        }
+    }
+}
+
+/// Exercise the real DDL catch-up with enough rows that a cross-product
+/// nested loop is pathological. The plan witness is stronger than wall time.
+#[cfg(not(feature = "light-e2e"))]
+#[tokio::test]
+async fn test_retention_catchup_uses_set_oriented_delta_generation() {
+    let db = E2eDb::new_dedicated().await.with_extension().await;
+    db.alter_system_set_and_wait("pg_trickle.enabled", "false", "off")
+        .await;
+    db.execute("CREATE TABLE catch1498_src (id int NOT NULL, d date NOT NULL, grp int NOT NULL, amount int NOT NULL, PRIMARY KEY(id,d)) PARTITION BY RANGE(d)").await;
+    db.execute("CREATE TABLE catch1498_old PARTITION OF catch1498_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
+    db.execute("CREATE TABLE catch1498_live PARTITION OF catch1498_src FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')").await;
+    db.execute(
+        "INSERT INTO catch1498_src SELECT n,'2025-06-01',n/2,1 FROM generate_series(1,100) n",
+    )
+    .await;
+    // A WHERE filter deliberately prevents the P5 direct aggregate bypass:
+    // this test must exercise the per-key CDC statistics join, not a
+    // join-free direct aggregate over the change buffer.
+    let query = "SELECT d, grp, SUM(amount) AS total, COUNT(*) AS n \
+                 FROM catch1498_src WHERE amount > 0 GROUP BY d,grp";
+    db.create_st("catch1498_st", query, "1h", "DIFFERENTIAL")
+        .await;
+    let policy: serde_json::Value = db
+        .query_scalar("SELECT pgtrickle.get_stream_table_partition_retention('catch1498_st')")
+        .await;
+    assert_eq!(policy["automatic_delete_with_source"], true);
+    db.execute(
+        "INSERT INTO catch1498_src SELECT n,'2026-06-01',n/2,1 FROM generate_series(1,10000) n",
+    )
+    .await;
+
+    let mut tx = db.pool.begin().await.expect("DDL transaction");
+    for statement in [
+        "LOAD 'auto_explain'",
+        "SET LOCAL auto_explain.log_min_duration = 0",
+        "SET LOCAL auto_explain.log_analyze = on",
+        "SET LOCAL auto_explain.log_timing = off",
+        "SET LOCAL auto_explain.log_nested_statements = on",
+        "SET LOCAL auto_explain.log_format = 'text'",
+        "SET LOCAL pg_trickle.refresh_strategy = 'differential'",
+        "SET LOCAL pg_trickle.analyze_before_delta = on",
+        "SET LOCAL enable_hashjoin = off",
+        "SET LOCAL enable_mergejoin = off",
+        "SET LOCAL statement_timeout = '120s'",
+    ] {
+        sqlx::query(statement).execute(&mut *tx).await.unwrap();
+    }
+    sqlx::query("DROP TABLE catch1498_old")
+        .execute(&mut *tx)
+        .await
+        .expect("catch up and remove the partition");
+    let settings: (String, String) = sqlx::query_as(
+        "SELECT current_setting('enable_hashjoin'), current_setting('enable_mergejoin')",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(settings, ("off".into(), "off".into()));
+    tx.commit().await.unwrap();
+    db.assert_st_matches_query("catch1498_st", query).await;
+    assert!(
+        !db.query_scalar::<bool>(
+            "SELECT needs_reinit FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'catch1498_st'",
+        )
+        .await
+    );
+
+    let output = std::process::Command::new("docker")
+        .args(["logs", db.container_id()])
+        .output()
+        .expect("read PostgreSQL plans");
+    assert!(output.status.success());
+    let logs = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let generation: Vec<_> = logs
+        .split("Query Text: ")
+        .skip(1)
+        .filter(|plan| {
+            let is_delta_insert = plan
+                .lines()
+                .next()
+                .is_some_and(|sql| sql.contains("INSERT INTO") && sql.contains("__pgt_delta_"));
+            is_delta_insert
+                && plan
+                    .lines()
+                    .take_while(|line| !line.contains("(cost="))
+                    .any(|sql| sql.contains("__pgt_cte_pk_stats_"))
+        })
+        .collect();
+    assert!(
+        !generation.is_empty(),
+        "must witness actual CDC delta materialization"
+    );
+    let has_set_join = generation.iter().any(|plan| {
+        plan.lines().any(|line| {
+            line.contains("(cost=")
+                && line.contains("loops=")
+                && (line.contains("Hash Join") || line.contains("Merge Join"))
+        })
+    });
+    assert!(
+        has_set_join,
+        "CDC generation must permit set-oriented joins"
+    );
+}
+
+// Reproduce #1498's original wide-key, hourly SUM/COUNT workload at its
+// two timeout-scale sizes. Each timed operation gets a fresh database and
+// identical initial source rows; do not time fixture setup or the oracle.
+#[cfg(not(feature = "light-e2e"))]
+async fn retention_1498_benchmark(rows: i32, drop_partition: bool) -> f64 {
+    let db = E2eDb::new_dedicated().await.with_extension().await;
+    db.alter_system_set_and_wait("pg_trickle.enabled", "false", "off")
+        .await;
+    db.execute(
+        "CREATE TABLE usage_log (
+            request_id text NOT NULL, event_day date NOT NULL,
+            occurred_at timestamptz NOT NULL, scope_path text NOT NULL,
+            meter text NOT NULL, value numeric NOT NULL,
+            PRIMARY KEY (request_id, meter, event_day)
+        ) PARTITION BY RANGE (event_day)",
+    )
+    .await;
+    db.execute("CREATE TABLE usage_log_old PARTITION OF usage_log FOR VALUES FROM ('2026-01-01') TO ('2026-01-02')").await;
+    db.execute("CREATE TABLE usage_log_live PARTITION OF usage_log FOR VALUES FROM ('2026-01-02') TO ('2026-01-03')").await;
+    db.execute(
+        "INSERT INTO usage_log SELECT 'old-' || g, '2026-01-01', '2026-01-01 00:00Z',
+            'org-1', 'm', 1 FROM generate_series(1, 100) g",
+    )
+    .await;
+    let query = "SELECT meter, scope_path, event_day,
+                        date_trunc('hour', occurred_at AT TIME ZONE 'UTC') AS hour,
+                        sum(value) AS quantity, count(*) AS events
+                   FROM usage_log
+                  GROUP BY meter, scope_path, event_day,
+                           date_trunc('hour', occurred_at AT TIME ZONE 'UTC')";
+    db.create_st("hourly", query, "1h", "DIFFERENTIAL").await;
+    let policy: serde_json::Value = db
+        .query_scalar("SELECT pgtrickle.get_stream_table_partition_retention('hourly')")
+        .await;
+    assert_eq!(policy["automatic_delete_with_source"], true);
+    let marker: i64 = db
+        .query_scalar("SELECT COALESCE(max(refresh_id),0) FROM pgtrickle.pgt_refresh_history")
+        .await;
+    sqlx::query(
+        "INSERT INTO usage_log
+         SELECT 'n-' || g, '2026-01-02', '2026-01-02 00:00Z',
+                'org-' || (g / 2), 'm', 1 FROM generate_series(1, $1::int) g",
+    )
+    .bind(rows)
+    .execute(&db.pool)
+    .await
+    .expect("populate original retention backlog");
+    let mut tx = db.pool.begin().await.expect("benchmark transaction");
+    for statement in [
+        "SET LOCAL pg_trickle.refresh_strategy = 'differential'",
+        "SET LOCAL pg_trickle.prediction_min_samples = 0",
+        "SET LOCAL statement_timeout = '120s'",
+    ] {
+        sqlx::query(statement).execute(&mut *tx).await.unwrap();
+    }
+    let started = std::time::Instant::now();
+    if drop_partition {
+        sqlx::query("DROP TABLE usage_log_old")
+            .execute(&mut *tx)
+            .await
+            .expect("original-scale retention DROP must finish within 120 seconds");
+    } else {
+        sqlx::query("SELECT pgtrickle.refresh_stream_table('hourly')")
+            .execute(&mut *tx)
+            .await
+            .expect("original-scale ordinary refresh must finish within 120 seconds");
+    }
+    tx.commit().await.expect("commit timed operation");
+    let seconds = started.elapsed().as_secs_f64();
+    db.assert_st_matches_query("hourly", query).await;
+    let consumed: i64 = db
+        .query_scalar(
+            "SELECT COALESCE(sum(events),0)::bigint FROM hourly WHERE event_day = '2026-01-02'",
+        )
+        .await;
+    assert_eq!(consumed, i64::from(rows));
+    let old: i64 = db
+        .query_scalar(
+            "SELECT COALESCE(sum(events),0)::bigint FROM hourly WHERE event_day = '2026-01-01'",
+        )
+        .await;
+    assert_eq!(old, if drop_partition { 0 } else { 100 });
+    let (differentials, rebuilds): (i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE h.action = 'DIFFERENTIAL' AND h.status = 'COMPLETED'),
+                count(*) FILTER (WHERE h.action IN ('FULL','REINITIALIZE') OR h.was_full_fallback)
+           FROM pgtrickle.pgt_refresh_history h
+           JOIN pgtrickle.pgt_stream_tables s USING (pgt_id)
+          WHERE s.pgt_name = 'hourly' AND h.refresh_id > $1",
+    )
+    .bind(marker)
+    .fetch_one(&db.pool)
+    .await
+    .expect("read original-scale refresh history");
+    assert!(differentials > 0, "the backlog must actually be drained");
+    assert_eq!(rebuilds, 0, "benchmark must not silently rebuild");
+    assert!(
+        !db.query_scalar::<bool>(
+            "SELECT needs_reinit FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'hourly'",
+        )
+        .await
+    );
+    seconds
+}
+
+#[cfg(not(feature = "light-e2e"))]
+#[tokio::test]
+async fn test_retention_1498_original_scale_benchmark() {
+    // Predetermined sizes, with one fresh DROP and ordinary-refresh fixture
+    // each. Record the comparison rather than impose a noisy hosted-runner
+    // wall-time ratio; the 10k regression independently verifies the plan.
+    for rows in [50_000, 100_000] {
+        let drop_seconds = retention_1498_benchmark(rows, true).await;
+        let refresh_seconds = retention_1498_benchmark(rows, false).await;
+        println!(
+            "RETENTION_1498_BENCHMARK rows={rows} drop_seconds={drop_seconds:.6} ordinary_refresh_seconds={refresh_seconds:.6}"
+        );
+    }
+}
+
+/// A nonempty delta containing only NULL partition keys is not an empty
+/// delta. Mixed keys and moves between default and explicit partitions must
+/// match existing target identities, not just their new partition keys.
+#[tokio::test]
+async fn test_nullable_partition_keys_and_moves_preserve_differential_rows() {
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+    db.execute("CREATE TABLE null_partition_src(id int PRIMARY KEY, bucket int, v int)")
+        .await;
+    db.execute("INSERT INTO null_partition_src VALUES (1, NULL, 10), (2, 1, 20)")
+        .await;
+    let query = "SELECT id, bucket, v FROM null_partition_src";
+    db.create_st_partitioned("null_range", query, "1h", "DIFFERENTIAL", "bucket")
+        .await;
+    db.create_st_partitioned("null_list", query, "1h", "DIFFERENTIAL", "LIST:bucket")
+        .await;
+    for mutation in [
+        "INSERT INTO null_partition_src VALUES (3, NULL, 30)",
+        "UPDATE null_partition_src SET v = 31 WHERE id = 3",
+        "UPDATE null_partition_src SET bucket = 2 WHERE id = 1",
+        "UPDATE null_partition_src SET bucket = NULL WHERE id = 2",
+        "UPDATE null_partition_src SET v = v + 1",
+        "DELETE FROM null_partition_src WHERE bucket IS NULL",
+    ] {
+        db.execute(mutation).await;
+        db.execute_seq(&[
+            "SET pg_trickle.refresh_strategy = 'differential'",
+            "SELECT pgtrickle.refresh_stream_table('null_range')",
+            "SELECT pgtrickle.refresh_stream_table('null_list')",
+        ])
+        .await;
+        for name in ["null_range", "null_list"] {
+            db.assert_st_matches_query(name, query).await;
+            let action: (String, bool) = sqlx::query_as(
+                "SELECT action, was_full_fallback FROM pgtrickle.pgt_refresh_history h \
+                 JOIN pgtrickle.pgt_stream_tables s USING(pgt_id) \
+                 WHERE s.pgt_name=$1 AND h.status='COMPLETED' ORDER BY refresh_id DESC LIMIT 1",
+            )
+            .bind(name)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                action,
+                ("DIFFERENTIAL".to_string(), false),
+                "{mutation}: {name}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn test_retention_create_omitted_cutoff_uses_source_driven_trim() {
+    let release_sql = include_str!(concat!(
+        "../sql/archive/pg_trickle--",
+        env!("CARGO_PKG_VERSION"),
+        ".sql"
+    ));
+    assert!(
+        release_sql.contains(
+            "\"name\" text, \"query\" text, \"policy\" text, \"source_column\" text, \"cutoff\" text DEFAULT NULL,"
+        ),
+        "release install SQL must default cutoff"
+    );
+    assert!(
+        include_str!("../sql/archive/pg_trickle--0.110.2.sql").contains(
+            "CREATE FUNCTION pgtrickle.\"create_stream_table_with_retention\"(\n    \"name\" text, \"query\" text, \"policy\" text, \"source_column\" text, \"cutoff\" text DEFAULT NULL,"
+        ),
+        "0.110.2 install SQL must default cutoff"
+    );
+
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+    let defaults: i16 = db.query_scalar(
+        "SELECT pronargdefaults FROM pg_catalog.pg_proc
+          WHERE oid = 'pgtrickle.create_stream_table_with_retention(text,text,text,text,text,text)'::regprocedure",
+    ).await;
+    assert_eq!(
+        defaults, 2,
+        "installed SQL must default cutoff and schedule"
+    );
+
+    db.execute("CREATE TABLE cutoff1500_src (id int NOT NULL, d date NOT NULL, amount int NOT NULL, PRIMARY KEY(id,d)) PARTITION BY RANGE(d)").await;
+    db.execute("CREATE TABLE cutoff1500_old PARTITION OF cutoff1500_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
+    db.execute("CREATE TABLE cutoff1500_live PARTITION OF cutoff1500_src FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')").await;
+    db.execute("INSERT INTO cutoff1500_src VALUES (1,'2025-06-01',4),(2,'2026-06-01',8)")
+        .await;
+    let query = "SELECT d, SUM(amount) AS total, COUNT(*) AS n FROM cutoff1500_src GROUP BY d";
+    sqlx::query(
+        "SELECT pgtrickle.create_stream_table_with_retention(
+            name => 'cutoff1500_st', query => $1, policy => 'TRIM',
+            source_column => 'd', schedule => '1h')",
+    )
+    .bind(query)
+    .execute(&db.pool)
+    .await
+    .expect("installed signature accepts omitted cutoff");
+    db.execute("DROP TABLE cutoff1500_old").await;
+    db.assert_st_matches_query("cutoff1500_st", query).await;
+    assert!(
+        !db.query_scalar::<bool>(
+            "SELECT needs_reinit FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'cutoff1500_st'",
+        )
+        .await
+    );
 }

@@ -149,7 +149,7 @@ async fn test_trace_context_null_when_guc_not_set() {
 
 #[tokio::test]
 async fn test_trace_context_propagated_through_differential_refresh() {
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
 
     db.execute(
         "CREATE TABLE trace_refresh_src (

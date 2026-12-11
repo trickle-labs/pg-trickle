@@ -8,7 +8,7 @@
 //! If the CteScan has column aliases (`FROM cte AS alias(c1, c2)`), a thin
 //! renaming CTE is emitted on top of the cached delta output.
 
-use crate::dvm::diff::{DiffContext, DiffResult, quote_ident};
+use crate::dvm::diff::{DiffContext, DiffResult, positional_projection_list};
 use crate::dvm::operators::scan::build_hash_expr;
 use crate::dvm::parser::{OpTree, apply_column_aliases};
 use crate::error::PgTrickleError;
@@ -62,34 +62,24 @@ pub fn diff_cte_scan(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, P
     // Priority: column_aliases (FROM reference) > cte_def_aliases (CTE definition) > body columns
     let definition_cols = apply_column_aliases(&base_result.columns, cte_def_aliases);
     let effective_cols = apply_column_aliases(&definition_cols, column_aliases);
+    let base_input = ctx.positional_cte_input(
+        &base_result.cte_name,
+        &base_result.columns,
+        "__pgt_cte_input",
+    );
 
     // Hash the source expressions before their positional aliases are applied.
     // The values are identical to the CTE's visible columns, while referring
     // to select-list aliases here would make the generated SQL invalid.
-    let row_id_expr = build_hash_expr(
-        &base_result
-            .columns
-            .iter()
-            .map(|col| quote_ident(col))
-            .collect::<Vec<_>>(),
-    );
+    let row_id_expr = build_hash_expr(&base_input.col_refs);
 
     // Build a wrapper CTE that applies visible column names positionally and
     // recomputes __pgt_row_id to match the CteScan initial population.
-    let select_exprs: Vec<String> = base_result
-        .columns
-        .iter()
-        .zip(effective_cols.iter())
-        .map(|(src, dst)| {
-            let src_ident = quote_ident(src);
-            let dst_ident = quote_ident(dst);
-            if src == dst {
-                dst_ident
-            } else {
-                format!("{src_ident} AS {dst_ident}")
-            }
-        })
-        .collect();
+    let select_sql = positional_projection_list(
+        &base_input.column_names,
+        &base_input.col_refs,
+        &effective_cols,
+    );
 
     let cte_name_str = ctx.next_cte_name(&format!("ctescan_{alias}"));
     let mut projections = vec![
@@ -99,14 +89,17 @@ pub fn diff_cte_scan(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, P
     if base_result.has_key_changed {
         projections.push("__pgt_key_changed".to_string());
     }
-    projections.extend(select_exprs);
+    projections.push(select_sql);
     let sql = format!(
         "SELECT {}\nFROM {}",
         projections.join(", "),
-        base_result.cte_name,
+        base_input.from_sql,
     );
 
     ctx.add_cte(cte_name_str.clone(), sql);
+    if base_result.has_key_changed {
+        ctx.mark_cte_key_changed_before_columns(&cte_name_str);
+    }
 
     Ok(DiffResult {
         cte_name: cte_name_str,
@@ -227,5 +220,35 @@ mod tests {
         let tree = scan(1, "t", "public", "t", &["id"]);
         let result = diff_cte_scan(&mut ctx, &tree);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_diff_cte_scan_reads_duplicate_base_columns_by_position() {
+        let body = project(
+            vec![colref("a"), colref("b"), colref("b")],
+            vec!["a", "b", "b"],
+            scan(1, "t", "public", "t", &["a", "b"]),
+        );
+        let mut ctx = ctx_with_cte_registry(vec![("dup_cte", body)]);
+        let tree = cte_scan(
+            0,
+            "dup_cte",
+            "s",
+            vec!["a", "b", "b"],
+            vec![],
+            vec!["x", "y", "z"],
+        );
+        let result = diff_cte_scan(&mut ctx, &tree).unwrap();
+        let sql = ctx.build_with_query(&result.cte_name);
+
+        assert_eq!(result.columns, vec!["x", "y", "z"]);
+        assert_sql_contains(
+            &sql,
+            "AS __pgt_cte_input(\"__pgt_row_id\", \"__pgt_action\", \"a\", \"__pgt_pos_1\", \"__pgt_pos_2\")",
+        );
+        assert_sql_contains(
+            &sql,
+            "\"a\" AS \"x\", \"__pgt_pos_1\" AS \"y\", \"__pgt_pos_2\" AS \"z\"",
+        );
     }
 }

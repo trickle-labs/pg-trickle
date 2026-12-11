@@ -2,6 +2,13 @@
   "policy_version": 2,
   "generated_from": "sql/archive/pg_trickle--0.109.0.sql",
   "functions": {
+    "pgtrickle._bounded_stage_scan(bigint, oid, pg_lsn, smallint)": {
+      "schema": "pgtrickle",
+      "name": "_bounded_stage_scan",
+      "identity_arguments": "bigint, oid, pg_lsn, smallint",
+      "class": "public_read",
+      "execution_policy": "capability_specific"
+    },
     "pgtrickle._centroid_candidate_sql(oid, text, text)": {
       "schema": "pgtrickle",
       "name": "_centroid_candidate_sql",
@@ -243,6 +250,13 @@
     "pgtrickle.canary_promote(text)": {
       "schema": "pgtrickle",
       "name": "canary_promote",
+      "identity_arguments": "text",
+      "class": "owner_lifecycle",
+      "execution_policy": "definer_owner_checked"
+    },
+    "pgtrickle.cancel_shadow_refresh(text)": {
+      "schema": "pgtrickle",
+      "name": "cancel_shadow_refresh",
       "identity_arguments": "text",
       "class": "owner_lifecycle",
       "execution_policy": "definer_owner_checked"
@@ -1129,6 +1143,13 @@
       "class": "admin_global",
       "execution_policy": "capability_specific"
     },
+    "pgtrickle.shadow_build_status()": {
+      "schema": "pgtrickle",
+      "name": "shadow_build_status",
+      "identity_arguments": "",
+      "class": "owner_lifecycle",
+      "execution_policy": "definer_owner_checked"
+    },
     "pgtrickle.shared_buffer_stats()": {
       "schema": "pgtrickle",
       "name": "shared_buffer_stats",
@@ -1184,6 +1205,13 @@
       "identity_arguments": "",
       "class": "public_read",
       "execution_policy": "capability_specific"
+    },
+    "pgtrickle.start_shadow_full_refresh(text)": {
+      "schema": "pgtrickle",
+      "name": "start_shadow_full_refresh",
+      "identity_arguments": "text",
+      "class": "owner_lifecycle",
+      "execution_policy": "definer_owner_checked"
     },
     "pgtrickle.stat_reset(bigint)": {
       "schema": "pgtrickle",

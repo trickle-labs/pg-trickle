@@ -750,16 +750,25 @@ async fn test_lateral_multiple_refreshes_converge() {
     .await;
 }
 
-async fn assert_lateral_differential_action(db: &E2eDb, name: &str) {
-    let action: String = db
-        .query_scalar(&format!(
-            "SELECT action::text FROM pgtrickle.pgt_refresh_history \
-             WHERE pgt_id = (SELECT pgt_id FROM pgtrickle.pgt_stream_tables \
-                             WHERE pgt_schema = 'public' AND pgt_name = '{name}') \
-             ORDER BY refresh_id DESC LIMIT 1"
-        ))
-        .await;
-    assert_eq!(action, "DIFFERENTIAL", "{name} refreshed with {action}");
+async fn assert_lateral_refresh_action(db: &E2eDb, name: &str, expected: &str) {
+    let (action, status, fallback, empty): (String, String, bool, bool) = sqlx::query_as(
+        "SELECT action, status, was_full_fallback, \
+                COALESCE(delta_row_count = 0 AND rows_inserted = 0 AND rows_deleted = 0, false) \
+         FROM pgtrickle.pgt_refresh_history \
+         WHERE pgt_id = (SELECT pgt_id FROM pgtrickle.pgt_stream_tables \
+                         WHERE pgt_schema = 'public' AND pgt_name = $1) \
+         ORDER BY refresh_id DESC LIMIT 1",
+    )
+    .bind(name)
+    .fetch_one(&db.pool)
+    .await
+    .expect("read lateral refresh history");
+    assert_eq!(action, expected, "{name} refreshed with {action}");
+    assert_eq!(status, "COMPLETED");
+    assert!(!fallback);
+    if expected == "NO_DATA" {
+        assert!(empty, "{name}: no-op refresh reported work");
+    }
 }
 
 #[tokio::test]
@@ -792,7 +801,8 @@ async fn test_lateral_explicit_join_on_left_null_extension_and_dml_differential(
     ] {
         db.refresh_st(name).await;
         db.assert_st_matches_query(name, query).await;
-        assert_lateral_differential_action(&db, name).await;
+        // Creation already populated the stream; no source mutation has occurred.
+        assert_lateral_refresh_action(&db, name, "NO_DATA").await;
     }
     let null_rows: i64 = db
         .query_scalar("SELECT count(*) FROM lat_join_left WHERE value IS NULL")
@@ -814,7 +824,7 @@ async fn test_lateral_explicit_join_on_left_null_extension_and_dml_differential(
         ] {
             db.refresh_st(name).await;
             db.assert_st_matches_query(name, query).await;
-            assert_lateral_differential_action(&db, name).await;
+            assert_lateral_refresh_action(&db, name, "DIFFERENTIAL").await;
         }
     }
 }

@@ -328,6 +328,41 @@ pub struct RefreshRuntimeTuning {
 }
 
 impl StreamTableMeta {
+    /// TopK strips ranking clauses from its DVM base query. Let PostgreSQL
+    /// execute the submitted definition whenever we materialize its rows.
+    pub(crate) fn materialization_query(&self) -> &str {
+        if self.topk_limit.is_some()
+            && let Some(original) = &self.original_query
+        {
+            return original;
+        }
+        &self.defining_query
+    }
+
+    /// Return the SQL query to emit when exporting or recreating this stream table.
+    ///
+    /// Prefers `original_query` so TopK ranking clauses (`ORDER BY … LIMIT …`)
+    /// and pre-rewrite SQL are preserved verbatim. If a TopK catalog row has
+    /// no `original_query`, reconstructs the ranking clauses from the stored
+    /// TopK metadata.
+    pub(crate) fn export_query(&self) -> std::borrow::Cow<'_, str> {
+        if let Some(original) = &self.original_query {
+            return std::borrow::Cow::Borrowed(original.as_str());
+        }
+        if let Some(limit) = self.topk_limit
+            && let Some(order_by) = &self.topk_order_by
+        {
+            let base = self.defining_query.trim().trim_end_matches(';').trim();
+            return match self.topk_offset {
+                Some(offset) if offset > 0 => std::borrow::Cow::Owned(format!(
+                    "{base} ORDER BY {order_by} LIMIT {limit} OFFSET {offset}"
+                )),
+                _ => std::borrow::Cow::Owned(format!("{base} ORDER BY {order_by} LIMIT {limit}")),
+            };
+        }
+        std::borrow::Cow::Borrowed(self.defining_query.as_str())
+    }
+
     /// Record a storage rewrite without changing refresh timestamps.
     pub fn advance_ann_refresh_epoch(pgt_id: i64) -> Result<(), PgTrickleError> {
         let epoch = ann_epoch_assignment()?;
@@ -1425,7 +1460,7 @@ impl StreamTableMeta {
     ) -> Result<(), PgTrickleError> {
         Spi::run_with_args(
             "UPDATE pgtrickle.pgt_stream_tables \
-             SET fuse_mode = $1, fuse_ceiling = $2, fuse_sensitivity = $3, updated_at = now() \
+             SET fuse_mode = $1, fuse_ceiling = $2, fuse_sensitivity = $3, fuse_over_ceiling_cycles = 0, updated_at = now() \
              WHERE pgt_id = $4",
             &[
                 fuse_mode.into(),
@@ -1453,7 +1488,7 @@ impl StreamTableMeta {
     pub fn reset_fuse(pgt_id: i64) -> Result<(), PgTrickleError> {
         Spi::run_with_args(
             "UPDATE pgtrickle.pgt_stream_tables \
-             SET fuse_state = 'armed', blown_at = NULL, blow_reason = NULL, \
+             SET fuse_state = 'armed', blown_at = NULL, blow_reason = NULL, fuse_over_ceiling_cycles = 0, \
              status = 'ACTIVE', consecutive_errors = 0, updated_at = now() \
              WHERE pgt_id = $1",
             &[pgt_id.into()],
@@ -1761,6 +1796,95 @@ impl StDependency {
             &[pgt_id.into()],
         )
         .map_err(|e: pgrx::spi::SpiError| PgTrickleError::SpiError(e.to_string()))
+    }
+
+    /// Lock every upstream stream-table catalog row before changing dependency
+    /// edges, in `pgt_id` order so cutover and topology changes share an order.
+    pub fn lock_stream_table_sources(
+        sources: &[(pg_sys::Oid, String)],
+    ) -> Result<(), PgTrickleError> {
+        Self::lock_stream_table_topology(&[], sources)
+    }
+
+    /// Lock an existing consumer and all stream-table sources in the same
+    /// `pgt_id` order used by shadow cutover.
+    pub fn lock_stream_table_consumer(
+        consumer: (i64, pg_sys::Oid),
+        sources: &[(pg_sys::Oid, String)],
+    ) -> Result<(), PgTrickleError> {
+        Self::lock_stream_table_topology(&[consumer], sources)
+    }
+
+    /// Lock a full drop plan together so a node never upgrades from a source
+    /// share lock to a consumer update lock after destructive DDL begins.
+    pub fn lock_stream_table_consumers(
+        consumers: &[(i64, pg_sys::Oid)],
+        sources: &[(pg_sys::Oid, String)],
+    ) -> Result<(), PgTrickleError> {
+        Self::lock_stream_table_topology(consumers, sources)
+    }
+
+    fn lock_stream_table_topology(
+        consumers: &[(i64, pg_sys::Oid)],
+        sources: &[(pg_sys::Oid, String)],
+    ) -> Result<(), PgTrickleError> {
+        let mut participants = std::collections::BTreeMap::new();
+        for (relid, source_type) in sources {
+            if source_type != "STREAM_TABLE" {
+                continue;
+            }
+            let pgt_id = StreamTableMeta::pgt_id_for_relid(*relid).ok_or_else(|| {
+                PgTrickleError::InvalidArgument(format!(
+                    "stream-table source OID {} changed while updating dependencies",
+                    relid.to_u32()
+                ))
+            })?;
+            if let Some((old_relid, _)) = participants.get(&pgt_id) {
+                if *old_relid != *relid {
+                    return Err(PgTrickleError::InternalError(format!(
+                        "multiple storage OIDs resolved to stream table pgt_id={pgt_id}"
+                    )));
+                }
+            } else {
+                participants.insert(pgt_id, (*relid, false));
+            }
+        }
+
+        for &(consumer_id, consumer_relid) in consumers {
+            if let Some((old_relid, is_consumer)) = participants.get_mut(&consumer_id) {
+                if *old_relid != consumer_relid {
+                    return Err(PgTrickleError::InternalError(format!(
+                        "consumer pgt_id={consumer_id} is also listed with another storage OID"
+                    )));
+                }
+                *is_consumer = true;
+            } else {
+                participants.insert(consumer_id, (consumer_relid, true));
+            }
+        }
+
+        for pgt_id in participants.keys() {
+            Spi::run_with_args(
+                "SELECT pg_catalog.pg_advisory_xact_lock($1)",
+                &[(*pgt_id).into()],
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        }
+        for (pgt_id, (expected_relid, is_consumer)) in participants {
+            let lock = if is_consumer { "UPDATE" } else { "SHARE" };
+            let sql = format!(
+                "SELECT pgt_relid FROM pgtrickle.pgt_stream_tables \
+                 WHERE pgt_id = $1 FOR {lock}"
+            );
+            let actual_relid = Spi::get_one_with_args::<pg_sys::Oid>(&sql, &[pgt_id.into()])
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+            if actual_relid != Some(expected_relid) {
+                return Err(PgTrickleError::InvalidArgument(format!(
+                    "stream-table topology participant pgt_id={pgt_id} changed storage while updating dependencies"
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// Insert a dependency edge with column snapshot and schema fingerprint.
@@ -3324,9 +3448,10 @@ impl RefreshRecord {
               rows_inserted, rows_deleted, error_message, \
               initiated_by, freshness_deadline, \
               delta_row_count, merge_strategy_used, was_full_fallback, tick_watermark_lsn,
-              source_commit_at, plan_identity) \
+              source_commit_at, plan_identity, contract_generation) \
              VALUES ($1, $2, clock_timestamp(), $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::pg_lsn, $14, \
-                     (SELECT defining_query_hash FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1)) \
+                     (SELECT defining_query_hash FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1), \
+                     (SELECT contract_generation FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1)) \
              RETURNING refresh_id",
             &[
                 pgt_id.into(),

@@ -29,6 +29,8 @@ default = ["pg18"]
 pg18 = ["pgrx/pg18", "pgrx-tests/pg18"]
 pg_test = []
 light-e2e = []
+# Phase 0 qualification-only pgrx background-worker prototype.
+phase0-test-hooks = []
 # SQL probes used only by the dedicated assertion/ASan E2E image.
 e2e-unsafe-test-hooks = []
 
@@ -36,7 +38,8 @@ e2e-unsafe-test-hooks = []
 pgrx = "=0.18.0"
 vstd = { git = "https://github.com/verus-lang/verus", rev = "2e59154" }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# RUSTSEC-2026-0649 / RUSTSEC-2026-0650: require validated RawValue deserialization.
+serde_json = "1.0.157"
 xxhash-rust = { version = "0.8", features = ["xxh64", "xxh3"] }
 thiserror = "2"
 sha2 = "0.11"
@@ -48,9 +51,12 @@ aho-corasick = "1"
 # P-8: O(1) LRU eviction for the MERGE template cache (>=0.16.3 fixes RUSTSEC unsound advisory)
 # DEP-002 (v0.74.0): upgraded from 0.16 to 0.18 (minor bump; API-compatible).
 lru = "0.19"
+libc = "0.2"
 
 
 [dev-dependencies]
+# Exercise RawValue security regressions explicitly in test builds.
+serde_json = { version = "1.0.157", features = ["raw_value"] }
 pgrx-tests = "=0.18.0"
 testcontainers = "0.27"
 testcontainers-modules = { version = "0.15", features = ["postgres"] }

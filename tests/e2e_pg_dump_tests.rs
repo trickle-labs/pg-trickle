@@ -3,8 +3,66 @@ use e2e::E2eDb;
 use std::process::Command;
 
 #[tokio::test]
-async fn test_pg_dump_restore_recreates_oid_shifted_dag() {
+async fn test_definition_exporters_preserve_orchestration_mode() {
     let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE export_source (id int PRIMARY KEY)")
+        .await;
+    for mode in ["EXTERNAL", "MANAGED"] {
+        let name = format!("export_{}", mode.to_lowercase());
+        db.execute(&format!(
+            "SELECT pgtrickle.create_stream_table('{name}', 'SELECT id FROM export_source', \
+             '1h', 'FULL', initialize => false, orchestration_mode => '{mode}')"
+        ))
+        .await;
+    }
+
+    let output = Command::new(env!("CARGO_BIN_EXE_pg_trickle_dump"))
+        .args(["--dsn", db.connection_string()])
+        .output()
+        .expect("run pg_trickle_dump");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let cli_sql = String::from_utf8(output.stdout).expect("UTF-8 dump");
+
+    for mode in ["EXTERNAL", "MANAGED"] {
+        let name = format!("export_{}", mode.to_lowercase());
+        let ddl: String = db
+            .query_scalar(&format!("SELECT pgtrickle.export_definition('{name}')"))
+            .await;
+        let create = ddl.split_once('\n').expect("export has DROP and CREATE").1;
+        let sql_copy = format!("{name}_sql_copy");
+        db.execute(&create.replace(&name, &sql_copy)).await;
+    }
+
+    let cli_sql = cli_sql
+        .replace("export_external", "export_external_cli_copy")
+        .replace("export_managed", "export_managed_cli_copy");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(cli_sql))
+        .execute(&db.pool)
+        .await
+        .expect("replay CLI export");
+
+    for mode in ["EXTERNAL", "MANAGED"] {
+        for suffix in ["", "_sql_copy", "_cli_copy"] {
+            let name = format!("export_{}{suffix}", mode.to_lowercase());
+            let actual: String = sqlx::query_scalar(
+                "SELECT orchestration_mode FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = 'public' AND pgt_name = $1",
+            )
+            .bind(&name)
+            .fetch_one(&db.pool)
+            .await
+            .expect("read restored orchestration mode");
+            assert_eq!(actual, mode, "{name}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn test_pg_dump_restore_recreates_oid_shifted_dag() {
+    let db = E2eDb::new_dedicated().await.with_extension().await;
 
     db.execute("CREATE TABLE source (id INT PRIMARY KEY, val TEXT)")
         .await;
@@ -116,9 +174,7 @@ async fn test_pg_dump_restore_recreates_oid_shifted_dag() {
 
     // A logical restore must run with the scheduler stopped. Otherwise the
     // restored catalog can be initialized before pg_restore loads its data.
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = 'off'")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    e2e::disable_scheduler(&db).await;
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
 
     let pgt_id: i64 = db
@@ -496,20 +552,14 @@ async fn test_pg_dump_restore_recreates_oid_shifted_dag() {
     .await
     .expect("drop restored stream-table DAG");
 
-    let recreate_upstream = upstream_ddl
-        .split_once('\n')
-        .map_or_else(|| upstream_ddl.clone(), |(_, ddl)| ddl.to_string());
-    let recreate_downstream = downstream_ddl
-        .split_once('\n')
-        .map_or_else(|| downstream_ddl.clone(), |(_, ddl)| ddl.to_string());
-    sqlx::raw_sql(sqlx::AssertSqlSafe(recreate_upstream))
+    sqlx::raw_sql(sqlx::AssertSqlSafe(upstream_ddl))
         .execute(&restored_pool)
         .await
-        .expect("recreate upstream stream table");
-    sqlx::raw_sql(sqlx::AssertSqlSafe(recreate_downstream))
+        .expect("recreate upstream stream table verbatim");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(downstream_ddl))
         .execute(&restored_pool)
         .await
-        .expect("recreate downstream stream table");
+        .expect("recreate downstream stream table verbatim");
     sqlx::query("SELECT pgtrickle.rebuild_cdc_triggers()")
         .execute(&restored_pool)
         .await
@@ -519,10 +569,15 @@ async fn test_pg_dump_restore_recreates_oid_shifted_dag() {
         .execute(&restored_pool)
         .await
         .expect("write after logical restore recreation");
-    sqlx::query("SELECT pgtrickle.refresh_stream_table('dump_test_st')")
-        .execute(&restored_pool)
-        .await
-        .expect("refresh recreated upstream stream table");
+    sqlx::query(
+        "SELECT * FROM pgtrickle.refresh_graph_strict(\
+             ARRAY['public.dump_test_st'::regclass], \
+             (SELECT graph_digest FROM pgtrickle.graph_contract(\
+                 ARRAY['public.dump_test_st'::regclass])), 'ALLOW')",
+    )
+    .execute(&restored_pool)
+    .await
+    .expect("refresh recreated upstream stream table through its coordinator");
     sqlx::query("SELECT pgtrickle.refresh_stream_table('dump_test_downstream')")
         .execute(&restored_pool)
         .await
@@ -555,4 +610,76 @@ async fn test_pg_dump_restore_recreates_oid_shifted_dag() {
             .expect("inspect recreated downstream stream rows");
     assert_eq!(upstream_rows, expected_rows);
     assert_eq!(downstream_rows, expected_rows);
+}
+
+#[tokio::test]
+async fn test_export_definition_psql_gexec_verbatim_and_topk() {
+    let db = E2eDb::new_dedicated().await.with_extension().await;
+    db.execute("CREATE TABLE public.audit_src (id INT PRIMARY KEY, score INT NOT NULL)")
+        .await;
+    db.execute("INSERT INTO public.audit_src VALUES (1, 8), (2, 8), (3, 6)")
+        .await;
+    db.execute(
+        "SELECT pgtrickle.create_stream_table(\
+             'public.audit_top',\
+             'SELECT id FROM public.audit_src ORDER BY id LIMIT 1',\
+             '1h',\
+             'FULL'\
+         )",
+    )
+    .await;
+
+    let container_id = db.container_id();
+    let database: String = db.query_scalar("SELECT current_database()").await;
+
+    let psql_script = "\
+        SELECT pgtrickle.export_definition('public.audit_top') \\gexec\n\
+        SELECT replace(\
+            split_part(pgtrickle.export_definition('public.audit_top'), E';\\n', 2),\
+            '''public.audit_top''',\
+            '''public.audit_top_copy'''\
+        ) \\gexec\n";
+
+    let mut child = Command::new("docker")
+        .args([
+            "exec",
+            "-i",
+            container_id,
+            "psql",
+            "-U",
+            "postgres",
+            "-d",
+            database.as_str(),
+            "-v",
+            "ON_ERROR_STOP=1",
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn psql for export_definition gexec test");
+
+    use std::io::Write;
+    child
+        .stdin
+        .as_mut()
+        .expect("psql stdin")
+        .write_all(psql_script.as_bytes())
+        .expect("write psql gexec script");
+    let output = child.wait_with_output().expect("wait for psql");
+    assert!(
+        output.status.success(),
+        "psql \\gexec failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let (orig_count, copy_count): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM public.audit_top), \
+                (SELECT count(*) FROM public.audit_top_copy)",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("count original and copied TopK stream tables");
+    assert_eq!((orig_count, copy_count), (1, 1));
 }

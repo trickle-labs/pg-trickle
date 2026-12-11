@@ -1014,24 +1014,38 @@ pub(super) fn reset_fuse_impl(name: &str, action: &str) -> Result<(), PgTrickleE
             StreamTableMeta::mark_for_reinitialize(st.pgt_id)?;
         }
         "skip_changes" => {
-            // Re-arm fuse then drain all pending changes for this ST's sources.
+            // Re-arm fuse then drain all pending changes for this ST's sources,
+            // serialized by the unified per-source retention lock so active
+            // shadow builds on shared sources cannot lose pinned history.
             StreamTableMeta::reset_fuse(st.pgt_id)?;
             let change_schema = config::pg_trickle_change_buffer_schema();
             let deps = crate::catalog::StDependency::get_for_st(st.pgt_id)?;
-            for dep in &deps {
-                if dep.source_type == "TABLE" || dep.source_type == "FOREIGN_TABLE" {
-                    let buf =
-                        crate::cdc::buffer_qualified_name_for_oid(&change_schema, dep.source_relid);
-                    let drain_sql = format!("TRUNCATE {buf}");
-                    if let Err(e) = Spi::run(&drain_sql) {
-                        // nosemgrep: rust.spi.run.dynamic-format — buffer name is derived from source OID.
-                        // nosemgrep: rust.spi.run.dynamic-format — buffer name is derived from source OID.
-                        pgrx::warning!(
-                            "reset_fuse: failed to drain change buffer for source OID {}: {}",
-                            dep.source_relid.to_u32(),
-                            e,
-                        );
-                    }
+            let source_oids: Vec<pg_sys::Oid> = deps
+                .iter()
+                .filter(|dep| dep.source_type == "TABLE" || dep.source_type == "FOREIGN_TABLE")
+                .map(|dep| dep.source_relid)
+                .collect();
+            crate::refresh::shadow_lifecycle::acquire_retention_locks_ordered(&source_oids)?;
+            for source_oid in &source_oids {
+                if crate::refresh::shadow_lifecycle::is_source_pinned_by_shadow_build(
+                    source_oid.to_u32(),
+                )? {
+                    return Err(PgTrickleError::InvalidArgument(format!(
+                        "cannot skip_changes on {schema}.{table_name}: change buffer for source OID {} is pinned by an active shadow FULL build",
+                        source_oid.to_u32()
+                    )));
+                }
+            }
+            for source_oid in source_oids {
+                let buf = crate::cdc::buffer_qualified_name_for_oid(&change_schema, source_oid);
+                let drain_sql = format!("TRUNCATE {buf}");
+                if let Err(e) = Spi::run(&drain_sql) {
+                    // nosemgrep: rust.spi.run.dynamic-format — buffer name is derived from source OID.
+                    pgrx::warning!(
+                        "reset_fuse: failed to drain change buffer for source OID {}: {}",
+                        source_oid.to_u32(),
+                        e,
+                    );
                 }
             }
         }
@@ -2928,12 +2942,12 @@ pub(super) fn stat_reset(pgt_id: i64) {
         .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
         Spi::run_with_args(
             "INSERT INTO pgtrickle.pgt_refresh_summary (pgt_id, stats_reset_at)
-             VALUES ($1, now())
+             VALUES ($1, clock_timestamp())
              ON CONFLICT (pgt_id) DO UPDATE SET
                  total_refreshes = 0, successful_refreshes = 0, failed_refreshes = 0,
                  total_rows_inserted = 0, total_rows_updated = 0, total_rows_deleted = 0,
                  total_duration_ms = 0, total_full_refreshes = 0, total_diff_refreshes = 0,
-                 total_delta_rows_processed = 0, stats_reset_at = now(), updated_at = now()",
+                 total_delta_rows_processed = 0, stats_reset_at = clock_timestamp(), updated_at = now()",
             &[pgt_id.into()],
         )
         .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
@@ -2941,7 +2955,15 @@ pub(super) fn stat_reset(pgt_id: i64) {
             "DELETE FROM pgtrickle.pgt_cost_model_summary WHERE pgt_id = $1",
             &[pgt_id.into()],
         )
-        .map_err(|e| PgTrickleError::SpiError(e.to_string()))
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        Spi::run_with_args(
+            "UPDATE pgtrickle.pgt_stream_tables
+                SET auto_threshold = NULL, last_full_ms = NULL WHERE pgt_id = $1",
+            &[pgt_id.into()],
+        )
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        crate::shmem::invalidate_cost_model(Some(pgt_id));
+        Ok::<(), PgTrickleError>(())
     })();
     if let Err(error) = result {
         raise_error_with_context(error);
@@ -2974,11 +2996,18 @@ pub(super) fn stat_reset_all() {
                   SET total_refreshes = 0, successful_refreshes = 0, failed_refreshes = 0,
                       total_rows_inserted = 0, total_rows_updated = 0, total_rows_deleted = 0,
                       total_duration_ms = 0, total_full_refreshes = 0, total_diff_refreshes = 0,
-                      total_delta_rows_processed = 0, stats_reset_at = now(), updated_at = now()",
+                      total_delta_rows_processed = 0, stats_reset_at = clock_timestamp(), updated_at = now()",
         )
         .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
         Spi::run("DELETE FROM pgtrickle.pgt_cost_model_summary")
-            .map_err(|e| PgTrickleError::SpiError(e.to_string()))
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        Spi::run(
+            "UPDATE pgtrickle.pgt_stream_tables
+                SET auto_threshold = NULL, last_full_ms = NULL",
+        )
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        crate::shmem::invalidate_cost_model(None);
+        Ok::<(), PgTrickleError>(())
     })();
     if let Err(error) = result {
         raise_error_with_context(error);

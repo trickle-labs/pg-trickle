@@ -23,6 +23,62 @@ else:
 RESULT_STATES = {"passed", "failed", "skipped", "unavailable", "stale", "historical"}
 
 
+def validate_pgvector_measurement(suite_id: str, measurement: dict, suite_results: list[dict], contract: dict) -> None:
+    matching_suite = next(
+        (result for result in suite_results if result.get("suite_id") == suite_id),
+        None,
+    )
+    if matching_suite is None:
+        raise ValueError(f"{suite_id} measurement has no matching suite result")
+    # The runners use "complete" for raw measurements; the suite verdict uses "passed".
+    if measurement.get("status") != "complete":
+        raise ValueError(f"{suite_id} measurement did not complete")
+    if not isinstance(measurement.get("cases"), list) or not measurement["cases"]:
+        raise ValueError(f"{suite_id} measurement recorded zero cases")
+    if measurement.get("postgresql_version") != matching_suite.get("postgresql_version"):
+        raise ValueError(f"{suite_id} measurement PostgreSQL version differs from its suite record")
+    if not str(measurement.get("postgresql_version", "")).startswith(f"{contract['postgresql_major']}."):
+        raise ValueError(f"{suite_id} measurement used an unsupported PostgreSQL major version")
+
+
+def validate_field_regressions_measurement(
+    suite_id: str, measurement: dict, suite_results: list[dict], contract: dict, spec: dict
+) -> None:
+    matching_suite = next(
+        (result for result in suite_results if result.get("suite_id") == suite_id),
+        None,
+    )
+    if matching_suite is None:
+        raise ValueError(f"{suite_id} measurement has no matching suite result")
+    if measurement.get("status") != "complete":
+        raise ValueError(f"{suite_id} field regressions did not complete cleanly")
+    if measurement.get("overall_status") != "PASS" or measurement.get("overall_exit_code") != 0:
+        raise ValueError(f"{suite_id} field regressions did not pass (status={measurement.get('overall_status')!r})")
+    cases = measurement.get("cases")
+    if not isinstance(cases, list) or not cases:
+        raise ValueError(f"{suite_id} measurement recorded zero field regression cases")
+    by_id = {}
+    for case in cases:
+        if not isinstance(case, dict) or not isinstance(case.get("case_id"), str):
+            raise ValueError(f"{suite_id} measurement contains an invalid case entry")
+        if case["case_id"] in by_id:
+            raise ValueError(f"{suite_id} measurement contains duplicate case {case['case_id']!r}")
+        if case.get("status") != "PASS" or case.get("exit_code") != 0:
+            raise ValueError(
+                f"{suite_id} field regression case {case['case_id']!r} is not qualified "
+                f"(status={case.get('status')!r}, exit_code={case.get('exit_code')!r})"
+            )
+        by_id[case["case_id"]] = case
+    required_cases = set(spec.get("required_field_cases", []))
+    if required_cases and not required_cases.issubset(by_id.keys()):
+        missing = sorted(required_cases - set(by_id.keys()))
+        raise ValueError(f"{suite_id} field regressions missing required cases: {missing}")
+    if measurement.get("postgresql_version") != matching_suite.get("postgresql_version"):
+        raise ValueError(f"{suite_id} measurement PostgreSQL version differs from its suite record")
+    if not str(measurement.get("postgresql_version", "")).startswith(f"{contract['postgresql_major']}."):
+        raise ValueError(f"{suite_id} measurement used an unsupported PostgreSQL major version")
+
+
 def canonical_digest(value: object) -> str:
     encoded = json.dumps(value, separators=(",", ":"), sort_keys=True).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
@@ -612,7 +668,7 @@ def structured_evidence(args: argparse.Namespace, parser: argparse.ArgumentParse
 
     budget_results: list[dict[str, object]] = []
     measurements = [
-        result["measurement"] for result in suite_results
+        (result["suite_id"], result["measurement"]) for result in suite_results
         if isinstance(result.get("measurement"), dict)
     ]
     required_measurements = {
@@ -629,7 +685,7 @@ def structured_evidence(args: argparse.Namespace, parser: argparse.ArgumentParse
             f"missing={sorted(required_measurements - observed_measurements)}, "
             f"unexpected={sorted(observed_measurements - required_measurements)}"
         )
-    for measurement in measurements:
+    for suite_id, measurement in measurements:
         if measurement.get("candidate_commit") != args.candidate_commit:
             raise ValueError("measurement belongs to a different candidate commit")
         if measurement.get("artifact_digest") != artifacts["linux-amd64"]["sha256"]:
@@ -677,6 +733,12 @@ def structured_evidence(args: argparse.Namespace, parser: argparse.ArgumentParse
                 "subfloor_regressions": subfloor_regressions,
                 "verdict": "passed" if value <= spec["threshold"] else "failed",
             })
+            continue
+        if suite_id in {"live-rag-100k", "centroid-cost-matrix", "subscription-scale-100k"} and measurement.get("kind") is None:
+            validate_pgvector_measurement(suite_id, measurement, suite_results, contract)
+            continue
+        if suite_id == "field-regressions" and measurement.get("kind") == "field-regressions":
+            validate_field_regressions_measurement(suite_id, measurement, suite_results, contract, specs[suite_id])
             continue
         if measurement.get("kind") != "database-workloads":
             raise ValueError("measurement suite has an unknown measurement kind")

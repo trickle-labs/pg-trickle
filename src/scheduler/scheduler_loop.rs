@@ -47,33 +47,21 @@ fn sample_load_snapshot() -> LoadSnapshot {
     let available_cpus = std::thread::available_parallelism()
         .map(|count| count.get() as u64)
         .unwrap_or(1);
-    let sampling_window_ms = i64::from(
-        config::pg_trickle_scheduler_interval_ms()
-            .max(1)
-            .saturating_mul(2),
-    );
-    let fallback = LoadSnapshot::new(
-        0,
-        1,
-        0,
-        available_cpus,
-        0,
-        shmem::active_worker_count() as u64,
-    );
+    let fallback = LoadSnapshot::new(0, 1, 0, available_cpus, 0);
     BackgroundWorker::transaction(AssertUnwindSafe(|| {
         Spi::connect(|client| {
             client
                 .select(
                     "SELECT count(*) FILTER (WHERE backend_type = 'client backend')::bigint, \
                             current_setting('max_connections')::bigint, \
-                            count(*) FILTER (WHERE backend_type NOT LIKE 'pg_trickle%' \
-                                              AND (state = 'active' OR state_change >= \
-                                                   clock_timestamp() - $1 * INTERVAL '1 millisecond'))::bigint, \
-                            count(*) FILTER (WHERE backend_type NOT LIKE 'pg_trickle%' \
+                            count(*) FILTER (WHERE backend_type = 'client backend' \
+                                              AND state = 'active')::bigint, \
+                            count(*) FILTER (WHERE backend_type = 'client backend' \
+                                              AND state = 'active' \
                                               AND wait_event_type = 'Lock')::bigint \
                             FROM pg_stat_activity",
                     None,
-                    &[sampling_window_ms.into()],
+                    &[],
                 )
                 .ok()
                 .map(|rows| {
@@ -86,7 +74,6 @@ fn sample_load_snapshot() -> LoadSnapshot {
                         value(3),
                         available_cpus.max(1),
                         value(4),
-                        shmem::active_worker_count() as u64,
                     )
                 })
                 .unwrap_or(fallback)
@@ -518,20 +505,7 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
     // with a fresh snapshot captures the committed edge changes.
     let mut pending_full_rebuild = false;
 
-    // #536: Previous tick's safe frontier watermark, used by the holdback
-    // algorithm to determine whether any long-running transaction spans a
-    // tick boundary.  Seeded from shared memory on scheduler startup so
-    // that the first post-restart tick preserves the last known-safe LSN
-    // (avoids a one-tick window where the frontier could advance past an
-    // in-flight transaction that was already open before the restart).
-    let mut prev_tick_watermark: Option<String> = {
-        let last_safe = crate::shmem::database_last_tick_safe_lsn_u64(database_oid);
-        if last_safe != 0 {
-            Some(crate::version::u64_to_lsn(last_safe))
-        } else {
-            None
-        }
-    };
+    let mut writer_fences = crate::cdc::WriterFences::default();
     let mut dispatch_tick_id: i64 = 0;
 
     // Per-ST retry state (in-memory only, reset on scheduler restart)
@@ -581,9 +555,12 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
     // pg_trickle.history_prune_interval_seconds GUC instead of the
     // previous hard-coded 24-hour constant.
     let mut last_history_cleanup_ms: u64 = 0;
+    let mut last_scheduler_job_prune_ms: u64 = 0;
     // DF-G2: Dog-feeding auto-apply — timestamp-gated, rate-limited.
     let mut last_auto_apply_ms: u64 = 0;
     const AUTO_APPLY_INTERVAL_MS: u64 = 10 * 60 * 1000; // 10 minutes
+    let mut last_shadow_reaper_ms: u64 = 0;
+    const SHADOW_REAPER_INTERVAL_MS: u64 = 5_000; // 5 seconds
 
     // Phase 10: Crash recovery — mark any interrupted RUNNING records
     BackgroundWorker::transaction(AssertUnwindSafe(|| {
@@ -728,22 +705,17 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
                  WHERE status = 'QUEUED'",
             )
         }));
-        let queued_depth_count = queued_depth
-            .as_ref()
-            .ok()
-            .and_then(|depth| *depth)
-            .unwrap_or(0)
-            .max(0) as u32;
         if let Ok(Some(depth)) = queued_depth {
             crate::shmem::update_database_scheduler(database_oid, |slot| {
                 slot.queue_depth = depth.max(0) as u32;
             });
         }
         if crate::shmem::scheduler_check_and_complete_drain(database_oid) {
-            continue;
-        }
-
-        if !config::pg_trickle_enabled() {
+            parallel_state.capacity_blocked_units = 0;
+            crate::shmem::update_database_scheduler(database_oid, |slot| {
+                slot.blocked_units = 0;
+                slot.feasible_at_risk = 0;
+            });
             continue;
         }
 
@@ -772,11 +744,44 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
             return;
         }
 
+        // Prune terminal jobs at the configured scheduler cadence instead
+        // of only during startup reconciliation. The batch remains bounded.
+        let job_prune_now_ms = current_epoch_ms();
+        if job_prune_now_ms.saturating_sub(last_scheduler_job_prune_ms) >= scheduler_interval_ms {
+            last_scheduler_job_prune_ms = job_prune_now_ms;
+            BackgroundWorker::transaction(AssertUnwindSafe(
+                || match SchedulerJob::prune_completed(
+                    config::pg_trickle_scheduler_job_retention_seconds() as i64,
+                    config::pg_trickle_scheduler_maintenance_batch_size(),
+                ) {
+                    Ok(count) if count > 0 => {
+                        info!("pg_trickle: pruned {} old scheduler job(s)", count);
+                    }
+                    Ok(_) => {}
+                    Err(error) => warning!("pg_trickle: scheduler job prune error: {}", error),
+                },
+            ));
+        }
+
+        if !config::pg_trickle_enabled() {
+            parallel_state.capacity_blocked_units = 0;
+            crate::shmem::update_database_scheduler(database_oid, |slot| {
+                slot.blocked_units = 0;
+                slot.feasible_at_risk = 0;
+            });
+            continue;
+        }
+
         // Lossless CDC pause: keep capture active, but do not consume buffers
         // until the operator lifts the pause.
         if config::pg_trickle_cdc_paused()
             && config::pg_trickle_cdc_capture_mode() == config::CdcCaptureMode::Hold
         {
+            parallel_state.capacity_blocked_units = 0;
+            crate::shmem::update_database_scheduler(database_oid, |slot| {
+                slot.blocked_units = 0;
+                slot.feasible_at_risk = 0;
+            });
             continue;
         }
 
@@ -874,14 +879,19 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
         .flatten()
         .unwrap_or(0)
         .max(0) as u32;
+        shmem::update_database_scheduler(database_oid, |slot| {
+            slot.blocked_units = parallel_state.capacity_blocked_units;
+            slot.feasible_at_risk = feasible_at_risk;
+        });
+        let (cluster_queue_depth, cluster_feasible_at_risk) = shmem::cluster_adaptive_demand();
         shmem::adjust_adaptive_worker_target(
             config::pg_trickle_adaptive_workers(),
             config::pg_trickle_max_dynamic_refresh_workers().max(1) as u32,
             config::pg_trickle_adaptive_workers_min().max(1) as u32,
             config::pg_trickle_adaptive_workers_max().max(1) as u32,
             None, // v0.87 has no valid host CPU sample on this platform.
-            feasible_at_risk,
-            queued_depth_count,
+            cluster_feasible_at_risk,
+            cluster_queue_depth,
             shmem::active_worker_count(),
             now_ms,
         );
@@ -906,6 +916,10 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
                     error
                 );
             }
+            parallel_state.capacity_blocked_units = 0;
+            shmem::update_database_scheduler(database_oid, |slot| {
+                slot.blocked_units = 0;
+            });
             capture_gate_blocked = true;
             continue;
         }
@@ -1146,6 +1160,20 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
             }
         }
 
+        // #1519 Phase 1: Periodic shadow-build & retired-relation reaper.
+        {
+            let now_for_reaper = current_epoch_ms();
+            if now_for_reaper.saturating_sub(last_shadow_reaper_ms) >= SHADOW_REAPER_INTERVAL_MS {
+                BackgroundWorker::transaction(AssertUnwindSafe(|| {
+                    if let Err(e) = crate::refresh::shadow_lifecycle::reap_abandoned_shadow_builds()
+                    {
+                        pgrx::warning!("pg_trickle: shadow build reaper failed: {}", e);
+                    }
+                }));
+                last_shadow_reaper_ms = now_for_reaper;
+            }
+        }
+
         // DF-G2: Dog-feeding auto-apply — read df_threshold_advice, apply changes.
         {
             let now_for_auto_apply = current_epoch_ms();
@@ -1167,7 +1195,8 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
                 // P-3 (v0.78.0): Batch-refresh the cost-model summary table.
                 // Replaces N per-ST history subqueries with a single grouped
                 // upsert. Runs once per auto-apply interval (same cadence as
-                // SLA tier adjustment — ~10 s by default).
+                // SLA tier adjustment — 10 minutes). Monitoring only; the refresh
+                // decision reads fresh size-comparable history.
                 BackgroundWorker::transaction(AssertUnwindSafe(|| {
                     batch_update_cost_model_summary();
                 }));
@@ -1281,11 +1310,9 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
             // CSS1 / #536: Capture tick watermark for cross-source snapshot consistency
             // with frontier holdback to prevent silent data loss from long-running
             // transactions that span a tick boundary.
-            let (tick_watermark, _current_oldest_xmin, _holdback_age_secs) =
-                compute_coordinator_tick_watermark(database_oid, prev_tick_watermark.as_deref());
+            let cuts = compute_coordinator_tick_watermark(database_oid, &mut writer_fences);
+            let bound_for = |ids: &[i64]| cuts.as_ref().and_then(|cuts| cuts.bound(ids));
             dispatch_tick_id = dispatch_tick_id.saturating_add(1);
-            // Persist this tick's safe watermark for the next tick's holdback comparison.
-            prev_tick_watermark.clone_from(&tick_watermark);
 
             // Step A: Check if DAG needs rebuild
             if current_version != dag_version || dag.is_none() || pending_full_rebuild {
@@ -1425,8 +1452,11 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
             // Step B2: Build execution unit DAG for parallel-refresh awareness.
             let parallel_mode = config::pg_trickle_parallel_refresh_mode();
             match parallel_mode {
-                config::ParallelRefreshMode::Off => {}
+                config::ParallelRefreshMode::Off => {
+                    parallel_state.capacity_blocked_units = 0;
+                }
                 config::ParallelRefreshMode::DryRun => {
+                    parallel_state.capacity_blocked_units = 0;
                     let eu_dag = ExecutionUnitDag::build_from_st_dag(dag_ref, |pgt_id| {
                         load_st_by_id(pgt_id).map(|st| st.refresh_mode)
                     });
@@ -1460,11 +1490,14 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
                         &db_name,
                         &mut pending_spawns,
                         dispatch_tick_id,
-                        tick_watermark.as_deref(),
+                        cuts.as_ref(),
                         load_deferred,
                         pressure_state.deferred(),
                         load_shed_buffer_guards,
                     );
+                    shmem::update_database_scheduler(database_oid, |slot| {
+                        slot.blocked_units = parallel_state.capacity_blocked_units;
+                    });
 
                     // Prune retry states for STs that no longer exist.
                     if let Some(ref eu) = parallel_state.eu_dag {
@@ -1522,13 +1555,21 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
                     if !any_due {
                         continue;
                     }
+                    let members = scc
+                        .nodes
+                        .iter()
+                        .filter_map(|node| match node {
+                            NodeId::StreamTable(id) => Some(*id),
+                            NodeId::BaseTable(_) => None,
+                        })
+                        .collect::<Vec<_>>();
                     iterate_to_fixpoint(
                         scc,
                         dag_ref,
                         &mut retry_states,
                         &retry_policy,
                         now_ms,
-                        tick_watermark.as_deref(),
+                        bound_for(&members).as_deref(),
                     );
                 }
             }
@@ -1630,17 +1671,34 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
                             _ => None,
                         })
                         .collect(),
-                    None => group
-                        .members
-                        .iter()
-                        .filter_map(|member| match member {
-                            NodeId::StreamTable(id) => load_st_by_id(*id).and_then(|st| {
-                                let due = check_schedule(&st, dag_ref) || st.needs_reinit;
-                                due.then(|| (*id, has_table_source_changes(&st)))
-                            }),
-                            _ => None,
-                        })
-                        .collect(),
+                    None => {
+                        let mut snapshots = HashMap::new();
+                        let mut poll_failed = false;
+                        for member in &group.members {
+                            let NodeId::StreamTable(id) = member else {
+                                continue;
+                            };
+                            let Some(st) = load_st_by_id(*id) else {
+                                continue;
+                            };
+                            if check_schedule(&st, dag_ref) || st.needs_reinit {
+                                match has_table_source_changes(&st) {
+                                    Ok(changes) => {
+                                        snapshots.insert(*id, changes);
+                                    }
+                                    Err(error) => {
+                                        warning!("pg_trickle: deferring group: {error}");
+                                        poll_failed = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if poll_failed {
+                            continue;
+                        }
+                        snapshots
+                    }
                 };
 
                 if group.is_singleton() {
@@ -1702,7 +1760,7 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
                         &mut retry_states,
                         &retry_policy,
                         initial_table_changes.get(&pgt_id).copied(),
-                        tick_watermark.as_deref(),
+                        bound_for(&[pgt_id]).as_deref(),
                         Some(&mut entry),
                         &mut spill_counters,
                     );
@@ -1776,7 +1834,7 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
                             &mut retry_states,
                             &retry_policy,
                             initial_table_changes.get(&pgt_id).copied(),
-                            tick_watermark.as_deref(),
+                            bound_for(&[pgt_id]).as_deref(),
                             Some(&mut entry),
                             &mut spill_counters,
                         );
@@ -1831,6 +1889,7 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
                     continue;
                 }
 
+                let group_bound = bound_for(&inline_pgt_ids);
                 // All members due (per policy) — wrap in an internal sub-transaction.
                 //
                 // Background workers cannot use `Spi::run("SAVEPOINT …")` because
@@ -1934,15 +1993,24 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
                         continue;
                     }
 
-                    let (has_changes, _has_stream_table_changes) =
-                        upstream_change_state(&st, initial_table_changes.get(&pgt_id).copied());
+                    let (has_changes, _has_stream_table_changes) = match upstream_change_state(
+                        &st,
+                        initial_table_changes.get(&pgt_id).copied(),
+                    ) {
+                        Ok(state) => state,
+                        Err(error) => {
+                            warning!("pg_trickle: atomic group source check failed: {error}");
+                            group_ok = false;
+                            break;
+                        }
+                    };
                     let action = determine_scheduled_refresh_action(&st, has_changes);
                     if !crate::shmem::begin_inline_refreshes_for_database(database_oid, &[pgt_id]) {
                         group_ok = false;
                         break;
                     }
                     let result =
-                        execute_scheduled_refresh(&st, action, tick_watermark.as_deref(), None);
+                        execute_scheduled_refresh(&st, action, group_bound.as_deref(), None);
 
                     match result {
                         RefreshOutcome::Success => {

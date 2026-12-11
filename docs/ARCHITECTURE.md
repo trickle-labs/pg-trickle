@@ -231,6 +231,13 @@ their own frontiers and the buffered deltas they still need.
 
 **Lifecycle.** ST change buffers are created automatically when a stream table gains its first downstream consumer (`create_st_change_buffer_table()`), and dropped when the last downstream consumer is removed (`drop_st_change_buffer_table()`). Existing ST-to-ST dependencies have their buffers auto-created on the first scheduler tick. Consumed rows are cleaned up by `cleanup_st_change_buffers_by_frontier()` after each successful downstream refresh.
 
+Capture continues while any non-IMMEDIATE downstream ST is active or any
+output-delta consumer remains registered. If every downstream ST is suspended
+or errored and no output-delta consumer remains, pg_trickle marks those STs
+`needs_reinit` and clears the unused buffer. Resuming them performs a protected
+reinitialization, while an active sibling keeps the shared buffer available
+for replay.
+
 #### Frontier Visibility Holdback (Issue #536)
 
 The CDC frontier (`pgt_stream_tables.frontier`) is advanced based on **LSN ordering** while the change buffer is read under standard **MVCC visibility**. These two dimensions are orthogonal: a change buffer row may have an LSN below the new frontier yet still be invisible (uncommitted) at the moment the scheduler queries the buffer.
@@ -238,38 +245,13 @@ The CDC frontier (`pgt_stream_tables.frontier`) is advanced based on **LSN order
 **Failure scenario (trigger-based CDC only):**
 Without holdback, a transaction that inserts into a tracked table and commits *after* the scheduler has captured the tick watermark (`pg_current_wal_lsn()`) will have its change-buffer row permanently skipped on the next tick, because the frontier advanced past the row's LSN while the row was still uncommitted.
 
-**Fix — one mandatory safe-frontier probe:**
-Before computing the tick watermark, the scheduler samples
-`pg_current_wal_insert_lsn()` (the LSN coordinate used by trigger CDC) and
-**then**, in a separate ordered SPI operation, probes `backend_xid`,
-`backend_xmin`, and prepared transactions. The order matters: a writer that
-begins after the candidate sample cannot emit a captured change at or below
-that sample. A single materialized CTE would not guarantee that the activity
-scan actually executes second. Writer fences hold the frontier until every
-potentially invisible buffer write has a proven bound. Permission or
-malformed-result failures hold dispatch closed; no holdback mode can bypass
-this proof.
+Each consumer tracks its local source relations, partition descendants, upstream stream-table storage and registered base and upstream change buffers. A manual or scheduled differential refresh samples the WAL insertion position, subtracts one byte, then inspects granted write-capable relation locks in its database. The strict endpoint excludes changes stamped at the same LSN after sampling, including changes to unlogged storage. READ COMMITTED allows the subsequent delta read to see a writer that released its locks by committing during the probe. A rollback leaves no visible delta. A reader that later writes must acquire a write lock first.
 
-Transaction ages are best-effort diagnostics. PostgreSQL samples activity
-timestamps separately from transaction IDs, so a live writer may have a NULL
-start time during transaction turnover or when `track_activities` is disabled.
-Missing or negative ages report zero seconds but still retain the writer's
-fence; they must not reject the entire probe and starve refresh under load.
+The scheduler remembers the previous strict endpoint and each observed writer's fence on each relation. A newly observed lock on a previously inspected relation can use the previous endpoint. An existing writer retains its original fence. A relation first observed with a writer, a prepared writer or a writer with unknown identity has a bound of zero. This preserves the consumer's existing frontier. Manual probes have no previous sample. Read-only snapshots, ordinary autovacuum maintenance locks, locks on unrelated relations and the probing backend's own locks do not hold the consumer. Probe failure or an unknown consumer defers differential advancement.
 
-The holdback algorithm (`cdc::transition_writer_fences`) is purely functional and unit-tested independently of the backend.
+Every source of a stream uses the lowest bound of its dependencies. Atomic groups and cycles share their lowest member bound, and queued workers use the bound recorded at dispatch. Strict graph and external coordinator refreshes, and manual joins requiring a protected endpoint, take SHARE locks on local sources followed by their buffers before sampling the inclusive endpoint. Strict graphs reject foreign and asynchronous sources that cannot establish a shared live endpoint. Ordinary refreshes retain the polling, decoder and cutover limits for their capture mode. Protected FULL and REINITIALIZE refreshes establish a baseline while holding source locks.
 
-**Configuration:**
-- `pg_trickle.frontier_holdback_mode` — `'xmin'` (default), `'none'` (no additional margin), `'lsn:<N>'` (an additional cap). All modes retain the mandatory probe.
-- `pg_trickle.frontier_holdback_warn_seconds` — emit a `WARNING` (at most once per minute) when holdback has been active longer than this many seconds (default: 60).
-
-WAL/logical-replication sources additionally use their durably decoded buffer
-position; raw current WAL is never recorded as a source frontier.
-
-**Observability:** Two Prometheus gauges are exposed:
-- `pg_trickle_frontier_holdback_lsn_bytes` — how many WAL bytes behind write_lsn the safe frontier currently is.
-- `pg_trickle_frontier_holdback_seconds` — age (in seconds) of the oldest in-progress transaction.
-
-See `plans/safety/PLAN_FRONTIER_VISIBILITY_HOLDBACK.md` for the full design rationale.
+Both `xmin` and `none` retain the mandatory scheduler proof. `lsn:<N>` adds a byte margin below WAL insertion. The holdback gauges report the largest lag below the strict candidate and the age of the oldest relevant writer. The warning threshold applies to transaction age, or time since preparation for a prepared transaction. Missing activity timestamps report zero and leave the fence in force.
 
 ### 4. DVM Engine (`src/dvm/`)
 
@@ -490,6 +472,58 @@ Orchestrates the complete refresh cycle:
  │ Reset Error Count  │ → On success, reset consecutive_errors to 0
  └──────────────────────┘
 ```
+
+#### Shadow FULL with downstream stream tables
+
+The availability-preserving shadow FULL path keeps the public relation in
+place while it builds and catches up private storage. After catch-up converges,
+Phase 3.5 freezes the direct deferred stream-table consumers and stages the
+signed row-image difference between the live and shadow results in a logged,
+private relation under `pgtrickle_changes`. `pg_trickle.shadow_max_diff_rows`
+limits staged row images; exceeding the cap aborts before cutover and leaves
+the old live storage intact. Catch-up does not resume after staging.
+
+At Phase 4, cutover takes advisory locks and `FOR UPDATE` catalog-row locks for
+the upstream stream table and its current direct consumers in `pgt_id` order.
+It verifies the frozen topology and both recorded frontiers, publishes staged
+rows to `changes_pgt_<id>` with a fresh `pg_current_wal_insert_lsn()`, swaps
+storage, and updates dependent `source_relid` values in one transaction. A
+consumer can refresh while the diff is staged: its next differential refresh
+sees the fresh publication LSN even if it advanced before cutover. A changed
+topology or frontier fails closed.
+
+Dependency registration, query alteration, and drop take `FOR SHARE` locks on
+upstream stream-table catalog rows before changing `pgt_dependencies`. This
+serializes edge changes with cutover's row locks.
+
+The swap is atomic. `READ COMMITTED` readers see the old or new materialized
+contents on successive statements. Cutover's bounded `ACCESS EXCLUSIVE` lock
+waits for existing readers that hold relation locks (including long-running
+`REPEATABLE READ` transactions); it never exposes an empty or partially swapped
+relation. Live data may remain stale during the background build while readers
+stay available. If a pre-cutover build fails, the previous live relation
+remains authoritative.
+
+Operators can start an asynchronous build with
+`pgtrickle.start_shadow_full_refresh(name)`, inspect it with
+`pgtrickle.shadow_build_status()`, cancel it before cutover with
+`pgtrickle.cancel_shadow_refresh(name)`, or block until completion with
+`CALL pgtrickle.refresh_stream_table_concurrent(name)`. The procedure requires
+`READ COMMITTED`; the existing synchronous `refresh_stream_table()` API
+remains available inside explicit transactions.
+
+PostgreSQL 18.7 testing found that generic and custom SQL `PREPARE` statements
+and PL/pgSQL cached plans are replanned after the relation rename and again
+after retirement, so callers do not need to `DEALLOCATE` them manually. Readers
+queued behind cutover and multi-table joins resolve the new relation after the
+lock is released. An open cursor can hold a relation lock and delay cutover
+until its bounded lock timeout. A pre-existing `REPEATABLE READ` or
+`SERIALIZABLE` snapshot that first resolves the name after cutover can see zero
+rows because the new heap's tuples are newer than that snapshot. The same
+zero-row result is possible for a long `READ COMMITTED` statement whose
+PL/pgSQL function defers relation lookup until after cutover; the supported
+reader guarantee applies to statements that resolve the relation at or after
+cutover with a fresh statement snapshot.
 
 ### 8. Background Worker & Scheduling (`src/scheduler/`)
 

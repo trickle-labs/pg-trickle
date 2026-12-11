@@ -226,6 +226,122 @@ pub(super) fn install_dml_guard_trigger(
     Ok(())
 }
 
+/// Find pg_trickle's guard functions attached to a storage relation.
+///
+/// Guard functions are named from the relation name at creation time, which
+/// can differ from its current name after a protected shadow-table swap.
+pub(crate) fn dml_guard_function_identities(
+    relid: pg_sys::Oid,
+) -> Result<Vec<String>, PgTrickleError> {
+    Spi::connect(|client| {
+        let rows = client.select(
+            "SELECT DISTINCT pn.nspname::text, p.proname::text
+               FROM pg_catalog.pg_trigger t
+               JOIN pg_catalog.pg_class r ON r.oid = t.tgrelid
+               JOIN pg_catalog.pg_namespace rn ON rn.oid = r.relnamespace
+               JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
+               JOIN pg_catalog.pg_namespace pn ON pn.oid = p.pronamespace
+              WHERE t.tgrelid = $1
+                AND t.tgname::text IN ('pgt_dml_guard', 'pgt_truncate_guard')
+                AND pn.oid = rn.oid
+                AND pg_catalog.starts_with(p.proname::text, '_pgt_guard_')
+              ORDER BY pn.nspname::text, p.proname::text",
+            None,
+            &[relid.into()],
+        )?;
+        let mut identities = Vec::new();
+        for row in rows {
+            let schema = row.get::<String>(1)?.unwrap_or_default();
+            let name = row.get::<String>(2)?.unwrap_or_default();
+            identities.push(format!(
+                "{}.{}()",
+                quote_identifier(&schema),
+                quote_identifier(&name)
+            ));
+        }
+        Ok(identities)
+    })
+    .map_err(|e: pgrx::spi::Error| PgTrickleError::SpiError(e.to_string()))
+}
+
+/// Drop guard functions after their storage relation has removed its triggers.
+pub(crate) fn cleanup_dml_guard_functions(
+    schema: &str,
+    identities: &[String],
+) -> Result<(), PgTrickleError> {
+    for identity in identities {
+        let unused = Spi::get_one_with_args::<bool>(
+            "SELECT pg_catalog.to_regprocedure($1) IS NULL OR (
+                     NOT EXISTS (
+                         SELECT 1 FROM pg_catalog.pg_trigger t
+                          WHERE t.tgfoid = pg_catalog.to_regprocedure($1)::oid
+                     )
+                 AND NOT EXISTS (
+                         SELECT 1 FROM pg_catalog.pg_depend d
+                          WHERE d.refclassid = 'pg_catalog.pg_proc'::pg_catalog.regclass
+                            AND d.refobjid = pg_catalog.to_regprocedure($1)::oid
+                            AND d.deptype <> 'i'
+                     )
+                 )",
+            &[identity.as_str().into()],
+        )
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+        .unwrap_or(false);
+        if !unused {
+            continue;
+        }
+        // nosemgrep: rust.spi.run.dynamic-format — identity was built from catalog names quoted by quote_identifier.
+        Spi::run(&format!("DROP FUNCTION IF EXISTS {identity}")).map_err(|e| {
+            PgTrickleError::SpiError(format!("Failed to drop DML guard function {identity}: {e}"))
+        })?;
+    }
+
+    // Remove guard functions orphaned by older pg_trickle versions. Restrict
+    // this cleanup to unreferenced functions with the reserved guard prefix.
+    let orphaned = Spi::connect(|client| {
+        let rows = client.select(
+            "SELECT p.proname::text
+               FROM pg_catalog.pg_proc p
+               JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+              WHERE n.nspname = $1
+                AND p.pronargs = 0
+                AND p.prokind = 'f'
+                AND p.proowner = (
+                    SELECT e.extowner FROM pg_catalog.pg_extension e
+                     WHERE e.extname = 'pg_trickle'
+                )
+                AND pg_catalog.starts_with(p.proname::text, '_pgt_guard_')
+                AND NOT EXISTS (
+                    SELECT 1 FROM pg_catalog.pg_trigger t WHERE t.tgfoid = p.oid
+                )
+                AND NOT EXISTS (
+                    SELECT 1 FROM pg_catalog.pg_depend d
+                     WHERE d.refclassid = 'pg_catalog.pg_proc'::pg_catalog.regclass
+                       AND d.refobjid = p.oid AND d.deptype <> 'i'
+                )
+              ORDER BY p.proname::text",
+            None,
+            &[schema.into()],
+        )?;
+        let mut names = Vec::new();
+        for row in rows {
+            names.push(row.get::<String>(1)?.unwrap_or_default());
+        }
+        Ok(names)
+    })
+    .map_err(|e: pgrx::spi::Error| PgTrickleError::SpiError(e.to_string()))?;
+    for name in orphaned {
+        let identity = format!("{}.{}()", quote_identifier(schema), quote_identifier(&name));
+        // nosemgrep: rust.spi.run.dynamic-format — identity is built from the target schema and catalog function names quoted by quote_identifier.
+        Spi::run(&format!("DROP FUNCTION IF EXISTS {identity}")).map_err(|e| {
+            PgTrickleError::SpiError(format!(
+                "Failed to drop orphaned DML guard function {identity}: {e}"
+            ))
+        })?;
+    }
+    Ok(())
+}
+
 /// Set up CDC tracking for a base table source.
 ///
 /// Creates a change buffer table and a CDC trigger on the source table
@@ -554,7 +670,9 @@ pub(crate) struct RelationIdentity {
     pub(crate) relowner: pg_sys::Oid,
 }
 
-fn split_qualified_identifier(raw: &str) -> Result<(Option<&str>, &str), PgTrickleError> {
+pub(crate) fn split_qualified_identifier(
+    raw: &str,
+) -> Result<(Option<&str>, &str), PgTrickleError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(PgTrickleError::InvalidArgument(
@@ -2992,7 +3110,6 @@ pub(super) fn initialize_st(
     needs_pgt_count: bool,
     needs_dual_count: bool,
     needs_union_dedup: bool,
-    topk_info: Option<&crate::dvm::TopKInfo>,
     avg_aux_columns: &[(String, String, String)],
     sum2_aux_columns: &[(String, String)],
     covar_aux_columns: &[(String, String)],
@@ -3132,13 +3249,10 @@ pub(super) fn initialize_st(
             }
         } else if let Some(ua_sql) = crate::dvm::try_union_all_refresh_sql(query) {
             ua_sql
-        } else if let Some(info) = topk_info {
-            // TopK: use the full query (with ORDER BY + LIMIT) for initial population,
-            // so only the top K rows are inserted.
-            let row_id_expr = crate::dvm::row_id_expr_for_query(query);
-            format!(
-                "SELECT {row_id_expr} AS __pgt_row_id, sub.* FROM ({topk_query}) sub",
-                topk_query = info.full_query,
+        } else if st.topk_limit.is_some() {
+            crate::dvm::direct_full_refresh_insert_body(
+                &st.defining_query,
+                st.materialization_query(),
             )
         } else {
             let row_id_expr = crate::dvm::row_id_expr_for_query(query);
@@ -3987,23 +4101,42 @@ pub(super) fn refresh_efficiency() -> Result<
 
 // ── G15-EX: export_definition() ───────────────────────────────────────────
 
-/// G15-EX: Export a stream table's configuration as reproducible DDL.
-///
-/// Returns a `DROP STREAM TABLE IF EXISTS` + `CREATE STREAM TABLE ... WITH (...)`
-/// statement that can recreate the stream table from scratch.
-#[pg_extern(schema = "pgtrickle", name = "export_definition")]
-pub(super) fn export_definition(st_name: &str) -> Result<String, PgTrickleError> {
-    let (schema, table) = parse_qualified_name(st_name)?;
-    let st = StreamTableMeta::get_by_name(&schema, &table)?;
+/// Pick a PostgreSQL dollar-quoting delimiter that does not collide with `content`.
+fn dollar_quote_tag(content: &str, default_empty: bool, base_tag: &str) -> String {
+    if default_empty && !content.contains("$$") {
+        return "$$".to_string();
+    }
+    let mut tag = format!("${base_tag}$");
+    let mut idx = 1usize;
+    while content.contains(&tag) {
+        tag = format!("${base_tag}_{idx}$");
+        idx += 1;
+    }
+    tag
+}
 
-    let qualified = format!("{}.{}", quote_ident(&schema), quote_ident(&table));
+/// Format a stream table's configuration as an executable PostgreSQL DDL script.
+pub(super) fn format_export_definition(st: &StreamTableMeta) -> String {
+    let qualified = format!(
+        "{}.{}",
+        quote_ident(&st.pgt_schema),
+        quote_ident(&st.pgt_name)
+    );
+    let escaped_qualified = qualified.replace('\'', "''");
 
-    let mut ddl = format!("DROP STREAM TABLE IF EXISTS {};\n", qualified);
+    let drop_body = format!(
+        " BEGIN PERFORM pgtrickle.drop_stream_table('{escaped_qualified}'); EXCEPTION WHEN undefined_table THEN NULL; END "
+    );
+    let drop_tag = dollar_quote_tag(&drop_body, true, "pgt_drop");
+
+    let query = st.export_query();
+    let query_tag = dollar_quote_tag(&query, false, "pgt");
+
+    let mut ddl = format!("DO {drop_tag}{drop_body}{drop_tag};\n");
 
     ddl.push_str(&format!(
-        "SELECT pgtrickle.create_stream_table(\n  '{}'::text,\n  $pgt${}$pgt$::text",
-        qualified.replace('\'', "''"),
-        st.defining_query,
+        "SELECT pgtrickle.create_stream_table(\n  '{}'::text,\n  {query_tag}{}{query_tag}::text",
+        escaped_qualified, query,
     ));
 
     // Optional parameters
@@ -4017,6 +4150,10 @@ pub(super) fn export_definition(st_name: &str) -> Result<String, PgTrickleError>
     ddl.push_str(&format!(
         ",\n  refresh_mode => '{}'",
         st.refresh_mode.as_str()
+    ));
+    ddl.push_str(&format!(
+        ",\n  orchestration_mode => '{}'",
+        st.orchestration_mode.replace('\'', "''")
     ));
 
     if let Some(ref cdc) = st.requested_cdc_mode {
@@ -4080,12 +4217,24 @@ pub(super) fn export_definition(st_name: &str) -> Result<String, PgTrickleError>
     if !alters.is_empty() {
         ddl.push_str(&format!(
             "\nSELECT pgtrickle.alter_stream_table('{}', {});\n",
-            qualified.replace('\'', "''"),
+            escaped_qualified,
             alters.join(", "),
         ));
     }
 
-    Ok(ddl)
+    ddl
+}
+
+/// G15-EX: Export a stream table's configuration as reproducible DDL.
+///
+/// Returns an executable PostgreSQL SQL script that drops the stream table if
+/// it exists, recreates it via `pgtrickle.create_stream_table(...)`, and
+/// applies any post-creation `pgtrickle.alter_stream_table(...)` settings.
+#[pg_extern(schema = "pgtrickle", name = "export_definition")]
+pub(super) fn export_definition(st_name: &str) -> Result<String, PgTrickleError> {
+    let (schema, table) = parse_qualified_name(st_name)?;
+    let st = StreamTableMeta::get_by_name(&schema, &table)?;
+    Ok(format_export_definition(&st))
 }
 
 /// Quote an identifier for safe use in SQL.
@@ -4467,5 +4616,144 @@ mod tests {
     #[test]
     fn test_validate_cron_invalid_expression() {
         assert!(validate_cron("not-a-cron").is_err());
+    }
+
+    // ── format_export_definition ────────────────────────────────────────
+
+    fn sample_export_meta() -> StreamTableMeta {
+        use crate::dag::{DiamondConsistency, DiamondSchedulePolicy, RefreshMode, StStatus};
+
+        StreamTableMeta {
+            pgt_id: 1,
+            pgt_relid: pg_sys::Oid::from(42u32),
+            pgt_name: "audit_top".to_string(),
+            pgt_schema: "public".to_string(),
+            defining_query: "SELECT id FROM public.audit_src".to_string(),
+            original_query: Some("SELECT id FROM public.audit_src ORDER BY id LIMIT 1".to_string()),
+            schedule: Some("1h".to_string()),
+            refresh_mode: RefreshMode::Full,
+            status: StStatus::Active,
+            is_populated: true,
+            data_timestamp: None,
+            consecutive_errors: 0,
+            needs_reinit: false,
+            auto_threshold: None,
+            last_full_ms: None,
+            functions_used: None,
+            frontier: None,
+            topk_limit: Some(1),
+            topk_order_by: Some("id".to_string()),
+            topk_offset: None,
+            diamond_consistency: DiamondConsistency::None,
+            diamond_schedule_policy: DiamondSchedulePolicy::Fastest,
+            has_keyless_source: false,
+            function_hashes: None,
+            requested_cdc_mode: None,
+            is_append_only: false,
+            scc_id: None,
+            last_fixpoint_iterations: None,
+            pooler_compatibility_mode: false,
+            refresh_tier: "hot".to_string(),
+            fuse_mode: "off".to_string(),
+            fuse_state: "armed".to_string(),
+            fuse_ceiling: None,
+            fuse_sensitivity: None,
+            blown_at: None,
+            blow_reason: None,
+            st_partition_key: None,
+            max_differential_joins: None,
+            max_delta_fraction: None,
+            last_error_message: None,
+            last_error_at: None,
+            downstream_publication_name: None,
+            freshness_deadline_ms: None,
+            st_placement: "local".to_string(),
+            temporal_mode: false,
+            storage_backend: "heap".to_string(),
+            post_refresh_action: "none".to_string(),
+            reindex_drift_threshold: None,
+            rows_changed_since_last_reindex: 0,
+            last_reindex_at: None,
+            defining_query_hash: 0,
+            storage_fillfactor: None,
+            query_complexity_class: None,
+            row_identity_version: Some(crate::hash::CURRENT_ROW_IDENTITY_VERSION),
+            row_probe_version: Some(crate::dvm::row_id_v2::PROBE_VERSION_V1 as i16),
+            self_heal_work_mem_percent: 100,
+            self_heal_lock_backoff_exponent: 0,
+            self_heal_success_streak: 0,
+            last_error_code: None,
+            last_error_retryable: None,
+            defining_search_path: "public".to_string(),
+            window_strategy: None,
+            orchestration_mode: "MANAGED".to_string(),
+            contract_generation: 1,
+        }
+    }
+
+    #[test]
+    fn test_format_export_definition_topk_and_valid_drop() {
+        let meta = sample_export_meta();
+        let ddl = format_export_definition(&meta);
+
+        assert!(!ddl.contains("DROP STREAM TABLE"));
+        assert!(ddl.starts_with(
+            "DO $$ BEGIN PERFORM pgtrickle.drop_stream_table('public.audit_top'); EXCEPTION WHEN undefined_table THEN NULL; END $$;\n"
+        ));
+        assert!(
+            ddl.contains("$pgt$SELECT id FROM public.audit_src ORDER BY id LIMIT 1$pgt$::text")
+        );
+
+        let parts: Vec<&str> = ddl.split(";\n").collect();
+        assert_eq!(parts.len(), 3);
+        assert!(parts[1].starts_with("SELECT pgtrickle.create_stream_table("));
+    }
+
+    #[test]
+    fn test_format_export_definition_reconstructs_topk_without_original_query() {
+        let mut meta = sample_export_meta();
+        meta.original_query = None;
+        meta.topk_limit = Some(2);
+        meta.topk_order_by = Some("score DESC".to_string());
+        meta.topk_offset = Some(1);
+
+        let ddl = format_export_definition(&meta);
+        assert!(ddl.contains(
+            "$pgt$SELECT id FROM public.audit_src ORDER BY score DESC LIMIT 2 OFFSET 1$pgt$::text"
+        ));
+    }
+
+    #[test]
+    fn test_format_export_definition_avoids_dollar_quote_collisions() {
+        let mut meta = sample_export_meta();
+        meta.pgt_schema = "MySchema".to_string();
+        meta.pgt_name = "a'b$$c".to_string();
+        meta.original_query = Some("SELECT $pgt$hi$pgt$ AS label FROM src".to_string());
+        meta.topk_limit = None;
+        meta.topk_order_by = None;
+
+        let ddl = format_export_definition(&meta);
+        assert!(ddl.starts_with(
+            "DO $pgt_drop$ BEGIN PERFORM pgtrickle.drop_stream_table('\"MySchema\".\"a''b$$c\"'); EXCEPTION WHEN undefined_table THEN NULL; END $pgt_drop$;\n"
+        ));
+        assert!(ddl.contains("$pgt_1$SELECT $pgt$hi$pgt$ AS label FROM src$pgt_1$::text"));
+    }
+
+    #[test]
+    fn test_format_export_definition_includes_alters() {
+        use crate::dag::DiamondConsistency;
+
+        let mut meta = sample_export_meta();
+        meta.diamond_consistency = DiamondConsistency::Atomic;
+        meta.refresh_tier = "warm".to_string();
+        meta.fuse_mode = "on".to_string();
+        meta.fuse_ceiling = Some(1000);
+        meta.fuse_sensitivity = Some(3);
+
+        let ddl = format_export_definition(&meta);
+        assert!(ddl.contains("diamond_consistency => 'atomic'"));
+        assert!(ddl.contains(
+            "SELECT pgtrickle.alter_stream_table('public.audit_top', tier => 'warm', fuse => 'on', fuse_ceiling => 1000, fuse_sensitivity => 3);"
+        ));
     }
 }

@@ -111,11 +111,10 @@ async fn test_prop_cross_source_skewed_churn_no_drift() {
 // ══════════════════════════════════════════════════════════════════════
 
 async fn run_two_source_trace(seed: u64, config: TraceConfig) {
-    let db = E2eDb::new().await.with_extension().await;
+    let mut db = E2eDb::new().await.with_extension().await;
     // Disable background scheduler to prevent races with manual refreshes.
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    e2e::disable_scheduler(&db).await;
+    db.alter_db_set_and_reconnect("jit", "off").await;
     let mut rng = SeededRng::new(seed);
     let mut ids_alpha = TrackedIds::new();
     let mut ids_beta = TrackedIds::new();
@@ -153,11 +152,10 @@ async fn run_two_source_trace(seed: u64, config: TraceConfig) {
 }
 
 async fn run_diamond_simultaneous_trace(seed: u64, config: TraceConfig) {
-    let db = E2eDb::new().await.with_extension().await;
+    let mut db = E2eDb::new().await.with_extension().await;
     // Disable background scheduler to prevent races with manual refreshes.
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    e2e::disable_scheduler(&db).await;
+    db.alter_db_set_and_reconnect("jit", "off").await;
     let mut rng = SeededRng::new(seed);
     let mut ids_alpha = TrackedIds::new();
     let mut ids_beta = TrackedIds::new();
@@ -187,11 +185,10 @@ async fn run_diamond_simultaneous_trace(seed: u64, config: TraceConfig) {
 }
 
 async fn run_skewed_churn_trace(seed: u64, config: TraceConfig) {
-    let db = E2eDb::new().await.with_extension().await;
+    let mut db = E2eDb::new().await.with_extension().await;
     // Disable background scheduler to prevent races with manual refreshes.
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    e2e::disable_scheduler(&db).await;
+    db.alter_db_set_and_reconnect("jit", "off").await;
     let mut rng = SeededRng::new(seed);
     let mut ids_alpha = TrackedIds::new();
     let mut ids_beta = TrackedIds::new();
@@ -252,21 +249,31 @@ async fn setup_two_source_pipeline(
     )
     .await;
 
+    let mut alpha_values = Vec::with_capacity(initial_rows);
     for _ in 0..initial_rows {
         let id = ids_alpha.alloc();
         let grp = *rng.choose(&SNAP_GROUPS);
         let val = rng.i32_range(1, 50);
+        alpha_values.push(format!("({id}, '{grp}', {val})"));
+    }
+    if !alpha_values.is_empty() {
         db.execute(&format!(
-            "INSERT INTO snap_alpha (id, grp, val) VALUES ({id}, '{grp}', {val})"
+            "INSERT INTO snap_alpha (id, grp, val) VALUES {}",
+            alpha_values.join(", ")
         ))
         .await;
     }
+    let mut beta_values = Vec::with_capacity(initial_rows);
     for _ in 0..initial_rows {
         let id = ids_beta.alloc();
         let grp = *rng.choose(&SNAP_GROUPS);
         let score = rng.i32_range(1, 100);
+        beta_values.push(format!("({id}, '{grp}', {score})"));
+    }
+    if !beta_values.is_empty() {
         db.execute(&format!(
-            "INSERT INTO snap_beta (id, grp, score) VALUES ({id}, '{grp}', {score})"
+            "INSERT INTO snap_beta (id, grp, score) VALUES {}",
+            beta_values.join(", ")
         ))
         .await;
     }

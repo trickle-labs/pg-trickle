@@ -28,6 +28,10 @@ Complete reference for all SQL functions, views, and catalog tables provided by 
     - [pgtrickle.refresh\_stream\_table](#pgtricklerefresh_stream_table)
     - [pgtrickle.repair\_stream\_table](#pgtricklerepair_stream_table)
     - [pgtrickle.reinitialize\_stream\_table](#pgtricklereinitialize_stream_table)
+    - [pgtrickle.cancel\_shadow\_refresh](#pgtricklecancel_shadow_refresh)
+    - [pgtrickle.start\_shadow\_full\_refresh](#pgtricklestart_shadow_full_refresh)
+    - [pgtrickle.refresh\_stream\_table\_concurrent](#pgtricklerefresh_stream_table_concurrent)
+    - [pgtrickle.shadow\_build\_status](#pgtrickleshadow_build_status)
   - [Integration Contracts](#integration-contracts)
     - [pgtrickle.integration\_capabilities](#pgtrickleintegration_capabilities)
     - [pgtrickle.stream\_table\_contract](#pgtricklestream_table_contract)
@@ -306,7 +310,7 @@ pgtrickle.create_stream_table(
 | `pooler_compatibility_mode` | `bool` | `false` | When `true`, the refresh engine uses inline SQL instead of `PREPARE`/`EXECUTE` and suppresses all `NOTIFY` emissions for this stream table. Enable this when the stream table is accessed through a transaction-mode connection pooler (e.g. PgBouncer). |
 | `partition_by` | `text` | `NULL` | Partition key column. When set, the storage table is created with `PARTITION BY RANGE (column)`. Only effective at creation time. |
 | `max_differential_joins` | `integer` | `NULL` (use global default) | Per-stream-table cap on the number of join combinations examined during differential refresh. Overrides `pg_trickle.max_differential_joins`. |
-| `max_delta_fraction` | `float8` | `NULL` (use global default) | Per-stream-table threshold (0.0–1.0) for the AUTO cost model. If the estimated delta-to-table-size ratio exceeds this fraction, AUTO falls back to FULL. Overrides `pg_trickle.differential_max_change_ratio`. |
+| `max_delta_fraction` | `float8` | `NULL` (use global default) | Per-stream-table override (0.0–1.0) of the elective change-ratio guard. Uses this consumer's bounded CDC window and source cardinality, not the physical shared buffer or target size. Zero disables the ratio guard. Does not independently select a per-leaf snapshot algorithm. |
 | `output_distribution_column` | `text` | `NULL` | Citus only: distribution column for the stream table storage table. Must be a column present in the query output. |
 | `temporal` | `bool` | `false` | When `true`, enables temporal IVM mode — the stream table tracks effective-time ranges and can answer as-of queries. |
 | `storage_backend` | `text` | `NULL` | Columnar storage backend to use for the stream table storage table (e.g. `'hydra'`, `'citus_columnar'`). When set, differential refreshes use the `delete_insert` strategy (columnar backends are append-only). |
@@ -1116,7 +1120,7 @@ pgtrickle.create_or_replace_stream_table(
 
 The `initialize` parameter is honoured on **create** only. On replace, the stream table is always repopulated via a full refresh.
 
-Query comparison uses the post-rewrite (normalized) form of the SQL. Cosmetic differences such as whitespace, casing, and extra parentheses are ignored.
+Query comparison uses PostgreSQL parse trees after rewriting. The comparison ignores cosmetic formatting and preserves literal values and quoted identifiers. For TopK, it also compares the full submitted query, including the ranking clauses.
 
 **Example:**
 
@@ -1136,6 +1140,7 @@ SELECT pgtrickle.create_or_replace_stream_table(
 **Notes:**
 - Mirrors PostgreSQL's `CREATE OR REPLACE` convention (`CREATE OR REPLACE VIEW`, `CREATE OR REPLACE FUNCTION`).
 - Never drops the stream table — even for incompatible schema changes, the ALTER QUERY path rebuilds storage in place while preserving the catalog entry (`pgt_id`).
+- Carries table grants and grants on columns that remain in the output to the replacement storage. Row-level security settings and policies still block replacement because they are not copied.
 - For migration scripts that should **not** modify an existing definition, use [`create_stream_table_if_not_exists`](#pgtricklecreate_stream_table_if_not_exists) instead.
 
 ---
@@ -1169,6 +1174,7 @@ Each element in the `definitions` array must be a JSON object with at least `nam
 | `partition_by` | `string` | `NULL` | Partition key. |
 | `max_differential_joins` | `integer` | `NULL` | Max join scan limit. |
 | `max_delta_fraction` | `number` | `NULL` | Max delta fraction (0.0–1.0). |
+| `target_freshness` | `string` | `NULL` | Freshness target: a positive interval, `on_commit`, or `manual`. Uses the same validation as `create_stream_table`. |
 
 **Returns** a JSONB array of result objects:
 
@@ -1559,7 +1565,12 @@ SELECT pgtrickle.resume_stream_table('order_totals');
 **Notes:**
 - Only active (`ACTIVE`) stream tables can be paused; errors if the ST is already
   `SUSPENDED` or in `ERROR` state.
-- When CDC continuity is provable, pausing leaves capture active and the saved frontier intact so resume can replay accumulated changes. Change buffers can grow while the stream is paused.
+- Base-table CDC capture remains active when continuity is provable, so those
+  source buffers can grow and resume can replay their changes. An upstream
+  stream-table buffer is retained while any active sibling consumer or
+  output-delta consumer needs it. When all downstream stream tables are
+  suspended or errored, pg_trickle clears that buffer and marks them for
+  reinitialization; resume then rebuilds them from current source data.
 - Use `pgtrickle.resume_stream_table(name)` to re-enable automated refreshes.
 - Emits a `paused` event on the `pg_trickle_alert` NOTIFY channel.
 
@@ -1592,6 +1603,7 @@ SELECT pgtrickle.set_stream_table_refresh_policy('order_totals', 'DIFFERENTIAL')
 
 **Notes:**
 - Valid values are `'DIFFERENTIAL'`, `'FULL'`, and `'AUTO'`.
+- Explicit `'DIFFERENTIAL'` avoids elective cost, change-ratio, aggregate-saturation and planner-hint FULL fallbacks. `'AUTO'` permits those optimizations. Initialization, correctness recovery, hard resource limits and explicit administrative FULL overrides may still require FULL. Strict graph refreshes with FULL forbidden continue to enforce that policy.
 - The change takes effect on the next scheduled or manual refresh.
 - Equivalent to `pgtrickle.alter_stream_table(name, refresh_mode => '...')` but
   with a cleaner, intent-revealing name.
@@ -1602,13 +1614,14 @@ SELECT pgtrickle.set_stream_table_refresh_policy('order_totals', 'DIFFERENTIAL')
 
 ```sql
 pgtrickle.create_stream_table_with_retention(
-    name TEXT, query TEXT, policy TEXT, source_column TEXT, cutoff TEXT,
+    name TEXT, query TEXT, policy TEXT, source_column TEXT, cutoff TEXT DEFAULT NULL,
     schedule TEXT DEFAULT 'calculated'
 ) RETURNS void
 ```
 
 Create an initialized, managed differential stream and configure its retention
-policy atomically. If policy validation fails, the creation rolls back. For
+policy atomically. Omit the cutoff (or pass NULL) for source-driven removal.
+If policy validation fails, the creation rolls back. For
 additional creation options, call `create_stream_table` and then configure
 retention in the same transaction.
 
@@ -1848,6 +1861,76 @@ other accepted changes use an atomic shadow rebuild.
 
 Explicitly repair and reinitialize a stream table after a destructive or
 ambiguous source-schema change.
+
+---
+
+### pgtrickle.cancel_shadow_refresh
+
+Cancel an active pre-cutover shadow FULL build for a stream table.
+
+```sql
+SELECT pgtrickle.cancel_shadow_refresh(name => 'my_st');
+```
+
+| Parameter | Type | Description |
+|---|---|---|
+| `name` | `text` | Stream table name (schema-qualified or on `search_path`). |
+
+Returns `true` if an active pre-cutover shadow build was marked `ABORTING` (and
+cleaned up immediately if idle), or `false` if no pre-cutover shadow build is
+active or cutover has already committed (`RETIRED_PENDING_DROP`).
+
+---
+
+### pgtrickle.start_shadow_full_refresh
+
+Start an operator-requested shadow FULL refresh in a background worker and
+return its `build_id`.
+
+```sql
+pgtrickle.start_shadow_full_refresh(name text) → bigint
+```
+
+The stream table must pass the shadow FULL eligibility checks. This call must
+run outside an explicit transaction block. Use the build ID with
+`pgtrickle.shadow_build_status()` to inspect progress; use
+`pgtrickle.cancel_shadow_refresh(name)` to cancel before cutover.
+
+---
+
+### pgtrickle.refresh_stream_table_concurrent
+
+Start a shadow FULL refresh and wait for its terminal result.
+
+```sql
+CALL pgtrickle.refresh_stream_table_concurrent('my_st');
+```
+
+This procedure requires `READ COMMITTED` isolation and must run as a top-level
+`CALL`, outside an explicit transaction block. It raises an error if the build
+is aborted or fails. The existing `pgtrickle.refresh_stream_table(name)` stays
+synchronous and remains usable inside an explicit transaction.
+
+PostgreSQL 18.7 replans generic and custom SQL `PREPARE` statements and
+PL/pgSQL cached plans after cutover renames the relation and again after the
+retired relation is dropped. Applications do not need to `DEALLOCATE` these
+plans. Open cursors can hold relation locks long enough to hit the bounded
+cutover timeout. Use a fresh statement snapshot when reading after cutover:
+an older `REPEATABLE READ` or `SERIALIZABLE` snapshot that first resolves the
+stream-table name after cutover can see zero rows in the new heap.
+
+---
+
+### pgtrickle.shadow_build_status
+
+Return progress and outcome metadata for the 100 most recent shadow FULL
+builds, including build ID, stream-table name, lifecycle state, trigger kind,
+phase timings, and error details.
+
+```sql
+SELECT build_id, pgt_name, state, error_code, error_detail
+FROM pgtrickle.shadow_build_status();
+```
 
 ```sql
 pgtrickle.reinitialize_stream_table(name text) → text
@@ -6040,11 +6123,13 @@ ORDER BY total_refreshes DESC;
 
 ### `pgtrickle.export_definition(st_name TEXT)`
 
-Export a stream table's configuration as reproducible DDL. Returns a SQL
-script containing `DROP STREAM TABLE IF EXISTS` followed by
-`SELECT pgtrickle.create_stream_table(...)` with all configured options,
-plus any `ALTER STREAM TABLE` calls for post-creation settings (tier,
-fuse mode, etc.).
+Export a stream table's configuration as reproducible PostgreSQL SQL. Returns
+an executable SQL script containing an idempotent `DO` block that calls
+`pgtrickle.drop_stream_table(...)` if the stream table exists, followed by
+`SELECT pgtrickle.create_stream_table(...)` with the full defining query
+(including TopK `ORDER BY … LIMIT …` clauses) and all configured options, plus
+any `SELECT pgtrickle.alter_stream_table(...)` calls for post-creation
+settings (tier, fuse mode, etc.).
 
 **Parameters:**
 

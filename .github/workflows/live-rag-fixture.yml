@@ -2,6 +2,7 @@ name: Live RAG fixture
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
     paths:
       - 'benchmarks/pgvector/**'
       - 'tests/e2e_pgvector_revision_tests.rs'
@@ -9,11 +10,16 @@ on:
       - '.github/workflows/live-rag-fixture.yml'
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
 jobs:
   fixture:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: Live RAG fixture (${{ matrix.dimension }} dimensions)
     runs-on: ubuntu-latest
     timeout-minutes: 60

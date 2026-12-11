@@ -16,6 +16,7 @@ use crate::dvm::snapshot::{SnapshotPlan, operator_name};
 use crate::dvm_trace::{DecisionTrace, trace_schema};
 use crate::error::PgTrickleError;
 use crate::version::Frontier;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 /// Source of delta data for scan operators.
@@ -96,11 +97,13 @@ pub struct CacheContext {
     cte_registry: CteRegistry,
     cte_delta_cache: HashMap<usize, DiffResult>,
     scan_pushed_predicate: Option<Expr>,
-    st_bypass_tables: HashMap<i64, String>,
     scan_delta_ctes: HashMap<(u32, String), String>,
     scan_delta_ctes_by_oid: HashMap<u32, String>,
     /// Qualified base relations used by Scan nodes in generated live reads.
     source_scan_relations: HashMap<u32, String>,
+    /// Source OIDs whose bounded historical relation was actually referenced
+    /// directly (e.g. aggregate rescans) or via FROM/JOIN rewriting.
+    used_bounded_sources: RefCell<HashSet<u32>>,
     snapshot_cte_cache: HashMap<String, (String, String)>,
     snapshot_fingerprint_cache: HashMap<usize, (String, String)>,
     fallback_leaf_oids: HashSet<u32>,
@@ -111,6 +114,7 @@ pub struct OptimizationContext {
     cte_counter: usize,
     ctes: Vec<(String, String, bool, bool)>,
     not_materialized_ctes: HashSet<String>,
+    key_changed_before_columns: HashSet<String>,
     diff_depth: usize,
     max_diff_depth: usize,
     max_diff_ctes: usize,
@@ -507,21 +511,15 @@ fn snapshot_cache_key(op: &crate::dvm::parser::OpTree) -> (String, String) {
 }
 
 impl CdcContext {
-    fn change_table_for_source(
-        &self,
-        source_oid: u32,
-        st_bypass_tables: &HashMap<i64, String>,
-    ) -> String {
+    fn change_table_for_source(&self, source_oid: u32) -> String {
         if let Some(stage) = self.source_stage_tables.get(&source_oid) {
             return stage.clone();
         }
         if let Some(pgt_id) = self.st_source_pgt_ids.get(&source_oid) {
-            return st_bypass_tables.get(pgt_id).cloned().unwrap_or_else(|| {
-                format!(
-                    "{}.changes_pgt_{pgt_id}",
-                    quote_ident(&self.change_buffer_schema)
-                )
-            });
+            return format!(
+                "{}.changes_pgt_{pgt_id}",
+                quote_ident(&self.change_buffer_schema)
+            );
         }
         let buffer = self
             .source_buffer_names
@@ -635,29 +633,42 @@ impl OptimizationContext {
             return format!("SELECT * FROM {final_cte}");
         }
 
-        let with_keyword = if self.ctes.iter().any(|(_, _, is_rec, _)| *is_rec) {
-            "WITH RECURSIVE"
+        let is_recursive = self.ctes.iter().any(|(_, _, is_rec, _)| *is_rec);
+        let with_keyword = if is_recursive {
+            "WITH RECURSIVE "
         } else {
-            "WITH"
+            "WITH "
         };
-        let cte_defs = self
-            .ctes
-            .iter()
-            .map(|(name, sql, _, is_mat)| {
-                if *is_mat {
-                    format!("{name} AS MATERIALIZED (\n{sql}\n)")
-                } else if self.not_materialized_ctes.contains(name.as_str()) {
-                    format!("{name} AS NOT MATERIALIZED (\n{sql}\n)")
-                } else {
-                    format!("{name} AS (\n{sql}\n)")
-                }
-            })
-            .collect::<Vec<_>>();
-
-        format!(
-            "{with_keyword} {}\nSELECT * FROM {final_cte}",
-            cte_defs.join(",\n"),
-        )
+        let capacity = with_keyword.len()
+            + self
+                .ctes
+                .iter()
+                .map(|(name, sql, _, _)| name.len() + sql.len() + 28)
+                .sum::<usize>()
+            + "\nSELECT * FROM ".len()
+            + final_cte.len();
+        let mut out = String::with_capacity(capacity);
+        out.push_str(with_keyword);
+        for (i, (name, sql, _, is_mat)) in self.ctes.iter().enumerate() {
+            if i > 0 {
+                out.push_str(",\n");
+            }
+            out.push_str(name);
+            if *is_mat {
+                out.push_str(" AS MATERIALIZED (\n");
+            } else if !self.not_materialized_ctes.is_empty()
+                && self.not_materialized_ctes.contains(name.as_str())
+            {
+                out.push_str(" AS NOT MATERIALIZED (\n");
+            } else {
+                out.push_str(" AS (\n");
+            }
+            out.push_str(sql);
+            out.push_str("\n)");
+        }
+        out.push_str("\nSELECT * FROM ");
+        out.push_str(final_cte);
+        out
     }
 }
 
@@ -690,10 +701,10 @@ impl DiffContext {
                 cte_registry: CteRegistry::default(),
                 cte_delta_cache: HashMap::new(),
                 scan_pushed_predicate: None,
-                st_bypass_tables: HashMap::new(),
                 scan_delta_ctes: HashMap::new(),
                 scan_delta_ctes_by_oid: HashMap::new(),
                 source_scan_relations: HashMap::new(),
+                used_bounded_sources: RefCell::new(HashSet::new()),
                 snapshot_cte_cache: HashMap::new(),
                 snapshot_fingerprint_cache: HashMap::new(),
                 fallback_leaf_oids: HashSet::new(),
@@ -702,6 +713,7 @@ impl DiffContext {
                 cte_counter: 0,
                 ctes: Vec::new(),
                 not_materialized_ctes: HashSet::new(),
+                key_changed_before_columns: HashSet::new(),
                 diff_depth: 0,
                 max_diff_depth,
                 max_diff_ctes,
@@ -890,7 +902,24 @@ impl DiffContext {
     /// against its NEW frontier, not replaced after SQL generation. Direct
     /// construction also covers cases where the scanner is bypassed.
     pub(crate) fn bounded_source_table(&self, oid: u32) -> Option<&str> {
-        self.cdc.source_bound_tables.get(&oid).map(String::as_str)
+        let bound = self.cdc.source_bound_tables.get(&oid).map(String::as_str);
+        if bound.is_some() {
+            self.cache.used_bounded_sources.borrow_mut().insert(oid);
+        }
+        bound
+    }
+
+    /// Return every source OID whose bounded historical relation is required
+    /// to execute `sql`. Combines explicit code-generation tracking with a
+    /// conservative scan of `sql` against registered bounded relation names.
+    pub(crate) fn required_bounded_sources(&self, sql: &str) -> HashSet<u32> {
+        let mut required = self.cache.used_bounded_sources.borrow().clone();
+        for (&oid, bound) in &self.cdc.source_bound_tables {
+            if contains_bounded_source_ref(sql, bound) {
+                required.insert(oid);
+            }
+        }
+        required
     }
 
     pub(crate) fn cte_registry(&self) -> &CteRegistry {
@@ -906,14 +935,6 @@ impl DiffContext {
         predicate: Option<Expr>,
     ) -> Option<Expr> {
         std::mem::replace(&mut self.cache.scan_pushed_predicate, predicate)
-    }
-
-    pub(crate) fn set_st_bypass_tables(&mut self, tables: HashMap<i64, String>) {
-        self.cache.st_bypass_tables = tables;
-    }
-
-    pub(crate) fn st_bypass_tables(&self) -> &HashMap<i64, String> {
-        &self.cache.st_bypass_tables
     }
 
     pub(crate) fn scan_delta_ctes(&self) -> &HashMap<(u32, String), String> {
@@ -1004,8 +1025,7 @@ impl DiffContext {
 
     /// Resolve the relation a delta scan may read for one source.
     pub fn change_table_for_source(&self, source_oid: u32) -> String {
-        self.cdc
-            .change_table_for_source(source_oid, &self.cache.st_bypass_tables)
+        self.cdc.change_table_for_source(source_oid)
     }
 
     /// Get the previous LSN for a source table. In placeholder mode,
@@ -1250,6 +1270,67 @@ impl DiffContext {
         self.optimization.mark_cte_not_materialized(name);
     }
 
+    /// Record that `name` places `__pgt_key_changed` directly after
+    /// `__pgt_action` (before user columns), as `diff_subquery` and
+    /// `diff_cte_scan` do.
+    pub(crate) fn mark_cte_key_changed_before_columns(&mut self, name: &str) {
+        self.optimization
+            .key_changed_before_columns
+            .insert(name.to_string());
+    }
+
+    /// Returns true if `name` places `__pgt_key_changed` before user columns.
+    pub(crate) fn cte_has_key_changed_before_columns(&self, name: &str) -> bool {
+        self.optimization.key_changed_before_columns.contains(name)
+    }
+
+    /// Build a `FROM` source and unambiguous column names for reading a child
+    /// CTE when `columns` may contain repeated column names.
+    pub(crate) fn positional_cte_input(
+        &self,
+        cte_name: &str,
+        columns: &[String],
+        alias: &str,
+    ) -> PositionalCteInput {
+        if !has_duplicate_column_names(columns) {
+            return PositionalCteInput {
+                from_sql: cte_name.to_string(),
+                from_aliased_sql: format!("{cte_name} {alias}"),
+                qualifier: cte_name.to_string(),
+                column_names: columns.to_vec(),
+                col_refs: columns.iter().map(|c| quote_ident(c)).collect(),
+                has_duplicates: false,
+            };
+        }
+
+        let unique_names = unique_positional_column_names(columns);
+
+        let mut cte_aliases = Vec::with_capacity(unique_names.len() + 3);
+        cte_aliases.push("__pgt_row_id".to_string());
+        cte_aliases.push("__pgt_action".to_string());
+        if self.cte_has_key_changed_before_columns(cte_name) {
+            cte_aliases.push("__pgt_key_changed".to_string());
+        }
+        cte_aliases.extend(unique_names.iter().cloned());
+
+        let alias_list = cte_aliases
+            .iter()
+            .map(|c| quote_ident(c))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let from_sql = format!("{cte_name} AS {alias}({alias_list})");
+        let col_refs = unique_names.iter().map(|c| quote_ident(c)).collect();
+
+        PositionalCteInput {
+            from_aliased_sql: from_sql.clone(),
+            from_sql,
+            qualifier: alias.to_string(),
+            column_names: unique_names,
+            col_refs,
+            has_duplicates: true,
+        }
+    }
+
     /// DI-1: Get or register a named CTE for a pre-change snapshot.
     ///
     /// On first call for a given subtree (identified by `op.alias()`),
@@ -1343,20 +1424,56 @@ impl DiffContext {
         // see the logically bounded state staged before the MERGE.
         for (oid, source) in &self.cache.source_scan_relations {
             if let Some(bound) = self.cdc.source_bound_tables.get(oid) {
-                sql = rewrite_bounded_source_reads(&sql, source, bound);
+                let (rewritten, replaced) = rewrite_bounded_source_reads(&sql, source, bound);
+                if replaced {
+                    self.cache.used_bounded_sources.borrow_mut().insert(*oid);
+                }
+                sql = rewritten;
             }
         }
         sql
     }
 }
 
+/// Check whether `sql` contains an identifier-bounded reference to `needle`
+/// (such as `__pgt_bound_4_7` or `pg_temp."__pgt_bound_4_7"`), preventing
+/// prefix collisions like OID `7` matching OID `70`.
+pub(crate) fn contains_bounded_source_ref(sql: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let bytes = sql.as_bytes();
+    let needle_bytes = needle.as_bytes();
+    let starts_ident = needle_bytes[0].is_ascii_alphanumeric() || needle_bytes[0] == b'_';
+    let ends_ident = needle_bytes[needle_bytes.len() - 1].is_ascii_alphanumeric()
+        || needle_bytes[needle_bytes.len() - 1] == b'_';
+    let mut search_from = 0;
+    while let Some(offset) = sql[search_from..].find(needle) {
+        let start = search_from + offset;
+        let end = start + needle.len();
+        let before_ok = !starts_ident
+            || start == 0
+            || !(bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_');
+        let after_ok = !ends_ident
+            || end == bytes.len()
+            || !(bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_');
+        if before_ok && after_ok {
+            return true;
+        }
+        search_from = start + 1;
+    }
+    false
+}
+
 /// Substitute generated FROM / JOIN leaf references with their bounded
 /// source stages, while preserving SQL quoted strings, identifier interiors,
 /// comments, and dollar-quoted expressions. We intentionally avoid a global
 /// .replace() because a user expression may contain source SQL as text.
-fn rewrite_bounded_source_reads(sql: &str, source: &str, bounded: &str) -> String {
+/// Returns `(rewritten_sql, did_replace)`.
+fn rewrite_bounded_source_reads(sql: &str, source: &str, bounded: &str) -> (String, bool) {
     let bytes = sql.as_bytes();
     let mut result = String::with_capacity(sql.len());
+    let mut replaced = false;
     let mut i = 0;
     let mut previous = 0;
     while i < bytes.len() {
@@ -1456,6 +1573,7 @@ fn rewrite_bounded_source_reads(sql: &str, source: &str, bounded: &str) -> Strin
                 {
                     result.push_str(&sql[previous..at]);
                     result.push_str(bounded);
+                    replaced = true;
                     previous = end;
                     i = end;
                     continue;
@@ -1465,7 +1583,95 @@ fn rewrite_bounded_source_reads(sql: &str, source: &str, bounded: &str) -> Strin
         i += 1;
     }
     result.push_str(&sql[previous..]);
-    result
+    (result, replaced)
+}
+
+/// Positional source metadata for reading a child CTE that may expose
+/// repeated column names (e.g., `SELECT a, b, b FROM t`).
+pub(crate) struct PositionalCteInput {
+    /// Unaliased when column names are unique, or `{cte} AS {alias}(...)`
+    /// when column names repeat.
+    pub from_sql: String,
+    /// Always aliased as `{cte} {alias}` or `{cte} AS {alias}(...)`.
+    pub from_aliased_sql: String,
+    /// Qualifier for referencing `__pgt_row_id` or columns unambiguously.
+    pub qualifier: String,
+    /// Unambiguous positional column names in output order.
+    pub column_names: Vec<String>,
+    /// Quoted positional column references matching `column_names`.
+    pub col_refs: Vec<String>,
+    /// True when the child CTE had duplicate column names.
+    pub has_duplicates: bool,
+}
+
+/// Returns true when `columns` contains any repeated column name.
+pub(crate) fn has_duplicate_column_names(columns: &[String]) -> bool {
+    columns
+        .iter()
+        .enumerate()
+        .any(|(index, col)| columns[..index].contains(col))
+}
+
+/// Disambiguate repeated column names in `columns` while preserving unique
+/// user column names at their original positions.
+pub(crate) fn unique_positional_column_names(columns: &[String]) -> Vec<String> {
+    if !has_duplicate_column_names(columns) {
+        return columns.to_vec();
+    }
+
+    let mut counts: HashMap<&str, usize> = HashMap::with_capacity(columns.len());
+    let mut used: HashSet<String> = HashSet::with_capacity(columns.len() + 3);
+    used.insert("__pgt_row_id".to_string());
+    used.insert("__pgt_action".to_string());
+    used.insert("__pgt_key_changed".to_string());
+    for col in columns {
+        *counts.entry(col.as_str()).or_insert(0) += 1;
+        used.insert(col.clone());
+    }
+
+    let mut unique_names = Vec::with_capacity(columns.len());
+    for (index, col) in columns.iter().enumerate() {
+        let is_unique_user_col = counts.get(col.as_str()).copied().unwrap_or(0) == 1
+            && !matches!(
+                col.as_str(),
+                "__pgt_row_id" | "__pgt_action" | "__pgt_key_changed"
+            );
+        if is_unique_user_col {
+            unique_names.push(col.clone());
+        } else {
+            let mut candidate = format!("__pgt_pos_{index}");
+            let mut suffix = 0usize;
+            while used.contains(&candidate) {
+                suffix += 1;
+                candidate = format!("__pgt_pos_{index}_{suffix}");
+            }
+            used.insert(candidate.clone());
+            unique_names.push(candidate);
+        }
+    }
+    unique_names
+}
+
+/// Build a comma-separated projection list mapping positional input columns
+/// (`input_names`, `input_refs`) to `target_columns`.
+pub(crate) fn positional_projection_list(
+    input_names: &[String],
+    input_refs: &[String],
+    target_columns: &[String],
+) -> String {
+    input_names
+        .iter()
+        .zip(input_refs)
+        .zip(target_columns)
+        .map(|((src_name, src_ref), dst_name)| {
+            if src_name == dst_name {
+                src_ref.clone()
+            } else {
+                format!("{src_ref} AS {}", quote_ident(dst_name))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Helper: quote a SQL identifier.
@@ -2247,7 +2453,10 @@ pub mod test_helpers {
 
 #[cfg(test)]
 mod bounded_source_tests {
-    use super::rewrite_bounded_source_reads;
+    use super::{DiffContext, contains_bounded_source_ref, rewrite_bounded_source_reads};
+    use crate::dvm::operators::test_helpers::*;
+    use crate::version::Frontier;
+    use std::collections::{HashMap, HashSet};
 
     #[test]
     fn rewrites_generated_live_reads_without_touching_literals_or_comments() {
@@ -2255,8 +2464,9 @@ mod bounded_source_tests {
                    JOIN \"public\".\"b\" b ON a.id = b.id) \
                    SELECT 'FROM \"public\".\"a\"' AS literal FROM t \
                    -- JOIN \"public\".\"a\"\n";
-        let replaced =
+        let (replaced, did_replace) =
             rewrite_bounded_source_reads(sql, "\"public\".\"a\"", "pg_temp.\"__pgt_bound_4_7\"");
+        assert!(did_replace);
         assert!(replaced.contains("FROM pg_temp.\"__pgt_bound_4_7\" a"));
         assert!(replaced.contains("JOIN \"public\".\"b\" b"));
         assert!(replaced.contains("'FROM \"public\".\"a\"'"));
@@ -2268,9 +2478,113 @@ mod bounded_source_tests {
         let sql = "SELECT * FROM \"public\".\"a_more\" x \
                    JOIN \"public\".\"a\" a ON true \
                    WHERE a.txt = $$FROM \"public\".\"a\"$$";
-        let replaced = rewrite_bounded_source_reads(sql, "\"public\".\"a\"", "pg_temp.\"bounded\"");
+        let (replaced, did_replace) =
+            rewrite_bounded_source_reads(sql, "\"public\".\"a\"", "pg_temp.\"bounded\"");
+        assert!(did_replace);
         assert!(replaced.contains("FROM \"public\".\"a_more\" x"));
         assert!(replaced.contains("JOIN pg_temp.\"bounded\" a"));
         assert!(replaced.contains("$$FROM \"public\".\"a\"$$"));
+    }
+
+    #[test]
+    fn rewrite_reports_false_when_source_not_referenced() {
+        let sql = "SELECT * FROM pg_temp.\"__pgt_cdc_4_7\"";
+        let (rewritten, did_replace) =
+            rewrite_bounded_source_reads(sql, "\"public\".\"a\"", "pg_temp.\"__pgt_bound_4_7\"");
+        assert!(!did_replace);
+        assert_eq!(rewritten, sql);
+    }
+
+    #[test]
+    fn contains_bounded_source_ref_avoids_oid_prefix_collisions() {
+        let sql = "SELECT * FROM pg_temp.\"__pgt_bound_4_70\" AS src";
+        assert!(!contains_bounded_source_ref(sql, "__pgt_bound_4_7"));
+        assert!(!contains_bounded_source_ref(
+            sql,
+            "pg_temp.\"__pgt_bound_4_7\""
+        ));
+        assert!(contains_bounded_source_ref(sql, "__pgt_bound_4_70"));
+        assert!(contains_bounded_source_ref(
+            sql,
+            "pg_temp.\"__pgt_bound_4_70\""
+        ));
+    }
+
+    #[test]
+    fn required_bounded_sources_empty_for_delta_only_scan_and_integer_sum() {
+        let mut ctx = DiffContext::new_standalone(Frontier::new(), Frontier::new())
+            .with_pgt_name("public", "st");
+        ctx.set_source_bound_tables(HashMap::from([(
+            10,
+            "pg_temp.\"__pgt_bound_1_10\"".to_string(),
+        )]));
+        let mut child = scan(10, "t", "public", "t", &["g", "v"]);
+        if let crate::dvm::parser::OpTree::Scan { columns, .. } = &mut child {
+            columns[0].type_oid = 23;
+            columns[1].type_oid = 23;
+        }
+        let tree = aggregate(
+            vec![colref("g")],
+            vec![sum_col("v", "total"), count_star("cnt")],
+            child,
+        );
+        let sql = ctx.differentiate(&tree).unwrap();
+        assert!(
+            ctx.required_bounded_sources(&sql).is_empty(),
+            "integer SUM/COUNT should not require bounded source: {sql}"
+        );
+    }
+
+    #[test]
+    fn required_bounded_sources_tracks_min_max_rescan_source() {
+        let mut ctx = DiffContext::new_standalone(Frontier::new(), Frontier::new())
+            .with_pgt_name("public", "st");
+        ctx.set_source_bound_tables(HashMap::from([(
+            10,
+            "pg_temp.\"__pgt_bound_1_10\"".to_string(),
+        )]));
+        let child = scan(10, "t", "public", "t", &["g", "v"]);
+        let tree = aggregate(vec![colref("g")], vec![max_col("v", "mx")], child);
+        let sql = ctx.differentiate(&tree).unwrap();
+        assert_eq!(ctx.required_bounded_sources(&sql), HashSet::from([10]));
+    }
+
+    #[test]
+    fn positional_cte_input_unique_vs_duplicate_columns() {
+        let mut ctx = test_ctx();
+        let unique = ctx.positional_cte_input(
+            "__pgt_cte_a",
+            &["a".into(), "b".into(), "c".into()],
+            "__pgt_in",
+        );
+        assert!(!unique.has_duplicates);
+        assert_eq!(unique.from_sql, "__pgt_cte_a");
+        assert_eq!(unique.col_refs, vec!["\"a\"", "\"b\"", "\"c\""]);
+
+        let dup = ctx.positional_cte_input(
+            "__pgt_cte_b",
+            &["a".into(), "b".into(), "b".into(), "__pgt_pos_1".into()],
+            "__pgt_in",
+        );
+        assert!(dup.has_duplicates);
+        assert_eq!(
+            dup.column_names,
+            vec!["a", "__pgt_pos_1_1", "__pgt_pos_2", "__pgt_pos_1"]
+        );
+        assert_eq!(
+            dup.from_sql,
+            "__pgt_cte_b AS __pgt_in(\"__pgt_row_id\", \"__pgt_action\", \"a\", \"__pgt_pos_1_1\", \"__pgt_pos_2\", \"__pgt_pos_1\")"
+        );
+
+        ctx.mark_cte_key_changed_before_columns("__pgt_cte_subq");
+        let with_key_changed = ctx.positional_cte_input(
+            "__pgt_cte_subq",
+            &["a".into(), "b".into(), "b".into()],
+            "__pgt_in",
+        );
+        assert_eq!(
+            with_key_changed.from_sql,
+            "__pgt_cte_subq AS __pgt_in(\"__pgt_row_id\", \"__pgt_action\", \"__pgt_key_changed\", \"a\", \"__pgt_pos_1\", \"__pgt_pos_2\")"
+        );
     }
 }

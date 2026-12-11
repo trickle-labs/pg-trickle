@@ -7,6 +7,7 @@
 
 use pgrx::prelude::*;
 
+use crate::api::helpers::{TypedIdentifier, quote_identifier, split_qualified_identifier};
 use crate::api::outbox::is_outbox_enabled;
 use crate::catalog::StreamTableMeta;
 
@@ -64,8 +65,69 @@ pub fn stream_table_spec(relid: pg_sys::Oid) -> Option<pgrx::JsonB> {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SpecNameLookup {
+    Qualified {
+        schema: String,
+        name: String,
+        pg_folded: Option<(String, String)>,
+    },
+    Unqualified {
+        name: String,
+        pg_folded_quoted: String,
+    },
+}
+
+/// Parse a SQL identifier string for `stream_table_spec(text)` without requiring SPI.
+fn parse_spec_lookup(qualified_name: &str) -> Option<SpecNameLookup> {
+    let (schema_part, name_part) = split_qualified_identifier(qualified_name).ok()?;
+    let name_id = TypedIdentifier::parse(name_part).ok()?;
+    let name_was_quoted = name_part.trim().starts_with('"');
+    let name = name_id.into_inner();
+
+    match schema_part {
+        Some(raw_schema) => {
+            let schema_id = TypedIdentifier::parse(raw_schema).ok()?;
+            let schema_was_quoted = raw_schema.trim().starts_with('"');
+            let schema = schema_id.into_inner();
+            let folded_schema = if schema_was_quoted {
+                schema.clone()
+            } else {
+                schema.to_ascii_lowercase()
+            };
+            let folded_name = if name_was_quoted {
+                name.clone()
+            } else {
+                name.to_ascii_lowercase()
+            };
+            let pg_folded = if folded_schema != schema || folded_name != name {
+                Some((folded_schema, folded_name))
+            } else {
+                None
+            };
+            Some(SpecNameLookup::Qualified {
+                schema,
+                name,
+                pg_folded,
+            })
+        }
+        None => {
+            let pg_folded_name = if name_was_quoted {
+                name.clone()
+            } else {
+                name.to_ascii_lowercase()
+            };
+            Some(SpecNameLookup::Unqualified {
+                name,
+                pg_folded_quoted: quote_identifier(&pg_folded_name),
+            })
+        }
+    }
+}
+
 /// API-3 (v0.62.0): Return the specification of a stream table identified by
-/// its qualified name (`'schema.table'` or `'table'`).
+/// its qualified name (`'schema.table'` or `'table'`), supporting quoted and
+/// mixed-case PostgreSQL identifiers.
 ///
 /// Returns `NULL` when no stream table with that name exists.
 ///
@@ -75,20 +137,44 @@ pub fn stream_table_spec(relid: pg_sys::Oid) -> Option<pgrx::JsonB> {
 /// ```
 #[pg_extern(schema = "pgtrickle", name = "stream_table_spec")]
 pub fn stream_table_spec_by_name(qualified_name: &str) -> Option<pgrx::JsonB> {
-    let parts: Vec<&str> = qualified_name.splitn(2, '.').collect();
-    let (schema, name) = match parts.len() {
-        2 => (parts[0].to_string(), parts[1].to_string()),
-        _ => {
-            let schema = Spi::get_one::<String>("SELECT current_schema()::text")
-                .unwrap_or(None)
-                .unwrap_or_else(|| "public".to_string());
-            (schema, qualified_name.to_string())
+    match parse_spec_lookup(qualified_name)? {
+        SpecNameLookup::Qualified {
+            schema,
+            name,
+            pg_folded,
+        } => {
+            if let Ok(meta) = StreamTableMeta::get_by_name(&schema, &name) {
+                return Some(build_spec(&meta));
+            }
+            if let Some((folded_schema, folded_name)) = pg_folded
+                && let Ok(meta) = StreamTableMeta::get_by_name(&folded_schema, &folded_name)
+            {
+                return Some(build_spec(&meta));
+            }
+            None
         }
-    };
+        SpecNameLookup::Unqualified {
+            name,
+            pg_folded_quoted,
+        } => {
+            if let Ok(Some(schema)) =
+                Spi::get_one::<String>("SELECT pg_catalog.current_schema()::text")
+                && let Ok(meta) = StreamTableMeta::get_by_name(&schema, &name)
+            {
+                return Some(build_spec(&meta));
+            }
 
-    match StreamTableMeta::get_by_name(&schema, &name) {
-        Ok(meta) => Some(build_spec(&meta)),
-        Err(_) => None,
+            let relid = Spi::get_one_with_args::<pg_sys::Oid>(
+                "SELECT pg_catalog.to_regclass($1)::oid",
+                &[pg_folded_quoted.as_str().into()],
+            )
+            .ok()
+            .flatten()?;
+
+            StreamTableMeta::get_by_relid(relid)
+                .ok()
+                .map(|meta| build_spec(&meta))
+        }
     }
 }
 
@@ -210,5 +296,86 @@ mod tests {
         fn _assert_option<T>(_: Option<T>) {}
         // The function signature itself is the assertion.
         let _: fn(pg_sys::Oid) -> Option<pgrx::JsonB> = stream_table_spec;
+    }
+
+    #[test]
+    fn test_parse_spec_lookup_quoted_dotted_name() {
+        assert_eq!(
+            parse_spec_lookup(r#"public."Audit.Mixed""#),
+            Some(SpecNameLookup::Qualified {
+                schema: "public".to_string(),
+                name: "Audit.Mixed".to_string(),
+                pg_folded: None,
+            })
+        );
+    }
+
+    #[test]
+    fn test_parse_spec_lookup_unqualified_quoted_dotted_name() {
+        assert_eq!(
+            parse_spec_lookup(r#""Audit.Mixed""#),
+            Some(SpecNameLookup::Unqualified {
+                name: "Audit.Mixed".to_string(),
+                pg_folded_quoted: r#""Audit.Mixed""#.to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn test_parse_spec_lookup_quoted_schema_and_escaped_quotes() {
+        assert_eq!(
+            parse_spec_lookup(r#"  "weird.schema" . "Audit""Mixed"  "#),
+            Some(SpecNameLookup::Qualified {
+                schema: "weird.schema".to_string(),
+                name: r#"Audit"Mixed"#.to_string(),
+                pg_folded: None,
+            })
+        );
+    }
+
+    #[test]
+    fn test_parse_spec_lookup_unquoted_case_folding() {
+        assert_eq!(
+            parse_spec_lookup("Public.My_View"),
+            Some(SpecNameLookup::Qualified {
+                schema: "Public".to_string(),
+                name: "My_View".to_string(),
+                pg_folded: Some(("public".to_string(), "my_view".to_string())),
+            })
+        );
+        assert_eq!(
+            parse_spec_lookup(r#"PUBLIC."Audit.Mixed""#),
+            Some(SpecNameLookup::Qualified {
+                schema: "PUBLIC".to_string(),
+                name: "Audit.Mixed".to_string(),
+                pg_folded: Some(("public".to_string(), "Audit.Mixed".to_string())),
+            })
+        );
+        assert_eq!(
+            parse_spec_lookup("My_View"),
+            Some(SpecNameLookup::Unqualified {
+                name: "My_View".to_string(),
+                pg_folded_quoted: r#""my_view""#.to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn test_parse_spec_lookup_invalid_identifiers_return_none() {
+        for invalid in [
+            "",
+            "   ",
+            r#""unterminated"#,
+            "a.b.c",
+            "public.",
+            ".tbl",
+            "good.\0bad",
+        ] {
+            assert_eq!(
+                parse_spec_lookup(invalid),
+                None,
+                "expected None for invalid identifier {invalid:?}"
+            );
+        }
     }
 }

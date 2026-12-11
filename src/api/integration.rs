@@ -846,6 +846,12 @@ fn build_source_boundary(
     for member in members {
         for dependency in StDependency::get_for_st(member.pgt_id)? {
             if dependency.source_type == "TABLE" {
+                if dependency.cdc_mode != crate::catalog::CdcMode::Trigger {
+                    return Err(integration_error(
+                        "PGT_EXT_BOUNDARY_UNAVAILABLE",
+                        "graph boundary requires synchronous CDC; WAL and transitioning sources cannot prove a shared live cut",
+                    ));
+                }
                 table_oids.insert(dependency.source_relid.to_u32());
             }
         }
@@ -985,27 +991,23 @@ pub fn refresh_graph_strict(
             )?;
             member_ids.push((relid, meta));
         }
-        let mut lock_ids = member_ids
+        // BTreeMap retains the existing ascending relation-OID lock order.
+        // Bind each lock to both the catalog ID and the physical relation.
+        let locked_member_ids = member_ids
             .iter()
-            .map(|(relid, _)| *relid)
-            .collect::<Vec<_>>();
-        lock_ids.sort_unstable();
+            .map(|(relid, meta)| (*relid, meta.pgt_id))
+            .collect::<BTreeMap<_, _>>();
         let locks_started = std::time::Instant::now();
-        for relid in lock_ids {
-            let meta = member_ids
-                .iter()
-                .find(|(id, _)| *id == relid)
-                .ok_or_else(|| {
-                    integration_error("PGT_EXT_GRAPH_INVALID", "graph member identity disappeared")
-                })?;
+        for (&relid, &pgt_id) in &locked_member_ids {
             let _ = Spi::get_one_with_args::<bool>(
                 "SELECT pg_advisory_xact_lock($1) IS NULL",
-                &[meta.1.pgt_id.into()],
+                &[pgt_id.into()],
             )
             .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
             let _locked = Spi::get_one_with_args::<i64>(
-                "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1 FOR UPDATE",
-                &[meta.1.pgt_id.into()],
+                "SELECT pgt_id FROM pgtrickle.pgt_stream_tables
+                 WHERE pgt_id = $1 AND pgt_relid = $2 FOR UPDATE",
+                &[pgt_id.into(), pg_sys::Oid::from(relid).into()],
             )
             .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
             .ok_or_else(|| integration_error("PGT_EXT_GRAPH_BUSY", "graph member disappeared"))?;
@@ -1047,6 +1049,16 @@ pub fn refresh_graph_strict(
                 ))
             })
             .collect::<Result<Vec<_>, PgTrickleError>>()?;
+        if member_ids.len() != locked_member_ids.len()
+            || member_ids
+                .iter()
+                .any(|(relid, meta)| locked_member_ids.get(relid) != Some(&meta.pgt_id))
+        {
+            return Err(integration_error(
+                "PGT_EXT_CONTRACT_MISMATCH",
+                "graph member identity changed while the graph locks were acquired",
+            ));
+        }
         let dependencies_for = |relid: u32| {
             graph_dependencies.get(&relid).ok_or_else(|| {
                 integration_error(
@@ -1055,11 +1067,17 @@ pub fn refresh_graph_strict(
                 )
             })
         };
-        let mut source_oids = BTreeSet::new();
         for (relid, _) in &member_ids {
             for dependency in dependencies_for(*relid)? {
-                if matches!(dependency.source_type.as_str(), "TABLE" | "STREAM_TABLE") {
-                    source_oids.insert(dependency.source_relid.to_u32());
+                // Every upstream stream must be a member of the validated
+                // closure, and its exact metadata row is already locked.
+                if dependency.source_type == "STREAM_TABLE"
+                    && !locked_member_ids.contains_key(&dependency.source_relid.to_u32())
+                {
+                    return Err(integration_error(
+                        "PGT_EXT_GRAPH_INVALID",
+                        "upstream stream table is outside the locked graph",
+                    ));
                 }
             }
         }
@@ -1067,14 +1085,8 @@ pub fn refresh_graph_strict(
             .values()
             .flatten()
             .all(|dependency| matches!(dependency.source_type.as_str(), "TABLE" | "STREAM_TABLE"));
-        let source_oids = source_oids
-            .into_iter()
-            .map(pg_sys::Oid::from)
-            .collect::<Vec<_>>();
-        for (relid, meta) in &member_ids {
-            crate::cdc::lock_stream_table_source_catalogs(meta.pgt_id, dependencies_for(*relid)?)?;
-        }
-        crate::cdc::lock_source_relations(&source_oids)?;
+        let consumers = locked_member_ids.values().copied().collect::<Vec<_>>();
+        crate::cdc::lock_consumer_sources(&consumers)?;
         let safe_bound = crate::cdc::get_current_wal_lsn()?;
         let graph_refresh_id =
             Spi::get_one::<i64>("SELECT nextval('pgtrickle.pgt_graph_refresh_id_seq')::bigint")
@@ -1093,6 +1105,7 @@ pub fn refresh_graph_strict(
         let (boundary, boundary_digest) =
             build_source_boundary(&graph, &members, &safe_bound, graph_refresh_id)?;
         let mut node_results = serde_json::Map::new();
+        let mut cost_summary_ids = Vec::with_capacity(member_ids.len());
         let nodes_started = std::time::Instant::now();
         for (relid, meta) in member_ids {
             let node_started = std::time::Instant::now();
@@ -1124,6 +1137,14 @@ pub fn refresh_graph_strict(
                     )
                 },
             )?;
+            if matches!(
+                refresh.history_action,
+                crate::refresh::RefreshAction::Differential
+                    | crate::refresh::RefreshAction::Full
+                    | crate::refresh::RefreshAction::Reinitialize
+            ) {
+                cost_summary_ids.push(meta.pgt_id);
+            }
             node_results.insert(
                 relid.to_string(),
                 serde_json::json!({
@@ -1144,6 +1165,10 @@ pub fn refresh_graph_strict(
             );
         }
         let nodes_finished = std::time::Instant::now();
+        // No summary is visible to other transactions until the graph commits.
+        // Batch only the same effective history actions as standalone finalization;
+        // a summary error must still abort the entire graph.
+        crate::refresh::orchestrator::update_cost_model_summary_for_sts(&cost_summary_ids)?;
         let change_schema = crate::config::pg_trickle_change_buffer_schema();
         let upstream_ids = graph_dependencies
             .values()

@@ -786,11 +786,13 @@ async fn test_diagnostics_refresh_efficiency_shows_mode() {
     assert_eq!(full_mode, "FULL");
 }
 
-/// G15-EX: export_definition returns valid SQL containing the stream table name.
+/// G15-EX: export_definition returns valid PostgreSQL SQL that replays verbatim.
 #[tokio::test]
 async fn test_diagnostics_export_definition_basic() {
     let db = E2eDb::new().await.with_extension().await;
     db.execute("CREATE TABLE diag_exp_src (id INT PRIMARY KEY, val INT)")
+        .await;
+    db.execute("INSERT INTO diag_exp_src VALUES (1, 10), (2, 20)")
         .await;
 
     db.execute(
@@ -801,24 +803,48 @@ async fn test_diagnostics_export_definition_basic() {
         )",
     )
     .await;
+    db.execute("SELECT pgtrickle.alter_stream_table('diag_exp_st', tier => 'warm')")
+        .await;
 
     let ddl: String = db
         .query_scalar("SELECT pgtrickle.export_definition('diag_exp_st')")
         .await;
 
-    // Should contain both DROP and CREATE
     assert!(
-        ddl.contains("DROP STREAM TABLE IF EXISTS"),
-        "export_definition should contain DROP: {ddl}"
+        !ddl.contains("DROP STREAM TABLE"),
+        "export_definition must emit valid PostgreSQL SQL, not DROP STREAM TABLE: {ddl}"
     );
     assert!(
-        ddl.contains("create_stream_table"),
+        ddl.contains("pgtrickle.drop_stream_table"),
+        "export_definition should contain conditional drop_stream_table: {ddl}"
+    );
+    assert!(
+        ddl.contains("pgtrickle.create_stream_table"),
         "export_definition should contain create_stream_table: {ddl}"
     );
     assert!(
-        ddl.contains("diag_exp_st") || ddl.contains("diag_exp"),
+        ddl.contains("pgtrickle.alter_stream_table"),
+        "export_definition should contain alter_stream_table for tier: {ddl}"
+    );
+    assert!(
+        ddl.contains("diag_exp_st"),
         "export_definition should reference the stream table name: {ddl}"
     );
+
+    // Verbatim replay while the stream table already exists.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(ddl.clone()))
+        .execute(&db.pool)
+        .await
+        .expect("verbatim export_definition replay should succeed when table exists");
+    assert_eq!(db.count("public.diag_exp_st").await, 2);
+
+    // Verbatim replay after the stream table was dropped.
+    db.drop_st("diag_exp_st").await;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(ddl))
+        .execute(&db.pool)
+        .await
+        .expect("verbatim export_definition replay should succeed when table does not exist");
+    assert_eq!(db.count("public.diag_exp_st").await, 2);
 }
 
 /// FIX-STST-DIFF: Manual refresh on a CALCULATED stream table should succeed
@@ -975,5 +1001,152 @@ async fn test_diagnostics_migrate_is_read_only_on_schema_version_drift() {
     assert_eq!(
         before_count, after_count,
         "migrate() must not insert or update pgtrickle.pgt_schema_version"
+    );
+}
+
+#[tokio::test]
+async fn test_diagnostics_stream_table_spec_quoted_and_dotted_identifiers() {
+    let db = E2eDb::new().await.with_extension().await;
+
+    db.execute("CREATE TABLE public.audit_src (id int PRIMARY KEY, score int NOT NULL)")
+        .await;
+    db.execute("INSERT INTO public.audit_src VALUES (1, 8), (2, 8), (3, 6)")
+        .await;
+    db.execute(
+        "SELECT pgtrickle.create_stream_table(\
+         'public.\"Audit.Mixed\"', \
+         'SELECT id FROM public.audit_src', \
+         '1h', \
+         'FULL'\
+         )",
+    )
+    .await;
+
+    let (missing_by_name, missing_by_oid, specs_equal): (bool, bool, bool) = sqlx::query_as(
+        "SELECT \
+            pgtrickle.stream_table_spec('public.\"Audit.Mixed\"'::text) IS NULL, \
+            pgtrickle.stream_table_spec('public.\"Audit.Mixed\"'::regclass::oid) IS NULL, \
+            pgtrickle.stream_table_spec('public.\"Audit.Mixed\"'::text) \
+                IS NOT DISTINCT FROM \
+            pgtrickle.stream_table_spec('public.\"Audit.Mixed\"'::regclass::oid)",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("stream_table_spec comparison should succeed");
+    assert!(
+        !missing_by_name,
+        "stream_table_spec(text) should find public.\"Audit.Mixed\""
+    );
+    assert!(
+        !missing_by_oid,
+        "stream_table_spec(oid) should find public.\"Audit.Mixed\""
+    );
+    assert!(
+        specs_equal,
+        "name and OID overloads should return identical specs for public.\"Audit.Mixed\""
+    );
+
+    // Unqualified quoted identifier with a dot in current_schema()
+    let unqualified_equal: bool = db
+        .query_scalar(
+            "SELECT \
+                pgtrickle.stream_table_spec('\"Audit.Mixed\"'::text) \
+                    IS NOT DISTINCT FROM \
+                pgtrickle.stream_table_spec('public.\"Audit.Mixed\"'::regclass::oid)",
+        )
+        .await;
+    assert!(
+        unqualified_equal,
+        "unqualified quoted dotted name should match OID overload"
+    );
+
+    // Quoted schema with dots and escaped quotes in table name
+    db.execute("CREATE SCHEMA \"Schema.One\"").await;
+    db.execute(
+        "SELECT pgtrickle.create_stream_table(\
+         '\"Schema.One\".\"Audit\"\"Mixed\"', \
+         'SELECT id FROM public.audit_src', \
+         '1h', \
+         'FULL'\
+         )",
+    )
+    .await;
+
+    let quoted_schema_equal: bool = db
+        .query_scalar(
+            "SELECT \
+                pgtrickle.stream_table_spec('\"Schema.One\".\"Audit\"\"Mixed\"'::text) IS NOT NULL \
+                AND pgtrickle.stream_table_spec('\"Schema.One\".\"Audit\"\"Mixed\"'::text) \
+                    IS NOT DISTINCT FROM \
+                pgtrickle.stream_table_spec('\"Schema.One\".\"Audit\"\"Mixed\"'::regclass::oid)",
+        )
+        .await;
+    assert!(
+        quoted_schema_equal,
+        "quoted dotted schema and escaped quotes should match OID overload"
+    );
+
+    // Unqualified quoted lookup resolved via a later search_path schema
+    let mut tx = db.pool.begin().await.expect("begin tx");
+    sqlx::query("SET LOCAL search_path = public, \"Schema.One\"")
+        .execute(&mut *tx)
+        .await
+        .expect("set search_path");
+    let search_path_equal: bool = sqlx::query_scalar(
+        "SELECT \
+            pgtrickle.stream_table_spec('\"Audit\"\"Mixed\"'::text) IS NOT NULL \
+            AND pgtrickle.stream_table_spec('\"Audit\"\"Mixed\"'::text) \
+                IS NOT DISTINCT FROM \
+            pgtrickle.stream_table_spec('\"Schema.One\".\"Audit\"\"Mixed\"'::regclass::oid)",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("search_path spec lookup");
+    tx.rollback().await.expect("rollback tx");
+    assert!(
+        search_path_equal,
+        "unqualified quoted lookup should resolve across search_path"
+    );
+
+    // Unquoted uppercase lookup matches lowercase stream table (PostgreSQL folding)
+    db.execute(
+        "SELECT pgtrickle.create_stream_table(\
+         'public.plain_spec_st', \
+         'SELECT id FROM public.audit_src', \
+         '1h', \
+         'FULL'\
+         )",
+    )
+    .await;
+    let folded_equal: bool = db
+        .query_scalar(
+            "SELECT \
+                pgtrickle.stream_table_spec('PUBLIC.PLAIN_SPEC_ST'::text) IS NOT NULL \
+                AND pgtrickle.stream_table_spec('PUBLIC.PLAIN_SPEC_ST'::text) \
+                    IS NOT DISTINCT FROM \
+                pgtrickle.stream_table_spec('PUBLIC.PLAIN_SPEC_ST'::regclass::oid)",
+        )
+        .await;
+    assert!(
+        folded_equal,
+        "unquoted uppercase lookup should fold to match lowercase stream table"
+    );
+
+    // Missing tables, non-stream tables, and malformed names must return NULL
+    let all_null: bool = db
+        .query_scalar(
+            "SELECT \
+                pgtrickle.stream_table_spec('public.\"Missing.Mixed\"'::text) IS NULL \
+                AND pgtrickle.stream_table_spec('public.audit_src'::text) IS NULL \
+                AND pgtrickle.stream_table_spec('public.audit_src'::regclass::oid) IS NULL \
+                AND pgtrickle.stream_table_spec('nonexistent_st'::text) IS NULL \
+                AND pgtrickle.stream_table_spec(''::text) IS NULL \
+                AND pgtrickle.stream_table_spec('a.b.c'::text) IS NULL \
+                AND pgtrickle.stream_table_spec('\"unterminated'::text) IS NULL",
+        )
+        .await;
+    assert!(
+        all_null,
+        "missing, non-stream, and invalid names must return NULL"
     );
 }

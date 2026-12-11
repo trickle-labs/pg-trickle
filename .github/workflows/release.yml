@@ -144,10 +144,20 @@ jobs:
       - name: Test ANN release payload verification
         run: python3 scripts/test_ann_release_payload.py
 
+  # The temporary PR floor is not release qualification.
+  s1-release:
+    name: S1 exact-image release qualification (40/min)
+    needs: [preflight]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/s1-qualification.yml
+    with:
+      qualification_mode: release
+
   # ── Build release artifacts for each platform ───────────────────────────
   build-release:
     name: Build (${{ matrix.artifact_suffix }})
-    needs: [preflight]
+    needs: [preflight, s1-release]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     continue-on-error: ${{ matrix.os == 'windows-2022' }}
@@ -636,9 +646,80 @@ jobs:
             exit 1
           fi
 
+  qualification-field-regressions:
+    name: Field regression qualification
+    needs: [build-release, test-release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Prepare runner disk space
+        run: bash scripts/ci_prepare_disk.sh
+
+      - name: Download release packages
+        uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          path: dist/
+
+      - name: Build candidate PostgreSQL image for field regressions
+        run: |
+          ARCHIVE="$(find dist/release-linux-amd64 -maxdepth 1 -name '*.tar.gz' -print -quit)"
+          test -n "$ARCHIVE"
+          mkdir -p candidate
+          tar xzf "$ARCHIVE" -C candidate --strip-components=1
+          test -f candidate/extension/pg_trickle.control
+          test -f candidate/lib/pg_trickle.so
+          docker build -t pg_trickle_release_candidate:local \
+            -f tests/Dockerfile.release-e2e .
+
+      - name: Run field regression suite against exact Linux package
+        id: qualify-field
+        env:
+          QUALIFICATION_ONLY: ${{ inputs.qualification_only }}
+        run: |
+          set +e
+          mkdir -p qualification-logs/logs qualification-logs/results qualification-logs/raw
+          ARCHIVE="$(find dist/release-linux-amd64 -maxdepth 1 -name '*.tar.gz' -print -quit)"
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [[ "$QUALIFICATION_ONLY" == "true" ]]; then
+            VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
+          fi
+          QUALIFICATION="tests/release/v${VERSION}-qualification.json"
+          python3 scripts/run_release_suite.py \
+            --qualification "$QUALIFICATION" \
+            --suite field-regressions \
+            --artifact "$ARCHIVE" \
+            --candidate-commit "$GITHUB_SHA" \
+            --log "qualification-logs/logs/field-regressions.log" \
+            --result "qualification-logs/results/field-regressions.json"
+          rc=$?
+          echo "failed=$(( rc != 0 ))" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - name: Retain field regression qualification logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: qualification-evidence-field-regressions
+          path: qualification-logs/
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Require all field regression cases to pass
+        if: always()
+        run: |
+          if [[ "${{ steps.qualify-field.outputs.failed }}" != "0" ]]; then
+            echo "Field regression qualification failed or was inconclusive."
+            exit 1
+          fi
+
   qualification:
     name: Packaged release qualification
-    needs: [build-release, test-release, qualification-heavy, qualification-unsafe-asan]
+    needs: [build-release, test-release, qualification-heavy, qualification-unsafe-asan, qualification-field-regressions]
     if: always() && needs.build-release.result == 'success' && needs.test-release.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 360
@@ -685,7 +766,7 @@ jobs:
           mapfile -t SUITES < <(python3 -c 'import json, sys; print("\n".join(s["id"] for s in json.load(open(sys.argv[1]))["required_suites"]))' "$QUALIFICATION")
           FAILED=0
           for suite in "${SUITES[@]}"; do
-            if [[ "$suite" == "live-rag-100k" || "$suite" == "subscription-scale-100k" || "$suite" == "centroid-cost-matrix" ]]; then
+            if [[ "$suite" == "live-rag-100k" || "$suite" == "subscription-scale-100k" || "$suite" == "centroid-cost-matrix" || "$suite" == "field-regressions" ]]; then
               continue
             fi
             echo "=== Qualification suite: ${suite} ==="
@@ -718,6 +799,14 @@ jobs:
         with:
           name: qualification-evidence-unsafe-asan
           path: qualification-logs/unsafe-asan/
+
+      - name: Download field regression qualification logs
+        if: always()
+        uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          name: qualification-evidence-field-regressions
+          path: qualification-logs/
 
       - name: Write candidate-bound release evidence
         if: always()
@@ -754,8 +843,8 @@ jobs:
       - name: Require all qualification suites to pass
         if: always()
         run: |
-          if [[ "${{ needs.qualification-heavy.result }}" != "success" || "${{ steps.qualify.outputs.failed }}" != "0" || "${{ needs.qualification-unsafe-asan.result }}" != "success" ]]; then
-            echo "One or more package or separate instrumented qualification suites failed."
+          if [[ "${{ needs.qualification-heavy.result }}" != "success" || "${{ steps.qualify.outputs.failed }}" != "0" || "${{ needs.qualification-unsafe-asan.result }}" != "success" || "${{ needs.qualification-field-regressions.result }}" != "success" ]]; then
+            echo "One or more package, field regression, or separate instrumented qualification suites failed."
             exit 1
           fi
 
@@ -828,7 +917,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v3.0.4
+        uses: softprops/action-gh-release@v3.0.5
         with:
           body: ${{ steps.changelog.outputs.notes }}
           files: |

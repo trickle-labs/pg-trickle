@@ -75,6 +75,8 @@ pub(crate) mod metrics_server;
 #[allow(dead_code)]
 mod monitor;
 pub mod otel;
+#[cfg(feature = "phase0-test-hooks")]
+mod phase0_bgw;
 #[path = "../verification/receipt.rs"]
 pub(crate) mod receipt;
 #[allow(dead_code)]
@@ -224,6 +226,7 @@ CREATE TABLE IF NOT EXISTS pgtrickle.pgt_stream_tables (
                      CHECK (fuse_state IN ('armed', 'blown', 'disabled')),
     fuse_ceiling    BIGINT,
     fuse_sensitivity INT,
+    fuse_over_ceiling_cycles INT NOT NULL DEFAULT 0 CHECK (fuse_over_ceiling_cycles >= 0),
     blown_at        TIMESTAMPTZ,
     blow_reason     TEXT,
     last_error_message TEXT,
@@ -605,7 +608,8 @@ CREATE TABLE IF NOT EXISTS pgtrickle.pgt_refresh_history (
     visibility_xid  XID,
     visible_at      TIMESTAMPTZ,
     commit_to_visible_ms DOUBLE PRECISION,
-    plan_identity   BIGINT
+    plan_identity   BIGINT,
+    contract_generation BIGINT
 );
 
 CREATE INDEX IF NOT EXISTS idx_hist_pgt_ts ON pgtrickle.pgt_refresh_history (pgt_id, data_timestamp);
@@ -957,6 +961,71 @@ CREATE TABLE IF NOT EXISTS pgtrickle.pgt_ann_maintenance_claims (
 );
 REVOKE ALL ON TABLE pgtrickle.pgt_ann_maintenance_claims FROM PUBLIC;
 SELECT pg_catalog.pg_extension_config_dump('pgtrickle.pgt_ann_maintenance_claims', 'WHERE false');
+
+-- #1519 Phase 1: Durable non-cascading shadow-build lifecycle and cleanup inventory.
+-- Intentionally omits ON DELETE CASCADE on pgt_id so drop_stream_table never
+-- erases private shadow/retired storage cleanup inventory.
+CREATE TABLE IF NOT EXISTS pgtrickle.pgt_shadow_builds (
+    build_id              BIGSERIAL PRIMARY KEY,
+    pgt_id                BIGINT NOT NULL,
+    pgt_schema            TEXT NOT NULL,
+    pgt_name              TEXT NOT NULL,
+    generation            BIGINT NOT NULL,
+    state                 TEXT NOT NULL CHECK (state IN (
+                              'PREPARING', 'SNAPSHOT_FENCING', 'BUILDING',
+                              'INDEXING', 'CATCHING_UP', 'STAGING_DIFF',
+                              'CUTOVER', 'RETIRED_PENDING_DROP',
+                              'COMPLETED', 'ABORTING', 'ABORTED', 'FAILED'
+                          )),
+    trigger_kind          TEXT NOT NULL CHECK (trigger_kind IN (
+                              'SCHEDULED_FULL', 'MANUAL_FULL', 'ELECTIVE_AUTO'
+                          )),
+    owner_lock_key        BIGINT NOT NULL,
+    worker_pid            INT,
+    helper_pid            INT,
+    live_relid            OID NOT NULL,
+    shadow_relid          OID,
+    shadow_table_name     TEXT NOT NULL,
+    diff_relid            OID,
+    diff_table_name       TEXT,
+    retired_relid         OID,
+    retired_table_name    TEXT,
+    start_contract_gen    BIGINT NOT NULL,
+    storage_fingerprint   BYTEA NOT NULL,
+    shadow_fingerprint    BYTEA,
+    frozen_sources        JSONB NOT NULL,
+    frozen_downstreams    BIGINT[] NOT NULL DEFAULT '{}',
+    diff_from_frontier    JSONB,
+    diff_to_frontier      JSONB,
+    baseline_frontier     JSONB,
+    shadow_frontier       JSONB,
+    pin_frontier          JSONB,
+    catchup_rounds        INT NOT NULL DEFAULT 0,
+    no_progress_rounds    INT NOT NULL DEFAULT 0,
+    last_catchup_rows     BIGINT NOT NULL DEFAULT 0,
+    snapshot_queue_ms     BIGINT,
+    snapshot_hold_ms      BIGINT,
+    bulk_build_ms         BIGINT,
+    index_build_ms        BIGINT,
+    catchup_total_ms      BIGINT,
+    diff_stage_ms         BIGINT,
+    cutover_queue_ms      BIGINT,
+    cutover_hold_ms       BIGINT,
+    cutover_commit_ms     BIGINT,
+    error_code            TEXT,
+    error_detail          TEXT,
+    started_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+    completed_at          TIMESTAMPTZ
+);
+CREATE UNIQUE INDEX IF NOT EXISTS pgt_shadow_builds_one_active_per_st_idx
+    ON pgtrickle.pgt_shadow_builds (pgt_id)
+    WHERE state NOT IN ('COMPLETED', 'ABORTED', 'FAILED');
+CREATE INDEX IF NOT EXISTS pgt_shadow_builds_active_pins_idx
+    ON pgtrickle.pgt_shadow_builds (pgt_id)
+    WHERE pin_frontier IS NOT NULL OR state = 'SNAPSHOT_FENCING';
+REVOKE ALL ON TABLE pgtrickle.pgt_shadow_builds FROM PUBLIC;
+SELECT pg_catalog.pg_extension_config_dump('pgtrickle.pgt_shadow_builds', 'WHERE false');
 
 -- CIT-2: Cross-node advisory lock table for distributed stream table refresh.
 -- Uses INSERT … ON CONFLICT DO NOTHING for atomic acquisition; timestamp-based
@@ -1568,7 +1637,82 @@ extension_sql!(
 -- Status overview view (ERR-1d: last_error_message and last_error_at are
 -- included via st.* from pgt_stream_tables)
 CREATE OR REPLACE VIEW pgtrickle.stream_tables_info AS
-SELECT st.*,
+SELECT st.pgt_id,
+       st.pgt_relid,
+       st.pgt_name,
+       st.pgt_schema,
+       st.defining_query,
+       st.original_query,
+       st.schedule,
+       st.refresh_mode,
+       st.requested_refresh_mode,
+       st.status,
+       st.is_populated,
+       st.data_timestamp,
+       st.frontier,
+       st.tentative_frontier,
+       st.last_refresh_at,
+       st.consecutive_errors,
+       st.needs_reinit,
+       st.auto_threshold,
+       st.last_full_ms,
+       st.functions_used,
+       st.topk_limit,
+       st.topk_order_by,
+       st.topk_offset,
+       st.diamond_consistency,
+       st.diamond_schedule_policy,
+       st.has_keyless_source,
+       st.function_hashes,
+       st.requested_cdc_mode,
+       st.is_append_only,
+       st.scc_id,
+       st.last_fixpoint_iterations,
+       st.max_differential_joins,
+       st.max_delta_fraction,
+       st.pooler_compatibility_mode,
+       st.refresh_tier,
+       st.effective_refresh_mode,
+       st.fuse_mode,
+       st.fuse_state,
+       st.fuse_ceiling,
+       st.fuse_sensitivity,
+       st.blown_at,
+       st.blow_reason,
+       st.last_error_message,
+       st.last_error_at,
+       st.self_heal_work_mem_percent,
+       st.self_heal_lock_backoff_exponent,
+       st.self_heal_success_streak,
+       st.last_error_code,
+       st.last_error_retryable,
+       st.downstream_publication_name,
+       st.freshness_deadline_ms,
+       st.target_freshness_mode,
+       st.refresh_reason,
+       st.refresh_reason_detail,
+       st.st_partition_key,
+       st.in_shadow_build,
+       st.shadow_table_name,
+       st.st_placement,
+       st.temporal_mode,
+       st.storage_backend,
+       st.post_refresh_action,
+       st.reindex_drift_threshold,
+       st.rows_changed_since_last_reindex,
+       st.last_reindex_at,
+       st.column_lineage,
+       st.defining_query_hash,
+       st.storage_fillfactor,
+       st.query_complexity_class,
+       st.row_identity_version,
+       st.row_probe_version,
+       st.window_strategy,
+       st.created_at,
+       st.updated_at,
+       st.defining_search_path,
+       st.orchestration_mode,
+       st.contract_generation,
        now() - st.last_refresh_at AS staleness,
        CASE WHEN st.schedule IS NOT NULL
                  AND st.schedule !~ '[\s@]'
@@ -1576,7 +1720,12 @@ SELECT st.*,
                  pgtrickle.parse_duration_seconds(st.schedule)
             ELSE NULL::boolean
        END AS stale,
-       CASE WHEN st.topk_limit IS NOT NULL THEN TRUE ELSE FALSE END AS is_topk
+       CASE WHEN st.topk_limit IS NOT NULL THEN TRUE ELSE FALSE END AS is_topk,
+       st.recovery_generation,
+       st.ann_refresh_epoch,
+       st.ann_churn_generation,
+       st.ann_churn_operations,
+       st.fuse_over_ceiling_cycles
 FROM pgtrickle.pgt_stream_tables st;
 "#,
     name = "pg_trickle_info_view",
@@ -1939,6 +2088,48 @@ COMMENT ON FUNCTION pgtrickle."refresh_if_stale"(text, interval) IS
     requires = [refresh_stream_table],
 );
 
+// ── OP-6: Concurrent shadow FULL operator API ───────────────────────
+
+extension_sql!(
+    r#"
+CREATE OR REPLACE PROCEDURE pgtrickle."refresh_stream_table_concurrent"(p_name text)
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_build_id bigint;
+    v_state text;
+    v_error_code text;
+    v_error_detail text;
+BEGIN
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'refresh_stream_table_concurrent requires READ COMMITTED isolation';
+    END IF;
+
+    SELECT pgtrickle.start_shadow_full_refresh(p_name) INTO v_build_id;
+    LOOP
+        SELECT s.state, s.error_code, s.error_detail
+          INTO v_state, v_error_code, v_error_detail
+          FROM pgtrickle.shadow_build_status() s
+         WHERE s.build_id = v_build_id;
+
+        IF v_state = 'COMPLETED' THEN
+            RETURN;
+        ELSIF v_state IN ('ABORTED', 'FAILED') THEN
+            RAISE EXCEPTION 'concurrent shadow FULL build % ended in % (%): %',
+                v_build_id, v_state, v_error_code, v_error_detail;
+        END IF;
+        PERFORM pg_catalog.pg_sleep(0.1);
+    END LOOP;
+END;
+$$;
+
+COMMENT ON PROCEDURE pgtrickle."refresh_stream_table_concurrent"(text) IS
+    'Start and wait for an operator-requested concurrent shadow FULL refresh. Requires READ COMMITTED isolation.';
+"#,
+    name = "pg_trickle_refresh_stream_table_concurrent",
+    requires = [start_shadow_full_refresh, shadow_build_status],
+);
+
 // ── OP-5: stream_table_definition ────────────────────────────────────
 
 extension_sql!(
@@ -2257,6 +2448,25 @@ ALTER FUNCTION pgtrickle.attach_embedding_outbox(text, text, integer, integer)
     requires = ["pg_trickle_acl_policy"],
 );
 
+// ── v0.109.0: static bounded future-CDC / polling snapshot scanner ────────
+
+extension_sql!(
+    r#"
+CREATE FUNCTION pgtrickle._bounded_stage_scan(
+    "pgt_id" bigint,
+    "source_oid" oid,
+    "new_lsn" pg_lsn,
+    "mode" smallint
+)
+RETURNS SETOF record
+LANGUAGE c STABLE STRICT SECURITY DEFINER
+SET search_path TO pgtrickle, pg_catalog, pg_temp
+AS 'MODULE_PATHNAME', '_bounded_stage_scan_wrapper';
+"#,
+    name = "pg_trickle_bounded_stage_scan",
+    requires = ["pg_trickle_catalog"],
+);
+
 // ── v0.84.0: explicit SQL ACL policy ─────────────────────────────────
 
 extension_sql!(
@@ -2323,6 +2533,10 @@ REVOKE EXECUTE ON FUNCTION pgtrickle.bulk_drop_stream_tables(text[]) FROM PUBLIC
 REVOKE EXECUTE ON FUNCTION pgtrickle.canary_begin(text, text) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION pgtrickle.canary_diff(text) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION pgtrickle.canary_promote(text) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION pgtrickle.cancel_shadow_refresh(text) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION pgtrickle.start_shadow_full_refresh(text) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION pgtrickle.shadow_build_status() FROM PUBLIC;
+REVOKE EXECUTE ON PROCEDURE pgtrickle.refresh_stream_table_concurrent(text) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION pgtrickle.create_or_replace_stream_table(text, text, text, text, boolean, text, text, text, boolean, boolean, text, integer, double precision, text, boolean, text, text) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION pgtrickle.create_stream_table(text, text, text, text, boolean, text, text, text, boolean, boolean, text, integer, double precision, text, boolean, text, integer, text, text) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION pgtrickle.create_stream_table_batch(text, text, text, boolean, text, integer, double precision) FROM PUBLIC;
@@ -2462,18 +2676,25 @@ GRANT EXECUTE ON FUNCTION pgtrickle._centroid_delta(real[], smallint) TO PUBLIC;
 GRANT EXECUTE ON FUNCTION pgtrickle._centroid_init_raw(double precision[], integer) TO PUBLIC;
 GRANT EXECUTE ON FUNCTION pgtrickle._centroid_init(double precision[], integer) TO PUBLIC;
 
+-- Capability-gated bounded future-CDC / polling snapshot scanner.
+GRANT EXECUTE ON FUNCTION pgtrickle._bounded_stage_scan(bigint, oid, pg_lsn, smallint) TO PUBLIC;
+
 SELECT pgtrickle._signal_launcher_rescan();
 
 "#,
     name = "pg_trickle_acl_policy",
     requires = [
+        "pg_trickle_bounded_stage_scan",
         "pg_trickle_event_triggers",
         "pg_trickle_pause_resume",
         "pg_trickle_refresh_if_stale",
+        "pg_trickle_refresh_stream_table_concurrent",
         "pg_trickle_stream_table_definition",
         "pg_trickle_canary",
         "pg_trickle_distance_subscriptions_catalog",
         _signal_launcher_rescan,
+        start_shadow_full_refresh,
+        shadow_build_status,
         preview_stream_table,
         create_stream_table_realtime,
         create_stream_table_batch,
@@ -2516,6 +2737,10 @@ GRANT EXECUTE ON FUNCTION pgtrickle.pause_stream_table(text) TO pgtrickle_operat
 GRANT EXECUTE ON FUNCTION pgtrickle.resume_stream_table(text) TO pgtrickle_operator;
 GRANT EXECUTE ON FUNCTION pgtrickle.repair_stream_table(text) TO pgtrickle_operator;
 GRANT EXECUTE ON FUNCTION pgtrickle.reinitialize_stream_table(text) TO pgtrickle_operator;
+GRANT EXECUTE ON FUNCTION pgtrickle.cancel_shadow_refresh(text) TO pgtrickle_operator;
+GRANT EXECUTE ON FUNCTION pgtrickle.start_shadow_full_refresh(text) TO pgtrickle_operator;
+GRANT EXECUTE ON FUNCTION pgtrickle.shadow_build_status() TO pgtrickle_operator;
+GRANT EXECUTE ON PROCEDURE pgtrickle.refresh_stream_table_concurrent(text) TO pgtrickle_operator;
 GRANT EXECUTE ON FUNCTION pgtrickle.drain(integer) TO pgtrickle_operator;
 
 GRANT EXECUTE ON FUNCTION pgtrickle.create_stream_table(

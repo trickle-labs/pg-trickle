@@ -2131,3 +2131,28 @@ just check-version-sync
   for a stream table (for inspection/EXPLAIN)
 - `pgtrickle.pgtrickle_refresh_stats()` — Per-stream-table timing stats
   with avg/p95/p99 percentiles
+
+---
+
+## Upgrading to v0.109.0 (Pre-Release Development Repair)
+
+Databases upgraded to `0.109.0` from `0.108.3` or `0.108.4` using an
+unreleased development build prior to the catalog-parity fix (GitHub issue
+`#1614`, commit `a3b807d8`) already record `extversion = '0.109.0'` in
+`pg_extension`, so PostgreSQL will not re-run `0.108.3--0.109.0` or
+`0.108.4--0.109.0` on subsequent restarts.
+
+To repair an existing `0.109.0` development database in place without dropping
+the extension or dependent views:
+
+```bash
+psql -v ON_ERROR_STOP=1 -f scripts/repair_v01090_upgrade.sql <database>
+```
+
+The repair script runs inside a single transaction, is idempotent, preserves
+dependent views on `pgtrickle.stream_tables_info`, exposes the five new
+`v0.109.0` columns in `pgtrickle.stream_tables_info`, restores the shadow FULL
+API (`start_shadow_full_refresh`, `shadow_build_status`,
+`refresh_stream_table_concurrent`, and `cancel_shadow_refresh` operator grants),
+and aligns `_centroid_*` parameter names and `STRICT` attributes with the
+canonical `v0.109.0` release catalog.

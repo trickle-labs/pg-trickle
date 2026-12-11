@@ -158,20 +158,44 @@ async fn create_database_from_template(
     db_name: &str,
     template: &str,
 ) {
+    let lock_pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(admin_connection_string)
+        .await
+        .unwrap_or_else(|e| panic!("Failed to connect for template clone lock {db_name}: {e}"));
+    let mut clone_lock = lock_pool
+        .acquire()
+        .await
+        .unwrap_or_else(|e| panic!("Failed to acquire template clone lock {db_name}: {e}"));
+    sqlx::query("SELECT pg_advisory_lock($1::bigint)")
+        .bind(7_102_019_i64)
+        .execute(&mut *clone_lock)
+        .await
+        .unwrap_or_else(|e| panic!("Failed to acquire template clone lock {db_name}: {e}"));
+
     let admin_pool = PgPoolOptions::new()
         .max_connections(1)
         .connect(admin_connection_string)
         .await
         .unwrap_or_else(|e| panic!("Failed to connect for CREATE DATABASE {db_name}: {e}"));
 
-    sqlx::query(sqlx::AssertSqlSafe(format!(
+    let create_res = sqlx::query(sqlx::AssertSqlSafe(format!(
         "CREATE DATABASE \"{db_name}\" TEMPLATE \"{template}\""
     )))
     .execute(&admin_pool)
-    .await
-    .unwrap_or_else(|e| panic!("Failed to CREATE DATABASE {db_name} from template: {e}"));
+    .await;
 
+    let _ = sqlx::query("SELECT pg_advisory_unlock($1::bigint)")
+        .bind(7_102_019_i64)
+        .execute(&mut *clone_lock)
+        .await;
+    drop(clone_lock);
+    lock_pool.close().await;
     admin_pool.close().await;
+
+    create_res.unwrap_or_else(|e| {
+        panic!("Failed to CREATE DATABASE {db_name} from template {template}: {e}")
+    });
 }
 
 /// Install pg_trickle once into a dedicated template database so that each
@@ -244,8 +268,10 @@ async fn shared_container() -> &'static SharedContainer {
                 let container_id = std::env::var("PGT_LIGHT_E2E_CONTAINER_ID")
                     .unwrap_or_else(|_| "external".to_string());
                 let admin_connection_string = connection_string(port, "postgres");
-                let template_db_name =
-                    create_extension_template(&admin_connection_string, port).await;
+                let template_db_name = match std::env::var("PGT_LIGHT_E2E_TEMPLATE_DB") {
+                    Ok(name) if !name.is_empty() => name,
+                    _ => create_extension_template(&admin_connection_string, port).await,
+                };
                 return SharedContainer {
                     admin_connection_string,
                     template_db_name,
@@ -333,11 +359,11 @@ impl Drop for E2eDb {
     fn drop(&mut self) {
         let admin_cs = self.admin_connection_string.clone();
         let db_name = self.db_name.clone();
-        // Clean up the test database in a background OS thread so cleanup is
-        // decoupled from any tokio runtime that may be shutting down.  Tests
-        // can run in parallel (each has its own database), so we just fire and
-        // forget; the count of live databases at any moment stays small.
-        std::thread::spawn(move || {
+        let join_cleanup = matches!(
+            self._container,
+            ContainerLease::Shared { _shared } if _shared._container.is_none()
+        );
+        let handle = std::thread::spawn(move || {
             if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -345,11 +371,18 @@ impl Drop for E2eDb {
                 rt.block_on(drop_database_if_exists(&admin_cs, &db_name));
             }
         });
+        if join_cleanup {
+            let _ = handle.join();
+        }
     }
 }
 
 #[allow(dead_code)]
 impl E2eDb {
+    /// Return the isolation tier enforced for this database handle.
+    pub fn isolation_level(&self) -> super::IsolationLevel {
+        super::IsolationLevel::SharedDatabase
+    }
     /// Start a fresh PostgreSQL 18.6 container, install the extension
     /// artifacts via bind-mount, and create the extension.
     pub async fn new() -> Self {
@@ -377,6 +410,11 @@ impl E2eDb {
     /// Light E2E isolates tests with a fresh database rather than a fresh
     /// PostgreSQL container. Full E2E uses a dedicated container here.
     pub async fn new_dedicated() -> Self {
+        Self::new().await
+    }
+
+    /// Light E2E alias for dedicated instance isolation.
+    pub async fn new_dedicated_instance() -> Self {
         Self::new().await
     }
 
@@ -435,7 +473,7 @@ impl E2eDb {
     }
 
     /// Retry connection with backoff.
-    async fn connect_with_retry(url: &str, max_attempts: u32) -> PgPool {
+    pub(super) async fn connect_with_retry(url: &str, max_attempts: u32) -> PgPool {
         for attempt in 1..=max_attempts {
             match PgPool::connect(url).await {
                 Ok(pool) => match sqlx::query("SELECT 1").execute(&pool).await {

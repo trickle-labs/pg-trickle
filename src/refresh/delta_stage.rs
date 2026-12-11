@@ -4,24 +4,356 @@ use crate::catalog::{StDependency, StreamTableMeta};
 use crate::error::PgTrickleError;
 use crate::version::Frontier;
 use pgrx::prelude::*;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+#[derive(Debug, Clone)]
+struct PendingBoundedSource {
+    source_relid: pg_sys::Oid,
+    source_type: String,
+    buffer: String,
+    new_lsn: String,
+    source_table: String,
+    hash_columns: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+struct BoundedCtePlan {
+    bound_name: String,
+    cte_defs: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+struct ArmedBoundedSource {
+    new_lsn_u64: u64,
+    cdc_sql: String,
+    cdc_col_types: Vec<(pg_sys::Oid, i32)>,
+    snapshot_sql: Option<String>,
+    snapshot_col_types: Option<Vec<(pg_sys::Oid, i32)>>,
+    #[cfg(not(test))]
+    subxid: pg_sys::SubTransactionId,
+}
+
+thread_local! {
+    static ARMED_BOUNDED_SOURCES: std::cell::RefCell<HashMap<(i64, u32), ArmedBoundedSource>> =
+        std::cell::RefCell::new(HashMap::new());
+}
+
+#[cfg(not(test))]
+static XACT_CALLBACKS_REGISTERED: std::sync::Once = std::sync::Once::new();
+
+#[cfg(not(test))]
+unsafe extern "C-unwind" fn bounded_stage_xact_callback(
+    event: pg_sys::XactEvent::Type,
+    _arg: *mut std::ffi::c_void,
+) {
+    if matches!(
+        event,
+        pg_sys::XactEvent::XACT_EVENT_ABORT
+            | pg_sys::XactEvent::XACT_EVENT_COMMIT
+            | pg_sys::XactEvent::XACT_EVENT_PARALLEL_ABORT
+            | pg_sys::XactEvent::XACT_EVENT_PARALLEL_COMMIT
+    ) {
+        ARMED_BOUNDED_SOURCES.with(|map| map.borrow_mut().clear());
+    }
+}
+
+#[cfg(not(test))]
+unsafe extern "C-unwind" fn bounded_stage_subxact_callback(
+    event: pg_sys::SubXactEvent::Type,
+    my_subid: pg_sys::SubTransactionId,
+    _parent_subid: pg_sys::SubTransactionId,
+    _arg: *mut std::ffi::c_void,
+) {
+    if event == pg_sys::SubXactEvent::SUBXACT_EVENT_ABORT_SUB {
+        ARMED_BOUNDED_SOURCES.with(|map| {
+            map.borrow_mut().retain(|_, entry| entry.subxid != my_subid);
+        });
+    }
+}
+
+#[cfg(not(test))]
+fn ensure_xact_callbacks_registered() {
+    XACT_CALLBACKS_REGISTERED.call_once(|| {
+        // SAFETY: Registered once per backend in the main PostgreSQL process to
+        // guarantee armed bounded-scan capabilities are cleared on any
+        // transaction or subtransaction abort, even across siglongjmp.
+        unsafe {
+            pg_sys::RegisterXactCallback(Some(bounded_stage_xact_callback), std::ptr::null_mut());
+            pg_sys::RegisterSubXactCallback(
+                Some(bounded_stage_subxact_callback),
+                std::ptr::null_mut(),
+            );
+        }
+    });
+}
+
+#[unsafe(no_mangle)]
+#[doc(hidden)]
+pub extern "C" fn pg_finfo__bounded_stage_scan_wrapper() -> &'static pg_sys::Pg_finfo_record {
+    const V1_API: pg_sys::Pg_finfo_record = pg_sys::Pg_finfo_record { api_version: 1 };
+    &V1_API
+}
+
+/// PostgreSQL SRF entry point backing `pgtrickle._bounded_stage_scan`.
+///
+/// # Safety
+///
+/// Must only be invoked by PostgreSQL's `FunctionCallInfo` V1 call convention.
+#[pg_guard]
+#[unsafe(no_mangle)]
+pub unsafe extern "C-unwind" fn _bounded_stage_scan_wrapper(
+    fcinfo: pg_sys::FunctionCallInfo,
+) -> pg_sys::Datum {
+    #[cfg(not(test))]
+    {
+        // SAFETY: PostgreSQL invokes this wrapper with a valid FunctionCallInfo
+        // for a STRICT SETOF record function.
+        unsafe { execute_bounded_stage_scan(fcinfo) }
+    }
+    #[cfg(test)]
+    {
+        let _ = fcinfo;
+        pg_sys::Datum::from(0usize)
+    }
+}
+
+#[cfg(not(test))]
+unsafe fn execute_bounded_stage_scan(fcinfo: pg_sys::FunctionCallInfo) -> pg_sys::Datum {
+    // SAFETY: Caller is PostgreSQL's fmgr_security_definer trampoline. All
+    // pointers (`fcinfo`, `rsinfo`, `expected_desc`, `SPI_tuptable`) are
+    // validated non-null and owned by PostgreSQL for the duration of this call.
+    unsafe {
+        let rsinfo = (*fcinfo).resultinfo as *mut pg_sys::ReturnSetInfo;
+        if rsinfo.is_null() || (*rsinfo).type_ != pg_sys::NodeTag::T_ReturnSetInfo {
+            pgrx::ereport!(
+                PgLogLevel::ERROR,
+                PgSqlErrorCode::ERRCODE_FEATURE_NOT_SUPPORTED,
+                "set-valued function called in context that cannot accept a set"
+            );
+        }
+        if ((*rsinfo).allowedModes & (pg_sys::SetFunctionReturnMode::SFRM_Materialize as i32)) == 0
+        {
+            pgrx::ereport!(
+                PgLogLevel::ERROR,
+                PgSqlErrorCode::ERRCODE_FEATURE_NOT_SUPPORTED,
+                "materialize mode required, but it is not allowed in this context"
+            );
+        }
+        let expected_desc = (*rsinfo).expectedDesc;
+        if expected_desc.is_null() {
+            pgrx::ereport!(
+                PgLogLevel::ERROR,
+                PgSqlErrorCode::ERRCODE_FEATURE_NOT_SUPPORTED,
+                "a column definition list is required for functions returning \"record\""
+            );
+        }
+
+        let pgt_id = pgrx::pg_getarg::<i64>(fcinfo, 0).unwrap_or(0);
+        let source_oid = pgrx::pg_getarg::<pg_sys::Oid>(fcinfo, 1).unwrap_or(pg_sys::InvalidOid);
+        let new_lsn_u64 = pgrx::pg_getarg_datum_raw(fcinfo, 2).value() as u64;
+        let mode = pgrx::pg_getarg::<i16>(fcinfo, 3).unwrap_or(-1);
+
+        let armed = ARMED_BOUNDED_SOURCES
+            .with(|map| map.borrow().get(&(pgt_id, source_oid.to_u32())).cloned())
+            .unwrap_or_else(|| {
+                pgrx::ereport!(
+                    PgLogLevel::ERROR,
+                    PgSqlErrorCode::ERRCODE_INSUFFICIENT_PRIVILEGE,
+                    "bounded stage scan is not authorized outside an active refresh boundary"
+                );
+                unreachable!()
+            });
+
+        if new_lsn_u64 != armed.new_lsn_u64 {
+            pgrx::ereport!(
+                PgLogLevel::ERROR,
+                PgSqlErrorCode::ERRCODE_INSUFFICIENT_PRIVILEGE,
+                "bounded stage scan LSN does not match active refresh boundary"
+            );
+        }
+
+        let (query_sql, expected_types): (&str, &[(pg_sys::Oid, i32)]) = match mode {
+            0 => (&armed.cdc_sql, &armed.cdc_col_types),
+            1 => match (&armed.snapshot_sql, &armed.snapshot_col_types) {
+                (Some(sql), Some(types)) => (sql.as_str(), types.as_slice()),
+                _ => {
+                    pgrx::ereport!(
+                        PgLogLevel::ERROR,
+                        PgSqlErrorCode::ERRCODE_INVALID_PARAMETER_VALUE,
+                        "bounded snapshot scan is not armed for this source"
+                    );
+                    unreachable!()
+                }
+            },
+            _ => {
+                pgrx::ereport!(
+                    PgLogLevel::ERROR,
+                    PgSqlErrorCode::ERRCODE_INVALID_PARAMETER_VALUE,
+                    "invalid bounded stage scan mode"
+                );
+                unreachable!()
+            }
+        };
+
+        let expected_natts = (*expected_desc).natts as usize;
+        if expected_natts != expected_types.len() {
+            pgrx::ereport!(
+                PgLogLevel::ERROR,
+                PgSqlErrorCode::ERRCODE_DATATYPE_MISMATCH,
+                "bounded stage scan column count does not match expected record definition"
+            );
+        }
+        for (i, &(exp_oid, exp_typmod)) in expected_types.iter().enumerate() {
+            let attr = &*pg_sys::TupleDescAttr(expected_desc, i as _);
+            if attr.attisdropped || attr.atttypid != exp_oid || attr.atttypmod != exp_typmod {
+                pgrx::ereport!(
+                    PgLogLevel::ERROR,
+                    PgSqlErrorCode::ERRCODE_DATATYPE_MISMATCH,
+                    "bounded stage scan column types do not match expected record definition"
+                );
+            }
+        }
+
+        let per_query_ctx = (*(*rsinfo).econtext).ecxt_per_query_memory;
+        let old_ctx = pg_sys::MemoryContextSwitchTo(per_query_ctx);
+        let tupstore = pg_sys::tuplestore_begin_heap(true, false, pg_sys::work_mem);
+        let set_desc = pg_sys::BlessTupleDesc(pg_sys::CreateTupleDescCopy(expected_desc));
+        pg_sys::MemoryContextSwitchTo(old_ctx);
+
+        let c_sql = std::ffi::CString::new(query_sql).unwrap_or_else(|_| {
+            pgrx::ereport!(
+                PgLogLevel::ERROR,
+                PgSqlErrorCode::ERRCODE_INTERNAL_ERROR,
+                "invalid SQL in bounded stage scan"
+            );
+            unreachable!()
+        });
+
+        if pg_sys::SPI_connect() != pg_sys::SPI_OK_CONNECT as i32 {
+            pgrx::ereport!(
+                PgLogLevel::ERROR,
+                PgSqlErrorCode::ERRCODE_INTERNAL_ERROR,
+                "SPI_connect failed in bounded stage scan"
+            );
+        }
+
+        // read_only = true forces PostgreSQL's SPI to reuse GetActiveSnapshot(),
+        // ensuring both the live source relation and the future CDC buffer share
+        // the exact same MVCC snapshot within the caller statement.
+        let exec_rc = if mode == 0 {
+            let mut arg_types = [pg_sys::PG_LSNOID];
+            let mut datums = [pg_sys::Datum::from(armed.new_lsn_u64)];
+            let nulls = [b' ' as std::os::raw::c_char];
+            pg_sys::SPI_execute_with_args(
+                c_sql.as_ptr(),
+                1,
+                arg_types.as_mut_ptr(),
+                datums.as_mut_ptr(),
+                nulls.as_ptr(),
+                true,
+                0,
+            )
+        } else {
+            pg_sys::SPI_execute(c_sql.as_ptr(), true, 0)
+        };
+
+        if exec_rc != pg_sys::SPI_OK_SELECT as i32 {
+            pg_sys::SPI_finish();
+            pgrx::ereport!(
+                PgLogLevel::ERROR,
+                PgSqlErrorCode::ERRCODE_INTERNAL_ERROR,
+                "SPI_execute failed in bounded stage scan"
+            );
+        }
+
+        let processed = pg_sys::SPI_processed;
+        if processed > 0 {
+            let tuptable = pg_sys::SPI_tuptable;
+            let spi_desc = (*tuptable).tupdesc;
+            if (*spi_desc).natts as usize != expected_types.len() {
+                pg_sys::SPI_finish();
+                pgrx::ereport!(
+                    PgLogLevel::ERROR,
+                    PgSqlErrorCode::ERRCODE_DATATYPE_MISMATCH,
+                    "bounded stage scan tuple width mismatch"
+                );
+            }
+            for (i, &(exp_oid, exp_typmod)) in expected_types.iter().enumerate() {
+                let spi_attr = &*pg_sys::TupleDescAttr(spi_desc, i as _);
+                if spi_attr.atttypid != exp_oid || spi_attr.atttypmod != exp_typmod {
+                    pg_sys::SPI_finish();
+                    pgrx::ereport!(
+                        PgLogLevel::ERROR,
+                        PgSqlErrorCode::ERRCODE_DATATYPE_MISMATCH,
+                        "bounded stage scan column type mismatch"
+                    );
+                }
+            }
+            let mut values = vec![pg_sys::Datum::from(0usize); expected_types.len()];
+            let mut nulls = vec![false; expected_types.len()];
+            for row_idx in 0..processed {
+                let tuple = *(*tuptable).vals.add(row_idx as usize);
+                pg_sys::heap_deform_tuple(tuple, spi_desc, values.as_mut_ptr(), nulls.as_mut_ptr());
+                pg_sys::tuplestore_putvalues(
+                    tupstore,
+                    set_desc,
+                    values.as_mut_ptr(),
+                    nulls.as_mut_ptr(),
+                );
+            }
+        }
+
+        pg_sys::SPI_finish();
+
+        (*rsinfo).returnMode = pg_sys::SetFunctionReturnMode::SFRM_Materialize;
+        (*rsinfo).setResult = tupstore;
+        (*rsinfo).setDesc = set_desc;
+        pg_sys::Datum::from(0usize)
+    }
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct DeltaStage {
     names: HashMap<u32, String>,
-    /// CREATE TEMP VIEW has no ON COMMIT DROP in PostgreSQL, so explicitly
-    /// remove these source-dependent views after the refresh has used them.
-    /// The actual materialized bounded sources are ON COMMIT DROP tables.
-    bounded_views: Vec<String>,
-    /// Lock-free inverse temp views require a post-read check for any
+    /// Per-source metadata captured during CDC staging so bounded historical
+    /// CTEs can be prepared lazily on demand only for sources actually read.
+    pending_bounded: HashMap<u32, PendingBoundedSource>,
+    /// Source OIDs whose bounded historical CTEs are currently active.
+    staged_bounded: HashSet<u32>,
+    /// Total distinct source OIDs whose bounded historical CTEs were staged
+    /// during this refresh (retained across cleanup for observability).
+    staged_bounded_history: HashSet<u32>,
+    /// Armed capability keys in `ARMED_BOUNDED_SOURCES` for this refresh.
+    armed_bounded: Vec<(i64, u32)>,
+    /// Prepared CTE definitions per source OID for SQL inlining.
+    bounded_ctes: BTreeMap<u32, BoundedCtePlan>,
+    /// Lock-free inverse CTEs require a post-read check for any
     /// post-bound TRUNCATE that committed before or during DVM execution.
     bounded_view_guards: Vec<(u32, String, String)>,
     centroid_nonce: Option<u64>,
 }
 
+impl Drop for DeltaStage {
+    fn drop(&mut self) {
+        let keys = std::mem::take(&mut self.armed_bounded);
+        if !keys.is_empty() {
+            ARMED_BOUNDED_SOURCES.with(|map| {
+                let mut map = map.borrow_mut();
+                for key in keys {
+                    map.remove(&key);
+                }
+            });
+        }
+    }
+}
+
 impl DeltaStage {
     pub fn source_tables(&self) -> &HashMap<u32, String> {
         &self.names
+    }
+
+    pub fn staged_bounded_source_count(&self) -> usize {
+        self.staged_bounded_history.len()
     }
 
     pub fn table_name(pgt_id: i64, source_oid: u32) -> String {
@@ -71,21 +403,22 @@ impl DeltaStage {
         let owner = crate::refresh::stream_owner_name(st)?;
         let owner = quote_ident(&owner);
         let change_schema = crate::config::pg_trickle_change_buffer_schema();
-        let bypass_tables = crate::refresh::get_st_bypass_tables();
         let mut stage = Self {
             names: HashMap::new(),
-            bounded_views: Vec::new(),
+            pending_bounded: HashMap::new(),
+            staged_bounded: HashSet::new(),
+            staged_bounded_history: HashSet::new(),
+            armed_bounded: Vec::new(),
+            bounded_ctes: BTreeMap::new(),
             bounded_view_guards: Vec::new(),
             centroid_nonce,
         };
 
         // Never acquire SHARE locks on source tables during differential
         // refresh: holding SHARE through MERGE blocks concurrent OLTP writes
-        // on the source relation. Instead, when no post-bound CDC rows exist
-        // at staging time, expose a zero-copy inverse TEMP VIEW that reads
-        // live rows and post-bound CDC under each DVM statement's single MVCC
-        // snapshot; when post-bound CDC rows already exist, materialize the
-        // inverse into an ON COMMIT DROP temp table in one MVCC snapshot.
+        // on the source relation. Stage only the bounded CDC window here;
+        // historical source views are created lazily on demand only for
+        // sources that the generated DVM query or early checks actually read.
         for dependency in dependencies {
             let source_oid = dependency.source_relid.to_u32();
             let (buffer, prev_lsn, new_lsn) = if dependency.source_type == "STREAM_TABLE" {
@@ -97,13 +430,11 @@ impl DeltaStage {
                         reason: "upstream stream table metadata is missing".to_string(),
                     })?;
                 let key = format!("pgt_{upstream_pgt_id}");
+                // The persistent buffer is the authoritative history for
+                // both (prev, new] and post-bound inverse reconstruction.
+                // A current-refresh-only delta cannot substitute for it.
                 (
-                    bypass_tables
-                        .get(&upstream_pgt_id)
-                        .cloned()
-                        .unwrap_or_else(|| {
-                            format!("{change_schema}.changes_pgt_{upstream_pgt_id}")
-                        }),
+                    format!("{change_schema}.changes_pgt_{upstream_pgt_id}"),
                     frontier_lsn(prev_frontier, &key),
                     frontier_lsn(new_frontier, &key),
                 )
@@ -146,6 +477,17 @@ impl DeltaStage {
         };
         let qualified_name = format!("pg_temp.{}", quote_ident(&name));
         let source = quote_qualified(source_buffer)?;
+        if matches!(dependency.source_type.as_str(), "FOREIGN_TABLE" | "MATVIEW") {
+            // Match the poller's transaction lock: a snapshot and its CDC
+            // publication must never straddle two different polling passes.
+            Spi::run_with_args(
+                "SELECT pg_catalog.pg_advisory_xact_lock( \
+                     (SELECT oid::int4 FROM pg_catalog.pg_database \
+                      WHERE datname = current_database()), $1::int4)",
+                &[i64::from(source_oid).into()],
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        }
         if self.centroid_nonce.is_some() {
             let existing = Spi::get_one_with_args::<pg_sys::Oid>(
                 "SELECT pg_catalog.to_regclass($1)::oid",
@@ -170,190 +512,129 @@ impl DeltaStage {
             &[prev_lsn.into(), new_lsn.into()],
         )
         .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-        let rls_enabled = Spi::get_one_with_args::<bool>(
-            "SELECT relrowsecurity FROM pg_catalog.pg_class WHERE oid = $1",
-            &[dependency.source_relid.into()],
-        )
-        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-        .unwrap_or(false);
-        let privileges = if rls_enabled {
-            "SELECT, DELETE"
-        } else {
-            "SELECT"
-        };
-        // nosemgrep: rust.spi.run.dynamic-format — privileges is fixed; qualified_name and owner are quoted identifiers.
-        Spi::run(&format!(
-            "GRANT {privileges} ON TABLE {qualified_name} TO {owner}"
-        ))
-        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-
         let (source_table, hash_columns) =
             crate::refresh::source_visibility_key(dependency.source_relid)?;
-        let identity_domain = if crate::cdc::resolve_pk_columns(dependency.source_relid)?.is_empty()
-        {
-            "KEYLESS_ROW"
-        } else {
-            "SCAN_KEY"
-        };
-        let visible_hash = crate::refresh::codegen::build_content_hash_expr_for_domain(
-            "s.",
-            &hash_columns,
-            identity_domain,
-        );
-        let filter_sql = format!(
-            "DELETE FROM {qualified_name} c \
-             WHERE c.action <> 'D' AND NOT EXISTS (\
-               SELECT 1 FROM {source_table} s \
-               WHERE pgtrickle.row_probe_v1({visible_hash}) = pgtrickle.row_probe_v1(c.__pgt_row_id) \
-                 AND {visible_hash} = c.__pgt_row_id\
-             )"
-        );
-        if rls_enabled {
-            // Reduce each key to its net change before checking the current
-            // owner-visible source row. Without this, an insert followed by a
-            // delete in one refresh window loses only its insert image and
-            // leaves an unmatched delete. This is the same first/last
-            // compaction used by persistent CDC buffers.
-            // nosemgrep: rust.spi.run.dynamic-format — qualified_name is a quoted internal identifier.
-            Spi::run(&format!(
-                "DELETE FROM {qualified_name} WHERE change_id IN (\
-                   SELECT change_id FROM (\
-                     SELECT change_id, \
-                            ROW_NUMBER() OVER (PARTITION BY __pgt_row_id ORDER BY change_id) AS rn_asc, \
-                            ROW_NUMBER() OVER (PARTITION BY __pgt_row_id ORDER BY change_id DESC) AS rn_desc, \
-                            FIRST_VALUE(action) OVER (\
-                              PARTITION BY __pgt_row_id ORDER BY change_id\
-                            ) AS first_act, \
-                            LAST_VALUE(action) OVER (\
-                              PARTITION BY __pgt_row_id ORDER BY change_id \
-                              ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING\
-                            ) AS last_act \
-                     FROM {qualified_name} WHERE action IN ('I', 'D')\
-                   ) __pgt_ranked \
-                   WHERE (first_act = 'I' AND last_act = 'D') \
-                      OR (rn_asc > 1 AND rn_desc > 1)\
-                 )"
-            ))
-            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-        }
-
-        let access_sql = format!("SELECT 1 FROM {source_table} LIMIT 0");
+        // Admission and ordinary refresh already reject RLS-constrained
+        // differential maintenance. Recheck under the actual execution role
+        // before exposing any privileged CDC images, without touching the live
+        // relation. A bypassing owner sees the complete history: filtering
+        // against today's source would lose a valid insert deleted after the
+        // immutable input cut, and first/last compaction could also discard
+        // duplicate occurrences.
         crate::refresh::with_stream_owner(st, || {
-            Spi::run(&access_sql) // nosemgrep: rust.spi.run.dynamic-format — source_table is built by pg_catalog.format('%I.%I').
-                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-            if rls_enabled {
-                Spi::run(&filter_sql).map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+            let can_select = Spi::get_one_with_args::<bool>(
+                "SELECT pg_catalog.has_table_privilege($1::oid, 'SELECT')",
+                &[dependency.source_relid.into()],
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+            .ok_or_else(|| {
+                PgTrickleError::InternalError("table privilege status unexpectedly NULL".into())
+            })?;
+            if !can_select {
+                return Err(PgTrickleError::PermissionDenied(format!(
+                    "cannot stage historical CDC for source OID {source_oid}: stream owner lacks SELECT privilege"
+                )));
+            }
+            let active = Spi::get_one_with_args::<bool>(
+                "SELECT pg_catalog.row_security_active($1::regclass)",
+                &[dependency.source_relid.into()],
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+            .ok_or_else(|| {
+                PgTrickleError::InternalError("row security status unexpectedly NULL".into())
+            })?;
+            if active {
+                return Err(PgTrickleError::UnsupportedOperator(format!(
+                    "cannot stage historical CDC for source OID {source_oid} with active row-level security"
+                )));
             }
             Ok(())
         })?;
-        if rls_enabled {
-            // nosemgrep: rust.spi.run.dynamic-format — qualified_name and owner are quoted identifiers.
-            Spi::run(&format!(
-                "REVOKE DELETE ON TABLE {qualified_name} FROM {owner}"
-            ))
-            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-        }
+        // nosemgrep: rust.spi.run.dynamic-format -- qualified_name and owner are quoted identifiers.
+        Spi::run(&format!(
+            "GRANT SELECT ON TABLE {qualified_name} TO {owner}"
+        ))
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
         // The graph executor already holds every source lock across its shared
-        // cut, so the live source is the exact NEW-frontier state.
+        // cut, so the live source is the exact NEW-frontier state. Otherwise
+        // defer bounded-source view creation until a caller explicitly demands
+        // this source OID (compile-time lazy staging).
         if !crate::refresh::current_graph_sources_locked() {
-            self.stage_bounded_source(
-                st,
-                dependency,
-                &source,
-                new_lsn,
-                owner,
-                &source_table,
-                &hash_columns,
-            )?;
+            self.pending_bounded.insert(
+                source_oid,
+                PendingBoundedSource {
+                    source_relid: dependency.source_relid,
+                    source_type: dependency.source_type.clone(),
+                    buffer: source,
+                    new_lsn: new_lsn.to_string(),
+                    source_table,
+                    hash_columns,
+                },
+            );
         }
         self.names.insert(source_oid, qualified_name);
         Ok(())
     }
 
-    /// The vector-centroid source-ahead fallback deliberately recomputes the
-    /// output from the *current* source, without binding its private state.
-    /// An LSN window that splits one UPDATE's D/I images cannot describe an
-    /// as-of relation: reversing only its post-bound D image may resurrect an
-    /// obsolete row. This special fallback must retain its existing current-
-    /// state rescan contract; other DIFFERENTIAL operations stay LSN-bounded.
-    ///
-    /// Caller holds SHARE source locks from prepare_inner, so the live
-    /// relations remain stable through the subsequent MERGE.
-    pub(crate) fn use_live_sources_for_centroid_rescan(
+    /// Lazily stage inverse bounded-source views ONLY for `required_oids`.
+    /// Idempotent: sources already staged in this refresh are skipped.
+    /// Delta-only queries pass an empty set and pay zero bounded-source cost.
+    pub(crate) fn ensure_bounded_sources(
         &mut self,
         st: &StreamTableMeta,
-        dependencies: &[StDependency],
+        required_oids: &HashSet<u32>,
     ) -> Result<(), PgTrickleError> {
-        if crate::refresh::current_graph_sources_locked() {
+        if required_oids.is_empty() || crate::refresh::current_graph_sources_locked() {
             return Ok(());
         }
-        self.bounded_view_guards.clear();
-        let owner = quote_ident(&crate::refresh::stream_owner_name(st)?);
-        for dependency in dependencies {
-            let oid = dependency.source_relid.to_u32();
-            if !self.names.contains_key(&oid) {
-                continue;
-            }
-            let bound = format!(
-                "pg_temp.{}",
-                quote_ident(&self.bounded_name(st.pgt_id, oid))
-            );
-            let kind = Spi::get_one_with_args::<String>(
-                "SELECT (SELECT relkind::text FROM pg_catalog.pg_class \
-                 WHERE oid = pg_catalog.to_regclass($1))",
-                &[bound.as_str().into()],
-            )
-            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-            match kind.as_deref() {
-                Some("v") => {
-                    // nosemgrep: rust.spi.run.dynamic-format -- numeric-ID-scoped quoted temp view.
-                    Spi::run(&format!("DROP VIEW {bound}"))
+        let mut oids: Vec<u32> = required_oids
+            .iter()
+            .copied()
+            .filter(|oid| !self.staged_bounded.contains(oid))
+            .collect();
+        oids.sort_unstable();
+        for oid in oids {
+            let pending = self.pending_bounded.get(&oid).cloned().ok_or_else(|| {
+                PgTrickleError::CdcStateInvalid {
+                    pgt_id: st.pgt_id,
+                    source_name: format!("OID {oid}"),
+                    buffer: "bounded source staging".to_string(),
+                    reason: format!(
+                        "generated SQL requires source OID {oid}, but CDC preparation did not record its bounded-source metadata"
+                    ),
                 }
-                Some("r") => {
-                    // nosemgrep: rust.spi.run.dynamic-format -- numeric-ID-scoped quoted temp table.
-                    Spi::run(&format!("DROP TABLE {bound}"))
-                }
-                _ => {
-                    return Err(PgTrickleError::InternalError(format!(
-                        "missing bounded source stage for OID {oid}"
-                    )));
-                }
-            }
-            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-            let (source, _) = crate::refresh::source_visibility_key(dependency.source_relid)?;
-            // nosemgrep: rust.spi.run.dynamic-format -- source is catalog-qualified, bound is quoted.
-            Spi::run(&format!(
-                "CREATE TEMP VIEW {bound} AS SELECT * FROM {source}"
-            ))
-            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-            // nosemgrep: rust.spi.run.dynamic-format -- bound and owner are quoted identifiers.
-            Spi::run(&format!("GRANT SELECT ON TABLE {bound} TO {owner}"))
-                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-            if !self.bounded_views.contains(&bound) {
-                self.bounded_views.push(bound);
-            }
+            })?;
+            self.stage_bounded_source(st, &pending)?;
+            self.staged_bounded.insert(oid);
+            self.staged_bounded_history.insert(oid);
         }
         Ok(())
     }
 
-    /// Drop source-dependent session-local views after the last DVM read.
-    /// Unlike CREATE TEMP TABLE ... ON COMMIT DROP, PostgreSQL temporary
-    /// views survive commit and can prevent DROP TABLE on the base source.
-    /// Explicit cleanup preserves the zero-copy fast path without leaking
-    /// dependencies into later transactions or tests.
-    pub(crate) fn cleanup_bounded_views(&self) -> Result<(), PgTrickleError> {
-        for view in &self.bounded_views {
-            // nosemgrep: rust.spi.run.dynamic-format -- internally-generated, quoted temp view.
-            Spi::run(&format!("DROP VIEW {view}")) // nosemgrep: rust.spi.run.dynamic-format
-                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+    /// Disarm capability tokens and clear inlined CTE state for this refresh.
+    /// No session-local views are created or dropped, avoiding `pg_rewrite`
+    /// catalog bloat and cross-transaction `pg_depend` locks on base tables.
+    pub(crate) fn cleanup_bounded_views(&mut self) -> Result<(), PgTrickleError> {
+        let keys = std::mem::take(&mut self.armed_bounded);
+        if !keys.is_empty() {
+            ARMED_BOUNDED_SOURCES.with(|map| {
+                let mut map = map.borrow_mut();
+                for key in keys {
+                    map.remove(&key);
+                }
+            });
         }
+        self.bounded_ctes.clear();
+        self.bounded_view_guards.clear();
+        self.staged_bounded.clear();
         Ok(())
     }
 
     /// Verify that no post-bound TRUNCATE invalidated any lock-free inverse
-    /// temp view during DVM execution, then drop the session-local views.
-    pub(crate) fn verify_and_cleanup_bounded_views(&self) -> Result<(), PgTrickleError> {
-        for (source_oid, buffer, new_lsn) in &self.bounded_view_guards {
+    /// CTE during DVM execution, then clear the armed capabilities and CTEs.
+    pub(crate) fn verify_and_cleanup_bounded_views(&mut self) -> Result<(), PgTrickleError> {
+        let guards = std::mem::take(&mut self.bounded_view_guards);
+        for (source_oid, buffer, new_lsn) in guards {
             let probe_sql = format!(
                 "SELECT EXISTS (SELECT 1 FROM {buffer} WHERE lsn > $1::pg_lsn AND action = 'T')"
             );
@@ -362,6 +643,7 @@ impl DeltaStage {
                 Spi::get_one_with_args::<bool>(&probe_sql, &[new_lsn.as_str().into()])
                     .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
             if future_truncate != Some(false) {
+                let _ = self.cleanup_bounded_views();
                 return Err(PgTrickleError::UnsupportedOperator(format!(
                     "post-bound TRUNCATE for source OID {source_oid} requires FULL refresh"
                 )));
@@ -370,83 +652,127 @@ impl DeltaStage {
         self.cleanup_bounded_views()
     }
 
+    /// Rewrite `sql` by replacing staged bounded-source relation references
+    /// (`pg_temp."__pgt_bound_*"` / `"pg_temp"."__pgt_bound_*"`) with
+    /// inlined `WITH` CTEs backed by `pgtrickle._bounded_stage_scan`.
+    pub(crate) fn rewrite_bounded_sql(&self, sql: &str) -> Result<String, PgTrickleError> {
+        if self.bounded_ctes.is_empty() {
+            return Ok(sql.to_string());
+        }
+        let mut needed_ctes = Vec::new();
+        let mut rewritten = sql.to_string();
+        for plan in self.bounded_ctes.values() {
+            let (next_sql, replaced) = rewrite_bounded_cte_refs(&rewritten, &plan.bound_name);
+            if replaced {
+                needed_ctes.extend(plan.cte_defs.iter().cloned());
+            }
+            rewritten = next_sql;
+        }
+        if needed_ctes.is_empty() {
+            return Ok(sql.to_string());
+        }
+        inject_ctes_into_sql(&rewritten, &needed_ctes)
+    }
+
     /// Build a source snapshot at the NEW logical frontier without holding a
-    /// SHARE lock on the source relation.
+    /// SHARE lock on the source relation or creating a catalog `VIEW`.
     ///
-    /// When no post-bound changes are visible at staging time, expose a
-    /// zero-copy temporary inverse VIEW over the live source and post-bound
-    /// CDC so each DVM statement sees the exact as-of state under its own
-    /// single MVCC snapshot without blocking concurrent writers.
-    ///
-    /// When post-bound changes already exist, materialize the inverse into an
-    /// ON COMMIT DROP temporary table in a single MVCC snapshot.
-    #[allow(clippy::too_many_arguments)]
+    /// Prepares inlined `WITH` CTEs over the live source and a static
+    /// `SECURITY DEFINER STABLE` future-CDC reader. Each DVM statement reads
+    /// the as-of state under its own MVCC snapshot without creating rows in
+    /// `pg_catalog.pg_rewrite`.
     fn stage_bounded_source(
         &mut self,
         st: &StreamTableMeta,
-        dependency: &StDependency,
-        buffer: &str,
-        new_lsn: &str,
-        owner: &str,
-        source_table: &str,
-        hash_columns: &[String],
+        pending: &PendingBoundedSource,
     ) -> Result<(), PgTrickleError> {
-        let source_oid = dependency.source_relid.to_u32();
+        let source_relid = pending.source_relid;
+        let source_type = pending.source_type.as_str();
+        let buffer = pending.buffer.as_str();
+        let new_lsn = pending.new_lsn.as_str();
+        let source_table = pending.source_table.as_str();
+        let hash_columns = pending.hash_columns.as_slice();
+
+        let source_oid = source_relid.to_u32();
         let name = self.bounded_name(st.pgt_id, source_oid);
-        let target = format!("pg_temp.{}", quote_ident(&name));
-        // The bound originates from frontier metadata. Validate it before
-        // interpolating into a nested CREATE VIEW / CREATE TABLE statement.
-        crate::lsn::Lsn::parse(new_lsn).map_err(|error| {
+        let prefix = match self.centroid_nonce {
+            Some(nonce) => format!("__pgt_b_{}_{source_oid}_{nonce}", st.pgt_id),
+            None => format!("__pgt_b_{}_{source_oid}", st.pgt_id),
+        };
+        let parsed_lsn = crate::lsn::Lsn::parse(new_lsn).map_err(|error| {
             PgTrickleError::InvalidArgument(format!("invalid bounded source frontier LSN: {error}"))
         })?;
+        let new_lsn_u64 = parsed_lsn.position();
 
-        // A previous no-gap refresh in a pooled backend may have left a
-        // session-local VIEW. A table is ON COMMIT DROP instead.
-        let old_kind = Spi::get_one_with_args::<String>(
-            "SELECT (SELECT c.relkind::text FROM pg_catalog.pg_class c \
-                     WHERE c.oid = pg_catalog.to_regclass($1))",
-            &[target.as_str().into()],
-        )
-        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-        match old_kind.as_deref() {
-            Some("v") => {
-                // nosemgrep: rust.spi.run.dynamic-format -- target is a
-                // quoted numeric-ID-scoped pg_temp relation controlled here.
-                Spi::run(&format!("DROP VIEW {target}")) // nosemgrep: rust.spi.run.dynamic-format
-            }
-            Some(_) => {
-                // nosemgrep: rust.spi.run.dynamic-format -- target is a
-                // quoted numeric-ID-scoped pg_temp relation controlled here.
-                Spi::run(&format!("DROP TABLE {target}")) // nosemgrep: rust.spi.run.dynamic-format
-            }
-            None => Ok(()),
-        }
-        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        // Polling CDC describes the persisted poll image, not subsequent
+        // changes to a remote relation or a materialized view. Undo future
+        // captured events against that image while holding the poll lock.
+        let polling_snapshot = if matches!(source_type, "FOREIGN_TABLE" | "MATVIEW") {
+            let stable_name = crate::citus::stable_name_for_oid(source_relid)
+                .unwrap_or_else(|_| source_oid.to_string());
+            Some(crate::sql_builder::qualified(
+                &crate::config::pg_trickle_change_buffer_schema(),
+                &format!("snapshot_{stable_name}"),
+            ))
+        } else {
+            None
+        };
 
-        // Probe whether post-bound CDC rows already exist without locking the
-        // source. Even if a writer commits after this probe, the inverse VIEW
-        // below reads live source + post-bound CDC in one MVCC snapshot.
+        // Reject an already-visible post-bound TRUNCATE. The final guard
+        // below also catches one that commits while DVM execution is active.
         let probe_sql = format!(
-            "SELECT EXISTS (SELECT 1 FROM {buffer} WHERE lsn > $1::pg_lsn AND action = 'T'), \
-             EXISTS (SELECT 1 FROM {buffer} WHERE lsn > $1::pg_lsn AND action IN ('I', 'D'))"
+            "SELECT EXISTS (SELECT 1 FROM {buffer} WHERE lsn > $1::pg_lsn AND action = 'T')"
         );
-        let (future_truncate, future_changes) =
-            Spi::get_two_with_args::<bool, bool>(&probe_sql, &[new_lsn.into()])
-                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        // nosemgrep: rust.spi.get_one_with_args.dynamic-format -- buffer is catalog-derived and quoted; new_lsn is a bind parameter.
+        let future_truncate = Spi::get_one_with_args::<bool>(&probe_sql, &[new_lsn.into()])
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
         if future_truncate != Some(false) {
             return Err(PgTrickleError::UnsupportedOperator(format!(
                 "post-bound TRUNCATE or unknown CDC status for source OID {source_oid} requires FULL refresh"
             )));
         }
-        let has_future = future_changes.ok_or_else(|| {
-            PgTrickleError::InternalError(format!(
-                "post-bound CDC probe was NULL for source OID {source_oid}"
-            ))
-        })?;
+        let _ = crate::refresh::test_atomicity_barrier(st, "bounded_source_probed", 0);
 
-        let pk_columns = crate::cdc::resolve_pk_columns(dependency.source_relid)?;
-        let is_st = dependency.source_type == "STREAM_TABLE";
+        let pk_columns = crate::cdc::resolve_pk_columns(source_relid)?;
+        let is_st = source_type == "STREAM_TABLE";
         let keyless = !is_st && pk_columns.is_empty();
+        // Stream-table storage may contain repeated identities; its row-id
+        // index is not necessarily unique. A deferred base primary key also
+        // permits an INSERT of a replacement before DELETE of the old image.
+        // Only an immediately enforced, unique identity justifies inferring
+        // the old state from the first future event.
+        let unique_st_identity = if is_st {
+            Spi::get_one_with_args::<bool>(
+                "SELECT EXISTS (
+                    SELECT 1 FROM pg_catalog.pg_index i
+                    JOIN pg_catalog.pg_attribute a
+                      ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]
+                    WHERE i.indrelid = $1 AND a.attname = '__pgt_row_id'
+                      AND i.indisunique AND i.indisvalid AND i.indimmediate
+                      AND i.indnkeyatts = 1 AND i.indpred IS NULL
+                      AND i.indexprs IS NULL
+                 )",
+                &[source_relid.into()],
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+            .unwrap_or(false)
+        } else {
+            false
+        };
+        let deferred_key = if !is_st && !keyless {
+            Spi::get_one_with_args::<bool>(
+                "SELECT EXISTS (
+                    SELECT 1 FROM pg_catalog.pg_constraint
+                    WHERE conrelid = $1 AND contype = 'p' AND condeferrable
+                 )",
+                &[source_relid.into()],
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+            .unwrap_or(true)
+        } else {
+            false
+        };
+        let signed_bag = (is_st && !unique_st_identity) || deferred_key;
 
         // Use the real column order, but only columns captured in CDC.
         // The change buffer can track a superset of this ST's columns;
@@ -458,7 +784,7 @@ impl DeltaStage {
                      WHERE attrelid = $1 AND attnum > 0 AND NOT attisdropped \
                      ORDER BY attnum",
                     None,
-                    &[dependency.source_relid.into()],
+                    &[source_relid.into()],
                 )
                 .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
             rows.into_iter()
@@ -473,31 +799,10 @@ impl DeltaStage {
                 })
                 .collect::<Result<Vec<_>, _>>()
         })?;
-        let captured: HashSet<String> = Spi::connect(|client| {
-            let rows = client
-                .select(
-                    "SELECT a.attname::text FROM pg_catalog.pg_attribute a \
-                     WHERE a.attrelid = pg_catalog.to_regclass($1) \
-                       AND a.attnum > 0 AND NOT a.attisdropped",
-                    None,
-                    &[buffer.into()],
-                )
-                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-            rows.into_iter()
-                .map(|row| {
-                    row.get::<String>(1)
-                        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-                        .ok_or_else(|| {
-                            PgTrickleError::InternalError(
-                                "buffer column name unexpectedly NULL".into(),
-                            )
-                        })
-                })
-                .collect::<Result<HashSet<_>, _>>()
-        })?;
+        let buffer_attrs = load_relation_attr_types(buffer)?;
         let mut cols = columns
             .into_iter()
-            .filter(|col| captured.contains(&crate::cdc::cb_col_name(col)))
+            .filter(|col| buffer_attrs.contains_key(&crate::cdc::cb_col_name(col)))
             .collect::<Vec<_>>();
         if is_st && !cols.iter().any(|col| col == "__pgt_row_id") {
             cols.push("__pgt_row_id".to_string());
@@ -507,84 +812,200 @@ impl DeltaStage {
                 "cannot reconstruct source OID {source_oid} without captured columns"
             )));
         }
-        let live_cols = cols
+
+        // Resolve exact (atttypid, atttypmod) metadata from the change buffer
+        // so `AS c(...)` matches the SRF TupleDesc identically under the
+        // stream owner's search_path.
+        let rowid_type =
+            *buffer_attrs
+                .get("__pgt_row_id")
+                .ok_or_else(|| PgTrickleError::CdcStateInvalid {
+                    pgt_id: st.pgt_id,
+                    source_name: format!("OID {source_oid}"),
+                    buffer: buffer.to_string(),
+                    reason: "change buffer missing __pgt_row_id column".into(),
+                })?;
+        let action_type =
+            *buffer_attrs
+                .get("action")
+                .ok_or_else(|| PgTrickleError::CdcStateInvalid {
+                    pgt_id: st.pgt_id,
+                    source_name: format!("OID {source_oid}"),
+                    buffer: buffer.to_string(),
+                    reason: "change buffer missing action column".into(),
+                })?;
+        let seq_type =
+            *buffer_attrs
+                .get("change_id")
+                .ok_or_else(|| PgTrickleError::CdcStateInvalid {
+                    pgt_id: st.pgt_id,
+                    source_name: format!("OID {source_oid}"),
+                    buffer: buffer.to_string(),
+                    reason: "change buffer missing change_id column".into(),
+                })?;
+
+        let non_rowid_cols: Vec<&String> = cols
             .iter()
-            .map(|c| format!("s.{}", quote_ident(c)))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let first_cols = cols
-            .iter()
-            .map(|c| format!("f.{}", quote_ident(c)))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let future_cols = cols
-            .iter()
-            .filter(|c| *c != "__pgt_row_id")
-            .map(|c| {
-                format!(
-                    "c.{} AS {}",
-                    quote_ident(&crate::cdc::cb_col_name(c)),
-                    quote_ident(c)
-                )
+            .filter(|c| !(is_st && *c == "__pgt_row_id"))
+            .collect();
+        let mut cdc_select_exprs = vec![
+            "c.\"__pgt_row_id\"".to_string(),
+            "c.\"action\"".to_string(),
+            "c.\"change_id\"".to_string(),
+        ];
+        let mut cdc_col_types = vec![rowid_type, action_type, seq_type];
+        for col in &non_rowid_cols {
+            let cb_name = crate::cdc::cb_col_name(col);
+            let ty =
+                *buffer_attrs
+                    .get(&cb_name)
+                    .ok_or_else(|| PgTrickleError::CdcStateInvalid {
+                        pgt_id: st.pgt_id,
+                        source_name: format!("OID {source_oid}"),
+                        buffer: buffer.to_string(),
+                        reason: format!("change buffer missing column {cb_name}"),
+                    })?;
+            cdc_select_exprs.push(format!("c.{}", quote_ident(&cb_name)));
+            cdc_col_types.push(ty);
+        }
+        let cdc_sql = format!(
+            "SELECT {} FROM {buffer} c WHERE c.lsn > $1 AND c.action IN ('I', 'D')",
+            cdc_select_exprs.join(", ")
+        );
+
+        let (snapshot_sql, snapshot_col_types) = if let Some(snapshot_table) = &polling_snapshot {
+            let snap_attrs = load_relation_attr_types(snapshot_table)?;
+            let mut snap_selects = Vec::with_capacity(cols.len());
+            let mut snap_types = Vec::with_capacity(cols.len());
+            for col in &cols {
+                let ty = *snap_attrs
+                    .get(col)
+                    .ok_or_else(|| PgTrickleError::CdcStateInvalid {
+                        pgt_id: st.pgt_id,
+                        source_name: format!("OID {source_oid}"),
+                        buffer: snapshot_table.to_string(),
+                        reason: format!("polling snapshot missing column {col}"),
+                    })?;
+                snap_selects.push(quote_ident(col));
+                snap_types.push(ty);
+            }
+            (
+                Some(format!(
+                    "SELECT {} FROM {snapshot_table}",
+                    snap_selects.join(", ")
+                )),
+                Some(snap_types),
+            )
+        } else {
+            (None, None)
+        };
+
+        let mut all_types_to_format = cdc_col_types.clone();
+        if let Some(ref snap_types) = snapshot_col_types {
+            all_types_to_format.extend_from_slice(snap_types);
+        }
+        let formatted_types = format_types_for_owner(st, &all_types_to_format)?;
+        let (cdc_type_names, snap_type_names) = formatted_types.split_at(cdc_col_types.len());
+
+        let mut srf_col_defs = Vec::with_capacity(cdc_col_types.len());
+        srf_col_defs.push(format!("__pgt_event_identity {}", cdc_type_names[0]));
+        srf_col_defs.push(format!("__pgt_event_action {}", cdc_type_names[1]));
+        srf_col_defs.push(format!("__pgt_event_sequence {}", cdc_type_names[2]));
+        for (idx, ty_name) in cdc_type_names[3..].iter().enumerate() {
+            srf_col_defs.push(format!("__pgt_c{idx} {ty_name}"));
+        }
+        let srf_col_defs_sql = srf_col_defs.join(", ");
+
+        let mut cte_defs = Vec::new();
+        let effective_source_table = if polling_snapshot.is_some() {
+            let snap_defs = cols
+                .iter()
+                .zip(snap_type_names)
+                .map(|(col, ty_name)| format!("{} {ty_name}", quote_ident(col)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let snap_cte = format!("{prefix}_s");
+            cte_defs.push(format!(
+                "{snap_cte} AS MATERIALIZED (\
+                   SELECT * FROM pgtrickle._bounded_stage_scan({pgt_id}::bigint, {source_oid}::oid, '{new_lsn}'::pg_lsn, 1::smallint) \
+                     AS s({snap_defs})\
+                 )",
+                pgt_id = st.pgt_id,
+            ));
+            snap_cte
+        } else {
+            source_table.to_string()
+        };
+
+        if signed_bag {
+            // Match complete binary row images, not a logical key alone.
+            // Numeric scale and floating-point bit patterns can be observable
+            // even when PostgreSQL equality or canonical row identity agrees.
+            // record_send invokes type send functions, so never use an
+            // arbitrary user-defined sender from privileged staging SQL.
+            let vector_senders = crate::dvm::pgvector_binary_senders()?;
+            let type_info = Spi::connect(|client| {
+                let rows = client.select(
+                    "SELECT a.attname::text, a.atttypid::bigint,
+                            (t.typtype = 'e' AND p.pronamespace = 'pg_catalog'::regnamespace)
+                            OR (t.typnamespace = 'pg_catalog'::regnamespace
+                                AND p.pronamespace = 'pg_catalog'::regnamespace
+                                AND t.typtype = 'b') AS trusted
+                     FROM pg_catalog.pg_attribute a
+                     JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
+                     LEFT JOIN pg_catalog.pg_proc p ON p.oid = t.typsend
+                     WHERE a.attrelid = $1 AND a.attnum > 0 AND NOT a.attisdropped",
+                    None,
+                    &[source_relid.into()],
+                )?;
+                let mut result = HashMap::new();
+                for row in rows {
+                    if let (Some(name), Some(oid)) = (row.get::<String>(1)?, row.get::<i64>(2)?) {
+                        result.insert(name, (oid as u32, row.get::<bool>(3)?.unwrap_or(false)));
+                    }
+                }
+                Ok::<_, pgrx::spi::Error>(result)
             })
-            .collect::<Vec<_>>();
-        let future_cols = if future_cols.is_empty() {
-            String::new()
-        } else {
-            format!(", {}", future_cols.join(", "))
-        };
-        let projected = cols
-            .iter()
-            .filter(|c| *c != "__pgt_row_id")
-            .map(|c| format!("f.{}", quote_ident(c)))
-            .collect::<Vec<_>>();
-        let selected = if projected.is_empty() {
-            String::new()
-        } else {
-            format!(", {}", projected.join(", "))
-        };
-        let first = format!(
-            "SELECT DISTINCT ON (f.__pgt_event_identity) f.__pgt_event_identity AS __pgt_row_id, f.__pgt_event_action AS __pgt_future_action{selected} FROM __pgt_future f \
-             ORDER BY f.__pgt_event_identity, f.__pgt_event_sequence"
-        );
-        // Each statement reading this query evaluates both the live source and
-        // post-bound CDC under one PostgreSQL MVCC snapshot, without holding a
-        // SHARE lock on the source relation.
-        let common = format!(
-            "WITH __pgt_future AS MATERIALIZED (\
-               SELECT c.__pgt_row_id AS __pgt_event_identity, c.action AS __pgt_event_action, c.change_id AS __pgt_event_sequence{future_cols} \
-               FROM {buffer} c \
-               WHERE c.lsn > '{new_lsn}'::pg_lsn AND c.action IN ('I', 'D')\
-             ), __pgt_first AS ({first})"
-        );
-        let select = if keyless {
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+            for col in &cols {
+                if !type_info
+                    .get(col)
+                    .is_some_and(|(oid, trusted)| *trusted || vector_senders.contains_key(oid))
+                {
+                    return Err(PgTrickleError::UnsupportedOperator(format!(
+                        "cannot safely compare binary CDC payload for source OID {source_oid}, column {col}"
+                    )));
+                }
+            }
+            cte_defs.extend(build_signed_bag_inverse_ctes(
+                &prefix,
+                &name,
+                st.pgt_id,
+                source_oid,
+                new_lsn,
+                &effective_source_table,
+                &srf_col_defs_sql,
+                &cols,
+                is_st,
+                &pk_columns,
+            ));
+        } else if keyless {
             let identity = crate::refresh::codegen::build_content_hash_expr_for_domain(
                 "s.",
                 hash_columns,
                 "KEYLESS_ROW",
             );
-            format!(
-                "{common}, __pgt_net AS (\
-                   SELECT __pgt_event_identity AS __pgt_row_id, \
-                     SUM(CASE WHEN __pgt_event_action = 'I' THEN 1 ELSE -1 END)::bigint AS net \
-                   FROM __pgt_future GROUP BY __pgt_event_identity\
-                 ), __pgt_live AS (\
-                   SELECT {live_cols}, {identity} AS __pgt_bound_identity, \
-                     ROW_NUMBER() OVER (PARTITION BY {identity}) AS __pgt_bound_rn \
-                   FROM {source_table} s\
-                 ) \
-                 SELECT {cols} FROM __pgt_live l \
-                 LEFT JOIN __pgt_net n ON n.__pgt_row_id = l.__pgt_bound_identity \
-                 WHERE l.__pgt_bound_rn > GREATEST(n.net, 0) \
-                 UNION ALL SELECT {first_cols} FROM __pgt_first f \
-                 JOIN __pgt_net n ON n.__pgt_row_id = f.__pgt_row_id \
-                 CROSS JOIN LATERAL generate_series(1::bigint, GREATEST(-n.net, 0)) g",
-                cols = cols
-                    .iter()
-                    .map(|c| format!("l.{}", quote_ident(c)))
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            )
+            cte_defs.extend(build_keyless_inverse_ctes(
+                &prefix,
+                &name,
+                st.pgt_id,
+                source_oid,
+                new_lsn,
+                &effective_source_table,
+                &srf_col_defs_sql,
+                &cols,
+                &identity,
+            ));
         } else {
             let identity = if is_st {
                 "s.__pgt_row_id".to_string()
@@ -595,74 +1016,690 @@ impl DeltaStage {
                     "SCAN_KEY",
                 )
             };
-            format!(
-                "{common} \
-                 SELECT {live_cols} FROM {source_table} s \
-                 WHERE NOT EXISTS (SELECT 1 FROM __pgt_first f \
-                   WHERE f.__pgt_row_id = {identity}) \
-                 UNION ALL SELECT {first_cols} FROM __pgt_first f \
-                 WHERE f.__pgt_future_action = 'D'"
-            )
-        };
-
-        if !has_future {
-            // Zero-copy lock-free inverse view. If concurrent writers commit
-            // before or during MERGE, the view reverses those post-bound rows
-            // inside MERGE's own MVCC snapshot. Post-bound TRUNCATE is checked
-            // by verify_and_cleanup_bounded_views() before commit.
-            let create_bound_view_sql = format!("CREATE TEMP VIEW {target} AS {select}");
-            // nosemgrep: rust.spi.run.dynamic-format -- target, source, and columns are catalog-derived quoted identifiers and new_lsn is validated.
-            Spi::run(&create_bound_view_sql)
-                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-            self.bounded_views.push(target.clone());
-            self.bounded_view_guards
-                .push((source_oid, buffer.to_string(), new_lsn.to_string()));
-        } else {
-            // PostgreSQL's statement snapshot is shared by the live source
-            // and CDC scans in the same CTAS, even while writers commit.
-            // A future TRUNCATE has no D-images; materialize a sentinel row
-            // *in the same snapshot* so it can be detected reliably.
-            let guard = quote_ident(&format!(
-                "__pgt_future_truncate_guard_{}_{}",
-                st.pgt_id, source_oid
+            cte_defs.extend(build_normal_inverse_ctes(
+                &prefix,
+                &name,
+                st.pgt_id,
+                source_oid,
+                new_lsn,
+                &effective_source_table,
+                &srf_col_defs_sql,
+                &cols,
+                is_st,
+                &identity,
             ));
-            let null_cols = cols
-                .iter()
-                .map(|col| format!("NULL AS {}", quote_ident(col)))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let guarded_select = format!(
-                "SELECT b.*, FALSE AS {guard} FROM ({select}) b \
-                 UNION ALL SELECT {null_cols}, TRUE AS {guard} \
-                 WHERE EXISTS (SELECT 1 FROM {buffer} t \
-                   WHERE t.lsn > '{new_lsn}'::pg_lsn AND t.action = 'T')"
-            );
-            let create_bound_sql =
-                format!("CREATE TEMP TABLE {target} ON COMMIT DROP AS {guarded_select}");
-            Spi::run(&create_bound_sql).map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-            // Only rows from the CTAS snapshot affect this guard.
-            // nosemgrep: rust.spi.query.dynamic-format
-            let future_truncate = Spi::get_one::<bool>(&format!(
-                "SELECT EXISTS (SELECT 1 FROM {target} WHERE {guard})"
-            )) // nosemgrep: rust.spi.query.dynamic-format
-            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-            .unwrap_or(false);
-            if future_truncate {
-                return Err(PgTrickleError::UnsupportedOperator(format!(
-                    "post-bound TRUNCATE for source OID {source_oid} requires FULL refresh"
-                )));
-            }
-            // Remove the internal marker before the DVM uses this table.
-            // nosemgrep: rust.spi.run.dynamic-format
-            Spi::run(&format!("ALTER TABLE {target} DROP COLUMN {guard}")) // nosemgrep: rust.spi.run.dynamic-format
-                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
         }
-        // nosemgrep: rust.spi.run.dynamic-format -- temp relation is
-        // numeric-ID-scoped and the owner is identifier-quoted.
-        Spi::run(&format!("GRANT SELECT ON TABLE {target} TO {owner}")) // nosemgrep: rust.spi.run.dynamic-format
-            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+
+        arm_bounded_source(
+            (st.pgt_id, source_oid),
+            ArmedBoundedSource {
+                new_lsn_u64,
+                cdc_sql,
+                cdc_col_types,
+                snapshot_sql,
+                snapshot_col_types,
+                #[cfg(not(test))]
+                subxid: current_subxid(),
+            },
+        );
+        self.armed_bounded.push((st.pgt_id, source_oid));
+        self.bounded_ctes.insert(
+            source_oid,
+            BoundedCtePlan {
+                bound_name: name,
+                cte_defs,
+            },
+        );
+        self.bounded_view_guards
+            .push((source_oid, buffer.to_string(), new_lsn.to_string()));
         Ok(())
     }
+}
+
+#[cfg(not(test))]
+fn current_subxid() -> pg_sys::SubTransactionId {
+    // SAFETY: GetCurrentSubTransactionId reads the current backend's
+    // PostgreSQL transaction state stack.
+    unsafe { pg_sys::GetCurrentSubTransactionId() }
+}
+
+fn arm_bounded_source(key: (i64, u32), armed: ArmedBoundedSource) {
+    #[cfg(not(test))]
+    ensure_xact_callbacks_registered();
+    ARMED_BOUNDED_SOURCES.with(|map| {
+        map.borrow_mut().insert(key, armed);
+    });
+}
+
+fn load_relation_attr_types(
+    relation: &str,
+) -> Result<HashMap<String, (pg_sys::Oid, i32)>, PgTrickleError> {
+    Spi::connect(|client| {
+        let rows = client
+            .select(
+                "SELECT a.attname::text, a.atttypid::bigint, a.atttypmod::int4 \
+                 FROM pg_catalog.pg_attribute a \
+                 WHERE a.attrelid = pg_catalog.to_regclass($1) \
+                   AND a.attnum > 0 AND NOT a.attisdropped",
+                None,
+                &[relation.into()],
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        let mut result = HashMap::new();
+        for row in rows {
+            let name = row
+                .get::<String>(1)
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                .ok_or_else(|| {
+                    PgTrickleError::InternalError("attribute name unexpectedly NULL".into())
+                })?;
+            let typid = row
+                .get::<i64>(2)
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                .ok_or_else(|| {
+                    PgTrickleError::InternalError("attribute type OID unexpectedly NULL".into())
+                })?;
+            let typmod = row
+                .get::<i32>(3)
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                .unwrap_or(-1);
+            result.insert(name, (pg_sys::Oid::from(typid as u32), typmod));
+        }
+        Ok(result)
+    })
+}
+
+fn format_types_for_owner(
+    st: &StreamTableMeta,
+    types: &[(pg_sys::Oid, i32)],
+) -> Result<Vec<String>, PgTrickleError> {
+    let type_oids: Vec<i64> = types
+        .iter()
+        .map(|(oid, _)| i64::from(oid.to_u32()))
+        .collect();
+    let type_mods: Vec<i32> = types.iter().map(|(_, typmod)| *typmod).collect();
+    crate::refresh::with_stream_owner(st, || {
+        Spi::connect(|client| {
+            let rows = client
+                .select(
+                    "SELECT pg_catalog.format_type(u.t::oid, u.m) \
+                     FROM ROWS FROM (pg_catalog.unnest($1::bigint[]), pg_catalog.unnest($2::int4[])) \
+                     WITH ORDINALITY AS u(t, m, ord) \
+                     ORDER BY u.ord",
+                    None,
+                    &[type_oids.into(), type_mods.into()],
+                )
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+            rows.into_iter()
+                .map(|row| {
+                    row.get::<String>(1)
+                        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                        .ok_or_else(|| {
+                            PgTrickleError::InternalError(
+                                "formatted type name unexpectedly NULL".into(),
+                            )
+                        })
+                })
+                .collect::<Result<Vec<_>, _>>()
+        })
+    })
+}
+
+fn build_srf_future_scan_sql(
+    pgt_id: i64,
+    source_oid: u32,
+    new_lsn: &str,
+    srf_col_defs_sql: &str,
+    cols: &[String],
+    is_st: bool,
+) -> (String, String, Vec<(String, String)>) {
+    let mut non_rowid_idx = 0usize;
+    let mut srf_col_exprs = Vec::with_capacity(cols.len());
+    let mut future_projections = Vec::new();
+    for col in cols {
+        if is_st && col == "__pgt_row_id" {
+            srf_col_exprs.push((col.clone(), "c.__pgt_event_identity".to_string()));
+        } else {
+            let expr = format!("c.__pgt_c{non_rowid_idx}");
+            non_rowid_idx += 1;
+            future_projections.push(format!("{expr} AS {}", quote_ident(col)));
+            srf_col_exprs.push((col.clone(), expr));
+        }
+    }
+    let future_cols = if future_projections.is_empty() {
+        String::new()
+    } else {
+        format!(", {}", future_projections.join(", "))
+    };
+    let srf_call = format!(
+        "pgtrickle._bounded_stage_scan({pgt_id}::bigint, {source_oid}::oid, '{new_lsn}'::pg_lsn, 0::smallint) AS c({srf_col_defs_sql})"
+    );
+    (srf_call, future_cols, srf_col_exprs)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_normal_inverse_ctes(
+    prefix: &str,
+    bound_name: &str,
+    pgt_id: i64,
+    source_oid: u32,
+    new_lsn: &str,
+    source_table: &str,
+    srf_col_defs_sql: &str,
+    cols: &[String],
+    is_st: bool,
+    identity: &str,
+) -> Vec<String> {
+    let (srf_call, future_cols, _) =
+        build_srf_future_scan_sql(pgt_id, source_oid, new_lsn, srf_col_defs_sql, cols, is_st);
+    let live_cols = cols
+        .iter()
+        .map(|c| format!("s.{}", quote_ident(c)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let first_cols = cols
+        .iter()
+        .map(|c| format!("f.{}", quote_ident(c)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let projected = cols
+        .iter()
+        .filter(|c| *c != "__pgt_row_id")
+        .map(|c| format!("f.{}", quote_ident(c)))
+        .collect::<Vec<_>>();
+    let selected = if projected.is_empty() {
+        String::new()
+    } else {
+        format!(", {}", projected.join(", "))
+    };
+    let f_cte = format!("{prefix}_f");
+    let first_cte = format!("{prefix}_1");
+    let q_bound = quote_ident(bound_name);
+    vec![
+        format!(
+            "{f_cte} AS MATERIALIZED (\
+               SELECT c.__pgt_event_identity, c.__pgt_event_action, c.__pgt_event_sequence{future_cols} \
+               FROM {srf_call}\
+             )"
+        ),
+        format!(
+            "{first_cte} AS (\
+               SELECT DISTINCT ON (f.__pgt_event_identity) \
+                 f.__pgt_event_identity AS __pgt_row_id, \
+                 f.__pgt_event_action AS __pgt_future_action{selected} \
+               FROM {f_cte} f \
+               ORDER BY f.__pgt_event_identity, f.__pgt_event_sequence\
+             )"
+        ),
+        format!(
+            "{q_bound} AS NOT MATERIALIZED (\
+               SELECT {live_cols} FROM {source_table} s \
+               WHERE NOT EXISTS (SELECT 1 FROM {first_cte} f WHERE f.__pgt_row_id = {identity}) \
+               UNION ALL SELECT {first_cols} FROM {first_cte} f \
+               WHERE f.__pgt_future_action = 'D'\
+             )"
+        ),
+    ]
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_signed_bag_inverse_ctes(
+    prefix: &str,
+    bound_name: &str,
+    pgt_id: i64,
+    source_oid: u32,
+    new_lsn: &str,
+    source_table: &str,
+    srf_col_defs_sql: &str,
+    cols: &[String],
+    is_st: bool,
+    pk_columns: &[String],
+) -> Vec<String> {
+    let (srf_call, _, srf_col_exprs) =
+        build_srf_future_scan_sql(pgt_id, source_oid, new_lsn, srf_col_defs_sql, cols, is_st);
+    let live_cols = cols
+        .iter()
+        .map(|c| format!("s.{}", quote_ident(c)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let result_cols = cols
+        .iter()
+        .map(|c| format!("l.{}", quote_ident(c)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let first_cols = cols
+        .iter()
+        .map(|c| format!("f.{}", quote_ident(c)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let future_payload = srf_col_exprs
+        .iter()
+        .map(|(_, expr)| expr.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let future_projection = srf_col_exprs
+        .iter()
+        .map(|(col, expr)| format!("{expr} AS {}", quote_ident(col)))
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    // Restrict binary payload serialization and ROW_NUMBER() ranking strictly
+    // to candidate keys that have at least one net-inserted future row image.
+    // Unaffected live rows bypass record_send() and window ranking completely
+    // and retain outer predicate pushdown onto the live relation.
+    let key_strategy = if is_st && cols.iter().any(|c| c == "__pgt_row_id") {
+        let key_select = quote_ident("__pgt_row_id");
+        let key_match = "pgtrickle.row_probe_v1(s.\"__pgt_row_id\") = pgtrickle.row_probe_v1(k.\"__pgt_row_id\") AND s.\"__pgt_row_id\" = k.\"__pgt_row_id\"".to_string();
+        Some((key_select, key_match))
+    } else if !is_st && !pk_columns.is_empty() && pk_columns.iter().all(|pk| cols.contains(pk)) {
+        let key_select = pk_columns
+            .iter()
+            .map(|c| quote_ident(c))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let key_match = pk_columns
+            .iter()
+            .map(|c| {
+                let q = quote_ident(c);
+                format!("s.{q} = k.{q}")
+            })
+            .collect::<Vec<_>>()
+            .join(" AND ");
+        Some((key_select, key_match))
+    } else {
+        None
+    };
+
+    let f_cte = format!("{prefix}_f");
+    let net_cte = format!("{prefix}_n");
+    let pos_cte = format!("{prefix}_p");
+    let keys_cte = format!("{prefix}_k");
+    let q_bound = quote_ident(bound_name);
+
+    let future_def = format!(
+        "{f_cte} AS MATERIALIZED (\
+           SELECT c.__pgt_event_action, c.__pgt_event_sequence, \
+             pg_catalog.record_send(ROW({future_payload})) AS __pgt_event_payload, \
+             {future_projection} FROM {srf_call}\
+         )"
+    );
+
+    if let Some((key_select, key_match)) = key_strategy {
+        vec![
+            future_def,
+            format!(
+                "{net_cte} AS MATERIALIZED (\
+                   SELECT __pgt_event_payload, {key_select}, \
+                     SUM(CASE WHEN __pgt_event_action = 'I' THEN 1 ELSE -1 END)::bigint AS __pgt_net_count \
+                   FROM {f_cte} GROUP BY __pgt_event_payload, {key_select} \
+                   HAVING SUM(CASE WHEN __pgt_event_action = 'I' THEN 1 ELSE -1 END) <> 0\
+                 )"
+            ),
+            format!(
+                "{pos_cte} AS MATERIALIZED (\
+                   SELECT __pgt_event_payload, {key_select}, __pgt_net_count \
+                   FROM {net_cte} WHERE __pgt_net_count > 0\
+                 )"
+            ),
+            format!(
+                "{keys_cte} AS MATERIALIZED (\
+                   SELECT DISTINCT {key_select} FROM {pos_cte}\
+                 )"
+            ),
+            format!(
+                "{q_bound} AS NOT MATERIALIZED (\
+                   WITH __pgt_first AS (\
+                     SELECT DISTINCT ON (__pgt_event_payload) * FROM {f_cte} \
+                     ORDER BY __pgt_event_payload, __pgt_event_sequence\
+                   ), __pgt_live_affected AS (\
+                     SELECT {live_cols}, pg_catalog.record_send(ROW({live_cols})) AS __pgt_bound_payload \
+                     FROM {keys_cte} k \
+                     JOIN {source_table} s ON {key_match}\
+                   ), __pgt_live AS (\
+                     SELECT {result_cols}, l.__pgt_bound_payload, \
+                       ROW_NUMBER() OVER (PARTITION BY l.__pgt_bound_payload) AS __pgt_bound_rn \
+                     FROM __pgt_live_affected l\
+                   ) \
+                   SELECT {live_cols} FROM {source_table} s \
+                   WHERE NOT EXISTS (SELECT 1 FROM {keys_cte} k WHERE {key_match}) \
+                   UNION ALL SELECT {result_cols} FROM __pgt_live l \
+                   LEFT JOIN {pos_cte} n ON n.__pgt_event_payload = l.__pgt_bound_payload \
+                   WHERE l.__pgt_bound_rn > COALESCE(n.__pgt_net_count, 0) \
+                   UNION ALL SELECT {first_cols} FROM __pgt_first f \
+                   JOIN {net_cte} n ON n.__pgt_event_payload = f.__pgt_event_payload AND n.__pgt_net_count < 0 \
+                   CROSS JOIN LATERAL pg_catalog.generate_series(1::bigint, -n.__pgt_net_count) g\
+                 )"
+            ),
+        ]
+    } else {
+        vec![
+            future_def,
+            format!(
+                "{net_cte} AS MATERIALIZED (\
+                   SELECT __pgt_event_payload, \
+                     SUM(CASE WHEN __pgt_event_action = 'I' THEN 1 ELSE -1 END)::bigint AS __pgt_net_count \
+                   FROM {f_cte} GROUP BY __pgt_event_payload \
+                   HAVING SUM(CASE WHEN __pgt_event_action = 'I' THEN 1 ELSE -1 END) <> 0\
+                 )"
+            ),
+            format!(
+                "{pos_cte} AS MATERIALIZED (\
+                   SELECT __pgt_event_payload, __pgt_net_count \
+                   FROM {net_cte} WHERE __pgt_net_count > 0\
+                 )"
+            ),
+            format!(
+                "{q_bound} AS NOT MATERIALIZED (\
+                   WITH __pgt_first AS (\
+                     SELECT DISTINCT ON (__pgt_event_payload) * FROM {f_cte} \
+                     ORDER BY __pgt_event_payload, __pgt_event_sequence\
+                   ), __pgt_live_affected AS (\
+                     SELECT {live_cols}, pg_catalog.record_send(ROW({live_cols})) AS __pgt_bound_payload \
+                     FROM {source_table} s WHERE EXISTS (SELECT 1 FROM {pos_cte})\
+                   ), __pgt_live AS (\
+                     SELECT {result_cols}, l.__pgt_bound_payload, \
+                       ROW_NUMBER() OVER (PARTITION BY l.__pgt_bound_payload) AS __pgt_bound_rn \
+                     FROM __pgt_live_affected l\
+                   ) \
+                   SELECT {live_cols} FROM {source_table} s WHERE NOT EXISTS (SELECT 1 FROM {pos_cte}) \
+                   UNION ALL SELECT {result_cols} FROM __pgt_live l \
+                   LEFT JOIN {pos_cte} n ON n.__pgt_event_payload = l.__pgt_bound_payload \
+                   WHERE l.__pgt_bound_rn > COALESCE(n.__pgt_net_count, 0) \
+                   UNION ALL SELECT {first_cols} FROM __pgt_first f \
+                   JOIN {net_cte} n ON n.__pgt_event_payload = f.__pgt_event_payload AND n.__pgt_net_count < 0 \
+                   CROSS JOIN LATERAL pg_catalog.generate_series(1::bigint, -n.__pgt_net_count) g\
+                 )"
+            ),
+        ]
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_keyless_inverse_ctes(
+    prefix: &str,
+    bound_name: &str,
+    pgt_id: i64,
+    source_oid: u32,
+    new_lsn: &str,
+    source_table: &str,
+    srf_col_defs_sql: &str,
+    cols: &[String],
+    identity: &str,
+) -> Vec<String> {
+    let (srf_call, future_cols, _) =
+        build_srf_future_scan_sql(pgt_id, source_oid, new_lsn, srf_col_defs_sql, cols, false);
+    let live_cols = cols
+        .iter()
+        .map(|c| format!("s.{}", quote_ident(c)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let result_cols = cols
+        .iter()
+        .map(|c| format!("l.{}", quote_ident(c)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let first_cols = cols
+        .iter()
+        .map(|c| format!("f.{}", quote_ident(c)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let projected = cols
+        .iter()
+        .filter(|c| *c != "__pgt_row_id")
+        .map(|c| format!("f.{}", quote_ident(c)))
+        .collect::<Vec<_>>();
+    let selected = if projected.is_empty() {
+        String::new()
+    } else {
+        format!(", {}", projected.join(", "))
+    };
+    let f_cte = format!("{prefix}_f");
+    let first_cte = format!("{prefix}_1");
+    let net_cte = format!("{prefix}_n");
+    let pos_cte = format!("{prefix}_p");
+    let q_bound = quote_ident(bound_name);
+
+    vec![
+        format!(
+            "{f_cte} AS MATERIALIZED (\
+               SELECT c.__pgt_event_identity, c.__pgt_event_action, c.__pgt_event_sequence{future_cols} \
+               FROM {srf_call}\
+             )"
+        ),
+        format!(
+            "{first_cte} AS (\
+               SELECT DISTINCT ON (f.__pgt_event_identity) \
+                 f.__pgt_event_identity AS __pgt_row_id, \
+                 f.__pgt_event_action AS __pgt_future_action{selected} \
+               FROM {f_cte} f \
+               ORDER BY f.__pgt_event_identity, f.__pgt_event_sequence\
+             )"
+        ),
+        format!(
+            "{net_cte} AS MATERIALIZED (\
+               SELECT __pgt_event_identity AS __pgt_row_id, \
+                 SUM(CASE WHEN __pgt_event_action = 'I' THEN 1 ELSE -1 END)::bigint AS __pgt_net_count \
+               FROM {f_cte} GROUP BY __pgt_event_identity \
+               HAVING SUM(CASE WHEN __pgt_event_action = 'I' THEN 1 ELSE -1 END) <> 0\
+             )"
+        ),
+        format!(
+            "{pos_cte} AS MATERIALIZED (\
+               SELECT __pgt_row_id, __pgt_net_count FROM {net_cte} WHERE __pgt_net_count > 0\
+             )"
+        ),
+        format!(
+            "{q_bound} AS NOT MATERIALIZED (\
+               WITH __pgt_live_affected AS (\
+                 SELECT {live_cols}, {identity} AS __pgt_bound_identity \
+                 FROM {source_table} s \
+                 WHERE EXISTS (SELECT 1 FROM {pos_cte}) \
+                   AND EXISTS (SELECT 1 FROM {pos_cte} p WHERE p.__pgt_row_id = {identity})\
+               ), __pgt_live AS (\
+                 SELECT {result_cols}, l.__pgt_bound_identity, \
+                   ROW_NUMBER() OVER (PARTITION BY l.__pgt_bound_identity) AS __pgt_bound_rn \
+                 FROM __pgt_live_affected l\
+               ) \
+               SELECT {live_cols} FROM {source_table} s \
+               WHERE NOT EXISTS (SELECT 1 FROM {pos_cte} p WHERE p.__pgt_row_id = {identity}) \
+               UNION ALL SELECT {result_cols} FROM __pgt_live l \
+               JOIN {pos_cte} n ON n.__pgt_row_id = l.__pgt_bound_identity \
+               WHERE l.__pgt_bound_rn > n.__pgt_net_count \
+               UNION ALL SELECT {first_cols} FROM {first_cte} f \
+               JOIN {net_cte} n ON n.__pgt_row_id = f.__pgt_row_id AND n.__pgt_net_count < 0 \
+               CROSS JOIN LATERAL pg_catalog.generate_series(1::bigint, -n.__pgt_net_count) g\
+             )"
+        ),
+    ]
+}
+
+/// Replace identifier-bounded references to `pg_temp."<bound_name>"`,
+/// `"pg_temp"."<bound_name>"`, or `pg_temp.<bound_name>` with `"<bound_name>"`,
+/// skipping SQL string literals, comments, dollar-quoted blocks, and unrelated
+/// quoted identifiers.
+fn rewrite_bounded_cte_refs(sql: &str, bound_name: &str) -> (String, bool) {
+    let q_name = quote_ident(bound_name);
+    let patterns = [
+        format!("pg_temp.{q_name}"),
+        format!("\"pg_temp\".{q_name}"),
+        format!("pg_temp.{bound_name}"),
+    ];
+    let bytes = sql.as_bytes();
+    let mut out = String::with_capacity(sql.len());
+    let mut replaced = false;
+    let mut i = 0;
+    let mut prev = 0;
+
+    while i < bytes.len() {
+        // Single-quoted string literal.
+        if bytes[i] == b'\'' {
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\'' {
+                    i += 1;
+                    if i < bytes.len() && bytes[i] == b'\'' {
+                        i += 1;
+                        continue;
+                    }
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        // Line comment.
+        if bytes[i..].starts_with(b"--") {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        // Block comment (nested).
+        if bytes[i..].starts_with(b"/*") {
+            i += 2;
+            let mut depth = 1usize;
+            while i < bytes.len() && depth > 0 {
+                if bytes[i..].starts_with(b"/*") {
+                    depth += 1;
+                    i += 2;
+                } else if bytes[i..].starts_with(b"*/") {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        // Dollar-quoted string.
+        if bytes[i] == b'$'
+            && let Some(rel) = bytes[i + 1..].iter().position(|&b| b == b'$')
+        {
+            let end = i + rel + 2;
+            if bytes[i + 1..end - 1]
+                .iter()
+                .all(|&b| b.is_ascii_alphanumeric() || b == b'_')
+            {
+                let delim = &sql[i..end];
+                if let Some(close) = sql[end..].find(delim) {
+                    i = end + close + delim.len();
+                    continue;
+                }
+            }
+        }
+
+        // Check for `"pg_temp"."__pgt_bound_..."` or `pg_temp."__pgt_bound_..."`
+        // or `pg_temp.__pgt_bound_...` on an identifier boundary.
+        let before_ok = i == 0
+            || !(bytes[i - 1].is_ascii_alphanumeric()
+                || bytes[i - 1] == b'_'
+                || bytes[i - 1] == b'.'
+                || bytes[i - 1] == b'"');
+        if before_ok && let Some(pat) = patterns.iter().find(|p| sql[i..].starts_with(p.as_str())) {
+            let end = i + pat.len();
+            let after_ok = end == bytes.len()
+                || !(bytes[end].is_ascii_alphanumeric()
+                    || bytes[end] == b'_'
+                    || bytes[end] == b'"');
+            if after_ok {
+                out.push_str(&sql[prev..i]);
+                out.push_str(&q_name);
+                replaced = true;
+                prev = end;
+                i = end;
+                continue;
+            }
+        }
+
+        // Unrelated double-quoted identifier.
+        if bytes[i] == b'"' {
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'"' {
+                    i += 1;
+                    if i < bytes.len() && bytes[i] == b'"' {
+                        i += 1;
+                        continue;
+                    }
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+
+        i += 1;
+    }
+
+    out.push_str(&sql[prev..]);
+    (out, replaced)
+}
+
+fn inject_ctes_into_sql(sql: &str, ctes: &[String]) -> Result<String, PgTrickleError> {
+    if ctes.is_empty() {
+        return Ok(sql.to_string());
+    }
+    let cte_block = ctes.join(", ");
+    let trimmed = sql.trim_start();
+    let leading_ws = &sql[..sql.len() - trimmed.len()];
+    let upper_prefix: String = trimmed
+        .chars()
+        .take(16)
+        .collect::<String>()
+        .to_ascii_uppercase();
+
+    if upper_prefix.starts_with("WITH RECURSIVE ") {
+        let rest = &trimmed["WITH RECURSIVE ".len()..];
+        return Ok(format!("{leading_ws}WITH RECURSIVE {cte_block}, {rest}"));
+    }
+    if upper_prefix.starts_with("WITH ") {
+        let rest = &trimmed["WITH ".len()..];
+        return Ok(format!("{leading_ws}WITH {cte_block}, {rest}"));
+    }
+    if upper_prefix.starts_with("INSERT INTO ") {
+        // Vectorized finalize SQL has the exact form `INSERT INTO <target> WITH d0 AS (...)`.
+        if let Some(with_pos) = find_top_level_with_keyword(trimmed) {
+            let before = &trimmed[..with_pos + "WITH ".len()];
+            let after = &trimmed[with_pos + "WITH ".len()..];
+            return Ok(format!("{leading_ws}{before}{cte_block}, {after}"));
+        }
+        return Err(PgTrickleError::InternalError(
+            "cannot inject bounded CTEs into INSERT statement without WITH clause".into(),
+        ));
+    }
+    Ok(format!("{leading_ws}WITH {cte_block} {trimmed}"))
+}
+
+fn find_top_level_with_keyword(sql: &str) -> Option<usize> {
+    let bytes = sql.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'"' {
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'"' {
+                    i += 1;
+                    if i < bytes.len() && bytes[i] == b'"' {
+                        i += 1;
+                        continue;
+                    }
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if bytes[i..].len() >= 5
+            && bytes[i..i + 4].eq_ignore_ascii_case(b"WITH")
+            && (i == 0 || bytes[i - 1].is_ascii_whitespace())
+            && bytes[i + 4].is_ascii_whitespace()
+        {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
 }
 
 fn frontier_lsn(frontier: &Frontier, key: &str) -> String {
@@ -700,5 +1737,135 @@ mod tests {
     #[test]
     fn names_are_stream_and_oid_scoped() {
         assert_eq!(DeltaStage::table_name(7, 42), "__pgt_cdc_7_42");
+        assert_eq!(DeltaStage::bounded_table_name(7, 42), "__pgt_bound_7_42");
+    }
+
+    #[test]
+    fn signed_bag_st_inverse_scopes_record_send_and_ranking_to_affected_row_ids() {
+        let cols = vec!["g".to_string(), "v".to_string(), "__pgt_row_id".to_string()];
+        let sql = build_signed_bag_inverse_ctes(
+            "__pgt_b_5_12",
+            "__pgt_bound_5_12",
+            5,
+            12,
+            "0/1000",
+            "\"silver\".\"umsatzstatistik\"",
+            "__pgt_event_identity bytea, __pgt_event_action character(1), __pgt_event_sequence bigint, __pgt_c0 integer, __pgt_c1 numeric",
+            &cols,
+            true,
+            &[],
+        )
+        .join(", ");
+        // Unaffected live rows must be filtered by __pgt_b_5_12_k without
+        // computing record_send or ROW_NUMBER() across the whole table.
+        assert!(sql.contains(
+            "pgtrickle._bounded_stage_scan(5::bigint, 12::oid, '0/1000'::pg_lsn, 0::smallint)"
+        ));
+        assert!(sql.contains(
+            "__pgt_b_5_12_k AS MATERIALIZED (SELECT DISTINCT \"__pgt_row_id\" FROM __pgt_b_5_12_p)"
+        ));
+        assert!(sql.contains(
+            "FROM __pgt_b_5_12_k k JOIN \"silver\".\"umsatzstatistik\" s ON pgtrickle.row_probe_v1(s.\"__pgt_row_id\") = pgtrickle.row_probe_v1(k.\"__pgt_row_id\") AND s.\"__pgt_row_id\" = k.\"__pgt_row_id\""
+        ));
+        assert!(sql.contains(
+            "SELECT s.\"g\", s.\"v\", s.\"__pgt_row_id\" FROM \"silver\".\"umsatzstatistik\" s WHERE NOT EXISTS (SELECT 1 FROM __pgt_b_5_12_k k WHERE pgtrickle.row_probe_v1(s.\"__pgt_row_id\") = pgtrickle.row_probe_v1(k.\"__pgt_row_id\") AND s.\"__pgt_row_id\" = k.\"__pgt_row_id\")"
+        ));
+        assert!(sql.contains("ROW_NUMBER() OVER (PARTITION BY l.__pgt_bound_payload)"));
+        assert!(sql.contains("__pgt_net_count < 0"));
+        assert!(sql.contains("\"__pgt_bound_5_12\" AS NOT MATERIALIZED"));
+    }
+
+    #[test]
+    fn signed_bag_deferred_pk_inverse_scopes_ranking_by_pk_and_avoids_net_column_collision() {
+        // Include a user column named "net" to verify __pgt_net_count does not collide.
+        let cols = vec!["id".to_string(), "net".to_string(), "v".to_string()];
+        let pk = vec!["id".to_string(), "net".to_string()];
+        let sql = build_signed_bag_inverse_ctes(
+            "__pgt_b_9_1",
+            "__pgt_bound_9_1",
+            9,
+            1,
+            "0/2000",
+            "\"public\".\"deferred_src\"",
+            "__pgt_event_identity bytea, __pgt_event_action character(1), __pgt_event_sequence bigint, __pgt_c0 integer, __pgt_c1 integer, __pgt_c2 integer",
+            &cols,
+            false,
+            &pk,
+        )
+        .join(", ");
+        assert!(sql.contains("SELECT DISTINCT \"id\", \"net\" FROM __pgt_b_9_1_p"));
+        assert!(sql.contains("s.\"id\" = k.\"id\" AND s.\"net\" = k.\"net\""));
+        assert!(sql.contains("AS __pgt_net_count"));
+    }
+
+    #[test]
+    fn keyless_inverse_only_ranks_net_inserted_identities() {
+        let cols = vec!["a".to_string(), "b".to_string()];
+        let sql = build_keyless_inverse_ctes(
+            "__pgt_b_3_7",
+            "__pgt_bound_3_7",
+            3,
+            7,
+            "0/3000",
+            "\"public\".\"keyless_src\"",
+            "__pgt_event_identity bytea, __pgt_event_action character(1), __pgt_event_sequence bigint, __pgt_c0 integer, __pgt_c1 text",
+            &cols,
+            "pgtrickle.pg_trickle_hash('x')",
+        )
+        .join(", ");
+        assert!(sql.contains("__pgt_b_3_7_p AS MATERIALIZED"));
+        assert!(sql.contains("WHERE NOT EXISTS (SELECT 1 FROM __pgt_b_3_7_p p WHERE p.__pgt_row_id = pgtrickle.pg_trickle_hash('x'))"));
+        assert!(sql.contains("FROM __pgt_live_affected l"));
+        assert!(sql.contains("\"__pgt_bound_3_7\" AS NOT MATERIALIZED"));
+    }
+
+    #[test]
+    fn rewrite_bounded_cte_refs_preserves_strings_comments_and_other_oids() {
+        let sql = "WITH c1 AS (SELECT 'pg_temp.\"__pgt_bound_4_7\"' AS txt, * FROM pg_temp.\"__pgt_bound_4_70\" x) \
+                   /* pg_temp.\"__pgt_bound_4_7\" */ \
+                   SELECT * FROM pg_temp.\"__pgt_bound_4_7\" a JOIN \"pg_temp\".\"__pgt_bound_4_7\" b ON a.id = b.id";
+        let (out, replaced) = rewrite_bounded_cte_refs(sql, "__pgt_bound_4_7");
+        assert!(replaced);
+        assert!(out.contains("'pg_temp.\"__pgt_bound_4_7\"'"));
+        assert!(out.contains("pg_temp.\"__pgt_bound_4_70\""));
+        assert!(out.contains("/* pg_temp.\"__pgt_bound_4_7\" */"));
+        assert!(out.contains("FROM \"__pgt_bound_4_7\" a JOIN \"__pgt_bound_4_7\" b"));
+    }
+
+    #[test]
+    fn inject_ctes_supports_with_recursive_insert_and_plain_select() {
+        let ctes = vec!["__pgt_bound_1_2 AS NOT MATERIALIZED (SELECT 1)".to_string()];
+
+        let with_sql = inject_ctes_into_sql("WITH x AS (SELECT 2) SELECT * FROM x", &ctes).unwrap();
+        assert_eq!(
+            with_sql,
+            "WITH __pgt_bound_1_2 AS NOT MATERIALIZED (SELECT 1), x AS (SELECT 2) SELECT * FROM x"
+        );
+
+        let rec_sql = inject_ctes_into_sql(
+            "WITH RECURSIVE r AS (SELECT 1 UNION ALL SELECT 2 FROM r) SELECT * FROM r",
+            &ctes,
+        )
+        .unwrap();
+        assert_eq!(
+            rec_sql,
+            "WITH RECURSIVE __pgt_bound_1_2 AS NOT MATERIALIZED (SELECT 1), r AS (SELECT 1 UNION ALL SELECT 2 FROM r) SELECT * FROM r"
+        );
+
+        let ins_sql = inject_ctes_into_sql(
+            "INSERT INTO pg_temp.\"__pgt_delta_1\" WITH d0 AS (SELECT 1) SELECT * FROM d0",
+            &ctes,
+        )
+        .unwrap();
+        assert_eq!(
+            ins_sql,
+            "INSERT INTO pg_temp.\"__pgt_delta_1\" WITH __pgt_bound_1_2 AS NOT MATERIALIZED (SELECT 1), d0 AS (SELECT 1) SELECT * FROM d0"
+        );
+
+        let sel_sql = inject_ctes_into_sql("SELECT * FROM \"__pgt_bound_1_2\"", &ctes).unwrap();
+        assert_eq!(
+            sel_sql,
+            "WITH __pgt_bound_1_2 AS NOT MATERIALIZED (SELECT 1) SELECT * FROM \"__pgt_bound_1_2\""
+        );
     }
 }

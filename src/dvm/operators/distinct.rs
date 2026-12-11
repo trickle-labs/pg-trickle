@@ -6,7 +6,7 @@
 //! A row with count 0→N means INSERT; N→0 means DELETE.
 //! Changes that don't cross 0 are suppressed.
 
-use crate::dvm::diff::{DiffContext, DiffResult, quote_ident};
+use crate::dvm::diff::{DiffContext, DiffResult, positional_projection_list};
 use crate::dvm::operators::scan::build_hash_expr_for_domain;
 use crate::dvm::parser::OpTree;
 use crate::error::PgTrickleError;
@@ -25,12 +25,13 @@ pub fn diff_distinct(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, P
     let child_result = ctx.diff_node(child)?;
 
     let cols = &child_result.columns;
-    let col_refs: Vec<String> = cols.iter().map(|c| quote_ident(c)).collect();
-    let col_list = col_refs.join(", ");
+    let child_input = ctx.positional_cte_input(&child_result.cte_name, cols, "__pgt_dist_input");
+    let col_list = child_input.col_refs.join(", ");
+    let final_col_list =
+        positional_projection_list(&child_input.column_names, &child_input.col_refs, cols);
 
     // Hash all columns for the row_id
-    let hash_exprs: Vec<String> = cols.iter().map(|c| quote_ident(c)).collect();
-    let row_id_expr = build_hash_expr_for_domain("SET_KEY", &hash_exprs);
+    let row_id_expr = build_hash_expr_for_domain("SET_KEY", &child_input.col_refs);
 
     let st_table = ctx
         .st_qualified_name
@@ -43,9 +44,9 @@ pub fn diff_distinct(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, P
         "SELECT {row_id_expr} AS __pgt_row_id,\n\
          {col_list},\n\
          SUM(CASE WHEN __pgt_action = 'I' THEN 1 ELSE -1 END) AS __net_count\n\
-         FROM {child_cte}\n\
+         FROM {child_from}\n\
          GROUP BY {col_list}",
-        child_cte = child_result.cte_name,
+        child_from = child_input.from_sql,
     );
     ctx.add_cte(delta_cte.clone(), delta_sql);
 
@@ -69,9 +70,10 @@ pub fn diff_distinct(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, P
          WHERE pgtrickle.row_probe_v1(st.__pgt_row_id) = pgtrickle.row_probe_v1(d.__pgt_row_id)\
            AND st.__pgt_row_id = d.__pgt_row_id), 0) + d.__net_count AS new_count\n\
          FROM {delta_cte} d",
-        d_cols = cols
+        d_cols = child_input
+            .col_refs
             .iter()
-            .map(|c| format!("d.{}", quote_ident(c)))
+            .map(|c| format!("d.{c}"))
             .collect::<Vec<_>>()
             .join(", "),
     );
@@ -83,7 +85,7 @@ pub fn diff_distinct(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, P
         "\
 -- Row appears: was absent, now present
 SELECT __pgt_row_id, 'I' AS __pgt_action,
-       {col_list}, new_count AS __pgt_count
+       {final_col_list}, new_count AS __pgt_count
 FROM {merge_cte}
 WHERE old_count <= 0 AND new_count > 0
 
@@ -91,7 +93,7 @@ UNION ALL
 
 -- Row vanishes: was present, now absent
 SELECT __pgt_row_id, 'D' AS __pgt_action,
-       {col_list}, 0 AS __pgt_count
+       {final_col_list}, 0 AS __pgt_count
 FROM {merge_cte}
 WHERE old_count > 0 AND new_count <= 0
 
@@ -100,7 +102,7 @@ UNION ALL
 -- Count changed but row still present: update the stored count
 -- (emitted as 'I' so the MERGE applies UPDATE SET __pgt_count = new_count)
 SELECT __pgt_row_id, 'I' AS __pgt_action,
-       {col_list}, new_count AS __pgt_count
+       {final_col_list}, new_count AS __pgt_count
 FROM {merge_cte}
 WHERE old_count > 0 AND new_count > 0 AND new_count != old_count",
     );
@@ -187,5 +189,28 @@ mod tests {
         let tree = scan(1, "t", "public", "t", &["id"]);
         let result = diff_distinct(&mut ctx, &tree);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_diff_distinct_reads_duplicate_child_columns_by_position() {
+        let mut ctx = test_ctx_with_st("public", "st");
+        let child = project(
+            vec![colref("a"), colref("b"), colref("b")],
+            vec!["a", "b", "b"],
+            scan(1, "t", "public", "t", &["a", "b"]),
+        );
+        let tree = distinct(child);
+        let result = diff_distinct(&mut ctx, &tree).unwrap();
+        let sql = ctx.build_with_query(&result.cte_name);
+
+        assert_sql_contains(
+            &sql,
+            "AS __pgt_dist_input(\"__pgt_row_id\", \"__pgt_action\", \"a\", \"__pgt_pos_1\", \"__pgt_pos_2\")",
+        );
+        assert_sql_contains(&sql, "GROUP BY \"a\", \"__pgt_pos_1\", \"__pgt_pos_2\"");
+        assert_sql_contains(
+            &sql,
+            "\"a\", \"__pgt_pos_1\" AS \"b\", \"__pgt_pos_2\" AS \"b\"",
+        );
     }
 }

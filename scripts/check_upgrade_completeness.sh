@@ -93,6 +93,14 @@ extract_functions() {
         | sort -u
 }
 
+# ── Helper: extract procedure names from a SQL file ─────────────────────
+extract_procedures() {
+    local sqlfile="$1"
+    grep -oE 'CREATE\s+(OR\s+REPLACE\s+)?PROCEDURE\s+pgtrickle\.("[^"]+"|[a-z_][a-z0-9_]*)' "$sqlfile" 2>/dev/null \
+        | sed -E 's/.*pgtrickle\."([^"]+)"/\1/; s/.*pgtrickle\.([a-z_][a-z0-9_]*)/\1/' \
+        | sort -u
+}
+
 # ── Helper: extract view names from a SQL file ─────────────────────────
 extract_views() {
     local sqlfile="$1"
@@ -180,6 +188,36 @@ if [[ "$MISSING_FUNC_COUNT" -gt 0 ]]; then
     ERRORS=$((ERRORS + MISSING_FUNC_COUNT))
 else
     echo "  OK: ${NEW_FUNC_COUNT} new function(s) all covered."
+fi
+
+# ═══════════════════════════════════════════════════════════════════════
+# CHECK 1b: SQL Procedures
+# ═══════════════════════════════════════════════════════════════════════
+echo "━━━ Check 1b: SQL Procedures ━━━"
+
+extract_procedures "$FULL_SQL_NEW" > "$TMPDIR/new_procedures.txt"
+extract_procedures "$UPGRADE_SQL"  > "$TMPDIR/upgrade_procedures.txt"
+
+if [[ -n "$FULL_SQL_OLD" ]]; then
+    extract_procedures "$FULL_SQL_OLD" > "$TMPDIR/old_procedures.txt"
+else
+    : > "$TMPDIR/old_procedures.txt"
+fi
+
+comm -23 "$TMPDIR/new_procedures.txt" "$TMPDIR/old_procedures.txt" > "$TMPDIR/added_procedures.txt"
+comm -23 "$TMPDIR/added_procedures.txt" "$TMPDIR/upgrade_procedures.txt" > "$TMPDIR/missing_procedures.txt"
+
+NEW_PROC_COUNT=$(wc -l < "$TMPDIR/added_procedures.txt" | tr -d ' ')
+MISSING_PROC_COUNT=$(wc -l < "$TMPDIR/missing_procedures.txt" | tr -d ' ')
+
+if [[ "$MISSING_PROC_COUNT" -gt 0 ]]; then
+    echo "  ERROR: ${MISSING_PROC_COUNT} new procedure(s) missing from upgrade script:"
+    while IFS= read -r proc; do
+        echo "    - pgtrickle.\"${proc}\""
+    done < "$TMPDIR/missing_procedures.txt"
+    ERRORS=$((ERRORS + MISSING_PROC_COUNT))
+else
+    echo "  OK: ${NEW_PROC_COUNT} new procedure(s) all covered."
 fi
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -349,6 +387,120 @@ else
 fi
 
 # ═══════════════════════════════════════════════════════════════════════
+# CHECK 7: Modified view definitions & STRICT parity (enforced v0.109.0+)
+# ═══════════════════════════════════════════════════════════════════════
+echo "━━━ Check 7: Modified views & STRICT parity ━━━"
+STRICT_ENFORCED=0
+if printf '%s\n%s' "0.109.0" "$TO_VERSION" | sort -V -C; then
+    STRICT_ENFORCED=1
+fi
+
+PARITY_ERRS=0
+python3 - "$FULL_SQL_OLD" "$FULL_SQL_NEW" "$UPGRADE_SQL" "$TMPDIR/added_functions.txt" "$STRICT_ENFORCED" <<'PY' || PARITY_ERRS=$?
+import pathlib
+import re
+import sys
+
+old_path, new_path, up_path, added_fns_path, enforced_flag = sys.argv[1:6]
+enforced = enforced_flag == "1"
+new_text = pathlib.Path(new_path).read_text(encoding="utf-8")
+up_text = pathlib.Path(up_path).read_text(encoding="utf-8")
+old_text = pathlib.Path(old_path).read_text(encoding="utf-8") if old_path else ""
+
+def extract_views(sql: str) -> dict[str, str]:
+    views = {}
+    for m in re.finditer(
+        r'CREATE\s+(?:OR\s+REPLACE\s+)?VIEW\s+pgtrickle\.("[^"]+"|[a-z_][a-z0-9_]*)\s+AS\s+(.*?);',
+        sql,
+        re.S | re.I,
+    ):
+        name = m.group(1).strip('"')
+        views[name] = re.sub(r"\s+", " ", m.group(2)).strip()
+    return views
+
+def extract_strictness(sql: str) -> dict[str, bool]:
+    # Map pgtrickle.<name>(<arg_count>) -> is_strict from CREATE FUNCTION headers.
+    result: dict[str, bool] = {}
+    pat = re.compile(
+        r'CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+pgtrickle\.("[^"]+"|[a-z_][a-z0-9_]*)\s*\(',
+        re.I,
+    )
+    for m in pat.finditer(sql):
+        name = m.group(1).strip('"')
+        start = m.end() - 1
+        depth = 0
+        i = start
+        in_sq = False
+        while i < len(sql):
+            c = sql[i]
+            if in_sq:
+                if c == "'" and i + 1 < len(sql) and sql[i + 1] == "'":
+                    i += 2
+                    continue
+                if c == "'":
+                    in_sq = False
+            else:
+                if c == "'":
+                    in_sq = True
+                elif c == "(":
+                    depth += 1
+                elif c == ")":
+                    depth -= 1
+                    if depth == 0:
+                        break
+            i += 1
+        header_end = sql.find("AS ", i)
+        if header_end == -1:
+            header_end = min(len(sql), i + 400)
+        header = sql[i + 1 : header_end]
+        # Ignore STRICT inside SET search_path or string literals; look for keyword STRICT / RETURNS NULL ON NULL INPUT.
+        is_strict = bool(re.search(r"\b(?:STRICT|RETURNS\s+NULL\s+ON\s+NULL\s+INPUT)\b", header, re.I))
+        result[name] = is_strict
+    return result
+
+errors = 0
+if old_text:
+    old_views = extract_views(old_text)
+    new_views = extract_views(new_text)
+    up_views = extract_views(up_text)
+    for vname, vbody in sorted(new_views.items()):
+        if vname in old_views and old_views[vname] != vbody:
+            if vname not in up_views:
+                msg = f"modified view pgtrickle.{vname} is not refreshed in {up_path}"
+                if enforced:
+                    print(f"  ERROR: {msg}")
+                    errors += 1
+                else:
+                    print(f"  WARN (pre-0.109.0): {msg}")
+            elif up_views[vname] != vbody:
+                msg = f"view pgtrickle.{vname} definition in {up_path} differs from {new_path}"
+                if enforced:
+                    print(f"  ERROR: {msg}")
+                    errors += 1
+                else:
+                    print(f"  WARN (pre-0.109.0): {msg}")
+
+added_fns = [line.strip() for line in pathlib.Path(added_fns_path).read_text(encoding="utf-8").splitlines() if line.strip()]
+new_strict = extract_strictness(new_text)
+up_strict = extract_strictness(up_text)
+for fn in added_fns:
+    if fn in new_strict and fn in up_strict and new_strict[fn] != up_strict[fn]:
+        msg = f"pgtrickle.{fn} STRICT mismatch (install={new_strict[fn]}, upgrade={up_strict[fn]})"
+        if enforced:
+            print(f"  ERROR: {msg}")
+            errors += 1
+        else:
+            print(f"  WARN (pre-0.109.0): {msg}")
+
+if errors == 0:
+    print("  OK: modified views and new-function STRICT attributes match.")
+sys.exit(1 if errors else 0)
+PY
+if [[ "$PARITY_ERRS" -ne 0 ]]; then
+    ERRORS=$((ERRORS + 1))
+fi
+
+# ═══════════════════════════════════════════════════════════════════════
 # Summary
 # ═══════════════════════════════════════════════════════════════════════
 echo ""
@@ -363,6 +515,7 @@ if [[ "$ERRORS" -gt 0 ]]; then
 else
     echo "PASSED: All new SQL objects are covered by the upgrade script."
     echo "  Functions:      $(wc -l < "$TMPDIR/new_functions.txt" | tr -d ' ') total (${NEW_FUNC_COUNT} new)"
+    echo "  Procedures:     $(wc -l < "$TMPDIR/new_procedures.txt" | tr -d ' ') total (${NEW_PROC_COUNT} new)"
     echo "  Views:          $(wc -l < "$TMPDIR/new_views.txt" | tr -d ' ') total (${NEW_VIEW_COUNT} new)"
     echo "  Event triggers: $(wc -l < "$TMPDIR/new_triggers.txt" | tr -d ' ') total (${NEW_TRIG_COUNT} new)"
     echo "  Tables:         $(wc -l < "$TMPDIR/new_tables.txt" | tr -d ' ') total (${NEW_TABLE_COUNT} new)"

@@ -44,7 +44,7 @@
 //! - Buffer tables are append-only; consumed changes are deleted after refresh
 
 use pgrx::prelude::*;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::config;
 use crate::config::normalize_change_buffer_durability;
@@ -95,9 +95,6 @@ pub(crate) mod buffer;
 
 /// Compaction result type (QUAL-3).
 pub(crate) mod compact;
-
-/// Buffer auto-promotion decision logic (QUAL-3).
-pub(crate) mod partition;
 
 // Re-export all public items from submodules to preserve the existing API.
 pub use polling::{
@@ -212,41 +209,39 @@ fn resolve_relation_name(source_oid: pg_sys::Oid) -> Result<Option<String>, PgTr
 /// Lock all managed source relations, including partition descendants, in OID
 /// order before a FULL baseline reads them.
 pub fn lock_source_relations(source_oids: &[pg_sys::Oid]) -> Result<(), PgTrickleError> {
-    let mut relation_oids = HashSet::new();
-    for source_oid in source_oids {
-        let descendants = Spi::connect(|client| {
-            let rows = client
-                .select(
-                    "WITH RECURSIVE rels(oid) AS (
-                         SELECT $1::oid
-                         UNION ALL
-                         SELECT i.inhrelid FROM pg_inherits i JOIN rels r ON r.oid = i.inhparent
-                     ) SELECT oid::text FROM rels ORDER BY oid",
-                    None,
-                    &[(*source_oid).into()],
-                )
-                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-            let mut oids = Vec::new();
-            for row in rows {
-                oids.push(
-                    row.get::<String>(1)
-                        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-                        .ok_or_else(|| {
-                            PgTrickleError::NotFound("source relation OID is NULL".into())
-                        })?
-                        .parse::<u32>()
-                        .map_err(|e| {
-                            PgTrickleError::SpiError(format!("invalid source relation OID: {e}"))
-                        })?,
-                );
-            }
-            Ok::<_, PgTrickleError>(oids)
-        })?;
-        relation_oids.extend(descendants);
+    if source_oids.is_empty() {
+        return Ok(());
     }
+    // Discover the union of all roots and their descendants in one catalog
+    // snapshot. UNION deduplicates overlapping inheritance trees before
+    // the existing ascending-OID lock acquisition.
+    let relation_oids = Spi::connect(|client| {
+        let rows = client
+            .select(
+                "WITH RECURSIVE rels(oid) AS (
+                     SELECT unnest($1::oid[])
+                     UNION
+                     SELECT i.inhrelid FROM pg_inherits i JOIN rels r ON r.oid = i.inhparent
+                 ) SELECT oid::text FROM rels ORDER BY rels.oid",
+                None,
+                &[source_oids.to_vec().into()],
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        let mut oids = Vec::new();
+        for row in rows {
+            oids.push(
+                row.get::<String>(1)
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                    .ok_or_else(|| PgTrickleError::NotFound("source relation OID is NULL".into()))?
+                    .parse::<u32>()
+                    .map_err(|e| {
+                        PgTrickleError::SpiError(format!("invalid source relation OID: {e}"))
+                    })?,
+            );
+        }
+        Ok::<_, PgTrickleError>(oids)
+    })?;
 
-    let mut relation_oids: Vec<u32> = relation_oids.into_iter().collect();
-    relation_oids.sort_unstable();
     for oid in relation_oids {
         let Some((table, relkind)) = resolve_relation_info(pg_sys::Oid::from(oid))? else {
             continue;
@@ -1470,22 +1465,103 @@ pub fn ensure_st_change_buffer(
 }
 
 /// Count consumers that require a stream-table change buffer.
-pub fn count_downstream_st_consumers(pgt_id: i64) -> i64 {
+pub fn count_downstream_st_consumers(pgt_id: i64) -> Result<i64, PgTrickleError> {
     // IMMEDIATE dependants consume changes through IVM triggers, not this
     // buffer. Output-delta consumers still require the same durable capture.
-    let sql = format!(
-        "SELECT COUNT(*)::bigint FROM pgtrickle.pgt_dependencies \
+    // Read both consumer classes in one catalog snapshot. A failed query
+    // still propagates rather than being interpreted as no consumers.
+    Spi::get_one_with_args::<i64>(
+        "SELECT (SELECT COUNT(*)::bigint FROM pgtrickle.pgt_dependencies \
          WHERE source_relid = (\
-             SELECT pgt_relid FROM pgtrickle.pgt_stream_tables WHERE pgt_id = {pgt_id}\
+             SELECT pgt_relid FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1\
          ) AND source_type = 'STREAM_TABLE' \
            AND EXISTS (\
              SELECT 1 FROM pgtrickle.pgt_stream_tables downstream \
              WHERE downstream.pgt_id = pgt_dependencies.pgt_id \
                AND downstream.refresh_mode <> 'IMMEDIATE'\
-           )"
-    );
-    let graph_consumers = Spi::get_one::<i64>(&sql).unwrap_or(Some(0)).unwrap_or(0);
-    graph_consumers + i64::from(crate::api::output_delta::has_consumer(pgt_id))
+           )) + CASE WHEN EXISTS (\
+             SELECT 1 FROM pgtrickle.pgt_output_delta_consumers \
+             WHERE pgt_id = $1 AND state <> 'DROPPED'\
+           ) THEN 1::bigint ELSE 0::bigint END",
+        &[pgt_id.into()],
+    )
+    .map_err(|e| PgTrickleError::SpiError(format!("downstream consumer discovery: {e}")))?
+    .ok_or_else(|| PgTrickleError::InternalError("downstream consumer count returned NULL".into()))
+}
+
+/// Keep an ST change buffer only while at least one consumer can use its deltas.
+///
+/// When every downstream ST is suspended or errored, those consumers need a
+/// protected reinitialization on resume, so their stale buffered deltas can be
+/// discarded. A pending retention detach is temporary and still needs history;
+/// output-delta consumers require capture until dropped.
+pub fn sync_st_change_buffer_capture(pgt_id: i64) -> Result<bool, PgTrickleError> {
+    let has_buffer_consumer = Spi::get_one_with_args::<bool>(
+        "SELECT EXISTS (\
+             SELECT 1 FROM pgtrickle.pgt_dependencies d \
+             JOIN pgtrickle.pgt_stream_tables upstream ON upstream.pgt_relid = d.source_relid \
+             JOIN pgtrickle.pgt_stream_tables downstream ON downstream.pgt_id = d.pgt_id \
+             WHERE upstream.pgt_id = $1 AND d.source_type = 'STREAM_TABLE' \
+               AND downstream.refresh_mode <> 'IMMEDIATE' \
+               AND (downstream.status IN ('ACTIVE', 'INITIALIZING') \
+                    OR (downstream.status = 'SUSPENDED' \
+                        AND downstream.refresh_reason LIKE 'RETENTION_DETACH:%'))\
+         ) OR EXISTS (\
+             SELECT 1 FROM pgtrickle.pgt_output_delta_consumers \
+             WHERE pgt_id = $1 AND state <> 'DROPPED'\
+         )",
+        &[pgt_id.into()],
+    )
+    .map_err(|e| PgTrickleError::SpiError(format!("downstream consumer discovery: {e}")))?
+    .unwrap_or(false);
+
+    if has_buffer_consumer {
+        return Ok(true);
+    }
+
+    Spi::run_with_args(
+        "UPDATE pgtrickle.pgt_stream_tables downstream \
+         SET needs_reinit = true, updated_at = now() \
+         WHERE downstream.status IN ('SUSPENDED', 'ERROR') AND NOT downstream.needs_reinit \
+           AND EXISTS (\
+             SELECT 1 FROM pgtrickle.pgt_dependencies d \
+             JOIN pgtrickle.pgt_stream_tables upstream ON upstream.pgt_relid = d.source_relid \
+             WHERE d.pgt_id = downstream.pgt_id AND upstream.pgt_id = $1 \
+               AND d.source_type = 'STREAM_TABLE' \
+               AND downstream.refresh_mode <> 'IMMEDIATE'\
+           )",
+        &[pgt_id.into()],
+    )
+    .map_err(|e| {
+        PgTrickleError::SpiError(format!(
+            "marking suspended downstream tables for reinit: {e}"
+        ))
+    })?;
+
+    let change_schema = crate::config::pg_trickle_change_buffer_schema();
+    let buffer = crate::sql_builder::qualified(&change_schema, &format!("changes_pgt_{pgt_id}"));
+    let exists = Spi::get_one_with_args::<bool>(
+        "SELECT to_regclass($1) IS NOT NULL",
+        &[buffer.clone().into()],
+    )
+    .map_err(|e| PgTrickleError::SpiError(format!("checking stream-table buffer {buffer}: {e}")))?
+    .unwrap_or(false);
+    if exists {
+        Spi::run(&format!("TRUNCATE TABLE {buffer}")) // nosemgrep: rust.spi.run.dynamic-format — buffer uses quoted schema and a numeric stream-table ID.
+            .map_err(|e| {
+                PgTrickleError::SpiError(format!(
+                    "clearing inactive stream-table buffer {buffer}: {e}"
+                ))
+            })?;
+        // Buffer validation requires its registry sentinel after the clear.
+        restore_registered_sentinel(
+            &change_schema,
+            &format!("changes_pgt_{pgt_id}"),
+            "STREAM_TABLE",
+            pgt_id,
+        )?;
+    }
+    Ok(false)
 }
 
 // QUAL-3: CompactionResult moved to src/cdc/compact.rs.
@@ -1535,6 +1611,29 @@ pub fn compact_change_buffer(
         return Ok(CompactionResult::BelowThreshold);
     }
 
+    // Acquire unified per-source retention lock BEFORE reading catalog facts
+    // or shadow-build pins (#1519 I-4).
+    let got_lock = crate::refresh::shadow_lifecycle::acquire_retention_xact_lock(
+        pg_sys::Oid::from(source_oid),
+        false,
+    )?;
+    if !got_lock {
+        pgrx::debug1!(
+            "[pg_trickle] C-4: skipping compaction for changes_{} (retention lock busy)",
+            source_oid,
+        );
+        crate::shmem::increment_cdc_compact_contended();
+        return Ok(CompactionResult::Contended);
+    }
+
+    if crate::refresh::shadow_lifecycle::is_source_pinned_by_shadow_build(source_oid)? {
+        pgrx::debug1!(
+            "[pg_trickle] #1519 I-4: skipping compaction for changes_{} (pinned by active shadow build)",
+            source_oid,
+        );
+        return Ok(CompactionResult::BelowThreshold);
+    }
+
     // ponytail: keep shared/keyless histories intact; compact them only with
     // a multiplicity-preserving algorithm that respects every consumer frontier.
     let (has_immediate_unique_identity, has_single_consumer, has_truncate_barrier) = Spi::connect(
@@ -1578,26 +1677,6 @@ pub fn compact_change_buffer(
     );
     if !can_compact {
         return Ok(CompactionResult::BelowThreshold);
-    }
-
-    // Advisory lock keyed on source OID to serialise with refresh.
-    // Use a fixed namespace offset to avoid collisions with other locks.
-    let lock_key = 0x5047_5400_i64 | (source_oid as i64);
-    let got_lock = Spi::get_one_with_args::<bool>(
-        "SELECT pg_try_advisory_xact_lock($1::bigint)",
-        &[lock_key.into()],
-    )
-    .unwrap_or(Some(false))
-    .unwrap_or(false);
-
-    if !got_lock {
-        pgrx::debug1!(
-            "[pg_trickle] C-4: skipping compaction for changes_{} (advisory lock busy)",
-            source_oid,
-        );
-        // COR-4: Return Contended instead of Ok(0) so callers can observe lock contention.
-        crate::shmem::increment_cdc_compact_contended();
-        return Ok(CompactionResult::Contended);
     }
 
     // Keep the minimal endpoints for each identity: nothing for I→D, both for
@@ -1691,6 +1770,34 @@ pub fn compact_st_change_buffer(
         return Ok(0);
     }
 
+    let Some(st_relid) = Spi::get_one_with_args::<pg_sys::Oid>(
+        "SELECT pgt_relid FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1",
+        &[pgt_id.into()],
+    )
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+    else {
+        return Ok(0);
+    };
+
+    // Acquire unified per-source retention lock BEFORE reading catalog facts
+    // or shadow-build pins (#1519 I-4).
+    let got_lock = crate::refresh::shadow_lifecycle::acquire_retention_xact_lock(st_relid, false)?;
+    if !got_lock {
+        pgrx::debug1!(
+            "[pg_trickle] DAG-5: skipping ST buffer compaction for changes_pgt_{} (retention lock busy)",
+            pgt_id,
+        );
+        return Ok(0);
+    }
+
+    if crate::refresh::shadow_lifecycle::is_source_pinned_by_shadow_build(st_relid.to_u32())? {
+        pgrx::debug1!(
+            "[pg_trickle] #1519 I-4: skipping ST buffer compaction for changes_pgt_{} (pinned by active shadow build)",
+            pgt_id,
+        );
+        return Ok(0);
+    }
+
     // The row-id index is the ST equivalent of a source primary key. Keep the
     // same verified one-consumer and no-reset-window gate for both buffers.
     let (has_immediate_unique_identity, has_single_consumer, has_truncate_barrier) = Spi::connect(
@@ -1741,24 +1848,6 @@ pub fn compact_st_change_buffer(
         has_truncate_barrier,
     );
     if !can_compact {
-        return Ok(0);
-    }
-
-    // Advisory lock keyed on pgt_id to serialise with refresh.
-    // Use a different namespace offset from base-table compaction to avoid collisions.
-    let lock_key = compact_st_advisory_lock_key(pgt_id);
-    let got_lock = Spi::get_one_with_args::<bool>(
-        "SELECT pg_try_advisory_xact_lock($1::bigint)",
-        &[lock_key.into()],
-    )
-    .unwrap_or(Some(false))
-    .unwrap_or(false);
-
-    if !got_lock {
-        pgrx::debug1!(
-            "[pg_trickle] DAG-5: skipping ST buffer compaction for changes_pgt_{} (advisory lock busy)",
-            pgt_id,
-        );
         return Ok(0);
     }
 
@@ -1817,13 +1906,7 @@ fn build_st_compact_sql(change_schema: &str, pgt_id: i64, prev_lsn: &str, new_ls
     )
 }
 
-/// DAG-5: Compute the advisory lock key for ST buffer compaction.
-///
-/// Uses a different namespace offset (0x5047_5500) from base-table compaction
-/// (0x5047_5400) to avoid collisions.
-fn compact_st_advisory_lock_key(pgt_id: i64) -> i64 {
-    0x5047_5500_i64 | pgt_id
-}
+// Compaction uses unified (RETENTION_LOCK_NS, source_oid) in shadow_lifecycle.
 
 /// Task 3.3: Check whether the given source table's effective refresh schedule
 /// warrants auto-partitioning (>= 30 s).
@@ -1901,6 +1984,21 @@ pub fn detach_consumed_partitions(
     source_oid: u32,
     safe_lsn: &str,
 ) -> Result<u32, PgTrickleError> {
+    if !crate::refresh::shadow_lifecycle::acquire_retention_xact_lock(
+        pg_sys::Oid::from(source_oid),
+        false,
+    )? {
+        return Ok(0);
+    }
+    let oid_key = source_oid.to_string();
+    let pins =
+        crate::refresh::shadow_lifecycle::active_shadow_pins_for_source(source_oid, &oid_key)?;
+    let Some(effective_safe_lsn) =
+        crate::refresh::shadow_lifecycle::compute_effective_gc_lsn(&[Some(safe_lsn)], &pins, false)
+    else {
+        return Ok(0);
+    };
+    let safe_lsn = effective_safe_lsn.as_str();
     // Find child partitions with range upper bound <= safe_lsn.
     // pg_catalog.pg_partition_upper_bound() is PG 14+ but we need to
     // parse pg_get_expr(relpartbound) for portability.
@@ -1948,6 +2046,18 @@ pub fn detach_consumed_partitions(
                 .unwrap_or(false);
 
         if is_consumed {
+            // Keep the crash-recovery sentinel even if an administrator
+            // placed it in an explicit low-LSN partition rather than DEFAULT.
+            let child = crate::sql_builder::qualified(change_schema, part_name);
+            // nosemgrep: rust.spi.query.dynamic-format — child uses qualified() to quote both identifiers; action is a fixed literal.
+            let has_sentinel = Spi::get_one::<bool>(&format!(
+                "SELECT EXISTS (SELECT 1 FROM {child} WHERE action = 'S')"
+            ))
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+            .unwrap_or(true);
+            if has_sentinel {
+                continue;
+            }
             // CONCURRENTLY is not available inside a transaction, so use
             // plain DETACH + DROP.
             let detach_sql = format!(
@@ -3027,7 +3137,7 @@ pub fn get_current_wal_lsn() -> Result<String, PgTrickleError> {
     let lsn = Spi::get_one::<String>("SELECT pg_current_wal_insert_lsn()::text")
         .map_err(|e: pgrx::spi::SpiError| PgTrickleError::SpiError(e.to_string()))?;
 
-    Ok(lsn.unwrap_or_else(|| "0/0".to_string()))
+    lsn.ok_or_else(|| frontier_error("WAL insertion position was NULL"))
 }
 
 /// Legacy raw-position API. Correctness paths must provide a proven bound via
@@ -3069,25 +3179,20 @@ pub fn get_slot_positions_at_bound(
     let mut positions = HashMap::new();
     for oid in source_oids {
         // WAL appears before its first decoder checkpoint, so do not treat it as trigger/immediate here.
-        let wal_position = Spi::get_one_with_args::<String>(
-            "SELECT CASE WHEN cdc_mode = 'WAL' \
+        // Read the same two catalog facts from one statement snapshot.
+        // Scalar subqueries preserve NULL for missing dependency/tracking rows.
+        let (wal_position, tracking_slot) = Spi::get_two_with_args::<String, String>(
+            "SELECT (SELECT CASE WHEN cdc_mode = 'WAL' \
                       THEN LEAST(COALESCE(decoder_confirmed_lsn, '0/0'::pg_lsn), $1::pg_lsn)::text \
                     WHEN cdc_mode = 'TRANSITIONING' \
                       THEN LEAST(COALESCE(decoder_confirmed_lsn, '0/0'::pg_lsn), \
-                                COALESCE(cutover_lsn, $1::pg_lsn))::text \
+                                COALESCE(cutover_lsn, $1::pg_lsn), $1::pg_lsn)::text \
                     ELSE NULL END \
              FROM pgtrickle.pgt_dependencies \
              WHERE source_relid = $2::oid \
-             ORDER BY pgt_id LIMIT 1",
+             ORDER BY pgt_id LIMIT 1), \
+             (SELECT slot_name::text FROM pgtrickle.pgt_change_tracking WHERE source_relid = $2)",
             &[safe_bound.into(), (*oid).into()],
-        )
-        .map_err(|e| PgTrickleError::SafeFrontierUnavailable {
-            context: format!("source OID {}", oid.to_u32()),
-            reason: e.to_string(),
-        })?;
-        let tracking_slot = Spi::get_one_with_args::<String>(
-            "SELECT (SELECT slot_name::text FROM pgtrickle.pgt_change_tracking WHERE source_relid = $1)",
-            &[(*oid).into()],
         )
         .map_err(|e| PgTrickleError::SafeFrontierUnavailable {
             context: format!("source OID {}", oid.to_u32()),
@@ -3208,245 +3313,6 @@ pub fn consume_slot_changes(
     Ok(count.unwrap_or(0))
 }
 
-// ── PERF-2: Auto Buffer Partitioning ────────────────────────────────────
-
-/// Pure decision logic for auto-promotion — testable without a PostgreSQL
-/// backend.  All GUC values are passed as parameters.
-///
-/// Returns `true` when:
-/// 1. `mode` is `"auto"`
-/// 2. The buffer is not already partitioned
-/// 3. `pending_count > threshold` and `threshold > 0`
-// QUAL-3: should_promote_inner moved to src/cdc/partition.rs.
-use partition::should_promote_inner;
-
-/// Should an unpartitioned buffer be promoted to RANGE(lsn) partitioned mode?
-///
-/// Reads GUC values and delegates to the pure [`should_promote_inner`].
-pub fn should_promote_to_partitioned(pending_count: i64, already_partitioned: bool) -> bool {
-    let mode = crate::config::pg_trickle_buffer_partitioning();
-    let threshold = crate::config::pg_trickle_compact_threshold();
-    should_promote_inner(pending_count, already_partitioned, &mode, threshold)
-}
-
-/// Convert an existing unpartitioned change buffer to RANGE(lsn) partitioned
-/// mode at runtime.
-///
-/// Strategy:
-/// 1. Rename the existing heap table to a temporary name
-/// 2. Create a new partitioned table with the same schema
-/// 3. Create a default partition to accept incoming rows immediately
-/// 4. Migrate existing rows via INSERT … SELECT
-/// 5. Recreate the covering index
-/// 6. Drop the old table
-///
-/// This runs inside the current transaction and acquires an ACCESS EXCLUSIVE
-/// lock on the buffer table during the rename — which is safe because it
-/// runs between refresh cycles when no concurrent readers exist.
-pub fn convert_buffer_to_partitioned(
-    change_schema: &str,
-    source_oid: u32,
-) -> Result<i64, PgTrickleError> {
-    let table_name = buffer_base_name_for_oid(pg_sys::Oid::from(source_oid));
-    let migrated_name = format!("{table_name}_pre_part");
-
-    // Step 1: Rename the existing unpartitioned table.
-    let rename_sql = format!(
-        "ALTER TABLE \"{schema}\".\"{table}\" RENAME TO \"{migrated}\"",
-        schema = change_schema,
-        table = table_name,
-        migrated = migrated_name,
-    );
-    Spi::run(&rename_sql).map_err(|e| {
-        PgTrickleError::SpiError(format!(
-            "PERF-2: Failed to rename buffer for partitioning: {e}"
-        ))
-    })?;
-
-    // Step 2: Read the column definitions from the renamed table so we can
-    // recreate the partitioned table with identical schema.
-    let col_defs: Vec<(String, String, i32)> = Spi::connect(|client| {
-        let sql = format!(
-            "SELECT column_name::text, data_type::text, ordinal_position::int \
-             FROM information_schema.columns \
-             WHERE table_schema = '{schema}' AND table_name = '{migrated}' \
-             ORDER BY ordinal_position",
-            schema = change_schema,
-            migrated = migrated_name,
-        );
-        let result = client
-            .select(&sql, None, &[])
-            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-        let mut cols = Vec::new();
-        for row in result {
-            let name: String = row.get(1).unwrap_or(None).unwrap_or_default();
-            let dtype: String = row.get(2).unwrap_or(None).unwrap_or_default();
-            let pos: i32 = row.get(3).unwrap_or(None).unwrap_or(0);
-            cols.push((name, dtype, pos));
-        }
-        Ok::<_, PgTrickleError>(cols)
-    })?;
-
-    // Build CREATE TABLE statement replicating all columns.
-    let col_sql: String = col_defs
-        .iter()
-        .map(|(name, dtype, _)| {
-            let qname = name.replace('"', "\"\"");
-            // Map information_schema types back to SQL types.
-            let sql_type = match dtype.as_str() {
-                "bigint" => "BIGINT",
-                "pg_lsn" => "PG_LSN",
-                "character" => "CHAR(1)",
-                "bit varying" => "VARBIT",
-                _ => dtype.as_str(),
-            };
-            // change_id uses BIGSERIAL for auto-increment.
-            if name == "change_id" {
-                return format!("\"{qname}\" BIGSERIAL");
-            }
-            // lsn is NOT NULL.
-            if name == "lsn" {
-                return format!("\"{qname}\" {sql_type} NOT NULL");
-            }
-            // action is NOT NULL.
-            if name == "action" {
-                return format!("\"{qname}\" {sql_type} NOT NULL");
-            }
-            if name == "__pgt_row_id" {
-                return format!("\"{qname}\" BYTEA NOT NULL");
-            }
-            format!("\"{qname}\" {sql_type}")
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
-
-    let create_sql = format!(
-        "CREATE TABLE \"{schema}\".\"{table}\" ({col_sql}) PARTITION BY RANGE (lsn)",
-        schema = change_schema,
-        table = table_name,
-    );
-    Spi::run(&create_sql).map_err(|e| {
-        PgTrickleError::SpiError(format!("PERF-2: Failed to create partitioned buffer: {e}"))
-    })?;
-
-    // Disable RLS on the new partitioned table.
-    Spi::run(&format!(
-        "ALTER TABLE \"{schema}\".\"{table}\" DISABLE ROW LEVEL SECURITY",
-        schema = change_schema,
-        table = table_name,
-    ))
-    .map_err(|e| PgTrickleError::SpiError(format!("PERF-2: Failed to disable RLS: {e}")))?;
-
-    // Step 3: Create default partition.
-    let default_sql = format!(
-        "CREATE TABLE \"{schema}\".\"{table}_default\" \
-         PARTITION OF \"{schema}\".\"{table}\" DEFAULT",
-        schema = change_schema,
-        table = table_name,
-    );
-    Spi::run(&default_sql).map_err(|e| {
-        PgTrickleError::SpiError(format!("PERF-2: Failed to create default partition: {e}"))
-    })?;
-
-    // Step 4: Migrate existing rows.
-    let migrate_sql = format!(
-        "INSERT INTO \"{schema}\".\"{table}\" SELECT * FROM \"{schema}\".\"{migrated}\"",
-        schema = change_schema,
-        table = table_name,
-        migrated = migrated_name,
-    );
-    Spi::run(&migrate_sql).map_err(|e| {
-        PgTrickleError::SpiError(format!(
-            "PERF-2: Failed to migrate rows to partitioned buffer: {e}"
-        ))
-    })?;
-
-    // Count migrated rows for logging.
-    let migrated_count = Spi::get_one::<i64>(&format!(
-        "SELECT count(*)::bigint FROM \"{schema}\".\"{table}\"",
-        schema = change_schema,
-        table = table_name,
-    ))
-    .unwrap_or(Some(0))
-    .unwrap_or(0);
-
-    // Step 5: Recreate the covering index.
-    let idx_sql = format!(
-        "CREATE INDEX IF NOT EXISTS \"idx_{table}_lsn_pk_cid\" \
-         ON \"{schema}\".\"{table}\" (lsn, pgtrickle.row_probe_v1(__pgt_row_id), change_id) INCLUDE (action)",
-        schema = change_schema,
-        table = table_name,
-    );
-    Spi::run(&idx_sql).map_err(|e| {
-        PgTrickleError::SpiError(format!(
-            "PERF-2: Failed to create index on partitioned buffer: {e}"
-        ))
-    })?;
-
-    // Step 6: Drop the old table.
-    let drop_sql = format!(
-        "DROP TABLE IF EXISTS \"{schema}\".\"{migrated}\"",
-        schema = change_schema,
-        migrated = migrated_name,
-    );
-    Spi::run(&drop_sql).map_err(|e| {
-        PgTrickleError::SpiError(format!("PERF-2: Failed to drop old buffer table: {e}"))
-    })?;
-
-    pgrx::log!(
-        "pg_trickle PERF-2: promoted {} to RANGE(lsn) partitioned mode ({} rows migrated)",
-        table_name,
-        migrated_count,
-    );
-
-    Ok(migrated_count)
-}
-
-/// PERF-2: Check if a buffer should be auto-promoted and do the conversion.
-///
-/// Called after compaction in `execute_differential_refresh()`. If the
-/// buffer accumulated more rows than `compact_threshold` in a single
-/// refresh cycle AND `buffer_partitioning = 'auto'`, converts the buffer
-/// to RANGE(lsn) partitioned mode for O(1) cleanup.
-///
-/// Returns `Ok(true)` if the buffer was promoted, `Ok(false)` otherwise.
-pub fn maybe_auto_promote_buffer(
-    change_schema: &str,
-    source_oid: u32,
-    pending_count: i64,
-) -> Result<bool, PgTrickleError> {
-    let already_partitioned = is_buffer_partitioned(change_schema, source_oid);
-    if !should_promote_to_partitioned(pending_count, already_partitioned) {
-        return Ok(false);
-    }
-
-    convert_buffer_to_partitioned(change_schema, source_oid)?;
-    Ok(true)
-}
-
-/// Count the number of pending change rows in a buffer between two LSN boundaries.
-///
-/// Used by the auto-promote heuristic to measure buffer fill rate within
-/// a single refresh cycle.
-pub fn count_pending_changes(
-    change_schema: &str,
-    source_oid: u32,
-    prev_lsn: &str,
-    new_lsn: &str,
-) -> i64 {
-    // CITUS-4: Use stable buffer name (v0.32.0+).
-    let buf_name = buffer_base_name_for_oid(pg_sys::Oid::from(source_oid));
-    Spi::get_one::<i64>(&format!(
-        "SELECT count(*)::bigint FROM \"{schema}\".{buf} \
-         WHERE action IN ('I', 'D') \
-           AND lsn > '{prev_lsn}'::pg_lsn AND lsn <= '{new_lsn}'::pg_lsn",
-        schema = change_schema,
-        buf = buf_name,
-    ))
-    .unwrap_or(Some(0))
-    .unwrap_or(0)
-}
-
 /// PRED-2: Estimate total pending change buffer rows across all sources for a stream table.
 ///
 /// This uses `pg_class.reltuples` for a fast estimate (no sequential scan).
@@ -3481,111 +3347,254 @@ pub fn estimate_pending_changes(pgt_id: i64) -> Option<i64> {
 
 // ── v0.82.0: Frontier visibility proof ───────────────────────────────────
 
-/// One scheduler probe: the WAL candidate is captured before blocker rows.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FrontierProbe {
-    pub candidate_lsn: String,
-    pub active_xids: HashSet<u64>,
+// Keep discovery identical for the nonblocking probe and protected graph endpoints.
+const FRONTIER_SOURCES: &str = "WITH RECURSIVE consumers AS (
+    SELECT pgt_id FROM pgtrickle.pgt_stream_tables
+    WHERE $1::bigint[] IS NULL OR pgt_id = ANY($1)
+), deps AS MATERIALIZED (
+    SELECT d.pgt_id, d.source_type, d.source_relid
+      FROM pgtrickle.pgt_dependencies d JOIN consumers USING (pgt_id)
+), roots(pgt_id, oid, buffer) AS (
+    SELECT pgt_id, source_relid, false FROM deps
+    WHERE source_type IN ('TABLE','FOREIGN_TABLE','MATVIEW','STREAM_TABLE')
+    UNION ALL
+    SELECT d.pgt_id, c.oid, true FROM deps d
+    LEFT JOIN pgtrickle.pgt_stream_tables upstream
+      ON d.source_type = 'STREAM_TABLE' AND upstream.pgt_relid = d.source_relid
+    JOIN pgtrickle.pgt_change_buffers cb
+      ON (cb.source_kind = 'BASE' AND d.source_type IN ('TABLE','FOREIGN_TABLE','MATVIEW')
+          AND cb.source_id = d.source_relid::bigint)
+      OR (cb.source_kind = 'STREAM_TABLE' AND d.source_type = 'STREAM_TABLE'
+          AND cb.source_id = upstream.pgt_id)
+    JOIN pg_catalog.pg_namespace n ON n.nspname = $2
+    JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = cb.buffer_key
+      AND c.relkind IN ('r','p')
+), sources(pgt_id, oid, buffer) AS (
+    SELECT * FROM roots
+    UNION
+    SELECT s.pgt_id, i.inhrelid, s.buffer FROM pg_catalog.pg_inherits i
+    JOIN sources s ON i.inhparent = s.oid
+)";
+
+fn frontier_error(reason: impl ToString) -> PgTrickleError {
+    PgTrickleError::SafeFrontierUnavailable {
+        context: "source frontier".into(),
+        reason: reason.to_string(),
+    }
 }
 
-/// State carried between successful probes in one scheduler backend.
-#[derive(Debug, Clone, Default)]
-pub struct FrontierProbeState {
-    pub previous_candidate_lsn: Option<String>,
-    pub writer_fences: HashMap<u64, Option<String>>,
-    pub last_safe_lsn: Option<String>,
+pub(crate) fn require_frontier_snapshot() -> Result<(), PgTrickleError> {
+    let fresh =
+        Spi::get_one::<bool>("SELECT current_setting('transaction_isolation') = 'read committed'")
+            .map_err(frontier_error)?;
+    if fresh == Some(true) {
+        Ok(())
+    } else {
+        Err(frontier_error(
+            "source frontier requires READ COMMITTED isolation",
+        ))
+    }
 }
 
-/// Result of applying one probe to the writer-fence state.
-#[derive(Debug, PartialEq, Eq)]
-pub enum SafeFrontierDecision {
-    AdvanceTo(String),
-    HoldAt(String),
-    HoldExisting,
-}
-
-/// Apply the writer-fence rule without touching PostgreSQL.
-pub fn transition_writer_fences(
-    state: &mut FrontierProbeState,
-    probe: &FrontierProbe,
-) -> Result<SafeFrontierDecision, crate::lsn::LsnParseError> {
-    let candidate = crate::lsn::Lsn::parse(&probe.candidate_lsn)?;
-    let previous_candidate = state
-        .previous_candidate_lsn
-        .as_deref()
-        .map(|lsn| Ok((lsn.to_string(), crate::lsn::Lsn::parse(lsn)?)))
-        .transpose()?;
-    let last_safe = state
-        .last_safe_lsn
-        .as_deref()
-        .map(|lsn| Ok((lsn.to_string(), crate::lsn::Lsn::parse(lsn)?)))
-        .transpose()?;
-    let previous_fences = state
-        .writer_fences
-        .iter()
-        .map(|(xid, fence)| {
-            Ok((
-                *xid,
-                fence
-                    .as_deref()
-                    .map(|lsn| Ok((lsn.to_string(), crate::lsn::Lsn::parse(lsn)?)))
-                    .transpose()?,
-            ))
-        })
-        .collect::<Result<HashMap<_, _>, crate::lsn::LsnParseError>>()?;
-
-    let next_fences = probe
-        .active_xids
-        .iter()
-        .map(|xid| {
-            (
-                *xid,
-                previous_fences
-                    .get(xid)
-                    .cloned()
-                    .unwrap_or_else(|| previous_candidate.clone()),
+/// Acquire source locks before buffer locks, in the same order as a capturing writer.
+pub(crate) fn lock_consumer_sources(ids: &[i64]) -> Result<(), PgTrickleError> {
+    require_frontier_snapshot()?;
+    let sql = format!(
+        "{FRONTIER_SOURCES}
+        SELECT s.oid FROM sources s GROUP BY s.oid ORDER BY bool_and(s.buffer), s.oid"
+    );
+    let oids = Spi::connect(|client| {
+        client
+            .select(
+                &sql,
+                None,
+                &[
+                    ids.to_vec().into(),
+                    crate::config::pg_trickle_change_buffer_schema()
+                        .as_str()
+                        .into(),
+                ],
             )
-        })
-        .collect::<HashMap<_, _>>();
-    let has_unproven_fence = next_fences.values().any(Option::is_none);
-    let fence_positions = next_fences.values().flatten().cloned().collect::<Vec<_>>();
+            .map_err(frontier_error)?
+            .map(|row| {
+                row.get::<pg_sys::Oid>(1)
+                    .map_err(frontier_error)?
+                    .ok_or_else(|| frontier_error("missing source OID"))
+            })
+            .collect::<Result<Vec<_>, _>>()
+    })?;
+    for oid in oids {
+        let (name, kind) = resolve_relation_info(oid)?
+            .ok_or_else(|| frontier_error("source disappeared before locking"))?;
+        if kind != "f" {
+            // nosemgrep: rust.spi.run.dynamic-format — resolve_relation_info returns PostgreSQL format('%I.%I') for this catalog OID.
+            Spi::run(&format!("LOCK TABLE {name} IN SHARE MODE")).map_err(frontier_error)?;
+        }
+    }
+    Ok(())
+}
 
-    state.writer_fences = next_fences
-        .iter()
-        .map(|(xid, fence)| (*xid, fence.as_ref().map(|(text, _)| text.clone())))
-        .collect();
-    state.previous_candidate_lsn = Some(probe.candidate_lsn.clone());
+#[derive(Default)]
+pub(crate) struct WriterFences {
+    previous_candidate: u64,
+    // An empty entry means we observed this relation with no writers.
+    relations: HashMap<u32, HashMap<String, u64>>,
+}
 
-    if has_unproven_fence {
-        return Ok(match last_safe {
-            Some((lsn, _)) => SafeFrontierDecision::HoldAt(lsn),
-            None => SafeFrontierDecision::HoldExisting,
-        });
+#[derive(Default)]
+pub(crate) struct SourceFrontiers {
+    bounds: HashMap<i64, u64>,
+    pub candidate: u64,
+    pub oldest_xid: u64,
+    pub oldest_age: u64,
+}
+
+impl SourceFrontiers {
+    pub fn bound(&self, ids: &[i64]) -> Option<String> {
+        let (first, rest) = ids.split_first()?;
+        let mut lowest = *self.bounds.get(first)?;
+        for id in rest {
+            lowest = lowest.min(*self.bounds.get(id)?);
+        }
+        Some(crate::version::u64_to_lsn(lowest))
     }
 
-    let (bound_text, bound) = fence_positions
-        .into_iter()
-        .min_by_key(|(_, position)| position.position())
-        .map_or((probe.candidate_lsn.clone(), candidate), |fence| {
-            if candidate <= fence.1 {
-                (probe.candidate_lsn.clone(), candidate)
-            } else {
-                fence
-            }
-        });
+    pub fn lowest(&self) -> u64 {
+        self.bounds
+            .values()
+            .copied()
+            .min()
+            .unwrap_or(self.candidate)
+    }
+}
 
-    let last_safe_position = last_safe.as_ref().map(|(_, position)| *position);
-    let (safe, safe_position) = match last_safe {
-        Some((last, position)) if position > bound => (last, position),
-        _ => (bound_text, bound),
+impl WriterFences {
+    /// Seed `WriterFences` from Phase 1's proven writer-free fence (`F_0`).
+    ///
+    /// Every fenced source and buffer OID starts with an empty active-writer
+    /// map `{}` so Round 1 treats any writer observed after Phase 1 released
+    /// `SHARE` as starting at `F_0` rather than `0/0`.
+    pub(crate) fn seeded_from_fence(
+        baseline_lsn: &str,
+        fenced_oids: &[u32],
+    ) -> Result<Self, PgTrickleError> {
+        let previous_candidate =
+            crate::version::lsn_to_u64(baseline_lsn).map_err(frontier_error)?;
+        let mut relations = HashMap::with_capacity(fenced_oids.len());
+        for &oid in fenced_oids {
+            relations.insert(oid, HashMap::new());
+        }
+        Ok(Self {
+            previous_candidate,
+            relations,
+        })
+    }
+
+    fn transition_writer_fences(&self, oid: u32, vxid: &str) -> u64 {
+        self.relations.get(&oid).map_or(0, |writers| {
+            writers
+                .get(vxid)
+                .copied()
+                .unwrap_or(self.previous_candidate)
+        })
+    }
+}
+
+fn strict_frontier(insert: u64, margin: u64) -> u64 {
+    insert.saturating_sub(margin.max(1))
+}
+
+/// Sample the strict endpoint before taking the lock snapshot. A writer acquiring
+/// its first write lock later can stamp an equal insertion LSN on unlogged storage.
+pub(crate) fn compute_safe_upper_bound(
+    state: &mut WriterFences,
+    ids: Option<Vec<i64>>,
+    margin: u64,
+) -> Result<SourceFrontiers, PgTrickleError> {
+    require_frontier_snapshot()?;
+    let lsn = get_current_wal_lsn()?;
+    let insert = crate::version::lsn_to_u64(&lsn).map_err(frontier_error)?;
+    let candidate = strict_frontier(insert, 0);
+    let limit = strict_frontier(insert, margin);
+    let sql = format!("{FRONTIER_SOURCES}, writers AS MATERIALIZED (
+        SELECT l.relation, l.virtualtransaction, l.pid IS NULL AS prepared,
+               COALESCE(a.backend_xid, p.transaction)::text::bigint AS xid,
+               floor(EXTRACT(EPOCH FROM (clock_timestamp() - COALESCE(a.xact_start, p.prepared))))::bigint AS age
+        FROM pg_catalog.pg_locks l
+        LEFT JOIN pg_catalog.pg_stat_activity a ON a.pid = l.pid
+        LEFT JOIN pg_catalog.pg_prepared_xacts p ON l.pid IS NULL AND p.database = current_database()
+          AND l.virtualtransaction = '-1/' || p.transaction::text
+        WHERE l.locktype = 'relation' AND l.granted AND l.pid IS DISTINCT FROM pg_backend_pid()
+          AND l.database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
+          AND l.relation IN (SELECT oid FROM sources)
+          AND l.mode IN ('RowExclusiveLock','ShareRowExclusiveLock','ExclusiveLock','AccessExclusiveLock')
+    ) SELECT c.pgt_id, s.oid, w.virtualtransaction, w.prepared, w.xid, w.age
+      FROM consumers c LEFT JOIN sources s USING (pgt_id)
+      LEFT JOIN writers w ON w.relation = s.oid");
+    let mut next = WriterFences {
+        previous_candidate: candidate,
+        ..Default::default()
     };
-    let decision = if last_safe_position == Some(safe_position) {
-        SafeFrontierDecision::HoldAt(safe.clone())
-    } else {
-        SafeFrontierDecision::AdvanceTo(safe.clone())
+    let mut cuts = SourceFrontiers {
+        candidate,
+        ..Default::default()
     };
-    state.last_safe_lsn = Some(safe);
-    Ok(decision)
+    Spi::connect_mut(|client| {
+        let rows = client
+            .update(
+                &sql,
+                None,
+                &[
+                    ids.into(),
+                    crate::config::pg_trickle_change_buffer_schema()
+                        .as_str()
+                        .into(),
+                ],
+            )
+            .map_err(frontier_error)?;
+        for row in rows {
+            let id = row
+                .get::<i64>(1)
+                .map_err(frontier_error)?
+                .ok_or_else(|| frontier_error("missing consumer identity"))?;
+            let bound = cuts.bounds.entry(id).or_insert(limit);
+            let Some(oid) = row.get::<pg_sys::Oid>(2).map_err(frontier_error)? else {
+                continue;
+            };
+            let writers = next.relations.entry(oid.to_u32()).or_default();
+            let Some(prepared) = row.get::<bool>(4).map_err(frontier_error)? else {
+                continue;
+            };
+            // Prepared transactions can change lock ownership. Unknown identities
+            // and relations first seen with a writer have no proven prior cut.
+            let fence = match (prepared, row.get::<String>(3).map_err(frontier_error)?) {
+                (false, Some(vxid)) => *writers
+                    .entry(vxid.clone())
+                    .or_insert_with(|| state.transition_writer_fences(oid.to_u32(), &vxid)),
+                _ => 0,
+            };
+            *bound = (*bound).min(fence);
+            if let Some(xid) = row.get::<i64>(5).map_err(frontier_error)? {
+                cuts.oldest_xid = if cuts.oldest_xid == 0 {
+                    xid as u64
+                } else {
+                    cuts.oldest_xid.min(xid as u64)
+                };
+            }
+            cuts.oldest_age = cuts.oldest_age.max(frontier_transaction_age(
+                row.get::<i64>(6).map_err(frontier_error)?,
+            ));
+        }
+        Ok::<_, PgTrickleError>(())
+    })?;
+    *state = next;
+    Ok(cuts)
+}
+
+pub(crate) fn manual_safe_bound(id: i64) -> Result<String, PgTrickleError> {
+    compute_safe_upper_bound(&mut WriterFences::default(), Some(vec![id]), 0)?
+        .bound(&[id])
+        .ok_or_else(|| frontier_error("stream disappeared during frontier probe"))
 }
 
 /// Pure-logic holdback classifier — no SPI calls, fully unit-testable.
@@ -3627,11 +3636,6 @@ pub fn classify_holdback(prev_oldest_xmin: u64, current_oldest_xmin: u64) -> boo
     current_oldest_xmin <= prev_oldest_xmin
 }
 
-thread_local! {
-    static FRONTIER_PROBE_STATE: std::cell::RefCell<FrontierProbeState> =
-        std::cell::RefCell::new(FrontierProbeState::default());
-}
-
 /// Transaction age is diagnostic, not part of the writer visibility proof.
 /// PostgreSQL copies activity timestamps separately from PGPROC transaction
 /// IDs, so an active XID can have no reported start time (also when
@@ -3639,174 +3643,6 @@ thread_local! {
 /// Neither condition may discard the blocker or fail the entire probe.
 fn frontier_transaction_age(age_secs: Option<i64>) -> u64 {
     age_secs.unwrap_or(0).max(0) as u64
-}
-
-/// Capture a frontier candidate *before* inspecting active transactions.
-///
-/// A single SQL statement with a MATERIALIZED candidate CTE does not formally
-/// guarantee that the candidate is evaluated before the activity scan.  If the
-/// scan runs first, a writer can start after it and write below the later
-/// candidate, producing a permanently skipped trigger change.  Separate
-/// ordered operations make the writer-fence proof explicit (#1455).
-fn read_frontier_probe_ordered(
-    capture_candidate: impl FnOnce() -> Result<String, PgTrickleError>,
-    capture_active: impl FnOnce() -> Result<(HashSet<u64>, u64), PgTrickleError>,
-) -> Result<(FrontierProbe, u64), PgTrickleError> {
-    let candidate_lsn = capture_candidate()?;
-    if !is_valid_lsn(&candidate_lsn) {
-        return Err(PgTrickleError::SafeFrontierUnavailable {
-            context: "frontier probe candidate".to_string(),
-            reason: format!("malformed candidate LSN '{candidate_lsn}'"),
-        });
-    }
-    let (active_xids, oldest_age_secs) = capture_active()?;
-    Ok((
-        FrontierProbe {
-            candidate_lsn,
-            active_xids,
-        },
-        oldest_age_secs,
-    ))
-}
-
-/// Probe the cluster for the current write LSN and the oldest in-progress
-/// transaction xmin, then compute the safe frontier upper bound.
-///
-/// This deliberately uses two ordered SPI queries per scheduler tick, so the
-/// WAL candidate is sampled before the transaction-visibility probe.
-/// The call must be made inside a `BackgroundWorker::transaction` block.
-///
-/// # Arguments
-/// - `prev_oldest_xmin`: value from `shmem::last_tick_oldest_xmin()` —
-///   the oldest xmin seen at the previous tick.
-///
-/// # Returns
-/// `(safe_lsn, write_lsn, current_oldest_xmin, oldest_txn_age_secs)`
-/// - `safe_lsn`: the LSN the frontier may safely advance to.
-/// - `write_lsn`: the actual current write LSN (for holdback metric).
-/// - `current_oldest_xmin`: value to persist via
-///   `shmem::set_last_tick_holdback_state()` for the next tick.
-/// - `oldest_txn_age_secs`: age of the oldest in-progress txn in seconds
-///   (0 when no age is known, for the warning threshold check).
-pub fn compute_safe_upper_bound(
-    prev_watermark_lsn: Option<&str>,
-    _prev_oldest_xmin: u64,
-) -> Result<(String, String, u64, u64), PgTrickleError> {
-    let probe_start = std::time::Instant::now();
-    // Capture the WAL *insertion* position first: trigger CDC stamps each
-    // statement with pg_current_wal_insert_lsn().  The subsequent, separate
-    // activity scan must see every writer which could have emitted an image
-    // at or below this candidate and is still uncommitted.
-    let (probe, oldest_age_secs) = read_frontier_probe_ordered(
-        || {
-            Spi::get_one::<String>("SELECT pg_current_wal_insert_lsn()::text")
-                .map_err(|e| PgTrickleError::SafeFrontierUnavailable {
-                    context: "frontier probe candidate".to_string(),
-                    reason: e.to_string(),
-                })?
-                .ok_or_else(|| PgTrickleError::SafeFrontierUnavailable {
-                    context: "frontier probe candidate".to_string(),
-                    reason: "candidate LSN was NULL".to_string(),
-                })
-        },
-        || {
-            Spi::connect(|client| {
-                let rows = client
-                    .select(
-                        "SELECT active.xid, active.age_secs FROM (
-                             SELECT backend_xid::text AS xid,
-                                    EXTRACT(EPOCH FROM (clock_timestamp() - xact_start))::bigint AS age_secs
-                             FROM pg_stat_activity
-                             WHERE datname = current_database()
-                               AND pid <> pg_backend_pid() AND backend_xid IS NOT NULL
-                             UNION ALL
-                             SELECT backend_xmin::text AS xid,
-                                    EXTRACT(EPOCH FROM (clock_timestamp() - xact_start))::bigint AS age_secs
-                             FROM pg_stat_activity
-                             WHERE datname = current_database()
-                               AND pid <> pg_backend_pid() AND backend_xmin IS NOT NULL
-                             UNION ALL
-                             SELECT \"transaction\"::text AS xid,
-                                    EXTRACT(EPOCH FROM (clock_timestamp() - prepared))::bigint AS age_secs
-                             FROM pg_prepared_xacts
-                             WHERE database = current_database()
-                         ) AS active",
-                        None,
-                        &[],
-                    )
-                    .map_err(|e| PgTrickleError::SafeFrontierUnavailable {
-                        context: "frontier activity probe".to_string(),
-                        reason: e.to_string(),
-                    })?;
-                let mut active_xids = HashSet::new();
-                let mut oldest_age_secs = 0_u64;
-                for row in rows {
-                    let xid = row
-                        .get::<String>(1)
-                        .map_err(|e| PgTrickleError::SafeFrontierUnavailable {
-                            context: "frontier probe xid".to_string(),
-                            reason: e.to_string(),
-                        })?
-                        .ok_or_else(|| PgTrickleError::SafeFrontierUnavailable {
-                            context: "frontier probe xid".to_string(),
-                            reason: "active transaction ID was NULL".to_string(),
-                        })?;
-                    let xid = xid.parse::<u64>().map_err(|e| {
-                        PgTrickleError::SafeFrontierUnavailable {
-                            context: "frontier probe xid".to_string(),
-                            reason: format!("malformed transaction ID '{xid}': {e}"),
-                        }
-                    })?;
-                    active_xids.insert(xid);
-                    let age =
-                        row.get::<i64>(2)
-                            .map_err(|e| PgTrickleError::SafeFrontierUnavailable {
-                                context: "frontier probe transaction age".to_string(),
-                                reason: e.to_string(),
-                            })?;
-                    oldest_age_secs = oldest_age_secs.max(frontier_transaction_age(age));
-                }
-                Ok::<_, PgTrickleError>((active_xids, oldest_age_secs))
-            })
-        },
-    )?;
-    crate::shmem::record_holdback_probe(probe_start.elapsed().as_millis() as u64, false);
-    if let Some(previous) = prev_watermark_lsn {
-        crate::lsn::Lsn::parse(previous).map_err(|e| PgTrickleError::SafeFrontierUnavailable {
-            context: "previous frontier watermark".to_string(),
-            reason: format!("malformed LSN '{previous}': {e}"),
-        })?;
-    }
-    let write_lsn = probe.candidate_lsn.clone();
-    let current_oldest_xmin = probe.active_xids.iter().copied().min().unwrap_or(0);
-    let decision = FRONTIER_PROBE_STATE.with(|state| {
-        let mut state = state.borrow_mut();
-        let mut next_state = (*state).clone();
-        if next_state.last_safe_lsn.is_none()
-            && let Some(previous) = prev_watermark_lsn
-        {
-            next_state.last_safe_lsn = Some(previous.to_string());
-        }
-        let decision = transition_writer_fences(&mut next_state, &probe).map_err(|e| {
-            PgTrickleError::SafeFrontierUnavailable {
-                context: "frontier probe state".to_string(),
-                reason: format!("malformed LSN in holdback state: {e}"),
-            }
-        })?;
-        *state = next_state;
-        Ok::<_, PgTrickleError>(decision)
-    })?;
-    let safe_lsn = match decision {
-        SafeFrontierDecision::AdvanceTo(lsn) | SafeFrontierDecision::HoldAt(lsn) => lsn,
-        SafeFrontierDecision::HoldExisting => {
-            return Err(PgTrickleError::SafeFrontierUnavailable {
-                context: "frontier probe".to_string(),
-                reason: "active transaction has no proven prior fence".to_string(),
-            });
-        }
-    };
-
-    Ok((safe_lsn, write_lsn, current_oldest_xmin, oldest_age_secs))
 }
 
 fn is_valid_lsn(lsn: &str) -> bool {
@@ -3828,68 +3664,35 @@ mod tests {
     }
 
     #[test]
-    fn frontier_probe_samples_candidate_before_active_transactions() {
-        let order = std::cell::RefCell::new(Vec::new());
-        let (probe, age) = read_frontier_probe_ordered(
-            || {
-                order.borrow_mut().push("candidate");
-                Ok("0/20".to_string())
-            },
-            || {
-                assert_eq!(order.borrow().as_slice(), &["candidate"]);
-                order.borrow_mut().push("active");
-                Ok((HashSet::from([42_u64]), 17))
-            },
-        )
-        .expect("ordered probe");
-        assert_eq!(order.borrow().as_slice(), &["candidate", "active"]);
-        assert_eq!(probe.candidate_lsn, "0/20");
-        assert!(probe.active_xids.contains(&42));
-        assert_eq!(age, 17);
-    }
-
-    #[test]
-    fn frontier_probe_does_not_advance_on_invalid_candidate() {
-        let result = read_frontier_probe_ordered(
-            || Ok("not an LSN".to_string()),
-            || panic!("activity scan should not run with a malformed cut"),
-        );
-        assert!(matches!(
-            result,
-            Err(PgTrickleError::SafeFrontierUnavailable { .. })
-        ));
-    }
-
-    #[test]
-    fn writer_fences_hold_all_statements_of_an_open_writer() {
-        let mut state = FrontierProbeState::default();
-        assert_eq!(
-            transition(&mut state, &probe("0/10", &[])),
-            SafeFrontierDecision::AdvanceTo("0/10".into())
-        );
-        assert_eq!(
-            transition(&mut state, &probe("0/30", &[42])),
-            SafeFrontierDecision::HoldAt("0/10".into())
-        );
-        assert_eq!(
-            transition(&mut state, &probe("0/70", &[42])),
-            SafeFrontierDecision::HoldAt("0/10".into())
-        );
-        assert_eq!(
-            transition(&mut state, &probe("0/90", &[])),
-            SafeFrontierDecision::AdvanceTo("0/90".into())
-        );
-    }
-
-    fn probe(candidate_lsn: &str, xids: &[u64]) -> FrontierProbe {
-        FrontierProbe {
-            candidate_lsn: candidate_lsn.to_string(),
-            active_xids: xids.iter().copied().collect(),
+    fn strict_frontier_excludes_equal_unlogged_lsn_in_every_mode() {
+        for margin in [0, 1, 16, 256] {
+            let cut = strict_frontier(128, margin);
+            assert!(cut < 128);
+            assert!(cut <= 128u64.saturating_sub(margin));
         }
+        assert_eq!(strict_frontier(128, 0), 127);
+        assert_eq!(strict_frontier(128, 16), 112);
     }
 
-    fn transition(state: &mut FrontierProbeState, probe: &FrontierProbe) -> SafeFrontierDecision {
-        transition_writer_fences(state, probe).expect("valid test LSN")
+    #[test]
+    fn writer_fences_follow_relation_and_transaction() {
+        let state = WriterFences {
+            previous_candidate: 100,
+            relations: HashMap::from([
+                (1, HashMap::from([("1/42".into(), 50)])),
+                (2, HashMap::new()),
+            ]),
+        };
+        assert_eq!(state.transition_writer_fences(1, "1/42"), 50);
+        assert_eq!(state.transition_writer_fences(1, "1/43"), 100);
+        assert_eq!(state.transition_writer_fences(2, "1/42"), 100);
+        assert_eq!(state.transition_writer_fences(3, "1/42"), 0);
+        let cuts = SourceFrontiers {
+            bounds: HashMap::from([(1, 50), (2, 100)]),
+            ..Default::default()
+        };
+        assert_eq!(cuts.bound(&[2, 1]), Some(crate::version::u64_to_lsn(50)));
+        assert_eq!(cuts.bound(&[2, 3]), None);
     }
 
     #[test]
@@ -3916,61 +3719,6 @@ mod tests {
         let error = confirmed_wal_position(pg_sys::Oid::from(42), "not-an-lsn").unwrap_err();
         assert!(matches!(&error, PgTrickleError::CdcStateInvalid { .. }));
         assert!(error.requires_reinitialize());
-    }
-
-    #[test]
-    fn writer_fences_hold_first_unknown_writer() {
-        let mut state = FrontierProbeState::default();
-        assert_eq!(
-            transition(&mut state, &probe("0/10", &[42])),
-            SafeFrontierDecision::HoldExisting
-        );
-        assert_eq!(state.last_safe_lsn, None);
-    }
-
-    #[test]
-    fn writer_fences_allow_progress_after_writer_disappears() {
-        let mut state = FrontierProbeState::default();
-        assert_eq!(
-            transition(&mut state, &probe("0/10", &[])),
-            SafeFrontierDecision::AdvanceTo("0/10".into())
-        );
-        assert_eq!(
-            transition(&mut state, &probe("0/20", &[42])),
-            SafeFrontierDecision::HoldAt("0/10".into())
-        );
-        assert_eq!(
-            transition(&mut state, &probe("0/30", &[])),
-            SafeFrontierDecision::AdvanceTo("0/30".into())
-        );
-    }
-
-    #[test]
-    fn writer_fences_fence_replacement_at_previous_candidate() {
-        let mut state = FrontierProbeState::default();
-        transition(&mut state, &probe("0/10", &[]));
-        transition(&mut state, &probe("0/20", &[1]));
-        assert_eq!(
-            transition(&mut state, &probe("0/30", &[2])),
-            SafeFrontierDecision::AdvanceTo("0/20".into())
-        );
-    }
-
-    #[test]
-    fn writer_fences_invalid_position_preserves_state() {
-        let mut state = FrontierProbeState {
-            previous_candidate_lsn: Some("0/10".to_string()),
-            writer_fences: HashMap::from([(42, Some("invalid".to_string()))]),
-            last_safe_lsn: Some("0/8".to_string()),
-        };
-        let result = transition_writer_fences(&mut state, &probe("0/20", &[42]));
-        assert!(result.is_err());
-        assert_eq!(state.previous_candidate_lsn.as_deref(), Some("0/10"));
-        assert_eq!(
-            state.writer_fences.get(&42).and_then(Option::as_deref),
-            Some("invalid")
-        );
-        assert_eq!(state.last_safe_lsn.as_deref(), Some("0/8"));
     }
 
     // ── trigger_name_for_source tests ───────────────────────────────
@@ -4676,84 +4424,15 @@ mod tests {
     }
 
     #[test]
-    fn test_compact_st_advisory_lock_key_different_from_base_table() {
-        // ST compaction uses 0x5047_5500, base-table uses 0x5047_5400.
-        let st_key = compact_st_advisory_lock_key(42);
-        let base_key = 0x5047_5400_i64 | 42;
+    fn test_retention_lock_ns_distinct_from_scheduler_locks() {
         assert_ne!(
-            st_key, base_key,
-            "ST and base-table lock keys must not collide"
+            crate::refresh::shadow_lifecycle::RETENTION_LOCK_NS,
+            1346851927
         );
-    }
-
-    #[test]
-    fn test_compact_st_advisory_lock_key_embeds_pgt_id() {
-        assert_eq!(compact_st_advisory_lock_key(0), 0x5047_5500);
-        assert_eq!(compact_st_advisory_lock_key(1), 0x5047_5501);
-        assert_eq!(compact_st_advisory_lock_key(255), 0x5047_55FF);
-    }
-
-    #[test]
-    fn test_compact_st_advisory_lock_key_different_pgt_ids_differ() {
-        let k1 = compact_st_advisory_lock_key(1);
-        let k2 = compact_st_advisory_lock_key(2);
-        assert_ne!(k1, k2, "Different pgt_ids must produce different keys");
-    }
-
-    // ── PERF-2: should_promote_inner tests ─────────────────────────
-
-    #[test]
-    fn test_promote_already_partitioned_returns_false() {
-        assert!(!should_promote_inner(999_999, true, "auto", 100_000));
-    }
-
-    #[test]
-    fn test_promote_below_threshold_returns_false() {
-        assert!(!should_promote_inner(50_000, false, "auto", 100_000));
-    }
-
-    #[test]
-    fn test_promote_at_threshold_returns_false() {
-        // Exactly at threshold — not above.
-        assert!(!should_promote_inner(100_000, false, "auto", 100_000));
-    }
-
-    #[test]
-    fn test_promote_above_threshold_auto_mode() {
-        assert!(should_promote_inner(100_001, false, "auto", 100_000));
-    }
-
-    #[test]
-    fn test_promote_above_threshold_off_mode() {
-        // Mode = "off" — never promote.
-        assert!(!should_promote_inner(100_001, false, "off", 100_000));
-    }
-
-    #[test]
-    fn test_promote_above_threshold_on_mode() {
-        // Mode = "on" — buffers created pre-partitioned, never runtime promote.
-        assert!(!should_promote_inner(100_001, false, "on", 100_000));
-    }
-
-    #[test]
-    fn test_promote_zero_pending_returns_false() {
-        assert!(!should_promote_inner(0, false, "auto", 100_000));
-    }
-
-    #[test]
-    fn test_promote_negative_pending_returns_false() {
-        assert!(!should_promote_inner(-1, false, "auto", 100_000));
-    }
-
-    #[test]
-    fn test_promote_zero_threshold_returns_false() {
-        // Threshold disabled (0) — never promote.
-        assert!(!should_promote_inner(999_999, false, "auto", 0));
-    }
-
-    #[test]
-    fn test_promote_negative_threshold_returns_false() {
-        assert!(!should_promote_inner(999_999, false, "auto", -1));
+        assert_ne!(
+            crate::refresh::shadow_lifecycle::RETENTION_LOCK_NS,
+            1346851928
+        );
     }
 
     // ── #536: classify_holdback unit tests ─────────────────────────
@@ -4794,5 +4473,15 @@ mod tests {
         // but we handle it safely).
         assert!(classify_holdback(200, 100));
         assert!(classify_holdback(200, 1));
+    }
+
+    #[test]
+    fn test_writer_fences_seeded_from_phase1_fence() {
+        let fences = WriterFences::seeded_from_fence("0/200", &[101, 202]).expect("valid lsn");
+        // Fenced OIDs with empty writer map bound new writers at F_0 = 0x200.
+        assert_eq!(fences.transition_writer_fences(101, "3/45"), 0x200);
+        assert_eq!(fences.transition_writer_fences(202, "9/1"), 0x200);
+        // Unobserved OIDs still fail closed to 0.
+        assert_eq!(fences.transition_writer_fences(999, "3/45"), 0);
     }
 }

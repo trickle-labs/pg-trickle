@@ -32,11 +32,18 @@ use std::cell::RefCell;
 pub(crate) mod centroid_cost;
 pub(crate) mod codegen;
 pub(crate) mod delta_stage;
-pub(crate) mod fused;
+// Retain the historical SQL composer only as a test fixture, not an executor.
+#[cfg(test)]
+mod fused;
 pub(crate) mod merge;
 pub(crate) mod orchestrator;
 pub(crate) mod phd1;
 pub(crate) mod pipeline;
+pub(crate) mod shadow_build;
+pub(crate) mod shadow_catchup;
+pub(crate) mod shadow_cutover;
+pub(crate) mod shadow_eligibility;
+pub(crate) mod shadow_lifecycle;
 pub(crate) mod sql_fragments;
 pub(crate) mod vectorized_agg;
 
@@ -51,18 +58,14 @@ pub(crate) mod vectorized_agg;
 // Precedence: explicit `pub use` overrides the `pub(crate) use *` glob for
 // the same name, giving those items public (not just crate) visibility.
 pub(crate) use codegen::*;
-pub(crate) use fused::{NodeSpec, fuse_diff_batch};
 pub(crate) use orchestrator::*;
 
 // ── External public API surface ─────────────────────────────────────────
 // Only items that are actually imported via the `crate::refresh::*` path
 // (rather than the full `crate::refresh::codegen::*` path) need to appear here.
 pub use codegen::{
-    capture_delta_to_bypass_table, clear_all_st_bypass, clear_fallback_leaf_oids,
-    flush_local_template_cache, flush_pending_cleanups_for_oids, get_fallback_leaf_oids,
-    get_st_bypass_tables, get_st_user_columns, get_st_user_columns_typed,
-    has_downstream_st_consumers, invalidate_merge_cache, prewarm_merge_cache,
-    set_fallback_leaf_oids,
+    clear_fallback_leaf_oids, flush_local_template_cache, flush_pending_cleanups_for_oids,
+    get_fallback_leaf_oids, get_st_user_columns, invalidate_merge_cache, prewarm_merge_cache,
 };
 pub(crate) use merge::compute_amplification_ratio;
 pub use merge::{
@@ -941,7 +944,12 @@ pub(crate) fn test_atomicity_barrier(
         return None;
     }
     // A no-data refresh has no applied state whose finalization can fail.
-    if observed_rows == 0 && matches!(phase, "after_apply" | "during_finalize") {
+    if observed_rows == 0
+        && matches!(
+            phase,
+            "after_apply" | "during_finalize" | "before_downstream_capture"
+        )
+    {
         return None;
     }
 
@@ -951,6 +959,17 @@ pub(crate) fn test_atomicity_barrier(
         "during_finalize" => 3,
         "snapshot_after_metadata" => 4,
         "before_upstream_lock" => 5,
+        "before_downstream_capture" => 6,
+        "bounded_source_probed" => 7,
+        "shadow_preparing" => 101,
+        "shadow_after_pin" => 102,
+        "shadow_building" => 103,
+        "shadow_indexing" => 104,
+        "shadow_before_catchup" => 105,
+        "shadow_after_catchup" => 106,
+        "shadow_in_cutover_lock" => 107,
+        "shadow_retired_pending_drop" => 108,
+        "shadow_staging_diff" => 109,
         _ => return None,
     };
     let Ok(lock_id) = i32::try_from(st.pgt_id) else {
@@ -976,7 +995,12 @@ pub(crate) fn test_atomicity_barrier(
     ) {
         pgrx::error!("PGT_TEST_BARRIER_FAILED phase={} error={}", phase, error);
     }
-    if !control_at_finalize && matches!(phase, "after_apply" | "during_finalize") {
+    if !control_at_finalize
+        && matches!(
+            phase,
+            "after_apply" | "during_finalize" | "before_downstream_capture"
+        )
+    {
         let backend_pid = Spi::get_one::<i32>("SELECT pg_backend_pid()")
             .ok()
             .flatten()
@@ -1050,6 +1074,12 @@ pub fn finalize_success(
 
     let history_action =
         effective_action_for_mode(execution.requested_action, execution.effective_mode);
+    if history_action == RefreshAction::Reinitialize {
+        // Both executors have established a protected FULL baseline, and
+        // the catalog now reflects the populated storage and its frontier.
+        // Arm here, before releasing the source locks or publishing success.
+        crate::api::arm_automatic_trim_after_full_snapshot(st.pgt_id)?;
+    }
     let window_reason =
         if execution.full_reason.is_none() && history_action == RefreshAction::Differential {
             crate::window_state::ensure_plan(st)?
@@ -1144,6 +1174,18 @@ pub fn finalize_success(
         RefreshRecord::set_cost_evidence(refresh_id, evidence)?;
     }
 
+    // A strict graph publishes its advisory summaries together before
+    // returning, in this same transaction. Ordinary refreshes still update
+    // their own summary here.
+    if current_graph_refresh_id().is_none()
+        && matches!(
+            history_action,
+            RefreshAction::Differential | RefreshAction::Full | RefreshAction::Reinitialize
+        )
+    {
+        orchestrator::update_cost_model_summary_for_st(st.pgt_id)?;
+    }
+
     if !execution.effective_mode.is_empty() {
         StreamTableMeta::update_effective_refresh_mode(st.pgt_id, execution.effective_mode)?;
     }
@@ -1234,42 +1276,6 @@ use std::cell::Cell;
 
 // ── B-4: Query complexity classification ────────────────────────────────
 
-/// Complexity class for a stream table's defining query.
-///
-/// Used by the cost model to apply per-class cost coefficients.  Higher
-/// complexity classes have steeper differential cost curves (more joins /
-/// aggregates → more work per delta row).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum QueryComplexityClass {
-    /// Simple scan: `SELECT cols FROM single_table`
-    Scan,
-    /// Scan with filter: `SELECT cols FROM single_table WHERE ...`
-    Filter,
-    /// Aggregate: `SELECT ... GROUP BY ...` (no joins)
-    Aggregate,
-    /// Join(s) without aggregation
-    Join,
-    /// Join(s) with GROUP BY aggregation (most expensive differential path)
-    JoinAggregate,
-}
-
-impl QueryComplexityClass {
-    /// Default differential cost scaling factor per class.
-    ///
-    /// The factor represents the per-delta-row cost multiplier relative to
-    /// a plain scan.  Joins and aggregates make each delta row more
-    /// expensive to process incrementally.
-    pub(crate) fn diff_cost_factor(self) -> f64 {
-        match self {
-            Self::Scan => 1.0,
-            Self::Filter => 1.1,
-            Self::Aggregate => 1.5,
-            Self::Join => 2.5,
-            Self::JoinAggregate => 4.0,
-        }
-    }
-}
-
 /// Classify a defining query's complexity from its SQL text using the OpTree
 /// parser for accurate scan-count analysis.
 ///
@@ -1293,36 +1299,6 @@ pub(crate) fn classify_query_complexity_optree(defining_query: &str) -> &'static
                 "Filter"
             } else {
                 "Scan"
-            }
-        }
-    }
-}
-
-/// Classify a defining query's complexity from its SQL text.
-///
-/// Uses lightweight keyword analysis (no parsing or SPI).  This is
-/// intentionally conservative: false positives (over-classifying) are
-/// preferable to false negatives because a higher class merely biases
-/// the cost model toward FULL at lower change rates, which is always safe.
-pub(crate) fn classify_query_complexity(defining_query: &str) -> QueryComplexityClass {
-    let upper = defining_query.to_ascii_uppercase();
-    let has_join = upper.contains(" JOIN ")
-        || upper.contains(" INNER JOIN ")
-        || upper.contains(" LEFT JOIN ")
-        || upper.contains(" RIGHT JOIN ")
-        || upper.contains(" FULL JOIN ")
-        || upper.contains(" CROSS JOIN ");
-    let has_group_by = upper.contains("GROUP BY");
-
-    match (has_join, has_group_by) {
-        (true, true) => QueryComplexityClass::JoinAggregate,
-        (true, false) => QueryComplexityClass::Join,
-        (false, true) => QueryComplexityClass::Aggregate,
-        (false, false) => {
-            if upper.contains(" WHERE ") {
-                QueryComplexityClass::Filter
-            } else {
-                QueryComplexityClass::Scan
             }
         }
     }
@@ -1520,6 +1496,108 @@ thread_local! {
 /// Record the temp blocks written for the currently-executing refresh.
 pub(crate) fn set_last_temp_blks_written(blks: i64) {
     LAST_TEMP_BLKS_WRITTEN.with(|c| c.set(blks));
+}
+
+/// Pause or fail at a named shadow-build phase checkpoint in TEST-MODE.
+pub(crate) fn shadow_test_barrier(pgt_id: i64, pgt_name: &str, phase: &str) {
+    let chaos_table = crate::config::pg_trickle_test_chaos_for_table();
+    if chaos_table.is_empty() || chaos_table != pgt_name {
+        return;
+    }
+    let chaos_phase = crate::config::pg_trickle_test_chaos_phase();
+    let fail_phase = format!("fail_{phase}");
+    if chaos_phase == fail_phase {
+        pgrx::error!(
+            "PGT_TEST_FAILPOINT_REACHED table={} phase={}",
+            pgt_name,
+            fail_phase
+        );
+    }
+    if chaos_phase != phase {
+        return;
+    }
+    let lock_phase = match phase {
+        "shadow_preparing" => 101,
+        "shadow_after_pin" => 102,
+        "shadow_building" => 103,
+        "shadow_indexing" => 104,
+        "shadow_before_catchup" => 105,
+        "shadow_after_catchup" => 106,
+        "shadow_in_cutover_lock" => 107,
+        "shadow_retired_pending_drop" => 108,
+        "shadow_staging_diff" => 109,
+        _ => return,
+    };
+    let Ok(lock_id) = i32::try_from(pgt_id) else {
+        return;
+    };
+    let _ = Spi::get_one_with_args::<bool>(
+        "SELECT pg_catalog.pg_advisory_xact_lock($1, $2) IS NULL",
+        &[lock_id.into(), lock_phase.into()],
+    );
+}
+
+thread_local! {
+    static DEFER_FULL_FALLBACK_TO_SHADOW: Cell<bool> = const { Cell::new(false) };
+    static SKIP_ELECTIVE_FULL_FALLBACK: Cell<bool> = const { Cell::new(false) };
+    static PENDING_ELECTIVE_FULL_REASON: RefCell<Option<FullRefreshReason>> =
+        const { RefCell::new(None) };
+    static PENDING_SHADOW_REDIRECT: RefCell<Option<(&'static str, String, String)>> =
+        const { RefCell::new(None) };
+}
+
+pub(crate) fn should_defer_full_fallback_to_shadow() -> bool {
+    DEFER_FULL_FALLBACK_TO_SHADOW.with(Cell::get)
+}
+
+pub(crate) fn should_skip_elective_full_fallback() -> bool {
+    SKIP_ELECTIVE_FULL_FALLBACK.with(Cell::get)
+}
+
+pub(crate) fn set_pending_elective_full_reason(reason: Option<FullRefreshReason>) {
+    PENDING_ELECTIVE_FULL_REASON.with(|slot| *slot.borrow_mut() = reason);
+}
+
+pub(crate) fn take_pending_elective_full_reason() -> Option<FullRefreshReason> {
+    PENDING_ELECTIVE_FULL_REASON.with(|slot| slot.borrow_mut().take())
+}
+
+pub(crate) fn set_pending_shadow_redirect(info: Option<(&'static str, String, String)>) {
+    PENDING_SHADOW_REDIRECT.with(|slot| *slot.borrow_mut() = info);
+}
+
+pub(crate) fn has_pending_shadow_redirect() -> bool {
+    PENDING_SHADOW_REDIRECT.with(|slot| slot.borrow().is_some())
+}
+
+pub(crate) fn take_pending_shadow_redirect() -> Option<(&'static str, String, String)> {
+    PENDING_SHADOW_REDIRECT.with(|slot| slot.borrow_mut().take())
+}
+
+pub(crate) fn with_shadow_full_redirect<T>(f: impl FnOnce() -> T) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            DEFER_FULL_FALLBACK_TO_SHADOW.with(|c| c.set(false));
+            PENDING_ELECTIVE_FULL_REASON.with(|slot| *slot.borrow_mut() = None);
+        }
+    }
+    DEFER_FULL_FALLBACK_TO_SHADOW.with(|c| c.set(true));
+    PENDING_SHADOW_REDIRECT.with(|slot| *slot.borrow_mut() = None);
+    let _reset = Reset;
+    f()
+}
+
+pub(crate) fn with_skip_elective_full_fallback<T>(f: impl FnOnce() -> T) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            SKIP_ELECTIVE_FULL_FALLBACK.with(|c| c.set(false));
+        }
+    }
+    SKIP_ELECTIVE_FULL_FALLBACK.with(|c| c.set(true));
+    let _reset = Reset;
+    f()
 }
 
 /// Take the temp blocks written by the most recent differential refresh.

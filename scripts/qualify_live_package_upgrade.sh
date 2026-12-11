@@ -81,7 +81,9 @@ docker cp "$WORK_DIR/previous/lib/." "$CONTAINER_ID:/usr/lib/postgresql/18/lib/"
 docker cp "$WORK_DIR/previous/extension/." "$CONTAINER_ID:/usr/share/postgresql/18/extension/"
 docker start "$CONTAINER_ID" >/dev/null
 for attempt in $(seq 1 60); do
-    if docker exec "$CONTAINER_ID" pg_isready -U postgres >/dev/null 2>&1; then
+    # The image initialization server is socket-only and will shut down.
+    # Wait for the final TCP listener before running upgrade assertions.
+    if docker exec "$CONTAINER_ID" pg_isready -h 127.0.0.1 -U postgres -d postgres >/dev/null 2>&1; then
         break
     fi
     if [[ "$attempt" == 60 ]]; then
@@ -336,7 +338,9 @@ docker cp "$CANDIDATE_DIR/usr/lib/postgresql/18/lib/." "$CONTAINER_ID:/usr/lib/p
 docker cp "$CANDIDATE_DIR/usr/share/postgresql/18/extension/." "$CONTAINER_ID:/usr/share/postgresql/18/extension/"
 docker restart "$CONTAINER_ID" >/dev/null
 for attempt in $(seq 1 60); do
-    if docker exec "$CONTAINER_ID" pg_isready -U postgres >/dev/null 2>&1; then
+    # The image initialization server is socket-only and will shut down.
+    # Wait for the final TCP listener before running upgrade assertions.
+    if docker exec "$CONTAINER_ID" pg_isready -h 127.0.0.1 -U postgres -d postgres >/dev/null 2>&1; then
         break
     fi
     if [[ "$attempt" == 60 ]]; then
@@ -393,6 +397,51 @@ UPDATED_VERSION="$(psql "SELECT extversion FROM pg_extension WHERE extname = 'pg
     echo "extension update reported $UPDATED_VERSION, expected $TO_VERSION" >&2
     exit 1
 }
+
+if printf '%s\n%s\n' "0.109.0" "$TO_VERSION" | sort -V -C; then
+    cat > "$WORK_DIR/docker-psql" <<EOF
+#!/usr/bin/env bash
+exec docker exec "$CONTAINER_ID" psql -U postgres "\$@"
+EOF
+    chmod +x "$WORK_DIR/docker-psql"
+
+    PARITY_ALLOW_ARGS=(--allow-table-ordinal-drift)
+    if ! printf '%s\n%s\n' "0.109.0" "$FROM_VERSION" | sort -V -C; then
+        # Migrations crossing < 0.109.0 -> >= 0.109.0 add these CHECK constraints
+        # NOT VALID to preserve existing rows; only is_validated may differ.
+        PARITY_ALLOW_ARGS+=(
+            --allow-path '$.constraints.pgtrickle.pgt_distance_subscriptions.pgt_distance_subscriptions_op_check.is_validated'
+            --allow-path '$.constraints.pgtrickle.pgt_distance_subscriptions.pgt_distance_subscriptions_threshold_check.is_validated'
+        )
+    fi
+    if [[ "$TO_VERSION" == "0.109.0" ]] && grep -q 'would_replace_stream_table_storage' "$UPGRADE_DIR/pg_trickle--0.109.0.sql" 2>/dev/null; then
+        # Raw pgrx dev/CI packages export this v0.110.2 preflight helper prior to
+        # release packaging swapping in sql/archive/pg_trickle--0.109.0.sql.
+        PARITY_ALLOW_ARGS+=(
+            --allow-path '$.extension_membership.function pgtrickle.would_replace_stream_table_storage(text,text)'
+            --allow-path '$.routines.pgtrickle.would_replace_stream_table_storage(name text, query text)'
+        )
+    fi
+
+    psql "CREATE DATABASE parity_fresh" >/dev/null
+    docker exec "$CONTAINER_ID" psql -X -v ON_ERROR_STOP=1 -U postgres -d parity_fresh \
+        -Atc "CREATE EXTENSION pg_trickle VERSION '${TO_VERSION}' CASCADE" >/dev/null
+
+    python3 scripts/catalog_manifest.py dump \
+        --psql "$WORK_DIR/docker-psql" \
+        --database parity_fresh \
+        --output "$WORK_DIR/parity_fresh.json"
+    python3 scripts/catalog_manifest.py dump \
+        --psql "$WORK_DIR/docker-psql" \
+        --database postgres \
+        --output "$WORK_DIR/parity_upgraded.json"
+    python3 scripts/catalog_manifest.py parity \
+        "${PARITY_ALLOW_ARGS[@]}" \
+        "$WORK_DIR/parity_fresh.json" \
+        "$WORK_DIR/parity_upgraded.json"
+    psql "ALTER DATABASE parity_fresh WITH ALLOW_CONNECTIONS false" >/dev/null
+    psql "DROP DATABASE parity_fresh WITH (FORCE)" >/dev/null
+fi
 if [[ "$VECTOR_UPGRADE" == true ]]; then
     VECTOR_AFTER="$(psql "SELECT s.pgt_id::text || '|' || s.pgt_relid::text || '|' || s.defining_query || '|' ||
         i.indexrelid::text || '|' || pg_relation_filenode(i.indexrelid)::text || '|' || pg_get_indexdef(i.indexrelid)

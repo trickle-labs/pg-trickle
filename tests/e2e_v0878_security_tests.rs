@@ -27,6 +27,7 @@ async fn create_identity_probe(db: &E2eDb) {
 #[tokio::test]
 async fn test_v0878_refresh_paths_run_as_stream_owner() {
     let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
 
     db.execute(
         "DO $$ BEGIN CREATE ROLE v878_owner LOGIN; \
@@ -88,9 +89,12 @@ async fn test_v0878_refresh_paths_run_as_stream_owner() {
     assert_eq!(initial, "v878_owner");
 
     db.execute("INSERT INTO v878_src VALUES (2, 20)").await;
-    db.refresh_st("v878_st").await;
-    db.refresh_st("v878_full_st").await;
-    db.refresh_st("v878_topk_st").await;
+    // A successful SQL call can be a refresh-skipped NOTICE if the scheduler
+    // owns the stream's lock. Require a completed manual refresh before
+    // inspecting the execution identity of the newly materialized row.
+    db.refresh_st_with_retry("v878_st").await;
+    db.refresh_st_with_retry("v878_full_st").await;
+    db.refresh_st_with_retry("v878_topk_st").await;
 
     let second: String = db
         .query_scalar("SELECT evaluated_as FROM public.v878_st WHERE id = 2")
@@ -277,7 +281,7 @@ async fn test_v0878_private_buffer_probe_rolls_back_refresh() {
 #[tokio::test]
 async fn test_v0878_reinitialize_uses_stream_owner() {
     let db = E2eDb::new().await.with_extension().await;
-    db.execute("DO $$ BEGIN CREATE ROLE v878_reinit_owner LOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$").await;
+    db.execute("DO $$ BEGIN CREATE ROLE v878_reinit_owner LOGIN; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$").await;
     db.execute("GRANT USAGE ON SCHEMA pgtrickle TO v878_reinit_owner")
         .await;
     db.execute("GRANT CREATE ON SCHEMA public TO v878_reinit_owner")
@@ -311,7 +315,7 @@ async fn test_v0878_reinitialize_uses_stream_owner() {
 #[tokio::test]
 async fn test_v0878_revoked_source_preserves_state_and_stages() {
     let db = E2eDb::new().await.with_extension().await;
-    db.execute("DO $$ BEGIN CREATE ROLE v878_revoke_owner LOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$").await;
+    db.execute("DO $$ BEGIN CREATE ROLE v878_revoke_owner LOGIN; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$").await;
     db.execute("GRANT USAGE ON SCHEMA pgtrickle TO v878_revoke_owner")
         .await;
     db.execute("GRANT CREATE ON SCHEMA public TO v878_revoke_owner")

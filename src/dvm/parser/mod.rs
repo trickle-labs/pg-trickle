@@ -224,6 +224,20 @@ fn parse_query(_sql: &str) -> Result<pgrx::PgList<pg_sys::RawStmt>, PgTrickleErr
     ))
 }
 
+/// Compare SQL structure and literal values using PostgreSQL's raw parse trees.
+pub(crate) fn same_query_parse_tree(left: &str, right: &str) -> Result<bool, PgTrickleError> {
+    if left == right {
+        return Ok(true);
+    }
+    let left = parse_query(left)?;
+    let right = parse_query(right)?;
+    Ok(left.len() == right.len()
+        && left.iter_ptr().zip(right.iter_ptr()).all(|(a, b)| {
+            // SAFETY: Both statement nodes are live in the current PostgreSQL memory context.
+            unsafe { pg_sys::equal((*a).stmt.cast(), (*b).stmt.cast()) }
+        }))
+}
+
 /// Test stub: `parse_first_select` is unavailable without a PostgreSQL backend.
 #[cfg(all(test, not(feature = "pg_test")))]
 fn parse_first_select(_sql: &str) -> Result<Option<*const pg_sys::SelectStmt>, PgTrickleError> {
@@ -3204,6 +3218,115 @@ mod tests {
         assert_eq!(outer.row_id_key_columns(), Some(vec!["grp".to_string()]));
     }
 
+    #[test]
+    fn test_row_id_key_positions_distinguishes_pk_hidden_behind_duplicate_alias() {
+        let scan = scan_with_pk("t", 1, &["a", "b"], &["a"]);
+        // SELECT b AS x, a AS x FROM t  (PK `a` is at position 1, payload `b` at position 0)
+        let dup_alias_proj = OpTree::Project {
+            expressions: vec![col("b"), col("a")],
+            aliases: vec!["x".to_string(), "x".to_string()],
+            child: Box::new(scan.clone()),
+        };
+        assert_eq!(dup_alias_proj.row_id_key_positions(), Some(vec![1]));
+        assert_eq!(
+            dup_alias_proj.row_id_key_columns(),
+            Some(vec!["x".to_string()])
+        );
+
+        // Subquery renaming `a` -> `p` and `b` -> `q` still preserves PK position 1.
+        let subq = OpTree::Subquery {
+            alias: "sub".to_string(),
+            column_aliases: vec!["p".to_string(), "q".to_string()],
+            child: Box::new(dup_alias_proj),
+        };
+        assert_eq!(subq.row_id_key_positions(), Some(vec![1]));
+        assert_eq!(subq.row_id_key_columns(), Some(vec!["q".to_string()]));
+
+        // SELECT b AS a, (a + 1) AS y FROM t — PK `a` is NOT projected directly as a bare column,
+        // so aliasing `b` as `a` must NOT trick row_id_key_positions() into selecting index 0.
+        let obscured_pk_proj = OpTree::Project {
+            expressions: vec![
+                col("b"),
+                Expr::BinaryOp {
+                    op: "+".to_string(),
+                    left: Box::new(col("a")),
+                    right: Box::new(Expr::Literal("1".to_string())),
+                },
+            ],
+            aliases: vec!["a".to_string(), "y".to_string()],
+            child: Box::new(scan),
+        };
+        assert_eq!(obscured_pk_proj.row_id_key_positions(), Some(vec![0, 1]));
+    }
+
+    #[test]
+    fn test_row_id_key_positions_preserved_through_multiple_projection_layers() {
+        let scan = scan_with_pk("t", 1, &["a", "b"], &["a"]);
+        // Layer 1: SELECT b AS x, a AS x FROM t -> PK `a` is at position 1.
+        let inner_proj = OpTree::Project {
+            expressions: vec![col("b"), col("a")],
+            aliases: vec!["x".to_string(), "x".to_string()],
+            child: Box::new(scan),
+        };
+        assert_eq!(inner_proj.row_id_key_positions(), Some(vec![1]));
+
+        // Layer 2 (positional passthrough Project over Subquery with duplicate names `["x", "x"]`):
+        // must keep position [1], not fall back to first-match position [0].
+        let subq_dup = OpTree::Subquery {
+            alias: "s".to_string(),
+            column_aliases: vec![],
+            child: Box::new(inner_proj.clone()),
+        };
+        let outer_passthrough_dup = OpTree::Project {
+            expressions: vec![col("x"), col("x")],
+            aliases: vec!["x".to_string(), "x".to_string()],
+            child: Box::new(subq_dup.clone()),
+        };
+        assert_eq!(outer_passthrough_dup.row_id_key_positions(), Some(vec![1]));
+
+        // Layer 3 (second positional passthrough renaming ["x", "x"] -> ["y", "z"]):
+        let outer_realiased = OpTree::Project {
+            expressions: vec![col("x"), col("x")],
+            aliases: vec!["y".to_string(), "z".to_string()],
+            child: Box::new(OpTree::Subquery {
+                alias: "s2".to_string(),
+                column_aliases: vec![],
+                child: Box::new(outer_passthrough_dup),
+            }),
+        };
+        assert_eq!(outer_realiased.row_id_key_positions(), Some(vec![1]));
+        assert_eq!(
+            outer_realiased.row_id_key_columns(),
+            Some(vec!["z".to_string()])
+        );
+
+        // Non-passthrough narrowing projection referencing ambiguous name `"x"` must fail closed
+        // instead of guessing occurrence 0 (`b`).
+        let ambiguous_narrow = OpTree::Project {
+            expressions: vec![col("x")],
+            aliases: vec!["only_x".to_string()],
+            child: Box::new(subq_dup),
+        };
+        assert_eq!(ambiguous_narrow.row_id_key_positions(), None);
+
+        // Unique column aliasing via Subquery `AS s(p, q)` followed by an outer projection preserves [1].
+        let subq_unique = OpTree::Subquery {
+            alias: "s".to_string(),
+            column_aliases: vec!["p".to_string(), "q".to_string()],
+            child: Box::new(inner_proj),
+        };
+        let outer_named = OpTree::Project {
+            expressions: vec![col("p"), col("q")],
+            aliases: vec!["payload".to_string(), "id".to_string()],
+            child: Box::new(subq_unique),
+        };
+        assert_eq!(outer_named.row_id_key_positions(), Some(vec![1]));
+        assert_eq!(
+            outer_named.row_id_key_columns(),
+            Some(vec!["id".to_string()])
+        );
+    }
+
     // ── OpTree::node_kind tests ─────────────────────────────────────
 
     #[test]
@@ -5431,6 +5554,15 @@ mod tests {
         let q = "SELECT * FROM t WHERE name = 'ORDER BY me' ORDER BY id LIMIT 3";
         let result = strip_order_by_and_limit(q);
         assert_eq!(result, "SELECT * FROM t WHERE name = 'ORDER BY me'");
+    }
+
+    #[test]
+    fn test_strip_order_by_preserves_unicode_byte_offsets() {
+        for label in ["ıııı", "ß", "é"] {
+            let base = format!("SELECT id, '{label}'::text AS label FROM public.audit_src");
+            let query = format!("{base} order by id limit 1");
+            assert_eq!(strip_order_by_and_limit(&query), base);
+        }
     }
 
     #[test]

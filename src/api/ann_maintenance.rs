@@ -266,8 +266,8 @@ fn ann_maintenance_request_impl(request_id: i64) -> Result<pgrx::JsonB, PgTrickl
                WHERE idx.oid = r.index_relid AND i.indrelid = r.leaf_relid \
                  AND idx.relkind = 'i' AND am.amname IN ('hnsw', 'ivfflat') \
                  AND i.indisvalid AND i.indisready AND i.indislive \
-                 AND pg_catalog.pg_relation_filenode(idx.oid) = r.index_filenode \
-                 AND pg_catalog.pg_get_indexdef(idx.oid) = r.index_definition)) \
+                 AND CASE WHEN pg_catalog.pg_relation_filenode(idx.oid) = r.index_filenode \
+                   THEN pg_catalog.pg_get_indexdef(idx.oid) = r.index_definition ELSE false END)) \
          FROM pgtrickle.pgt_ann_maintenance_requests r \
          JOIN pgtrickle.pgt_stream_tables s ON s.pgt_id = r.pgt_id \
          JOIN pg_catalog.pg_class root ON root.oid = s.pgt_relid \

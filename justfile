@@ -58,7 +58,7 @@ clippy:
 # Check formatting and run clippy
 # CI-004: docs-lint is now the final step; all local lint checks match CI.
 [group: "lint"]
-lint: fmt-check clippy security-definer-check privilege-boundary-check docs-lint check-sql-builder check-fuzz-targets monitoring-contract
+lint: fmt-check clippy security-definer-check privilege-boundary-check docs-lint check-sql-builder check-fuzz-targets monitoring-contract agent-metadata-check
 
 # Alias for consistency with prior documentation.
 [group: "lint"]
@@ -158,6 +158,9 @@ v0-104-release-gate:
 monitoring-contract:
     python3 scripts/check_monitoring_contract.py
 
+agent-metadata-check:
+    python3 scripts/check_agent_metadata.py
+
 # DOC-004 (v0.75.0): Scan Dockerfile examples for stale pg_trickle image tags.
 [group: "lint"]
 check-stale-versions:
@@ -210,17 +213,33 @@ test-dvm:
 # Run integration tests (requires Docker)
 [group: "test"]
 test-integration:
-    cargo nextest run \
-        --test catalog_tests \
-        --test catalog_compat_tests \
-        --test extension_tests \
-        --test monitoring_tests \
-        --test smoke_tests \
-        --test resilience_tests \
-        --test scenario_tests \
-        --test trigger_detection_tests \
-        --test workflow_tests \
-        --test property_tests
+    ./scripts/run_integration_tests.sh \
+        cargo nextest run \
+            --test catalog_tests \
+            --test catalog_compat_tests \
+            --test extension_tests \
+            --test monitoring_tests \
+            --test smoke_tests \
+            --test resilience_tests \
+            --test scenario_tests \
+            --test workflow_tests \
+            --test property_tests
+
+# Verify immutable candidate provenance manifest and binary identity
+[group: "test"]
+verify-candidate-provenance package_dir="target/release/pg_trickle-pg18":
+    python3 scripts/candidate_provenance.py verify \
+        --package-dir {{package_dir}} \
+        --expected-pg-major 18 \
+        --expected-profile release \
+        --expected-instrumentation none \
+        --require-feature pg18 \
+        --forbid-feature e2e-unsafe-test-hooks
+
+# Assemble the E2E Docker image from an already-verified candidate package
+[group: "test"]
+build-e2e-from-package package_dir="target/release/pg_trickle-pg18":
+    ./tests/build_e2e_image.sh --from-package {{package_dir}}
 
 # Build the pre-compiled builder base image (Rust + cargo-pgrx + pgrx init).
 # Only needed once, or when upgrading the Rust toolchain or pgrx version.
@@ -456,6 +475,16 @@ test-correctness-gate: build-e2e-image
 [group: "test"]
 test-correctness-gate-fast:
     ./scripts/run_e2e_tests.sh --test e2e_correctness_gate_tests --no-capture
+
+# Run field regression suite (rebuilds E2E Docker image first, ~30 min)
+[group: "test"]
+test-field-regressions variants="all": build-e2e-image
+    ./tests/repro/field-regressions/run_all.sh --variants {{variants}}
+
+# Run field regression suite, skip Docker image rebuild
+[group: "test"]
+test-field-regressions-fast variants="all":
+    ./tests/repro/field-regressions/run_all.sh --variants {{variants}}
 
 # v0.87.2: validate and replay the permanent DVM regression corpus.
 [group: "dvm"]

@@ -147,7 +147,9 @@ def exact_check(scenario: dict, database: str | None) -> None:
         raise ReplayFailure("MultisetMismatch", "exact row comparison failed")
 
 
-def mode_check(scenario: dict, database: str | None) -> None:
+def mode_check(
+    scenario: dict, database: str | None, previous: int, allow_empty_window: bool
+) -> None:
     query = scenario["query"]
     expected = scenario["expected_capability"]
     if not expected.get("differential"):
@@ -161,6 +163,28 @@ def mode_check(scenario: dict, database: str | None) -> None:
         tuples=True,
     ).strip()
     if not mode.startswith(expected["expected_mode"].upper()):
+        # An empty standalone window is not a FULL fallback. Match the Rust
+        # replay's history witness; changed-data cycles still require DIFFERENTIAL.
+        if allow_empty_window and mode == "NO_DATA" and expected["expected_mode"].upper() == "DIFFERENTIAL":
+            escaped_name = name.replace("'", "''")
+            witnessed = psql(database,
+                "SELECT EXISTS (SELECT 1 FROM pgtrickle.pgt_stream_tables s "
+                "JOIN LATERAL (SELECT h.action, h.status, h.was_full_fallback, "
+                "h.delta_row_count, h.rows_inserted, h.rows_deleted "
+                "FROM pgtrickle.pgt_refresh_history h "
+                f"WHERE h.pgt_id = s.pgt_id AND h.refresh_id > {previous} "
+                "AND h.initiated_by = 'MANUAL' ORDER BY h.refresh_id DESC LIMIT 1) h ON true "
+                f"WHERE s.pgt_relid = to_regclass('{escaped_name}') "
+                "AND s.refresh_mode = 'DIFFERENTIAL' AND s.effective_refresh_mode = 'NO_DATA' "
+                "AND h.action = 'NO_DATA' AND h.status = 'COMPLETED' "
+                "AND NOT h.was_full_fallback AND h.delta_row_count = 0 "
+                "AND h.rows_inserted = 0 AND h.rows_deleted = 0 "
+                "AND NOT EXISTS (SELECT 1 FROM pgtrickle.pgt_refresh_history f "
+                f"WHERE f.pgt_id = s.pgt_id AND f.refresh_id > {previous} "
+                "AND (f.was_full_fallback OR f.action IN ('FULL', 'REINITIALIZE'))))",
+                tuples=True)
+            if witnessed == "t":
+                return
         raise ReplayFailure(
             "SilentFallback", f"expected {expected['expected_mode']}, got {mode!r}"
         )
@@ -342,14 +366,15 @@ def run(path: Path, database: str | None, expect_negative_control: bool = False)
         require_changed = scenario["execution"].get("require_differential_history", False)
         if require_changed:
             refresh = "SET pg_trickle.refresh_strategy = 'differential'; SET pg_trickle.differential_max_change_ratio = 0; " + refresh
+        initial_refresh = int(psql(database, "SELECT COALESCE(max(refresh_id), 0) FROM pgtrickle.pgt_refresh_history", tuples=True))
         phase = "initial refresh"
         psql(database, refresh)
         phase = "initial refresh mode"
-        mode_check(scenario, database)
+        mode_check(scenario, database, initial_refresh, allow_empty_window=True)
         phase = "initial exact comparison"
         exact_check(scenario, database)
         for cycle_index, cycle in enumerate(scenario["cycles"]):
-            previous = int(psql(database, "SELECT COALESCE(max(refresh_id), 0) FROM pgtrickle.pgt_refresh_history", tuples=True)) if require_changed else 0
+            previous = int(psql(database, "SELECT COALESCE(max(refresh_id), 0) FROM pgtrickle.pgt_refresh_history", tuples=True))
             phase = f"{cycle['name']} mutation"
             for mutation_index, mutation in enumerate(cycle["mutations"]):
                 affected = execute_mutation(database, mutation["sql"])
@@ -364,7 +389,7 @@ def run(path: Path, database: str | None, expect_negative_control: bool = False)
             phase = f"{cycle['name']} refresh"
             psql(database, refresh)
             phase = f"{cycle['name']} refresh mode"
-            mode_check(scenario, database)
+            mode_check(scenario, database, previous, allow_empty_window=not require_changed)
             if require_changed:
                 phase = f"{cycle['name']} captured source cut"
                 source_cut_check(scenario, database, cuts)

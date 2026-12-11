@@ -126,6 +126,21 @@ class RetirementContractTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 gate.check_pgvector_contract(broken)
 
+    def test_field_regressions_contract_requires_candidate_image_and_all_cases(self):
+        contract = json.loads((gate.prior.ROOT / "tests/release/v0.109.0-qualification.json").read_text())
+        gate.check_field_regressions_contract(contract)
+        for field, value in [
+            ("required", False),
+            ("e2e_image", "pg_trickle_e2e:latest"),
+            ("command_argv", ["true"]),
+            ("measurement_file", "qualification-logs/raw/other.json"),
+            ("required_field_cases", ["1488-on"]),
+        ]:
+            broken = copy.deepcopy(contract)
+            next(s for s in broken["required_suites"] if s["id"] == "field-regressions")[field] = value
+            with self.assertRaises(SystemExit):
+                gate.check_field_regressions_contract(broken)
+
     def test_ann_supervisor_fault_and_load_cases_are_required_for_both_versions(self):
         contract = json.loads((gate.prior.ROOT / "tests/release/v0.109.0-qualification.json").read_text())
         for version in ("0.8.1", "0.8.7"):
@@ -250,3 +265,18 @@ class RetirementContractTests(unittest.TestCase):
             next(s for s in broken["required_suites"] if s["id"] == "centroid-cost-matrix")[field] = value
             with self.assertRaises(SystemExit):
                 gate.check_pgvector_contract(broken)
+
+    def test_field_regressions_contract_requires_candidate_image_and_all_cases(self):
+        contract = json.loads((gate.prior.ROOT / "tests/release/v0.109.0-qualification.json").read_text())
+        gate.check_field_regressions_contract(contract)
+        for field, value in [
+            ("required", False),
+            ("e2e_image", "pg_trickle_e2e:latest"),
+            ("command_argv", ["true"]),
+            ("measurement_file", "qualification-logs/raw/other.json"),
+            ("required_field_cases", ["1488-on"]),
+        ]:
+            broken = copy.deepcopy(contract)
+            next(s for s in broken["required_suites"] if s["id"] == "field-regressions")[field] = value
+            with self.assertRaises(SystemExit):
+                gate.check_field_regressions_contract(broken)

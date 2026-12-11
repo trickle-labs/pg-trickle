@@ -6,6 +6,7 @@ RUN rustup toolchain install 1.98.0 --profile minimal && rustup default 1.98.0
 
 FROM compiler AS trickle
 ARG TRICKLE_SOURCE=.
+ARG S1_CARGO_BUILD_JOBS=4
 WORKDIR /build
 COPY ${TRICKLE_SOURCE}/Cargo.toml ${TRICKLE_SOURCE}/Cargo.lock ${TRICKLE_SOURCE}/build.rs ${TRICKLE_SOURCE}/pg_trickle.control ./
 COPY ${TRICKLE_SOURCE}/src/ src/
@@ -15,32 +16,35 @@ COPY ${TRICKLE_SOURCE}/sql/ sql/
 COPY scripts/gen_test_schema.py scripts/gen_test_schema.py
 COPY .cargo/config.toml .cargo/config.toml
 # Old checkout mtimes must not reuse another source tree's compiled library.
-RUN --mount=type=cache,id=s1-${TARGETARCH}-registry,sharing=locked,target=/usr/local/cargo/registry \
-    --mount=type=cache,id=s1-${TARGETARCH}-git,sharing=locked,target=/usr/local/cargo/git \
+# Separate registry/git cache IDs per stage so trickle, mdm, and react run concurrently.
+RUN --mount=type=cache,id=s1-${TARGETARCH}-registry-trickle,sharing=locked,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=s1-${TARGETARCH}-git-trickle,sharing=locked,target=/usr/local/cargo/git \
     --mount=type=cache,id=s1-${TARGETARCH}-trickle,target=/build/target \
     sha256sum Cargo.lock > /tmp/lock.sha256 && \
     cargo clean -p pg_trickle --release && \
-    CARGO_BUILD_JOBS=2 cargo pgrx package --pg-config /usr/bin/pg_config --out-dir /package && \
+    CARGO_BUILD_JOBS=${S1_CARGO_BUILD_JOBS} cargo pgrx package --pg-config /usr/bin/pg_config --out-dir /package && \
     sha256sum -c /tmp/lock.sha256
 
 FROM compiler AS mdm
+ARG S1_AUX_CARGO_BUILD_JOBS=2
 WORKDIR /build
 COPY _s1/mdm/ ./
 COPY benchmarks/s1/mdm-grants.patch /tmp/mdm-grants.patch
 RUN git apply /tmp/mdm-grants.patch
-RUN --mount=type=cache,id=s1-${TARGETARCH}-registry,sharing=locked,target=/usr/local/cargo/registry \
+RUN --mount=type=cache,id=s1-${TARGETARCH}-registry-mdm,sharing=locked,target=/usr/local/cargo/registry \
     --mount=type=cache,id=s1-${TARGETARCH}-mdm,target=/build/target \
     sha256sum Cargo.lock > /tmp/lock.sha256 && \
-    CARGO_BUILD_JOBS=2 cargo pgrx package --pg-config /usr/bin/pg_config --out-dir /package && \
+    CARGO_BUILD_JOBS=${S1_AUX_CARGO_BUILD_JOBS} cargo pgrx package --pg-config /usr/bin/pg_config --out-dir /package && \
     sha256sum -c /tmp/lock.sha256
 
 FROM compiler AS react
+ARG S1_AUX_CARGO_BUILD_JOBS=2
 WORKDIR /build
 COPY _s1/react/Cargo.toml _s1/react/Cargo.lock ./
 COPY _s1/react/src/ src/
-RUN --mount=type=cache,id=s1-${TARGETARCH}-registry,sharing=locked,target=/usr/local/cargo/registry \
+RUN --mount=type=cache,id=s1-${TARGETARCH}-registry-react,sharing=locked,target=/usr/local/cargo/registry \
     --mount=type=cache,id=s1-${TARGETARCH}-react,target=/build/target \
-    cargo build --locked --release --jobs 2 --no-default-features --features pg18 && \
+    cargo build --locked --release --jobs ${S1_AUX_CARGO_BUILD_JOBS} --no-default-features --features pg18 && \
     cp target/release/libpg_react.so /libpg_react.so
 
 FROM postgres:18.4-bookworm@sha256:efef99e1558f86089bc84bece29208c0777a185ff717ec7fa288a652ce2d0adf

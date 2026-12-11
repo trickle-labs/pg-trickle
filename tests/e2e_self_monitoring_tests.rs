@@ -15,6 +15,30 @@ async fn pause_self_monitoring(db: &E2eDb) {
     .await;
 }
 
+async fn teardown_self_monitoring_with_retry(db: &E2eDb) {
+    for attempt in 0..3 {
+        match db
+            .try_execute("SELECT pgtrickle.teardown_self_monitoring()")
+            .await
+        {
+            Ok(()) => break,
+            Err(error) => {
+                let deadlock = error
+                    .as_database_error()
+                    .and_then(|database_error| database_error.code())
+                    .as_deref()
+                    == Some("40P01");
+                assert!(
+                    deadlock && attempt < 2,
+                    "self-monitoring teardown failed on attempt {}: {error}",
+                    attempt + 1
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(100 * (attempt + 1))).await;
+            }
+        }
+    }
+}
+
 // ── DF-F3: E2E test — setup/teardown cycle ──────────────────────────────────
 
 #[tokio::test]
@@ -98,27 +122,7 @@ async fn test_self_monitoring_teardown_drops_all_stream_tables() {
     pause_self_monitoring(&db).await;
 
     // Retry the complete teardown if concurrent scheduler DDL still deadlocks.
-    for attempt in 0..3 {
-        match db
-            .try_execute("SELECT pgtrickle.teardown_self_monitoring()")
-            .await
-        {
-            Ok(()) => break,
-            Err(error) => {
-                let deadlock = error
-                    .as_database_error()
-                    .and_then(|database_error| database_error.code())
-                    .as_deref()
-                    == Some("40P01");
-                assert!(
-                    deadlock && attempt < 2,
-                    "self-monitoring teardown failed on attempt {}: {error}",
-                    attempt + 1
-                );
-                tokio::time::sleep(std::time::Duration::from_millis(100 * (attempt + 1))).await;
-            }
-        }
-    }
+    teardown_self_monitoring_with_retry(&db).await;
 
     let after: i64 = db
         .query_scalar(
@@ -155,8 +159,7 @@ async fn test_self_monitoring_teardown_safe_with_partial_setup() {
         .await;
 
     // Teardown should succeed without errors even with missing DF ST.
-    db.execute("SELECT pgtrickle.teardown_self_monitoring()")
-        .await;
+    teardown_self_monitoring_with_retry(&db).await;
 
     let count: i64 = db
         .query_scalar(
@@ -250,8 +253,7 @@ async fn test_self_monitoring_full_lifecycle() {
     pause_self_monitoring(&db).await;
 
     // Teardown.
-    db.execute("SELECT pgtrickle.teardown_self_monitoring()")
-        .await;
+    teardown_self_monitoring_with_retry(&db).await;
 
     let count_after: i64 = db
         .query_scalar("SELECT count(*) FROM pgtrickle.self_monitoring_status() WHERE exists")
@@ -426,15 +428,18 @@ async fn test_control_plane_survives_df_st_suspension() {
 
     db.execute("SELECT pgtrickle.setup_self_monitoring()").await;
 
-    // Drop all DF STs — simulate suspension.
+    // Drop all DF STs — simulate suspension. As in the other teardown
+    // tests, retry the whole transaction if scheduler DDL deadlocks.
     pause_self_monitoring(&db).await;
-    db.try_execute("SELECT pgtrickle.teardown_self_monitoring()")
-        .await
-        .expect("teardown self-monitoring while preserving the user stream");
+    teardown_self_monitoring_with_retry(&db).await;
+    let remaining: i64 = db
+        .query_scalar("SELECT count(*) FROM pgtrickle.self_monitoring_status() WHERE exists")
+        .await;
+    assert_eq!(remaining, 0, "all DF STs should be removed");
 
     // User ST should still refresh successfully.
     db.execute("INSERT INTO src VALUES (3, 30)").await;
-    db.refresh_st("user_st").await;
+    db.refresh_st_with_retry("user_st").await;
 
     let count: i64 = db.count("user_st").await;
     assert_eq!(count, 3, "user ST should still work after DF teardown");
@@ -493,7 +498,7 @@ async fn test_upgrade_preserves_refresh_history() {
 // ── DF-A4: Threshold spike detection ────────────────────────────────────
 
 #[tokio::test]
-async fn test_threshold_advice_produces_recommendations() {
+async fn test_threshold_advice_preserves_thresholds_without_recommending_changes() {
     let db = E2eDb::new().await.with_extension().await;
 
     db.execute("CREATE TABLE src (id INT PRIMARY KEY, val INT)")
@@ -508,7 +513,21 @@ async fn test_threshold_advice_produces_recommendations() {
     )
     .await;
 
-    // Generate enough refresh history for threshold advice.
+    db.create_st(
+        "user_st_configured",
+        "SELECT id, sum(val) AS total FROM src GROUP BY id",
+        "1m",
+        "AUTO",
+    )
+    .await;
+    // Seed the legacy per-stream threshold; the unconfigured stream uses NULL.
+    db.execute(
+        "UPDATE pgtrickle.pgt_stream_tables SET auto_threshold = 0.25 \
+         WHERE pgt_schema = 'public' AND pgt_name = 'user_st_configured'",
+    )
+    .await;
+
+    // Generate enough refresh history for both threshold advice rows.
     for i in 0..25 {
         db.execute(&format!(
             "INSERT INTO src SELECT g + {}, g * 10 FROM generate_series(1, 5) g",
@@ -516,6 +535,7 @@ async fn test_threshold_advice_produces_recommendations() {
         ))
         .await;
         db.refresh_st("user_st").await;
+        db.refresh_st("user_st_configured").await;
     }
 
     db.execute("SELECT pgtrickle.setup_self_monitoring()").await;
@@ -524,23 +544,30 @@ async fn test_threshold_advice_produces_recommendations() {
     db.refresh_st("pgtrickle.df_efficiency_rolling").await;
     db.refresh_st("pgtrickle.df_threshold_advice").await;
 
-    // Verify threshold advice has data.
-    let count: i64 = db
-        .query_scalar("SELECT count(*) FROM pgtrickle.df_threshold_advice")
-        .await;
-    assert!(
-        count >= 1,
-        "DF-A4: df_threshold_advice should have at least 1 row after refreshes"
-    );
-
-    // Verify recommended_threshold is within CORR-1 bounds.
-    let in_bounds: bool = db
+    // Historical averages are observational, not a basis for threshold changes.
+    // Require both streams to have an advice row, including the unconfigured
+    // stream whose threshold must remain NULL rather than a fabricated value.
+    let valid: bool = db
         .query_scalar(
-            "SELECT bool_and(recommended_threshold BETWEEN 0.01 AND 0.80) \
-             FROM pgtrickle.df_threshold_advice",
+            "SELECT count(*) = 2 \
+                AND count(*) FILTER (WHERE pgt_name = 'user_st' \
+                    AND current_threshold IS NULL \
+                    AND recommended_threshold IS NULL \
+                    AND confidence = 'LOW') = 1 \
+                AND count(*) FILTER (WHERE pgt_name = 'user_st_configured' \
+                    AND current_threshold = 0.25 \
+                    AND recommended_threshold = current_threshold \
+                    AND recommended_threshold BETWEEN 0.01 AND 0.80 \
+                    AND confidence = 'LOW') = 1 \
+             FROM pgtrickle.df_threshold_advice \
+             WHERE pgt_schema = 'public' \
+               AND pgt_name IN ('user_st', 'user_st_configured')",
         )
         .await;
-    assert!(in_bounds, "DF-A4: all thresholds must be in [0.01, 0.80]");
+    assert!(
+        valid,
+        "DF-A4: advice must preserve both configured and NULL thresholds at LOW confidence"
+    );
 }
 
 // ── DF-A5: Anomaly duration spike detection ─────────────────────────────

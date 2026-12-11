@@ -1,0 +1,383 @@
+# =============================================================================
+# Field Regressions Workflow — Standalone real-world workload regressions
+#
+# Protects against recurrence of independently reported field regressions:
+#   - #1488: Fused worker chain downstream CDC loss
+#   - #1552: Unnecessary bounded-source full materialization (SUM & MAX)
+#   - #1565: Long differential refresh starving unrelated stream tables
+#   - #1486: Unrelated sessions holding back refresh frontiers (+ writer control)
+#
+# Triggers:
+#   - schedule (nightly 06:00 UTC) : full 6-variant matrix
+#   - workflow_dispatch             : manual run with optional case/variant/image selection
+#   - workflow_call                 : reusable invocation for release candidates
+#   - pull_request (script paths)   : lightweight bash -n / ShellCheck / harness tests only
+#                                     (never executes fork PRs in privileged contexts)
+# =============================================================================
+name: Field Regressions
+
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+    inputs:
+      cases:
+        description: 'Comma-separated case IDs (1488-on,1552-sum,1552-max,1565-adaptive-off,1565-adaptive-on,1486-holdback) or all'
+        required: false
+        default: 'all'
+        type: string
+      variants:
+        description: 'Variant set when cases=all (all | core)'
+        required: false
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - core
+      image_ref:
+        description: 'Optional pre-built pg_trickle Docker image ref (leave empty to build from HEAD)'
+        required: false
+        default: ''
+        type: string
+  workflow_call:
+    inputs:
+      cases:
+        description: 'Comma-separated case IDs or all'
+        required: false
+        default: 'all'
+        type: string
+      variants:
+        description: 'Variant set (all | core)'
+        required: false
+        default: 'all'
+        type: string
+      image_ref:
+        description: 'Optional pre-built Docker image ref'
+        required: false
+        default: ''
+        type: string
+  pull_request:
+    branches: [main]
+    paths:
+      - 'tests/repro/field-regressions/**'
+      - '.github/workflows/field-regressions.yml'
+      - 'scripts/run_release_field_regressions.py'
+      - 'scripts/test_field_regressions.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  validate-scripts:
+    name: Validate field regression scripts and harness
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      use_prebuilt_image: ${{ steps.plan.outputs.use_prebuilt_image }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check Bash syntax and ShellCheck
+        run: |
+          bash -n -- tests/repro/field-regressions/*.sh
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends shellcheck
+          fi
+          (cd tests/repro/field-regressions && shellcheck -x -- ./*.sh)
+
+      - name: Run field regression harness unit and negative-control tests
+        run: python3 -m unittest discover -s scripts -p 'test_field_regressions.py'
+
+      - name: Compute selected execution matrix
+        id: plan
+        env:
+          INPUT_CASES: ${{ inputs.cases || 'all' }}
+          INPUT_VARIANTS: ${{ inputs.variants || 'all' }}
+          INPUT_IMAGE_REF: ${{ inputs.image_ref || '' }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os, sys
+
+          all_cases = [
+              {"case_id": "1488-on", "script": "1488-fused-chain-delta-loss.sh", "args": "on", "env": {}},
+              {"case_id": "1552-sum", "script": "1552-bounded-source-copy.sh", "args": "", "env": {"G_AGG": "sum"}},
+              {"case_id": "1552-max", "script": "1552-bounded-source-copy.sh", "args": "", "env": {"G_AGG": "max"}},
+              {"case_id": "1565-adaptive-off", "script": "1565-long-refresh-stalls-others.sh", "args": "", "env": {"ADAPTIVE_WORKERS": "off"}},
+              {"case_id": "1565-adaptive-on", "script": "1565-long-refresh-stalls-others.sh", "args": "", "env": {"ADAPTIVE_WORKERS": "on"}},
+              {"case_id": "1486-holdback", "script": "1486-frontier-holdback.sh", "args": "", "env": {}},
+          ]
+          extra_cases = {
+              "1488-off": {"case_id": "1488-off", "script": "1488-fused-chain-delta-loss.sh", "args": "off", "env": {}},
+          }
+          core_ids = {"1488-on", "1552-sum", "1565-adaptive-off", "1486-holdback"}
+
+          cases_raw = os.environ["INPUT_CASES"].strip()
+          variants = os.environ["INPUT_VARIANTS"].strip() or "all"
+          if cases_raw in ("", "all"):
+              selected = [c for c in all_cases if variants == "all" or c["case_id"] in core_ids]
+          else:
+              wanted = [tok.strip() for tok in cases_raw.replace(" ", ",").split(",") if tok.strip()]
+              by_id = {c["case_id"]: c for c in all_cases}
+              by_id.update(extra_cases)
+              unknown = [w for w in wanted if w not in by_id]
+              if unknown:
+                  raise SystemExit(f"Unknown field-regression case ID(s): {unknown}")
+              selected = [by_id[w] for w in wanted]
+
+          print("matrix=" + json.dumps({"include": selected}, separators=(",", ":")))
+          print("use_prebuilt_image=" + ("true" if os.environ["INPUT_IMAGE_REF"].strip() else "false"))
+          PY
+
+  build-package:
+    name: Build extension package once
+    needs: [validate-scripts]
+    if: github.event_name != 'pull_request' && needs.validate-scripts.outputs.use_prebuilt_image != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Cache Bookworm builder target artifacts
+        uses: actions/cache@v6
+        with:
+          path: target/builder-release
+          key: v1-builder-release-pg18-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            v1-builder-release-pg18-
+
+      - name: Pull builder image from GHCR
+        run: |
+          if docker pull ghcr.io/trickle-labs/pg-trickle/builder:pg18 2>/dev/null; then
+            docker tag ghcr.io/trickle-labs/pg-trickle/builder:pg18 pg_trickle_builder:pg18
+            echo "Builder image pulled from GHCR"
+          else
+            echo "::warning::Builder image not in GHCR; build_e2e_image.sh will build locally if needed."
+          fi
+
+      - name: Package extension and verify provenance
+        env:
+          PGT_RELEASE_CANDIDATE_COMMIT: ${{ github.sha }}
+          PGT_BUILDER_TARGET_DIR: /build/target/builder-release
+          PGT_EXTENSION_OUT_DIR: ${{ github.workspace }}/target/release/pg_trickle-pg18
+        run: |
+          rm -rf target/release/pg_trickle-pg18 target/light-e2e/pg_trickle-pg18
+          bash ./scripts/run_light_e2e_tests.sh --package-in-builder --package-only
+          python3 scripts/candidate_provenance.py verify \
+            --package-dir target/release/pg_trickle-pg18 \
+            --expected-commit "$PGT_RELEASE_CANDIDATE_COMMIT" \
+            --expected-platform linux/amd64 \
+            --expected-pg-major 18 \
+            --max-glibc 2.36 \
+            --expected-profile release \
+            --expected-instrumentation none \
+            --require-feature pg18 \
+            --forbid-feature e2e-unsafe-test-hooks
+
+      - name: Upload verified extension package
+        uses: actions/upload-artifact@v7
+        with:
+          name: field-regression-package
+          path: target/release/pg_trickle-pg18
+          retention-days: 1
+          if-no-files-found: error
+
+  run-field-regressions:
+    name: Field regression (${{ matrix.case_id }})
+    needs: [validate-scripts, build-package]
+    if: >
+      always() &&
+      github.event_name != 'pull_request' &&
+      needs.validate-scripts.result == 'success' &&
+      (needs.validate-scripts.outputs.use_prebuilt_image == 'true' || needs.build-package.result == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix: ${{ fromJson(needs.validate-scripts.outputs.matrix) }}
+    env:
+      CASE_ID: ${{ matrix.case_id }}
+      CASE_LABEL: ${{ matrix.case_id }}
+      FIELD_ARTIFACTS_DIR: ${{ github.workspace }}/target/field-regressions
+      G_AGG: ${{ matrix.env.G_AGG || '' }}
+      ADAPTIVE_WORKERS: ${{ matrix.env.ADAPTIVE_WORKERS || '' }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Prepare runner disk space
+        run: bash scripts/ci_prepare_disk.sh
+
+      - name: Set up Docker Buildx
+        if: needs.validate-scripts.outputs.use_prebuilt_image != 'true'
+        uses: docker/setup-buildx-action@v4
+
+      - name: Assemble extension image from verified package
+        if: needs.validate-scripts.outputs.use_prebuilt_image != 'true'
+        run: |
+          rm -rf target/release/pg_trickle-pg18
+          mkdir -p target/release/pg_trickle-pg18
+      - name: Download verified extension package
+        if: needs.validate-scripts.outputs.use_prebuilt_image != 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: field-regression-package
+          path: target/release/pg_trickle-pg18
+
+      - name: Build runtime image from candidate package
+        if: needs.validate-scripts.outputs.use_prebuilt_image != 'true'
+        env:
+          PGT_RELEASE_CANDIDATE_COMMIT: ${{ github.sha }}
+        run: ./tests/build_e2e_image.sh --from-package target/release/pg_trickle-pg18 --expected-commit "$PGT_RELEASE_CANDIDATE_COMMIT"
+
+      - name: Pull pre-built image if overridden
+        if: needs.validate-scripts.outputs.use_prebuilt_image == 'true'
+        env:
+          OVERRIDE_IMAGE: ${{ inputs.image_ref }}
+        run: docker pull "$OVERRIDE_IMAGE"
+
+      - name: Run field regression case (${{ matrix.case_id }})
+        id: run_case
+        env:
+          IMAGE: ${{ needs.validate-scripts.outputs.use_prebuilt_image == 'true' && inputs.image_ref || 'pg_trickle_e2e:latest' }}
+          CASE_SCRIPT: ${{ matrix.script }}
+          CASE_ARGS: ${{ matrix.args }}
+        run: |
+          set +e
+          mkdir -p "$FIELD_ARTIFACTS_DIR/$CASE_ID"
+          if [[ -n "$CASE_ARGS" ]]; then
+            "./tests/repro/field-regressions/$CASE_SCRIPT" "$CASE_ARGS" | tee "$FIELD_ARTIFACTS_DIR/$CASE_ID/result.txt"
+            rc=${PIPESTATUS[0]}
+          else
+            "./tests/repro/field-regressions/$CASE_SCRIPT" | tee "$FIELD_ARTIFACTS_DIR/$CASE_ID/result.txt"
+            rc=${PIPESTATUS[0]}
+          fi
+          echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
+          exit "$rc"
+
+      - name: Upload diagnostic artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: field-regression-diagnostics-${{ matrix.case_id }}
+          path: target/field-regressions/${{ matrix.case_id }}/
+          retention-days: 30
+          if-no-files-found: warn
+
+  summary:
+    name: Field regression summary & verdict
+    needs: [validate-scripts, build-package, run-field-regressions]
+    if: always() && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Download all case diagnostic artifacts
+        uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          pattern: field-regression-diagnostics-*
+          path: target/field-regressions/
+          merge-multiple: true
+
+      - name: Summarize outcomes and enforce fail-closed verdict
+        env:
+          MATRIX_JSON: ${{ needs.validate-scripts.outputs.matrix }}
+          BUILD_RESULT: ${{ needs.build-package.result }}
+          RUN_RESULT: ${{ needs.run-field-regressions.result }}
+          VALIDATE_RESULT: ${{ needs.validate-scripts.result }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+          from pathlib import Path
+
+          art_root = Path("target/field-regressions")
+          art_root.mkdir(parents=True, exist_ok=True)
+          matrix = json.loads(os.environ.get("MATRIX_JSON") or '{"include":[]}')
+          expected = [item["case_id"] for item in matrix.get("include", [])]
+
+          rows = []
+          has_fail = False
+          has_error = False
+          has_inconclusive = False
+
+          for cid in expected:
+              meta_path = art_root / cid / "meta.json"
+              if not meta_path.is_file():
+                  has_error = True
+                  rows.append({
+                      "case_id": cid,
+                      "status": "ERROR",
+                      "exit_code": 3,
+                      "duration_seconds": 0,
+                      "message": "missing meta.json diagnostic artifact",
+                  })
+                  continue
+              meta = json.loads(meta_path.read_text(encoding="utf-8"))
+              status = meta.get("status", "ERROR")
+              if status == "FAIL":
+                  has_fail = True
+              elif status == "INCONCLUSIVE":
+                  has_inconclusive = True
+              elif status != "PASS":
+                  has_error = True
+              rows.append(meta)
+
+          if os.environ.get("VALIDATE_RESULT") != "success" or os.environ.get("RUN_RESULT") not in {"success", "failure"}:
+              has_error = True
+          if os.environ.get("BUILD_RESULT") not in {"success", "skipped"}:
+              has_error = True
+
+          summary_lines = [
+              "## Field Regressions Summary",
+              "",
+              f"- **Commit:** `{os.environ.get('GITHUB_SHA', 'unknown')}`",
+              f"- **Event:** `{os.environ.get('GITHUB_EVENT_NAME', 'unknown')}`",
+              "",
+              "| Case | Status | Duration | pg_trickle | PostgreSQL | Details |",
+              "|---|---|---:|---|---|---|",
+          ]
+          for r in rows:
+              summary_lines.append(
+                  f"| `{r['case_id']}` | **{r['status']}** | {r.get('duration_seconds', 0)}s | "
+                  f"`{r.get('pg_trickle_version', '?')}` | `{r.get('postgresql_version', '?')}` | "
+                  f"{str(r.get('message', '')).replace('|', '/')} |"
+              )
+          summary_md = "\n".join(summary_lines) + "\n"
+          step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if step_summary:
+              with open(step_summary, "a", encoding="utf-8") as fh:
+                  fh.write(summary_md)
+          print(summary_md)
+
+          overall = "PASS"
+          rc = 0
+          if has_fail:
+              overall, rc = "FAIL", 1
+          elif has_error:
+              overall, rc = "ERROR", 3
+          elif has_inconclusive:
+              overall, rc = "INCONCLUSIVE", 2
+
+          (art_root / "summary.json").write_text(
+              json.dumps({"overall_status": overall, "overall_exit_code": rc, "cases": rows}, indent=2) + "\n",
+              encoding="utf-8",
+          )
+          sys.exit(rc)
+          PY
+
+      - name: Upload aggregated summary
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: field-regression-summary
+          path: target/field-regressions/summary.json
+          retention-days: 30
+          if-no-files-found: warn

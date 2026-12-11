@@ -54,6 +54,36 @@ async fn test_graph_small_projection_delta_preserves_temporal_null_duplicates() 
         .await
         .expect("change presentation timezone");
     reference_clients::refresh_graph_without_full(&mut *tx, root, &digest).await;
+    // Batched source discovery must hold both base relation locks, in
+    // addition to the upstream metadata locks, through graph commit.
+    let locked_sources: i64 = sqlx::query_scalar(
+        "SELECT count(DISTINCT relation)::bigint FROM pg_catalog.pg_locks
+         WHERE pid = pg_backend_pid() AND locktype = 'relation' AND granted
+           AND mode = 'ShareLock'
+           AND relation IN ('public.temporal_rows'::regclass, 'public.temporal_dim'::regclass)",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("read graph base relation locks");
+    assert_eq!(locked_sources, 2);
+
+    // Every upstream metadata row must remain locked until graph commit.
+    for name in ["temporal_leaf", "temporal_unused", "temporal_project"] {
+        let error = sqlx::query_scalar::<_, i64>(
+            "SELECT pgt_id FROM pgtrickle.pgt_stream_tables
+             WHERE pgt_schema = 'public' AND pgt_name = $1 FOR UPDATE NOWAIT",
+        )
+        .bind(name)
+        .fetch_one(&db.pool)
+        .await
+        .expect_err("graph must hold upstream metadata locks");
+        assert_eq!(
+            error.as_database_error().and_then(|e| e.code()).as_deref(),
+            Some("55P03"),
+            "unexpected metadata lock result for {name}: {error}"
+        );
+    }
+
     let strategy: String = sqlx::query_scalar("SELECT merge_strategy_used FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'temporal_project' AND h.status = 'COMPLETED' ORDER BY h.refresh_id DESC LIMIT 1")
         .fetch_one(&mut *tx).await.expect("read projection strategy");
     assert_eq!(strategy, "reconciliation_delta");

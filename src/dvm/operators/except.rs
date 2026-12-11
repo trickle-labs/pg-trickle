@@ -9,7 +9,7 @@
 //! Delta strategy: same dual-count tracking as INTERSECT, but the
 //! effective-count function is `GREATEST(0, count_L - count_R)`.
 
-use crate::dvm::diff::{DiffContext, DiffResult, quote_ident};
+use crate::dvm::diff::{DiffContext, DiffResult, positional_projection_list};
 use crate::dvm::operators::scan::build_hash_expr_for_domain;
 use crate::dvm::parser::OpTree;
 use crate::dvm::schema::validate_set_operation;
@@ -32,12 +32,20 @@ pub fn diff_except(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, PgT
     validate_set_operation("EXCEPT", &left_result.schema, &right_result.schema)?;
 
     let cols = &left_result.columns;
-    let col_refs: Vec<String> = cols.iter().map(|c| quote_ident(c)).collect();
-    let col_list = col_refs.join(", ");
+    let left_input = ctx.positional_cte_input(&left_result.cte_name, cols, "__pgt_exct_left");
+    let right_input = ctx.positional_cte_input(
+        &right_result.cte_name,
+        &right_result.columns,
+        "__pgt_exct_right",
+    );
+    let col_list = left_input.col_refs.join(", ");
+    let right_col_list = right_input.col_refs.join(", ");
+    let final_col_list =
+        positional_projection_list(&left_input.column_names, &left_input.col_refs, cols);
 
     // Hash all columns for the row_id
-    let hash_exprs: Vec<String> = cols.iter().map(|c| quote_ident(c)).collect();
-    let row_id_expr = build_hash_expr_for_domain("SET_KEY", &hash_exprs);
+    let row_id_expr = build_hash_expr_for_domain("SET_KEY", &left_input.col_refs);
+    let right_row_id_expr = build_hash_expr_for_domain("SET_KEY", &right_input.col_refs);
 
     let st_table = ctx
         .st_qualified_name
@@ -50,26 +58,27 @@ pub fn diff_except(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, PgT
         "SELECT {row_id_expr} AS __pgt_row_id, {col_list},\n\
          SUM(CASE WHEN __pgt_action = 'I' THEN 1 ELSE -1 END) AS __net_count,\n\
          'L' AS __branch\n\
-         FROM {left_cte}\n\
+         FROM {left_from}\n\
          GROUP BY {col_list}\n\
          \n\
          UNION ALL\n\
          \n\
-         SELECT {row_id_expr} AS __pgt_row_id, {col_list},\n\
+         SELECT {right_row_id_expr} AS __pgt_row_id, {right_col_list},\n\
          SUM(CASE WHEN __pgt_action = 'I' THEN 1 ELSE -1 END) AS __net_count,\n\
          'R' AS __branch\n\
-         FROM {right_cte}\n\
-         GROUP BY {col_list}",
-        left_cte = left_result.cte_name,
-        right_cte = right_result.cte_name,
+         FROM {right_from}\n\
+         GROUP BY {right_col_list}",
+        left_from = left_input.from_sql,
+        right_from = right_input.from_sql,
     );
     ctx.add_cte(delta_cte.clone(), delta_sql);
 
     // CTE 2: Merge with ST storage to compute old and new per-branch counts
     let merge_cte = ctx.next_cte_name("exct_merge");
-    let d_cols = cols
+    let d_cols = left_input
+        .col_refs
         .iter()
-        .map(|c| format!("d.{}", quote_ident(c)))
+        .map(|c| format!("d.{c}"))
         .collect::<Vec<_>>()
         .join(", ");
 
@@ -105,7 +114,7 @@ pub fn diff_except(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, PgT
             "\
 -- Row appears: effective count was 0, now positive
 SELECT __pgt_row_id, 'I' AS __pgt_action,
-       {col_list}, new_count_l AS __pgt_count_l, new_count_r AS __pgt_count_r
+       {final_col_list}, new_count_l AS __pgt_count_l, new_count_r AS __pgt_count_r
 FROM {merge_cte}
 WHERE GREATEST(0, old_count_l - old_count_r) <= 0
   AND GREATEST(0, new_count_l - new_count_r) > 0
@@ -114,7 +123,7 @@ UNION ALL
 
 -- Row becomes invisible: keep with updated counts (never delete)
 SELECT __pgt_row_id, 'I' AS __pgt_action,
-       {col_list}, new_count_l AS __pgt_count_l, new_count_r AS __pgt_count_r
+       {final_col_list}, new_count_l AS __pgt_count_l, new_count_r AS __pgt_count_r
 FROM {merge_cte}
 WHERE GREATEST(0, old_count_l - old_count_r) > 0
   AND GREATEST(0, new_count_l - new_count_r) <= 0
@@ -123,7 +132,7 @@ UNION ALL
 
 -- Counts changed but row still present
 SELECT __pgt_row_id, 'I' AS __pgt_action,
-       {col_list}, new_count_l AS __pgt_count_l, new_count_r AS __pgt_count_r
+       {final_col_list}, new_count_l AS __pgt_count_l, new_count_r AS __pgt_count_r
 FROM {merge_cte}
 WHERE GREATEST(0, old_count_l - old_count_r) > 0
   AND GREATEST(0, new_count_l - new_count_r) > 0
@@ -136,7 +145,7 @@ UNION ALL
 -- inserted into the ST, so later removals from the right branch
 -- cannot restore it.
 SELECT __pgt_row_id, 'I' AS __pgt_action,
-       {col_list}, new_count_l AS __pgt_count_l, new_count_r AS __pgt_count_r
+       {final_col_list}, new_count_l AS __pgt_count_l, new_count_r AS __pgt_count_r
 FROM {merge_cte}
 WHERE old_count_l = 0 AND old_count_r = 0
   AND GREATEST(0, new_count_l - new_count_r) <= 0
@@ -151,7 +160,7 @@ WHERE old_count_l = 0 AND old_count_r = 0
             "\
 -- Row appears: was absent (not in L or was in R), now in L and not in R
 SELECT __pgt_row_id, 'I' AS __pgt_action,
-       {col_list}, new_count_l AS __pgt_count_l, new_count_r AS __pgt_count_r
+       {final_col_list}, new_count_l AS __pgt_count_l, new_count_r AS __pgt_count_r
 FROM {merge_cte}
 WHERE NOT (old_count_l > 0 AND old_count_r = 0)
   AND (new_count_l > 0 AND new_count_r = 0)
@@ -160,7 +169,7 @@ UNION ALL
 
 -- Row becomes invisible: keep with updated counts (never delete)
 SELECT __pgt_row_id, 'I' AS __pgt_action,
-       {col_list}, new_count_l AS __pgt_count_l, new_count_r AS __pgt_count_r
+       {final_col_list}, new_count_l AS __pgt_count_l, new_count_r AS __pgt_count_r
 FROM {merge_cte}
 WHERE (old_count_l > 0 AND old_count_r = 0)
   AND NOT (new_count_l > 0 AND new_count_r = 0)
@@ -169,7 +178,7 @@ UNION ALL
 
 -- Counts changed but row still present (update stored counts)
 SELECT __pgt_row_id, 'I' AS __pgt_action,
-       {col_list}, new_count_l AS __pgt_count_l, new_count_r AS __pgt_count_r
+       {final_col_list}, new_count_l AS __pgt_count_l, new_count_r AS __pgt_count_r
 FROM {merge_cte}
 WHERE (old_count_l > 0 AND old_count_r = 0)
   AND (new_count_l > 0 AND new_count_r = 0)
@@ -182,7 +191,7 @@ UNION ALL
 -- (count_r > 0) but the ST must still track both counts so that a later
 -- DELETE from the right branch can make the row visible.
 SELECT __pgt_row_id, 'I' AS __pgt_action,
-       {col_list}, new_count_l AS __pgt_count_l, new_count_r AS __pgt_count_r
+       {final_col_list}, new_count_l AS __pgt_count_l, new_count_r AS __pgt_count_r
 FROM {merge_cte}
 WHERE old_count_l = 0 AND old_count_r = 0
   AND NOT (new_count_l > 0 AND new_count_r = 0)
@@ -485,5 +494,29 @@ mod tests {
         assert_sql_contains(&sql, "new_count_r");
         assert_sql_contains(&sql, "old_count_l");
         assert_sql_contains(&sql, "old_count_r");
+    }
+
+    #[test]
+    fn test_diff_except_reads_right_branch_duplicate_columns_by_position() {
+        let mut ctx = test_ctx_with_st("public", "st");
+        let left = project(
+            vec![colref("a"), colref("b"), colref("b")],
+            vec!["a", "b", "c"],
+            scan(1, "t1", "public", "t1", &["a", "b"]),
+        );
+        let right = project(
+            vec![colref("a"), colref("b"), colref("b")],
+            vec!["a", "b", "b"],
+            scan(2, "t2", "public", "t2", &["a", "b"]),
+        );
+        let tree = except(left, right, false);
+        let result = diff_except(&mut ctx, &tree).unwrap();
+        let sql = ctx.build_with_query(&result.cte_name);
+
+        assert_sql_contains(
+            &sql,
+            "AS __pgt_exct_right(\"__pgt_row_id\", \"__pgt_action\", \"a\", \"__pgt_pos_1\", \"__pgt_pos_2\")",
+        );
+        assert_sql_contains(&sql, "GROUP BY \"a\", \"__pgt_pos_1\", \"__pgt_pos_2\"");
     }
 }

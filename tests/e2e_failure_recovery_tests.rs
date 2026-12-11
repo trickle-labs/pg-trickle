@@ -875,12 +875,10 @@ async fn test_drop_source_and_reinit_recovery() {
 /// first differential refresh.
 #[tokio::test]
 async fn test_cdc_source_recreation_ignores_pending_old_incarnation_images() {
-    let db = E2eDb::new().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
+    let mut db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+    db.alter_db_set_and_reconnect("pg_trickle.cdc_mode", "'trigger'")
         .await;
-    db.execute("ALTER SYSTEM SET pg_trickle.cdc_mode = 'trigger'")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
 
     for mode in ["row", "statement"] {
         let source = format!("fr_incarnation_src_{mode}");
@@ -1234,6 +1232,7 @@ async fn test_recovery_capture_instance_catalog_and_safe_report() {
 #[tokio::test]
 async fn test_recovery_capture_instance_heartbeat_skips_locked_row_then_advances() {
     let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE heartbeat_lock_src (id INT PRIMARY KEY)")
         .await;
     db.create_st(

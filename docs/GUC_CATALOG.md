@@ -4,7 +4,7 @@
 
 # GUC Reference — pg_trickle
 
-**152 configuration parameters** extracted from `src/config/`.
+**168 configuration parameters** extracted from `src/config/`.
 
 See [docs/CONFIGURATION.md](CONFIGURATION.md) for full descriptions and usage examples.
 
@@ -13,7 +13,7 @@ See [docs/CONFIGURATION.md](CONFIGURATION.md) for full descriptions and usage ex
 |----------|------|---------|-------------|
 | `pg_trickle.adaptive_batch_coalescing` | `bool` | `true` | Disable if the batched query plan is unexpectedly slow (rare). |
 | `pg_trickle.adaptive_merge_strategy` | `bool` | `false` | Default `false` — the fixed `merge_strategy` GUC governs. |
-| `pg_trickle.adaptive_workers` | `bool` | `true` | Worker admission remains bounded by `max_dynamic_refresh_workers`; the adaptive target starts at the configured floor and moves one worker at a time after three matching observations. |
+| `pg_trickle.adaptive_workers` | `bool` | `false` | Worker admission remains bounded by `max_dynamic_refresh_workers`; the adaptive target starts at the configured floor and moves one worker at a time after three matching observations. |
 | `pg_trickle.adaptive_workers_max` | `int4` | `8` | v0.90.0: Upper bound for adaptive worker demand. |
 | `pg_trickle.adaptive_workers_min` | `int4` | `1` | v0.90.0: Lower bound for adaptive worker demand. |
 | `pg_trickle.agg_diff_cardinality_threshold` | `int4` | `1000` | Set to 0 to disable the cardinality warning. |
@@ -41,7 +41,7 @@ See [docs/CONFIGURATION.md](CONFIGURATION.md) for full descriptions and usage ex
 | `pg_trickle.compact_threshold` | `int4` | `100000` | Set to 0 to disable compaction. |
 | `pg_trickle.connection_pooler_mode` | `text` | `"off"` | Overrides the per-ST `pooler_compatibility_mode` for all stream tables. |
 | `pg_trickle.cost_cache_capacity` | `int4` | `256` | Default: 256. |
-| `pg_trickle.cost_model_safety_margin` | `float8` | `0.8` | Default 0.8 — DIFFERENTIAL is chosen unless it's estimated to cost more than 80% of FULL. |
+| `pg_trickle.cost_model_safety_margin` | `float8` | `0.8` | Elective FULL requires DIFF duration to exceed FULL duration times the maximum of 1.0, prediction_ratio, and cost_model_safety_margin. |
 | `pg_trickle.deep_join_l0_scan_threshold` | `int4` | `4` | Default: 4 (matches the previously hardcoded `DEEP_JOIN_L0_SCAN_THRESHOLD`). |
 | `pg_trickle.default_schedule_seconds` | `int4` | `1` | Default: 1 s. |
 | `pg_trickle.delta_amplification_threshold` | `float8` | `100.0` | Set to 0.0 to disable amplification detection. |
@@ -57,7 +57,7 @@ See [docs/CONFIGURATION.md](CONFIGURATION.md) for full descriptions and usage ex
 | `pg_trickle.dvm_decision_trace` | `bool` | `false` | When enabled, the DVM logs JSON events containing operator paths, output schemas, snapshot plans, and generated delta CTEs. |
 | `pg_trickle.enable_centroid_state` | `bool` | `false` | Enable experimental algebraic maintenance for supported vector averages. |
 | `pg_trickle.enable_change_buffer_fanout` | `bool` | `true` | Disable only if the shared cache is producing incorrect change-detection results (should not occur in practice). |
-| `pg_trickle.enable_fused_refresh` | `bool` | `false` | Disable if a specific DAG shape causes unexpected planner behaviour. |
+| `pg_trickle.enable_fused_refresh` | `bool` | `false` | Deprecated compatibility setting; CTE-fused execution is disabled for correctness. |
 | `pg_trickle.enable_output_delta_qualification` | `bool` | `false` | Enable the constrained Delta V1 recovery qualification API. |
 | `pg_trickle.enable_trace_propagation` | `bool` | `false` | When `true`, trace context is propagated through refresh cycles for distributed tracing with OpenTelemetry. |
 | `pg_trickle.enable_vector_agg` | `bool` | `false` | F4 (v0.37.0): Enable pgVectorMV — incremental vector aggregate operators. |
@@ -67,11 +67,12 @@ See [docs/CONFIGURATION.md](CONFIGURATION.md) for full descriptions and usage ex
 | `pg_trickle.explain_annotations` | `bool` | `false` | Add pg_trickle properties to PostgreSQL EXPLAIN output. |
 | `pg_trickle.force_full_refresh` | `bool` | `false` | Useful for SRE diagnosis when a cluster-wide `refresh_strategy = 'full'` still has DIFFERENTIAL STs due to explicit per-ST row values. |
 | `pg_trickle.foreign_table_polling` | `bool` | `false` | When enabled, foreign tables used in DIFFERENTIAL / IMMEDIATE mode defining queries will be supported via a snapshot-comparison approach: before each refresh cycle the scheduler materializes a snapshot of the foreign table into a local shadow table, then computes EXCEPT ALL deltas against the previous snapshot. |
-| `pg_trickle.frontier_holdback_mode` | `text` | `"xmin"` | \| Value \| Meaning \| \|-------\|---------\| \| `"xmin"` (default) \| Probe `pg_stat_activity` + `pg_prepared_xacts` once per tick and cap the frontier to the safe upper bound. |
-| `pg_trickle.frontier_holdback_probe_cache_ms` | `int4` | `250` | Set to 0 to disable caching and probe on every scheduler tick. |
+| `pg_trickle.frontier_holdback_mode` | `text` | `"xmin"` | Select an optional scheduler margin after the mandatory source writer proof. |
+| `pg_trickle.frontier_holdback_probe_cache_ms` | `int4` | `250` | Compatibility setting. |
 | `pg_trickle.frontier_holdback_warn_seconds` | `int4` | `60` | #536: Emit a WARNING when the frontier holdback has been active for longer than this many seconds. |
+| `pg_trickle.full_refresh_strategy` | `text` | `"locked"` | Controls FULL refresh execution strategy: `'locked'` (default), `'shadow_preferred'`, `'shadow_required'`, or `'auto'`. |
 | `pg_trickle.fuse_default_ceiling` | `int4` | `0` | Set to 0 to disable the global default ceiling (per-ST ceiling only). |
-| `pg_trickle.fused_refresh_max_delta_rows` | `int4` | `500000` | Default: 500 000. |
+| `pg_trickle.fused_refresh_max_delta_rows` | `int4` | `500000` | Deprecated compatibility setting; the retired CTE-fusion executor ignores this limit. |
 | `pg_trickle.history_prune_interval_seconds` | `int4` | `60` | Default: 60 seconds. |
 | `pg_trickle.history_retention_days` | `int4` | `90` | Default: 90 days. |
 | `pg_trickle.invalidation_ring_capacity` | `int4` | `1024` | Default: 1024. |
@@ -118,9 +119,9 @@ See [docs/CONFIGURATION.md](CONFIGURATION.md) for full descriptions and usage ex
 | `pg_trickle.per_database_worker_quota` | `int4` | `0` | Set to 0 (default) to disable per-database quotas — all databases share `max_dynamic_refresh_workers` on a first-come-first-served basis, bounded per coordinator by `max_concurrent_refreshes`. |
 | `pg_trickle.pipeline_batch_size` | `int4` | `4096` | Maximum logical rows in one differential pipeline apply batch. |
 | `pg_trickle.planner_aggressive` | `bool` | `true` | Replaces the old `merge_planner_hints` and `merge_work_mem_mb` GUCs (both still accepted but emit deprecation warnings). |
-| `pg_trickle.prediction_min_samples` | `int4` | `5` | When fewer than this many data points exist, the predictor falls back to the existing fixed-threshold logic. |
-| `pg_trickle.prediction_ratio` | `float8` | `1.5` | When `predicted_diff_ms > last_full_ms × prediction_ratio`, the scheduler overrides the strategy to FULL refresh. |
-| `pg_trickle.prediction_window` | `int4` | `60` | The forecaster fits `duration_ms ~ delta_rows` over this many minutes of `pgt_refresh_history` data per stream table. |
+| `pg_trickle.prediction_min_samples` | `int4` | `5` | PRED-3: Minimum comparable history samples (zero disables cost fallback). |
+| `pg_trickle.prediction_ratio` | `float8` | `1.5` | PRED-2: Minimum measured DIFF/FULL duration ratio for elective FULL. |
+| `pg_trickle.prediction_window` | `int4` | `60` | PRED-1: Age limit in minutes for comparable differential observations. |
 | `pg_trickle.publication_lag_warn_bytes` | `int4` | `0` | Set to 0 to disable subscriber lag tracking (default). |
 | `pg_trickle.refresh_strategy` | `text` | `"auto"` | This GUC is a cluster-wide override. |
 | `pg_trickle.reindex_drift_threshold` | `float8` | `0.20` | Default: 0.20. |
@@ -134,7 +135,22 @@ See [docs/CONFIGURATION.md](CONFIGURATION.md) for full descriptions and usage ex
 | `pg_trickle.scheduler_maintenance_batch_size` | `int4` | `1000` | v0.85.0: Maximum rows processed by one scheduler maintenance category per tick. |
 | `pg_trickle.self_heal_lock_timeout` | `bool` | `true` | When `true`, a refresh error containing "lock timeout" doubles the effective refresh interval for the affected stream table (exponential backoff). |
 | `pg_trickle.self_heal_oom` | `bool` | `true` | When `true`, a refresh error containing "out of memory" causes the scheduler to reduce the effective `merge_work_mem_mb` for the affected stream table by 25% on the next tick and retry. |
-| `pg_trickle.self_monitoring_auto_apply` | `text` | `"off"` | Controls when self-monitoring insights are automatically applied: - `"off"` (default): Never auto-apply. |
+| `pg_trickle.self_monitoring_auto_apply` | `text` | `"off"` | Non-off values enable anomaly notifications, not automatic cost threshold changes. |
+| `pg_trickle.shadow_catchup_cutover_rows` | `int4` | `10000` | Pending CDC row threshold at which Phase 3 transitions to cutover when not held back (default 10,000). |
+| `pg_trickle.shadow_cutover_deadline_ms` | `int4` | `10000` | Absolute phase deadline in milliseconds across Phase 4 cutover lock retries (default 10,000 ms). |
+| `pg_trickle.shadow_cutover_lock_wait_ms` | `int4` | `25` | Per-lock wait in milliseconds for Phase 4 cutover ACCESS EXCLUSIVE acquisition (0 = NOWAIT, default 25 ms). |
+| `pg_trickle.shadow_full_fallback` | `text` | `"defer"` | Availability fallback policy when a shadow FULL refresh is ineligible or aborts: `'defer'` (default) or `'locked'`. |
+| `pg_trickle.shadow_full_min_bytes` | `int4` | `67108864` | Minimum live relation size in bytes for `'auto'` full_refresh_strategy to prefer shadow FULL (default 64 MB). |
+| `pg_trickle.shadow_max_build_duration_s` | `int4` | `1800` | Hard ceiling in seconds on total shadow FULL build elapsed time (default 1,800 s / 30 min). |
+| `pg_trickle.shadow_max_catchup_rounds` | `int4` | `10` | Maximum Phase 3 catch-up rounds before aborting with SHADOW_CATCHUP_NONCONVERGENT (default 10). |
+| `pg_trickle.shadow_max_concurrent_builds` | `int4` | `1` | Maximum simultaneous shadow FULL builds per database (default 1). |
+| `pg_trickle.shadow_max_diff_rows` | `int4` | `5000000` | Maximum signed row images staged for downstream consumers in Phase 3.5; larger diffs fail closed (default 5,000,000). |
+| `pg_trickle.shadow_max_no_progress_rounds` | `int4` | `3` | Maximum consecutive HeldBack or zero-progress Phase 3 rounds before aborting cleanly (default 3). |
+| `pg_trickle.shadow_max_pending_retirements` | `int4` | `1` | Maximum un-dropped RETIRED_PENDING_DROP generations per stream table before blocking new builds (default 1). |
+| `pg_trickle.shadow_max_pin_buffer_bytes` | `float8` | `2_147_483_648.0` | Hard ceiling in bytes on pinned source change-buffer growth during an active shadow build (default 2 GB). |
+| `pg_trickle.shadow_min_disk_headroom_factor` | `float8` | `2.5` | Required free disk space multiplier relative to live relation size before starting a shadow FULL build (default 2.5). |
+| `pg_trickle.shadow_snapshot_deadline_ms` | `int4` | `5000` | Absolute phase deadline in milliseconds across Phase 1 snapshot fencing retries (default 5,000 ms). |
+| `pg_trickle.shadow_snapshot_lock_wait_ms` | `int4` | `25` | Per-lock wait in milliseconds for Phase 1 source SHARE acquisition (0 = NOWAIT, default 25 ms). |
 | `pg_trickle.sla_window_hours` | `int4` | `24` | Default: 24 hours. |
 | `pg_trickle.slot_lag_critical_threshold_mb` | `int4` | `1024` | When a WAL-mode source retains more than this amount of WAL, `pgtrickle.check_cdc_health()` reports a `slot_lag_exceeds_threshold` alert for the source. |
 | `pg_trickle.slot_lag_warning_threshold_mb` | `int4` | `100` | When a WAL-mode source retains more than this amount of WAL, pg_trickle: - emits a `slot_lag_warning` NOTIFY event from the scheduler, and - reports a WARN row in `pgtrickle.health_check()`. |

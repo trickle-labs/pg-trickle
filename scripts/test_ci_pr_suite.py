@@ -29,6 +29,7 @@ class AllocationTests(unittest.TestCase):
             "e2e_dag_operations_tests", "e2e_dag_concurrent_tests",
             "e2e_monitoring_tests", "e2e_stmt_cdc_tests", "e2e_ownership_tests",
             "e2e_scheduler_tests", "e2e_dvm_failpoint_tests",
+            "e2e_shadow_primitives_tests",
         ):
             self.assertIn(name, full)
 
@@ -39,7 +40,7 @@ class AllocationTests(unittest.TestCase):
             "--test", "e2e_wal_receipt_recovery_tests", "--test", "e2e_v043_tests",
             "--test", "e2e_lsn_contract_tests",
             "--test", "e2e_property_circular_tests",
-            "--test", "e2e_refresh_tests", "--test", "e2e_v0878_security_tests", "-E",
+            "--test", "e2e_v0878_security_tests", "-E",
             "test(=test_wal_recovery_before_receipt_commit_preserves_committed_changes) | "
             "test(=test_wal_recovery_after_receipt_commit_before_ack_converges_once) | "
             "test(=test_wal_recovery_after_apply_before_ack_does_not_reapply) | "
@@ -53,9 +54,6 @@ class AllocationTests(unittest.TestCase):
             "test(=test_lsn_manual_refresh_fixed_snapshots_preserve_frontier) | "
             "test(=test_lsn_scheduler_cdc_holdback_recovers_after_long_writer) | "
             "test(=test_prop_monotone_cycle_small_graph_converges) | "
-            "test(=test_stddev_samp_differential_mode) | "
-            "test(=test_refresh_mixed_dml) | "
-            "test(=test_cost_model_full_fallback_records_effective_action_and_reason) | "
             "test(=test_v0878_revoked_source_preserves_state_and_stages)",
         ]
         with patch("sys.argv", ["ci_pr_suite.py"]), patch(
@@ -68,9 +66,10 @@ class AllocationTests(unittest.TestCase):
             run.call_args_list[0].args[0][-1],
         )
         self.assertIn(
-            "not (binary(=e2e_refresh_tests) & test(=test_stddev_samp_differential_mode))",
+            "(not binary(=e2e_partition_tests) | ",
             run.call_args_list[0].args[0][-1],
         )
+        self.assertIn("not test(/^e2e::oracle::/)", run.call_args_list[0].args[0][-1])
         self.assertEqual(serial, expected)
 
         before = run_ci_allocation.commands("before", "full")
@@ -83,16 +82,33 @@ class AllocationTests(unittest.TestCase):
         (root / "tests").mkdir()
         (root / "scripts").mkdir()
         (root / ".github").mkdir()
-        (root / "tests/e2e_example_tests.rs").write_text("")
+        (root / "tests/e2e_example_tests.rs").write_text(
+            "#[tokio::test]\nasync fn test_example() {}\n"
+        )
         (root / "scripts/run_light_e2e_tests.sh").write_text("    e2e_example_tests\n")
+        (root / "scripts/run_dvm_integration_tests.sh").write_text("DVM_TESTS=(\n)\n")
         (root / ".github/ci-suites.json").write_text(json.dumps({
-            "pr_full": [], "pr_full_shard_2": [], "pr_pure": [],
-            "scheduled_only": {}, "scheduled_cases": {},
+            "pr_full": [],
+            "pr_full_case_allowlist": {},
+            "pr_full_shard_2": [],
+            "pr_pure": [],
+            "shared_pure_submodules": ["e2e::oracle::", "dvm_fuzz::"],
+            "dvm_components": [],
+            "integration_targets": [],
+            "scheduled_only": {},
+            "scheduled_cases": {},
+            "case_allocations": {
+                "e2e_example_tests::test_example": {
+                    "allocation": "light_only",
+                    "dual_reason": None,
+                },
+            },
         }))
 
     def test_shards_cover_each_target_once_and_keep_witnesses_isolated(self):
         self.assertTrue({
             "e2e_drain_mode_tests", "e2e_long_txn_visibility_tests",
+            "e2e_shadow_primitives_tests",
         } <= ci_pr_suite.SCHEDULER_ISOLATED)
         shards = []
         policy = json.loads((ci_pr_suite.ROOT / ".github/ci-suites.json").read_text())
@@ -168,9 +184,13 @@ class AllocationTests(unittest.TestCase):
         self.assertIn("failure_recovery", policy["scheduled_repetitions"])
         runner = (ci_pr_suite.ROOT / "scripts/run_failure_recovery_repetition.sh").read_text()
         cases = re.findall(r"test\((test_\w+)\)", runner)
-        self.assertEqual(len(set(cases)), 13)
+        self.assertEqual(len(set(cases)), 16)
+        self.assertIn('test(test_scheduler_inline_full_refresh_lock_timeout_does_not_crash_server)', runner)
+        self.assertIn('test(test_scheduler_inline_full_refresh_insert_error_rolls_back_partial_refresh)', runner)
+        self.assertIn('--test e2e_scheduler_tests', runner)
         sources = "\n".join((ci_pr_suite.ROOT / "tests" / f"{name}.rs").read_text() for name in (
             "e2e_failure_recovery_tests", "e2e_dvm_failpoint_tests", "e2e_refresh_atomicity_tests",
+            "e2e_scheduler_tests",
         ))
         for case in cases:
             self.assertIn(f"fn {case}(", sources)
@@ -188,7 +208,63 @@ class AllocationTests(unittest.TestCase):
         self.assertIn("bash ./scripts/run_failure_recovery_repetition.sh", nightly)
         self.assertIn("name: failure-recovery-repetition-nightly", nightly)
         self.assertIn("if-no-files-found: error", nightly)
-        self.assertIn("always() && steps.recovery-image.outcome == 'success'", nightly)
+        self.assertIn("always() && steps.recovery-image.outcome == 'success' && github.event_name != 'pull_request'", nightly)
+        self.assertIn("outputs.production_recovery_changed == 'true'", nightly)
+        self.assertIn("args+=(--test-threads 1 --retries 0)", nightly)
+        self.assertIn("args+=(--run-ignored all)", nightly)
+
+    def test_phase0_uses_an_exact_candidate_package_and_keeps_every_witness(self):
+        workflow = (ci_pr_suite.ROOT / ".github/workflows/ci.yml").read_text()
+        phase0 = workflow.split("  phase0-sensitive-qualification:\n")[1].split(
+            "  release-evidence-runtime:\n"
+        )[0]
+        sensitive = workflow.split("  e2e-sensitive-gate:\n")[1].split("  pr-correctness:")[0]
+        witness_cases = re.findall(
+            r"async fn (test_q1_\w+)",
+            (ci_pr_suite.ROOT / "tests/e2e_shadow_primitives_tests.rs").read_text(),
+        )
+        expected_cases = [
+            "test_q1_bgw_helper_termination_rolls_back_uncommitted_pin",
+            "test_q1_bgw_builder_registration_failure_releases_helper",
+            "test_q1_bgw_builder_termination_rolls_back_helper_pin",
+            "test_q1_dynamic_worker_spawn_fails_cleanly_when_postgres_slots_are_exhausted",
+            "test_q1_phase0_bgw_pair_bypasses_saturated_extension_worker_quota",
+            "test_q1_two_bgw_handoff_imports_post_discovery_read_committed_snapshot",
+        ]
+
+        self.assertIn("needs: [light-e2e-package, release-qualification-contract]", phase0)
+        self.assertNotIn("e2e-sensitive-gate", phase0.split("    needs:", 1)[1].split("\n", 1)[0])
+        self.assertIn("run: bash scripts/ci_prepare_disk.sh", phase0)
+        self.assertIn("uses: ./.github/actions/setup-pgrx", phase0)
+        self.assertIn("PGT_PACKAGE_FEATURES: pg18,phase0-test-hooks", phase0)
+        self.assertIn("PGT_BUILDER_TARGET_DIR: /build/target/builder-release", phase0)
+        self.assertIn("docker pull ghcr.io/trickle-labs/pg-trickle/builder:pg18", phase0)
+        self.assertIn("--from-package target/phase0-package", phase0)
+        self.assertIn("--expected-commit \"$PGT_RELEASE_CANDIDATE_COMMIT\"", phase0)
+        self.assertIn("--require-feature phase0-test-hooks", phase0)
+        package_script = (ci_pr_suite.ROOT / "scripts/run_light_e2e_tests.sh").read_text()
+        self.assertIn('PACKAGE_FEATURES="${PGT_PACKAGE_FEATURES:-pg18}"', package_script)
+        self.assertIn('chown "${HOST_UID}:${HOST_GID}" /build/tests/generated/schema.rs', package_script)
+        self.assertIn('cargo pgrx package --features "${PGT_PACKAGE_FEATURES:-pg18}"', package_script)
+        self.assertIn('--features "${PACKAGE_FEATURES}"', package_script)
+        self.assertIn("--features pg18,phase0-test-hooks", phase0)
+        self.assertIn("--test-threads 1", phase0)
+        self.assertIn("--retries 0", phase0)
+        self.assertIn("-E 'test(/^test_q1_/)'", phase0)
+        self.assertEqual(len(witness_cases), 6)
+        self.assertCountEqual(witness_cases, expected_cases)
+        for case in expected_cases:
+            qualified = f"e2e_shadow_primitives_tests::{case}"
+            self.assertIn(f"--expected-case {qualified}", phase0)
+            self.assertIn(f"--require-case \"$case\" --require-passed-case \"$case\"", phase0)
+        self.assertIn("--expected-invocations 1", phase0)
+        self.assertIn("--expected-tests 6", phase0)
+        self.assertNotIn("Run Phase 0 two-BGW qualification", sensitive)
+        report_upload = sensitive.split("      - name: Upload sensitive E2E immutable test reports\n")[1]
+        self.assertIn("path: ${{ runner.temp }}/ci-test-reports/sensitive-shard-${{ matrix.shard }}", report_upload)
+        self.assertIn("if-no-files-found: error", report_upload)
+        pr = workflow.split("  pr-correctness:\n")[1]
+        self.assertIn("- phase0-sensitive-qualification", pr.split("    runs-on:", 1)[0])
 
     def test_pure_tier_rejects_installed_tests_and_conflicting_allocation(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -224,20 +300,38 @@ class AllocationTests(unittest.TestCase):
         self.assertIn("needs.release-qualification-contract.outputs.runtime", package)
         candidate = workflow.split("  lsn-candidate-runtime:\n")[1].split("    steps:")[0]
         self.assertIn("needs: [light-e2e-package, release-qualification-contract]", candidate)
-        unit = workflow.split("  unit-tests:\n")[1].split("  otel-collector-contract:")[0]
+        unit = workflow.split("  unit-tests:\n")[1].split("  unit-tests-macos:")[0]
         self.assertIn("python3 scripts/ci_pr_suite.py --pure", unit)
         self.assertNotIn("detect-e2e-gates", workflow)
-        for name in ("e2e-sensitive-gate", "unsafe-boundary-asan"):
+        self.assertNotIn("report_paths: 'target/nextest/ci/junit.xml'", workflow)
+        contract_job = workflow.split("  release-qualification-contract:\n")[1].split("  unit-tests:\n")[0]
+        self.assertIn("scripts/check_upgrade_completeness.sh", contract_job)
+        self.assertIn("Exercise OpenTelemetry Collector OTLP/HTTP contract", contract_job)
+        evidence_job = workflow.split("  release-evidence-runtime:\n")[1].split("  light-e2e-tests:\n")[0]
+        self.assertIn("bash scripts/qualify_live_package_upgrade.sh 0.108.3", evidence_job)
+        for wf_name in ("pgvector-conformance.yml", "live-rag-fixture.yml", "security.yml"):
+            wf_text = (ci_pr_suite.ROOT / ".github/workflows" / wf_name).read_text()
+            self.assertIn("cancel-in-progress: true", wf_text)
+        for name, expected_needs in (
+            ("e2e-sensitive-gate", "needs: [light-e2e-package, release-qualification-contract]"),
+            ("unsafe-boundary-asan", "needs: release-qualification-contract"),
+        ):
             gate = workflow.split(f"  {name}:\n")[1].split("    runs-on:")[0]
-            self.assertIn("needs: release-qualification-contract", gate)
+            self.assertIn(expected_needs, gate)
             self.assertIn("!github.event.pull_request.draft", gate)
             self.assertIn("needs.release-qualification-contract.outputs.runtime == 'true'", gate)
         smoke = workflow.split("  e2e-smoke:\n")[1].split("    timeout-minutes:")[0]
+        self.assertIn("E2E smoke test (post-merge gate)", smoke)
         self.assertIn("github.event_name == 'push'", smoke)
         self.assertIn("needs.release-qualification-contract.outputs.runtime == 'true'", smoke)
         paths = (ci_pr_suite.ROOT / ".github/ci-paths.yml").read_text()
         self.assertIn("'scripts/ci_prepare_disk.sh'", paths.split("harness:\n")[1].split("benchmarks:\n")[0])
         self.assertIn("'scripts/ci_prepare_disk.sh'", paths.split("failure_recovery_changed:\n")[1].split("unsafe_boundary_changed:\n")[0])
+        asan = workflow.split("  unsafe-boundary-asan:\n")[1].split("  e2e-sensitive-gate:\n")[0]
+        self.assertIn("--test e2e_scheduler_tests", asan)
+        self.assertIn("--expected-case e2e_scheduler_tests::test_scheduler_inline_full_refresh_lock_timeout_does_not_crash_server", asan)
+        self.assertIn("--expected-case e2e_scheduler_tests::test_scheduler_inline_full_refresh_insert_error_rolls_back_partial_refresh", asan)
+        self.assertIn("--require-label scheduler-boundary-asan", asan)
 
     def test_proof_consolidation_cannot_skip_verification_or_ungate_package(self):
         workflow = (ci_pr_suite.ROOT / ".github/workflows/ci.yml").read_text()
@@ -270,7 +364,9 @@ class AllocationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             self.fixture(root)
-            (root / "tests/e2e_example_tests.rs").write_text('#[cfg(not(feature = "light-e2e"))]')
+            (root / "tests/e2e_example_tests.rs").write_text(
+                '#[cfg(not(feature = "light-e2e"))]\n#[tokio::test]\nasync fn test_example() {}\n'
+            )
             with self.assertRaisesRegex(ValueError, "full-harness cases omitted"):
                 ci_pr_suite.targets(root)
 
@@ -282,7 +378,7 @@ class AllocationTests(unittest.TestCase):
                 run.return_value.returncode = status
                 self.assertEqual(ci_pr_suite.main(), status)
                 command = run.call_args.args[0]
-                self.assertEqual(command[:3], ["./scripts/run_e2e_tests.sh", "--profile", "ci"])
+                self.assertEqual(command[:4], ["./scripts/run_e2e_tests.sh", "--shared-container", "--profile", "ci"])
                 self.assertNotIn("e2e_*", command)
                 self.assertEqual(command[command.index("--retries") + 1], "0")
 
@@ -317,9 +413,125 @@ class AllocationTests(unittest.TestCase):
                 self.assertEqual(run.call_args_list[atomicity_index].args[0], [
                     "./scripts/run_e2e_tests.sh", "--profile", "ci", "--test",
                     "e2e_refresh_atomicity_tests", "--test-threads", "1", "--retries", "0",
+                    "-E", "not test(/^e2e::oracle::/) & not test(/^dvm_fuzz::/)",
                 ])
                 if status == 0:
                     self.assertIn("--no-fail-fast", run.call_args_list[atomicity_index + 1].args[0])
+
+    def test_new_case_in_existing_binary_and_stale_case_fail_closed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.fixture(root)
+            (root / "tests/e2e_example_tests.rs").write_text(
+                "#[tokio::test]\nasync fn test_example() {}\n"
+                "#[tokio::test]\nasync fn test_unmapped_new_case() {}\n"
+            )
+            with self.assertRaisesRegex(ValueError, "unmapped test cases.*test_unmapped_new_case"):
+                ci_pr_suite.targets(root)
+            (root / "tests/e2e_example_tests.rs").write_text("")
+            with self.assertRaisesRegex(ValueError, "stale case allocations.*test_example"):
+                ci_pr_suite.targets(root)
+
+    def test_unknown_non_e2e_file_fails_closed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.fixture(root)
+            (root / "tests/unknown_helper_tests.rs").write_text("#[test]\nfn helper() {}\n")
+            with self.assertRaisesRegex(ValueError, "unmapped non-e2e test files.*unknown_helper_tests"):
+                ci_pr_suite.targets(root)
+
+    def test_inline_non_pause_not_light_and_pause_guard_allocations(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.fixture(root)
+            (root / "tests/e2e_example_tests.rs").write_text(
+                "#[tokio::test]\nasync fn test_example() {\n"
+                '    #[cfg(not(feature = "light-e2e"))]\n'
+                "    db.restart();\n"
+                "}\n"
+            )
+            with self.assertRaisesRegex(ValueError, "inline non-pause"):
+                ci_pr_suite.targets(root)
+            (root / "tests/e2e_example_tests.rs").write_text(
+                "#[tokio::test]\nasync fn test_example() {\n"
+                '    #[cfg(not(feature = "light-e2e"))]\n'
+                '    db.execute("SELECT pgtrickle.pause_scheduler(ARRAY[\'s\'])");\n'
+                "}\n"
+            )
+            with patch("ci_pr_suite.SERIAL_CASES", []):
+                self.assertEqual(ci_pr_suite.targets(root), [])
+
+    def test_unsafe_hooks_ignore_and_dual_reason_fail_closed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.fixture(root)
+            (root / "tests/e2e_example_tests.rs").write_text(
+                '#[cfg(feature = "e2e-unsafe-test-hooks")]\n#[tokio::test]\nasync fn test_example() {}\n'
+            )
+            with self.assertRaisesRegex(ValueError, "asan_only"):
+                ci_pr_suite.targets(root)
+            (root / "tests/e2e_example_tests.rs").write_text(
+                "#[ignore]\n#[tokio::test]\nasync fn test_example() {}\n"
+            )
+            with self.assertRaisesRegex(ValueError, "scheduled_only"):
+                ci_pr_suite.targets(root)
+            (root / "tests/e2e_example_tests.rs").write_text(
+                "#[tokio::test]\nasync fn test_example() {}\n"
+            )
+            policy_path = root / ".github/ci-suites.json"
+            policy = json.loads(policy_path.read_text())
+            policy["case_allocations"]["e2e_example_tests::test_example"] = {
+                "allocation": "dual",
+                "dual_reason": "",
+            }
+            policy_path.write_text(json.dumps(policy))
+            with self.assertRaisesRegex(ValueError, "dual_reason"):
+                ci_pr_suite.targets(root)
+
+    def test_allowlist_and_case_filter_expressions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.fixture(root)
+            (root / "tests/e2e_mixed.rs").write_text(
+                "#[tokio::test]\nasync fn test_keep() {}\n"
+                "#[tokio::test]\nasync fn test_light_only() {}\n"
+            )
+            (root / "tests/e2e_full_other.rs").write_text(
+                '#[cfg(not(feature = "light-e2e"))]\n#[tokio::test]\nasync fn test_other() {}\n'
+            )
+            (root / "scripts/run_light_e2e_tests.sh").write_text(
+                "    e2e_example_tests\n    e2e_mixed\n"
+            )
+            policy_path = root / ".github/ci-suites.json"
+            policy = json.loads(policy_path.read_text())
+            policy.update(
+                pr_full=["e2e_mixed", "e2e_full_other"],
+                pr_full_shard_2=["e2e_full_other"],
+                pr_full_case_allowlist={"e2e_mixed": ["test_keep"]},
+            )
+            policy["case_allocations"].update({
+                "e2e_mixed::test_keep": {"allocation": "dual", "dual_reason": "diff runtime"},
+                "e2e_mixed::test_light_only": {"allocation": "light_only", "dual_reason": None},
+                "e2e_full_other::test_other": {"allocation": "full_only", "dual_reason": None},
+            })
+            policy_path.write_text(json.dumps(policy))
+            with patch("ci_pr_suite.SERIAL_CASES", []):
+                self.assertEqual(ci_pr_suite.targets(root), ["e2e_mixed", "e2e_full_other"])
+            flt = ci_pr_suite.build_parallel_filter(
+                ["e2e_mixed"], [], [], {"e2e_mixed": ["test_keep"]}, ["e2e::oracle::", "dvm_fuzz::"],
+            )
+            self.assertIn("(not binary(=e2e_mixed) | test(=test_keep))", flt)
+            self.assertIn("not test(/^e2e::oracle::/)", flt)
+            self.assertIn("not test(/^dvm_fuzz::/)", flt)
+            iso = ci_pr_suite.build_isolated_filter(
+                "e2e_mixed", {"e2e_mixed": ["test_keep"]}, ["e2e::oracle::"],
+            )
+            self.assertEqual(iso, "(test(=test_keep)) & not test(/^e2e::oracle::/)")
+            # Drift: dropping test_keep or omitting allowlist entry must fail closed.
+            policy["pr_full_case_allowlist"]["e2e_mixed"] = []
+            policy_path.write_text(json.dumps(policy))
+            with self.assertRaisesRegex(ValueError, "invalid or empty pr_full_case_allowlist"):
+                ci_pr_suite.targets(root)
 
 
 class RepetitionTests(unittest.TestCase):
@@ -351,6 +563,10 @@ class RepetitionTests(unittest.TestCase):
                 self.assertIn("--test-threads 1", call)
                 self.assertIn("--retries 0", call)
                 self.assertIn("test_refresh_caller_rollback_preserves_committed_state", call)
+                self.assertIn("--test e2e_scheduler_tests", call)
+                self.assertIn("test_scheduler_retries_full_when_upstream_is_locked", call)
+                self.assertIn("test_scheduler_inline_full_refresh_lock_timeout_does_not_crash_server", call)
+                self.assertIn("test_scheduler_inline_full_refresh_insert_error_rolls_back_partial_refresh", call)
 
     def test_nonpositive_or_invalid_repetition_count_cannot_pass(self):
         for attempts in ("0", "-1", "abc", "1.5"):
@@ -412,6 +628,7 @@ class DiskPreparationTests(unittest.TestCase):
                 self.assertEqual(run.call_args_list[atomicity_index].args[0], [
                     "./scripts/run_e2e_tests.sh", "--profile", "ci", "--test",
                     "e2e_refresh_atomicity_tests", "--test-threads", "1", "--retries", "0",
+                    "-E", "not test(/^e2e::oracle::/) & not test(/^dvm_fuzz::/)",
                 ])
                 if status == 0:
                     self.assertIn("--no-fail-fast", run.call_args_list[atomicity_index + 1].args[0])
@@ -427,40 +644,75 @@ class DiskPreparationTests(unittest.TestCase):
 
 
 class VerdictTests(unittest.TestCase):
-    def needs(self, *, runtime=True):
+    def needs(self, *, runtime=True, shipping_upgrade=False, published_upgrade=False, windows_compile=False):
         workflow = (ci_pr_suite.ROOT / ".github/workflows/ci.yml").read_text()
         dependencies = workflow.split("  pr-correctness:\n", 1)[1].split("    runs-on:", 1)[0]
         names = [line.strip()[2:] for line in dependencies.splitlines() if line.startswith("      - ")]
         needs = {name: {"result": "skipped", "outputs": {}} for name in names}
-        for name in ("release-qualification-contract", "upgrade-check"):
-            needs[name]["result"] = "success"
-        needs["release-qualification-contract"]["outputs"]["runtime"] = str(runtime).lower()
+        needs["release-qualification-contract"]["result"] = "success"
         needs["release-qualification-contract"]["outputs"].update({
-            "unsafe_boundary_changed": "false", "failure_recovery_changed": "false",
+            "runtime": str(runtime).lower(),
+            "shipping": "false",
+            "shipping_upgrade": str(shipping_upgrade).lower(),
+            "published_upgrade": str(published_upgrade).lower(),
+            "windows_compile": str(windows_compile).lower(),
+            "unsafe_boundary_changed": "false",
+            "failure_recovery_changed": "false",
+            "production_recovery_changed": "false",
             "intersect_mutants": "false",
         })
         if runtime:
-            for name in ("unit-tests", "integration-tests", "otel-collector-contract"):
+            for name in ("unit-tests", "integration-tests"):
                 needs[name]["result"] = "success"
         return needs
 
     def test_docs_and_draft_then_ready_then_draft(self):
         self.assertEqual(check_ci_results.check(self.needs(runtime=False), draft=False), [])
-        draft = self.needs()
+        draft = self.needs(shipping_upgrade=True, published_upgrade=True, windows_compile=True)
         self.assertEqual(check_ci_results.check(draft, draft=True), [])
         self.assertIn("light-e2e-tests: skipped", check_ci_results.check(draft, draft=False))
         ready = copy.deepcopy(draft)
         for name in ready:
-            if name != "unsafe-boundary-asan":
+            if name not in {"unsafe-boundary-asan", "intersect-semantic-mutants", "production-recovery-qualification"}:
                 ready[name]["result"] = "success"
         self.assertEqual(check_ci_results.check(ready, draft=False), [])
         self.assertEqual(check_ci_results.check(draft, draft=True), [])
 
+    def test_metadata_only_and_draft_then_ready_then_draft(self):
+        metadata_only = self.needs(runtime=False)
+        self.assertEqual(check_ci_results.check(metadata_only, draft=True), [])
+        self.assertEqual(check_ci_results.check(metadata_only, draft=False), [])
+        failed_contract = copy.deepcopy(metadata_only)
+        failed_contract["release-qualification-contract"]["result"] = "failure"
+        self.assertIn(
+            "release-qualification-contract: failure",
+            check_ci_results.check(failed_contract, draft=False),
+        )
+        missing_pgv = PgvectorVerdictTests().needs(shared=False, direct=False)
+        self.assertEqual(check_ci_results.check_pgvector(missing_pgv, draft=True), [])
+        self.assertEqual(check_ci_results.check_pgvector(missing_pgv, draft=False), [])
+        mixed_draft = self.needs(
+            runtime=True, shipping_upgrade=True, published_upgrade=True, windows_compile=True
+        )
+        self.assertEqual(check_ci_results.check(mixed_draft, draft=True), [])
+        self.assertIn("light-e2e-tests: skipped", check_ci_results.check(mixed_draft, draft=False))
+
+    def test_test_only_ready_pr_allows_selective_skips_while_keeping_core_gates(self):
+        ready = self.needs(shipping_upgrade=False, published_upgrade=False, windows_compile=False)
+        for name in (
+            "light-e2e-package", "light-e2e-tests",
+            "release-evidence-runtime", "lsn-candidate-runtime", "e2e-sensitive-gate",
+            "phase0-sensitive-qualification",
+        ):
+            ready[name]["result"] = "success"
+        self.assertEqual(check_ci_results.check(ready, draft=False), [])
+
     def test_each_selected_job_rejects_failure_cancellation_and_skip(self):
-        needs = self.needs()
+        needs = self.needs(shipping_upgrade=True, published_upgrade=True, windows_compile=True)
         for job in needs.values():
             job["result"] = "success"
         needs["release-qualification-contract"]["outputs"]["unsafe_boundary_changed"] = "true"
+        needs["release-qualification-contract"]["outputs"]["production_recovery_changed"] = "true"
         needs["release-qualification-contract"]["outputs"]["intersect_mutants"] = "true"
         for name in needs:
             for status in ("failure", "cancelled", "skipped", "missing"):
@@ -472,11 +724,11 @@ class VerdictTests(unittest.TestCase):
             del missing[name]
             self.assertIn(f"{name}: missing", check_ci_results.check(missing, draft=False))
 
-    def test_shipping_and_monitoring_inputs_select_their_checks(self):
-        for output, name in (("shipping", "shipping-image-upgrade"), ("monitoring", "otel-collector-contract")):
+    def test_shipping_input_selects_its_check(self):
+        for flag in ("shipping", "shipping_upgrade"):
             needs = self.needs(runtime=False)
-            needs["release-qualification-contract"]["outputs"][output] = "true"
-            self.assertIn(f"{name}: skipped", check_ci_results.check(needs, draft=False))
+            needs["release-qualification-contract"]["outputs"][flag] = "true"
+            self.assertIn("shipping-image-upgrade: skipped", check_ci_results.check(needs, draft=False))
 
     def test_missing_selection_cannot_pass_as_docs_only(self):
         needs = self.needs(runtime=False)
@@ -487,13 +739,34 @@ class VerdictTests(unittest.TestCase):
         )
 
     def test_missing_sensitive_selection_cannot_skip_qualification(self):
-        for flag in ("unsafe_boundary_changed", "failure_recovery_changed", "intersect_mutants"):
+        for flag in (
+            "unsafe_boundary_changed", "failure_recovery_changed", "production_recovery_changed",
+            "intersect_mutants", "published_upgrade", "windows_compile",
+        ):
             needs = self.needs()
             del needs["release-qualification-contract"]["outputs"][flag]
             self.assertIn(
                 f"release-qualification-contract: missing/invalid {flag}",
                 check_ci_results.check(needs, draft=False),
             )
+        docs = self.needs(runtime=False)
+        del docs["release-qualification-contract"]["outputs"]["shipping_upgrade"]
+        self.assertIn(
+            "release-qualification-contract: missing/invalid shipping_upgrade",
+            check_ci_results.check(docs, draft=False),
+        )
+
+    def test_recovery_qualification_is_required_only_for_selected_ready_prs(self):
+        needs = self.needs()
+        for job in needs.values():
+            job["result"] = "success"
+        needs["production-recovery-qualification"]["result"] = "skipped"
+        self.assertEqual(check_ci_results.check(needs, draft=False), [])
+        needs["release-qualification-contract"]["outputs"]["production_recovery_changed"] = "true"
+        self.assertIn("production-recovery-qualification: skipped", check_ci_results.check(needs, draft=False))
+        self.assertEqual(check_ci_results.check(needs, draft=True), [])
+        needs["production-recovery-qualification"]["result"] = "success"
+        self.assertEqual(check_ci_results.check(needs, draft=False), [])
 
     def test_intersect_mutations_are_required_when_intersect_paths_change(self):
         needs = self.needs()
@@ -507,6 +780,497 @@ class VerdictTests(unittest.TestCase):
         )
         needs["intersect-semantic-mutants"] = {"result": "success", "outputs": {}}
         self.assertEqual(check_ci_results.check(needs, draft=False), [])
+
+
+class PgvectorVerdictTests(unittest.TestCase):
+    def needs(self, *, shared=False, direct=False, package="skipped", installed="skipped", select="success"):
+        return {
+            "select": {
+                "result": select,
+                "outputs": {
+                    "pgvector_shared": str(shared).lower(),
+                    "pgvector_direct": str(direct).lower(),
+                },
+            },
+            "package-extension": {"result": package, "outputs": {}},
+            "installed-extension": {"result": installed, "outputs": {}},
+        }
+
+    def test_draft_and_non_pgvector_prs_pass_when_skipped(self):
+        self.assertEqual(
+            check_ci_results.check_pgvector(self.needs(shared=False, direct=False), draft=False),
+            [],
+        )
+        self.assertEqual(
+            check_ci_results.check_pgvector(self.needs(shared=True, direct=True), draft=True),
+            [],
+        )
+
+    def test_selected_pr_and_scheduled_runs_fail_closed_on_skip_cancel_or_failure(self):
+        for event_name, shared, direct in (
+            ("pull_request", True, False),
+            ("pull_request", False, True),
+            ("schedule", False, False),
+            ("workflow_dispatch", False, False),
+        ):
+            for job_name in ("package-extension", "installed-extension"):
+                for status in ("skipped", "failure", "cancelled", "missing"):
+                    with self.subTest(event_name=event_name, shared=shared, direct=direct, job_name=job_name, status=status):
+                        kwargs = {"shared": shared, "direct": direct, "package": "success", "installed": "success"}
+                        if job_name == "package-extension":
+                            kwargs["package"] = status
+                        else:
+                            kwargs["installed"] = status
+                        needs = self.needs(**kwargs)
+                        if status == "missing":
+                            del needs[job_name]
+                        errors = check_ci_results.check_pgvector(needs, draft=False, event_name=event_name)
+                        self.assertIn(f"{job_name}: {status}", errors)
+            ok = self.needs(shared=shared, direct=direct, package="success", installed="success")
+            self.assertEqual(check_ci_results.check_pgvector(ok, draft=False, event_name=event_name), [])
+
+    def test_missing_or_invalid_selection_fails_closed(self):
+        for key in ("pgvector_shared", "pgvector_direct"):
+            needs = self.needs()
+            del needs["select"]["outputs"][key]
+            self.assertIn(
+                f"select: missing/invalid {key}",
+                check_ci_results.check_pgvector(needs, draft=False),
+            )
+        for status in ("failure", "cancelled", "skipped"):
+            needs = self.needs(select=status)
+            self.assertIn(f"select: {status}", check_ci_results.check_pgvector(needs, draft=False))
+
+
+def _load_ci_paths(root: Path = ci_pr_suite.ROOT) -> dict[str, list[str]]:
+    filters: dict[str, list[str]] = {}
+    current: str | None = None
+    for raw in (root / ".github/ci-paths.yml").read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if not raw.startswith(" ") and line.endswith(":"):
+            current = line[:-1]
+            filters[current] = []
+        elif current is not None and line.startswith("- "):
+            filters[current].append(line[2:].strip().strip("'\""))
+    return filters
+
+
+def _glob_to_regex(pattern: str) -> re.Pattern[str]:
+    out = ["^"]
+    i = 0
+    n = len(pattern)
+    while i < n:
+        if pattern[i : i + 3] == "**/":
+            out.append("(?:.*/)?")
+            i += 3
+        elif pattern[i : i + 2] == "**":
+            out.append(".*")
+            i += 2
+        elif pattern[i] == "*":
+            out.append("[^/]*")
+            i += 1
+        elif pattern[i] == "?":
+            out.append("[^/]")
+            i += 1
+        else:
+            out.append(re.escape(pattern[i]))
+            i += 1
+    out.append("$")
+    return re.compile("".join(out))
+
+
+def _matches_some_with_excludes(patterns: list[str], files: list[str]) -> bool:
+    positives = [_glob_to_regex(p) for p in patterns if not p.startswith("!")]
+    negatives = [_glob_to_regex(p[1:]) for p in patterns if p.startswith("!")]
+    for path in files:
+        if any(rx.match(path) for rx in positives) and not any(rx.match(path) for rx in negatives):
+            return True
+    return False
+
+
+def _load_paths_ignore(workflow_path: Path) -> list[str]:
+    lines = workflow_path.read_text(encoding="utf-8").splitlines()
+    patterns: list[str] = []
+    in_ignore = False
+    for raw in lines:
+        if raw.strip() == "paths-ignore:":
+            in_ignore = True
+            continue
+        if in_ignore:
+            if raw.strip().startswith("- "):
+                patterns.append(raw.strip()[2:].strip().strip("'\""))
+            elif raw.strip() and not raw.strip().startswith("#"):
+                break
+    return patterns
+
+
+def _load_s1_paths(root: Path = ci_pr_suite.ROOT) -> list[str]:
+    lines = (root / ".github/workflows/s1-qualification.yml").read_text(encoding="utf-8").splitlines()
+    patterns: list[str] = []
+    in_paths = False
+    for raw in lines:
+        if raw.strip() == "paths:":
+            in_paths = True
+            continue
+        if in_paths:
+            if raw.strip().startswith("- "):
+                patterns.append(raw.strip()[2:].strip().strip("'\""))
+            elif raw.strip() and not raw.strip().startswith("#"):
+                break
+    return patterns
+
+
+class PathSelectionTests(unittest.TestCase):
+    PR_1586_COHORT = [
+        ".agents/skills/aase-assess/LICENSE",
+        ".agents/skills/aase-assess/SKILL.md",
+        ".agents/skills/aase-deliver/LICENSE",
+        ".agents/skills/aase-deliver/SKILL.md",
+        ".agents/skills/aase-reassess/LICENSE",
+        ".agents/skills/aase-reassess/SKILL.md",
+        ".agents/skills/aase-resume/LICENSE",
+        ".agents/skills/aase-resume/SKILL.md",
+        ".agents/skills/aase-review/LICENSE",
+        ".agents/skills/aase-review/SKILL.md",
+        ".codex/agents/pg_trickle_architect.toml",
+        ".codex/agents/pg_trickle_verifier.toml",
+        "AGENTS.md",
+    ]
+
+    def evaluate(
+        self,
+        changed_files: list[str],
+        *,
+        diff_complete: bool = True,
+        changed_file_count: int | None = None,
+    ) -> dict[str, bool]:
+        filters = _load_ci_paths()
+        s1_patterns = _load_s1_paths()
+        incomplete = (
+            not diff_complete
+            or not changed_files
+            or any(not path or path.strip() != path or "=>" in path or "..." in path for path in changed_files)
+            or (changed_file_count is not None and (changed_file_count < 1 or changed_file_count > 2500))
+        )
+        if incomplete:
+            return {
+                "runtime": True,
+                "pgvector": True,
+                "shipping_upgrade": True,
+                "published_upgrade": True,
+                "windows_compile": True,
+                "failure_recovery": True,
+                "unsafe_boundary": True,
+                "production_recovery": True,
+                "intersect_mutants": True,
+                "s1": True,
+            }
+        matched = {name: _matches_some_with_excludes(pats, changed_files) for name, pats in filters.items()}
+        return {
+            "runtime": matched["runtime"] or matched["harness"],
+            "pgvector": matched["pgvector_shared"] or matched["pgvector_direct"],
+            "shipping_upgrade": matched["shipping"] or matched["shipping_upgrade_shared"] or matched["shipping_upgrade_direct"],
+            "published_upgrade": matched["published_upgrade_shared"] or matched["published_upgrade_direct"],
+            "windows_compile": matched["windows_compile_shared"] or matched["windows_compile_direct"],
+            "failure_recovery": matched["failure_recovery_changed"],
+            "unsafe_boundary": matched["unsafe_boundary_changed"],
+            "production_recovery": matched["production_recovery_changed"],
+            "intersect_mutants": matched["intersect_mutants"],
+            "s1": _matches_some_with_excludes(s1_patterns, changed_files),
+        }
+
+    def test_pr_1586_and_agent_metadata_only_cohorts_skip_runtime_while_retaining_contracts(self):
+        filters = _load_ci_paths()
+        for catch_all in (
+            "runtime",
+            "pgvector_shared",
+            "shipping_upgrade_shared",
+            "published_upgrade_shared",
+            "windows_compile_shared",
+        ):
+            pats = filters[catch_all]
+            for forbidden_blanket in ("!.agents/**", "!.codex/**", "!**/*.toml", "!**/LICENSE"):
+                self.assertNotIn(forbidden_blanket, pats, f"{catch_all} has blanket exclusion {forbidden_blanket}")
+            for required_narrow in (
+                "!.agents/skills/openwiki/**",
+                "!.agents/skills/*/SKILL.md",
+                "!.agents/skills/*/LICENSE",
+                "!.codex/config.toml",
+                "!.codex/agents/*.toml",
+            ):
+                self.assertIn(required_narrow, pats, f"{catch_all} missing {required_narrow}")
+
+        for files in (
+            self.PR_1586_COHORT,
+            [".agents/skills/aase-assess/SKILL.md"],
+            [".agents/skills/aase-deliver/LICENSE"],
+            [".codex/agents/pg_trickle_architect.toml"],
+            [".github/skills/create-pull-request/SKILL.md"],
+            [
+                ".agents/skills/openwiki/SKILL.md",
+                ".agents/skills/openwiki/.openwiki-install.json",
+                ".agents/skills/openwiki/agents/openai.yaml",
+                ".codex/config.toml",
+            ],
+        ):
+            with self.subTest(files=files):
+                result = self.evaluate(files)
+                self.assertFalse(any(result.values()), result)
+
+        # Neither ci.yml nor secret-scan.yml blanket-ignores AASE skills or .codex/agents/*.toml,
+        # so release-qualification-contract (with check_agent_metadata.py + Verus) and Gitleaks still run.
+        ci_ignores = _load_paths_ignore(ci_pr_suite.ROOT / ".github/workflows/ci.yml")
+        secret_ignores = _load_paths_ignore(ci_pr_suite.ROOT / ".github/workflows/secret-scan.yml")
+        self.assertTrue(any(not _matches_some_with_excludes(ci_ignores, [p]) for p in self.PR_1586_COHORT))
+        self.assertTrue(any(not _matches_some_with_excludes(secret_ignores, [p]) for p in self.PR_1586_COHORT))
+        ci_text = (ci_pr_suite.ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        self.assertIn("python3 scripts/check_agent_metadata.py", ci_text)
+
+    def test_mixed_agent_metadata_and_runtime_selects_full_gates(self):
+        mixed_dvm = self.evaluate(self.PR_1586_COHORT + ["src/dvm/operators/join.rs"])
+        for expected in ("runtime", "pgvector", "published_upgrade", "windows_compile", "s1"):
+            self.assertTrue(mixed_dvm[expected], f"mixed DVM missed {expected}: {mixed_dvm}")
+        self.assertFalse(mixed_dvm["shipping_upgrade"])
+
+        mixed_sched = self.evaluate([".codex/agents/pg_trickle_verifier.toml", "src/scheduler/mod.rs"])
+        for expected in (
+            "runtime", "pgvector", "shipping_upgrade", "published_upgrade",
+            "windows_compile", "failure_recovery", "unsafe_boundary", "production_recovery", "s1",
+        ):
+            self.assertTrue(mixed_sched[expected], f"mixed scheduler missed {expected}: {mixed_sched}")
+
+        mixed_pgv = self.evaluate([".agents/skills/aase-assess/LICENSE", "tests/e2e_pgvector_tests.rs"])
+        self.assertTrue(mixed_pgv["runtime"])
+        self.assertTrue(mixed_pgv["pgvector"])
+
+    def test_executable_unclassified_rename_delete_and_incomplete_diff_fail_closed(self):
+        for files in (
+            [".agents/skills/aase-deliver/scripts/run.sh"],
+            [".agents/skills/aase-deliver/tool.py"],
+            [".agents/skills/aase-deliver/hooks/pre.sh"],
+            [".agents/skills/aase-deliver/LICENSE.sh"],
+            [".agents/skills/aase-deliver/nested/LICENSE"],
+            [".agents/skills/LICENSE"],
+            [".agents/tools/helper.rs"],
+            [".agents/unknown.json"],
+            [".codex/hooks/pre_tool.sh"],
+            [".codex/hooks.toml"],
+            [".codex/shared.toml"],
+            [".codex/agents/helper.sh"],
+            [".codex/agents/nested/agent.toml"],
+            [".claude/hooks/post.sh"],
+            # Renames in either direction (metadata <-> runtime / unclassified)
+            [".codex/agents/pg_trickle_architect.toml", "src/hooks.rs"],
+            ["src/hooks.rs", ".agents/skills/aase-assess/LICENSE"],
+            [".agents/skills/aase-assess/LICENSE", ".agents/skills/aase-assess/run.sh"],
+            # Deletion of runtime file alongside metadata edit
+            ["src/hooks.rs", ".codex/agents/pg_trickle_verifier.toml"],
+        ):
+            with self.subTest(files=files):
+                result = self.evaluate(files)
+                for key in ("runtime", "pgvector", "shipping_upgrade", "published_upgrade", "windows_compile"):
+                    self.assertTrue(result[key], f"{files} missed {key}: {result}")
+
+        dvm_delete = self.evaluate(["src/dvm/operators/aggregate.rs", ".codex/agents/pg_trickle_verifier.toml"])
+        for key in ("runtime", "pgvector", "published_upgrade", "windows_compile", "s1"):
+            self.assertTrue(dvm_delete[key], f"DVM deletion missed {key}: {dvm_delete}")
+        self.assertFalse(dvm_delete["shipping_upgrade"])
+
+        # Incomplete/empty/truncated diffs must fail closed.
+        for kwargs in (
+            {"changed_files": [], "diff_complete": True},
+            {"changed_files": self.PR_1586_COHORT, "diff_complete": False},
+            {"changed_files": self.PR_1586_COHORT, "changed_file_count": 0},
+            {"changed_files": self.PR_1586_COHORT, "changed_file_count": 2501},
+            {"changed_files": ["src/{old.rs => new.rs}"]},
+            {"changed_files": ["..."]},
+        ):
+            with self.subTest(kwargs=kwargs):
+                result = self.evaluate(**kwargs)
+                self.assertTrue(all(result.values()), f"incomplete diff did not fail closed: {result}")
+
+        ci_text = (ci_pr_suite.ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        pgv_text = (ci_pr_suite.ROOT / ".github/workflows/pgvector-conformance.yml").read_text(encoding="utf-8")
+        self.assertIn("github.event.pull_request.changed_files > 2500", ci_text)
+        self.assertIn("github.event.pull_request.changed_files > 2500", pgv_text)
+
+    def test_docs_only_and_excluded_surfaces_skip_runtime_and_qualification(self):
+        for files in (
+            ["README.md"],
+            ["docs/CI_COVERAGE.md", "plans/PLAN.md"],
+            ["benchmarks/s1/README.md"],
+            ["benchmarks/pgvector/results/2026-11-10/summary.json"],
+            ["openwiki/architecture.md", "AGENTS.md"],
+        ):
+            with self.subTest(files=files):
+                result = self.evaluate(files)
+                self.assertFalse(any(result.values()), result)
+
+    def test_test_only_pr_keeps_core_runtime_and_skips_unrelated_qualification(self):
+        result = self.evaluate(["tests/e2e_topk_tests.rs"])
+        self.assertTrue(result["runtime"])
+        for skipped in ("pgvector", "shipping_upgrade", "published_upgrade", "windows_compile", "s1"):
+            self.assertFalse(result[skipped], f"{skipped} unexpectedly selected: {result}")
+
+    def test_mixed_docs_and_runtime_selects_union(self):
+        result = self.evaluate(["docs/ARCHITECTURE.md", "src/dvm/operators/join.rs"])
+        for expected in ("runtime", "pgvector", "published_upgrade", "windows_compile", "s1"):
+            self.assertTrue(result[expected], f"{expected} missing: {result}")
+        self.assertFalse(result["shipping_upgrade"])
+
+    def test_unknown_paths_renames_and_deletions_fail_closed(self):
+        for files in (
+            ["unknown_new_component/handler.rs"],
+            # Rename src/hooks.rs -> docs/hooks.md retains both paths in PR diff
+            ["src/hooks.rs", "docs/hooks.md"],
+            # Deletion of shared DVM operator
+            ["src/dvm/operators/aggregate.rs"],
+            # Rename pgvector test file -> unrelated test name
+            ["tests/e2e_pgvector_tests.rs", "tests/e2e_renamed_tests.rs"],
+        ):
+            with self.subTest(files=files):
+                result = self.evaluate(files)
+                self.assertTrue(result["runtime"], result)
+                self.assertTrue(result["pgvector"], result)
+
+    def test_harness_and_policy_edits_select_fail_closed_gates(self):
+        for path in (
+            ".github/ci-paths.yml",
+            "scripts/check_ci_results.py",
+        ):
+            with self.subTest(path=path):
+                result = self.evaluate([path])
+                for key in ("runtime", "pgvector", "shipping_upgrade", "published_upgrade", "windows_compile"):
+                    self.assertTrue(result[key], f"{path} missed {key}: {result}")
+        ci_wf = self.evaluate([".github/workflows/ci.yml"])
+        for key in ("runtime", "shipping_upgrade", "published_upgrade", "windows_compile", "failure_recovery", "unsafe_boundary", "intersect_mutants"):
+            self.assertTrue(ci_wf[key], f"ci.yml missed {key}: {ci_wf}")
+        for path in (
+            ".github/workflows/pgvector-conformance.yml",
+            "scripts/ci_test_reports.py",
+            "scripts/candidate_provenance.py",
+            "scripts/run_light_e2e_tests.sh",
+            "tests/Dockerfile.e2e-from-package",
+        ):
+            with self.subTest(path=path):
+                result = self.evaluate([path])
+                self.assertTrue(result["pgvector"], f"{path} missed pgvector: {result}")
+
+    def test_scheduler_and_cdc_changes_select_recovery_qualification(self):
+        for path in ("src/scheduler/mod.rs", "src/scheduler/dispatch.rs",
+                     "src/scheduler/new_boundary.rs", "src/config/scheduler.rs",
+                     "tests/e2e_scheduler_tests.rs"):
+            with self.subTest(path=path):
+                result = self.evaluate([path])
+                for key in ("runtime", "failure_recovery", "unsafe_boundary", "production_recovery"):
+                    self.assertTrue(result[key], result)
+        for path in ("src/cdc/mod.rs", "tests/e2e_publication_crash_recovery_tests.rs",
+                     "tests/e2e_wal_cdc_tests.rs", "tests/resilience_tests.rs"):
+            self.assertTrue(self.evaluate([path])["production_recovery"], path)
+        for path in ("src/dvm/operators/join.rs", "tests/e2e_topk_tests.rs", "README.md"):
+            self.assertFalse(self.evaluate([path])["production_recovery"], path)
+
+    def test_shipping_only_and_bin_only_surfaces(self):
+        shipping = self.evaluate(["Dockerfile.ghcr", "docker/pg_trickle-defaults.conf"])
+        self.assertFalse(shipping["runtime"])
+        self.assertTrue(shipping["shipping_upgrade"])
+        self.assertFalse(shipping["pgvector"])
+        self.assertFalse(shipping["s1"])
+
+        cli_bin = self.evaluate(["src/bin/pg_trickle_dump.rs"])
+        self.assertTrue(cli_bin["runtime"])
+        self.assertFalse(cli_bin["windows_compile"])
+        self.assertFalse(cli_bin["pgvector"])
+        self.assertTrue(cli_bin["s1"])
+
+    def test_historical_defect_replays_select_protective_gates(self):
+        replays = {
+            "#1512_delta_fraction_centroid": (
+                ["src/refresh/delta_stage.rs", "tests/e2e_pgvector_tests.rs"],
+                ("runtime", "pgvector", "published_upgrade", "shipping_upgrade", "windows_compile", "failure_recovery", "s1"),
+            ),
+            "#1513_fuse_upgrade": (
+                ["src/scheduler/mod.rs", "src/catalog.rs", "sql/pg_trickle--0.108.3--0.109.0.sql", "scripts/qualify_live_package_upgrade.sh"],
+                ("runtime", "pgvector", "published_upgrade", "shipping_upgrade", "windows_compile", "failure_recovery", "s1"),
+            ),
+            "#1514_source_endpoints": (
+                ["src/refresh/mod.rs", "src/cdc/mod.rs", "tests/e2e_pgvector_tests.rs"],
+                ("runtime", "pgvector", "published_upgrade", "shipping_upgrade", "windows_compile", "failure_recovery", "s1"),
+            ),
+            "#1444_windows_hook_types": (
+                ["src/hooks.rs"],
+                ("runtime", "pgvector", "published_upgrade", "shipping_upgrade", "windows_compile", "s1"),
+            ),
+            "#1541_topk_ranking": (
+                ["src/dvm/parser/sublinks/mod.rs", "src/refresh/merge/insert.rs", "tests/e2e_topk_tests.rs"],
+                ("runtime", "pgvector", "published_upgrade", "shipping_upgrade", "windows_compile", "intersect_mutants", "failure_recovery", "s1"),
+            ),
+            "#1528_s1_policy": (
+                ["benchmarks/s1/check_result.py", ".github/workflows/s1-qualification.yml", ".github/workflows/release.yml"],
+                ("s1",),
+            ),
+        }
+        for name, (files, expected_true) in replays.items():
+            with self.subTest(defect=name):
+                result = self.evaluate(files)
+                for key in expected_true:
+                    self.assertTrue(result[key], f"{name} missed {key}: {result}")
+
+    def test_companion_workflow_triggers_and_s1_policy_preserved(self):
+        pgv = (ci_pr_suite.ROOT / ".github/workflows/pgvector-conformance.yml").read_text(encoding="utf-8")
+        self.assertIn("ready_for_review", pgv)
+        self.assertIn("converted_to_draft", pgv)
+        self.assertIn("cron: '0 4 * * *'", pgv)
+        self.assertIn("!github.event.pull_request.draft", pgv)
+        self.assertIn("filters: .github/ci-paths.yml", pgv)
+        self.assertIn("python3 scripts/check_ci_results.py --workflow pgvector", pgv)
+        self.assertIn("package-extension:", pgv)
+        pkg_job = pgv.split("  package-extension:\n", 1)[1].split("  installed-extension:\n", 1)[0]
+        self.assertIn("needs: select", pkg_job)
+        self.assertNotIn("setup-pgrx", pkg_job)
+        self.assertIn("bash ./scripts/run_light_e2e_tests.sh --package-in-builder --package-only", pkg_job)
+        self.assertIn("--expected-run-id \"$GITHUB_RUN_ID\"", pkg_job)
+        self.assertIn("--expected-run-attempt \"$GITHUB_RUN_ATTEMPT\"", pkg_job)
+        inst_job = pgv.split("  installed-extension:\n", 1)[1].split("  pgvector-verdict:\n", 1)[0]
+        self.assertIn("needs: [select, package-extension]", inst_job)
+        self.assertIn("--from-package target/release/pg_trickle-pg18", inst_job)
+        self.assertIn("verify-pgvector-image", inst_job)
+        verdict_job = pgv.split("  pgvector-verdict:\n", 1)[1]
+        self.assertIn("- package-extension", verdict_job)
+        self.assertIn("- installed-extension", verdict_job)
+        self.assertIn("ci_test_reports.py aggregate", pgv)
+        self.assertIn("--nextest-junit target/nextest/ci/junit.xml", pgv)
+        for step_id in ("run-bounded", "run-drift"):
+            step = pgv.split(f"id: {step_id}\n", 1)[1].split("\n      - name:", 1)[0]
+            self.assertIn("./scripts/run_e2e_tests.sh --profile ci --retries 0", step)
+
+        s1 = (ci_pr_suite.ROOT / ".github/workflows/s1-qualification.yml").read_text(encoding="utf-8")
+        self.assertIn("benchmarks/s1/check_result.py", s1)
+        self.assertIn("--scope \"$S1_QUALIFICATION_MODE\"", s1)
+        self.assertIn("!github.event.pull_request.draft", s1)
+        self.assertIn("benchmarks/s1/test_s1_build_cache.py", s1)
+        self.assertIn("benchmarks/s1/s1_build_cache.py restore-sdk", s1)
+        self.assertIn("benchmarks/s1/s1_build_cache.py save-sdk", s1)
+        self.assertIn("benchmarks/s1/s1_build_cache.py summarize-run", s1)
+        self.assertIn("!github.event.pull_request.head.repo.fork", s1)
+        self.assertIn("control-libraries.sha256", s1)
+        s1_df = (ci_pr_suite.ROOT / "benchmarks/s1/Dockerfile").read_text(encoding="utf-8")
+        self.assertIn("cargo clean -p pg_trickle --release", s1_df)
+        self.assertIn("s1-${TARGETARCH}-registry-trickle", s1_df)
+        self.assertIn("s1-${TARGETARCH}-registry-mdm", s1_df)
+        self.assertIn("s1-${TARGETARCH}-registry-react", s1_df)
+        self.assertIn("S1_CARGO_BUILD_JOBS", s1_df)
+
+        rag = (ci_pr_suite.ROOT / ".github/workflows/live-rag-fixture.yml").read_text(encoding="utf-8")
+        self.assertIn("ready_for_review", rag)
+        self.assertIn("!github.event.pull_request.draft", rag)
+
+        ci = (ci_pr_suite.ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        upgrade_step = ci.split("Qualify published-source aggregate upgrade\n", 1)[1].split("Prove package identity", 1)[0]
+        self.assertIn("github.event_name == 'schedule'", upgrade_step)
+        self.assertIn("published_upgrade == 'true'", upgrade_step)
 
 
 if __name__ == "__main__":

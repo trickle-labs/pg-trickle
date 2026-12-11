@@ -2591,6 +2591,8 @@ async fn test_centroid_opt_in_applies_and_falls_back_after_corruption() {
         restored,
         "rollback must restore visible rows and the state frontier"
     );
+    // Even above the automatic ratio threshold, forced DIFFERENTIAL must
+    // retain the exact input cardinality for execution and cost evidence.
     for sql in [
         "BEGIN",
         "SET LOCAL pg_trickle.differential_max_change_ratio = 0.001",
@@ -2601,13 +2603,15 @@ async fn test_centroid_opt_in_applies_and_falls_back_after_corruption() {
         sqlx::query(sql)
             .execute(&mut *conn)
             .await
-            .expect("exercise the bounded change probe");
+            .expect("exercise forced differential above the ratio threshold");
     }
     let bounded: String = sqlx::query_scalar("SELECT h.refresh_reason_detail FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables t USING (pgt_id) WHERE t.pgt_relid = 'centroid_live_st'::regclass AND h.status = 'COMPLETED' ORDER BY h.refresh_id DESC LIMIT 1")
-        .fetch_one(&mut *conn).await.expect("read bounded cost evidence");
-    let bounded: serde_json::Value =
-        serde_json::from_str(&bounded).expect("parse bounded cost evidence");
-    assert_eq!(bounded["input_delta_rows_may_be_incomplete"], true);
+        .fetch_one(&mut *conn).await.expect("read exact cost evidence above the ratio threshold");
+    let bounded: serde_json::Value = serde_json::from_str(&bounded)
+        .expect("parse exact cost evidence above the ratio threshold");
+    assert_eq!(bounded["input_delta_rows_may_be_incomplete"], false);
+    assert_eq!(bounded["input_delta_rows"], 2);
+    assert_eq!(bounded["merge_strategy"], "centroid_algebraic");
     sqlx::query("ROLLBACK")
         .execute(&mut *conn)
         .await
@@ -3045,33 +3049,37 @@ async fn run_centroid_randomized_refresh_churn(steps: usize, dimensions: usize, 
             .fetch_one(&mut *conn)
             .await
             .expect("inspect frontier after centroid mismatch");
-            let postgres_trace = tokio::process::Command::new("docker")
-                .args(["logs", "--tail", "300", db.container_id()])
-                .output()
-                .await
-                .map(|output| {
-                    let logs = format!(
-                        "{}\n{}",
-                        String::from_utf8_lossy(&output.stdout),
-                        String::from_utf8_lossy(&output.stderr)
-                    );
-                    logs.lines()
-                        .filter(|line| {
-                            [
-                                "dvm_decision_trace=",
-                                "dvm_generated_delta_sql=",
-                                "centroid_delta_staging=",
-                                "centroid_candidates=",
-                                "centroid_applied_rows=",
-                            ]
-                            .iter()
-                            .any(|marker| line.contains(marker))
-                        })
-                        .map(|line| line.chars().take(4_000).collect::<String>())
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                })
-                .unwrap_or_else(|error| format!("could not collect PostgreSQL trace: {error}"));
+            let postgres_trace = if db.isolation_level() != e2e::IsolationLevel::SharedDatabase {
+                tokio::process::Command::new("docker")
+                    .args(["logs", "--tail", "300", db.container_id()])
+                    .output()
+                    .await
+                    .map(|output| {
+                        let logs = format!(
+                            "{}\n{}",
+                            String::from_utf8_lossy(&output.stdout),
+                            String::from_utf8_lossy(&output.stderr)
+                        );
+                        logs.lines()
+                            .filter(|line| {
+                                [
+                                    "dvm_decision_trace=",
+                                    "dvm_generated_delta_sql=",
+                                    "centroid_delta_staging=",
+                                    "centroid_candidates=",
+                                    "centroid_applied_rows=",
+                                ]
+                                .iter()
+                                .any(|marker| line.contains(marker))
+                            })
+                            .map(|line| line.chars().take(4_000).collect::<String>())
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })
+                    .unwrap_or_else(|error| format!("could not collect PostgreSQL trace: {error}"))
+            } else {
+                "shared container PostgreSQL logs omitted".to_string()
+            };
             panic!(
                 "centroid diverged from native AVG at step {step}: {details}; \
                  groups={groups}; cdc_window={cdc_window}; frontier_after={frontier_after}; \
@@ -4379,10 +4387,15 @@ async fn test_centroid_cost_based_full_fallback_rebinds_state() {
         "CREATE TABLE centroid_cost_src (id int PRIMARY KEY, grp int, v vector(2))",
         "INSERT INTO centroid_cost_src SELECT id, id % 2, '[1,2]'::vector FROM generate_series(1, 100) id",
         "ANALYZE centroid_cost_src",
-        "SELECT pgtrickle.create_stream_table('centroid_cost_st', $$SELECT grp, avg(v) AS centroid FROM centroid_cost_src GROUP BY grp$$, '1h', 'DIFFERENTIAL')",
+        "SELECT pgtrickle.create_stream_table('centroid_cost_st', $$SELECT grp, avg(v) AS centroid FROM centroid_cost_src GROUP BY grp$$, '1h', 'AUTO')",
         "UPDATE pgtrickle.pgt_stream_tables SET frontier = NULL WHERE pgt_relid = 'centroid_cost_st'::regclass",
         "SELECT pgtrickle.refresh_stream_table('centroid_cost_st')",
-        "INSERT INTO pgtrickle.pgt_cost_model_summary (pgt_id, avg_full_ms, avg_diff_ms, sample_count) SELECT pgt_id, 0.1, 100.0, 3 FROM pgtrickle.pgt_stream_tables WHERE pgt_relid = 'centroid_cost_st'::regclass ON CONFLICT (pgt_id) DO UPDATE SET avg_full_ms = EXCLUDED.avg_full_ms, avg_diff_ms = EXCLUDED.avg_diff_ms, sample_count = EXCLUDED.sample_count",
+        // Seed fresh, complete evidence for the actual two-image UPDATE.
+        // The monitoring summary is no longer an input to cost prediction.
+        "UPDATE pgtrickle.pgt_refresh_summary SET stats_reset_at = now() - interval '10 minutes' WHERE pgt_id = (SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_relid = 'centroid_cost_st'::regclass)",
+        "SET pg_trickle.prediction_min_samples = 3",
+        "INSERT INTO pgtrickle.pgt_refresh_history (pgt_id, data_timestamp, start_time, end_time, action, status, rows_inserted, delta_row_count, merge_strategy_used, was_full_fallback, refresh_reason_detail) SELECT pgt_id, now(), now() - interval '2 minutes', now() - interval '119 seconds', 'DIFFERENTIAL', 'COMPLETED', 1, 2, 'centroid_algebraic', false, jsonb_build_object('schema_version', 1, 'input_delta_rows', 2, 'input_delta_rows_may_be_incomplete', false, 'plan_identity', defining_query_hash, 'contract_generation', contract_generation)::text FROM pgtrickle.pgt_stream_tables CROSS JOIN generate_series(1, 5) WHERE pgt_relid = 'centroid_cost_st'::regclass",
+        "INSERT INTO pgtrickle.pgt_refresh_history (pgt_id, data_timestamp, start_time, end_time, action, status, rows_inserted, delta_row_count, merge_strategy_used, was_full_fallback) SELECT pgt_id, now(), now() - interval '1 minute', now() - interval '1 minute' + interval '100 milliseconds', 'FULL', 'COMPLETED', 2, 2, 'FULL', false FROM pgtrickle.pgt_stream_tables CROSS JOIN generate_series(1, 3) WHERE pgt_relid = 'centroid_cost_st'::regclass",
         "SET pg_trickle.refresh_strategy = 'auto'",
         "SET pg_trickle.differential_max_change_ratio = 0.8",
         "UPDATE centroid_cost_src SET v = '[5,6]' WHERE id = 1",
@@ -4581,6 +4594,11 @@ async fn test_centroid_source_ahead_fallback_is_reported() {
     db.execute("UPDATE centroid_ahead_live_src SET v = '[3,4]' WHERE id = 1")
         .await;
     let buffer: String = db.query_scalar("SELECT format('%I.%I', 'pgtrickle_changes', 'changes_' || COALESCE(source_stable_name, source_relid::text)) FROM pgtrickle.pgt_change_tracking WHERE source_relid = 'centroid_ahead_live_src'::regclass::oid").await;
+    let original_lsn: String = db
+        .query_scalar(&format!(
+            "SELECT lsn::text FROM {buffer} WHERE action = 'D'"
+        ))
+        .await;
     let moved: i64 = db.query_scalar(&format!("WITH moved AS (UPDATE {buffer} SET lsn = 'FF/FFFFFFFF'::pg_lsn WHERE action = 'D' RETURNING 1) SELECT count(*)::bigint FROM moved")).await;
     assert_eq!(
         moved, 1,
@@ -4592,25 +4610,43 @@ async fn test_centroid_source_ahead_fallback_is_reported() {
         "the injected ahead row must not itself unbind state"
     );
     let before: String = db.query_scalar("SELECT format('state=%s stream_generation=%s frontier=%s', row_to_json(c), t.contract_generation, t.frontier) FROM pgtrickle.pgt_centroid_states c JOIN pgtrickle.pgt_stream_tables t USING (pgt_id) WHERE t.pgt_relid = 'centroid_ahead_live_st'::regclass").await;
-    db.execute_seq(&[
+    let settings = [
         "SET pg_trickle.enable_vector_agg = on",
         "SET pg_trickle.enable_centroid_state = on",
         "SET pg_trickle.refresh_strategy = 'differential'",
-        "SELECT pgtrickle.refresh_stream_table('centroid_ahead_live_st')",
-    ])
-    .await;
-    let safe_and_reported: bool = db.query_scalar("SELECT c.baseline_frontier IS NULL AND h.merge_strategy_used <> 'centroid_algebraic' AND h.refresh_reason_detail::jsonb->'centroid_fallback'->>'reason' = 'SOURCE_AHEAD_OF_FRONTIER' AND s.centroid::text = '[3,4]' FROM pgtrickle.pgt_centroid_states c JOIN pgtrickle.pgt_stream_tables t USING (pgt_id) JOIN LATERAL (SELECT * FROM pgtrickle.pgt_refresh_history h WHERE h.pgt_id = t.pgt_id AND h.status = 'COMPLETED' ORDER BY h.refresh_id DESC LIMIT 1) h ON true CROSS JOIN centroid_ahead_live_st s WHERE t.pgt_relid = 'centroid_ahead_live_st'::regclass").await;
-    let detail: String = db.query_scalar("SELECT format('baseline=%s strategy=%s detail=%s centroid=%s', coalesce(c.baseline_frontier::text, 'null'), h.merge_strategy_used, coalesce(h.refresh_reason_detail, 'null'), s.centroid::text) FROM pgtrickle.pgt_centroid_states c JOIN pgtrickle.pgt_stream_tables t USING (pgt_id) JOIN LATERAL (SELECT * FROM pgtrickle.pgt_refresh_history h WHERE h.pgt_id = t.pgt_id AND h.status = 'COMPLETED' ORDER BY h.refresh_id DESC LIMIT 1) h ON true CROSS JOIN centroid_ahead_live_st s WHERE t.pgt_relid = 'centroid_ahead_live_st'::regclass").await;
-    let history: String = db.query_scalar("SELECT COALESCE(string_agg(format('id=%s by=%s status=%s detail=%s', h.refresh_id, h.initiated_by, h.status, h.refresh_reason_detail), E'\\n' ORDER BY h.refresh_id), '') FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables t USING (pgt_id) WHERE t.pgt_relid = 'centroid_ahead_live_st'::regclass").await;
-    let after: String = db.query_scalar("SELECT format('state=%s stream_generation=%s frontier=%s', row_to_json(c), t.contract_generation, t.frontier) FROM pgtrickle.pgt_centroid_states c JOIN pgtrickle.pgt_stream_tables t USING (pgt_id) WHERE t.pgt_relid = 'centroid_ahead_live_st'::regclass").await;
+    ];
+    let error = db
+        .try_execute_with_config(
+            &settings,
+            "SELECT pgtrickle.refresh_stream_table('centroid_ahead_live_st')",
+        )
+        .await
+        .expect_err("an incomplete centroid cut must be rejected");
     assert!(
-        safe_and_reported,
-        "source-ahead fallback must remain correct, unbound, and observable: {detail}\nbefore: {before}\nafter: {after}\n{history}"
+        error.to_string().contains("SOURCE_AHEAD_OF_FRONTIER"),
+        "{error}"
     );
-    let evidence: String = db.query_scalar("SELECT h.refresh_reason_detail FROM pgtrickle.pgt_stream_tables t CROSS JOIN LATERAL (SELECT refresh_reason_detail FROM pgtrickle.pgt_refresh_history h WHERE h.pgt_id = t.pgt_id AND h.status = 'COMPLETED' ORDER BY h.refresh_id DESC LIMIT 1) h WHERE t.pgt_relid = 'centroid_ahead_live_st'::regclass").await;
-    let evidence: serde_json::Value =
-        serde_json::from_str(&evidence).expect("parse fallback evidence");
-    assert!(evidence["input_delta_rows_may_be_incomplete"].is_boolean());
+    let after: String = db.query_scalar("SELECT format('state=%s stream_generation=%s frontier=%s', row_to_json(c), t.contract_generation, t.frontier) FROM pgtrickle.pgt_centroid_states c JOIN pgtrickle.pgt_stream_tables t USING (pgt_id) WHERE t.pgt_relid = 'centroid_ahead_live_st'::regclass").await;
+    assert_eq!(
+        before, after,
+        "the failed attempt must not advance either frontier"
+    );
+    let old: String = db
+        .query_scalar("SELECT centroid::text FROM centroid_ahead_live_st")
+        .await;
+    assert_eq!(old, "[1,2]");
+    db.execute(&format!("UPDATE {buffer} SET lsn = '{original_lsn}'::pg_lsn WHERE action = 'D' AND lsn = 'FF/FFFFFFFF'::pg_lsn")).await;
+    db.try_execute_with_config(
+        &settings,
+        "SELECT pgtrickle.refresh_stream_table('centroid_ahead_live_st')",
+    )
+    .await
+    .expect("complete window can be replayed");
+    db.assert_st_matches_query(
+        "centroid_ahead_live_st",
+        "SELECT grp, avg(v)::vector(2) AS centroid FROM centroid_ahead_live_src GROUP BY grp",
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -4728,7 +4764,7 @@ fn ann_threshold_command(
 
 #[tokio::test]
 async fn test_ann_threshold_request_script_records_only_eligible_work() {
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
     setup_pgvector(&db).await;
     db.execute("CREATE TABLE ann_policy_source (id int PRIMARY KEY, embedding vector(3))")
         .await;
@@ -4982,7 +5018,7 @@ async fn test_ann_threshold_request_script_records_only_eligible_work() {
 async fn test_ann_worker_limits_concurrent_requests_per_database() {
     use std::time::Duration;
 
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
     setup_pgvector(&db).await;
     let database: String = db.query_scalar("SELECT current_database()::text").await;
     let mut requests = Vec::new();
@@ -5077,7 +5113,7 @@ async fn test_ann_worker_limits_concurrent_requests_per_database() {
 
 #[tokio::test]
 async fn test_ann_threshold_requests_deduplicate_and_reject_stale_estimates() {
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
     setup_pgvector(&db).await;
     db.execute("CREATE TABLE ann_threshold_source (id int PRIMARY KEY, embedding vector(3))")
         .await;
@@ -5609,6 +5645,9 @@ async fn test_ann_churn_tracks_immediate_changes_and_preserves_unknown_triggers(
 #[tokio::test]
 async fn test_ann_churn_preserves_concurrent_work_and_unknown_rewrites() {
     let db = E2eDb::new().await.with_extension().await;
+    // Drive every refresh explicitly: a scheduler reinitialization after the
+    // snapshot restore can rewrite the index between requesting and claiming it.
+    disable_scheduler(&db).await;
     setup_pgvector(&db).await;
     db.execute("CREATE TABLE ann_churn_source (id int PRIMARY KEY, embedding vector(3))")
         .await;
@@ -5741,9 +5780,11 @@ async fn test_ann_churn_preserves_concurrent_work_and_unknown_rewrites() {
             .await
             .expect("inspect restore");
     assert!(after_restore["known_operations_since_reported_coverage"].is_null());
-    db.refresh_st("ann_churn_stream").await;
+    assert_eq!(after_restore["identity_current"], false);
+    db.refresh_st_with_retry("ann_churn_stream").await;
     db.execute("UPDATE pgtrickle.pgt_ann_maintenance_claims SET next_eligible_at = clock_timestamp() - interval '1 second'").await;
     let renewed: i64 = db.query_scalar(request_sql).await;
+    assert_ne!(renewed, request, "a rewritten index needs a new request");
     sqlx::query("SELECT pgtrickle.claim_ann_maintenance($1)")
         .bind(renewed)
         .execute(&mut *worker)
@@ -5804,7 +5845,7 @@ async fn test_ann_churn_preserves_concurrent_work_and_unknown_rewrites() {
 async fn test_ann_maintenance_coverage_preserves_refreshes_after_claim() {
     use std::time::Duration;
 
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
     setup_pgvector(&db).await;
     db.execute("CREATE TABLE ann_coverage_source (id int PRIMARY KEY, embedding vector(3))")
         .await;
@@ -6068,7 +6109,7 @@ async fn assert_ann_worker_allows_reads_and_refresh(
 ) {
     use std::time::Duration;
 
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
     setup_pgvector(&db).await;
     db.execute("CREATE TABLE ann_live_source (id int PRIMARY KEY, embedding vector(3))")
         .await;
@@ -6274,7 +6315,7 @@ async fn assert_ann_worker_allows_reads_and_refresh(
 
 #[tokio::test]
 async fn test_ann_worker_rebuilds_only_the_requested_index() {
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
     setup_pgvector(&db).await;
     db.execute("CREATE TABLE ann_worker_source (id int PRIMARY KEY, embedding vector(3))")
         .await;
@@ -6360,7 +6401,7 @@ async fn test_ann_worker_rebuilds_only_the_requested_index() {
 
 #[tokio::test]
 async fn test_ann_worker_rebuilds_only_the_requested_partition_leaf() {
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
     setup_pgvector(&db).await;
     db.execute("CREATE TABLE ann_partition_source (id int PRIMARY KEY, embedding vector(3))")
         .await;
@@ -6424,7 +6465,7 @@ async fn test_ann_worker_rebuilds_only_the_requested_partition_leaf() {
 
 #[tokio::test]
 async fn test_ann_worker_rejects_a_replaced_index() {
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
     setup_pgvector(&db).await;
     db.execute("CREATE TABLE ann_worker_stale_source (id int PRIMARY KEY, embedding vector(3))")
         .await;
@@ -6471,7 +6512,7 @@ async fn test_ann_worker_revalidates_index_after_claim() {
     use std::time::Duration;
     use tokio::io::AsyncWriteExt;
 
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
     setup_pgvector(&db).await;
     db.execute("CREATE TABLE ann_worker_race_source (id int PRIMARY KEY, embedding vector(3))")
         .await;
@@ -6565,7 +6606,7 @@ async fn test_ann_worker_revalidates_index_after_claim() {
 
 #[tokio::test]
 async fn test_ann_worker_records_lock_timeout_and_can_retry() {
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
     setup_pgvector(&db).await;
     db.execute("CREATE TABLE ann_worker_timeout_source (id int PRIMARY KEY, embedding vector(3))")
         .await;
@@ -6658,7 +6699,7 @@ async fn test_ann_worker_records_lock_timeout_and_can_retry() {
 async fn test_ann_worker_records_backend_cancellation() {
     use std::time::Duration;
 
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
     setup_pgvector(&db).await;
     db.execute("CREATE TABLE ann_worker_cancel_source (id int PRIMARY KEY, embedding vector(3))")
         .await;

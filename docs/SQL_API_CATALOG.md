@@ -4,7 +4,7 @@
 
 # SQL API Reference — pg_trickle
 
-**184 SQL-callable functions** discovered via `#[pg_extern]` in `src/`.
+**187 SQL-callable functions** discovered via `#[pg_extern]` in `src/`.
 
 See [docs/SQL_REFERENCE.md](SQL_REFERENCE.md) for full signatures and examples.
 
@@ -29,6 +29,7 @@ See [docs/SQL_REFERENCE.md](SQL_REFERENCE.md) for full signatures and examples.
 | `pgtrickle.bulk_drop_stream_tables()` | `pgtrickle` | `integer` | # Example ```sql SELECT pgtrickle.bulk_drop_stream_tables(     ARRAY['public.orders_summary', 'public.stale_view'] ); ```. |
 | `pgtrickle.cache_stats()` | `pgtrickle` | `SetOf row` | Exposed as `pgtrickle.cache_stats()`. |
 | `pgtrickle.cancel_ann_maintenance()` | `pgtrickle` | `jsonb` | Cancel queued work or request cancellation of an active claim. |
+| `pgtrickle.cancel_shadow_refresh()` | `pgtrickle` | `boolean` | Returns `true` if a pre-cutover build was marked `ABORTING` (and cleaned up if idle), or `false` if no pre-cutover build is active or cutover has already committed (`RETIRED_PENDING_DROP`). |
 | `pgtrickle.capture_instance_status()` | `pgtrickle` | `text` | Return the current capture-instance identity and quarantine state. |
 | `pgtrickle.cdc_pause_status()` | `pgtrickle` | `SetOf row` | Returns a table with one row containing: - `paused` — `true` when `cdc_paused = on` - `capture_mode` — `'discard'` or `'hold'` - `note` — human-readable explanation of the current state. |
 | `pgtrickle.change_buffer_sizes()` | `pgtrickle` | `SetOf row` | Exposed as `pgtrickle.change_buffer_sizes()`. |
@@ -77,7 +78,7 @@ See [docs/SQL_REFERENCE.md](SQL_REFERENCE.md) for full signatures and examples.
 | `pgtrickle.explain_refresh_mode()` | `pgtrickle` | `SetOf row` | Example: ```sql SELECT * FROM pgtrickle.explain_refresh_mode('public.orders_summary'); ```. |
 | `pgtrickle.explain_st()` | `pgtrickle` | `` | PERF-3: When `with_analyze` is true, the defining query is EXPLAINed with ANALYZE to show actual row counts, timings, and buffer usage. |
 | `pgtrickle.explain_stream_table()` | `pgtrickle` | `text` | v0.39.0 extends the output to include: - Explicit DIFF/FULL fallback reason from the stream table catalog - Whether `force_full_refresh` GUC is overriding the mode - The effective refresh mode from the last completed refresh cycle - Whether the backpressure or CDC-pause state is active. |
-| `pgtrickle.export_definition()` | `pgtrickle` | `text` | Returns a `DROP STREAM TABLE IF EXISTS` + `CREATE STREAM TABLE . |
+| `pgtrickle.export_definition()` | `pgtrickle` | `text` | Returns an executable PostgreSQL SQL script that drops the stream table if it exists, recreates it via `pgtrickle.create_stream_table(...)`, and applies any post-creation `pgtrickle.alter_stream_table(...)` settings. |
 | `pgtrickle.finish_ann_maintenance()` | `pgtrickle` | `` | Record the outcome reported by the session that claimed an intent. |
 | `pgtrickle.freshness()` | `pgtrickle` | `SetOf row` | v0.90.0: Return bounded exact freshness summaries for interval-targeted stream tables. |
 | `pgtrickle.fuse_status()` | `pgtrickle` | `SetOf row` | Returns one row per stream table with fuse configuration and state. |
@@ -156,6 +157,7 @@ See [docs/SQL_REFERENCE.md](SQL_REFERENCE.md) for full signatures and examples.
 | `pgtrickle.set_stream_table_sla()` | `pgtrickle` | `` | Accepts an interval and stores it as `freshness_deadline_ms`. |
 | `pgtrickle.set_stream_table_storage_policy()` | `pgtrickle` | `` | # Example ```sql SELECT pgtrickle.set_stream_table_storage_policy('my_schema.my_st', true, 'hot'); ```. |
 | `pgtrickle.setup_self_monitoring()` | `pgtrickle` | `` | UX-2: Emits a warm-up hint if `pgt_refresh_history` has fewer than 50 rows. |
+| `pgtrickle.shadow_build_status()` | `pgtrickle` | `SetOf row` | Return the 100 most recent shadow FULL builds, including active build progress. |
 | `pgtrickle.shared_buffer_stats()` | `pgtrickle` | `SetOf row` | Example: ```sql SELECT * FROM pgtrickle.shared_buffer_stats(); ```. |
 | `pgtrickle.sla_summary()` | `pgtrickle` | `SetOf row` | Returns per-stream-table statistics: p50/p99 refresh latency, freshness lag, error rate, and remaining error budget. |
 | `pgtrickle.slot_health()` | `pgtrickle` | `SetOf row` | Returns trigger/slot name, source table, active status, retained WAL bytes, and the CDC mode (`trigger`, `wal`, or `transitioning`). |
@@ -164,6 +166,7 @@ See [docs/SQL_REFERENCE.md](SQL_REFERENCE.md) for full signatures and examples.
 | `pgtrickle.source_stable_name()` | `pgtrickle` | `text (nullable)` | Returns `NULL` when the relation no longer exists (e.g. |
 | `pgtrickle.st_auto_threshold()` | `pgtrickle` | `double precision (nullable)` | Returns the per-ST `auto_threshold` if set, otherwise the global `pg_trickle.differential_max_change_ratio` GUC. |
 | `pgtrickle.st_refresh_stats()` | `pgtrickle` | `SetOf row` | This is the primary monitoring function, exposed as `pgtrickle.st_refresh_stats()`. |
+| `pgtrickle.start_shadow_full_refresh()` | `pgtrickle` | `bigint` | Start an asynchronous operator-requested shadow FULL build and return its build ID. |
 | `pgtrickle.stat_reset()` | `pgtrickle` | `` | Reset cumulative diagnostics for one owned stream table without deleting immutable refresh history or operational error state. |
 | `pgtrickle.stat_reset_all()` | `pgtrickle` | `` | Reset cumulative diagnostics for all stream tables. |
 | `pgtrickle.stream_table_contract()` | `pgtrickle` | `SetOf row` | Return the versioned semantic contract for one stream table. |

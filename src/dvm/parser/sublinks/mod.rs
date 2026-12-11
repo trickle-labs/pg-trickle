@@ -6033,8 +6033,7 @@ unsafe fn extract_operator_sql(name_list: *mut pg_sys::List) -> Result<String, P
             operator
         ))
     } else {
-        // SAFETY: The list is the same raw parser allocation described above.
-        unsafe { extract_operator_name(name_list) }
+        safe_extract_operator_name(name_list)
     }
 }
 
@@ -6254,6 +6253,18 @@ unsafe fn deparse_from_clause(from_list: *mut pg_sys::List) -> Result<String, Pg
     Ok(items.join(", "))
 }
 
+fn append_alias_colnames(out: &mut String, alias: &pg_sys::Alias) -> Result<(), PgTrickleError> {
+    let col_aliases = extract_alias_colnames(alias)?;
+    if !col_aliases.is_empty() {
+        let quoted: Vec<String> = col_aliases
+            .iter()
+            .map(|c| crate::dvm::diff::quote_ident(c))
+            .collect();
+        out.push_str(&format!("({})", quoted.join(", ")));
+    }
+    Ok(())
+}
+
 /// Deparse a single FROM item (RangeVar, JoinExpr, RangeSubselect, RangeFunction) to SQL.
 ///
 /// # Safety
@@ -6282,8 +6293,9 @@ pub(crate) unsafe fn deparse_from_item_to_sql(
             // SAFETY: Pointer verified non-null; parse-tree node allocated by raw_parser in a valid memory context.
             let a = pg_deref!(rv.alias);
             let alias_name = pg_cstr_to_str(a.aliasname).unwrap_or("");
-            if alias_name != name {
+            if alias_name != name || !a.colnames.is_null() {
                 name.push_str(&format!(" {alias_name}"));
+                append_alias_colnames(&mut name, a)?;
             }
         }
         Ok(name)
@@ -6312,6 +6324,7 @@ pub(crate) unsafe fn deparse_from_item_to_sql(
             let a = pg_deref!(sub.alias);
             let alias_name = pg_cstr_to_str(a.aliasname).unwrap_or("");
             result.push_str(&format!(" AS {alias_name}"));
+            append_alias_colnames(&mut result, a)?;
         }
         Ok(result)
     } else if let Some(rf) = cast_node!(node, T_RangeFunction, pg_sys::RangeFunction) {
@@ -6345,6 +6358,7 @@ pub(crate) unsafe fn deparse_from_item_to_sql(
             let a = pg_deref!(rf.alias);
             let alias_name = pg_cstr_to_str(a.aliasname).unwrap_or("");
             result.push_str(&format!(" AS {alias_name}"));
+            append_alias_colnames(&mut result, a)?;
         }
         Ok(result)
     } else if let Some(jt) = cast_node!(node, T_JsonTable, pg_sys::JsonTable) {
@@ -6355,6 +6369,7 @@ pub(crate) unsafe fn deparse_from_item_to_sql(
             let a = pg_deref!(jt.alias);
             let alias_name = pg_cstr_to_str(a.aliasname).unwrap_or("");
             result.push_str(&format!(" AS {alias_name}"));
+            append_alias_colnames(&mut result, a)?;
         }
         Ok(result)
     } else {
@@ -6390,17 +6405,24 @@ unsafe fn deparse_sort_by(node: *const pg_sys::SortBy) -> Result<String, PgTrick
     let sb = pg_deref!(node);
     // SAFETY: Node pointer from a valid parse-tree list; allocated by raw_parser.
     let expr = safe_node_to_expr(sb.node)?;
-    let dir = match sb.sortby_dir {
-        pg_sys::SortByDir::SORTBY_ASC => " ASC",
-        pg_sys::SortByDir::SORTBY_DESC => " DESC",
-        _ => "",
-    };
-    let nulls = match sb.sortby_nulls {
+    let mut sql = expr.to_sql();
+    match sb.sortby_dir {
+        pg_sys::SortByDir::SORTBY_ASC => sql.push_str(" ASC"),
+        pg_sys::SortByDir::SORTBY_DESC => sql.push_str(" DESC"),
+        pg_sys::SortByDir::SORTBY_USING => {
+            // SAFETY: useOp is the operator name list of this parsed SortBy.
+            let op = unsafe { extract_operator_sql(sb.useOp)? };
+            sql.push_str(" USING ");
+            sql.push_str(&op);
+        }
+        _ => {}
+    }
+    sql.push_str(match sb.sortby_nulls {
         pg_sys::SortByNulls::SORTBY_NULLS_FIRST => " NULLS FIRST",
         pg_sys::SortByNulls::SORTBY_NULLS_LAST => " NULLS LAST",
         _ => "",
-    };
-    Ok(format!("{}{dir}{nulls}", expr.to_sql()))
+    });
+    Ok(sql)
 }
 
 /// Extract output column names from a SelectStmt's target list.

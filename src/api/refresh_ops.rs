@@ -24,6 +24,7 @@ fn refresh_safe_bound() -> Result<String, PgTrickleError> {
 #[derive(Debug, Clone)]
 pub(crate) struct ManualRefreshResult {
     pub(crate) action: String,
+    pub(crate) history_action: RefreshAction,
     pub(crate) rows_inserted: i64,
     pub(crate) rows_updated: i64,
     pub(crate) rows_deleted: i64,
@@ -231,18 +232,7 @@ fn refresh_stream_table_impl(
         && !manual_requires_whole_query_full(&st)
         && refresh::current_safe_bound().is_none()
     {
-        let read_committed = Spi::get_one::<bool>(
-            "SELECT current_setting('transaction_isolation') = 'read committed'",
-        )
-        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-        .unwrap_or(false);
-        if !read_committed {
-            return Err(PgTrickleError::SafeFrontierUnavailable {
-                context: format!("manual refresh of {schema}.{table_name}"),
-                reason: "manual differential writer-lock proof requires READ COMMITTED isolation"
-                    .to_string(),
-            });
-        }
+        cdc::require_frontier_snapshot()?;
     }
 
     // ── Fast no-op exit for DIFFERENTIAL mode ────────────────────────
@@ -306,6 +296,19 @@ fn refresh_stream_table_impl(
     // differential refresh to re-process already-consumed change buffer
     // rows, producing incorrect aggregate deltas.
     let st = StreamTableMeta::get_by_name(&schema, &table_name)?;
+
+    let in_shadow = Spi::get_one_with_args::<bool>(
+        "SELECT in_shadow_build FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1",
+        &[st.pgt_id.into()],
+    )
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+    .unwrap_or(false);
+    if in_shadow {
+        return Err(PgTrickleError::RefreshSkipped(format!(
+            "{}.{} — a shadow FULL build is already in progress",
+            schema, table_name,
+        )));
+    }
 
     // Transaction-level advisory lock is released automatically at
     // transaction end (commit or rollback); no explicit unlock needed.
@@ -398,6 +401,20 @@ pub(crate) fn execute_manual_refresh(
     };
     let action = requested_action.as_str();
 
+    // Acquire the ordinary destination DML lock before choosing a manual
+    // differential cut or fencing any live source. Otherwise a refresh
+    // waiting behind destination DDL can hold SHARE locks on its producers,
+    // blocking writers that must finish before the destination is released.
+    // The destination is already protected by the refresh/lifecycle lock.
+    // Graph execution has its own established lock ordering and fixed cut.
+    if requested_action == RefreshAction::Differential && refresh::current_safe_bound().is_none() {
+        let target = crate::sql_builder::qualified(schema, table_name);
+        // nosemgrep: rust.spi.run.dynamic-format -- catalog-derived, quoted destination identifiers.
+        Spi::run(&format!("LOCK TABLE ONLY {target} IN ROW EXCLUSIVE MODE")).map_err(|e| {
+            PgTrickleError::LockTimeout(format!("could not lock target {target}: {e}"))
+        })?;
+    }
+
     // ERG-D: Record refresh start in pgt_refresh_history.
     let now = Spi::get_one::<TimestampWithTimeZone>("SELECT now()")
         .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
@@ -488,11 +505,6 @@ pub(crate) fn execute_manual_refresh(
         );
         Spi::run(&sql).map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
 
-        // The FULL refresh held source locks while materializing a new CDC
-        // baseline. Re-arm eligible legacy streams only after clearing the
-        // reinitialization flag; an explicit OFF remains a durable opt-out.
-        super::arm_automatic_trim_after_full_snapshot(st.pgt_id)?;
-
         // Rewriting can refresh another stream and overwrite the backend-local mode.
         refresh::set_effective_mode("FULL");
         Ok(full_result)
@@ -571,6 +583,7 @@ pub(crate) fn execute_manual_refresh(
     }
 
     result.map(|(rows_inserted, rows_deleted)| ManualRefreshResult {
+        history_action: effective_action,
         action: if effective_mode.is_empty() {
             action.to_string()
         } else {
@@ -699,6 +712,30 @@ fn execute_manual_full_refresh_target(
     lock_sources: bool,
     distance_snapshot_prepared: bool,
 ) -> Result<(i64, i64), PgTrickleError> {
+    if schema == st.pgt_schema && table_name == st.pgt_name && st.is_populated && !st.needs_reinit {
+        let strategy = crate::config::pg_trickle_full_refresh_strategy();
+        let fallback = crate::config::pg_trickle_shadow_full_fallback();
+        let blocks_manual_full = strategy == crate::config::FullRefreshStrategy::ShadowRequired
+            || (matches!(
+                strategy,
+                crate::config::FullRefreshStrategy::ShadowPreferred
+                    | crate::config::FullRefreshStrategy::Auto
+            ) && fallback == crate::config::ShadowFullFallback::Defer);
+        if blocks_manual_full {
+            let code = if strategy == crate::config::FullRefreshStrategy::ShadowRequired {
+                "SHADOW_REQUIRED_INELIGIBLE_TX_BLOCK"
+            } else {
+                "SHADOW_INELIGIBLE_TX_BLOCK"
+            };
+            return Err(PgTrickleError::ShadowBuildAborted {
+                code: code.to_string(),
+                detail: format!(
+                    "cannot execute blocking manual FULL refresh on {schema}.{table_name} inside a transaction block with full_refresh_strategy='{}'",
+                    strategy.as_str()
+                ),
+            });
+        }
+    }
     refresh::ensure_scoped_full_policy(st, "manual refresh")?;
     refresh::set_effective_mode("FULL");
     crate::cdc::validate_stream_table_row_identity(st)?;
@@ -739,7 +776,7 @@ fn execute_manual_full_refresh_target(
     refresh::poll_foreign_table_sources_for_st(st)?;
     let safe_bound = refresh_safe_bound()?;
 
-    let needs_diff_capture = refresh::has_downstream_st_consumers(st.pgt_id);
+    let needs_diff_capture = refresh::has_downstream_st_consumers_checked(st.pgt_id)?;
     let prepared_user_cols = if needs_diff_capture {
         refresh::get_st_user_columns(st)
     } else {
@@ -899,7 +936,7 @@ fn execute_manual_full_refresh_target(
         if st.refresh_mode == RefreshMode::Differential
             && crate::dvm::query_needs_pgt_count(&st.defining_query)
         {
-            let mut eq = inject_pgt_count(&st.defining_query);
+            let mut eq = inject_pgt_count(st.materialization_query());
             // Also inject AVG auxiliary columns for algebraic AVG maintenance.
             let (avg_aux, nonnull_aux) =
                 crate::dvm::query_aggregate_aux_columns(&st.defining_query)?;
@@ -926,7 +963,7 @@ fn execute_manual_full_refresh_target(
             }
             Ok(eq)
         } else {
-            Ok(st.defining_query.clone())
+            Ok(st.materialization_query().to_owned())
         }
     })?;
 
@@ -1204,19 +1241,7 @@ fn execute_manual_differential_refresh(
                     && matches!(dep.cdc_mode, crate::catalog::CdcMode::Trigger)
             })
         {
-            if Spi::get_one::<bool>("SELECT current_setting('transaction_isolation') IN ('repeatable read','serializable')")
-                .map_err(|e| PgTrickleError::SpiError(format!("endpoint refresh isolation: {e}")))?
-                .unwrap_or(true)
-            {
-                return Err(PgTrickleError::SafeFrontierUnavailable {
-                    context: format!("manual refresh of {schema}.{table_name}"),
-                    reason: "manual differential endpoint fence requires READ COMMITTED isolation".into(),
-                });
-            }
-            // A live endpoint and its capture cut must describe the same source state;
-            // computed-projection join endpoint fencing explicitly acquires SHARE locks
-            // (witnessed by test_join_endpoint_fence_witnesses_writer_blocking_and_next_cut).
-            crate::cdc::lock_source_relations(source_oids)?;
+            cdc::lock_consumer_sources(&[st.pgt_id])?;
             true
         } else {
             false
@@ -1232,52 +1257,7 @@ fn execute_manual_differential_refresh(
     } else if endpoint_fenced {
         cdc::get_current_wal_lsn()?
     } else {
-        // Capture before inspecting locks: any older invisible CDC still has a writer lock.
-        let candidate = cdc::get_current_wal_lsn()?;
-        let has_writer = Spi::get_one_with_args::<bool>(
-            "WITH RECURSIVE sources(oid) AS (
-                 SELECT source_relid FROM pgtrickle.pgt_dependencies WHERE pgt_id = $1
-                 UNION
-                 SELECT i.inhrelid FROM pg_inherits i JOIN sources s ON i.inhparent = s.oid
-             )
-             SELECT CASE WHEN current_setting('transaction_isolation')
-                              IN ('repeatable read', 'serializable') THEN NULL
-             ELSE EXISTS (
-                 SELECT 1 FROM pg_locks l
-                 JOIN pg_class c ON c.oid = l.relation
-                 JOIN pg_namespace n ON n.oid = c.relnamespace
-                 WHERE l.locktype = 'relation' AND l.granted
-                   AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
-                   AND l.pid IS DISTINCT FROM pg_backend_pid()
-                   AND l.mode IN ('RowExclusiveLock', 'ShareRowExclusiveLock',
-                                  'ExclusiveLock', 'AccessExclusiveLock')
-                   -- Ignore index locks held by autovacuum; only source/buffer tables
-                   -- can prove an uncommitted CDC writer is still active.
-                   AND (l.relation IN (SELECT oid FROM sources)
-                        OR (n.nspname = $2 AND c.relkind IN ('r', 'p')))
-             ) END",
-            &[
-                st.pgt_id.into(),
-                crate::config::pg_trickle_change_buffer_schema()
-                    .as_str()
-                    .into(),
-            ],
-        )
-        .map_err(|e| PgTrickleError::SafeFrontierUnavailable {
-            context: format!("manual refresh of {schema}.{table_name}"),
-            reason: format!("source writer lock probe failed: {e}"),
-        })?
-        .ok_or_else(|| PgTrickleError::SafeFrontierUnavailable {
-            context: format!("manual refresh of {schema}.{table_name}"),
-            reason: "manual differential writer-lock proof requires READ COMMITTED isolation"
-                .to_string(),
-        })?;
-        // shortcut: hold all manual sources until writers drain; add per-source fences if busy sources starve.
-        if has_writer {
-            "0/0".to_string()
-        } else {
-            candidate
-        }
+        cdc::manual_safe_bound(st.pgt_id)?
     };
     let slot_positions = cdc::get_slot_positions_at_bound(source_oids, &safe_bound, false)?;
     let data_ts = get_data_timestamp_str();

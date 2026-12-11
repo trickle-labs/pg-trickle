@@ -38,6 +38,28 @@ use e2e::E2eDb;
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
+/// Retry only upstream metadata lock contention during cascade fixture creation.
+async fn create_cascade_fixture(db: &E2eDb, sql: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        match db.try_execute(sql).await {
+            Ok(()) => break,
+            Err(sqlx::Error::Database(e))
+                if e.code().as_deref() == Some("55P03")
+                    && e.message()
+                        .starts_with("lock timeout: upstream stream-table metadata") =>
+            {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "timed out acquiring upstream metadata for fixture creation: {e}"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            Err(e) => panic!("fixture creation failed: {e:?}"),
+        }
+    }
+}
+
 /// Set up a simple two-layer cascade:
 ///   base_table `orders` → ST `order_summary` → ST `order_report`
 ///
@@ -71,7 +93,8 @@ async fn setup_two_layer_cascade(db: &E2eDb) {
 
     // Layer 2: order_report — reads from order_summary (ST-on-ST)
     // Uses 'calculated' schedule (CALCULATED mode)
-    db.execute(
+    create_cascade_fixture(
+        db,
         "SELECT pgtrickle.create_stream_table(
             'order_report',
             $$SELECT region, total_amount FROM order_summary WHERE order_count > 0$$,
@@ -488,7 +511,8 @@ async fn test_no_spurious_cascade_after_noop_upstream_refresh() {
     .await;
 
     // Layer 2: ST-on-ST, also short schedule
-    db.execute(
+    create_cascade_fixture(
+        &db,
         "SELECT pgtrickle.create_stream_table(
             'noop_report',
             $$SELECT region, total FROM noop_summary$$,
@@ -598,8 +622,9 @@ async fn test_three_layer_cascade_insert_propagates() {
     )
     .await;
 
-    // Layer 2: category_flags (reads from ST layer 1)
-    db.execute(
+    // Chained fixture creation can race a scheduler refresh holding the upstream
+    // catalog row. Retry only that explicit lock contention, not DML or assertions.
+    for sql in [
         "SELECT pgtrickle.create_stream_table(
             'category_flags',
             $$SELECT category, total,
@@ -608,19 +633,15 @@ async fn test_three_layer_cascade_insert_propagates() {
             'calculated',
             'DIFFERENTIAL'
         )",
-    )
-    .await;
-
-    // Layer 3: big_categories (reads from ST layer 2)
-    db.execute(
         "SELECT pgtrickle.create_stream_table(
             'big_categories',
             $$SELECT category, total FROM category_flags WHERE is_big = true$$,
             'calculated',
             'DIFFERENTIAL'
         )",
-    )
-    .await;
+    ] {
+        create_cascade_fixture(&db, sql).await;
+    }
 
     // Initial state: A total=30 (>25, big), B total=30 (>25, big)
     assert_eq!(
@@ -685,7 +706,8 @@ async fn test_three_layer_cascade_update_propagates() {
     .await;
 
     // Layer 2 (ST-on-ST)
-    db.execute(
+    create_cascade_fixture(
+        &db,
         "SELECT pgtrickle.create_stream_table(
             'prod_labels',
             $$SELECT category, total,
@@ -698,7 +720,8 @@ async fn test_three_layer_cascade_update_propagates() {
     .await;
 
     // Layer 3 (ST-on-ST)
-    db.execute(
+    create_cascade_fixture(
+        &db,
         "SELECT pgtrickle.create_stream_table(
             'premium_categories',
             $$SELECT category, total FROM prod_labels WHERE tier = 'premium'$$,
@@ -773,7 +796,8 @@ async fn test_st_on_st_dependency_is_stream_table_type() {
     .await;
 
     // Layer 2: reads from layer 1 (a stream table)
-    db.execute(
+    create_cascade_fixture(
+        &db,
         "SELECT pgtrickle.create_stream_table(
             'dep_layer2',
             $$SELECT id, val * 2 AS doubled FROM dep_layer1$$,
@@ -827,7 +851,7 @@ async fn test_st_on_st_dependency_is_stream_table_type() {
 /// recurring.
 #[tokio::test]
 async fn test_st_on_st_uses_differential_not_full() {
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
 
     // Source table
     db.execute(
@@ -854,7 +878,8 @@ async fn test_st_on_st_uses_differential_not_full() {
     .await;
 
     // L2: downstream ST reading from the upstream ST (ST-on-ST)
-    db.execute(
+    create_cascade_fixture(
+        &db,
         "SELECT pgtrickle.create_stream_table(
             'ssd_downstream',
             $$SELECT grp, total * 2 AS doubled FROM ssd_upstream$$,
@@ -988,7 +1013,8 @@ async fn test_three_layer_cascade_delete_propagates() {
     .await;
 
     // Layer 2
-    db.execute(
+    create_cascade_fixture(
+        &db,
         "SELECT pgtrickle.create_stream_table(
             'stst3_del_l2',
             $$SELECT category, total,
@@ -1001,7 +1027,8 @@ async fn test_three_layer_cascade_delete_propagates() {
     .await;
 
     // Layer 3
-    db.execute(
+    create_cascade_fixture(
+        &db,
         "SELECT pgtrickle.create_stream_table(
             'stst3_del_l3',
             $$SELECT category, total FROM stst3_del_l2 WHERE is_big = true$$,
@@ -1070,7 +1097,8 @@ async fn test_four_layer_cascade_insert_propagates() {
     .await;
 
     // Layer 2: add label
-    db.execute(
+    create_cascade_fixture(
+        &db,
         "SELECT pgtrickle.create_stream_table(
             'stst3_4l_l2',
             $$SELECT grp, total, total * 2 AS doubled FROM stst3_4l_l1$$,
@@ -1081,7 +1109,8 @@ async fn test_four_layer_cascade_insert_propagates() {
     .await;
 
     // Layer 3: filter
-    db.execute(
+    create_cascade_fixture(
+        &db,
         "SELECT pgtrickle.create_stream_table(
             'stst3_4l_l3',
             $$SELECT grp, doubled FROM stst3_4l_l2 WHERE doubled > 50$$,
@@ -1092,7 +1121,8 @@ async fn test_four_layer_cascade_insert_propagates() {
     .await;
 
     // Layer 4: final projection
-    db.execute(
+    create_cascade_fixture(
+        &db,
         "SELECT pgtrickle.create_stream_table(
             'stst3_4l_l4',
             $$SELECT grp, doubled AS final_val FROM stst3_4l_l3$$,
@@ -1165,7 +1195,8 @@ async fn test_four_layer_cascade_delete_propagates() {
     )
     .await;
 
-    db.execute(
+    create_cascade_fixture(
+        &db,
         "SELECT pgtrickle.create_stream_table(
             'stst3_4ld_l2',
             $$SELECT grp, total, total + 10 AS adjusted FROM stst3_4ld_l1$$,
@@ -1175,7 +1206,8 @@ async fn test_four_layer_cascade_delete_propagates() {
     )
     .await;
 
-    db.execute(
+    create_cascade_fixture(
+        &db,
         "SELECT pgtrickle.create_stream_table(
             'stst3_4ld_l3',
             $$SELECT grp, adjusted FROM stst3_4ld_l2 WHERE adjusted >= 70$$,
@@ -1185,7 +1217,8 @@ async fn test_four_layer_cascade_delete_propagates() {
     )
     .await;
 
-    db.execute(
+    create_cascade_fixture(
+        &db,
         "SELECT pgtrickle.create_stream_table(
             'stst3_4ld_l4',
             $$SELECT grp FROM stst3_4ld_l3$$,
@@ -1252,7 +1285,8 @@ async fn test_mixed_refresh_modes_in_cascade() {
     .await;
 
     // Layer 2: FULL (intentionally different mode)
-    db.execute(
+    create_cascade_fixture(
+        &db,
         "SELECT pgtrickle.create_stream_table(
             'stst3_mix_l2',
             $$SELECT grp, total * 3 AS tripled FROM stst3_mix_l1$$,
@@ -1263,7 +1297,8 @@ async fn test_mixed_refresh_modes_in_cascade() {
     .await;
 
     // Layer 3: DIFFERENTIAL (back to differential after a FULL layer)
-    db.execute(
+    create_cascade_fixture(
+        &db,
         "SELECT pgtrickle.create_stream_table(
             'stst3_mix_l3',
             $$SELECT grp, tripled FROM stst3_mix_l2 WHERE tripled > 50$$,
@@ -1331,7 +1366,8 @@ async fn test_cascade_concurrent_dml_at_multiple_levels() {
     )
     .await;
 
-    db.execute(
+    create_cascade_fixture(
+        &db,
         "SELECT pgtrickle.create_stream_table(
             'stst3_conc_l2',
             $$SELECT grp, total FROM stst3_conc_l1$$,
@@ -1341,7 +1377,8 @@ async fn test_cascade_concurrent_dml_at_multiple_levels() {
     )
     .await;
 
-    db.execute(
+    create_cascade_fixture(
+        &db,
         "SELECT pgtrickle.create_stream_table(
             'stst3_conc_l3',
             $$SELECT grp, total FROM stst3_conc_l2$$,
@@ -1460,7 +1497,8 @@ async fn test_drop_intermediate_st_in_cascade() {
     )
     .await;
 
-    db.execute(
+    create_cascade_fixture(
+        &db,
         "SELECT pgtrickle.create_stream_table(
             'stst3_drop_l2',
             $$SELECT grp, total FROM stst3_drop_l1$$,
@@ -1470,7 +1508,8 @@ async fn test_drop_intermediate_st_in_cascade() {
     )
     .await;
 
-    db.execute(
+    create_cascade_fixture(
+        &db,
         "SELECT pgtrickle.create_stream_table(
             'stst3_drop_l3',
             $$SELECT grp, total FROM stst3_drop_l2$$,
@@ -1541,7 +1580,8 @@ async fn test_four_layer_cascade_update_propagates() {
     )
     .await;
 
-    db.execute(
+    create_cascade_fixture(
+        &db,
         "SELECT pgtrickle.create_stream_table(
             'stst3_4lu_l2',
             $$SELECT grp, total, total * 2 AS doubled FROM stst3_4lu_l1$$,
@@ -1551,7 +1591,8 @@ async fn test_four_layer_cascade_update_propagates() {
     )
     .await;
 
-    db.execute(
+    create_cascade_fixture(
+        &db,
         "SELECT pgtrickle.create_stream_table(
             'stst3_4lu_l3',
             $$SELECT grp, doubled + 5 AS adjusted FROM stst3_4lu_l2$$,
@@ -1561,7 +1602,8 @@ async fn test_four_layer_cascade_update_propagates() {
     )
     .await;
 
-    db.execute(
+    create_cascade_fixture(
+        &db,
         "SELECT pgtrickle.create_stream_table(
             'stst3_4lu_l4',
             $$SELECT grp, adjusted FROM stst3_4lu_l3 WHERE adjusted > 100$$,

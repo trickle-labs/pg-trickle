@@ -1213,6 +1213,32 @@ mod tests {
         );
     }
 
+    // RUSTSEC-2026-0649: invalid raw JSON must not be accepted from a map.
+    #[test]
+    fn test_raw_value_rejects_invalid_map_contents() {
+        use serde::Deserialize;
+        use serde_json::value::RawValue;
+
+        let mut map = serde_json::Map::new();
+        map.insert(
+            "$serde_json::private::RawValue".to_owned(),
+            serde_json::Value::String("1 2".to_owned()),
+        );
+        assert!(<&RawValue>::deserialize(&map).is_err());
+        assert!(Box::<RawValue>::deserialize(&map).is_err());
+    }
+
+    // RUSTSEC-2026-0650: reject nested private raw values without a
+    // stack-exhausting payload or a PostgreSQL process.
+    #[test]
+    fn test_nested_raw_value_is_rejected() {
+        let inner = r#"{"$serde_json::private::RawValue":"null"}"#;
+        let input = serde_json::json!({"$serde_json::private::RawValue": inner}).to_string();
+
+        assert!(serde_json::from_str::<serde_json::Value>(&input).is_err());
+        assert!(parse_vp_promoted_payload(&input).is_none());
+    }
+
     #[test]
     fn test_vp_promoted_payload_parses_defaults_and_numeric_strings() {
         let payload = parse_vp_promoted_payload(

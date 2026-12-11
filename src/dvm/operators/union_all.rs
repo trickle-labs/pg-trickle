@@ -5,7 +5,7 @@
 //! Straightforward — just UNION ALL the deltas of each child.
 //! Row IDs are prefixed with a child index to prevent collisions.
 
-use crate::dvm::diff::{DiffContext, DiffResult, quote_ident};
+use crate::dvm::diff::{DiffContext, DiffResult, positional_projection_list};
 use crate::dvm::parser::OpTree;
 use crate::dvm::schema::validate_set_operation;
 use crate::error::PgTrickleError;
@@ -35,9 +35,6 @@ pub fn diff_union_all(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
     for child in child_results.iter().skip(1) {
         validate_set_operation("UNION ALL", &child_results[0].schema, &child.schema)?;
     }
-    let col_refs: Vec<String> = output_cols.iter().map(|c| quote_ident(c)).collect();
-    let col_list = col_refs.join(", ");
-
     let cte_name = ctx.next_cte_name("union");
 
     // Build UNION ALL of all child deltas with prefixed row IDs
@@ -49,13 +46,17 @@ pub fn diff_union_all(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
                 "SET_KEY",
                 &[format!("{}::int4", i + 1), "__pgt_row_id".to_string()],
             );
+            let branch_alias = format!("__pgt_union_branch_{i}");
+            let input = ctx.positional_cte_input(&result.cte_name, &result.columns, &branch_alias);
+            let col_list =
+                positional_projection_list(&input.column_names, &input.col_refs, &output_cols);
             format!(
                 "SELECT {row_id_expr} \
                  AS __pgt_row_id,\n\
                  __pgt_action, {col_list}\n\
-                 FROM {cte}",
+                 FROM {from_sql}",
                 row_id_expr = row_id_expr,
-                cte = result.cte_name,
+                from_sql = input.from_sql,
             )
         })
         .collect();
@@ -135,14 +136,24 @@ mod tests {
     }
 
     #[test]
-    fn test_diff_union_all_rejects_mismatched_aliases_before_union_sql() {
+    fn test_diff_union_all_maps_different_aliases_by_position() {
         let mut ctx = test_ctx();
         let tree = union_all(vec![
-            scan(1, "left_t", "public", "l", &["id"]),
-            scan(2, "right_t", "public", "r", &["other_id"]),
+            project(
+                vec![colref("id")],
+                vec!["id"],
+                scan(1, "left_t", "public", "l", &["id"]),
+            ),
+            project(
+                vec![colref("id")],
+                vec!["other_id"],
+                scan(2, "right_t", "public", "r", &["id"]),
+            ),
         ]);
-        let error = diff_union_all(&mut ctx, &tree).unwrap_err();
-        assert!(error.to_string().contains("alias mismatch"));
+        let result = diff_union_all(&mut ctx, &tree).unwrap();
+        let sql = ctx.build_with_query(&result.cte_name);
+        assert_eq!(result.columns, vec!["id"]);
+        assert!(sql.contains("\"other_id\" AS \"id\""), "{sql}");
     }
 
     #[test]
@@ -197,6 +208,64 @@ mod tests {
                 "right_sort_key",
                 "__pgt_count",
             ]
+        );
+    }
+
+    #[test]
+    fn test_diff_union_all_reads_later_branch_duplicate_columns_by_position() {
+        let mut ctx = test_ctx();
+        let tree = union_all(vec![
+            project(
+                vec![colref("a"), colref("b"), colref("b")],
+                vec!["a", "b", "c"],
+                scan(1, "t1", "public", "t1", &["a", "b"]),
+            ),
+            project(
+                vec![colref("a"), colref("b"), colref("b")],
+                vec!["a", "b", "b"],
+                scan(2, "t2", "public", "t2", &["a", "b"]),
+            ),
+        ]);
+        let result = diff_union_all(&mut ctx, &tree).unwrap();
+        let sql = ctx.build_with_query(&result.cte_name);
+
+        assert_eq!(result.columns, vec!["a", "b", "c"]);
+        assert_sql_contains(
+            &sql,
+            "AS __pgt_union_branch_1(\"__pgt_row_id\", \"__pgt_action\", \"a\", \"__pgt_pos_1\", \"__pgt_pos_2\")",
+        );
+        assert_sql_contains(
+            &sql,
+            "\"a\", \"__pgt_pos_1\" AS \"b\", \"__pgt_pos_2\" AS \"c\"",
+        );
+    }
+
+    #[test]
+    fn test_diff_union_all_reads_identical_explicit_aliases_by_position() {
+        let mut ctx = test_ctx();
+        let tree = union_all(vec![
+            project(
+                vec![colref("a"), colref("b"), colref("c")],
+                vec!["a", "b", "c"],
+                scan(1, "t1", "public", "t1", &["a", "b", "c"]),
+            ),
+            project(
+                vec![colref("a"), colref("b"), colref("c")],
+                vec!["a", "x", "x"],
+                scan(2, "t2", "public", "t2", &["a", "b", "c"]),
+            ),
+        ]);
+        let result = diff_union_all(&mut ctx, &tree).unwrap();
+        let sql = ctx.build_with_query(&result.cte_name);
+
+        assert_eq!(result.columns, vec!["a", "b", "c"]);
+        assert_sql_contains(
+            &sql,
+            "AS __pgt_union_branch_1(\"__pgt_row_id\", \"__pgt_action\", \"a\", \"__pgt_pos_1\", \"__pgt_pos_2\")",
+        );
+        assert_sql_contains(
+            &sql,
+            "\"a\", \"__pgt_pos_1\" AS \"b\", \"__pgt_pos_2\" AS \"c\"",
         );
     }
 }

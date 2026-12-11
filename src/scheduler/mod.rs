@@ -103,6 +103,7 @@ pub mod tier;
 pub mod watermark;
 
 // CQ-10-01: Re-export public items from decomposed scheduler submodules.
+pub(crate) use dispatch::spawn_manual_shadow_worker;
 pub use dispatch::{reconcile_parallel_state, spawn_refresh_worker};
 pub use scheduler_loop::{
     pg_trickle_launcher_main, pg_trickle_scheduler_main, register_launcher_worker,
@@ -182,6 +183,53 @@ impl Drop for SubTransaction {
             }
         }
     }
+}
+
+/// Run `f` behind a PostgreSQL exception boundary and return any panic or
+/// PostgreSQL `ERROR` as `Err`, preserving the original panic payload.
+///
+/// `pg_guard_ffi_boundary` invokes its closure through an `extern "C"` frame
+/// (the `sigsetjmp` trampoline). A Rust panic that reaches that frame cannot
+/// unwind through it, so the process aborts ("thread caused non-unwinding
+/// panic") and the postmaster terminates every backend and runs crash
+/// recovery. `f` can panic: `PgTryBuilder` and `CaughtError::rethrow()`
+/// re-raise a caught PostgreSQL `ERROR` with `resume_unwind`, and an ordinary
+/// Rust panic behaves the same way.
+///
+/// Catching panics inside the boundary returns them as a normal `Err` value
+/// across the `extern "C"` frame so `pg_guard_ffi_boundary` executes its normal
+/// stack-restoration path. A raw PostgreSQL `ERROR` `longjmp` that nothing
+/// inside `f` caught still lands in `pg_guard_ffi_boundary`, which converts it
+/// into a Rust panic outside the trampoline where the outer `catch_unwind`
+/// captures it. Flattening the nested `Result` avoids an unnecessary second
+/// unwind while preserving the original panic payload for
+/// `extract_panic_details()`.
+///
+/// # Safety invariants
+/// - **Main PostgreSQL thread only**: must only be called from a PostgreSQL
+///   backend or background worker main thread, because `pg_guard_ffi_boundary`
+///   mutates PostgreSQL's global `PG_exception_stack` and
+///   `error_context_stack`.
+/// - **Transaction state**: callers must run `f` inside a subtransaction (e.g.
+///   `SubTransaction::begin()`) and roll it back on `Err` before issuing
+///   further SPI or catalog calls.
+/// - **`AssertUnwindSafe` and `longjmp`**: callers must not rely on partially
+///   mutated Rust state after `Err`. A raw PostgreSQL `longjmp` still bypasses
+///   Rust destructors inside `f`, so resources needing cleanup on PG `ERROR`
+///   must be owned by PostgreSQL memory contexts/resource owners or guarded
+///   with `PgTryBuilder`.
+fn catch_unwind_at_pg_boundary<T>(f: impl FnOnce() -> T) -> std::thread::Result<T> {
+    std::panic::catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: Called only on the main PostgreSQL thread (bgworker or
+        // backend). The inner `catch_unwind` guarantees no Rust panic unwinds
+        // across `pg_guard_ffi_boundary`'s `extern "C"` trampoline.
+        unsafe {
+            pgrx::pg_sys::ffi::pg_guard_ffi_boundary(|| {
+                std::panic::catch_unwind(AssertUnwindSafe(f))
+            })
+        }
+    }))
+    .and_then(|result| result)
 }
 
 /// Execute a singleton unit: refresh a single stream table using the existing inline path.
@@ -277,7 +325,10 @@ fn execute_worker_singleton(job: &SchedulerJob) -> RefreshOutcome {
 
     // #536: Use holdback-aware watermark for dynamic workers.
     let tick_watermark = job.tick_watermark_lsn.clone();
-    let has_changes = has_table_source_changes(&st) || has_stream_table_source_changes(&st);
+    let Ok(has_table_changes) = has_table_source_changes(&st) else {
+        return RefreshOutcome::RetryableFailure;
+    };
+    let has_changes = has_table_changes || has_stream_table_source_changes(&st);
     let action = determine_scheduled_refresh_action(&st, has_changes);
 
     execute_scheduled_refresh(&st, action, tick_watermark.as_deref(), None)
@@ -390,7 +441,11 @@ fn execute_worker_atomic_group(job: &SchedulerJob, is_repeatable_read: bool) -> 
             continue;
         }
 
-        let has_changes = has_table_source_changes(&st) || has_stream_table_source_changes(&st);
+        let Ok(has_table_changes) = has_table_source_changes(&st) else {
+            subtxn.rollback();
+            return RefreshOutcome::RetryableFailure;
+        };
+        let has_changes = has_table_changes || has_stream_table_source_changes(&st);
         let action = determine_scheduled_refresh_action(&st, has_changes);
 
         let result = execute_scheduled_refresh(&st, action, tick_watermark.as_deref(), None);
@@ -485,7 +540,10 @@ fn execute_worker_immediate_closure(job: &SchedulerJob) -> RefreshOutcome {
 
     // #536: Use holdback-aware watermark for dynamic workers.
     let tick_watermark = job.tick_watermark_lsn.clone();
-    let has_changes = has_table_source_changes(&st) || has_stream_table_source_changes(&st);
+    let Ok(has_table_changes) = has_table_source_changes(&st) else {
+        return RefreshOutcome::RetryableFailure;
+    };
+    let has_changes = has_table_changes || has_stream_table_source_changes(&st);
     let action = determine_scheduled_refresh_action(&st, has_changes);
 
     execute_scheduled_refresh(&st, action, tick_watermark.as_deref(), None)
@@ -649,515 +707,21 @@ fn execute_worker_cyclic_scc(job: &SchedulerJob) -> RefreshOutcome {
     RefreshOutcome::PermanentFailure
 }
 
-/// PERF-2 (v0.63.0): Attempt fused differential refresh for a subset of
-/// chain members.
+/// Execute a fused chain of stream tables in a single worker.
 ///
-/// Identifies fusion-eligible nodes from `member_pgt_ids` (DIFFERENTIAL mode,
-/// non-paused, delta below `fused_refresh_max_delta_rows`, template cache warm),
-/// composes their delta SQL into a single `WITH … MERGE` statement using
-/// [`refresh::fuse_diff_batch`], and executes it in one SPI call.
+/// Members are refreshed sequentially in topological order within the same READ COMMITTED
+/// transaction. All members publish and consume persistent ST change buffers.
 ///
-/// Returns the set of `pgt_id`s that were successfully fused and had their
-/// frontiers saved.  The caller must skip these nodes in the subsequent
-/// sequential loop.  Returns an empty `Vec` when fusion was not attempted or
-/// did not produce a valid batch.
-fn try_fused_chain_refresh(
-    member_pgt_ids: &[i64],
-    tick_watermark: Option<&str>,
-    gated_oids: &std::collections::HashSet<pgrx::pg_sys::Oid>,
-) -> Result<Vec<i64>, PgTrickleError> {
-    if !crate::config::pg_trickle_enable_fused_refresh() {
-        return Ok(vec![]);
-    }
-
-    let max_delta_rows = crate::config::pg_trickle_fused_refresh_max_delta_rows();
-    let change_schema = crate::config::pg_trickle_change_buffer_schema().replace('"', "\"\"");
-
-    // PERF-002 (v0.70.0): Preload all dependency rows for every candidate in a
-    // single SPI round-trip before the eligibility loop.  This removes the
-    // O(N×2) per-node SPI fan-out introduced when get_for_st was called twice
-    // per loop iteration (once for ST-source frontier augmentation and once for
-    // the delta-size gate).
-    let deps_map: std::collections::HashMap<i64, Vec<crate::catalog::StDependency>> =
-        crate::catalog::StDependency::get_for_sts(member_pgt_ids)?;
-
-    // Phase 1: Identify eligible nodes and gather their NodeSpec data.
-    struct NodeData {
-        pgt_id: i64,
-        st: StreamTableMeta,
-        new_frontier: version::Frontier,
-        node_spec: refresh::NodeSpec,
-    }
-    let mut eligible: Vec<NodeData> = Vec::new();
-
-    for &pgt_id in member_pgt_ids {
-        // Load fresh ST metadata.
-        let st = match load_st_by_id(pgt_id) {
-            Some(s) => s,
-            None => continue,
-        };
-        if is_external_orchestration(&st) {
-            continue;
-        }
-        let dependencies =
-            deps_map
-                .get(&pgt_id)
-                .ok_or_else(|| PgTrickleError::CdcStateInvalid {
-                    pgt_id,
-                    source_name: "dependency catalog".to_string(),
-                    buffer: "<none>".to_string(),
-                    reason: "required dependency metadata is missing".to_string(),
-                })?;
-        crate::cdc::validate_required_change_buffers(&st, dependencies)?;
-
-        // Only active STs in DIFFERENTIAL mode.
-        if st.status != crate::dag::StStatus::Active {
-            continue;
-        }
-        if !st.is_populated {
-            continue;
-        }
-
-        // Skip if any source is gated.
-        if is_any_source_gated(pgt_id, gated_oids) {
-            continue;
-        }
-
-        // Check watermark alignment.
-        let (wm_misaligned, _) = is_watermark_misaligned(pgt_id);
-        if wm_misaligned {
-            continue;
-        }
-
-        // Need an existing frontier for differential refresh.
-        match &st.frontier {
-            Some(f) if !f.is_empty() => {}
-            _ => continue,
-        };
-
-        // Acquire the catalog row lock (SKIP LOCKED — skip if another session holds it).
-        let got_lock = Spi::get_one_with_args::<i64>(
-            "SELECT pgt_id FROM pgtrickle.pgt_stream_tables \
-             WHERE pgt_id = $1 FOR UPDATE SKIP LOCKED",
-            &[pgt_id.into()],
-        )
-        .unwrap_or(None)
-        .is_some();
-        if !got_lock {
-            continue;
-        }
-
-        // TOCTOU: reload after locking.
-        let st = match load_st_by_id(pgt_id) {
-            Some(s) => s,
-            None => continue,
-        };
-        if st.status != StStatus::Active || st.needs_reinit {
-            continue;
-        }
-        if is_external_orchestration(&st) {
-            continue;
-        }
-        // Fused execution has no per-node before images for distance alerts.
-        // Check after taking the row lock so registration cannot race this choice.
-        if crate::api::has_distance_subscriptions(&st) {
-            return Ok(vec![]);
-        }
-        let prev_frontier = match &st.frontier {
-            Some(f) if !f.is_empty() => f.clone(),
-            _ => continue,
-        };
-
-        // Compute the new frontier.
-        let source_oids = get_source_oids_for_st(pgt_id);
-        let tick_watermark = match tick_watermark {
-            Some(watermark) => watermark,
-            None => continue,
-        };
-        let slot_positions =
-            match cdc::get_slot_positions_at_bound(&source_oids, tick_watermark, false) {
-                Ok(positions) => positions,
-                Err(e) => {
-                    warning!(
-                        "pg_trickle: fused refresh frontier unavailable for pgt_id={}: {}",
-                        pgt_id,
-                        e
-                    );
-                    continue;
-                }
-            };
-        let data_ts_str = version::select_target_data_timestamp(
-            st.schedule
-                .as_ref()
-                .and_then(|s| crate::api::parse_duration(s).ok())
-                .map(|s| s as u64),
-            &[],
-        );
-        let mut new_frontier = version::compute_new_frontier(&slot_positions, &data_ts_str);
-
-        // Augment with upstream ST source positions.
-        let change_schema_for_st = crate::config::pg_trickle_change_buffer_schema()
-            .trim_matches('"')
-            .to_string();
-        let st_dep_ids: Vec<i64> = dependencies
-            .iter()
-            .filter(|d| d.source_type == "STREAM_TABLE")
-            .map(|d| {
-                crate::catalog::StreamTableMeta::pgt_id_for_relid(d.source_relid).ok_or_else(|| {
-                    PgTrickleError::CdcStateInvalid {
-                        pgt_id,
-                        source_name: format!("OID {}", d.source_relid.to_u32()),
-                        buffer: "stream-table dependency".to_string(),
-                        reason: "upstream stream table metadata is missing".to_string(),
-                    }
-                })
-            })
-            .collect::<Result<_, _>>()?;
-        for upstream_id in &st_dep_ids {
-            crate::cdc::validate_st_change_buffer(*upstream_id, &change_schema_for_st)?;
-            let lsn_sql = format!(
-                "SELECT LEAST(COALESCE(MAX(lsn), '0/0'::pg_lsn), $1::pg_lsn)::text \
-                 FROM \"{change_schema_for_st}\".changes_pgt_{upstream_id}"
-            );
-            let lsn = Spi::get_one_with_args::<String>(&lsn_sql, &[tick_watermark.into()])
-                .map_err(|e| PgTrickleError::CdcStateInvalid {
-                    pgt_id,
-                    source_name: format!("pgt_id {upstream_id}"),
-                    buffer: format!("{change_schema_for_st}.changes_pgt_{upstream_id}"),
-                    reason: format!("could not read bounded upstream position: {e}"),
-                })?
-                .ok_or_else(|| PgTrickleError::CdcStateInvalid {
-                    pgt_id,
-                    source_name: format!("pgt_id {upstream_id}"),
-                    buffer: format!("{change_schema_for_st}.changes_pgt_{upstream_id}"),
-                    reason: "bounded upstream position was NULL".to_string(),
-                })?;
-            new_frontier.set_st_source(*upstream_id, lsn, data_ts_str.clone());
-        }
-        // A bounded buffer position can trail the stored frontier. Never replay
-        // deltas by letting a differential frontier move backward.
-        new_frontier
-            .merge_from(&prev_frontier)
-            .map_err(|e| PgTrickleError::CdcStateInvalid {
-                pgt_id,
-                source_name: "stored frontier".to_string(),
-                buffer: "pgtrickle.pgt_stream_tables.frontier".to_string(),
-                reason: format!("invalid LSN in stored frontier: {e}"),
-            })?;
-
-        // Determine refresh action.
-        let has_changes = has_table_source_changes(&st) || has_stream_table_source_changes(&st);
-        let action = determine_scheduled_refresh_action(&st, has_changes);
-        if action != RefreshAction::Differential {
-            continue;
-        }
-
-        // Check delta size against fused_refresh_max_delta_rows.
-        if let Some(max_rows) = max_delta_rows {
-            let dep_oids: Vec<u32> = dependencies
-                .iter()
-                .filter(|d| {
-                    d.source_type == "TABLE"
-                        || d.source_type == "FOREIGN_TABLE"
-                        || d.source_type == "MATVIEW"
-                })
-                .map(|d| d.source_relid.to_u32())
-                .collect();
-            let total_changes: i64 = dep_oids
-                .iter()
-                .map(|&oid| {
-                    let buf_name =
-                        crate::cdc::buffer_base_name_for_oid(pgrx::pg_sys::Oid::from(oid));
-                    // nosemgrep: rust.spi.query.dynamic-format — schema from GUC (server-controlled),
-                    // buf_name derived from numeric OID (not user input).
-                    let count_sql = format!(
-                        "SELECT count(*)::bigint FROM \"{change_schema}\".{buf_name} \
-                         WHERE action IN ('I', 'D')"
-                    );
-                    Spi::get_one::<i64>(&count_sql)
-                        .unwrap_or(Some(0))
-                        .unwrap_or(0)
-                })
-                .sum();
-            if total_changes > max_rows {
-                continue;
-            }
-        }
-
-        // Check template cache: we need the delta SQL template for this node.
-        use std::hash::{Hash, Hasher};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        st.defining_query.hash(&mut hasher);
-        let query_hash = hasher.finish();
-
-        let (delta_tmpl, src_oids, is_deduplicated) =
-            match refresh::get_fused_refresh_template(pgt_id, query_hash) {
-                Some(t) => t,
-                None => {
-                    // Template not warm — skip this node; the sequential path will warm it.
-                    continue;
-                }
-            };
-
-        // Resolve LSN placeholders to get the final delta SQL.
-        let empty_zero_oids = std::collections::HashSet::new();
-        let delta_sql = match refresh::resolve_lsn_placeholders(
-            &delta_tmpl,
-            &src_oids,
-            &prev_frontier,
-            &new_frontier,
-            &empty_zero_oids,
-        ) {
-            Ok(s) => s,
-            Err(e) => {
-                pgrx::debug1!(
-                    "[pg_trickle] PERF-2: fused refresh LSN resolution failed for pgt_id={}: {}",
-                    pgt_id,
-                    e
-                );
-                continue;
-            }
-        };
-
-        // Build NodeSpec.
-        let user_cols = refresh::get_st_user_columns(&st);
-        if user_cols.is_empty() {
-            continue; // cannot build MERGE without columns
-        }
-        let quoted_table = format!(
-            "\"{}\".\"{}\"",
-            st.pgt_schema.replace('"', "\"\""),
-            st.pgt_name.replace('"', "\"\""),
-        );
-        let node_spec = refresh::NodeSpec {
-            pgt_id,
-            quoted_table,
-            delta_sql,
-            user_cols,
-            has_partition_key: st.st_partition_key.is_some(),
-            is_deduplicated,
-            has_keyless_source: st.has_keyless_source,
-        };
-
-        eligible.push(NodeData {
-            pgt_id,
-            st,
-            new_frontier,
-            node_spec,
-        });
-    }
-
-    if eligible.len() < 2 {
-        // Not enough nodes for fusion to be worthwhile.
-        return Ok(vec![]);
-    }
-
-    // LSEC-6: one fused statement may borrow only one owner and one stored
-    // defining path. Mixed units fall back to the existing topological
-    // sequential loop, which is the safe singleton split.
-    let execution_contexts = eligible
-        .iter()
-        .map(|node| crate::api::security_context::stream_execution_context(&node.st))
-        .collect::<Result<Vec<_>, _>>()?;
-    let first_context = &execution_contexts[0];
-    if execution_contexts.iter().skip(1).any(|context| {
-        context.owner_oid != first_context.owner_oid
-            || context.search_path != first_context.search_path
-    }) {
-        return Ok(vec![]);
-    }
-
-    let delta_stages = eligible
-        .iter()
-        .map(|node| {
-            crate::refresh::delta_stage::DeltaStage::prepare(
-                &node.st,
-                deps_map.get(&node.pgt_id).ok_or_else(|| {
-                    PgTrickleError::InternalError(format!(
-                        "fused refresh: dependencies missing for pgt_id {}",
-                        node.pgt_id
-                    ))
-                })?,
-                node.st.frontier.as_ref().ok_or_else(|| {
-                    PgTrickleError::InternalError(format!(
-                        "fused refresh: frontier missing for pgt_id {}",
-                        node.pgt_id
-                    ))
-                })?,
-                &node.new_frontier,
-            )
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-
-    // Phase 2: Compose the fused SQL.
-    let node_specs: Vec<refresh::NodeSpec> = eligible.iter().map(|n| n.node_spec.clone()).collect();
-    let fused = match refresh::fuse_diff_batch(&node_specs) {
-        Ok(f) => f,
-        Err(e) => {
-            pgrx::debug1!("[pg_trickle] PERF-2: fuse_diff_batch failed: {}", e);
-            for stage in &delta_stages {
-                stage.cleanup_bounded_views()?;
-            }
-            return Ok(vec![]);
-        }
-    };
-
-    pgrx::log!(
-        "[pg_trickle] PERF-2: executing fused refresh for {} nodes (job nodes: {:?})",
-        fused.node_count,
-        eligible.iter().map(|n| n.pgt_id).collect::<Vec<_>>(),
-    );
-
-    // Phase 3: Execute the fused SQL and retain exact per-node action counts.
-    let action_counts = match crate::refresh::with_stream_owner(&eligible[0].st, || {
-        Spi::connect_mut(|client| {
-            let rows = client
-                .select(&fused.sql, None, &[])
-                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-            let mut counts = std::collections::HashMap::<i64, (i64, i64, i64)>::new();
-            for row in rows {
-                let pgt_id = row
-                    .get::<i64>(1)
-                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-                    .ok_or_else(|| PgTrickleError::RefreshFinalizationFailed {
-                        pgt_id: 0,
-                        stage: "fused merge accounting".to_string(),
-                        reason: "fused result omitted pgt_id".to_string(),
-                    })?;
-                let action = row
-                    .get::<String>(2)
-                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-                    .ok_or_else(|| PgTrickleError::RefreshFinalizationFailed {
-                        pgt_id,
-                        stage: "fused merge accounting".to_string(),
-                        reason: "fused result omitted merge action".to_string(),
-                    })?;
-                let count = row
-                    .get::<i64>(3)
-                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-                    .ok_or_else(|| PgTrickleError::RefreshFinalizationFailed {
-                        pgt_id,
-                        stage: "fused merge accounting".to_string(),
-                        reason: "fused result omitted action count".to_string(),
-                    })?;
-                let entry = counts.entry(pgt_id).or_default();
-                match action.as_str() {
-                    "INSERT" => entry.0 = entry.0.saturating_add(count),
-                    "UPDATE" => entry.1 = entry.1.saturating_add(count),
-                    "DELETE" => entry.2 = entry.2.saturating_add(count),
-                    other => {
-                        return Err(PgTrickleError::RefreshFinalizationFailed {
-                            pgt_id,
-                            stage: "fused merge accounting".to_string(),
-                            reason: format!("unknown MERGE action '{other}'"),
-                        });
-                    }
-                }
-            }
-            Ok::<_, PgTrickleError>(counts)
-        })
-    }) {
-        Ok(counts) => counts,
-        Err(e) => {
-            pgrx::warning!(
-                "[pg_trickle] PERF-2: fused refresh failed: {}; falling back to sequential",
-                e
-            );
-            return Err(e);
-        }
-    };
-
-    // Phase 4: Post-execution — finalize every node in topological order.
-    let mut fused_pgt_ids: Vec<i64> = Vec::with_capacity(eligible.len());
-    let now = Spi::get_one::<pgrx::datum::TimestampWithTimeZone>("SELECT now()")
-        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-        .ok_or_else(|| PgTrickleError::RefreshFinalizationFailed {
-            pgt_id: 0,
-            stage: "fused refresh timestamp".to_string(),
-            reason: "now() returned NULL".to_string(),
-        })?;
-
-    for nd in &eligible {
-        let (rows_inserted, rows_updated, rows_deleted) =
-            action_counts.get(&nd.pgt_id).copied().unwrap_or_default();
-        let refresh_id = RefreshRecord::insert(
-            nd.pgt_id,
-            now,
-            "DIFFERENTIAL",
-            "RUNNING",
-            0,
-            0,
-            None,
-            Some("SCHEDULER_FUSED"),
-            compute_freshness_deadline(&nd.st),
-            0,
-            None,
-            false,
-            tick_watermark,
-        )?;
-        let execution = refresh::RefreshExecution {
-            requested_action: RefreshAction::Differential,
-            effective_mode: "DIFFERENTIAL",
-            merge_strategy: "DIFFERENTIAL",
-            cost_evidence: None,
-            frontier: nd.new_frontier.clone(),
-            rows_inserted,
-            rows_updated,
-            rows_deleted,
-            ann_churn_operations: matches!(
-                crate::cdc::has_user_triggers(nd.st.pgt_relid),
-                Ok(false)
-            )
-            .then(|| {
-                rows_inserted
-                    .checked_add(rows_updated)
-                    .and_then(|count| count.checked_add(rows_deleted))
-            })
-            .flatten(),
-            data_changed: rows_inserted > 0 || rows_updated > 0 || rows_deleted > 0,
-            full_reason: None,
-            downstream_capture_complete: true,
-        };
-        refresh::finalize_success(
-            &nd.st,
-            &execution,
-            refresh_id,
-            now,
-            &nd.st.pgt_schema,
-            &nd.st.pgt_name,
-        )?;
-
-        fused_pgt_ids.push(nd.pgt_id);
-    }
-
-    for stage in &delta_stages {
-        stage.cleanup_bounded_views()?;
-    }
-    pgrx::log!(
-        "[pg_trickle] PERF-2: fused refresh completed for {} node(s)",
-        fused_pgt_ids.len(),
-    );
-    Ok(fused_pgt_ids)
-}
-
-/// DAG-4: Execute a fused chain of stream tables in a single worker.
+/// #1488: An intermediate member's current delta is not a complete CDC
+/// history for its downstream consumer. In particular, its output LSN can
+/// be above this tick's immutable watermark while older, eligible deltas
+/// remain in the persistent buffer. Substituting a temp table containing
+/// only that member's latest delta can advance a downstream frontier past
+/// unread changes. Use the persistent history for both the delta window
+/// and any bounded-source reconstruction.
 ///
-/// Members are refreshed sequentially in topological order.  For each
-/// intermediate member (all except the last), the delta is written to a
-/// temp bypass table instead of the persistent `changes_pgt_` buffer.
-/// The next member in the chain reads from the bypass table via the
-/// `ST_BYPASS_TABLES` thread-local mapping.
-///
-/// The last member writes to the persistent buffer as normal so that
-/// any external consumers (outside the chain) see the delta.
-///
-/// A41-5 — Isolation invariant:
-/// All members of a fused chain execute within a single `READ COMMITTED`
-/// transaction.  Intermediate bypass tables are `ON COMMIT DROP` temp
-/// tables, so they are automatically cleaned up on transaction boundary.
-/// Because all members share one transaction, the chain is atomic: either
-/// the entire chain commits or, on error, the entire chain rolls back.
-/// External consumers do not see partial chain results.
+/// A41-5: All members share one transaction, so the chain commits atomically
+/// and external consumers do not observe partial chain results.
 fn execute_worker_fused_chain(job: &SchedulerJob) -> RefreshOutcome {
     log!(
         "pg_trickle refresh worker: fused chain — {} members, job {}",
@@ -1171,33 +735,13 @@ fn execute_worker_fused_chain(job: &SchedulerJob) -> RefreshOutcome {
     // BOOT-4: Build gated-source set once for the whole group.
     let gated_oids = load_gated_source_oids();
 
-    // Ensure bypass tables are clean at the start.
-    crate::refresh::clear_all_st_bypass();
+    // CTE-fused execution has been retired: the separate MERGE executor
+    // did not publish effective downstream CDC or maintain the ordinary
+    // auxiliary-state/finalization contract. Grouping worker jobs remains
+    // supported; every member now uses the ordinary refresh executor.
+    let mut refreshed_count = 0usize;
 
-    // PERF-2 (v0.63.0): Attempt fused differential refresh for eligible nodes.
-    // Nodes that are successfully fused are skipped in the sequential loop below.
-    let fused_pgt_ids = match try_fused_chain_refresh(
-        &job.member_pgt_ids,
-        tick_watermark.as_deref(),
-        &gated_oids,
-    ) {
-        Ok(ids) => ids,
-        Err(e) => {
-            warning!("pg_trickle: fused chain finalization failed: {}", e);
-            return RefreshOutcome::RetryableFailure;
-        }
-    };
-    let fused_set: std::collections::HashSet<i64> = fused_pgt_ids.into_iter().collect();
-
-    let member_count = job.member_pgt_ids.len();
-    let mut refreshed_count: usize = fused_set.len();
-
-    for (idx, &pgt_id) in job.member_pgt_ids.iter().enumerate() {
-        // PERF-2: Skip nodes already handled by the fused path.
-        if fused_set.contains(&pgt_id) {
-            continue;
-        }
-
+    for &pgt_id in &job.member_pgt_ids {
         let st = match load_st_by_id(pgt_id) {
             Some(st) => st,
             None => continue,
@@ -1269,56 +813,16 @@ fn execute_worker_fused_chain(job: &SchedulerJob) -> RefreshOutcome {
             continue;
         }
 
-        let is_last = idx == member_count - 1;
-        let has_changes = has_table_source_changes(&st) || has_stream_table_source_changes(&st);
+        let Ok(has_table_changes) = has_table_source_changes(&st) else {
+            return RefreshOutcome::RetryableFailure;
+        };
+        let has_changes = has_table_changes || has_stream_table_source_changes(&st);
         let action = determine_scheduled_refresh_action(&st, has_changes);
-
-        // DAG-4: For intermediate members, set a flag so the refresh path
-        // uses bypass capture instead of the persistent buffer.
-        // The flag is set via the thread-local ST_BYPASS_TABLES before
-        // execute_scheduled_refresh runs. For the last member, normal
-        // persistent buffer is used so external downstreams see the delta.
-        //
-        // Note: The actual bypass capture happens inside
-        // execute_differential_refresh based on has_downstream_st_consumers().
-        // The bypass tables from earlier members are already in the
-        // thread-local map, so downstream members in this chain read from
-        // them automatically.
 
         let result = execute_scheduled_refresh(&st, action, tick_watermark.as_deref(), None);
         match result {
             RefreshOutcome::Success => {
                 refreshed_count += 1;
-
-                // DAG-4: For non-last members with downstream ST consumers,
-                // create the bypass temp table so the next member can read
-                // from it instead of the persistent buffer.
-                // Only for DIFFERENTIAL refreshes — NoData/Full/Reinitialize
-                // do not materialize __pgt_delta_{pgt_id}.
-                if !is_last
-                    && action == RefreshAction::Differential
-                    && refresh::has_downstream_st_consumers(pgt_id)
-                {
-                    let user_cols_typed = refresh::get_st_user_columns_typed(&st);
-                    match crate::refresh::capture_delta_to_bypass_table(&st, &user_cols_typed) {
-                        Ok(n) => {
-                            pgrx::debug1!(
-                                "[pg_trickle] DAG-4: bypass captured {} rows for pgt_id={}",
-                                n,
-                                pgt_id,
-                            );
-                        }
-                        Err(e) => {
-                            // Bypass failed — the downstream will fall back to the
-                            // persistent buffer which was also written.
-                            pgrx::debug1!(
-                                "[pg_trickle] DAG-4: bypass capture failed for pgt_id={}: {}",
-                                pgt_id,
-                                e,
-                            );
-                        }
-                    }
-                }
             }
             RefreshOutcome::RetryableFailure
             | RefreshOutcome::PermanentFailure
@@ -1329,15 +833,10 @@ fn execute_worker_fused_chain(job: &SchedulerJob) -> RefreshOutcome {
                     st.pgt_name,
                     job.job_id,
                 );
-                // Clean up bypass tables before returning.
-                crate::refresh::clear_all_st_bypass();
                 return result;
             }
         }
     }
-
-    // Clean up bypass tables.
-    crate::refresh::clear_all_st_bypass();
 
     log!(
         "pg_trickle refresh worker: fused chain completed ({} members refreshed, job {})",
@@ -1430,120 +929,10 @@ fn sla_tier_adjustment_tick() {
 
 // ── DF-G2: Dog-feeding auto-apply tick ──────────────────────────────────────
 
-/// Auto-apply threshold recommendations from `df_threshold_advice`.
-///
-/// Called once per `AUTO_APPLY_INTERVAL_MS` when `self_monitoring_auto_apply` GUC
-/// is not `off`. Reads HIGH-confidence recommendations where the recommended
-/// threshold differs from the current threshold by > 5%, then applies via
-/// `StreamTableMeta::update_adaptive_threshold`. Rate-limited to 1 change per
-/// ST per invocation (STAB-2, STAB-4).
-///
-/// DF-G3: Logs changes to `pgt_refresh_history` with `initiated_by = 'SELF_MONITOR'`.
+/// Legacy self-monitoring modes retain anomaly notifications only.
+/// Historical aggregates may contain different delta sizes, outdated contracts,
+/// and pre-reset samples. Never write a refresh decision threshold from them.
 fn self_monitoring_auto_apply_tick() {
-    // STAB-4: Check that df_threshold_advice exists before reading.
-    let advice_exists: bool = Spi::get_one(
-        "SELECT EXISTS (
-            SELECT 1 FROM pgtrickle.pgt_stream_tables
-            WHERE pgt_schema = 'pgtrickle' AND pgt_name = 'df_threshold_advice'
-        )",
-    )
-    .unwrap_or(Some(false))
-    .unwrap_or(false);
-
-    if !advice_exists {
-        return;
-    }
-
-    // Read recommendations with HIGH confidence and > 5% delta.
-    let recommendations: Vec<(i64, f64, f64, String)> = Spi::connect(|client| {
-        let result = match client.select(
-            "SELECT ta.pgt_id, ta.recommended_threshold, ta.current_threshold,
-                    ta.pgt_schema || '.' || ta.pgt_name AS fq_name
-             FROM pgtrickle.df_threshold_advice ta
-             WHERE ta.confidence = 'HIGH'
-               AND ta.recommended_threshold IS NOT NULL
-               AND ta.current_threshold IS NOT NULL
-               AND abs(ta.recommended_threshold - ta.current_threshold)
-                   / NULLIF(ta.current_threshold, 0) > 0.05",
-            None,
-            &[],
-        ) {
-            Ok(r) => r,
-            Err(e) => {
-                pgrx::warning!("pg_trickle: auto-apply read failed: {}", e);
-                return Vec::new();
-            }
-        };
-
-        let mut recs = Vec::new();
-        for row in result {
-            let pgt_id = row.get::<i64>(1).unwrap_or(None).unwrap_or(0);
-            let recommended = row.get::<f64>(2).unwrap_or(None).unwrap_or(0.0);
-            let current = row.get::<f64>(3).unwrap_or(None).unwrap_or(0.0);
-            let fq_name = row.get::<String>(4).unwrap_or(None).unwrap_or_default();
-            if pgt_id > 0 {
-                recs.push((pgt_id, recommended, current, fq_name));
-            }
-        }
-        recs
-    });
-
-    for (pgt_id, recommended, current, fq_name) in &recommendations {
-        // STAB-2: Handle ALTER failure gracefully — don't let one failure stop others.
-        match crate::catalog::StreamTableMeta::update_adaptive_threshold(
-            *pgt_id,
-            Some(*recommended),
-            None,
-        ) {
-            Ok(()) => {
-                log!(
-                    "pg_trickle: auto-apply threshold {} → {} for {} (SELF_MONITOR)",
-                    current,
-                    recommended,
-                    fq_name,
-                );
-                // DF-G3: Audit trail in pgt_refresh_history.
-                if let Ok(Some(now)) =
-                    Spi::get_one::<pgrx::prelude::TimestampWithTimeZone>("SELECT now()")
-                {
-                    let _ = crate::catalog::RefreshRecord::insert(
-                        *pgt_id,
-                        now,
-                        "SKIP",
-                        "COMPLETED",
-                        0,
-                        0,
-                        Some(&format!(
-                            "SELF_MONITOR: auto_threshold {} → {}",
-                            current, recommended
-                        )),
-                        Some("SELF_MONITOR"),
-                        None,
-                        0,
-                        None,
-                        false,
-                        None,
-                    );
-                }
-            }
-            Err(e) => {
-                pgrx::warning!(
-                    "pg_trickle: auto-apply threshold update failed for {}: {}",
-                    fq_name,
-                    e,
-                );
-            }
-        }
-    }
-
-    if !recommendations.is_empty() {
-        log!(
-            "pg_trickle: auto-apply applied {} threshold changes",
-            recommendations.len(),
-        );
-    }
-
-    // UX-3: Check for anomalies and emit NOTIFY on pg_trickle_alert channel.
     self_monitoring_anomaly_notify();
 }
 
@@ -1638,6 +1027,19 @@ fn recover_from_crash() {
             "pg_trickle: crash recovery — marked {} interrupted refresh(es) as FAILED",
             updated
         );
+    }
+
+    match crate::refresh::shadow_lifecycle::reap_abandoned_shadow_builds() {
+        Ok(reaped) if reaped > 0 => {
+            log!(
+                "pg_trickle: crash recovery — reaped {} abandoned shadow build(s)",
+                reaped
+            );
+        }
+        Err(e) => {
+            log!("pg_trickle: shadow-build crash recovery failed: {}", e);
+        }
+        _ => {}
     }
 }
 
@@ -1753,22 +1155,55 @@ fn check_cdc_transition_health() {
 
 // ── FUSE-5: Fuse circuit breaker pre-check ─────────────────────────────────
 
-/// Count total pending change buffer rows across all TABLE/FOREIGN_TABLE
-/// sources for a stream table.
-fn count_pending_changes(st: &StreamTableMeta) -> i64 {
-    let change_schema = config::pg_trickle_change_buffer_schema();
-    let source_oids = get_source_oids_for_st(st.pgt_id);
-
-    let mut total: i64 = 0;
-    for oid in &source_oids {
-        // v0.32.0+: buffer table uses stable hash name; fall back to OID if untracked.
-        let buf = crate::cdc::buffer_qualified_name_for_oid(&change_schema, *oid);
-        let count = Spi::get_one::<i64>(&format!("SELECT count(*) FROM {buf}")) // nosemgrep: rust.spi.query.dynamic-format
-            .unwrap_or(Some(0))
-            .unwrap_or(0);
+/// Count only this consumer's unconsumed committed CDC events. A bounded
+/// probe is enough to establish a breach; another consumer's retained
+/// history and the crash-recovery sentinel are not work for this stream.
+fn count_pending_changes(
+    st: &StreamTableMeta,
+    ceiling: i64,
+) -> Result<i64, crate::error::PgTrickleError> {
+    use crate::error::PgTrickleError;
+    let Some(frontier) = st.frontier.as_ref() else {
+        // An uninitialized stream needs a baseline, not CDC replay.
+        return Ok(0);
+    };
+    let schema = config::pg_trickle_change_buffer_schema();
+    let mut total = 0_i64;
+    for dep in crate::catalog::StDependency::get_for_st(st.pgt_id)? {
+        let (buffer, previous) = match dep.source_type.as_str() {
+            "TABLE" | "FOREIGN_TABLE" | "MATVIEW" => (
+                crate::cdc::buffer_qualified_name_for_oid(&schema, dep.source_relid),
+                frontier.get_lsn(dep.source_relid.to_u32()),
+            ),
+            "STREAM_TABLE" => {
+                let id = StreamTableMeta::pgt_id_for_relid(dep.source_relid).ok_or_else(|| {
+                    PgTrickleError::InternalError("missing upstream stream".into())
+                })?;
+                (
+                    crate::sql_builder::qualified(&schema, &format!("changes_pgt_{id}")),
+                    frontier.get_st_lsn(id),
+                )
+            }
+            _ => continue,
+        };
+        let remaining = ceiling.saturating_sub(total).saturating_add(1);
+        // nosemgrep: rust.spi.get_one_with_args.dynamic-format — buffer is a quoted catalog-derived relation; bound and limit are parameters.
+        let count = Spi::get_one_with_args::<i64>(
+            &format!(
+                "SELECT count(*) FROM (SELECT 1 FROM {buffer}
+                   WHERE action IN ('I','D','T') AND lsn > $1::pg_lsn
+                   LIMIT $2) pending"
+            ),
+            &[previous.as_str().into(), remaining.into()],
+        )
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+        .ok_or_else(|| PgTrickleError::InternalError("missing fuse backlog count".into()))?;
         total = total.saturating_add(count);
+        if total > ceiling {
+            break;
+        }
     }
-    total
+    Ok(total)
 }
 
 /// Evaluate the fuse circuit breaker for a stream table.
@@ -1788,6 +1223,29 @@ fn evaluate_fuse(st: &StreamTableMeta) -> bool {
         return false;
     }
 
+    // Serialize observations with configuration changes and refreshes.
+    // Do not block the scheduler behind a busy stream catalog row.
+    let locked = Spi::get_one_with_args::<i64>(
+        "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1
+         FOR UPDATE SKIP LOCKED",
+        &[st.pgt_id.into()],
+    )
+    .unwrap_or(None)
+    .is_some();
+    if !locked {
+        return false;
+    }
+    let Some(current) = load_st_by_id(st.pgt_id) else {
+        return false;
+    };
+    let st = &current;
+    if st.fuse_state == "blown" {
+        return true;
+    }
+    if st.fuse_mode == "off" || st.fuse_state != "armed" || st.needs_reinit {
+        return false;
+    }
+
     // Determine effective ceiling
     let global_ceiling = config::pg_trickle_fuse_default_ceiling();
     let effective_ceiling = match st.fuse_ceiling {
@@ -1796,28 +1254,48 @@ fn evaluate_fuse(st: &StreamTableMeta) -> bool {
         _ => return false, // No ceiling configured — fuse is a no-op
     };
 
-    // Count pending changes
-    let pending = count_pending_changes(st);
-    if pending <= effective_ceiling {
+    let pending = match count_pending_changes(st, effective_ceiling) {
+        Ok(count) => count,
+        Err(e) => {
+            pgrx::warning!(
+                "pg_trickle: fuse backlog inspection failed for {}.{}: {e}",
+                st.pgt_schema,
+                st.pgt_name,
+            );
+            // The ordinary refresh path validates CDC independently.
+            // Do not claim a zero-count or a threshold breach on failure.
+            return false;
+        }
+    };
+    let sensitivity = st.fuse_sensitivity.unwrap_or(1).max(1);
+    let consecutive = match Spi::get_one_with_args::<i32>(
+        "UPDATE pgtrickle.pgt_stream_tables
+            SET fuse_over_ceiling_cycles = CASE WHEN $2::bool
+                  THEN LEAST(fuse_over_ceiling_cycles::bigint + 1, $3::bigint)::int
+                  ELSE 0 END
+          WHERE pgt_id = $1 AND fuse_state = 'armed'
+          RETURNING fuse_over_ceiling_cycles",
+        &[
+            st.pgt_id.into(),
+            (pending > effective_ceiling).into(),
+            sensitivity.into(),
+        ],
+    ) {
+        Ok(Some(count)) => count,
+        Ok(None) => return false,
+        Err(e) => {
+            pgrx::warning!("pg_trickle: fuse observation update failed: {e}");
+            return false;
+        }
+    };
+    if consecutive < sensitivity {
         return false;
     }
 
-    // Sensitivity check: only blow after N consecutive over-ceiling observations.
-    // For now, each scheduler tick is one observation. Sensitivity > 1 requires
-    // tracking a counter in the catalog, which we skip for v1 (sensitivity
-    // defaults to 1 = blow immediately on first over-ceiling observation).
-    let sensitivity = st.fuse_sensitivity.unwrap_or(1);
-    if sensitivity > 1 {
-        // Future: track observation count in catalog. For now, blow immediately
-        // since we don't yet have a per-tick counter column.
-        // This is correct for sensitivity=1 (the default).
-    }
-    let _ = sensitivity; // suppress unused warning
-
     // BLOW the fuse
     let reason = format!(
-        "change buffer count ({}) exceeded ceiling ({})",
-        pending, effective_ceiling
+        "consumer backlog (at least {}) exceeded ceiling ({}) for {} consecutive observations",
+        pending, effective_ceiling, consecutive
     );
     pgrx::warning!(
         "pg_trickle: FUSE BLOWN for {}.{} — {}",
@@ -1833,6 +1311,7 @@ fn evaluate_fuse(st: &StreamTableMeta) -> bool {
             st.pgt_name,
             e,
         );
+        return false;
     }
 
     let _ = monitor::emit_alert(
@@ -1900,15 +1379,15 @@ fn check_skip_needed(st: &StreamTableMeta) -> bool {
     let pgt_id = st.pgt_id;
 
     // FOR UPDATE SKIP LOCKED requires read_only=false (mutating SPI context).
-    // Returns Some(pgt_id) if lock acquired, None if row is locked by another session.
-    let spi_result = Spi::get_one_with_args::<i64>(
-        "SELECT pgt_id FROM pgtrickle.pgt_stream_tables \
+    // A row is available only when its lock is acquired and no shadow build is active.
+    let spi_result = Spi::get_one_with_args::<bool>(
+        "SELECT NOT in_shadow_build FROM pgtrickle.pgt_stream_tables \
          WHERE pgt_id = $1 FOR UPDATE SKIP LOCKED",
         &[pgt_id.into()],
     );
 
     let row_found = match spi_result {
-        Ok(opt) => opt.is_some(),
+        Ok(available) => available.unwrap_or(false),
         Err(e) => {
             // SAF-1: Log the SPI error instead of silently treating it as
             // "locked". We still skip (return true) to be conservative — a
@@ -2684,7 +2163,8 @@ fn check_upstream_changes(st: &StreamTableMeta) -> bool {
     if !st.is_populated {
         return true;
     }
-    has_table_source_changes(st) || has_stream_table_source_changes(st)
+    has_table_source_changes(st)
+        .is_ok_and(|has_changes| has_changes || has_stream_table_source_changes(st))
 }
 
 /// Resolve upstream change state for a scheduler decision.
@@ -2697,17 +2177,20 @@ fn check_upstream_changes(st: &StreamTableMeta) -> bool {
 fn upstream_change_state(
     st: &StreamTableMeta,
     table_change_snapshot: Option<bool>,
-) -> (bool, bool) {
+) -> Result<(bool, bool), PgTrickleError> {
+    let has_table_changes = match table_change_snapshot {
+        Some(has_changes) => has_changes,
+        None => has_table_source_changes(st)?,
+    };
     if !st.is_populated {
-        return (true, false);
+        return Ok((true, false));
     }
 
-    let has_table_changes = table_change_snapshot.unwrap_or_else(|| has_table_source_changes(st));
     let has_stream_table_changes = has_stream_table_source_changes(st);
-    (
+    Ok((
         has_table_changes || has_stream_table_changes,
         has_stream_table_changes,
-    )
+    ))
 }
 
 /// SCAL-2: Batch change detection across multiple stream tables in one SPI call.
@@ -2788,7 +2271,7 @@ pub(crate) fn batched_has_source_changes(
                 }
             }
         }
-        if source_oids.is_empty() {
+        if failed_sts.contains(&st.pgt_id) || source_oids.is_empty() {
             continue;
         }
 
@@ -2832,49 +2315,18 @@ pub(crate) fn batched_has_source_changes(
     Ok((ids, failed_sts))
 }
 
-/// Returns `true` if any TABLE or FOREIGN_TABLE upstream source has rows in
-/// its CDC change buffer that have not yet been consumed by a refresh.
-///
-/// PERF-6: Uses a single batched EXISTS query instead of one SPI round-trip
-/// per source table.
-fn has_table_source_changes(st: &StreamTableMeta) -> bool {
-    if st.refresh_mode.is_immediate() {
-        return false;
+/// Check TABLE, FOREIGN_TABLE and MATVIEW inputs using the same isolated
+/// polling path as the fanout batch. A failed poll is not evidence of no
+/// changes: callers must defer the affected refresh (or roll back its group).
+fn has_table_source_changes(st: &StreamTableMeta) -> Result<bool, PgTrickleError> {
+    let (changes, failed) = batched_has_source_changes(std::slice::from_ref(st))?;
+    if failed.contains(&st.pgt_id) {
+        return Err(PgTrickleError::SpiError(format!(
+            "snapshot source polling failed for {}.{}",
+            st.pgt_schema, st.pgt_name
+        )));
     }
-    if let Err(e) = refresh::poll_foreign_table_sources_for_st(st) {
-        log!(
-            "pg_trickle: failed to poll foreign table sources for {}.{} while checking upstream changes: {}",
-            st.pgt_schema,
-            st.pgt_name,
-            e,
-        );
-    }
-
-    let change_schema = config::pg_trickle_change_buffer_schema();
-    let source_oids = get_source_oids_for_st(st.pgt_id);
-
-    if source_oids.is_empty() {
-        return false;
-    }
-
-    // PERF-6: Build a single UNION ALL EXISTS query for all sources.
-    // Note: LIMIT 1 is omitted from individual branches because
-    // `SELECT ... LIMIT 1 UNION ALL SELECT ...` is a syntax error in
-    // PostgreSQL (LIMIT binds at the top level, not per-branch).
-    // EXISTS already short-circuits on the first row found.
-    // v0.32.0+: buffer table uses stable hash name; fall back to OID if untracked.
-    let union_arms: Vec<String> = source_oids
-        .iter()
-        .map(|oid| {
-            let buf = crate::cdc::buffer_qualified_name_for_oid(&change_schema, *oid);
-            format!("SELECT 1 FROM {buf} WHERE action <> 'S'")
-        })
-        .collect();
-    let batched_sql = format!("SELECT EXISTS({})", union_arms.join(" UNION ALL "));
-
-    Spi::get_one::<bool>(&batched_sql) // nosemgrep: rust.spi.query.dynamic-format
-        .unwrap_or(Some(false))
-        .unwrap_or(false)
+    Ok(changes.contains(&st.pgt_id))
 }
 
 /// Returns `true` if any STREAM_TABLE upstream has buffered changes beyond
@@ -3401,7 +2853,14 @@ fn refresh_single_st(
     let distributed_lock_key = drive_distributed_cdc(pgt_id);
 
     let (has_changes, _has_stream_table_changes) =
-        upstream_change_state(&st, table_change_snapshot);
+        match upstream_change_state(&st, table_change_snapshot) {
+            Ok(state) => state,
+            Err(error) => {
+                warning!("pg_trickle: deferring refresh of pgt_id={pgt_id}: {error}");
+                release_distributed_refresh_lock(distributed_lock_key.as_deref());
+                return;
+            }
+        };
 
     let action = {
         let mut base_action = determine_scheduled_refresh_action(&st, has_changes);
@@ -3418,34 +2877,8 @@ fn refresh_single_st(
             base_action = RefreshAction::Full;
         }
 
-        // PRED-2: Predictive cost model — pre-emptive FULL switch.
-        // If the predicted DIFFERENTIAL cost exceeds the FULL cost by the
-        // configured ratio, switch to FULL preemptively.
-        //
-        // PERF-3: Try the shmem cost-model cache first to avoid an extra SPI
-        // call.  Fall back to `st.last_full_ms` (loaded from catalog at tick
-        // start) if the shmem slot is empty.
-        let last_full_cost = crate::shmem::read_cost_model(st.pgt_id)
-            .map(|(full_ms, _)| full_ms)
-            .or(st.last_full_ms);
-        if base_action == RefreshAction::Differential
-            && let Some(last_full) = last_full_cost
-        {
-            // Estimate delta_rows from change buffers.
-            let delta_rows = crate::cdc::estimate_pending_changes(st.pgt_id).unwrap_or(0);
-            if delta_rows > 0
-                && crate::api::publication::should_preempt_to_full(st.pgt_id, delta_rows, last_full)
-            {
-                log!(
-                    "pg_trickle: PRED-2 pre-emptive FULL switch for {}.{} \
-                     (predicted diff cost exceeds {}× full cost)",
-                    st.pgt_schema,
-                    st.pgt_name,
-                    config::pg_trickle_prediction_ratio(),
-                );
-                base_action = RefreshAction::Full;
-            }
-        }
+        // Elective FULL selection happens only inside the differential
+        // executor, after the actual CDC window and current policy are known.
 
         // Check periodic drift reset
         if base_action == RefreshAction::Differential {
@@ -3482,32 +2915,24 @@ fn refresh_single_st(
     // bypasses all Rust stack frames (including catch_unwind) between the
     // SPI call site and the bgworker entry, so catch_unwind never fires.
     //
-    // Fix: wrap execute_scheduled_refresh in pg_guard_ffi_boundary INSIDE
-    // the catch_unwind closure.  This installs a LOCAL PG exception handler
-    // that intercepts the trigger longjmp before it reaches the outermost
-    // boundary, converts it to panic_any(), and lets catch_unwind catch the
-    // resulting Rust panic so ERR-1e code can run.
+    // Fix: run execute_scheduled_refresh behind pg_guard_ffi_boundary, which
+    // installs a LOCAL PG exception handler that intercepts raw longjmps before
+    // they reach the outermost boundary, converts them to panic_any(), and lets
+    // catch_unwind catch the resulting Rust panic so ERR-1e code can run.
+    // A panic raised inside the refresh itself (for example an ERROR that a
+    // PgTryBuilder caught and re-raised with resume_unwind) must not reach the
+    // boundary's extern "C" frame, which aborts the process. See
+    // catch_unwind_at_pg_boundary.
     //
-    // We also save PG_exception_stack so we can restore it if
-    // execute_scheduled_refresh has a pure Rust panic (not a PG error): in
-    // that case pg_guard_ffi_boundary does not restore PG_exception_stack,
-    // and we must do so before calling subtxn.rollback() to avoid a stale
-    // pointer being dereferenced if RollbackAndReleaseCurrentSubTransaction
-    // itself raises a PG error.
+    // We also defensively save and restore PG_exception_stack before calling
+    // subtxn.rollback(), so a stale pointer can never be dereferenced if
+    // RollbackAndReleaseCurrentSubTransaction itself raises a PG error.
     // SAFETY: bgworker main thread only.
     let saved_pg_exception_stack = unsafe { pgrx::pg_sys::PG_exception_stack };
     let subtxn = SubTransaction::begin();
-    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: pg_guard_ffi_boundary installs a LOCAL PG exception handler.
-        // After catching a trigger longjmp, it restores PG_exception_stack and
-        // calls panic_any(); the surrounding catch_unwind catches that panic.
-        // Only call this from the main PostgreSQL thread (bgworker entry).
-        unsafe {
-            pgrx::pg_sys::ffi::pg_guard_ffi_boundary(|| {
-                execute_scheduled_refresh(&st, action, tick_watermark, drift_counter)
-            })
-        }
-    }));
+    let result = catch_unwind_at_pg_boundary(|| {
+        execute_scheduled_refresh(&st, action, tick_watermark, drift_counter)
+    });
     let (outcome, failure) = match result {
         Ok(RefreshOutcome::AtomicityTestFailure(message)) => {
             subtxn.rollback();
@@ -3518,11 +2943,10 @@ fn refresh_single_st(
             (Some(outcome), None)
         }
         Err(panic_payload) => {
-            // Restore PG_exception_stack. For PG errors, pg_guard_ffi_boundary
-            // already restored it — this is a no-op. For pure Rust panics, it
-            // was left pointing to pg_guard_ffi_boundary's now-dead jump_buffer;
-            // restoring it prevents a dangling-pointer longjmp if
-            // subtxn.rollback() itself raises a PG error.
+            // Defensively restore PG_exception_stack. pg_guard_ffi_boundary
+            // already restores it on both normal return and handled longjmp, so
+            // this is a no-op that keeps a dangling-pointer longjmp impossible
+            // if subtxn.rollback() itself raises a PG error.
             unsafe {
                 pgrx::pg_sys::PG_exception_stack = saved_pg_exception_stack;
             }
@@ -3689,8 +3113,12 @@ fn refresh_single_st(
         }
     }
 
-    // COORD-12 (v0.34.0): Release the distributed lock if we acquired one.
-    if let Some(ref lock_key) = distributed_lock_key {
+    release_distributed_refresh_lock(distributed_lock_key.as_deref());
+}
+
+/// COORD-12 (v0.34.0): Release the distributed lock if we acquired one.
+fn release_distributed_refresh_lock(distributed_lock_key: Option<&str>) {
+    if let Some(lock_key) = distributed_lock_key {
         let holder = format!("scheduler_{}", unsafe { pg_sys::MyProcPid });
         if let Err(e) = crate::citus::release_st_lock(lock_key, &holder) {
             pgrx::debug1!(
@@ -3858,6 +3286,15 @@ fn execute_scheduled_refresh(
     // DDL can suspend a stream after dispatch but before this row lock.
     if st.status != StStatus::Active && st.status != StStatus::Initializing {
         return RefreshOutcome::Success;
+    }
+    let in_shadow = Spi::get_one_with_args::<bool>(
+        "SELECT in_shadow_build FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1",
+        &[st.pgt_id.into()],
+    )
+    .unwrap_or(None)
+    .unwrap_or(false);
+    if in_shadow {
+        return RefreshOutcome::RetryableFailure;
     }
     let action = if st.needs_reinit {
         RefreshAction::Reinitialize
@@ -4510,6 +3947,12 @@ fn execute_scheduled_refresh(
                 if let crate::error::PgTrickleError::TestAtomicityFailpoint(message) = &e {
                     return RefreshOutcome::AtomicityTestFailure(message.clone());
                 }
+                if matches!(
+                    &e,
+                    crate::error::PgTrickleError::RefreshFinalizationFailed { .. }
+                ) {
+                    pgrx::error!("{}", e);
+                }
                 log!(
                     "pg_trickle: finalization failed for pgt_id={}: {}",
                     st.pgt_id,
@@ -4585,6 +4028,33 @@ fn execute_scheduled_refresh(
             RefreshOutcome::Success
         }
         Err(e) => {
+            // Executor faults can occur after applying target DML. Route the
+            // deliberate fault through the same rollback boundary used by
+            // the after-apply and during-finalize atomicity witnesses.
+            if let crate::error::PgTrickleError::TestAtomicityFailpoint(message) = &e {
+                return RefreshOutcome::AtomicityTestFailure(message.clone());
+            }
+            if let crate::error::PgTrickleError::ShadowFullRedirect {
+                trigger_kind,
+                reason_code,
+                reason_detail,
+            } = e
+            {
+                refresh::set_pending_shadow_redirect(Some((
+                    trigger_kind,
+                    reason_code,
+                    reason_detail,
+                )));
+                return RefreshOutcome::RetryableFailure;
+            }
+            // A failed publication/finalization must abort the transaction,
+            // not commit the applied rows along with an ERROR catalog state.
+            if matches!(
+                &e,
+                crate::error::PgTrickleError::RefreshFinalizationFailed { .. }
+            ) {
+                pgrx::error!("{}", e);
+            }
             let failure = match &e {
                 crate::error::PgTrickleError::SpiErrorCode(code, message) => {
                     crate::error::classify_refresh_failure(

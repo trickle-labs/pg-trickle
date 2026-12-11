@@ -42,9 +42,7 @@ fn test_v08714_metamorphic_families_execute_and_record() {
 #[tokio::test]
 async fn test_v0874_refresh_batching_and_multi_source_history() {
     let db = E2eDb::new().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    e2e::disable_scheduler(&db).await;
     db.execute_seq(&[
         "CREATE TABLE v0874_left (id INT PRIMARY KEY, grp TEXT, value INT)",
         "CREATE TABLE v0874_right (id INT PRIMARY KEY, grp TEXT, value INT)",
@@ -98,9 +96,7 @@ async fn test_v0874_refresh_batching_and_multi_source_history() {
 #[tokio::test]
 async fn test_v08714_live_metamorphic_families() {
     let db = E2eDb::new().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    e2e::disable_scheduler(&db).await;
     db.execute_seq(&[
         "CREATE TABLE v08714_update_a (id INT PRIMARY KEY, value INT, unused INT)",
         "CREATE TABLE v08714_update_b (id INT PRIMARY KEY, value INT, unused INT)",
@@ -227,9 +223,7 @@ async fn test_v08714_live_metamorphic_families() {
 #[tokio::test]
 async fn test_mutation_time_full_refresh_is_rejected() {
     let db = E2eDb::new().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE full_control_source (id INT PRIMARY KEY, value INT)")
         .await;
     db.execute("INSERT INTO full_control_source VALUES (1, 10)")

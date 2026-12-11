@@ -223,7 +223,43 @@ Run `ALTER EXTENSION pg_trickle UPDATE` after installing the 0.87.12 files.
 
 ## [Unreleased]
 
+### Added
+
+- Add durable shadow-build lifecycle catalog (`pgtrickle.pgt_shadow_builds`),
+  worker ownership session advisory locking, unified per-source CDC retention
+  synchronization across GC, compaction, partition detach, and
+  `reset_fuse(..., 'skip_changes')`, background crash reaper and retirement
+  cleanup, `pgtrickle.cancel_shadow_refresh(name)`, and section 6.5 shadow
+  build operational GUCs (Phase 1 of #1519 / #1558, part of #1486).
+
 ### Fixes
+
+- Preserve the recorded reason for a shadow FULL refresh cancellation when
+  cleanup is completed by the crash reaper (#1589).
+- Keep idle/background backends and pg_trickle refresh workers out of
+  application load shedding, and prune expired terminal scheduler jobs in
+  bounded batches during runtime (#1574).
+- Restore differential refresh performance for bounded historical sources by
+  staging inverse views only when generated maintenance SQL reads them, and by
+  limiting signed-bag reconstruction to affected row identities (#1552).
+- Restore apply-phase planner settings after owner-context delta application so
+  downstream ST-to-ST CDC publication (`changes_pgt_<id>`) uses indexed target
+  probes instead of inheriting `enable_nestloop = off` (#1486).
+- Stop an `ERROR` raised during a sequential scheduled refresh
+  (`pg_trickle.parallel_refresh_mode = 'off'`), such as a `lock_timeout` while
+  a FULL refresh waits for a long-running reader, from aborting the scheduler
+  process and triggering cluster crash recovery (#1544). Re-raised PostgreSQL
+  errors and Rust panics are now caught inside the scheduler's FFI exception
+  boundary so the refresh fails cleanly, rolls back its subtransaction, and
+  retries like any other failed scheduled refresh.
+
+- Prevent silent downstream data loss in parallel fused-worker chains by
+  consuming the complete persistent ST change-buffer window, including backlog
+  from earlier upstream refreshes, and using that same history for bounded
+  source reconstruction (#1488). The unsafe temporary CDC bypass is removed;
+  worker grouping and immutable tick bounds are preserved. Previously affected
+  downstream tables must be verified and, if divergent, reinitialized in
+  dependency order; upgrading alone does not repair their materialized state.
 
 - Keep successful stream-table resumes from being undone by late refresh-worker
   failures or the dispatcher's failure safety net, using per-member recovery
@@ -295,6 +331,12 @@ operations.
   ANN index helpers, distance subscriptions, and durable external maintenance
   requests. Algebraic centroid maintenance remains experimental and opt-in.
   Existing L2 helper behavior is preserved.
+
+### Security
+
+- Update `serde_json` to at least 1.0.157 to fix RawValue validation and
+  stack-overflow vulnerabilities (RUSTSEC-2026-0649 and RUSTSEC-2026-0650;
+  #1609 and #1610). No SQL API or schema changes are required.
 
 ### Stronger checks behind the scenes
 

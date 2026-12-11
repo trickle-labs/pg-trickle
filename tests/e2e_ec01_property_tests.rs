@@ -163,10 +163,9 @@ async fn test_ec01_join_diff_vs_full_converges_under_random_co_deletes() {
     let seed = BASE_SEED;
     let mut rng = SeededRng::new(seed);
     let cycles = ec01_cycles();
-    let db = E2eDb::new().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.enabled = false")
-        .await;
-    db.execute("SELECT pg_reload_conf()").await;
+    let mut db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+    db.alter_db_set_and_reconnect("jit", "off").await;
 
     let (mut accounts, mut products, mut orders) = seed_tables(&db).await;
     let mut next_account_id = 9;
@@ -280,8 +279,7 @@ async fn test_ec01_join_diff_vs_full_converges_under_random_co_deletes() {
             .await;
         }
 
-        // A completed manual window can hold pending input behind a concurrent writer.
-        db.refresh_st_until_converged("ec01_diff_st").await;
+        db.refresh_st_with_retry("ec01_diff_st").await;
         db.refresh_st_with_retry("ec01_full_st").await;
 
         assert_st_query_invariant(&db, "ec01_full_st", query, seed, cycle, "full").await;

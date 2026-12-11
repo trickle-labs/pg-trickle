@@ -105,6 +105,8 @@ pub struct DatabaseSchedulerSlot {
     pub drain_seen_epoch: u64,
     pub inline_pgt_id: i64,
     pub queue_depth: u32,
+    pub blocked_units: u32,
+    pub feasible_at_risk: u32,
     pub last_tick_oldest_xmin: u64,
     pub last_tick_safe_lsn_u64: u64,
 }
@@ -414,6 +416,32 @@ pub fn adaptive_worker_target(
     Some(table.adaptive.target.max(min).clamp(min, max))
 }
 
+/// Aggregate `(queue_depth + blocked_units, feasible_at_risk)` across all
+/// running database schedulers in `registry`.
+pub fn aggregate_cluster_adaptive_demand(registry: &DatabaseSchedulerRegistry) -> (u32, u32) {
+    let mut queue_depth = 0u32;
+    let mut feasible_at_risk = 0u32;
+    for slot in &registry.slots {
+        if slot.database_oid != 0 && slot.running {
+            queue_depth = queue_depth
+                .saturating_add(slot.queue_depth)
+                .saturating_add(slot.blocked_units);
+            feasible_at_risk = feasible_at_risk.saturating_add(slot.feasible_at_risk);
+        }
+    }
+    (queue_depth, feasible_at_risk)
+}
+
+/// Read cluster-wide `(queue_depth + blocked_units, feasible_at_risk)` across
+/// all running database schedulers.
+pub fn cluster_adaptive_demand() -> (u32, u32) {
+    if !is_shmem_available() {
+        return (0, 0);
+    }
+    let registry = DATABASE_SCHEDULER_REGISTRY.share();
+    aggregate_cluster_adaptive_demand(&registry)
+}
+
 /// Snapshot adaptive worker diagnostics without exposing the lock guard.
 pub fn adaptive_worker_state() -> AdaptiveWorkerState {
     if !is_shmem_available() {
@@ -422,11 +450,16 @@ pub fn adaptive_worker_state() -> AdaptiveWorkerState {
     WORKER_SLOT_TABLE.share().adaptive
 }
 
-/// Advance the cluster adaptive target after one bounded scheduler sample.
-/// CPU protection wins over growth, and a target moves by at most one worker
-/// after three matching observations.
+/// Pure state transition for [`adjust_adaptive_worker_target`].
+///
+/// Advances `state` for one bounded scheduler sample. CPU protection (>70%)
+/// shrinks the target toward `min`; saturation (`active >= state.target` with
+/// waiting work, `queue_depth > 2 * state.target`, or `feasible_at_risk > 0`)
+/// grows it toward `max`; complete idleness (`queue_depth == 0 && active == 0`)
+/// shrinks toward `min`. Changes require three matching observations.
 #[allow(clippy::too_many_arguments)]
-pub fn adjust_adaptive_worker_target(
+pub fn step_adaptive_worker_state(
+    state: &mut AdaptiveWorkerState,
     enabled: bool,
     hard_limit: u32,
     configured_min: u32,
@@ -437,14 +470,9 @@ pub fn adjust_adaptive_worker_target(
     active: u32,
     now_ms: u64,
 ) -> AdaptiveWorkerState {
-    if !is_shmem_available() {
-        return AdaptiveWorkerState::default();
-    }
     let hard_limit = hard_limit.max(1);
     let min = configured_min.max(1).min(hard_limit);
     let max = configured_max.max(min).min(hard_limit);
-    let mut table = WORKER_SLOT_TABLE.exclusive();
-    let state = &mut table.adaptive;
     if state.target == 0 {
         state.target = min;
     }
@@ -462,7 +490,10 @@ pub fn adjust_adaptive_worker_target(
 
     let signal = if cpu_percent.is_some_and(|cpu| cpu > 70) {
         -1
-    } else if feasible_at_risk > 0 || queue_depth > state.target.saturating_mul(2) {
+    } else if feasible_at_risk > 0
+        || queue_depth > state.target.saturating_mul(2)
+        || (active >= state.target && queue_depth > 0)
+    {
         1
     } else if queue_depth == 0 && active == 0 {
         -1
@@ -489,6 +520,39 @@ pub fn adjust_adaptive_worker_target(
         state.consecutive = 0;
     }
     *state
+}
+
+/// Advance the cluster adaptive target after one bounded scheduler sample.
+/// CPU protection wins over growth, and a target moves by at most one worker
+/// after three matching observations.
+#[allow(clippy::too_many_arguments)]
+pub fn adjust_adaptive_worker_target(
+    enabled: bool,
+    hard_limit: u32,
+    configured_min: u32,
+    configured_max: u32,
+    cpu_percent: Option<u8>,
+    feasible_at_risk: u32,
+    queue_depth: u32,
+    active: u32,
+    now_ms: u64,
+) -> AdaptiveWorkerState {
+    if !is_shmem_available() {
+        return AdaptiveWorkerState::default();
+    }
+    let mut table = WORKER_SLOT_TABLE.exclusive();
+    step_adaptive_worker_state(
+        &mut table.adaptive,
+        enabled,
+        hard_limit,
+        configured_min,
+        configured_max,
+        cpu_percent,
+        feasible_at_risk,
+        queue_depth,
+        active,
+        now_ms,
+    )
 }
 
 /// Pure worker-capacity helper used by the scheduler and unit tests.
@@ -1513,9 +1577,415 @@ pub fn record_refresh_mode(is_differential: bool) {
     }
 }
 
+/// Maximum concurrent shadow snapshot handoff slots across the cluster.
+pub const MAX_SHADOW_HANDOFFS: usize = 32;
+
+/// Shared-memory handoff state between Phase 1 Helper BGW and Builder BGW.
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Default)]
+#[repr(u8)]
+pub enum ShadowHandoffState {
+    #[default]
+    Idle = 0,
+    Exported = 1,
+    Imported = 2,
+    PinCommitted = 3,
+    Aborted = 4,
+}
+
+/// Fixed-size shared-memory slot for two-BGW snapshot export/import coordination.
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+pub struct ShadowHandoffSlot {
+    pub build_id: i64,
+    pub generation: i64,
+    pub database_oid: u32,
+    pub state: ShadowHandoffState,
+    pub helper_pid: i32,
+    pub builder_pid: i32,
+    pub snapshot_len: u8,
+    pub snapshot_id: [u8; 64],
+    pub lsn_len: u8,
+    pub baseline_lsn: [u8; 32],
+    pub snapshot_queue_ms: i64,
+    pub snapshot_hold_ms: i64,
+    pub abort_code_len: u8,
+    pub abort_code: [u8; 64],
+}
+
+impl Default for ShadowHandoffSlot {
+    fn default() -> Self {
+        Self {
+            build_id: 0,
+            generation: 0,
+            database_oid: 0,
+            state: ShadowHandoffState::Idle,
+            helper_pid: 0,
+            builder_pid: 0,
+            snapshot_len: 0,
+            snapshot_id: [0; 64],
+            lsn_len: 0,
+            baseline_lsn: [0; 32],
+            snapshot_queue_ms: 0,
+            snapshot_hold_ms: 0,
+            abort_code_len: 0,
+            abort_code: [0; 64],
+        }
+    }
+}
+
+/// Owned snapshot of a `ShadowHandoffSlot` safe for callers outside the LwLock.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct ShadowHandoffSnapshot {
+    pub build_id: i64,
+    pub generation: i64,
+    pub state: ShadowHandoffState,
+    pub helper_pid: i32,
+    pub builder_pid: i32,
+    pub snapshot_id: String,
+    pub baseline_lsn: String,
+    pub snapshot_queue_ms: i64,
+    pub snapshot_hold_ms: i64,
+    pub abort_code: String,
+}
+
+#[derive(Debug, Copy, Clone)]
+pub struct ShadowHandoffTable {
+    pub slots: [ShadowHandoffSlot; MAX_SHADOW_HANDOFFS],
+}
+
+impl Default for ShadowHandoffTable {
+    fn default() -> Self {
+        Self {
+            slots: [ShadowHandoffSlot::default(); MAX_SHADOW_HANDOFFS],
+        }
+    }
+}
+
+// SAFETY: ShadowHandoffTable contains only fixed-size primitive fields and arrays.
+unsafe impl PGRXSharedMemory for ShadowHandoffTable {}
+
+/// Shared-memory table coordinating Helper/Builder snapshot handoffs.
+// SAFETY: PgLwLock::new requires a static CStr name.
+pub static SHADOW_HANDOFF_TABLE: PgLwLock<ShadowHandoffTable> =
+    unsafe { PgLwLock::new(c"pg_trickle_shadow_handoffs") };
+
+fn copy_ascii_bytes<const N: usize>(value: &str, dest: &mut [u8; N]) -> Option<u8> {
+    let bytes = value.as_bytes();
+    if bytes.len() > N {
+        return None;
+    }
+    dest.fill(0);
+    dest[..bytes.len()].copy_from_slice(bytes);
+    Some(bytes.len() as u8)
+}
+
+fn read_ascii_bytes<const N: usize>(bytes: &[u8; N], len: u8) -> String {
+    let bounded = usize::from(len).min(N);
+    String::from_utf8_lossy(&bytes[..bounded]).into_owned()
+}
+
+pub(crate) fn allocate_shadow_handoff_in_table(
+    table: &mut ShadowHandoffTable,
+    build_id: i64,
+    generation: i64,
+    database_oid: u32,
+    builder_pid: i32,
+) -> Option<usize> {
+    if build_id <= 0 {
+        return None;
+    }
+    if let Some(idx) = table
+        .slots
+        .iter()
+        .position(|s| s.build_id == build_id && s.generation == generation)
+    {
+        table.slots[idx].builder_pid = builder_pid;
+        return Some(idx);
+    }
+    let idx = table.slots.iter().position(|s| s.build_id == 0)?;
+    table.slots[idx] = ShadowHandoffSlot {
+        build_id,
+        generation,
+        database_oid,
+        state: ShadowHandoffState::Idle,
+        builder_pid,
+        ..Default::default()
+    };
+    Some(idx)
+}
+
+pub(crate) fn register_shadow_helper_in_table(
+    table: &mut ShadowHandoffTable,
+    build_id: i64,
+    generation: i64,
+    helper_pid: i32,
+) -> bool {
+    if let Some(slot) = table
+        .slots
+        .iter_mut()
+        .find(|s| s.build_id == build_id && s.generation == generation)
+    {
+        slot.helper_pid = helper_pid;
+        true
+    } else {
+        false
+    }
+}
+
+pub(crate) fn publish_shadow_export_in_table(
+    table: &mut ShadowHandoffTable,
+    build_id: i64,
+    generation: i64,
+    snapshot_id: &str,
+    baseline_lsn: &str,
+    snapshot_queue_ms: i64,
+) -> Option<i32> {
+    let slot = table
+        .slots
+        .iter_mut()
+        .find(|s| s.build_id == build_id && s.generation == generation)?;
+    if slot.state != ShadowHandoffState::Idle {
+        return None;
+    }
+    slot.snapshot_len = copy_ascii_bytes(snapshot_id, &mut slot.snapshot_id)?;
+    slot.lsn_len = copy_ascii_bytes(baseline_lsn, &mut slot.baseline_lsn)?;
+    slot.snapshot_queue_ms = snapshot_queue_ms;
+    slot.state = ShadowHandoffState::Exported;
+    Some(slot.builder_pid)
+}
+
+pub(crate) fn mark_shadow_imported_in_table(
+    table: &mut ShadowHandoffTable,
+    build_id: i64,
+    generation: i64,
+) -> Option<i32> {
+    let slot = table
+        .slots
+        .iter_mut()
+        .find(|s| s.build_id == build_id && s.generation == generation)?;
+    if slot.state != ShadowHandoffState::Exported {
+        return None;
+    }
+    slot.state = ShadowHandoffState::Imported;
+    Some(slot.helper_pid)
+}
+
+pub(crate) fn mark_shadow_pin_committed_in_table(
+    table: &mut ShadowHandoffTable,
+    build_id: i64,
+    generation: i64,
+    snapshot_hold_ms: i64,
+) -> Option<i32> {
+    let slot = table
+        .slots
+        .iter_mut()
+        .find(|s| s.build_id == build_id && s.generation == generation)?;
+    if slot.state != ShadowHandoffState::Imported {
+        return None;
+    }
+    slot.snapshot_hold_ms = snapshot_hold_ms;
+    slot.state = ShadowHandoffState::PinCommitted;
+    Some(slot.builder_pid)
+}
+
+pub(crate) fn abort_shadow_handoff_in_table(
+    table: &mut ShadowHandoffTable,
+    build_id: i64,
+    generation: i64,
+    code: &str,
+) -> (i32, i32) {
+    let Some(slot) = table
+        .slots
+        .iter_mut()
+        .find(|s| s.build_id == build_id && s.generation == generation)
+    else {
+        return (0, 0);
+    };
+    if slot.state != ShadowHandoffState::PinCommitted {
+        slot.state = ShadowHandoffState::Aborted;
+        if let Some(len) = copy_ascii_bytes(code, &mut slot.abort_code) {
+            slot.abort_code_len = len;
+        }
+    }
+    (slot.helper_pid, slot.builder_pid)
+}
+
+pub(crate) fn read_shadow_handoff_in_table(
+    table: &ShadowHandoffTable,
+    build_id: i64,
+    generation: i64,
+) -> Option<ShadowHandoffSnapshot> {
+    let slot = table
+        .slots
+        .iter()
+        .find(|s| s.build_id == build_id && s.generation == generation)?;
+    Some(ShadowHandoffSnapshot {
+        build_id: slot.build_id,
+        generation: slot.generation,
+        state: slot.state,
+        helper_pid: slot.helper_pid,
+        builder_pid: slot.builder_pid,
+        snapshot_id: read_ascii_bytes(&slot.snapshot_id, slot.snapshot_len),
+        baseline_lsn: read_ascii_bytes(&slot.baseline_lsn, slot.lsn_len),
+        snapshot_queue_ms: slot.snapshot_queue_ms,
+        snapshot_hold_ms: slot.snapshot_hold_ms,
+        abort_code: read_ascii_bytes(&slot.abort_code, slot.abort_code_len),
+    })
+}
+
+pub(crate) fn release_shadow_handoff_in_table(
+    table: &mut ShadowHandoffTable,
+    build_id: i64,
+    generation: i64,
+) {
+    for slot in &mut table.slots {
+        if slot.build_id == build_id && slot.generation == generation {
+            *slot = ShadowHandoffSlot::default();
+        }
+    }
+}
+
+pub fn wake_backend_pid(pid: i32) {
+    if pid <= 0 {
+        return;
+    }
+    // SAFETY: BackendPidGetProc returns a valid shared PGPROC pointer if `pid`
+    // is currently attached, or NULL on benign backend-exit races.
+    let proc_ptr = unsafe { pg_sys::BackendPidGetProc(pid) };
+    if !proc_ptr.is_null() {
+        // SAFETY: `proc_ptr` is non-null from BackendPidGetProc and `procLatch`
+        // is PostgreSQL's shared-memory process latch for cross-backend wakeups.
+        unsafe { pg_sys::SetLatch(&raw mut (*proc_ptr).procLatch) };
+    }
+}
+
+pub fn backend_pid_is_live(pid: i32) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    // SAFETY: BackendPidGetProc safely probes shared PGPROC for an active PID.
+    unsafe { !pg_sys::BackendPidGetProc(pid).is_null() }
+}
+
+pub fn allocate_shadow_handoff_slot(
+    build_id: i64,
+    generation: i64,
+    database_oid: u32,
+    builder_pid: i32,
+) -> bool {
+    if !is_shmem_available() {
+        return false;
+    }
+    let mut table = SHADOW_HANDOFF_TABLE.exclusive();
+    allocate_shadow_handoff_in_table(&mut table, build_id, generation, database_oid, builder_pid)
+        .is_some()
+}
+
+pub fn register_shadow_helper_pid(build_id: i64, generation: i64, helper_pid: i32) -> bool {
+    if !is_shmem_available() {
+        return false;
+    }
+    let mut table = SHADOW_HANDOFF_TABLE.exclusive();
+    register_shadow_helper_in_table(&mut table, build_id, generation, helper_pid)
+}
+
+pub fn publish_shadow_handoff_export(
+    build_id: i64,
+    generation: i64,
+    snapshot_id: &str,
+    baseline_lsn: &str,
+    snapshot_queue_ms: i64,
+) -> bool {
+    if !is_shmem_available() {
+        return false;
+    }
+    let builder_pid = {
+        let mut table = SHADOW_HANDOFF_TABLE.exclusive();
+        publish_shadow_export_in_table(
+            &mut table,
+            build_id,
+            generation,
+            snapshot_id,
+            baseline_lsn,
+            snapshot_queue_ms,
+        )
+    };
+    if let Some(pid) = builder_pid {
+        wake_backend_pid(pid);
+        true
+    } else {
+        false
+    }
+}
+
+pub fn mark_shadow_handoff_imported(build_id: i64, generation: i64) -> bool {
+    if !is_shmem_available() {
+        return false;
+    }
+    let helper_pid = {
+        let mut table = SHADOW_HANDOFF_TABLE.exclusive();
+        mark_shadow_imported_in_table(&mut table, build_id, generation)
+    };
+    if let Some(pid) = helper_pid {
+        wake_backend_pid(pid);
+        true
+    } else {
+        false
+    }
+}
+
+pub fn mark_shadow_handoff_pin_committed(
+    build_id: i64,
+    generation: i64,
+    snapshot_hold_ms: i64,
+) -> bool {
+    if !is_shmem_available() {
+        return false;
+    }
+    let builder_pid = {
+        let mut table = SHADOW_HANDOFF_TABLE.exclusive();
+        mark_shadow_pin_committed_in_table(&mut table, build_id, generation, snapshot_hold_ms)
+    };
+    if let Some(pid) = builder_pid {
+        wake_backend_pid(pid);
+        true
+    } else {
+        false
+    }
+}
+
+pub fn abort_shadow_handoff(build_id: i64, generation: i64, code: &str) {
+    if !is_shmem_available() {
+        return;
+    }
+    let (helper_pid, builder_pid) = {
+        let mut table = SHADOW_HANDOFF_TABLE.exclusive();
+        abort_shadow_handoff_in_table(&mut table, build_id, generation, code)
+    };
+    wake_backend_pid(helper_pid);
+    wake_backend_pid(builder_pid);
+}
+
+pub fn read_shadow_handoff(build_id: i64, generation: i64) -> Option<ShadowHandoffSnapshot> {
+    if !is_shmem_available() {
+        return None;
+    }
+    let table = SHADOW_HANDOFF_TABLE.share();
+    read_shadow_handoff_in_table(&table, build_id, generation)
+}
+
+pub fn release_shadow_handoff_slot(build_id: i64, generation: i64) {
+    if !is_shmem_available() {
+        return;
+    }
+    let mut table = SHADOW_HANDOFF_TABLE.exclusive();
+    release_shadow_handoff_in_table(&mut table, build_id, generation);
+}
+
 /// Register shared memory allocations. Called from `_PG_init()`.
 pub fn init_shared_memory() {
     pg_shmem_init!(PGS_STATE);
+    #[cfg(feature = "phase0-test-hooks")]
+    crate::phase0_bgw::init_shared_memory();
     // SCAL-3: Dedicated per-concern locks.
     pg_shmem_init!(SCHEDULER_META_STATE);
     pg_shmem_init!(DATABASE_SCHEDULER_REGISTRY);
@@ -1581,6 +2051,7 @@ pub fn init_shared_memory() {
     pg_shmem_init!(LAUNCHER_LAST_DB_COUNT);
     pg_shmem_init!(LAUNCHER_LAST_ACTIVE_COUNT);
     pg_shmem_init!(LAUNCHER_LAST_SCAN_EPOCH_SECS);
+    pg_shmem_init!(SHADOW_HANDOFF_TABLE);
     SHMEM_INITIALIZED.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
@@ -2381,10 +2852,8 @@ pub fn increment_dag_cycles_detected() {
 ///
 /// This is the compile-time maximum. The runtime effective capacity is
 /// controlled by `pg_trickle.cost_cache_capacity` GUC (default 256).
-/// Slots are addressed by `(pgt_id as usize) % effective_capacity`.
-/// Collisions are tolerated — a wrong slot is treated as a miss and
-/// triggers an SPI fallback. 256 slots give < 0.4% expected collision
-/// rate for workloads with ≤ 1 000 stream tables.
+/// The key includes the database OID because stream IDs are database-local.
+/// Collisions are cache misses, never a source of another stream's timings.
 const COST_CACHE_CAPACITY: usize = 256;
 
 /// A44-4 (v0.43.0): Returns the effective cost-cache capacity from the GUC.
@@ -2403,6 +2872,8 @@ fn effective_cost_cache_capacity() -> usize {
 /// Default` work without needing a `f64` field.
 #[derive(Copy, Clone, Default)]
 pub struct CostModelEntry {
+    /// Database that owns the stream ID, or zero for an empty entry.
+    pub database_oid: u32,
     /// `pgt_id` of the stream table that owns this slot, or 0 if empty.
     pub pgt_id: i64,
     /// Last observed FULL refresh duration (ms) as IEEE 754 bits.
@@ -2438,48 +2909,105 @@ unsafe impl PGRXSharedMemory for CostModelCache {}
 pub static COST_MODEL_STATE: PgLwLock<CostModelCache> =
     unsafe { PgLwLock::new(c"pg_trickle_cost_model") };
 
-/// PERF-3: Write cost-model timing data for a stream table to shmem.
-///
-/// Called by the scheduler after each refresh completes. Parallel workers
-/// can then read the timing from shmem instead of issuing an SPI query.
-///
-/// `last_full_ms` and/or `last_diff_ms` can be `None` to leave the
-/// corresponding slot value unchanged.
+impl CostModelCache {
+    fn slot(database_oid: u32, pgt_id: i64, capacity: usize) -> usize {
+        (pgt_id as usize).wrapping_add(database_oid as usize) % capacity
+    }
+
+    fn update(
+        &mut self,
+        database_oid: u32,
+        pgt_id: i64,
+        capacity: usize,
+        last_full_ms: Option<f64>,
+        last_diff_ms: Option<f64>,
+    ) {
+        if database_oid == 0 || pgt_id <= 0 {
+            return;
+        }
+        let entry = &mut self.entries[Self::slot(database_oid, pgt_id, capacity)];
+        if entry.database_oid != database_oid || entry.pgt_id != pgt_id {
+            *entry = CostModelEntry {
+                database_oid,
+                pgt_id,
+                ..CostModelEntry::default()
+            };
+        }
+        if let Some(ms) = last_full_ms.filter(|ms| ms.is_finite() && *ms > 0.0) {
+            entry.last_full_ms_bits = ms.to_bits();
+        }
+        if let Some(ms) = last_diff_ms.filter(|ms| ms.is_finite() && *ms > 0.0) {
+            entry.last_diff_ms_bits = ms.to_bits();
+        }
+    }
+
+    fn read(&self, database_oid: u32, pgt_id: i64, capacity: usize) -> Option<(f64, f64)> {
+        let entry = &self.entries[Self::slot(database_oid, pgt_id, capacity)];
+        if database_oid == 0
+            || pgt_id <= 0
+            || entry.database_oid != database_oid
+            || entry.pgt_id != pgt_id
+        {
+            return None;
+        }
+        Some((
+            f64::from_bits(entry.last_full_ms_bits),
+            f64::from_bits(entry.last_diff_ms_bits),
+        ))
+    }
+
+    fn invalidate(&mut self, database_oid: u32, pgt_id: Option<i64>) {
+        // Scan every slot: a different backend may have used another
+        // effective capacity, and invalidation must clear every matching key.
+        for entry in &mut self.entries {
+            if entry.database_oid == database_oid && pgt_id.is_none_or(|id| entry.pgt_id == id) {
+                *entry = CostModelEntry::default();
+            }
+        }
+    }
+}
+
+/// The database key is shared by all three cost-cache operations.
+fn cost_model_database_oid() -> u32 {
+    // SAFETY: MyDatabaseId is initialized in a connected PostgreSQL backend.
+    unsafe { pg_sys::MyDatabaseId }.to_u32()
+}
+
+/// PERF-3: Write timing data only to the owning database and stream.
 pub fn update_cost_model(pgt_id: i64, last_full_ms: Option<f64>, last_diff_ms: Option<f64>) {
     if !is_shmem_available() {
         return;
     }
-    let slot = (pgt_id as usize).wrapping_rem(effective_cost_cache_capacity());
-    let mut cache = COST_MODEL_STATE.exclusive();
-    let entry = &mut cache.entries[slot];
-    // If the slot is taken by a different pgt_id, overwrite it.
-    entry.pgt_id = pgt_id;
-    if let Some(ms) = last_full_ms {
-        entry.last_full_ms_bits = ms.to_bits();
-    }
-    if let Some(ms) = last_diff_ms {
-        entry.last_diff_ms_bits = ms.to_bits();
-    }
+    let database_oid = cost_model_database_oid();
+    COST_MODEL_STATE.exclusive().update(
+        database_oid,
+        pgt_id,
+        effective_cost_cache_capacity(),
+        last_full_ms,
+        last_diff_ms,
+    );
 }
 
-/// PERF-3: Read cost-model timing data for a stream table from shmem.
-///
-/// Returns `Some((last_full_ms, last_diff_ms))` on a cache hit, or `None`
-/// on a miss (slot empty, slot occupied by a different pgt_id, or
-/// shmem unavailable). Callers should fall back to SPI on `None`.
+/// A missing timing field is zero; callers must fall back to durable evidence.
 pub fn read_cost_model(pgt_id: i64) -> Option<(f64, f64)> {
     if !is_shmem_available() {
         return None;
     }
-    let slot = (pgt_id as usize).wrapping_rem(effective_cost_cache_capacity());
-    let cache = COST_MODEL_STATE.share();
-    let entry = &cache.entries[slot];
-    if entry.pgt_id != pgt_id || entry.pgt_id == 0 {
-        return None;
+    let database_oid = cost_model_database_oid();
+    COST_MODEL_STATE
+        .share()
+        .read(database_oid, pgt_id, effective_cost_cache_capacity())
+}
+
+/// Invalidate one stream, or every stream in the current database.
+pub fn invalidate_cost_model(pgt_id: Option<i64>) {
+    if !is_shmem_available() {
+        return;
     }
-    let full_ms = f64::from_bits(entry.last_full_ms_bits);
-    let diff_ms = f64::from_bits(entry.last_diff_ms_bits);
-    Some((full_ms, diff_ms))
+    let database_oid = cost_model_database_oid();
+    COST_MODEL_STATE
+        .exclusive()
+        .invalidate(database_oid, pgt_id);
 }
 
 /// Flag indicating whether shared memory was initialized via _PG_init.
@@ -2492,6 +3020,37 @@ mod tests {
         merge_inline_pgt_id, push_invalidation,
     };
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[test]
+    fn test_cost_cache_collision_clears_both_previous_timings() {
+        let mut cache = super::CostModelCache::default();
+        cache.update(10, 1, 256, Some(10.0), Some(5.0));
+        cache.update(10, 257, 256, None, Some(200.0));
+        assert_eq!(cache.read(10, 1, 256), None);
+        assert_eq!(cache.read(10, 257, 256), Some((0.0, 200.0)));
+        cache.update(10, 257, 256, Some(500.0), None);
+        assert_eq!(cache.read(10, 257, 256), Some((500.0, 200.0)));
+    }
+
+    #[test]
+    fn test_cost_cache_database_isolation_and_reset() {
+        let mut cache = super::CostModelCache::default();
+        cache.update(10, 1, 256, Some(100.0), None);
+        cache.update(11, 1, 256, Some(900.0), None);
+        cache.update(10, 3, 16, None, Some(50.0));
+        assert_eq!(cache.read(10, 1, 256), Some((100.0, 0.0)));
+        assert_eq!(cache.read(11, 1, 256), Some((900.0, 0.0)));
+        cache.invalidate(10, Some(1));
+        assert_eq!(cache.read(10, 1, 256), None);
+        assert_eq!(cache.read(10, 3, 16), Some((0.0, 50.0)));
+        cache.invalidate(10, None);
+        assert_eq!(cache.read(10, 3, 16), None);
+        assert_eq!(cache.read(11, 1, 256), Some((900.0, 0.0)));
+        // Same slot and local ID in different databases must not inherit costs.
+        cache.update(267, 1, 256, None, Some(20.0));
+        assert_eq!(cache.read(11, 1, 256), None);
+        assert_eq!(cache.read(267, 1, 256), Some((0.0, 20.0)));
+    }
 
     #[test]
     fn test_increment_epoch_advances_counter() {
@@ -2716,5 +3275,179 @@ mod tests {
         // Multiple updates preserve monotonicity
         meta.last_scheduler_wake = 1120;
         assert_eq!(meta.last_scheduler_wake, 1120);
+    }
+
+    // ── Adaptive worker target transitions ───────────────────────────────
+
+    #[test]
+    fn test_step_adaptive_worker_disabled_sets_max() {
+        let mut state = super::AdaptiveWorkerState::default();
+        let res = super::step_adaptive_worker_state(&mut state, false, 4, 1, 8, None, 0, 0, 0, 100);
+        assert_eq!(res.target, 4);
+        assert_eq!(res.signal, 0);
+        assert_eq!(res.consecutive, 0);
+    }
+
+    #[test]
+    fn test_step_adaptive_worker_scales_up_when_target_saturated_with_waiting_unit() {
+        // Simulates 1 long refresh holding the single permitted worker
+        // (active == 1, target == 1) while 1 unrelated unit is waiting.
+        let mut state = super::AdaptiveWorkerState {
+            target: 1,
+            ..Default::default()
+        };
+        for tick in 1..=2 {
+            let res = super::step_adaptive_worker_state(
+                &mut state,
+                true,
+                4,
+                1,
+                8,
+                None,
+                0,
+                1,
+                1,
+                tick * 100,
+            );
+            assert_eq!(res.target, 1);
+            assert_eq!(res.signal, 1);
+            assert_eq!(res.consecutive, tick as u8);
+        }
+        // Third observation advances target from 1 to 2.
+        let res = super::step_adaptive_worker_state(&mut state, true, 4, 1, 8, None, 0, 1, 1, 300);
+        assert_eq!(res.target, 2);
+        assert_eq!(res.consecutive, 0);
+    }
+
+    #[test]
+    fn test_step_adaptive_worker_does_not_scale_up_without_waiting_work() {
+        let mut state = super::AdaptiveWorkerState {
+            target: 1,
+            ..Default::default()
+        };
+        for tick in 1..=5 {
+            let res = super::step_adaptive_worker_state(
+                &mut state,
+                true,
+                4,
+                1,
+                8,
+                None,
+                0,
+                0,
+                1,
+                tick * 100,
+            );
+            assert_eq!(res.target, 1);
+            assert_eq!(res.signal, 0);
+        }
+    }
+
+    #[test]
+    fn test_step_adaptive_worker_cpu_protection_beats_saturation() {
+        let mut state = super::AdaptiveWorkerState {
+            target: 2,
+            ..Default::default()
+        };
+        for tick in 1..=3 {
+            super::step_adaptive_worker_state(
+                &mut state,
+                true,
+                4,
+                1,
+                8,
+                Some(85),
+                1,
+                5,
+                2,
+                tick * 100,
+            );
+        }
+        assert_eq!(state.target, 1);
+    }
+
+    #[test]
+    fn test_aggregate_cluster_adaptive_demand_preserves_demand_across_idle_dbs() {
+        let mut registry = super::DatabaseSchedulerRegistry::default();
+        // DB 1 (e.g. postgres): running, completely idle.
+        registry.slots[0] = super::DatabaseSchedulerSlot {
+            database_oid: 5,
+            scheduler_pid: 68,
+            running: true,
+            queue_depth: 0,
+            blocked_units: 0,
+            feasible_at_risk: 0,
+            ..Default::default()
+        };
+        // DB 2: running, 1 capacity-blocked unit and 1 at-risk ST.
+        registry.slots[1] = super::DatabaseSchedulerSlot {
+            database_oid: 16384,
+            scheduler_pid: 80,
+            running: true,
+            queue_depth: 1,
+            blocked_units: 2,
+            feasible_at_risk: 1,
+            ..Default::default()
+        };
+        // DB 3: stopped (running=false) — stale counters must be ignored.
+        registry.slots[2] = super::DatabaseSchedulerSlot {
+            database_oid: 16385,
+            scheduler_pid: 0,
+            running: false,
+            queue_depth: 9,
+            blocked_units: 9,
+            feasible_at_risk: 9,
+            ..Default::default()
+        };
+
+        assert_eq!(super::aggregate_cluster_adaptive_demand(&registry), (3, 1));
+    }
+
+    #[test]
+    fn test_shadow_handoff_slot_lifecycle_transitions() {
+        let mut table = super::ShadowHandoffTable::default();
+        assert!(super::allocate_shadow_handoff_in_table(&mut table, 42, 1, 16384, 1001).is_some());
+        // Duplicate allocation for same (build_id, generation) updates builder_pid idempotently.
+        assert!(super::allocate_shadow_handoff_in_table(&mut table, 42, 1, 16384, 1002).is_some());
+
+        assert!(super::register_shadow_helper_in_table(
+            &mut table, 42, 1, 2001
+        ));
+        let builder = super::publish_shadow_export_in_table(
+            &mut table,
+            42,
+            1,
+            "00000004-00000001-1",
+            "0/12345",
+            12,
+        )
+        .expect("export succeeds");
+        assert_eq!(builder, 1002);
+
+        let snap = super::read_shadow_handoff_in_table(&table, 42, 1).expect("slot present");
+        assert_eq!(snap.state, super::ShadowHandoffState::Exported);
+        assert_eq!(snap.snapshot_id, "00000004-00000001-1");
+        assert_eq!(snap.baseline_lsn, "0/12345");
+        assert_eq!(snap.snapshot_queue_ms, 12);
+
+        let helper = super::mark_shadow_imported_in_table(&mut table, 42, 1).expect("imported");
+        assert_eq!(helper, 2001);
+
+        let builder2 =
+            super::mark_shadow_pin_committed_in_table(&mut table, 42, 1, 25).expect("committed");
+        assert_eq!(builder2, 1002);
+
+        let snap2 = super::read_shadow_handoff_in_table(&table, 42, 1).expect("slot present");
+        assert_eq!(snap2.state, super::ShadowHandoffState::PinCommitted);
+        assert_eq!(snap2.snapshot_hold_ms, 25);
+
+        // Cannot transition PinCommitted -> Aborted or Exported -> PinCommitted out of order.
+        assert!(
+            super::mark_shadow_pin_committed_in_table(&mut table, 42, 1, 30).is_none(),
+            "PinCommitted cannot re-commit"
+        );
+
+        super::release_shadow_handoff_in_table(&mut table, 42, 1);
+        assert!(super::read_shadow_handoff_in_table(&table, 42, 1).is_none());
     }
 }

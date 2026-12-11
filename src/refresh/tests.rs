@@ -13,8 +13,7 @@ use std::sync::Arc;
 
 // ── Functions moved to merge sub-modules (A16 split) — import for unit tests ─
 use crate::refresh::merge::columns::{
-    PartitionBounds, extract_keyword_int, inject_partition_predicate, parse_hash_bound_spec,
-    pg_quote_literal,
+    extract_keyword_int, parse_hash_bound_spec, pg_quote_literal,
 };
 use crate::refresh::merge::delete::should_warn_amplification;
 
@@ -696,9 +695,10 @@ fn test_merge_template_cache_insert_and_retrieve() {
             CachedMergeTemplate {
                 defining_query_hash: 12345,
                 statistics_epoch: "test".into(),
-                planning_version: crate::dvm::planner::FORMAT_VERSION,
+                planning_version: crate::dvm::planner::TEMPLATE_FORMAT_VERSION,
                 merge_sql_template: "MERGE INTO t ...".into(),
                 source_oids: vec![100, 200],
+                required_bounded_sources: std::collections::HashSet::new(),
                 cleanup_sql_template: "DELETE FROM ...".into(),
                 parameterized_merge_sql: Arc::from(""),
                 trigger_delete_template: Arc::from(""),
@@ -730,9 +730,10 @@ fn test_invalidate_merge_cache_removes_entry() {
             CachedMergeTemplate {
                 defining_query_hash: 0,
                 statistics_epoch: "test".into(),
-                planning_version: crate::dvm::planner::FORMAT_VERSION,
+                planning_version: crate::dvm::planner::TEMPLATE_FORMAT_VERSION,
                 merge_sql_template: Arc::from(""),
                 source_oids: vec![],
+                required_bounded_sources: std::collections::HashSet::new(),
                 cleanup_sql_template: Arc::from(""),
                 parameterized_merge_sql: Arc::from(""),
                 trigger_delete_template: Arc::from(""),
@@ -849,101 +850,6 @@ fn test_build_execute_params_missing_lsn_uses_zero() {
     let next = Frontier::new();
     let result = build_execute_params(&[999], &prev, &next);
     assert_eq!(result, "'0/0'::pg_lsn, '0/0'::pg_lsn");
-}
-
-// ── compute_adaptive_threshold() ────────────────────────────────
-
-#[test]
-fn test_adaptive_threshold_incr_much_slower_than_full() {
-    // INCR is 95% of FULL → lower threshold by 20%
-    let result = compute_adaptive_threshold(0.15, 95.0, 100.0);
-    assert!((result - 0.12).abs() < 0.001, "got {result}");
-}
-
-#[test]
-fn test_adaptive_threshold_incr_moderately_slow() {
-    // INCR is 75% of FULL → lower threshold by 10%
-    let result = compute_adaptive_threshold(0.15, 75.0, 100.0);
-    assert!((result - 0.135).abs() < 0.001, "got {result}");
-}
-
-#[test]
-fn test_adaptive_threshold_incr_much_faster() {
-    // INCR is 20% of FULL → raise threshold by 10%
-    let result = compute_adaptive_threshold(0.15, 20.0, 100.0);
-    assert!((result - 0.165).abs() < 0.001, "got {result}");
-}
-
-#[test]
-fn test_adaptive_threshold_incr_in_sweet_spot() {
-    // INCR is 50% of FULL → keep threshold unchanged
-    let result = compute_adaptive_threshold(0.15, 50.0, 100.0);
-    assert!((result - 0.15).abs() < 0.001, "got {result}");
-}
-
-#[test]
-fn test_adaptive_threshold_clamps_to_min() {
-    // Very low threshold that gets lowered further → clamped to 0.01
-    let result = compute_adaptive_threshold(0.012, 95.0, 100.0);
-    assert!((result - 0.01).abs() < 0.001, "got {result}");
-}
-
-#[test]
-fn test_adaptive_threshold_clamps_to_max() {
-    // High threshold that gets raised → clamped to 0.80
-    let result = compute_adaptive_threshold(0.75, 10.0, 100.0);
-    assert!((result - 0.80).abs() < 0.01, "got {result}");
-}
-
-#[test]
-fn test_adaptive_threshold_at_boundary_90pct() {
-    // Exactly 90% → should lower by 20%
-    let result = compute_adaptive_threshold(0.20, 90.0, 100.0);
-    assert!((result - 0.16).abs() < 0.001, "got {result}");
-}
-
-#[test]
-fn test_adaptive_threshold_at_boundary_70pct() {
-    // Exactly 70% → should lower by 10%
-    let result = compute_adaptive_threshold(0.20, 70.0, 100.0);
-    assert!((result - 0.18).abs() < 0.001, "got {result}");
-}
-
-#[test]
-fn test_adaptive_threshold_at_boundary_30pct() {
-    // Exactly 30% → keep threshold (boundary is <=, not <)
-    let result = compute_adaptive_threshold(0.20, 30.0, 100.0);
-    assert!((result - 0.22).abs() < 0.001, "got {result}");
-}
-
-#[test]
-fn test_adaptive_threshold_incr_exceeds_full() {
-    // INCR took longer than FULL (ratio 1.2) → aggressively lower
-    let result = compute_adaptive_threshold(0.15, 120.0, 100.0);
-    assert!((result - 0.12).abs() < 0.001, "got {result}");
-}
-
-#[test]
-fn test_adaptive_threshold_converges_downward() {
-    // Simulate multiple iterations of INCR being 80% of FULL
-    let mut threshold = 0.30;
-    for _ in 0..10 {
-        threshold = compute_adaptive_threshold(threshold, 80.0, 100.0);
-    }
-    // Should converge downward but stay above min
-    assert!(threshold >= 0.01, "got {threshold}");
-    assert!(threshold < 0.15, "should decrease: got {threshold}");
-}
-
-#[test]
-fn test_adaptive_threshold_converges_upward() {
-    // Simulate iterations of INCR being 10% of FULL
-    let mut threshold = 0.10_f64;
-    for _ in 0..50 {
-        threshold = compute_adaptive_threshold(threshold, 10.0, 100.0);
-    }
-    // Should converge upward toward the cap
-    assert!((threshold - 0.80).abs() < 0.01, "got {threshold}");
 }
 
 // ── build_append_only_insert_sql() ──────────────────────────────
@@ -1120,21 +1026,6 @@ fn test_build_content_hash_expr_empty_cols_fallback() {
     );
 }
 
-#[test]
-fn test_bypass_capture_uses_content_hash() {
-    let sql = build_bypass_capture_sql(
-        42,
-        &[
-            ("id".to_string(), "integer".to_string()),
-            ("name".to_string(), "text".to_string()),
-        ],
-        "pg_temp.__pgt_bypass_42",
-        None,
-    );
-    // The bypass forwards the already-encoded complete identity.
-    assert!(sql.contains("d.__pgt_row_id"));
-}
-
 // ── Phase 6 (TESTING_GAPS_2): determine_refresh_action unit tests ────────
 
 #[test]
@@ -1188,43 +1079,18 @@ fn test_determine_refresh_action_immediate_falls_back_to_full() {
     assert_eq!(determine_refresh_action(&st, true), RefreshAction::Full);
 }
 
-// ── Phase 6: build_is_distinct_clause boundary tests ────────────────────
-//
-// The threshold between column-list and hash-based comparison is
-// WIDE_TABLE_HASH_THRESHOLD (50).  Test straddling that boundary.
+// ── Exact update guards, including former wide-table threshold ──────────
 
 #[test]
-fn test_build_is_distinct_clause_exactly_at_threshold_uses_columns() {
-    let cols: Vec<String> = (1..=WIDE_TABLE_HASH_THRESHOLD)
-        .map(|i| format!("col{i}"))
-        .collect();
-    let sql = build_is_distinct_clause(&cols);
-    // At the threshold: use per-column IS DISTINCT FROM
-    assert!(
-        sql.contains("IS DISTINCT FROM"),
-        "Threshold should use per-column comparison"
-    );
-    assert!(
-        !sql.contains("pg_trickle_hash"),
-        "Threshold should NOT use hash comparison"
-    );
-}
-
-#[test]
-fn test_build_is_distinct_clause_one_over_threshold_uses_hash() {
-    let cols: Vec<String> = (1..=(WIDE_TABLE_HASH_THRESHOLD + 1))
-        .map(|i| format!("col{i}"))
-        .collect();
-    let sql = build_is_distinct_clause(&cols);
-    assert!(
-        sql.contains("pg_trickle_hash"),
-        "One over threshold should use hash comparison"
-    );
-    // Per-column path uses `::text IS DISTINCT FROM`; hash path does not.
-    assert!(
-        !sql.contains("::text IS DISTINCT FROM"),
-        "Wide table should NOT use per-column comparison; got: {sql}"
-    );
+fn test_build_is_distinct_clause_retains_every_column_at_any_width() {
+    for width in [1, 50, 51, 100, 188] {
+        let cols: Vec<String> = (0..width).map(|i| format!("col{i}")).collect();
+        let sql = build_is_distinct_clause(&cols);
+        assert_eq!(sql.matches("pg_catalog.record_image_ne(").count(), width);
+        assert!(!sql.contains("pg_trickle_hash"));
+        assert!(!sql.contains("COALESCE"));
+        assert!(sql.contains(&format!("st.\"col{}\"", width - 1)));
+    }
 }
 
 #[test]
@@ -1301,8 +1167,8 @@ fn test_build_merge_sql_column_quoting() {
 fn test_build_merge_sql_is_distinct_from_guard() {
     let cols = vec!["a".to_string(), "b".to_string()];
     let sql = build_merge_sql("\"public\".\"t\"", "(delta)", &cols, false);
-    assert!(sql.contains("IS DISTINCT FROM"));
-    assert!(sql.contains("st.\"a\"::text IS DISTINCT FROM d.\"a\"::text"));
+    assert!(sql.contains("pg_catalog.record_image_ne("));
+    assert!(sql.contains("pg_catalog.record_image_ne(ROW(st.\"a\"), ROW(d.\"a\"))"));
 }
 
 // ── TG2-MERGE: format helpers ───────────────────────────────────
@@ -1356,7 +1222,10 @@ fn test_build_trigger_update_sql_basic() {
     assert!(sql.contains("SET \"val\" = d.\"val\""));
     assert!(sql.contains("FROM __pgt_delta_7 AS d"));
     assert!(sql.contains("d.__pgt_action = 'I'"));
-    assert!(sql.contains("IS DISTINCT FROM"));
+    assert!(sql.contains(r#"pg_catalog.pg_typeof(st."val") = pg_catalog.pg_typeof(d."val")"#));
+    assert!(sql.contains(r#"pg_catalog.record_image_ne(ROW(st."val"), ROW(d."val"))"#));
+    assert!(sql.contains("ELSE TRUE END"));
+    assert!(!sql.contains("IS DISTINCT FROM"));
 }
 
 #[test]
@@ -1368,7 +1237,7 @@ fn test_retention_dml_probes_affected_rows() {
     );
     assert_eq!(
         build_retention_trigger_update_sql("\"public\".\"t\"", 7, &cols, None),
-        "UPDATE \"public\".\"t\" AS st SET \"val\" = d.\"val\" FROM __pgt_delta_7 AS d CROSS JOIN LATERAL (SELECT st2.tableoid, st2.ctid FROM \"public\".\"t\" st2 WHERE pgtrickle.row_probe_v1(st2.__pgt_row_id) = pgtrickle.row_probe_v1(d.__pgt_row_id) AND st2.__pgt_row_id = d.__pgt_row_id OFFSET 0) matched WHERE st.tableoid = matched.tableoid AND st.ctid = matched.ctid AND d.__pgt_action = 'I' AND (st.\"val\"::text IS DISTINCT FROM d.\"val\"::text)"
+        "UPDATE \"public\".\"t\" AS st SET \"val\" = d.\"val\" FROM __pgt_delta_7 AS d CROSS JOIN LATERAL (SELECT st2.tableoid, st2.ctid FROM \"public\".\"t\" st2 WHERE pgtrickle.row_probe_v1(st2.__pgt_row_id) = pgtrickle.row_probe_v1(d.__pgt_row_id) AND st2.__pgt_row_id = d.__pgt_row_id OFFSET 0) matched WHERE st.tableoid = matched.tableoid AND st.ctid = matched.ctid AND d.__pgt_action = 'I' AND ((CASE WHEN pg_catalog.pg_typeof(st.\"val\") = pg_catalog.pg_typeof(d.\"val\") THEN pg_catalog.record_image_ne(ROW(st.\"val\"), ROW(d.\"val\")) ELSE TRUE END))"
     );
     assert_eq!(
         build_retention_trigger_insert_sql("\"public\".\"t\"", 7, &cols, None),
@@ -1385,7 +1254,7 @@ fn test_retention_dml_prunes_by_proven_partition_key() {
     );
     assert_eq!(
         build_retention_trigger_update_sql("\"public\".\"t\"", 7, &cols, Some("d")),
-        "UPDATE \"public\".\"t\" AS st SET \"val\" = d.\"val\" FROM __pgt_delta_7 AS d WHERE pgtrickle.row_probe_v1(st.__pgt_row_id) = pgtrickle.row_probe_v1(d.__pgt_row_id) AND st.__pgt_row_id = d.__pgt_row_id AND st.\"d\" OPERATOR(pg_catalog.=) d.\"d\" AND d.__pgt_action = 'I' AND (st.\"val\"::text IS DISTINCT FROM d.\"val\"::text)"
+        "UPDATE \"public\".\"t\" AS st SET \"val\" = d.\"val\" FROM __pgt_delta_7 AS d WHERE pgtrickle.row_probe_v1(st.__pgt_row_id) = pgtrickle.row_probe_v1(d.__pgt_row_id) AND st.__pgt_row_id = d.__pgt_row_id AND st.\"d\" OPERATOR(pg_catalog.=) d.\"d\" AND d.__pgt_action = 'I' AND ((CASE WHEN pg_catalog.pg_typeof(st.\"val\") = pg_catalog.pg_typeof(d.\"val\") THEN pg_catalog.record_image_ne(ROW(st.\"val\"), ROW(d.\"val\")) ELSE TRUE END))"
     );
     assert_eq!(
         build_retention_trigger_insert_sql("\"public\".\"t\"", 7, &cols, Some("d")),
@@ -2028,177 +1897,27 @@ fn test_topk_metadata_negative_offset() {
     assert!(result.unwrap_err().contains("negative"));
 }
 
-// ── DAG-4: Bypass capture SQL tests ─────────────────────────────────
-
-#[test]
-fn test_build_bypass_capture_sql_basic() {
-    let sql = build_bypass_capture_sql(
-        42,
-        &[
-            ("id".to_string(), "integer".to_string()),
-            ("name".to_string(), "text".to_string()),
-        ],
-        "pg_temp.__pgt_bypass_42",
-        None,
-    );
-    assert!(sql.contains("CREATE TEMP TABLE IF NOT EXISTS pg_temp.__pgt_bypass_42"));
-    assert!(sql.contains("ON COMMIT DROP"));
-    // A44-10: flat D+I schema — no new_/old_ prefix
-    assert!(sql.contains("\"id\""));
-    assert!(sql.contains("\"name\""));
-    assert!(!sql.contains("\"new_id\""));
-    assert!(!sql.contains("\"new_name\""));
-    assert!(sql.contains("FROM __pgt_delta_42 d"));
-    assert!(sql.contains("d.__pgt_action IN ('I', 'D')"));
-}
-
-#[test]
-fn test_build_bypass_capture_sql_quoted_columns() {
-    let sql = build_bypass_capture_sql(
-        7,
-        &[("col\"name".to_string(), "text".to_string())],
-        "pg_temp.__pgt_bypass_7",
-        None,
-    );
-    // A44-10: flat D+I schema — column with quote should be properly escaped.
-    assert!(sql.contains(r#""col""name""#));
-    assert!(!sql.contains(r#""new_col""name""#));
-    assert!(sql.contains(r#"d."col""name""#));
-}
-
-#[test]
-fn test_build_bypass_capture_sql_column_defs() {
-    let sql = build_bypass_capture_sql(
-        1,
-        &[
-            ("a".to_string(), "bigint".to_string()),
-            ("b".to_string(), "text".to_string()),
-        ],
-        "pg_temp.__pgt_bypass_1",
-        None,
-    );
-    // Verify the column definitions in CREATE TEMP TABLE.
-    // A44-10: flat D+I schema — no new_/old_ prefix
-    assert!(sql.contains("lsn pg_lsn"));
-    assert!(sql.contains("action \"char\""));
-    assert!(sql.contains("__pgt_row_id bytea NOT NULL"));
-    assert!(sql.contains("\"a\" bigint"));
-    assert!(sql.contains("\"b\" text"));
-    assert!(!sql.contains("\"new_a\""));
-    assert!(!sql.contains("\"new_b\""));
-}
-
-#[test]
-fn test_build_bypass_capture_sql_lsn_override() {
-    let sql = build_bypass_capture_sql(
-        42,
-        &[("id".to_string(), "integer".to_string())],
-        "pg_temp.__pgt_bypass_42",
-        Some("0/1A2B3C"),
-    );
-    // Should use the literal LSN, not pg_current_wal_lsn()
-    assert!(sql.contains("'0/1A2B3C'::pg_lsn"));
-    assert!(!sql.contains("pg_current_wal_lsn()"));
-}
-
-#[test]
-fn test_build_bypass_capture_sql_no_lsn_override() {
-    let sql = build_bypass_capture_sql(
-        42,
-        &[("id".to_string(), "integer".to_string())],
-        "pg_temp.__pgt_bypass_42",
-        None,
-    );
-    // Should use pg_current_wal_lsn() by default
-    assert!(sql.contains("pg_current_wal_insert_lsn()"));
-}
-
-#[test]
-fn test_st_bypass_thread_local_set_get_clear() {
-    clear_all_st_bypass();
-    assert!(get_st_bypass_tables().is_empty());
-
-    set_st_bypass(10, "pg_temp.__pgt_bypass_10".to_string());
-    set_st_bypass(20, "pg_temp.__pgt_bypass_20".to_string());
-
-    let tables = get_st_bypass_tables();
-    assert_eq!(tables.len(), 2);
-    assert_eq!(tables[&10], "pg_temp.__pgt_bypass_10");
-    assert_eq!(tables[&20], "pg_temp.__pgt_bypass_20");
-
-    clear_st_bypass(10);
-    assert_eq!(get_st_bypass_tables().len(), 1);
-
-    clear_all_st_bypass();
-    assert!(get_st_bypass_tables().is_empty());
-}
-
 // ── build_is_distinct_clause ─────────────────────────────────────────────
 
 #[test]
 fn test_build_is_distinct_clause_single_col() {
-    let cols = vec!["price".to_string()];
-    let clause = build_is_distinct_clause(&cols);
-    assert_eq!(
-        clause,
-        r#"st."price"::text IS DISTINCT FROM d."price"::text"#
-    );
+    let clause = build_is_distinct_clause(&["price".to_string()]);
+    assert!(clause.contains(r#"pg_catalog.record_image_ne(ROW(st."price"), ROW(d."price"))"#));
+    assert!(clause.contains("ELSE TRUE"));
 }
 
 #[test]
 fn test_build_is_distinct_clause_multi_col() {
-    let cols = vec!["a".to_string(), "b".to_string()];
-    let clause = build_is_distinct_clause(&cols);
-    assert_eq!(
-        clause,
-        r#"st."a"::text IS DISTINCT FROM d."a"::text OR st."b"::text IS DISTINCT FROM d."b"::text"#
-    );
+    let clause = build_is_distinct_clause(&["a".to_string(), "b".to_string()]);
+    assert_eq!(clause.matches("pg_catalog.record_image_ne(").count(), 2);
+    assert!(clause.contains(" OR "));
 }
 
 #[test]
 fn test_build_is_distinct_clause_col_with_double_quote() {
-    let cols = vec!["col\"name".to_string()];
-    let clause = build_is_distinct_clause(&cols);
-    // Inner double-quote must be escaped as ""
+    let clause = build_is_distinct_clause(&["col\"name".to_string()]);
     assert!(clause.contains(r#""col""name""#));
-    assert!(clause.contains("IS DISTINCT FROM"));
-}
-
-#[test]
-fn test_build_is_distinct_clause_at_threshold() {
-    // Exactly 50 columns — still per-column path
-    let cols: Vec<String> = (0..50).map(|i| format!("col{i}")).collect();
-    let clause = build_is_distinct_clause(&cols);
-    // Per-column path produces OR-joined expressions
-    assert!(clause.contains("IS DISTINCT FROM"));
-    assert!(!clause.contains("pgtrickle.pg_trickle_hash"));
-    let parts: Vec<&str> = clause.split(" OR ").collect();
-    assert_eq!(parts.len(), 50);
-}
-
-#[test]
-fn test_build_is_distinct_clause_wide_table_hash_path() {
-    // 51 columns — crosses into hash-based comparison
-    let cols: Vec<String> = (0..51).map(|i| format!("col{i}")).collect();
-    let clause = build_is_distinct_clause(&cols);
-    assert!(clause.contains("pgtrickle.pg_trickle_hash"));
-    assert!(clause.contains("IS DISTINCT FROM"));
-    // Should reference both st. and d. prefixes
-    assert!(clause.contains("st.\"col0\""));
-    assert!(clause.contains("d.\"col0\""));
-    // Should use the record separator
-    assert!(clause.contains(r"'\x1E'"));
-    // No OR — single hash expression
-    assert!(!clause.contains(" OR "));
-}
-
-#[test]
-fn test_build_is_distinct_clause_over_function_argument_limit() {
-    let cols: Vec<String> = (0..188).map(|i| format!("col{i}")).collect();
-    let clause = build_is_distinct_clause(&cols);
-    assert_eq!(clause.matches("VARIADIC ARRAY[").count(), 2);
-    assert!(clause.contains("COALESCE(st.\"col187\"::text, '')"));
-    assert!(clause.contains("COALESCE(d.\"col187\"::text, '')"));
+    assert!(clause.contains("pg_catalog.record_image_ne("));
 }
 
 #[test]
@@ -2235,108 +1954,6 @@ fn test_pg_quote_literal_multiple_single_quotes() {
 fn test_pg_quote_literal_only_quotes() {
     // Input is two single quotes; each is doubled (→ 4 quotes) then wrapped → 6 quotes
     assert_eq!(pg_quote_literal("''"), "''''''");
-}
-
-// ── inject_partition_predicate ───────────────────────────────────────────
-
-#[test]
-fn test_inject_partition_predicate_basic() {
-    let merge_sql = "MERGE INTO st USING d ON st.id = d.id__PGT_PART_PRED__";
-    let bounds = PartitionBounds::Range {
-        mins: vec!["2024-01-01".to_string()],
-        maxs: vec!["2024-01-31".to_string()],
-    };
-    let result = inject_partition_predicate(merge_sql, "event_date", &bounds);
-    assert!(result.contains("BETWEEN '2024-01-01' AND '2024-01-31'"));
-    assert!(result.contains(r#""event_date""#));
-    assert!(result.contains("st."));
-    assert!(!result.contains("__PGT_PART_PRED__"));
-}
-
-#[test]
-fn test_inject_partition_predicate_no_placeholder() {
-    // If there is no placeholder the SQL is returned unchanged
-    let merge_sql = "MERGE INTO st USING d ON st.id = d.id";
-    let bounds = PartitionBounds::Range {
-        mins: vec!["2024-01-01".to_string()],
-        maxs: vec!["2024-01-31".to_string()],
-    };
-    let result = inject_partition_predicate(merge_sql, "event_date", &bounds);
-    assert_eq!(result, merge_sql);
-}
-
-#[test]
-fn test_inject_partition_predicate_value_with_single_quote() {
-    let merge_sql = "MERGE INTO st USING d ON st.id = d.id__PGT_PART_PRED__";
-    let bounds = PartitionBounds::Range {
-        mins: vec!["O'Brien".to_string()],
-        maxs: vec!["O'Reilly".to_string()],
-    };
-    let result = inject_partition_predicate(merge_sql, "name", &bounds);
-    // Single quotes must be doubled inside the predicate literals
-    assert!(result.contains("'O''Brien'"));
-    assert!(result.contains("'O''Reilly'"));
-}
-
-// A1-1b: multi-column partition predicate tests
-
-#[test]
-fn test_inject_partition_predicate_multi_column() {
-    let merge_sql = "MERGE INTO st USING d ON st.id = d.id__PGT_PART_PRED__";
-    let bounds = PartitionBounds::Range {
-        mins: vec!["2024-01-01".to_string(), "100".to_string()],
-        maxs: vec!["2024-01-31".to_string(), "999".to_string()],
-    };
-    let result = inject_partition_predicate(merge_sql, "event_day,customer_id", &bounds);
-    // Multi-column uses ROW comparison instead of BETWEEN
-    assert!(
-        result.contains("ROW(st.\"event_day\", st.\"customer_id\") >= ROW('2024-01-01', '100')")
-    );
-    assert!(
-        result.contains("ROW(st.\"event_day\", st.\"customer_id\") <= ROW('2024-01-31', '999')")
-    );
-    assert!(!result.contains("__PGT_PART_PRED__"));
-}
-
-#[test]
-fn test_inject_partition_predicate_three_columns() {
-    let merge_sql = "MERGE INTO st USING d ON st.id = d.id__PGT_PART_PRED__";
-    let bounds = PartitionBounds::Range {
-        mins: vec!["1".to_string(), "x".to_string(), "10".to_string()],
-        maxs: vec!["9".to_string(), "z".to_string(), "90".to_string()],
-    };
-    let result = inject_partition_predicate(merge_sql, "a, b, c", &bounds);
-    assert!(result.contains("ROW(st.\"a\", st.\"b\", st.\"c\") >= ROW('1', 'x', '10')"));
-    assert!(result.contains("ROW(st.\"a\", st.\"b\", st.\"c\") <= ROW('9', 'z', '90')"));
-}
-
-// A1-1d: LIST partition predicate tests
-
-#[test]
-fn test_inject_partition_predicate_list_single_value() {
-    let merge_sql = "MERGE INTO st USING d ON st.id = d.id__PGT_PART_PRED__";
-    let bounds = PartitionBounds::List(vec!["US".to_string()]);
-    let result = inject_partition_predicate(merge_sql, "LIST:region", &bounds);
-    assert!(result.contains("st.\"region\" IN ('US')"));
-    assert!(!result.contains("__PGT_PART_PRED__"));
-}
-
-#[test]
-fn test_inject_partition_predicate_list_multiple_values() {
-    let merge_sql = "MERGE INTO st USING d ON st.id = d.id__PGT_PART_PRED__";
-    let bounds =
-        PartitionBounds::List(vec!["EU".to_string(), "US".to_string(), "APAC".to_string()]);
-    let result = inject_partition_predicate(merge_sql, "LIST:region", &bounds);
-    assert!(result.contains("st.\"region\" IN ('EU', 'US', 'APAC')"));
-    assert!(!result.contains("__PGT_PART_PRED__"));
-}
-
-#[test]
-fn test_inject_partition_predicate_list_value_with_quote() {
-    let merge_sql = "MERGE INTO st USING d ON st.id = d.id__PGT_PART_PRED__";
-    let bounds = PartitionBounds::List(vec!["O'Brien".to_string()]);
-    let result = inject_partition_predicate(merge_sql, "LIST:name", &bounds);
-    assert!(result.contains("'O''Brien'"));
 }
 
 // ── build_weight_agg_using ───────────────────────────────────────────────
@@ -2391,11 +2008,11 @@ fn test_build_keyless_weight_agg_structure() {
     assert!(sql.contains("__pgt_row_id"));
     assert!(sql.contains("__pgt_action"));
     assert!(sql.contains("SUM"));
-    assert!(sql.contains("HAVING"));
-    assert!(sql.contains("GROUP BY"));
+    assert!(sql.contains("ROW_NUMBER()"));
+    assert!(sql.contains("PARTITION BY"));
     // Must use generate_series for count expansion
     assert!(sql.contains("generate_series"));
-    assert!(sql.contains("__pgt_cnt"));
+    assert!(sql.contains("__pgt_weight"));
     // Must NOT use DISTINCT ON (keyless allows duplicate row_ids)
     assert!(!sql.contains("DISTINCT ON"));
 }
@@ -2407,7 +2024,7 @@ fn test_build_keyless_weight_agg_cancel_logic() {
     assert!(sql.contains("'D'"));
     // Net-weight sign decides the action
     assert!(sql.contains("> 0"));
-    // HAVING filters out net-zero groups (I/D cancellation)
+    // The weight predicate filters out net-zero groups (I/D cancellation)
     assert!(sql.contains("<> 0"));
     // ABS for the count expansion
     assert!(sql.contains("ABS"));
@@ -2819,130 +2436,6 @@ fn test_column_superset_select_star_forces_full() {
     assert!(union_result.is_none());
 }
 
-// ── B-4: classify_query_complexity() ────────────────────────────
-
-#[test]
-fn test_classify_scan() {
-    let q = "SELECT id, name FROM users";
-    assert_eq!(classify_query_complexity(q), QueryComplexityClass::Scan);
-}
-
-#[test]
-fn test_classify_filter() {
-    let q = "SELECT id, name FROM users WHERE active = true";
-    assert_eq!(classify_query_complexity(q), QueryComplexityClass::Filter);
-}
-
-#[test]
-fn test_classify_aggregate() {
-    let q = "SELECT region, SUM(amount) FROM orders GROUP BY region";
-    assert_eq!(
-        classify_query_complexity(q),
-        QueryComplexityClass::Aggregate
-    );
-}
-
-#[test]
-fn test_classify_join() {
-    let q = "SELECT o.id, u.name FROM orders o JOIN users u ON o.user_id = u.id";
-    assert_eq!(classify_query_complexity(q), QueryComplexityClass::Join);
-}
-
-#[test]
-fn test_classify_join_aggregate() {
-    let q = "SELECT u.name, SUM(o.amount) FROM orders o JOIN users u ON o.user_id = u.id GROUP BY u.name";
-    assert_eq!(
-        classify_query_complexity(q),
-        QueryComplexityClass::JoinAggregate
-    );
-}
-
-#[test]
-fn test_classify_left_join() {
-    let q = "SELECT * FROM a LEFT JOIN b ON a.id = b.a_id";
-    assert_eq!(classify_query_complexity(q), QueryComplexityClass::Join);
-}
-
-#[test]
-fn test_classify_case_insensitive() {
-    let q = "select id from users where active group by id";
-    assert_eq!(
-        classify_query_complexity(q),
-        QueryComplexityClass::Aggregate
-    );
-}
-
-// ── B-4: cost_model_prefers_full() ──────────────────────────────
-
-#[test]
-fn test_cost_model_prefers_full_large_delta() {
-    // avg_ms_per_delta=1.0, avg_full=100ms, delta=200 rows, scan class
-    // est_diff = 1.0 * 1.0 * 200 = 200ms > 100 * 0.8 = 80ms → FULL
-    assert!(cost_model_prefers_full(
-        1.0,
-        100.0,
-        200,
-        QueryComplexityClass::Scan,
-        0.8,
-    ));
-}
-
-#[test]
-fn test_cost_model_prefers_diff_small_delta() {
-    // avg_ms_per_delta=1.0, avg_full=100ms, delta=10 rows, scan class
-    // est_diff = 1.0 * 1.0 * 10 = 10ms < 100 * 0.8 = 80ms → DIFF
-    assert!(!cost_model_prefers_full(
-        1.0,
-        100.0,
-        10,
-        QueryComplexityClass::Scan,
-        0.8,
-    ));
-}
-
-#[test]
-fn test_cost_model_complexity_affects_decision() {
-    // Same delta count, but JoinAggregate has 4× factor
-    // Scan: est_diff = 0.5 * 1.0 * 100 = 50ms < 100 * 0.8 = 80ms → DIFF
-    assert!(!cost_model_prefers_full(
-        0.5,
-        100.0,
-        100,
-        QueryComplexityClass::Scan,
-        0.8,
-    ));
-    // JoinAgg: est_diff = 0.5 * 4.0 * 100 = 200ms > 80ms → FULL
-    assert!(cost_model_prefers_full(
-        0.5,
-        100.0,
-        100,
-        QueryComplexityClass::JoinAggregate,
-        0.8,
-    ));
-}
-
-// ── B-4: diff_cost_factor() ─────────────────────────────────────
-
-#[test]
-fn test_diff_cost_factors_ordering() {
-    assert!(
-        QueryComplexityClass::Scan.diff_cost_factor()
-            < QueryComplexityClass::Filter.diff_cost_factor()
-    );
-    assert!(
-        QueryComplexityClass::Filter.diff_cost_factor()
-            < QueryComplexityClass::Aggregate.diff_cost_factor()
-    );
-    assert!(
-        QueryComplexityClass::Aggregate.diff_cost_factor()
-            < QueryComplexityClass::Join.diff_cost_factor()
-    );
-    assert!(
-        QueryComplexityClass::Join.diff_cost_factor()
-            < QueryComplexityClass::JoinAggregate.diff_cost_factor()
-    );
-}
-
 // ── T-1 (v0.77.0): DVM algebra detection function property tests ─────
 
 // ── C-3/DVM-1: classify_case_in_list_aggregate_drift ─────────────────
@@ -3084,4 +2577,24 @@ fn test_t1l_in_subquery_not_detected_by_correlated_detector() {
         !classify_correlated_aggregate_subquery_in_where(q),
         "T-1l: IN (SELECT ...) pattern must NOT be flagged by correlated detector"
     );
+}
+
+#[test]
+fn test_keyless_image_delete_matches_payload_and_partition_tuple() {
+    let columns = vec!["n".to_string(), "f".to_string()];
+    let sql = build_keyless_image_delete_template("\"public\".\"s\"", 5, &columns);
+    assert!(
+        sql.contains(
+            "pg_catalog.record_image_eq(ROW(st2.\"n\", st2.\"f\"), ROW(d.\"n\", d.\"f\"))"
+        )
+    );
+    assert!(sql.contains("LIMIT d.__pgt_del_image_count"));
+    assert!(sql.contains("st.tableoid = chosen.tableoid AND st.ctid = chosen.ctid"));
+    assert!(uses_signed_multiset_apply(true, false, &columns));
+    assert!(!uses_signed_multiset_apply(true, true, &columns));
+    assert!(!uses_signed_multiset_apply(
+        true,
+        false,
+        &["__pgt_count".to_string()]
+    ));
 }

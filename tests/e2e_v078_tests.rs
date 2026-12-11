@@ -246,8 +246,7 @@ async fn test_dvm2_correlated_aggregate_cte_rewrite() {
     )
     .await;
 
-    db.execute("SELECT pgtrickle.refresh_stream_table('st_q20_simple')")
-        .await;
+    db.refresh_st_with_retry("st_q20_simple").await;
 
     // s1(partkey=10): total=210, threshold=105 — suppkey 1(100) < 105, suppkey 3(80) < 105
     // s2(partkey=20): total=250, threshold=125 — suppkey 4(200) > 125
@@ -262,8 +261,7 @@ async fn test_dvm2_correlated_aggregate_cte_rewrite() {
     // Insert a new row that should satisfy the predicate.
     db.execute("INSERT INTO ps_src VALUES (6, 20, 300)").await;
 
-    db.execute("SELECT pgtrickle.refresh_stream_table('st_q20_simple')")
-        .await;
+    db.refresh_st_with_retry("st_q20_simple").await;
 
     let count_after: i64 = db
         .query_scalar("SELECT COUNT(*)::BIGINT FROM st_q20_simple")

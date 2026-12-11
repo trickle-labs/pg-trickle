@@ -1043,10 +1043,9 @@ async fn test_ivm_scheduled_full_refresh_preserves_immediate_descendants() {
 
 #[tokio::test]
 async fn test_ivm_truncate_captures_deferred_changes() {
-    let db = E2eDb::new().await.with_extension().await;
-    db.execute("ALTER SYSTEM SET pg_trickle.refresh_strategy = 'differential'")
+    let mut db = E2eDb::new().await.with_extension().await;
+    db.alter_db_set_and_reconnect("pg_trickle.refresh_strategy", "'differential'")
         .await;
-    db.reload_config_and_wait().await;
     db.execute("CREATE TABLE ivm_trunc_src (grp TEXT, val INT)")
         .await;
     db.execute("INSERT INTO ivm_trunc_src VALUES ('a', 1), ('b', NULL)")

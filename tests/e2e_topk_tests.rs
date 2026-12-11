@@ -41,6 +41,25 @@ async fn test_topk_create_basic() {
 }
 
 #[tokio::test]
+async fn test_topk_unicode_literal_preserved_on_create_and_refresh() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE audit_src (id INT PRIMARY KEY, score INT NOT NULL)")
+        .await;
+    db.execute("INSERT INTO audit_src VALUES (1, 8), (2, 8), (3, 6)")
+        .await;
+
+    let query = "SELECT id, 'ıııı'::text AS label FROM public.audit_src ORDER BY id LIMIT 1";
+    db.create_st("audit_unicode", query, "1h", "FULL").await;
+    db.assert_st_matches_query("audit_unicode", query).await;
+    let label: String = db.query_scalar("SELECT label FROM audit_unicode").await;
+    assert_eq!(label, "ıııı");
+
+    db.execute("DELETE FROM audit_src WHERE id = 1").await;
+    db.refresh_st("audit_unicode").await;
+    db.assert_st_matches_query("audit_unicode", query).await;
+}
+
+#[tokio::test]
 async fn test_topk_create_differential_mode() {
     let db = E2eDb::new().await.with_extension().await;
 
@@ -114,7 +133,7 @@ async fn test_topk_catalog_fields_populated() {
     db.execute("INSERT INTO topk_cat VALUES (1,1),(2,2),(3,3)")
         .await;
 
-    let query = "SELECT id, rank FROM topk_cat ORDER BY rank ASC LIMIT 2";
+    let query = "SELECT id, rank FROM topk_cat ORDER BY rank USING OPERATOR(pg_catalog.>) NULLS LAST LIMIT 2";
     db.create_st("topk_cat_st", query, "1m", "FULL").await;
     db.assert_st_matches_query("topk_cat_st", query).await;
 
@@ -130,11 +149,12 @@ async fn test_topk_catalog_fields_populated() {
             "SELECT topk_order_by FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'topk_cat_st'",
         )
         .await;
-    assert!(
-        topk_order_by.to_lowercase().contains("rank"),
-        "topk_order_by should contain 'rank', got: {}",
-        topk_order_by
-    );
+    // Replaying the stored ordering must select the same rows, including the operator direction.
+    db.assert_st_matches_query(
+        "topk_cat_st",
+        &format!("SELECT id, rank FROM topk_cat ORDER BY {topk_order_by} LIMIT 2"),
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -155,6 +175,83 @@ async fn test_topk_monitoring_view_shows_is_topk() {
         )
         .await;
     assert!(is_topk, "is_topk should be true in monitoring view");
+}
+
+/// Exercise the same definitions through the MERGE and statement-trigger executors.
+async fn check_ranking_refresh(mode: &str) {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE ranking_src (id int PRIMARY KEY, score int NOT NULL)")
+        .await;
+    db.execute("INSERT INTO ranking_src VALUES (1,8), (2,8), (3,6)")
+        .await;
+    let cases = [
+        (
+            "ranking_ties",
+            "SELECT id, score FROM ranking_src ORDER BY score DESC FETCH FIRST 1 ROW WITH TIES",
+        ),
+        (
+            "ranking_using",
+            "SELECT id FROM ranking_src ORDER BY id USING > LIMIT 1",
+        ),
+        (
+            "ranking_limit",
+            "SELECT id FROM ranking_src ORDER BY score DESC, id DESC LIMIT 1",
+        ),
+    ];
+    for (table, query) in cases {
+        if mode == "IMMEDIATE" {
+            create_immediate_st(&db, table, query).await;
+        } else {
+            db.create_st(table, query, "1h", mode).await;
+        }
+        db.assert_st_matches_query(table, query).await;
+    }
+
+    for change in [
+        "UPDATE ranking_src SET score = 8 WHERE id = 3",
+        "INSERT INTO ranking_src VALUES (4,9)",
+    ] {
+        db.execute(change).await;
+        for (table, query) in cases {
+            if mode != "IMMEDIATE" {
+                db.refresh_st(table).await;
+            }
+            db.assert_st_matches_query(table, query).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn test_topk_full_refresh_preserves_ranking_clauses() {
+    check_ranking_refresh("FULL").await;
+}
+
+#[tokio::test]
+async fn test_topk_immediate_refresh_preserves_ranking_clauses() {
+    check_ranking_refresh("IMMEDIATE").await;
+}
+
+#[tokio::test]
+async fn test_topk_alter_rebuild_materializes_submitted_ranking() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE ranking_src (id int PRIMARY KEY, score int)")
+        .await;
+    db.execute("INSERT INTO ranking_src VALUES (1,8), (2,8), (3,6)")
+        .await;
+    db.create_st(
+        "ranking_st",
+        "SELECT id, score FROM ranking_src",
+        "1h",
+        "FULL",
+    )
+    .await;
+    let query =
+        "SELECT id, score FROM ranking_src ORDER BY score USING > FETCH FIRST ROW WITH TIES";
+    db.execute(&format!(
+        "SELECT pgtrickle.alter_stream_table('ranking_st', query => $${query}$$)"
+    ))
+    .await;
+    db.assert_st_matches_query("ranking_st", query).await;
 }
 
 // ── Refresh — Inserts ──────────────────────────────────────────────────
@@ -1289,27 +1386,20 @@ async fn test_topk_immediate_with_offset() {
 #[tokio::test]
 async fn test_topk_immediate_threshold_rejection() {
     let db = E2eDb::new().await.with_extension().await;
-    let default_limit = db.show_setting("pg_trickle.ivm_topk_max_limit").await;
 
     db.execute("CREATE TABLE topk_imm_rej (id INT PRIMARY KEY, val INT)")
         .await;
     db.execute("INSERT INTO topk_imm_rej VALUES (1,1)").await;
 
-    // Set the GUC to a very low limit (system-wide so it applies across pool connections)
-    db.alter_system_set_and_wait("pg_trickle.ivm_topk_max_limit", "5", "5")
-        .await;
-
-    // Creating a TopK with LIMIT > threshold should fail
+    // Creating a TopK with LIMIT > threshold set on the same connection should fail
+    // without mutating cluster-global configuration.
     let result = db
-        .try_execute(
+        .try_execute_with_config(
+            &["SET pg_trickle.ivm_topk_max_limit = 5"],
             "SELECT pgtrickle.create_stream_table('topk_imm_rej_st', \
              $$SELECT id, val FROM topk_imm_rej ORDER BY val DESC LIMIT 10$$, \
              NULL, 'IMMEDIATE')",
         )
-        .await;
-
-    // Clean up the system-wide GUC before asserting
-    db.alter_system_reset_and_wait("pg_trickle.ivm_topk_max_limit", &default_limit)
         .await;
 
     assert!(
@@ -1375,4 +1465,127 @@ async fn test_topk_fetch_next_syntax() {
     db.refresh_st("topk_fetch_st").await;
 
     db.assert_st_matches_query("topk_fetch_st", q).await;
+}
+
+#[tokio::test]
+async fn test_topk_export_definition_verbatim_replay_preserves_limit() {
+    let db = E2eDb::new().await.with_extension().await;
+
+    db.execute("CREATE TABLE public.audit_src (id INT PRIMARY KEY, score INT NOT NULL)")
+        .await;
+    db.execute("INSERT INTO public.audit_src VALUES (1, 8), (2, 8), (3, 6)")
+        .await;
+
+    db.execute(
+        "SELECT pgtrickle.create_stream_table(\
+             'public.audit_top',\
+             'SELECT id FROM public.audit_src ORDER BY id LIMIT 1',\
+             '1h',\
+             'FULL'\
+         )",
+    )
+    .await;
+    assert_eq!(db.count("public.audit_top").await, 1);
+
+    let ddl: String = db
+        .query_scalar("SELECT pgtrickle.export_definition('public.audit_top')")
+        .await;
+    assert!(
+        !ddl.contains("DROP STREAM TABLE"),
+        "export_definition must not emit invalid DROP STREAM TABLE syntax: {ddl}"
+    );
+    assert!(
+        ddl.contains("ORDER BY id LIMIT 1"),
+        "export_definition must preserve TopK ORDER BY / LIMIT: {ddl}"
+    );
+
+    // Verbatim replay while public.audit_top already exists.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(ddl.clone()))
+        .execute(&db.pool)
+        .await
+        .expect("verbatim export_definition replay should succeed for existing TopK stream table");
+    assert_eq!(db.count("public.audit_top").await, 1);
+
+    let topk_limit: Option<i32> = db
+        .query_scalar(
+            "SELECT topk_limit FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'audit_top'",
+        )
+        .await;
+    assert_eq!(topk_limit, Some(1));
+
+    // Isolate the CREATE statement under a fresh name (issue #1533 reproduction).
+    let copy_stmt: String = db
+        .query_scalar(
+            "SELECT replace(\
+                 split_part(pgtrickle.export_definition('public.audit_top'), E';\\n', 2),\
+                 '''public.audit_top''',\
+                 '''public.audit_top_copy'''\
+             )",
+        )
+        .await;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(copy_stmt))
+        .execute(&db.pool)
+        .await
+        .expect("replaying extracted CREATE statement under a fresh name should succeed");
+    assert_eq!(db.count("public.audit_top_copy").await, 1);
+
+    let copy_id: i32 = db
+        .query_scalar("SELECT id FROM public.audit_top_copy")
+        .await;
+    assert_eq!(copy_id, 1);
+}
+
+#[tokio::test]
+async fn test_topk_export_definition_offset_differential_verbatim_replay() {
+    let db = E2eDb::new().await.with_extension().await;
+
+    db.execute("CREATE TABLE public.topk_exp_off_src (id INT PRIMARY KEY, score INT NOT NULL)")
+        .await;
+    db.execute(
+        "INSERT INTO public.topk_exp_off_src VALUES (1, 10), (2, 40), (3, 30), (4, 20), (5, 50)",
+    )
+    .await;
+
+    let query = "SELECT id, score FROM public.topk_exp_off_src ORDER BY score DESC, id ASC LIMIT 2 OFFSET 1";
+    db.create_st("topk_exp_off", query, "1m", "DIFFERENTIAL")
+        .await;
+    db.alter_st("topk_exp_off", "tier => 'warm'").await;
+    db.assert_st_matches_query("topk_exp_off", query).await;
+
+    let ddl: String = db
+        .query_scalar("SELECT pgtrickle.export_definition('public.topk_exp_off')")
+        .await;
+    assert!(
+        ddl.contains("ORDER BY score DESC, id ASC LIMIT 2 OFFSET 1"),
+        "export_definition must preserve TopK LIMIT and OFFSET: {ddl}"
+    );
+    assert!(
+        ddl.contains("tier => 'warm'"),
+        "export_definition must preserve post-creation tier setting: {ddl}"
+    );
+
+    // Drop first, then replay verbatim when the stream table does not exist.
+    db.drop_st("topk_exp_off").await;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(ddl))
+        .execute(&db.pool)
+        .await
+        .expect("verbatim replay of dropped TopK+OFFSET stream table should succeed");
+    db.assert_st_matches_query("topk_exp_off", query).await;
+
+    let (topk_limit, topk_offset, tier): (Option<i32>, Option<i32>, String) = sqlx::query_as(
+        "SELECT topk_limit, topk_offset, refresh_tier \
+         FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'topk_exp_off'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("inspect restored TopK metadata");
+    assert_eq!(topk_limit, Some(2));
+    assert_eq!(topk_offset, Some(1));
+    assert_eq!(tier, "warm");
+
+    // Subsequent differential refresh after restore should also keep TopK semantics.
+    db.execute("INSERT INTO public.topk_exp_off_src VALUES (6, 60)")
+        .await;
+    db.refresh_st("topk_exp_off").await;
+    db.assert_st_matches_query("topk_exp_off", query).await;
 }

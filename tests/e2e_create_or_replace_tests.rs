@@ -9,6 +9,79 @@ mod e2e;
 
 use e2e::E2eDb;
 
+#[tokio::test]
+async fn test_cor_threshold_only_changes_and_validation() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE limits_src (id int PRIMARY KEY)")
+        .await;
+    db.execute("INSERT INTO limits_src VALUES (1), (2)").await;
+    let call = "SELECT pgtrickle.create_or_replace_stream_table(\
+        'limits_st', 'SELECT id FROM limits_src', '1h', 'DIFFERENTIAL', \
+        max_differential_joins => $1, max_delta_fraction => $2)";
+    let settings = "SELECT max_differential_joins, max_delta_fraction, updated_at::text \
+        FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'limits_st'";
+
+    sqlx::query(call)
+        .bind(2_i32)
+        .bind(0.1_f64)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let oid = db.table_oid("limits_st").await;
+    sqlx::query(call)
+        .bind(2_i32)
+        .bind(0.25_f64)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let after_fraction: (Option<i32>, Option<f64>, String) =
+        sqlx::query_as(settings).fetch_one(&db.pool).await.unwrap();
+    assert_eq!((after_fraction.0, after_fraction.1), (Some(2), Some(0.25)));
+
+    sqlx::query(call)
+        .bind(5_i32)
+        .bind(0.25_f64)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let after_joins: (Option<i32>, Option<f64>, String) =
+        sqlx::query_as(settings).fetch_one(&db.pool).await.unwrap();
+    assert_eq!((after_joins.0, after_joins.1), (Some(5), Some(0.25)));
+    assert_eq!(db.table_oid("limits_st").await, oid);
+    assert_eq!(db.count("limits_st").await, 2);
+
+    // Identical and omitted values do not update the catalog or clear overrides.
+    sqlx::query(call)
+        .bind(5_i32)
+        .bind(0.25_f64)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    sqlx::query(call)
+        .bind(None::<i32>)
+        .bind(None::<f64>)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let unchanged: (Option<i32>, Option<f64>, String) =
+        sqlx::query_as(settings).fetch_one(&db.pool).await.unwrap();
+    assert_eq!(unchanged, after_joins);
+
+    for (joins, fraction) in [(Some(-1), None), (None, Some(1.1)), (None, Some(f64::NAN))] {
+        assert!(
+            sqlx::query(call)
+                .bind(joins)
+                .bind(fraction)
+                .execute(&db.pool)
+                .await
+                .is_err()
+        );
+        let current: (Option<i32>, Option<f64>, String) =
+            sqlx::query_as(settings).fetch_one(&db.pool).await.unwrap();
+        assert_eq!(current, after_joins);
+    }
+}
+
 // ── Helper ─────────────────────────────────────────────────────────────
 
 /// Call `create_or_replace_stream_table` with the most common parameters.
@@ -19,11 +92,23 @@ async fn create_or_replace(
     schedule: &str,
     refresh_mode: &str,
 ) {
-    let sql = format!(
-        "SELECT pgtrickle.create_or_replace_stream_table(\
-         '{name}', $${query}$$, '{schedule}', '{refresh_mode}')"
-    );
-    db.execute(&sql).await;
+    sqlx::query("SELECT pgtrickle.create_or_replace_stream_table($1, $2, $3, $4)")
+        .bind(name)
+        .bind(query)
+        .bind(schedule)
+        .bind(refresh_mode)
+        .execute(&db.pool)
+        .await
+        .expect("create or replace stream table");
+}
+
+async fn would_replace_storage(db: &E2eDb, name: &str, query: &str) -> bool {
+    sqlx::query_scalar("SELECT pgtrickle.would_replace_stream_table_storage($1, $2)")
+        .bind(name)
+        .bind(query)
+        .fetch_one(&db.pool)
+        .await
+        .expect("check whether replacement would swap storage")
 }
 
 // ── 1. Creates when not exists ─────────────────────────────────────────
@@ -183,6 +268,55 @@ async fn test_cor_replaces_query_same_schema() {
     assert!(populated);
 }
 
+#[tokio::test]
+async fn test_cor_replaces_query_preserves_reader_grants() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE ROLE cor1569_reader NOLOGIN").await;
+    db.execute("GRANT USAGE ON SCHEMA public TO cor1569_reader")
+        .await;
+    db.execute("CREATE TABLE cor1569_src (id INT PRIMARY KEY, value INT)")
+        .await;
+    db.execute("INSERT INTO cor1569_src VALUES (1, 10), (2, 20)")
+        .await;
+
+    create_or_replace(
+        &db,
+        "cor1569_st",
+        "SELECT id, value FROM cor1569_src",
+        "1m",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.execute("GRANT SELECT ON cor1569_st TO cor1569_reader")
+        .await;
+    create_or_replace(
+        &db,
+        "cor1569_st",
+        "SELECT id, value, value * 2 AS doubled FROM cor1569_src",
+        "1m",
+        "DIFFERENTIAL",
+    )
+    .await;
+
+    assert!(
+        db.query_scalar::<bool>(
+            "SELECT has_table_privilege('cor1569_reader', 'cor1569_st', 'SELECT')"
+        )
+        .await
+    );
+    let mut tx = db.pool.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE cor1569_reader")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let rows: Vec<i32> = sqlx::query_scalar("SELECT id FROM cor1569_st ORDER BY id")
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(rows, vec![1, 2]);
+    tx.rollback().await.unwrap();
+}
+
 // ── 5. Replaces query with new columns (compatible schema) ─────────────
 
 #[tokio::test]
@@ -333,6 +467,110 @@ async fn test_cor_whitespace_noop() {
         ts_before, ts_after,
         "Whitespace-only difference should be a no-op"
     );
+}
+
+#[tokio::test]
+async fn test_cor_topk_definition_changes_replace_storage() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE ranked (id INT PRIMARY KEY, score INT NOT NULL)")
+        .await;
+    db.execute("INSERT INTO ranked VALUES (1, 8), (2, 6), (3, 6)")
+        .await;
+
+    let name = "ranked_snap";
+    let initial = "SELECT id FROM ranked ORDER BY id LIMIT 1";
+    create_or_replace(&db, name, initial, "1h", "FULL").await;
+    let mut storage_oid = db.table_oid(name).await;
+
+    for (ranking, expected_ids, expected_limit) in [
+        ("ORDER BY id LIMIT 2", &[1, 2][..], Some(2)),
+        ("ORDER BY id LIMIT 2 OFFSET 1", &[2, 3][..], Some(2)),
+        ("ORDER BY id DESC LIMIT 2 OFFSET 1", &[1, 2][..], Some(2)),
+        (
+            "ORDER BY score DESC FETCH FIRST 2 ROWS ONLY",
+            &[1, 2][..],
+            Some(2),
+        ),
+        (
+            "ORDER BY score DESC FETCH FIRST 2 ROWS WITH TIES",
+            &[1, 2, 3][..],
+            Some(2),
+        ),
+        ("", &[1, 2, 3][..], None),
+        ("ORDER BY id LIMIT 1", &[1][..], Some(1)),
+    ] {
+        let query = format!("SELECT id FROM ranked {ranking}");
+        assert!(would_replace_storage(&db, name, &query).await, "{query}");
+        assert_eq!(storage_oid, db.table_oid(name).await);
+
+        create_or_replace(&db, name, &query, "1h", "FULL").await;
+        let replaced_oid = db.table_oid(name).await;
+        assert_ne!(storage_oid, replaced_oid, "{query}");
+        storage_oid = replaced_oid;
+
+        let ids: Vec<i32> = db
+            .query_scalar("SELECT array_agg(id ORDER BY id) FROM ranked_snap")
+            .await;
+        if ranking.ends_with("ONLY") {
+            assert!(ids == [1, 2] || ids == [1, 3], "{query}: {ids:?}");
+        } else {
+            assert_eq!(ids, expected_ids, "{query}");
+        }
+        let limit: Option<i32> = sqlx::query_scalar(
+            "SELECT topk_limit FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'ranked_snap'",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(limit, expected_limit, "{query}");
+
+        assert!(!would_replace_storage(&db, name, &query).await, "{query}");
+        create_or_replace(&db, name, &query, "1h", "FULL").await;
+        assert_eq!(storage_oid, db.table_oid(name).await);
+    }
+
+    let formatted = "select (id)\nFROM ranked ORDER BY id /* same limit */ LIMIT 1";
+    assert!(!would_replace_storage(&db, name, formatted).await);
+    create_or_replace(&db, name, formatted, "1h", "FULL").await;
+    assert_eq!(storage_oid, db.table_oid(name).await);
+}
+
+#[tokio::test]
+async fn test_cor_literal_whitespace_changes_replace_storage() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE literal_source (id INT PRIMARY KEY)")
+        .await;
+    db.execute("INSERT INTO literal_source VALUES (1)").await;
+
+    let name = "literal_snap";
+    for (original, changed) in [
+        ("'a b'", "'a  b'"),
+        ("E'a b'", "E'a  b'"),
+        ("$$a b$$", "$$a  b$$"),
+    ] {
+        let initial = format!("SELECT id, {original}::text AS label FROM literal_source");
+        let replacement = format!("SELECT id, {changed}::text AS label FROM literal_source");
+        create_or_replace(&db, name, &initial, "1h", "FULL").await;
+        let storage_oid = db.table_oid(name).await;
+        assert!(
+            would_replace_storage(&db, name, &replacement).await,
+            "{replacement}"
+        );
+        assert_eq!(storage_oid, db.table_oid(name).await);
+
+        create_or_replace(&db, name, &replacement, "1h", "FULL").await;
+        let replaced_oid = db.table_oid(name).await;
+        assert_ne!(storage_oid, replaced_oid);
+        let label: String = db
+            .query_scalar("SELECT label FROM literal_snap WHERE id = 1")
+            .await;
+        assert_eq!(label, "a  b");
+
+        let formatted = format!("select id,\n  {changed}::text AS label\nFROM literal_source;");
+        assert!(!would_replace_storage(&db, name, &formatted).await);
+        create_or_replace(&db, name, &formatted, "1h", "FULL").await;
+        assert_eq!(replaced_oid, db.table_oid(name).await);
+    }
 }
 
 // ── 9. Mode switch: DIFFERENTIAL → FULL ────────────────────────────────
@@ -569,6 +807,56 @@ async fn test_if_not_exists_creates() {
 }
 
 // ── 13. create_stream_table_if_not_exists — noop ───────────────────────
+
+#[tokio::test]
+async fn test_if_not_exists_resolves_caller_schema() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE public.ifne_schema_src (id int primary key)")
+        .await;
+    db.execute("INSERT INTO public.ifne_schema_src VALUES (1), (2)")
+        .await;
+    db.execute("CREATE SCHEMA ifne_tenant").await;
+    db.create_st(
+        "public.ifne_schema_snap",
+        "SELECT id FROM public.ifne_schema_src",
+        "1h",
+        "FULL",
+    )
+    .await;
+
+    let mut conn = db.pool.acquire().await.expect("acquire connection");
+    sqlx::query("SET search_path = ifne_tenant, public")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let create = "SELECT pgtrickle.create_stream_table_if_not_exists(\
+        'ifne_schema_snap', 'SELECT id FROM public.ifne_schema_src', '1h', 'FULL')";
+    sqlx::query(create).execute(&mut *conn).await.unwrap();
+    let before: (i64, i64) = sqlx::query_as(
+        "SELECT 'ifne_tenant.ifne_schema_snap'::regclass::oid::bigint, \
+                'public.ifne_schema_snap'::regclass::oid::bigint",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    sqlx::query(create).execute(&mut *conn).await.unwrap();
+    let after: (i64, i64) = sqlx::query_as(
+        "SELECT 'ifne_tenant.ifne_schema_snap'::regclass::oid::bigint, \
+                'public.ifne_schema_snap'::regclass::oid::bigint",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(before, after);
+    let counts: (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM ifne_tenant.ifne_schema_snap), \
+                (SELECT count(*) FROM public.ifne_schema_snap)",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(counts, (2, 2));
+}
 
 #[tokio::test]
 async fn test_if_not_exists_noop() {
