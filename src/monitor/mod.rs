@@ -204,6 +204,31 @@ type FreshnessMetricRow = (
     f64,
 );
 
+/// OpenMetrics label values escape backslashes, double quotes and line feeds.
+fn metric_label_value(value: &str) -> std::borrow::Cow<'_, str> {
+    if !value.contains(['\\', '"', '\n']) {
+        return std::borrow::Cow::Borrowed(value);
+    }
+    let mut escaped = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\\' => escaped.push_str("\\\\"),
+            '"' => escaped.push_str("\\\""),
+            '\n' => escaped.push_str("\\n"),
+            _ => escaped.push(ch),
+        }
+    }
+    std::borrow::Cow::Owned(escaped)
+}
+
+fn stream_metric_labels(schema: &str, name: &str, db_labels: &str) -> String {
+    format!(
+        "schema=\"{}\",name=\"{}\",{db_labels}",
+        metric_label_value(schema),
+        metric_label_value(name)
+    )
+}
+
 /// Generate an OpenMetrics (Prometheus) text exposition from pg_trickle's
 /// internal monitoring data.
 ///
@@ -255,16 +280,17 @@ pub(crate) fn collect_metrics_text() -> String {
     let db_oid_str = db_oid
         .map(|o| o.to_string())
         .unwrap_or_else(|| "0".to_string());
-    let db_name_str = db_name.as_deref().unwrap_or("unknown").replace('"', "\\\"");
+    let db_labels = format!(
+        "db_oid=\"{db_oid_str}\",db_name=\"{}\"",
+        metric_label_value(db_name.as_deref().unwrap_or("unknown"))
+    );
 
     // Version metadata
     out.push_str("# HELP pg_trickle_info pg_trickle extension information\n");
     out.push_str("# TYPE pg_trickle_info gauge\n");
     out.push_str(&format!(
-        "pg_trickle_info{{version=\"{}\",db_oid=\"{}\",db_name=\"{}\"}} 1\n",
-        env!("CARGO_PKG_VERSION"),
-        db_oid_str,
-        db_name_str
+        "pg_trickle_info{{version=\"{}\",{db_labels}}} 1\n",
+        env!("CARGO_PKG_VERSION")
     ));
 
     // Per-ST metrics
@@ -289,9 +315,7 @@ pub(crate) fn collect_metrics_text() -> String {
 
     for (name, schema, status, successful, failed, total_rows, errors) in &rows {
         // CLUS-2: include db_oid and db_name labels on every per-ST metric
-        let labels = format!(
-            "schema=\"{schema}\",name=\"{name}\",db_oid=\"{db_oid_str}\",db_name=\"{db_name_str}\""
-        );
+        let labels = stream_metric_labels(schema, name, &db_labels);
         out.push_str(&format!(
             "pg_trickle_refreshes_total{{{labels}}} {successful}\n"
         ));
@@ -360,13 +384,7 @@ pub(crate) fn collect_metrics_text() -> String {
     let mut at_risk_tables = 0;
     let mut infeasible_tables = 0;
     for (name, schema, target, p50, p95, p99, status, breach_seconds) in freshness_rows {
-        let labels = format!(
-            "schema=\"{}\",name=\"{}\",db_oid=\"{}\",db_name=\"{}\"",
-            schema.replace('\\', "\\\\").replace('"', "\\\""),
-            name.replace('\\', "\\\\").replace('"', "\\\""),
-            db_oid_str,
-            db_name_str
-        );
+        let labels = stream_metric_labels(&schema, &name, &db_labels);
         if let Some(target) = target {
             out.push_str(&format!(
                 "pg_trickle_target_freshness_seconds{{{labels}}} {:.3}\n",
@@ -2406,6 +2424,17 @@ mod tests {
     use super::alert::build_alert_payload;
     use super::tree::render_dependency_tree;
     use super::*;
+
+    #[test]
+    fn test_openmetrics_labels_preserve_identifier_contents() {
+        let db = format!("db_oid=\"7\",db_name=\"{}\"", metric_label_value("db\\one"));
+        let labels = stream_metric_labels("a\"b", "café\nline\\n", &db);
+        assert_eq!(
+            labels,
+            r#"schema="a\"b",name="café\nline\\n",db_oid="7",db_name="db\\one""#
+        );
+        assert_eq!(metric_label_value("ordinary_name"), "ordinary_name");
+    }
 
     #[test]
     fn test_alert_event_as_str() {
