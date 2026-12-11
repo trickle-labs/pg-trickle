@@ -6253,6 +6253,18 @@ unsafe fn deparse_from_clause(from_list: *mut pg_sys::List) -> Result<String, Pg
     Ok(items.join(", "))
 }
 
+fn append_alias_colnames(out: &mut String, alias: &pg_sys::Alias) -> Result<(), PgTrickleError> {
+    let col_aliases = extract_alias_colnames(alias)?;
+    if !col_aliases.is_empty() {
+        let quoted: Vec<String> = col_aliases
+            .iter()
+            .map(|c| crate::dvm::diff::quote_ident(c))
+            .collect();
+        out.push_str(&format!("({})", quoted.join(", ")));
+    }
+    Ok(())
+}
+
 /// Deparse a single FROM item (RangeVar, JoinExpr, RangeSubselect, RangeFunction) to SQL.
 ///
 /// # Safety
@@ -6281,8 +6293,9 @@ pub(crate) unsafe fn deparse_from_item_to_sql(
             // SAFETY: Pointer verified non-null; parse-tree node allocated by raw_parser in a valid memory context.
             let a = pg_deref!(rv.alias);
             let alias_name = pg_cstr_to_str(a.aliasname).unwrap_or("");
-            if alias_name != name {
+            if alias_name != name || !a.colnames.is_null() {
                 name.push_str(&format!(" {alias_name}"));
+                append_alias_colnames(&mut name, a)?;
             }
         }
         Ok(name)
@@ -6311,6 +6324,7 @@ pub(crate) unsafe fn deparse_from_item_to_sql(
             let a = pg_deref!(sub.alias);
             let alias_name = pg_cstr_to_str(a.aliasname).unwrap_or("");
             result.push_str(&format!(" AS {alias_name}"));
+            append_alias_colnames(&mut result, a)?;
         }
         Ok(result)
     } else if let Some(rf) = cast_node!(node, T_RangeFunction, pg_sys::RangeFunction) {
@@ -6344,6 +6358,7 @@ pub(crate) unsafe fn deparse_from_item_to_sql(
             let a = pg_deref!(rf.alias);
             let alias_name = pg_cstr_to_str(a.aliasname).unwrap_or("");
             result.push_str(&format!(" AS {alias_name}"));
+            append_alias_colnames(&mut result, a)?;
         }
         Ok(result)
     } else if let Some(jt) = cast_node!(node, T_JsonTable, pg_sys::JsonTable) {
@@ -6354,6 +6369,7 @@ pub(crate) unsafe fn deparse_from_item_to_sql(
             let a = pg_deref!(jt.alias);
             let alias_name = pg_cstr_to_str(a.aliasname).unwrap_or("");
             result.push_str(&format!(" AS {alias_name}"));
+            append_alias_colnames(&mut result, a)?;
         }
         Ok(result)
     } else {

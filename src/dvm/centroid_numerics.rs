@@ -307,7 +307,7 @@ fn _centroid_init_raw(delta: Option<Array<f64>>, dimensions: Option<i32>) -> Vec
 
 extension_sql!(
     r#"
-CREATE FUNCTION pgtrickle._centroid_init(double precision[], integer)
+CREATE FUNCTION pgtrickle._centroid_init("delta" double precision[], "dimensions" integer)
 RETURNS double precision[] LANGUAGE SQL IMMUTABLE PARALLEL SAFE AS $$
     SELECT pgtrickle._centroid_init_raw(
         CASE WHEN $1 IS NULL OR (pg_catalog.cardinality($1) > 0 AND
@@ -346,7 +346,7 @@ fn _centroid_merge_raw(
 
 extension_sql!(
     r#"
-CREATE FUNCTION pgtrickle._centroid_merge(double precision[], double precision[], integer, boolean)
+CREATE FUNCTION pgtrickle._centroid_merge("previous" double precision[], "delta" double precision[], "dimensions" integer, "new_group" boolean)
 RETURNS double precision[] LANGUAGE SQL IMMUTABLE PARALLEL SAFE AS $$
     SELECT pgtrickle._centroid_merge_raw(
         CASE WHEN $1 IS NULL OR $2 IS NULL
@@ -434,7 +434,7 @@ fn _centroid_finalize_raw(state: Option<Array<f64>>, dimensions: Option<i32>) ->
 
 extension_sql!(
     r#"
-CREATE FUNCTION pgtrickle._centroid_finalize(double precision[], integer)
+CREATE FUNCTION pgtrickle._centroid_finalize("state" double precision[], "dimensions" integer)
 RETURNS real[] LANGUAGE SQL IMMUTABLE PARALLEL SAFE AS $$
     SELECT pgtrickle._centroid_finalize_raw(
         CASE WHEN $1 IS NULL OR pg_catalog.array_ndims($1) IS DISTINCT FROM 1
@@ -488,7 +488,7 @@ fn _centroid_rebase_reason_raw(
 extension_sql!(
     r#"
 CREATE FUNCTION pgtrickle._centroid_rebase_reason(
-    bigint, bigint, bigint, double precision[], double precision[]
+    "count" bigint, "operations" bigint, "changes" bigint, "sums" double precision[], "magnitudes" double precision[]
 ) RETURNS text LANGUAGE SQL IMMUTABLE PARALLEL SAFE AS $$
     SELECT CASE WHEN pg_catalog.array_ndims($4) IS DISTINCT FROM 1
                       OR pg_catalog.array_ndims($5) IS DISTINCT FROM 1
