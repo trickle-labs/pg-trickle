@@ -218,6 +218,7 @@
     "e2e_dag_bench_tests",
     "e2e_mdb_tests",
     "e2e_nexmark_tests",
+    "e2e_pgvector_upgrade_tests",
     "e2e_property_diamond_tests",
     "e2e_soak_tests",
     "e2e_tpch_dag_tests",
@@ -20047,6 +20048,18 @@
       "cfg_note": null,
       "observed_light_s": null,
       "observed_full_s": 10.634
+    },
+    "e2e_pgvector_upgrade_tests::test_pgvector_upgrade_087_to_100": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "pgvector compatibility / release qualification with pinned 0.8.7 and 1.0.0 candidate images",
+      "risk_surface": "pgvector binary and catalog upgrade on a persistent PostgreSQL data volume",
+      "assertion": "Catalog and index identity, state preservation, native-query equivalence, differential refresh and notifications",
+      "isolation": "dedicated_instance",
+      "dual_reason": null,
+      "cfg_note": "#[ignore]",
+      "observed_light_s": null,
+      "observed_full_s": null
     },
     "e2e_phase4_ergonomics_tests::test_canary_diff_column_named_d_returns_complete_row_payloads": {
       "allocation": "light_only",
