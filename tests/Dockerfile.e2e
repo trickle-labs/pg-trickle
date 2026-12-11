@@ -80,6 +80,10 @@ RUN echo "=== Package artifacts ===" && \
     find /artefacts/pg_trickle-pg18 -type f && \
     echo "========================="
 
+# Use the same digest-pinned upstream pgvector image as the 0.8.7
+# compatibility job. Do not follow the mutable PGDG apt package version.
+FROM pgvector/pgvector:0.8.7-pg18@sha256:c29f30688a9ad961691bdf0ec1650717cc132a5814619d80f80463d6e4c42e47 AS pgvector-pinned
+
 # ── Stage 2: Runtime image with extension installed ─────────────────────────
 # OPS-10-03: Pinned to exact SHA256 digest for reproducibility.
 # Run scripts/update_base_image_digests.sh to refresh quarterly.
@@ -90,13 +94,14 @@ LABEL com.pgtrickle.dvm-mutation.runtime-source-sha=${DVM_MUTATION_RUNTIME_SOURC
 LABEL org.opencontainers.image.title="pg_trickle E2E test image"
 LABEL org.opencontainers.image.description="PostgreSQL 18.7 with pg_trickle extension for integration testing"
 
-# F4 (v0.37.0): Install pgvector for vector aggregate E2E tests.
-# Prevent pgvector dependencies from upgrading the pinned server packages.
-RUN apt-mark hold libpq5 postgresql-18 postgresql-18-jit postgresql-client-18 && \
-    apt-get update && apt-get install -y --no-install-recommends \
-    postgresql-18-pgvector \
-    && apt-mark unhold libpq5 postgresql-18 postgresql-18-jit postgresql-client-18 \
-    && rm -rf /var/lib/apt/lists/*
+# Install the same immutable pgvector 0.8.7 SQL and shared-library artifacts
+# as the compatibility overlay, without installing/upgrading server packages.
+COPY --from=pgvector-pinned /usr/share/postgresql/18/extension/vector* /usr/share/postgresql/18/extension/
+COPY --from=pgvector-pinned /usr/lib/postgresql/18/lib/vector.so /usr/lib/postgresql/18/lib/vector.so
+# Fail closed if the pinned artifact does not advertise the expected version.
+RUN grep -Eq "^[[:space:]]*default_version[[:space:]]*=[[:space:]]*'0[.]8[.]7'[[:space:]]*$" /usr/share/postgresql/18/extension/vector.control && \
+    test -s /usr/share/postgresql/18/extension/vector--0.8.7.sql && \
+    test -s /usr/lib/postgresql/18/lib/vector.so
 
 # Install a SQL-only pg_tide contract stub for outbox boundary tests. The
 # tests create it explicitly, so the absent-extension cases remain real.
