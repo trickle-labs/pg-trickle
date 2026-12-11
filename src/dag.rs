@@ -822,7 +822,7 @@ impl StDag {
     /// A diamond exists when a fan-in ST node D (with ≥2 upstream ST
     /// dependencies) has two upstream paths that share a common ancestor.
     ///
-    /// Returns a list of [`Diamond`] values with overlapping diamonds merged.
+    /// Merge overlapping branch pairs only within the same convergence point.
     ///
     /// S-1 (v0.54.0): Uses precomputed ancestor sets from `compute_all_ancestors()`
     /// (O(V+E) single pass) instead of per-branch `collect_ancestors()` calls
@@ -1110,16 +1110,15 @@ impl StDag {
         }
     }
 
-    /// Merge diamonds whose `intermediates` sets overlap into a single diamond.
+    /// Combine overlapping branch pairs at one fan-in node.
     ///
-    /// This handles nested diamonds (e.g., D and G both being fan-in nodes
-    /// sharing an intermediate ST) by transitively merging overlapping sets.
+    /// A Diamond holds only one convergence point. Leave distinct fan-ins
+    /// for compute_consistency_groups, which retains every scheduling policy.
     fn merge_overlapping_diamonds(diamonds: Vec<Diamond>) -> Vec<Diamond> {
         if diamonds.is_empty() {
             return diamonds;
         }
 
-        // Union-Find approach: group diamonds whose intermediates overlap.
         let mut merged: Vec<Diamond> = Vec::new();
 
         for diamond in diamonds {
@@ -1128,6 +1127,9 @@ impl StDag {
             // Find which merged diamond overlaps with this one.
             let mut merge_target: Option<usize> = None;
             for (i, existing) in merged.iter().enumerate() {
+                if existing.convergence != diamond.convergence {
+                    continue;
+                }
                 let existing_set: HashSet<NodeId> =
                     existing.intermediates.iter().copied().collect();
                 if !int_set.is_disjoint(&existing_set) {
@@ -1149,16 +1151,6 @@ impl StDag {
                         existing.shared_sources.iter().copied().collect();
                     combined_sources.extend(diamond.shared_sources);
                     existing.shared_sources = combined_sources.into_iter().collect();
-
-                    // If the convergence points differ, the original convergence
-                    // becomes an intermediate (it's now an interior node of a
-                    // larger merged diamond), unless they're the same.
-                    if diamond.convergence != existing.convergence {
-                        // Keep the downstream-most convergence; add the other
-                        // to intermediates. For simplicity, keep the new one's
-                        // convergence as well — the consistency group computation
-                        // handles multiple convergence points.
-                    }
                 }
                 None => {
                     merged.push(diamond);
@@ -3293,6 +3285,39 @@ mod tests {
             d,
             "convergence node D should be last"
         );
+    }
+
+    #[test]
+    fn test_groups_shared_branches_retain_both_convergence_points() {
+        let mut dag = StDag::new();
+        let source = NodeId::BaseTable(10);
+        let left = NodeId::StreamTable(4);
+        let right = NodeId::StreamTable(5);
+        for id in 1..=5 {
+            dag.add_st_node(make_dag_node(id));
+        }
+        // Each fan-in yields three overlapping branch pairs. Both fan-ins
+        // must participate in the same group, regardless of traversal order.
+        for id in 1..=3 {
+            let branch = NodeId::StreamTable(id);
+            dag.add_edge(source, branch);
+            dag.add_edge(branch, left);
+            dag.add_edge(branch, right);
+        }
+
+        let diamonds = dag.detect_diamonds();
+        assert_eq!(diamonds.len(), 2);
+        assert!(diamonds.iter().all(|d| d.intermediates.len() == 3));
+
+        let groups = dag.compute_consistency_groups();
+        assert_eq!(groups.len(), 1);
+        let group = &groups[0];
+        assert_eq!(group.members.len(), 5);
+        assert_eq!(group.convergence_points.len(), 2);
+        for output in [left, right] {
+            assert!(group.convergence_points.contains(&output));
+            assert!(group.members[3..].contains(&output));
+        }
     }
 
     #[test]
