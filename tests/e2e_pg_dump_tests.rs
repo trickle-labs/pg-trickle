@@ -624,7 +624,8 @@ async fn test_export_definition_psql_gexec_verbatim_and_topk() {
              'public.audit_top',\
              'SELECT id FROM public.audit_src ORDER BY id LIMIT 1',\
              '1h',\
-             'FULL'\
+             'FULL',\
+             diamond_consistency => 'none'\
          )",
     )
     .await;
@@ -682,4 +683,13 @@ async fn test_export_definition_psql_gexec_verbatim_and_topk() {
     .await
     .expect("count original and copied TopK stream tables");
     assert_eq!((orig_count, copy_count), (1, 1));
+
+    let opted_out: i64 = db
+        .query_scalar(
+            "SELECT count(*) FROM pgtrickle.pgt_stream_tables \
+             WHERE pgt_schema = 'public' AND pgt_name IN ('audit_top', 'audit_top_copy') \
+             AND diamond_consistency = 'none'",
+        )
+        .await;
+    assert_eq!(opted_out, 2);
 }

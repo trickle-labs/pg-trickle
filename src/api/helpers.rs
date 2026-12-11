@@ -4183,10 +4183,10 @@ pub(super) fn format_export_definition(st: &StreamTableMeta) -> String {
         ddl.push_str(&format!(",\n  max_delta_fraction => {}", mdf));
     }
 
-    let dc = st.diamond_consistency.as_str();
-    if dc != "none" {
-        ddl.push_str(&format!(",\n  diamond_consistency => '{}'", dc));
-    }
+    ddl.push_str(&format!(
+        ",\n  diamond_consistency => '{}'",
+        st.diamond_consistency.as_str()
+    ));
 
     let dsp = st.diamond_schedule_policy.as_str();
     if dsp != "fastest" {
@@ -4697,6 +4697,7 @@ mod tests {
         let ddl = format_export_definition(&meta);
 
         assert!(!ddl.contains("DROP STREAM TABLE"));
+        assert!(ddl.contains("diamond_consistency => 'none'"));
         assert!(ddl.starts_with(
             "DO $$ BEGIN PERFORM pgtrickle.drop_stream_table('public.audit_top'); EXCEPTION WHEN undefined_table THEN NULL; END $$;\n"
         ));
