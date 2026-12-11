@@ -1719,7 +1719,9 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
                     }
                     // P3-5: Auto-backoff — skip this tick if the backoff
                     // factor indicates we should wait longer.
-                    let bf = backoff_factors.get(&pgt_id).map_or(1.0, |state| state.factor);
+                    let bf = backoff_factors
+                        .get(&pgt_id)
+                        .map_or(1.0, |state| state.factor);
                     if bf > 1.0 {
                         // Check if enough time has passed since last refresh
                         // (effective interval = schedule * backoff_factor).
