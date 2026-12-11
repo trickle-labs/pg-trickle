@@ -20,15 +20,17 @@ maintained correctly under differential refresh.
 
 ## Prerequisites
 
-pg_trickle targets PostgreSQL 18. The
+pg_trickle targets PostgreSQL 18. The minimum supported pgvector release
+is **0.8.7**; the bounded compatibility matrix targets **0.8.7 and 1.0.0**.
+Versions 0.8.1 through 0.8.6 are no longer supported or actively qualified:
+upgrade to a supported release and consult the
 [pgvector changelog](https://github.com/pgvector/pgvector/blob/master/CHANGELOG.md)
-first lists PostgreSQL 18 support in pgvector 0.8.1. The bounded compatibility
-matrix targets 0.8.1, 0.8.7 and 1.0.0; the 1.0.0 release contract also requires
-the functional release cases and a persisted 0.8.7-to-1.0.0 upgrade witness.
-A support claim depends on passing qualification for the exact candidate;
-this is not a blanket claim for other versions or a recommendation to deploy
-the older releases. Performance qualification of 1.0.0 is tracked separately
-in [#1621](https://github.com/trickle-labs/pg-trickle/issues/1621).
+for index, aggregate and security fixes. This is a support policy, not a
+runtime version check. The 1.0.0 release contract also requires the functional
+release cases and a persisted 0.8.7-to-1.0.0 upgrade witness. A 1.0.0 support
+claim depends on passing qualification for the exact candidate; this is not
+a blanket claim for untested versions. Performance qualification of 1.0.0
+is tracked separately in [#1621](https://github.com/trickle-labs/pg-trickle/issues/1621).
 
 When upgrading, follow the [upstream 1.0 upgrade notes](https://github.com/pgvector/pgvector/blob/v1.0.0/README.md#10):
 install the matching PostgreSQL 18 binaries first, restart the server with the

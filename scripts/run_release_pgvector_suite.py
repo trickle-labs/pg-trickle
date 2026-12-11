@@ -32,7 +32,7 @@ def verify_ci_invocation(report_dir: Path, before: set[Path], expected: list[str
 
 def main() -> int:
     version = sys.argv[1]
-    if version not in {"0.8.1", "0.8.7", "1.0.0"}:
+    if version not in {"0.8.7", "1.0.0"}:
         raise ValueError(f"unsupported pgvector version: {version}")
     contract = json.loads(Path("tests/release/v0.109.0-qualification.json").read_text())
     suite = next(item for item in contract["required_suites"] if item["id"] == f"pgvector-{version}")

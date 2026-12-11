@@ -75,6 +75,40 @@ class RetirementContractTests(unittest.TestCase):
             self.assertIn(f"test(={name})", command[-1])
         self.assertEqual(run.call_args.kwargs["env"]["PGVECTOR_EXPECTED_VERSION"], "0.8.7")
 
+    def test_retired_pgvector_versions_are_rejected(self):
+        import subprocess
+
+        builder = gate.prior.ROOT / "tests/build_e2e_pgvector_image.sh"
+        for version in ("0.8.1", "0.8.6"):
+            with self.subTest(version=version):
+                with patch("sys.argv", ["runner", version]), patch.object(pgvector_suite.subprocess, "run") as run:
+                    with self.assertRaisesRegex(ValueError, "unsupported pgvector version"):
+                        pgvector_suite.main()
+                    run.assert_not_called()
+                result = subprocess.run(
+                    ["bash", str(builder), version],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(f"Unsupported pgvector test version: {version}", result.stderr)
+
+    def test_pgvector_contract_rejects_retired_suite_and_missing_supported_version(self):
+        contract = json.loads((gate.prior.ROOT / "tests/release/v0.109.0-qualification.json").read_text())
+        gate.check_pgvector_contract(contract)
+        retired = copy.deepcopy(contract)
+        legacy = copy.deepcopy(next(s for s in retired["required_suites"] if s["id"] == "pgvector-0.8.7"))
+        legacy["id"] = "pgvector-0.8.1"
+        retired["required_suites"].append(legacy)
+        with self.assertRaises(SystemExit):
+            gate.check_pgvector_contract(retired)
+        for version in ("0.8.7", "1.0.0"):
+            missing = copy.deepcopy(contract)
+            missing["required_suites"] = [
+                s for s in missing["required_suites"] if s["id"] != f"pgvector-{version}"
+            ]
+            with self.assertRaises(SystemExit):
+                gate.check_pgvector_contract(missing)
+
     def test_pgvector_100_runner_requires_exact_upgrade_case_and_no_retries_in_ci(self):
         with patch.dict(os.environ, {"PGT_TEST_REPORT_DIR": "/tmp/pgvector-report"}, clear=True), patch("sys.argv", ["runner", "1.0.0"]), patch.object(pgvector_suite.subprocess, "run") as run, patch.object(pgvector_suite, "verify_ci_invocation") as verify:
             run.return_value.returncode = 0
@@ -142,10 +176,10 @@ class RetirementContractTests(unittest.TestCase):
         gate.check_pgvector_contract(contract)
         for field, value in [("required_cases", []), ("e2e_image", "pg_trickle_e2e:latest"), ("runtime", False)]:
             broken = copy.deepcopy(contract)
-            next(s for s in broken["required_suites"] if s["id"] == "pgvector-0.8.1")[field] = value
+            next(s for s in broken["required_suites"] if s["id"] == "pgvector-0.8.7")[field] = value
             with self.assertRaises(SystemExit):
                 gate.check_pgvector_contract(broken)
-        for version in ("0.8.1", "0.8.7", "1.0.0"):
+        for version in ("0.8.7", "1.0.0"):
             broken = copy.deepcopy(contract)
             cases = next(s for s in broken["required_suites"] if s["id"] == f"pgvector-{version}")["required_cases"]
             cases.remove("e2e_pgvector_tests::test_centroid_crash_recovers_committed_source_and_rolls_back_refresh")
@@ -190,7 +224,7 @@ class RetirementContractTests(unittest.TestCase):
 
     def test_ann_supervisor_fault_and_load_cases_are_required_for_both_versions(self):
         contract = json.loads((gate.prior.ROOT / "tests/release/v0.109.0-qualification.json").read_text())
-        for version in ("0.8.1", "0.8.7", "1.0.0"):
+        for version in ("0.8.7", "1.0.0"):
             for case in (
                 "test_ann_supervisor_allows_restricted_reads_and_writes_during_reindex",
                 "test_ann_worker_retries_after_restart_during_concurrent_reindex",
@@ -209,7 +243,7 @@ class RetirementContractTests(unittest.TestCase):
 
     def test_live_rag_cases_are_required_for_both_versions(self):
         contract = json.loads((gate.prior.ROOT / "tests/release/v0.109.0-qualification.json").read_text())
-        for version in ("0.8.1", "0.8.7", "1.0.0"):
+        for version in ("0.8.7", "1.0.0"):
             for case in ("test_live_rag_model_rollover_hides_old_results_until_reconciled", "test_live_rag_converges_after_writes_during_maintenance", "test_live_rag_converges_after_writes_during_active_maintenance", "test_live_rag_recovers_after_maintenance_cancellation", "test_live_rag_recovers_after_database_crash_during_maintenance", "test_live_rag_paced_writes_and_tenant_reads_during_refresh"):
                 broken = copy.deepcopy(contract)
                 cases = next(s for s in broken["required_suites"] if s["id"] == f"pgvector-{version}")["required_cases"]
@@ -219,7 +253,7 @@ class RetirementContractTests(unittest.TestCase):
 
     def test_subscription_concurrency_case_is_required_for_both_versions(self):
         contract = json.loads((gate.prior.ROOT / "tests/release/v0.109.0-qualification.json").read_text())
-        for version in ("0.8.1", "0.8.7", "1.0.0"):
+        for version in ("0.8.7", "1.0.0"):
             for name in ("test_distance_subscription_concurrent_commit_and_rollback", "test_distance_subscription_trigger_concurrent_commit_and_rollback"):
                 broken = copy.deepcopy(contract)
                 cases = next(s for s in broken["required_suites"] if s["id"] == f"pgvector-{version}")["required_cases"]
@@ -229,7 +263,7 @@ class RetirementContractTests(unittest.TestCase):
 
     def test_duplicate_subscription_case_is_required_for_both_versions(self):
         contract = json.loads((gate.prior.ROOT / "tests/release/v0.109.0-qualification.json").read_text())
-        for version in ("0.8.1", "0.8.7", "1.0.0"):
+        for version in ("0.8.7", "1.0.0"):
             broken = copy.deepcopy(contract)
             cases = next(s for s in broken["required_suites"] if s["id"] == f"pgvector-{version}")["required_cases"]
             cases.remove("e2e_pgvector_tests::test_distance_subscription_duplicate_predicates_with_user_trigger")

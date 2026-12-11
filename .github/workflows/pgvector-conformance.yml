@@ -4,7 +4,7 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
   schedule:
-    - cron: '0 4 * * *'  # Daily 04:00 UTC — full pgvector 0.8.1, 0.8.7 & 1.0.0 qualification
+    - cron: '0 4 * * *'  # Daily 04:00 UTC — full pgvector 0.8.7 & 1.0.0 qualification
   workflow_dispatch:
 
 concurrency:
@@ -115,7 +115,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pgvector: ["0.8.1", "0.8.7", "1.0.0"]
+        pgvector: ["0.8.7", "1.0.0"]
     steps:
       - uses: actions/checkout@v7
       - name: Verify checked-out commit matches workflow SHA

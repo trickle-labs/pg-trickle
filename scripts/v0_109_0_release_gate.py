@@ -106,7 +106,8 @@ RETENTION_CASES = {
 def check_pgvector_contract(contract: dict) -> None:
     suites = {suite["id"]: suite for suite in contract["required_suites"]}
     workflow = (prior.ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
-    for version in ("0.8.1", "0.8.7", "1.0.0"):
+    prior.shared.require("pgvector-0.8.1" not in suites, "pgvector 0.8.1 is no longer an active qualification target")
+    for version in ("0.8.7", "1.0.0"):
         suite = suites.get(f"pgvector-{version}", {})
         cases = suite.get("required_cases", [])
         expected_cases = PGVECTOR_CASES | ({"e2e_pgvector_upgrade_tests::test_pgvector_upgrade_087_to_100"} if version == "1.0.0" else set())
@@ -359,7 +360,7 @@ def main() -> None:
     prior.REQUIRED_CASES = prior.REQUIRED_CASES | CASES | PAUSE_CASES
     prior.REQUIRED_SHARDS = prior.REQUIRED_SHARDS | {"wal-retirement"}
     prior.EXPECTED_SUITES = prior.EXPECTED_SUITES | {
-        "wal-retirement", "wal-retirement-upgrade", "pgvector-0.8.1", "pgvector-0.8.7", "pgvector-1.0.0",
+        "wal-retirement", "wal-retirement-upgrade", "pgvector-0.8.7", "pgvector-1.0.0",
         "pgvector-catalog-upgrade", "live-rag-100k", "subscription-scale-100k",
         "centroid-cost-matrix", "partition-retention", "retention-upgrade-1084",
         "field-regressions",
