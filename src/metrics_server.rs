@@ -201,7 +201,9 @@ impl MetricsServer {
             }
         }
         self.connections.retain(|connection| {
-            connection.written < connection.response.len() && Instant::now() < connection.deadline
+            // An empty response means we are still reading the request.
+            (connection.response.is_empty() || connection.written < connection.response.len())
+                && Instant::now() < connection.deadline
         });
     }
 }
@@ -312,6 +314,47 @@ mod tests {
             });
         }
         assert_eq!(collections, 0);
+    }
+
+    #[test]
+    fn fragmented_scrape_survives_idle_polls_and_collects_once() {
+        let (mut server, addr) = test_server();
+        let mut client = TcpStream::connect(addr).unwrap();
+        let timeout = Duration::from_secs(1);
+        client.set_read_timeout(Some(timeout)).unwrap();
+        client.write_all(b"GET /metrics HTTP/1.1\r\nHost:").unwrap();
+        for _ in 0..2 {
+            server.poll(|_| panic!("collected before headers were complete"));
+            assert_eq!(server.connections.len(), 1);
+        }
+
+        client.write_all(b" localhost\r\n\r\n").unwrap();
+        let mut collections = 0;
+        let deadline = Instant::now() + timeout;
+        while !server.connections.is_empty() && Instant::now() < deadline {
+            server.poll(|_| {
+                collections += 1;
+                Ok("sample 1\n# EOF\n".into())
+            });
+            std::thread::yield_now();
+        }
+        assert_eq!(collections, 1);
+        assert!(server.connections.is_empty());
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 200 OK"));
+        assert!(response.ends_with("sample 1\n# EOF\n"));
+    }
+
+    #[test]
+    fn incomplete_request_expires_without_collection() {
+        let (mut server, addr) = test_server();
+        let _client = TcpStream::connect(addr).unwrap();
+        server.poll(|_| panic!("collected on an idle connection"));
+        assert_eq!(server.connections.len(), 1);
+        server.connections[0].deadline = Instant::now();
+        server.poll(|_| panic!("collected after timeout"));
+        assert!(server.connections.is_empty());
     }
 
     #[test]
