@@ -1237,6 +1237,10 @@ class PathSelectionTests(unittest.TestCase):
         self.assertIn("needs: [select, package-extension]", inst_job)
         self.assertIn("--from-package target/release/pg_trickle-pg18", inst_job)
         self.assertIn("verify-pgvector-image", inst_job)
+        self.assertIn('pgvector: ["0.8.1", "0.8.7", "1.0.0"]', inst_job)
+        self.assertIn("versions+=(0.8.7)", inst_job)
+        self.assertIn("python3 scripts/run_release_pgvector_suite.py 1.0.0", inst_job)
+        self.assertIn("--require-label pgvector-functional-release", inst_job)
         verdict_job = pgv.split("  pgvector-verdict:\n", 1)[1]
         self.assertIn("- package-extension", verdict_job)
         self.assertIn("- installed-extension", verdict_job)
