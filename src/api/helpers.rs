@@ -3674,7 +3674,7 @@ pub(super) fn detect_and_strip_distinct(query: &str) -> Option<DistinctStripped>
     let after_distinct = &trimmed[8..]; // len("DISTINCT") == 8
     if !after_distinct.is_empty() {
         let next_byte = after_distinct.as_bytes()[0];
-        if next_byte.is_ascii_alphanumeric() || next_byte == b'_' {
+        if identifier_byte(next_byte) {
             return None; // e.g., DISTINCTLY or DISTINCT_SOMETHING
         }
     }
@@ -3694,61 +3694,72 @@ pub(super) fn detect_and_strip_distinct(query: &str) -> Option<DistinctStripped>
     Some(DistinctStripped { stripped, columns })
 }
 
-/// Split a string on top-level commas (not inside parentheses or string literals).
-/// Returns trimmed column expressions.
-pub(super) fn split_top_level_commas(s: &str) -> Vec<String> {
+/// Split the SELECT list using the same SQL boundaries as the FROM lookup.
+pub(super) fn split_top_level_commas(mut s: &str) -> Vec<String> {
     let mut result = Vec::new();
-    let mut depth: i32 = 0;
-    let mut in_string = false;
-    let mut start = 0;
-    let bytes = s.as_bytes();
-
-    for i in 0..bytes.len() {
-        if in_string {
-            if bytes[i] == b'\'' {
-                if i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
-                    // skip escaped quote
-                    continue;
-                }
-                in_string = false;
-            }
-            continue;
+    while let Some(i) = find_top_level(s, |i| s.as_bytes()[i] == b',') {
+        let col = s[..i].trim();
+        if !col.is_empty() {
+            result.push(col.to_string());
         }
-        match bytes[i] {
-            b'\'' => in_string = true,
-            b'(' => depth += 1,
-            b')' => depth -= 1,
-            b',' if depth == 0 => {
-                let col = s[start..i].trim().to_string();
-                if !col.is_empty() {
-                    result.push(col);
-                }
-                start = i + 1;
-            }
-            _ => {}
-        }
+        s = &s[i + 1..];
     }
-    // Last segment
-    let col = s[start..].trim().to_string();
-    if !col.is_empty() {
-        result.push(col);
+    if !s.trim().is_empty() {
+        result.push(s.trim().to_string());
     }
     result
 }
 
-/// Find the byte offset of the first top-level occurrence of a SQL keyword
-/// (outside parentheses, quoted identifiers, single-quoted strings, and comments).
+fn identifier_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || b >= 0x80
+}
+
+/// Find the byte offset of the first top-level occurrence of a SQL keyword.
 pub(crate) fn find_top_level_keyword(sql: &str, keyword: &str) -> Option<usize> {
-    let kw_len = keyword.len();
     let bytes = sql.as_bytes();
-    let kw_upper = keyword.to_ascii_uppercase();
-    let kw_bytes = kw_upper.as_bytes();
+    find_top_level(sql, |i| {
+        let end = i + keyword.len();
+        end <= bytes.len()
+            && bytes[i..end].eq_ignore_ascii_case(keyword.as_bytes())
+            && (i == 0 || !identifier_byte(bytes[i - 1]))
+            && (end == bytes.len() || !identifier_byte(bytes[end]))
+    })
+}
+
+/// Recognize $$ or a PostgreSQL dollar tag at a token boundary.
+fn dollar_quoted_end(sql: &str, start: usize) -> Option<usize> {
+    let bytes = sql.as_bytes();
+    if start > 0 && identifier_byte(bytes[start - 1]) {
+        return None;
+    }
+    let mut end = start + 1;
+    while let Some(&b) = bytes.get(end) {
+        if b == b'$' {
+            let tag = &sql[start..=end];
+            let rest = &sql[end + 1..];
+            let offset = rest.find(tag).map(|i| end + 1 + i + tag.len());
+            return Some(offset.unwrap_or(sql.len()));
+        }
+        if !identifier_byte(b) || (end == start + 1 && b.is_ascii_digit()) {
+            break;
+        }
+        end += 1;
+    }
+    None
+}
+
+/// Visit candidate byte offsets outside nested expressions, quotes and comments.
+fn find_top_level(sql: &str, matches: impl Fn(usize) -> bool) -> Option<usize> {
+    let bytes = sql.as_bytes();
     let mut depth: i32 = 0;
     let mut in_string = false;
+    let mut escape_string = false;
     let mut i = 0;
     while i < bytes.len() {
         if in_string {
-            if bytes[i] == b'\'' {
+            if escape_string && bytes[i] == b'\\' {
+                i += 2;
+            } else if bytes[i] == b'\'' {
                 // Check for escaped quote ''
                 if i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
                     i += 2;
@@ -3759,6 +3770,12 @@ pub(crate) fn find_top_level_keyword(sql: &str, keyword: &str) -> Option<usize> 
             } else {
                 i += 1;
             }
+            continue;
+        }
+        if bytes[i] == b'$'
+            && let Some(end) = dollar_quoted_end(sql, i)
+        {
+            i = end;
             continue;
         }
         match bytes[i] {
@@ -3778,13 +3795,16 @@ pub(crate) fn find_top_level_keyword(sql: &str, keyword: &str) -> Option<usize> 
                 }
             }
             b'\'' => {
+                escape_string = i > 0
+                    && matches!(bytes[i - 1], b'e' | b'E')
+                    && (i == 1 || !identifier_byte(bytes[i - 2]));
                 in_string = true;
                 i += 1;
             }
             // Skip single-line comments: -- until end of line
             b'-' if i + 1 < bytes.len() && bytes[i + 1] == b'-' => {
                 i += 2;
-                while i < bytes.len() && bytes[i] != b'\n' {
+                while i < bytes.len() && !matches!(bytes[i], b'\n' | b'\r') {
                     i += 1;
                 }
                 if i < bytes.len() {
@@ -3807,33 +3827,15 @@ pub(crate) fn find_top_level_keyword(sql: &str, keyword: &str) -> Option<usize> 
                     }
                 }
             }
-            b'(' => {
+            b'(' | b'[' => {
                 depth += 1;
                 i += 1;
             }
-            b')' => {
+            b')' | b']' => {
                 depth -= 1;
                 i += 1;
             }
-            _ if depth == 0 && i + kw_len <= bytes.len() => {
-                // Check if this position matches the keyword (case-insensitive)
-                let candidate = &bytes[i..i + kw_len];
-                if candidate
-                    .iter()
-                    .zip(kw_bytes.iter())
-                    .all(|(a, b)| a.to_ascii_uppercase() == *b)
-                {
-                    // Verify word boundaries
-                    let identifier_byte =
-                        |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || b >= 0x80;
-                    let before_ok = i == 0 || !identifier_byte(bytes[i - 1]);
-                    let after_ok = i + kw_len >= bytes.len() || !identifier_byte(bytes[i + kw_len]);
-                    if before_ok && after_ok {
-                        return Some(i);
-                    }
-                }
-                i += 1;
-            }
+            _ if depth == 0 && matches(i) => return Some(i),
             _ => {
                 i += 1;
             }
@@ -4278,6 +4280,34 @@ fn restore_stream_tables_blocked_error() -> PgTrickleError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_distinct_count_groups_only_real_select_items() {
+        for expr in [
+            r#""a""b,c""#,
+            "'it''s, fine'",
+            r"E'it\'s, FROM here'",
+            "ARRAY[a, b]",
+            "a /* outer, /* FROM */ inner */",
+            "a -- comma, FROM\n AS label",
+            "$tag$comma, FROM here$tag$",
+            "$$comma, FROM here$$",
+        ] {
+            let sql = format!("SELECT DISTINCT {expr}, b FROM src");
+            let expected =
+                format!("SELECT {expr}, b, COUNT(*) AS __pgt_count FROM src GROUP BY 1, 2");
+            assert_eq!(inject_pgt_count(&sql), expected);
+        }
+    }
+
+    #[test]
+    fn test_distinct_prefix_and_dollar_signs_in_identifiers() {
+        for name in ["distinct$tag$", "distincté", "price$usd"] {
+            let sql = format!("SELECT {name}, count(*) FROM src GROUP BY 1");
+            assert!(detect_and_strip_distinct(&sql).is_none());
+            assert_eq!(find_top_level_keyword(&sql, "FROM"), sql.find("FROM"));
+        }
+    }
 
     #[test]
     fn test_statistical_auxiliary_products_cast_to_numeric() {
