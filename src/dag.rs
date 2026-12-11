@@ -1385,13 +1385,38 @@ impl StDag {
         self.invalidate_topo_cache();
     }
 
+    /// Each catalog dependency belongs to its consumer. Reloading a producer
+    /// must leave the incoming edges of its unchanged consumers intact.
+    #[cfg(any(feature = "pg18", test))]
+    fn apply_catalog_update(
+        &mut self,
+        pgt_id: i64,
+        node: Option<DagNode>,
+        sources: Vec<NodeId>,
+        schedule_roots: &mut Vec<i64>,
+    ) {
+        let target = NodeId::StreamTable(pgt_id);
+        // A detached source can no longer be reached by walking upstream
+        // from the updated node, but its CALCULATED schedule may change.
+        for source in self.get_upstream(target) {
+            if let NodeId::StreamTable(id) = source {
+                schedule_roots.push(id);
+            }
+        }
+
+        if let Some(node) = node {
+            self.add_st_node(node);
+            self.replace_incoming_edges(target, sources);
+            schedule_roots.push(pgt_id);
+        } else {
+            self.remove_st_node(pgt_id);
+        }
+    }
+
     /// G-8: Incrementally rebuild only the affected stream tables.
     ///
-    /// Instead of rebuilding the entire DAG from catalog O(V+E), this method:
-    /// 1. Removes old nodes/edges for each affected `pgt_id`
-    /// 2. Re-queries catalog for those specific stream tables and their deps
-    /// 3. Re-adds nodes and edges
-    /// 4. Re-resolves CALCULATED schedules
+    /// Refresh metadata and incoming edges for each affected table, remove
+    /// dropped tables, then re-resolve old and new upstream schedules.
     ///
     /// Returns `Ok(())` on success. The caller should fall back to a full
     /// `build_from_catalog` if this returns `Err`.
@@ -1401,12 +1426,7 @@ impl StDag {
         affected_ids: &[i64],
         fallback_schedule_secs: i32,
     ) -> Result<(), PgTrickleError> {
-        // Phase 1: Remove old nodes and edges for affected IDs.
-        for &pgt_id in affected_ids {
-            self.remove_st_node(pgt_id);
-        }
-
-        // Phase 2: Re-query catalog for only the affected stream tables.
+        let mut schedule_roots = Vec::with_capacity(affected_ids.len());
         Spi::connect(|client| {
             for &pgt_id in affected_ids {
                 // Re-load this stream table's metadata (if it still exists).
@@ -1422,6 +1442,7 @@ impl StDag {
                     )
                     .map_err(|e: pgrx::spi::SpiError| PgTrickleError::SpiError(e.to_string()))?;
 
+                let mut node = None;
                 for row in st_table {
                     let map_spi = |e: pgrx::spi::SpiError| PgTrickleError::SpiError(e.to_string());
 
@@ -1440,7 +1461,7 @@ impl StDag {
                     let status = StStatus::from_str(&status_str).unwrap_or(StStatus::Error);
                     let effective_schedule = schedule.unwrap_or(Duration::ZERO);
 
-                    self.add_st_node(DagNode {
+                    node = Some(DagNode {
                         id: NodeId::StreamTable(id),
                         schedule,
                         effective_schedule,
@@ -1449,8 +1470,6 @@ impl StDag {
                         schedule_raw: schedule_text,
                     });
                 }
-                // If the query returns no rows, the ST was dropped and we've
-                // already removed it in Phase 1 — correct behavior.
 
                 // Re-load dependencies for this pgt_id.
                 let dep_table = client
@@ -1466,10 +1485,10 @@ impl StDag {
                     )
                     .map_err(|e: pgrx::spi::SpiError| PgTrickleError::SpiError(e.to_string()))?;
 
+                let mut sources = Vec::new();
                 for row in dep_table {
                     let map_spi = |e: pgrx::spi::SpiError| PgTrickleError::SpiError(e.to_string());
 
-                    let dep_pgt_id = row.get::<i64>(1).map_err(map_spi)?.unwrap_or(0);
                     let source_relid = row
                         .get::<pg_sys::Oid>(2)
                         .map_err(map_spi)?
@@ -1481,18 +1500,15 @@ impl StDag {
                         None => NodeId::BaseTable(source_relid.to_u32()),
                     };
 
-                    let downstream_node = NodeId::StreamTable(dep_pgt_id);
-                    self.add_edge(source_node, downstream_node);
+                    sources.push(source_node);
                 }
+                self.apply_catalog_update(pgt_id, node, sources, &mut schedule_roots);
             }
 
             Ok::<(), PgTrickleError>(())
         })?;
 
-        // Phase 3: Re-resolve CALCULATED schedules.
-        // A46-9: Use incremental resolution for the affected subset — avoids
-        // O(V) iteration when only a few nodes changed.
-        self.resolve_calculated_schedule_incremental(affected_ids, fallback_schedule_secs);
+        self.resolve_calculated_schedule_incremental(&schedule_roots, fallback_schedule_secs);
 
         Ok(())
     }
@@ -4280,6 +4296,60 @@ mod tests {
         assert!(dag.get_upstream(NodeId::StreamTable(3)).is_empty());
         // Downstream of base table should be empty (st1 was removed).
         assert!(dag.get_downstream(NodeId::BaseTable(1)).is_empty());
+    }
+
+    #[test]
+    fn test_incremental_reload_preserves_unchanged_consumers() {
+        let mut dag = StDag::new();
+        let producer = NodeId::StreamTable(1);
+        let consumer = NodeId::StreamTable(2);
+        let old_source = NodeId::BaseTable(10);
+        let new_source = NodeId::BaseTable(20);
+        dag.add_st_node(make_dag_node(1));
+        dag.add_st_node(make_dag_node(2));
+        dag.add_edge(old_source, producer);
+        dag.add_edge(producer, consumer);
+
+        let mut roots = Vec::new();
+        // Only the producer was invalidated, twice in the same batch.
+        for _ in 0..2 {
+            let mut node = make_dag_node(1);
+            node.schedule = None;
+            node.effective_schedule = Duration::ZERO;
+            dag.apply_catalog_update(1, Some(node), vec![new_source], &mut roots);
+        }
+        dag.resolve_calculated_schedule_incremental(&roots, 300);
+
+        assert!(dag.get_downstream(old_source).is_empty());
+        assert_eq!(dag.get_downstream(new_source), vec![producer]);
+        assert_eq!(dag.get_upstream(producer), vec![new_source]);
+        assert_eq!(dag.get_downstream(producer), vec![consumer]);
+        assert_eq!(dag.get_upstream(consumer), vec![producer]);
+        assert_eq!(dag.topological_order().unwrap(), vec![producer, consumer]);
+        assert_eq!(dag.nodes[&producer].effective_schedule.as_secs(), 60);
+    }
+
+    #[test]
+    fn test_incremental_reload_recomputes_detached_source_schedule() {
+        let mut dag = StDag::new();
+        // Keep the affected set below the threshold for a full resolution.
+        for id in 1..=12 {
+            dag.add_st_node(make_dag_node(id));
+        }
+        let source = NodeId::StreamTable(1);
+        let child = NodeId::StreamTable(2);
+        dag.nodes.get_mut(&source).unwrap().schedule = None;
+        dag.add_edge(source, child);
+        dag.resolve_calculated_schedule(300);
+        assert_eq!(dag.nodes[&source].effective_schedule.as_secs(), 60);
+
+        let mut roots = Vec::new();
+        dag.apply_catalog_update(2, Some(make_dag_node(2)), vec![], &mut roots);
+        dag.resolve_calculated_schedule_incremental(&roots, 300);
+        assert_eq!(dag.nodes[&source].effective_schedule.as_secs(), 300);
+
+        dag.apply_catalog_update(2, None, vec![], &mut roots);
+        assert!(!dag.has_st_node(2));
     }
 
     #[test]
