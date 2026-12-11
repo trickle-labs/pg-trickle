@@ -333,46 +333,7 @@ pub(crate) fn collect_metrics_text() -> String {
     }
 
     // v0.90.0: freshness metrics read the bounded controller summary only.
-    let freshness_rows = Spi::connect(|client| -> Vec<FreshnessMetricRow> {
-        client
-            .select(
-                "SELECT st.pgt_name::text, st.pgt_schema::text,
-                        st.freshness_deadline_ms, f.p50_freshness_ms,
-                        f.p95_freshness_ms, f.p99_freshness_ms,
-                        COALESCE(f.sla_status, 'INSUFFICIENT_DATA')::text,
-                        CASE WHEN f.sla_status = 'BREACHING' AND f.breach_started_at IS NOT NULL
-                             THEN GREATEST(EXTRACT(EPOCH FROM
-                                  (clock_timestamp() - f.breach_started_at)), 0)
-                             ELSE 0 END
-                   FROM pgtrickle.pgt_stream_tables st
-                   LEFT JOIN pgtrickle.pgt_freshness_controller_state f
-                     ON f.pgt_id = st.pgt_id
-                  WHERE st.target_freshness_mode = 'INTERVAL'
-                  ORDER BY st.pgt_schema, st.pgt_name",
-                None,
-                &[],
-            )
-            .map(|result| {
-                result
-                    .filter_map(|row| {
-                        Some((
-                            row.get::<String>(1).ok().flatten()?,
-                            row.get::<String>(2).ok().flatten()?,
-                            row.get::<i64>(3).ok().flatten(),
-                            row.get::<f64>(4).ok().flatten(),
-                            row.get::<f64>(5).ok().flatten(),
-                            row.get::<f64>(6).ok().flatten(),
-                            row.get::<String>(7)
-                                .ok()
-                                .flatten()
-                                .unwrap_or_else(|| "INSUFFICIENT_DATA".into()),
-                            row.get::<f64>(8).ok().flatten().unwrap_or(0.0),
-                        ))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
-    });
+    let freshness_rows = load_freshness_metrics().unwrap_or_default();
     out.push_str(
         "# HELP pg_trickle_target_freshness_seconds Declared freshness target per interval stream table\n",
     );
@@ -702,27 +663,11 @@ pub(crate) fn collect_metrics_text_with_deadline(
     Ok(collect_metrics_text())
 }
 
-/// Build one bounded OTLP metrics payload from the controller summary cache.
-/// The scheduler sends it asynchronously, so exporter failure is harmless.
-pub(crate) fn collect_otel_freshness_metrics() -> Option<String> {
-    let rows = Spi::connect(|client| {
+/// Both exporters read the same typed controller summary.
+fn load_freshness_metrics() -> Option<Vec<FreshnessMetricRow>> {
+    Spi::connect(|client| {
         let result = client
-            .select(
-                "SELECT st.pgt_schema::text, st.pgt_name::text,
-                        st.freshness_deadline_ms, f.p95_freshness_ms,
-                        COALESCE(f.sla_status, 'INSUFFICIENT_DATA')::text,
-                        CASE WHEN f.sla_status = 'BREACHING' AND f.breach_started_at IS NOT NULL
-                             THEN GREATEST(EXTRACT(EPOCH FROM
-                                  (clock_timestamp() - f.breach_started_at)), 0)
-                             ELSE 0 END
-                   FROM pgtrickle.pgt_stream_tables st
-                   LEFT JOIN pgtrickle.pgt_freshness_controller_state f
-                     ON f.pgt_id = st.pgt_id
-                  WHERE st.target_freshness_mode = 'INTERVAL'
-                  ORDER BY st.pgt_schema, st.pgt_name",
-                None,
-                &[],
-            )
+            .select(include_str!("freshness_metrics.sql"), None, &[])
             .ok()?;
         Some(
             result
@@ -730,24 +675,32 @@ pub(crate) fn collect_otel_freshness_metrics() -> Option<String> {
                     Some((
                         row.get::<String>(1).ok().flatten()?,
                         row.get::<String>(2).ok().flatten()?,
-                        row.get::<i64>(3).ok().flatten()?,
+                        row.get::<i64>(3).ok().flatten(),
                         row.get::<f64>(4).ok().flatten(),
-                        row.get::<String>(5)
-                            .ok()
-                            .flatten()
-                            .unwrap_or_else(|| "INSUFFICIENT_DATA".into()),
-                        row.get::<f64>(6).ok().flatten().unwrap_or(0.0),
+                        row.get::<f64>(5).ok().flatten(),
+                        row.get::<f64>(6).ok().flatten(),
+                        row.get::<String>(7).ok().flatten()?,
+                        row.get::<f64>(8).ok().flatten()?,
                     ))
                 })
-                .collect::<Vec<_>>(),
+                .collect(),
         )
-    })?;
+    })
+}
+
+/// Build one bounded OTLP metrics payload from the controller summary cache.
+/// The scheduler sends it asynchronously, so exporter failure is harmless.
+pub(crate) fn collect_otel_freshness_metrics() -> Option<String> {
+    let rows = load_freshness_metrics()?;
     let (db_oid, db_name) = crate::api::cluster::current_db_labels();
     let db_oid = db_oid.map_or_else(|| "0".into(), |oid| oid.to_string());
     let db_name = db_name.unwrap_or_else(|| "unknown".into());
     let timestamp = crate::otel::now_ns().to_string();
     let mut metrics = Vec::with_capacity(rows.len() * 3);
-    for (schema, name, target_ms, p95_ms, status, breach_seconds) in rows {
+    for (name, schema, target_ms, _, p95_ms, _, status, breach_seconds) in rows {
+        let Some(target_ms) = target_ms else {
+            continue;
+        };
         let attributes = serde_json::json!([
             {"key": "schema", "value": {"stringValue": schema}},
             {"key": "name", "value": {"stringValue": name}},

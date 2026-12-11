@@ -7,6 +7,46 @@ mod common;
 
 use common::TestDb;
 
+#[tokio::test]
+async fn test_freshness_metrics_decode_breach_seconds_as_float8() {
+    use sqlx::Row;
+
+    let db = TestDb::new().await;
+    // The stock integration template has no freshness controller. Supply
+    // just the columns used by the production query in this isolated DB.
+    sqlx::raw_sql(
+        "CREATE TABLE pgtrickle.pgt_stream_tables (
+             pgt_id bigint, pgt_name text, pgt_schema text,
+             freshness_deadline_ms bigint, target_freshness_mode text
+         );
+         CREATE TABLE pgtrickle.pgt_freshness_controller_state (
+             pgt_id bigint, sla_status text, breach_started_at timestamptz,
+             p50_freshness_ms float8, p95_freshness_ms float8, p99_freshness_ms float8
+         );
+         INSERT INTO pgtrickle.pgt_stream_tables VALUES
+             (1, 'active', 'public', 1000, 'INTERVAL'),
+             (2, 'healthy', 'public', 1000, 'INTERVAL'),
+             (3, 'unknown', 'public', 1000, 'INTERVAL');
+         INSERT INTO pgtrickle.pgt_freshness_controller_state
+             (pgt_id, sla_status, breach_started_at) VALUES
+             (1, 'BREACHING', now() - interval '30 seconds'),
+             (2, 'MEETING', now() - interval '60 seconds');",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+
+    let rows = sqlx::query(include_str!("../src/monitor/freshness_metrics.sql"))
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 3);
+    assert!(rows[0].get::<f64, _>(7) >= 30.0);
+    assert_eq!(rows[1].get::<f64, _>(7), 0.0);
+    assert_eq!(rows[2].get::<f64, _>(7), 0.0);
+    assert_eq!(rows[2].get::<String, _>(6), "INSUFFICIENT_DATA");
+}
+
 // ── st_refresh_stats aggregate query ───────────────────────────────────────
 
 /// Test that the refresh stats aggregation query works against real catalog data.

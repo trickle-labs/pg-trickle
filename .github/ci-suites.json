@@ -30836,6 +30836,18 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "monitoring_tests::test_freshness_metrics_decode_breach_seconds_as_float8": {
+      "allocation": "integration",
+      "features": "pg18",
+      "harness": "testcontainers PG 18.6",
+      "risk_surface": "OpenMetrics and OTLP freshness gauges",
+      "assertion": "The production query returns float8 breach seconds for active, healthy and missing controller state.",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "monitoring_tests::test_full_stats_lateral_join": {
       "allocation": "integration",
       "features": "pg18",
