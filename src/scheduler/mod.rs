@@ -1689,10 +1689,39 @@ fn run_post_refresh_reindex(st: &StreamTableMeta) {
     }
 }
 
+#[derive(Clone, Copy)]
+struct ScheduleBackoff {
+    refresh_id: i64,
+    factor: f64,
+}
+
+/// Return the new factor only when it changes. A skipped scheduler tick
+/// can see the same completed history row as the preceding tick.
+fn record_backoff_sample(
+    factors: &mut HashMap<i64, ScheduleBackoff>,
+    pgt_id: i64,
+    refresh_id: i64,
+    elapsed_ms: i64,
+    schedule_ms: i64,
+) -> Option<f64> {
+    let previous = factors.get(&pgt_id).copied();
+    if previous.is_some_and(|sample| sample.refresh_id == refresh_id) {
+        return None;
+    }
+    if is_falling_behind(elapsed_ms, schedule_ms, 0.95).is_none() {
+        return factors.remove(&pgt_id).map(|_| 1.0);
+    }
+
+    let old_factor = previous.map_or(1.0, |sample| sample.factor);
+    let factor = (old_factor * 2.0).min(8.0);
+    factors.insert(pgt_id, ScheduleBackoff { refresh_id, factor });
+    (factor > old_factor).then_some(factor)
+}
+
 /// P3-5: Update the auto-backoff factor for a stream table based on its
 /// last refresh timing. Doubles the factor when falling behind; resets to
 /// 1.0 on the first on-time cycle.
-fn update_backoff_factor(pgt_id: i64, backoff_factors: &mut HashMap<i64, f64>) {
+fn update_backoff_factor(pgt_id: i64, factors: &mut HashMap<i64, ScheduleBackoff>) {
     let st = match load_st_by_id(pgt_id) {
         Some(st) => st,
         None => return,
@@ -1705,37 +1734,28 @@ fn update_backoff_factor(pgt_id: i64, backoff_factors: &mut HashMap<i64, f64>) {
         Ok(s) => s,
         Err(_) => return,
     };
-    let schedule_ms = max_secs * 1000;
+    let schedule_ms = max_secs.saturating_mul(1000);
     if schedule_ms <= 0 {
         return;
     }
 
-    // Check last refresh duration from history
-    let elapsed_ms: Option<i64> = Spi::get_one_with_args::<i64>(
-        "SELECT EXTRACT(EPOCH FROM (end_time - start_time))::BIGINT * 1000 \
+    // Convert to milliseconds before discarding the fractional part. Casting
+    // seconds first rounds a 900 ms refresh up to a full second.
+    let Ok((Some(refresh_id), Some(elapsed_ms))) = Spi::get_two_with_args::<i64, i64>(
+        "SELECT refresh_id, floor(EXTRACT(EPOCH FROM (end_time - start_time)) * 1000)::bigint \
          FROM pgtrickle.pgt_refresh_history \
          WHERE pgt_id = $1 AND status = 'COMPLETED' AND end_time IS NOT NULL \
          ORDER BY refresh_id DESC LIMIT 1",
         &[pgt_id.into()],
-    )
-    .unwrap_or(None);
-
-    let elapsed_ms = match elapsed_ms {
-        Some(ms) => ms,
-        None => return,
+    ) else {
+        return;
     };
 
-    // Use a 95% threshold: only back off when refresh genuinely cannot keep
-    // up with the schedule. The lower 80% threshold used by EC-11 alerting
-    // is intentionally more sensitive (early warning), whereas backoff should
-    // only activate when the situation is clearly unsustainable.
-    if is_falling_behind(elapsed_ms, schedule_ms, 0.95).is_some() {
-        // Double the backoff factor, cap at 8x.
-        // An 8x cap limits worst-case slowdown to 8× the configured interval
-        // and self-heals immediately on the first on-time refresh cycle.
-        let factor = backoff_factors.get(&pgt_id).copied().unwrap_or(1.0);
-        let new_factor = (factor * 2.0).min(8.0);
-        backoff_factors.insert(pgt_id, new_factor);
+    let change = record_backoff_sample(factors, pgt_id, refresh_id, elapsed_ms, schedule_ms);
+    let Some(new_factor) = change else {
+        return;
+    };
+    if new_factor > 1.0 {
         pgrx::warning!(
             "pg_trickle: auto-backoff for pgt_id={} increased to {:.0}x \
              (refresh {}ms, schedule {}ms). The effective refresh interval \
@@ -1748,16 +1768,13 @@ fn update_backoff_factor(pgt_id: i64, backoff_factors: &mut HashMap<i64, f64>) {
             (schedule_ms as f64 * new_factor) as i64,
         );
     } else {
-        // On-time: reset backoff
-        if backoff_factors.remove(&pgt_id).is_some() {
-            pgrx::warning!(
-                "pg_trickle: auto-backoff for pgt_id={} reset to 1x (refresh \
-                 completed on time at {}ms vs {}ms schedule).",
-                pgt_id,
-                elapsed_ms,
-                schedule_ms,
-            );
-        }
+        pgrx::warning!(
+            "pg_trickle: auto-backoff for pgt_id={} reset to 1x (refresh \
+             completed on time at {}ms vs {}ms schedule).",
+            pgt_id,
+            elapsed_ms,
+            schedule_ms,
+        );
     }
 }
 
@@ -4604,6 +4621,21 @@ mod tests {
     }
 
     // ── is_falling_behind tests ─────────────────────────────────────
+
+    #[test]
+    fn test_auto_backoff_counts_each_completed_refresh_once() {
+        let mut factors = HashMap::new();
+        let mut sample = |id, ms| record_backoff_sample(&mut factors, 7, id, ms, 1000);
+        assert_eq!(sample(1, 900), None);
+        assert_eq!(sample(2, 950), Some(2.0));
+        assert_eq!(sample(2, 950), None);
+        assert_eq!(sample(3, 950), Some(4.0));
+        assert_eq!(sample(4, 1100), Some(8.0));
+        assert_eq!(sample(5, 1100), None);
+        assert_eq!(sample(6, 949), Some(1.0));
+        assert_eq!(sample(6, 949), None);
+        assert!(factors.is_empty());
+    }
 
     #[test]
     fn test_falling_behind_at_80_percent_ec11_threshold() {
