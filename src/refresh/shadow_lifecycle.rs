@@ -733,7 +733,11 @@ pub(crate) fn verify_and_drop_private_relation(
     }
 
     let quoted = crate::sql_builder::qualified(expected_schema, expected_name);
-    let guard_functions = crate::api::dml_guard_function_identities(expected_relid)?;
+    let guard_functions = if expected_name.starts_with("__pgt_shadow_diff_") {
+        None
+    } else {
+        crate::api::dml_guard_function_identities(expected_relid)?
+    };
     // nosemgrep: rust.spi.run.dynamic-format — quoted is OID+name-verified and restricted to private shadow/diff/retired prefixes.
     Spi::run(&format!("DROP TABLE {quoted} RESTRICT"))
         .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;

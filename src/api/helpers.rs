@@ -237,7 +237,8 @@ fn guard_binding(
     relid: pg_sys::Oid,
     registered: bool,
 ) -> Result<Option<GuardBinding>, PgTrickleError> {
-    let (oid,name,marker)=Spi::get_three_with_args::<pg_sys::Oid,String,String>(
+    Spi::connect_mut(|client|{
+        let rows=client.update(
         "SELECT p.oid,p.proname::text,m.marker
            FROM pg_catalog.pg_class c
            JOIN pg_catalog.pg_trigger d ON d.tgrelid=c.oid AND d.tgname='pgt_dml_guard'
@@ -251,13 +252,17 @@ fn guard_binding(
             AND d.tgtype=31 AND t.tgtype=34 AND d.tgqual IS NULL AND t.tgqual IS NULL
             AND NOT d.tgisinternal AND NOT t.tgisinternal
             AND pg_catalog.pg_has_role(p.proowner,'USAGE')
-            AND (NOT $2 OR pg_catalog.obj_description(p.oid,'pg_proc')=m.marker)",
-        &[relid.into(),registered.into(),DML_GUARD_BODY.into()]
-    ).map_err(|e|PgTrickleError::SpiError(e.to_string()))?;
-    Ok(match (oid, name, marker) {
-        (Some(oid), Some(name), Some(marker)) => Some(GuardBinding { oid, name, marker }),
-        _ => None,
-    })
+            AND (NOT $2 OR (pg_catalog.current_setting('transaction_isolation') IN ('read committed','read uncommitted')
+                AND pg_catalog.obj_description(p.oid,'pg_proc')=m.marker))",
+        None,&[relid.into(),registered.into(),DML_GUARD_BODY.into()]
+        )?;
+        if rows.is_empty(){return Ok(None);}
+        let (oid,name,marker)=rows.first().get_three::<pg_sys::Oid,String,String>()?;
+        Ok(match (oid, name, marker) {
+            (Some(oid), Some(name), Some(marker)) => Some(GuardBinding { oid, name, marker }),
+            _ => None,
+        })
+    }).map_err(|e:pgrx::spi::Error|PgTrickleError::SpiError(e.to_string()))
 }
 
 fn mark_guard(guard: &GuardBinding) -> Result<(), PgTrickleError> {
