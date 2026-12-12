@@ -1798,7 +1798,7 @@ pub(crate) fn setup_storage_table_with_options(
 
     // DML guard trigger (always installed immediately at table creation, even
     // when index creation is deferred for shadow builds).
-    install_dml_guard_trigger(schema, table_name)?;
+    install_dml_guard_trigger(schema, table_name, pgt_relid)?;
 
     if defer_indexes {
         return Ok(pgt_relid);
@@ -2025,7 +2025,7 @@ pub(crate) fn setup_shadow_storage_relation(
 
     let shadow_relid = get_table_oid(&st.pgt_schema, shadow_table_name)?;
     strip_non_owner_table_grants(shadow_relid, &st.pgt_schema, shadow_table_name)?;
-    install_dml_guard_trigger(&st.pgt_schema, shadow_table_name)?;
+    install_dml_guard_trigger(&st.pgt_schema, shadow_table_name, shadow_relid)?;
     Ok(shadow_relid)
 }
 

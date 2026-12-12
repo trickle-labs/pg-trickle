@@ -709,7 +709,7 @@ fn resume_or_rollback_shadow_build(pgt_id: i64, schema: &str) -> Result<(), PgTr
         // nosemgrep: rust.spi.run.dynamic-format — shadow is a validated private identifier.
         Spi::run(&format!("DROP TABLE {shadow} CASCADE"))
             .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-        cleanup_dml_guard_functions(schema, &guard_functions)?;
+        cleanup_dml_guard_functions(guard_functions)?;
     }
     Spi::run_with_args(
         "UPDATE pgtrickle.pgt_stream_tables
@@ -1056,7 +1056,7 @@ fn atomic_swap_shadow_table(
     // nosemgrep: rust.spi.run.dynamic-format — backup is a quote_identifier-escaped private relation.
     Spi::run(&format!("DROP TABLE {backup} RESTRICT"))
         .map_err(|e| PgTrickleError::SpiError(format!("failed to remove old stream table: {e}")))?;
-    cleanup_dml_guard_functions(schema, &old_guard_functions)?;
+    cleanup_dml_guard_functions(old_guard_functions)?;
 
     let shadow_index = quote_identifier(&format!("{shadow_name}_row_id_idx"));
     let stream_index = quote_identifier(&format!("{table_name}_row_id_idx"));
@@ -1972,7 +1972,7 @@ fn alter_stream_table_partition_key(
     );
     Spi::run(&drop_sql)
         .map_err(|e| PgTrickleError::SpiError(format!("Failed to drop storage table: {e}")))?;
-    cleanup_dml_guard_functions(schema, &old_guard_functions)?;
+    cleanup_dml_guard_functions(old_guard_functions)?;
 
     // Recompute auxiliary column needs from the defining query.
     let needs_pgt_count = crate::dvm::query_needs_pgt_count(&st.defining_query);
@@ -3936,7 +3936,7 @@ pub(crate) fn execute_drop_stream_table(qualified_name: &str) -> Result<(), PgTr
     );
     Spi::run(&drop_sql)
         .map_err(|e| PgTrickleError::SpiError(format!("Failed to drop storage table: {}", e)))?;
-    cleanup_dml_guard_functions(&schema, &guard_functions)?;
+    cleanup_dml_guard_functions(guard_functions)?;
 
     // Delete catalog entries (cascade handles pgt_dependencies)
     StreamTableMeta::delete(st.pgt_id)?;

@@ -737,7 +737,7 @@ pub(crate) fn verify_and_drop_private_relation(
     // nosemgrep: rust.spi.run.dynamic-format — quoted is OID+name-verified and restricted to private shadow/diff/retired prefixes.
     Spi::run(&format!("DROP TABLE {quoted} RESTRICT"))
         .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-    crate::api::cleanup_dml_guard_functions(expected_schema, &guard_functions)?;
+    crate::api::cleanup_dml_guard_functions(guard_functions)?;
     Ok(DropPrivateResult::Dropped)
 }
 
