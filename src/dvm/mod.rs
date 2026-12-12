@@ -2371,45 +2371,176 @@ fn is_scalar_aggregate_root(tree: &parser::OpTree) -> bool {
     }
 }
 
-/// For UNION ALL queries, generate a full-refresh SELECT SQL that computes
-/// per-branch child-prefixed row IDs matching the delta query's formula.
+/// For UNION ALL queries — including `SELECT * FROM <view/subquery>` and
+/// `WHERE`-filtered wrappers around a `UNION ALL` — generate a full-refresh
+/// SELECT SQL that computes per-branch child-prefixed row IDs matching the
+/// delta query's formula.
 ///
-/// Returns `None` if the query is not a top-level UNION ALL or the branches
-/// cannot be decomposed (e.g., a branch has no deterministic PK columns).
+/// Returns `None` if the query is not a `UNION ALL` (or transparent
+/// `Filter`/`Subquery` wrapper over one) or if the branches cannot be
+/// decomposed (e.g., a branch has no deterministic identity).
 ///
 /// The returned SQL is a SELECT producing `__pgt_row_id` plus user columns,
 /// ready to be prefixed with `INSERT INTO schema.table`.
 pub fn try_union_all_refresh_sql(defining_query: &str) -> Option<String> {
-    // A UNION ALL inside an EXCEPT/INTERSECT is not the complete query.
-    let parser::OpTree::UnionAll { children } = parse_defining_query(defining_query).ok()? else {
-        return None;
-    };
-    let (with_prefix, union_body) = match split_leading_with_clause(defining_query) {
-        Some((with_sql, body_sql)) => (Some(with_sql), body_sql),
-        None => (None, defining_query),
-    };
-    let branches = split_top_level_union_all(union_body)?;
-    if branches.len() != children.len() {
+    let tree = parse_defining_query(defining_query).ok()?;
+    build_union_all_refresh_sql_for_tree(defining_query, &tree, &[])
+}
+
+fn build_union_all_refresh_sql_for_tree(
+    query_sql: &str,
+    tree: &parser::OpTree,
+    outer_withs: &[&str],
+) -> Option<String> {
+    if !matches!(
+        parser::unwrap_transparent(tree),
+        parser::OpTree::UnionAll { .. }
+    ) {
         return None;
     }
 
-    let mut parts = Vec::with_capacity(branches.len());
-    for (i, (branch_sql, tree)) in branches.iter().zip(&children).enumerate() {
-        let branch_query_for_types =
-            with_prefix.map_or_else(|| branch_sql.clone(), |w| format!("{w} {branch_sql}"));
-        parts.push(build_union_all_branch_refresh_sql(
-            i + 1,
-            branch_sql,
-            &branch_query_for_types,
-            tree,
-        )?);
+    let trimmed = strip_outer_parens(query_sql)?;
+    let (with_prefix, body_sql) = match split_leading_with_clause(trimmed) {
+        Some((with_sql, rest)) => (Some(with_sql), strip_outer_parens(rest)?),
+        None => (None, trimmed),
+    };
+    let mut all_withs: Vec<&str> = outer_withs.to_vec();
+    if let Some(w) = with_prefix {
+        all_withs.push(w);
     }
 
-    let union_sql = parts.join("\nUNION ALL\n");
+    let select_sql = match tree {
+        parser::OpTree::UnionAll { children } => {
+            let union_body = strip_trailing_order_by(body_sql)?;
+            let branches = split_top_level_union_all(union_body)?;
+            if branches.len() != children.len() {
+                return None;
+            }
+            let mut parts = Vec::with_capacity(branches.len());
+            for (i, (branch_sql, child_tree)) in branches.iter().zip(children).enumerate() {
+                let branch_query_for_types = combine_with_prefixes(&all_withs, branch_sql);
+                parts.push(build_union_all_branch_refresh_sql_with_outer(
+                    i + 1,
+                    branch_sql,
+                    &branch_query_for_types,
+                    child_tree,
+                    &all_withs,
+                )?);
+            }
+            parts.join("\nUNION ALL\n")
+        }
+        parser::OpTree::Filter { .. } | parser::OpTree::Subquery { .. } => {
+            let layer = parse_select_star_subquery_layer(body_sql)?;
+            let (alias, column_aliases, inner_tree) = if layer.where_sql.is_some() {
+                let parser::OpTree::Filter { child, .. } = tree else {
+                    return None;
+                };
+                let parser::OpTree::Subquery {
+                    alias,
+                    column_aliases,
+                    child: inner_tree,
+                } = child.as_ref()
+                else {
+                    return None;
+                };
+                (alias, column_aliases, inner_tree.as_ref())
+            } else {
+                let parser::OpTree::Subquery {
+                    alias,
+                    column_aliases,
+                    child: inner_tree,
+                } = tree
+                else {
+                    return None;
+                };
+                (alias, column_aliases, inner_tree.as_ref())
+            };
+            let inner_refresh_sql =
+                build_union_all_refresh_sql_for_tree(layer.inner_sql, inner_tree, &all_withs)?;
+            let alias_ident = diff::quote_ident(alias);
+            let from_clause = if column_aliases.is_empty() {
+                format!("({inner_refresh_sql}) AS {alias_ident}")
+            } else {
+                let mut col_list = Vec::with_capacity(1 + column_aliases.len());
+                col_list.push("\"__pgt_row_id\"".to_string());
+                col_list.extend(column_aliases.iter().map(|c| diff::quote_ident(c)));
+                format!(
+                    "({inner_refresh_sql}) AS {alias_ident}({})",
+                    col_list.join(", ")
+                )
+            };
+            match layer.where_sql {
+                Some(pred) => format!("SELECT * FROM {from_clause} WHERE {pred}"),
+                None => format!("SELECT * FROM {from_clause}"),
+            }
+        }
+        _ => return None,
+    };
+
     Some(match with_prefix {
-        Some(with_sql) => format!("{with_sql}\n{union_sql}"),
-        None => union_sql,
+        Some(with_sql) => format!("{with_sql}\n{select_sql}"),
+        None => select_sql,
     })
+}
+
+fn combine_with_prefixes(with_prefixes: &[&str], branch_sql: &str) -> String {
+    match with_prefixes {
+        [] => branch_sql.to_string(),
+        [w] => format!("{w} {branch_sql}"),
+        _ => {
+            let mut sql = branch_sql.to_string();
+            for w in with_prefixes.iter().rev() {
+                sql = format!("{w} SELECT * FROM ({sql}) __pgt_type_probe");
+            }
+            sql
+        }
+    }
+}
+
+fn build_union_all_branch_refresh_sql_with_outer(
+    idx: usize,
+    branch_sql: &str,
+    branch_query_for_types: &str,
+    tree: &parser::OpTree,
+    outer_withs: &[&str],
+) -> Option<String> {
+    if matches!(
+        parser::unwrap_transparent(tree),
+        parser::OpTree::UnionAll { .. }
+    ) {
+        let inner_sql = build_union_all_refresh_sql_for_tree(branch_sql, tree, outer_withs)?;
+        let branch_cols = tree.output_columns();
+        let unique_cols = diff::unique_positional_column_names(&branch_cols);
+        let mut sub_aliases = Vec::with_capacity(1 + unique_cols.len());
+        sub_aliases.push("\"__pgt_row_id\"".to_string());
+        sub_aliases.extend(unique_cols.iter().map(|c| diff::quote_ident(c)));
+        let row_id_expr = crate::hash::build_row_identity_expr(
+            "SET_KEY",
+            &[format!("{idx}::int4"), "sub.\"__pgt_row_id\"".to_string()],
+        );
+        let user_cols = unique_cols
+            .iter()
+            .zip(&branch_cols)
+            .map(|(u, orig)| {
+                if u == orig {
+                    format!("sub.{}", diff::quote_ident(u))
+                } else {
+                    format!(
+                        "sub.{} AS {}",
+                        diff::quote_ident(u),
+                        diff::quote_ident(orig)
+                    )
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Some(format!(
+            "SELECT {row_id_expr} AS __pgt_row_id, {user_cols} FROM ({inner_sql}) sub({})",
+            sub_aliases.join(", "),
+        ));
+    }
+
+    build_union_all_branch_refresh_sql(idx, branch_sql, branch_query_for_types, tree)
 }
 
 fn build_union_all_branch_refresh_sql(
@@ -2727,6 +2858,290 @@ fn split_leading_with_clause(query: &str) -> Option<(&str, &str)> {
             _ => {}
         }
         i += 1;
+    }
+
+    None
+}
+
+struct SelectStarSubqueryLayer<'a> {
+    inner_sql: &'a str,
+    where_sql: Option<&'a str>,
+}
+
+fn find_matching_paren(sql: &str, open_pos: usize) -> Option<usize> {
+    let bytes = sql.as_bytes();
+    if bytes.get(open_pos) != Some(&b'(') {
+        return None;
+    }
+    let mut i = open_pos + 1;
+    let mut depth: i32 = 1;
+    while i < bytes.len() {
+        if let Some(next) = skip_pg_non_code_span(sql, i).ok()? {
+            i = next;
+            continue;
+        }
+        match bytes[i] {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn strip_outer_parens(mut sql: &str) -> Option<&str> {
+    loop {
+        sql = sql.trim();
+        let bytes = sql.as_bytes();
+        let start = skip_pg_ws_and_comments(bytes, 0).ok()?;
+        if start < bytes.len() && bytes[start] == b'(' {
+            let close = find_matching_paren(sql, start)?;
+            let after = skip_pg_ws_and_comments(bytes, close + 1).ok()?;
+            if after == bytes.len() {
+                sql = &sql[start + 1..close];
+                continue;
+            }
+        }
+        return Some(sql);
+    }
+}
+
+fn has_forbidden_top_level_clause(bytes: &[u8], pos: usize) -> bool {
+    bytes[pos] == b';'
+        || [
+            b"GROUP".as_slice(),
+            b"HAVING".as_slice(),
+            b"WINDOW".as_slice(),
+            b"LIMIT".as_slice(),
+            b"OFFSET".as_slice(),
+            b"FETCH".as_slice(),
+            b"FOR".as_slice(),
+            b"UNION".as_slice(),
+            b"INTERSECT".as_slice(),
+            b"EXCEPT".as_slice(),
+        ]
+        .iter()
+        .any(|kw| has_keyword_at(bytes, pos, kw))
+}
+
+fn validate_trailing_order_by_tail(sql: &str, order_pos: usize) -> Option<()> {
+    let bytes = sql.as_bytes();
+    let by_pos = skip_pg_ws_and_comments(bytes, order_pos + 5).ok()?;
+    if !has_keyword_at(bytes, by_pos, b"BY") {
+        return None;
+    }
+    let mut i = skip_pg_ws_and_comments(bytes, by_pos + 2).ok()?;
+    if i >= bytes.len() {
+        return None;
+    }
+    let mut depth: i32 = 0;
+    while i < bytes.len() {
+        if let Some(next) = skip_pg_non_code_span(sql, i).ok()? {
+            i = next;
+            continue;
+        }
+        match bytes[i] {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth < 0 {
+                    return None;
+                }
+            }
+            _ if depth == 0 && has_forbidden_top_level_clause(bytes, i) => return None,
+            _ => {}
+        }
+        i += 1;
+    }
+    (depth == 0).then_some(())
+}
+
+fn strip_trailing_order_by(sql: &str) -> Option<&str> {
+    let bytes = sql.as_bytes();
+    let mut i = 0;
+    let mut depth: i32 = 0;
+    while i < bytes.len() {
+        if let Some(next) = skip_pg_non_code_span(sql, i).ok()? {
+            i = next;
+            continue;
+        }
+        match bytes[i] {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth < 0 {
+                    return None;
+                }
+            }
+            _ if depth == 0 && has_keyword_at(bytes, i, b"ORDER") => {
+                validate_trailing_order_by_tail(sql, i)?;
+                return Some(sql[..i].trim());
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    (depth == 0).then_some(sql.trim())
+}
+
+fn skip_pg_identifier(sql: &str, pos: usize) -> Option<usize> {
+    let bytes = sql.as_bytes();
+    if pos >= bytes.len() {
+        return None;
+    }
+    if bytes[pos] == b'"' {
+        return skip_pg_non_code_span(sql, pos).ok()?;
+    }
+    if bytes[pos].is_ascii_alphabetic() || bytes[pos] == b'_' || !bytes[pos].is_ascii() {
+        let mut i = pos + 1;
+        while i < bytes.len()
+            && (bytes[i].is_ascii_alphanumeric()
+                || bytes[i] == b'_'
+                || bytes[i] == b'$'
+                || !bytes[i].is_ascii())
+        {
+            i += 1;
+        }
+        return Some(i);
+    }
+    None
+}
+
+fn is_clause_boundary_after_from(bytes: &[u8], pos: usize) -> bool {
+    matches!(bytes[pos], b',' | b';' | b')' | b'(')
+        || [
+            b"WHERE".as_slice(),
+            b"GROUP".as_slice(),
+            b"HAVING".as_slice(),
+            b"WINDOW".as_slice(),
+            b"ORDER".as_slice(),
+            b"LIMIT".as_slice(),
+            b"OFFSET".as_slice(),
+            b"FETCH".as_slice(),
+            b"FOR".as_slice(),
+            b"UNION".as_slice(),
+            b"INTERSECT".as_slice(),
+            b"EXCEPT".as_slice(),
+            b"JOIN".as_slice(),
+            b"LEFT".as_slice(),
+            b"RIGHT".as_slice(),
+            b"FULL".as_slice(),
+            b"INNER".as_slice(),
+            b"OUTER".as_slice(),
+            b"CROSS".as_slice(),
+            b"NATURAL".as_slice(),
+            b"ON".as_slice(),
+            b"USING".as_slice(),
+        ]
+        .iter()
+        .any(|kw| has_keyword_at(bytes, pos, kw))
+}
+
+fn parse_select_star_subquery_layer(sql: &str) -> Option<SelectStarSubqueryLayer<'_>> {
+    let body = strip_outer_parens(sql)?;
+    let bytes = body.as_bytes();
+    let len = bytes.len();
+
+    let mut i = skip_pg_ws_and_comments(bytes, 0).ok()?;
+    if !has_keyword_at(bytes, i, b"SELECT") {
+        return None;
+    }
+    i = skip_pg_ws_and_comments(bytes, i + 6).ok()?;
+    if has_keyword_at(bytes, i, b"ALL") {
+        i = skip_pg_ws_and_comments(bytes, i + 3).ok()?;
+    }
+    if i >= len || bytes[i] != b'*' {
+        return None;
+    }
+    i = skip_pg_ws_and_comments(bytes, i + 1).ok()?;
+    if !has_keyword_at(bytes, i, b"FROM") {
+        return None;
+    }
+    i = skip_pg_ws_and_comments(bytes, i + 4).ok()?;
+    if i >= len || bytes[i] != b'(' {
+        return None;
+    }
+    let close_sub = find_matching_paren(body, i)?;
+    let inner_sql = body[i + 1..close_sub].trim();
+    i = skip_pg_ws_and_comments(bytes, close_sub + 1).ok()?;
+
+    let mut saw_alias = false;
+    if i < len && has_keyword_at(bytes, i, b"AS") {
+        i = skip_pg_ws_and_comments(bytes, i + 2).ok()?;
+        i = skip_pg_identifier(body, i)?;
+        i = skip_pg_ws_and_comments(bytes, i).ok()?;
+        saw_alias = true;
+    } else if i < len && !is_clause_boundary_after_from(bytes, i) {
+        i = skip_pg_identifier(body, i)?;
+        i = skip_pg_ws_and_comments(bytes, i).ok()?;
+        saw_alias = true;
+    }
+
+    if saw_alias && i < len && bytes[i] == b'(' {
+        let close_cols = find_matching_paren(body, i)?;
+        i = skip_pg_ws_and_comments(bytes, close_cols + 1).ok()?;
+    }
+
+    if i == len {
+        return Some(SelectStarSubqueryLayer {
+            inner_sql,
+            where_sql: None,
+        });
+    }
+
+    if has_keyword_at(bytes, i, b"WHERE") {
+        let where_start = skip_pg_ws_and_comments(bytes, i + 5).ok()?;
+        let mut k = where_start;
+        let mut depth: i32 = 0;
+        let mut where_end = len;
+        while k < len {
+            if let Some(next) = skip_pg_non_code_span(body, k).ok()? {
+                k = next;
+                continue;
+            }
+            match bytes[k] {
+                b'(' => depth += 1,
+                b')' => {
+                    depth -= 1;
+                    if depth < 0 {
+                        return None;
+                    }
+                }
+                _ if depth == 0 && has_keyword_at(bytes, k, b"ORDER") => {
+                    validate_trailing_order_by_tail(body, k)?;
+                    where_end = k;
+                    break;
+                }
+                _ if depth == 0 && has_forbidden_top_level_clause(bytes, k) => return None,
+                _ => {}
+            }
+            k += 1;
+        }
+        if depth != 0 {
+            return None;
+        }
+        let pred = body[where_start..where_end].trim();
+        if pred.is_empty() {
+            return None;
+        }
+        return Some(SelectStarSubqueryLayer {
+            inner_sql,
+            where_sql: Some(pred),
+        });
+    }
+
+    if has_keyword_at(bytes, i, b"ORDER") {
+        validate_trailing_order_by_tail(body, i)?;
+        return Some(SelectStarSubqueryLayer {
+            inner_sql,
+            where_sql: None,
+        });
     }
 
     None
@@ -4291,6 +4706,152 @@ mod tests {
         assert!(sql.contains("\"__pgt_key_changed\""), "{sql}");
     }
 
+    #[test]
+    fn test_strip_outer_parens_and_trailing_order_by() {
+        assert_eq!(
+            strip_outer_parens("((SELECT 1 UNION ALL SELECT 2))"),
+            Some("SELECT 1 UNION ALL SELECT 2")
+        );
+        assert_eq!(
+            strip_outer_parens("(SELECT 1) UNION ALL (SELECT 2)"),
+            Some("(SELECT 1) UNION ALL (SELECT 2)")
+        );
+        assert_eq!(
+            strip_trailing_order_by("SELECT k FROM a UNION ALL SELECT k FROM b ORDER BY k DESC"),
+            Some("SELECT k FROM a UNION ALL SELECT k FROM b")
+        );
+        assert_eq!(
+            strip_trailing_order_by(
+                "SELECT array_agg(k ORDER BY k) FROM a UNION ALL SELECT array_agg(k ORDER BY k) FROM b"
+            ),
+            Some(
+                "SELECT array_agg(k ORDER BY k) FROM a UNION ALL SELECT array_agg(k ORDER BY k) FROM b"
+            )
+        );
+        assert_eq!(
+            strip_trailing_order_by(
+                "SELECT k, count(*) FROM a GROUP BY k UNION ALL SELECT k, count(*) FROM b GROUP BY k ORDER BY k"
+            ),
+            Some(
+                "SELECT k, count(*) FROM a GROUP BY k UNION ALL SELECT k, count(*) FROM b GROUP BY k"
+            )
+        );
+        assert_eq!(
+            strip_trailing_order_by("SELECT k FROM a UNION ALL SELECT k FROM b ORDER BY k LIMIT 5"),
+            None
+        );
+    }
+
+    #[test]
+    fn test_parse_select_star_subquery_layer_variants() {
+        let l1 = parse_select_star_subquery_layer("SELECT * FROM (SELECT 1 UNION ALL SELECT 2) x")
+            .unwrap();
+        assert_eq!(l1.inner_sql, "SELECT 1 UNION ALL SELECT 2");
+        assert_eq!(l1.where_sql, None);
+
+        let l2 = parse_select_star_subquery_layer(
+            "SELECT /* c */ * FROM (SELECT a, b FROM t1 UNION ALL SELECT a, b FROM t2) AS \"My Sub\"(c1, c2) WHERE c1 > 10 AND 'ORDER BY' <> c2 ORDER BY c1",
+        )
+        .unwrap();
+        assert_eq!(
+            l2.inner_sql,
+            "SELECT a, b FROM t1 UNION ALL SELECT a, b FROM t2"
+        );
+        assert_eq!(l2.where_sql, Some("c1 > 10 AND 'ORDER BY' <> c2"));
+
+        // PG16+ alias-free subquery in FROM with WHERE
+        let l3 = parse_select_star_subquery_layer(
+            "SELECT * FROM (SELECT k FROM a UNION ALL SELECT k FROM b) WHERE k > 0",
+        )
+        .unwrap();
+        assert_eq!(l3.inner_sql, "SELECT k FROM a UNION ALL SELECT k FROM b");
+        assert_eq!(l3.where_sql, Some("k > 0"));
+
+        // Non-`*`, DISTINCT, joins, and GROUP BY must fail closed.
+        assert!(parse_select_star_subquery_layer("SELECT k FROM (SELECT k FROM a) x").is_none());
+        assert!(
+            parse_select_star_subquery_layer("SELECT DISTINCT * FROM (SELECT k FROM a) x")
+                .is_none()
+        );
+        assert!(
+            parse_select_star_subquery_layer(
+                "SELECT * FROM (SELECT k FROM a) x JOIN b ON x.k = b.k"
+            )
+            .is_none()
+        );
+        assert!(
+            parse_select_star_subquery_layer("SELECT * FROM (SELECT k FROM a) x GROUP BY k")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn test_build_union_all_refresh_sql_for_tree_subquery_filter_and_nested() {
+        let branch1 = project(
+            vec![lit("'A'"), colref("k"), colref("v")],
+            vec!["src", "k", "v"],
+            scan_with_pk(1, "a", "public", "a", &["k", "v"], &["k"]),
+        );
+        let branch2 = project(
+            vec![lit("'B'"), colref("k"), colref("v")],
+            vec!["src", "k", "v"],
+            scan_with_pk(2, "b", "public", "b", &["k", "v"], &["k"]),
+        );
+        let ua = union_all(vec![branch1.clone(), branch2.clone()]);
+
+        // 1. SELECT * FROM (<UNION ALL>) AS u_expr
+        let subq_tree = parser::OpTree::Subquery {
+            alias: "u_expr".to_string(),
+            column_aliases: vec![],
+            child: Box::new(ua.clone()),
+        };
+        let sql1 = build_union_all_refresh_sql_for_tree(
+            "SELECT * FROM (SELECT 'A' AS src, k, v FROM a UNION ALL SELECT 'B' AS src, k, v FROM b) AS u_expr",
+            &subq_tree,
+            &[],
+        )
+        .expect("Subquery over UnionAll must build per-branch SET_KEY SQL");
+        assert!(sql1.starts_with(
+            "SELECT * FROM (SELECT pgtrickle.encode_row_id_v3('SET_KEY', ROW(1::int4,"
+        ));
+        assert!(sql1.contains("encode_row_id_v3('SET_KEY', ROW(2::int4,"));
+        assert!(sql1.ends_with(") AS \"u_expr\""));
+
+        // 2. Filter(WHERE) + Subquery with column aliases
+        let subq_aliased = parser::OpTree::Subquery {
+            alias: "x".to_string(),
+            column_aliases: vec!["c_src".into(), "c_k".into(), "c_v".into()],
+            child: Box::new(ua.clone()),
+        };
+        let filtered_tree = filter(binop(">", colref("c_k"), lit("10")), subq_aliased);
+        let sql2 = build_union_all_refresh_sql_for_tree(
+            "SELECT * FROM (SELECT 'A' AS src, k, v FROM a UNION ALL SELECT 'B' AS src, k, v FROM b) AS x(c_src, c_k, c_v) WHERE c_k > 10",
+            &filtered_tree,
+            &[],
+        )
+        .expect("Filter + aliased Subquery over UnionAll must build matching SQL");
+        assert!(
+            sql2.contains("AS \"x\"(\"__pgt_row_id\", \"c_src\", \"c_k\", \"c_v\") WHERE c_k > 10")
+        );
+
+        // 3. UnionAll branch containing SELECT * FROM u_expr
+        let branch3 = project(
+            vec![lit("'C'"), colref("k"), colref("v")],
+            vec!["src", "k", "v"],
+            scan_with_pk(3, "c", "public", "c", &["k", "v"], &["k"]),
+        );
+        let outer_ua = union_all(vec![subq_tree, branch3]);
+        let sql3 = build_union_all_refresh_sql_for_tree(
+            "SELECT * FROM (SELECT 'A' AS src, k, v FROM a UNION ALL SELECT 'B' AS src, k, v FROM b) AS u_expr UNION ALL SELECT 'C' AS src, k, v FROM c",
+            &outer_ua,
+            &[],
+        )
+        .expect("UnionAll with Subquery(UnionAll) branch must nest SET_KEY cleanly");
+        assert!(sql3.contains("sub(\"__pgt_row_id\", \"src\", \"k\", \"v\")"));
+        assert!(sql3.contains("ROW(1::int4, sub.\"__pgt_row_id\")"));
+        assert!(sql3.contains("ROW(2::int4,"));
+    }
+
     // ── P2 property / fuzz tests ──────────────────────────────────────────
 
     proptest! {
@@ -4307,6 +4868,13 @@ mod tests {
         #[test]
         fn prop_split_top_level_set_op_no_panic(input in ".*") {
             let _ = split_top_level_set_op(&input);
+        }
+
+        #[test]
+        fn prop_parse_select_star_subquery_layer_no_panic(input in ".*") {
+            let _ = parse_select_star_subquery_layer(&input);
+            let _ = strip_outer_parens(&input);
+            let _ = strip_trailing_order_by(&input);
         }
     }
 }

@@ -185,6 +185,10 @@ pub(crate) fn reconciliation_delta_sql(
     .map_err(|e| PgTrickleError::SpiError(format!("native reconciliation eligibility for {table}: {e}")))?
     .unwrap_or(false);
     let native_projection = native_comparison
+        && !matches!(
+            crate::dvm::parser::unwrap_transparent(tree),
+            crate::dvm::parser::OpTree::UnionAll { .. }
+        )
         && matches!(
             tree,
             crate::dvm::parser::OpTree::Project { .. } | crate::dvm::parser::OpTree::Filter { .. }

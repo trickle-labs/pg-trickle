@@ -1407,9 +1407,25 @@ fn pgt_ivm_handle_truncate(pgt_id: i64) -> Result<(), PgTrickleError> {
         effective_query = crate::api::inject_nonnull_aux(&effective_query, &nonnull_aux);
     }
 
-    let row_id_expr = crate::refresh::with_stream_owner(&st, || {
-        Ok(crate::dvm::row_id_expr_for_query(&st.defining_query))
-    })?;
+    let use_union_all_refresh = !crate::dvm::query_needs_pgt_count(&st.defining_query)
+        && avg_aux.is_empty()
+        && sum2_aux.is_empty()
+        && covar_aux.is_empty()
+        && nonnull_aux.is_empty();
+    let union_all_insert_body = if use_union_all_refresh {
+        crate::refresh::with_stream_owner(&st, || {
+            Ok(crate::dvm::try_union_all_refresh_sql(&st.defining_query))
+        })?
+    } else {
+        None
+    };
+    let row_id_expr = if union_all_insert_body.is_none() {
+        Some(crate::refresh::with_stream_owner(&st, || {
+            Ok(crate::dvm::row_id_expr_for_query(&st.defining_query))
+        })?)
+    } else {
+        None
+    };
 
     crate::refresh::with_stream_owner(&st, || {
         // Truncate the stream table.
@@ -1446,10 +1462,15 @@ fn pgt_ivm_handle_truncate(pgt_id: i64) -> Result<(), PgTrickleError> {
                     .collect::<Vec<_>>()
                     .join(", ");
 
-                let repopulate_sql = format!(
-                    "INSERT INTO {st_qualified} (__pgt_row_id, {col_list})
-                 SELECT {row_id_expr}, {col_list} FROM ({effective_query}) sub"
-                );
+                let repopulate_sql = if let Some(ref ua_sql) = union_all_insert_body {
+                    format!("INSERT INTO {st_qualified} (__pgt_row_id, {col_list}) {ua_sql}")
+                } else {
+                    let row_id = row_id_expr.as_deref().unwrap_or_default();
+                    format!(
+                        "INSERT INTO {st_qualified} (__pgt_row_id, {col_list})
+                 SELECT {row_id}, {col_list} FROM ({effective_query}) sub"
+                    )
+                };
                 Spi::run(&repopulate_sql).map_err(|e| {
                     PgTrickleError::SpiError(format!("IVM repopulate after TRUNCATE failed: {e}"))
                 })?;
