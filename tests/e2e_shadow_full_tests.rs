@@ -2163,6 +2163,20 @@ async fn test_issue_1560_frontier_invariants_fail_closed() {
 #[tokio::test]
 async fn test_shadow_rollback_preserves_conflicting_stage() {
     let (db, id) = cutover_fixture().await;
+    let witness = format!(
+        "SELECT jsonb_build_array('cut_live'::regclass::oid,
+       (SELECT jsonb_agg(l ORDER BY id) FROM cut_live l),
+       (SELECT frontier FROM pgtrickle.pgt_stream_tables WHERE pgt_id={id}),
+       (SELECT jsonb_agg(c ORDER BY change_id) FROM pgtrickle_changes.changes_pgt_{id} c))::text"
+    );
+    let before = db.query_scalar::<String>(&witness).await;
+    eprintln!(
+        "initial downstream rows: {}",
+        db.query_scalar::<i64>(&format!(
+            "SELECT count(*) FROM pgtrickle_changes.changes_pgt_{id}"
+        ))
+        .await
+    );
     let (build, barrier) = start_shadow_until_diff_stage(&db, id, "cut_live").await;
     let name: String = db
         .query_scalar(&format!(
@@ -2206,5 +2220,11 @@ async fn test_shadow_rollback_preserves_conflicting_stage() {
             .await,
         123
     );
-    assert!(db.query_scalar::<bool>(&format!("SELECT to_regclass('pgtrickle_changes.{name}') IS NULL AND (SELECT count(*)=1 FROM cut_live) AND NOT EXISTS(SELECT FROM pgtrickle_changes.changes_pgt_{id})")).await);
+    assert!(
+        db.query_scalar::<bool>(&format!(
+            "SELECT to_regclass('pgtrickle_changes.{name}') IS NULL"
+        ))
+        .await
+    );
+    assert_eq!(db.query_scalar::<String>(&witness).await, before);
 }
