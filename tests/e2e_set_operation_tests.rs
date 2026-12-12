@@ -1500,3 +1500,381 @@ async fn test_setop_private_state_built_for_all_forms() {
         );
     }
 }
+
+#[tokio::test]
+async fn test_union_all_noop_cast_preserves_key_row_id_and_size() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE SCHEMA exp_b15").await;
+    db.execute("CREATE TABLE exp_b15.a (id integer PRIMARY KEY, txt text, n numeric)")
+        .await;
+    db.execute("CREATE TABLE exp_b15.b (id integer PRIMARY KEY, txt text, n numeric)")
+        .await;
+    db.execute("INSERT INTO exp_b15.a SELECT g, repeat('x', 200), g FROM generate_series(1, 3) g")
+        .await;
+    db.execute("INSERT INTO exp_b15.b SELECT g, repeat('y', 200), g FROM generate_series(1, 3) g")
+        .await;
+
+    let q_plain = "SELECT 'A'::varchar(6) AS src, id, txt, n FROM exp_b15.a \
+                   UNION ALL SELECT 'B'::varchar(6) AS src, id, txt, n FROM exp_b15.b";
+    let q_noop = "SELECT 'A'::varchar(6) AS src, id::integer AS id, txt, n FROM exp_b15.a \
+                  UNION ALL SELECT 'B'::varchar(6) AS src, id::integer AS id, txt, n FROM exp_b15.b";
+    let q_forms = "SELECT 'A'::varchar(6) AS src, CAST(exp_b15.a.id AS int4) AS id, txt, n FROM exp_b15.a \
+                   UNION ALL SELECT 'B'::varchar(6) AS src, (id::integer)::int4 AS id, txt, n FROM exp_b15.b";
+    let q_unaliased = "SELECT 'A'::varchar(6) AS src, id::integer, txt, n FROM exp_b15.a \
+                       UNION ALL SELECT 'B'::varchar(6) AS src, id::integer, txt, n FROM exp_b15.b";
+
+    db.create_st("exp_b15.plain", q_plain, "1h", "DIFFERENTIAL")
+        .await;
+    db.create_st("exp_b15.noop_cast", q_noop, "1h", "DIFFERENTIAL")
+        .await;
+    db.create_st("exp_b15.noop_cast_full", q_noop, "1h", "FULL")
+        .await;
+    db.create_st("exp_b15.noop_forms", q_forms, "1h", "DIFFERENTIAL")
+        .await;
+    db.create_st("exp_b15.noop_unaliased", q_unaliased, "1h", "DIFFERENTIAL")
+        .await;
+
+    let (plain_min, plain_max): (i32, i32) = sqlx::query_as(
+        "SELECT min(length(__pgt_row_id))::int4, max(length(__pgt_row_id))::int4 FROM exp_b15.plain",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    for st in [
+        "exp_b15.noop_cast",
+        "exp_b15.noop_cast_full",
+        "exp_b15.noop_forms",
+        "exp_b15.noop_unaliased",
+    ] {
+        let (min_len, max_len): (i32, i32) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT min(length(__pgt_row_id))::int4, max(length(__pgt_row_id))::int4 FROM {st}"
+        )))
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            (min_len, max_len),
+            (plain_min, plain_max),
+            "{st}: no-op cast must keep key-only __pgt_row_id size ({plain_min}..={plain_max}), not encode txt",
+        );
+        assert!(
+            max_len < 64,
+            "{st}: expected compact key-only __pgt_row_id, got {max_len} bytes"
+        );
+        let mismatch: i64 = db
+            .query_scalar(&format!(
+                "SELECT count(*) FROM (
+                    (SELECT __pgt_row_id, src, id, txt, n FROM exp_b15.plain
+                     EXCEPT ALL
+                     SELECT __pgt_row_id, src, id, txt, n FROM {st})
+                    UNION ALL
+                    (SELECT __pgt_row_id, src, id, txt, n FROM {st}
+                     EXCEPT ALL
+                     SELECT __pgt_row_id, src, id, txt, n FROM exp_b15.plain)
+                ) d"
+            ))
+            .await;
+        assert_eq!(
+            mismatch, 0,
+            "{st}: __pgt_row_id bytes must match exp_b15.plain identically"
+        );
+    }
+
+    // Mutate both branches (INSERT, non-key UPDATE, key UPDATE, DELETE) and verify differential refresh.
+    db.execute("INSERT INTO exp_b15.a VALUES (4, repeat('z', 200), 40)")
+        .await;
+    db.execute("UPDATE exp_b15.a SET txt = repeat('w', 200) WHERE id = 1")
+        .await;
+    db.execute("UPDATE exp_b15.b SET id = 99 WHERE id = 2")
+        .await;
+    db.execute("DELETE FROM exp_b15.b WHERE id = 3").await;
+
+    db.refresh_st("exp_b15.plain").await;
+    refresh_st_differential(&db, "exp_b15.noop_cast").await;
+    db.refresh_st("exp_b15.noop_cast_full").await;
+    refresh_st_differential(&db, "exp_b15.noop_forms").await;
+    refresh_st_differential(&db, "exp_b15.noop_unaliased").await;
+
+    for st in [
+        "exp_b15.noop_cast",
+        "exp_b15.noop_cast_full",
+        "exp_b15.noop_forms",
+        "exp_b15.noop_unaliased",
+    ] {
+        db.assert_st_matches_query(st, q_noop).await;
+        let mismatch: i64 = db
+            .query_scalar(&format!(
+                "SELECT count(*) FROM (
+                    (SELECT __pgt_row_id, src, id, txt, n FROM exp_b15.plain
+                     EXCEPT ALL
+                     SELECT __pgt_row_id, src, id, txt, n FROM {st})
+                    UNION ALL
+                    (SELECT __pgt_row_id, src, id, txt, n FROM {st}
+                     EXCEPT ALL
+                     SELECT __pgt_row_id, src, id, txt, n FROM exp_b15.plain)
+                ) d"
+            ))
+            .await;
+        assert_eq!(
+            mismatch, 0,
+            "{st}: post-DML __pgt_row_id bytes must still match exp_b15.plain"
+        );
+    }
+
+    // Also verify typmod-preserving / widening-typmod-less casts, views, and CTEs on wide tables.
+    db.execute(
+        "CREATE TABLE exp_b15.wide_v (
+            k varchar(10) PRIMARY KEY,
+            c1 text, c2 text, c3 text, c4 text, c5 text,
+            c6 text, c7 text, c8 text, c9 text, c10 text
+        )",
+    )
+    .await;
+    db.execute(
+        "INSERT INTO exp_b15.wide_v
+         SELECT 'K' || g, repeat('a', 100), repeat('b', 100), repeat('c', 100),
+                repeat('d', 100), repeat('e', 100), repeat('f', 100),
+                repeat('g', 100), repeat('h', 100), repeat('i', 100), repeat('j', 100)
+         FROM generate_series(1, 3) g",
+    )
+    .await;
+    db.execute("CREATE VIEW exp_b15.a_view AS SELECT id, txt, n FROM exp_b15.a")
+        .await;
+
+    let q_wide_noop = "SELECT 'V'::text AS src, k::varchar(10) AS k, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10 FROM exp_b15.wide_v \
+                       UNION ALL \
+                       SELECT 'V2'::text AS src, k::varchar AS k, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10 FROM exp_b15.wide_v";
+    db.create_st("exp_b15.wide_noop", q_wide_noop, "1h", "DIFFERENTIAL")
+        .await;
+    let wide_max: i32 = db
+        .query_scalar("SELECT max(length(__pgt_row_id))::int4 FROM exp_b15.wide_noop")
+        .await;
+    assert!(
+        wide_max < 64,
+        "wide UNION ALL with varchar no-op casts must stay key-sized (< 64B), got {wide_max}B"
+    );
+    db.execute("DELETE FROM exp_b15.wide_v WHERE k = 'K2'")
+        .await;
+    refresh_st_differential(&db, "exp_b15.wide_noop").await;
+    db.assert_st_matches_query("exp_b15.wide_noop", q_wide_noop)
+        .await;
+
+    let q_view = "SELECT 'A'::text AS src, id::integer AS key_id, txt, n FROM exp_b15.a_view \
+                  UNION ALL \
+                  SELECT 'B'::text AS src, id::integer AS key_id, txt, n FROM exp_b15.b";
+    db.create_st("exp_b15.view_noop", q_view, "1h", "DIFFERENTIAL")
+        .await;
+    let view_max: i32 = db
+        .query_scalar("SELECT max(length(__pgt_row_id))::int4 FROM exp_b15.view_noop")
+        .await;
+    assert!(
+        view_max < 64,
+        "inlined-view UNION ALL with no-op cast must stay key-sized (< 64B), got {view_max}B"
+    );
+
+    let q_view_cte_plain = "WITH c AS (SELECT id, txt, n FROM exp_b15.a_view) \
+                            SELECT 'A'::text AS src, id AS key_id, txt, n FROM c \
+                            UNION ALL \
+                            SELECT 'B'::text AS src, id AS key_id, txt, n FROM exp_b15.b";
+    let q_view_cte = "WITH c AS (SELECT id::integer AS id, txt, n FROM exp_b15.a_view) \
+                      SELECT 'A'::text AS src, id::integer AS key_id, txt, n FROM c \
+                      UNION ALL \
+                      SELECT 'B'::text AS src, id::integer AS key_id, txt, n FROM exp_b15.b";
+    db.create_st("exp_b15.view_cte_plain", q_view_cte_plain, "1h", "FULL")
+        .await;
+    db.create_st("exp_b15.view_cte_noop", q_view_cte, "1h", "DIFFERENTIAL")
+        .await;
+    let cte_mismatch: i64 = db
+        .query_scalar(
+            "SELECT count(*) FROM (
+                (SELECT __pgt_row_id, src, key_id, txt, n FROM exp_b15.view_cte_plain
+                 EXCEPT ALL
+                 SELECT __pgt_row_id, src, key_id, txt, n FROM exp_b15.view_cte_noop)
+                UNION ALL
+                (SELECT __pgt_row_id, src, key_id, txt, n FROM exp_b15.view_cte_noop
+                 EXCEPT ALL
+                 SELECT __pgt_row_id, src, key_id, txt, n FROM exp_b15.view_cte_plain)
+            ) d",
+        )
+        .await;
+    assert_eq!(
+        cte_mismatch, 0,
+        "view+CTE UNION ALL with no-op cast must match plain CTE __pgt_row_id bytes"
+    );
+    db.execute("DELETE FROM exp_b15.a WHERE id = 4").await;
+    refresh_st_differential(&db, "exp_b15.view_noop").await;
+    db.assert_st_matches_query("exp_b15.view_noop", q_view)
+        .await;
+    refresh_st_differential(&db, "exp_b15.view_cte_noop").await;
+    db.assert_st_matches_query("exp_b15.view_cte_noop", q_view_cte)
+        .await;
+}
+
+#[tokio::test]
+async fn test_noop_cast_preserves_key_row_id_in_window_aggregate_and_non_noop_casts() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE ncast_t (id integer PRIMARY KEY, grp integer, k varchar(10), d numeric(10, 2), payload text)")
+        .await;
+    db.execute(
+        "INSERT INTO ncast_t VALUES
+            (1, 10, 'abcdef', 1.24, repeat('p', 200)),
+            (2, 10, 'abcdxy', 1.26, repeat('q', 200)),
+            (3, 20, 'zzzzzz', 2.40, repeat('r', 200))",
+    )
+    .await;
+
+    // 1. Window function query with no-op cast on PK column keeps short WINDOW_KEY identity.
+    let q_win = "SELECT id::integer AS id, grp, payload, row_number() OVER (PARTITION BY grp ORDER BY id) AS rn FROM ncast_t";
+    db.create_st("ncast_win", q_win, "1h", "DIFFERENTIAL").await;
+    let win_max_len: i32 = db
+        .query_scalar("SELECT max(length(__pgt_row_id))::int4 FROM ncast_win")
+        .await;
+    assert!(
+        win_max_len < 64,
+        "window query with no-op cast on PK must keep short WINDOW_KEY (< 64B), got {win_max_len}B"
+    );
+    db.execute("UPDATE ncast_t SET payload = repeat('u', 200) WHERE id = 1")
+        .await;
+    db.execute("DELETE FROM ncast_t WHERE id = 3").await;
+    refresh_st_differential(&db, "ncast_win").await;
+    db.assert_st_matches_query("ncast_win", q_win).await;
+
+    // 2. Aggregate query with no-op cast in SELECT and GROUP BY works cleanly.
+    let q_agg =
+        "SELECT grp::integer AS grp, count(*)::bigint AS cnt FROM ncast_t GROUP BY grp::integer";
+    db.create_st("ncast_agg", q_agg, "1h", "DIFFERENTIAL").await;
+    db.execute("INSERT INTO ncast_t VALUES (4, 30, 'mmmmmm', 3.50, 'x')")
+        .await;
+    refresh_st_differential(&db, "ncast_agg").await;
+    db.assert_st_matches_query("ncast_agg", q_agg).await;
+
+    // 3. Negative controls: narrowing / rounding / type-changing casts must NOT be stripped.
+    // 3a. Narrowing varchar(10) -> varchar(4) collides 'abcdef' and 'abcdxy' to 'abcd' -> must keep both rows distinct.
+    let q_narrow = "SELECT 'A'::text AS src, k::varchar(4) AS k, payload FROM ncast_t \
+                    UNION ALL \
+                    SELECT 'B'::text AS src, k::varchar(4) AS k, payload FROM ncast_t";
+    db.create_st("ncast_narrow_full", q_narrow, "1h", "FULL")
+        .await;
+    db.create_st("ncast_narrow_diff", q_narrow, "1h", "DIFFERENTIAL")
+        .await;
+    let narrow_max: i32 = db
+        .query_scalar("SELECT max(length(__pgt_row_id))::int4 FROM ncast_narrow_diff")
+        .await;
+    assert!(
+        narrow_max > 150,
+        "narrowing k::varchar(4) must NOT strip cast (must use content fallback, got {narrow_max}B)"
+    );
+    // 3b. Type-changing int4 -> bigint and chained int4 -> bigint -> int4.
+    let q_wide_type = "SELECT 'A'::text AS src, id::bigint AS id, payload FROM ncast_t \
+                       UNION ALL \
+                       SELECT 'B'::text AS src, (id::bigint)::integer AS id, payload FROM ncast_t";
+    db.create_st("ncast_typechange_diff", q_wide_type, "1h", "DIFFERENTIAL")
+        .await;
+    db.create_st("ncast_typechange_full", q_wide_type, "1h", "FULL")
+        .await;
+
+    db.execute("DELETE FROM ncast_t WHERE id = 1").await;
+    db.refresh_st("ncast_narrow_full").await;
+    refresh_st_differential(&db, "ncast_narrow_diff").await;
+    db.refresh_st("ncast_typechange_full").await;
+    refresh_st_differential(&db, "ncast_typechange_diff").await;
+
+    db.assert_st_matches_query("ncast_narrow_diff", q_narrow)
+        .await;
+    db.assert_st_matches_query("ncast_typechange_diff", q_wide_type)
+        .await;
+}
+
+#[tokio::test]
+async fn test_union_all_full_reinit_diff_row_ids_match_for_view_scalar_agg_and_unnamed_expr() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE ufd_a (id int PRIMARY KEY, v text, amt int)")
+        .await;
+    db.execute("CREATE TABLE ufd_b (id int PRIMARY KEY, v text, amt int)")
+        .await;
+    db.execute("INSERT INTO ufd_a VALUES (1, 'alpha', 10), (2, 'beta', 20)")
+        .await;
+    db.execute("INSERT INTO ufd_b VALUES (1, 'gamma', 30), (2, 'delta', 40)")
+        .await;
+    db.execute("CREATE VIEW ufd_va AS SELECT id, v FROM ufd_a")
+        .await;
+    db.execute("CREATE VIEW ufd_vb AS SELECT id, v FROM ufd_b")
+        .await;
+
+    // 1. UNION ALL over views where PK is dropped (Project returns None from row_id_key_positions).
+    let q_view = "SELECT v FROM ufd_va UNION ALL SELECT v FROM ufd_vb";
+    db.create_st("ufd_view_full", q_view, "1h", "FULL").await;
+    db.create_st("ufd_view_diff", q_view, "1h", "DIFFERENTIAL")
+        .await;
+
+    // 2. UNION ALL with scalar aggregates (no GROUP BY).
+    let q_agg = "SELECT 'A'::text AS src, sum(amt)::bigint AS total FROM ufd_a \
+                 UNION ALL \
+                 SELECT 'B'::text AS src, sum(amt)::bigint AS total FROM ufd_b";
+    db.create_st("ufd_agg_full", q_agg, "1h", "FULL").await;
+    db.create_st("ufd_agg_diff", q_agg, "1h", "DIFFERENTIAL")
+        .await;
+
+    // 3. UNION ALL with unnamed expression key column (col_1).
+    let q_unnamed = "SELECT 'A'::text AS src, id + 1, v FROM ufd_a \
+                     UNION ALL \
+                     SELECT 'B'::text AS src, id + 1, v FROM ufd_b";
+    db.create_st("ufd_unnamed_full", q_unnamed, "1h", "FULL")
+        .await;
+    db.create_st("ufd_unnamed_diff", q_unnamed, "1h", "DIFFERENTIAL")
+        .await;
+
+    for (full_st, diff_st, cols) in [
+        ("ufd_view_full", "ufd_view_diff", "v"),
+        ("ufd_agg_full", "ufd_agg_diff", "src, total"),
+        (
+            "ufd_unnamed_full",
+            "ufd_unnamed_diff",
+            "src, \"?column?\", v",
+        ),
+    ] {
+        let mismatch: i64 = db
+            .query_scalar(&format!(
+                "SELECT count(*) FROM (
+                    (SELECT __pgt_row_id, {cols} FROM {full_st}
+                     EXCEPT ALL
+                     SELECT __pgt_row_id, {cols} FROM {diff_st})
+                    UNION ALL
+                    (SELECT __pgt_row_id, {cols} FROM {diff_st}
+                     EXCEPT ALL
+                     SELECT __pgt_row_id, {cols} FROM {full_st})
+                ) d"
+            ))
+            .await;
+        assert_eq!(
+            mismatch, 0,
+            "initial FULL ({full_st}) and DIFF ({diff_st}) __pgt_row_id values must match"
+        );
+    }
+
+    // Reinitialize DIFF STs, execute the pending REINITIALIZE refresh, then
+    // delete and update rows to prove differential DELETEs match FULL/REINIT rows.
+    db.execute("SELECT pgtrickle.reinitialize_stream_table('ufd_view_diff')")
+        .await;
+    db.execute("SELECT pgtrickle.reinitialize_stream_table('ufd_agg_diff')")
+        .await;
+    db.execute("SELECT pgtrickle.reinitialize_stream_table('ufd_unnamed_diff')")
+        .await;
+
+    db.refresh_st("ufd_view_diff").await;
+    db.refresh_st("ufd_agg_diff").await;
+    db.refresh_st("ufd_unnamed_diff").await;
+
+    db.execute("DELETE FROM ufd_a WHERE id = 1").await;
+    db.execute("UPDATE ufd_b SET v = 'delta_2', amt = 45 WHERE id = 2")
+        .await;
+
+    refresh_st_differential(&db, "ufd_view_diff").await;
+    refresh_st_differential(&db, "ufd_agg_diff").await;
+    refresh_st_differential(&db, "ufd_unnamed_diff").await;
+
+    db.assert_st_matches_query("ufd_view_diff", q_view).await;
+    db.assert_st_matches_query("ufd_agg_diff", q_agg).await;
+    db.assert_st_matches_query("ufd_unnamed_diff", q_unnamed)
+        .await;
+}

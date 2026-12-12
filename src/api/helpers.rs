@@ -3273,7 +3273,11 @@ pub(super) fn initialize_st(
 
     // Initial population bypasses the normal FULL-refresh orchestrator, so
     // build the durable private branch-multiplicity state explicitly here.
-    if crate::dvm::query_needs_dual_count(query) {
+    let builds_setop_state = needs_dual_count
+        || crate::refresh::with_stream_owner(&st, || {
+            Ok(crate::dvm::query_needs_dual_count(query))
+        })?;
+    if builds_setop_state {
         crate::setop_state::rebuild_for_full_refresh(&st)?;
     }
 

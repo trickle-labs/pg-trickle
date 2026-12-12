@@ -2474,6 +2474,11 @@ impl OpTree {
                             OpTree::Subquery { child: nested, .. }
                                 if matches!(nested.as_ref(), OpTree::Project { .. })
                         );
+                        if child_key_positions.is_empty()
+                            && matches!(unwrapped, OpTree::Aggregate { group_by, .. } if group_by.is_empty())
+                        {
+                            return Some(Vec::new());
+                        }
                         if !mapped.is_empty()
                             && (mapped.len() == child_key_positions.len() || is_nested_projection)
                         {
