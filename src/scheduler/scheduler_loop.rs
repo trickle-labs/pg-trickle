@@ -31,15 +31,16 @@ use super::dispatch::{
 use super::tenancy::{LoadSnapshot, PressureState};
 use super::watermark::compute_coordinator_tick_watermark;
 use super::{
-    RefreshOutcome, SubTransaction, batched_has_source_changes, check_cdc_transition_health,
-    check_extension_version_match, check_schedule, check_skip_needed, check_upstream_changes,
-    current_epoch_ms, determine_scheduled_refresh_action, emit_stale_alert_if_needed,
-    evaluate_fuse, execute_scheduled_refresh, group_schedule_policy, has_table_source_changes,
-    is_any_source_gated, is_group_due, is_load_shed_exempt, is_watermark_misaligned,
-    is_watermark_stuck, iterate_to_fixpoint, load_gated_source_oids, load_shed_buffer_guard_ids,
-    load_shed_buffer_guard_sample_due, load_st_by_id, log_gated_skip, log_watermark_skip,
-    recover_from_crash, refresh_single_st, self_monitoring_auto_apply_tick,
-    sla_tier_adjustment_tick, update_backoff_factor, upstream_change_state,
+    RefreshOutcome, SameTxRefreshedGuard, SubTransaction, batched_has_source_changes,
+    check_cdc_transition_health, check_extension_version_match, check_schedule, check_skip_needed,
+    check_upstream_changes, current_epoch_ms, determine_scheduled_refresh_action,
+    emit_stale_alert_if_needed, evaluate_fuse, execute_scheduled_refresh, group_schedule_policy,
+    has_table_source_changes, is_any_source_gated, is_group_due, is_load_shed_exempt,
+    is_watermark_misaligned, is_watermark_stuck, iterate_to_fixpoint, load_gated_source_oids,
+    load_shed_buffer_guard_ids, load_shed_buffer_guard_sample_due, load_st_by_id, log_gated_skip,
+    log_watermark_skip, mark_same_tx_refreshed, recover_from_crash, refresh_single_st,
+    self_monitoring_auto_apply_tick, sla_tier_adjustment_tick, update_backoff_factor,
+    upstream_change_state,
 };
 use crate::refresh::orchestrator::batch_update_cost_model_summary;
 
@@ -1307,6 +1308,7 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
         // so an older snapshot cannot consume the final committed graph version.
         let current_version = shmem::current_dag_version();
         BackgroundWorker::transaction(AssertUnwindSafe(|| {
+            let _same_tx_guard = SameTxRefreshedGuard::enter();
             // CSS1 / #536: Capture tick watermark for cross-source snapshot consistency
             // with frontier holdback to prevent silent data loss from long-running
             // transactions that span a tick boundary.
@@ -1919,6 +1921,7 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
                     continue;
                 }
                 let subtxn = SubTransaction::begin();
+                let group_same_tx_guard = SameTxRefreshedGuard::enter_nested();
 
                 let mut group_ok = true;
                 let mut refreshed_ids: Vec<i64> = Vec::new();
@@ -2017,6 +2020,7 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
                     match result {
                         RefreshOutcome::Success => {
                             refreshed_ids.push(pgt_id);
+                            mark_same_tx_refreshed(pgt_id);
                         }
                         RefreshOutcome::RetryableFailure
                         | RefreshOutcome::PermanentFailure
@@ -2034,6 +2038,7 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
 
                 if group_ok {
                     subtxn.commit();
+                    group_same_tx_guard.commit_to_parent();
                     // Reset retry states for all refreshed members
                     for id in &refreshed_ids {
                         retry_states.entry(*id).or_default().reset();

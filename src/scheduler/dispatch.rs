@@ -25,9 +25,9 @@ use crate::shmem;
 use super::cost::compute_per_db_quota;
 use super::tier::RefreshTier;
 use super::{
-    RefreshOutcome, check_schedule, emit_stale_alert_if_needed, execute_worker_atomic_group,
-    execute_worker_cyclic_scc, execute_worker_fused_chain, execute_worker_immediate_closure,
-    execute_worker_singleton, is_load_shed_exempt, load_st_by_id,
+    RefreshOutcome, check_schedule_with_jitter, emit_stale_alert_if_needed,
+    execute_worker_atomic_group, execute_worker_cyclic_scc, execute_worker_fused_chain,
+    execute_worker_immediate_closure, execute_worker_singleton, is_load_shed_exempt, load_st_by_id,
 };
 
 // Register PostgreSQL's native handler rather than pg_sys::die: pgrx
@@ -1131,11 +1131,13 @@ impl ParallelDispatchState {
 ///
 /// A unit is due if any member ST is due (schedule or upstream changes).
 fn is_unit_due(unit: &ExecutionUnit, dag: &StDag) -> bool {
+    let jitter_pgt_id =
+        (unit.kind == crate::dag::ExecutionUnitKind::FusedChain).then_some(unit.root_pgt_id);
     unit.member_pgt_ids.iter().any(|&pgt_id| {
         load_st_by_id(pgt_id)
             .map(|st| {
                 (st.status == StStatus::Active || st.status == StStatus::Initializing)
-                    && (check_schedule(&st, dag) || st.needs_reinit)
+                    && (check_schedule_with_jitter(&st, dag, jitter_pgt_id) || st.needs_reinit)
             })
             .unwrap_or(false)
     })

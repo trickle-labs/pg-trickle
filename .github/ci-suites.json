@@ -23145,6 +23145,18 @@
       "observed_light_s": null,
       "observed_full_s": 12.756
     },
+    "e2e_scheduler_tests::test_scheduler_fused_chain_equal_and_longer_consumer_schedules": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "bgworker scheduler / fused chain / schedule isolation",
+      "assertion": "Equal-schedule fused chain propagates in one job while longer consumer respects own schedule",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_scheduler_tests::test_scheduler_fused_chain_preserves_backlog_and_frontier": {
       "allocation": "full_only",
       "features": "pg18",
@@ -23168,6 +23180,30 @@
       "cfg_note": null,
       "observed_light_s": null,
       "observed_full_s": 8.353
+    },
+    "e2e_scheduler_tests::test_scheduler_fused_chain_same_job_propagation_calculated_consumer": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "bgworker scheduler / fused chain / CALCULATED consumer",
+      "assertion": "Fused chain propagates producer delta to CALCULATED consumer in same job without extra NO_DATA run",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_scheduler_tests::test_scheduler_fused_chain_shorter_consumer_preserves_producer_schedule": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "bgworker scheduler / fused chain / schedule preservation",
+      "assertion": "Shorter-schedule consumer in fused chain skips unready producer without shifting producer last_refresh_at",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
     },
     "e2e_scheduler_tests::test_scheduler_inline_full_refresh_insert_error_rolls_back_partial_refresh": {
       "allocation": "full_only",
