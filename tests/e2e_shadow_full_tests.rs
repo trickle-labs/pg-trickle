@@ -2159,3 +2159,52 @@ async fn test_issue_1560_frontier_invariants_fail_closed() {
         );
     }
 }
+
+#[tokio::test]
+async fn test_shadow_rollback_preserves_conflicting_stage() {
+    let (db, id) = cutover_fixture().await;
+    let (build, barrier) = start_shadow_until_diff_stage(&db, id, "cut_live").await;
+    let name: String = db
+        .query_scalar(&format!(
+            "SELECT diff_table_name FROM pgtrickle.pgt_shadow_builds WHERE build_id={build}"
+        ))
+        .await;
+    db.execute(&format!(
+        "ALTER TABLE pgtrickle_changes.{name} RENAME TO saved_stage"
+    ))
+    .await;
+    db.execute(&format!(
+        "CREATE TABLE pgtrickle_changes.{name} AS SELECT 123 AS payload"
+    ))
+    .await;
+    release_shadow_barrier(barrier, id, "shadow_staging_diff").await;
+    let condition = format!("SELECT EXISTS (SELECT FROM pgtrickle.pgt_shadow_builds
+        WHERE build_id={build} AND state='ABORTING' AND pin_frontier IS NULL
+        AND diff_relid='pgtrickle_changes.saved_stage'::regclass AND error_code='SHADOW_DIFF_MISSING'
+        AND pg_try_advisory_xact_lock(owner_lock_key))");
+    assert!(
+        db.wait_for_condition(
+            "unverified stage is retained",
+            &condition,
+            SCHEDULER_TIMEOUT,
+            POLL_INTERVAL
+        )
+        .await
+    );
+    db.execute(&format!(
+        "ALTER TABLE pgtrickle_changes.{name} RENAME TO retained_replacement"
+    ))
+    .await;
+    db.execute(&format!(
+        "ALTER TABLE pgtrickle_changes.saved_stage RENAME TO {name}"
+    ))
+    .await;
+    let end = wait_for_shadow_build_terminal(&db, build).await;
+    assert_eq!(end.1.as_deref(), Some("SHADOW_DIFF_MISSING"), "{end:?}");
+    assert_eq!(
+        db.query_scalar::<i32>("SELECT payload FROM pgtrickle_changes.retained_replacement")
+            .await,
+        123
+    );
+    assert!(db.query_scalar::<bool>(&format!("SELECT to_regclass('pgtrickle_changes.{name}') IS NULL AND (SELECT count(*)=1 FROM cut_live) AND NOT EXISTS(SELECT FROM pgtrickle_changes.changes_pgt_{id})")).await);
+}

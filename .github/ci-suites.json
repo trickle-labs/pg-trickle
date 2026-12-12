@@ -24429,6 +24429,18 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_shadow_full_tests::test_shadow_rollback_preserves_conflicting_stage": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + dynamic bgworkers)",
+      "risk_surface": "Shadow FULL publication, worker transactions and writer-fenced CDC",
+      "assertion": "Defer conflicting staged inventory without retaining CDC or deleting either relation.",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_shadow_full_tests::test_shadow_stage_registration_rejected_leaves_no_orphan": {
       "allocation": "full_only",
       "features": "pg18",

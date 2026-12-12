@@ -935,58 +935,6 @@ pub(crate) fn execute_shadow_indexing(
     }))
 }
 
-// An aborted swap restores the stage and its registration. Clean up only
-// the exact heap created for this generation. Stages never own guard functions.
-fn retire_aborted_diff(ctx: &ShadowBuildContext) -> Result<(), PgTrickleError> {
-    let args = &[ctx.build_id.into(), ctx.generation.into()];
-    let Some(oid) = Spi::get_one_with_args::<pg_sys::Oid>(
-        "SELECT diff_relid FROM pgtrickle.pgt_shadow_builds
-          WHERE build_id=$1 AND generation=$2 AND state='ABORTING' FOR UPDATE",
-        args,
-    )
-    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-    else {
-        return Ok(());
-    };
-    // SAFETY: Take the transaction lock by recorded OID before checking
-    // catalogs. A conflict leaves ABORTING inventory for the reaper.
-    let locked =
-        unsafe { pg_sys::ConditionalLockRelationOid(oid, pg_sys::AccessExclusiveLock as i32) };
-    let schema = crate::config::pg_trickle_change_buffer_schema();
-    if !locked || Spi::get_one_with_args::<bool>(
-        "SELECT EXISTS (SELECT FROM pgtrickle.pgt_shadow_builds b
-           JOIN pg_catalog.pg_class c ON c.oid=b.diff_relid
-           JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-         WHERE b.build_id=$1 AND b.generation=$2 AND b.diff_relid=$3
-           AND c.relkind='r' AND c.relpersistence='p' AND n.nspname=$4
-           AND c.relname=b.diff_table_name
-           AND c.relname=pg_catalog.format('__pgt_shadow_diff_%s_%s',b.pgt_id,b.generation)
-           AND pg_catalog.obj_description(c.oid,'pg_class')=
-               pg_catalog.format('pg_trickle:diff:%s:%s:%s',b.build_id,b.generation,c.oid)
-           AND NOT EXISTS (SELECT FROM pgtrickle.pgt_stream_tables WHERE pgt_relid=c.oid)
-           AND NOT EXISTS (SELECT FROM pg_catalog.pg_inherits WHERE inhparent=c.oid OR inhrelid=c.oid))",
-        &[ctx.build_id.into(),ctx.generation.into(),oid.into(),schema.as_str().into()]
-    ).map_err(|e|PgTrickleError::SpiError(e.to_string()))? != Some(true) {
-        return Err(PgTrickleError::InternalError(format!("cannot verify staged diff for build {}",ctx.build_id)));
-    }
-    let target = pg_sys::ObjectAddress {
-        classId: pg_sys::RelationRelationId,
-        objectId: oid,
-        objectSubId: 0,
-    };
-    // SAFETY: Drop only the attested, still exclusively locked relation.
-    unsafe {
-        pg_sys::performDeletion(&target, pg_sys::DropBehavior::DROP_RESTRICT, 0);
-        pg_sys::CommandCounterIncrement();
-    }
-    Spi::run_with_args(
-        "UPDATE pgtrickle.pgt_shadow_builds SET diff_relid=NULL, diff_table_name=NULL
-         WHERE build_id=$1 AND generation=$2 AND state='ABORTING'",
-        args,
-    )
-    .map_err(|e| PgTrickleError::SpiError(e.to_string()))
-}
-
 /// Cleanly abort a pre-cutover shadow build, dropping private relations with
 /// OID+name verification, clearing `in_shadow_build`, and releasing locks.
 /// Returns the effective abort `error_code` recorded on the build row (preserving
@@ -1095,7 +1043,7 @@ pub(crate) fn abort_shadow_build_cleanly(
             }
         }
 
-        if let Err(e) = retire_aborted_diff(ctx) {
+        if let Err(e) = super::shadow_lifecycle::retire_aborted_diff(ctx.build_id, ctx.generation) {
             pgrx::warning!("pg_trickle: deferring cleanup after rollback: {}", e);
             return Err(e);
         }
