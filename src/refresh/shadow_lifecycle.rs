@@ -766,6 +766,7 @@ pub(super) fn retire_aborted_diff(build_id: i64, generation: i64) -> Result<(), 
            JOIN pg_catalog.pg_class c ON c.oid=b.diff_relid
            JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
          WHERE b.build_id=$1 AND b.generation=$2 AND b.diff_relid=$3
+           AND pg_catalog.current_setting('transaction_isolation') IN ('read committed','read uncommitted')
            AND c.relkind='r' AND c.relpersistence='p' AND n.nspname=$4
            AND c.relname=b.diff_table_name
            AND c.relname=pg_catalog.format('__pgt_shadow_diff_%s_%s',b.pgt_id,b.generation)
