@@ -74,7 +74,7 @@ class CentroidCostMeasurementTests(unittest.TestCase):
 
     def test_run_case_sets_retries_once_for_machine_formatted_nextest(self):
         report = json.loads(self.measurement().partition(runner.MARKER)[2])
-        report.update({"pgvector": "0.8.7", "postgres": "PostgreSQL 18.0"})
+        report.update({"pgvector": "1.0.0", "postgres": "PostgreSQL 18.0"})
         output = runner.MARKER + json.dumps(report)
         sampler = SimpleNamespace(samples=1, start=lambda: None, stop=lambda: None)
 
@@ -98,6 +98,19 @@ class CentroidCostMeasurementTests(unittest.TestCase):
         environment = run.call_args.kwargs["env"]
         self.assertNotIn("--retries", command)
         self.assertEqual(environment["PGT_RELEASE_NEXTEST_RETRIES"], "0")
+        self.assertEqual(environment["PGVECTOR_EXPECTED_VERSION"], "1.0.0")
+
+    def test_expected_pgvector_version_allowlist(self):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("PGVECTOR_EXPECTED_VERSION", None)
+            self.assertEqual(runner.expected_pgvector_version(), "1.0.0")
+        for version in ("0.8.7", "1.0.0"):
+            with patch.dict(os.environ, {"PGVECTOR_EXPECTED_VERSION": version}):
+                self.assertEqual(runner.expected_pgvector_version(), version)
+        for retired in ("0.8.1", "0.8.6", "2.0.0"):
+            with patch.dict(os.environ, {"PGVECTOR_EXPECTED_VERSION": retired}):
+                with self.assertRaises(ValueError):
+                    runner.expected_pgvector_version()
 
     def test_rejects_missing_cache_or_lock_wait_evidence(self):
         with self.assertRaises(ValueError):

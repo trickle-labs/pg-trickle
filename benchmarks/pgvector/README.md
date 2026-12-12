@@ -6,7 +6,7 @@ The end-to-end revision-safe RAG comparison is documented in
 ### Long-running centroid drift
 
 The `centroid-drift` job in the manually dispatched E2E Benchmarks workflow runs 2,000 seeded
-mutation and refresh calls against a development image with pgvector 0.8.7.
+mutation and refresh calls against a development image with pgvector 1.0.0.
 It compares every group to native `avg(vector)` after each call and records
 the largest component error and fraction of the absolute-plus-relative
 tolerance at 100-call checkpoints. The run includes updates, deletes, NULL
@@ -17,7 +17,7 @@ The uploaded results identify the image and its extension files.
 To run it locally after building the version-specific image:
 
 ```sh
-PGS_E2E_IMAGE=pg_trickle_e2e_pgvector:0.8.7 PGVECTOR_EXPECTED_VERSION=0.8.7 \
+PGS_E2E_IMAGE=pg_trickle_e2e_pgvector:1.0.0 PGVECTOR_EXPECTED_VERSION=1.0.0 \
   ./scripts/run_e2e_tests.sh --retries 0 --test e2e_pgvector_tests \
   --run-ignored ignored-only --no-capture \
   -E 'test(test_centroid_long_running_drift_matches_native_avg)'
@@ -72,7 +72,7 @@ kind and row count; run without the trigger to investigate the bounded path.
 For a bounded control run on a packaged candidate image:
 
 ```sh
-PGS_E2E_IMAGE=pg_trickle_e2e_pgvector:0.8.7 \
+PGS_E2E_IMAGE=pg_trickle_e2e_pgvector:1.0.0 \
 PGVECTOR_SUB_ROWS=1000,10000 PGVECTOR_SUB_COUNTS=0,1,10 \
 PGVECTOR_SUB_DIM=384 PGVECTOR_SUB_STATISTICS=both PGVECTOR_SUB_FORCE_EXPLICIT=1 \
 PGVECTOR_SUB_PLAN_LOG=subscription-postgres.log \
@@ -109,13 +109,16 @@ evidence-matrix tooling and measurement inputs remain available for
 reproducibility, not as a support claim. The selected tests assert the installed
 versions and exercise a bounded set of helper, index, aggregate, security, and
 example paths. The 1.0.0 job also exercises an actual upgrade from 0.8.7.
-Performance qualification of 1.0.0 is separate (#1621); functional support is
-conditional on passing the exact-candidate gates.
+Comparative 0.8.7 vs 1.0.0 performance, recall, centroid, subscription, and
+maintenance measurements are recorded in the
+[1.0.0 qualification report](results/2026-12-12-pgvector-1.0.0-qualification-amd64/README.md);
+pgvector 1.0.0 is the recommended deployment version on PostgreSQL 18, subject
+to passing exact-candidate release gates.
 
 To build a matching image locally, run `just build-e2e-image` followed by
-`./tests/build_e2e_pgvector_image.sh 0.8.7`. Set
-`PGS_E2E_IMAGE=pg_trickle_e2e_pgvector:0.8.7` and
-`PGVECTOR_EXPECTED_VERSION=0.8.7` when running the cases in
+`./tests/build_e2e_pgvector_image.sh 1.0.0` (or `0.8.7`). Set
+`PGS_E2E_IMAGE=pg_trickle_e2e_pgvector:1.0.0` and
+`PGVECTOR_EXPECTED_VERSION=1.0.0` when running the cases in
 `.github/workflows/pgvector-conformance.yml`.
 
 ## Workload measurements

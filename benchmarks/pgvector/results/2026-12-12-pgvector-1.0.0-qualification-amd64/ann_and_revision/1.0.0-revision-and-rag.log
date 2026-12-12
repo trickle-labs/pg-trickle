@@ -1,0 +1,26 @@
+Full E2E run id: full-e2e-33714-1797099135
+   Compiling pg_trickle v0.109.0 (/Users/grove/projects/pg-trickle3)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.84s
+────────────
+ Nextest run ID 131ad7ac-c321-4438-a684-7770e137c244 with nextest profile: default
+    Starting 18 tests across 1 binary (1 test skipped)
+        PASS [   0.017s] ( 1/18) pg_trickle::e2e_pgvector_revision_tests e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason
+        PASS [   0.017s] ( 2/18) pg_trickle::e2e_pgvector_revision_tests e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations
+        PASS [   0.017s] ( 3/18) pg_trickle::e2e_pgvector_revision_tests e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default
+        PASS [   8.057s] ( 4/18) pg_trickle::e2e_pgvector_revision_tests test_live_rag_authorized_views_enforce_tenant_and_visibility
+        PASS [   8.320s] ( 5/18) pg_trickle::e2e_pgvector_revision_tests test_live_rag_converges_after_writes_during_active_maintenance
+        PASS [   8.889s] ( 6/18) pg_trickle::e2e_pgvector_revision_tests test_live_rag_baselines_recheck_revisions_and_converge
+        PASS [   6.346s] ( 7/18) pg_trickle::e2e_pgvector_revision_tests test_live_rag_model_rollover_hides_old_results_until_reconciled
+        PASS [   7.762s] ( 8/18) pg_trickle::e2e_pgvector_revision_tests test_live_rag_converges_after_writes_during_maintenance
+        PASS [  16.644s] ( 9/18) pg_trickle::e2e_pgvector_revision_tests test_live_rag_batched_benchmark_compares_equivalent_corpora
+        PASS [  14.191s] (10/18) pg_trickle::e2e_pgvector_revision_tests test_live_rag_mixed_benchmark_guards_churn_before_refresh
+        PASS [  11.094s] (11/18) pg_trickle::e2e_pgvector_revision_tests test_live_rag_recovers_after_maintenance_cancellation
+        PASS [  16.634s] (12/18) pg_trickle::e2e_pgvector_revision_tests test_live_rag_paced_writes_and_tenant_reads_during_refresh
+        PASS [  11.965s] (13/18) pg_trickle::e2e_pgvector_revision_tests test_live_rag_wide_setup_and_worker_match
+        PASS [  19.267s] (14/18) pg_trickle::e2e_pgvector_revision_tests test_live_rag_recovers_after_database_crash_during_maintenance
+        PASS [   8.502s] (15/18) pg_trickle::e2e_pgvector_revision_tests test_model_cutover_holds_source_lock_and_rolls_back
+        PASS [   6.364s] (16/18) pg_trickle::e2e_pgvector_revision_tests test_revision_safe_generation_and_model_rollover
+        PASS [   5.874s] (17/18) pg_trickle::e2e_pgvector_revision_tests test_revision_safe_publication_enqueues_missing_work_without_duplicates
+        PASS [   5.658s] (18/18) pg_trickle::e2e_pgvector_revision_tests test_revision_safe_rechunk_rejects_inflight_results
+────────────
+     Summary [  40.746s] 18 tests run: 18 passed, 1 skipped

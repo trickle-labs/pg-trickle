@@ -105,7 +105,7 @@ snapshot, supply the candidate's recorded commit and package SHA-256:
 ```sh
 PGOPTIONS='-c role=rag_tenant_10' python3 benchmarks/pgvector/measure_live_rag_recall.py \
   --corpus differential_authorized --tenant 10 --dimensions 3 \
-  --query-vector '[1,0,0]' --terms alpha --k 10 --expected-pgvector 0.8.7 \
+  --query-vector '[1,0,0]' --terms alpha --k 10 --expected-pgvector 1.0.0 \
   --candidate-commit "$CANDIDATE_COMMIT" --package-sha256 "$PACKAGE_SHA256" \
   > recall.json
 ```
@@ -231,8 +231,8 @@ For example, after preparing the E2E image and pinned pgvector image:
 
 ```sh
 just build-e2e-image
-./tests/build_e2e_pgvector_image.sh 0.8.7
-PGS_E2E_IMAGE=pg_trickle_e2e_pgvector:0.8.7 PGVECTOR_EXPECTED_VERSION=0.8.7 \
+./tests/build_e2e_pgvector_image.sh 1.0.0
+PGS_E2E_IMAGE=pg_trickle_e2e_pgvector:1.0.0 PGVECTOR_EXPECTED_VERSION=1.0.0 \
 PGT_RAG_LOAD_ROWS=10000 PGT_RAG_LOAD_DIMENSIONS=384 PGT_RAG_LOAD_CHANGES=100 \
   ./scripts/run_e2e_tests.sh --retries 0 --test e2e_pgvector_revision_tests \
     --run-ignored ignored-only --no-capture \
