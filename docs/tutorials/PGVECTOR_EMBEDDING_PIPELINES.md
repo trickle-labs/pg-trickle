@@ -20,12 +20,32 @@ maintained correctly under differential refresh.
 
 ## Prerequisites
 
-pg_trickle targets PostgreSQL 18. The
+pg_trickle targets PostgreSQL 18. The minimum supported pgvector release
+is **0.8.7**; the bounded compatibility matrix targets **0.8.7 and 1.0.0**.
+Versions 0.8.1 through 0.8.6 are no longer supported or actively qualified:
+upgrade to a supported release and consult the
 [pgvector changelog](https://github.com/pgvector/pgvector/blob/master/CHANGELOG.md)
-first lists PostgreSQL 18 support in pgvector 0.8.1. The bounded compatibility
-suite tests 0.8.1 and 0.8.7; this is not a blanket support claim or a
-recommendation to deploy the older release. Later pgvector releases fix index
-and aggregate defects, so use a maintained release and review its release notes.
+for index, aggregate and security fixes. This is a support policy, not a
+runtime version check. The 1.0.0 release contract also requires the functional
+release cases and a persisted 0.8.7-to-1.0.0 upgrade witness. A 1.0.0 support
+claim depends on passing qualification for the exact candidate; this is not
+a blanket claim for untested versions. Performance qualification of 1.0.0
+is tracked separately in [#1621](https://github.com/trickle-labs/pg-trickle/issues/1621).
+
+When upgrading, follow the [upstream 1.0 upgrade notes](https://github.com/pgvector/pgvector/blob/v1.0.0/README.md#10):
+install the matching PostgreSQL 18 binaries first, restart the server with the
+new binaries, then run `ALTER EXTENSION vector UPDATE TO '1.0.0';` in each
+database. Back up and test the upgrade in a representative environment.
+Upstream does not prescribe a blanket index rebuild for 1.0; validate existing
+indexes and follow upstream maintenance guidance for your installation.
+HNSW iterative scans now default to enabled; for distance-filtered queries,
+consider the documented materialized CTE rewrite or explicitly set
+`hnsw.iterative_scan = off` for the old behavior. IVFFlat probes now default to
+the square root of the number of lists; set `ivfflat.probes = 1` to restore the
+old default. Review `effective_io_concurrency` for asynchronous index I/O.
+Use the explicit Bookworm tag when keeping a Bookworm-based Docker deployment;
+the unsuffixed 1.0 tags use Trixie. These are operational considerations,
+not changes to pg_trickle's experimental aggregate or centroid guarantees.
 
 ```sql
 -- Install pgvector extension

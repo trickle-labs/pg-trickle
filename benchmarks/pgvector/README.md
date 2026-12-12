@@ -99,13 +99,18 @@ subscriptions, with representative nested plans and explicit limitations.
 
 ## Version conformance
 
-The PR compatibility workflow packages pg_trickle for PostgreSQL 18.6 and
-tests pgvector 0.8.1 and 0.8.7 from digest-pinned upstream images. The first
-is a historical PostgreSQL 18 compatibility target, not a deployment
-recommendation; see the [pgvector changelog](https://github.com/pgvector/pgvector/blob/master/CHANGELOG.md)
-for fixes in later releases. The selected tests assert the installed versions
-and exercise a bounded set of helper, index, aggregate, security, and example
-paths. They do not prove every pgvector capability.
+The PR compatibility workflow packages pg_trickle for PostgreSQL 18 and
+targets pgvector 0.8.7 (minimum supported version) and 1.0.0 from digest-pinned
+upstream images. Versions 0.8.1 through 0.8.6 are retired from active
+qualification; consult the
+[pgvector changelog](https://github.com/pgvector/pgvector/blob/master/CHANGELOG.md)
+for index, aggregate and security fixes. Historical 0.8.1 benchmark logs,
+evidence-matrix tooling and measurement inputs remain available for
+reproducibility, not as a support claim. The selected tests assert the installed
+versions and exercise a bounded set of helper, index, aggregate, security, and
+example paths. The 1.0.0 job also exercises an actual upgrade from 0.8.7.
+Performance qualification of 1.0.0 is separate (#1621); functional support is
+conditional on passing the exact-candidate gates.
 
 To build a matching image locally, run `just build-e2e-image` followed by
 `./tests/build_e2e_pgvector_image.sh 0.8.7`. Set

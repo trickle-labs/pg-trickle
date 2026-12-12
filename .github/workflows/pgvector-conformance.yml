@@ -4,7 +4,7 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
   schedule:
-    - cron: '0 4 * * *'  # Daily 04:00 UTC — full pgvector 0.8.1 & 0.8.7 qualification
+    - cron: '0 4 * * *'  # Daily 04:00 UTC — full pgvector 0.8.7 & 1.0.0 qualification
   workflow_dispatch:
 
 concurrency:
@@ -111,11 +111,11 @@ jobs:
        (needs.select.outputs.pgvector_shared == 'true' ||
         needs.select.outputs.pgvector_direct == 'true'))
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: ${{ matrix.pgvector == '1.0.0' && 120 || 60 }}
     strategy:
       fail-fast: false
       matrix:
-        pgvector: ["0.8.1", "0.8.7"]
+        pgvector: ["0.8.7", "1.0.0"]
     steps:
       - uses: actions/checkout@v7
       - name: Verify checked-out commit matches workflow SHA
@@ -153,20 +153,29 @@ jobs:
             --expected-run-id "$GITHUB_RUN_ID" \
             --expected-run-attempt "$GITHUB_RUN_ATTEMPT"
           ./tests/build_e2e_pgvector_image.sh "$PGVECTOR_VERSION"
-          python3 scripts/candidate_provenance.py verify-pgvector-image \
-            --image "pg_trickle_e2e_pgvector:${PGVECTOR_VERSION}" \
-            --expected-pgvector-version "${PGVECTOR_VERSION}" \
-            --package-dir target/release/pg_trickle-pg18 \
-            --expected-commit "$GITHUB_SHA" \
-            --expected-run-id "$GITHUB_RUN_ID" \
-            --expected-run-attempt "$GITHUB_RUN_ATTEMPT" \
-            --expected-platform linux/amd64 \
-            --expected-pg-major 18 \
-            --max-glibc 2.36 \
-            --expected-profile release \
-            --expected-instrumentation none \
-            --require-feature pg18 \
-            --forbid-feature e2e-unsafe-test-hooks
+          # The in-place upgrade witness starts on a real 0.8.7 library and
+          # restarts with 1.0.0. Both images must derive from this exact package.
+          versions=("$PGVECTOR_VERSION")
+          if [[ "$PGVECTOR_VERSION" == 1.0.0 ]]; then
+            ./tests/build_e2e_pgvector_image.sh 0.8.7
+            versions+=(0.8.7)
+          fi
+          for version in "${versions[@]}"; do
+            python3 scripts/candidate_provenance.py verify-pgvector-image \
+              --image "pg_trickle_e2e_pgvector:${version}" \
+              --expected-pgvector-version "${version}" \
+              --package-dir target/release/pg_trickle-pg18 \
+              --expected-commit "$GITHUB_SHA" \
+              --expected-run-id "$GITHUB_RUN_ID" \
+              --expected-run-attempt "$GITHUB_RUN_ATTEMPT" \
+              --expected-platform linux/amd64 \
+              --expected-pg-major 18 \
+              --max-glibc 2.36 \
+              --expected-profile release \
+              --expected-instrumentation none \
+              --require-feature pg18 \
+              --forbid-feature e2e-unsafe-test-hooks
+          done
       - name: Run bounded installed-extension conformance
         id: run-bounded
         env:
@@ -187,6 +196,16 @@ jobs:
           ./scripts/run_e2e_tests.sh --profile ci --retries 0 --test-threads 1 \
             --test e2e_pgvector_tests --run-ignored ignored-only \
             -E 'test(test_centroid_diverse_384_dimensional_drift_matches_native_avg)'
+      - name: Run functional release cases for the selected pgvector version
+        id: run-release-cases
+        # Always run the 1.0.0 upgrade witness; also run the full 0.8.7
+        # baseline for pgvector-direct changes and scheduled/manual runs.
+        if: matrix.pgvector == '1.0.0' || needs.select.outputs.pgvector_direct == 'true'
+        env:
+          PGVECTOR_VERSION: ${{ matrix.pgvector }}
+          PGS_E2E_IMAGE: pg_trickle_e2e_pgvector:${{ matrix.pgvector }}
+          PGT_TEST_REPORT_LABEL: pgvector-functional-release
+        run: python3 scripts/run_release_pgvector_suite.py "$PGVECTOR_VERSION"
       - name: Aggregate and verify test reports
         if: always() && steps.init-reports.outcome == 'success'
         run: |
@@ -203,6 +222,12 @@ jobs:
               --require-label pgvector-bounded
               --require-label pgvector-centroid-drift
             )
+          fi
+          if [ "${{ matrix.pgvector == '1.0.0' || needs.select.outputs.pgvector_direct == 'true' }}" = "true" ]; then
+            args+=(--require-label pgvector-functional-release)
+          fi
+          if [ "${{ matrix.pgvector }}" = "1.0.0" ]; then
+            args+=(--require-passed-case e2e_pgvector_upgrade_tests::test_pgvector_upgrade_087_to_100)
           fi
           python3 scripts/ci_test_reports.py aggregate "${args[@]}"
       - name: Publish Test Report
