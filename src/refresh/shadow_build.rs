@@ -93,6 +93,25 @@ pub(crate) fn with_transaction_snapshot<T>(body: impl FnOnce() -> T) -> T {
     result
 }
 
+/// pgrx 0.18 commits any normal return, including Err. Keep PostgreSQL
+/// exceptions on the worker's existing unwind path and preserve Rust errors.
+pub(crate) fn shadow_transaction<T>(
+    body: impl FnOnce() -> Result<T, PgTrickleError>
+    + std::panic::UnwindSafe
+    + std::panic::RefUnwindSafe,
+) -> Result<T, PgTrickleError> {
+    // SAFETY: Called at a transaction boundary by a connected shadow worker.
+    unsafe { pg_sys::SetCurrentStatementStartTimestamp() };
+    start_transaction_without_snapshot();
+    let result = with_transaction_snapshot(|| pgrx::PgTryBuilder::new(body).execute());
+    if result.is_ok() {
+        commit_transaction_without_snapshot();
+    } else {
+        abort_current_transaction_cleanly();
+    }
+    result
+}
+
 /// Import an exported snapshot string before the first SPI command in a transaction.
 pub(crate) fn import_snapshot_without_query(snapshot: &str) -> Result<(), PgTrickleError> {
     let c_snap = CString::new(snapshot).map_err(|_| {
@@ -112,7 +131,7 @@ pub(crate) fn commit_transaction_without_snapshot() {
 
 /// Cleanly abort the current PostgreSQL transaction after a caught error/panic.
 pub(crate) fn abort_current_transaction_cleanly() {
-    // SAFETY: Returns PostgreSQL from `TBLOCK_ABORT`/`TBLOCK_STARTED` to idle.
+    // SAFETY: Only used for standalone worker commands (TBLOCK_STARTED).
     unsafe { pg_sys::AbortCurrentTransaction() };
 }
 
@@ -244,7 +263,7 @@ pub(crate) fn prepare_shadow_build(
     reserved_build_id: Option<i64>,
 ) -> Result<Result<ShadowBuildContext, ShadowEligibility>, PgTrickleError> {
     let started_at = Instant::now();
-    let result = BackgroundWorker::transaction(AssertUnwindSafe(
+    shadow_transaction(AssertUnwindSafe(
         || -> Result<Result<ShadowBuildContext, ShadowEligibility>, PgTrickleError> {
             // Serialize Phase 0 admission so concurrent requests cannot all
             // pass the per-database active-build limit before inserting rows.
@@ -341,35 +360,36 @@ pub(crate) fn prepare_shadow_build(
             })?;
 
             let owner_lock_key = shadow_build_owner_lock_key(build_id);
+            let shadow_relid = crate::api::setup_shadow_storage_relation(&st, &shadow_table_name)?;
+
+            let registered = Spi::get_one_with_args::<bool>(
+                "WITH inventory AS (
+                    UPDATE pgtrickle.pgt_shadow_builds
+                       SET owner_lock_key = $1, shadow_relid = $2, updated_at = now()
+                     WHERE build_id = $3 AND state = 'PREPARING'
+                     RETURNING pgt_id, shadow_table_name
+                 ), flagged AS (
+                    UPDATE pgtrickle.pgt_stream_tables st
+                       SET in_shadow_build = TRUE, shadow_table_name = i.shadow_table_name, updated_at = now()
+                      FROM inventory i WHERE st.pgt_id = i.pgt_id AND st.pgt_id = $4
+                    RETURNING 1
+                 ) SELECT EXISTS (SELECT FROM flagged)",
+                &[owner_lock_key.into(), shadow_relid.into(), build_id.into(), pgt_id.into()],
+            ).map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+            if registered != Some(true) {
+                return Err(PgTrickleError::InternalError(format!(
+                    "failed to register shadow inventory for build_id={build_id}"
+                )));
+            }
+
+            crate::refresh::shadow_test_barrier(st.pgt_id, &st.pgt_name, "shadow_preparing");
+
+            // Session locks survive abort. Acquire only after all fallible setup.
             if !acquire_shadow_build_owner_lock(owner_lock_key)? {
                 return Err(PgTrickleError::InternalError(format!(
                     "failed to acquire worker-lifetime owner lock for build_id={build_id}"
                 )));
             }
-
-            let shadow_relid = crate::api::setup_shadow_storage_relation(&st, &shadow_table_name)?;
-
-            Spi::run_with_args(
-                "UPDATE pgtrickle.pgt_shadow_builds
-                    SET owner_lock_key = $1,
-                        shadow_relid = $2,
-                        updated_at = now()
-                  WHERE build_id = $3",
-                &[owner_lock_key.into(), shadow_relid.into(), build_id.into()],
-            )
-            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-
-            Spi::run_with_args(
-                "UPDATE pgtrickle.pgt_stream_tables
-                    SET in_shadow_build = TRUE,
-                        shadow_table_name = $1,
-                        updated_at = now()
-                  WHERE pgt_id = $2",
-                &[shadow_table_name.as_str().into(), pgt_id.into()],
-            )
-            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-
-            crate::refresh::shadow_test_barrier(st.pgt_id, &st.pgt_name, "shadow_preparing");
 
             Ok(Ok(ShadowBuildContext {
                 build_id,
@@ -401,13 +421,7 @@ pub(crate) fn prepare_shadow_build(
                 last_catchup_rows: 0,
             }))
         },
-    ));
-
-    // If Txn 0 rolled back after acquiring the session advisory lock, release it.
-    if let Err(ref _e) = result {
-        // Nothing committed, so build_id doesn't exist; release any session lock on safety
-    }
-    result
+    ))
 }
 
 /// Phase 1 (`SNAPSHOT_FENCING`) + Phase 2a (`BUILDING`) executed by the Builder BGW.
@@ -416,7 +430,7 @@ pub(crate) fn execute_snapshot_fencing_and_bulk_build(
     st: &StreamTableMeta,
 ) -> Result<(), PgTrickleError> {
     // Txn 0b: Transition PREPARING -> SNAPSHOT_FENCING and look up db_name.
-    let (db_name, database_oid) = BackgroundWorker::transaction(AssertUnwindSafe(
+    let (db_name, database_oid) = shadow_transaction(AssertUnwindSafe(
         || -> Result<(String, u32), PgTrickleError> {
             let transitioned = transition_shadow_build_state(
                 ctx.build_id,
@@ -780,7 +794,7 @@ pub(crate) fn execute_shadow_indexing(
     st: &StreamTableMeta,
 ) -> Result<(), PgTrickleError> {
     let idx_start = Instant::now();
-    BackgroundWorker::transaction(AssertUnwindSafe(|| -> Result<(), PgTrickleError> {
+    shadow_transaction(AssertUnwindSafe(|| -> Result<(), PgTrickleError> {
         let transitioned = transition_shadow_build_state(
             ctx.build_id,
             ctx.generation,
@@ -932,6 +946,8 @@ pub(crate) fn abort_shadow_build_cleanly(
     mark_failed: bool,
 ) -> String {
     let mut effective_code = error_code.to_string();
+    // Unlike publication, cleanup may commit ABORTING and its original reason
+    // on a returned error. The reaper owns any remaining private inventory.
     let _ = BackgroundWorker::transaction(AssertUnwindSafe(|| -> Result<(), PgTrickleError> {
         let existing: Option<(String, Option<String>)> = Spi::connect(|client| {
             let mut rows = client.select(
@@ -1157,7 +1173,7 @@ pub extern "C-unwind" fn pg_trickle_shadow_helper_main(_arg: pg_sys::Datum) {
         return;
     }
 
-    let setup_res = BackgroundWorker::transaction(AssertUnwindSafe(
+    let setup_res = shadow_transaction(AssertUnwindSafe(
         || -> Result<Option<HelperBuildSetup>, PgTrickleError> {
             let _ = Spi::run("SET application_name = 'pg_trickle_shadow_helper'");
             let _ = Spi::run_with_args(

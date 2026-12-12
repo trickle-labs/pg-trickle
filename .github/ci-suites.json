@@ -24260,6 +24260,78 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_shadow_full_tests::test_shadow_stage_registration_rejected_leaves_no_orphan": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + dynamic bgworkers)",
+      "risk_surface": "Shadow FULL publication, worker transactions and writer-fenced CDC",
+      "assertion": "A suppressed stage registration rolls back creation.",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_shadow_full_tests::test_shadow_cutover_rust_error_after_publication_rolls_back": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + dynamic bgworkers)",
+      "risk_surface": "Shadow FULL publication, worker transactions and writer-fenced CDC",
+      "assertion": "Storage drift after signed INSERT leaves the previous committed state.",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_shadow_full_tests::test_shadow_cutover_rust_error_after_rename_rolls_back": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + dynamic bgworkers)",
+      "risk_surface": "Shadow FULL publication, worker transactions and writer-fenced CDC",
+      "assertion": "An ordinary dependency migration error rolls back the entire swap.",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_shadow_full_tests::test_shadow_cutover_postgres_error_after_rename_rolls_back": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + dynamic bgworkers)",
+      "risk_surface": "Shadow FULL publication, worker transactions and writer-fenced CDC",
+      "assertion": "SQL ERROR after rename aborts publication.",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_shadow_full_tests::test_shadow_final_cas": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + dynamic bgworkers)",
+      "risk_surface": "Shadow FULL publication, worker transactions and writer-fenced CDC",
+      "assertion": "Suppressed publication CAS aborts all effects.",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_shadow_full_tests::test_shadow_boundary_commit_error": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + dynamic bgworkers)",
+      "risk_surface": "Shadow FULL publication, worker transactions and writer-fenced CDC",
+      "assertion": "A deferred precommit error rolls back publication.",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_shadow_full_tests::test_issue_1560_staging_diff_publishes_after_downstream_advances": {
       "allocation": "full_only",
       "features": "pg18",

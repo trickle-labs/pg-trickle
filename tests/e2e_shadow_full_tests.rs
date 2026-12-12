@@ -1750,6 +1750,169 @@ async fn test_shadow_full_failpoints_rollback_cleanly_at_every_phase() {
 
 // ── Issue #1560: deferred downstream diff publication and operator APIs ──
 
+async fn cutover_fixture() -> (E2eDb, i64) {
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
+    db.execute("CREATE TABLE cut_src(id INT PRIMARY KEY, val INT NOT NULL)")
+        .await;
+    db.execute("INSERT INTO cut_src VALUES (1, 10)").await;
+    db.create_st(
+        "cut_live",
+        "SELECT id, val FROM cut_src",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.execute("CREATE INDEX cut_live_val ON cut_live(val)")
+        .await;
+    db.create_st(
+        "cut_gold",
+        "SELECT id, val * 2 AS doubled FROM cut_live",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    configure_fast_scheduler(&db, "locked").await;
+    let id = pgt_id_of(&db, "cut_live").await;
+    db.execute("INSERT INTO cut_src VALUES (2, 20)").await;
+    (db, id)
+}
+
+async fn assert_cutover_rollback(injection: &str, expected: &str, detail: &str) {
+    let (db, id) = cutover_fixture().await;
+    let snapshot = format!(
+        "SELECT jsonb_build_array(
+        'cut_live'::regclass::oid, 'cut_live_val'::regclass::oid,
+        (SELECT jsonb_agg(l ORDER BY id) FROM cut_live l),
+        (SELECT jsonb_agg(g ORDER BY id) FROM cut_gold g),
+        (SELECT jsonb_agg(jsonb_build_array(pgt_relid, frontier, contract_generation,
+                 in_shadow_build, shadow_table_name) ORDER BY pgt_id)
+           FROM pgtrickle.pgt_stream_tables WHERE pgt_name IN ('cut_live','cut_gold')),
+        (SELECT jsonb_agg(d ORDER BY pgt_id) FROM pgtrickle.pgt_dependencies d),
+        (SELECT jsonb_agg(c ORDER BY change_id) FROM pgtrickle_changes.changes_pgt_{id} c)
+    )::text"
+    );
+    let before: String = db.query_scalar(&snapshot).await;
+    let (build, barrier) = start_shadow_until_diff_stage(&db, id, "cut_live").await;
+    let diff: String = db
+        .query_scalar(&format!(
+            "SELECT diff_table_name FROM pgtrickle.pgt_shadow_builds WHERE build_id={build}"
+        ))
+        .await;
+    assert_eq!(
+        db.query_scalar::<i64>(&format!(
+            "SELECT count(*) FROM pgtrickle_changes.{diff} WHERE action='I' AND id=2"
+        ))
+        .await,
+        1
+    );
+    sqlx::raw_sql(AssertSqlSafe(injection.to_owned()))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    release_shadow_barrier(barrier, id, "shadow_staging_diff").await;
+    let (state, code, error) = wait_for_shadow_build_terminal(&db, build).await;
+    assert_eq!(
+        state,
+        if expected == "SHADOW_CANCELLED" {
+            "ABORTED"
+        } else {
+            "FAILED"
+        },
+        "{error:?}"
+    );
+    assert_eq!(code.as_deref(), Some(expected), "{error:?}");
+    assert!(
+        error.as_deref().is_some_and(|s| s.contains(detail)),
+        "{error:?}"
+    );
+    // The observing client is independent of both the worker and the barrier holder.
+    assert_eq!(db.query_scalar::<String>(&snapshot).await, before);
+    if expected == "SHADOW_STORAGE_DRIFT" {
+        assert!(
+            db.query_scalar::<bool>("SELECT to_regclass('cut_drift') IS NOT NULL")
+                .await
+        );
+    }
+    assert!(db.query_scalar::<bool>(&format!("SELECT NOT EXISTS (SELECT FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_shadow_builds b USING (pgt_id) WHERE b.build_id={build} AND h.status='COMPLETED' AND h.start_time >= b.started_at)")).await);
+    assert!(db.wait_for_condition("worker owner lock released", &format!(
+        "SELECT pg_try_advisory_xact_lock(owner_lock_key) FROM pgtrickle.pgt_shadow_builds WHERE build_id={build}"),
+        Duration::from_secs(3), Duration::from_millis(20)).await);
+    assert!(
+        db.query_scalar::<bool>(&format!(
+            "SELECT pin_frontier IS NULL AND diff_relid IS NULL AND retired_relid IS NULL
+                AND to_regclass('pgtrickle_changes.{diff}') IS NULL
+                AND NOT EXISTS (SELECT FROM pg_class WHERE oid=shadow_relid
+                    OR relname LIKE '__pgt_retired_%' OR relname LIKE '__pgt_ret_idx_%')
+           FROM pgtrickle.pgt_shadow_builds WHERE build_id={build}"
+        ))
+        .await
+    );
+    db.execute("SELECT pgtrickle.refresh_stream_table('cut_gold')")
+        .await;
+    assert_eq!(
+        db.query_scalar::<i64>("SELECT sum(doubled)::bigint FROM cut_gold")
+            .await,
+        20
+    );
+}
+
+#[tokio::test]
+async fn test_shadow_stage_registration_rejected_leaves_no_orphan() {
+    let (db, id) = cutover_fixture().await;
+    db.execute("CREATE FUNCTION skip_registration() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$").await;
+    db.execute("CREATE TRIGGER skip_registration BEFORE UPDATE OF diff_relid ON pgtrickle.pgt_shadow_builds
+        FOR EACH ROW WHEN (NEW.diff_relid IS NOT NULL) EXECUTE FUNCTION skip_registration()").await;
+    let build: i64 = db
+        .query_scalar("SELECT pgtrickle.start_shadow_full_refresh('cut_live')")
+        .await;
+    let (state, code, detail) = wait_for_shadow_build_terminal(&db, build).await;
+    assert!(db.query_scalar::<bool>(&format!(
+        "SELECT pin_frontier IS NULL AND NOT EXISTS (SELECT FROM pg_class WHERE relname LIKE '__pgt_shadow_diff_{id}_%')
+         FROM pgtrickle.pgt_shadow_builds WHERE build_id={build}")).await);
+    assert_eq!(state, "ABORTED", "{detail:?}");
+    assert_eq!(code.as_deref(), Some("SHADOW_CANCELLED"));
+}
+
+#[tokio::test]
+async fn test_shadow_cutover_rust_error_after_publication_rolls_back() {
+    assert_cutover_rollback(
+        "CREATE INDEX cut_drift ON cut_live(id)",
+        "SHADOW_STORAGE_DRIFT",
+        "storage_fingerprint drifted",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn test_shadow_cutover_rust_error_after_rename_rolls_back() {
+    // Suppress the edge UPDATE without raising ERROR to reach the Rust count check.
+    assert_cutover_rollback(
+        "CREATE FUNCTION skip_edge() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$;
+         CREATE TRIGGER skip_edge BEFORE UPDATE OF source_relid ON pgtrickle.pgt_dependencies
+         FOR EACH ROW EXECUTE FUNCTION skip_edge()",
+        "SHADOW_TOPOLOGY_DRIFT", "migrated 0 dependency edges").await;
+}
+
+#[tokio::test]
+async fn test_shadow_cutover_postgres_error_after_rename_rolls_back() {
+    assert_cutover_rollback(
+        "CREATE FUNCTION fail_edge() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'edge error'; END $$;
+         CREATE TRIGGER fail_edge BEFORE UPDATE OF source_relid ON pgtrickle.pgt_dependencies
+         FOR EACH ROW EXECUTE FUNCTION fail_edge()",
+        "SHADOW_CUTOVER_FAILED", "edge error").await;
+}
+
+#[tokio::test]
+async fn test_shadow_final_cas() {
+    assert_cutover_rollback("CREATE FUNCTION skip_cas() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$;
+      CREATE TRIGGER skip_cas BEFORE UPDATE OF state ON pgtrickle.pgt_shadow_builds FOR EACH ROW WHEN(NEW.state='RETIRED_PENDING_DROP') EXECUTE FUNCTION skip_cas()", "SHADOW_CANCELLED", "failed to CAS").await;
+}
+#[tokio::test]
+async fn test_shadow_boundary_commit_error() {
+    assert_cutover_rollback("CREATE FUNCTION fail_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'delayed precommit error'; END $$;
+      CREATE CONSTRAINT TRIGGER fail_commit AFTER UPDATE ON pgtrickle.pgt_shadow_builds DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN(NEW.state='RETIRED_PENDING_DROP') EXECUTE FUNCTION fail_commit()", "SHADOW_CUTOVER_FAILED", "delayed precommit error").await;
+}
+
 #[tokio::test]
 async fn test_issue_1560_staging_diff_publishes_after_downstream_advances() {
     let db = E2eDb::new_dedicated_instance().await.with_extension().await;

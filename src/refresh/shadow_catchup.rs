@@ -14,7 +14,7 @@ use crate::refresh::codegen::{
 };
 use crate::refresh::delta_stage::DeltaStage;
 use crate::refresh::shadow_build::{
-    ShadowBuildContext, build_uniform_frontier, data_ts_frontier_now,
+    ShadowBuildContext, build_uniform_frontier, data_ts_frontier_now, shadow_transaction,
 };
 use crate::refresh::shadow_lifecycle::{ShadowBuildState, transition_shadow_build_state};
 use crate::version::{Frontier, lsn_to_u64};
@@ -249,7 +249,7 @@ pub(crate) fn execute_shadow_catchup(
             });
         }
 
-        let round_outcome = BackgroundWorker::transaction(AssertUnwindSafe(
+        let round_outcome = shadow_transaction(AssertUnwindSafe(
             || -> Result<CatchupResult, PgTrickleError> {
                 crate::cdc::require_frontier_snapshot()?;
 
