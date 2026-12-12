@@ -534,7 +534,13 @@ pub(crate) fn centroid_signed_delta_sql(
         .iter()
         .map(|name| qualified_column("d", name))
         .collect::<Vec<_>>();
-    let row_id = build_hash_expr_for_domain("GROUP_KEY", &keys);
+    // Match the singleton identity used by FULL refresh and centroid initialization.
+    // A scalar aggregate retains this identity even when its last input is deleted.
+    let row_id = if keys.is_empty() {
+        "pgtrickle.encode_row_id_v3('GROUP_KEY', ROW('__singleton_group'::text))".to_string()
+    } else {
+        build_hash_expr_for_domain("GROUP_KEY", &keys)
+    };
     let sql = format!(
         "SELECT {row_id} AS __pgt_row_id, d.* FROM (\
          SELECT {prefix}SUM(CASE __pgt_action WHEN 'I' THEN 1::bigint WHEN 'D' THEN -1::bigint ELSE NULL END)::bigint AS __pgt_group_delta, \
@@ -4110,6 +4116,35 @@ pub fn agg_merge_expr(agg: &AggExpr, has_rescan: bool) -> String {
 mod tests {
     use super::*;
     use crate::dvm::operators::test_helpers::*;
+
+    #[test]
+    fn test_centroid_signed_delta_uses_scalar_group_identity() {
+        let mut avg = avg_col("embedding", "centroid");
+        avg.function = AggFunc::VectorAvg;
+        let child = scan(1, "source", "public", "s", &["grp", "embedding"]);
+        let scalar = aggregate(vec![], vec![avg.clone()], child.clone());
+        let columns = vec!["grp".to_string(), "embedding".to_string()];
+        let (sql, groups) =
+            centroid_signed_delta_sql(&scalar, "SELECT * FROM changes", &columns).unwrap();
+        let row_id = crate::dvm::row_id_expr_for_tree(
+            "SELECT avg(embedding) AS centroid FROM source",
+            Some(&scalar),
+        );
+        assert_eq!(
+            row_id,
+            "pgtrickle.encode_row_id_v3('GROUP_KEY', ROW('__singleton_group'::text))"
+        );
+        assert!(sql.starts_with(&format!("SELECT {row_id} AS __pgt_row_id,")));
+        assert!(groups.is_empty());
+
+        let grouped = aggregate(vec![colref("grp")], vec![avg], child);
+        let (sql, groups) =
+            centroid_signed_delta_sql(&grouped, "SELECT * FROM changes", &columns).unwrap();
+        assert_eq!(groups, vec!["grp"]);
+        assert!(sql.starts_with(
+            "SELECT pgtrickle.encode_row_id_v3('GROUP_KEY', ROW(d.\"grp\")) AS __pgt_row_id,"
+        ));
+    }
 
     #[test]
     fn test_centroid_initialization_admits_fixed_vector_and_rejects_distinct() {
