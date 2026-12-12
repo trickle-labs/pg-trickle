@@ -160,6 +160,27 @@ resource capture lacks continuous CPU and memory telemetry, so pressure or
 external scheduling cannot be assigned as the cause of the higher per-row
 cost.
 
+Other retained resource and plan summaries show: cumulative WAL generation was
+45.001 GB earlier and 54.899 GB latest, while peak retained `pg_wal` was
+4.295 GB and 4.312 GB respectively. Database peaks were 62.214 GB and
+62.683 GB. The earlier 46.716-GB temp peak and 122.4-GB host-growth peak
+include Phase 3.5; the latest 7.553-GB temp peak and 72.946-GB host-growth
+peak stop before Phase 3.5, so those peak values are not directly comparable.
+Pin high-water rose from 7.454 GB to 9.695 GB. The source-writer p99 was about
+954 ms earlier and 333.8 ms latest; silver-reader p99 was 3.785 s and 4.09 s.
+These workload differences are observations, not evidence of which resource
+caused slower catch-up.
+
+The plan parser recorded 1,768 earlier and 1,008 latest catch-up analyzed
+buffer plan records, 14 vs. 19 delta-materialization records, 26 vs. 38
+shadow-application records, and 16 vs. 35 CDC-staging records. Aggregate
+shared reads were 969,933 vs. 1,183,284 blocks for CDC staging and 45,545 vs.
+63,989 blocks for shadow application; extracted delta-plan summaries reported
+zero shared reads in both attempts. Counts aggregate many plan records and do
+not prove a plan-shape change. The separate Phase 3.5 narrow-row matching
+optimization was not used by the catch-up path and its full-scale performance
+was not reached in the latest run.
+
 The low measured DVM-generation and bounded-source costs give little reason to
 optimize planning or #1552 source staging. Shadow application is a secondary
 cost. Delta materialization is the highest-value future investigation, but the
