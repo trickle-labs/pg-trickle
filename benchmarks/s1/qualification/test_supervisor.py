@@ -325,6 +325,29 @@ for message in ("permission denied", "du: cannot access '/data/global/pg_control
         assert bounded.disk_metrics([]).returncode == 1
         assert run_mock.call_count == 1
 
+vanished_wal = subprocess.CompletedProcess(
+    [], 1, "1139536\t/var/lib/postgresql/18/docker\n",
+    "du: cannot access '/var/lib/postgresql/18/docker/pg_wal/xlogtemp.5065': No such file or directory\n")
+mixed_wal = subprocess.CompletedProcess([], 1, "1024 /data\n", vanished_wal.stderr + vanished.stderr)
+for failed in (vanished_wal, mixed_wal):
+    for failures, expected_calls in ((2, 3), (5, 5)):
+        with patch.object(bounded.subprocess, "run", side_effect=[failed] * failures + [healthy]) as run_mock, \
+             patch.object(bounded.time, "sleep") as sleep_mock:
+            result = bounded.disk_metrics([])
+        assert run_mock.call_count == expected_calls
+        assert sleep_mock.call_count == expected_calls - 1
+        assert result is (healthy if failures == 2 else failed)
+for message in ("du: cannot access '/data/pg_wal/000000010000000000000001': No such file or directory",
+                "du: cannot access '/data/pg_wal/xlogtemp.5065.bak': No such file or directory",
+                "du: cannot access '/data/pg_wal/xlogtemp.5065': Permission denied",
+                vanished_wal.stderr + "permission denied"):
+    failed = subprocess.CompletedProcess([], 1, "", message)
+    with patch.object(bounded.subprocess, "run", return_value=failed) as run_mock, \
+         patch.object(bounded.time, "sleep") as sleep_mock:
+        assert bounded.disk_metrics([]) is failed
+        run_mock.assert_called_once()
+        sleep_mock.assert_not_called()
+
 for exited in (False, True):
     processes = []
     persists = not exited
