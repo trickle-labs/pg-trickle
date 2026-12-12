@@ -1240,8 +1240,13 @@ class PathSelectionTests(unittest.TestCase):
         self.assertIn('pgvector: ["0.8.7", "1.0.0"]', inst_job)
         self.assertNotIn("0.8.1", inst_job)
         self.assertIn("versions+=(0.8.7)", inst_job)
-        self.assertIn("python3 scripts/run_release_pgvector_suite.py 1.0.0", inst_job)
+        release_step = inst_job.split("id: run-release-cases\n", 1)[1].split("\n      - name:", 1)[0]
+        self.assertIn("if: matrix.pgvector == '1.0.0' || needs.select.outputs.pgvector_direct == 'true'", release_step)
+        self.assertIn('PGS_E2E_IMAGE: pg_trickle_e2e_pgvector:${{ matrix.pgvector }}', release_step)
+        self.assertIn('python3 scripts/run_release_pgvector_suite.py "$PGVECTOR_VERSION"', release_step)
+        self.assertIn('if [ "${{ matrix.pgvector == \'1.0.0\' || needs.select.outputs.pgvector_direct == \'true\' }}" = "true" ]; then', inst_job)
         self.assertIn("--require-label pgvector-functional-release", inst_job)
+        self.assertIn("--require-passed-case e2e_pgvector_upgrade_tests::test_pgvector_upgrade_087_to_100", inst_job)
         verdict_job = pgv.split("  pgvector-verdict:\n", 1)[1]
         self.assertIn("- package-extension", verdict_job)
         self.assertIn("- installed-extension", verdict_job)

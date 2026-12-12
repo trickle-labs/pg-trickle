@@ -528,7 +528,7 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
     // P3-5: Per-ST auto-backoff factors (multiplicative schedule stretch).
     // When auto_backoff is enabled and a ST is falling behind, the factor
     // doubles each consecutive cycle; resets to 1.0 on the first on-time cycle.
-    let mut backoff_factors: HashMap<i64, f64> = HashMap::new();
+    let mut backoff_factors: HashMap<i64, super::ScheduleBackoff> = HashMap::new();
 
     // PH-E2: Per-ST consecutive spill counters.
     // When a differential refresh writes temp blocks exceeding the threshold,
@@ -1719,7 +1719,9 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
                     }
                     // P3-5: Auto-backoff — skip this tick if the backoff
                     // factor indicates we should wait longer.
-                    let bf = backoff_factors.get(&pgt_id).copied().unwrap_or(1.0);
+                    let bf = backoff_factors
+                        .get(&pgt_id)
+                        .map_or(1.0, |state| state.factor);
                     if bf > 1.0 {
                         // Check if enough time has passed since last refresh
                         // (effective interval = schedule * backoff_factor).
