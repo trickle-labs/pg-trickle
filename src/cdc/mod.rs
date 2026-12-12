@@ -79,8 +79,9 @@ pub(crate) fn with_internal_trigger_ddl<T>(
 
 // ── A45-7: Submodules extracted from this file ────────────────────────────
 
-/// Trigger rebuild and WAL availability helpers.
 pub(crate) mod rebuild;
+/// Trigger rebuild and WAL availability helpers.
+pub(crate) mod window;
 
 /// Polling-based CDC for foreign tables and materialized views.
 pub(crate) mod polling;
@@ -1199,24 +1200,9 @@ pub fn create_change_buffer_table(
     // is gated on pg_trickle.enable_trace_propagation = on at refresh time.
     // Always-on column avoids conditional trigger SQL and ALTER TABLE migrations.
 
-    // INVARIANT: change_id uses BIGSERIAL which defaults to CACHE 1.
-    // CACHE 1 is a **hard correctness requirement** — do NOT increase it.
-    //
-    // With CACHE > 1, backends pre-allocate sequence blocks. Two concurrent
-    // transactions modifying the same row can commit in an order that
-    // inverts their cached sequence values (Tx B commits first with
-    // change_id=33, Tx A commits last with change_id=16). The compaction
-    // and delta pipelines use ORDER BY change_id to determine first/last
-    // state per PK — a cache inversion causes them to pick the stale row
-    // as the final state (silent data corruption).
-    //
-    // With CACHE 1, nextval() is called at trigger fire time while the
-    // row lock is held, so change_id order matches row-lock serialization
-    // order for same-row modifications.
-    //
-    // The WAL/logical-decoding CDC backend is immune (uses commit-LSN
-    // ordering). See: https://github.com/trickle-labs/pg-trickle/issues/536
-    //
+    // Preserve CACHE 1 for cursor consumers (#536). Even with CACHE 1,
+    // nested statements allocate in capture order, not mutation order.
+    // Reconstruct endpoints only from signed images in a complete window.
     // CITUS-4: Use stable_name instead of OID for all object names so that
     // names survive pg_dump/restore and are identical across Citus nodes.
     let sql = format!(
@@ -1313,10 +1299,7 @@ pub fn create_st_change_buffer_table(
         ""
     };
 
-    // INVARIANT: change_id BIGSERIAL must use CACHE 1 (the default).
-    // See the base-table change buffer comment above for the full
-    // rationale — increasing CACHE causes sequence-cache inversion that
-    // silently corrupts compaction and delta ordering. Ref: issue #536.
+    // Preserve the existing CACHE 1 cursor contract (#536).
     let sql = format!(
         "CREATE {unlogged_kw}TABLE IF NOT EXISTS {schema}.changes_pgt_{id} (\
             change_id             BIGSERIAL,\
@@ -1567,8 +1550,7 @@ pub fn sync_st_change_buffer_capture(pgt_id: i64) -> Result<bool, PgTrickleError
 // QUAL-3: CompactionResult moved to src/cdc/compact.rs.
 pub use compact::CompactionResult;
 
-/// C-4: Compact a change buffer to the minimal endpoint actions per
-/// `__pgt_row_id`, removing net-zero histories and superseded events.
+/// C-4: Remove only certified zero-sum subsets of the fenced history.
 ///
 /// COR-4: Returns [`CompactionResult`] instead of `Result<i64>` so callers
 /// can distinguish "contended" from "nothing to compact".
@@ -1679,34 +1661,8 @@ pub fn compact_change_buffer(
         return Ok(CompactionResult::BelowThreshold);
     }
 
-    // Keep the minimal endpoints for each identity: nothing for I→D, both for
-    // D→I, only the last row for I→I, and only the first row for D→D.
-    let prune_predicate =
-        crate::cdc_elision::compaction_prune_sql("first_act", "last_act", "rn_asc", "rn_desc");
-    let compact_sql = format!(
-        "DELETE FROM \"{schema}\".{buf} \
-         WHERE change_id IN (\
-           SELECT change_id FROM (\
-             SELECT change_id, \
-                    ROW_NUMBER() OVER (PARTITION BY __pgt_row_id ORDER BY change_id) AS rn_asc, \
-                    ROW_NUMBER() OVER (PARTITION BY __pgt_row_id ORDER BY change_id DESC) AS rn_desc, \
-                    FIRST_VALUE(action) OVER (\
-                      PARTITION BY __pgt_row_id ORDER BY change_id\
-                    ) AS first_act, \
-                    LAST_VALUE(action) OVER (\
-                      PARTITION BY __pgt_row_id ORDER BY change_id \
-                      ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING\
-                    ) AS last_act \
-             FROM \"{schema}\".{buf} \
-             WHERE action IN ('I', 'D') \
-               AND lsn > '{prev_lsn}'::pg_lsn AND lsn <= '{new_lsn}'::pg_lsn\
-           ) __pgt_ranked \
-           WHERE {prune_predicate}\
-         )",
-        schema = change_schema,
-        buf = buf_name,
-        prune_predicate = prune_predicate,
-    );
+    let table = crate::sql_builder::qualified(change_schema, &buf_name);
+    let compact_sql = build_compact_sql(&table, prev_lsn, new_lsn, &compact_payload(&table)?, true);
 
     let deleted = Spi::connect_mut(|client| {
         let result = client
@@ -1851,7 +1807,9 @@ pub fn compact_st_change_buffer(
         return Ok(0);
     }
 
-    let compact_sql = build_st_compact_sql(change_schema, pgt_id, prev_lsn, new_lsn);
+    let table = crate::sql_builder::qualified(change_schema, &format!("changes_pgt_{pgt_id}"));
+    let compact_sql =
+        build_compact_sql(&table, prev_lsn, new_lsn, &compact_payload(&table)?, false);
 
     let deleted = Spi::connect_mut(|client| {
         let result = client.update(&compact_sql, None, &[]).map_err(|e| {
@@ -1873,36 +1831,61 @@ pub fn compact_st_change_buffer(
     Ok(deleted)
 }
 
-/// DAG-5: Build the compaction SQL for an ST change buffer.
-///
-/// Pure function for unit-testability. Generates a DELETE that retains only
-/// the minimal endpoint events for each `__pgt_row_id` history.
-fn build_st_compact_sql(change_schema: &str, pgt_id: i64, prev_lsn: &str, new_lsn: &str) -> String {
-    let prune_predicate =
+// Read the buffer layout, including captured columns no longer projected by
+// the current consumer. Compare typed images without invoking type senders.
+fn compact_payload(table: &str) -> Result<String, PgTrickleError> {
+    Spi::get_one_with_args::<String>(
+        "SELECT string_agg(pg_catalog.quote_ident(attname),', ' ORDER BY attnum)
+           FROM pg_catalog.pg_attribute WHERE attrelid=$1::regclass AND attnum>0 AND NOT attisdropped
+             AND attname NOT IN ('change_id','lsn','action','source_xid','source_commit_at',
+                                 'changed_cols','__pgt_trace_context')",
+        &[table.into()]
+    ).map_err(|e|PgTrickleError::SpiError(e.to_string()))?
+    .ok_or_else(||PgTrickleError::InternalError(format!("missing CDC payload in {table}")))
+}
+
+// Ordered pruning only proposes a subset. A nested statement may invalidate
+// the proposal. Never delete a bucket unless its exact signed sum is zero.
+fn build_compact_sql(
+    table: &str,
+    prev_lsn: &str,
+    new_lsn: &str,
+    payload: &str,
+    base: bool,
+) -> String {
+    let prune =
         crate::cdc_elision::compaction_prune_sql("first_act", "last_act", "rn_asc", "rn_desc");
+    let weight = crate::cdc_elision::image_event_weight_sql("action");
+    // An UPDATE mask describes the original pair, not the surviving pair.
+    // Clear it for survivors of changed keys in the same atomic command.
+    let reset = if base {
+        format!(
+            ", reset_masks AS (UPDATE {table} SET changed_cols=NULL
+          WHERE changed_cols IS NOT NULL AND change_id IN (
+            SELECT change_id FROM ranked WHERE __pgt_row_id IN (SELECT __pgt_row_id FROM removable)
+            EXCEPT SELECT change_id FROM removable))"
+        )
+    } else {
+        String::new()
+    };
     format!(
-        "DELETE FROM \"{schema}\".changes_pgt_{id} \
-         WHERE change_id IN (\
-           SELECT change_id FROM (\
-             SELECT change_id, \
-                    ROW_NUMBER() OVER (PARTITION BY __pgt_row_id ORDER BY change_id) AS rn_asc, \
-                    ROW_NUMBER() OVER (PARTITION BY __pgt_row_id ORDER BY change_id DESC) AS rn_desc, \
-                    FIRST_VALUE(action) OVER (\
-                      PARTITION BY __pgt_row_id ORDER BY change_id\
-                    ) AS first_act, \
-                    LAST_VALUE(action) OVER (\
-                      PARTITION BY __pgt_row_id ORDER BY change_id \
-                      ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING\
-                    ) AS last_act \
-             FROM \"{schema}\".changes_pgt_{id} \
-             WHERE action IN ('I', 'D') \
-               AND lsn > '{prev_lsn}'::pg_lsn AND lsn <= '{new_lsn}'::pg_lsn\
-           ) __pgt_ranked \
-           WHERE {prune_predicate}\
-         )",
-        schema = change_schema,
-        id = pgt_id,
-        prune_predicate = prune_predicate,
+        "WITH ranked AS MATERIALIZED (
+           SELECT change_id,__pgt_row_id,action,
+                  dense_rank() OVER (PARTITION BY __pgt_row_id ORDER BY ROW({payload}) USING OPERATOR(pg_catalog.*<)) AS image_rank,
+                  ROW_NUMBER() OVER (PARTITION BY __pgt_row_id ORDER BY change_id) AS rn_asc,
+                  ROW_NUMBER() OVER (PARTITION BY __pgt_row_id ORDER BY change_id DESC) AS rn_desc,
+                  FIRST_VALUE(action) OVER (PARTITION BY __pgt_row_id ORDER BY change_id) AS first_act,
+                  LAST_VALUE(action) OVER (PARTITION BY __pgt_row_id ORDER BY change_id
+                    ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS last_act
+             FROM {table} WHERE action IN ('I','D')
+              AND lsn > '{prev_lsn}'::pg_lsn AND lsn <= '{new_lsn}'::pg_lsn
+         ), removable AS MATERIALIZED (
+            SELECT change_id,__pgt_row_id FROM (
+                SELECT change_id,__pgt_row_id,SUM({weight}) OVER (PARTITION BY __pgt_row_id,image_rank) AS balance
+                  FROM ranked WHERE {prune}
+            ) proposed WHERE balance=0
+         ){reset}
+         DELETE FROM {table} WHERE change_id IN (SELECT change_id FROM removable)"
     )
 }
 
@@ -2347,6 +2330,12 @@ pub fn resolve_referenced_column_defs(
     // Step 2: always include PK columns.
     let pk_cols = resolve_pk_columns(source_oid)?;
 
+    // A keyless CDC identity includes every source attribute, even if
+    // consumers currently reference only a subset of the payload.
+    if pk_cols.is_empty() {
+        return resolve_source_column_defs(source_oid);
+    }
+
     // Quoted PostgreSQL identifiers are case-sensitive. Keep the catalog and
     // parser spellings exact; unquoted identifiers have already been folded by
     // PostgreSQL before they reach this path.
@@ -2386,6 +2375,9 @@ pub fn is_selective_capture_active(source_oid: pg_sys::Oid) -> bool {
     let Ok(pk_cols) = resolve_pk_columns(source_oid) else {
         return false;
     };
+    if pk_cols.is_empty() {
+        return false;
+    }
     let Ok(all_cols) = resolve_source_column_defs(source_oid) else {
         return false;
     };
@@ -2866,7 +2858,7 @@ fn build_stmt_trigger_fn_sql(
             |bitmask| format!("CASE WHEN {n_present} AND {o_present} THEN ({bitmask}) END"),
         );
         // A materialized pair CTE computes identity and the changed mask once
-        // per matched UPDATE. Scan compaction uses change_id, so explicitly order
+        // per matched UPDATE. For stable capture within this statement, order
         // the D/I stream; UNION ALL alone does not guarantee row order.
         format!(
             "CREATE OR REPLACE FUNCTION {cs}.pg_trickle_cdc_upd_fn_{name}()
@@ -4356,6 +4348,27 @@ mod tests {
     }
 
     // ── DAG-5: ST buffer compaction tests ─────────────────────────────
+
+    fn build_st_compact_sql(schema: &str, id: i64, prev: &str, new: &str) -> String {
+        build_compact_sql(
+            &format!("\"{schema}\".changes_pgt_{id}"),
+            prev,
+            new,
+            "id, val",
+            false,
+        )
+    }
+
+    #[test]
+    fn test_compaction_certifies_exact_image_balance_and_invalidates_old_masks() {
+        for base in [true, false] {
+            let sql = build_compact_sql("buf", "0/0", "0/F", "id, val", base);
+            assert!(sql.contains("ROW(id, val) USING OPERATOR(pg_catalog.*<)"));
+            assert!(sql.contains("PARTITION BY __pgt_row_id,image_rank"));
+            assert!(sql.contains("WHERE balance=0"));
+            assert_eq!(sql.contains("SET changed_cols=NULL"), base);
+        }
+    }
 
     #[test]
     fn test_build_st_compact_sql_contains_table_name() {

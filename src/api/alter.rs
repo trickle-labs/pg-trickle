@@ -2143,6 +2143,7 @@ impl<'a> CreateStreamTableOptions<'a> {
 pub(crate) fn create_stream_table_impl(
     opts: CreateStreamTableOptions<'_>,
 ) -> Result<(), PgTrickleError> {
+    crate::cdc::window::require_complete()?;
     let CreateStreamTableOptions {
         name,
         query,
@@ -2854,6 +2855,7 @@ pub(crate) struct AlterStreamTableOptions<'a> {
 pub(crate) fn alter_stream_table_impl(
     opts: AlterStreamTableOptions<'_>,
 ) -> Result<(), PgTrickleError> {
+    crate::cdc::window::require_complete()?;
     let AlterStreamTableOptions {
         name,
         query,
@@ -4061,6 +4063,7 @@ fn resume_stream_table(name: &str) {
 }
 
 fn resume_stream_table_impl(name: &str) -> Result<(), PgTrickleError> {
+    crate::cdc::window::require_complete()?;
     crate::api::recovery::assert_capture_ready()?;
     let (schema, table_name, st) =
         resolve_owned_stream_table(name, security_context::EntryContext::SecurityDefiner)?;
@@ -4242,6 +4245,7 @@ fn repair_stream_table(name: &str) -> String {
 }
 
 fn repair_stream_table_impl(name: &str, refresh_immediate: bool) -> Result<String, PgTrickleError> {
+    crate::cdc::window::require_complete()?;
     crate::api::recovery::assert_capture_ready()?;
     let caller =
         security_context::capture_caller_context(security_context::EntryContext::SecurityDefiner)?;

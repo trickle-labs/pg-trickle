@@ -118,6 +118,7 @@ pub extern "C-unwind" fn _PG_init() {
     config::register_gucs(in_shared_preload);
     #[cfg(feature = "pg18")]
     explain_hook::register();
+    cdc::window::register(in_shared_preload);
 
     if in_shared_preload {
         // Register shared memory allocations
