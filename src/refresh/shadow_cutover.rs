@@ -233,6 +233,16 @@ pub(crate) fn execute_shadow_diff_staging(
         .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
         .ok_or_else(|| PgTrickleError::InternalError("shadow diff relation OID missing".into()))?;
         let stage_ms = start.elapsed().as_millis() as i64;
+        // The worker may need to retire this committed stage after a later
+        // command rolls back. A DROP and OID reuse loses this generation tag.
+        // nosemgrep: rust.spi.run.dynamic-format — quoted identifiers, numeric IDs only.
+        Spi::run(&format!(
+            "COMMENT ON TABLE {q_schema}.{q_diff} IS 'pg_trickle:diff:{}:{}:{}'",
+            ctx.build_id,
+            ctx.generation,
+            diff_relid.to_u32()
+        ))
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
         let registered = Spi::get_one_with_args::<bool>(
             "WITH registered AS (UPDATE pgtrickle.pgt_shadow_builds
                 SET diff_relid = $1, diff_table_name = $2,
