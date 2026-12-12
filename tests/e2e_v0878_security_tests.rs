@@ -236,6 +236,19 @@ async fn test_v0878_private_buffer_probe_rolls_back_refresh() {
         .await;
     assert!(created.is_ok(), "probe stream creation failed: {created:?}");
 
+    // The scheduler takes this row FOR UPDATE. Hold it before the source
+    // commit so our manual attempt cannot silently skip a busy stream.
+    let mut manual = db.pool.begin().await.unwrap();
+    // In the unpreloaded harness, load before FOR UPDATE assigns an XID.
+    #[cfg(feature = "light-e2e")]
+    sqlx::query("SELECT pgtrickle.version()")
+        .execute(&mut *manual)
+        .await
+        .unwrap();
+    sqlx::query("SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'v878_probe_st' FOR UPDATE")
+        .fetch_one(&mut *manual)
+        .await
+        .unwrap();
     db.execute("INSERT INTO v878_probe_src VALUES (2)").await;
     let frontier_before: String = db
         .query_scalar(
@@ -252,10 +265,26 @@ async fn test_v0878_private_buffer_probe_rolls_back_refresh() {
         .await;
     let buffer_before = db.count(&buffer).await;
 
-    let failed = db
-        .try_execute("SELECT pgtrickle.refresh_stream_table('v878_probe_st')")
-        .await;
-    assert!(failed.is_err(), "private CDC probe unexpectedly succeeded");
+    // A different connection gets SQL success without running the probe.
+    const REFRESH: &str = "SELECT pgtrickle.refresh_stream_table('v878_probe_st')";
+    let notices = db.try_execute_with_notices(REFRESH).await.unwrap();
+    assert!(
+        notices.iter().any(|msg| msg.contains("refresh skipped")),
+        "competing caller should skip the locked stream: {notices:?}"
+    );
+
+    // Keep the catalog lock across the expected error and state checks.
+    let mut probe = sqlx::Acquire::begin(&mut manual).await.unwrap();
+    let err = sqlx::query(REFRESH)
+        .execute(&mut *probe)
+        .await
+        .expect_err("private CDC probe unexpectedly succeeded");
+    assert!(
+        err.to_string()
+            .contains("permission denied for schema pgtrickle_changes"),
+        "expected the private buffer access to be denied: {err:?}"
+    );
+    probe.rollback().await.unwrap();
     assert_eq!(db.count("public.v878_probe_st").await, 1);
     assert_eq!(db.count(&buffer).await, buffer_before);
     assert_eq!(
@@ -275,6 +304,7 @@ async fn test_v0878_private_buffer_probe_rolls_back_refresh() {
         .await,
         history_before
     );
+    manual.commit().await.unwrap();
 }
 
 /// The reinitialize/full-fallback boundary must retain the stream owner.
