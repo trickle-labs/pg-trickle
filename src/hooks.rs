@@ -1484,6 +1484,20 @@ fn handle_alter_table(
     identity: &str,
     alter_table_hint: &AlterTableHint,
 ) {
+    // If the altered relation is itself a stream table's storage table
+    // (e.g., `ALTER TABLE st ALTER COLUMN w TYPE numeric(10,2)`), invalidate
+    // its cached delta/MERGE templates so subsequent refreshes align to the
+    // updated storage column types and names.
+    #[cfg(not(test))]
+    if let Ok(Some(pgt_id)) = Spi::get_one_with_args::<i64>(
+        "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_relid = $1",
+        &[objid.into()],
+    ) {
+        crate::template_cache::invalidate(pgt_id);
+        crate::refresh::invalidate_merge_cache(pgt_id);
+        shmem::bump_cache_generation();
+    }
+
     // Check if this OID is an upstream source of any ST.
     // Fail closed when relevance cannot be determined: allowing the DDL could
     // leave a tracked source's CDC and downstream stream tables inconsistent.

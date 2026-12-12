@@ -1192,7 +1192,7 @@ fn get_or_compute_ivm_delta(
     use crate::version::Frontier;
 
     let defining_query = &st.defining_query;
-    let query_hash = hash_str(defining_query);
+    let query_hash = hash_str(&format!("storage-type-align-v1:{defining_query}"));
 
     let cache_key = IvmCacheKey {
         pgt_id,
@@ -1224,10 +1224,11 @@ fn get_or_compute_ivm_delta(
     }
 
     // Cache miss — parse, differentiate, and cache.
-    let result = crate::refresh::with_stream_owner(st, || {
+    let (result, defining_col_types) = crate::refresh::with_stream_owner(st, || {
         let mut result = parse_defining_query_full(defining_query)?;
         crate::dvm::parser::enrich_vector_aggregates(defining_query, &mut result, false)?;
-        Ok(result)
+        let defining_col_types = crate::dvm::parser::analyzed_output_column_types(defining_query);
+        Ok((result, defining_col_types))
     })
     .map_err(|e| {
         PgTrickleError::InternalError(format!("Failed to parse defining query for IVM: {e}"))
@@ -1267,9 +1268,21 @@ fn get_or_compute_ivm_delta(
     ctx.st_full_row_identity_expr = Some(full_identity_expr);
     ctx.st_has_pgt_count = has_pgt_count;
 
-    // Differentiate the operator tree to get delta SQL.
-    let (delta_sql, user_columns, is_deduplicated, _has_key_changed) =
-        ctx.differentiate_with_columns(&op_tree)?;
+    // Differentiate the operator tree and align output columns/types to storage.
+    let mut diff_result = ctx.diff_node(&op_tree)?;
+    if let Some(actual_st_cols) =
+        crate::dvm::resolve_actual_st_output_columns(&st.pgt_schema, &st.pgt_name, Some(st))
+    {
+        diff_result = crate::dvm::align_diff_result_with_columns(
+            &mut ctx,
+            diff_result,
+            &actual_st_cols,
+            &defining_col_types,
+        );
+    }
+    let delta_sql = ctx.build_with_query(&diff_result.cte_name);
+    let user_columns = diff_result.columns;
+    let is_deduplicated = diff_result.is_deduplicated;
 
     // Store in cache.
     // STAB-2 (v0.30.0): Clock-style eviction respecting `template_cache_max_entries`.

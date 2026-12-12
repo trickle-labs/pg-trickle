@@ -813,9 +813,10 @@ fn generate_delta_query_impl(
     let parse_query = || {
         let mut result = parse_defining_query_full(defining_query)?;
         parser::enrich_vector_aggregates(defining_query, &mut result, false)?;
-        Ok(result)
+        let defining_col_types = parser::analyzed_output_column_types(defining_query);
+        Ok((result, defining_col_types))
     };
-    let result = match stream_owner {
+    let (result, defining_col_types) = match stream_owner {
         Some(st) => crate::refresh::with_stream_owner(st, parse_query)?,
         None => parse_query()?,
     };
@@ -996,7 +997,8 @@ fn generate_delta_query_impl(
     // exceeds max_delta_fraction use EXCEPT ALL instead of NOT EXISTS.
     ctx.set_fallback_leaf_oids(crate::refresh::get_fallback_leaf_oids());
 
-    let (mut delta_sql, mut output_columns, diff_dedup, diff_has_key_changed) = if centroid_delta {
+    let actual_st_cols = resolve_actual_st_output_columns(pgt_schema, pgt_name, stream_owner);
+    let (delta_sql, output_columns, diff_dedup, diff_has_key_changed) = if centroid_delta {
         let parser::OpTree::Aggregate { child, .. } = &result.tree else {
             return Err(PgTrickleError::UnsupportedOperator(
                 "centroid aggregate is missing".into(),
@@ -1013,19 +1015,31 @@ fn generate_delta_query_impl(
             PgTrickleError::UnsupportedOperator("centroid delta shape is unsupported".into())
         })?;
         columns.extend(["__pgt_group_delta".into(), "__pgt_centroid_delta".into()]);
-        (sql, columns, true, false)
+        let aligned_sql = match actual_st_cols.as_deref() {
+            Some(st_cols) => align_delta_output_columns_to_storage(
+                sql,
+                &mut columns,
+                false,
+                st_cols,
+                &defining_col_types,
+            ),
+            None => sql,
+        };
+        (aligned_sql, columns, true, false)
     } else {
-        ctx.differentiate_with_columns(&result.tree)?
+        let mut diff_result = ctx.diff_node(&result.tree)?;
+        if let Some(st_cols) = actual_st_cols.as_deref() {
+            diff_result =
+                align_diff_result_with_columns(&mut ctx, diff_result, st_cols, &defining_col_types);
+        }
+        let sql = ctx.build_with_query(&diff_result.cte_name);
+        (
+            sql,
+            diff_result.columns,
+            diff_result.is_deduplicated,
+            diff_result.has_key_changed,
+        )
     };
-    if let Some(actual_st_cols) = resolve_actual_st_user_columns(pgt_schema, pgt_name, stream_owner)
-    {
-        delta_sql = align_delta_output_columns_to_storage(
-            delta_sql,
-            &mut output_columns,
-            diff_has_key_changed,
-            &actual_st_cols,
-        );
-    }
     ctx.record_changed_leaf_bucket(&source_oids);
 
     if let Some(trace) = ctx.take_decision_trace()
@@ -1053,27 +1067,86 @@ fn generate_delta_query_impl(
     })
 }
 
-/// Resolve the storage table's actual PostgreSQL user column names when
-/// running inside a backend, so delta output columns match `pg_attribute`
-/// even when the parser used synthetic names like `col_1` for `?column?`.
-fn resolve_actual_st_user_columns(
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct StOutputColumn {
+    pub(crate) name: String,
+    pub(crate) type_oid: u32,
+    pub(crate) typmod: i32,
+    pub(crate) formatted_type: String,
+}
+
+/// Resolve the storage table's actual PostgreSQL user column names and types
+/// when running inside a backend, so delta output columns match `pg_attribute`
+/// (including typmods like `numeric(10,2)` and synthetic names like `?column?`).
+pub(crate) fn resolve_actual_st_output_columns(
     pgt_schema: &str,
     pgt_name: &str,
     stream_owner: Option<&crate::catalog::StreamTableMeta>,
-) -> Option<Vec<String>> {
+) -> Option<Vec<StOutputColumn>> {
     #[cfg(any(not(test), feature = "pg_test"))]
     {
-        if let Some(st) = stream_owner {
-            let cols = crate::refresh::get_st_user_columns(st);
-            if !cols.is_empty() {
-                return Some(cols);
+        use pgrx::prelude::*;
+
+        let owned_meta;
+        let st = match stream_owner {
+            Some(st) => st,
+            None => {
+                owned_meta =
+                    crate::catalog::StreamTableMeta::get_by_name(pgt_schema, pgt_name).ok()?;
+                &owned_meta
             }
-        }
-        if let Ok(st) = crate::catalog::StreamTableMeta::get_by_name(pgt_schema, pgt_name) {
-            let cols = crate::refresh::get_st_user_columns(&st);
-            if !cols.is_empty() {
-                return Some(cols);
-            }
+        };
+        let fetch = || {
+            Spi::connect(|client| {
+                let rows = client
+                    .select(
+                        "SELECT a.attname::text, a.atttypid::bigint, a.atttypmod::int4, \
+                                pg_catalog.format_type(a.atttypid, a.atttypmod) AS type_name \
+                         FROM pg_catalog.pg_attribute a \
+                         WHERE a.attrelid = $1 \
+                           AND a.attnum > 0 \
+                           AND NOT a.attisdropped \
+                           AND NOT pg_catalog.starts_with(a.attname::text, '__pgt_') \
+                         ORDER BY a.attnum",
+                        None,
+                        &[st.pgt_relid.into()],
+                    )
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+
+                let mut cols = Vec::new();
+                for row in rows {
+                    let name = row
+                        .get::<String>(1)
+                        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                        .unwrap_or_default();
+                    let type_oid = row
+                        .get::<i64>(2)
+                        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                        .and_then(|v| u32::try_from(v).ok())
+                        .unwrap_or(0);
+                    let typmod = row
+                        .get::<i32>(3)
+                        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                        .unwrap_or(-1);
+                    let formatted_type = row
+                        .get::<String>(4)
+                        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                        .unwrap_or_else(|| "text".to_string());
+                    cols.push(StOutputColumn {
+                        name,
+                        type_oid,
+                        typmod,
+                        formatted_type,
+                    });
+                }
+                Ok::<_, PgTrickleError>(cols)
+            })
+        };
+        let cols = crate::refresh::with_stream_owner(st, fetch)
+            .or_else(|_| fetch())
+            .ok()?;
+        if !cols.is_empty() {
+            return Some(cols);
         }
     }
     #[cfg(all(test, not(feature = "pg_test")))]
@@ -1081,13 +1154,112 @@ fn resolve_actual_st_user_columns(
     None
 }
 
-/// Rename any mismatched non-internal user columns on the outermost delta
-/// query to match the target storage table's PostgreSQL column names.
+fn st_column_needs_cast(st_col: &StOutputColumn, def_type: Option<(u32, i32)>) -> bool {
+    st_col.typmod != -1
+        || def_type.is_some_and(|(def_oid, def_typmod)| {
+            def_oid != st_col.type_oid || def_typmod != st_col.typmod
+        })
+}
+
+/// Align the outermost `DiffResult` CTE inside `ctx` to match the storage
+/// table's PostgreSQL column names and types (including typmods such as
+/// `numeric(10,2)`), keeping the top-level `WITH` structure intact.
+pub(crate) fn align_diff_result_to_storage(
+    ctx: &mut DiffContext,
+    result: diff::DiffResult,
+    pgt_schema: &str,
+    pgt_name: &str,
+    stream_owner: Option<&crate::catalog::StreamTableMeta>,
+    defining_query: &str,
+) -> diff::DiffResult {
+    let Some(actual_st_cols) = resolve_actual_st_output_columns(pgt_schema, pgt_name, stream_owner)
+    else {
+        return result;
+    };
+    let defining_col_types = parser::analyzed_output_column_types(defining_query);
+    align_diff_result_with_columns(ctx, result, &actual_st_cols, &defining_col_types)
+}
+
+pub(crate) fn align_diff_result_with_columns(
+    ctx: &mut DiffContext,
+    mut result: diff::DiffResult,
+    actual_st_cols: &[StOutputColumn],
+    defining_col_types: &[(u32, i32)],
+) -> diff::DiffResult {
+    let user_indices: Vec<usize> = result
+        .columns
+        .iter()
+        .enumerate()
+        .filter(|(_, col)| !col.starts_with("__pgt_"))
+        .map(|(i, _)| i)
+        .collect();
+    if user_indices.len() != actual_st_cols.len() {
+        return result;
+    }
+
+    let needs_alignment = user_indices
+        .iter()
+        .zip(actual_st_cols.iter())
+        .enumerate()
+        .any(|(u_pos, (&idx, st_col))| {
+            result.columns[idx] != st_col.name
+                || st_column_needs_cast(st_col, defining_col_types.get(u_pos).copied())
+        });
+    if !needs_alignment {
+        return result;
+    }
+
+    let input = ctx.positional_cte_input(&result.cte_name, &result.columns, "__pgt_st_align_input");
+    let mut select_items = Vec::with_capacity(result.columns.len() + 3);
+    select_items.push("\"__pgt_row_id\"".to_string());
+    select_items.push("\"__pgt_action\"".to_string());
+
+    let mut st_iter = actual_st_cols.iter().enumerate();
+    for (col, col_ref) in result.columns.iter_mut().zip(input.col_refs.iter()) {
+        if !col.starts_with("__pgt_")
+            && let Some((u_pos, st_col)) = st_iter.next()
+        {
+            let target_ident = diff::quote_ident(&st_col.name);
+            if st_column_needs_cast(st_col, defining_col_types.get(u_pos).copied()) {
+                select_items.push(format!(
+                    "CAST({col_ref} AS {}) AS {target_ident}",
+                    st_col.formatted_type
+                ));
+            } else if *col != st_col.name || col_ref != &target_ident {
+                select_items.push(format!("{col_ref} AS {target_ident}"));
+            } else {
+                select_items.push(target_ident);
+            }
+            *col = st_col.name.clone();
+        } else {
+            let ident = diff::quote_ident(col);
+            if col_ref != &ident {
+                select_items.push(format!("{col_ref} AS {ident}"));
+            } else {
+                select_items.push(ident);
+            }
+        }
+    }
+    if result.has_key_changed && !result.columns.iter().any(|c| c == "__pgt_key_changed") {
+        select_items.push("\"__pgt_key_changed\"".to_string());
+    }
+
+    let align_cte = ctx.next_cte_name("st_align");
+    let sql = format!("SELECT {} FROM {}", select_items.join(", "), input.from_sql);
+    ctx.add_cte(align_cte.clone(), sql);
+    result.cte_name = align_cte;
+    result
+}
+
+/// Rename or cast any mismatched non-internal user columns on an already-built
+/// delta query string (used by standalone delta generators such as centroid
+/// deltas) to match the target storage table's PostgreSQL column names/types.
 fn align_delta_output_columns_to_storage(
     delta_sql: String,
     output_columns: &mut [String],
     has_key_changed: bool,
-    actual_st_cols: &[String],
+    actual_st_cols: &[StOutputColumn],
+    defining_col_types: &[(u32, i32)],
 ) -> String {
     let user_indices: Vec<usize> = output_columns
         .iter()
@@ -1101,7 +1273,11 @@ fn align_delta_output_columns_to_storage(
     if !user_indices
         .iter()
         .zip(actual_st_cols.iter())
-        .any(|(&idx, st_col)| output_columns[idx] != *st_col)
+        .enumerate()
+        .any(|(u_pos, (&idx, st_col))| {
+            output_columns[idx] != st_col.name
+                || st_column_needs_cast(st_col, defining_col_types.get(u_pos).copied())
+        })
     {
         return delta_sql;
     }
@@ -1110,21 +1286,24 @@ fn align_delta_output_columns_to_storage(
     select_items.push("\"__pgt_row_id\"".to_string());
     select_items.push("\"__pgt_action\"".to_string());
 
-    let mut st_iter = actual_st_cols.iter();
+    let mut st_iter = actual_st_cols.iter().enumerate();
     for col in output_columns.iter_mut() {
         if !col.starts_with("__pgt_")
-            && let Some(st_col) = st_iter.next()
+            && let Some((u_pos, st_col)) = st_iter.next()
         {
-            if col != st_col {
+            let source_ident = diff::quote_ident(col);
+            let target_ident = diff::quote_ident(&st_col.name);
+            if st_column_needs_cast(st_col, defining_col_types.get(u_pos).copied()) {
                 select_items.push(format!(
-                    "{} AS {}",
-                    diff::quote_ident(col),
-                    diff::quote_ident(st_col),
+                    "CAST({source_ident} AS {}) AS {target_ident}",
+                    st_col.formatted_type
                 ));
-                *col = st_col.clone();
+            } else if *col != st_col.name {
+                select_items.push(format!("{source_ident} AS {target_ident}"));
             } else {
-                select_items.push(diff::quote_ident(col));
+                select_items.push(target_ident);
             }
+            *col = st_col.name.clone();
         } else {
             select_items.push(diff::quote_ident(col));
         }
@@ -1221,7 +1400,7 @@ pub fn generate_delta_query_cached(
 
     // Invalidate templates predating deferred-key histories, raw aggregate inputs, and endpoint joins.
     let query_hash = hash_string(&format!(
-        "v0.108.3-deferred-history:nonfinite-state:raw-aggregate-columns-v1:join-endpoints-v1:{defining_query}"
+        "v0.108.3-deferred-history:nonfinite-state:raw-aggregate-columns-v1:join-endpoints-v1:storage-type-align-v1:{defining_query}"
     ));
 
     // G8.1: Cross-session cache invalidation — flush if the shared
@@ -1351,9 +1530,14 @@ pub fn generate_delta_query_cached(
         let parse_start = std::time::Instant::now();
         let mut result = parse_defining_query_full(defining_query)?;
         parser::enrich_vector_aggregates(defining_query, &mut result, false)?;
-        Ok((result, parse_start.elapsed().as_millis() as u64))
+        let defining_col_types = parser::analyzed_output_column_types(defining_query);
+        Ok((
+            result,
+            defining_col_types,
+            parse_start.elapsed().as_millis() as u64,
+        ))
     };
-    let (result, parse_elapsed_ms) = match stream_owner {
+    let (result, defining_col_types, parse_elapsed_ms) = match stream_owner {
         Some(st) => crate::refresh::with_stream_owner(st, parse_query)?,
         None => parse_query()?,
     };
@@ -1448,18 +1632,21 @@ pub fn generate_delta_query_cached(
         // path), but reconstructed FROMs still reference those leaves.
         ctx.register_all_source_scans(&source_oids)?;
 
-        let (mut template_sql, mut output_columns, diff_dedup, diff_has_key_changed) =
-            ctx.differentiate_with_columns(&result.tree)?;
+        let mut diff_result = ctx.diff_node(&result.tree)?;
         if let Some(actual_st_cols) =
-            resolve_actual_st_user_columns(pgt_schema, pgt_name, stream_owner)
+            resolve_actual_st_output_columns(pgt_schema, pgt_name, stream_owner)
         {
-            template_sql = align_delta_output_columns_to_storage(
-                template_sql,
-                &mut output_columns,
-                diff_has_key_changed,
+            diff_result = align_diff_result_with_columns(
+                &mut ctx,
+                diff_result,
                 &actual_st_cols,
+                &defining_col_types,
             );
         }
+        let template_sql = ctx.build_with_query(&diff_result.cte_name);
+        let output_columns = diff_result.columns;
+        let diff_dedup = diff_result.is_deduplicated;
+        let diff_has_key_changed = diff_result.has_key_changed;
         let required_bounded_sources = ctx.required_bounded_sources(&template_sql);
 
         Ok(CachedDeltaTemplate {
@@ -3931,6 +4118,27 @@ mod tests {
 
     #[test]
     fn test_align_delta_output_columns_to_storage_renames_unnamed_cols_and_keeps_internal() {
+        let st_cols = vec![
+            StOutputColumn {
+                name: "src".to_string(),
+                type_oid: 25,
+                typmod: -1,
+                formatted_type: "text".to_string(),
+            },
+            StOutputColumn {
+                name: "?column?".to_string(),
+                type_oid: 23,
+                typmod: -1,
+                formatted_type: "integer".to_string(),
+            },
+            StOutputColumn {
+                name: "v".to_string(),
+                type_oid: 1700,
+                typmod: -1,
+                formatted_type: "numeric".to_string(),
+            },
+        ];
+        let def_types = vec![(25, -1), (23, -1), (1700, -1)];
         let mut cols = vec![
             "src".to_string(),
             "col_1".to_string(),
@@ -3941,21 +4149,146 @@ mod tests {
             "SELECT * FROM __pgt_cte".to_string(),
             &mut cols,
             true,
-            &["src".to_string(), "?column?".to_string(), "v".to_string()],
+            &st_cols,
+            &def_types,
         );
         assert_eq!(cols, vec!["src", "?column?", "v", "__pgt_count"]);
         assert!(sql.contains("\"col_1\" AS \"?column?\""));
         assert!(sql.contains("\"__pgt_count\""));
         assert!(sql.contains("\"__pgt_key_changed\""));
 
-        // Matching names return original SQL untouched.
+        // Matching names and untyped matching OIDs return original SQL untouched.
         let untouched = align_delta_output_columns_to_storage(
             "SELECT * FROM __pgt_cte".to_string(),
             &mut cols,
             false,
-            &["src".to_string(), "?column?".to_string(), "v".to_string()],
+            &st_cols,
+            &def_types,
         );
         assert_eq!(untouched, "SELECT * FROM __pgt_cte");
+    }
+
+    #[test]
+    fn test_align_diff_result_with_columns_casts_typmods_and_preserves_top_level_with() {
+        let mut ctx = DiffContext::new(Frontier::new(), Frontier::new());
+        let scan = operators::test_helpers::scan_with_pk(
+            1,
+            "a",
+            "public",
+            "a",
+            &["src", "id", "w"],
+            &["id"],
+        );
+        let diff_res = ctx.diff_node(&scan).unwrap();
+        let initial_cte = diff_res.cte_name.clone();
+
+        // Untyped matching columns stay untouched.
+        let untyped_cols = vec![
+            StOutputColumn {
+                name: "src".into(),
+                type_oid: 25,
+                typmod: -1,
+                formatted_type: "text".into(),
+            },
+            StOutputColumn {
+                name: "id".into(),
+                type_oid: 23,
+                typmod: -1,
+                formatted_type: "integer".into(),
+            },
+            StOutputColumn {
+                name: "w".into(),
+                type_oid: 1700,
+                typmod: -1,
+                formatted_type: "numeric".into(),
+            },
+        ];
+        let def_types = vec![(25, -1), (23, -1), (1700, -1)];
+        let untouched =
+            align_diff_result_with_columns(&mut ctx, diff_res.clone(), &untyped_cols, &def_types);
+        assert_eq!(untouched.cte_name, initial_cte);
+
+        // Storage columns with typmod (numeric(10,2), character varying(2)) or altered
+        // base type (bigint) add a top-level alignment CTE inside the WITH chain.
+        let typed_cols = vec![
+            StOutputColumn {
+                name: "src".into(),
+                type_oid: 1043,
+                typmod: 6,
+                formatted_type: "character varying(2)".into(),
+            },
+            StOutputColumn {
+                name: "id".into(),
+                type_oid: 20,
+                typmod: -1,
+                formatted_type: "bigint".into(),
+            },
+            StOutputColumn {
+                name: "w".into(),
+                type_oid: 1700,
+                typmod: 655_366,
+                formatted_type: "numeric(10,2)".into(),
+            },
+        ];
+        let aligned = align_diff_result_with_columns(&mut ctx, diff_res, &typed_cols, &def_types);
+        assert_ne!(aligned.cte_name, initial_cte);
+        assert_eq!(aligned.columns, vec!["src", "id", "w"]);
+        let sql = ctx.build_with_query(&aligned.cte_name);
+        assert!(sql.starts_with("WITH "), "expected top-level WITH: {sql}");
+        assert!(
+            sql.contains("CAST(\"src\" AS character varying(2)) AS \"src\""),
+            "{sql}"
+        );
+        assert!(sql.contains("CAST(\"id\" AS bigint) AS \"id\""), "{sql}");
+        assert!(
+            sql.contains("CAST(\"w\" AS numeric(10,2)) AS \"w\""),
+            "{sql}"
+        );
+    }
+
+    #[test]
+    fn test_align_diff_result_with_columns_handles_duplicate_cols_and_key_changed() {
+        let mut ctx = DiffContext::new(Frontier::new(), Frontier::new());
+        ctx.add_cte(
+            "__pgt_cte_dup".to_string(),
+            "SELECT 1 AS __pgt_row_id, 'I' AS __pgt_action, true AS __pgt_key_changed, 1 AS x, 2.5 AS x".to_string(),
+        );
+        ctx.mark_cte_key_changed_before_columns("__pgt_cte_dup");
+        let diff_res = diff::DiffResult {
+            cte_name: "__pgt_cte_dup".to_string(),
+            columns: vec!["x".to_string(), "x".to_string()],
+            schema: schema::RelationSchema::from_names(&["x".into(), "x".into()]),
+            is_deduplicated: true,
+            has_key_changed: true,
+        };
+        let st_cols = vec![
+            StOutputColumn {
+                name: "x".into(),
+                type_oid: 23,
+                typmod: -1,
+                formatted_type: "integer".into(),
+            },
+            StOutputColumn {
+                name: "x_1".into(),
+                type_oid: 1700,
+                typmod: 655_366,
+                formatted_type: "numeric(10,2)".into(),
+            },
+        ];
+        let aligned =
+            align_diff_result_with_columns(&mut ctx, diff_res, &st_cols, &[(23, -1), (1700, -1)]);
+        assert_eq!(aligned.columns, vec!["x", "x_1"]);
+        let sql = ctx.build_with_query(&aligned.cte_name);
+        assert!(
+            sql.contains("__pgt_cte_dup AS __pgt_st_align_input(\"__pgt_row_id\", \"__pgt_action\", \"__pgt_key_changed\", \"__pgt_pos_0\", \"__pgt_pos_1\")"),
+            "{sql}"
+        );
+        assert!(sql.contains("\"__pgt_pos_0\" AS \"x\""), "{sql}");
+        assert!(
+            sql.contains("CAST(\"__pgt_pos_1\" AS numeric(10,2)) AS \"x_1\""),
+            "{sql}"
+        );
+        assert!(sql.contains("\"__pgt_key_changed\""), "{sql}");
     }
 
     // ── P2 property / fuzz tests ──────────────────────────────────────────

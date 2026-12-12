@@ -2787,6 +2787,7 @@ unsafe fn parse_defining_query_inner(query: &str) -> Result<ParseResult, PgTrick
     CURRENT_DEFINING_QUERY.with(|current| *current.borrow_mut() = query.to_string());
     ANALYZED_LATERAL_FUNCTIONS.with(|cache| *cache.borrow_mut() = None);
     NOOP_CAST_VAR_LOCATIONS.with(|cache| *cache.borrow_mut() = None);
+    ANALYZED_OUTPUT_COLUMN_TYPES.with(|cache| *cache.borrow_mut() = None);
 
     // PERF-2 (v0.30.0): Reject queries whose approximate parse-node count
     // would exceed pg_trickle.max_parse_nodes.  We estimate node count
@@ -7606,6 +7607,7 @@ thread_local! {
     static CURRENT_DEFINING_QUERY: RefCell<String> = const { RefCell::new(String::new()) };
     static ANALYZED_LATERAL_FUNCTIONS: RefCell<Option<HashMap<i32, AnalyzedLateralFunction>>> = const { RefCell::new(None) };
     static NOOP_CAST_VAR_LOCATIONS: RefCell<Option<HashSet<i32>>> = const { RefCell::new(None) };
+    static ANALYZED_OUTPUT_COLUMN_TYPES: RefCell<Option<Vec<(u32, i32)>>> = const { RefCell::new(None) };
 }
 
 #[cfg(any(not(test), feature = "pg_test"))]
@@ -7665,16 +7667,16 @@ unsafe extern "C-unwind" fn noop_cast_var_walker(
 }
 
 #[cfg(any(not(test), feature = "pg_test"))]
-fn collect_noop_cast_var_locations(query: &str) -> HashSet<i32> {
+fn collect_analyzed_query_info(query: &str) -> (HashSet<i32>, Vec<(u32, i32)>) {
     use pgrx::PgList;
     use std::ffi::CString;
     use std::panic::AssertUnwindSafe;
 
     if query.is_empty() {
-        return HashSet::new();
+        return (HashSet::new(), Vec::new());
     }
     let Ok(c_sql) = CString::new(query) else {
-        return HashSet::new();
+        return (HashSet::new(), Vec::new());
     };
     // SAFETY: raw_parser and parse_analyze_fixedparams run in the backend's
     // current memory context; any PostgreSQL ERROR on partial fragments (e.g.
@@ -7684,7 +7686,7 @@ fn collect_noop_cast_var_locations(query: &str) -> HashSet<i32> {
             let raw = pg_sys::raw_parser(c_sql.as_ptr(), pg_sys::RawParseMode::RAW_PARSE_DEFAULT);
             let statements = PgList::<pg_sys::RawStmt>::from_pg(raw);
             let Some(statement) = statements.get_ptr(0) else {
-                return HashSet::new();
+                return (HashSet::new(), Vec::new());
             };
             let analyzed = pg_sys::parse_analyze_fixedparams(
                 statement,
@@ -7694,23 +7696,37 @@ fn collect_noop_cast_var_locations(query: &str) -> HashSet<i32> {
                 std::ptr::null_mut(),
             );
             if analyzed.is_null() {
-                return HashSet::new();
+                return (HashSet::new(), Vec::new());
             }
             let mut locations = HashSet::new();
             noop_cast_var_walker(
                 analyzed as *mut pg_sys::Node,
                 &mut locations as *mut HashSet<i32> as *mut std::ffi::c_void,
             );
-            locations
+            let mut col_types = Vec::new();
+            let tlist = PgList::<pg_sys::TargetEntry>::from_pg((*analyzed).targetList);
+            for tle_ptr in tlist.iter_ptr() {
+                if tle_ptr.is_null() {
+                    continue;
+                }
+                let tle = &*tle_ptr;
+                if tle.resjunk || tle.expr.is_null() {
+                    continue;
+                }
+                let type_oid = pg_sys::exprType(tle.expr as *const pg_sys::Node).to_u32();
+                let typmod = pg_sys::exprTypmod(tle.expr as *const pg_sys::Node);
+                col_types.push((type_oid, typmod));
+            }
+            (locations, col_types)
         }))
-        .catch_others(|_| HashSet::new())
+        .catch_others(|_| (HashSet::new(), Vec::new()))
         .execute()
     }
 }
 
 #[cfg(all(test, not(feature = "pg_test")))]
-fn collect_noop_cast_var_locations(_query: &str) -> HashSet<i32> {
-    HashSet::new()
+fn collect_analyzed_query_info(_query: &str) -> (HashSet<i32>, Vec<(u32, i32)>) {
+    (HashSet::new(), Vec::new())
 }
 
 fn is_noop_cast_var_location(location: i32) -> bool {
@@ -7718,13 +7734,36 @@ fn is_noop_cast_var_location(location: i32) -> bool {
         return false;
     }
     NOOP_CAST_VAR_LOCATIONS.with(|cache| {
-        let mut borrowed = cache.borrow_mut();
-        let locations = borrowed.get_or_insert_with(|| {
-            CURRENT_DEFINING_QUERY
-                .with(|current| collect_noop_cast_var_locations(&current.borrow()))
+        if let Some(locations) = cache.borrow().as_ref() {
+            return locations.contains(&location);
+        }
+        let (locations, col_types) =
+            CURRENT_DEFINING_QUERY.with(|current| collect_analyzed_query_info(&current.borrow()));
+        let contains = locations.contains(&location);
+        *cache.borrow_mut() = Some(locations);
+        ANALYZED_OUTPUT_COLUMN_TYPES.with(|types_cache| {
+            *types_cache.borrow_mut() = Some(col_types);
         });
-        locations.contains(&location)
+        contains
     })
+}
+
+/// Return the analyzed `(type_oid, typmod)` pairs for non-junk target columns
+/// of `query`, reusing the per-parse cache when `query` matches the current
+/// defining query.
+pub(crate) fn analyzed_output_column_types(query: &str) -> Vec<(u32, i32)> {
+    let matches_current = CURRENT_DEFINING_QUERY.with(|current| current.borrow().as_str() == query);
+    if matches_current
+        && let Some(cached) = ANALYZED_OUTPUT_COLUMN_TYPES.with(|c| c.borrow().clone())
+    {
+        return cached;
+    }
+    let (locations, col_types) = collect_analyzed_query_info(query);
+    if matches_current {
+        NOOP_CAST_VAR_LOCATIONS.with(|c| *c.borrow_mut() = Some(locations));
+        ANALYZED_OUTPUT_COLUMN_TYPES.with(|c| *c.borrow_mut() = Some(col_types.clone()));
+    }
+    col_types
 }
 
 /// If `node` is a chain of `T_TypeCast` nodes wrapping a `T_ColumnRef` that
