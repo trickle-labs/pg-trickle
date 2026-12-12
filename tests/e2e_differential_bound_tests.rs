@@ -2999,7 +2999,8 @@ async fn test_issue_1642_keyless_aliases() {
 async fn test_issue_1642_keyless_add_requires_new_generation() {
     let db = E2eDb::new().await.with_extension().await;
     e2e::disable_scheduler(&db).await;
-    db.execute("CREATE TABLE evo2(k int,n numeric)").await;
+    db.execute("CREATE TABLE evo2(k int,n numeric,calc int GENERATED ALWAYS AS (k+1) STORED)")
+        .await;
     db.execute("INSERT INTO evo2 VALUES (1,1.00),(1,1.00),(1,1.00),(1,30)")
         .await;
     db.execute("INSERT INTO evo2 SELECT i,1 FROM generate_series(2,100)i")

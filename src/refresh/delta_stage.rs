@@ -1669,14 +1669,14 @@ mod tests {
         assert!(sql.contains(
             "pgtrickle._bounded_stage_scan(5::bigint, 12::oid, '0/1000'::pg_lsn, 0::smallint)"
         ));
+        assert!(
+            sql.contains("__pgt_b_5_12_k AS MATERIALIZED (SELECT DISTINCT v2 FROM __pgt_b_5_12_p)")
+        );
         assert!(sql.contains(
-            "__pgt_b_5_12_k AS MATERIALIZED (SELECT DISTINCT \"__pgt_row_id\" FROM __pgt_b_5_12_p)"
+            "FROM __pgt_b_5_12_k k JOIN \"silver\".\"umsatzstatistik\" s ON pgtrickle.row_probe_v1(s.\"__pgt_row_id\") = pgtrickle.row_probe_v1(k.v2) AND s.\"__pgt_row_id\" = k.v2"
         ));
         assert!(sql.contains(
-            "FROM __pgt_b_5_12_k k JOIN \"silver\".\"umsatzstatistik\" s ON pgtrickle.row_probe_v1(s.\"__pgt_row_id\") = pgtrickle.row_probe_v1(k.\"__pgt_row_id\") AND s.\"__pgt_row_id\" = k.\"__pgt_row_id\""
-        ));
-        assert!(sql.contains(
-            "SELECT s.\"g\", s.\"v\", s.\"__pgt_row_id\" FROM \"silver\".\"umsatzstatistik\" s WHERE NOT EXISTS (SELECT 1 FROM __pgt_b_5_12_k k WHERE pgtrickle.row_probe_v1(s.\"__pgt_row_id\") = pgtrickle.row_probe_v1(k.\"__pgt_row_id\") AND s.\"__pgt_row_id\" = k.\"__pgt_row_id\")"
+            "SELECT s.\"g\", s.\"v\", s.\"__pgt_row_id\" FROM \"silver\".\"umsatzstatistik\" s WHERE NOT EXISTS (SELECT 1 FROM __pgt_b_5_12_k k WHERE pgtrickle.row_probe_v1(s.\"__pgt_row_id\") = pgtrickle.row_probe_v1(k.v2) AND s.\"__pgt_row_id\" = k.v2)"
         ));
         assert!(sql.contains("ROW_NUMBER() OVER (PARTITION BY l.__pgt_bound_payload)"));
         assert!(sql.contains("__pgt_net_count < 0"));
@@ -1702,8 +1702,8 @@ mod tests {
             None,
         )
         .join(", ");
-        assert!(sql.contains("SELECT DISTINCT \"id\", \"net\" FROM __pgt_b_9_1_p"));
-        assert!(sql.contains("s.\"id\" = k.\"id\" AND s.\"net\" = k.\"net\""));
+        assert!(sql.contains("SELECT DISTINCT v0, v1 FROM __pgt_b_9_1_p"));
+        assert!(sql.contains("s.\"id\" = k.v0 AND s.\"net\" = k.v1"));
         assert!(sql.contains("AS __pgt_net_count"));
     }
 

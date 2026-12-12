@@ -535,7 +535,7 @@ pub(crate) fn incomplete_keyless_layout(
                             WHERE conrelid=$1 AND contype='p')
             AND EXISTS (
                 SELECT FROM pg_catalog.pg_attribute a
-                WHERE a.attrelid=$1 AND a.attnum>0 AND NOT a.attisdropped
+                WHERE a.attrelid=$1 AND a.attnum>0 AND NOT a.attisdropped AND a.attgenerated=''
                   AND NOT EXISTS (
                     SELECT FROM pg_catalog.pg_attribute b
                     WHERE b.attrelid=pg_catalog.to_regclass(pg_catalog.format('%I.%I',$2::text,$3::text))
