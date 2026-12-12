@@ -2052,10 +2052,13 @@ fn has_st_buffer_rows_after_frontier(
     change_schema: &str,
 ) -> bool {
     let prev_lsn = frontier.get_st_lsn(upstream_pgt_id);
-    Spi::get_one::<bool>(&format!(
-        "SELECT EXISTS(SELECT 1 FROM {change_schema}.changes_pgt_{upstream_pgt_id} \
-         WHERE lsn > '{prev_lsn}'::pg_lsn)"
-    ))
+    let buffer =
+        crate::sql_builder::qualified(change_schema, &format!("changes_pgt_{upstream_pgt_id}"));
+    // nosemgrep: rust.spi.get_one_with_args.dynamic-format — buffer is a quoted catalog-derived relation; frontier LSN is a parameter.
+    Spi::get_one_with_args::<bool>(
+        &format!("SELECT EXISTS(SELECT 1 FROM {buffer} WHERE lsn > $1::pg_lsn)"),
+        &[prev_lsn.as_str().into()],
+    )
     .unwrap_or(Some(false))
     .unwrap_or(false)
 }
