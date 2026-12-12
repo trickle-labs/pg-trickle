@@ -523,6 +523,31 @@ pub(crate) fn validate_st_change_buffer(
     )
 }
 
+/// Older selective rebuilds could omit unprojected identity fields. Never
+/// treat SQL NULL backfilled by ADD COLUMN as a captured value.
+pub(crate) fn incomplete_keyless_layout(
+    source: pg_sys::Oid,
+    schema: &str,
+    buffer: &str,
+) -> Result<bool, PgTrickleError> {
+    Spi::get_one_with_args::<bool>(
+        "SELECT NOT EXISTS (SELECT FROM pg_catalog.pg_constraint
+                            WHERE conrelid=$1 AND contype='p')
+            AND EXISTS (
+                SELECT FROM pg_catalog.pg_attribute a
+                WHERE a.attrelid=$1 AND a.attnum>0 AND NOT a.attisdropped
+                  AND NOT EXISTS (
+                    SELECT FROM pg_catalog.pg_attribute b
+                    WHERE b.attrelid=pg_catalog.to_regclass(pg_catalog.format('%I.%I',$2::text,$3::text))
+                      AND b.attnum>0 AND NOT b.attisdropped
+                      AND b.attname::text=CASE WHEN a.attname::text=ANY($4::text[])
+                          THEN '__usr_' || a.attname::text ELSE a.attname::text END
+                      AND b.atttypid=a.atttypid AND b.atttypmod=a.atttypmod))",
+        &[source.into(),schema.trim_matches('"').into(),buffer.into(),triggers::RESERVED_CB_COLS.to_vec().into()]
+    ).map_err(|e|PgTrickleError::SpiError(e.to_string()))?
+    .ok_or_else(||PgTrickleError::InternalError("missing keyless layout result".into()))
+}
+
 fn validate_one_change_buffer(
     pgt_id: i64,
     source: &str,
@@ -630,6 +655,15 @@ fn validate_one_change_buffer(
             "buffer relation missing or has invalid relkind".into(),
         ));
     };
+    if source_kind == "BASE"
+        && incomplete_keyless_layout(
+            pg_sys::Oid::from(source_id as u32),
+            change_schema,
+            buffer_name,
+        )?
+    {
+        return Err(invalid("incomplete keyless capture descriptor. Run repair_stream_table and protected reinitialization for affected consumers".into()));
+    }
     let expected_persistence = if durability == config::ChangeBufferDurability::Unlogged {
         "u"
     } else {

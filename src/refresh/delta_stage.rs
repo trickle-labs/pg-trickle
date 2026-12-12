@@ -1242,14 +1242,20 @@ fn build_signed_bag_inverse_ctes(
         .map(|c| format!("s.{}", quote_ident(c)))
         .collect::<Vec<_>>()
         .join(", ");
-    let result_cols = cols
+    // Only the first UNION arm supplies output names. Keep user fields
+    // out of the namespace of all intermediate event and ranking columns.
+    let live_projection = cols
         .iter()
-        .map(|c| format!("l.{}", quote_ident(c)))
+        .enumerate()
+        .map(|(i, c)| format!("s.{} AS v{i}", quote_ident(c)))
         .collect::<Vec<_>>()
         .join(", ");
-    let first_cols = cols
-        .iter()
-        .map(|c| format!("f.{}", quote_ident(c)))
+    let result_cols = (0..cols.len())
+        .map(|i| format!("l.v{i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let first_cols = (0..cols.len())
+        .map(|i| format!("f.v{i}"))
         .collect::<Vec<_>>()
         .join(", ");
     let future_payload = srf_col_exprs
@@ -1259,7 +1265,8 @@ fn build_signed_bag_inverse_ctes(
         .join(", ");
     let future_projection = srf_col_exprs
         .iter()
-        .map(|(col, expr)| format!("{expr} AS {}", quote_ident(col)))
+        .enumerate()
+        .map(|(i, (_, expr))| format!("{expr} AS v{i}"))
         .collect::<Vec<_>>()
         .join(", ");
 
@@ -1277,34 +1284,34 @@ fn build_signed_bag_inverse_ctes(
             all_cols,
             "KEYLESS_ROW",
         );
-        let mut alias = "__pgt_affected_identity".to_owned();
-        while cols.contains(&alias) {
-            alias.push('_');
-        }
+        let alias = "__pgt_affected_identity".to_owned();
         extra_key = format!("c.__pgt_event_identity AS {alias}, ");
         future_key = ", c.__pgt_event_identity".into();
         live_key = format!(", {identity}");
         let key_match = format!("{identity}=k.{alias}");
         Some((alias, key_match))
-    } else if is_st && cols.iter().any(|c| c == "__pgt_row_id") {
-        let key_select = quote_ident("__pgt_row_id");
-        let key_match = "pgtrickle.row_probe_v1(s.\"__pgt_row_id\") = pgtrickle.row_probe_v1(k.\"__pgt_row_id\") AND s.\"__pgt_row_id\" = k.\"__pgt_row_id\"".to_string();
-        Some((key_select, key_match))
-    } else if !is_st && !pk_columns.is_empty() && pk_columns.iter().all(|pk| cols.contains(pk)) {
-        let key_select = pk_columns
+    } else if is_st {
+        cols.iter().position(|c| c == "__pgt_row_id").map(|i| {
+            (format!("v{i}"), format!("pgtrickle.row_probe_v1(s.\"__pgt_row_id\") = pgtrickle.row_probe_v1(k.v{i}) AND s.\"__pgt_row_id\" = k.v{i}"))
+        })
+    } else if !pk_columns.is_empty() {
+        pk_columns
             .iter()
-            .map(|c| quote_ident(c))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let key_match = pk_columns
-            .iter()
-            .map(|c| {
-                let q = quote_ident(c);
-                format!("s.{q} = k.{q}")
+            .map(|pk| cols.iter().position(|col| col == pk))
+            .collect::<Option<Vec<_>>>()
+            .map(|indices| {
+                let key_select = indices
+                    .iter()
+                    .map(|i| format!("v{i}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let key_match = indices
+                    .iter()
+                    .map(|&i| format!("s.{} = k.v{i}", quote_ident(&cols[i])))
+                    .collect::<Vec<_>>()
+                    .join(" AND ");
+                (key_select, key_match)
             })
-            .collect::<Vec<_>>()
-            .join(" AND ");
-        Some((key_select, key_match))
     } else {
         None
     };
@@ -1351,7 +1358,7 @@ fn build_signed_bag_inverse_ctes(
                      SELECT DISTINCT ON (__pgt_event_payload) * FROM {f_cte} \
                      ORDER BY __pgt_event_payload, __pgt_event_sequence\
                    ), __pgt_live_affected AS (\
-                     SELECT {live_cols}, pg_catalog.record_send(ROW({live_cols}{live_key})) AS __pgt_bound_payload \
+                     SELECT {live_projection}, pg_catalog.record_send(ROW({live_cols}{live_key})) AS __pgt_bound_payload \
                      FROM {keys_cte} k \
                      JOIN {source_table} s ON {key_match}\
                    ), __pgt_live AS (\
@@ -1393,7 +1400,7 @@ fn build_signed_bag_inverse_ctes(
                      SELECT DISTINCT ON (__pgt_event_payload) * FROM {f_cte} \
                      ORDER BY __pgt_event_payload, __pgt_event_sequence\
                    ), __pgt_live_affected AS (\
-                     SELECT {live_cols}, pg_catalog.record_send(ROW({live_cols}{live_key})) AS __pgt_bound_payload \
+                     SELECT {live_projection}, pg_catalog.record_send(ROW({live_cols}{live_key})) AS __pgt_bound_payload \
                      FROM {source_table} s WHERE EXISTS (SELECT 1 FROM {pos_cte})\
                    ), __pgt_live AS (\
                      SELECT {result_cols}, l.__pgt_bound_payload, \

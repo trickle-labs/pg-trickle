@@ -4387,6 +4387,24 @@ fn repair_stream_table_impl(name: &str, refresh_immediate: bool) -> Result<Strin
         .unwrap_or(false);
 
         let mut buffer_rebuilt = false;
+        if buf_exists && cdc::incomplete_keyless_layout(source_oid, &change_schema, &buf_name)? {
+            cdc::rebuild::sync_change_buffer_columns(
+                source_oid,
+                &change_schema,
+                &cdc::resolve_source_column_defs(source_oid)?,
+            )?;
+            if cdc::incomplete_keyless_layout(source_oid, &change_schema, &buf_name)? {
+                return Err(PgTrickleError::InvalidArgument(format!(
+                    "cannot restore complete keyless capture for source {source_oid:?}"
+                )));
+            }
+            buffer_rebuilt = true;
+            cdc_rebuilt = true;
+            actions.push(format!(
+                "keyless capture descriptor restored for OID {}",
+                source_oid.to_u32()
+            ));
+        }
         if !buf_exists {
             let col_defs = cdc::resolve_referenced_column_defs(source_oid).unwrap_or_default();
             let stable_name = cdc::get_cdc_name_for_source(source_oid);

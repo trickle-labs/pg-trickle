@@ -1407,11 +1407,13 @@ async fn test_issue_1486_downstream_capture_uses_indexed_target_probes() {
 
 async fn last_bounded_sources_staged(db: &E2eDb, st: &str) -> i64 {
     sqlx::query_scalar(
-        "SELECT COALESCE((h.refresh_reason_detail::jsonb->>'bounded_sources_staged')::bigint, -1)
-         FROM pgtrickle.pgt_refresh_history h
-         JOIN pgtrickle.pgt_stream_tables t USING (pgt_id)
-         WHERE t.pgt_name = $1
-         ORDER BY h.refresh_id DESC LIMIT 1",
+        // REINITIALIZE details are prose. Cast only the selected window.
+        "SELECT COALESCE((detail::jsonb->>'bounded_sources_staged')::bigint, -1)
+         FROM (SELECT h.refresh_reason_detail AS detail
+               FROM pgtrickle.pgt_refresh_history h
+               JOIN pgtrickle.pgt_stream_tables t USING (pgt_id)
+               WHERE t.pgt_name = $1
+               ORDER BY h.refresh_id DESC LIMIT 1) latest",
     )
     .bind(st)
     .fetch_one(&db.pool)
@@ -3004,10 +3006,12 @@ async fn test_issue_1642_keyless_add_requires_new_generation() {
         .await;
     let q = "SELECT k,min(scale(n)) AS least_scale,count(*) AS copies,count(*) FILTER (WHERE n::text='1.0') AS short_count,count(*) FILTER (WHERE n::text='1.00') AS long_count FROM evo2 GROUP BY k";
     db.create_st("evo2_st", q, "1h", "DIFFERENTIAL").await;
+    let cached = "SELECT EXISTS(SELECT FROM pgtrickle.pgt_template_cache JOIN pgtrickle.pgt_stream_tables USING(pgt_id) WHERE pgt_name='evo2_st')";
+    assert!(db.query_scalar::<bool>(cached).await);
     db.execute("INSERT INTO evo2 VALUES (101, 4.50)").await;
     db.try_execute_with_config(
         &["SET pg_trickle.block_source_ddl=false"],
-        "ALTER TABLE evo2 ADD COLUMN memo int DEFAULT 9",
+        "ALTER TABLE evo2 ADD COLUMN __pgt_event_payload int DEFAULT 9, ADD COLUMN __pgt_bound_rn int DEFAULT 7",
     )
     .await
     .unwrap();
@@ -3017,6 +3021,7 @@ async fn test_issue_1642_keyless_add_requires_new_generation() {
         )
         .await
     );
+    assert!(!db.query_scalar::<bool>(cached).await);
     db.execute("SELECT pgtrickle.refresh_stream_table('evo2_st')")
         .await;
     assert!(db.query_scalar::<bool>("SELECT NOT needs_reinit AND (SELECT copies=1 FROM evo2_st WHERE k=101) FROM pgtrickle.pgt_stream_tables WHERE pgt_name='evo2_st'").await);

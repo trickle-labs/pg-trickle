@@ -717,7 +717,11 @@ fn execute_manual_full_refresh_target(
     lock_sources: bool,
     distance_snapshot_prepared: bool,
 ) -> Result<(i64, i64), PgTrickleError> {
-    crate::cdc::window::require_complete()?;
+    // Only the legacy IMMEDIATE transition trigger executes inside its
+    // source statement. It consumes no deferred CDC window.
+    if lock_sources || !st.refresh_mode.is_immediate() {
+        crate::cdc::window::require_complete()?;
+    }
     if schema == st.pgt_schema && table_name == st.pgt_name && st.is_populated && !st.needs_reinit {
         let strategy = crate::config::pg_trickle_full_refresh_strategy();
         let fallback = crate::config::pg_trickle_shadow_full_fallback();
