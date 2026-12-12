@@ -142,7 +142,7 @@ def check_pgvector_contract(contract: dict) -> None:
         and centroid_cost.get("upgrade") is False
         and centroid_cost.get("requires_postgresql") is True
         and centroid_cost.get("suite_version") == "0.109.0"
-        and centroid_cost.get("e2e_image") == "pg_trickle_e2e_pgvector:0.8.7"
+        and centroid_cost.get("e2e_image") == "pg_trickle_e2e_pgvector:1.0.0"
         and centroid_cost.get("command_argv") == ["python3", "scripts/run_release_centroid_cost.py"]
         and centroid_cost.get("measurement_file") == "qualification-logs/raw/centroid-cost-matrix.json"
         and centroid_cost.get("nextest_retries") == 0
@@ -175,7 +175,7 @@ def check_live_rag_contract(contract: dict) -> None:
             "--rows", "10000", "100000", "--dimensions", "384", "768", "1536",
         ]
         and suite.get("measurement_file") == "qualification-logs/raw/live-rag-100k.json"
-        and suite.get("e2e_image") == "pg_trickle_e2e_pgvector:0.8.7"
+        and suite.get("e2e_image") == "pg_trickle_e2e_pgvector:1.0.0"
         and not suite.get("required_cases")
         and all(marker in runner for marker in (
             "live-rag-100k-decision-table.md",
@@ -278,7 +278,7 @@ def check_subscription_scale_contract(contract: dict) -> None:
         and suite.get("suite_version") == "0.109.0"
         and suite.get("command_argv") == ["python3", "scripts/run_release_subscription_scale.py"]
         and suite.get("measurement_file") == "qualification-logs/raw/subscription-scale-100k.json"
-        and suite.get("e2e_image") == "pg_trickle_e2e_pgvector:0.8.7"
+        and suite.get("e2e_image") == "pg_trickle_e2e_pgvector:1.0.0"
         and suite.get("nextest_retries") == 0
         and suite.get("workload")
         == "exact-package 384-dimensional 1k/10k/100k source-row subscription matrix plus 100k-row analyzed trigger-free controls at 384/768 dimensions; not a RAG benchmark",

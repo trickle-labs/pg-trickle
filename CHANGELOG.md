@@ -225,6 +225,12 @@ Run `ALTER EXTENSION pg_trickle UPDATE` after installing the 0.87.12 files.
 
 ### Added
 
+- Qualify **pgvector 1.0.0** as the recommended deployment version on
+  PostgreSQL 18 with version-attributed `0.8.7` vs `1.0.0` filtered ANN,
+  live RAG (10k/100k), centroid drift, distance-subscription, asynchronous I/O,
+  and ANN maintenance evidence (#1621); preserve pgvector `0.8.7` minimum
+  compatibility and add `sparsevec` HNSW + `vector_dims(sparsevec)`
+  differential E2E coverage.
 - Add durable shadow-build lifecycle catalog (`pgtrickle.pgt_shadow_builds`),
   worker ownership session advisory locking, unified per-source CDC retention
   synchronization across GC, compaction, partition detach, and

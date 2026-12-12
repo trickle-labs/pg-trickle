@@ -1,0 +1,116 @@
+{
+  "absolute_tolerance": 1e-05,
+  "checkpoints": [
+    {
+      "max_absolute_error": 0.0,
+      "max_bound_fraction": 0.0,
+      "refreshes": 100
+    },
+    {
+      "max_absolute_error": 0.0,
+      "max_bound_fraction": 0.0,
+      "refreshes": 200
+    },
+    {
+      "max_absolute_error": 0.0,
+      "max_bound_fraction": 0.0,
+      "refreshes": 300
+    },
+    {
+      "max_absolute_error": 0.0,
+      "max_bound_fraction": 0.0,
+      "refreshes": 400
+    },
+    {
+      "max_absolute_error": 0.0,
+      "max_bound_fraction": 0.0,
+      "refreshes": 500
+    },
+    {
+      "max_absolute_error": 0.0,
+      "max_bound_fraction": 0.0,
+      "refreshes": 600
+    },
+    {
+      "max_absolute_error": 0.0,
+      "max_bound_fraction": 0.0,
+      "refreshes": 700
+    },
+    {
+      "max_absolute_error": 0.0,
+      "max_bound_fraction": 0.0,
+      "refreshes": 800
+    },
+    {
+      "max_absolute_error": 0.0,
+      "max_bound_fraction": 0.0,
+      "refreshes": 900
+    },
+    {
+      "max_absolute_error": 0.0,
+      "max_bound_fraction": 0.0,
+      "refreshes": 1000
+    },
+    {
+      "max_absolute_error": 0.0,
+      "max_bound_fraction": 0.0,
+      "refreshes": 1100
+    },
+    {
+      "max_absolute_error": 0.0,
+      "max_bound_fraction": 0.0,
+      "refreshes": 1200
+    },
+    {
+      "max_absolute_error": 0.0,
+      "max_bound_fraction": 0.0,
+      "refreshes": 1300
+    },
+    {
+      "max_absolute_error": 0.0,
+      "max_bound_fraction": 0.0,
+      "refreshes": 1400
+    },
+    {
+      "max_absolute_error": 0.0,
+      "max_bound_fraction": 0.0,
+      "refreshes": 1500
+    },
+    {
+      "max_absolute_error": 0.0,
+      "max_bound_fraction": 0.0,
+      "refreshes": 1600
+    },
+    {
+      "max_absolute_error": 0.0,
+      "max_bound_fraction": 0.0,
+      "refreshes": 1700
+    },
+    {
+      "max_absolute_error": 0.0,
+      "max_bound_fraction": 0.0,
+      "refreshes": 1800
+    },
+    {
+      "max_absolute_error": 0.0,
+      "max_bound_fraction": 0.0,
+      "refreshes": 1900
+    },
+    {
+      "max_absolute_error": 0.0,
+      "max_bound_fraction": 0.0,
+      "refreshes": 2000
+    }
+  ],
+  "dimensions": 1536,
+  "diverse_components": false,
+  "frontier_retries": 0,
+  "latest_history_algebraic_observations": 1962,
+  "pg_trickle": "0.109.0",
+  "pgvector": "1.0.0",
+  "postgres": "PostgreSQL 18.7 (Debian 18.7-1.pgdg12+2) on x86_64-pc-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit",
+  "refresh_calls": 2000,
+  "relative_tolerance": 1e-06,
+  "seed": "0x7a139465",
+  "unbound_refreshes": 0
+}

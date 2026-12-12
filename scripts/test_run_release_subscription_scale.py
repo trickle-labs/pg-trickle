@@ -14,10 +14,11 @@ def report(
     pivots: int = 1,
     force_explicit: bool = True,
     mutation_shape: str = "single_update",
+    pgvector: str = "1.0.0",
 ) -> dict:
     return {
         "pg_trickle": "0.109.0",
-        "pgvector": "0.8.7",
+        "pgvector": pgvector,
         "postgres": "PostgreSQL 18.6 on x86_64-pc-linux-gnu",
         "dimensions": dimensions,
         "distinct_pivots": pivots,

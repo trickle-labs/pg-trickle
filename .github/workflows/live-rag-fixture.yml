@@ -35,10 +35,11 @@ jobs:
       - name: Build packaged pgvector image
         run: |
           ./tests/build_e2e_image.sh
-          ./tests/build_e2e_pgvector_image.sh 0.8.7
+          ./tests/build_e2e_pgvector_image.sh 1.0.0
       - name: Check corpus convergence and stale-result exclusion
         env:
-          PGS_E2E_IMAGE: pg_trickle_e2e_pgvector:0.8.7
+          PGS_E2E_IMAGE: pg_trickle_e2e_pgvector:1.0.0
+          PGVECTOR_EXPECTED_VERSION: "1.0.0"
           LIVE_RAG_TEST_DIM: ${{ matrix.dimension }}
         run: |
           ./scripts/run_e2e_tests.sh --retries 0 --test e2e_pgvector_revision_tests \

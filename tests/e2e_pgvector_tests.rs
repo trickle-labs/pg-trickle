@@ -13013,3 +13013,122 @@ async fn test_attach_embedding_outbox_catalog_entry() {
         "attach_embedding_outbox should store embedding_vector_column"
     );
 }
+
+/// Verify sparsevec HNSW differential maintenance on both 0.8.7 and 1.0.0,
+/// and exercise pgvector 1.0.0's new `vector_dims(sparsevec)` introspection
+/// inside a differential stream table when available.
+#[tokio::test]
+async fn test_pgvector_sparsevec_vector_dims_and_hnsw_differential() {
+    let db = E2eDb::new().await.with_extension().await;
+    setup_pgvector(&db).await;
+
+    let vector_version: String = db
+        .query_scalar("SELECT extversion FROM pg_extension WHERE extname = 'vector'")
+        .await;
+    if let Ok(expected) = std::env::var("PGVECTOR_EXPECTED_VERSION") {
+        assert_eq!(
+            vector_version, expected,
+            "installed pgvector version must match PGVECTOR_EXPECTED_VERSION"
+        );
+    }
+
+    db.execute("CREATE TABLE sparse_q_src (id int PRIMARY KEY, embedding sparsevec(5) NOT NULL)")
+        .await;
+    db.execute(
+        "INSERT INTO sparse_q_src VALUES \
+         (1, '{1:1.0,3:0.5}/5'), \
+         (2, '{2:1.0,4:0.25}/5'), \
+         (3, '{1:0.9,5:0.1}/5')",
+    )
+    .await;
+
+    db.execute(
+        "SELECT * FROM pgtrickle.embedding_stream_table(\
+         'sparse_q_st', 'sparse_q_src', 'embedding')",
+    )
+    .await;
+
+    // Mutate source (INSERT, UPDATE, DELETE) and verify differential refresh + HNSW scan.
+    db.execute("INSERT INTO sparse_q_src VALUES (4, '{1:0.95,3:0.4}/5')")
+        .await;
+    db.execute("UPDATE sparse_q_src SET embedding = '{2:0.8,5:0.6}/5' WHERE id = 2")
+        .await;
+    db.execute("DELETE FROM sparse_q_src WHERE id = 3").await;
+    db.refresh_st("sparse_q_st").await;
+
+    let action: String = db
+        .query_scalar(
+            "SELECT action FROM pgtrickle.pgt_refresh_history \
+             WHERE pgt_id = (SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'sparse_q_st') \
+             ORDER BY refresh_id DESC LIMIT 1",
+        )
+        .await;
+    assert_eq!(
+        action, "DIFFERENTIAL",
+        "sparsevec stream table must refresh differentially"
+    );
+
+    let count: i64 = db.query_scalar("SELECT count(*) FROM sparse_q_st").await;
+    assert_eq!(
+        count, 3,
+        "sparsevec stream table must reflect INSERT/UPDATE/DELETE"
+    );
+
+    let nearest: i32 = db
+        .query_scalar(
+            "SELECT id FROM sparse_q_st \
+             ORDER BY embedding::sparsevec(5) <-> '{1:1.0,3:0.5}/5'::sparsevec(5) LIMIT 1",
+        )
+        .await;
+    assert_eq!(
+        nearest, 1,
+        "nearest sparsevec neighbor must match exact vector"
+    );
+
+    let has_sparse_dims: bool = db
+        .query_scalar(
+            "SELECT EXISTS ( \
+               SELECT 1 FROM pg_proc \
+               WHERE proname = 'vector_dims' \
+                 AND pg_get_function_identity_arguments(oid) = 'sparsevec' \
+             )",
+        )
+        .await;
+
+    if vector_version.starts_with("0.8.") {
+        assert!(
+            !has_sparse_dims,
+            "pgvector 0.8.x should not expose vector_dims(sparsevec)"
+        );
+    } else {
+        assert!(
+            has_sparse_dims,
+            "pgvector {vector_version} should expose vector_dims(sparsevec)"
+        );
+        db.create_st(
+            "sparse_dims_st",
+            "SELECT id, vector_dims(embedding) AS dims FROM sparse_q_src",
+            "1m",
+            "DIFFERENTIAL",
+        )
+        .await;
+        db.execute("INSERT INTO sparse_q_src VALUES (5, '{5:1.0}/5')")
+            .await;
+        db.execute("DELETE FROM sparse_q_src WHERE id = 4").await;
+        db.refresh_st("sparse_dims_st").await;
+
+        let mismatched: i64 = db
+            .query_scalar(
+                "SELECT count(*) FROM ( \
+                   (SELECT id, dims FROM sparse_dims_st EXCEPT SELECT id, vector_dims(embedding) FROM sparse_q_src) \
+                   UNION ALL \
+                   (SELECT id, vector_dims(embedding) FROM sparse_q_src EXCEPT SELECT id, dims FROM sparse_dims_st) \
+                 ) diff",
+            )
+            .await;
+        assert_eq!(
+            mismatched, 0,
+            "vector_dims(sparsevec) differential stream table must match native query"
+        );
+    }
+}

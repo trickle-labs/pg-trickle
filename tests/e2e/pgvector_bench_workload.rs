@@ -979,7 +979,16 @@ async fn test_pgvector_filtered_ann_workload() {
         let mut recalls = Vec::new();
         let mut recorded_plan = serde_json::Value::Null;
         let mut exact_plan = serde_json::Value::Null;
-        let mut settings = (String::new(), String::new());
+        let mut settings = (
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+        );
+        let hnsw_iterative_override = std::env::var("PGVECTOR_BENCH_HNSW_ITERATIVE_SCAN").ok();
+        let ivfflat_probes_override = std::env::var("PGVECTOR_BENCH_IVFFLAT_PROBES").ok();
+        let effective_io_override = std::env::var("PGVECTOR_BENCH_EFFECTIVE_IO_CONCURRENCY").ok();
         for id in 1..=samples {
             let (tenant, query): (i32, String) = sqlx::query_as(
                 "SELECT tenant, embedding::text FROM vector_bench_source WHERE id = $1",
@@ -989,6 +998,27 @@ async fn test_pgvector_filtered_ann_workload() {
             .await
             .expect("query vector");
             let mut tx = db.pool.begin().await.expect("benchmark transaction");
+            if let Some(ref mode) = hnsw_iterative_override {
+                sqlx::query("SELECT set_config('hnsw.iterative_scan', $1, true)")
+                    .bind(mode)
+                    .execute(&mut *tx)
+                    .await
+                    .expect("set hnsw.iterative_scan");
+            }
+            if let Some(ref probes) = ivfflat_probes_override {
+                sqlx::query("SELECT set_config('ivfflat.probes', $1, true)")
+                    .bind(probes)
+                    .execute(&mut *tx)
+                    .await
+                    .expect("set ivfflat.probes");
+            }
+            if let Some(ref io_conc) = effective_io_override {
+                sqlx::query("SELECT set_config('effective_io_concurrency', $1, true)")
+                    .bind(io_conc)
+                    .execute(&mut *tx)
+                    .await
+                    .expect("set effective_io_concurrency");
+            }
             sqlx::query("SET LOCAL enable_seqscan = off")
                 .execute(&mut *tx)
                 .await
@@ -1014,7 +1044,11 @@ async fn test_pgvector_filtered_ann_workload() {
                     .await
                     .expect("ANN plan");
                 settings = sqlx::query_as(
-                    "SELECT current_setting('hnsw.ef_search'), current_setting('ivfflat.probes')",
+                    "SELECT current_setting('hnsw.ef_search'), \
+                            current_setting('ivfflat.probes'), \
+                            current_setting('hnsw.iterative_scan'), \
+                            current_setting('effective_io_concurrency'), \
+                            current_setting('io_method')",
                 )
                 .fetch_one(&mut *tx)
                 .await
@@ -1081,6 +1115,7 @@ async fn test_pgvector_filtered_ann_workload() {
         results.push(serde_json::json!({"method": method, "metric": "cosine", "tenant_fraction": 0.1,
             "k": 10, "retrieval_ms": percentiles(latencies), "recall_at_k": recalls,
             "hnsw_ef_search": settings.0, "ivfflat_probes": settings.1,
+            "hnsw_iterative_scan": settings.2, "effective_io_concurrency": settings.3, "io_method": settings.4,
             "index_bytes": index_bytes, "corpus_total_bytes_including_indexes": corpus_bytes, "ann_plan": recorded_plan, "exact_plan": exact_plan}));
         db.execute("DROP INDEX vector_bench_ann").await;
     }

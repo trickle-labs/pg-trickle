@@ -20,17 +20,19 @@ maintained correctly under differential refresh.
 
 ## Prerequisites
 
-pg_trickle targets PostgreSQL 18. The minimum supported pgvector release
-is **0.8.7**; the bounded compatibility matrix targets **0.8.7 and 1.0.0**.
+pg_trickle targets PostgreSQL 18. **pgvector 1.0.0** is the recommended
+deployment version (see the [0.8.7 vs 1.0.0 qualification report](../../benchmarks/pgvector/results/2026-12-12-pgvector-1.0.0-qualification-amd64/README.md));
+**0.8.7** remains the minimum supported release, and the compatibility matrix
+qualifies both **0.8.7 and 1.0.0**.
 Versions 0.8.1 through 0.8.6 are no longer supported or actively qualified:
 upgrade to a supported release and consult the
 [pgvector changelog](https://github.com/pgvector/pgvector/blob/master/CHANGELOG.md)
 for index, aggregate and security fixes. This is a support policy, not a
-runtime version check. The 1.0.0 release contract also requires the functional
-release cases and a persisted 0.8.7-to-1.0.0 upgrade witness. A 1.0.0 support
-claim depends on passing qualification for the exact candidate; this is not
-a blanket claim for untested versions. Performance qualification of 1.0.0
-is tracked separately in [#1621](https://github.com/trickle-labs/pg-trickle/issues/1621).
+runtime version check. The 1.0.0 release contract requires the functional
+release cases, the exact-package live-RAG/centroid/subscription matrices, and a
+persisted 0.8.7-to-1.0.0 upgrade witness. Support claims depend on passing
+qualification for the exact candidate; this is not a blanket claim for untested
+versions.
 
 When upgrading, follow the [upstream 1.0 upgrade notes](https://github.com/pgvector/pgvector/blob/v1.0.0/README.md#10):
 install the matching PostgreSQL 18 binaries first, restart the server with the
@@ -38,11 +40,15 @@ new binaries, then run `ALTER EXTENSION vector UPDATE TO '1.0.0';` in each
 database. Back up and test the upgrade in a representative environment.
 Upstream does not prescribe a blanket index rebuild for 1.0; validate existing
 indexes and follow upstream maintenance guidance for your installation.
-HNSW iterative scans now default to enabled; for distance-filtered queries,
-consider the documented materialized CTE rewrite or explicitly set
-`hnsw.iterative_scan = off` for the old behavior. IVFFlat probes now default to
-the square root of the number of lists; set `ivfflat.probes = 1` to restore the
-old default. Review `effective_io_concurrency` for asynchronous index I/O.
+HNSW iterative scans now default to `strict_order` (substantially improving
+filtered recall@K, with extra scan work on selective filters); for
+distance-filtered queries (`WHERE embedding <-> q < threshold`), use a
+`MATERIALIZED` CTE with the distance filter outside, or explicitly set
+`hnsw.iterative_scan = off` for the 0.8.7 behavior. IVFFlat probes now default
+to `-1` (`sqrt(lists)`); set `ivfflat.probes = 1` to restore the old default.
+Review `effective_io_concurrency` for PostgreSQL 18 asynchronous index I/O
+(`io_method = worker`). On pgvector 1.0.0+, `vector_dims(sparsevec)` is also
+available in differential stream table queries.
 Use the explicit Bookworm tag when keeping a Bookworm-based Docker deployment;
 the unsuffixed 1.0 tags use Trixie. These are operational considerations,
 not changes to pg_trickle's experimental aggregate or centroid guarantees.

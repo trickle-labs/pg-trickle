@@ -19425,6 +19425,18 @@
       "observed_light_s": null,
       "observed_full_s": 10.501
     },
+    "e2e_pgvector_tests::test_pgvector_sparsevec_vector_dims_and_hnsw_differential": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "pgvector 0.8.7/1.0.0 sparsevec HNSW differential refresh and vector_dims(sparsevec) introspection",
+      "assertion": "sparsevec HNSW differential refresh matches native queries on 0.8.7/1.0.0; vector_dims(sparsevec) differential stream table matches native query on 1.0.0",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": 5.5
+    },
     "e2e_pgvector_tests::test_embedding_stream_table_index_conflict_rolls_back_creation": {
       "allocation": "full_only",
       "features": "pg18",

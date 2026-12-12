@@ -40,6 +40,18 @@ PLAN_CASES = {
     ),
 }
 REPORT_MARKER = "PGVECTOR_SUBSCRIPTION_BENCHMARK_JSON="
+DEFAULT_PGVECTOR_VERSION = "1.0.0"
+SUPPORTED_PGVECTOR_VERSIONS = ("0.8.7", "1.0.0")
+
+
+def expected_pgvector_version() -> str:
+    version = os.environ.get("PGVECTOR_EXPECTED_VERSION", DEFAULT_PGVECTOR_VERSION)
+    if version not in SUPPORTED_PGVECTOR_VERSIONS:
+        raise ValueError(
+            f"unsupported PGVECTOR_EXPECTED_VERSION {version!r}; "
+            f"expected one of {', '.join(SUPPORTED_PGVECTOR_VERSIONS)}"
+        )
+    return version
 TEST_COMMAND = [
     "bash",
     "scripts/run_e2e_tests.sh",
@@ -103,7 +115,11 @@ def parse_case(
     force_explicit: bool = True,
     pivots: int = 1,
     mutation_shape: str = "single_update",
+    pgvector_version: str | None = None,
 ) -> dict:
+    expected_pgvector = pgvector_version or expected_pgvector_version()
+    if expected_pgvector not in SUPPORTED_PGVECTOR_VERSIONS:
+        raise ValueError(f"unsupported pgvector version {expected_pgvector!r}")
     reports = [line.removeprefix(REPORT_MARKER) for line in output.splitlines() if line.startswith(REPORT_MARKER)]
     if len(reports) != 1:
         raise ValueError("subscription benchmark must emit exactly one JSON result")
@@ -113,7 +129,7 @@ def parse_case(
     postgres = report.get("postgres", "")
     if (
         report.get("pg_trickle") != "0.109.0"
-        or report.get("pgvector") != "0.8.7"
+        or report.get("pgvector") != expected_pgvector
         or not isinstance(postgres, str)
         or not re.match(r"^PostgreSQL 18(?:\.|\s)", postgres)
         or report.get("dimensions") != dimensions
@@ -186,11 +202,12 @@ def run_case(
     plan_path: Path | None,
     mutation_shape: str = "single_update",
 ) -> dict:
+    pgvector_version = expected_pgvector_version()
     environment = os.environ.copy()
     environment.update(
         {
             "PGT_RELEASE_MACHINE_FORMAT": "1",
-            "PGVECTOR_EXPECTED_VERSION": "0.8.7",
+            "PGVECTOR_EXPECTED_VERSION": pgvector_version,
             "PGVECTOR_SUB_ROWS": str(rows),
             "PGVECTOR_SUB_COUNTS": str(subscriptions),
             "PGVECTOR_SUB_DIM": str(dimensions),
@@ -244,6 +261,7 @@ def run_case(
         force_explicit=force_explicit,
         pivots=pivots,
         mutation_shape=mutation_shape,
+        pgvector_version=pgvector_version,
     )
     report["resource_samples"] = sampler.samples
     report["resource_file"] = stats_path.relative_to(ROOT).as_posix()
@@ -340,6 +358,7 @@ def main() -> int:
             raise ValueError("measurement output must stay inside the repository workspace")
         result = {
             "status": "running",
+            "pgvector_version": expected_pgvector_version(),
             "candidate_commit": os.environ["PGT_RELEASE_CANDIDATE_COMMIT"],
             "package_sha256": os.environ["PGT_RELEASE_ARTIFACT_SHA256"],
             "workload": "distance-subscription scale; not a RAG benchmark",

@@ -22,6 +22,18 @@ ROWS = 5000
 SAMPLES = 20
 WARMUP = 3
 MARKER = "PGVECTOR_BENCHMARK_JSON="
+DEFAULT_PGVECTOR_VERSION = "1.0.0"
+SUPPORTED_PGVECTOR_VERSIONS = ("0.8.7", "1.0.0")
+
+
+def expected_pgvector_version() -> str:
+    version = os.environ.get("PGVECTOR_EXPECTED_VERSION", DEFAULT_PGVECTOR_VERSION)
+    if version not in SUPPORTED_PGVECTOR_VERSIONS:
+        raise ValueError(
+            f"unsupported PGVECTOR_EXPECTED_VERSION {version!r}; "
+            f"expected one of {', '.join(SUPPORTED_PGVECTOR_VERSIONS)}"
+        )
+    return version
 
 
 def parse_measurement(
@@ -132,6 +144,7 @@ def run_case(dimensions: int, changed_rows: int, cache_mode: str, concurrent_wri
     stats_path = measurement_path.with_name(f"{stem}-docker-stats.jsonl")
     log_path.unlink(missing_ok=True)
     stats_path.unlink(missing_ok=True)
+    pgvector_version = expected_pgvector_version()
     environment = os.environ.copy()
     environment.update(
         {
@@ -143,7 +156,7 @@ def run_case(dimensions: int, changed_rows: int, cache_mode: str, concurrent_wri
             "PGVECTOR_CENTROID_REWRITE_ROWS": str(changed_rows),
             "PGVECTOR_CENTROID_CACHE_MODE": cache_mode,
             "PGVECTOR_CENTROID_CONCURRENT_WRITER": "1" if concurrent_writer else "0",
-            "PGVECTOR_EXPECTED_VERSION": "0.8.7",
+            "PGVECTOR_EXPECTED_VERSION": pgvector_version,
             "PGT_RELEASE_NEXTEST_RETRIES": "0",
         }
     )
@@ -176,7 +189,7 @@ def run_case(dimensions: int, changed_rows: int, cache_mode: str, concurrent_wri
     if completed.returncode != 0:
         raise RuntimeError(f"{stem} test failed; see {log_path}:\n{completed.stdout[-4000:]}")
     report = parse_measurement(completed.stdout, dimensions, cache_mode, concurrent_writer)
-    if report.get("pgvector") != "0.8.7" or not report.get("postgres", "").startswith("PostgreSQL 18."):
+    if report.get("pgvector") != pgvector_version or not report.get("postgres", "").startswith("PostgreSQL 18."):
         raise ValueError(f"{stem} ran against an unsupported database image")
     if sampler.samples == 0:
         raise RuntimeError(f"{stem} produced no Docker CPU/memory samples; see {stats_path}")
@@ -215,6 +228,7 @@ def main() -> int:
     evidence: list[Path] = []
     result = {
         "status": "running",
+        "pgvector_version": expected_pgvector_version(),
         "rows": ROWS,
         "dimensions": list(DIMENSIONS),
         "warmup_rounds": WARMUP,

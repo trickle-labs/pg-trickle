@@ -860,7 +860,7 @@
         "1536"
       ],
       "measurement_file": "qualification-logs/raw/live-rag-100k.json",
-      "e2e_image": "pg_trickle_e2e_pgvector:0.8.7",
+      "e2e_image": "pg_trickle_e2e_pgvector:1.0.0",
       "workload": "exact v0.109.0 package; 10,000- and 100,000-document mixed update/insert/delete workloads at 384, 768 and 1,536 dimensions with one concurrent reader"
     },
     {
@@ -1040,7 +1040,7 @@
         "scripts/run_release_centroid_cost.py"
       ],
       "measurement_file": "qualification-logs/raw/centroid-cost-matrix.json",
-      "e2e_image": "pg_trickle_e2e_pgvector:0.8.7",
+      "e2e_image": "pg_trickle_e2e_pgvector:1.0.0",
       "nextest_retries": 0,
       "required_modes": [
         {"cache_mode": "warm", "concurrent_writer": false},
@@ -1066,7 +1066,7 @@
         "scripts/run_release_subscription_scale.py"
       ],
       "measurement_file": "qualification-logs/raw/subscription-scale-100k.json",
-      "e2e_image": "pg_trickle_e2e_pgvector:0.8.7",
+      "e2e_image": "pg_trickle_e2e_pgvector:1.0.0",
       "nextest_retries": 0,
       "workload": "exact-package 384-dimensional 1k/10k/100k source-row subscription matrix plus 100k-row analyzed trigger-free controls at 384/768 dimensions; not a RAG benchmark"
     },
