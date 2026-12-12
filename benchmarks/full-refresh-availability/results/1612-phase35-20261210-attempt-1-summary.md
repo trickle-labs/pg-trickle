@@ -66,3 +66,23 @@ The build ran for 4,736,486 ms (1 h 18 min 56.486 s), with 2,463,514 ms remainin
 Raw attempt artifacts remain in the private local evidence bundle and are not included in this summary. A local SHA-256 manifest verified 52 evidence files (53,284,325 bytes); all 22 compressed files passed gzip integrity checks. The manifest is retained outside the repository.
 
 The attempt does not qualify #1612 or #1561. Any further full-scale attempt requires separate authorization.
+
+## Additive evidence correction (2026-12-12)
+
+The reported median `applied rate` of 19,100.8 rows/s is the median of
+`applied_delta_rows / shadow_apply_ms`; it measures SQL shadow-apply time only.
+It is not end-to-end catch-up throughput. The retained round data gives a
+progressing-round wall applied rate of 6,589.5 rows/s and a catch-up elapsed
+rate of 6,586.8 rows/s. The latter denominator is the recorded build elapsed
+less bulk and index build time because the attempt stopped before Phase 3.5.
+The exact formulas and per-round comparison are in the
+[catch-up comparison](qualification-catchup-comparison-1612-20261212.md).
+
+The earlier sentence saying no Docker VM root time series was recorded was
+incorrect. The private coordinator evidence has 565 usable Docker VM-root
+samples; the minimum free-space reading was 912,960,557,056 bytes. The
+coordinator watchdog ran and recorded no errors or disk-stop trigger. It
+samples `df` on the labeled container root and is not a direct measurement of
+the Docker Desktop virtual-disk file. The full boundary and counts are in the
+linked comparison document. The original paragraph is preserved as historical
+report text; this section is the correction.

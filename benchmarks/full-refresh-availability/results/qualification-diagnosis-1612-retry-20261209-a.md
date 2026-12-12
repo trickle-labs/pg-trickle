@@ -38,3 +38,16 @@ After the database run had recorded `SHADOW_DIFF_TOO_LARGE`, `run.py` began comp
 - `benchmarks/full-refresh-availability/qualify-25m-1612.py`: disk watchdog currently expects the uncompressed sample path.
 
 No other qualification arm ran. This result does not qualify #1612 or #1561.
+
+## Additive catch-up telemetry correction (2026-12-12)
+
+The historical sentence above reporting an approximately 7,711-row/s median
+effective catch-up input rate is not reproducible from the retained
+`round-metrics.json`. Recalculation gives a median of 7,584.1 rows/s and a
+weighted progressing-round rate of 7,675.6 rows/s for
+`cdc_input_rows_estimate / round_ms`. The old harness field
+`applied_rows_per_second` divided by `shadow_apply_ms`, so it measured SQL
+shadow-apply time, not end-to-end catch-up. This correction is additive; the
+historical text and run artifacts remain unchanged. See the
+[two-attempt comparison](qualification-catchup-comparison-1612-20261212.md)
+for exact denominators and the later attempt's corrected rates.

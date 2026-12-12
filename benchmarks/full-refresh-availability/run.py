@@ -1127,7 +1127,7 @@ def add_writer_rate_metrics(telemetry: dict[str, Any], samples: list[tuple[int, 
         round_metrics["incoming_cdc_rows_per_second_estimate"] = (
             completed * nominal_rows_per_tx * 1_000_000 / duration_us if duration_us else None
         )
-        round_metrics["effective_catchup_input_rows_per_second_estimate"] = (
+        round_metrics["round_wall_cdc_input_rows_per_second_estimate"] = (
             round_metrics.get("cdc_input_rows_estimate", 0) * 1_000_000 / duration_us
             if duration_us else None
         )
@@ -1188,8 +1188,12 @@ def parse_shadow_catchup_events(log_slice: bytes) -> dict[str, Any]:
             parsed["cdc_staged_rows_per_second"] = (
                 parsed.get("cdc_input_rows_estimate", 0) * 1000 / stage_ms if stage_ms else None
             )
-            parsed["applied_rows_per_second"] = (
+            parsed["shadow_apply_sql_rows_per_second"] = (
                 parsed.get("applied_delta_rows", 0) * 1000 / apply_ms if apply_ms else None
+            )
+            round_ms = parsed.get("round_ms", 0)
+            parsed["round_wall_applied_rows_per_second"] = (
+                parsed.get("applied_delta_rows", 0) * 1000 / round_ms if round_ms else None
             )
             rounds.append(parsed)
     cutover_rows_threshold = config.get("cutover_rows_threshold", -1) if config else -1
@@ -1205,6 +1209,24 @@ def parse_shadow_catchup_events(log_slice: bytes) -> dict[str, Any]:
             "cutover_rows_threshold": QUALIFICATION_PROFILE["cutover_rows_threshold"],
         }),
         "rounds": rounds,
+        "throughput_metric_semantics": {
+            "shadow_apply_sql_rows_per_second": (
+                "applied_delta_rows divided by shadow_apply_ms; SQL shadow-mutation time only"
+            ),
+            "round_wall_applied_rows_per_second": (
+                "applied_delta_rows divided by round_ms; one progress round wall time"
+            ),
+            "round_wall_cdc_input_rows_per_second_estimate": (
+                "cdc_input_rows_estimate divided by round_ms; not a net backlog-drain rate"
+            ),
+            "incoming_cdc_rows_per_second_estimate": (
+                "committed writer transactions in the round times configured nominal CDC rows "
+                "per transaction, divided by round_ms"
+            ),
+            "cdc_arrival_rows_per_second_estimate": (
+                "cdc_input_rows_estimate divided by the interval between applied frontier timestamps"
+            ),
+        },
         "abort_events": aborts,
         "round_count": len(rounds),
         "pending_probe_telemetry_complete": bool(rounds) and all(
@@ -3479,6 +3501,9 @@ def self_check() -> None:
     )
     assert not bad_worker_rounds["worker_configuration_verified"]
     assert telemetry["rounds"][0]["applied_delta_rows"] == 75
+    assert telemetry["rounds"][0]["shadow_apply_sql_rows_per_second"] == 3_750
+    assert telemetry["rounds"][0]["round_wall_applied_rows_per_second"] == 750
+    assert "applied_rows_per_second" not in telemetry["rounds"][0]
     assert telemetry["rounds"][0]["frontier_before"] == '{"sources":{"42":{"lsn":"0/10"}},"data_timestamp":"t0"}'
     assert telemetry["rounds"][0]["frontier_after"] == '{"sources":{"42":{"lsn":"0/20"}},"data_timestamp":"t1"}'
     assert telemetry["rounds"][0]["pending_cdc_rows_capped"] == 10001
@@ -3502,7 +3527,8 @@ def self_check() -> None:
     ], "insert", 1000, 1000)
     assert round_metrics["writer_transactions_committed_during_round"] == 1
     assert round_metrics["incoming_cdc_rows_per_second_estimate"] == 10_000
-    assert round_metrics["effective_catchup_input_rows_per_second_estimate"] == 1_000
+    assert round_metrics["round_wall_cdc_input_rows_per_second_estimate"] == 1_000
+    assert "effective_catchup_input_rows_per_second_estimate" not in round_metrics
     assert round_metrics["cdc_window_ms"] == 900
     assert round(round_metrics["cdc_arrival_rows_per_second_estimate"], 3) == 111.111
     assert "not an exact backlog count" in telemetry["pending_probe_semantics"]

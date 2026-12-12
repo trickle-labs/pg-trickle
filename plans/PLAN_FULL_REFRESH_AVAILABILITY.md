@@ -1634,3 +1634,43 @@ The 500,000,000,000-byte gate remains active.
 - Availability remains **INCONCLUSIVE** under the approved attribution policy. Ordinary writer-to-writer relation-extension waits are reported separately; sampled source-writer waits without proven attribution remain unresolved.
 - The coordinator stopped after the single insert-shadow arm. The other arms were deferred. Cleanup and watchdog error counts were zero. #1612 and #1561 remain open and unqualified.
 - Full catch-up round metrics, resource measurements, availability classification, and comparison with the previous failed attempt are in the [credential-free attempt summary](../benchmarks/full-refresh-availability/results/1612-phase35-20261210-attempt-1-summary.md). Raw logs remain private and were not committed.
+
+### Catch-up comparison and bounded next decision (2026-12-12)
+
+The [comparative analysis](../benchmarks/full-refresh-availability/results/qualification-catchup-comparison-1612-20261212.md)
+reconciles both 25M attempts' round telemetry, exact throughput denominators,
+frontier movement, HeldBack time, phase costs, probe saturation, availability
+attribution, and Docker VM-disk samples. It finds that the later attempt began
+with a smaller first CDC-window estimate but ran about 20 minutes longer at a
+lower wall-clock applied rate while incoming writer throughput stayed near
+4.9–5.0K rows/s. The final applied windows shrank to 43K rows over 6.988 s;
+all 20 progressing events advanced their frontier. This supports a possible
+convergence trend, but the exact convergence probe remained at its 10,001-row
+lower bound and does not reveal the exact pending count.
+
+The comparison corrects the published latest summary's `median applied rate`:
+19,100.8 rows/s is SQL shadow-apply time only. The later attempt's
+progress-round wall applied rate was 6,589.5 rows/s and its end-to-end catch-up
+elapsed rate was 6,586.8 rows/s. New harness output uses separate SQL-apply,
+round-wall-applied, and estimated round-wall CDC-input field names; historical
+raw JSON remains unchanged.
+
+The same analysis corrects the summary's claim that Docker VM root samples were
+absent: the coordinator recorded 565 usable samples with a 912,960,557,056-byte
+minimum and no watchdog error or trigger. The metric is `df` on the labeled
+container root, not the Docker Desktop virtual-disk file. Availability remains
+INCONCLUSIVE: 132 sampled relation-extension wait rows lack blocker identity;
+they remain unresolved, not zero shadow blocking.
+
+Recommendation for owner review: a qualification-only 30-progress-round
+ceiling is plausible from the contracting final-round sequence, but should not
+be activated automatically. The additional ten rounds are estimated at about
+4.5 minutes only if they behave like the latest ten; they would consume time
+needed for staging and cutover. The prior 3,321,970-ms Phase 3.5 would not fit
+the remaining time, while the optimized Phase 3.5 implementation has not been
+measured at 25M. The latest 23,461,002 applied delta rows are not the exact
+live-to-shadow signed diff; their arithmetic difference to the 25M cap is
+1,538,998 rows, but this is not measured cap margin. Keep the current
+20-round, 25M-image, 7,200-second and 16-GiB limits unchanged until the owner
+reviews those risks. No subsequent full-scale attempt is recommended at this
+point; #1612 and #1561 remain open and unqualified.
