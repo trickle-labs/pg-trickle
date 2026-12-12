@@ -2786,6 +2786,7 @@ unsafe fn parse_defining_query_inner(query: &str) -> Result<ParseResult, PgTrick
     ANALYZED_AGGREGATE_LOCATIONS.with(|cache| *cache.borrow_mut() = None);
     CURRENT_DEFINING_QUERY.with(|current| *current.borrow_mut() = query.to_string());
     ANALYZED_LATERAL_FUNCTIONS.with(|cache| *cache.borrow_mut() = None);
+    NOOP_CAST_VAR_LOCATIONS.with(|cache| *cache.borrow_mut() = None);
 
     // PERF-2 (v0.30.0): Reject queries whose approximate parse-node count
     // would exceed pg_trickle.max_parse_nodes.  We estimate node count
@@ -3333,7 +3334,7 @@ unsafe fn parse_select_stmt_inner(
             let mut group_by = Vec::new();
             for node_ptr in group_list.iter_ptr() {
                 // SAFETY: Node pointer from a valid parse-tree list; allocated by raw_parser.
-                let expr = safe_node_to_expr(node_ptr)?;
+                let expr = unsafe { parse_target_expr(node_ptr)? };
                 group_by.push(expr);
             }
             // SAFETY: Parse-tree pointer from PostgreSQL's raw_parser; valid within current memory context.
@@ -3355,7 +3356,7 @@ unsafe fn parse_select_stmt_inner(
         let mut group_by = Vec::new();
         for node_ptr in group_list.iter_ptr() {
             // SAFETY: Node pointer from a valid parse-tree list; allocated by raw_parser.
-            let expr = safe_node_to_expr(node_ptr)?;
+            let expr = unsafe { parse_target_expr(node_ptr)? };
             group_by.push(expr);
         }
 
@@ -3370,7 +3371,14 @@ unsafe fn parse_select_stmt_inner(
         // expression name (l_suppkey), losing the alias. Detect renames
         // BEFORE moving group_by into the Aggregate.
         // SAFETY: Parse-tree pointer from PostgreSQL's raw_parser; valid within current memory context.
-        let (target_exprs, target_aliases) = unsafe { parse_target_list(&target_list)? };
+        let (target_exprs, target_aliases, unwrapped_casts) =
+            unsafe { parse_target_list_with_unwrapped_casts(&target_list)? };
+        for group_expr in &mut group_by {
+            let sql = group_expr.to_sql();
+            if let Some((_, unwrapped)) = unwrapped_casts.iter().find(|(raw, _)| *raw == sql) {
+                *group_expr = unwrapped.clone();
+            }
+        }
 
         let coalesced_sum_defaults: std::collections::HashMap<String, Expr> = target_exprs
             .iter()
@@ -3663,7 +3671,7 @@ unsafe fn parse_appended_scalar_target_subqueries(
         }
 
         // SAFETY: Node pointer from a valid parse-tree list; allocated by raw_parser.
-        let expr = safe_node_to_expr(rt.val)?;
+        let expr = unsafe { parse_target_expr(rt.val)? };
         if matches!(expr, Expr::Star { .. }) {
             return Ok(None);
         }
@@ -7178,7 +7186,36 @@ unsafe fn deparse_typename(tn: *mut pg_sys::TypeName) -> String {
             parts.push(s);
         }
     }
-    parts.join(".")
+    let mut sql = parts.join(".");
+    // Preserve explicit type modifiers such as varchar(4) or numeric(10, 2)
+    // so narrowing/rounding casts retain their exact semantics in delta SQL.
+    // Interval stores an internal field bitmask in `typmods`, not a precision.
+    let is_interval = parts
+        .last()
+        .is_some_and(|name| name.eq_ignore_ascii_case("interval"));
+    // SAFETY: `tn` is verified non-null above and allocated by `raw_parser`.
+    if !is_interval && unsafe { !(*tn).typmods.is_null() } {
+        // SAFETY: `(*tn).typmods` is a non-null List of parser expression nodes.
+        let mods = unsafe { pgrx::PgList::<pg_sys::Node>::from_pg((*tn).typmods) };
+        let mod_strs: Vec<String> = mods
+            .iter_ptr()
+            .filter_map(|m| safe_node_to_expr(m).ok().map(|e| e.to_sql()))
+            .collect();
+        if !mod_strs.is_empty() {
+            sql.push('(');
+            sql.push_str(&mod_strs.join(", "));
+            sql.push(')');
+        }
+    }
+    // SAFETY: `(*tn).arrayBounds` is null or a List of Integer nodes from `raw_parser`.
+    if unsafe { !(*tn).arrayBounds.is_null() } {
+        // SAFETY: `(*tn).arrayBounds` is a non-null List pointer.
+        let bounds = unsafe { pgrx::PgList::<pg_sys::Node>::from_pg((*tn).arrayBounds) };
+        for _ in 0..bounds.len() {
+            sql.push_str("[]");
+        }
+    }
+    sql
 }
 
 /// Check if the target list contains any window function calls (FuncCall with non-null `over`),
@@ -7568,6 +7605,168 @@ thread_local! {
     static ANALYZED_AGGREGATE_LOCATIONS: RefCell<Option<HashMap<i32, pg_sys::Oid>>> = const { RefCell::new(None) };
     static CURRENT_DEFINING_QUERY: RefCell<String> = const { RefCell::new(String::new()) };
     static ANALYZED_LATERAL_FUNCTIONS: RefCell<Option<HashMap<i32, AnalyzedLateralFunction>>> = const { RefCell::new(None) };
+    static NOOP_CAST_VAR_LOCATIONS: RefCell<Option<HashSet<i32>>> = const { RefCell::new(None) };
+}
+
+#[cfg(any(not(test), feature = "pg_test"))]
+unsafe extern "C-unwind" fn noop_cast_var_walker(
+    node: *mut pg_sys::Node,
+    context: *mut std::ffi::c_void,
+) -> bool {
+    if node.is_null() {
+        return false;
+    }
+    // SAFETY: `node` is owned by PostgreSQL's analyzed Query tree and `context`
+    // points to the caller's live `HashSet<i32>`.
+    unsafe {
+        if pgrx::is_a(node, pg_sys::NodeTag::T_Query) {
+            let query = &*(node as *const pg_sys::Query);
+            let locations = &mut *(context as *mut HashSet<i32>);
+            let target_list = pgrx::PgList::<pg_sys::TargetEntry>::from_pg(query.targetList);
+            for tle_ptr in target_list.iter_ptr() {
+                if tle_ptr.is_null() {
+                    continue;
+                }
+                let tle = &*tle_ptr;
+                if !tle.expr.is_null() {
+                    let expr_node = tle.expr as *mut pg_sys::Node;
+                    if pgrx::is_a(expr_node, pg_sys::NodeTag::T_Var) {
+                        let var = &*(tle.expr as *const pg_sys::Var);
+                        if var.location >= 0 {
+                            locations.insert(var.location);
+                        }
+                    } else if pgrx::is_a(expr_node, pg_sys::NodeTag::T_RelabelType) {
+                        // A typmod-stripping cast on a typmodded column (e.g.,
+                        // `varchar(10)::varchar`, `numeric(10,2)::numeric`,
+                        // `char(5)::char`) lowers to a `RelabelType` with the
+                        // same type OID and `resulttypmod == -1`.
+                        let relabel = &*(tle.expr as *const pg_sys::RelabelType);
+                        if relabel.resulttypmod == -1
+                            && !relabel.arg.is_null()
+                            && pgrx::is_a(relabel.arg as *mut pg_sys::Node, pg_sys::NodeTag::T_Var)
+                        {
+                            let var = &*(relabel.arg as *const pg_sys::Var);
+                            if var.vartype == relabel.resulttype && var.location >= 0 {
+                                locations.insert(var.location);
+                            }
+                        }
+                    }
+                }
+            }
+            return pg_sys::query_tree_walker_impl(
+                node as *mut pg_sys::Query,
+                Some(noop_cast_var_walker),
+                context,
+                0,
+            );
+        }
+        pg_sys::expression_tree_walker_impl(node, Some(noop_cast_var_walker), context)
+    }
+}
+
+#[cfg(any(not(test), feature = "pg_test"))]
+fn collect_noop_cast_var_locations(query: &str) -> HashSet<i32> {
+    use pgrx::PgList;
+    use std::ffi::CString;
+    use std::panic::AssertUnwindSafe;
+
+    if query.is_empty() {
+        return HashSet::new();
+    }
+    let Ok(c_sql) = CString::new(query) else {
+        return HashSet::new();
+    };
+    // SAFETY: raw_parser and parse_analyze_fixedparams run in the backend's
+    // current memory context; any PostgreSQL ERROR on partial fragments (e.g.
+    // correlated LATERAL bodies) is contained by PgTryBuilder.
+    unsafe {
+        pgrx::PgTryBuilder::new(AssertUnwindSafe(|| {
+            let raw = pg_sys::raw_parser(c_sql.as_ptr(), pg_sys::RawParseMode::RAW_PARSE_DEFAULT);
+            let statements = PgList::<pg_sys::RawStmt>::from_pg(raw);
+            let Some(statement) = statements.get_ptr(0) else {
+                return HashSet::new();
+            };
+            let analyzed = pg_sys::parse_analyze_fixedparams(
+                statement,
+                c_sql.as_ptr(),
+                std::ptr::null(),
+                0,
+                std::ptr::null_mut(),
+            );
+            if analyzed.is_null() {
+                return HashSet::new();
+            }
+            let mut locations = HashSet::new();
+            noop_cast_var_walker(
+                analyzed as *mut pg_sys::Node,
+                &mut locations as *mut HashSet<i32> as *mut std::ffi::c_void,
+            );
+            locations
+        }))
+        .catch_others(|_| HashSet::new())
+        .execute()
+    }
+}
+
+#[cfg(all(test, not(feature = "pg_test")))]
+fn collect_noop_cast_var_locations(_query: &str) -> HashSet<i32> {
+    HashSet::new()
+}
+
+fn is_noop_cast_var_location(location: i32) -> bool {
+    if location < 0 {
+        return false;
+    }
+    NOOP_CAST_VAR_LOCATIONS.with(|cache| {
+        let mut borrowed = cache.borrow_mut();
+        let locations = borrowed.get_or_insert_with(|| {
+            CURRENT_DEFINING_QUERY
+                .with(|current| collect_noop_cast_var_locations(&current.borrow()))
+        });
+        locations.contains(&location)
+    })
+}
+
+/// If `node` is a chain of `T_TypeCast` nodes wrapping a `T_ColumnRef` that
+/// PostgreSQL's analyzer simplified to a bare `T_Var` (a no-op cast to the
+/// column's own type), return that inner `T_ColumnRef` node; otherwise return
+/// `node` unchanged.
+///
+/// # Safety
+/// `node` must be a valid parse-tree pointer from `raw_parser()`.
+unsafe fn unwrap_noop_typecast_node(node: *mut pg_sys::Node) -> *mut pg_sys::Node {
+    if node.is_null() {
+        return node;
+    }
+    let mut cur = node;
+    let mut unwrapped_cast = false;
+    while let Some(tc) = cast_node!(cur, T_TypeCast, pg_sys::TypeCast) {
+        if tc.arg.is_null() {
+            return node;
+        }
+        cur = tc.arg;
+        unwrapped_cast = true;
+    }
+    if !unwrapped_cast {
+        return node;
+    }
+    if let Some(cref) = cast_node!(cur, T_ColumnRef, pg_sys::ColumnRef)
+        && is_noop_cast_var_location(cref.location)
+    {
+        return cur;
+    }
+    node
+}
+
+/// Parse a SELECT/GROUP target expression, stripping any no-op type casts on a
+/// `ColumnRef` so key columns retain their passthrough identity.
+///
+/// # Safety
+/// `node` must be a valid parse-tree pointer from `raw_parser()`.
+unsafe fn parse_target_expr(node: *mut pg_sys::Node) -> Result<Expr, PgTrickleError> {
+    // SAFETY: Caller guarantees `node` is a valid raw_parser node.
+    let unwrapped = unsafe { unwrap_noop_typecast_node(node) };
+    safe_node_to_expr(unwrapped)
 }
 
 /// Extract window function expressions and pass-through columns from a target list.
@@ -7619,7 +7818,7 @@ unsafe fn extract_window_exprs(
         let alias = if !rt.name.is_null() {
             pg_cstr_to_str(rt.name).unwrap_or("?column?").to_string()
         // SAFETY: Node pointer from a valid parse-tree list; allocated by raw_parser.
-        } else if let Ok(e) = safe_node_to_expr(rt.val) {
+        } else if let Ok(e) = unsafe { parse_target_expr(rt.val) } {
             match &e {
                 Expr::ColumnRef { column_name, .. } => column_name.clone(),
                 Expr::Star { .. } => "*".to_string(),
@@ -7629,7 +7828,7 @@ unsafe fn extract_window_exprs(
             format!("col_{}", pass_through.len())
         };
         // SAFETY: Node pointer from a valid parse-tree list; allocated by raw_parser.
-        let expr = safe_node_to_expr(rt.val)?;
+        let expr = unsafe { parse_target_expr(rt.val)? };
         pass_through.push((expr, alias));
     }
 
@@ -8613,8 +8812,21 @@ unsafe fn extract_aggregates(
 unsafe fn parse_target_list(
     target_list: &pgrx::PgList<pg_sys::Node>,
 ) -> Result<(Vec<Expr>, Vec<String>), PgTrickleError> {
+    // SAFETY: Caller guarantees `target_list` contains valid raw_parser nodes.
+    let (expressions, aliases, _) = unsafe { parse_target_list_with_unwrapped_casts(target_list)? };
+    Ok((expressions, aliases))
+}
+
+type TargetListWithUnwrappedCasts = (Vec<Expr>, Vec<String>, Vec<(String, Expr)>);
+
+/// Parse the target list and also record `(original_cast_sql, unwrapped_expr)`
+/// pairs for any no-op type casts that were unwrapped.
+unsafe fn parse_target_list_with_unwrapped_casts(
+    target_list: &pgrx::PgList<pg_sys::Node>,
+) -> Result<TargetListWithUnwrappedCasts, PgTrickleError> {
     let mut expressions = Vec::new();
     let mut aliases = Vec::new();
+    let mut unwrapped_casts = Vec::new();
 
     for node_ptr in target_list.iter_ptr() {
         // SAFETY: is_a reads the node tag field, valid for any non-null Node* from the parser.
@@ -8632,13 +8844,19 @@ unsafe fn parse_target_list(
             aliases.push("*".to_string());
         } else {
             // SAFETY: Node pointer from a valid parse-tree list; allocated by raw_parser.
-            let expr = safe_node_to_expr(rt.val)?;
+            let unwrapped_node = unsafe { unwrap_noop_typecast_node(rt.val) };
+            let expr = safe_node_to_expr(unwrapped_node)?;
+            if unwrapped_node != rt.val
+                && let Ok(raw_expr) = safe_node_to_expr(rt.val)
+            {
+                unwrapped_casts.push((raw_expr.to_sql(), expr.clone()));
+            }
             expressions.push(expr);
             aliases.push(alias);
         }
     }
 
-    Ok((expressions, aliases))
+    Ok((expressions, aliases, unwrapped_casts))
 }
 
 /// Determine the output alias for a SELECT target.
@@ -8652,7 +8870,7 @@ unsafe fn target_alias_for_res_target(rt: &pg_sys::ResTarget, ordinal: usize) ->
 
     if !rt.val.is_null()
         // SAFETY: Node pointer from a valid parse-tree list; allocated by raw_parser.
-        && let Ok(expr) = safe_node_to_expr(rt.val)
+        && let Ok(expr) = unsafe { parse_target_expr(rt.val) }
     {
         return match &expr {
             Expr::ColumnRef { column_name, .. } => column_name.clone(),

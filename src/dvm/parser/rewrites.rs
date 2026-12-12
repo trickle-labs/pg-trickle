@@ -221,24 +221,8 @@ fn collect_view_substitutions(
     // SAFETY: Pointer verified non-null; parse-tree node allocated by raw_parser in a valid memory context.
     let s = pg_deref!(select);
 
-    // Handle set operations: recurse into larg/rarg
-    if s.op != pg_sys::SetOperation::SETOP_NONE {
-        if !s.larg.is_null() {
-            collect_view_substitutions(s.larg, subs, found_view, relkind_cache)?;
-        }
-        if !s.rarg.is_null() {
-            collect_view_substitutions(s.rarg, subs, found_view, relkind_cache)?;
-        }
-        return Ok(());
-    }
-
-    // Walk the FROM clause
-    let from_list = pg_list::<pg_sys::Node>(s.fromClause);
-    for node_ptr in from_list.iter_ptr() {
-        collect_view_subs_from_item(node_ptr, subs, found_view, relkind_cache)?;
-    }
-
-    // Walk CTE bodies if present
+    // Walk CTE bodies first (a top-level set-operation SelectStmt can carry
+    // a WITH clause whose CTEs reference views).
     if !s.withClause.is_null() {
         // SAFETY: Pointer verified non-null; parse-tree node allocated by raw_parser in a valid memory context.
         let wc = pg_deref!(s.withClause);
@@ -257,6 +241,23 @@ fn collect_view_substitutions(
                 )?;
             }
         }
+    }
+
+    // Handle set operations: recurse into larg/rarg
+    if s.op != pg_sys::SetOperation::SETOP_NONE {
+        if !s.larg.is_null() {
+            collect_view_substitutions(s.larg, subs, found_view, relkind_cache)?;
+        }
+        if !s.rarg.is_null() {
+            collect_view_substitutions(s.rarg, subs, found_view, relkind_cache)?;
+        }
+        return Ok(());
+    }
+
+    // Walk the FROM clause
+    let from_list = pg_list::<pg_sys::Node>(s.fromClause);
+    for node_ptr in from_list.iter_ptr() {
+        collect_view_subs_from_item(node_ptr, subs, found_view, relkind_cache)?;
     }
 
     Ok(())

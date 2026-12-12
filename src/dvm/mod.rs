@@ -996,7 +996,7 @@ fn generate_delta_query_impl(
     // exceeds max_delta_fraction use EXCEPT ALL instead of NOT EXISTS.
     ctx.set_fallback_leaf_oids(crate::refresh::get_fallback_leaf_oids());
 
-    let (delta_sql, output_columns, diff_dedup, diff_has_key_changed) = if centroid_delta {
+    let (mut delta_sql, mut output_columns, diff_dedup, diff_has_key_changed) = if centroid_delta {
         let parser::OpTree::Aggregate { child, .. } = &result.tree else {
             return Err(PgTrickleError::UnsupportedOperator(
                 "centroid aggregate is missing".into(),
@@ -1017,6 +1017,15 @@ fn generate_delta_query_impl(
     } else {
         ctx.differentiate_with_columns(&result.tree)?
     };
+    if let Some(actual_st_cols) = resolve_actual_st_user_columns(pgt_schema, pgt_name, stream_owner)
+    {
+        delta_sql = align_delta_output_columns_to_storage(
+            delta_sql,
+            &mut output_columns,
+            diff_has_key_changed,
+            &actual_st_cols,
+        );
+    }
     ctx.record_changed_leaf_bucket(&source_oids);
 
     if let Some(trace) = ctx.take_decision_trace()
@@ -1042,6 +1051,92 @@ fn generate_delta_query_impl(
         has_key_changed: diff_has_key_changed,
         is_all_algebraic: result.tree.is_all_algebraic_agg(),
     })
+}
+
+/// Resolve the storage table's actual PostgreSQL user column names when
+/// running inside a backend, so delta output columns match `pg_attribute`
+/// even when the parser used synthetic names like `col_1` for `?column?`.
+fn resolve_actual_st_user_columns(
+    pgt_schema: &str,
+    pgt_name: &str,
+    stream_owner: Option<&crate::catalog::StreamTableMeta>,
+) -> Option<Vec<String>> {
+    #[cfg(any(not(test), feature = "pg_test"))]
+    {
+        if let Some(st) = stream_owner {
+            let cols = crate::refresh::get_st_user_columns(st);
+            if !cols.is_empty() {
+                return Some(cols);
+            }
+        }
+        if let Ok(st) = crate::catalog::StreamTableMeta::get_by_name(pgt_schema, pgt_name) {
+            let cols = crate::refresh::get_st_user_columns(&st);
+            if !cols.is_empty() {
+                return Some(cols);
+            }
+        }
+    }
+    #[cfg(all(test, not(feature = "pg_test")))]
+    let _ = (pgt_schema, pgt_name, stream_owner);
+    None
+}
+
+/// Rename any mismatched non-internal user columns on the outermost delta
+/// query to match the target storage table's PostgreSQL column names.
+fn align_delta_output_columns_to_storage(
+    delta_sql: String,
+    output_columns: &mut [String],
+    has_key_changed: bool,
+    actual_st_cols: &[String],
+) -> String {
+    let user_indices: Vec<usize> = output_columns
+        .iter()
+        .enumerate()
+        .filter(|(_, col)| !col.starts_with("__pgt_"))
+        .map(|(i, _)| i)
+        .collect();
+    if user_indices.len() != actual_st_cols.len() {
+        return delta_sql;
+    }
+    if !user_indices
+        .iter()
+        .zip(actual_st_cols.iter())
+        .any(|(&idx, st_col)| output_columns[idx] != *st_col)
+    {
+        return delta_sql;
+    }
+
+    let mut select_items = Vec::with_capacity(output_columns.len() + 3);
+    select_items.push("\"__pgt_row_id\"".to_string());
+    select_items.push("\"__pgt_action\"".to_string());
+
+    let mut st_iter = actual_st_cols.iter();
+    for col in output_columns.iter_mut() {
+        if !col.starts_with("__pgt_")
+            && let Some(st_col) = st_iter.next()
+        {
+            if col != st_col {
+                select_items.push(format!(
+                    "{} AS {}",
+                    diff::quote_ident(col),
+                    diff::quote_ident(st_col),
+                ));
+                *col = st_col.clone();
+            } else {
+                select_items.push(diff::quote_ident(col));
+            }
+        } else {
+            select_items.push(diff::quote_ident(col));
+        }
+    }
+    if has_key_changed && !output_columns.iter().any(|c| c == "__pgt_key_changed") {
+        select_items.push("\"__pgt_key_changed\"".to_string());
+    }
+
+    format!(
+        "SELECT {} FROM ({delta_sql}) __pgt_st_col_align",
+        select_items.join(", "),
+    )
 }
 
 /// Derive which source OIDs' bounded historical stages (`__pgt_bound_{pgt_id}_{oid}`)
@@ -1353,8 +1448,18 @@ pub fn generate_delta_query_cached(
         // path), but reconstructed FROMs still reference those leaves.
         ctx.register_all_source_scans(&source_oids)?;
 
-        let (template_sql, output_columns, diff_dedup, diff_has_key_changed) =
+        let (mut template_sql, mut output_columns, diff_dedup, diff_has_key_changed) =
             ctx.differentiate_with_columns(&result.tree)?;
+        if let Some(actual_st_cols) =
+            resolve_actual_st_user_columns(pgt_schema, pgt_name, stream_owner)
+        {
+            template_sql = align_delta_output_columns_to_storage(
+                template_sql,
+                &mut output_columns,
+                diff_has_key_changed,
+                &actual_st_cols,
+            );
+        }
         let required_bounded_sources = ctx.required_bounded_sources(&template_sql);
 
         Ok(CachedDeltaTemplate {
@@ -2011,7 +2116,9 @@ fn row_id_expr_for_tree_with_cols(
 ) -> String {
     match key_cols {
         Some(cols) if domain == "WINDOW_KEY" => window_row_identity_expr("sub", cols),
-        Some(cols) if !key_cols_have_unsupported_types(defining_query, cols) => {
+        Some(cols)
+            if !cols.is_empty() && !key_cols_have_unsupported_types(defining_query, cols) =>
+        {
             let hash_cols = sub_cols_override.unwrap_or(cols);
             if hash_cols.len() == 1 {
                 format!(
@@ -2099,61 +2206,16 @@ pub fn try_union_all_refresh_sql(defining_query: &str) -> Option<String> {
         return None;
     }
 
-    let mut parts = Vec::new();
+    let mut parts = Vec::with_capacity(branches.len());
     for (i, (branch_sql, tree)) in branches.iter().zip(&children).enumerate() {
-        let idx = i + 1;
-        let key_positions = tree.row_id_key_positions()?;
-        let branch_cols = tree.output_columns();
-        let key_cols: Vec<String> = key_positions
-            .iter()
-            .map(|&pos| branch_cols.get(pos).cloned())
-            .collect::<Option<Vec<_>>>()?;
-
-        // Bail out if any key column is a parser-internal synthetic name
-        // (e.g. "col_0" from target_alias_for_res_target for expression
-        // columns like `val + 1`).  These names do not correspond to actual
-        // SQL output column names and would cause "column sub.col_N does
-        // not exist" errors at runtime.
-        if key_cols.iter().any(|c| is_synthetic_column_name(c)) {
-            return None;
-        }
-
         let branch_query_for_types =
             with_prefix.map_or_else(|| branch_sql.clone(), |w| format!("{w} {branch_sql}"));
-        let (sub_clause, mapped_key_cols) = if diff::has_duplicate_column_names(&branch_cols) {
-            let unique_cols = diff::unique_positional_column_names(&branch_cols);
-            let mapped: Vec<String> = key_positions
-                .iter()
-                .map(|&pos| unique_cols.get(pos).cloned())
-                .collect::<Option<Vec<_>>>()?;
-            let alias_list = unique_cols
-                .iter()
-                .map(|c| diff::quote_ident(c))
-                .collect::<Vec<_>>()
-                .join(", ");
-            (format!("({branch_sql}) sub({alias_list})"), Some(mapped))
-        } else {
-            (format!("({branch_sql}) sub"), None)
-        };
-
-        // Keep the branch identity formula aligned with its differential DVM.
-        // A branch can be keyless, a join, a window, or a scalar aggregate;
-        // these use different domains and some need a non-column sentinel.
-        let child_hash = row_id_expr_for_tree_with_cols(
+        parts.push(build_union_all_branch_refresh_sql(
+            i + 1,
+            branch_sql,
             &branch_query_for_types,
-            Some(tree),
-            Some(&key_cols),
-            mapped_key_cols.as_deref(),
-            row_identity_domain(tree),
-        );
-
-        // Wrap with branch prefix (matching diff_union_all's idx = i + 1).
-        let row_id_expr =
-            crate::hash::build_row_identity_expr("SET_KEY", &[format!("{idx}::int4"), child_hash]);
-
-        parts.push(format!(
-            "SELECT {row_id_expr} AS __pgt_row_id, sub.* FROM {sub_clause}",
-        ));
+            tree,
+        )?);
     }
 
     let union_sql = parts.join("\nUNION ALL\n");
@@ -2161,6 +2223,118 @@ pub fn try_union_all_refresh_sql(defining_query: &str) -> Option<String> {
         Some(with_sql) => format!("{with_sql}\n{union_sql}"),
         None => union_sql,
     })
+}
+
+fn build_union_all_branch_refresh_sql(
+    idx: usize,
+    branch_sql: &str,
+    branch_query_for_types: &str,
+    tree: &parser::OpTree,
+) -> Option<String> {
+    let branch_cols = tree.output_columns();
+    let has_dups = diff::has_duplicate_column_names(&branch_cols);
+    let has_synth = branch_cols.iter().any(|c| is_synthetic_column_name(c));
+
+    let (sub_clause, child_hash) = match tree.row_id_key_positions() {
+        Some(key_positions) => {
+            let key_cols: Vec<String> = key_positions
+                .iter()
+                .map(|&pos| branch_cols.get(pos).cloned())
+                .collect::<Option<Vec<_>>>()?;
+
+            // Unnamed expressions (e.g. `id + 1`) receive parser-internal
+            // aliases (`col_0`, `col_1`) while PostgreSQL names them
+            // `?column?`. Alias `sub(...)` positionally whenever duplicates or
+            // synthetic key names are present so `sub.<col>` resolves cleanly.
+            let need_positional_aliases =
+                has_dups || key_cols.iter().any(|c| is_synthetic_column_name(c));
+            let (sub_clause, mapped_key_cols) = if need_positional_aliases {
+                let unique_cols = diff::unique_positional_column_names(&branch_cols);
+                let mapped: Vec<String> = key_positions
+                    .iter()
+                    .map(|&pos| unique_cols.get(pos).cloned())
+                    .collect::<Option<Vec<_>>>()?;
+                let alias_list = unique_cols
+                    .iter()
+                    .map(|c| diff::quote_ident(c))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                (format!("({branch_sql}) sub({alias_list})"), Some(mapped))
+            } else {
+                (format!("({branch_sql}) sub"), None)
+            };
+
+            // Keep the branch identity formula aligned with its differential DVM.
+            // A branch can be keyless, a join, a window, or a scalar aggregate;
+            // these use different domains and some need a non-column sentinel.
+            let child_hash = row_id_expr_for_tree_with_cols(
+                branch_query_for_types,
+                Some(tree),
+                Some(&key_cols),
+                mapped_key_cols.as_deref(),
+                row_identity_domain(tree),
+            );
+            (sub_clause, child_hash)
+        }
+        None if matches!(
+            parser::unwrap_transparent(tree),
+            parser::OpTree::Project { .. }
+        ) =>
+        {
+            // A Project branch returning `None` (e.g. over an inlined view with
+            // a dropped or non-trivial transformed key) computes a SYNTHETIC
+            // row_to_json identity in `diff_project`, wrapped in SET_KEY(idx)
+            // by `diff_union_all`. Mirror that exact formula here so FULL and
+            // DIFFERENTIAL row IDs always agree.
+            let (sub_clause, row_json_expr) = if has_dups || has_synth {
+                let unique_cols = diff::unique_positional_column_names(&branch_cols);
+                let alias_list = unique_cols
+                    .iter()
+                    .map(|c| diff::quote_ident(c))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let select_list = unique_cols
+                    .iter()
+                    .zip(&branch_cols)
+                    .map(|(u, orig)| {
+                        if u == orig {
+                            format!("sub.{}", diff::quote_ident(u))
+                        } else {
+                            format!(
+                                "sub.{} AS {}",
+                                diff::quote_ident(u),
+                                diff::quote_ident(orig)
+                            )
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                (
+                    format!("({branch_sql}) sub({alias_list})"),
+                    format!(
+                        "(SELECT row_to_json(__pgt_project_row)::text FROM (SELECT {select_list}) AS __pgt_project_row)"
+                    ),
+                )
+            } else {
+                (
+                    format!("({branch_sql}) sub"),
+                    "row_to_json(sub)::text".to_string(),
+                )
+            };
+            let child_hash =
+                format!("pgtrickle.encode_row_id_v3('SYNTHETIC', ROW({row_json_expr}))");
+            (sub_clause, child_hash)
+        }
+        None => return None,
+    };
+
+    // Wrap with branch prefix (matching diff_union_all's idx = i + 1).
+    let row_id_expr =
+        crate::hash::build_row_identity_expr("SET_KEY", &[format!("{idx}::int4"), child_hash]);
+
+    Some(format!(
+        "SELECT {row_id_expr} AS __pgt_row_id, sub.* FROM {sub_clause}",
+    ))
 }
 
 fn has_keyword_at(bytes: &[u8], pos: usize, keyword: &[u8]) -> bool {
@@ -3666,6 +3840,122 @@ mod tests {
             replace_top_level_union_with_union_all("SELECT 'unclosed UNION SELECT 2"),
             None
         );
+    }
+
+    #[test]
+    fn test_row_id_expr_for_tree_with_cols_empty_key_cols_uses_singleton_group() {
+        let s = scan(1, "t", "public", "t", &["id", "amount"]);
+        let agg = aggregate(vec![], vec![sum_col("amount", "total")], s);
+        let p = project(vec![colref("total")], vec!["revenue"], agg);
+        let empty: [String; 0] = [];
+        let expr = row_id_expr_for_tree_with_cols(
+            "SELECT sum(amount) AS revenue FROM t",
+            Some(&p),
+            Some(&empty),
+            None,
+            row_identity_domain(&p),
+        );
+        assert_eq!(
+            expr,
+            "pgtrickle.encode_row_id_v3('GROUP_KEY', ROW('__singleton_group'::text))"
+        );
+    }
+
+    #[test]
+    fn test_build_union_all_branch_refresh_sql_handles_project_fallback_scalar_agg_and_synthetic_cols()
+     {
+        // 1. Project over an inlined view (Subquery -> Project -> Scan) where the PK is dropped:
+        //    row_id_key_positions() returns None, yet FULL refresh must still wrap the SYNTHETIC
+        //    row_to_json identity with SET_KEY(branch_idx, ...) to match diff_union_all.
+        let inner_scan = scan_with_pk(1, "t1", "public", "t1", &["id", "txt"], &["id"]);
+        let view_proj = project(
+            vec![colref("id"), colref("txt")],
+            vec!["id", "txt"],
+            inner_scan,
+        );
+        let view_subq = parser::OpTree::Subquery {
+            alias: "v".to_string(),
+            column_aliases: vec![],
+            child: Box::new(view_proj),
+        };
+        let outer_proj = project(vec![colref("txt")], vec!["txt"], view_subq);
+        assert_eq!(outer_proj.row_id_key_positions(), None);
+        let view_sql = build_union_all_branch_refresh_sql(
+            1,
+            "SELECT txt FROM (SELECT id, txt FROM t1) v",
+            "SELECT txt FROM (SELECT id, txt FROM t1) v",
+            &outer_proj,
+        )
+        .expect("Project returning None must still produce a branch-prefixed UNION ALL SQL");
+        assert!(view_sql.contains("pgtrickle.encode_row_id_v3('SET_KEY', ROW(1::int4, pgtrickle.encode_row_id_v3('SYNTHETIC', ROW(row_to_json(sub)::text))))"));
+
+        // 2. Scalar aggregate branch must produce __singleton_group, never invalid ROW().
+        let agg_scan = scan_with_pk(2, "t2", "public", "t2", &["id", "amount"], &["id"]);
+        let scalar_agg = aggregate(vec![], vec![sum_col("amount", "total")], agg_scan);
+        let scalar_proj = project(
+            vec![lit("'A'"), colref("total")],
+            vec!["src", "total"],
+            scalar_agg,
+        );
+        let agg_sql = build_union_all_branch_refresh_sql(
+            2,
+            "SELECT 'A' AS src, sum(amount) AS total FROM t2",
+            "SELECT 'A' AS src, sum(amount) AS total FROM t2",
+            &scalar_proj,
+        )
+        .expect("Scalar aggregate branch must build valid SET_KEY(__singleton_group) SQL");
+        assert!(agg_sql.contains("pgtrickle.encode_row_id_v3('SET_KEY', ROW(2::int4, pgtrickle.encode_row_id_v3('GROUP_KEY', ROW('__singleton_group'::text))))"));
+        assert!(!agg_sql.contains("ROW()"));
+
+        // 3. Unnamed expression key column (`col_1`) must alias sub(...) positionally instead of bailing out.
+        let expr_scan = scan_with_pk(3, "t3", "public", "t3", &["id", "txt"], &["id"]);
+        let expr_proj = project(
+            vec![
+                lit("'A'"),
+                parser::Expr::Raw("id + 1".into()),
+                colref("txt"),
+            ],
+            vec!["src", "col_1", "txt"],
+            expr_scan,
+        );
+        let synth_sql = build_union_all_branch_refresh_sql(
+            1,
+            "SELECT 'A' AS src, id + 1, txt FROM t3",
+            "SELECT 'A' AS src, id + 1, txt FROM t3",
+            &expr_proj,
+        )
+        .expect("Unnamed expression column must use positional sub(...) aliases");
+        assert!(synth_sql.contains("sub(\"src\", \"col_1\", \"txt\")"));
+        assert!(synth_sql.contains("sub.\"col_1\""));
+    }
+
+    #[test]
+    fn test_align_delta_output_columns_to_storage_renames_unnamed_cols_and_keeps_internal() {
+        let mut cols = vec![
+            "src".to_string(),
+            "col_1".to_string(),
+            "v".to_string(),
+            "__pgt_count".to_string(),
+        ];
+        let sql = align_delta_output_columns_to_storage(
+            "SELECT * FROM __pgt_cte".to_string(),
+            &mut cols,
+            true,
+            &["src".to_string(), "?column?".to_string(), "v".to_string()],
+        );
+        assert_eq!(cols, vec!["src", "?column?", "v", "__pgt_count"]);
+        assert!(sql.contains("\"col_1\" AS \"?column?\""));
+        assert!(sql.contains("\"__pgt_count\""));
+        assert!(sql.contains("\"__pgt_key_changed\""));
+
+        // Matching names return original SQL untouched.
+        let untouched = align_delta_output_columns_to_storage(
+            "SELECT * FROM __pgt_cte".to_string(),
+            &mut cols,
+            false,
+            &["src".to_string(), "?column?".to_string(), "v".to_string()],
+        );
+        assert_eq!(untouched, "SELECT * FROM __pgt_cte");
     }
 
     // ── P2 property / fuzz tests ──────────────────────────────────────────
