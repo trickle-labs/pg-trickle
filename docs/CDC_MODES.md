@@ -329,10 +329,12 @@ constitute complete TimescaleDB lifecycle support:
   (default), `DIFFERENTIAL` stream tables over keyed hypertables (`by_range` /
   `by_hash`) with rowstore and compressed columnstore chunks (`INSERT`,
   `UPDATE`, `DELETE`, multiple consumers, and `pgtrickle.rebuild_cdc_triggers()`).
-- **Not yet supported / tracked separately**:
-  - `drop_chunks()`, `detach_chunk()`, and TimescaleDB retention policies are
-    not tracked by `pg_trickle` and can leave removed rows in `DIFFERENTIAL`
-    stream tables without marking `needs_reinit` (tracked in #1657).
+- **Chunk removal recovery & remaining limitations**:
+  - `drop_chunks()`, `detach_chunk()`, and internal TimescaleDB retention chunk
+    removals are reconciled via `pg_inherits` descendant snapshots (protected
+    `FULL` reinitialization and detached-chunk trigger guard/cleanup; see
+    [PARTITIONED_TABLES.md](tutorials/PARTITIONED_TABLES.md)); hypertable
+    `TRIM` / `RETAIN` partition retention is deferred to #1663.
   - WAL-based CDC (`cdc_mode = 'wal'` / `'auto'`) is not qualified for
     TimescaleDB hypertables (tracked in #1660).
   - `IMMEDIATE` refresh mode is not qualified for TimescaleDB hypertables
