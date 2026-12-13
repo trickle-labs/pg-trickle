@@ -992,6 +992,7 @@ pub(super) fn reset_fuse(name: &str, action: default!(&str, "'apply'")) {
 }
 
 pub(super) fn reset_fuse_impl(name: &str, action: &str) -> Result<(), PgTrickleError> {
+    crate::cdc::window::require_complete()?;
     let (schema, table_name, st) =
         resolve_owned_stream_table(name, security_context::EntryContext::SecurityDefiner)?;
 

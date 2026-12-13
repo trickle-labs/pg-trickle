@@ -91,6 +91,9 @@ void  errfinish(const char *filename, int lineno, const char *funcname) {
 }
 
 /* ── Transaction / type helpers ───────────────────────────────────────── */
+/* The capture admission guard needs this symbol at load time only. */
+typedef struct { uint64_t value; } FullTransactionId;
+FullTransactionId GetTopFullTransactionIdIfAny(void) { __builtin_trap(); }
 uint32_t MyDatabaseId                     = 0;
 int      GetDatabaseEncoding(void)             { return 0; }
 uint32_t GetOuterUserId(void)                  { return 0; }
