@@ -1159,7 +1159,8 @@ fn is_unit_due(unit: &ExecutionUnit, dag: &StDag) -> bool {
 /// The secondary sort key is `tier_priority`: tier values should be
 /// `0 = Hot` (highest urgency), `1 = Warm`, `2 = Cold`.  Pass an empty map
 /// when tier information is unavailable (all units treated as Hot).
-pub(super) fn sort_ready_queue_by_priority(
+#[doc(hidden)]
+pub fn sort_ready_queue_by_priority(
     queue: VecDeque<ExecutionUnitId>,
     eu_dag: &ExecutionUnitDag,
     tier_priorities: &HashMap<ExecutionUnitId, u8>,
@@ -1181,8 +1182,7 @@ pub(super) fn sort_ready_queue_by_priority(
     // stable sort preserves topological order within each priority tier.
     items.sort_by_key(|&uid| {
         let (kind_prio, tier_prio) = eu_dag
-            .units()
-            .find(|u| u.id == uid)
+            .unit_by_id(uid)
             .map(|u| {
                 let kp = unit_priority(u.kind);
                 // ImmediateClosure ignores tier — it always wins.
@@ -1378,10 +1378,7 @@ pub(super) fn parallel_dispatch_tick(
         // DAG-2: Track completion for adaptive poll reset.
         state.completions_this_tick += 1;
 
-        let root_pgt_id = eu_dag
-            .units()
-            .find(|u| u.id == unit_id)
-            .map(|u| u.root_pgt_id);
+        let root_pgt_id = eu_dag.unit_by_id(unit_id).map(|u| u.root_pgt_id);
 
         match job.status {
             JobStatus::Succeeded => {

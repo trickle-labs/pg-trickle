@@ -5572,6 +5572,43 @@ mod tests {
         assert_eq!(sorted[1], uid_b);
     }
 
+    #[test]
+    fn test_sort_priority_mixed_kinds_stable_and_missing_ids() {
+        use crate::dag::ExecutionUnitKind::*;
+        let ids: Vec<_> = (0..10).map(ExecutionUnitId).collect();
+        let dag = make_single_dag(&[
+            (ids[0], ImmediateClosure),
+            (ids[1], ImmediateClosure),
+            (ids[2], AtomicGroup),
+            (ids[3], RepeatableReadGroup),
+            (ids[4], FusedChain),
+            (ids[5], Singleton),
+            (ids[6], CyclicScc),
+            (ids[7], Singleton),
+        ]);
+        let queue = vec![
+            ids[9], ids[6], ids[5], ids[4], ids[1], ids[3], ids[8], ids[7], ids[0], ids[2],
+        ];
+        let tiers = HashMap::from([
+            (ids[0], 2),
+            (ids[1], 0),
+            (ids[2], 2),
+            (ids[3], 1),
+            (ids[4], 1),
+            (ids[5], 0),
+            (ids[6], 0),
+            (ids[7], 0),
+            (ids[8], 0),
+        ]);
+        let sorted = sort_ready_queue_by_priority(queue.into(), &dag, &tiers);
+        assert_eq!(
+            sorted,
+            VecDeque::from(vec![
+                ids[1], ids[0], ids[4], ids[3], ids[2], ids[5], ids[7], ids[6], ids[9], ids[8]
+            ])
+        );
+    }
+
     // ── PermanentFailed downstream unblocking tests ───────────────────────
 
     #[test]
