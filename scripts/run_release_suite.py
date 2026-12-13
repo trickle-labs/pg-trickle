@@ -84,7 +84,7 @@ def machine_case_attempts(output: str, required_cases: list[str]) -> list[list[d
             message = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if message.get("type") != "test" or message.get("event") not in MACHINE_STATUS:
+        if not isinstance(message, dict) or message.get("type") != "test" or message.get("event") not in MACHINE_STATUS:
             continue
         name = message.get("name")
         if not isinstance(name, str):
@@ -106,11 +106,15 @@ def machine_case_attempts(output: str, required_cases: list[str]) -> list[list[d
 
 
 def machine_summary(output: str) -> tuple[int, int, int] | None:
-    summary = [
-        json.loads(line)
-        for line in output.splitlines()
-        if line.startswith("{") and '"type":"suite"' in line
-    ]
+    summary = []
+    for line in output.splitlines():
+        if line.startswith("{") and '"type":"suite"' in line:
+            try:
+                parsed = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(parsed, dict):
+                summary.append(parsed)
     completed = [item for item in summary if item.get("event") in {"ok", "failed"}]
     if not completed:
         return None

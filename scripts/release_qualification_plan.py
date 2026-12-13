@@ -260,35 +260,30 @@ def build_plan(contract: dict[str, Any]) -> dict[str, Any]:
     jobs: list[dict[str, Any]] = []
     assigned_suites: set[str] = set()
 
-    # ── Heavy lane (7 dedicated performance-isolated jobs) ──────────────────
-    for suite_id in ("live-rag-100k", "centroid-cost-matrix"):
-        if suite_id in suites_by_id:
-            assigned_suites.add(suite_id)
-            for shard in SHARDED_SUITES[suite_id]:
-                shard_id = shard["shard_id"]
-                jobs.append(
-                    {
-                        "lane": "heavy",
-                        "id": shard_id,
-                        "artifact_name": f"qualification-evidence-heavy-{shard_id}",
-                        "image_mode": "pgvector",
-                        "pgvector_version": "1.0.0",
-                        "dedicated_perf": True,
-                        "units": [{"suite_id": suite_id, "shard_id": shard_id}],
-                    }
-                )
-
-    if "subscription-scale-100k" in suites_by_id:
-        assigned_suites.add("subscription-scale-100k")
+    # ── Heavy lane (7 dedicated performance-isolated jobs, LPT-ordered) ─────
+    heavy_order = [
+        ("live-rag-100k", "live-rag-100k-1536"),
+        ("centroid-cost-matrix", "centroid-cost-1536"),
+        ("centroid-cost-matrix", "centroid-cost-768"),
+        ("centroid-cost-matrix", "centroid-cost-384"),
+        ("live-rag-100k", "live-rag-10k-100k-384"),
+        ("live-rag-100k", "live-rag-100k-768"),
+        ("subscription-scale-100k", None),
+    ]
+    for suite_id, shard_id in heavy_order:
+        if suite_id not in suites_by_id:
+            continue
+        assigned_suites.add(suite_id)
+        job_id = shard_id or suite_id
         jobs.append(
             {
                 "lane": "heavy",
-                "id": "subscription-scale-100k",
-                "artifact_name": "qualification-evidence-heavy-subscription-scale-100k",
+                "id": job_id,
+                "artifact_name": f"qualification-evidence-heavy-{job_id}",
                 "image_mode": "pgvector",
                 "pgvector_version": "1.0.0",
                 "dedicated_perf": True,
-                "units": [{"suite_id": "subscription-scale-100k", "shard_id": None}],
+                "units": [{"suite_id": suite_id, "shard_id": shard_id}],
             }
         )
 
@@ -307,11 +302,10 @@ def build_plan(contract: dict[str, Any]) -> dict[str, Any]:
             }
         )
 
-    # ── Regular lane (7 parallel jobs) ──────────────────────────────────────
+    # ── Regular lane (7 parallel jobs, LPT-ordered) ─────────────────────────
     if "criterion-regression" in suites_by_id:
         assigned_suites.add("criterion-regression")
-        for shard in SHARDED_SUITES["criterion-regression"]:
-            shard_id = shard["shard_id"]
+        for shard_id in ("criterion-diff-operators", "criterion-refresh-bench"):
             jobs.append(
                 {
                     "lane": "regular",
@@ -323,20 +317,6 @@ def build_plan(contract: dict[str, Any]) -> dict[str, Any]:
                     "units": [{"suite_id": "criterion-regression", "shard_id": shard_id}],
                 }
             )
-
-    if "database-workloads" in suites_by_id:
-        assigned_suites.add("database-workloads")
-        jobs.append(
-            {
-                "lane": "regular",
-                "id": "database-workloads",
-                "artifact_name": "qualification-evidence-regular-database-workloads",
-                "image_mode": "candidate",
-                "pgvector_version": "",
-                "dedicated_perf": True,
-                "units": [{"suite_id": "database-workloads", "shard_id": None}],
-            }
-        )
 
     pgvector_087_present = [sid for sid in PGVECTOR_087_SUITES if sid in suites_by_id]
     if pgvector_087_present:
@@ -388,7 +368,7 @@ def build_plan(contract: dict[str, Any]) -> dict[str, Any]:
     remaining = [
         suite["id"]
         for suite in required_suites
-        if suite["id"] not in assigned_suites
+        if suite["id"] not in assigned_suites and suite["id"] != "database-workloads"
     ]
     for suite_id in remaining:
         spec = suites_by_id[suite_id]
@@ -412,6 +392,20 @@ def build_plan(contract: dict[str, Any]) -> dict[str, Any]:
                 "pgvector_version": "",
                 "dedicated_perf": False,
                 "units": [{"suite_id": sid, "shard_id": None} for sid in remaining],
+            }
+        )
+
+    if "database-workloads" in suites_by_id:
+        assigned_suites.add("database-workloads")
+        jobs.append(
+            {
+                "lane": "regular",
+                "id": "database-workloads",
+                "artifact_name": "qualification-evidence-regular-database-workloads",
+                "image_mode": "candidate",
+                "pgvector_version": "",
+                "dedicated_perf": True,
+                "units": [{"suite_id": "database-workloads", "shard_id": None}],
             }
         )
 
@@ -589,6 +583,10 @@ def validate_workflow_dag(contract: dict[str, Any], workflow: str) -> None:
     for job_name, block in (("qualification-heavy", heavy_block), ("qualification-regular", regular_block)):
         if "PGS_E2E_BASE_IMAGE=pg_trickle_release_candidate:local tests/build_e2e_pgvector_image.sh" not in block:
             raise ValueError(f"{job_name} must build pgvector images from pg_trickle_release_candidate:local")
+    if 'tests/build_e2e_pgvector_image.sh 0.8.7' not in regular_block:
+        raise ValueError(
+            "qualification-regular must also build pgvector 0.8.7 for the pgvector-1.0.0 0.8.7->1.0.0 upgrade witness"
+        )
 
     # Final aggregate gate job must wait on ALL execution lanes, assemble & validate evidence, and fail closed.
     qual_block = _job_block(workflow, "qualification")

@@ -524,28 +524,28 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - id: live-rag-10k-100k-384
-            artifact_name: qualification-evidence-heavy-live-rag-10k-100k-384
-            image_mode: pgvector
-            pgvector_version: "1.0.0"
-          - id: live-rag-100k-768
-            artifact_name: qualification-evidence-heavy-live-rag-100k-768
-            image_mode: pgvector
-            pgvector_version: "1.0.0"
           - id: live-rag-100k-1536
             artifact_name: qualification-evidence-heavy-live-rag-100k-1536
             image_mode: pgvector
             pgvector_version: "1.0.0"
-          - id: centroid-cost-384
-            artifact_name: qualification-evidence-heavy-centroid-cost-384
+          - id: centroid-cost-1536
+            artifact_name: qualification-evidence-heavy-centroid-cost-1536
             image_mode: pgvector
             pgvector_version: "1.0.0"
           - id: centroid-cost-768
             artifact_name: qualification-evidence-heavy-centroid-cost-768
             image_mode: pgvector
             pgvector_version: "1.0.0"
-          - id: centroid-cost-1536
-            artifact_name: qualification-evidence-heavy-centroid-cost-1536
+          - id: centroid-cost-384
+            artifact_name: qualification-evidence-heavy-centroid-cost-384
+            image_mode: pgvector
+            pgvector_version: "1.0.0"
+          - id: live-rag-10k-100k-384
+            artifact_name: qualification-evidence-heavy-live-rag-10k-100k-384
+            image_mode: pgvector
+            pgvector_version: "1.0.0"
+          - id: live-rag-100k-768
+            artifact_name: qualification-evidence-heavy-live-rag-100k-768
             image_mode: pgvector
             pgvector_version: "1.0.0"
           - id: subscription-scale-100k
@@ -631,17 +631,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - id: criterion-refresh-bench
-            artifact_name: qualification-evidence-regular-criterion-refresh-bench
-            image_mode: none
-            pgvector_version: ""
           - id: criterion-diff-operators
             artifact_name: qualification-evidence-regular-criterion-diff-operators
             image_mode: none
             pgvector_version: ""
-          - id: database-workloads
-            artifact_name: qualification-evidence-regular-database-workloads
-            image_mode: candidate
+          - id: criterion-refresh-bench
+            artifact_name: qualification-evidence-regular-criterion-refresh-bench
+            image_mode: none
             pgvector_version: ""
           - id: pgvector-0.8.7
             artifact_name: qualification-evidence-regular-pgvector-0.8.7
@@ -657,6 +653,10 @@ jobs:
             pgvector_version: ""
           - id: contract-light-and-upgrade
             artifact_name: qualification-evidence-regular-contract-light-and-upgrade
+            image_mode: candidate
+            pgvector_version: ""
+          - id: database-workloads
+            artifact_name: qualification-evidence-regular-database-workloads
             image_mode: candidate
             pgvector_version: ""
     steps:
@@ -688,6 +688,9 @@ jobs:
           docker build -t pg_trickle_release_candidate:local \
             -f tests/Dockerfile.release-e2e .
           if [[ "${{ matrix.image_mode }}" == "pgvector" ]]; then
+            if [[ "${{ matrix.pgvector_version }}" == "1.0.0" ]]; then
+              PGS_E2E_BASE_IMAGE=pg_trickle_release_candidate:local tests/build_e2e_pgvector_image.sh 0.8.7
+            fi
             PGS_E2E_BASE_IMAGE=pg_trickle_release_candidate:local tests/build_e2e_pgvector_image.sh "${{ matrix.pgvector_version }}"
           fi
 
