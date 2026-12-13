@@ -5,6 +5,7 @@ import json
 import re
 
 import check_ann_release_payload
+import release_qualification_plan
 import v0_108_3_release_gate as prior
 
 
@@ -121,7 +122,11 @@ def check_pgvector_contract(contract: dict) -> None:
             f"pgvector {version} must run every required case against the candidate package",
         )
         prior.shared.require(
-            f"PGS_E2E_BASE_IMAGE=pg_trickle_release_candidate:local tests/build_e2e_pgvector_image.sh {version}" in workflow,
+            f"PGS_E2E_BASE_IMAGE=pg_trickle_release_candidate:local tests/build_e2e_pgvector_image.sh {version}" in workflow
+            or (
+                "PGS_E2E_BASE_IMAGE=pg_trickle_release_candidate:local tests/build_e2e_pgvector_image.sh" in workflow
+                and f'pgvector_version: "{version}"' in workflow
+            ),
             f"pgvector {version} image must derive from the candidate package",
         )
     upgrade = suites["pgvector-catalog-upgrade"]
@@ -183,9 +188,19 @@ def check_live_rag_contract(contract: dict) -> None:
             "live-rag-100k-hybrid-recall.svg",
             '"raw_evidence_files"',
         ))
-        and "timeout-minutes: 360" in workflow,
+        and (
+            "timeout-minutes: 360" in workflow
+            or "timeout-minutes: 180" in prior.shared.job_block(workflow, "qualification-heavy")
+        ),
         "release qualification must measure the exact package at 10,000 and 100,000 RAG documents, retain the decision table and plots, and omit a 1M case",
     )
+
+
+def check_parallel_qualification_dag(contract: dict, workflow: str) -> None:
+    try:
+        release_qualification_plan.validate_workflow_dag(contract, workflow)
+    except ValueError as error:
+        prior.shared.require(False, str(error))
 
 
 def check_pgvector_upgrade_script(script: str) -> None:
@@ -370,7 +385,9 @@ def main() -> None:
     check_retention_contract(contract)
     check_pgvector_contract(contract)
     check_field_regressions_contract(contract)
-    check_ann_packaging_workflow((prior.ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8"))
+    workflow_text = (prior.ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    check_ann_packaging_workflow(workflow_text)
+    check_parallel_qualification_dag(contract, workflow_text)
     prior.shared.require(
         "would_replace_stream_table_storage" not in
         (prior.ROOT / "sql/archive/pg_trickle--0.109.0.sql").read_text(encoding="utf-8"),
