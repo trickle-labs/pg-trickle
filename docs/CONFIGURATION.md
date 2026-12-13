@@ -1982,6 +1982,15 @@ write-side overhead for bulk `UPDATE`/`DELETE`. Single-row DML is unaffected.
 
 Changing this setting takes effect for newly installed CDC triggers. Call
 `pgtrickle.rebuild_cdc_triggers()` to migrate existing stream tables.
+Partition-retention sources and authenticated TimescaleDB hypertables
+automatically retain row-level triggers even when this GUC is `'statement'`
+(per-row trigger overhead applies to bulk DML on those sources). See
+[CDC Modes](CDC_MODES.md#automatic-per-source-row-trigger-selection) for
+how effective trigger mode is resolved, tested TimescaleDB DML scope, and
+remaining hypertable lifecycle limitations (`#1657`, `#1660`, `#1661`). Because
+`pg_trickle.cdc_trigger_mode` is `SUSET`, a non-superuser role needs
+`GRANT SET ON PARAMETER pg_trickle.cdc_trigger_mode TO <role>` for explicit
+per-session overrides.
 
 | Property | Value |
 |---|---|
