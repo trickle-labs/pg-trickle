@@ -240,6 +240,8 @@ Run `ALTER EXTENSION pg_trickle UPDATE` after installing the 0.87.12 files.
 
 ### Fixes
 
+- Bound SPI result memory during differential reconstruction of polling
+  snapshots and future changes by reading rows in batches (#1678).
 - Preserve the recorded reason for a shadow FULL refresh cancellation when
   cleanup is completed by the crash reaper (#1589).
 - Keep idle/background backends and pg_trickle refresh workers out of

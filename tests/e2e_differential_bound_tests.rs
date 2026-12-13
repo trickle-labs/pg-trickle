@@ -38,6 +38,12 @@ async fn refresh_on_connection(
         .execute(&mut *transaction)
         .await
         .expect("force differential strategy");
+    if matches!(st, "bound_poll_st" | "bound_delete_st") {
+        sqlx::query("SET LOCAL work_mem = '1MB'")
+            .execute(&mut *transaction)
+            .await
+            .expect("bound refresh work memory");
+    }
     if st == "bound_poll_st" {
         sqlx::query("SET LOCAL pg_trickle.matview_polling = on")
             .execute(&mut *transaction)
@@ -83,7 +89,11 @@ async fn refresh_on_connection(
 
     if matches!(
         st,
-        "bound_delete_st" | "bound_update_st" | "bound_bag_down" | "bound_bag_delete_down"
+        "bound_delete_st"
+            | "bound_poll_st"
+            | "bound_update_st"
+            | "bound_bag_down"
+            | "bound_bag_delete_down"
     ) && barrier
     {
         let lingering: Vec<(String, String)> = sqlx::query_as(
@@ -394,11 +404,12 @@ async fn test_rls_bypass_preserves_insert_deleted_after_bound() {
 #[tokio::test]
 async fn max_restores_future_deleted_row_in_current_window() {
     let db = E2eDb::new().await.with_extension().await;
-    db.execute("CREATE TABLE bound_del_src(id int PRIMARY KEY, g int, v int)")
+    db.execute("CREATE TABLE bound_del_src(id int PRIMARY KEY, g int, v int, payload text)")
         .await;
-    db.execute("INSERT INTO bound_del_src SELECT i, i % 3, i FROM generate_series(1, 30) i")
+    db.execute("INSERT INTO bound_del_src SELECT i, i % 3, i, repeat(md5(i::text), 16) FROM generate_series(1, 3000) i")
         .await;
-    let query = "SELECT g, max(v) AS ex, sum(v) AS s, count(*) AS n \
+    let query = "SELECT g, max(v) AS ex, sum(v) AS s, count(*) AS n, \
+                        sum(length(payload)) AS payload_bytes \
                  FROM bound_del_src GROUP BY g";
     db.create_st("bound_delete_st", query, "1h", "DIFFERENTIAL")
         .await;
@@ -407,22 +418,105 @@ async fn max_restores_future_deleted_row_in_current_window() {
     #[cfg(not(feature = "light-e2e"))]
     db.execute("SELECT pgtrickle.pause_scheduler(ARRAY['public.bound_delete_st'])")
         .await;
-    db.execute("DELETE FROM bound_del_src WHERE id = 30").await;
+    db.execute("DELETE FROM bound_del_src WHERE id = 3000")
+        .await;
     let (mut blocker, id, refresh) = start_bounded_refresh(&db, "bound_delete_st").await;
 
     // The next largest value is deleted *after* the new frontier. A bounded
     // rescan must restore its D image even though the live table lacks it.
-    db.execute("DELETE FROM bound_del_src WHERE id = 27").await;
+    db.execute("DELETE FROM bound_del_src WHERE id BETWEEN 2700 AND 2999")
+        .await;
     finish_bounded_refresh(&mut blocker, id, refresh).await;
-    let ex: i32 = sqlx::query_scalar("SELECT ex FROM bound_delete_st WHERE g = 0")
-        .fetch_one(&db.pool)
-        .await
-        .expect("read bounded max after future delete");
-    assert_eq!(ex, 27);
+    let (ex, n, payload_bytes): (i32, i64, i64) =
+        sqlx::query_as("SELECT ex, n, payload_bytes FROM bound_delete_st WHERE g = 0")
+            .fetch_one(&db.pool)
+            .await
+            .expect("read bounded max after future delete");
+    assert_eq!((ex, n, payload_bytes), (2997, 999, 999 * 512));
 
     refresh_normally(&db, "bound_delete_st").await;
     db.assert_st_matches_query("bound_delete_st", query).await;
     assert_no_full_fallback(&db, "bound_delete_st").await;
+}
+
+#[cfg(not(feature = "light-e2e"))]
+#[tokio::test]
+async fn bounded_reader_ignores_other_consumers_columns() {
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
+    db.execute("CREATE TABLE bound_cols_src(id int PRIMARY KEY, v int NOT NULL, extra text)")
+        .await;
+    db.execute("INSERT INTO bound_cols_src SELECT i, i, repeat(md5(i::text), 16) FROM generate_series(1, 200) i")
+        .await;
+    db.create_st(
+        "bound_cols_other",
+        "SELECT id, extra FROM bound_cols_src",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    let query = "SELECT max(s.v) AS ex, count(s.v) AS n FROM bound_cols_src s";
+    db.create_st("bound_cols_st", query, "1h", "DIFFERENTIAL")
+        .await;
+    db.execute("SELECT pgtrickle.pause_scheduler(ARRAY['public.bound_cols_other', 'public.bound_cols_st'])")
+        .await;
+    let (captured, used): (bool, bool) = sqlx::query_as(
+        "SELECT EXISTS (SELECT FROM pg_attribute a JOIN pgtrickle.pgt_change_tracking c \
+           ON a.attrelid = to_regclass(format('pgtrickle_changes.%I', 'changes_' || c.source_stable_name)) \
+           WHERE c.source_relid = 'bound_cols_src'::regclass \
+             AND a.attname = 'extra' AND NOT a.attisdropped), \
+         'extra' = ANY(d.columns_used) \
+         FROM pgtrickle.pgt_dependencies d JOIN pgtrickle.pgt_stream_tables t USING (pgt_id) \
+         WHERE t.pgt_name = 'bound_cols_st' AND d.source_relid = 'bound_cols_src'::regclass",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("inspect shared capture and stream column usage");
+    assert!(
+        captured && !used,
+        "fixture must capture an unrelated column"
+    );
+    db.execute("DELETE FROM bound_cols_src WHERE id = 200")
+        .await;
+    let mut connection = db.pool.acquire().await.expect("acquire refresh connection");
+    for setting in [
+        "LOAD 'auto_explain'",
+        "SET auto_explain.log_min_duration = 0",
+        "SET auto_explain.log_nested_statements = on",
+    ] {
+        sqlx::query(setting)
+            .execute(&mut *connection)
+            .await
+            .expect("enable nested query logging");
+    }
+    let (mut blocker, id, refresh) =
+        start_bounded_refresh_on_connection(&db, "bound_cols_st", connection, None).await;
+    db.execute("UPDATE bound_cols_src SET extra = extra || 'x' WHERE id <= 100")
+        .await;
+    let (_connection, _) = finish_bounded_refresh_on_connection(&mut blocker, id, refresh).await;
+    let logs = std::process::Command::new("docker")
+        .args(["logs", db.container_id()])
+        .output()
+        .expect("read nested query logs");
+    assert!(logs.status.success());
+    let logs = String::from_utf8_lossy(&logs.stderr);
+    let scan = logs
+        .lines()
+        .find(|line| {
+            line.contains("Query Text: SELECT c.\"__pgt_row_id\"") && line.contains("changes_")
+        })
+        .expect("find bounded future CDC query");
+    assert!(
+        scan.contains("c.\"v\"") && !scan.contains("c.\"extra\""),
+        "unexpected projection: {scan}"
+    );
+    let bounded: (i32, i64) = sqlx::query_as("SELECT ex, n FROM bound_cols_st")
+        .fetch_one(&db.pool)
+        .await
+        .expect("read bounded projection");
+    assert_eq!(bounded, (199, 199));
+    refresh_normally(&db, "bound_cols_st").await;
+    db.assert_st_matches_query("bound_cols_st", query).await;
+    assert_no_full_fallback(&db, "bound_cols_st").await;
 }
 
 #[tokio::test]
@@ -722,15 +816,15 @@ async fn test_issue_1453_staged_cdc_analyzed_in_ordinary_refresh() {
 #[tokio::test]
 async fn polling_rescan_uses_the_captured_matview_image() {
     let db = E2eDb::new().await.with_extension().await;
-    db.execute("CREATE TABLE bound_poll_src(id int PRIMARY KEY, v int NOT NULL)")
+    db.execute("CREATE TABLE bound_poll_src(id int PRIMARY KEY, v int NOT NULL, payload text)")
         .await;
-    db.execute("INSERT INTO bound_poll_src VALUES (1, 10), (2, 20), (3, 30)")
+    db.execute("INSERT INTO bound_poll_src SELECT i, i, repeat(md5(i::text), 16) FROM generate_series(1, 3000) i")
         .await;
     db.execute("CREATE MATERIALIZED VIEW bound_poll_mv AS SELECT * FROM bound_poll_src")
         .await;
     db.execute("CREATE UNIQUE INDEX bound_poll_mv_id ON bound_poll_mv(id)")
         .await;
-    let query = "SELECT max(v) AS ex, count(*) AS n FROM bound_poll_mv";
+    let query = "SELECT max(v) AS ex, count(*) AS n, sum(length(payload)) AS payload_bytes FROM bound_poll_mv";
     db.try_execute_with_config(
         &["SET pg_trickle.matview_polling = on"],
         &format!(
@@ -740,22 +834,28 @@ async fn polling_rescan_uses_the_captured_matview_image() {
     )
     .await
     .expect("create stream table with materialized-view polling enabled");
-    db.execute("DELETE FROM bound_poll_src WHERE id = 3").await;
+    db.execute("DELETE FROM bound_poll_src WHERE id = 3000")
+        .await;
     db.execute("REFRESH MATERIALIZED VIEW CONCURRENTLY bound_poll_mv")
         .await;
     let (mut blocker, id, refresh) = start_bounded_refresh(&db, "bound_poll_st").await;
     // The local poll has completed. A new matview image is visible, but its
     // insert has not been published to polling CDC.
-    db.execute("INSERT INTO bound_poll_src VALUES (4, 1000)")
+    db.execute("INSERT INTO bound_poll_src VALUES (3001, 10000, repeat('x', 512))")
         .await;
     db.execute("REFRESH MATERIALIZED VIEW CONCURRENTLY bound_poll_mv")
         .await;
     finish_bounded_refresh(&mut blocker, id, refresh).await;
-    let (ex, n): (i32, i64) = sqlx::query_as("SELECT ex, n FROM bound_poll_st")
-        .fetch_one(&db.pool)
-        .await
-        .unwrap();
-    assert_eq!((ex, n), (20, 2), "rescan must read the durable poll image");
+    let (ex, n, payload_bytes): (i32, i64, i64) =
+        sqlx::query_as("SELECT ex, n, payload_bytes FROM bound_poll_st")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        (ex, n, payload_bytes),
+        (2999, 2999, 2999 * 512),
+        "rescan must read the durable poll image"
+    );
     refresh_normally(&db, "bound_poll_st").await;
     db.assert_st_matches_query("bound_poll_st", query).await;
     assert_no_full_fallback(&db, "bound_poll_st").await;

@@ -9157,6 +9157,18 @@
       "observed_light_s": 1.17,
       "observed_full_s": null
     },
+    "e2e_differential_bound_tests::bounded_reader_ignores_other_consumers_columns": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "bounded historical source reconstruction and shared CDC capture",
+      "assertion": "Projected future CDC preserves results while omitting another consumer's column",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_differential_bound_tests::exists_grouped_count_excludes_future_partner_until_next_window": {
       "allocation": "full_only",
       "features": "pg18",
