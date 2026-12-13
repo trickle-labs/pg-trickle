@@ -36,6 +36,8 @@ async fn test_refresh_source_commit_timestamp_tracks_base_and_stream_dependencie
         CREATE TABLE commit_b(id int PRIMARY KEY);
         SELECT pgtrickle.create_stream_table(name => 'commit_leaf', query => 'SELECT id FROM commit_b', schedule => '1h', refresh_mode => 'DIFFERENTIAL', initialize => true);
         SELECT pgtrickle.create_stream_table(name => 'commit_root', query => 'SELECT id FROM commit_a UNION ALL SELECT id FROM commit_leaf', schedule => '1h', refresh_mode => 'DIFFERENTIAL', initialize => true);
+        SELECT pgtrickle.create_stream_table(name => 'commit_slow', query => 'SELECT id FROM commit_leaf', schedule => '1h', refresh_mode => 'DIFFERENTIAL', initialize => true);
+        SELECT pgtrickle.create_stream_table(name => 'commit_tail', query => 'SELECT id FROM commit_root', schedule => '1h', refresh_mode => 'DIFFERENTIAL', initialize => true);
         INSERT INTO commit_a VALUES (1);
         INSERT INTO commit_b VALUES (2)")
         .execute(&db.pool).await.expect("create mixed source dependencies");
@@ -73,6 +75,97 @@ async fn test_refresh_source_commit_timestamp_tracks_base_and_stream_dependencie
         )
         .await;
     }
+
+    let leaf_buffer: String = db.query_scalar("SELECT buffer_key::text FROM pgtrickle.pgt_change_buffers WHERE source_kind = 'STREAM_TABLE' AND source_id = (SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'commit_leaf')").await;
+    let root_buffer: String = db.query_scalar("SELECT buffer_key::text FROM pgtrickle.pgt_change_buffers WHERE source_kind = 'STREAM_TABLE' AND source_id = (SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'commit_root')").await;
+    let leaf_id: i64 = db
+        .query_scalar(
+            "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'commit_leaf'",
+        )
+        .await;
+    let mut measured_blocks = Vec::new();
+    for (start, end, fresh_id) in [(10, 10009, 10010), (10011, 60010, 60011)] {
+        db.execute(&format!(
+            "INSERT INTO commit_b SELECT generate_series({start}, {end})"
+        ))
+        .await;
+        db.execute(&format!("UPDATE pgtrickle_changes.\"{upstream_buffer}\" SET source_commit_at = '2021-01-01 00:00:00+00'")).await;
+        db.execute("SELECT pgtrickle.refresh_stream_table('commit_leaf')")
+            .await;
+        db.execute("SELECT pgtrickle.refresh_stream_table('commit_root')")
+            .await;
+        db.execute(&format!("INSERT INTO commit_b VALUES ({fresh_id})"))
+            .await;
+        db.execute(&format!("UPDATE pgtrickle_changes.\"{upstream_buffer}\" SET source_commit_at = '2022-01-01 00:00:00+00'")).await;
+        db.execute("SELECT pgtrickle.refresh_stream_table('commit_leaf')")
+            .await;
+        db.execute(&format!("ANALYZE pgtrickle_changes.\"{leaf_buffer}\""))
+            .await;
+        let upper_lsn: String = db
+            .query_scalar("SELECT pg_current_wal_insert_lsn()::text")
+            .await;
+
+        // Explain the same timestamp aggregate and consumer bounds used by the helper.
+        let explain: serde_json::Value = db.query_scalar(&format!("EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON)
+            SELECT min(COALESCE(source_commit_at, CASE WHEN current_setting('track_commit_timestamp', true) = 'on' THEN pg_xact_commit_timestamp(source_xid) END))
+            FROM pgtrickle_changes.\"{leaf_buffer}\" WHERE lsn > COALESCE(
+                (SELECT (frontier->'sources'->'pgt_{leaf_id}'->>'lsn')::pg_lsn FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'commit_root'), '0/0'::pg_lsn)
+              AND lsn <= '{upper_lsn}'::pg_lsn
+              AND (source_commit_at IS NOT NULL OR (source_xid IS NOT NULL AND current_setting('track_commit_timestamp', true) = 'on'))")).await;
+        let plan = &explain[0]["Plan"];
+        let rendered = plan.to_string();
+        assert!(
+            rendered.contains("Index Cond"),
+            "timestamp window must use the LSN index: {rendered}"
+        );
+        fn scan_rows(node: &serde_json::Value, relation: &str) -> Option<f64> {
+            if node["Relation Name"].as_str() == Some(relation) {
+                return node["Actual Rows"].as_f64();
+            }
+            node["Plans"]
+                .as_array()?
+                .iter()
+                .find_map(|child| scan_rows(child, relation))
+        }
+        assert_eq!(
+            scan_rows(plan, &leaf_buffer),
+            Some(1.0),
+            "only the new row enters the aggregate: {rendered}"
+        );
+        let blocks = plan["Shared Hit Blocks"].as_i64().unwrap()
+            + plan["Shared Read Blocks"].as_i64().unwrap();
+        println!("retained prefix through {end}: one admitted row, {blocks} shared blocks");
+        measured_blocks.push(blocks);
+        assert!(
+            blocks < 64,
+            "timestamp scan read {blocks} blocks: {rendered}"
+        );
+
+        db.execute("SELECT pgtrickle.refresh_stream_table('commit_root')")
+            .await;
+        let actual: Option<String> = db.query_scalar("SELECT h.source_commit_at::text FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'commit_root' AND h.status = 'COMPLETED' ORDER BY refresh_id DESC LIMIT 1").await;
+        assert_eq!(actual.as_deref(), Some("2022-01-01 00:00:00+00"));
+        let propagated: Option<String> = db.query_scalar(&format!("SELECT source_commit_at::text FROM pgtrickle_changes.\"{root_buffer}\" WHERE action = 'I' ORDER BY change_id DESC LIMIT 1")).await;
+        assert_eq!(propagated, actual);
+    }
+    assert!(
+        measured_blocks[1] <= measured_blocks[0] + 16,
+        "one-row window grew with retained prefix: {measured_blocks:?}"
+    );
+    db.execute("SELECT pgtrickle.refresh_stream_table('commit_root')")
+        .await;
+    let (action, empty_timestamp): (String, Option<String>) = sqlx::query_as("SELECT h.action::text, h.source_commit_at::text FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'commit_root' AND h.status = 'COMPLETED' ORDER BY refresh_id DESC LIMIT 1").fetch_one(&db.pool).await.unwrap();
+    assert_eq!(action, "NO_DATA");
+    assert_eq!(empty_timestamp, None);
+    db.execute("SELECT pgtrickle.refresh_stream_table('commit_slow')")
+        .await;
+    db.assert_st_matches_query(
+        "commit_root",
+        "SELECT id FROM commit_a UNION ALL SELECT id FROM commit_leaf",
+    )
+    .await;
+    db.assert_st_matches_query("commit_slow", "SELECT id FROM commit_b")
+        .await;
 }
 
 #[tokio::test]
