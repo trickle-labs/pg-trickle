@@ -1880,6 +1880,253 @@ async fn test_union_all_full_reinit_diff_row_ids_match_for_view_scalar_agg_and_u
 }
 
 #[tokio::test]
+async fn test_union_all_numeric_typmod_repro_all_variants() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE SCHEMA repro_1640").await;
+    db.execute("CREATE TABLE repro_1640.a (id int PRIMARY KEY, v bigint)")
+        .await;
+    db.execute("CREATE TABLE repro_1640.b (id int PRIMARY KEY, v bigint)")
+        .await;
+    db.execute("INSERT INTO repro_1640.a SELECT g, g * 150 FROM generate_series(1, 20) g")
+        .await;
+    db.execute("INSERT INTO repro_1640.b SELECT g, g * 150 FROM generate_series(1, 20) g")
+        .await;
+
+    let q_s1 = "SELECT 'A'::varchar(2) AS src, id, CAST((CAST(v AS numeric) / 100) AS numeric(10,2)) AS w FROM repro_1640.a \
+                UNION ALL \
+                SELECT 'B'::varchar(2) AS src, id, CAST((CAST(v AS numeric) / 100) AS numeric(10,2)) AS w FROM repro_1640.b";
+    let q_s2 = "SELECT src, id, CAST(w AS numeric(10,2)) AS w FROM (\
+                  SELECT 'A'::varchar(2) AS src, id, CAST(v AS numeric) / 100 AS w FROM repro_1640.a \
+                  UNION ALL \
+                  SELECT 'B'::varchar(2) AS src, id, CAST(v AS numeric) / 100 AS w FROM repro_1640.b\
+                ) sub";
+    let q_s2_cte = "WITH u AS (\
+                      SELECT 'A'::varchar(2) AS src, id, CAST(v AS numeric) / 100 AS w FROM repro_1640.a \
+                      UNION ALL \
+                      SELECT 'B'::varchar(2) AS src, id, CAST(v AS numeric) / 100 AS w FROM repro_1640.b\
+                    ) SELECT src, id, CAST(w AS numeric(10,2)) AS w FROM u";
+    let q_s3 = "SELECT 'A'::varchar(2) AS src, id, CAST(v AS numeric) / 100 AS w FROM repro_1640.a \
+                UNION ALL \
+                SELECT 'B'::varchar(2) AS src, id, CAST(v AS numeric) / 100 AS w FROM repro_1640.b";
+    let q_s4 = "SELECT 'A'::varchar(2) AS src, id, CAST((CAST(v AS numeric) / 100) AS numeric(10,2)) AS w FROM repro_1640.a";
+    let q_s6 = "SELECT 'A'::varchar(2) AS src, id, CAST(round(CAST(v AS numeric) / 100, 2) AS numeric(10,2)) AS w FROM repro_1640.a \
+                UNION ALL \
+                SELECT 'B'::varchar(2) AS src, id, CAST(round(CAST(v AS numeric) / 100, 2) AS numeric(10,2)) AS w FROM repro_1640.b";
+
+    db.create_st("repro_1640.s1", q_s1, "1h", "DIFFERENTIAL")
+        .await;
+    db.create_st("repro_1640.s2", q_s2, "1h", "DIFFERENTIAL")
+        .await;
+    db.create_st("repro_1640.s2_cte", q_s2_cte, "1h", "DIFFERENTIAL")
+        .await;
+    db.create_st("repro_1640.s3", q_s3, "1h", "DIFFERENTIAL")
+        .await;
+    db.create_st("repro_1640.s3_warm", q_s3, "1h", "DIFFERENTIAL")
+        .await;
+    db.create_st("repro_1640.s3_bigint", q_s3, "1h", "DIFFERENTIAL")
+        .await;
+    db.create_st("repro_1640.s4", q_s4, "1h", "DIFFERENTIAL")
+        .await;
+    db.create_st("repro_1640.s5", q_s3, "1h", "DIFFERENTIAL")
+        .await;
+    db.create_st("repro_1640.s6", q_s6, "1h", "DIFFERENTIAL")
+        .await;
+
+    // Warm caches for s3_warm and s3_bigint before ALTER TABLE ... ALTER COLUMN TYPE.
+    db.execute("INSERT INTO repro_1640.a VALUES (21, 21 * 150)")
+        .await;
+    refresh_st_differential(&db, "repro_1640.s3_warm").await;
+    refresh_st_differential(&db, "repro_1640.s3_bigint").await;
+
+    db.execute("ALTER TABLE repro_1640.s3 ALTER COLUMN w TYPE numeric(10,2)")
+        .await;
+    db.execute("ALTER TABLE repro_1640.s3_warm ALTER COLUMN w TYPE numeric(10,2)")
+        .await;
+    db.execute("ALTER TABLE repro_1640.s3_bigint ALTER COLUMN id TYPE bigint")
+        .await;
+
+    // Also verify mixed branch typmods (numeric(10,2) UNION ALL numeric(10,4)).
+    db.execute("CREATE TABLE repro_1640.m1 (id int PRIMARY KEY, w numeric(10,2))")
+        .await;
+    db.execute("CREATE TABLE repro_1640.m2 (id int PRIMARY KEY, w numeric(10,4))")
+        .await;
+    db.execute("INSERT INTO repro_1640.m1 VALUES (1, 1.50), (2, 2.00)")
+        .await;
+    db.execute("INSERT INTO repro_1640.m2 VALUES (1, 1.5000), (2, 2.5000)")
+        .await;
+    let q_mixed = "SELECT 'M1'::varchar(2) AS src, id, w FROM repro_1640.m1 \
+                   UNION ALL \
+                   SELECT 'M2'::varchar(2) AS src, id, w FROM repro_1640.m2";
+    db.create_st("repro_1640.mixed", q_mixed, "1h", "DIFFERENTIAL")
+        .await;
+
+    // Mutate: DELETE id = 7 (10.50 -> 10.5), UPDATE id = 8 (12.00 -> 12.01),
+    // UPDATE id = 12 (no-op scale-preserving or value change), INSERT id = 30.
+    db.execute("DELETE FROM repro_1640.a WHERE id = 7").await;
+    db.execute("UPDATE repro_1640.a SET v = v + 1 WHERE id = 8")
+        .await;
+    db.execute("DELETE FROM repro_1640.b WHERE id = 10").await;
+    db.execute("UPDATE repro_1640.b SET v = v + 25 WHERE id = 12")
+        .await;
+    db.execute("INSERT INTO repro_1640.a VALUES (30, 4500)")
+        .await;
+
+    let q_s3_typed = format!("SELECT src, id, w::numeric(10,2) AS w FROM ({q_s3}) __q_s3");
+    let q_s3_bigint = format!("SELECT src, id::bigint AS id, w FROM ({q_s3}) __q_s3_big");
+
+    for (st, query) in [
+        ("repro_1640.s1", q_s1),
+        ("repro_1640.s2", q_s2),
+        ("repro_1640.s2_cte", q_s2_cte),
+        ("repro_1640.s3", q_s3_typed.as_str()),
+        ("repro_1640.s3_warm", q_s3_typed.as_str()),
+        ("repro_1640.s3_bigint", q_s3_bigint.as_str()),
+        ("repro_1640.s4", q_s4),
+        ("repro_1640.s5", q_s3),
+        ("repro_1640.s6", q_s6),
+    ] {
+        refresh_st_differential(&db, st).await;
+        db.assert_st_matches_query(st, query).await;
+
+        let cnt_del: i64 = db
+            .query_scalar(&format!(
+                "SELECT count(*) FROM {st} WHERE src = 'A' AND id = 7"
+            ))
+            .await;
+        assert_eq!(cnt_del, 0, "{st}: deleted id=7 must be removed");
+
+        let cnt_upd: i64 = db
+            .query_scalar(&format!(
+                "SELECT count(*) FROM {st} WHERE src = 'A' AND id = 8"
+            ))
+            .await;
+        assert_eq!(cnt_upd, 1, "{st}: updated id=8 must not duplicate");
+    }
+
+    db.execute("DELETE FROM repro_1640.m1 WHERE id = 1").await;
+    db.execute("UPDATE repro_1640.m2 SET w = 3.2500 WHERE id = 2")
+        .await;
+    refresh_st_differential(&db, "repro_1640.mixed").await;
+    db.assert_st_matches_query("repro_1640.mixed", q_mixed)
+        .await;
+}
+
+#[tokio::test]
+async fn test_union_all_numeric_typmod_keyless_triggers_and_immediate() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE SCHEMA repro_1640_ext").await;
+
+    // 1. Keyless sources (no PRIMARY KEY) with branch cast and ALTER COLUMN TYPE.
+    db.execute("CREATE TABLE repro_1640_ext.ka (id int, v bigint)")
+        .await;
+    db.execute("CREATE TABLE repro_1640_ext.kb (id int, v bigint)")
+        .await;
+    db.execute("INSERT INTO repro_1640_ext.ka VALUES (7, 1050), (8, 1200), (8, 1200)")
+        .await;
+    db.execute("INSERT INTO repro_1640_ext.kb VALUES (7, 1050), (9, 1350)")
+        .await;
+
+    let q_keyless_cast = "SELECT 'A'::varchar(2) AS src, id, CAST((CAST(v AS numeric) / 100) AS numeric(10,2)) AS w FROM repro_1640_ext.ka \
+                          UNION ALL \
+                          SELECT 'B'::varchar(2) AS src, id, CAST((CAST(v AS numeric) / 100) AS numeric(10,2)) AS w FROM repro_1640_ext.kb";
+    let q_keyless_alter = "SELECT 'A'::varchar(2) AS src, id, CAST(v AS numeric) / 100 AS w FROM repro_1640_ext.ka \
+                           UNION ALL \
+                           SELECT 'B'::varchar(2) AS src, id, CAST(v AS numeric) / 100 AS w FROM repro_1640_ext.kb";
+
+    db.create_st(
+        "repro_1640_ext.k_cast",
+        q_keyless_cast,
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.create_st(
+        "repro_1640_ext.k_alter",
+        q_keyless_alter,
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.execute("ALTER TABLE repro_1640_ext.k_alter ALTER COLUMN w TYPE numeric(10,2)")
+        .await;
+
+    db.execute("DELETE FROM repro_1640_ext.ka WHERE id = 7")
+        .await;
+    db.execute("UPDATE repro_1640_ext.ka SET v = v + 1 WHERE ctid = (SELECT min(ctid) FROM repro_1640_ext.ka WHERE id = 8)")
+        .await;
+    refresh_st_differential(&db, "repro_1640_ext.k_cast").await;
+    refresh_st_differential(&db, "repro_1640_ext.k_alter").await;
+    let q_keyless_alter_typed =
+        format!("SELECT src, id, w::numeric(10,2) AS w FROM ({q_keyless_alter}) __q_ka");
+    db.assert_st_matches_query("repro_1640_ext.k_cast", q_keyless_cast)
+        .await;
+    db.assert_st_matches_query("repro_1640_ext.k_alter", &q_keyless_alter_typed)
+        .await;
+
+    // 2. Keyed sources with user trigger (forces explicit_dml) + ALTER COLUMN TYPE,
+    //    and IMMEDIATE mode.
+    db.execute("CREATE TABLE repro_1640_ext.pa (id int PRIMARY KEY, v bigint)")
+        .await;
+    db.execute("CREATE TABLE repro_1640_ext.pb (id int PRIMARY KEY, v bigint)")
+        .await;
+    db.execute("INSERT INTO repro_1640_ext.pa SELECT g, g * 150 FROM generate_series(1, 10) g")
+        .await;
+    db.execute("INSERT INTO repro_1640_ext.pb SELECT g, g * 150 FROM generate_series(1, 10) g")
+        .await;
+
+    let q_imm = "SELECT 'A'::varchar(2) AS src, id, CAST((CAST(v AS numeric) / 100) AS numeric(10,2)) AS w FROM repro_1640_ext.pa \
+                 UNION ALL \
+                 SELECT 'B'::varchar(2) AS src, id, CAST((CAST(v AS numeric) / 100) AS numeric(10,2)) AS w FROM repro_1640_ext.pb";
+    let q_trig = "SELECT 'A'::varchar(2) AS src, id, CAST(v AS numeric) / 100 AS w FROM repro_1640_ext.pa \
+                  UNION ALL \
+                  SELECT 'B'::varchar(2) AS src, id, CAST(v AS numeric) / 100 AS w FROM repro_1640_ext.pb";
+
+    db.create_st("repro_1640_ext.imm_cast", q_imm, "1h", "IMMEDIATE")
+        .await;
+    db.create_st("repro_1640_ext.trig_alter", q_trig, "1h", "DIFFERENTIAL")
+        .await;
+    db.execute("CREATE TABLE repro_1640_ext.trig_log (op text)")
+        .await;
+    db.execute(
+        "CREATE FUNCTION repro_1640_ext.log_fn() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN INSERT INTO repro_1640_ext.trig_log VALUES (TG_OP); RETURN NULL; END; $$",
+    )
+    .await;
+    db.execute(
+        "CREATE TRIGGER user_audit AFTER INSERT OR UPDATE OR DELETE ON repro_1640_ext.trig_alter \
+         FOR EACH ROW EXECUTE FUNCTION repro_1640_ext.log_fn()",
+    )
+    .await;
+    db.execute("ALTER TABLE repro_1640_ext.trig_alter ALTER COLUMN w TYPE numeric(10,2)")
+        .await;
+
+    db.execute("DELETE FROM repro_1640_ext.pa WHERE id = 7")
+        .await;
+    db.execute("UPDATE repro_1640_ext.pa SET v = v + 1 WHERE id = 8")
+        .await;
+    db.execute("INSERT INTO repro_1640_ext.pb VALUES (11, 1650)")
+        .await;
+
+    db.assert_st_matches_query("repro_1640_ext.imm_cast", q_imm)
+        .await;
+
+    refresh_st_differential(&db, "repro_1640_ext.trig_alter").await;
+    let q_trig_typed = format!("SELECT src, id, w::numeric(10,2) AS w FROM ({q_trig}) __q_ta");
+    db.assert_st_matches_query("repro_1640_ext.trig_alter", &q_trig_typed)
+        .await;
+
+    let (dels, ins): (i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE op = 'DELETE'), count(*) FILTER (WHERE op = 'INSERT') \
+         FROM repro_1640_ext.trig_log",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("read user trigger audit log");
+    assert_eq!(dels, 2, "expected 2 deletes (id=7 delete + id=8 old image)");
+    assert_eq!(ins, 2, "expected 2 inserts (id=8 new image + id=11 insert)");
+}
+
+#[tokio::test]
 async fn test_union_all_select_star_view_and_subquery_differential() {
     let db = E2eDb::new().await.with_extension().await;
     db.execute("CREATE SCHEMA ua_star_1647").await;

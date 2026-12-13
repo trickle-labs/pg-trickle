@@ -348,6 +348,31 @@ for message in ("du: cannot access '/data/pg_wal/000000010000000000000001': No s
         run_mock.assert_called_once()
         sleep_mock.assert_not_called()
 
+vanished_spill = subprocess.CompletedProcess(
+    [], 1, "1238304\t/var/lib/postgresql/18/docker\n",
+    "du: cannot access '/var/lib/postgresql/18/docker/base/pgsql_tmp/pgsql_tmp4373.0': No such file or directory\n")
+healthy_spill = subprocess.CompletedProcess([], 0, "1238304\t/data\n", "")
+mixed_spill = subprocess.CompletedProcess([], 1, "1024 /data\n", vanished_spill.stderr + vanished_wal.stderr)
+for failed in (vanished_spill, mixed_spill):
+    for failures, expected_calls in ((2, 3), (5, 5)):
+        with patch.object(bounded.subprocess, "run", side_effect=[failed] * failures + [healthy_spill]) as run_mock, \
+             patch.object(bounded.time, "sleep") as sleep_mock:
+            result = bounded.disk_metrics([])
+        assert run_mock.call_count == expected_calls
+        assert sleep_mock.call_count == expected_calls - 1
+        assert result is (healthy_spill if failures == 2 else failed)
+for message in ("du: cannot access '/data/base/pgsql_tmp/pgsql_tmp4373.0.bak': No such file or directory",
+                "du: cannot access '/data/base/pgsql_tmp/pgsql_tmp4373': No such file or directory",
+                "du: cannot access '/data/base/pgsql_tmp/pgsql_tmp4373.0': Permission denied",
+                "du: cannot access '/data/base/pgsql_tmp': No such file or directory",
+                vanished_spill.stderr + "du: cannot access '/data/global/pg_control': No such file or directory"):
+    failed = subprocess.CompletedProcess([], 1, "", message)
+    with patch.object(bounded.subprocess, "run", return_value=failed) as run_mock, \
+         patch.object(bounded.time, "sleep") as sleep_mock:
+        assert bounded.disk_metrics([]) is failed
+        run_mock.assert_called_once()
+        sleep_mock.assert_not_called()
+
 for exited in (False, True):
     processes = []
     persists = not exited
