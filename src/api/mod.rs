@@ -3869,6 +3869,9 @@ fn cancel_shadow_refresh(name: &str) -> bool {
 #[pg_extern(schema = "pgtrickle", security_definer)]
 #[search_path(pgtrickle, pg_catalog, pg_temp)]
 fn start_shadow_full_refresh(name: &str) -> i64 {
+    if let Err(e) = crate::cdc::window::require_complete() {
+        raise_error_with_context(e);
+    }
     let result = (|| -> Result<i64, PgTrickleError> {
         let (_schema, _table, st) = helpers::resolve_owned_stream_table(
             name,

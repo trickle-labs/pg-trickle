@@ -9417,6 +9417,78 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_differential_bound_tests::test_issue_1642_keyless_inverse_preserves_scale": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "Demand-driven bounded-source staging / signed-bag multiset reconstruction",
+      "assertion": "Undo scale-sensitive suffixes exactly with duplicate occurrences.",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_differential_bound_tests::test_issue_1642_ignore_pre_fix_l2_sql": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "Demand-driven bounded-source staging / signed-bag multiset reconstruction",
+      "assertion": "Reject cached capture-order templates in a fresh backend.",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_differential_bound_tests::test_issue_1642_nested_ordinary": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "Demand-driven bounded-source staging / signed-bag multiset reconstruction",
+      "assertion": "Nested and overlapping committed histories reduce to the exact source and child.",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_differential_bound_tests::test_issue_1642_incomplete_window_is_rejected": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "Demand-driven bounded-source staging / signed-bag multiset reconstruction",
+      "assertion": "Reentrant writes cannot split a capture window before statement completion.",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_differential_bound_tests::test_issue_1642_keyless_aliases": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "Demand-driven bounded-source staging / signed-bag multiset reconstruction",
+      "assertion": "Ordinary payload names cannot alias grouping fields.",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_differential_bound_tests::test_issue_1642_keyless_add_requires_new_generation": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "Demand-driven bounded-source staging / signed-bag multiset reconstruction",
+      "assertion": "Reinitialize across changed identity layouts and compare both bounded cuts.",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_differential_bound_tests::test_issue_1552_signed_bag_affected_key_preserves_multiset_and_scale": {
       "allocation": "full_only",
       "features": "pg18",

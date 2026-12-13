@@ -3658,7 +3658,9 @@ async fn test_centroid_repeated_large_rewrites_do_not_rebase_every_refresh() {
         "SET pg_trickle.enable_centroid_state = on",
         "SET pg_trickle.refresh_strategy = 'differential'",
         "SET pg_trickle.differential_max_change_ratio = 0",
-        "UPDATE centroid_rewrite_src SET v = '[2]'",
+        // Reassigning [2] cancels 2,099 unchanged image pairs. Change every
+        // row so this rewrite contributes 4,200 images to the 4,096 limit.
+        "UPDATE centroid_rewrite_src SET v = '[1]'",
         "SELECT pgtrickle.refresh_stream_table('centroid_rewrite_st')",
     ])
     .await;
