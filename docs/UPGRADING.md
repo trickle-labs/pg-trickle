@@ -127,6 +127,13 @@ changed representation or schema. Also check `UNION ALL` queries with casts,
 views, subqueries or constrained numeric columns. Include downstream streams
 that may have consumed incorrect results.
 
+In a reproduced v0.108.1 to v0.108.2 upgrade involving a `char(8)`
+primary key, a protected identity rebuild succeeded, but a later
+differential refresh left both v2 and v3 identities for one key. Review
+streams that underwent that upgrade and may have refreshed afterward.
+Compare their results and downstream consumers with the source before use.
+Rebuilding capture triggers alone did not repair the reproduced discrepancy.
+
 For TimescaleDB sources, check for earlier chunk drops or detachments.
 Review [chunk removal recovery](tutorials/PARTITIONED_TABLES.md) before
 resuming writes or rebuilding. A rebuild reflects the remaining source
