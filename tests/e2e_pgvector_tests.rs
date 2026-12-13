@@ -13134,3 +13134,487 @@ async fn test_pgvector_sparsevec_vector_dims_and_hnsw_differential() {
         );
     }
 }
+
+/// Issue #1671 (Workstreams 1 & 4): consecutive 2,500-row skewed centroid
+/// rewrites must legitimately suppress consecutive change-limit rebases,
+/// accept pipeline/merge fallback, match native AVG(v), and record subphase
+/// decision timings in cost_evidence without catastrophic nested-loop lag.
+#[tokio::test]
+async fn test_centroid_consecutive_skewed_large_rewrites_suppress_and_preserve_correctness() {
+    let db = E2eDb::new_dedicated().await.with_extension().await;
+    setup_pgvector(&db).await;
+    db.execute_seq(&[
+        "SET pg_trickle.enable_vector_agg = on",
+        "SET pg_trickle.enable_centroid_state = on",
+        "SET pg_trickle.refresh_strategy = 'differential'",
+        "SET pg_trickle.differential_max_change_ratio = 0",
+        "CREATE TABLE centroid_skew_1671 (id int PRIMARY KEY, grp int NOT NULL, v vector(384) NOT NULL)",
+        "INSERT INTO centroid_skew_1671 \
+         SELECT i, CASE WHEN i <= 2500 THEN 0 ELSE (i % 16) + 1 END, \
+                (SELECT ('[' || string_agg(((i + d) % 13)::text, ',') || ']')::vector(384) \
+                 FROM generate_series(1, 384) d) \
+         FROM generate_series(1, 3000) i",
+        "SELECT pgtrickle.create_stream_table('centroid_skew_1671_st', \
+         $$SELECT grp, avg(v) AS centroid FROM centroid_skew_1671 GROUP BY grp$$, '1h', 'DIFFERENTIAL')",
+        "UPDATE pgtrickle.pgt_stream_tables SET frontier = NULL WHERE pgt_relid = 'centroid_skew_1671_st'::regclass",
+        "SELECT pgtrickle.refresh_stream_table('centroid_skew_1671_st')",
+    ])
+    .await;
+
+    // Round 0: 2,500-row skewed rewrite in grp = 0 (5,000 delta rows > 4096).
+    db.execute_seq(&[
+        "SET pg_trickle.enable_vector_agg = on",
+        "SET pg_trickle.enable_centroid_state = on",
+        "SET pg_trickle.refresh_strategy = 'differential'",
+        "SET pg_trickle.differential_max_change_ratio = 0",
+        "UPDATE centroid_skew_1671 SET v = (SELECT ('[' || string_agg(((id + d + 1) % 13)::text, ',') || ']')::vector(384) FROM generate_series(1, 384) d) WHERE grp = 0",
+        "SELECT pgtrickle.refresh_stream_table('centroid_skew_1671_st')",
+    ])
+    .await;
+    let round0: (String, Option<String>, bool) = sqlx::query_as(
+        "SELECT h.merge_strategy_used, \
+                h.refresh_reason_detail::jsonb->'centroid_rebase'->>'reason', \
+                (h.refresh_reason_detail::jsonb->'centroid_decision_timings_ms' ? 'delta_exec') \
+         FROM pgtrickle.pgt_stream_tables t \
+         JOIN LATERAL ( \
+             SELECT * FROM pgtrickle.pgt_refresh_history h \
+             WHERE h.pgt_id = t.pgt_id AND h.status = 'COMPLETED' \
+             ORDER BY h.refresh_id DESC LIMIT 1 \
+         ) h ON true \
+         WHERE t.pgt_relid = 'centroid_skew_1671_st'::regclass",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("round 0 history");
+    assert_eq!(round0.0, "centroid_rebase_group_rescan");
+    assert!(
+        round0
+            .1
+            .as_deref()
+            .is_some_and(|r| r.contains("ChangeLimit")),
+        "round 0 should record ChangeLimit rebase: {round0:?}"
+    );
+    assert!(
+        round0.2,
+        "round 0 should record centroid_decision_timings_ms subphases"
+    );
+
+    // Round 1: consecutive 2,500-row rewrite in grp = 0 must suppress repeated
+    // rebase and fall back cleanly to differential (pipeline/merge/explicit_dml).
+    let t0 = std::time::Instant::now();
+    db.execute_seq(&[
+        "SET pg_trickle.enable_vector_agg = on",
+        "SET pg_trickle.enable_centroid_state = on",
+        "SET pg_trickle.refresh_strategy = 'differential'",
+        "SET pg_trickle.differential_max_change_ratio = 0",
+        "UPDATE centroid_skew_1671 SET v = (SELECT ('[' || string_agg(((id + d + 2) % 13)::text, ',') || ']')::vector(384) FROM generate_series(1, 384) d) WHERE grp = 0",
+        "SELECT pgtrickle.refresh_stream_table('centroid_skew_1671_st')",
+    ])
+    .await;
+    let elapsed = t0.elapsed();
+
+    let round1: (String, Option<String>, Option<String>, bool) = sqlx::query_as(
+        "SELECT h.merge_strategy_used, \
+                h.refresh_reason_detail::jsonb->'centroid_rebase'->>'rebuild', \
+                h.refresh_reason_detail::jsonb->'centroid_rebase'->>'outcome', \
+                (h.refresh_reason_detail::jsonb->'centroid_decision_timings_ms' ? 'delta_exec') \
+         FROM pgtrickle.pgt_stream_tables t \
+         JOIN LATERAL ( \
+             SELECT * FROM pgtrickle.pgt_refresh_history h \
+             WHERE h.pgt_id = t.pgt_id AND h.status = 'COMPLETED' \
+             ORDER BY h.refresh_id DESC LIMIT 1 \
+         ) h ON true \
+         WHERE t.pgt_relid = 'centroid_skew_1671_st'::regclass",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("round 1 history");
+    assert!(
+        matches!(
+            round1.0.as_str(),
+            "pipeline" | "merge" | "merge_prepared" | "explicit_dml" | "explicit_dml_reconciled"
+        ),
+        "round 1 should fall back to differential execution, got: {round1:?}"
+    );
+    assert_eq!(
+        round1.1.as_deref(),
+        Some("suppressed_consecutive_change_limit")
+    );
+    assert_eq!(round1.2.as_deref(), Some("unbound"));
+    assert!(
+        round1.3,
+        "round 1 fallback should retain centroid_decision_timings_ms"
+    );
+    assert!(
+        elapsed.as_secs_f64() < 15.0,
+        "round 1 2500-row rewrite should not suffer multi-second nested loop lag (took {:.2}s)",
+        elapsed.as_secs_f64()
+    );
+
+    let mismatched: i64 = db
+        .query_scalar(
+            "WITH expected AS (SELECT grp, avg(v) AS centroid FROM centroid_skew_1671 GROUP BY grp) \
+             SELECT count(*) FROM expected e FULL OUTER JOIN centroid_skew_1671_st s USING (grp) \
+             WHERE e.grp IS NULL OR s.grp IS NULL \
+                OR public.vector_send(e.centroid) IS DISTINCT FROM public.vector_send(s.centroid)",
+        )
+        .await;
+    assert_eq!(
+        mismatched, 0,
+        "stream table must match native AVG(v) after suppressed consecutive rewrite"
+    );
+}
+
+/// Issue #1671 (Workstream 3): verify in-place aggregate accumulator memory
+/// safety, copy-on-write on direct SQL calls, validation errors, and clean
+/// SAVEPOINT rollback/recovery after mid-aggregation failure at 1536D.
+#[tokio::test]
+async fn test_centroid_delta_accumulator_memory_safety_and_recovery() {
+    let db = E2eDb::new().await.with_extension().await;
+    setup_pgvector(&db).await;
+
+    // 1. Direct non-aggregate calls must NOT mutate an input array in place.
+    db.execute("CREATE TABLE delta_cow_test (id int PRIMARY KEY, st double precision[] NOT NULL)")
+        .await;
+    db.execute(
+        "INSERT INTO delta_cow_test VALUES (1, pgtrickle._centroid_delta_step('{}'::double precision[], ARRAY[1.0, 2.0, 3.0]::real[], 1::smallint))",
+    )
+    .await;
+    let (a, b, stored): (Vec<f64>, Vec<f64>, Vec<f64>) = sqlx::query_as(
+        "SELECT pgtrickle._centroid_delta_step(st, ARRAY[4.0, 5.0, 6.0]::real[], 1::smallint), \
+                pgtrickle._centroid_delta_step(st, ARRAY[4.0, 5.0, 6.0]::real[], 1::smallint), \
+                st \
+         FROM delta_cow_test WHERE id = 1",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("direct copy-on-write calls");
+    assert_eq!(
+        a, b,
+        "repeated direct calls with same state must be deterministic"
+    );
+    assert_eq!(a, vec![2.0, 2.0, 5.0, 7.0, 9.0, 5.0, 7.0, 9.0]);
+    assert_eq!(
+        stored,
+        vec![1.0, 1.0, 1.0, 2.0, 3.0, 1.0, 2.0, 3.0],
+        "direct call must not mutate stored input state"
+    );
+
+    // 2. Reject invalid states, NaN, NULL component, dimension mismatch, invalid sign.
+    for bad_sql in [
+        "SELECT pgtrickle._centroid_delta_step(ARRAY[0.0, 0.0, 5.0, 5.0]::double precision[], ARRAY[1.0]::real[], 1::smallint)",
+        "SELECT pgtrickle._centroid_delta_step('{}'::double precision[], ARRAY['NaN'::real], 1::smallint)",
+        "SELECT pgtrickle._centroid_delta_step('{}'::double precision[], ARRAY[1.0, NULL]::real[], 1::smallint)",
+        "SELECT pgtrickle._centroid_delta_step(ARRAY[1.0, 1.0, 1.0, 1.0]::double precision[], ARRAY[1.0, 2.0]::real[], 1::smallint)",
+        "SELECT pgtrickle._centroid_delta_step('{}'::double precision[], ARRAY[1.0]::real[], 2::smallint)",
+    ] {
+        assert!(
+            db.try_execute(bad_sql).await.is_err(),
+            "expected error for invalid delta step input: {bad_sql}"
+        );
+    }
+
+    // 3. Mid-aggregation error inside SAVEPOINT + rollback + 1536D recovery.
+    let mut tx = db.pool.begin().await.expect("begin tx");
+    sqlx::query("SAVEPOINT agg_fail")
+        .execute(&mut *tx)
+        .await
+        .expect("savepoint");
+    let err = sqlx::query_scalar::<_, Vec<f64>>(
+        "WITH rows AS ( \
+            SELECT 1 AS grp, array_fill(1.0::real, ARRAY[1536]) AS v, 1::smallint AS s \
+            FROM generate_series(1, 50) \
+            UNION ALL \
+            SELECT 1, ARRAY[1.0, 2.0]::real[], 1::smallint \
+         ) SELECT pgtrickle._centroid_delta(v, s) FROM rows GROUP BY grp",
+    )
+    .fetch_one(&mut *tx)
+    .await;
+    assert!(
+        err.is_err(),
+        "mid-aggregation dimension mismatch must error cleanly"
+    );
+    sqlx::query("ROLLBACK TO SAVEPOINT agg_fail")
+        .execute(&mut *tx)
+        .await
+        .expect("rollback savepoint");
+
+    // Subsequent 1536D multi-group aggregation with NULLs and mixed signs must succeed cleanly.
+    let rows: Vec<(i32, Vec<f64>)> = sqlx::query_as(
+        "WITH rows AS ( \
+            SELECT g, \
+                   CASE WHEN i % 10 = 0 THEN NULL::real[] \
+                        ELSE array_fill((g + 1)::real, ARRAY[1536]) END AS v, \
+                   CASE WHEN i % 3 = 0 THEN (-1)::smallint ELSE 1::smallint END AS s \
+            FROM generate_series(0, 3) g, generate_series(1, 30) i \
+         ) SELECT g, pgtrickle._centroid_delta(v, s) FROM rows GROUP BY g ORDER BY g",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .expect("1536D recovery aggregation");
+    tx.commit().await.expect("commit recovery tx");
+    assert_eq!(rows.len(), 4);
+    for (g, st) in rows {
+        // 30 rows: i = 10, 20, 30 are NULL (27 non-null).
+        // Non-null with i % 3 == 0: 3,6,9,12,15,18,21,24,27 => 9 negative, 18 positive => net count = 9, ops = 27.
+        assert_eq!(st.len(), 2 + 1536 * 2);
+        assert_eq!(st[0], 9.0, "group {g} net count");
+        assert_eq!(st[1], 27.0, "group {g} ops");
+        let val = f64::from(g + 1);
+        assert_eq!(st[2], 9.0 * val, "group {g} dim 0 sum");
+        assert_eq!(st[2 + 1535], 9.0 * val, "group {g} dim 1535 sum");
+        assert_eq!(st[2 + 1536], 27.0 * val, "group {g} dim 0 mag");
+        assert_eq!(st[2 + 1536 + 1535], 27.0 * val, "group {g} dim 1535 mag");
+    }
+}
+
+/// Issue #1671 (Workstream 2): verify 3-table keyed inner joins with wide
+/// vector payloads use `explicit_dml_exact_join` (skipping full-corpus phantom
+/// reconciliation) and fail closed into phantom reconciliation if target state
+/// is externally drifted.
+#[tokio::test]
+async fn test_wide_join_exact_signed_multiset_fast_path_and_fail_closed_repair() {
+    let db = E2eDb::new().await.with_extension().await;
+    setup_pgvector(&db).await;
+
+    db.execute_seq(&[
+        "CREATE TABLE rag_opt_docs (doc_id int PRIMARY KEY, tenant_id int NOT NULL, published boolean NOT NULL DEFAULT true, title text NOT NULL)",
+        "CREATE TABLE rag_opt_access (doc_id int PRIMARY KEY, visible boolean NOT NULL DEFAULT true, model_version text NOT NULL DEFAULT 'v1')",
+        "CREATE TABLE rag_opt_embs (doc_id int NOT NULL, rev int NOT NULL, model_version text NOT NULL, embedding vector(384) NOT NULL, PRIMARY KEY (doc_id, rev, model_version))",
+        "INSERT INTO rag_opt_docs SELECT i, i % 4, true, 'doc-' || i FROM generate_series(1, 60) i",
+        "INSERT INTO rag_opt_access SELECT i, true, 'v1' FROM generate_series(1, 60) i",
+        "INSERT INTO rag_opt_embs SELECT i, 1, 'v1', (SELECT ('[' || string_agg(((i + d) % 7)::text, ',') || ']')::vector(384) FROM generate_series(1, 384) d) FROM generate_series(1, 60) i",
+        "CREATE VIEW rag_opt_truth AS \
+         SELECT d.doc_id, d.tenant_id, d.title, e.rev, e.model_version, e.embedding \
+         FROM rag_opt_docs d \
+         JOIN rag_opt_access a ON a.doc_id = d.doc_id \
+         JOIN rag_opt_embs e ON e.doc_id = d.doc_id AND e.model_version = a.model_version \
+         WHERE d.published AND a.visible",
+    ])
+    .await;
+
+    let query = "SELECT * FROM rag_opt_truth";
+    db.create_st("rag_opt_st", query, "1h", "DIFFERENTIAL")
+        .await;
+
+    // Normal INSERT/UPDATE/DELETE batch should take explicit_dml_exact_join.
+    db.execute_seq(&[
+        "INSERT INTO rag_opt_docs VALUES (61, 1, true, 'doc-61')",
+        "INSERT INTO rag_opt_access VALUES (61, true, 'v1')",
+        "INSERT INTO rag_opt_embs VALUES (61, 1, 'v1', array_fill(1.0::real, ARRAY[384])::vector(384))",
+        "UPDATE rag_opt_embs SET embedding = array_fill(2.0::real, ARRAY[384])::vector(384) WHERE doc_id = 5",
+        "DELETE FROM rag_opt_embs WHERE doc_id = 10",
+    ])
+    .await;
+    db.refresh_st("rag_opt_st").await;
+
+    let strategy: String = db
+        .query_scalar(
+            "SELECT h.merge_strategy_used FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables t USING (pgt_id) \
+             WHERE t.pgt_relid = 'rag_opt_st'::regclass AND h.status = 'COMPLETED' \
+             ORDER BY h.refresh_id DESC LIMIT 1",
+        )
+        .await;
+    assert_eq!(
+        strategy, "explicit_dml_exact_join",
+        "3-table view-backed keyed join must use exact signed-multiset fast path"
+    );
+
+    let mismatched: i64 = db
+        .query_scalar(&format!(
+            "WITH expected AS ({query}) \
+             SELECT count(*) FROM expected e FULL OUTER JOIN rag_opt_st s USING (doc_id) \
+             WHERE e.doc_id IS NULL OR s.doc_id IS NULL \
+                OR e.title IS DISTINCT FROM s.title \
+                OR public.vector_send(e.embedding) IS DISTINCT FROM public.vector_send(s.embedding)"
+        ))
+        .await;
+    assert_eq!(
+        mismatched, 0,
+        "exact join fast path must preserve exact corpus"
+    );
+
+    // Tamper with target behind pg_trickle's back: delete row doc_id=12, then update doc_id=12 in source.
+    // The DELETE in explicit DML will affect 0 rows instead of 1, causing del_count + ins_count != delta_rows
+    // and failing closed into cleanup_cross_cycle_phantoms to repair the table.
+    let mut tamper_tx = db.pool.begin().await.expect("begin tamper tx");
+    sqlx::query("SET LOCAL pg_trickle.internal_refresh = 'true'")
+        .execute(&mut *tamper_tx)
+        .await
+        .expect("allow tamper dml");
+    sqlx::query("DELETE FROM rag_opt_st WHERE doc_id = 12")
+        .execute(&mut *tamper_tx)
+        .await
+        .expect("delete tampered row");
+    tamper_tx.commit().await.expect("commit tamper tx");
+    db.execute("UPDATE rag_opt_docs SET title = 'repaired-12' WHERE doc_id = 12")
+        .await;
+    db.refresh_st("rag_opt_st").await;
+
+    let fail_closed_strategy: String = db
+        .query_scalar(
+            "SELECT h.merge_strategy_used FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables t USING (pgt_id) \
+             WHERE t.pgt_relid = 'rag_opt_st'::regclass AND h.status = 'COMPLETED' \
+             ORDER BY h.refresh_id DESC LIMIT 1",
+        )
+        .await;
+    assert_eq!(
+        fail_closed_strategy, "explicit_dml_reconciled",
+        "unexpected DELETE row-count mismatch must fail closed into phantom reconciliation"
+    );
+
+    let repaired_title: String = db
+        .query_scalar("SELECT title FROM rag_opt_st WHERE doc_id = 12")
+        .await;
+    assert_eq!(repaired_title, "repaired-12");
+}
+
+/// Issue #1671 (Workstream 5): verify batched distance subscription evaluation
+/// shares equivalent pivot distances, preserves exact entered/exited crossings
+/// across shared pivots + multiple operators + both bounded and forced-explicit
+/// paths, isolates invalid stored predicates, and respects rollback.
+#[tokio::test]
+async fn test_distance_subscriptions_batched_shared_pivots_and_fault_isolation() {
+    use sqlx::postgres::PgListener;
+    use std::collections::HashMap;
+    use std::time::Duration;
+
+    let db = E2eDb::new().await.with_extension().await;
+    setup_pgvector(&db).await;
+
+    db.execute(
+        "CREATE TABLE alert_batch1671_src (id int PRIMARY KEY, note text, embedding vector(3))",
+    )
+    .await;
+    db.execute(
+        "INSERT INTO alert_batch1671_src VALUES (1, 'far', '[0,1,0]'), (2, 'near', '[1,0,0]')",
+    )
+    .await;
+    db.create_st(
+        "alert_batch1671_st",
+        "SELECT id, note, embedding FROM alert_batch1671_src",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+
+    // Two subscriptions sharing the exact same pivot with different thresholds,
+    // one on a different operator (<=>), and one that will be corrupted for fault isolation.
+    db.execute_seq(&[
+        "SELECT pgtrickle.subscribe_distance('public.alert_batch1671_st', 'ch_tight', 'embedding', '[1,0,0]', '<->', 0.25)",
+        "SELECT pgtrickle.subscribe_distance('public.alert_batch1671_st', 'ch_wide', 'embedding', '[1,0,0]', '<->', 0.80)",
+        "SELECT pgtrickle.subscribe_distance('public.alert_batch1671_st', 'ch_cos', 'embedding', '[0,1,0]', '<=>', 0.20)",
+        "SELECT pgtrickle.subscribe_distance('public.alert_batch1671_st', 'ch_bad', 'embedding', '[1,0,0]', '<->', 0.50)",
+    ])
+    .await;
+
+    let mut listener = PgListener::connect_with(&db.pool)
+        .await
+        .expect("connect listener");
+    listener
+        .listen_all(["ch_tight", "ch_wide", "ch_cos"])
+        .await
+        .expect("listen channels");
+
+    // 1. Bounded batched path: row 1 moves to [0.6, 0.8, 0] (L2 to [1,0,0] = sqrt(0.16+0.64)=0.894 > 0.80;
+    //    actually use [0.5, 0.2, 0]: L2 to [1,0,0] = sqrt(0.25+0.04)=0.538 => enters ch_wide, not ch_tight;
+    //    cosine dist to [0,1,0] = 1 - 0.2/sqrt(0.29) = 0.629 > 0.20 => exits ch_cos!)
+    //    Row 2 moves to [0, 1, 0] => exits ch_tight & ch_wide, enters ch_cos!
+    db.execute("UPDATE alert_batch1671_src SET embedding = '[0.5,0.2,0]' WHERE id = 1")
+        .await;
+    db.execute("UPDATE alert_batch1671_src SET embedding = '[0,1,0]' WHERE id = 2")
+        .await;
+    db.refresh_st("alert_batch1671_st").await;
+
+    let mut received: HashMap<String, serde_json::Value> = HashMap::new();
+    for _ in 0..3 {
+        let ev = tokio::time::timeout(Duration::from_secs(5), listener.recv())
+            .await
+            .expect("receive batched notification")
+            .expect("valid notification");
+        let payload: serde_json::Value = serde_json::from_str(ev.payload()).expect("json payload");
+        received.insert(ev.channel().to_string(), payload);
+    }
+    assert_eq!(received["ch_tight"]["entered"], 0);
+    assert_eq!(received["ch_tight"]["exited"], 1);
+    assert_eq!(received["ch_wide"]["entered"], 1);
+    assert_eq!(received["ch_wide"]["exited"], 1);
+    assert_eq!(received["ch_cos"]["entered"], 1);
+    assert_eq!(received["ch_cos"]["exited"], 1);
+
+    // 2. Rollback safety: rolled-back refresh emits zero notifications.
+    let mut tx = db.pool.begin().await.expect("begin rollback tx");
+    sqlx::query("UPDATE alert_batch1671_src SET embedding = '[1,0,0]' WHERE id = 1")
+        .execute(&mut *tx)
+        .await
+        .expect("update in rollback tx");
+    sqlx::query("SELECT pgtrickle.refresh_stream_table('alert_batch1671_st')")
+        .execute(&mut *tx)
+        .await
+        .expect("refresh in rollback tx");
+    tx.rollback().await.expect("rollback refresh tx");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(400), listener.recv())
+            .await
+            .is_err(),
+        "rolled-back refresh must not emit notifications"
+    );
+
+    // 3. Fault isolation: corrupt ch_bad; valid sibling subscriptions in the same
+    //    (column, op) batch must still deliver exact crossings via fallback.
+    db.execute(
+        "UPDATE pgtrickle.pgt_distance_subscriptions SET query_vector = 'not-a-vector' \
+         WHERE channel = 'ch_bad'",
+    )
+    .await;
+    db.execute("UPDATE alert_batch1671_src SET embedding = '[1,0,0]' WHERE id = 1")
+        .await;
+    let notices = db
+        .try_execute_with_notices("SELECT pgtrickle.refresh_stream_table('alert_batch1671_st')")
+        .await
+        .expect("fault-isolated refresh must succeed");
+    assert!(
+        notices
+            .iter()
+            .any(|n| n.contains("distance subscription failed")),
+        "corrupted subscription should emit warning: {notices:?}"
+    );
+    // Row 1 moved from [0.5,0.2,0] (in ch_wide only) to [1,0,0] (in ch_tight and ch_wide) => ch_tight entered=1.
+    let ev = tokio::time::timeout(Duration::from_secs(5), listener.recv())
+        .await
+        .expect("sibling notification after batch fallback")
+        .expect("valid sibling notification");
+    assert_eq!(ev.channel(), "ch_tight");
+    let payload: serde_json::Value = serde_json::from_str(ev.payload()).expect("json payload");
+    assert_eq!(payload["entered"], 1);
+    assert_eq!(payload["exited"], 0);
+
+    // 4. Forced-explicit path (triggered by FULL refresh / user trigger fallback):
+    //    delete ch_bad and run FULL refresh with a user trigger to exercise prepare_distance_changed_rows
+    //    keyed FULL OUTER JOIN + record_image_ne optimization.
+    db.execute("DELETE FROM pgtrickle.pgt_distance_subscriptions WHERE channel = 'ch_bad'")
+        .await;
+    db.execute_seq(&[
+        "CREATE FUNCTION alert_batch1671_noop() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END; $$",
+        "CREATE TRIGGER alert_batch1671_trg AFTER INSERT ON alert_batch1671_st FOR EACH ROW EXECUTE FUNCTION alert_batch1671_noop()",
+    ])
+    .await;
+    db.execute("UPDATE alert_batch1671_src SET embedding = '[0,1,0]' WHERE id = 1")
+        .await;
+    db.refresh_st("alert_batch1671_st").await;
+
+    let mut explicit_received: HashMap<String, serde_json::Value> = HashMap::new();
+    for _ in 0..3 {
+        let ev = tokio::time::timeout(Duration::from_secs(5), listener.recv())
+            .await
+            .expect("receive forced-explicit notification")
+            .expect("valid notification");
+        let payload: serde_json::Value = serde_json::from_str(ev.payload()).expect("json payload");
+        explicit_received.insert(ev.channel().to_string(), payload);
+    }
+    assert_eq!(explicit_received["ch_tight"]["exited"], 1);
+    assert_eq!(explicit_received["ch_wide"]["exited"], 1);
+    assert_eq!(explicit_received["ch_cos"]["entered"], 1);
+}

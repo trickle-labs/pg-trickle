@@ -19,9 +19,9 @@ pub(crate) fn exact_rowwise_join_scan_count(tree: &crate::dvm::parser::OpTree) -
     use crate::dvm::parser::OpTree;
     match tree {
         OpTree::Scan { .. } => Some(1),
-        OpTree::Project { child, .. } | OpTree::Filter { child, .. } => {
-            exact_rowwise_join_scan_count(child)
-        }
+        OpTree::Project { child, .. }
+        | OpTree::Filter { child, .. }
+        | OpTree::Subquery { child, .. } => exact_rowwise_join_scan_count(child),
         OpTree::InnerJoin { left, right, .. } => {
             Some(exact_rowwise_join_scan_count(left)? + exact_rowwise_join_scan_count(right)?)
         }
@@ -32,6 +32,50 @@ pub(crate) fn exact_rowwise_join_scan_count(tree: &crate::dvm::parser::OpTree) -
         } => exact_rowwise_join_scan_count(child),
         _ => None,
     }
+}
+
+/// Return `true` when every leaf in a pure rowwise inner-join tree is a keyed
+/// base `Scan` whose primary-key columns are present in the scan output.
+pub(crate) fn exact_rowwise_join_has_keyed_leaves(tree: &crate::dvm::parser::OpTree) -> bool {
+    use crate::dvm::parser::OpTree;
+    match tree {
+        OpTree::Scan {
+            columns,
+            pk_columns,
+            ..
+        } => {
+            !pk_columns.is_empty()
+                && pk_columns
+                    .iter()
+                    .all(|pk| columns.iter().any(|c| c.name == *pk))
+        }
+        OpTree::Project { child, .. }
+        | OpTree::Filter { child, .. }
+        | OpTree::Subquery { child, .. } => exact_rowwise_join_has_keyed_leaves(child),
+        OpTree::InnerJoin { left, right, .. } => {
+            exact_rowwise_join_has_keyed_leaves(left) && exact_rowwise_join_has_keyed_leaves(right)
+        }
+        _ => false,
+    }
+}
+
+/// Return `true` when FULL refresh and differential `Project` emit the exact
+/// same deterministic `JOIN_KEY` row identity from output columns (never
+/// `row_number()` or `SYNTHETIC` `row_to_json`).
+pub(crate) fn exact_rowwise_join_has_deterministic_row_id(
+    defining_query: &str,
+    tree: &crate::dvm::parser::OpTree,
+) -> bool {
+    use crate::dvm::parser::OpTree;
+    let mut inner = tree;
+    while let OpTree::Subquery { child, .. } = inner {
+        inner = child;
+    }
+    if !matches!(inner, OpTree::Project { .. }) {
+        return false;
+    }
+    let expr = crate::dvm::row_id_expr_for_tree(defining_query, Some(tree));
+    expr.starts_with("pgtrickle.encode_row_id_v3('JOIN_KEY',")
 }
 
 pub(crate) fn has_reconciled_baseline(pgt_id: i64) -> Result<bool, PgTrickleError> {
@@ -47,6 +91,46 @@ pub(crate) fn has_reconciled_baseline(pgt_id: i64) -> Result<bool, PgTrickleErro
         strategy.as_deref(),
         Some("explicit_dml_reconciled" | "explicit_dml_exact_join" | "reconciliation_delta")
     ))
+}
+
+/// Return `true` when the latest completed refresh for `pgt_id` under the exact
+/// same `contract_generation` established a verified baseline (either via a
+/// `FULL` refresh or an exact/reconciled differential apply).
+pub(crate) fn has_exact_join_baseline(
+    pgt_id: i64,
+    contract_generation: i64,
+) -> Result<bool, PgTrickleError> {
+    Spi::connect(|client| {
+        let rows = client.select(
+            "SELECT action, merge_strategy_used, contract_generation \
+             FROM pgtrickle.pgt_refresh_history \
+             WHERE pgt_id = $1 AND status = 'COMPLETED' \
+             ORDER BY refresh_id DESC LIMIT 1",
+            None,
+            &[pgt_id.into()],
+        )?;
+        match rows.into_iter().next() {
+            Some(row) => {
+                let action = row.get::<String>(1)?;
+                let strategy = row.get::<String>(2)?;
+                let recorded_gen = row.get::<i64>(3)?;
+                Ok(recorded_gen == Some(contract_generation)
+                    && (action.as_deref() == Some("FULL")
+                        || matches!(
+                            strategy.as_deref(),
+                            Some(
+                                "explicit_dml_reconciled"
+                                    | "explicit_dml_exact_join"
+                                    | "reconciliation_delta"
+                            )
+                        )))
+            }
+            None => Ok(false),
+        }
+    })
+    .map_err(|e: pgrx::spi::Error| {
+        PgTrickleError::SpiError(format!("exact join baseline lookup for {pgt_id}: {e}"))
+    })
 }
 
 pub(crate) fn is_scalar_aggregate(tree: &crate::dvm::parser::OpTree) -> bool {
@@ -815,6 +899,116 @@ mod tests {
         // Verify batch_size defaults are positive integers
         let batch_size: i64 = 1000;
         assert!(batch_size > 0);
+    }
+
+    #[test]
+    fn test_exact_rowwise_join_unwraps_view_subquery_wrapper() {
+        use crate::dvm::parser::{Column, Expr, OpTree};
+
+        let col = |name: &str| Column {
+            name: name.to_string(),
+            type_oid: 23,
+            is_nullable: false,
+        };
+        let docs = OpTree::Scan {
+            table_oid: 1,
+            table_name: "documents".into(),
+            schema: "embedding_demo".into(),
+            columns: vec![col("id"), col("body"), col("published")],
+            pk_columns: vec!["id".into()],
+            alias: "d".into(),
+        };
+        let access = OpTree::Scan {
+            table_oid: 2,
+            table_name: "access".into(),
+            schema: "live_rag".into(),
+            columns: vec![col("document_id"), col("tenant_id"), col("visible")],
+            pk_columns: vec!["document_id".into()],
+            alias: "a".into(),
+        };
+        let results = OpTree::Scan {
+            table_oid: 3,
+            table_name: "results".into(),
+            schema: "embedding_demo".into(),
+            columns: vec![col("document_id"), col("revision"), col("embedding")],
+            pk_columns: vec!["document_id".into(), "revision".into()],
+            alias: "e".into(),
+        };
+        let join1 = OpTree::InnerJoin {
+            condition: Expr::BinaryOp {
+                op: "=".into(),
+                left: Box::new(Expr::ColumnRef {
+                    table_alias: Some("a".into()),
+                    column_name: "document_id".into(),
+                }),
+                right: Box::new(Expr::ColumnRef {
+                    table_alias: Some("d".into()),
+                    column_name: "id".into(),
+                }),
+            },
+            left: Box::new(docs),
+            right: Box::new(access),
+        };
+        let join2 = OpTree::InnerJoin {
+            condition: Expr::BinaryOp {
+                op: "=".into(),
+                left: Box::new(Expr::ColumnRef {
+                    table_alias: Some("e".into()),
+                    column_name: "document_id".into(),
+                }),
+                right: Box::new(Expr::ColumnRef {
+                    table_alias: Some("d".into()),
+                    column_name: "id".into(),
+                }),
+            },
+            left: Box::new(join1),
+            right: Box::new(results),
+        };
+        let inner_proj = OpTree::Project {
+            expressions: vec![
+                Expr::ColumnRef {
+                    table_alias: Some("d".into()),
+                    column_name: "id".into(),
+                },
+                Expr::ColumnRef {
+                    table_alias: Some("a".into()),
+                    column_name: "tenant_id".into(),
+                },
+                Expr::ColumnRef {
+                    table_alias: Some("e".into()),
+                    column_name: "revision".into(),
+                },
+                Expr::ColumnRef {
+                    table_alias: Some("e".into()),
+                    column_name: "embedding".into(),
+                },
+            ],
+            aliases: vec![
+                "id".into(),
+                "tenant_id".into(),
+                "revision".into(),
+                "embedding".into(),
+            ],
+            child: Box::new(OpTree::Filter {
+                predicate: Expr::ColumnRef {
+                    table_alias: Some("d".into()),
+                    column_name: "published".into(),
+                },
+                child: Box::new(join2),
+            }),
+        };
+        let view_subq = OpTree::Subquery {
+            alias: "truth".into(),
+            column_aliases: vec![],
+            child: Box::new(inner_proj),
+        };
+
+        assert_eq!(super::exact_rowwise_join_scan_count(&view_subq), Some(3));
+        assert!(super::exact_rowwise_join_has_keyed_leaves(&view_subq));
+        assert!(super::exact_rowwise_join_has_deterministic_row_id(
+            "SELECT * FROM live_rag.truth",
+            &view_subq
+        ));
     }
 }
 

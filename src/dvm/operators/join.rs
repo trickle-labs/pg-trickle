@@ -1238,40 +1238,25 @@ pub fn diff_inner_join(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult,
             if equi_keys.is_empty() {
                 pre_change
             } else {
-                let filters: Vec<String> = equi_keys
-                    .iter()
-                    .map(|(left_key, right_key)| {
-                        format!(
-                            "{left_key} IN (SELECT DISTINCT {right_key} FROM {})",
-                            right_result.cte_name
-                        )
-                    })
-                    .collect();
-                format!(
-                    "(SELECT * FROM {pre_change} __l0 WHERE {filters})",
-                    filters = filters.join(" AND "),
-                )
+                let filter =
+                    build_semijoin_filter_expr(&equi_keys, &right_result.cte_name, JoinSide::Left);
+                format!("(SELECT * FROM {pre_change} __l0 WHERE {filter})")
             }
         } else {
             // Scan, Subquery/Aggregate child: use L₀ via single-table
             // snapshot (DI-2: NOT EXISTS for Scan, EXCEPT ALL fallback)
-            let filters = equi_keys
-                .iter()
-                .map(|(left_key, right_key)| {
-                    format!(
-                        "{left_key} IN (SELECT DISTINCT {right_key} FROM {})",
-                        right_result.cte_name
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(" AND ");
+            let filter = if equi_keys.is_empty() {
+                String::new()
+            } else {
+                build_semijoin_filter_expr(&equi_keys, &right_result.cte_name, JoinSide::Left)
+            };
             build_filtered_leaf_snapshot_sql(
                 left,
                 &left_result.cte_name,
                 left_cols,
                 ctx.fallback_leaf_oids(),
                 ctx.st_source_pgt_ids(),
-                (!filters.is_empty()).then_some(filters.as_str()),
+                (!filter.is_empty()).then_some(filter.as_str()),
             )
         }
     } else {
@@ -1345,40 +1330,25 @@ pub fn diff_inner_join(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult,
             if equi_keys.is_empty() {
                 pre_change
             } else {
-                let filters: Vec<String> = equi_keys
-                    .iter()
-                    .map(|(left_key, right_key)| {
-                        format!(
-                            "{right_key} IN (SELECT DISTINCT {left_key} FROM {})",
-                            left_result.cte_name
-                        )
-                    })
-                    .collect();
-                format!(
-                    "(SELECT * FROM {pre_change} __r0 WHERE {filters})",
-                    filters = filters.join(" AND "),
-                )
+                let filter =
+                    build_semijoin_filter_expr(&equi_keys, &left_result.cte_name, JoinSide::Right);
+                format!("(SELECT * FROM {pre_change} __r0 WHERE {filter})")
             }
         } else {
             // Scan, Subquery/Aggregate child: use R₀ via single-table
             // snapshot (DI-2: NOT EXISTS for Scan, EXCEPT ALL fallback)
-            let filters = equi_keys
-                .iter()
-                .map(|(left_key, right_key)| {
-                    format!(
-                        "{right_key} IN (SELECT DISTINCT {left_key} FROM {})",
-                        left_result.cte_name
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(" AND ");
+            let filter = if equi_keys.is_empty() {
+                String::new()
+            } else {
+                build_semijoin_filter_expr(&equi_keys, &left_result.cte_name, JoinSide::Right)
+            };
             build_filtered_leaf_snapshot_sql(
                 right,
                 &right_result.cte_name,
                 right_cols,
                 ctx.fallback_leaf_oids(),
                 ctx.st_source_pgt_ids(),
-                (!filters.is_empty()).then_some(filters.as_str()),
+                (!filter.is_empty()).then_some(filter.as_str()),
             )
         }
     } else {
@@ -2089,6 +2059,46 @@ fn classify_column_side(expr: &Expr, left_alias: &str, right_alias: &str) -> Col
 ///
 /// If no equi-join keys were extracted, returns the plain table reference
 /// (no optimization applied).
+/// Build a single semi-join predicate over `equi_keys`.
+///
+/// For a single key pair, emits `k IN (SELECT DISTINCT d_k FROM delta_cte)`.
+/// For composite multi-key joins (2+ key pairs), emits a single row-constructor
+/// predicate `(k1, k2, ...) IN (SELECT DISTINCT d1, d2, ... FROM delta_cte)`
+/// so PostgreSQL executes one semi-join (and can use composite indexes) instead
+/// of stacking `K` independent `Hash Semi Join`s and re-evaluating `delta_cte`
+/// `K` times. NULL semantics are preserved because any NULL component makes
+/// both the `INNER JOIN` equality and the row-constructor `IN` evaluate to
+/// UNKNOWN (filtered out).
+fn build_semijoin_filter_expr(
+    equi_keys: &[EquiKeyPair],
+    delta_cte: &str,
+    side: JoinSide,
+) -> String {
+    if equi_keys.len() == 1 {
+        let (left_key, right_key) = &equi_keys[0];
+        return match side {
+            JoinSide::Left => {
+                format!("{left_key} IN (SELECT DISTINCT {right_key} FROM {delta_cte})")
+            }
+            JoinSide::Right => {
+                format!("{right_key} IN (SELECT DISTINCT {left_key} FROM {delta_cte})")
+            }
+        };
+    }
+    let (target_keys, delta_keys): (Vec<&str>, Vec<&str>) = equi_keys
+        .iter()
+        .map(|(left_key, right_key)| match side {
+            JoinSide::Left => (left_key.as_str(), right_key.as_str()),
+            JoinSide::Right => (right_key.as_str(), left_key.as_str()),
+        })
+        .unzip();
+    format!(
+        "({target}) IN (SELECT DISTINCT {delta} FROM {delta_cte})",
+        target = target_keys.join(", "),
+        delta = delta_keys.join(", "),
+    )
+}
+
 fn build_semijoin_subquery(
     base_table: &str,
     equi_keys: &[EquiKeyPair],
@@ -2099,27 +2109,8 @@ fn build_semijoin_subquery(
         return base_table.to_string();
     }
 
-    // Build WHERE ... AND ... clauses for each key pair
-    let filters: Vec<String> = equi_keys
-        .iter()
-        .map(|(left_key, right_key)| {
-            match side {
-                JoinSide::Left => {
-                    // Filtering left table: left_key IN (SELECT DISTINCT right_key FROM delta_right)
-                    format!("{left_key} IN (SELECT DISTINCT {right_key} FROM {delta_cte})")
-                }
-                JoinSide::Right => {
-                    // Filtering right table: right_key IN (SELECT DISTINCT left_key FROM delta_left)
-                    format!("{right_key} IN (SELECT DISTINCT {left_key} FROM {delta_cte})")
-                }
-            }
-        })
-        .collect();
-
-    format!(
-        "(SELECT * FROM {base_table} WHERE {filters})",
-        filters = filters.join(" AND "),
-    )
+    let filter = build_semijoin_filter_expr(equi_keys, delta_cte, side);
+    format!("(SELECT * FROM {base_table} WHERE {filter})")
 }
 
 /// Get the current-state table reference for a node.
@@ -2809,6 +2800,29 @@ mod tests {
             JoinSide::Right,
         );
         assert_eq!(result, "\"public\".\"customers\"");
+    }
+
+    #[test]
+    fn test_build_semijoin_subquery_composite_keys_uses_single_tuple_in() {
+        let keys = vec![
+            ("\"d__id\"".to_string(), "\"document_id\"".to_string()),
+            ("\"d__revision\"".to_string(), "\"revision\"".to_string()),
+            (
+                "\"a__model_version\"".to_string(),
+                "\"model_version\"".to_string(),
+            ),
+        ];
+        let result = build_semijoin_subquery(
+            "\"embedding_demo\".\"results\"",
+            &keys,
+            "__pgt_cte_join_11",
+            JoinSide::Right,
+        );
+        assert_eq!(
+            result,
+            "(SELECT * FROM \"embedding_demo\".\"results\" WHERE (\"document_id\", \"revision\", \"model_version\") IN (SELECT DISTINCT \"d__id\", \"d__revision\", \"a__model_version\" FROM __pgt_cte_join_11))"
+        );
+        assert_eq!(result.matches("SELECT DISTINCT").count(), 1);
     }
 
     // ── get_current_table_ref tests ─────────────────────────────────

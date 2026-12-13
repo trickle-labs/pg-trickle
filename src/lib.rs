@@ -2686,6 +2686,7 @@ SELECT pgtrickle._signal_launcher_rescan();
     name = "pg_trickle_acl_policy",
     requires = [
         "pg_trickle_bounded_stage_scan",
+        "pg_trickle_centroid_delta",
         "pg_trickle_event_triggers",
         "pg_trickle_pause_resume",
         "pg_trickle_refresh_if_stale",

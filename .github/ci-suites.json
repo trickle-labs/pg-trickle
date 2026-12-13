@@ -18997,6 +18997,18 @@
       "observed_light_s": null,
       "observed_full_s": 6.806
     },
+    "e2e_pgvector_tests::test_centroid_consecutive_skewed_large_rewrites_suppress_and_preserve_correctness": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "extension runtime / regression witness",
+      "assertion": "Preloaded bgworker / logical WAL / cluster restart / concurrency oracle",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": 5.0
+    },
     "e2e_pgvector_tests::test_centroid_cost_model_accepts_real_refresh_history": {
       "allocation": "full_only",
       "features": "pg18",
@@ -19068,6 +19080,18 @@
       "cfg_note": "#[ignore]",
       "observed_light_s": null,
       "observed_full_s": null
+    },
+    "e2e_pgvector_tests::test_centroid_delta_accumulator_memory_safety_and_recovery": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "extension runtime / regression witness",
+      "assertion": "Preloaded bgworker / logical WAL / cluster restart / concurrency oracle",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": 3.0
     },
     "e2e_pgvector_tests::test_centroid_full_refresh_does_not_bind_ahead_buffer": {
       "allocation": "full_only",
@@ -19536,6 +19560,18 @@
       "cfg_note": null,
       "observed_light_s": null,
       "observed_full_s": 4.877
+    },
+    "e2e_pgvector_tests::test_distance_subscriptions_batched_shared_pivots_and_fault_isolation": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "extension runtime / regression witness",
+      "assertion": "Preloaded bgworker / logical WAL / cluster restart / concurrency oracle",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": 4.0
     },
     "e2e_pgvector_tests::test_distance_subscription_waits_for_refresh_catalog_lock": {
       "allocation": "full_only",
@@ -20232,6 +20268,18 @@
       "cfg_note": null,
       "observed_light_s": null,
       "observed_full_s": 10.49
+    },
+    "e2e_pgvector_tests::test_wide_join_exact_signed_multiset_fast_path_and_fail_closed_repair": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "extension runtime / regression witness",
+      "assertion": "Preloaded bgworker / logical WAL / cluster restart / concurrency oracle",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": 4.0
     },
     "e2e_pgvector_tests::test_wide_vectors_refresh_without_oversized_covering_index": {
       "allocation": "full_only",

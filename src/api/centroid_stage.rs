@@ -1,6 +1,9 @@
 //! Transaction-local staging for centroid initialization.
 
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 use pgrx::prelude::*;
 
@@ -8,6 +11,153 @@ use crate::catalog::StreamTableMeta;
 use crate::error::PgTrickleError;
 
 static NEXT_STAGE: AtomicU64 = AtomicU64::new(1);
+
+/// Subphase timings for one centroid algebraic refresh attempt.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct CentroidStageTimings {
+    pub(crate) lock_and_bind_ms: f64,
+    pub(crate) cdc_stage_ms: f64,
+    pub(crate) delta_codegen_ms: f64,
+    pub(crate) delta_exec_ms: f64,
+    pub(crate) candidate_stage_ms: f64,
+    pub(crate) apply_ms: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct CentroidPlanCacheKey {
+    pgt_id: i64,
+    pgt_relid: u32,
+    contract_generation: i64,
+    defining_query_hash: i64,
+    defining_query: String,
+    owner_name: String,
+}
+
+#[derive(Clone, Debug)]
+struct CentroidPlanMeta {
+    group_columns: Vec<String>,
+    aggregate_alias: String,
+    vector_type_schema: String,
+    vector_typmod: i32,
+}
+
+#[derive(Clone, Debug)]
+struct CachedCentroidPlan {
+    meta: CentroidPlanMeta,
+    /// Parameterized delta SQL template for single-source admitted centroid queries.
+    delta_template: Option<(u32, String)>,
+}
+
+thread_local! {
+    static CENTROID_PLAN_CACHE: RefCell<HashMap<CentroidPlanCacheKey, CachedCentroidPlan>> =
+        RefCell::new(HashMap::new());
+    static LOCAL_CENTROID_CACHE_GEN: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Clear the process-local centroid plan cache (called by `flush_local_template_cache`).
+pub(crate) fn clear_centroid_plan_cache() {
+    CENTROID_PLAN_CACHE.with(|cache| cache.borrow_mut().clear());
+}
+
+fn sync_centroid_plan_cache() -> bool {
+    if !crate::shmem::is_shmem_available() {
+        clear_centroid_plan_cache();
+        return false;
+    }
+    let shared_gen = crate::shmem::current_cache_generation();
+    LOCAL_CENTROID_CACHE_GEN.with(|local| {
+        if local.get() < shared_gen {
+            clear_centroid_plan_cache();
+            local.set(shared_gen);
+        }
+    });
+    true
+}
+
+fn centroid_plan_cache_key(st: &StreamTableMeta, owner_name: &str) -> CentroidPlanCacheKey {
+    CentroidPlanCacheKey {
+        pgt_id: st.pgt_id,
+        pgt_relid: st.pgt_relid.to_u32(),
+        contract_generation: st.contract_generation,
+        defining_query_hash: st.defining_query_hash,
+        defining_query: st.defining_query.clone(),
+        owner_name: owner_name.to_owned(),
+    }
+}
+
+fn extract_centroid_plan_meta(
+    parsed: &crate::dvm::ParseResult,
+) -> Result<CentroidPlanMeta, PgTrickleError> {
+    let crate::dvm::parser::OpTree::Aggregate {
+        group_by,
+        aggregates,
+        ..
+    } = &parsed.tree
+    else {
+        return Err(PgTrickleError::UnsupportedOperator(
+            "centroid aggregate is missing".into(),
+        ));
+    };
+    let [aggregate] = aggregates.as_slice() else {
+        return Err(PgTrickleError::UnsupportedOperator(
+            "centroid aggregate is ambiguous".into(),
+        ));
+    };
+    let metadata = aggregate
+        .analyzed_argument
+        .as_ref()
+        .ok_or_else(|| PgTrickleError::InvalidArgument("centroid vector type is missing".into()))?;
+    Ok(CentroidPlanMeta {
+        group_columns: group_by
+            .iter()
+            .map(crate::dvm::parser::Expr::output_name)
+            .collect(),
+        aggregate_alias: aggregate.alias.clone(),
+        vector_type_schema: metadata.type_schema.clone(),
+        vector_typmod: metadata.typmod,
+    })
+}
+
+fn parameterize_centroid_delta_sql(
+    delta_sql: &str,
+    source_oid: u32,
+    staged_source_table: &str,
+    prev_lsn: &str,
+    new_lsn: &str,
+) -> Option<String> {
+    let prev_needle = format!("> '{prev_lsn}'::pg_lsn");
+    let new_needle = format!("<= '{new_lsn}'::pg_lsn");
+    if !delta_sql.contains(staged_source_table)
+        || !delta_sql.contains(&prev_needle)
+        || !delta_sql.contains(&new_needle)
+    {
+        return None;
+    }
+    let templated = delta_sql
+        .replace(staged_source_table, &format!("__PGT_CD_SRC_{source_oid}__"))
+        .replace(
+            &prev_needle,
+            &format!("> '__PGT_PREV_LSN_{source_oid}__'::pg_lsn"),
+        )
+        .replace(
+            &new_needle,
+            &format!("<= '__PGT_NEW_LSN_{source_oid}__'::pg_lsn"),
+        );
+    Some(templated)
+}
+
+fn instantiate_centroid_delta_sql(
+    template: &str,
+    source_oid: u32,
+    staged_source_table: &str,
+    prev_lsn: &str,
+    new_lsn: &str,
+) -> String {
+    template
+        .replace(&format!("__PGT_CD_SRC_{source_oid}__"), staged_source_table)
+        .replace(&format!("__PGT_PREV_LSN_{source_oid}__"), prev_lsn)
+        .replace(&format!("__PGT_NEW_LSN_{source_oid}__"), new_lsn)
+}
 
 /// Materialize the visible centroid and private state from one owner snapshot.
 pub(crate) fn stage_centroid_initialization(
@@ -58,6 +208,7 @@ fn lock_centroid_stream(
         let rows = client.update(
             "SELECT pgt_relid = $2 AND pgt_schema = $3 AND pgt_name = $4 \
              AND defining_query = $5 AND contract_generation = $6 \
+             AND COALESCE(defining_query_hash, 0) = $7 \
              FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1 FOR UPDATE",
             None,
             &[
@@ -67,6 +218,7 @@ fn lock_centroid_stream(
                 st.pgt_name.as_str().into(),
                 st.defining_query.as_str().into(),
                 st.contract_generation.into(),
+                st.defining_query_hash.into(),
             ],
         )?;
         match rows.into_iter().next() {
@@ -87,21 +239,7 @@ fn lock_centroid_stream(
             st.pgt_schema, st.pgt_name
         )));
     }
-    let current = StreamTableMeta::get_by_id(st.pgt_id)?.ok_or_else(|| {
-        PgTrickleError::NotFound(format!("stream table metadata for pgt_id={}", st.pgt_id))
-    })?;
-    if current.pgt_relid != st.pgt_relid
-        || current.pgt_schema != st.pgt_schema
-        || current.pgt_name != st.pgt_name
-        || current.defining_query != st.defining_query
-        || current.contract_generation != st.contract_generation
-    {
-        return Err(PgTrickleError::InternalError(format!(
-            "stream table contract changed while preparing centroid state for {}.{}",
-            st.pgt_schema, st.pgt_name
-        )));
-    }
-    let st = current;
+    let st = st.clone();
     let target = format!(
         "{}.{}",
         crate::sql_builder::ident(&st.pgt_schema),
@@ -627,15 +765,34 @@ fn stage_centroid_delta(
     st: &StreamTableMeta,
     previous: &crate::version::Frontier,
     next: &crate::version::Frontier,
-) -> Result<String, PgTrickleError> {
-    let admitted = crate::refresh::with_stream_owner(st, || {
-        Ok(crate::dvm::centroid_numerics::centroid_staging_sql(&st.defining_query)?.is_some())
-    })?;
-    if !admitted {
-        return Err(PgTrickleError::UnsupportedOperator(
-            "centroid differential query is not admitted".into(),
-        ));
+    timings: Option<&mut CentroidStageTimings>,
+) -> Result<(String, Option<CentroidPlanMeta>), PgTrickleError> {
+    let mut local_timings = CentroidStageTimings::default();
+    let use_cache = sync_centroid_plan_cache() && !crate::config::pg_trickle_dvm_decision_trace();
+    let owner_name = crate::refresh::stream_owner_name(st)?;
+    let cache_key = if use_cache {
+        Some(centroid_plan_cache_key(st, &owner_name))
+    } else {
+        None
+    };
+    let cached_plan = cache_key
+        .as_ref()
+        .and_then(|key| CENTROID_PLAN_CACHE.with(|cache| cache.borrow().get(key).cloned()));
+
+    let t_codegen_pre = Instant::now();
+    if cached_plan.is_none() {
+        let admitted = crate::refresh::with_stream_owner(st, || {
+            Ok(crate::dvm::centroid_numerics::centroid_staging_sql(&st.defining_query)?.is_some())
+        })?;
+        if !admitted {
+            return Err(PgTrickleError::UnsupportedOperator(
+                "centroid differential query is not admitted".into(),
+            ));
+        }
     }
+    local_timings.delta_codegen_ms += t_codegen_pre.elapsed().as_secs_f64() * 1000.0;
+
+    let t_cdc_start = Instant::now();
     let nonce = NEXT_STAGE.fetch_add(1, Ordering::Relaxed);
     let dependencies = crate::catalog::StDependency::get_for_st(st.pgt_id)?;
     validate_centroid_window(&dependencies, previous, next)?;
@@ -646,14 +803,94 @@ fn stage_centroid_delta(
         next,
         nonce,
     )?;
-    let delta_result = crate::dvm::generate_centroid_delta_query_staged(
-        st,
-        previous,
-        next,
-        buffers.source_tables(),
-    )?;
-    buffers.ensure_bounded_sources(st, &delta_result.required_bounded_sources)?;
-    let delta = buffers.rewrite_bounded_sql(&delta_result.delta_sql)?;
+    // PERF-5 / #1671: Analyze staged centroid CDC temp tables so PostgreSQL
+    // sees actual row counts instead of estimating ~3 rows and picking an
+    // O(N^2) Nested Loop self-join in scan.rs.
+    if crate::config::pg_trickle_analyze_before_delta() {
+        for source in buffers.source_tables().values() {
+            // nosemgrep: rust.spi.run.dynamic-format -- source is an internally generated, quoted temp relation.
+            Spi::run(&format!("ANALYZE {source}"))
+                .map_err(|error| PgTrickleError::SpiError(error.to_string()))?;
+        }
+    }
+    local_timings.cdc_stage_ms = t_cdc_start.elapsed().as_secs_f64() * 1000.0;
+
+    let t_codegen_start = Instant::now();
+    let (delta, plan_meta) = if let Some(cached) = cached_plan
+        && let Some((cached_oid, ref template)) = cached.delta_template
+        && buffers.source_tables().len() == 1
+        && let Some(staged_source) = buffers.source_tables().get(&cached_oid)
+    {
+        let prev_lsn = previous.get_lsn(cached_oid);
+        let new_lsn = next.get_lsn(cached_oid);
+        (
+            instantiate_centroid_delta_sql(
+                template,
+                cached_oid,
+                staged_source,
+                &prev_lsn,
+                &new_lsn,
+            ),
+            Some(cached.meta),
+        )
+    } else {
+        let delta_result = crate::dvm::generate_centroid_delta_query_staged(
+            st,
+            previous,
+            next,
+            buffers.source_tables(),
+        )?;
+        buffers.ensure_bounded_sources(st, &delta_result.required_bounded_sources)?;
+        let delta = buffers.rewrite_bounded_sql(&delta_result.delta_sql)?;
+        let meta = if let Some(key) = cache_key {
+            let parsed = crate::refresh::with_stream_owner(st, || {
+                let mut parsed = crate::dvm::parse_defining_query_full(&st.defining_query)?;
+                crate::dvm::parser::enrich_vector_aggregates(
+                    &st.defining_query,
+                    &mut parsed,
+                    false,
+                )?;
+                Ok(parsed)
+            })?;
+            let meta = extract_centroid_plan_meta(&parsed)?;
+            let delta_template = if delta_result.required_bounded_sources.is_empty()
+                && buffers.source_tables().len() == 1
+            {
+                buffers
+                    .source_tables()
+                    .iter()
+                    .next()
+                    .and_then(|(&oid, tbl)| {
+                        let prev_lsn = previous.get_lsn(oid);
+                        let new_lsn = next.get_lsn(oid);
+                        parameterize_centroid_delta_sql(&delta, oid, tbl, &prev_lsn, &new_lsn)
+                            .map(|tpl| (oid, tpl))
+                    })
+            } else {
+                None
+            };
+            CENTROID_PLAN_CACHE.with(|cache| {
+                let mut map = cache.borrow_mut();
+                if map.len() >= 128 {
+                    map.clear();
+                }
+                map.insert(
+                    key,
+                    CachedCentroidPlan {
+                        meta: meta.clone(),
+                        delta_template,
+                    },
+                );
+            });
+            Some(meta)
+        } else {
+            None
+        };
+        (delta, meta)
+    };
+    local_timings.delta_codegen_ms += t_codegen_start.elapsed().as_secs_f64() * 1000.0;
+
+    let t_exec_start = Instant::now();
     let table = crate::refresh::with_stream_owner(st, || {
         let name = format!("__pgt_delta_{}_{}", st.pgt_id, nonce);
         let table = format!("pg_temp.{}", crate::sql_builder::ident(&name));
@@ -674,6 +911,8 @@ fn stage_centroid_delta(
         .map_err(|error| PgTrickleError::SpiError(format!("centroid delta staging: {error}")))?;
         Ok(table)
     })?;
+    local_timings.delta_exec_ms = t_exec_start.elapsed().as_secs_f64() * 1000.0;
+
     if crate::config::pg_trickle_dvm_decision_trace() {
         let source_rows = buffers
             .source_tables()
@@ -706,7 +945,12 @@ fn stage_centroid_delta(
         Spi::run(&format!("DROP TABLE {source}"))
             .map_err(|error| PgTrickleError::SpiError(error.to_string()))?;
     }
-    Ok(table)
+    if let Some(out) = timings {
+        out.cdc_stage_ms += local_timings.cdc_stage_ms;
+        out.delta_codegen_ms += local_timings.delta_codegen_ms;
+        out.delta_exec_ms += local_timings.delta_exec_ms;
+    }
+    Ok((table, plan_meta))
 }
 
 /// Internal owner-context staging of a bounded centroid delta.
@@ -714,7 +958,8 @@ fn stage_centroid_delta(
 #[search_path(pgtrickle, pg_catalog, pg_temp)]
 fn _centroid_stage_delta(stream_table: pg_sys::Oid, previous: &str, next: &str) -> String {
     centroid_delta_request(stream_table, previous, next)
-        .and_then(|(st, previous, next)| stage_centroid_delta(&st, &previous, &next))
+        .and_then(|(st, previous, next)| stage_centroid_delta(&st, &previous, &next, None))
+        .map(|(table, _)| table)
         .unwrap_or_else(|error| pgrx::error!("{error}"))
 }
 
@@ -723,52 +968,50 @@ fn centroid_candidate_sql(
     st: &StreamTableMeta,
     delta_sql: &str,
     staged_old: Option<&str>,
+    cached_meta: Option<&CentroidPlanMeta>,
+    skip_state_recheck: bool,
 ) -> Result<String, PgTrickleError> {
-    let valid = Spi::get_one_with_args::<bool>(
-        "SELECT (SELECT stream_relid = $2 AND defining_query = $3 AND contract_generation = $4 \
-         AND schema_version = 1 AND status IN ('BUILDING', 'READY') \
-         FROM pgtrickle.pgt_centroid_states WHERE pgt_id = $1)",
-        &[
-            st.pgt_id.into(),
-            st.pgt_relid.into(),
-            st.defining_query.as_str().into(),
-            st.contract_generation.into(),
-        ],
-    )
-    .map_err(|error| PgTrickleError::SpiError(error.to_string()))?
-    .unwrap_or(false);
-    if !valid {
-        return Err(PgTrickleError::InvalidArgument(
-            "centroid state is missing or stale".into(),
-        ));
+    if !skip_state_recheck {
+        let valid = Spi::get_one_with_args::<bool>(
+            "SELECT (SELECT stream_relid = $2 AND defining_query = $3 AND contract_generation = $4 \
+             AND schema_version = 1 AND status IN ('BUILDING', 'READY') \
+             FROM pgtrickle.pgt_centroid_states WHERE pgt_id = $1)",
+            &[
+                st.pgt_id.into(),
+                st.pgt_relid.into(),
+                st.defining_query.as_str().into(),
+                st.contract_generation.into(),
+            ],
+        )
+        .map_err(|error| PgTrickleError::SpiError(error.to_string()))?
+        .unwrap_or(false);
+        if !valid {
+            return Err(PgTrickleError::InvalidArgument(
+                "centroid state is missing or stale".into(),
+            ));
+        }
     }
-    let parsed = crate::refresh::with_stream_owner(st, || {
-        let mut parsed = crate::dvm::parse_defining_query_full(&st.defining_query)?;
-        crate::dvm::parser::enrich_vector_aggregates(&st.defining_query, &mut parsed, false)?;
-        Ok(parsed)
-    })?;
-    let crate::dvm::parser::OpTree::Aggregate {
-        group_by,
-        aggregates,
-        ..
-    } = &parsed.tree
-    else {
-        return Err(PgTrickleError::UnsupportedOperator(
-            "centroid aggregate is missing".into(),
-        ));
+    let owned_meta;
+    let plan_meta = match cached_meta {
+        Some(meta) => meta,
+        None => {
+            let parsed = crate::refresh::with_stream_owner(st, || {
+                let mut parsed = crate::dvm::parse_defining_query_full(&st.defining_query)?;
+                crate::dvm::parser::enrich_vector_aggregates(
+                    &st.defining_query,
+                    &mut parsed,
+                    false,
+                )?;
+                Ok(parsed)
+            })?;
+            owned_meta = extract_centroid_plan_meta(&parsed)?;
+            &owned_meta
+        }
     };
-    let [aggregate] = aggregates.as_slice() else {
-        return Err(PgTrickleError::UnsupportedOperator(
-            "centroid aggregate is ambiguous".into(),
-        ));
-    };
-    let metadata = aggregate
-        .analyzed_argument
-        .as_ref()
-        .ok_or_else(|| PgTrickleError::InvalidArgument("centroid vector type is missing".into()))?;
-    let groups = group_by
+    let groups = plan_meta
+        .group_columns
         .iter()
-        .map(|expr| crate::sql_builder::ident(&expr.output_name()))
+        .map(|name| crate::sql_builder::ident(name))
         .collect::<Vec<_>>();
     let delta_groups = groups
         .iter()
@@ -802,12 +1045,19 @@ fn centroid_candidate_sql(
     });
     let vector_type = format!(
         "{}.vector({})",
-        crate::sql_builder::ident(&metadata.type_schema),
-        metadata.typmod
+        crate::sql_builder::ident(&plan_meta.vector_type_schema),
+        plan_meta.vector_typmod
     );
-    let alias = crate::sql_builder::ident(&aggregate.alias);
+    let alias = crate::sql_builder::ident(&plan_meta.aggregate_alias);
+    // When delta_sql is already a staged temp relation (`SELECT * FROM pg_temp...`),
+    // avoid an extra MATERIALIZED copy of the delta and checked CTEs.
+    let delta_cte_hint = if staged_old.is_some() {
+        "NOT MATERIALIZED"
+    } else {
+        "MATERIALIZED"
+    };
     Ok(format!(
-        "WITH __pgt_candidate_delta AS MATERIALIZED ({delta_sql}), \
+        "WITH __pgt_candidate_delta AS {delta_cte_hint} ({delta_sql}), \
          __pgt_candidate_merge AS MATERIALIZED (\
            SELECT d.__pgt_row_id, {delta_prefix}COALESCE(g.group_count, 0) + d.__pgt_group_delta AS __pgt_count, \
              pgtrickle._centroid_merge(CASE WHEN g.row_id IS NULL THEN ARRAY[]::float8[] \
@@ -818,14 +1068,14 @@ fn centroid_candidate_sql(
                     THEN NULL::boolean ELSE old.__pgt_row_id IS NULL END) AS state \
            FROM __pgt_candidate_delta d LEFT JOIN {table} old ON old.__pgt_row_id = d.__pgt_row_id \
            LEFT JOIN pgtrickle.pgt_centroid_groups g ON g.pgt_id = {id} AND g.row_id = d.__pgt_row_id), \
-         __pgt_candidate_checked AS MATERIALIZED (\
+         __pgt_candidate_checked AS NOT MATERIALIZED (\
            SELECT m.*, pgtrickle._centroid_check_count(m.state, m.__pgt_count, {dim}) AS checked_state \
            FROM __pgt_candidate_merge m) \
          SELECT c.__pgt_row_id, {action} AS __pgt_action, {result_prefix}\
                 pgtrickle._centroid_finalize(c.checked_state, {dim})::{vector_type} AS {alias}, \
                 c.__pgt_count, c.checked_state AS __pgt_centroid_state \
          FROM __pgt_candidate_checked c",
-        dim = metadata.typmod,
+        dim = plan_meta.vector_typmod,
         id = st.pgt_id,
     ))
 }
@@ -837,7 +1087,7 @@ fn _centroid_candidate_sql(stream_table: pg_sys::Oid, previous: &str, next: &str
     let result =
         centroid_delta_request(stream_table, previous, next).and_then(|(st, previous, next)| {
             let delta = crate::dvm::generate_centroid_delta_query(&st, &previous, &next)?.delta_sql;
-            centroid_candidate_sql(&st, &delta, None)
+            centroid_candidate_sql(&st, &delta, None, None, false)
         });
     result.unwrap_or_else(|error| pgrx::error!("{error}"))
 }
@@ -881,7 +1131,9 @@ pub(crate) fn stage_centroid_candidates(
     previous: &crate::version::Frontier,
     next: &crate::version::Frontier,
     require_owner: bool,
+    mut timings: Option<&mut CentroidStageTimings>,
 ) -> Result<StagedCentroidCandidates, PgTrickleError> {
+    let t_lock = Instant::now();
     let locked = lock_centroid_stream(st, require_owner)?;
     let st = &locked;
     let previous_json = serde_json::to_value(previous).map_err(|error| {
@@ -896,13 +1148,19 @@ pub(crate) fn stage_centroid_candidates(
            AND c.defining_query = t.defining_query AND c.contract_generation = t.contract_generation \
            AND c.schema_version = 1 AND c.status = 'BUILDING')",
         &[st.pgt_id.into(), pgrx::JsonB(previous_json).into()],
-    ).map_err(|error| PgTrickleError::SpiError(error.to_string()))?.unwrap_or(false);
+    )
+    .map_err(|error| PgTrickleError::SpiError(error.to_string()))?
+    .unwrap_or(false);
     if !matches {
         return Err(PgTrickleError::InvalidArgument(
             "centroid state is not bound to the current frontier".into(),
         ));
     }
-    let delta = stage_centroid_delta(st, previous, next)?;
+    if let Some(ref mut t) = timings {
+        t.lock_and_bind_ms = t_lock.elapsed().as_secs_f64() * 1000.0;
+    }
+    let (delta, plan_meta) = stage_centroid_delta(st, previous, next, timings.as_deref_mut())?;
+    let t_cand = Instant::now();
     let nonce = NEXT_STAGE.fetch_add(1, Ordering::Relaxed);
     let old_table = format!(
         "pg_temp.{}",
@@ -916,17 +1174,20 @@ pub(crate) fn stage_centroid_candidates(
         "pg_temp.{}",
         crate::sql_builder::ident(&format!("__pgt_cp_{}_{}", st.pgt_id, nonce))
     );
-    for table in [&old_table, &candidate_table, &public_table] {
-        let exists = Spi::get_one_with_args::<pg_sys::Oid>(
-            "SELECT pg_catalog.to_regclass($1)::oid",
-            &[table.as_str().into()],
-        )
-        .map_err(|error| PgTrickleError::SpiError(error.to_string()))?;
-        if exists.is_some() {
-            return Err(PgTrickleError::InternalError(format!(
-                "centroid candidate staging relation {table} already exists"
-            )));
-        }
+    let existing = Spi::get_one_with_args::<String>(
+        "SELECT (SELECT t FROM pg_catalog.unnest(ARRAY[$1::text, $2::text, $3::text]) AS t \
+         WHERE pg_catalog.to_regclass(t) IS NOT NULL LIMIT 1)",
+        &[
+            old_table.as_str().into(),
+            candidate_table.as_str().into(),
+            public_table.as_str().into(),
+        ],
+    )
+    .map_err(|error| PgTrickleError::SpiError(error.to_string()))?;
+    if let Some(table) = existing {
+        return Err(PgTrickleError::InternalError(format!(
+            "centroid candidate staging relation {table} already exists"
+        )));
     }
     let target = format!(
         "{}.{}",
@@ -943,7 +1204,13 @@ pub(crate) fn stage_centroid_candidates(
         ))
         .map_err(|error| PgTrickleError::SpiError(format!("centroid public staging: {error}")))
     })?;
-    let sql = centroid_candidate_sql(st, &format!("SELECT * FROM {delta}"), Some(&old_table))?;
+    let sql = centroid_candidate_sql(
+        st,
+        &format!("SELECT * FROM {delta}"),
+        Some(&old_table),
+        plan_meta.as_ref(),
+        true,
+    )?;
     // nosemgrep: rust.spi.run.dynamic-format -- candidate_table is internally named and sql only reads validated staged relations and private state.
     Spi::run(&format!(
         "CREATE TEMP TABLE {candidate_table} ON COMMIT DROP AS {sql}"
@@ -977,6 +1244,9 @@ pub(crate) fn stage_centroid_candidates(
     // nosemgrep: rust.spi.run.dynamic-format -- table is internal and owner is catalog-derived and quoted.
     Spi::run(&format!("GRANT SELECT ON TABLE {public_table} TO {owner}"))
         .map_err(|error| PgTrickleError::SpiError(error.to_string()))?;
+    if let Some(ref mut t) = timings {
+        t.candidate_stage_ms = t_cand.elapsed().as_secs_f64() * 1000.0;
+    }
     Ok(StagedCentroidCandidates {
         private: candidate_table,
         public: public_table,
@@ -1176,7 +1446,9 @@ pub(crate) fn rebase_after_rescan(
 #[search_path(pgtrickle, pg_catalog, pg_temp)]
 fn _centroid_stage_candidates(stream_table: pg_sys::Oid, previous: &str, next: &str) -> String {
     centroid_delta_request(stream_table, previous, next)
-        .and_then(|(st, previous, next)| stage_centroid_candidates(&st, &previous, &next, true))
+        .and_then(|(st, previous, next)| {
+            stage_centroid_candidates(&st, &previous, &next, true, None)
+        })
         .map(|staged| {
             let _ = staged.public;
             staged.private

@@ -823,9 +823,14 @@ fn generate_delta_query_impl(
     if centroid_delta {
         let admitted = match stream_owner {
             Some(st) => crate::refresh::with_stream_owner(st, || {
-                Ok(centroid_numerics::centroid_staging_sql(defining_query)?.is_some())
+                Ok(
+                    centroid_numerics::centroid_staging_sql_parsed(defining_query, &result)?
+                        .is_some(),
+                )
             })?,
-            None => centroid_numerics::centroid_staging_sql(defining_query)?.is_some(),
+            None => {
+                centroid_numerics::centroid_staging_sql_parsed(defining_query, &result)?.is_some()
+            }
         };
         if !admitted {
             return Err(PgTrickleError::UnsupportedOperator(

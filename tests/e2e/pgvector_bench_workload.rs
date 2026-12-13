@@ -1670,6 +1670,7 @@ async fn test_pgvector_filtered_ann_workload() {
                                 | "centroid_rebase_group_rescan"
                                 | "centroid_group_rescan"
                                 | "merge"
+                                | "pipeline"
                         )
                     };
                     if !allowed {
