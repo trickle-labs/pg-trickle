@@ -9,6 +9,8 @@
 //!
 //! Run with: `cargo bench --bench scheduler_bench`
 
+mod consistency_groups;
+
 use criterion::{BatchSize, BenchmarkId, Criterion, black_box, criterion_group, criterion_main};
 use pg_trickle::dag::{
     DagNode, ExecutionUnitDag, ExecutionUnitId, NodeId, RefreshMode, StDag, StStatus,
@@ -227,6 +229,7 @@ fn bench_a46_9_incremental_dag_rebuild(c: &mut Criterion) {
 
 criterion_group!(
     benches,
+    consistency_groups::consistency_groups,
     bench_unit_by_id,
     bench_ready_queue_sort,
     bench_dag_construction,

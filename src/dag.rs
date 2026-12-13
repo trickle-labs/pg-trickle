@@ -778,20 +778,9 @@ impl StDag {
 
     // ── Diamond dependency detection ──────────────────────────────────
 
-    /// S-1 (v0.54.0): Precompute transitive ancestor sets for all nodes in
-    /// a single O(V+E) topological traversal.
-    ///
-    /// Processes nodes in **forward** topological order (sources/roots first)
-    /// so that when a node V is processed, all its parents' ancestor sets are
-    /// already complete.  Each node's ancestor set is built by unioning the
-    /// parent ancestor sets plus the parent itself.
-    ///
-    /// `ancestors_of(V) = ∪ ({P} ∪ ancestors_of(P))` for each parent P of V.
-    ///
-    /// This replaces the per-branch `collect_ancestors()` calls in
-    /// `detect_diamonds()`, which were O(V) per fan-in branch and O(V²) total.
-    /// With memoized ancestor sets, the total work for ancestor union operations
-    /// is bounded by the sum of out-degrees, which is O(V+E).
+    /// Precompute transitive ancestor sets in topological order. Storage and
+    /// work are proportional to the ancestor entries copied across edges; a
+    /// chain can therefore require quadratic space and time.
     fn compute_all_ancestors(&self) -> HashMap<NodeId, HashSet<NodeId>> {
         let topo = self.topological_order().unwrap_or_default();
         let mut ancestor_sets: HashMap<NodeId, HashSet<NodeId>> = HashMap::new();
@@ -824,15 +813,19 @@ impl StDag {
     ///
     /// Merge overlapping branch pairs only within the same convergence point.
     ///
-    /// S-1 (v0.54.0): Uses precomputed ancestor sets from `compute_all_ancestors()`
-    /// (O(V+E) single pass) instead of per-branch `collect_ancestors()` calls
-    /// (O(V²) pairwise).  For 500 stream tables, this reduces diamond detection
-    /// from ~250ms to ~1ms.
+    /// Ancestor sets are constructed only when a stream table has fan-in.
+    /// Pair comparisons remain quadratic in the number of upstream branches.
     pub fn detect_diamonds(&self) -> Vec<Diamond> {
-        let mut diamonds = Vec::new();
+        if !self
+            .reverse_edges
+            .iter()
+            .any(|(node, upstream)| matches!(node, NodeId::StreamTable(_)) && upstream.len() >= 2)
+        {
+            return Vec::new();
+        }
 
-        // S-1: Precompute ALL ancestor sets in one O(V+E) pass.
         let ancestor_sets = self.compute_all_ancestors();
+        let mut diamonds: Vec<(NodeId, HashSet<NodeId>, HashSet<NodeId>)> = Vec::new();
 
         // Find all fan-in nodes: STs with ≥2 upstream ST-or-base dependencies
         // that have at least 2 upstream *ST* dependencies (the interesting case
@@ -910,21 +903,32 @@ impl StDag {
                     }
 
                     // Only keep ST nodes as intermediates (base tables don't refresh).
-                    let intermediates: Vec<NodeId> = intermediates_set
-                        .into_iter()
-                        .filter(|n| matches!(n, NodeId::StreamTable(_)))
-                        .collect();
+                    intermediates_set.retain(|n| matches!(n, NodeId::StreamTable(_)));
 
-                    diamonds.push(Diamond {
-                        convergence: node,
-                        shared_sources: shared,
-                        intermediates,
-                    });
+                    // Keep accumulated sets between pairs instead of rebuilding
+                    // the growing intermediate vector for every overlap.
+                    if let Some((_, sources, members)) =
+                        diamonds.iter_mut().find(|(convergence, _, members)| {
+                            *convergence == node && !members.is_disjoint(&intermediates_set)
+                        })
+                    {
+                        sources.extend(shared);
+                        members.extend(intermediates_set);
+                    } else {
+                        diamonds.push((node, shared.into_iter().collect(), intermediates_set));
+                    }
                 }
             }
         }
 
-        Self::merge_overlapping_diamonds(diamonds)
+        diamonds
+            .into_iter()
+            .map(|(convergence, sources, members)| Diamond {
+                convergence,
+                shared_sources: sources.into_iter().collect(),
+                intermediates: members.into_iter().collect(),
+            })
+            .collect()
     }
 
     /// Compute consistency groups for the scheduler.
@@ -1108,57 +1112,6 @@ impl StDag {
                 }
             }
         }
-    }
-
-    /// Combine overlapping branch pairs at one fan-in node.
-    ///
-    /// A Diamond holds only one convergence point. Leave distinct fan-ins
-    /// for compute_consistency_groups, which retains every scheduling policy.
-    fn merge_overlapping_diamonds(diamonds: Vec<Diamond>) -> Vec<Diamond> {
-        if diamonds.is_empty() {
-            return diamonds;
-        }
-
-        let mut merged: Vec<Diamond> = Vec::new();
-
-        for diamond in diamonds {
-            let int_set: HashSet<NodeId> = diamond.intermediates.iter().copied().collect();
-
-            // Find which merged diamond overlaps with this one.
-            let mut merge_target: Option<usize> = None;
-            for (i, existing) in merged.iter().enumerate() {
-                if existing.convergence != diamond.convergence {
-                    continue;
-                }
-                let existing_set: HashSet<NodeId> =
-                    existing.intermediates.iter().copied().collect();
-                if !int_set.is_disjoint(&existing_set) {
-                    merge_target = Some(i);
-                    break;
-                }
-            }
-
-            match merge_target {
-                Some(idx) => {
-                    // Merge into existing diamond.
-                    let existing = &mut merged[idx];
-                    let mut combined_int: HashSet<NodeId> =
-                        existing.intermediates.iter().copied().collect();
-                    combined_int.extend(diamond.intermediates);
-                    existing.intermediates = combined_int.into_iter().collect();
-
-                    let mut combined_sources: HashSet<NodeId> =
-                        existing.shared_sources.iter().copied().collect();
-                    combined_sources.extend(diamond.shared_sources);
-                    existing.shared_sources = combined_sources.into_iter().collect();
-                }
-                None => {
-                    merged.push(diamond);
-                }
-            }
-        }
-
-        merged
     }
 
     // ── Strongly Connected Components (CYC-1) ──────────────────────────
@@ -3321,6 +3274,40 @@ mod tests {
     }
 
     #[test]
+    fn test_groups_wide_fan_in_and_graph_changes() {
+        let mut dag = StDag::new();
+        let source = NodeId::BaseTable(1);
+        let output = NodeId::StreamTable(65);
+        for id in 1..=65 {
+            dag.add_st_node(make_dag_node(id));
+        }
+        for id in 1..=64 {
+            let branch = NodeId::StreamTable(id);
+            dag.add_edge(source, branch);
+            dag.add_edge(branch, output);
+        }
+        let groups = dag.compute_consistency_groups();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].members.len(), 65);
+        assert_eq!(groups[0].members.last(), Some(&output));
+        assert_eq!(groups[0].convergence_points, vec![output]);
+
+        dag.remove_st_node(65);
+        let groups = dag.compute_consistency_groups();
+        assert_eq!(groups.len(), 64);
+        assert!(groups.iter().all(ConsistencyGroup::is_singleton));
+
+        dag.add_st_node(make_dag_node(65));
+        dag.add_edge(NodeId::StreamTable(1), output);
+        dag.add_edge(NodeId::StreamTable(2), output);
+        let groups = dag.compute_consistency_groups();
+        let group = groups.iter().find(|g| g.members.contains(&output)).unwrap();
+        assert_eq!(group.members.len(), 3);
+        assert_eq!(group.members.last(), Some(&output));
+        assert_eq!(group.convergence_points, vec![output]);
+    }
+
+    #[test]
     fn test_groups_singleton_non_diamond() {
         // Linear: A → B → C (no diamond)
         let mut dag = StDag::new();
@@ -3421,9 +3408,17 @@ mod tests {
 
         let groups = dag.compute_consistency_groups();
         let non_singleton: Vec<_> = groups.iter().filter(|g| !g.is_singleton()).collect();
+        assert_eq!(non_singleton.len(), 2);
+        for convergence in [d, g] {
+            let group = non_singleton
+                .iter()
+                .find(|group| group.convergence_points.contains(&convergence))
+                .unwrap();
+            assert_eq!(group.members.last(), Some(&convergence));
+        }
 
-        // D is shared between both diamonds, so groups should be merged.
-        // Total non-singleton group(s) should contain B, C, D, E, F, G.
+        // The shared source D is not an intermediate of the second diamond.
+        // Together the two groups contain B, C, D, E, F, G.
         let all_members: HashSet<NodeId> = non_singleton
             .iter()
             .flat_map(|g| g.members.iter().copied())
