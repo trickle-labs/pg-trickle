@@ -861,13 +861,7 @@ fn execute_single_cutover_attempt(
         ))
         .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
 
-        let guard_digest =
-            crate::integration_contract::sha256_hex(ctx.shadow_table_name.as_bytes());
-        let guard_fn_name = format!("_pgt_guard_{}", &guard_digest[..32]);
-        let q_guard_fn = format!("{q_schema}.{}", quote_identifier(&guard_fn_name));
-        // nosemgrep: rust.spi.run.dynamic-format — identifiers are escaped via quote_identifier.
-        Spi::run(&format!("ALTER FUNCTION {q_guard_fn}() OWNER TO {q_owner}"))
-            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        crate::api::transfer_guard_owner(ctx.shadow_relid, &q_schema, &q_owner)?;
     }
 
     // Rename live indexes -> retired names, live -> __pgt_retired_*, shadow -> live, shadow indexes -> live names.

@@ -45,6 +45,14 @@ void BeginInternalSubTransaction(const char *name) { (void)name; }
 void ReleaseCurrentSubTransaction(void) {}
 void RollbackAndReleaseCurrentSubTransaction(void) {}
 
+/* Guard registration is backend-only. Resolve eager unit-test relocations
+ * but never let a database call pass as successful in a pure Rust test. */
+void CreateComments(uint32_t oid, uint32_t classid, int32_t subid, const char *text) {
+    (void)oid; (void)classid; (void)subid; (void)text;
+    __builtin_trap();
+}
+void CommandCounterIncrement(void) { __builtin_trap(); }
+
 /* ── Error handling globals ───────────────────────────────────────────── */
 void *error_context_stack       = NULL;
 void *PG_exception_stack        = NULL;
