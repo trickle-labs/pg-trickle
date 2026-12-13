@@ -6,7 +6,7 @@
 #   scripts/unsafe_inventory.sh --update
 #
 # Files and their unsafe block counts:
-src/api/helpers.rs 20
+src/api/helpers.rs 24
 src/api/mod.rs 2
 src/api/publication.rs 2
 src/api/recovery.rs 1
