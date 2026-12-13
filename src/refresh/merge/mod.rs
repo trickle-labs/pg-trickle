@@ -2656,14 +2656,21 @@ fn execute_differential_refresh_inner(
     let t0 = Instant::now();
 
     // ── G8.1: Cross-session cache invalidation ──────────────────────
-    let shared_gen = crate::shmem::current_cache_generation();
-    LOCAL_MERGE_CACHE_GEN.with(|local| {
-        if local.get() < shared_gen {
-            MERGE_TEMPLATE_CACHE.with(|cache| cache.borrow_mut().clear());
-            clear_prepared_merge_statements();
-            local.set(shared_gen);
-        }
-    });
+    // Without shared_preload_libraries, process-local L1 caches cannot observe
+    // cross-session cache_generation bumps; flush them so concurrent/pooled
+    // sessions always read shared PostgreSQL catalog state and L2 cache.
+    if !crate::shmem::is_shmem_available() {
+        crate::refresh::flush_local_template_cache();
+    } else {
+        let shared_gen = crate::shmem::current_cache_generation();
+        LOCAL_MERGE_CACHE_GEN.with(|local| {
+            if local.get() < shared_gen {
+                MERGE_TEMPLATE_CACHE.with(|cache| cache.borrow_mut().clear());
+                clear_prepared_merge_statements();
+                local.set(shared_gen);
+            }
+        });
+    }
 
     // ── Try the MERGE template cache first ──────────────────────────
     // PERF-2: Use hash pre-computed at CREATE/ALTER time; fall back only for

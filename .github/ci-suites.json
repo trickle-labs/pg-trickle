@@ -24505,6 +24505,18 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_set_operation_tests::test_union_all_numeric_typmod_cross_session_alter_column_type": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "SQL API, catalog metadata, manual DVM refresh, cross-session L1/L2 template cache invalidation",
+      "assertion": "Cross-session ALTER COLUMN TYPE invalidates warm L1 caches without shared_preload_libraries",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_set_operation_tests::test_union_all_numeric_typmod_keyless_triggers_and_immediate": {
       "allocation": "light_only",
       "features": "light-e2e",

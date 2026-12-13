@@ -1404,24 +1404,30 @@ pub fn generate_delta_query_cached(
     ));
 
     // G8.1: Cross-session cache invalidation — flush if the shared
-    // generation counter has advanced past our local snapshot.
-    let shared_gen = crate::shmem::current_cache_generation();
-    LOCAL_DELTA_CACHE_GEN.with(|local| {
-        if local.get() < shared_gen {
-            DELTA_TEMPLATE_CACHE.with(|cache| {
-                let mut map = cache.borrow_mut();
-                // UX-1 / CACHE-OBS: Track evictions before clearing.
-                let evicted = map.len() as u64;
-                map.clear();
-                if evicted > 0 && crate::shmem::is_shmem_available() {
-                    crate::shmem::TEMPLATE_CACHE_EVICTIONS
-                        .get()
-                        .fetch_add(evicted, std::sync::atomic::Ordering::Relaxed);
-                }
-            });
-            local.set(shared_gen);
-        }
-    });
+    // generation counter has advanced past our local snapshot, or if shared
+    // memory is unavailable (without shared_preload_libraries, backends cannot
+    // observe cross-session bump_cache_generation() calls and must rely on L2).
+    if !crate::shmem::is_shmem_available() {
+        flush_all_delta_caches();
+    } else {
+        let shared_gen = crate::shmem::current_cache_generation();
+        LOCAL_DELTA_CACHE_GEN.with(|local| {
+            if local.get() < shared_gen {
+                DELTA_TEMPLATE_CACHE.with(|cache| {
+                    let mut map = cache.borrow_mut();
+                    // UX-1 / CACHE-OBS: Track evictions before clearing.
+                    let evicted = map.len() as u64;
+                    map.clear();
+                    if evicted > 0 {
+                        crate::shmem::TEMPLATE_CACHE_EVICTIONS
+                            .get()
+                            .fetch_add(evicted, std::sync::atomic::Ordering::Relaxed);
+                    }
+                });
+                local.set(shared_gen);
+            }
+        });
+    }
 
     // Check the thread-local cache.
     // OPS-10-02: Detect stale entries (hash mismatch) and count them.

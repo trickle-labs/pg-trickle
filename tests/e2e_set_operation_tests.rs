@@ -2012,6 +2012,85 @@ async fn test_union_all_numeric_typmod_repro_all_variants() {
 }
 
 #[tokio::test]
+async fn test_union_all_numeric_typmod_cross_session_alter_column_type() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE SCHEMA repro_1640_cross").await;
+    db.execute("CREATE TABLE repro_1640_cross.a (id int PRIMARY KEY, v bigint)")
+        .await;
+    db.execute("CREATE TABLE repro_1640_cross.b (id int PRIMARY KEY, v bigint)")
+        .await;
+    db.execute("INSERT INTO repro_1640_cross.a VALUES (7, 1050), (8, 1200)")
+        .await;
+    db.execute("INSERT INTO repro_1640_cross.b VALUES (10, 1500), (12, 1800)")
+        .await;
+
+    let q_s3 = "SELECT 'A'::varchar(2) AS src, id, CAST(v AS numeric) / 100 AS w FROM repro_1640_cross.a \
+                UNION ALL \
+                SELECT 'B'::varchar(2) AS src, id, CAST(v AS numeric) / 100 AS w FROM repro_1640_cross.b";
+    db.create_st("repro_1640_cross.s3_warm", q_s3, "1h", "DIFFERENTIAL")
+        .await;
+
+    // Pin Session 1 and warm its process-local L1 delta and MERGE caches.
+    let mut session1 = sqlx::postgres::PgConnection::connect(db.connection_string())
+        .await
+        .expect("connect pinned session 1");
+    use sqlx::Connection as _;
+    db.execute("INSERT INTO repro_1640_cross.a VALUES (21, 2100)")
+        .await;
+    {
+        let mut tx = session1.begin().await.expect("begin session 1 refresh");
+        sqlx::query("SET LOCAL pg_trickle.refresh_strategy = 'differential'")
+            .execute(&mut *tx)
+            .await
+            .expect("set differential refresh strategy");
+        sqlx::query("SELECT pgtrickle.refresh_stream_table('repro_1640_cross.s3_warm')")
+            .execute(&mut *tx)
+            .await
+            .expect("warm refresh on session 1");
+        tx.commit().await.expect("commit session 1 warm refresh");
+    }
+
+    // Alter storage column type on a separate backend session 2.
+    let mut session2 = sqlx::postgres::PgConnection::connect(db.connection_string())
+        .await
+        .expect("connect separate session 2");
+    sqlx::query("ALTER TABLE repro_1640_cross.s3_warm ALTER COLUMN w TYPE numeric(10,2)")
+        .execute(&mut session2)
+        .await
+        .expect("alter storage typmod on session 2");
+
+    // Mutate sources and refresh again on pinned session 1. Without
+    // cross-session invalidation (e.g. without shared_preload_libraries),
+    // session 1 would reuse stale L1 delta/MERGE caches and leave deleted rows.
+    db.execute("DELETE FROM repro_1640_cross.a WHERE id = 7")
+        .await;
+    db.execute("UPDATE repro_1640_cross.a SET v = v + 1 WHERE id = 8")
+        .await;
+    db.execute("DELETE FROM repro_1640_cross.b WHERE id = 10")
+        .await;
+    db.execute("UPDATE repro_1640_cross.b SET v = v + 25 WHERE id = 12")
+        .await;
+    db.execute("INSERT INTO repro_1640_cross.a VALUES (30, 4500)")
+        .await;
+    {
+        let mut tx = session1.begin().await.expect("begin session 1 refresh 2");
+        sqlx::query("SET LOCAL pg_trickle.refresh_strategy = 'differential'")
+            .execute(&mut *tx)
+            .await
+            .expect("set differential refresh strategy");
+        sqlx::query("SELECT pgtrickle.refresh_stream_table('repro_1640_cross.s3_warm')")
+            .execute(&mut *tx)
+            .await
+            .expect("post-alter refresh on session 1");
+        tx.commit().await.expect("commit session 1 refresh 2");
+    }
+
+    let q_s3_typed = format!("SELECT src, id, w::numeric(10,2) AS w FROM ({q_s3}) __q_s3");
+    db.assert_st_matches_query("repro_1640_cross.s3_warm", &q_s3_typed)
+        .await;
+}
+
+#[tokio::test]
 async fn test_union_all_numeric_typmod_keyless_triggers_and_immediate() {
     let db = E2eDb::new().await.with_extension().await;
     db.execute("CREATE SCHEMA repro_1640_ext").await;

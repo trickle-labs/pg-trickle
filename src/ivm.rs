@@ -1202,14 +1202,18 @@ fn get_or_compute_ivm_delta(
     };
 
     // Cross-session invalidation: flush if the shared generation counter
-    // has advanced past our local snapshot.
-    let shared_gen = crate::shmem::current_cache_generation();
-    LOCAL_IVM_CACHE_GEN.with(|local| {
-        if local.get() < shared_gen {
-            IVM_DELTA_CACHE.with(|cache| cache.borrow_mut().clear());
-            local.set(shared_gen);
-        }
-    });
+    // has advanced past our local snapshot, or when shared memory is unavailable.
+    if !crate::shmem::is_shmem_available() {
+        IVM_DELTA_CACHE.with(|cache| cache.borrow_mut().clear());
+    } else {
+        let shared_gen = crate::shmem::current_cache_generation();
+        LOCAL_IVM_CACHE_GEN.with(|local| {
+            if local.get() < shared_gen {
+                IVM_DELTA_CACHE.with(|cache| cache.borrow_mut().clear());
+                local.set(shared_gen);
+            }
+        });
+    }
 
     // Check the thread-local cache.
     let cached = IVM_DELTA_CACHE.with(|cache| {
