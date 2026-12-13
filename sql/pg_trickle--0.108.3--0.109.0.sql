@@ -640,3 +640,304 @@ SELECT st.pgt_id,
        st.ann_churn_operations,
        st.fuse_over_ceiling_cycles
 FROM pgtrickle.pgt_stream_tables st;
+
+
+-- Keep upgraded function definitions and execution attributes aligned with fresh installs.
+CREATE OR REPLACE FUNCTION pgtrickle.row_identity_v2_recreation_preflight()
+RETURNS JSONB
+LANGUAGE plpgsql
+SET search_path TO pgtrickle, pg_catalog, pg_temp
+AS $row_identity_v2_recreation_preflight$
+DECLARE
+    v_checks JSONB[] := ARRAY[]::JSONB[];
+    v_check JSONB;
+    v_check_list JSONB;
+    v_ok BOOLEAN;
+    v_server_major INTEGER;
+    v_bad_metadata BIGINT;
+    v_bad_storage BIGINT;
+    v_bad_buffers BIGINT;
+    v_bad_sources BIGINT;
+    v_bad_identity_types BIGINT;
+    v_bad_indexes BIGINT;
+    v_bad_index_sizes BIGINT;
+    v_max_index_bytes BIGINT;
+    v_scheduler_paused BOOLEAN;
+    v_inventory_ack BOOLEAN;
+    v_unacknowledged_consumers BIGINT;
+    v_change_schema TEXT := COALESCE(
+        current_setting('pg_trickle.change_buffer_schema', TRUE),
+        'pgtrickle_changes'
+    );
+BEGIN
+    IF NOT pgtrickle._row_identity_v2_admin() THEN
+        RAISE EXCEPTION 'pg_trickle: recreation preflight requires the extension owner or superuser'
+            USING ERRCODE = '42501';
+    END IF;
+
+    v_server_major := COALESCE(
+        current_setting('server_version_num', TRUE), '0'
+    )::INTEGER / 10000;
+    SELECT count(*) INTO v_bad_metadata
+      FROM (
+          SELECT 1
+            FROM pgtrickle.pgt_stream_tables
+           WHERE row_identity_version IS DISTINCT FROM 3
+              OR row_probe_version IS DISTINCT FROM 1
+          UNION ALL
+          SELECT 1
+            FROM pgtrickle.pgt_change_buffers
+           WHERE row_identity_version IS DISTINCT FROM 3
+              OR row_probe_version IS DISTINCT FROM 1
+      ) invalid_metadata;
+
+    SELECT count(*) INTO v_bad_storage
+      FROM pgtrickle.pgt_stream_tables st
+      LEFT JOIN pg_attribute a
+        ON a.attrelid = st.pgt_relid
+       AND a.attname = '__pgt_row_id'
+       AND a.attnum > 0
+       AND NOT a.attisdropped
+     WHERE a.atttypid IS DISTINCT FROM 'bytea'::regtype
+        OR a.attnotnull IS DISTINCT FROM TRUE;
+
+    SELECT count(*) INTO v_bad_buffers
+      FROM pgtrickle.pgt_change_buffers cb
+      LEFT JOIN pg_attribute a
+        ON a.attrelid = to_regclass(format('%I.%I', v_change_schema, cb.buffer_key))
+       AND a.attname = '__pgt_row_id'
+       AND a.attnum > 0
+       AND NOT a.attisdropped
+     WHERE a.atttypid IS DISTINCT FROM 'bytea'::regtype
+        OR a.attnotnull IS DISTINCT FROM TRUE;
+
+    SELECT count(*) INTO v_bad_sources
+      FROM pgtrickle.pgt_dependencies d
+      LEFT JOIN pg_class c ON c.oid = d.source_relid
+     WHERE d.source_type IN ('TABLE', 'STREAM_TABLE', 'VIEW', 'MATVIEW', 'FOREIGN_TABLE')
+       AND c.oid IS NULL;
+
+    SELECT count(*) INTO v_bad_identity_types
+      FROM pgtrickle.pgt_dependencies d
+      CROSS JOIN LATERAL unnest(COALESCE(d.columns_used, ARRAY[]::TEXT[])) AS u(column_name)
+      LEFT JOIN pg_attribute a
+        ON a.attrelid = d.source_relid
+       AND a.attname = u.column_name
+       AND a.attnum > 0
+       AND NOT a.attisdropped
+      LEFT JOIN pg_type t ON t.oid = a.atttypid
+      LEFT JOIN pg_collation co ON co.oid = a.attcollation
+     WHERE d.source_type IN ('TABLE', 'STREAM_TABLE', 'VIEW', 'MATVIEW', 'FOREIGN_TABLE')
+       AND (
+           a.attrelid IS NULL
+           OR (
+               t.typtype <> 'e'
+               AND t.typname <> ALL (ARRAY[
+                   'bool', 'int2', 'int4', 'int8', 'oid', 'float4', 'float8',
+                   'numeric', 'text', 'varchar', 'bpchar', 'bytea', 'uuid',
+                   'date', 'time', 'timestamp', 'timestamptz', 'timetz',
+                   'interval', 'inet', 'cidr', 'macaddr', 'macaddr8',
+                   'bit', 'varbit'
+               ]::NAME[])
+           )
+               OR a.atttypmod IS NULL
+               OR (co.oid IS NOT NULL AND co.collisdeterministic IS DISTINCT FROM TRUE)
+       );
+
+    SELECT count(*) INTO v_bad_indexes
+      FROM pgtrickle.pgt_stream_tables st
+     WHERE NOT EXISTS (
+         SELECT 1
+           FROM pg_index i
+           JOIN pg_class ic ON ic.oid = i.indexrelid
+           JOIN pg_am am ON am.oid = ic.relam
+          WHERE i.indrelid = st.pgt_relid
+            AND i.indisvalid
+            AND i.indisready
+            AND am.amname = 'btree'
+            AND NOT (0 = ANY (i.indclass))
+            AND pg_get_indexdef(i.indexrelid) LIKE '%__pgt_row_id%'
+     );
+    SELECT count(*) INTO v_bad_index_sizes
+      FROM pgtrickle.pgt_stream_tables st
+      JOIN pg_index i ON i.indrelid = st.pgt_relid
+     WHERE i.indisvalid
+       AND pg_get_indexdef(i.indexrelid) LIKE '%__pgt_row_id%'
+       AND pg_relation_size(i.indexrelid) IS NULL;
+    SELECT COALESCE(max(pg_relation_size(i.indexrelid)), 0)
+      INTO v_max_index_bytes
+      FROM pgtrickle.pgt_stream_tables st
+      JOIN pg_index i ON i.indrelid = st.pgt_relid
+     WHERE i.indisvalid
+       AND pg_get_indexdef(i.indexrelid) LIKE '%__pgt_row_id%';
+
+    v_scheduler_paused := COALESCE(
+        current_setting('pg_trickle.enabled', TRUE), 'on'
+    )::BOOLEAN = FALSE;
+    SELECT COALESCE(bool_and(acknowledged), FALSE)
+      INTO v_inventory_ack
+      FROM pgtrickle.pgt_row_identity_v2_inventory
+     WHERE inventory_id;
+    SELECT count(*) INTO v_unacknowledged_consumers
+      FROM pgtrickle.pgt_row_identity_v2_consumers
+     WHERE NOT acknowledged;
+
+    v_check := jsonb_build_object(
+        'check', 'SUPPORTED_POSTGRESQL_MAJOR', 'ok', v_server_major = 18,
+        'detail', format('server major=%s; V2 registry supports major 18', v_server_major)
+    );
+    v_checks := array_append(v_checks, v_check);
+    v_checks := array_append(v_checks, jsonb_build_object(
+        'check', 'IDENTITY_METADATA', 'ok', v_bad_metadata = 0,
+        'detail', format('%s stream-table/buffer rows have stale or unknown version markers', v_bad_metadata)
+    ));
+    v_checks := array_append(v_checks, jsonb_build_object(
+        'check', 'STORAGE_SCHEMA', 'ok', v_bad_storage = 0,
+        'detail', format('%s stream tables lack __pgt_row_id BYTEA NOT NULL', v_bad_storage)
+    ));
+    v_checks := array_append(v_checks, jsonb_build_object(
+        'check', 'BUFFER_SCHEMA', 'ok', v_bad_buffers = 0,
+        'detail', format('%s change buffers lack __pgt_row_id BYTEA NOT NULL', v_bad_buffers)
+    ));
+    v_checks := array_append(v_checks, jsonb_build_object(
+        'check', 'IDENTITY_TYPES_AND_COLLATIONS', 'ok', v_bad_identity_types = 0,
+        'detail', format('%s source identity columns are missing, unsupported, or nondeterministically collated', v_bad_identity_types)
+    ));
+    v_checks := array_append(v_checks, jsonb_build_object(
+        'check', 'SOURCE_KEY_ELIGIBILITY', 'ok', v_bad_sources = 0,
+        'detail', format('%s source relations are missing; keyless sources remain valid and use exact full-ID matching', v_bad_sources)
+    ));
+    v_checks := array_append(v_checks, jsonb_build_object(
+        'check', 'ROW_ID_INDEXES', 'ok', v_bad_indexes = 0 AND v_bad_index_sizes = 0,
+        'detail', format('%s stream tables lack a valid row-id index; %s index sizes could not be read; largest=%s bytes', v_bad_indexes, v_bad_index_sizes, v_max_index_bytes)
+    ));
+    v_checks := array_append(v_checks, jsonb_build_object(
+        'check', 'SCHEDULER_PAUSED', 'ok', v_scheduler_paused,
+        'detail', CASE WHEN v_scheduler_paused
+            THEN 'pg_trickle.enabled is off for this database'
+            ELSE 'set pg_trickle.enabled=off and reload configuration before teardown'
+        END
+    ));
+    v_checks := array_append(v_checks, jsonb_build_object(
+        'check', 'EXTERNAL_CONSUMER_INVENTORY',
+        'ok', v_inventory_ack AND v_unacknowledged_consumers = 0,
+        'detail', format('inventory acknowledged=%s; unacknowledged consumers=%s', v_inventory_ack, v_unacknowledged_consumers)
+    ));
+
+    SELECT jsonb_agg(value) INTO v_check_list FROM unnest(v_checks) AS checks(value);
+    SELECT COALESCE(bool_and((value ->> 'ok')::BOOLEAN), TRUE)
+      INTO v_ok
+      FROM unnest(v_checks) AS checks(value);
+
+    RETURN jsonb_build_object(
+        'ok', v_ok,
+        'release', '0.87.17',
+        'checks', COALESCE(v_check_list, '[]'::JSONB),
+        'instructions', jsonb_build_array(
+            'Pause the scheduler and wait for in-flight refreshes to drain.',
+            'Export stream-table definitions and metadata before dropping anything.',
+            'Drop V1 stream tables in reverse dependency order and clean only unused V1 buffers.',
+            'Install and restart the v0.87.17 binary, then run ALTER EXTENSION pg_trickle UPDATE.',
+            'Recreate stream tables in dependency order and perform fresh initial refreshes.',
+            'Update every external consumer to BYTEA, resnapshot after refresh, and acknowledge completion.',
+            'Writes made during the recreation window are not replayed; resume writes only after resnapshot.'
+        )
+    );
+END
+$row_identity_v2_recreation_preflight$;
+
+CREATE OR REPLACE FUNCTION pgtrickle."canary_diff"(
+    p_name text
+)
+RETURNS TABLE(
+    row_source text,
+    diff_row   text
+)
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_schema        text;
+    v_table         text;
+    v_canary        text;
+    v_dot           int;
+    v_live_oid      oid;
+    v_canary_oid    oid;
+    v_live_names    text[];
+    v_canary_names  text[];
+    v_live_columns  text;
+    v_canary_columns text;
+    v_sql           text;
+BEGIN
+    v_dot    := strpos(p_name, '.');
+    IF v_dot > 0 THEN
+        v_schema := substr(p_name, 1, v_dot - 1);
+        v_table  := substr(p_name, v_dot + 1);
+    ELSE
+        v_schema := current_schema();
+        v_table  := p_name;
+    END IF;
+
+    v_canary := '__pgt_canary_' || v_table;
+
+    v_live_oid := to_regclass(format('%I.%I', v_schema, v_table));
+    IF v_live_oid IS NULL THEN
+        RAISE EXCEPTION 'Live stream table %.% does not exist', v_schema, v_table
+            USING ERRCODE = '42P01';
+    END IF;
+
+    v_canary_oid := to_regclass(format('%I.%I', v_schema, v_canary));
+    IF v_canary_oid IS NULL THEN
+        RAISE EXCEPTION 'Canary stream table %.% does not exist', v_schema, v_canary
+            USING ERRCODE = '42P01';
+    END IF;
+
+    SELECT
+        array_agg(a.attname::text ORDER BY a.attnum),
+        string_agg(format('%I', a.attname), ', ' ORDER BY a.attnum)
+      INTO v_live_names, v_live_columns
+      FROM pg_attribute a
+     WHERE a.attrelid = v_live_oid
+       AND a.attnum > 0
+       AND NOT a.attisdropped
+       AND left(a.attname::text, 6) <> '__pgt_';
+
+    SELECT
+        array_agg(a.attname::text ORDER BY a.attnum),
+        string_agg(format('%I', a.attname), ', ' ORDER BY a.attnum)
+      INTO v_canary_names, v_canary_columns
+      FROM pg_attribute a
+     WHERE a.attrelid = v_canary_oid
+       AND a.attnum > 0
+       AND NOT a.attisdropped
+       AND left(a.attname::text, 6) <> '__pgt_';
+
+    IF v_live_names IS NULL OR v_live_names IS DISTINCT FROM v_canary_names THEN
+        RAISE EXCEPTION 'Live and canary stream tables have incompatible visible column names or order'
+            USING ERRCODE = '42804';
+    END IF;
+
+    -- Compare typed visible values as multisets. Apply the side label only after
+    -- EXCEPT ALL so it cannot prevent equal rows from cancelling.
+    v_sql := format(
+        'SELECT %L::text AS row_source, ROW(d.*)::text AS diff_row
+           FROM (SELECT %s FROM %I.%I EXCEPT ALL SELECT %s FROM %I.%I) AS d
+         UNION ALL
+         SELECT %L::text, ROW(d.*)::text
+           FROM (SELECT %s FROM %I.%I EXCEPT ALL SELECT %s FROM %I.%I) AS d',
+        'live_only', v_live_columns, v_schema, v_table,
+        v_canary_columns, v_schema, v_canary,
+        'canary_only', v_canary_columns, v_schema, v_canary,
+        v_live_columns, v_schema, v_table
+    );
+
+    BEGIN
+        RETURN QUERY EXECUTE v_sql;
+    EXCEPTION WHEN datatype_mismatch THEN
+        RAISE EXCEPTION 'Live and canary stream tables have incompatible visible column types'
+            USING ERRCODE = '42804';
+    END;
+END;
+$$;
+
+ALTER FUNCTION pgtrickle.write_and_refresh(text, text) SECURITY DEFINER;
+ALTER FUNCTION pgtrickle.write_and_refresh(text, text) SET search_path TO pgtrickle, pg_catalog, pg_temp;
