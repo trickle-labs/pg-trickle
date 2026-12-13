@@ -2095,6 +2095,11 @@ async fn test_issue_1552_cached_join_template_preserves_bounded_source_staging()
         ("cache_miss".to_string(), "l2_hit".to_string())
     );
 
+    // Benign storage DDL must not invalidate the warmed delta/MERGE
+    // templates. Execute it through a different session from the refresh.
+    db.execute("ALTER TABLE j1552_st SET (fillfactor = 90)")
+        .await;
+
     // Now exercise a warm cache hit with a future partner commit after the cut.
     db.execute("INSERT INTO j1552_a VALUES (100, 100, 0)").await;
     let (mut blocker, id, refresh) =
