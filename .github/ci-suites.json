@@ -25929,6 +25929,18 @@
       "observed_light_s": 0.864,
       "observed_full_s": 5.273
     },
+    "e2e_stmt_cdc_tests::test_stmt_cdc_ignores_spoofed_timescaledb_metadata": {
+      "allocation": "dual",
+      "features": "light-e2e (packaged ext) + pg18 (full container)",
+      "harness": "stock PG 18.6 packaged extension + custom E2E container",
+      "risk_surface": "extension runtime / security negative control",
+      "assertion": "Spoofed TimescaleDB schemas/views are ignored and never executed without an authentic extension entry",
+      "isolation": "parallel",
+      "dual_reason": "Spoofed metadata negative control verified on both light-e2e and full-e2e.",
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_stmt_cdc_tests::test_stmt_cdc_keyless_update_captured_as_delete_plus_insert": {
       "allocation": "dual",
       "features": "light-e2e (packaged ext) + pg18 (full container)",
@@ -26012,6 +26024,30 @@
       "cfg_note": null,
       "observed_light_s": 1.122,
       "observed_full_s": 7.987
+    },
+    "e2e_stmt_cdc_tests::test_stmt_cdc_pending_changes_and_retention_survive_rebuild": {
+      "allocation": "dual",
+      "features": "light-e2e (packaged ext) + pg18 (full container)",
+      "harness": "stock PG 18.6 packaged extension + custom E2E container",
+      "risk_surface": "extension runtime / regression witness",
+      "assertion": "Pending changes, rolled-back writes, and partition-retention row mode survive rebuild_cdc_triggers",
+      "isolation": "parallel",
+      "dual_reason": "CDC rebuild continuity and retention row-mode preservation verified on both light-e2e and full-e2e.",
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_stmt_cdc_tests::test_stmt_cdc_unrelated_feature_not_supported_propagates_and_preserves_prior_state": {
+      "allocation": "dual",
+      "features": "light-e2e (packaged ext) + pg18 (full container)",
+      "harness": "stock PG 18.6 packaged extension + custom E2E container",
+      "risk_surface": "extension runtime / error handling negative control",
+      "assertion": "Unrelated 0A000 errors propagate without fallback and failed rebuild preserves prior row triggers",
+      "isolation": "parallel",
+      "dual_reason": "Fail-closed trigger creation and rebuild preservation verified on both light-e2e and full-e2e.",
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
     },
     "e2e_sublink_or_tests::test_exists_or_column_differential": {
       "allocation": "light_only",

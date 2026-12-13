@@ -154,10 +154,129 @@ pub fn get_cdc_name_for_source(source_oid: pg_sys::Oid) -> String {
     .unwrap_or_else(|| source_oid.to_u32().to_string())
 }
 
-/// Retention sources require row triggers so direct child writes are captured.
+/// Verify that a TimescaleDB metadata relation belongs to the installed
+/// `timescaledb` extension, is owned by the extension owner, has expected
+/// relkind and columns, and is readable by the current role.
+fn has_trusted_timescaledb_relation(
+    schema_name: &str,
+    relname: &str,
+    relkind: &str,
+    schema_col: &str,
+    table_col: &str,
+) -> Result<bool, PgTrickleError> {
+    Spi::get_one_with_args::<bool>(
+        "SELECT EXISTS ( \
+             SELECT 1 \
+             FROM pg_catalog.pg_extension e \
+             JOIN pg_catalog.pg_depend d \
+               ON d.refclassid = 'pg_catalog.pg_extension'::pg_catalog.regclass \
+              AND d.refobjid = e.oid \
+              AND d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass \
+              AND d.deptype = 'e' \
+             JOIN pg_catalog.pg_class c ON c.oid = d.objid \
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+             WHERE e.extname = 'timescaledb' \
+               AND n.nspname::text = $1 \
+               AND c.relname::text = $2 \
+               AND c.relkind::text = $3 \
+               AND n.nspowner = e.extowner \
+               AND c.relowner = e.extowner \
+               AND (c.relkind <> 'r' OR NOT c.relrowsecurity) \
+               AND pg_catalog.has_schema_privilege(n.oid, 'USAGE') \
+               AND pg_catalog.has_table_privilege(c.oid, 'SELECT') \
+               AND EXISTS ( \
+                   SELECT 1 FROM pg_catalog.pg_attribute a \
+                   WHERE a.attrelid = c.oid AND a.attname::text = $4 AND NOT a.attisdropped \
+               ) \
+               AND EXISTS ( \
+                   SELECT 1 FROM pg_catalog.pg_attribute a \
+                   WHERE a.attrelid = c.oid AND a.attname::text = $5 AND NOT a.attisdropped \
+               ) \
+         )",
+        &[
+            schema_name.into(),
+            relname.into(),
+            relkind.into(),
+            schema_col.into(),
+            table_col.into(),
+        ],
+    )
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))
+    .map(|found| found.unwrap_or(false))
+}
+
+/// Check whether `source_oid` is an authentic TimescaleDB hypertable.
+///
+/// Requires `timescaledb` to be installed in `pg_catalog.pg_extension` and
+/// validates extension membership (`pg_depend` with `deptype = 'e'`) and
+/// extension-owner ownership before consulting `timescaledb_information.hypertables`
+/// (preferred documented interface) or `_timescaledb_catalog.hypertable` (fallback).
+/// Spoofed schemas, tables, or views are ignored without being queried.
+pub(crate) fn is_timescaledb_hypertable(source_oid: pg_sys::Oid) -> Result<bool, PgTrickleError> {
+    let installed = Spi::get_one::<bool>(
+        "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_extension WHERE extname = 'timescaledb')",
+    )
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+    .unwrap_or(false);
+    if !installed {
+        return Ok(false);
+    }
+
+    if has_trusted_timescaledb_relation(
+        "timescaledb_information",
+        "hypertables",
+        "v",
+        "hypertable_schema",
+        "hypertable_name",
+    )? {
+        return Spi::get_one_with_args::<bool>(
+            "SELECT EXISTS ( \
+                 SELECT 1 \
+                 FROM timescaledb_information.hypertables h \
+                 JOIN pg_catalog.pg_class c ON c.oid = $1 \
+                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE h.hypertable_schema::pg_catalog.text OPERATOR(pg_catalog.=) n.nspname::pg_catalog.text \
+                   AND h.hypertable_name::pg_catalog.text OPERATOR(pg_catalog.=) c.relname::pg_catalog.text \
+             )",
+            &[source_oid.into()],
+        )
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))
+        .map(|found| found.unwrap_or(false));
+    }
+
+    if has_trusted_timescaledb_relation(
+        "_timescaledb_catalog",
+        "hypertable",
+        "r",
+        "schema_name",
+        "table_name",
+    )? {
+        return Spi::get_one_with_args::<bool>(
+            "SELECT EXISTS ( \
+                 SELECT 1 \
+                 FROM _timescaledb_catalog.hypertable h \
+                 JOIN pg_catalog.pg_class c ON c.oid = $1 \
+                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE h.schema_name::pg_catalog.text OPERATOR(pg_catalog.=) n.nspname::pg_catalog.text \
+                   AND h.table_name::pg_catalog.text OPERATOR(pg_catalog.=) c.relname::pg_catalog.text \
+             )",
+            &[source_oid.into()],
+        )
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))
+        .map(|found| found.unwrap_or(false));
+    }
+
+    Ok(false)
+}
+
+/// Retention sources and TimescaleDB hypertables require row triggers.
 pub(crate) fn trigger_mode_for_source(
     source_oid: pg_sys::Oid,
 ) -> Result<config::CdcTriggerMode, PgTrickleError> {
+    let guc_mode = config::pg_trickle_cdc_trigger_mode();
+    if guc_mode == config::CdcTriggerMode::Row {
+        return Ok(config::CdcTriggerMode::Row);
+    }
     let retention = Spi::get_one_with_args::<bool>(
         "SELECT EXISTS (SELECT 1 FROM pgtrickle.pgt_dependencies \
          WHERE source_relid = $1 AND source_type = 'TABLE' \
@@ -166,11 +285,11 @@ pub(crate) fn trigger_mode_for_source(
     )
     .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
     .unwrap_or(false);
-    Ok(if retention {
-        config::CdcTriggerMode::Row
+    if retention || is_timescaledb_hypertable(source_oid)? {
+        Ok(config::CdcTriggerMode::Row)
     } else {
-        config::pg_trickle_cdc_trigger_mode()
-    })
+        Ok(guc_mode)
+    }
 }
 
 fn resolve_relation_info(
