@@ -703,6 +703,7 @@ fn deparse_from_item_with_view_subs(
             let a = pg_deref!(sub.alias);
             let alias_name = pg_cstr_to_str(a.aliasname).unwrap_or("");
             result.push_str(&format!(" AS {alias_name}"));
+            append_alias_colnames(&mut result, a)?;
         }
         Ok(result)
     // SAFETY: is_a reads the node tag field, valid for any non-null Node* from the parser.
@@ -3672,8 +3673,11 @@ pub fn rewrite_rows_from(query: &str) -> Result<String, PgTrickleError> {
         None => return Ok(query.to_string()),
     };
 
-    // Set operations — recurse into each branch.
+    // Set operations — recurse into each branch only when multi-function ROWS FROM is present.
     if select.op != pg_sys::SetOperation::SETOP_NONE {
+        if !select_has_multi_rows_from(select) {
+            return Ok(query.to_string());
+        }
         return rewrite_rows_from_in_set_op(select);
     }
 
@@ -3797,6 +3801,22 @@ pub fn rewrite_rows_from(query: &str) -> Result<String, PgTrickleError> {
     let rewritten = parts.join(" ");
     pgrx::debug1!("[pg_trickle] rewrite_rows_from: {}", rewritten);
     Ok(rewritten)
+}
+
+fn select_has_multi_rows_from(select: &pg_sys::SelectStmt) -> bool {
+    if select.op != pg_sys::SetOperation::SETOP_NONE {
+        let left_has = !select.larg.is_null() && select_has_multi_rows_from(pg_deref!(select.larg));
+        let right_has =
+            !select.rarg.is_null() && select_has_multi_rows_from(pg_deref!(select.rarg));
+        return left_has || right_has;
+    }
+    if select.fromClause.is_null() {
+        return false;
+    }
+    let from_list = pg_list::<pg_sys::Node>(select.fromClause);
+    from_list
+        .iter_ptr()
+        .any(|node_ptr| !node_ptr.is_null() && has_multi_rows_from(node_ptr))
 }
 
 /// Check if a FROM-clause node is (or contains) a multi-function ROWS FROM.
