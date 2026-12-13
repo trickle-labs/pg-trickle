@@ -3247,13 +3247,13 @@ pub(super) fn initialize_st(
                      FROM ({query}) sub",
                 )
             }
-        } else if let Some(ua_sql) = crate::dvm::try_union_all_refresh_sql(query) {
-            ua_sql
         } else if st.topk_limit.is_some() {
             crate::dvm::direct_full_refresh_insert_body(
                 &st.defining_query,
                 st.materialization_query(),
             )
+        } else if let Some(ua_sql) = crate::dvm::try_union_all_refresh_sql(query) {
+            ua_sql
         } else {
             let row_id_expr = crate::dvm::row_id_expr_for_query(query);
             format!("SELECT {row_id_expr} AS __pgt_row_id, sub.* FROM ({effective_query}) sub",)

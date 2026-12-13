@@ -6104,6 +6104,9 @@ pub(crate) unsafe fn deparse_select_stmt_to_sql(
 ) -> Result<String, PgTrickleError> {
     // SAFETY: caller guarantees stmt is valid.
     let s = pg_deref!(stmt);
+    if s.op != pg_sys::SetOperation::SETOP_NONE || !s.withClause.is_null() {
+        return crate::dvm::parser::rewrites::deparse_select_stmt_with_view_subs(stmt, &[]);
+    }
     let mut parts = Vec::new();
 
     // DISTINCT
@@ -6261,7 +6264,10 @@ unsafe fn deparse_from_clause(from_list: *mut pg_sys::List) -> Result<String, Pg
     Ok(items.join(", "))
 }
 
-fn append_alias_colnames(out: &mut String, alias: &pg_sys::Alias) -> Result<(), PgTrickleError> {
+pub(crate) fn append_alias_colnames(
+    out: &mut String,
+    alias: &pg_sys::Alias,
+) -> Result<(), PgTrickleError> {
     let col_aliases = extract_alias_colnames(alias)?;
     if !col_aliases.is_empty() {
         let quoted: Vec<String> = col_aliases
@@ -7622,32 +7628,41 @@ unsafe extern "C-unwind" fn noop_cast_var_walker(
         if pgrx::is_a(node, pg_sys::NodeTag::T_Query) {
             let query = &*(node as *const pg_sys::Query);
             let locations = &mut *(context as *mut HashSet<i32>);
-            let target_list = pgrx::PgList::<pg_sys::TargetEntry>::from_pg(query.targetList);
-            for tle_ptr in target_list.iter_ptr() {
-                if tle_ptr.is_null() {
-                    continue;
-                }
-                let tle = &*tle_ptr;
-                if !tle.expr.is_null() {
-                    let expr_node = tle.expr as *mut pg_sys::Node;
-                    if pgrx::is_a(expr_node, pg_sys::NodeTag::T_Var) {
-                        let var = &*(tle.expr as *const pg_sys::Var);
-                        if var.location >= 0 {
-                            locations.insert(var.location);
-                        }
-                    } else if pgrx::is_a(expr_node, pg_sys::NodeTag::T_RelabelType) {
-                        // A typmod-stripping cast on a typmodded column (e.g.,
-                        // `varchar(10)::varchar`, `numeric(10,2)::numeric`,
-                        // `char(5)::char`) lowers to a `RelabelType` with the
-                        // same type OID and `resulttypmod == -1`.
-                        let relabel = &*(tle.expr as *const pg_sys::RelabelType);
-                        if relabel.resulttypmod == -1
-                            && !relabel.arg.is_null()
-                            && pgrx::is_a(relabel.arg as *mut pg_sys::Node, pg_sys::NodeTag::T_Var)
-                        {
-                            let var = &*(relabel.arg as *const pg_sys::Var);
-                            if var.vartype == relabel.resulttype && var.location >= 0 {
+            // Set-operation Query nodes populate targetList with synthetic
+            // Vars carrying branch-0 exprLocation; inspect only leaf queries
+            // so type-changing casts like `id::bigint` in branch 0 are not
+            // misread as bare Vars.
+            if query.setOperations.is_null() {
+                let target_list = pgrx::PgList::<pg_sys::TargetEntry>::from_pg(query.targetList);
+                for tle_ptr in target_list.iter_ptr() {
+                    if tle_ptr.is_null() {
+                        continue;
+                    }
+                    let tle = &*tle_ptr;
+                    if !tle.expr.is_null() {
+                        let expr_node = tle.expr as *mut pg_sys::Node;
+                        if pgrx::is_a(expr_node, pg_sys::NodeTag::T_Var) {
+                            let var = &*(tle.expr as *const pg_sys::Var);
+                            if var.location >= 0 {
                                 locations.insert(var.location);
+                            }
+                        } else if pgrx::is_a(expr_node, pg_sys::NodeTag::T_RelabelType) {
+                            // A typmod-stripping cast on a typmodded column (e.g.,
+                            // `varchar(10)::varchar`, `numeric(10,2)::numeric`,
+                            // `char(5)::char`) lowers to a `RelabelType` with the
+                            // same type OID and `resulttypmod == -1`.
+                            let relabel = &*(tle.expr as *const pg_sys::RelabelType);
+                            if relabel.resulttypmod == -1
+                                && !relabel.arg.is_null()
+                                && pgrx::is_a(
+                                    relabel.arg as *mut pg_sys::Node,
+                                    pg_sys::NodeTag::T_Var,
+                                )
+                            {
+                                let var = &*(relabel.arg as *const pg_sys::Var);
+                                if var.vartype == relabel.resulttype && var.location >= 0 {
+                                    locations.insert(var.location);
+                                }
                             }
                         }
                     }
