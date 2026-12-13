@@ -1877,35 +1877,19 @@ fn update_backoff_factor(pgt_id: i64, factors: &mut HashMap<i64, ScheduleBackoff
     }
 }
 
-/// Load a stream table by its pgt_id, or return None if not found.
+/// Load an active stream table by its pgt_id.
 fn load_st_by_id(pgt_id: i64) -> Option<StreamTableMeta> {
-    Spi::connect(|client| {
-        let table = client
-            .select(
-                "SELECT pgt_id, pgt_relid, pgt_name, pgt_schema, defining_query, \
-                 schedule, refresh_mode, status, is_populated, data_timestamp, \
-                 consecutive_errors, needs_reinit, frontier \
-                 FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1",
-                None,
-                &[pgt_id.into()],
-            )
-            .ok()?;
-
-        if table.is_empty() {
-            return None;
+    match StreamTableMeta::get_by_id(pgt_id) {
+        Ok(st) => st.filter(|st| st.status == StStatus::Active),
+        Err(e) => {
+            pgrx::warning!(
+                "Skipping stream table catalog row for pgt_id={}: {}",
+                pgt_id,
+                e
+            );
+            None
         }
-
-        // Use get_by_name as a workaround — we have the data already
-        None
-    })
-    // Fallback: try via the catalog API
-    .or_else(|| {
-        // Load all active STs and find the one we need
-        StreamTableMeta::get_all_active()
-            .ok()?
-            .into_iter()
-            .find(|st| st.pgt_id == pgt_id)
-    })
+    }
 }
 
 fn is_external_orchestration(st: &StreamTableMeta) -> bool {
@@ -5586,6 +5570,43 @@ mod tests {
             "Missing-tier unit defaults to Hot urgency"
         );
         assert_eq!(sorted[1], uid_b);
+    }
+
+    #[test]
+    fn test_sort_priority_mixed_kinds_stable_and_missing_ids() {
+        use crate::dag::ExecutionUnitKind::*;
+        let ids: Vec<_> = (0..10).map(ExecutionUnitId).collect();
+        let dag = make_single_dag(&[
+            (ids[0], ImmediateClosure),
+            (ids[1], ImmediateClosure),
+            (ids[2], AtomicGroup),
+            (ids[3], RepeatableReadGroup),
+            (ids[4], FusedChain),
+            (ids[5], Singleton),
+            (ids[6], CyclicScc),
+            (ids[7], Singleton),
+        ]);
+        let queue = vec![
+            ids[9], ids[6], ids[5], ids[4], ids[1], ids[3], ids[8], ids[7], ids[0], ids[2],
+        ];
+        let tiers = HashMap::from([
+            (ids[0], 2),
+            (ids[1], 0),
+            (ids[2], 2),
+            (ids[3], 1),
+            (ids[4], 1),
+            (ids[5], 0),
+            (ids[6], 0),
+            (ids[7], 0),
+            (ids[8], 0),
+        ]);
+        let sorted = sort_ready_queue_by_priority(queue.into(), &dag, &tiers);
+        assert_eq!(
+            sorted,
+            VecDeque::from(vec![
+                ids[1], ids[0], ids[4], ids[3], ids[2], ids[5], ids[7], ids[6], ids[9], ids[8]
+            ])
+        );
     }
 
     // ── PermanentFailed downstream unblocking tests ───────────────────────
