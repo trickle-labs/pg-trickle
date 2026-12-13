@@ -93,7 +93,9 @@ primary key and `REPLICA IDENTITY FULL`.
 
 Back up the database and identify potentially affected streams and their
 downstream consumers before upgrading. Pause source writes, external refresh
-jobs and delivery. On preloaded installations, run
+jobs and delivery. Stop application calls to pg_trickle, including calls
+through pooled connections, until the migration succeeds. On preloaded
+installations, run
 `SELECT pgtrickle.quiesce(60);` in each database using pg_trickle and
 confirm it returns true before proceeding.
 
@@ -107,6 +109,12 @@ ALTER EXTENSION pg_trickle UPDATE TO '0.109.0';
 After a successful update, run `SELECT pgtrickle.resume_all();` in each
 quiesced database and verify capture is active. Keep application writes and
 delivery paused while checking capture rules and planning repairs.
+
+If the migration is rolled back, the historical SQL catalog remains installed.
+Restore the historical library and extension files, restart PostgreSQL, and
+verify the installed and loaded versions before resuming historical
+operations. Keep application calls and external maintenance paused while
+the library and catalog versions differ.
 
 **Production advisory.** The upgrade fixes future maintenance. Previously
 missed changes, stale rows and wrong duplicate counts can survive an upgrade
