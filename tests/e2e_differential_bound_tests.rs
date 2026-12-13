@@ -11,7 +11,9 @@
 mod e2e;
 
 use e2e::E2eDb;
-use sqlx::{Connection, PgPool, Postgres, pool::PoolConnection, postgres::PgPoolOptions};
+use sqlx::{
+    AssertSqlSafe, Connection, PgPool, Postgres, pool::PoolConnection, postgres::PgPoolOptions,
+};
 use std::time::Duration;
 
 const INPUT_BOUNDARY: i32 = 1;
@@ -1405,11 +1407,13 @@ async fn test_issue_1486_downstream_capture_uses_indexed_target_probes() {
 
 async fn last_bounded_sources_staged(db: &E2eDb, st: &str) -> i64 {
     sqlx::query_scalar(
-        "SELECT COALESCE((h.refresh_reason_detail::jsonb->>'bounded_sources_staged')::bigint, -1)
-         FROM pgtrickle.pgt_refresh_history h
-         JOIN pgtrickle.pgt_stream_tables t USING (pgt_id)
-         WHERE t.pgt_name = $1
-         ORDER BY h.refresh_id DESC LIMIT 1",
+        // REINITIALIZE details are prose. Cast only the selected window.
+        "SELECT COALESCE((detail::jsonb->>'bounded_sources_staged')::bigint, -1)
+         FROM (SELECT h.refresh_reason_detail AS detail
+               FROM pgtrickle.pgt_refresh_history h
+               JOIN pgtrickle.pgt_stream_tables t USING (pgt_id)
+               WHERE t.pgt_name = $1
+               ORDER BY h.refresh_id DESC LIMIT 1) latest",
     )
     .bind(st)
     .fetch_one(&db.pool)
@@ -2685,4 +2689,352 @@ async fn test_issue_1566_non_superuser_bounded_join_excludes_future_writes() {
     refresh_normally(&db, "r1566_own_st").await;
     db.assert_st_matches_query("r1566_own_st", query).await;
     assert_no_full_fallback(&db, "r1566_own_st").await;
+}
+
+#[tokio::test]
+async fn test_issue_1642_keyless_inverse_preserves_scale() {
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+    db.execute("CREATE TABLE bag1642(k int, n numeric)").await;
+    db.execute("INSERT INTO bag1642 VALUES (1,1.0),(1,1.0),(1,1.00),(1,30)")
+        .await;
+    db.execute("INSERT INTO bag1642 SELECT i,1 FROM generate_series(2,100) i")
+        .await;
+    let q = "SELECT k,min(scale(n)) AS least_scale,count(*) AS copies,
+             count(*) FILTER (WHERE n::text='1.0') AS short_count,
+             count(*) FILTER (WHERE n::text='1.00') AS long_count
+             FROM bag1642 GROUP BY k";
+    db.create_st("bag1642_st", q, "1h", "DIFFERENTIAL").await;
+    // Deleting the minimum scale requires a bounded rescan of the surviving bag.
+    db.execute("DELETE FROM bag1642 WHERE n=30").await;
+    let (mut blocker, id, refresh) = start_bounded_refresh(&db, "bag1642_st").await;
+    db.execute("UPDATE bag1642 SET n=1.00 WHERE n::text='1.0'")
+        .await;
+    finish_bounded_refresh(&mut blocker, id, refresh).await;
+    let observed = "SELECT jsonb_build_array(least_scale,copies,short_count,long_count)::text FROM bag1642_st WHERE k=1";
+    assert_eq!(db.query_scalar::<String>(observed).await, "[1, 3, 2, 1]");
+    assert_no_full_fallback(&db, "bag1642_st").await;
+    assert_eq!(last_bounded_sources_staged(&db, "bag1642_st").await, 1);
+    refresh_normally(&db, "bag1642_st").await;
+    assert_eq!(db.query_scalar::<String>(observed).await, "[2, 3, 0, 3]");
+    assert_no_full_fallback(&db, "bag1642_st").await;
+}
+
+#[tokio::test]
+async fn test_issue_1642_ignore_pre_fix_l2_sql() {
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+    db.execute("CREATE TABLE old1642(id int PRIMARY KEY, v int)")
+        .await;
+    db.execute("INSERT INTO old1642 SELECT i,i FROM generate_series(1,100) i")
+        .await;
+    db.create_st(
+        "old1642_st",
+        "SELECT id,v FROM old1642",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.execute(
+        "UPDATE pgtrickle.pgt_template_cache SET planning_version=2,delta_sql='stale_template_sql'
+        WHERE pgt_id=(SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name='old1642_st')",
+    )
+    .await;
+    assert!(db.query_scalar::<bool>("SELECT EXISTS(SELECT FROM pgtrickle.pgt_template_cache WHERE delta_sql='stale_template_sql')").await);
+    db.execute("UPDATE old1642 SET v=88 WHERE id=4").await;
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(db.connection_string())
+        .await
+        .unwrap();
+    let mut fresh = pool.acquire().await.unwrap();
+    refresh_on_connection(&mut fresh, "old1642_st", false, None).await;
+    assert_eq!(
+        db.query_scalar::<i32>("SELECT v FROM old1642_st WHERE id=4")
+            .await,
+        88
+    );
+    assert!(db.query_scalar::<bool>("SELECT planning_version>=3 AND delta_sql <> 'stale_template_sql'
+        FROM pgtrickle.pgt_template_cache JOIN pgtrickle.pgt_stream_tables USING(pgt_id) WHERE pgt_name='old1642_st'").await);
+    assert_no_full_fallback(&db, "old1642_st").await;
+}
+
+// The inner INSERT's statement trigger runs before the outer DELETE's.
+#[tokio::test]
+async fn test_issue_1642_nested_ordinary() {
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
+    db.execute("CREATE TABLE nested_src(id bigint PRIMARY KEY, val numeric, flag int)")
+        .await;
+    db.execute("INSERT INTO nested_src SELECT i,1.0,1 FROM generate_series(1,400) i")
+        .await;
+    db.execute("CREATE FUNCTION reinsert() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO nested_src VALUES (OLD.id,88,1); RETURN NULL; END $$").await;
+    db.execute("CREATE TRIGGER a_reinsert AFTER DELETE ON nested_src FOR EACH ROW WHEN(OLD.id<>800) EXECUTE FUNCTION reinsert()").await;
+    db.execute("CREATE TABLE nested_aux(id bigint PRIMARY KEY, val numeric)")
+        .await;
+    db.create_st(
+        "aux_live",
+        "SELECT id,val FROM nested_aux",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.execute(
+        "CREATE FUNCTION adjust() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+        IF TG_WHEN='BEFORE' THEN IF NEW.val=7 THEN NEW.val:=8; END IF; RETURN NEW; END IF;
+        IF NEW.val IN (8,9) THEN UPDATE nested_src SET val=NEW.val+1 WHERE id=NEW.id;
+        ELSIF NEW.val=10 THEN INSERT INTO nested_aux VALUES(NEW.id,NEW.val); END IF;
+        RETURN NULL; END $$",
+    )
+    .await;
+    db.execute("CREATE TRIGGER adjust_before BEFORE UPDATE ON nested_src FOR EACH ROW EXECUTE FUNCTION adjust()").await;
+    db.execute("CREATE TRIGGER adjust_after AFTER UPDATE ON nested_src FOR EACH ROW EXECUTE FUNCTION adjust()").await;
+    db.create_st(
+        "nested_live",
+        "SELECT id,val,flag FROM nested_src WHERE flag>0",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.create_st(
+        "nested_gold",
+        "SELECT id,val FROM nested_live",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    e2e::disable_scheduler(&db).await;
+    db.execute("DELETE FROM nested_src WHERE id=4").await;
+    let cb:String=db.query_scalar("SELECT source_stable_name::text FROM pgtrickle.pgt_change_tracking WHERE source_relid='nested_src'::regclass").await;
+    let history:String=db.query_scalar(&format!("SELECT string_agg(action||val::text, ',' ORDER BY change_id) FROM pgtrickle_changes.changes_{cb} WHERE id=4")).await;
+    assert_eq!(history, "I88,D1.0");
+    // A second transaction commits while another writer is open. There is
+    // no arbitrary LSN cut inside either transaction.
+    let mut writer = db.pool.begin().await.unwrap();
+    sqlx::query("UPDATE nested_src SET val=7 WHERE id IN (7,8)")
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+    sqlx::raw_sql(AssertSqlSafe(
+        "BEGIN; UPDATE nested_src SET id=505,val=NULL WHERE id=5;
+        UPDATE nested_src SET flag=0 WHERE id=6;
+        INSERT INTO nested_src VALUES(506,1,NULL);
+        UPDATE nested_src SET flag=1 WHERE id=506;
+        SAVEPOINT discarded; DELETE FROM nested_src WHERE id=9; ROLLBACK TO discarded;
+        UPDATE nested_src SET val=1.00 WHERE id=12; COMMIT"
+            .to_owned(),
+    ))
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    writer.commit().await.unwrap();
+    sqlx::raw_sql("BEGIN; DELETE FROM nested_src WHERE id=10; ROLLBACK")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    for (key, decision) in [(20, "COMMIT"), (21, "ROLLBACK")] {
+        sqlx::raw_sql(AssertSqlSafe(format!(
+            "BEGIN; DELETE FROM nested_src WHERE id={key}; PREPARE TRANSACTION 'n{key}'"
+        )))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        db.execute(&format!("{decision} PREPARED 'n{key}'")).await;
+    }
+    refresh_nested(&db, "nested_live").await;
+    refresh_nested(&db, "nested_gold").await;
+    refresh_nested(&db, "aux_live").await;
+    assert!(
+        db.query_scalar::<bool>(
+            "SELECT count(*)=2 AND bool_and(val=10 AND id IN (7,8)) FROM aux_live"
+        )
+        .await
+    );
+    let result:String=db.query_scalar("SELECT jsonb_build_array((SELECT val FROM nested_src WHERE id=4),(SELECT val FROM nested_live WHERE id=4),(SELECT val FROM nested_gold WHERE id=4))::text").await;
+    assert_eq!(result, "[88, 88, 88]", "CDC {history}");
+    check_nested_oracle(&db).await;
+    // A later window consumes a new negative and positive for the same key.
+    sqlx::raw_sql(
+        "BEGIN; UPDATE nested_src SET val=42 WHERE id=4;
+        UPDATE nested_src SET flag=1 WHERE id=6;
+        INSERT INTO nested_src VALUES (800,1,1); UPDATE nested_src SET val=NULL WHERE id=800;
+        DELETE FROM nested_src WHERE id=800; COMMIT",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    for name in ["nested_live", "nested_gold"] {
+        refresh_nested(&db, name).await;
+    }
+    check_nested_oracle(&db).await;
+}
+
+async fn refresh_nested(db: &E2eDb, name: &str) {
+    db.try_execute_with_config(
+        &[
+            "SET pg_trickle.refresh_strategy='differential'",
+            "SET pg_trickle.differential_max_change_ratio=0",
+            "SET pg_trickle.compact_threshold=1",
+        ],
+        &format!("SELECT pgtrickle.refresh_stream_table('{name}')"),
+    )
+    .await
+    .unwrap();
+    assert!(db.query_scalar::<bool>(&format!("SELECT action='DIFFERENTIAL' AND h.status='COMPLETED' AND NOT was_full_fallback FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables USING(pgt_id) WHERE pgt_name='{name}' ORDER BY refresh_id DESC LIMIT 1")).await);
+}
+
+async fn check_nested_oracle(db: &E2eDb) {
+    for (actual, expected) in [
+        (
+            "SELECT record_send(ROW(id,val,flag,__pgt_row_id)) FROM nested_live",
+            "SELECT record_send(ROW(id,val,flag,pgtrickle.encode_row_id_v3('SCAN_KEY',ROW(id)))) FROM nested_src WHERE flag>0",
+        ),
+        (
+            "SELECT record_send(ROW(id,val)) FROM nested_gold",
+            "SELECT record_send(ROW(id,val)) FROM nested_src WHERE flag>0",
+        ),
+    ] {
+        let difference:String=db.query_scalar(&format!("WITH a AS ({actual}),e AS ({expected}) SELECT coalesce(json_agg(d)::text,'[]') FROM ((TABLE a EXCEPT ALL TABLE e) UNION ALL (TABLE e EXCEPT ALL TABLE a)) d")).await;
+        assert_eq!(difference, "[]", "{actual}");
+    }
+}
+
+#[tokio::test]
+async fn test_issue_1642_incomplete_window_is_rejected() {
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+    db.execute("CREATE TABLE trr_src(k int PRIMARY KEY,v int)")
+        .await;
+    db.execute("INSERT INTO trr_src SELECT i,1 FROM generate_series(1,400)i")
+        .await;
+    db.execute(
+        "CREATE FUNCTION trr_restore() RETURNS trigger LANGUAGE plpgsql AS $$
+     BEGIN
+       INSERT INTO trr_src VALUES(old.k,88);
+       BEGIN
+         PERFORM pgtrickle.refresh_stream_table('trr_live');
+         RAISE EXCEPTION 'inner refresh consumed partial capture';
+       EXCEPTION WHEN OTHERS THEN
+         IF SQLERRM NOT LIKE '%unfinished source capture%' THEN RAISE; END IF;
+       END;
+       RETURN NULL;
+     END$$",
+    )
+    .await;
+    db.execute("CREATE TRIGGER a_restore AFTER DELETE ON trr_src FOR EACH ROW EXECUTE FUNCTION trr_restore()").await;
+    db.create_st(
+        "trr_live",
+        "SELECT k,v FROM trr_src WHERE v>0",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.create_st("trr_gold", "SELECT k,v FROM trr_live", "1h", "DIFFERENTIAL")
+        .await;
+    let witness="SELECT jsonb_agg(jsonb_build_array(frontier,
+      (SELECT count(*) FROM pgtrickle.pgt_refresh_history h WHERE h.pgt_id=s.pgt_id)) ORDER BY pgt_id)::text
+      FROM pgtrickle.pgt_stream_tables s WHERE pgt_name IN ('trr_live','trr_gold')";
+    let original = db.query_scalar::<String>(witness).await;
+    let cb:String=db.query_scalar("SELECT source_stable_name::text FROM pgtrickle.pgt_change_tracking WHERE source_relid='trr_src'::regclass").await;
+    db.execute("DELETE FROM trr_src WHERE k=4").await;
+    assert_eq!(db.query_scalar::<String>(witness).await, original);
+    assert_eq!(db.query_scalar::<String>(&format!("SELECT string_agg(action||v,',' ORDER BY change_id) FROM pgtrickle_changes.changes_{cb} WHERE k=4")).await,"I88,D1");
+    let triple = "SELECT ARRAY[(SELECT v FROM trr_src WHERE k=4),(SELECT v FROM trr_live WHERE k=4),(SELECT v FROM trr_gold WHERE k=4)]";
+    assert_eq!(db.query_scalar::<Vec<i32>>(triple).await, vec![88, 1, 1]);
+    for name in ["trr_live", "trr_gold"] {
+        refresh_normally(&db, name).await;
+        assert_no_full_fallback(&db, name).await;
+    }
+    assert_eq!(db.query_scalar::<Vec<i32>>(triple).await, vec![88, 88, 88]);
+    for sql in [
+        "UPDATE trr_src SET v=22 WHERE k=4 RETURNING pgtrickle.refresh_stream_table('trr_live')",
+        "WITH w AS (DELETE FROM trr_src WHERE k=4 RETURNING k) SELECT pgtrickle.refresh_stream_table('trr_live') FROM w",
+        "UPDATE trr_src SET v=22 WHERE k=4 RETURNING (SELECT count(*) FROM pgtrickle.refresh_graph_strict(ARRAY['trr_live'::regclass::oid], ''::bytea))",
+    ] {
+        let err = db
+            .try_execute_with_config(&["SET pg_trickle.refresh_strategy='full'"], sql)
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("unfinished source capture"),
+            "{sql}: {err}"
+        );
+    }
+    let before = db.query_scalar::<String>(witness).await;
+    sqlx::raw_sql("BEGIN; UPDATE trr_src SET v=58 WHERE k=4; SELECT pgtrickle.refresh_stream_table('trr_live'); ROLLBACK;").execute(&db.pool).await.unwrap();
+    assert_eq!(db.query_scalar::<String>(witness).await, before);
+    assert_eq!(db.query_scalar::<Vec<i32>>(triple).await, vec![88, 88, 88]);
+    // A caught writer ERROR must restore the enclosing execution state.
+    sqlx::raw_sql("BEGIN; SET LOCAL pg_trickle.refresh_strategy='differential';
+      DO $$ BEGIN BEGIN INSERT INTO trr_src VALUES(4,1); EXCEPTION WHEN unique_violation THEN NULL; END; END $$;
+      SAVEPOINT dropped; DELETE FROM trr_src WHERE k=4; ROLLBACK TO dropped;
+      UPDATE trr_src SET v=99 WHERE k=4;
+      SELECT pgtrickle.refresh_stream_table('trr_live');
+      SELECT pgtrickle.refresh_stream_table('trr_gold'); COMMIT;").execute(&db.pool).await.unwrap();
+    assert_eq!(db.query_scalar::<Vec<i32>>(triple).await, vec![99, 99, 99]);
+}
+
+#[tokio::test]
+async fn test_issue_1642_keyless_aliases() {
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+    db.execute("CREATE TABLE cbag(k int,n numeric,content_hash int,delta_sign int,net_count int,payload_identity int,v0 int)").await;
+    db.execute("INSERT INTO cbag SELECT i,1.0,1,2,3,4,5 FROM generate_series(1,400)i")
+        .await;
+    db.execute("INSERT INTO cbag SELECT * FROM cbag WHERE k=1")
+        .await;
+    db.create_st(
+        "cbagst",
+        "SELECT k,n,content_hash,delta_sign,net_count,payload_identity,v0 FROM cbag",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.execute("UPDATE cbag SET n=1.00 WHERE k=1").await;
+    refresh_normally(&db, "cbagst").await;
+    assert_no_full_fallback(&db, "cbagst").await;
+    assert!(db.query_scalar::<bool>("SELECT count(*)=2 AND bool_and(n::text='1.00' AND ROW(content_hash,delta_sign,net_count,payload_identity,v0)=ROW(1,2,3,4,5)) FROM cbagst WHERE k=1").await);
+}
+
+#[tokio::test]
+async fn test_issue_1642_keyless_add_requires_new_generation() {
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+    db.execute("CREATE TABLE evo2(k int,n numeric,calc int GENERATED ALWAYS AS (k+1) STORED)")
+        .await;
+    db.execute("INSERT INTO evo2 VALUES (1,1.00),(1,1.00),(1,1.00),(1,30)")
+        .await;
+    db.execute("INSERT INTO evo2 SELECT i,1 FROM generate_series(2,100)i")
+        .await;
+    let q = "SELECT k,min(scale(n)) AS least_scale,count(*) AS copies,count(*) FILTER (WHERE n::text='1.0') AS short_count,count(*) FILTER (WHERE n::text='1.00') AS long_count FROM evo2 GROUP BY k";
+    db.create_st("evo2_st", q, "1h", "DIFFERENTIAL").await;
+    let cached = "SELECT EXISTS(SELECT FROM pgtrickle.pgt_template_cache JOIN pgtrickle.pgt_stream_tables USING(pgt_id) WHERE pgt_name='evo2_st')";
+    assert!(db.query_scalar::<bool>(cached).await);
+    db.execute("INSERT INTO evo2 VALUES (101, 4.50)").await;
+    db.try_execute_with_config(
+        &["SET pg_trickle.block_source_ddl=false"],
+        "ALTER TABLE evo2 ADD COLUMN __pgt_event_payload int DEFAULT 9, ADD COLUMN __pgt_bound_rn int DEFAULT 7",
+    )
+    .await
+    .unwrap();
+    assert!(
+        db.query_scalar::<bool>(
+            "SELECT needs_reinit FROM pgtrickle.pgt_stream_tables WHERE pgt_name='evo2_st'"
+        )
+        .await
+    );
+    assert!(!db.query_scalar::<bool>(cached).await);
+    db.execute("SELECT pgtrickle.refresh_stream_table('evo2_st')")
+        .await;
+    assert!(db.query_scalar::<bool>("SELECT NOT needs_reinit AND (SELECT copies=1 FROM evo2_st WHERE k=101) FROM pgtrickle.pgt_stream_tables WHERE pgt_name='evo2_st'").await);
+    db.execute("DELETE FROM evo2 WHERE n=30").await;
+    let (mut blocker, id, refresh) = start_bounded_refresh(&db, "evo2_st").await;
+    db.execute("UPDATE evo2 SET n=1.0 WHERE k=1").await;
+    finish_bounded_refresh(&mut blocker, id, refresh).await;
+    let observed = "SELECT jsonb_build_array(least_scale,copies,short_count,long_count)::text FROM evo2_st WHERE k=1";
+    assert_eq!(db.query_scalar::<String>(observed).await, "[2, 3, 0, 3]");
+    assert_no_full_fallback(&db, "evo2_st").await;
+    assert_eq!(last_bounded_sources_staged(&db, "evo2_st").await, 1);
+    refresh_normally(&db, "evo2_st").await;
+    assert_eq!(db.query_scalar::<String>(observed).await, "[1, 3, 3, 0]");
+    assert_no_full_fallback(&db, "evo2_st").await;
 }

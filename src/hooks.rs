@@ -1692,6 +1692,24 @@ fn handle_alter_table(
                     }
                     continue;
                 }
+                // ADD COLUMN changes every keyless identity, including the
+                // identities of unchanged live rows. Keep complete capture,
+                // but never consume deltas across that descriptor boundary.
+                if cdc::resolve_pk_columns(objid)
+                    .unwrap_or_else(|e| {
+                        pgrx::error!("cannot verify CDC identity for {}: {}", identity, e)
+                    })
+                    .is_empty()
+                {
+                    let cs = config::pg_trickle_change_buffer_schema();
+                    invalidate_keyless_consumers(objid)
+                        .and_then(|_| cdc::alter_change_buffer_add_columns(objid, &cs, *pgt_id))
+                        .unwrap_or_else(|e| {
+                            pgrx::error!("cannot rebuild keyless capture for {}: {}", identity, e)
+                        });
+                    reinit_pgt_ids.push(*pgt_id);
+                    continue;
+                }
                 // Task 3.5: Only new columns were added — extend the change buffer
                 // and rebuild the CDC trigger in-place without a full reinit.
                 pgrx::notice!(
@@ -2861,6 +2879,18 @@ fn handle_dropped_function(obj: &DroppedObject) {
 }
 
 // ── Dependency queries ─────────────────────────────────────────────────────
+
+/// A new keyless generation cannot consume pending images of the old one.
+pub(crate) fn invalidate_keyless_consumers(source: pg_sys::Oid) -> Result<(), PgTrickleError> {
+    let roots = find_downstream_pgt_ids(source)?;
+    let descendants = find_transitive_downstream_sts(&roots)?;
+    for id in roots.into_iter().chain(descendants) {
+        StreamTableMeta::mark_for_reinitialize(id)?;
+        crate::template_cache::invalidate(id);
+    }
+    shmem::bump_cache_generation();
+    Ok(())
+}
 
 /// Find ST IDs that directly depend on a given base or foreign-table source OID.
 ///

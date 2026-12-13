@@ -147,6 +147,9 @@ fn execute_caller_sql(sql: &str) -> Result<(), PgTrickleError> {
 #[pg_extern(schema = "pgtrickle", security_definer)]
 #[search_path(pgtrickle, pg_catalog, pg_temp)]
 fn write_and_refresh(sql: &str, stream_table_name: &str) {
+    if let Err(e) = crate::cdc::window::require_complete() {
+        raise_error_with_context(e);
+    }
     let caller = match security_context::capture_caller_context(
         security_context::EntryContext::SecurityDefiner,
     ) {
@@ -173,6 +176,7 @@ fn refresh_stream_table_impl(
     name: &str,
     entry_context: security_context::EntryContext,
 ) -> Result<(), PgTrickleError> {
+    crate::cdc::window::require_complete()?;
     // F16 (G8.2): Block manual refresh on read replicas — writes are not possible.
     let is_replica = Spi::get_one::<bool>("SELECT pg_is_in_recovery()")
         .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
@@ -331,6 +335,7 @@ pub(crate) fn execute_manual_refresh(
     table_name: &str,
     source_oids: &[pg_sys::Oid],
 ) -> Result<ManualRefreshResult, PgTrickleError> {
+    crate::cdc::window::require_complete()?;
     // Level-triggered recovery closes the gap when DDL notification was
     // missed. A retention catch-up runs inside the prepared detach protocol:
     // the snapshot is intentionally updated only after that cut completes.
@@ -712,6 +717,11 @@ fn execute_manual_full_refresh_target(
     lock_sources: bool,
     distance_snapshot_prepared: bool,
 ) -> Result<(i64, i64), PgTrickleError> {
+    // Only the legacy IMMEDIATE transition trigger executes inside its
+    // source statement. It consumes no deferred CDC window.
+    if lock_sources || !st.refresh_mode.is_immediate() {
+        crate::cdc::window::require_complete()?;
+    }
     if schema == st.pgt_schema && table_name == st.pgt_name && st.is_populated && !st.needs_reinit {
         let strategy = crate::config::pg_trickle_full_refresh_strategy();
         let fallback = crate::config::pg_trickle_shadow_full_fallback();

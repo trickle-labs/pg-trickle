@@ -941,6 +941,7 @@ pub fn refresh_graph_strict(
     ),
 > {
     let result = (|| -> Result<_, PgTrickleError> {
+        crate::cdc::window::require_complete()?;
         let graph_started = std::time::Instant::now();
         super::require_v098_capability(super::GRAPH_V1_CAPABILITY)?;
         let policy = full_policy.trim().to_ascii_uppercase();

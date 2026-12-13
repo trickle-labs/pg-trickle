@@ -414,6 +414,13 @@ pub(crate) fn sync_change_buffer_columns(
 ) -> Result<(), PgTrickleError> {
     let buffer_table = super::buffer_qualified_name_for_oid(change_schema, source_oid);
 
+    // Shared rebuilds (including attaching another consumer) must fence
+    // pre-upgrade images before making the physical layout look complete.
+    let name = super::buffer_base_name_for_oid(source_oid);
+    if super::incomplete_keyless_layout(source_oid, change_schema, &name)? {
+        crate::hooks::invalidate_keyless_consumers(source_oid)?;
+    }
+
     // Fetch existing column names and types from the change buffer table.
     let existing_sql = format!(
         "SELECT attname::text, format_type(atttypid, atttypmod) \
