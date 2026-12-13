@@ -1877,35 +1877,19 @@ fn update_backoff_factor(pgt_id: i64, factors: &mut HashMap<i64, ScheduleBackoff
     }
 }
 
-/// Load a stream table by its pgt_id, or return None if not found.
+/// Load an active stream table by its pgt_id.
 fn load_st_by_id(pgt_id: i64) -> Option<StreamTableMeta> {
-    Spi::connect(|client| {
-        let table = client
-            .select(
-                "SELECT pgt_id, pgt_relid, pgt_name, pgt_schema, defining_query, \
-                 schedule, refresh_mode, status, is_populated, data_timestamp, \
-                 consecutive_errors, needs_reinit, frontier \
-                 FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1",
-                None,
-                &[pgt_id.into()],
-            )
-            .ok()?;
-
-        if table.is_empty() {
-            return None;
+    match StreamTableMeta::get_by_id(pgt_id) {
+        Ok(st) => st.filter(|st| st.status == StStatus::Active),
+        Err(e) => {
+            pgrx::warning!(
+                "Skipping stream table catalog row for pgt_id={}: {}",
+                pgt_id,
+                e
+            );
+            None
         }
-
-        // Use get_by_name as a workaround — we have the data already
-        None
-    })
-    // Fallback: try via the catalog API
-    .or_else(|| {
-        // Load all active STs and find the one we need
-        StreamTableMeta::get_all_active()
-            .ok()?
-            .into_iter()
-            .find(|st| st.pgt_id == pgt_id)
-    })
+    }
 }
 
 fn is_external_orchestration(st: &StreamTableMeta) -> bool {
