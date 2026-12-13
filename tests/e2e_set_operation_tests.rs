@@ -1878,3 +1878,287 @@ async fn test_union_all_full_reinit_diff_row_ids_match_for_view_scalar_agg_and_u
     db.assert_st_matches_query("ufd_unnamed_diff", q_unnamed)
         .await;
 }
+
+#[tokio::test]
+async fn test_union_all_select_star_view_and_subquery_differential() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE SCHEMA ua_star_1647").await;
+    db.execute(
+        "CREATE TABLE ua_star_1647.a (k int PRIMARY KEY, v text NOT NULL, n bigint NOT NULL, extra int)",
+    )
+    .await;
+    db.execute("CREATE TABLE ua_star_1647.b (LIKE ua_star_1647.a INCLUDING ALL)")
+        .await;
+    db.execute(
+        "INSERT INTO ua_star_1647.a SELECT g, 'v' || g, g * 137, 0 FROM generate_series(1, 20) g",
+    )
+    .await;
+    db.execute("INSERT INTO ua_star_1647.b SELECT * FROM ua_star_1647.a")
+        .await;
+
+    db.execute(
+        "CREATE VIEW ua_star_1647.u_plain AS \
+         SELECT 'A'::varchar(2) AS src, k, v, n FROM ua_star_1647.a \
+         UNION ALL \
+         SELECT 'B'::varchar(2) AS src, k, v, n FROM ua_star_1647.b",
+    )
+    .await;
+    let inline_union_expr = "SELECT 'A'::varchar(2) AS src, k, rtrim(v) AS v, (n::numeric / 1000) AS n FROM ua_star_1647.a \
+                             UNION ALL \
+                             SELECT 'B'::varchar(2) AS src, k, rtrim(v) AS v, (n::numeric / 1000) AS n FROM ua_star_1647.b";
+    db.execute(&format!(
+        "CREATE VIEW ua_star_1647.u_expr AS {inline_union_expr}"
+    ))
+    .await;
+    db.execute(
+        "CREATE VIEW ua_star_1647.one_expr AS \
+         SELECT 'A'::varchar(2) AS src, k, rtrim(v) AS v, (n::numeric / 1000) AS n FROM ua_star_1647.a",
+    )
+    .await;
+
+    let q_star_plain = "SELECT * FROM ua_star_1647.u_plain";
+    let q_star_expr = "SELECT * FROM ua_star_1647.u_expr";
+    let q_star_subq = format!("SELECT * FROM ({inline_union_expr}) x");
+    let q_list_expr = "SELECT src, k, v, n FROM ua_star_1647.u_expr";
+    let q_top_union = inline_union_expr;
+    let q_star_single = "SELECT * FROM ua_star_1647.one_expr";
+
+    let cases = [
+        ("ua_star_1647.star_plain", q_star_plain),
+        ("ua_star_1647.star_expr", q_star_expr),
+        ("ua_star_1647.star_subq", q_star_subq.as_str()),
+        ("ua_star_1647.list_expr", q_list_expr),
+        ("ua_star_1647.top_union", q_top_union),
+        ("ua_star_1647.star_single", q_star_single),
+    ];
+
+    for (name, query) in cases {
+        db.create_st(name, query, "1h", "DIFFERENTIAL").await;
+    }
+
+    // Initial FULL load for SELECT * over UNION ALL views/subqueries must use the
+    // same compact key-based SET_KEY row IDs as top-level UNION ALL.
+    for st in ["ua_star_1647.star_expr", "ua_star_1647.star_subq"] {
+        let max_bytes: i32 = db
+            .query_scalar(&format!(
+                "SELECT max(octet_length(__pgt_row_id))::int4 FROM {st}"
+            ))
+            .await;
+        assert!(
+            max_bytes < 64,
+            "{st}: expected compact key-based __pgt_row_id (< 64B), got {max_bytes}B"
+        );
+        let row_id_diff: i64 = db
+            .query_scalar(&format!(
+                "SELECT count(*) FROM (
+                    (SELECT __pgt_row_id, src, k, v, n FROM ua_star_1647.top_union
+                     EXCEPT ALL
+                     SELECT __pgt_row_id, src, k, v, n FROM {st})
+                    UNION ALL
+                    (SELECT __pgt_row_id, src, k, v, n FROM {st}
+                     EXCEPT ALL
+                     SELECT __pgt_row_id, src, k, v, n FROM ua_star_1647.top_union)
+                ) d"
+            ))
+            .await;
+        assert_eq!(
+            row_id_diff, 0,
+            "{st}: initial __pgt_row_id values must match top_union identically"
+        );
+    }
+
+    // Exercise UPDATE, DELETE, INSERT, PK update, and unreferenced-column update.
+    db.execute("UPDATE ua_star_1647.a SET n = n + 1 WHERE k IN (1, 2)")
+        .await;
+    db.execute("DELETE FROM ua_star_1647.b WHERE k = 3").await;
+    db.execute("INSERT INTO ua_star_1647.a VALUES (1000, 'new', 5, 0)")
+        .await;
+    db.execute("UPDATE ua_star_1647.b SET k = 1001 WHERE k = 4")
+        .await;
+    db.execute("UPDATE ua_star_1647.a SET extra = 99 WHERE k = 5")
+        .await;
+
+    for (name, query) in cases {
+        refresh_st_differential(&db, name).await;
+        e2e::oracle::assert_effective_refresh_mode(&db, name, "DIFFERENTIAL")
+            .await
+            .unwrap();
+        db.assert_st_matches_query(name, query).await;
+        let dup_keys: i64 = db
+            .query_scalar(&format!(
+                "SELECT count(*) - count(DISTINCT (src, k)) FROM {name}"
+            ))
+            .await;
+        assert_eq!(dup_keys, 0, "{name}: duplicate (src, k) rows after DML");
+    }
+
+    // Reinitialize, run FULL refresh, then run another DIFFERENTIAL cycle.
+    for (name, _) in &cases[..3] {
+        db.execute(&format!(
+            "SELECT pgtrickle.reinitialize_stream_table('{name}')"
+        ))
+        .await;
+        db.refresh_st(name).await;
+    }
+
+    db.execute("UPDATE ua_star_1647.b SET v = 'updated_6' WHERE k = 6")
+        .await;
+    db.execute("DELETE FROM ua_star_1647.a WHERE k = 7").await;
+    db.execute("INSERT INTO ua_star_1647.b VALUES (1002, 'new_b', 99, 1)")
+        .await;
+
+    for (name, query) in &cases[..3] {
+        refresh_st_differential(&db, name).await;
+        db.assert_st_matches_query(name, query).await;
+    }
+}
+
+#[tokio::test]
+async fn test_union_all_select_star_filter_aliases_nested_wide_and_immediate() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE SCHEMA ua_star_edge").await;
+    db.execute(
+        "CREATE TABLE ua_star_edge.a (k int PRIMARY KEY, v text NOT NULL, n bigint NOT NULL)",
+    )
+    .await;
+    db.execute("CREATE TABLE ua_star_edge.b (LIKE ua_star_edge.a INCLUDING ALL)")
+        .await;
+    db.execute("CREATE TABLE ua_star_edge.c (LIKE ua_star_edge.a INCLUDING ALL)")
+        .await;
+    db.execute(
+        "INSERT INTO ua_star_edge.a SELECT g, 'a' || g, g * 10 FROM generate_series(1, 10) g",
+    )
+    .await;
+    db.execute(
+        "INSERT INTO ua_star_edge.b SELECT g, 'b' || g, g * 20 FROM generate_series(1, 10) g",
+    )
+    .await;
+    db.execute(
+        "INSERT INTO ua_star_edge.c SELECT g, 'c' || g, g * 30 FROM generate_series(1, 5) g",
+    )
+    .await;
+
+    let inline_u = "SELECT 'A'::varchar(2) AS src, k, rtrim(v) AS v, (n::numeric / 100) AS n FROM ua_star_edge.a \
+                    UNION ALL \
+                    SELECT 'B'::varchar(2) AS src, k, rtrim(v) AS v, (n::numeric / 100) AS n FROM ua_star_edge.b";
+    db.execute(&format!("CREATE VIEW ua_star_edge.u_expr AS {inline_u}"))
+        .await;
+    db.execute("CREATE VIEW ua_star_edge.u_nested AS SELECT * FROM ua_star_edge.u_expr")
+        .await;
+    db.execute(
+        "CREATE VIEW ua_star_edge.u_no_pk AS \
+         SELECT 'A'::varchar(2) AS src, rtrim(v) AS v, n FROM ua_star_edge.a \
+         UNION ALL \
+         SELECT 'B'::varchar(2) AS src, rtrim(v) AS v, n FROM ua_star_edge.b",
+    )
+    .await;
+
+    let q_filtered = "SELECT * FROM ua_star_edge.u_expr WHERE k > 5 ORDER BY src, k";
+    let q_aliased =
+        format!("SELECT * FROM ({inline_u}) AS x(c_src, c_k, c_v, c_n) WHERE x.c_k <= 6");
+    let q_nested = "SELECT * FROM ua_star_edge.u_nested";
+    let q_branch = "SELECT * FROM ua_star_edge.u_expr \
+                    UNION ALL \
+                    SELECT 'C'::varchar(2) AS src, k, rtrim(v) AS v, (n::numeric / 100) AS n FROM ua_star_edge.c";
+    let q_with = "WITH base AS (SELECT k, v, n FROM ua_star_edge.a WHERE k >= 2) \
+                  SELECT * FROM ( \
+                      SELECT 'A'::varchar(2) AS src, k, v, n FROM base \
+                      UNION ALL \
+                      SELECT 'B'::varchar(2) AS src, k, v, n FROM ua_star_edge.b \
+                  ) u WHERE k <= 8";
+    let q_no_pk = "SELECT * FROM ua_star_edge.u_no_pk";
+
+    let diff_cases = [
+        ("ua_star_edge.st_filtered", q_filtered),
+        ("ua_star_edge.st_aliased", q_aliased.as_str()),
+        ("ua_star_edge.st_nested", q_nested),
+        ("ua_star_edge.st_branch", q_branch),
+        ("ua_star_edge.st_with", q_with),
+        ("ua_star_edge.st_no_pk", q_no_pk),
+    ];
+
+    for (name, query) in diff_cases {
+        db.create_st(name, query, "1h", "DIFFERENTIAL").await;
+    }
+
+    // Wide 16-column UNION ALL view read via SELECT * must stay compact key-sized.
+    db.execute(
+        "CREATE TABLE ua_star_edge.wide_a (
+            k int PRIMARY KEY,
+            c1 text, c2 text, c3 text, c4 text, c5 text, c6 text, c7 text, c8 text,
+            c9 text, c10 text, c11 text, c12 text, c13 text, c14 text, c15 text
+        )",
+    )
+    .await;
+    db.execute("CREATE TABLE ua_star_edge.wide_b (LIKE ua_star_edge.wide_a INCLUDING ALL)")
+        .await;
+    db.execute(
+        "INSERT INTO ua_star_edge.wide_a
+         SELECT g, repeat('a', 60), repeat('b', 60), repeat('c', 60), repeat('d', 60),
+                repeat('e', 60), repeat('f', 60), repeat('g', 60), repeat('h', 60),
+                repeat('i', 60), repeat('j', 60), repeat('k', 60), repeat('l', 60),
+                repeat('m', 60), repeat('n', 60), repeat('o', 60)
+         FROM generate_series(1, 5) g",
+    )
+    .await;
+    db.execute("INSERT INTO ua_star_edge.wide_b SELECT * FROM ua_star_edge.wide_a")
+        .await;
+    db.execute(
+        "CREATE VIEW ua_star_edge.wide_u AS
+         SELECT 'A'::varchar(2) AS src, k, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15 FROM ua_star_edge.wide_a
+         UNION ALL
+         SELECT 'B'::varchar(2) AS src, k, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15 FROM ua_star_edge.wide_b",
+    )
+    .await;
+    let q_wide = "SELECT * FROM ua_star_edge.wide_u";
+    db.create_st("ua_star_edge.st_wide", q_wide, "1h", "DIFFERENTIAL")
+        .await;
+    let wide_max_bytes: i32 = db
+        .query_scalar("SELECT max(octet_length(__pgt_row_id))::int4 FROM ua_star_edge.st_wide")
+        .await;
+    assert!(
+        wide_max_bytes < 64,
+        "wide SELECT * FROM UNION ALL view must stay key-sized (< 64B), got {wide_max_bytes}B"
+    );
+
+    // IMMEDIATE mode including TRUNCATE repopulation + follow-up DELETE.
+    let q_imm = "SELECT * FROM ua_star_edge.u_expr";
+    db.execute(&format!(
+        "SELECT pgtrickle.create_stream_table('ua_star_edge.st_imm', $${q_imm}$$, NULL, 'IMMEDIATE')"
+    ))
+    .await;
+    db.assert_st_matches_query("ua_star_edge.st_imm", q_imm)
+        .await;
+
+    // Mutate all sources (including predicate boundary crossings and wide table).
+    db.execute("UPDATE ua_star_edge.a SET n = n + 50, v = 'a_mod' WHERE k IN (2, 5, 6)")
+        .await;
+    db.execute("DELETE FROM ua_star_edge.b WHERE k IN (3, 7)")
+        .await;
+    db.execute("INSERT INTO ua_star_edge.a VALUES (11, 'a11', 110)")
+        .await;
+    db.execute("UPDATE ua_star_edge.c SET v = 'c_mod' WHERE k = 1")
+        .await;
+    db.execute("UPDATE ua_star_edge.wide_a SET c1 = repeat('z', 60) WHERE k = 2")
+        .await;
+    db.execute("DELETE FROM ua_star_edge.wide_b WHERE k = 4")
+        .await;
+
+    for (name, query) in diff_cases {
+        refresh_st_differential(&db, name).await;
+        db.assert_st_matches_query(name, query).await;
+    }
+    refresh_st_differential(&db, "ua_star_edge.st_wide").await;
+    db.assert_st_matches_query("ua_star_edge.st_wide", q_wide)
+        .await;
+    db.assert_st_matches_query("ua_star_edge.st_imm", q_imm)
+        .await;
+
+    // TRUNCATE one branch in IMMEDIATE mode, then delete from the remaining branch.
+    db.execute("TRUNCATE ua_star_edge.a").await;
+    db.assert_st_matches_query("ua_star_edge.st_imm", q_imm)
+        .await;
+    db.execute("DELETE FROM ua_star_edge.b WHERE k = 4").await;
+    db.assert_st_matches_query("ua_star_edge.st_imm", q_imm)
+        .await;
+}
