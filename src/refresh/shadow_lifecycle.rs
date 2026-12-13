@@ -745,6 +745,64 @@ pub(crate) fn verify_and_drop_private_relation(
     Ok(DropPrivateResult::Dropped)
 }
 
+// An aborted swap restores the stage and its registration. Clean up only
+// the exact heap created for this generation. Stages never own guard functions.
+pub(super) fn retire_aborted_diff(build_id: i64, generation: i64) -> Result<(), PgTrickleError> {
+    let args = &[build_id.into(), generation.into()];
+    // ABORTING cannot resume consumption. Release the retention pin even
+    // when a conflicting relation makes destruction unsafe.
+    let Some(oid) = Spi::get_one_with_args::<pg_sys::Oid>(
+        "WITH released AS (UPDATE pgtrickle.pgt_shadow_builds SET pin_frontier=NULL
+          WHERE build_id=$1 AND generation=$2 AND state='ABORTING' RETURNING diff_relid) SELECT diff_relid FROM released",
+        args,
+    )
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+    else {
+        return Ok(());
+    };
+    // SAFETY: Take the transaction lock by recorded OID before checking
+    // catalogs. A conflict leaves ABORTING inventory for the reaper.
+    let locked =
+        unsafe { pg_sys::ConditionalLockRelationOid(oid, pg_sys::AccessExclusiveLock as i32) };
+    let schema = crate::config::pg_trickle_change_buffer_schema();
+    if !locked || Spi::get_one_with_args::<bool>(
+        "SELECT EXISTS (SELECT FROM pgtrickle.pgt_shadow_builds b
+           JOIN pg_catalog.pg_class c ON c.oid=b.diff_relid
+           JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+         WHERE b.build_id=$1 AND b.generation=$2 AND b.diff_relid=$3
+           AND pg_catalog.current_setting('transaction_isolation') IN ('read committed','read uncommitted')
+           AND c.relkind='r' AND c.relpersistence='p' AND n.nspname=$4
+           AND c.relname=b.diff_table_name
+           AND c.relname=pg_catalog.format('__pgt_shadow_diff_%s_%s',b.pgt_id,b.generation)
+           AND pg_catalog.obj_description(c.oid,'pg_class')=
+               pg_catalog.format('pg_trickle:diff:%s:%s:%s',b.build_id,b.generation,c.oid)
+           AND NOT EXISTS (SELECT FROM pgtrickle.pgt_stream_tables WHERE pgt_relid=c.oid)
+           AND NOT EXISTS (SELECT FROM pg_catalog.pg_depend d JOIN pg_catalog.pg_class child ON child.oid=d.objid
+              WHERE d.refclassid='pg_class'::regclass AND d.refobjid=c.oid AND d.classid=d.refclassid
+                AND d.deptype IN ('a','i') AND child.relkind NOT IN ('i','t'))
+           AND NOT EXISTS (SELECT FROM pg_catalog.pg_inherits WHERE inhparent=c.oid OR inhrelid=c.oid))",
+        &[build_id.into(),generation.into(),oid.into(),schema.as_str().into()]
+    ).map_err(|e|PgTrickleError::SpiError(e.to_string()))? != Some(true) {
+        return Err(PgTrickleError::InternalError(format!("cannot verify staged diff for build {}",build_id)));
+    }
+    let target = pg_sys::ObjectAddress {
+        classId: pg_sys::RelationRelationId,
+        objectId: oid,
+        objectSubId: 0,
+    };
+    // SAFETY: Drop only the attested, still exclusively locked relation.
+    unsafe {
+        pg_sys::performDeletion(&target, pg_sys::DropBehavior::DROP_RESTRICT, 0);
+        pg_sys::CommandCounterIncrement();
+    }
+    Spi::run_with_args(
+        "UPDATE pgtrickle.pgt_shadow_builds SET diff_relid=NULL, diff_table_name=NULL
+         WHERE build_id=$1 AND generation=$2 AND state='ABORTING'",
+        args,
+    )
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))
+}
+
 fn cleanup_pre_cutover_build(
     build: &ShadowBuildRow,
     error_code: &str,
@@ -762,6 +820,10 @@ fn cleanup_pre_cutover_build(
         return Ok(());
     }
 
+    if let Err(e) = retire_aborted_diff(build.build_id, build.generation) {
+        pgrx::warning!("pg_trickle: deferring cleanup after rollback: {}", e);
+        return Ok(());
+    }
     if let Some(shadow_relid) = build.shadow_relid {
         verify_and_drop_private_relation(
             &build.pgt_schema,
@@ -770,13 +832,6 @@ fn cleanup_pre_cutover_build(
             false,
         )?;
     }
-    if let (Some(diff_relid), Some(diff_name)) =
-        (build.diff_relid, build.diff_table_name.as_deref())
-    {
-        let change_schema = crate::config::pg_trickle_change_buffer_schema();
-        verify_and_drop_private_relation(&change_schema, diff_name, diff_relid, false)?;
-    }
-
     // Stream table may already be dropped (`drop_stream_table` leaves the
     // non-cascading `pgt_shadow_builds` cleanup inventory intact).
     Spi::run_with_args(
