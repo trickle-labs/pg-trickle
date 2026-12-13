@@ -91,10 +91,46 @@ primary key and `REPLICA IDENTITY FULL`.
 
 ## 0.108.3 to 0.109.0
 
-Install the v0.109.0 library and extension files, then apply the upgrade:
+Back up the database and identify potentially affected streams and their
+downstream consumers before upgrading. Pause source writes, external refresh
+jobs and delivery. On preloaded installations, run
+`SELECT pgtrickle.quiesce(60);` in each database using pg_trickle and
+confirm it returns true before proceeding.
+
+Install the v0.109.0 library and extension files, restart PostgreSQL to load
+the new library, and apply the upgrade in each affected database.
 
 ```sql
 ALTER EXTENSION pg_trickle UPDATE TO '0.109.0';
+```
+
+After a successful update, run `SELECT pgtrickle.resume_all();` in each
+quiesced database and verify capture is active. Keep application writes and
+delivery paused while checking capture rules and planning repairs.
+
+**Production advisory.** The upgrade fixes future maintenance. Previously
+missed changes, stale rows and wrong duplicate counts can survive an upgrade
+and a successful differential refresh. Keep affected results out of use until
+you have verified them against their sources.
+
+Review streams where triggers wrote to a source again in the same statement,
+where a refresh could run before capture finished, or where keyless rows
+changed representation or schema. Also check `UNION ALL` queries with casts,
+views, subqueries or constrained numeric columns. Include downstream streams
+that may have consumed incorrect results.
+
+For TimescaleDB sources, check for earlier chunk drops or detachments.
+Review [chunk removal recovery](tutorials/PARTITIONED_TABLES.md) before
+resuming writes or rebuilding. A rebuild reflects the remaining source
+rows and can discard previously materialized history. Hypertable WAL CDC
+and IMMEDIATE mode remain unqualified.
+
+For trigger CDC, rebuild the capture functions after upgrading and before
+repairing results. This updates capture rules for future writes, including
+numeric scale-only updates. It cannot recreate missing historical images.
+
+```sql
+SELECT pgtrickle.rebuild_cdc_triggers();
 ```
 
 The upgrade adds the metric-aware embedding helper, durable ANN maintenance,
@@ -136,21 +172,24 @@ allow the protected rebuild before resuming differential refreshes.
 This release also corrects several differential-refresh and CDC cases. Review
 existing stream tables that use casted or complex aggregates, count composite
 values containing NULL fields, or use filtered `AVG`, statistical, or
-covariance aggregates. If they could have refreshed under the affected
-behavior, reinitialize and refresh only those tables:
+covariance aggregates.
+
+Repair affected ordinary streams in dependency order, working from sources
+to consumers. If source history is unavailable, preserve the existing data
+and establish a trusted recovery source before rebuilding. For each stream,
+substitute its qualified name below.
 
 ```sql
 SELECT pgtrickle.reinitialize_stream_table('public.my_stream_table');
 SELECT pgtrickle.refresh_stream_table('public.my_stream_table');
 ```
 
-For existing installations that use trigger CDC, rebuild the trigger masks so
-numeric scale-only updates are captured by the new library, then reinitialize
-any affected stream tables whose results may already be stale:
-
-```sql
-SELECT pgtrickle.rebuild_cdc_triggers();
-```
+Allow the protected FULL rebuild to finish. At a stable write boundary,
+compare the public columns with the defining query using `EXCEPT ALL` in
+both directions. Check representation separately where equality hides
+differences such as numeric scale. Verify the next differential refresh
+after a known change. Reconcile external consumers against the repaired
+results before resuming delivery.
 
 The release notes describe the affected query shapes and any narrower recovery
 conditions. Other stream tables do not require a full rebuild solely because
