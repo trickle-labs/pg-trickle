@@ -3030,16 +3030,16 @@ impl RefreshRecord {
         pgt_id: i64,
         tick_watermark_lsn: Option<&str>,
     ) -> Result<Option<TimestampWithTimeZone>, PgTrickleError> {
-        let keys: Vec<(String, i64)> = Spi::connect(|client| {
+        let keys: Vec<(String, String)> = Spi::connect(|client| {
             let rows = client
                 .select(
-                    "SELECT cb.buffer_key::text, cb.source_id
+                    "SELECT cb.buffer_key::text, cb.source_id::text
                        FROM pgtrickle.pgt_dependencies d
                        JOIN pgtrickle.pgt_change_buffers cb
                          ON cb.source_kind = 'BASE' AND cb.source_id = d.source_relid::bigint
                       WHERE d.pgt_id = $1 AND d.source_type <> 'STREAM_TABLE'
                       UNION
-                     SELECT cb.buffer_key::text, cb.source_id
+                     SELECT cb.buffer_key::text, 'pgt_' || cb.source_id::text
                        FROM pgtrickle.pgt_dependencies d
                        JOIN pgtrickle.pgt_stream_tables st ON st.pgt_relid = d.source_relid
                        JOIN pgtrickle.pgt_change_buffers cb
@@ -3054,7 +3054,7 @@ impl RefreshRecord {
                 if let (Some(key), Some(source_id)) = (
                     row.get::<String>(1)
                         .map_err(|e| PgTrickleError::SpiError(e.to_string()))?,
-                    row.get::<i64>(2)
+                    row.get::<String>(2)
                         .map_err(|e| PgTrickleError::SpiError(e.to_string()))?,
                 ) {
                     keys.push((key, source_id));
