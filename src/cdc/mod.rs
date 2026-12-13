@@ -154,10 +154,164 @@ pub fn get_cdc_name_for_source(source_oid: pg_sys::Oid) -> String {
     .unwrap_or_else(|| source_oid.to_u32().to_string())
 }
 
-/// Retention sources require row triggers so direct child writes are captured.
+/// Verify that a TimescaleDB metadata relation belongs to the installed
+/// `timescaledb` extension, is owned by the extension owner, has expected
+/// relkind and columns, and is readable by the current role.
+fn has_trusted_timescaledb_relation(
+    schema_name: &str,
+    relname: &str,
+    relkind: &str,
+    schema_col: &str,
+    table_col: &str,
+) -> Result<bool, PgTrickleError> {
+    Spi::get_one_with_args::<bool>(
+        "SELECT EXISTS ( \
+             SELECT 1 \
+             FROM pg_catalog.pg_extension e \
+             JOIN pg_catalog.pg_depend d \
+               ON d.refclassid = 'pg_catalog.pg_extension'::pg_catalog.regclass \
+              AND d.refobjid = e.oid \
+              AND d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass \
+              AND d.deptype = 'e' \
+             JOIN pg_catalog.pg_class c ON c.oid = d.objid \
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+             WHERE e.extname = 'timescaledb' \
+               AND n.nspname::text = $1 \
+               AND c.relname::text = $2 \
+               AND c.relkind::text = $3 \
+               AND n.nspowner = e.extowner \
+               AND c.relowner = e.extowner \
+               AND (c.relkind <> 'r' OR NOT c.relrowsecurity) \
+               AND pg_catalog.has_schema_privilege(n.oid, 'USAGE') \
+               AND pg_catalog.has_table_privilege(c.oid, 'SELECT') \
+               AND EXISTS ( \
+                   SELECT 1 FROM pg_catalog.pg_attribute a \
+                   WHERE a.attrelid = c.oid AND a.attname::text = $4 AND NOT a.attisdropped \
+               ) \
+               AND EXISTS ( \
+                   SELECT 1 FROM pg_catalog.pg_attribute a \
+                   WHERE a.attrelid = c.oid AND a.attname::text = $5 AND NOT a.attisdropped \
+               ) \
+         )",
+        &[
+            schema_name.into(),
+            relname.into(),
+            relkind.into(),
+            schema_col.into(),
+            table_col.into(),
+        ],
+    )
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))
+    .map(|found| found.unwrap_or(false))
+}
+
+#[derive(Clone, Copy)]
+enum TrustedHypertableCatalog {
+    InformationView,
+    InternalTable,
+}
+
+impl TrustedHypertableCatalog {
+    /// SQL fragment joining `c` (`pg_class`) and `n` (`pg_namespace`) to the
+    /// trusted TimescaleDB hypertable catalog with zero embedded OIDs.
+    fn trigger_root_lookup_sql(self) -> (&'static str, &'static str) {
+        match self {
+            Self::InformationView => (
+                "timescaledb_information.hypertables h",
+                "h.hypertable_schema::pg_catalog.text OPERATOR(pg_catalog.=) n.nspname::pg_catalog.text \
+                 AND h.hypertable_name::pg_catalog.text OPERATOR(pg_catalog.=) c.relname::pg_catalog.text",
+            ),
+            Self::InternalTable => (
+                "_timescaledb_catalog.hypertable h",
+                "h.schema_name::pg_catalog.text OPERATOR(pg_catalog.=) n.nspname::pg_catalog.text \
+                 AND h.table_name::pg_catalog.text OPERATOR(pg_catalog.=) c.relname::pg_catalog.text",
+            ),
+        }
+    }
+}
+
+fn trusted_hypertable_catalog_source() -> Result<Option<TrustedHypertableCatalog>, PgTrickleError> {
+    let installed = Spi::get_one::<bool>(
+        "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_extension WHERE extname = 'timescaledb')",
+    )
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+    .unwrap_or(false);
+    if !installed {
+        return Ok(None);
+    }
+
+    if has_trusted_timescaledb_relation(
+        "timescaledb_information",
+        "hypertables",
+        "v",
+        "hypertable_schema",
+        "hypertable_name",
+    )? {
+        return Ok(Some(TrustedHypertableCatalog::InformationView));
+    }
+
+    if has_trusted_timescaledb_relation(
+        "_timescaledb_catalog",
+        "hypertable",
+        "r",
+        "schema_name",
+        "table_name",
+    )? {
+        return Ok(Some(TrustedHypertableCatalog::InternalTable));
+    }
+
+    Ok(None)
+}
+
+/// Check whether `source_oid` is an authentic TimescaleDB hypertable.
+///
+/// Requires `timescaledb` to be installed in `pg_catalog.pg_extension` and
+/// validates extension membership (`pg_depend` with `deptype = 'e'`) and
+/// extension-owner ownership before consulting `timescaledb_information.hypertables`
+/// (preferred documented interface) or `_timescaledb_catalog.hypertable` (fallback).
+/// Spoofed schemas, tables, or views are ignored without being queried.
+pub(crate) fn is_timescaledb_hypertable(source_oid: pg_sys::Oid) -> Result<bool, PgTrickleError> {
+    let Some(catalog) = trusted_hypertable_catalog_source()? else {
+        return Ok(false);
+    };
+    let (join_rel, join_cond) = catalog.trigger_root_lookup_sql();
+    let sql = format!(
+        "SELECT EXISTS ( \
+             SELECT 1 \
+             FROM pg_catalog.pg_class c \
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+             JOIN {join_rel} ON {join_cond} \
+             WHERE c.oid = $1 \
+         )"
+    );
+    // nosemgrep: rust.spi.get-one.dynamic-format -- static compile-time literal relation & predicate from TrustedHypertableCatalog.
+    Spi::get_one_with_args::<bool>(&sql, &[source_oid.into()])
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))
+        .map(|found| found.unwrap_or(false))
+}
+
+/// Return the OID-free root-membership SQL `(relation, predicate)` when
+/// `source_oid` is an authentic TimescaleDB hypertable, or `None` for ordinary
+/// tables/partitions so ordinary row-level CDC paths incur zero extra queries.
+pub(crate) fn hypertable_trigger_root_lookup(
+    source_oid: pg_sys::Oid,
+) -> Result<Option<(&'static str, &'static str)>, PgTrickleError> {
+    if !is_timescaledb_hypertable(source_oid)? {
+        return Ok(None);
+    }
+    Ok(trusted_hypertable_catalog_source()?.map(TrustedHypertableCatalog::trigger_root_lookup_sql))
+}
+
+/// Retention sources and TimescaleDB hypertables require row triggers so
+/// direct child/chunk writes are captured and transition-table restrictions
+/// are respected.
 pub(crate) fn trigger_mode_for_source(
     source_oid: pg_sys::Oid,
 ) -> Result<config::CdcTriggerMode, PgTrickleError> {
+    let guc_mode = config::pg_trickle_cdc_trigger_mode();
+    if guc_mode == config::CdcTriggerMode::Row {
+        return Ok(config::CdcTriggerMode::Row);
+    }
     let retention = Spi::get_one_with_args::<bool>(
         "SELECT EXISTS (SELECT 1 FROM pgtrickle.pgt_dependencies \
          WHERE source_relid = $1 AND source_type = 'TABLE' \
@@ -166,11 +320,11 @@ pub(crate) fn trigger_mode_for_source(
     )
     .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
     .unwrap_or(false);
-    Ok(if retention {
-        config::CdcTriggerMode::Row
+    if retention || is_timescaledb_hypertable(source_oid)? {
+        Ok(config::CdcTriggerMode::Row)
     } else {
-        config::pg_trickle_cdc_trigger_mode()
-    })
+        Ok(guc_mode)
+    }
 }
 
 fn resolve_relation_info(
@@ -1044,7 +1198,14 @@ pub fn create_change_trigger(
             }
         }
         config::CdcTriggerMode::Row => {
-            let fn_sql = build_row_trigger_fn_sql(change_schema, stable_name, pk_columns, columns);
+            let hypertable_lookup = hypertable_trigger_root_lookup(source_oid)?;
+            let fn_sql = build_row_trigger_fn_sql(
+                change_schema,
+                stable_name,
+                pk_columns,
+                columns,
+                hypertable_lookup,
+            );
             Spi::run(&with_sync_guard(&fn_sql, sync_commit)).map_err(|e| {
                 PgTrickleError::SpiError(format!("Failed to create CDC trigger function: {}", e))
             })?;
@@ -1106,6 +1267,157 @@ pub fn create_change_trigger(
         config::CdcTriggerMode::Row => trigger_name,
     };
     Ok(primary_trig)
+}
+
+/// Drop verified `pg_trickle` CDC / guard triggers from detached chunk/child
+/// tables under `ACCESS EXCLUSIVE` lock after verifying detachment in `pg_inherits`.
+///
+/// Only drops triggers whose schema (`change_schema`), function name, and trigger
+/// name match the exact expected identity for `source_oid`.
+#[cfg(not(test))]
+pub(crate) fn cleanup_detached_child_triggers(
+    source_oid: pg_sys::Oid,
+    removed_oids: &[pg_sys::Oid],
+) -> Result<(), PgTrickleError> {
+    if removed_oids.is_empty() {
+        return Ok(());
+    }
+    // Preserve parent -> detached child locking order, deduplicated and sorted by OID.
+    lock_source_relations(&[source_oid])?;
+    let mut targets: Vec<u32> = removed_oids
+        .iter()
+        .copied()
+        .filter(|oid| *oid != source_oid && *oid != pg_sys::InvalidOid)
+        .map(|oid| oid.to_u32())
+        .collect();
+    targets.sort_unstable();
+    targets.dedup();
+    if targets.is_empty() {
+        return Ok(());
+    }
+
+    let change_schema = config::pg_trickle_change_buffer_schema();
+    let escaped_schema = change_schema.replace('\'', "''");
+    let stable_name = get_cdc_name_for_source(source_oid);
+    let oid_str = source_oid.to_u32().to_string();
+
+    // Enumerate exact (trigger_name, proname) pairs owned by `source_oid` so we
+    // never drop user triggers or triggers cloned from another inheritance parent.
+    let mut allowed_pairs: Vec<(String, String)> = Vec::new();
+    for suffix in [&stable_name, &oid_str] {
+        allowed_pairs.push((
+            format!("pg_trickle_cdc_{suffix}"),
+            format!("pg_trickle_cdc_fn_{suffix}"),
+        ));
+        allowed_pairs.push((
+            format!("pg_trickle_cdc_ins_{suffix}"),
+            format!("pg_trickle_cdc_ins_fn_{suffix}"),
+        ));
+        allowed_pairs.push((
+            format!("pg_trickle_cdc_upd_{suffix}"),
+            format!("pg_trickle_cdc_upd_fn_{suffix}"),
+        ));
+        allowed_pairs.push((
+            format!("pg_trickle_cdc_del_{suffix}"),
+            format!("pg_trickle_cdc_del_fn_{suffix}"),
+        ));
+        allowed_pairs.push((
+            format!("pg_trickle_cdc_truncate_{suffix}"),
+            format!("pg_trickle_cdc_truncate_fn_{suffix}"),
+        ));
+        allowed_pairs.push((
+            format!("pg_trickle_retention_truncate_{suffix}"),
+            format!("pg_trickle_retention_truncate_fn_{suffix}"),
+        ));
+    }
+    let allowed_values_sql = allowed_pairs
+        .iter()
+        .map(|(tg, fn_name)| {
+            format!(
+                "('{}', '{}')",
+                tg.replace('\'', "''"),
+                fn_name.replace('\'', "''")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    let source_oid_u32 = source_oid.to_u32();
+    for child_oid in targets {
+        let cleanup_sql = format!(
+            "DO $$
+             DECLARE
+                 v_schema TEXT;
+                 v_table  TEXT;
+                 v_trig   RECORD;
+             BEGIN
+                 SELECT n.nspname::text, c.relname::text
+                   INTO v_schema, v_table
+                   FROM pg_catalog.pg_class c
+                   JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                  WHERE c.oid = {child_oid}::oid
+                    AND c.relkind IN ('r', 'p');
+                 IF NOT FOUND THEN
+                     RETURN;
+                 END IF;
+
+                 BEGIN
+                     EXECUTE pg_catalog.format(
+                         'LOCK TABLE %I.%I IN ACCESS EXCLUSIVE MODE',
+                         v_schema,
+                         v_table
+                     );
+                 EXCEPTION
+                     WHEN undefined_table THEN
+                         RETURN;
+                 END;
+
+                 -- Re-verify under ACCESS EXCLUSIVE lock that child_oid is still detached.
+                 IF EXISTS (
+                     WITH RECURSIVE ancestors(oid) AS (
+                         SELECT i.inhparent FROM pg_catalog.pg_inherits i
+                          WHERE i.inhrelid = {child_oid}::oid
+                         UNION ALL
+                         SELECT i.inhparent FROM pg_catalog.pg_inherits i
+                         JOIN ancestors a ON i.inhrelid = a.oid
+                     )
+                     SELECT 1 FROM ancestors WHERE oid = {source_oid_u32}::oid
+                 ) THEN
+                     RETURN;
+                 END IF;
+
+                 FOR v_trig IN
+                     SELECT t.tgname::text AS tgname
+                       FROM pg_catalog.pg_trigger t
+                       JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
+                       JOIN pg_catalog.pg_namespace pn ON pn.oid = p.pronamespace
+                      WHERE t.tgrelid = {child_oid}::oid
+                        AND NOT t.tgisinternal
+                        AND t.tgparentid = 0
+                        AND pn.nspname::text = '{escaped_schema}'
+                        AND (t.tgname::text, p.proname::text) IN ({allowed_values_sql})
+                 LOOP
+                     EXECUTE pg_catalog.format(
+                         'DROP TRIGGER IF EXISTS %I ON %I.%I',
+                         v_trig.tgname,
+                         v_schema,
+                         v_table
+                     );
+                 END LOOP;
+             END $$"
+        );
+        // nosemgrep: rust.spi.run.dynamic-format -- internal OIDs, quoted schema, and static trigger/fn allowlist for source_oid; re-verifies detachment under ACCESS EXCLUSIVE lock.
+        Spi::run(&cleanup_sql).map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn cleanup_detached_child_triggers(
+    _source_oid: pg_sys::Oid,
+    _removed_oids: &[pg_sys::Oid],
+) -> Result<(), PgTrickleError> {
+    Ok(())
 }
 
 /// Drop a CDC trigger and its function for a source table.
@@ -2625,11 +2937,12 @@ fn scalar_pk_row_id_expr(domain: &str, value: &str, sql_type: &str) -> Option<St
 /// monotonically within the transaction.  This invariant is preserved by
 /// construction and must not be changed if the trigger body is restructured.
 /// -- D-row must be emitted before I-row (change_id ordering invariant).
-fn build_row_trigger_fn_sql(
+pub(crate) fn build_row_trigger_fn_sql(
     change_schema: &str,
     name: &str,
     pk_columns: &[String],
     columns: &[(String, String)],
+    hypertable_root_lookup: Option<(&str, &str)>,
 ) -> String {
     let (pk_hash_new, pk_hash_old) = build_pk_hash_trigger_exprs(pk_columns, columns);
     let ins_pk = format!(", {pk_hash_new}");
@@ -2668,6 +2981,33 @@ fn build_row_trigger_fn_sql(
         .collect::<Vec<_>>()
         .join("");
 
+    let detach_guard_sql = if let Some((join_rel, join_cond)) = hypertable_root_lookup {
+        format!(
+            "             -- Guard against detached hypertable chunks whose cloned trigger has not yet\n\
+             -- been cleaned up after leaving pg_inherits (OID-free for restore safety).\n\
+             IF NOT EXISTS (\n\
+                 SELECT 1\n\
+                 FROM pg_catalog.pg_inherits i\n\
+                 JOIN pg_catalog.pg_trigger pt\n\
+                   ON pt.tgrelid OPERATOR(pg_catalog.=) i.inhparent\n\
+                  AND pt.tgname OPERATOR(pg_catalog.=) TG_NAME\n\
+                 WHERE i.inhrelid OPERATOR(pg_catalog.=) TG_RELID\n\
+             ) AND NOT EXISTS (\n\
+                 SELECT 1\n\
+                 FROM pg_catalog.pg_class c\n\
+                 JOIN pg_catalog.pg_namespace n\n\
+                   ON n.oid OPERATOR(pg_catalog.=) c.relnamespace\n\
+                 JOIN {join_rel}\n\
+                   ON {join_cond}\n\
+                 WHERE c.oid OPERATOR(pg_catalog.=) TG_RELID\n\
+             ) THEN\n\
+                 RETURN NULL;\n\
+             END IF;\n"
+        )
+    } else {
+        String::new()
+    };
+
     // The scheduler polls change buffers; notifying here would serialize
     // concurrent source transactions at COMMIT.
     //
@@ -2682,7 +3022,7 @@ fn build_row_trigger_fn_sql(
          SECURITY DEFINER -- nosemgrep: sql.security-definer.present
          SET search_path = pgtrickle_changes, pgtrickle, pg_catalog, pg_temp AS $$
          BEGIN
-             -- A07: discard mode is lossy; hold mode keeps capture active.
+{guard}             -- A07: discard mode is lossy; hold mode keeps capture active.
              IF (current_setting('pg_trickle.cdc_paused', true) = 'on'
                  AND current_setting('pg_trickle.cdc_capture_mode', true)
                      IS DISTINCT FROM 'hold') THEN
@@ -2724,6 +3064,7 @@ fn build_row_trigger_fn_sql(
          $$",
         cs = change_schema,
         name = name,
+        guard = detach_guard_sql,
         ip = ins_pk,
         uccd = upd_cc_decl,
         ucv = upd_cc_val,
@@ -3774,7 +4115,20 @@ mod tests {
             ("id".to_string(), "integer".to_string()),
             ("value".to_string(), "text".to_string()),
         ];
-        let row = build_row_trigger_fn_sql("pgtrickle_changes", "source", &pk, &columns);
+        let row = build_row_trigger_fn_sql("pgtrickle_changes", "source", &pk, &columns, None);
+        assert!(!row.contains("TG_RELID"));
+        let guarded_row = build_row_trigger_fn_sql(
+            "pgtrickle_changes",
+            "source",
+            &pk,
+            &columns,
+            Some(TrustedHypertableCatalog::InformationView.trigger_root_lookup_sql()),
+        );
+        assert!(guarded_row.contains("TG_RELID"));
+        assert!(guarded_row.contains("TG_NAME"));
+        assert!(guarded_row.contains("timescaledb_information.hypertables"));
+        let guard_header = guarded_row.split("-- A07:").next().unwrap_or("");
+        assert!(!guard_header.contains("::oid"));
         let (insert, paired_update, delete) =
             build_stmt_trigger_fn_sql("pgtrickle_changes", "source", &pk, &columns, true);
         let (_, unpaired_update, _) =

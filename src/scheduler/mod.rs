@@ -2520,9 +2520,27 @@ pub(crate) fn batched_has_source_changes(
     let quoted_change_schema = change_schema.replace('"', "\"\"");
     let mut polled_sources = HashMap::new();
     let mut failed_sts = HashSet::new();
+    let mut topology_changed_sts = HashSet::new();
     let mut arms: Vec<String> = Vec::with_capacity(sts.len());
 
     for st in sts {
+        // Topology checks must never silently degrade into NO_DATA decisions.
+        match crate::catalog::partition_snapshot_changed(st.pgt_id) {
+            Ok(true) => {
+                topology_changed_sts.insert(st.pgt_id);
+            }
+            Ok(false) => {}
+            Err(error) => {
+                warning!(
+                    "pg_trickle: topology check failed for {}.{}: {}",
+                    st.pgt_schema,
+                    st.pgt_name,
+                    error
+                );
+                failed_sts.insert(st.pgt_id);
+                continue;
+            }
+        }
         // Reinitializations still poll external sources before their FULL
         // baseline so shared-buffer siblings retain their pending changes.
         if st.refresh_mode.is_immediate() {
@@ -2599,7 +2617,7 @@ pub(crate) fn batched_has_source_changes(
     }
 
     if arms.is_empty() {
-        return Ok((HashSet::new(), failed_sts));
+        return Ok((topology_changed_sts, failed_sts));
     }
 
     // Execute once: collect all pgt_ids with pending changes.
@@ -2608,12 +2626,13 @@ pub(crate) fn batched_has_source_changes(
         arms = arms.join(" UNION ALL "),
     );
 
-    let ids: HashSet<i64> =
+    let mut ids: HashSet<i64> =
         Spi::get_one::<Vec<i64>>(&sql) // nosemgrep: rust.spi.get-one.dynamic-format — change_schema is config-derived, OIDs are system values
             .map_err(|e| crate::error::PgTrickleError::SpiError(e.to_string()))?
             .unwrap_or_default()
             .into_iter()
             .collect();
+    ids.extend(topology_changed_sts);
 
     Ok((ids, failed_sts))
 }
@@ -3559,18 +3578,23 @@ fn execute_scheduled_refresh(
         }
     };
     // Reconcile after taking the catalog row lock, rather than trust a DDL
-    // event hook that might have been missed around backup/restore.
-    match crate::catalog::partition_snapshot_changed(st.pgt_id) {
-        Ok(true) => {
+    // event hook that might have been missed around backup/restore or internal
+    // chunk drop/detach. Never downgrade a failed topology check to NO_DATA.
+    match crate::catalog::reconcile_source_descendants(st.pgt_id) {
+        Ok(crate::catalog::DescendantReconcileOutcome::NoActionNeeded) => {}
+        Ok(crate::catalog::DescendantReconcileOutcome::RequiresReinitialize) => {
             if let Err(e) = StreamTableMeta::mark_for_reinitialize(st.pgt_id) {
-                pgrx::warning!("pg_trickle: cannot recover partition ancestry: {e}");
+                pgrx::warning!("pg_trickle: cannot recover partition/chunk ancestry: {e}");
                 return RefreshOutcome::RetryableFailure;
             }
             st.needs_reinit = true;
         }
-        Ok(false) => {}
+        Ok(crate::catalog::DescendantReconcileOutcome::Suspended(reason)) => {
+            pgrx::warning!("pg_trickle: {reason}");
+            return RefreshOutcome::Success;
+        }
         Err(e) => {
-            pgrx::warning!("pg_trickle: cannot verify partition ancestry: {e}");
+            pgrx::warning!("pg_trickle: cannot verify partition/chunk ancestry: {e}");
             return RefreshOutcome::RetryableFailure;
         }
     }

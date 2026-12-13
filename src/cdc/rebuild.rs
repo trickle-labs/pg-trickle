@@ -59,8 +59,14 @@ pub fn rebuild_cdc_trigger_function(
             })?;
         }
         config::CdcTriggerMode::Row => {
-            let fn_sql =
-                super::build_row_trigger_fn_sql(change_schema, &cdc_name, &pk_columns, &columns);
+            let hypertable_lookup = super::hypertable_trigger_root_lookup(source_oid)?;
+            let fn_sql = super::build_row_trigger_fn_sql(
+                change_schema,
+                &cdc_name,
+                &pk_columns,
+                &columns,
+                hypertable_lookup,
+            );
             Spi::run(&super::with_sync_guard(&fn_sql, sync_commit)).map_err(|e| {
                 PgTrickleError::SpiError(format!("Failed to rebuild CDC trigger function: {}", e))
             })?;
@@ -270,8 +276,14 @@ fn rebuild_cdc_trigger_inner(
             )?;
         }
         config::CdcTriggerMode::Row => {
-            let fn_sql =
-                super::build_row_trigger_fn_sql(change_schema, &cdc_name, &pk_columns, &columns);
+            let hypertable_lookup = super::hypertable_trigger_root_lookup(source_oid)?;
+            let fn_sql = super::build_row_trigger_fn_sql(
+                change_schema,
+                &cdc_name,
+                &pk_columns,
+                &columns,
+                hypertable_lookup,
+            );
             replace_trigger_function(
                 change_schema,
                 &format!("pg_trickle_cdc_fn_{cdc_name}"),

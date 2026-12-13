@@ -340,9 +340,17 @@ pub(crate) fn execute_manual_refresh(
     // missed. A retention catch-up runs inside the prepared detach protocol:
     // the snapshot is intentionally updated only after that cut completes.
     let mut checked = st.clone();
-    if !refresh::is_retention_catchup() && crate::catalog::partition_snapshot_changed(st.pgt_id)? {
-        StreamTableMeta::mark_for_reinitialize(st.pgt_id)?;
-        checked.needs_reinit = true;
+    if !refresh::is_retention_catchup() {
+        match crate::catalog::reconcile_source_descendants(st.pgt_id)? {
+            crate::catalog::DescendantReconcileOutcome::NoActionNeeded => {}
+            crate::catalog::DescendantReconcileOutcome::RequiresReinitialize => {
+                StreamTableMeta::mark_for_reinitialize(st.pgt_id)?;
+                checked.needs_reinit = true;
+            }
+            crate::catalog::DescendantReconcileOutcome::Suspended(reason) => {
+                return Err(PgTrickleError::InvalidArgument(reason));
+            }
+        }
     }
     let st = &checked;
     crate::dvm::retention::ensure_retention_capture(st.pgt_id)?;
@@ -446,16 +454,32 @@ pub(crate) fn execute_manual_refresh(
     // TopK tables use the scoped-recomputation refresh path regardless of
     // refresh_mode (they always do ORDER BY … LIMIT N via MERGE).
     let result = if st.topk_limit.is_some() {
-        refresh::execute_topk_refresh(st).map(|(ins, del)| {
-            pgrx::info!(
-                "Stream table {}.{} refreshed (TopK MERGE: +{} -{})",
-                schema,
-                table_name,
-                ins,
-                del,
+        let topk_res = refresh::execute_topk_refresh(st)?;
+        if st.needs_reinit {
+            for dep in StDependency::get_for_st(st.pgt_id)? {
+                if dep.source_type == "TABLE"
+                    && dep
+                        .column_snapshot
+                        .as_ref()
+                        .is_some_and(|snapshot| snapshot.get("partition_descendant_oids").is_some())
+                {
+                    crate::catalog::store_column_snapshot_for_pgt_id(st.pgt_id, dep.source_relid)?;
+                }
+            }
+            let sql = format!(
+                "UPDATE pgtrickle.pgt_stream_tables SET needs_reinit = FALSE WHERE pgt_id = {}",
+                st.pgt_id,
             );
-            (ins, del)
-        })
+            Spi::run(&sql).map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        }
+        pgrx::info!(
+            "Stream table {}.{} refreshed (TopK MERGE: +{} -{})",
+            schema,
+            table_name,
+            topk_res.0,
+            topk_res.1,
+        );
+        Ok(topk_res)
     } else if st.needs_reinit {
         // When needs_reinit is set (e.g. by DDL hooks for ATTACH/DETACH
         // PARTITION, or EC-16 function body change detection), force a

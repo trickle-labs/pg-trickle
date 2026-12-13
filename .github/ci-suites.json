@@ -32,6 +32,7 @@
     "e2e_full_join_aggregate_tests",
     "e2e_fuse_tests",
     "e2e_graph_keyless_snapshot_tests",
+    "e2e_hypertable_tests",
     "e2e_ivm_enr_tests",
     "e2e_ivm_tests",
     "e2e_keyless_duplicate_tests",
@@ -107,6 +108,9 @@
     "e2e_window_state_recovery_tests"
   ],
   "pr_full_case_allowlist": {
+    "e2e_hypertable_tests": [
+      "test_inheritance_scheduler_zero_dml_catches_detach"
+    ],
     "e2e_ivm_tests": [
       "test_ivm_alter_differential_to_immediate",
       "test_ivm_alter_full_to_immediate",
@@ -12103,6 +12107,66 @@
       "dual_reason": null,
       "cfg_note": null,
       "observed_light_s": 0.799,
+      "observed_full_s": null
+    },
+    "e2e_hypertable_tests::test_hypertable_spoofed_metadata_ignored_and_ordinary_row_cdc_has_zero_guard": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "SQL API, catalog metadata, manual DVM refresh, partition/view/error semantics",
+      "assertion": "Manual refresh / extension SQL assertions without bgworker dependency",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_hypertable_tests::test_inheritance_descendant_detach_cleans_verified_triggers_and_reinitializes": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "SQL API, catalog metadata, manual DVM refresh, partition/view/error semantics",
+      "assertion": "Manual refresh / extension SQL assertions without bgworker dependency",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_hypertable_tests::test_inheritance_immediate_suspends_and_native_partition_control_passes": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "SQL API, catalog metadata, manual DVM refresh, partition/view/error semantics",
+      "assertion": "Manual refresh / extension SQL assertions without bgworker dependency",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_hypertable_tests::test_inheritance_rollback_concurrent_writes_multiple_consumers_pending_cdc": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "SQL API, catalog metadata, manual DVM refresh, partition/view/error semantics",
+      "assertion": "Manual refresh / extension SQL assertions without bgworker dependency",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_hypertable_tests::test_inheritance_scheduler_zero_dml_catches_detach": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "extension runtime / regression witness",
+      "assertion": "Preloaded bgworker / logical WAL / cluster restart / concurrency oracle",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": "bgworker scheduler_interval_ms + dedicated instance",
+      "observed_light_s": null,
       "observed_full_s": null
     },
     "e2e_guc_variation_tests::test_guc_block_source_ddl_on": {
