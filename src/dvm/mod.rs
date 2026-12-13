@@ -876,11 +876,15 @@ fn generate_delta_query_impl(
     // scan operator can build a changed_cols bitmask filter.
     ctx.set_source_cdc_columns(resolve_cdc_columns_for_sources(&source_oids));
     ctx.set_source_deferred_keys(resolve_deferred_keys_for_sources(&source_oids)?);
-    if operators::join::computed_projection_needs_endpoints(&result.tree) {
+    let needs_endpoints = operators::join::computed_projection_needs_endpoints(&result.tree);
+    if needs_endpoints || (crate::refresh::current_graph_sources_locked() && source_oids.len() > 1)
+    {
         ctx.set_builtin_equality_types(match stream_owner {
             Some(st) => crate::refresh::with_stream_owner(st, resolve_builtin_equality_types)?,
             None => resolve_builtin_equality_types()?,
         });
+    }
+    if needs_endpoints {
         ctx.set_fenced_endpoint_sources(resolve_fenced_endpoint_sources(
             &source_oids,
             prev_frontier,
@@ -4591,7 +4595,7 @@ mod tests {
 
     #[test]
     fn test_align_diff_result_with_columns_casts_typmods_and_preserves_top_level_with() {
-        let mut ctx = DiffContext::new(Frontier::new(), Frontier::new());
+        let mut ctx = operators::test_helpers::test_ctx();
         let scan = operators::test_helpers::scan_with_pk(
             1,
             "a",
@@ -4669,7 +4673,7 @@ mod tests {
 
     #[test]
     fn test_align_diff_result_with_columns_handles_duplicate_cols_and_key_changed() {
-        let mut ctx = DiffContext::new(Frontier::new(), Frontier::new());
+        let mut ctx = operators::test_helpers::test_ctx();
         ctx.add_cte(
             "__pgt_cte_dup".to_string(),
             "SELECT 1 AS __pgt_row_id, 'I' AS __pgt_action, true AS __pgt_key_changed, 1 AS x, 2.5 AS x".to_string(),
