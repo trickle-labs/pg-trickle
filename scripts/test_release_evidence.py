@@ -171,6 +171,10 @@ class ReleaseEvidenceTests(unittest.TestCase):
             [[{"id": CASE, "status": "failed"}], [{"id": CASE, "status": "passed"}]],
         )
 
+    def test_machine_case_parser_ignores_non_object_json(self) -> None:
+        output = '\n'.join(['"diagnostic"', 'null', '[]', '42'])
+        self.assertEqual(machine_case_attempts(output, [CASE]), [])
+
     def test_required_case_omission_is_rejected(self) -> None:
         result = {
             "suite_id": "example",

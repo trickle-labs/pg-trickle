@@ -78,7 +78,7 @@ def machine_case_attempts(output: str, required_cases: list[str]) -> list[list[d
             message = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if message.get("type") != "test" or message.get("event") not in MACHINE_STATUS:
+        if not isinstance(message, dict) or message.get("type") != "test" or message.get("event") not in MACHINE_STATUS:
             continue
         name = message.get("name")
         if not isinstance(name, str):
