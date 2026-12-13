@@ -113,14 +113,15 @@ def finish_log_capture(name, path, follower, stream, harness_finished=False):
 
 def disk_metrics(args):
     # Relation files, pg_internal.init, the atomic ALTER SYSTEM temporary
-    # file and temporary WAL files can disappear while du walks PGDATA.
-    # Retry only these specific ENOENT paths, never arbitrary missing files
-    # or permission errors.
+    # file, temporary WAL files and query spill files can disappear while du
+    # walks PGDATA. Retry only these specific ENOENT paths, never arbitrary
+    # missing files or permission errors.
     vanished = (r"du: cannot access '(?:.*/base/[0-9]+/(?:"
                 r"[0-9]+(?:_(?:fsm|vm|init))?(?:\.[0-9]+)?"
                 r"|t[0-9]+_[0-9]+(?:_(?:fsm|vm|init))?(?:\.[0-9]+)?"
                 r"|pg_internal\.init)|.*/postgresql\.auto\.conf\.tmp"
-                r"|.*/pg_wal/xlogtemp\.[0-9]+)': No such file or directory")
+                r"|.*/pg_wal/xlogtemp\.[0-9]+"
+                r"|.*/base/pgsql_tmp/pgsql_tmp[0-9]+\.[0-9]+)': No such file or directory")
     for attempt in range(5):
         result = subprocess.run(args, capture_output=True, text=True, timeout=15)
         transient = result.stderr.splitlines()

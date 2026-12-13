@@ -2673,7 +2673,7 @@ fn execute_differential_refresh_inner(
     let query_hash: u64 = {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        "v0.108.3-deferred-history:nonfinite-state:raw-aggregate-columns-v1:join-endpoints-v1:partitioned-insert-v2"
+        "v0.108.3-deferred-history:nonfinite-state:raw-aggregate-columns-v1:join-endpoints-v1:partitioned-insert-v2:storage-type-align-v1"
             .hash(&mut hasher);
         if std::ptr::eq(
             effective_defining_query.as_ref() as *const str,
