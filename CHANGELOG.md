@@ -357,8 +357,9 @@ covered behavior in PostgreSQL.
 
 ### Upgrading
 
-After installing the new extension files, update each database that uses
-pg_trickle:
+Follow the upgrade guide to pause writes and drain refreshes. Install the
+new extension files, restart PostgreSQL and update each database that uses
+pg_trickle.
 
 ```sql
 ALTER EXTENSION pg_trickle UPDATE TO '0.109.0';
@@ -371,6 +372,10 @@ automatically repair every result produced by an earlier version.
   may be incorrect and the upgrade retains them inactive.
 - If you use trigger-based change capture, rebuild the existing capture
   triggers so they recognize the corrected update rules.
+- Check results after nested trigger writes, incomplete capture, keyless
+  schema changes, or TimescaleDB chunk removal. Check `UNION ALL` row
+  counts after casts and type changes. Repair affected streams and their
+  downstream consumers in dependency order.
 - Review tables with complex aggregates, counts of composite values containing
   NULL fields, or filtered averages and statistical calculations. Affected
   tables may need their saved results and calculation state rebuilt.

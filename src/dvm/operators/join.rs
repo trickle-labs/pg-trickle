@@ -1578,12 +1578,33 @@ pub(crate) fn diff_join_by_endpoints(
         .collect();
     let output_cols = [left_output_cols.as_slice(), right_output_cols.as_slice()].concat();
 
+    let key_type = |result: &DiffResult, key: &str| {
+        result
+            .schema
+            .0
+            .iter()
+            .find(|c| quote_ident(&c.name) == key)
+            .map(|c| c.type_oid)
+    };
     let scope = if is_left_join {
         left_endpoint_scope_condition(
             condition,
             equi_keys,
             &left_result.cte_name,
             &right_result.cte_name,
+        )
+    } else if matches!(left.as_ref(), OpTree::LateralFunction { child, .. } if matches!(child.as_ref(), OpTree::Scan { .. }))
+        && matches!(right.as_ref(), OpTree::Scan { .. })
+        && let [(lk, rk)] = equi_keys
+        && let Some(oid) = key_type(left_result, lk)
+        && key_type(right_result, rk) == Some(oid)
+        && crate::join_plan::admitted_equality_type(oid)
+        && ctx.has_builtin_equality(oid)
+    {
+        // Matched keys are equal, so both probes can run before the lateral expansion.
+        format!(
+            "(l.{lk} IN (SELECT {rk} FROM {}) OR l.{lk} IN (SELECT {lk} FROM {}))",
+            right_result.cte_name, left_result.cte_name
         )
     } else {
         endpoint_scope_condition(
@@ -2509,6 +2530,42 @@ mod tests {
         let left = scan_with_pk(1, "left_src", "public", "a", &["id", "b__x"], &["id"]);
         let right = scan_with_pk(2, "right_src", "public", "a__b", &["id", "x"], &["id"]);
         assert!(endpoint_key_columns(&eq_cond("a", "id", "a__b", "id"), &left, &right).is_none());
+    }
+
+    #[test]
+    fn test_lateral_endpoint_probes_require_matching_builtin_equality() {
+        for (visible, right_oid, pushed) in
+            [(true, 23, true), (false, 23, false), (true, 20, false)]
+        {
+            let mut ctx = test_ctx();
+            if visible {
+                ctx.set_builtin_equality_types([20, 23].into_iter().collect());
+            }
+            let lateral = OpTree::LateralFunction {
+                func_sql: "generate_series(1, s.id)".into(),
+                alias: "v".into(),
+                column_aliases: vec!["n".into()],
+                declared_columns: vec![],
+                with_ordinality: false,
+                is_left_join: false,
+                join_condition: None,
+                child: Box::new(scan(1, "items", "public", "s", &["id"])),
+            };
+            let mut right = scan(2, "links", "public", "t", &["k", "active"]);
+            if let OpTree::Scan { columns, .. } = &mut right {
+                columns[0].type_oid = right_oid;
+            }
+            let condition = binop("AND", eq_cond("s", "id", "t", "k"), qcolref("t", "active"));
+            let result = diff_inner_join(&mut ctx, &inner_join(condition, lateral, right)).unwrap();
+            let sql = ctx.build_with_query(&result.cte_name);
+            assert_eq!(sql.matches("l.\"id\" IN (SELECT \"k\"").count(), 2, "{sql}");
+            let probe = if pushed { "l.\"id\"" } else { "r.\"k\"" };
+            assert_eq!(
+                sql.matches(&format!("{probe} IN (SELECT \"id\"")).count(),
+                2,
+                "{sql}"
+            );
+        }
     }
 
     #[test]
