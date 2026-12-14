@@ -18,6 +18,10 @@ use std::time::Duration;
 
 const INPUT_BOUNDARY: i32 = 1;
 const BOUNDED_SOURCE_PROBED: i32 = 7;
+#[cfg(not(feature = "light-e2e"))]
+const BOUNDED_STAGE_BATCH: i32 = 8;
+#[cfg(not(feature = "light-e2e"))]
+const BOUNDED_STAGE_SPILL: i32 = 9;
 type RefreshObservations = Option<(i64, i64, i64, i64)>;
 type PinnedRefreshTask = tokio::task::JoinHandle<(PoolConnection<Postgres>, RefreshObservations)>;
 
@@ -38,6 +42,12 @@ async fn refresh_on_connection(
         .execute(&mut *transaction)
         .await
         .expect("force differential strategy");
+    if matches!(st, "bound_poll_st" | "bound_delete_st") {
+        sqlx::query("SET LOCAL work_mem = '1MB'")
+            .execute(&mut *transaction)
+            .await
+            .expect("bound refresh work memory");
+    }
     if st == "bound_poll_st" {
         sqlx::query("SET LOCAL pg_trickle.matview_polling = on")
             .execute(&mut *transaction)
@@ -83,7 +93,11 @@ async fn refresh_on_connection(
 
     if matches!(
         st,
-        "bound_delete_st" | "bound_update_st" | "bound_bag_down" | "bound_bag_delete_down"
+        "bound_delete_st"
+            | "bound_poll_st"
+            | "bound_update_st"
+            | "bound_bag_down"
+            | "bound_bag_delete_down"
     ) && barrier
     {
         let lingering: Vec<(String, String)> = sqlx::query_as(
@@ -278,7 +292,7 @@ async fn refresh_normally(db: &E2eDb, st: &'static str) {
     refresh_with_optional_barrier(&db.pool, st, false).await;
 }
 
-async fn assert_no_full_fallback(db: &E2eDb, st: &'static str) {
+async fn assert_no_full_fallback(db: &E2eDb, st: &str) {
     let fallbacks: i64 = sqlx::query_scalar(
         "SELECT count(*)::bigint FROM pgtrickle.pgt_refresh_history \
          WHERE was_full_fallback = true \
@@ -394,11 +408,12 @@ async fn test_rls_bypass_preserves_insert_deleted_after_bound() {
 #[tokio::test]
 async fn max_restores_future_deleted_row_in_current_window() {
     let db = E2eDb::new().await.with_extension().await;
-    db.execute("CREATE TABLE bound_del_src(id int PRIMARY KEY, g int, v int)")
+    db.execute("CREATE TABLE bound_del_src(id int PRIMARY KEY, g int, v int, payload text)")
         .await;
-    db.execute("INSERT INTO bound_del_src SELECT i, i % 3, i FROM generate_series(1, 30) i")
+    db.execute("INSERT INTO bound_del_src SELECT i, i % 3, i, repeat(md5(i::text), 16) FROM generate_series(1, 3000) i")
         .await;
-    let query = "SELECT g, max(v) AS ex, sum(v) AS s, count(*) AS n \
+    let query = "SELECT g, max(v) AS ex, sum(v) AS s, count(*) AS n, \
+                        sum(length(payload)) AS payload_bytes \
                  FROM bound_del_src GROUP BY g";
     db.create_st("bound_delete_st", query, "1h", "DIFFERENTIAL")
         .await;
@@ -407,22 +422,399 @@ async fn max_restores_future_deleted_row_in_current_window() {
     #[cfg(not(feature = "light-e2e"))]
     db.execute("SELECT pgtrickle.pause_scheduler(ARRAY['public.bound_delete_st'])")
         .await;
-    db.execute("DELETE FROM bound_del_src WHERE id = 30").await;
+    db.execute("DELETE FROM bound_del_src WHERE id = 3000")
+        .await;
     let (mut blocker, id, refresh) = start_bounded_refresh(&db, "bound_delete_st").await;
 
     // The next largest value is deleted *after* the new frontier. A bounded
     // rescan must restore its D image even though the live table lacks it.
-    db.execute("DELETE FROM bound_del_src WHERE id = 27").await;
+    db.execute("DELETE FROM bound_del_src WHERE id BETWEEN 2700 AND 2999")
+        .await;
     finish_bounded_refresh(&mut blocker, id, refresh).await;
-    let ex: i32 = sqlx::query_scalar("SELECT ex FROM bound_delete_st WHERE g = 0")
-        .fetch_one(&db.pool)
-        .await
-        .expect("read bounded max after future delete");
-    assert_eq!(ex, 27);
+    let (ex, n, payload_bytes): (i32, i64, i64) =
+        sqlx::query_as("SELECT ex, n, payload_bytes FROM bound_delete_st WHERE g = 0")
+            .fetch_one(&db.pool)
+            .await
+            .expect("read bounded max after future delete");
+    assert_eq!((ex, n, payload_bytes), (2997, 999, 999 * 512));
 
     refresh_normally(&db, "bound_delete_st").await;
     db.assert_st_matches_query("bound_delete_st", query).await;
     assert_no_full_fallback(&db, "bound_delete_st").await;
+}
+
+#[cfg(not(feature = "light-e2e"))]
+#[tokio::test]
+async fn bounded_reader_ignores_other_consumers_columns() {
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
+    db.execute("CREATE TABLE bound_cols_src(id int PRIMARY KEY, v int NOT NULL, extra text)")
+        .await;
+    db.execute("INSERT INTO bound_cols_src SELECT i, i, repeat(md5(i::text), 16) FROM generate_series(1, 200) i")
+        .await;
+    db.create_st(
+        "bound_cols_other",
+        "SELECT id, extra FROM bound_cols_src",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    let query = "SELECT max(s.v) AS ex, count(s.v) AS n FROM bound_cols_src s";
+    db.create_st("bound_cols_st", query, "1h", "DIFFERENTIAL")
+        .await;
+    db.execute("SELECT pgtrickle.pause_scheduler(ARRAY['public.bound_cols_other', 'public.bound_cols_st'])")
+        .await;
+    let (captured, used): (bool, bool) = sqlx::query_as(
+        "SELECT EXISTS (SELECT FROM pg_attribute a JOIN pgtrickle.pgt_change_tracking c \
+           ON a.attrelid = to_regclass(format('pgtrickle_changes.%I', 'changes_' || c.source_stable_name)) \
+           WHERE c.source_relid = 'bound_cols_src'::regclass \
+             AND a.attname = 'extra' AND NOT a.attisdropped), \
+         'extra' = ANY(d.columns_used) \
+         FROM pgtrickle.pgt_dependencies d JOIN pgtrickle.pgt_stream_tables t USING (pgt_id) \
+         WHERE t.pgt_name = 'bound_cols_st' AND d.source_relid = 'bound_cols_src'::regclass",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("inspect shared capture and stream column usage");
+    assert!(
+        captured && !used,
+        "fixture must capture an unrelated column"
+    );
+    db.execute("DELETE FROM bound_cols_src WHERE id = 200")
+        .await;
+    let mut connection = db.pool.acquire().await.expect("acquire refresh connection");
+    for setting in [
+        "LOAD 'auto_explain'",
+        "SET auto_explain.log_min_duration = 0",
+        "SET auto_explain.log_nested_statements = on",
+    ] {
+        sqlx::query(setting)
+            .execute(&mut *connection)
+            .await
+            .expect("enable nested query logging");
+    }
+    let (mut blocker, id, refresh) =
+        start_bounded_refresh_on_connection(&db, "bound_cols_st", connection, None).await;
+    db.execute("UPDATE bound_cols_src SET extra = extra || 'x' WHERE id <= 100")
+        .await;
+    db.execute("DELETE FROM bound_cols_src WHERE id = 199")
+        .await;
+    db.execute("UPDATE bound_cols_src SET v = 10000 WHERE id = 198")
+        .await;
+    let (_connection, _) = finish_bounded_refresh_on_connection(&mut blocker, id, refresh).await;
+    let logs = std::process::Command::new("docker")
+        .args(["logs", db.container_id()])
+        .output()
+        .expect("read nested query logs");
+    assert!(logs.status.success());
+    let logs = String::from_utf8_lossy(&logs.stderr);
+    let scan = logs
+        .lines()
+        .find(|line| {
+            line.contains("Query Text: SELECT c.\"__pgt_row_id\"") && line.contains("changes_")
+        })
+        .expect("find bounded future CDC query");
+    assert!(
+        scan.contains("c.\"v\"") && !scan.contains("c.\"extra\""),
+        "unexpected projection: {scan}"
+    );
+    let bounded: (i32, i64) = sqlx::query_as("SELECT ex, n FROM bound_cols_st")
+        .fetch_one(&db.pool)
+        .await
+        .expect("read bounded projection");
+    assert_eq!(bounded, (199, 199));
+    refresh_normally(&db, "bound_cols_st").await;
+    db.assert_st_matches_query("bound_cols_st", query).await;
+    assert_no_full_fallback(&db, "bound_cols_st").await;
+}
+
+#[cfg(not(feature = "light-e2e"))]
+#[tokio::test]
+async fn bounded_reader_cancelled_batch_recovers_on_same_backend() {
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
+    for (suffix, polling, expected_mode, spill) in [
+        ("cdc", false, 1, false),
+        ("poll", true, 2, false),
+        ("cdc_spill", false, 1, true),
+        ("poll_spill", true, 2, true),
+    ] {
+        let (phase, lock_key) = if spill {
+            ("bounded_stage_spill", BOUNDED_STAGE_SPILL)
+        } else {
+            ("bounded_stage_batch", BOUNDED_STAGE_BATCH)
+        };
+        // A retained inline payload makes the spill case exceed work_mem even
+        // when the reader projects away unrelated columns.
+        let size: i32 = if spill { 5000 } else { 200 };
+        let source = format!("cancel_batch_{suffix}_src");
+        let view = format!("cancel_batch_{suffix}_mv");
+        let st = format!("cancel_batch_{suffix}_st");
+        db.execute(&format!(
+            "CREATE TABLE {source}(id int PRIMARY KEY, v int NOT NULL, payload text NOT NULL)"
+        ))
+        .await;
+        db.execute(&format!(
+            "INSERT INTO {source} SELECT i, i, repeat(md5(i::text), 16) FROM generate_series(1, {size}) i"
+        ))
+        .await;
+        let relation = if polling {
+            db.execute(&format!(
+                "CREATE MATERIALIZED VIEW {view} AS SELECT * FROM {source}"
+            ))
+            .await;
+            db.execute(&format!("CREATE UNIQUE INDEX ON {view}(id)"))
+                .await;
+            &view
+        } else {
+            &source
+        };
+        let query = format!(
+            "SELECT max(v) AS ex, count(*) AS n, sum(length(payload)) AS bytes FROM {relation}"
+        );
+        db.try_execute_with_config(
+            &["SET pg_trickle.matview_polling = on"],
+            &format!(
+                "SELECT pgtrickle.create_stream_table('{st}', $${query}$$, '1h', 'DIFFERENTIAL')"
+            ),
+        )
+        .await
+        .expect("create cancellation fixture");
+        db.execute(&format!(
+            "SELECT pgtrickle.pause_scheduler(ARRAY['public.{st}'])"
+        ))
+        .await;
+        db.execute(&format!("DELETE FROM {source} WHERE id = {size}"))
+            .await;
+        if polling {
+            db.execute(&format!("REFRESH MATERIALIZED VIEW CONCURRENTLY {view}"))
+                .await;
+        }
+        let id: i64 = sqlx::query_scalar(
+            "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = $1",
+        )
+        .bind(&st)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        let id = i32::try_from(id).unwrap();
+        let frontier_before: Option<String> = sqlx::query_scalar(
+            "SELECT frontier::text FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1",
+        )
+        .bind(i64::from(id))
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        let (mut boundary, boundary_pid) = hold_boundary(&db, id).await;
+        let (mut batch, batch_pid) = hold_phase(&db, id, phase, lock_key).await;
+        let mut connection = db.pool.acquire().await.unwrap();
+        let refresh_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *connection)
+            .await
+            .unwrap();
+        let portals_before: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_cursors")
+            .fetch_one(&mut *connection)
+            .await
+            .unwrap();
+        let leftovers_before: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_class WHERE relnamespace = pg_my_temp_schema() \
+             AND relname LIKE '__pgt_%'",
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        let temp_prefix = format!("pgsql_tmp{refresh_pid}.");
+        let temp_files_before: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM pg_ls_tmpdir() WHERE starts_with(name, $1)")
+                .bind(&temp_prefix)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        let task_st = st.clone();
+        let task = tokio::spawn(async move {
+            let mut tx = connection.begin().await.unwrap();
+            for setting in [
+                "SET LOCAL statement_timeout = '60s'",
+                "SET LOCAL work_mem = '1MB'",
+                "SET LOCAL pg_trickle.matview_polling = on",
+                "SET LOCAL pg_trickle.refresh_strategy = 'differential'",
+                "SET LOCAL temp_tablespaces = ''",
+            ] {
+                sqlx::query(setting).execute(&mut *tx).await.unwrap();
+            }
+            sqlx::query("SELECT set_config('pg_trickle.test_chaos_phase', $1, true)")
+                .bind(phase)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            sqlx::query("SELECT set_config('pg_trickle.test_chaos_for_table', $1, true)")
+                .bind(&task_st)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            let result = sqlx::query("SELECT pgtrickle.refresh_stream_table($1)")
+                .bind(&task_st)
+                .execute(&mut *tx)
+                .await;
+            tx.rollback().await.unwrap();
+            (connection, result)
+        });
+        wait_for_input_boundary(&db, id, boundary_pid).await;
+        if polling {
+            db.execute(&format!(
+                "INSERT INTO {source} VALUES ({}, 10000, repeat('x', 512))",
+                size + 1
+            ))
+            .await;
+            db.execute(&format!("REFRESH MATERIALIZED VIEW CONCURRENTLY {view}"))
+                .await;
+        } else {
+            let upper = size - 1;
+            let lower = if spill { size / 4 } else { upper };
+            db.execute(&format!(
+                "DELETE FROM {source} WHERE id BETWEEN {lower} AND {upper}"
+            ))
+            .await;
+        }
+        release_boundary(&mut boundary, id).await;
+        wait_for_phase(&db, id, batch_pid, phase).await;
+        let app: String =
+            sqlx::query_scalar("SELECT application_name FROM pg_stat_activity WHERE pid = $1")
+                .bind(refresh_pid)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert!(
+            app.ends_with(&format!("rows={expected_mode}")),
+            "wrong reader mode: {app}"
+        );
+        if spill {
+            let active_files: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_ls_tmpdir() WHERE starts_with(name, $1)",
+            )
+            .bind(&temp_prefix)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+            assert!(
+                active_files > temp_files_before,
+                "spill checkpoint must have a live temporary file"
+            );
+        }
+        let cancelled: bool = sqlx::query_scalar("SELECT pg_cancel_backend($1)")
+            .bind(refresh_pid)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        assert!(cancelled);
+        let (mut connection, result) = tokio::time::timeout(Duration::from_secs(30), task)
+            .await
+            .expect("cancelled refresh returned")
+            .expect("refresh task completed");
+        let error = result.expect_err("batch cancellation must abort refresh");
+        assert_eq!(
+            error.as_database_error().and_then(|e| e.code()).as_deref(),
+            Some("57014")
+        );
+        release_phase(&mut batch, id, lock_key).await;
+        let same_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *connection)
+            .await
+            .unwrap();
+        assert_eq!(same_pid, refresh_pid);
+        let portals: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_cursors")
+            .fetch_one(&mut *connection)
+            .await
+            .unwrap();
+        assert_eq!(portals, portals_before, "cancelled cursor must be closed");
+        let leftovers: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_class WHERE relnamespace = pg_my_temp_schema() \
+             AND relname LIKE '__pgt_%'",
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        assert_eq!(
+            leftovers, leftovers_before,
+            "cancelled staging relations must be removed"
+        );
+        let temp_files_after: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM pg_ls_tmpdir() WHERE starts_with(name, $1)")
+                .bind(&temp_prefix)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            temp_files_after, temp_files_before,
+            "cancelled refresh must release temporary files"
+        );
+        let source_oid: i64 = sqlx::query_scalar("SELECT $1::regclass::oid::bigint")
+            .bind(relation)
+            .fetch_one(&mut *connection)
+            .await
+            .unwrap();
+        let direct = sqlx::query("SELECT * FROM pgtrickle._bounded_stage_scan($1, $2::bigint::oid, '0/0'::pg_lsn, 0::smallint) AS s(id int)")
+            .bind(i64::from(id))
+            .bind(source_oid)
+            .execute(&mut *connection)
+            .await
+            .expect_err("cancelled capability must be revoked");
+        let db_error = direct.as_database_error().expect("database error");
+        assert_eq!(db_error.code().as_deref(), Some("42501"));
+        // A still-armed capability could reject the call on a later validation
+        // check. Require the error from the capability lookup itself.
+        assert_eq!(
+            db_error.message(),
+            "bounded stage scan is not authorized outside an active refresh boundary"
+        );
+        let unchanged: (i32, i64, i64) =
+            sqlx::query_as(AssertSqlSafe(format!("SELECT ex, n, bytes FROM {st}")))
+                .fetch_one(&mut *connection)
+                .await
+                .unwrap();
+        assert_eq!(unchanged, (size, i64::from(size), i64::from(size) * 512));
+        let frontier_after: Option<String> = sqlx::query_scalar(
+            "SELECT frontier::text FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1",
+        )
+        .bind(i64::from(id))
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        assert_eq!(
+            frontier_after, frontier_before,
+            "cancel must not advance the frontier"
+        );
+        // The larger CDC fixture can exceed the adaptive change-ratio guard.
+        // Recovery must exercise differential refresh, not an elective FULL.
+        let mut recovery = connection.begin().await.unwrap();
+        for setting in [
+            "SET LOCAL statement_timeout = '60s'",
+            "SET LOCAL work_mem = '1MB'",
+            "SET LOCAL pg_trickle.matview_polling = on",
+            "SET LOCAL pg_trickle.refresh_strategy = 'differential'",
+        ] {
+            sqlx::query(setting).execute(&mut *recovery).await.unwrap();
+        }
+        sqlx::query("SELECT pgtrickle.refresh_stream_table($1)")
+            .bind(&st)
+            .execute(&mut *recovery)
+            .await
+            .expect("same backend refreshes after cancellation");
+        recovery.commit().await.unwrap();
+        let recovered_differentially: bool = sqlx::query_scalar(
+            "SELECT action = 'DIFFERENTIAL' AND status = 'COMPLETED' AND NOT was_full_fallback
+             FROM pgtrickle.pgt_refresh_history WHERE pgt_id = $1
+             ORDER BY refresh_id DESC LIMIT 1",
+        )
+        .bind(i64::from(id))
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        assert!(
+            recovered_differentially,
+            "recovery must complete differentially"
+        );
+        db.assert_st_matches_query(&st, &query).await;
+        assert_no_full_fallback(&db, &st).await;
+    }
 }
 
 #[tokio::test]
@@ -722,15 +1114,15 @@ async fn test_issue_1453_staged_cdc_analyzed_in_ordinary_refresh() {
 #[tokio::test]
 async fn polling_rescan_uses_the_captured_matview_image() {
     let db = E2eDb::new().await.with_extension().await;
-    db.execute("CREATE TABLE bound_poll_src(id int PRIMARY KEY, v int NOT NULL)")
+    db.execute("CREATE TABLE bound_poll_src(id int PRIMARY KEY, v int NOT NULL, payload text)")
         .await;
-    db.execute("INSERT INTO bound_poll_src VALUES (1, 10), (2, 20), (3, 30)")
+    db.execute("INSERT INTO bound_poll_src SELECT i, i, repeat(md5(i::text), 16) FROM generate_series(1, 3000) i")
         .await;
     db.execute("CREATE MATERIALIZED VIEW bound_poll_mv AS SELECT * FROM bound_poll_src")
         .await;
     db.execute("CREATE UNIQUE INDEX bound_poll_mv_id ON bound_poll_mv(id)")
         .await;
-    let query = "SELECT max(v) AS ex, count(*) AS n FROM bound_poll_mv";
+    let query = "SELECT max(v) AS ex, count(*) AS n, sum(length(payload)) AS payload_bytes FROM bound_poll_mv";
     db.try_execute_with_config(
         &["SET pg_trickle.matview_polling = on"],
         &format!(
@@ -740,22 +1132,28 @@ async fn polling_rescan_uses_the_captured_matview_image() {
     )
     .await
     .expect("create stream table with materialized-view polling enabled");
-    db.execute("DELETE FROM bound_poll_src WHERE id = 3").await;
+    db.execute("DELETE FROM bound_poll_src WHERE id = 3000")
+        .await;
     db.execute("REFRESH MATERIALIZED VIEW CONCURRENTLY bound_poll_mv")
         .await;
     let (mut blocker, id, refresh) = start_bounded_refresh(&db, "bound_poll_st").await;
     // The local poll has completed. A new matview image is visible, but its
     // insert has not been published to polling CDC.
-    db.execute("INSERT INTO bound_poll_src VALUES (4, 1000)")
+    db.execute("INSERT INTO bound_poll_src VALUES (3001, 10000, repeat('x', 512))")
         .await;
     db.execute("REFRESH MATERIALIZED VIEW CONCURRENTLY bound_poll_mv")
         .await;
     finish_bounded_refresh(&mut blocker, id, refresh).await;
-    let (ex, n): (i32, i64) = sqlx::query_as("SELECT ex, n FROM bound_poll_st")
-        .fetch_one(&db.pool)
-        .await
-        .unwrap();
-    assert_eq!((ex, n), (20, 2), "rescan must read the durable poll image");
+    let (ex, n, payload_bytes): (i32, i64, i64) =
+        sqlx::query_as("SELECT ex, n, payload_bytes FROM bound_poll_st")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        (ex, n, payload_bytes),
+        (2999, 2999, 2999 * 512),
+        "rescan must read the durable poll image"
+    );
     refresh_normally(&db, "bound_poll_st").await;
     db.assert_st_matches_query("bound_poll_st", query).await;
     assert_no_full_fallback(&db, "bound_poll_st").await;
