@@ -1259,6 +1259,11 @@ async fn test_upgrade_ann_epoch_handles_old_catalog_and_rollback() {
         .await
         .expect("old catalog refreshes after historical binary restoration");
     drop(conn);
+    let scheduler_pid: i32 = db
+        .query_scalar("SELECT pid FROM pg_stat_activity WHERE backend_type='pg_trickle scheduler' AND datname=current_database()")
+        .await;
+    let scheduler_reload =
+        format!("[{scheduler_pid}] INFO:  pg_trickle scheduler: SIGHUP processed");
     let scheduler_logs = || {
         let output = std::process::Command::new("docker")
             .args(["logs", db.container_id()])
@@ -1266,7 +1271,7 @@ async fn test_upgrade_ann_epoch_handles_old_catalog_and_rollback() {
             .expect("read historical scheduler logs");
         String::from_utf8_lossy(&output.stderr).into_owned()
     };
-    let reloads = scheduler_logs().matches("SIGHUP processed").count();
+    let reloads = scheduler_logs().matches(&scheduler_reload).count();
     db.execute("ALTER SYSTEM SET log_min_messages = 'info'")
         .await;
     db.execute("ALTER SYSTEM SET pg_trickle.enabled = 'off'")
@@ -1274,7 +1279,7 @@ async fn test_upgrade_ann_epoch_handles_old_catalog_and_rollback() {
     db.execute("SELECT pg_reload_conf()").await;
     let mut paused = false;
     for _ in 0..150 {
-        if scheduler_logs().matches("SIGHUP processed").count() > reloads {
+        if scheduler_logs().matches(&scheduler_reload).count() > reloads {
             paused = true;
             break;
         }
