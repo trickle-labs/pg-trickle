@@ -12049,6 +12049,17 @@
       "observed_light_s": 0.341,
       "observed_full_s": 11.531
     },
+    "e2e_graph_keyless_snapshot_tests::test_graph_exact_join_serializes_overlapping_refreshes": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "overlapping graph refreshes / exact join baseline and frontier",
+      "assertion": "Second graph refresh waits for the first and preserves exact results and baseline progression",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": 10.832
+    },
     "e2e_graph_keyless_snapshot_tests::test_graph_join_keeps_row_security_admission_barrier_after_reconciled_baseline": {
       "allocation": "full_only",
       "features": "pg18",

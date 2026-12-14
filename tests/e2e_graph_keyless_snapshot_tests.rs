@@ -580,6 +580,195 @@ async fn test_graph_rowwise_join_delivers_bulk_duplicates_across_mutation_cycles
 }
 
 #[tokio::test]
+async fn test_graph_exact_join_serializes_overlapping_refreshes() {
+    use std::time::Duration;
+
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute_seq(&[
+        "CREATE TABLE overlap_left (id int NOT NULL, n int NOT NULL)",
+        "CREATE TABLE overlap_right (id int NOT NULL, label text)",
+        "INSERT INTO overlap_left VALUES (1,2), (1,2), (2,1)",
+        "INSERT INTO overlap_right VALUES (1,'initial'), (2,NULL)",
+        "SELECT pgtrickle.create_stream_table(name => 'overlap_join', query => 'SELECT l.id, g.value, r.label FROM overlap_left l CROSS JOIN LATERAL generate_series(1,l.n) g(value) JOIN overlap_right r ON r.id=l.id', schedule => '1h', refresh_mode => 'DIFFERENTIAL', initialize => false, orchestration_mode => 'EXTERNAL')",
+        "SELECT pgtrickle.create_stream_table(name => 'overlap_child', query => 'SELECT id, value, label FROM overlap_join', schedule => '1h', refresh_mode => 'DIFFERENTIAL', initialize => false, orchestration_mode => 'EXTERNAL')",
+    ]).await;
+    let root = "public.overlap_child";
+    let expected = "SELECT l.id, g.value, r.label FROM overlap_left l CROSS JOIN LATERAL generate_series(1,l.n) g(value) JOIN overlap_right r ON r.id=l.id";
+    let digest = reference_clients::graph_digest(&db.pool, root).await;
+    reference_clients::refresh_graph(&db.pool, root, &digest).await;
+    for label in ["warm", "baseline"] {
+        sqlx::query("UPDATE overlap_right SET label=$1 WHERE id=1")
+            .bind(label)
+            .execute(&db.pool)
+            .await
+            .expect("warm join baseline");
+        reference_clients::refresh_graph_without_full(&db.pool, root, &digest).await;
+    }
+    let strategy_sql = "SELECT merge_strategy_used FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name='overlap_join' AND h.status='COMPLETED' ORDER BY h.refresh_id DESC LIMIT 1";
+    let strategy: String = db.query_scalar(strategy_sql).await;
+    assert_eq!(strategy, "explicit_dml_exact_join");
+    let baseline_id: i64 = db.query_scalar("SELECT max(h.refresh_id) FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name='overlap_join' AND h.status='COMPLETED'").await;
+    let frontier_sql =
+        "SELECT frontier::text FROM pgtrickle.pgt_stream_tables WHERE pgt_name='overlap_join'";
+    let before: String = db.query_scalar(frontier_sql).await;
+
+    db.execute("UPDATE overlap_right SET label='overlap' WHERE id=1")
+        .await;
+    let mut first = db.pool.begin().await.expect("begin first graph refresh");
+    let first_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *first)
+        .await
+        .expect("first backend pid");
+    let first_id = reference_clients::refresh_graph_without_full(&mut *first, root, &digest).await;
+    let first_strategy: String = sqlx::query_scalar(strategy_sql)
+        .fetch_one(&mut *first)
+        .await
+        .expect("first refresh strategy");
+    assert_eq!(first_strategy, "explicit_dml_exact_join");
+    let first_history_id: i64 = sqlx::query_scalar("SELECT max(h.refresh_id) FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name='overlap_join' AND h.status='COMPLETED'")
+        .fetch_one(&mut *first).await.expect("first completed history");
+    assert!(
+        first_history_id > baseline_id,
+        "first refresh must create new completed history"
+    );
+    let first_frontier: String = sqlx::query_scalar(frontier_sql)
+        .fetch_one(&mut *first)
+        .await
+        .expect("first graph frontier");
+
+    let mut second = db
+        .pool
+        .acquire()
+        .await
+        .expect("acquire second graph connection");
+    let second_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *second)
+        .await
+        .expect("second backend pid");
+    let second_digest = digest.clone();
+    let mut task = tokio::spawn(async move {
+        let result = sqlx::query_as::<_, (i64, String)>("SELECT graph_refresh_id, node_results::text FROM pgtrickle.refresh_graph_strict(ARRAY[$1::regclass], $2::bytea, 'ERROR')")
+            .bind(root).bind(second_digest).fetch_one(&mut *second).await;
+        (result, second)
+    });
+    let blocked = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let waiting: bool =
+                sqlx::query_scalar("SELECT $1::int = ANY(pg_blocking_pids($2::int))")
+                    .bind(first_pid)
+                    .bind(second_pid)
+                    .fetch_one(&db.pool)
+                    .await
+                    .expect("inspect graph lock wait");
+            if waiting {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    if blocked.is_err() {
+        if !task.is_finished() {
+            let terminated: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1, 5000)")
+                .bind(second_pid)
+                .fetch_one(&db.pool)
+                .await
+                .expect("stop second graph backend");
+            assert!(terminated, "second graph backend did not stop");
+        }
+        first
+            .rollback()
+            .await
+            .expect("release first graph transaction");
+        task.abort();
+        let _ = task.await;
+        panic!("second graph refresh did not wait for the first");
+    }
+    first.commit().await.expect("commit first graph refresh");
+    let second_result = match tokio::time::timeout(Duration::from_secs(30), &mut task).await {
+        Ok(result) => result,
+        Err(_) => {
+            let terminated: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1, 5000)")
+                .bind(second_pid)
+                .fetch_one(&db.pool)
+                .await
+                .expect("stop second graph backend");
+            assert!(terminated, "second graph backend did not stop");
+            task.abort();
+            let _ = task.await;
+            panic!("second graph refresh timed out");
+        }
+    };
+    let (second_result, _second_connection) = second_result.expect("second graph task failed");
+    let (second_id, node_results) = second_result.expect("second graph refresh failed");
+    assert_ne!(first_id, second_id);
+    let nodes: serde_json::Value = serde_json::from_str(&node_results).expect("parse node results");
+    let nodes = nodes.as_object().expect("graph node results object");
+    eprintln!("overlapping graph node results: {nodes:?}");
+    assert_eq!(nodes.len(), 2);
+    assert!(nodes.values().all(|node| node["result_class"] == "NO_DATA"));
+
+    let advanced: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM jsonb_each(($1::jsonb)->'sources')) AND NOT EXISTS (SELECT 1 FROM jsonb_each((SELECT frontier->'sources' FROM pgtrickle.pgt_stream_tables WHERE pgt_name='overlap_join')) entry WHERE entry.value->>'lsn' IS NULL OR NOT (($1::jsonb)->'sources' ? entry.key)) AND NOT EXISTS (SELECT 1 FROM jsonb_each(($1::jsonb)->'sources') old LEFT JOIN jsonb_each((SELECT frontier->'sources' FROM pgtrickle.pgt_stream_tables WHERE pgt_name='overlap_join')) curr USING (key) WHERE old.value->>'lsn' IS NULL OR curr.value->>'lsn' IS NULL OR (curr.value->>'lsn')::pg_lsn < (old.value->>'lsn')::pg_lsn) AND COALESCE(((frontier->'sources'->('overlap_right'::regclass::oid::text)->>'lsn')::pg_lsn > (($1::jsonb)->'sources'->('overlap_right'::regclass::oid::text)->>'lsn')::pg_lsn), false) FROM pgtrickle.pgt_stream_tables WHERE pgt_name='overlap_join'")
+        .bind(&before).fetch_one(&db.pool).await.expect("check committed frontier");
+    assert!(
+        advanced,
+        "overlapping refreshes must retain the source frontier"
+    );
+    let preserved: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM jsonb_each(($1::jsonb)->'sources')) AND NOT EXISTS (SELECT 1 FROM jsonb_each((SELECT frontier->'sources' FROM pgtrickle.pgt_stream_tables WHERE pgt_name='overlap_join')) entry WHERE entry.value->>'lsn' IS NULL OR NOT (($1::jsonb)->'sources' ? entry.key)) AND NOT EXISTS (SELECT 1 FROM jsonb_each(($1::jsonb)->'sources') old LEFT JOIN jsonb_each((SELECT frontier->'sources' FROM pgtrickle.pgt_stream_tables WHERE pgt_name='overlap_join')) curr USING (key) WHERE old.value->>'lsn' IS NULL OR curr.value->>'lsn' IS NULL OR (curr.value->>'lsn')::pg_lsn < (old.value->>'lsn')::pg_lsn)")
+        .bind(&first_frontier).fetch_one(&db.pool).await.expect("compare first and second frontiers");
+    assert!(
+        preserved,
+        "second graph refresh must not regress the first frontier"
+    );
+    let history: Vec<(i64, String, Option<String>, Option<i64>)> = sqlx::query_as("SELECT h.refresh_id, h.action, h.merge_strategy_used, h.contract_generation FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name='overlap_join' AND h.status='COMPLETED' ORDER BY h.refresh_id DESC LIMIT 3")
+        .fetch_all(&db.pool).await.expect("inspect overlapping refresh history");
+    eprintln!("overlapping join history: {history:?}");
+    let generation: i64 = db.query_scalar("SELECT contract_generation FROM pgtrickle.pgt_stream_tables WHERE pgt_name='overlap_join'").await;
+    assert!(
+        history[0].0 > first_history_id,
+        "second call must create completed history"
+    );
+    assert_eq!(history[0].3, Some(generation));
+    assert!(!matches!(
+        history[0].2.as_deref(),
+        Some("explicit_dml_reconciled" | "explicit_dml_exact_join" | "reconciliation_delta")
+    ));
+    assert!(history.iter().any(
+        |row| row.0 == first_history_id && row.2.as_deref() == Some("explicit_dml_exact_join")
+    ));
+    for table in ["overlap_join", "overlap_child"] {
+        db.assert_st_matches_query(table, expected).await;
+        let binary_equal: bool = db.query_scalar(&format!("WITH actual AS (SELECT pg_catalog.record_send(ROW(id, value, label)) AS image FROM {table}), expected AS (SELECT pg_catalog.record_send(ROW(id, value, label)) AS image FROM ({expected}) q) SELECT NOT EXISTS ((SELECT image FROM actual EXCEPT ALL SELECT image FROM expected) UNION ALL (SELECT image FROM expected EXCEPT ALL SELECT image FROM actual))")).await;
+        assert!(binary_equal, "binary row images in {table}");
+        let count: i64 = db.count(table).await;
+        assert_eq!(count, 5, "duplicate multiplicity in {table}");
+    }
+    let mut previous_frontier: String = db.query_scalar(frontier_sql).await;
+    for (label, expected_strategy) in [
+        ("after", "explicit_dml_reconciled"),
+        ("resumed", "explicit_dml_exact_join"),
+    ] {
+        sqlx::query("UPDATE overlap_right SET label=$1 WHERE id=1")
+            .bind(label)
+            .execute(&db.pool)
+            .await
+            .expect("mutate after overlapping graph calls");
+        reference_clients::refresh_graph_without_full(&db.pool, root, &digest).await;
+        let strategy: String = db.query_scalar(strategy_sql).await;
+        assert_eq!(strategy, expected_strategy, "cycle {label}");
+        let advanced: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM jsonb_each(($1::jsonb)->'sources')) AND NOT EXISTS (SELECT 1 FROM jsonb_each((SELECT frontier->'sources' FROM pgtrickle.pgt_stream_tables WHERE pgt_name='overlap_join')) entry WHERE entry.value->>'lsn' IS NULL OR NOT (($1::jsonb)->'sources' ? entry.key)) AND NOT EXISTS (SELECT 1 FROM jsonb_each(($1::jsonb)->'sources') old LEFT JOIN jsonb_each((SELECT frontier->'sources' FROM pgtrickle.pgt_stream_tables WHERE pgt_name='overlap_join')) curr USING (key) WHERE old.value->>'lsn' IS NULL OR curr.value->>'lsn' IS NULL OR (curr.value->>'lsn')::pg_lsn < (old.value->>'lsn')::pg_lsn) AND COALESCE(((frontier->'sources'->('overlap_right'::regclass::oid::text)->>'lsn')::pg_lsn > (($1::jsonb)->'sources'->('overlap_right'::regclass::oid::text)->>'lsn')::pg_lsn), false) FROM pgtrickle.pgt_stream_tables WHERE pgt_name='overlap_join'")
+            .bind(&previous_frontier).fetch_one(&db.pool).await.expect("compare later committed frontier");
+        assert!(advanced, "frontier must advance in cycle {label}");
+        previous_frontier = db.query_scalar(frontier_sql).await;
+        for table in ["overlap_join", "overlap_child"] {
+            db.assert_st_matches_query(table, expected).await;
+            let binary_equal: bool = db.query_scalar(&format!("WITH actual AS (SELECT pg_catalog.record_send(ROW(id, value, label)) AS image FROM {table}), expected AS (SELECT pg_catalog.record_send(ROW(id, value, label)) AS image FROM ({expected}) q) SELECT NOT EXISTS ((SELECT image FROM actual EXCEPT ALL SELECT image FROM expected) UNION ALL (SELECT image FROM expected EXCEPT ALL SELECT image FROM actual))")).await;
+            assert!(binary_equal, "binary row images in {table}, cycle {label}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn test_graph_large_join_delta_preserves_null_duplicates_rollback_and_delivery() {
     let db = E2eDb::new().await.with_extension().await;
     sqlx::raw_sql(
