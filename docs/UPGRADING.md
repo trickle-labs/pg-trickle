@@ -99,6 +99,12 @@ installations, run
 `SELECT pgtrickle.quiesce(60);` in each database using pg_trickle and
 confirm it returns true before proceeding.
 
+If quiescence times out, stop the upgrade. In a v0.108.3 rollback fixture,
+the scheduler and quiesce call contended on the capture-instance row; pausing
+dispatch globally and confirming the scheduler had reloaded its configuration
+allowed quiescence to complete. Coordinate any global configuration change
+across all databases and restore the previous setting after the migration.
+
 Install the v0.109.0 library and extension files, restart PostgreSQL to load
 the new library, and apply the upgrade in each affected database.
 
