@@ -202,6 +202,19 @@ def check_support_contract() -> None:
         "-c",
         f"PGS_E2E_BASE_IMAGE=pg_trickle_release_candidate:local tests/build_e2e_upgrade_image.sh 0.108.1 {VERSION} && PGS_E2E_IMAGE=pg_trickle_upgrade_e2e:latest PGS_UPGRADE_FROM=0.108.1 PGS_UPGRADE_TO={VERSION} scripts/run_e2e_tests.sh --test e2e_upgrade_tests test_upgrade_v1082_rebuilds_bpchar_identity_before_differential --run-ignored all --no-capture",
     ]
+    if VERSION == "0.109.0":
+        identity_upgrade_command = ["bash", "scripts/run_release_identity_upgrade.sh"]
+        identity_runner = (ROOT / "scripts/run_release_identity_upgrade.sh").read_text(encoding="utf-8")
+        shared.require(
+            all(value in identity_runner for value in (
+                "edb0acd670437df40caf228bc04cb458b50b673e767330473fa0bbb0639d163a",
+                "b2d8c2a429a6cb6a61b18ea97712ab585e111108a80b6f6a9f3c1a13854090f8",
+                "tests/build_e2e_upgrade_image.sh 0.108.1 0.109.0",
+                "test_upgrade_v1082_rebuilds_bpchar_identity_before_differential",
+                "--run-ignored all --no-capture --retries 0",
+            )),
+            "identity upgrade runner must verify both historical packages and execute the required case",
+        )
     identity_upgrade_case = "e2e_upgrade_tests::test_upgrade_v1082_rebuilds_bpchar_identity_before_differential"
     shared.require(
         identity_upgrade.get("command_argv") == identity_upgrade_command

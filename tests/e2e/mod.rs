@@ -232,7 +232,7 @@ fn with_mutation_package(image: ContainerRequest<GenericImage>) -> ContainerRequ
 }
 
 #[cfg(not(feature = "light-e2e"))]
-fn attest_release_installation(container_id: &str) {
+pub(crate) fn attest_release_installation(container_id: &str) {
     let (Some(output), Some(candidate_root)) = (
         std::env::var_os("PGT_RELEASE_ATTESTATION_PATH"),
         std::env::var_os("PGT_EXTENSION_DIR"),
