@@ -125,6 +125,7 @@ unsafe_boundary_changed:
   - '.github/ci-paths.yml'
   - 'Cargo.toml'
   - 'src/error.rs'
+  - 'src/dvm/centroid_numerics.rs'
   - 'src/refresh/pipeline.rs'
   - 'src/api/security_context.rs'
   - 'src/api/refresh_ops.rs'

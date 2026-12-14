@@ -1994,25 +1994,92 @@ pub fn is_simple_child(op: &OpTree) -> bool {
     }
 }
 
-/// Build per-column `alias."col"::TEXT` expressions for the base-table
-/// side of a join, suitable for inclusion in a flat
-/// `pg_trickle_hash_multi(ARRAY[...])` call.
-///
-/// For `Scan` nodes this uses the PK (non-nullable) columns; for
-/// non-Scan children it falls back to `row_to_json(alias)::text`.
-pub fn build_base_table_key_exprs(op: &OpTree, alias: &str) -> Vec<String> {
+/// Collect disambiguated primary-key column references from a pure InnerJoin
+/// tree of keyed Scan leaves when every PK column has a built-in row-id type.
+fn collect_inner_join_pk_exprs(
+    op: &OpTree,
+    alias: &str,
+    root: &OpTree,
+    registry: &crate::dvm::row_id_v2::TypeRegistry,
+    out: &mut Vec<String>,
+) -> bool {
     match op {
-        OpTree::Scan { columns, .. } => {
-            let non_nullable: Vec<&crate::dvm::parser::Column> =
-                columns.iter().filter(|c| !c.is_nullable).collect();
+        OpTree::Scan {
+            columns,
+            pk_columns,
+            alias: scan_alias,
+            ..
+        } => {
+            if pk_columns.is_empty() {
+                return false;
+            }
+            for pk in pk_columns {
+                let Some(col) = columns.iter().find(|c| c.name == *pk) else {
+                    return false;
+                };
+                if registry
+                    .validate_type(
+                        &col.name,
+                        col.type_oid,
+                        crate::dvm::row_id_v2::SUPPORTED_POSTGRES_MAJORS[0],
+                    )
+                    .is_err()
+                {
+                    return false;
+                }
+                let Some(col_name) = resolve_disambiguated_column(root, scan_alias, &col.name)
+                else {
+                    return false;
+                };
+                out.push(format!("{alias}.{}", quote_ident(&col_name)));
+            }
+            true
+        }
+        OpTree::InnerJoin { left, right, .. } => {
+            collect_inner_join_pk_exprs(left, alias, root, registry, out)
+                && collect_inner_join_pk_exprs(right, alias, root, registry, out)
+        }
+        _ => false,
+    }
+}
 
-            let key_cols = if non_nullable.is_empty() {
-                columns.iter().collect::<Vec<_>>()
+pub fn build_base_table_key_exprs(op: &OpTree, alias: &str) -> Vec<String> {
+    let registry = crate::dvm::row_id_v2::TypeRegistry::new();
+    match op {
+        OpTree::Scan {
+            columns,
+            pk_columns,
+            ..
+        } => {
+            // Prefer declared primary key columns when all are projected: this
+            // avoids hashing or JSON-serializing wide NOT NULL payload columns
+            // (such as vector(1536) embeddings or large text bodies).
+            let pk_cols: Vec<&crate::dvm::parser::Column> = if !pk_columns.is_empty() {
+                let resolved: Vec<_> = pk_columns
+                    .iter()
+                    .filter_map(|pk| columns.iter().find(|c| c.name == *pk))
+                    .collect();
+                if resolved.len() == pk_columns.len() {
+                    resolved
+                } else {
+                    Vec::new()
+                }
             } else {
-                non_nullable
+                Vec::new()
             };
 
-            let registry = crate::dvm::row_id_v2::TypeRegistry::new();
+            let key_cols = if !pk_cols.is_empty() {
+                pk_cols
+            } else {
+                let non_nullable: Vec<&crate::dvm::parser::Column> =
+                    columns.iter().filter(|c| !c.is_nullable).collect();
+                if non_nullable.is_empty() {
+                    columns.iter().collect::<Vec<_>>()
+                } else {
+                    non_nullable
+                }
+            };
+
             if key_cols.iter().any(|column| {
                 registry
                     .validate_type(
@@ -2036,6 +2103,15 @@ pub fn build_base_table_key_exprs(op: &OpTree, alias: &str) -> Vec<String> {
                 .iter()
                 .map(|column| format!("{alias}.{}", quote_ident(&column.name)))
                 .collect()
+        }
+        OpTree::InnerJoin { .. } => {
+            let mut exprs = Vec::new();
+            if collect_inner_join_pk_exprs(op, alias, op, &registry, &mut exprs)
+                && !exprs.is_empty()
+            {
+                return exprs;
+            }
+            vec![format!("row_to_json({alias})::text")]
         }
         _ => {
             // Non-Scan child: fall back to row_to_json
@@ -2779,6 +2855,63 @@ mod tests {
         let node = inner_join(eq_cond("a", "id", "b", "id"), o, c);
         let exprs = build_base_table_key_exprs(&node, "l");
         assert_eq!(exprs, vec!["row_to_json(l)::text"]);
+    }
+
+    #[test]
+    fn test_key_exprs_prefers_pk_columns_over_wide_non_null_payloads() {
+        let mut node = scan_not_null(1, "results", "embedding_demo", "e", &["id", "embedding"]);
+        if let OpTree::Scan {
+            columns,
+            pk_columns,
+            ..
+        } = &mut node
+        {
+            // Simulate custom pgvector OID on a NOT NULL payload column.
+            columns[1].type_oid = 99999;
+            pk_columns.push("id".to_string());
+        }
+        assert_eq!(build_base_table_key_exprs(&node, "dr"), vec!["dr.\"id\""]);
+    }
+
+    #[test]
+    fn test_key_exprs_nested_keyed_inner_join_avoids_row_to_json() {
+        let d = scan_with_pk(
+            1,
+            "documents",
+            "embedding_demo",
+            "d",
+            &["id", "body"],
+            &["id"],
+        );
+        let a = scan_with_pk(
+            2,
+            "access",
+            "live_rag",
+            "a",
+            &["document_id", "visible"],
+            &["document_id"],
+        );
+        let node = inner_join(eq_cond("d", "id", "a", "document_id"), d, a);
+        assert_eq!(
+            build_base_table_key_exprs(&node, "l"),
+            vec!["l.\"d__id\"", "l.\"a__document_id\""]
+        );
+    }
+
+    #[test]
+    fn test_nested_pk_shortening_matches_each_snapshot_level() {
+        let pk = "k".repeat(62);
+        let a = scan_with_pk(1, "a", "public", "a", &[&pk, "k"], &[&pk]);
+        let b = scan_with_pk(2, "b", "public", "b", &["id"], &["id"]);
+        let c = scan_with_pk(3, "c", "public", "c", &["id"], &["id"]);
+        let ab = inner_join(eq_cond("a", "k", "b", "id"), a, b);
+        let inner = snapshot_join_column_name("a", &pk);
+        let expected = snapshot_join_column_name(ab.alias(), &inner);
+        let abc = inner_join(eq_cond("b", "id", "c", "id"), ab, c);
+        assert_eq!(
+            build_base_table_key_exprs(&abc, "l")[0],
+            format!("l.\"{expected}\"")
+        );
     }
 
     // ── Raw SQL alias rewriting (quoted identifiers) ────────────
