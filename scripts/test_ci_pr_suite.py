@@ -1144,6 +1144,7 @@ class PathSelectionTests(unittest.TestCase):
                 result = self.evaluate([path])
                 for key in ("runtime", "pgvector", "shipping_upgrade", "published_upgrade", "windows_compile"):
                     self.assertTrue(result[key], f"{path} missed {key}: {result}")
+        self.assertTrue(self.evaluate(["src/dvm/centroid_numerics.rs"])["unsafe_boundary"])
         ci_wf = self.evaluate([".github/workflows/ci.yml"])
         for key in ("runtime", "shipping_upgrade", "published_upgrade", "windows_compile", "failure_recovery", "unsafe_boundary", "intersect_mutants"):
             self.assertTrue(ci_wf[key], f"ci.yml missed {key}: {ci_wf}")

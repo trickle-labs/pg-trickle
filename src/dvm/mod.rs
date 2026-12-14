@@ -627,6 +627,8 @@ pub(crate) fn is_rowwise_scan_tree(tree: &parser::OpTree) -> bool {
 /// together with metadata extracted from the single parse so callers
 /// do not need to re-parse the defining query.
 pub struct DeltaQueryResult {
+    /// Candidate metadata from the same owner-authorized parse as the delta.
+    pub(crate) centroid_meta: Option<centroid_numerics::CentroidPlanMeta>,
     /// The complete delta SQL (WITH … SELECT …).
     pub delta_sql: String,
     /// User-facing output column names (excludes __pgt_row_id / __pgt_action).
@@ -820,19 +822,27 @@ fn generate_delta_query_impl(
         Some(st) => crate::refresh::with_stream_owner(st, parse_query)?,
         None => parse_query()?,
     };
-    if centroid_delta {
+    let centroid_meta = if centroid_delta {
         let admitted = match stream_owner {
             Some(st) => crate::refresh::with_stream_owner(st, || {
-                Ok(centroid_numerics::centroid_staging_sql(defining_query)?.is_some())
+                Ok(
+                    centroid_numerics::centroid_staging_sql_parsed(defining_query, &result)?
+                        .is_some(),
+                )
             })?,
-            None => centroid_numerics::centroid_staging_sql(defining_query)?.is_some(),
+            None => {
+                centroid_numerics::centroid_staging_sql_parsed(defining_query, &result)?.is_some()
+            }
         };
         if !admitted {
             return Err(PgTrickleError::UnsupportedOperator(
                 "centroid differential query is not admitted".into(),
             ));
         }
-    }
+        Some(centroid_numerics::extract_centroid_plan_meta(&result)?)
+    } else {
+        None
+    };
 
     // Extract source OIDs before moving cte_registry.
     let mut source_oids: Vec<u32> = result.tree.source_oids();
@@ -1060,6 +1070,7 @@ fn generate_delta_query_impl(
         output_columns,
         source_oids,
         required_bounded_sources,
+        centroid_meta,
         cache_path: DeltaTemplateCachePath::Uncached,
         is_deduplicated: diff_dedup,
         has_key_changed: diff_has_key_changed,
@@ -1469,6 +1480,7 @@ pub fn generate_delta_query_cached(
             output_columns: entry.output_columns,
             source_oids: entry.source_oids,
             required_bounded_sources: entry.required_bounded_sources,
+            centroid_meta: None,
             cache_path: DeltaTemplateCachePath::L1Hit,
             is_deduplicated: entry.is_deduplicated,
             has_key_changed: entry.has_key_changed,
@@ -1515,6 +1527,7 @@ pub fn generate_delta_query_cached(
             output_columns: ct.output_columns,
             source_oids: ct.source_oids,
             required_bounded_sources,
+            centroid_meta: None,
             cache_path: DeltaTemplateCachePath::L2Hit,
             is_deduplicated: ct.is_deduplicated,
             has_key_changed: ct.has_key_changed,
@@ -1708,6 +1721,7 @@ pub fn generate_delta_query_cached(
         output_columns,
         source_oids,
         required_bounded_sources,
+        centroid_meta: None,
         cache_path: DeltaTemplateCachePath::Miss,
         is_deduplicated: entry.is_deduplicated,
         has_key_changed: entry.has_key_changed,

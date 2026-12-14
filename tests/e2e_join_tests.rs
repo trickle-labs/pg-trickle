@@ -1141,3 +1141,29 @@ async fn test_nested_lateral_identity_cast_projection_stays_differential() {
         "identity casts must not force nested FULL refresh"
     );
 }
+
+#[tokio::test]
+async fn test_nested_join_long_primary_key_matches_snapshot_name() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute_seq(&[
+        "CREATE TABLE long_a(abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghij int PRIMARY KEY, k int NOT NULL)",
+        "CREATE TABLE long_b(id int PRIMARY KEY, k int NOT NULL)",
+        "CREATE TABLE long_c(id int PRIMARY KEY, k int NOT NULL)",
+        "CREATE TABLE long_d(id int PRIMARY KEY, k int NOT NULL)",
+        "INSERT INTO long_a SELECT i,i FROM generate_series(1,30) i",
+        "INSERT INTO long_b SELECT * FROM long_a",
+        "INSERT INTO long_c SELECT * FROM long_a",
+        "INSERT INTO long_d SELECT * FROM long_a",
+    ]).await;
+    db.create_st("long_st",
+        "SELECT a.k AS ak, b.id AS bid, c.id AS cid, d.id AS did FROM long_a a JOIN long_b b ON a.k=b.k \
+         JOIN long_c c ON b.k=c.k JOIN long_d d ON c.k=d.k", "1h", "DIFFERENTIAL").await;
+    db.execute("UPDATE long_d SET k=8 WHERE id=3").await;
+    db.refresh_st("long_st").await;
+    let correct: bool = db
+        .query_scalar(
+            "SELECT count(*)=1 AND bool_and((ak,bid,cid)=(8,8,8)) FROM long_st WHERE did=3",
+        )
+        .await;
+    assert!(correct);
+}
