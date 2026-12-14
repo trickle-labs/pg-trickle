@@ -190,7 +190,10 @@ unbound rescans of that same stream. Unexpected fallbacks fail the run.
 The decision timings in `centroid_decision_timings_ms` include time spent on
 rejected candidates. The `discarded` total overlaps the attempted stages.
 The optional controlled writer holds one transaction open during refresh.
-It measures lock overlap and cannot establish sustained writer throughput.
+If the first call holds back its frontier, the workload refreshes again after
+commit. The reported refresh time sums `first_refresh_ms` and `catchup_ms`,
+excluding the intervening history probe. Buffer counts cover both calls.
+This measures lock overlap and cannot establish sustained writer throughput.
 
 The scheduled run also measures distance subscriptions separately with 1,000
 and 10,000 rows and zero, one, or ten subscriptions. Five one-row changes per
