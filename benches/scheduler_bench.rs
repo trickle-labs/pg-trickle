@@ -9,10 +9,14 @@
 //!
 //! Run with: `cargo bench --bench scheduler_bench`
 
-use criterion::{BenchmarkId, Criterion, black_box, criterion_group, criterion_main};
+mod consistency_groups;
+
+use criterion::{BatchSize, BenchmarkId, Criterion, black_box, criterion_group, criterion_main};
 use pg_trickle::dag::{
     DagNode, ExecutionUnitDag, ExecutionUnitId, NodeId, RefreshMode, StDag, StStatus,
 };
+use pg_trickle::scheduler::dispatch::sort_ready_queue_by_priority;
+use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
 /// Number of stream tables in the benchmark DAG.
@@ -92,6 +96,47 @@ fn bench_unit_by_id(c: &mut Criterion) {
         })
     });
 
+    group.finish();
+}
+
+fn bench_ready_queue_sort(c: &mut Criterion) {
+    let mut group = c.benchmark_group("ready_queue_sort");
+    for size in [500i64, 1000, 2000, 4000] {
+        let mut st_dag = StDag::new();
+        for id in 1..=size {
+            st_dag.add_st_node(DagNode {
+                id: NodeId::StreamTable(id),
+                schedule: Some(Duration::from_secs(60)),
+                effective_schedule: Duration::from_secs(60),
+                name: format!("st_{id}"),
+                status: StStatus::Active,
+                schedule_raw: Some("1m".to_string()),
+            });
+            st_dag.add_edge(NodeId::BaseTable(16384), NodeId::StreamTable(id));
+        }
+        let dag = ExecutionUnitDag::build_from_st_dag(&st_dag, |_| Some(RefreshMode::Full));
+        let ids = dag.topological_order().expect("acyclic benchmark DAG");
+        for (queue_name, count) in [("near_capacity_8", 8), ("all_ready", ids.len())] {
+            let queue: VecDeque<_> = ids.iter().take(count).copied().collect();
+            for (tier_name, tier_count) in [("hot", 1), ("three_tiers", 3)] {
+                let tiers: HashMap<_, _> = queue
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &id)| (id, (i % tier_count) as u8))
+                    .collect();
+                group.bench_function(
+                    BenchmarkId::new(format!("{queue_name}_{tier_name}"), size),
+                    |b| {
+                        b.iter_batched(
+                            || queue.clone(),
+                            |input| black_box(sort_ready_queue_by_priority(input, &dag, &tiers)),
+                            BatchSize::SmallInput,
+                        )
+                    },
+                );
+            }
+        }
+    }
     group.finish();
 }
 
@@ -184,7 +229,9 @@ fn bench_a46_9_incremental_dag_rebuild(c: &mut Criterion) {
 
 criterion_group!(
     benches,
+    consistency_groups::consistency_groups,
     bench_unit_by_id,
+    bench_ready_queue_sort,
     bench_dag_construction,
     bench_a44_5_pool_vs_spawn,
     bench_a46_9_incremental_dag_rebuild,

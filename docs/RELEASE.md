@@ -184,14 +184,16 @@ Watch the [Actions tab](https://github.com/trickle-labs/pg-trickle/actions/workf
 The release workflow runs these jobs in order:
 
 ```
-preflight  ──►  build-release ──► test-release ──┐
-                      └────────► qualification ──┼─► publish-release
-                                                └─► publish-docker-arch ─► publish-docker
-                                                       \
-                                  publication-result ◄──┘
+preflight ─► s1-release ─► build-release ─► test-release ─┬─► qualification-heavy (7 parallel shards) ──┐
+                                                          ├─► qualification-regular (7 parallel groups) ┼─► qualification (fan-in gate) ─┬─► publish-release
+                                                          ├─► qualification-unsafe-asan ────────────────┤                                └─► publish-docker-arch ─► publish-docker
+                                                          └─► qualification-field-regressions ──────────┘                                         │
+                                                                                                                               publication-result ◄┘
 
 successful Release completion ──► GHCR aliases + PGXN source archive
 ```
+
+All four qualification lanes start concurrently once `build-release` and `test-release` pass (`scripts/release_qualification_plan.py` partitions the contract suites and shards `live-rag-100k`, `centroid-cost-matrix`, and `criterion-regression` across dedicated performance-isolated runners). The final lightweight `qualification` fan-in job downloads every per-job artifact (`merge-multiple: false`), verifies zero missing/unexpected/colliding/mixed-candidate evidence via `scripts/assemble_release_qualification.py`, deterministically merges the sharded measurements, writes candidate-bound `RELEASE-EVIDENCE.json` via `scripts/release_evidence.py`, revalidates the ASan log, and emits a timing/critical-path summary.
 
 The release workflow's `publish-release` and `publish-docker-arch` jobs both
 require successful qualification. `publication-result` fails the workflow if

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import re
@@ -220,7 +221,40 @@ def write_measurement(path: Path, report: dict) -> None:
     temporary.replace(path)
 
 
-def main() -> int:
+def parse_mode_spec(value: str) -> tuple[str, bool]:
+    mapping = {
+        "warm:serial": ("warm", False),
+        "cold:serial": ("cold", False),
+        "warm:concurrent": ("warm", True),
+    }
+    if value not in mapping:
+        raise argparse.ArgumentTypeError(
+            f"unsupported mode {value!r}; choose from {', '.join(sorted(mapping))}"
+        )
+    return mapping[value]
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--shard-id", help="Optional execution shard identifier")
+    parser.add_argument("--dimensions", type=int, nargs="+", choices=DIMENSIONS)
+    parser.add_argument("--rewrites", type=int, nargs="+", choices=REWRITES)
+    parser.add_argument("--modes", type=parse_mode_spec, nargs="+")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    arg_parser = build_parser()
+    args = arg_parser.parse_args([] if argv is None else argv)
+    selected_dimensions = tuple(args.dimensions) if args.dimensions else DIMENSIONS
+    selected_rewrites = tuple(args.rewrites) if args.rewrites else REWRITES
+    selected_modes = tuple(args.modes) if args.modes else MODES
+    if len(selected_dimensions) != len(set(selected_dimensions)):
+        arg_parser.error("duplicate --dimensions values are not allowed")
+    if len(selected_rewrites) != len(set(selected_rewrites)):
+        arg_parser.error("duplicate --rewrites values are not allowed")
+    if len(selected_modes) != len(set(selected_modes)):
+        arg_parser.error("duplicate --modes values are not allowed")
     measurement_path = Path(os.environ["PGS_RELEASE_MEASUREMENT_JSON"]).resolve()
     if not measurement_path.is_relative_to(ROOT):
         raise ValueError("measurement output must stay inside the repository workspace")
@@ -230,22 +264,25 @@ def main() -> int:
         "status": "running",
         "pgvector_version": expected_pgvector_version(),
         "rows": ROWS,
-        "dimensions": list(DIMENSIONS),
+        "dimensions": list(selected_dimensions),
         "warmup_rounds": WARMUP,
         "measured_rounds": SAMPLES,
         "modes": [
             {"cache_mode": cache_mode, "concurrent_writer": concurrent_writer}
-            for cache_mode, concurrent_writer in MODES
+            for cache_mode, concurrent_writer in selected_modes
         ],
         "workloads": cases,
         "cases": cases,
         "raw_evidence_files": [],
     }
+    if args.shard_id:
+        result["shard_id"] = args.shard_id
+        result["rewrites"] = list(selected_rewrites)
     write_measurement(measurement_path, result)
     try:
-        for dimensions in DIMENSIONS:
-            for changed_rows in REWRITES:
-                for cache_mode, concurrent_writer in MODES:
+        for dimensions in selected_dimensions:
+            for changed_rows in selected_rewrites:
+                for cache_mode, concurrent_writer in selected_modes:
                     writer_mode = "concurrent" if concurrent_writer else "serial"
                     print(
                         f"=== Exact-package centroid cost: {dimensions} dimensions, "
@@ -280,4 +317,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(sys.argv[1:]))

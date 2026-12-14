@@ -1,0 +1,1327 @@
+import copy
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(ROOT / "scripts"))
+if str(ROOT / "benchmarks/pgvector") not in sys.path:
+    sys.path.insert(0, str(ROOT / "benchmarks/pgvector"))
+
+import assemble_release_qualification as assembler
+import release_evidence
+import release_qualification_plan as plan_mod
+import run_release_centroid_cost as centroid_runner
+import run_release_criterion as criterion_runner
+import run_release_live_rag as live_rag_runner
+import run_release_qualification_job as job_runner
+import stage_release_assets as stager
+import v0_109_0_release_gate as gate
+
+
+CANDIDATE_COMMIT = "a" * 40
+OTHER_COMMIT = "b" * 40
+
+
+def _make_candidate_archive(directory: Path, contract: dict, commit: str = CANDIDATE_COMMIT) -> tuple[Path, str, dict, dict]:
+    package = directory / "pg_trickle-0.109.0-pg18-linux-amd64"
+    (package / "lib").mkdir(parents=True)
+    (package / "extension").mkdir(parents=True)
+    (package / "lib/pg_trickle.so").write_bytes(b"candidate-so-bytes")
+    (package / "extension/pg_trickle.control").write_text("default_version = '0.109.0'\n", encoding="utf-8")
+    identity = {
+        "candidate_commit": commit,
+        "build_kind": contract["build_kind"],
+        "feature_scope": contract["feature_scope"],
+        "build_provenance": contract["build_provenance"],
+    }
+    (package / "release-candidate.json").write_text(json.dumps(identity), encoding="utf-8")
+    archive_path = directory / "pg_trickle-0.109.0-pg18-linux-amd64.tar.gz"
+    with tarfile.open(archive_path, "w:gz") as archive:
+        archive.add(package, arcname=package.name)
+    digest = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+    payload = release_evidence.archive_payload_manifest(archive_path)
+    return archive_path, digest, identity, payload
+
+
+def _file_ref(path: Path, workspace: Path) -> dict:
+    data = path.read_bytes()
+    return {
+        "path": path.relative_to(workspace).as_posix(),
+        "bytes": len(data),
+        "sha256": hashlib.sha256(data).hexdigest(),
+    }
+
+
+def _installation_observation(
+    *,
+    commit: str,
+    digest: str,
+    payload: dict,
+    pg_version: str = "18.6",
+) -> dict:
+    return {
+        "candidate_commit": commit,
+        "artifact_id": "linux-amd64",
+        "artifact_digest": digest,
+        "platform": "linux-amd64",
+        "build_kind": "exact-release",
+        "feature_scope": "default-release",
+        "payload_digest": payload["sha256"],
+        "installed_payload_digest": payload["sha256"],
+        "candidate_files": payload["files"],
+        "installed_files": payload["files"],
+        "server": {
+            "container_id": "c" * 64,
+            "server_version": pg_version,
+            "postmaster_start_epoch": 1700000100.0,
+            "minimum_postmaster_start_epoch": 1700000000.0,
+            "fresh_postmaster": True,
+            "settings": {
+                "fsync": "on",
+                "synchronous_commit": "on",
+                "full_page_writes": "on",
+                "shared_preload_libraries": "pg_trickle",
+            },
+        },
+    }
+
+
+def _live_rag_case(rows: int, dimensions: int, commit: str, digest: str) -> dict:
+    metrics = {
+        "recall_at_k": 0.9,
+        "forced_recall_at_k": 0.85,
+        "hybrid_recall_at_10": 1.0,
+        "hybrid_underfill": 0,
+    }
+    return {
+        "rows": rows,
+        "dimensions": dimensions,
+        "cycles": 3,
+        "candidate_commit": commit,
+        "package_sha256": digest,
+        "metadata": {"postgres": "18.6", "pgvector": "1.0.0", "pg_trickle": "0.109.0"},
+        "initial_corpora_exact": {"application": True, "periodic_full": True, "differential": True},
+        "batch_latency_seconds": {
+            "application": {"p50": 1.0},
+            "differential": {"p50": 0.8},
+            "periodic_full": {"p50": 5.0},
+        },
+        "samples": [
+            {
+                "corpora_exact": {"application": True, "periodic_full": True, "differential": True},
+                "retrieval": {
+                    name: {
+                        "metrics": metrics,
+                        "planner_used_ann_index": name == "differential",
+                        "forced_plan_used_ann_index": name == "differential",
+                    }
+                    for name in ("application", "differential", "periodic_full")
+                },
+            }
+        ],
+    }
+
+
+def _build_synthetic_parallel_workspace(
+    workspace: Path,
+    contract: dict,
+    *,
+    commit: str = CANDIDATE_COMMIT,
+    pg_version: str = "18.6",
+) -> tuple[Path, Path, Path, str]:
+    contract_path = workspace / "tests/release/v0.109.0-qualification.json"
+    contract_path.parent.mkdir(parents=True, exist_ok=True)
+    contract_path.write_text(json.dumps(contract, indent=2), encoding="utf-8")
+
+    dist_dir = workspace / "dist"
+    dist_dir.mkdir(parents=True, exist_ok=True)
+    archive_path, digest, identity, payload = _make_candidate_archive(dist_dir, contract, commit=commit)
+    artifacts_dir = workspace / "qualification-artifacts"
+    artifacts_dir.mkdir(parents=True, exist_ok=True)
+    plan = plan_mod.build_plan(contract)
+    suites_by_id = {suite["id"]: suite for suite in contract["required_suites"]}
+
+    for job in plan["jobs"]:
+        art_root = artifacts_dir / job["artifact_name"]
+        art_root.mkdir(parents=True, exist_ok=True)
+
+        if job["lane"] == "unsafe-asan":
+            (art_root / "unsafe-asan").mkdir(parents=True, exist_ok=True)
+            (art_root / "unsafe-asan/workloads.log").write_text("asan ok\n", encoding="utf-8")
+            (art_root / "timings").mkdir(parents=True, exist_ok=True)
+            (art_root / "timings/unsafe-asan--unsafe-asan.json").write_text(
+                json.dumps(
+                    {
+                        "lane": "unsafe-asan",
+                        "job_id": "unsafe-asan",
+                        "started_at_utc": "2026-12-13T17:00:00+00:00",
+                        "completed_at_utc": "2026-12-13T17:20:00+00:00",
+                        "duration_seconds": 1200.0,
+                        "status": "passed",
+                        "units": [
+                            {
+                                "suite_id": "unsafe-boundary-asan",
+                                "shard_id": None,
+                                "started_at_utc": "2026-12-13T17:00:00+00:00",
+                                "completed_at_utc": "2026-12-13T17:20:00+00:00",
+                                "duration_seconds": 1200.0,
+                                "status": "passed",
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            continue
+
+        unit_timings = []
+        for unit in job["units"]:
+            suite_id = unit["suite_id"]
+            shard_id = unit["shard_id"]
+            spec = suites_by_id[suite_id]
+            obs = _installation_observation(commit=commit, digest=digest, payload=payload, pg_version=pg_version)
+            if shard_id is None:
+                log_rel = Path("logs") / f"{suite_id}.log"
+                res_rel = Path("results") / f"{suite_id}.json"
+                log_file = art_root / log_rel
+                log_file.parent.mkdir(parents=True, exist_ok=True)
+                log_file.write_text(f"suite {suite_id} passed\n", encoding="utf-8")
+                log_ref = {
+                    "path": f"qualification-logs/{log_rel.as_posix()}",
+                    "bytes": log_file.stat().st_size,
+                    "sha256": hashlib.sha256(log_file.read_bytes()).hexdigest(),
+                }
+                rec = {
+                    "suite_id": suite_id,
+                    "candidate_commit": commit,
+                    "artifact_id": "linux-amd64",
+                    "artifact_digest": digest,
+                    "platform": "linux-amd64",
+                    "candidate_identity": identity,
+                    "build_kind": contract["build_kind"],
+                    "feature_scope": contract["feature_scope"],
+                    "postgresql_version": pg_version if spec.get("requires_postgresql") else None,
+                    "suite_version": spec["suite_version"],
+                    "command": spec["command"],
+                    "command_argv": spec["command_argv"],
+                    "effective_workload": spec["workload"],
+                    "executed_tests": 1,
+                    "skipped_tests": 0,
+                    "selected_cases": spec.get("required_cases", []),
+                    "observed_cases": [{"id": c, "status": "passed"} for c in spec.get("required_cases", [])],
+                    "shard": spec.get("shard", {"id": suite_id, "index": 1, "count": 1}),
+                    "attempts": [{"attempt": 1, "status": "passed", "exit_code": 0, "log": log_ref, "cases": []}],
+                    "retry_count": 0,
+                    "candidate_payload": payload,
+                    "installation_observations": [obs] if spec.get("runtime") else [],
+                    "server_configuration": [obs["server"]["settings"]] if spec.get("runtime") else [],
+                    "status": "passed",
+                    "log": log_ref,
+                }
+                res_file = art_root / res_rel
+                res_file.parent.mkdir(parents=True, exist_ok=True)
+                res_file.write_text(json.dumps(rec, indent=2), encoding="utf-8")
+            else:
+                shard_spec = plan_mod.get_suite_shard(contract, suite_id, shard_id)
+                log_rel = Path("shards") / suite_id / f"{shard_id}.log"
+                res_rel = Path("shards") / suite_id / f"{shard_id}.json"
+                log_file = art_root / log_rel
+                log_file.parent.mkdir(parents=True, exist_ok=True)
+                log_file.write_text(f"shard {shard_id} passed\n", encoding="utf-8")
+                log_ref = {
+                    "path": f"qualification-logs/{log_rel.as_posix()}",
+                    "bytes": log_file.stat().st_size,
+                    "sha256": hashlib.sha256(log_file.read_bytes()).hexdigest(),
+                }
+                meas_rel = Path(shard_spec["measurement_file"]).relative_to("qualification-logs")
+                meas_file = art_root / meas_rel
+                meas_file.parent.mkdir(parents=True, exist_ok=True)
+                attachments = []
+                raw_files = []
+
+                if suite_id == "live-rag-100k":
+                    cases = []
+                    for rows, dims in shard_spec["selector"]["cases"]:
+                        size = f"{rows // 1000}k"
+                        for suffix in ("docker-stats.jsonl", "checkpoint.json"):
+                            att_rel = Path("raw") / f"live-rag-{size}-{dims}-{suffix}"
+                            att_file = art_root / att_rel
+                            att_file.parent.mkdir(parents=True, exist_ok=True)
+                            att_file.write_text("{}\n", encoding="utf-8")
+                            qpath = f"qualification-logs/{att_rel.as_posix()}"
+                            raw_files.append(qpath)
+                            attachments.append(
+                                {
+                                    "path": qpath,
+                                    "bytes": att_file.stat().st_size,
+                                    "sha256": hashlib.sha256(att_file.read_bytes()).hexdigest(),
+                                }
+                            )
+                        cases.append(_live_rag_case(rows, dims, commit, digest))
+                    measurement = {
+                        "status": "complete",
+                        "shard_id": shard_id,
+                        "selected_cases": shard_spec["selector"]["cases"],
+                        "rows": sorted({r for r, _ in shard_spec["selector"]["cases"]}),
+                        "dimensions": sorted({d for _, d in shard_spec["selector"]["cases"]}),
+                        "cases": cases,
+                        "raw_evidence_files": sorted(raw_files),
+                        "candidate_commit": commit,
+                        "artifact_digest": digest,
+                        "package_sha256": digest,
+                        "postgresql_version": pg_version,
+                    }
+                    executed = len(cases)
+                elif suite_id == "centroid-cost-matrix":
+                    cases = []
+                    for dim in shard_spec["selector"]["dimensions"]:
+                        for rew in shard_spec["selector"]["rewrites"]:
+                            for mode in shard_spec["selector"]["modes"]:
+                                cm = mode["cache_mode"]
+                                cw = mode["concurrent_writer"]
+                                wm = "concurrent" if cw else "serial"
+                                stem = f"centroid-cost-{cm}-{wm}-{dim}-batch-{rew}"
+                                for ext in (".log", "-docker-stats.jsonl"):
+                                    att_rel = Path("raw") / f"{stem}{ext}"
+                                    att_file = art_root / att_rel
+                                    att_file.parent.mkdir(parents=True, exist_ok=True)
+                                    att_file.write_text("sample\n", encoding="utf-8")
+                                    qpath = f"qualification-logs/{att_rel.as_posix()}"
+                                    raw_files.append(qpath)
+                                    attachments.append(
+                                        {
+                                            "path": qpath,
+                                            "bytes": att_file.stat().st_size,
+                                            "sha256": hashlib.sha256(att_file.read_bytes()).hexdigest(),
+                                        }
+                                    )
+                                cases.append(
+                                    {
+                                        "dimensions": dim,
+                                        "rows": 5000,
+                                        "changed_rows_per_round": rew,
+                                        "cache_mode": cm,
+                                        "concurrent_writer": cw,
+                                        "measurement": {"dimensions": dim, "rows": 5000},
+                                        "resource_samples": 10,
+                                        "resource_file": f"qualification-logs/raw/{stem}-docker-stats.jsonl",
+                                        "test_log": f"qualification-logs/raw/{stem}.log",
+                                    }
+                                )
+                    measurement = {
+                        "status": "complete",
+                        "shard_id": shard_id,
+                        "pgvector_version": "1.0.0",
+                        "rows": 5000,
+                        "dimensions": shard_spec["selector"]["dimensions"],
+                        "rewrites": shard_spec["selector"]["rewrites"],
+                        "warmup_rounds": 3,
+                        "measured_rounds": 20,
+                        "modes": shard_spec["selector"]["modes"],
+                        "workloads": cases,
+                        "cases": cases,
+                        "raw_evidence_files": sorted(raw_files),
+                        "candidate_commit": commit,
+                        "artifact_digest": digest,
+                        "artifact_sha256": digest,
+                        "postgresql_version": pg_version,
+                    }
+                    executed = len(cases)
+                else:
+                    assert suite_id == "criterion-regression"
+                    bench = shard_spec["selector"]["benches"][0]
+                    att_rel = Path("raw") / f"criterion-raw-{shard_id}" / f"criterion-estimates-{shard_id}.tar.gz"
+                    att_file = art_root / att_rel
+                    att_file.parent.mkdir(parents=True, exist_ok=True)
+                    att_file.write_bytes(b"tarball-bytes")
+                    qpath = f"qualification-logs/{att_rel.as_posix()}"
+                    raw_files.append(qpath)
+                    attachments.append(
+                        {
+                            "path": qpath,
+                            "bytes": att_file.stat().st_size,
+                            "sha256": hashlib.sha256(att_file.read_bytes()).hexdigest(),
+                        }
+                    )
+                    benches_data = [
+                        {
+                            "label": f"{bench}/case_a",
+                            "baseline_ns": 1000.0,
+                            "candidate_ns": 1020.0,
+                            "delta_ns": 20.0,
+                            "regression_pct": 2.0,
+                        },
+                        {
+                            "label": f"{bench}/case_subfloor",
+                            "baseline_ns": 100.0,
+                            "candidate_ns": 115.0,
+                            "delta_ns": 15.0,
+                            "regression_pct": 15.0,
+                        },
+                    ]
+                    measurement = {
+                        "kind": "criterion",
+                        "shard_id": shard_id,
+                        "benches": [bench],
+                        "baseline_version": "0.108.3",
+                        "compared_benchmarks": len(benches_data),
+                        "minimum_absolute_delta_ns": 250.0,
+                        "maximum_mean_regression_pct": 0.0,
+                        "maximum_raw_mean_regression_pct": 15.0,
+                        "subfloor_regressions": [benches_data[1]],
+                        "benchmarks": benches_data,
+                        "raw_evidence_files": sorted(raw_files),
+                        "candidate_commit": commit,
+                        "artifact_digest": digest,
+                        "postgresql_version": None,
+                    }
+                    executed = len(benches_data)
+
+                meas_file.write_text(json.dumps(measurement, indent=2) + "\n", encoding="utf-8")
+                meas_bytes = meas_file.read_bytes()
+                rec = {
+                    "suite_id": suite_id,
+                    "candidate_commit": commit,
+                    "artifact_id": "linux-amd64",
+                    "artifact_digest": digest,
+                    "platform": "linux-amd64",
+                    "candidate_identity": identity,
+                    "build_kind": contract["build_kind"],
+                    "feature_scope": contract["feature_scope"],
+                    "postgresql_version": pg_version if spec.get("requires_postgresql") else None,
+                    "suite_version": spec["suite_version"],
+                    "command": " ".join(shard_spec["command_argv"]),
+                    "command_argv": shard_spec["command_argv"],
+                    "effective_workload": spec["workload"],
+                    "executed_tests": executed,
+                    "skipped_tests": 0,
+                    "selected_cases": [],
+                    "observed_cases": [],
+                    "shard": spec.get("shard", {"id": suite_id, "index": 1, "count": 1}),
+                    "execution_shard": {
+                        "suite_id": suite_id,
+                        "shard_id": shard_id,
+                        "index": shard_spec["index"],
+                        "count": shard_spec["count"],
+                        "selector": shard_spec["selector"],
+                    },
+                    "attempts": [{"attempt": 1, "status": "passed", "exit_code": 0, "log": log_ref, "cases": []}],
+                    "retry_count": 0,
+                    "candidate_payload": payload,
+                    "installation_observations": [obs] if spec.get("runtime") else [],
+                    "server_configuration": [obs["server"]["settings"]] if spec.get("runtime") else [],
+                    "status": "passed",
+                    "log": log_ref,
+                    "measurement": measurement,
+                    "measurement_evidence": {
+                        "path": f"qualification-logs/{meas_rel.as_posix()}",
+                        "bytes": len(meas_bytes),
+                        "sha256": hashlib.sha256(meas_bytes).hexdigest(),
+                        "attachments": attachments,
+                    },
+                    "started_at_utc": "2026-12-13T17:00:00+00:00",
+                    "completed_at_utc": "2026-12-13T17:30:00+00:00",
+                    "duration_seconds": 1800.0,
+                }
+                res_file = art_root / res_rel
+                res_file.parent.mkdir(parents=True, exist_ok=True)
+                res_file.write_text(json.dumps(rec, indent=2), encoding="utf-8")
+
+            unit_timings.append(
+                {
+                    "suite_id": suite_id,
+                    "shard_id": shard_id,
+                    "started_at_utc": "2026-12-13T17:00:00+00:00",
+                    "completed_at_utc": "2026-12-13T17:30:00+00:00",
+                    "duration_seconds": 1800.0,
+                    "status": "passed",
+                }
+            )
+
+        timing_file = art_root / "timings" / f"{job['lane']}--{job['id']}.json"
+        timing_file.parent.mkdir(parents=True, exist_ok=True)
+        timing_file.write_text(
+            json.dumps(
+                {
+                    "lane": job["lane"],
+                    "job_id": job["id"],
+                    "artifact_name": job["artifact_name"],
+                    "candidate_commit": commit,
+                    "artifact_digest": digest,
+                    "started_at_utc": "2026-12-13T17:00:00+00:00",
+                    "completed_at_utc": "2026-12-13T17:30:00+00:00",
+                    "duration_seconds": 1800.0,
+                    "status": "passed",
+                    "units": unit_timings,
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    return contract_path, artifacts_dir, archive_path, digest
+
+
+class ParallelQualificationPlanTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.contract = json.loads(
+            (ROOT / "tests/release/v0.109.0-qualification.json").read_text(encoding="utf-8")
+        )
+        self.workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+
+    def test_plan_covers_all_v0109_suites_exactly_once(self) -> None:
+        plan = plan_mod.build_plan(self.contract)
+        self.assertEqual(plan["required_suite_count"], 39)
+        self.assertEqual(len(plan["jobs"]), 16)
+        self.assertEqual(
+            plan["sharded_suites"],
+            ["centroid-cost-matrix", "criterion-regression", "live-rag-100k"],
+        )
+        artifacts = [job["artifact_name"] for job in plan["jobs"]]
+        self.assertEqual(len(artifacts), len(set(artifacts)))
+
+    def test_newly_added_functional_suite_cannot_be_silently_omitted(self) -> None:
+        extended = copy.deepcopy(self.contract)
+        extended["required_suites"].append(
+            {
+                "id": "new-functional-contract-suite",
+                "kind": "test",
+                "artifact_id": "linux-amd64",
+                "required": True,
+                "runtime": True,
+                "upgrade": False,
+                "requires_postgresql": True,
+                "suite_version": "0.109.0",
+                "command": "bash scripts/run_light_e2e_tests.sh --test e2e_smoke_tests",
+                "command_argv": ["bash", "scripts/run_light_e2e_tests.sh", "--test", "e2e_smoke_tests"],
+                "workload": "newly added contract test",
+            }
+        )
+        plan = plan_mod.build_plan(extended)
+        light_job = next(job for job in plan["jobs"] if job["id"] == "contract-light-and-upgrade")
+        self.assertIn("new-functional-contract-suite", [u["suite_id"] for u in light_job["units"]])
+
+    def test_unallocated_measurement_or_pgvector_suite_fails_closed(self) -> None:
+        for extra_id, extra_fields, expected_msg in (
+            ("new-perf-bench", {"kind": "measurement"}, "dedicated runner"),
+            ("new-pgvector-suite", {"kind": "test", "e2e_image": "pg_trickle_e2e_pgvector:1.0.0"}, "pgvector job"),
+        ):
+            with self.subTest(extra=extra_id):
+                extended = copy.deepcopy(self.contract)
+                extended["required_suites"].append(
+                    {
+                        "id": extra_id,
+                        "artifact_id": "linux-amd64",
+                        "required": True,
+                        "runtime": True,
+                        "upgrade": False,
+                        "requires_postgresql": True,
+                        "suite_version": "0.109.0",
+                        "command": "true",
+                        "command_argv": ["true"],
+                        "workload": "test",
+                        **extra_fields,
+                    }
+                )
+                with self.assertRaisesRegex(ValueError, expected_msg):
+                    plan_mod.build_plan(extended)
+
+    def test_workflow_dag_validation_and_negative_mutations(self) -> None:
+        plan_mod.validate_workflow_dag(self.contract, self.workflow)
+        gate.check_parallel_qualification_dag(self.contract, self.workflow)
+
+        # Serializing regular on heavy must fail closed.
+        serialized = self.workflow.replace(
+            "  qualification-regular:\n"
+            "    name: Packaged release qualification (regular / ${{ matrix.id }})\n"
+            "    needs: [build-release, test-release]",
+            "  qualification-regular:\n"
+            "    name: Packaged release qualification (regular / ${{ matrix.id }})\n"
+            "    needs: [build-release, test-release, qualification-heavy]",
+            1,
+        )
+        with self.assertRaisesRegex(ValueError, "run concurrently"):
+            plan_mod.validate_workflow_dag(self.contract, serialized)
+
+        # Turning on fail-fast must fail closed.
+        fail_fast = self.workflow.replace("fail-fast: false", "fail-fast: true")
+        with self.assertRaisesRegex(ValueError, "fail-fast: false"):
+            plan_mod.validate_workflow_dag(self.contract, fail_fast)
+
+        # Dropping a matrix shard must fail closed.
+        missing_shard = self.workflow.replace(
+            "          - id: live-rag-100k-1536\n"
+            "            artifact_name: qualification-evidence-heavy-live-rag-100k-1536\n"
+            "            image_mode: pgvector\n"
+            '            pgvector_version: "1.0.0"\n',
+            "",
+            1,
+        )
+        with self.assertRaisesRegex(ValueError, "matrix size"):
+            plan_mod.validate_workflow_dag(self.contract, missing_shard)
+
+        # Bypassing aggregate qualification before publish must fail closed.
+        bypass_publish = self.workflow.replace(
+            "  publish-release:\n"
+            "    if: ${{ github.event_name != 'workflow_dispatch' || inputs.qualification_only != true }}\n"
+            "    name: Publish GitHub Release\n"
+            "    needs: [build-release, test-release, qualification-heavy, qualification-regular, qualification-unsafe-asan, qualification-field-regressions, qualification]",
+            "  publish-release:\n"
+            "    if: ${{ github.event_name != 'workflow_dispatch' || inputs.qualification_only != true }}\n"
+            "    name: Publish GitHub Release\n"
+            "    needs: [build-release, test-release]",
+            1,
+        )
+        with self.assertRaisesRegex(ValueError, "depend on build-release, test-release, and qualification"):
+            plan_mod.validate_workflow_dag(self.contract, bypass_publish)
+
+        # Altering S1 exact-image release policy must fail closed.
+        broken_s1 = self.workflow.replace("qualification_mode: release", "qualification_mode: pr")
+        with self.assertRaisesRegex(ValueError, "s1-release"):
+            plan_mod.validate_workflow_dag(self.contract, broken_s1)
+
+
+class ShardedRunnerTests(unittest.TestCase):
+    def test_live_rag_shard_mode_runs_requested_cases_only_and_rejects_invalid(self) -> None:
+        with tempfile.TemporaryDirectory(dir=live_rag_runner.ROOT) as directory:
+            measurement = Path(directory) / "raw/live-rag-100k--live-rag-100k-768.json"
+
+            def fake_run_case(rows, dims, path):
+                size = f"{rows // 1000}k"
+                for suffix in ("docker-stats.jsonl", "checkpoint.json"):
+                    path.with_name(f"live-rag-{size}-{dims}-{suffix}").write_text("{}\n", encoding="utf-8")
+                return _live_rag_case(rows, dims, CANDIDATE_COMMIT, "b" * 64)
+
+            with patch.dict(
+                os.environ,
+                {
+                    "PGS_RELEASE_MEASUREMENT_JSON": str(measurement),
+                    "PGT_RELEASE_CANDIDATE_COMMIT": CANDIDATE_COMMIT,
+                    "PGT_RELEASE_ARTIFACT_SHA256": "b" * 64,
+                },
+            ), patch(
+                "sys.argv",
+                ["runner", "--shard-id", "live-rag-100k-768", "--case", "100000:768"],
+            ), patch.object(live_rag_runner, "run_case", side_effect=fake_run_case) as mocked:
+                self.assertEqual(live_rag_runner.main(), 0)
+
+            self.assertEqual([(c.args[0], c.args[1]) for c in mocked.call_args_list], [(100_000, 768)])
+            report = json.loads(measurement.read_text(encoding="utf-8"))
+            self.assertEqual(report["status"], "complete")
+            self.assertEqual(report["shard_id"], "live-rag-100k-768")
+            self.assertEqual(report["selected_cases"], [[100_000, 768]])
+            self.assertEqual(len(report["raw_evidence_files"]), 2)
+            self.assertFalse(measurement.with_name("live-rag-100k-decision-table.md").exists())
+
+        for bad_argv in (
+            ["--shard-id", "bad", "--case", "1000000:384"],
+            ["--shard-id", "dup", "--case", "10000:384", "--case", "10000:384"],
+            ["--shard-id", "mix", "--case", "10000:384", "--rows", "10000", "--dimensions", "384"],
+        ):
+            with self.subTest(bad_argv=bad_argv), patch("sys.argv", ["runner", *bad_argv]):
+                with self.assertRaises(SystemExit):
+                    live_rag_runner.main()
+
+    def test_centroid_cost_shard_mode_runs_single_dimension(self) -> None:
+        with tempfile.TemporaryDirectory(dir=centroid_runner.ROOT) as directory:
+            measurement = Path(directory) / "centroid-cost-matrix--centroid-cost-384.json"
+            seen = []
+
+            def fake_run_case(dims, rew, cache_mode, concurrent_writer, path):
+                seen.append((dims, rew, cache_mode, concurrent_writer))
+                wm = "concurrent" if concurrent_writer else "serial"
+                stem = f"centroid-cost-{cache_mode}-{wm}-{dims}-batch-{rew}"
+                path.with_name(f"{stem}.log").write_text("ok\n", encoding="utf-8")
+                path.with_name(f"{stem}-docker-stats.jsonl").write_text("{}\n", encoding="utf-8")
+                return {
+                    "dimensions": dims,
+                    "rows": centroid_runner.ROWS,
+                    "changed_rows_per_round": rew,
+                    "cache_mode": cache_mode,
+                    "concurrent_writer": concurrent_writer,
+                }
+
+            with patch.dict(
+                os.environ,
+                {
+                    "PGS_RELEASE_MEASUREMENT_JSON": str(measurement),
+                    "PGT_RELEASE_CANDIDATE_COMMIT": CANDIDATE_COMMIT,
+                    "PGT_RELEASE_ARTIFACT_SHA256": "b" * 64,
+                },
+            ), patch.object(centroid_runner, "run_case", side_effect=fake_run_case):
+                self.assertEqual(
+                    centroid_runner.main(["--shard-id", "centroid-cost-384", "--dimensions", "384"]),
+                    0,
+                )
+
+            self.assertEqual(len(seen), 6)
+            self.assertTrue(all(dims == 384 for dims, *_ in seen))
+            report = json.loads(measurement.read_text(encoding="utf-8"))
+            self.assertEqual(report["status"], "complete")
+            self.assertEqual(report["shard_id"], "centroid-cost-384")
+            self.assertEqual(report["dimensions"], [384])
+            self.assertEqual(len(report["raw_evidence_files"]), 12)
+
+    def test_criterion_shard_mode_runs_single_bench_and_cleans_uncompressed(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            contract = root / "tests/release/v0.109.0-qualification.json"
+            contract.parent.mkdir(parents=True)
+            contract.write_text(
+                json.dumps(
+                    {
+                        "source_versions": ["0.108.3"],
+                        "performance_budgets": [
+                            {"id": "criterion-regression", "threshold": 10, "minimum_absolute_delta_ns": 250}
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            measurement = root / "qualification-logs/raw/criterion--criterion-refresh-bench.json"
+            measurement.parent.mkdir(parents=True)
+            calls = []
+
+            def fake_run(command, *, cwd, env=None):
+                calls.append((command, cwd, env))
+                if command[:2] == ["git", "worktree"]:
+                    Path(command[-2]).mkdir()
+                elif command[0] == "bash":
+                    name = "0.108.3" if "--save-baseline" in command else "new"
+                    (cwd / "target/criterion/refresh_bench" / name).mkdir(parents=True)
+                else:
+                    measurement.write_text(json.dumps({"kind": "criterion", "compared_benchmarks": 1}), encoding="utf-8")
+
+            with patch.object(criterion_runner, "ROOT", root), patch.object(
+                criterion_runner, "run", side_effect=fake_run
+            ), patch.object(criterion_runner.subprocess, "run"), patch.dict(
+                os.environ, {"PGS_RELEASE_MEASUREMENT_JSON": str(measurement)}
+            ):
+                rc = criterion_runner.main(
+                    ["--shard-id", "criterion-refresh-bench", "--bench", "refresh_bench"]
+                )
+            self.assertEqual(rc, 0)
+            bench_calls = [cmd for cmd, _, _ in calls if cmd[0] == "bash"]
+            self.assertEqual(len(bench_calls), 2)
+            for cmd in bench_calls:
+                self.assertIn("refresh_bench", cmd)
+                self.assertNotIn("diff_operators", cmd)
+            result = json.loads(measurement.read_text(encoding="utf-8"))
+            self.assertEqual(result["shard_id"], "criterion-refresh-bench")
+            self.assertEqual(result["benches"], ["refresh_bench"])
+            archive_rel = result["raw_evidence_files"][0]
+            self.assertTrue(archive_rel.endswith("criterion-estimates-criterion-refresh-bench.tar.gz"))
+            self.assertTrue((root / archive_rel).is_file())
+            self.assertFalse((root / "qualification-logs/raw/criterion-raw-criterion-refresh-bench/baseline").exists())
+
+    def test_run_release_suite_rejects_unknown_shard_id(self) -> None:
+        contract = json.loads(
+            (ROOT / "tests/release/v0.109.0-qualification.json").read_text(encoding="utf-8")
+        )
+        (ROOT / "target").mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="pgt-bad-shard-", dir=ROOT / "target") as directory:
+            temp = Path(directory)
+            archive, _, _, _ = _make_candidate_archive(temp, contract)
+            completed = subprocess.run(
+                [
+                    sys.executable,
+                    "scripts/run_release_suite.py",
+                    "--qualification",
+                    str(ROOT / "tests/release/v0.109.0-qualification.json"),
+                    "--suite",
+                    "live-rag-100k",
+                    "--shard-id",
+                    "nonexistent-shard",
+                    "--artifact",
+                    str(archive),
+                    "--candidate-commit",
+                    CANDIDATE_COMMIT,
+                    "--log",
+                    str(temp / "shard.log"),
+                    "--result",
+                    str(temp / "shard.json"),
+                ],
+                cwd=ROOT,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("unknown shard", completed.stderr)
+
+
+class ParallelEvidenceAssemblyTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.contract = json.loads(
+            (ROOT / "tests/release/v0.109.0-qualification.json").read_text(encoding="utf-8")
+        )
+
+    def test_full_parallel_assembly_succeeds_and_is_deterministic(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            contract_path, artifacts_dir, archive_path, digest = _build_synthetic_parallel_workspace(
+                workspace, self.contract
+            )
+            output_dir = workspace / "qualification-logs"
+            step_summary = workspace / "step-summary.md"
+            github_jobs = [
+                {
+                    "name": "Test release artifact",
+                    "conclusion": "success",
+                    "created_at": "2026-12-13T16:54:00Z",
+                    "started_at": "2026-12-13T16:54:10Z",
+                    "completed_at": "2026-12-13T16:55:00Z",
+                },
+                {
+                    "name": "Packaged release qualification (heavy / live-rag-100k-1536)",
+                    "conclusion": "success",
+                    "created_at": "2026-12-13T16:55:05Z",
+                    "started_at": "2026-12-13T16:55:35Z",
+                    "completed_at": "2026-12-13T17:50:35Z",
+                },
+                {
+                    "name": "Packaged release qualification (regular / pgvector-1.0.0)",
+                    "conclusion": "success",
+                    "created_at": "2026-12-13T16:55:05Z",
+                    "started_at": "2026-12-13T16:55:20Z",
+                    "completed_at": "2026-12-13T17:40:20Z",
+                },
+                {
+                    "name": "Packaged release qualification",
+                    "status": "in_progress",
+                    "created_at": "2026-12-13T17:50:40Z",
+                    "started_at": "2026-12-13T17:50:50Z",
+                    "completed_at": None,
+                },
+            ]
+            outcome = assembler.assemble_qualification(
+                qualification_path=contract_path,
+                artifacts_dir=artifacts_dir,
+                output_dir=output_dir,
+                candidate_commit=CANDIDATE_COMMIT,
+                linux_artifact_path=archive_path,
+                workspace=workspace,
+                github_jobs=github_jobs,
+                step_summary_path=step_summary,
+            )
+            self.assertEqual(outcome["status"], "assembled")
+            self.assertEqual(
+                outcome["merged_suites"],
+                ["centroid-cost-matrix", "criterion-regression", "live-rag-100k"],
+            )
+
+            # Verify live-rag-100k canonical output, decision table, SVG plots, and validation.
+            rag_result = json.loads((output_dir / "results/live-rag-100k.json").read_text(encoding="utf-8"))
+            self.assertEqual(rag_result["status"], "passed")
+            self.assertEqual(rag_result["executed_tests"], 6)
+            self.assertEqual(
+                [(c["rows"], c["dimensions"]) for c in rag_result["measurement"]["cases"]],
+                list(plan_mod.LIVE_RAG_CASES),
+            )
+            self.assertTrue((output_dir / "raw/live-rag-100k-decision-table.md").is_file())
+            self.assertTrue((output_dir / "raw/live-rag-100k-maintenance-p50.svg").is_file())
+            self.assertTrue((output_dir / "raw/live-rag-100k-hybrid-recall.svg").is_file())
+            self.assertEqual(len(rag_result["installation_observations"]), 3)
+            release_evidence.validate_pgvector_measurement(
+                "live-rag-100k", rag_result["measurement"], [rag_result], self.contract
+            )
+
+            # Verify centroid-cost-matrix merged all 18 combinations in canonical order.
+            centroid_result = json.loads((output_dir / "results/centroid-cost-matrix.json").read_text(encoding="utf-8"))
+            self.assertEqual(centroid_result["executed_tests"], 18)
+            self.assertEqual(len(centroid_result["measurement"]["cases"]), 18)
+            expected_centroid_order = [
+                (dim, rew, cm, cw)
+                for dim in plan_mod.CENTROID_DIMENSIONS
+                for rew in plan_mod.CENTROID_REWRITES
+                for cm, cw in plan_mod.CENTROID_MODES
+            ]
+            self.assertEqual(
+                [
+                    (c["dimensions"], c["changed_rows_per_round"], c["cache_mode"], c["concurrent_writer"])
+                    for c in centroid_result["measurement"]["cases"]
+                ],
+                expected_centroid_order,
+            )
+            release_evidence.validate_pgvector_measurement(
+                "centroid-cost-matrix", centroid_result["measurement"], [centroid_result], self.contract
+            )
+
+            # Verify criterion-regression merged both bench targets cleanly.
+            criterion_result = json.loads((output_dir / "results/criterion-regression.json").read_text(encoding="utf-8"))
+            self.assertEqual(criterion_result["executed_tests"], 4)
+            self.assertEqual(criterion_result["measurement"]["compared_benchmarks"], 4)
+            self.assertEqual(criterion_result["measurement"]["maximum_mean_regression_pct"], 0.0)
+            self.assertEqual(criterion_result["measurement"]["maximum_raw_mean_regression_pct"], 15.0)
+            self.assertEqual(
+                [b["label"] for b in criterion_result["measurement"]["benchmarks"]],
+                [
+                    "diff_operators/case_a",
+                    "diff_operators/case_subfloor",
+                    "refresh_bench/case_a",
+                    "refresh_bench/case_subfloor",
+                ],
+            )
+            self.assertEqual(len(criterion_result["measurement_evidence"]["attachments"]), 4)
+
+            # Verify timing summary & step summary output.
+            timing_summary = json.loads((output_dir / "TIMING-SUMMARY.json").read_text(encoding="utf-8"))
+            self.assertEqual(timing_summary["artifact_timings"]["jobs_reported"], 16)
+            self.assertIsNotNone(timing_summary["github_actions"])
+            self.assertIn("Packaged Release Qualification Timing Summary", step_summary.read_text(encoding="utf-8"))
+            self.assertIn("Critical path (excl. queueing)", step_summary.read_text(encoding="utf-8"))
+
+            # All 39 contract suite results exist in qualification-logs/results/.
+            result_ids = {
+                path.stem
+                for path in (output_dir / "results").glob("*.json")
+                if not path.name.endswith(".installation.json")
+            }
+            expected_ids = {suite["id"] for suite in self.contract["required_suites"]}
+            self.assertEqual(result_ids, expected_ids)
+
+    def test_negative_controls_block_assembly_and_publication(self) -> None:
+        scenarios = [
+            "missing-artifact",
+            "unexpected-artifact",
+            "file-collision",
+            "missing-shard",
+            "duplicate-shard",
+            "failed-shard",
+            "retried-shard",
+            "mixed-candidate-commit",
+            "mixed-artifact-digest",
+            "mismatched-postgres-version",
+            "missing-live-rag-case",
+            "duplicate-criterion-label",
+            "criterion-material-regression",
+            "tampered-attachment",
+            "unsharded-and-sharded-duplicate",
+        ]
+        for scenario in scenarios:
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as directory:
+                workspace = Path(directory)
+                contract_path, artifacts_dir, archive_path, _ = _build_synthetic_parallel_workspace(
+                    workspace, self.contract
+                )
+                output_dir = workspace / "qualification-logs"
+
+                if scenario == "missing-artifact":
+                    import shutil
+                    shutil.rmtree(artifacts_dir / "qualification-evidence-heavy-live-rag-100k-1536")
+                    expected_error = "missing expected qualification artifacts"
+                elif scenario == "unexpected-artifact":
+                    extra = artifacts_dir / "qualification-evidence-rogue"
+                    extra.mkdir()
+                    (extra / "rogue.txt").write_text("rogue\n", encoding="utf-8")
+                    expected_error = "unexpected qualification artifacts"
+                elif scenario == "file-collision":
+                    dup = artifacts_dir / "qualification-evidence-heavy-centroid-cost-384/results/package-smoke.json"
+                    dup.parent.mkdir(parents=True, exist_ok=True)
+                    dup.write_text("{}\n", encoding="utf-8")
+                    expected_error = "file collision"
+                elif scenario == "missing-shard":
+                    (
+                        artifacts_dir
+                        / "qualification-evidence-heavy-centroid-cost-1536/shards/centroid-cost-matrix/centroid-cost-1536.json"
+                    ).unlink()
+                    expected_error = "missing required shards"
+                elif scenario == "duplicate-shard":
+                    src = (
+                        artifacts_dir
+                        / "qualification-evidence-heavy-centroid-cost-768/shards/centroid-cost-matrix/centroid-cost-768.json"
+                    )
+                    dst = (
+                        artifacts_dir
+                        / "qualification-evidence-heavy-centroid-cost-768/shards/centroid-cost-matrix/centroid-cost-768-copy.json"
+                    )
+                    dst.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+                    expected_error = "duplicate shard result"
+                elif scenario == "failed-shard":
+                    p = (
+                        artifacts_dir
+                        / "qualification-evidence-heavy-live-rag-100k-768/shards/live-rag-100k/live-rag-100k-768.json"
+                    )
+                    rec = json.loads(p.read_text(encoding="utf-8"))
+                    rec["status"] = "failed"
+                    p.write_text(json.dumps(rec), encoding="utf-8")
+                    expected_error = "did not pass"
+                elif scenario == "retried-shard":
+                    p = (
+                        artifacts_dir
+                        / "qualification-evidence-heavy-live-rag-100k-768/shards/live-rag-100k/live-rag-100k-768.json"
+                    )
+                    rec = json.loads(p.read_text(encoding="utf-8"))
+                    rec["retry_count"] = 1
+                    p.write_text(json.dumps(rec), encoding="utf-8")
+                    expected_error = "recorded retries"
+                elif scenario == "mixed-candidate-commit":
+                    p = (
+                        artifacts_dir
+                        / "qualification-evidence-heavy-centroid-cost-768/shards/centroid-cost-matrix/centroid-cost-768.json"
+                    )
+                    rec = json.loads(p.read_text(encoding="utf-8"))
+                    rec["candidate_commit"] = OTHER_COMMIT
+                    p.write_text(json.dumps(rec), encoding="utf-8")
+                    expected_error = "different candidate commit"
+                elif scenario == "mixed-artifact-digest":
+                    p = (
+                        artifacts_dir
+                        / "qualification-evidence-regular-pgvector-1.0.0/results/pgvector-1.0.0.json"
+                    )
+                    rec = json.loads(p.read_text(encoding="utf-8"))
+                    rec["artifact_digest"] = "0" * 64
+                    p.write_text(json.dumps(rec), encoding="utf-8")
+                    expected_error = "artifact_digest does not match"
+                elif scenario == "mismatched-postgres-version":
+                    p = (
+                        artifacts_dir
+                        / "qualification-evidence-heavy-live-rag-100k-768/shards/live-rag-100k/live-rag-100k-768.json"
+                    )
+                    rec = json.loads(p.read_text(encoding="utf-8"))
+                    rec["postgresql_version"] = "18.7"
+                    rec["installation_observations"][0]["server"]["server_version"] = "18.7"
+                    mp = (
+                        artifacts_dir
+                        / "qualification-evidence-heavy-live-rag-100k-768/raw/live-rag-100k--live-rag-100k-768.json"
+                    )
+                    meas = json.loads(mp.read_text(encoding="utf-8"))
+                    meas["postgresql_version"] = "18.7"
+                    mp.write_text(json.dumps(meas, indent=2) + "\n", encoding="utf-8")
+                    mb = mp.read_bytes()
+                    rec["measurement"] = meas
+                    rec["measurement_evidence"]["bytes"] = len(mb)
+                    rec["measurement_evidence"]["sha256"] = hashlib.sha256(mb).hexdigest()
+                    p.write_text(json.dumps(rec), encoding="utf-8")
+                    expected_error = "different PostgreSQL versions"
+                elif scenario == "missing-live-rag-case":
+                    p = (
+                        artifacts_dir
+                        / "qualification-evidence-heavy-live-rag-10k-100k-384/shards/live-rag-100k/live-rag-10k-100k-384.json"
+                    )
+                    mp = (
+                        artifacts_dir
+                        / "qualification-evidence-heavy-live-rag-10k-100k-384/raw/live-rag-100k--live-rag-10k-100k-384.json"
+                    )
+                    meas = json.loads(mp.read_text(encoding="utf-8"))
+                    meas["cases"].pop()
+                    mp.write_text(json.dumps(meas, indent=2) + "\n", encoding="utf-8")
+                    mb = mp.read_bytes()
+                    rec = json.loads(p.read_text(encoding="utf-8"))
+                    rec["measurement"] = meas
+                    rec["measurement_evidence"]["bytes"] = len(mb)
+                    rec["measurement_evidence"]["sha256"] = hashlib.sha256(mb).hexdigest()
+                    p.write_text(json.dumps(rec), encoding="utf-8")
+                    expected_error = "assigned"
+                elif scenario == "duplicate-criterion-label":
+                    p = (
+                        artifacts_dir
+                        / "qualification-evidence-regular-criterion-diff-operators/shards/criterion-regression/criterion-diff-operators.json"
+                    )
+                    mp = (
+                        artifacts_dir
+                        / "qualification-evidence-regular-criterion-diff-operators/raw/criterion--criterion-diff-operators.json"
+                    )
+                    meas = json.loads(mp.read_text(encoding="utf-8"))
+                    meas["benchmarks"][0]["label"] = "refresh_bench/case_a"
+                    mp.write_text(json.dumps(meas, indent=2) + "\n", encoding="utf-8")
+                    mb = mp.read_bytes()
+                    rec = json.loads(p.read_text(encoding="utf-8"))
+                    rec["measurement"] = meas
+                    rec["measurement_evidence"]["bytes"] = len(mb)
+                    rec["measurement_evidence"]["sha256"] = hashlib.sha256(mb).hexdigest()
+                    p.write_text(json.dumps(rec), encoding="utf-8")
+                    expected_error = "duplicate benchmark label"
+                elif scenario == "criterion-material-regression":
+                    p = (
+                        artifacts_dir
+                        / "qualification-evidence-regular-criterion-refresh-bench/shards/criterion-regression/criterion-refresh-bench.json"
+                    )
+                    mp = (
+                        artifacts_dir
+                        / "qualification-evidence-regular-criterion-refresh-bench/raw/criterion--criterion-refresh-bench.json"
+                    )
+                    meas = json.loads(mp.read_text(encoding="utf-8"))
+                    meas["benchmarks"][0]["delta_ns"] = 500.0
+                    meas["benchmarks"][0]["regression_pct"] = 25.0
+                    mp.write_text(json.dumps(meas, indent=2) + "\n", encoding="utf-8")
+                    mb = mp.read_bytes()
+                    rec = json.loads(p.read_text(encoding="utf-8"))
+                    rec["measurement"] = meas
+                    rec["measurement_evidence"]["bytes"] = len(mb)
+                    rec["measurement_evidence"]["sha256"] = hashlib.sha256(mb).hexdigest()
+                    p.write_text(json.dumps(rec), encoding="utf-8")
+                    expected_error = "regressed by"
+                elif scenario == "tampered-attachment":
+                    att = (
+                        artifacts_dir
+                        / "qualification-evidence-heavy-live-rag-100k-768/raw/live-rag-100k-768-checkpoint.json"
+                    )
+                    att.write_text('{"tampered": true}\n', encoding="utf-8")
+                    expected_error = "mismatched size/digest"
+                else:
+                    assert scenario == "unsharded-and-sharded-duplicate"
+                    dup = (
+                        artifacts_dir
+                        / "qualification-evidence-heavy-live-rag-100k-768/results/live-rag-100k.json"
+                    )
+                    dup.parent.mkdir(parents=True, exist_ok=True)
+                    dup.write_text(json.dumps({"suite_id": "live-rag-100k"}), encoding="utf-8")
+                    expected_error = "duplicate suite result for sharded suite"
+
+                with self.assertRaisesRegex(ValueError, expected_error):
+                    assembler.assemble_qualification(
+                        qualification_path=contract_path,
+                        artifacts_dir=artifacts_dir,
+                        output_dir=output_dir,
+                        candidate_commit=CANDIDATE_COMMIT,
+                        linux_artifact_path=archive_path,
+                        workspace=workspace,
+                    )
+                # Partial timing and diagnostic evidence must still be retained even on failure.
+                self.assertTrue((output_dir / "TIMING-SUMMARY.json").is_file())
+
+    def test_end_to_end_assembly_evidence_writer_and_asset_stager(self) -> None:
+        """Exercise assemble -> release_evidence -> stage_release_assets with real CLI checks."""
+        # Build a focused schema-v3 contract containing all 3 sharded suites + database-workloads + release-gate.
+        sharded_ids = {
+            "live-rag-100k",
+            "centroid-cost-matrix",
+            "criterion-regression",
+            "database-workloads",
+            "release-gate",
+        }
+        mini_contract = {
+            "contract_version": 3,
+            "release_version": "0.109.0",
+            "source_versions": ["0.108.3", "0.106.1"],
+            "postgresql_major": 18,
+            "build_kind": "exact-release",
+            "feature_scope": "default-release",
+            "build_provenance": self.contract["build_provenance"],
+            "candidate_identity": {"required": True},
+            "database_settings": self.contract["database_settings"],
+            "required_suites": [
+                copy.deepcopy(s) for s in self.contract["required_suites"] if s["id"] in sharded_ids
+            ],
+            "artifacts": [
+                {
+                    "id": "linux-amd64",
+                    "platform": "linux-amd64",
+                    "support_tier": "build-only",
+                    "required": True,
+                    "postgresql_major": 18,
+                    "version": "0.109.0",
+                }
+            ],
+            "workloads": [copy.deepcopy(self.contract["workloads"][0])],
+            "performance_budgets": copy.deepcopy(self.contract["performance_budgets"]),
+            "evidence": self.contract["evidence"],
+        }
+
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            contract_path, artifacts_dir, archive_path, digest = _build_synthetic_parallel_workspace(
+                workspace, mini_contract
+            )
+            # Attach valid database-workloads measurement so release_evidence validates both performance budgets.
+            wl_spec = mini_contract["workloads"][0]
+            base_case = {
+                "source_write_p50_ms": 8.0,
+                "source_write_p95_ms": 10.0,
+                "source_write_p99_ms": 12.0,
+                "throughput_rows_per_second": 1000.0,
+                "write_errors": 0,
+                **wl_spec["offered_load"],
+                "refresh_p95_ms": 10.0,
+                "freshness_p95_ms": 20.0,
+                "cpu_percent_peak": 50.0,
+                "memory_peak_bytes": 1024,
+                "wal_bytes": 1024,
+                "change_backlog_rows": 10,
+                "temp_spill_bytes": 0,
+                "output_log_bytes": 1024,
+                "storage_growth_bytes": 1024,
+                "exact_result": True,
+                "effective_strategy": "DIFFERENTIAL",
+                "full_fallback_count": 0,
+            }
+            db_meas = {
+                "kind": "database-workloads",
+                "postgresql_version": "18.6",
+                "durability_settings": mini_contract["database_settings"],
+                "candidate_commit": CANDIDATE_COMMIT,
+                "artifact_digest": digest,
+                "workloads": [
+                    {
+                        "id": wl_spec["id"],
+                        "population_rows": wl_spec["population_rows"],
+                        "batch_rows": wl_spec["batch_rows"],
+                        "offered_load": wl_spec["offered_load"],
+                        "cases": {
+                            "no-maintenance": {**base_case, "effective_strategy": "NONE"},
+                            "capture-only": dict(base_case),
+                            "active-refresh": dict(base_case),
+                        },
+                    }
+                ],
+            }
+            db_art = artifacts_dir / "qualification-evidence-regular-database-workloads"
+            db_raw = db_art / "raw/database-workloads.json"
+            db_raw.parent.mkdir(parents=True, exist_ok=True)
+            db_raw.write_text(json.dumps(db_meas, indent=2) + "\n", encoding="utf-8")
+            db_raw_bytes = db_raw.read_bytes()
+            db_res_path = db_art / "results/database-workloads.json"
+            db_res = json.loads(db_res_path.read_text(encoding="utf-8"))
+            db_res["measurement"] = db_meas
+            db_res["measurement_evidence"] = {
+                "path": "qualification-logs/raw/database-workloads.json",
+                "bytes": len(db_raw_bytes),
+                "sha256": hashlib.sha256(db_raw_bytes).hexdigest(),
+                "attachments": [],
+            }
+            db_res_path.write_text(json.dumps(db_res, indent=2), encoding="utf-8")
+
+            output_dir = workspace / "qualification-logs"
+            assembler.assemble_qualification(
+                qualification_path=contract_path,
+                artifacts_dir=artifacts_dir,
+                output_dir=output_dir,
+                candidate_commit=CANDIDATE_COMMIT,
+                linux_artifact_path=archive_path,
+                workspace=workspace,
+            )
+
+            # Run real scripts/release_evidence.py against the assembled results.
+            suite_args = []
+            for res in sorted((output_dir / "results").glob("*.json")):
+                suite_args.extend(["--suite-result", str(res)])
+            completed = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "scripts/release_evidence.py"),
+                    "--output",
+                    str(output_dir / "RELEASE-EVIDENCE.json"),
+                    "--version",
+                    "0.109.0",
+                    "--candidate-commit",
+                    CANDIDATE_COMMIT,
+                    "--qualification",
+                    str(contract_path),
+                    "--artifact",
+                    str(archive_path),
+                    *suite_args,
+                ],
+                cwd=workspace,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            manifest = json.loads((output_dir / "RELEASE-EVIDENCE.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["status"], "passed")
+            self.assertEqual(manifest["missing_required_suites"], [])
+            self.assertEqual(manifest["incomplete_required_suites"], [])
+
+            # Run real stage_release_assets to verify every merged log, measurement, and attachment digest.
+            staged_dir = workspace / "release-files"
+            stager.stage_release_assets(
+                output_dir,
+                workspace / "dist",
+                staged_dir,
+                workspace=workspace,
+            )
+            self.assertTrue((staged_dir / "qualification-evidence.tar.gz").is_file())
+
+            # Negative control: if a sharded suite is omitted, release_evidence exits non-zero and stager refuses publication.
+            (output_dir / "results/live-rag-100k.json").unlink()
+            (output_dir / "RELEASE-EVIDENCE.json").unlink()
+            blocked_args = []
+            for res in sorted((output_dir / "results").glob("*.json")):
+                blocked_args.extend(["--suite-result", str(res)])
+            blocked_run = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "scripts/release_evidence.py"),
+                    "--output",
+                    str(output_dir / "RELEASE-EVIDENCE.json"),
+                    "--version",
+                    "0.109.0",
+                    "--candidate-commit",
+                    CANDIDATE_COMMIT,
+                    "--qualification",
+                    str(contract_path),
+                    "--artifact",
+                    str(archive_path),
+                    *blocked_args,
+                ],
+                cwd=workspace,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertNotEqual(blocked_run.returncode, 0)
+            self.assertIn("live-rag-100k", blocked_run.stderr)
+            self.assertFalse((output_dir / "RELEASE-EVIDENCE.json").exists())
+            with self.assertRaises((FileNotFoundError, ValueError)):
+                stager.stage_release_assets(
+                    output_dir,
+                    workspace / "dist",
+                    workspace / "release-files-blocked",
+                    workspace=workspace,
+                )
+
+    def test_job_runner_executes_all_units_without_fail_fast_and_records_timings(self) -> None:
+        (ROOT / "target").mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="pgt-job-runner-", dir=ROOT / "target") as directory:
+            temp = Path(directory)
+            archive, _, _, _ = _make_candidate_archive(temp, self.contract)
+            out_dir = temp / "qualification-logs"
+            invocations = []
+
+            def fake_run(cmd, *, cwd, check):
+                invocations.append(cmd)
+                # Fail first unit, pass second unit to verify fail-fast is disabled within group.
+                return SimpleNamespace(returncode=1 if len(invocations) == 1 else 0)
+
+            with patch.object(job_runner.subprocess, "run", side_effect=fake_run), patch(
+                "sys.argv",
+                [
+                    "runner",
+                    "--qualification",
+                    str(ROOT / "tests/release/v0.109.0-qualification.json"),
+                    "--lane",
+                    "regular",
+                    "--job-id",
+                    "pgvector-0.8.7",
+                    "--artifact",
+                    str(archive),
+                    "--candidate-commit",
+                    CANDIDATE_COMMIT,
+                    "--output-dir",
+                    str(out_dir),
+                ],
+            ):
+                rc = job_runner.main()
+
+            self.assertEqual(rc, 1)
+            self.assertEqual(len(invocations), 2)
+            timing = json.loads(
+                (out_dir / "timings/regular--pgvector-0.8.7.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(timing["status"], "failed")
+            self.assertEqual([u["suite_id"] for u in timing["units"]], ["pgvector-0.8.7", "pgvector-catalog-upgrade"])
+            self.assertEqual([u["status"] for u in timing["units"]], ["failed", "passed"])
+
+
+if __name__ == "__main__":
+    unittest.main()
