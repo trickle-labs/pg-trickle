@@ -19,6 +19,8 @@ use std::time::Duration;
 const INPUT_BOUNDARY: i32 = 1;
 const BOUNDED_SOURCE_PROBED: i32 = 7;
 const BOUNDED_STAGE_BATCH: i32 = 8;
+#[cfg(not(feature = "light-e2e"))]
+const BOUNDED_STAGE_SPILL: i32 = 9;
 type RefreshObservations = Option<(i64, i64, i64, i64)>;
 type PinnedRefreshTask = tokio::task::JoinHandle<(PoolConnection<Postgres>, RefreshObservations)>;
 
@@ -528,16 +530,29 @@ async fn bounded_reader_ignores_other_consumers_columns() {
 #[tokio::test]
 async fn bounded_reader_cancelled_batch_recovers_on_same_backend() {
     let db = E2eDb::new_dedicated_instance().await.with_extension().await;
-    for (suffix, polling, expected_mode) in [("cdc", false, 1), ("poll", true, 2)] {
+    for (suffix, polling, expected_mode, spill) in [
+        ("cdc", false, 1, false),
+        ("poll", true, 2, false),
+        ("cdc_spill", false, 1, true),
+        ("poll_spill", true, 2, true),
+    ] {
+        let (phase, lock_key) = if spill {
+            ("bounded_stage_spill", BOUNDED_STAGE_SPILL)
+        } else {
+            ("bounded_stage_batch", BOUNDED_STAGE_BATCH)
+        };
+        // A retained inline payload makes the spill case exceed work_mem even
+        // when the reader projects away unrelated columns.
+        let size: i32 = if spill { 5000 } else { 200 };
         let source = format!("cancel_batch_{suffix}_src");
         let view = format!("cancel_batch_{suffix}_mv");
         let st = format!("cancel_batch_{suffix}_st");
         db.execute(&format!(
-            "CREATE TABLE {source}(id int PRIMARY KEY, v int NOT NULL)"
+            "CREATE TABLE {source}(id int PRIMARY KEY, v int NOT NULL, payload text NOT NULL)"
         ))
         .await;
         db.execute(&format!(
-            "INSERT INTO {source} SELECT i, i FROM generate_series(1, 200) i"
+            "INSERT INTO {source} SELECT i, i, repeat(md5(i::text), 16) FROM generate_series(1, {size}) i"
         ))
         .await;
         let relation = if polling {
@@ -551,7 +566,9 @@ async fn bounded_reader_cancelled_batch_recovers_on_same_backend() {
         } else {
             &source
         };
-        let query = format!("SELECT max(v) AS ex, count(*) AS n FROM {relation}");
+        let query = format!(
+            "SELECT max(v) AS ex, count(*) AS n, sum(length(payload)) AS bytes FROM {relation}"
+        );
         db.try_execute_with_config(
             &["SET pg_trickle.matview_polling = on"],
             &format!(
@@ -564,7 +581,7 @@ async fn bounded_reader_cancelled_batch_recovers_on_same_backend() {
             "SELECT pgtrickle.pause_scheduler(ARRAY['public.{st}'])"
         ))
         .await;
-        db.execute(&format!("DELETE FROM {source} WHERE id = 200"))
+        db.execute(&format!("DELETE FROM {source} WHERE id = {size}"))
             .await;
         if polling {
             db.execute(&format!("REFRESH MATERIALIZED VIEW CONCURRENTLY {view}"))
@@ -586,8 +603,7 @@ async fn bounded_reader_cancelled_batch_recovers_on_same_backend() {
         .await
         .unwrap();
         let (mut boundary, boundary_pid) = hold_boundary(&db, id).await;
-        let (mut batch, batch_pid) =
-            hold_phase(&db, id, "bounded_stage_batch", BOUNDED_STAGE_BATCH).await;
+        let (mut batch, batch_pid) = hold_phase(&db, id, phase, lock_key).await;
         let mut connection = db.pool.acquire().await.unwrap();
         let refresh_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
             .fetch_one(&mut *connection)
@@ -604,6 +620,13 @@ async fn bounded_reader_cancelled_batch_recovers_on_same_backend() {
         .fetch_one(&mut *connection)
         .await
         .unwrap();
+        let temp_prefix = format!("pgsql_tmp{refresh_pid}.");
+        let temp_files_before: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM pg_ls_tmpdir() WHERE starts_with(name, $1)")
+                .bind(&temp_prefix)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
         let task_st = st.clone();
         let task = tokio::spawn(async move {
             let mut tx = connection.begin().await.unwrap();
@@ -612,10 +635,15 @@ async fn bounded_reader_cancelled_batch_recovers_on_same_backend() {
                 "SET LOCAL work_mem = '1MB'",
                 "SET LOCAL pg_trickle.matview_polling = on",
                 "SET LOCAL pg_trickle.refresh_strategy = 'differential'",
-                "SET LOCAL pg_trickle.test_chaos_phase = 'bounded_stage_batch'",
+                "SET LOCAL temp_tablespaces = ''",
             ] {
                 sqlx::query(setting).execute(&mut *tx).await.unwrap();
             }
+            sqlx::query("SELECT set_config('pg_trickle.test_chaos_phase', $1, true)")
+                .bind(phase)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
             sqlx::query("SELECT set_config('pg_trickle.test_chaos_for_table', $1, true)")
                 .bind(&task_st)
                 .execute(&mut *tx)
@@ -630,16 +658,23 @@ async fn bounded_reader_cancelled_batch_recovers_on_same_backend() {
         });
         wait_for_input_boundary(&db, id, boundary_pid).await;
         if polling {
-            db.execute(&format!("INSERT INTO {source} VALUES (201, 10000)"))
-                .await;
+            db.execute(&format!(
+                "INSERT INTO {source} VALUES ({}, 10000, repeat('x', 512))",
+                size + 1
+            ))
+            .await;
             db.execute(&format!("REFRESH MATERIALIZED VIEW CONCURRENTLY {view}"))
                 .await;
         } else {
-            db.execute(&format!("DELETE FROM {source} WHERE id = 199"))
-                .await;
+            let upper = size - 1;
+            let lower = if spill { size / 4 } else { upper };
+            db.execute(&format!(
+                "DELETE FROM {source} WHERE id BETWEEN {lower} AND {upper}"
+            ))
+            .await;
         }
         release_boundary(&mut boundary, id).await;
-        wait_for_phase(&db, id, batch_pid, "bounded_stage_batch").await;
+        wait_for_phase(&db, id, batch_pid, phase).await;
         let app: String =
             sqlx::query_scalar("SELECT application_name FROM pg_stat_activity WHERE pid = $1")
                 .bind(refresh_pid)
@@ -650,6 +685,19 @@ async fn bounded_reader_cancelled_batch_recovers_on_same_backend() {
             app.ends_with(&format!("rows={expected_mode}")),
             "wrong reader mode: {app}"
         );
+        if spill {
+            let active_files: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_ls_tmpdir() WHERE starts_with(name, $1)",
+            )
+            .bind(&temp_prefix)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+            assert!(
+                active_files > temp_files_before,
+                "spill checkpoint must have a live temporary file"
+            );
+        }
         let cancelled: bool = sqlx::query_scalar("SELECT pg_cancel_backend($1)")
             .bind(refresh_pid)
             .fetch_one(&db.pool)
@@ -665,7 +713,7 @@ async fn bounded_reader_cancelled_batch_recovers_on_same_backend() {
             error.as_database_error().and_then(|e| e.code()).as_deref(),
             Some("57014")
         );
-        release_phase(&mut batch, id, BOUNDED_STAGE_BATCH).await;
+        release_phase(&mut batch, id, lock_key).await;
         let same_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
             .fetch_one(&mut *connection)
             .await
@@ -687,6 +735,16 @@ async fn bounded_reader_cancelled_batch_recovers_on_same_backend() {
             leftovers, leftovers_before,
             "cancelled staging relations must be removed"
         );
+        let temp_files_after: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM pg_ls_tmpdir() WHERE starts_with(name, $1)")
+                .bind(&temp_prefix)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            temp_files_after, temp_files_before,
+            "cancelled refresh must release temporary files"
+        );
         let source_oid: i64 = sqlx::query_scalar("SELECT $1::regclass::oid::bigint")
             .bind(relation)
             .fetch_one(&mut *connection)
@@ -706,12 +764,12 @@ async fn bounded_reader_cancelled_batch_recovers_on_same_backend() {
             db_error.message(),
             "bounded stage scan is not authorized outside an active refresh boundary"
         );
-        let unchanged: (i32, i64) =
-            sqlx::query_as(AssertSqlSafe(format!("SELECT ex, n FROM {st}")))
+        let unchanged: (i32, i64, i64) =
+            sqlx::query_as(AssertSqlSafe(format!("SELECT ex, n, bytes FROM {st}")))
                 .fetch_one(&mut *connection)
                 .await
                 .unwrap();
-        assert_eq!(unchanged, (200, 200));
+        assert_eq!(unchanged, (size, i64::from(size), i64::from(size) * 512));
         let frontier_after: Option<String> = sqlx::query_scalar(
             "SELECT frontier::text FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1",
         )

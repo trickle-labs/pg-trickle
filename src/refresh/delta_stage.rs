@@ -36,7 +36,7 @@ struct ArmedBoundedSource {
     snapshot_sql: Option<String>,
     snapshot_col_types: Option<Vec<(pg_sys::Oid, i32)>>,
     #[cfg(not(test))]
-    batch_barrier: Option<StreamTableMeta>,
+    batch_barrier: Option<(StreamTableMeta, &'static str)>,
     #[cfg(not(test))]
     subxid: pg_sys::SubTransactionId,
 }
@@ -312,13 +312,15 @@ unsafe fn execute_bounded_stage_scan(fcinfo: pg_sys::FunctionCallInfo) -> pg_sys
                     values.as_mut_ptr(),
                     nulls.as_mut_ptr(),
                 );
-                if !witnessed_batch && let Some(st) = &armed.batch_barrier {
+                // The spill checkpoint must observe the actual tuplestore state,
+                // not infer it from row count. Both test checkpoints run while
+                // the cursor, SPI result and partially copied store are live.
+                if !witnessed_batch
+                    && let Some((st, phase)) = &armed.batch_barrier
+                    && (*phase == "bounded_stage_batch" || !pg_sys::tuplestore_in_memory(tupstore))
+                {
                     witnessed_batch = true;
-                    let _ = crate::refresh::test_atomicity_barrier(
-                        st,
-                        "bounded_stage_batch",
-                        i64::from(mode) + 1,
-                    );
+                    let _ = crate::refresh::test_atomicity_barrier(st, phase, i64::from(mode) + 1);
                 }
             }
             pg_sys::SPI_freetuptable(tuptable);
@@ -1058,9 +1060,15 @@ impl DeltaStage {
                 snapshot_sql,
                 snapshot_col_types,
                 #[cfg(not(test))]
-                batch_barrier: (crate::config::pg_trickle_test_chaos_for_table() == st.pgt_name
-                    && crate::config::pg_trickle_test_chaos_phase() == "bounded_stage_batch")
-                    .then(|| st.clone()),
+                batch_barrier: if crate::config::pg_trickle_test_chaos_for_table() == st.pgt_name {
+                    match crate::config::pg_trickle_test_chaos_phase().as_str() {
+                        "bounded_stage_batch" => Some((st.clone(), "bounded_stage_batch")),
+                        "bounded_stage_spill" => Some((st.clone(), "bounded_stage_spill")),
+                        _ => None,
+                    }
+                } else {
+                    None
+                },
                 #[cfg(not(test))]
                 subxid: current_subxid(),
             },

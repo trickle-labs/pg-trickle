@@ -263,6 +263,18 @@ def run(mode, size, wide=False, repetition=0):
     return int(fields[3]), max(values) if values else None, float(fields[4])
 
 
+def assert_bounded_growth(mode, width, small_peak, large_peak):
+    """Allow missed transient samples but reject cardinality-dependent growth."""
+    # Two full batches of payload plus allocator/tuple overhead is generous
+    # compared with the sampled peaks; the separate 2 MiB ceiling still applies.
+    sampling_slack = 2 * 32 * width + 64 * 1024
+    if large_peak > small_peak + sampling_slack:
+        raise AssertionError(
+            f"SPI memory grew with cardinality for {mode} width={width}: "
+            f"{small_peak} -> {large_peak} bytes (slack={sampling_slack})"
+        )
+
+
 def main():
     print(
         "image=" + docker("image", "inspect", IMAGE, "--format", "{{.Id}}"), flush=True
@@ -315,14 +327,18 @@ def main():
                         f"negative control did not detect excessive SPI memory for {mode}: {peak}"
                     )
                 continue
-            (small, _, _), (large, _, _) = (run(mode, size) for size in (5000, 50000))
-            if not 0 < small < large:
-                raise AssertionError(
-                    f"expected increasing MERGE temp writes for {mode}: {small}, {large}"
+            # Check growth at both widths, not only a fixed ceiling per sample.
+            for wide in (False, True):
+                width = 4096 if wide else 512
+                (small, small_peak, _), (large, large_peak, _) = (
+                    run(mode, size, wide=wide) for size in (5000, 50000)
                 )
-            # Exercise inline 4 KiB rows at the same cardinalities as narrow rows.
-            for size in (5000, 50000):
-                run(mode, size, wide=True)
+                if not 0 < small < large:
+                    raise AssertionError(
+                        f"expected increasing MERGE temp writes for {mode} width={width}: "
+                        f"{small}, {large}"
+                    )
+                assert_bounded_growth(mode, width, small_peak, large_peak)
     except subprocess.CalledProcessError as error:
         print(error.stdout or "", error.stderr or "", file=sys.stderr)
         raise
