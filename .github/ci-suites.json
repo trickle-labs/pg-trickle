@@ -12097,6 +12097,18 @@
       "observed_light_s": null,
       "observed_full_s": 19.219
     },
+    "e2e_graph_keyless_snapshot_tests::test_graph_no_data_join_uses_defining_owner_search_path": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "graph no-data join / defining owner search path and authorization",
+      "assertion": "No-data graph refresh resolves owner sources and preserves role, path, duplicates and access barriers",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_graph_keyless_snapshot_tests::test_graph_rowwise_join_delivers_bulk_duplicates_across_mutation_cycles": {
       "allocation": "full_only",
       "features": "pg18",
@@ -25932,6 +25944,18 @@
       "cfg_note": null,
       "observed_light_s": 0.969,
       "observed_full_s": 10.184
+    },
+    "e2e_snapshot_consistency_tests::test_snapshot_restore_same_frontier_preserves_join_baseline_and_downstream": {
+      "allocation": "dual",
+      "features": "light-e2e (packaged ext) + pg18 (full container)",
+      "harness": "stock PG 18.6 packaged extension + custom E2E container",
+      "risk_surface": "snapshot restore / graph join baseline / downstream recovery",
+      "assertion": "Both packaged and preloaded runtimes preserve exact rows and graph recovery after restore",
+      "isolation": "parallel",
+      "dual_reason": "Snapshot and graph refresh behavior must hold in both installed-extension harnesses.",
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
     },
     "e2e_snapshot_refresh_consistency_tests::test_snapshot_refresh_race_keeps_frontier_and_rows_coherent": {
       "allocation": "light_only",

@@ -13342,8 +13342,48 @@ async fn test_centroid_delta_accumulator_memory_safety_and_recovery() {
         );
     }
 
-    // 3. Mid-aggregation error inside SAVEPOINT + rollback + 1536D recovery.
+    // Aggregate transition states must pass the same validation as direct calls.
+    db.execute_seq(&[
+        "CREATE AGGREGATE public.delta_bad_zero(real[], smallint) (SFUNC = pgtrickle._centroid_delta_step, STYPE = double precision[], INITCOND = '{0,0,0,5,0,5}')",
+        "CREATE AGGREGATE public.delta_bad_magnitude(real[], smallint) (SFUNC = pgtrickle._centroid_delta_step, STYPE = double precision[], INITCOND = '{1,1,3,1}')",
+        "CREATE AGGREGATE public.delta_valid_seed(real[], smallint) (SFUNC = pgtrickle._centroid_delta_step, STYPE = double precision[], INITCOND = '{1,1,1,1}')",
+    ])
+    .await;
     let mut tx = db.pool.begin().await.expect("begin tx");
+    for bad_sql in [
+        "SELECT public.delta_bad_zero(ARRAY[1,1]::real[], 1::smallint)",
+        "SELECT public.delta_bad_magnitude(ARRAY[1]::real[], 1::smallint)",
+    ] {
+        sqlx::query("SAVEPOINT invalid_seed")
+            .execute(&mut *tx)
+            .await
+            .expect("savepoint before invalid aggregate state");
+        let err = sqlx::query(bad_sql)
+            .execute(&mut *tx)
+            .await
+            .expect_err("inconsistent aggregate state must be rejected");
+        assert!(
+            err.to_string().contains("invalid accumulator state"),
+            "{err}"
+        );
+        sqlx::query("ROLLBACK TO SAVEPOINT invalid_seed")
+            .execute(&mut *tx)
+            .await
+            .expect("rollback invalid aggregate state");
+        sqlx::query("RELEASE SAVEPOINT invalid_seed")
+            .execute(&mut *tx)
+            .await
+            .expect("release savepoint");
+    }
+    let seeded: Vec<f64> = sqlx::query_scalar(
+        "SELECT public.delta_valid_seed(ARRAY[1]::real[], sign) FROM (VALUES (1::smallint), (-1::smallint)) AS input(sign)",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("valid aggregate state after rollback");
+    assert_eq!(seeded, vec![1.0, 3.0, 1.0, 3.0]);
+
+    // 3. Mid-aggregation error inside SAVEPOINT + rollback + 1536D recovery.
     sqlx::query("SAVEPOINT agg_fail")
         .execute(&mut *tx)
         .await

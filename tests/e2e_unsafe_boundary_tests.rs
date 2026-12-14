@@ -45,6 +45,10 @@ async fn test_centroid_accumulator_toast_and_error_recovery() {
         "CREATE TABLE external_state(s float8[])",
         "ALTER TABLE external_state ALTER COLUMN s SET STORAGE EXTERNAL",
         "INSERT INTO external_state SELECT array_fill(0::float8,ARRAY[3074],ARRAY[2])",
+        "CREATE TABLE external_vector(v real[])",
+        "ALTER TABLE external_vector ALTER COLUMN v SET STORAGE EXTERNAL",
+        "INSERT INTO external_vector SELECT array_agg(i::real ORDER BY i) FROM generate_series(1,1536) i",
+        "CREATE AGGREGATE public.delta_bad_seed(real[], smallint) (SFUNC = pgtrickle._centroid_delta_step, STYPE = double precision[], INITCOND = '{0,0,0,5,0,5}')",
     ])
     .await;
     let normalized: bool = db.query_scalar(
@@ -54,7 +58,45 @@ async fn test_centroid_accumulator_toast_and_error_recovery() {
          FROM external_state"
     ).await;
     assert!(normalized);
+    let toast_relation: String = db
+        .query_scalar(
+            "SELECT format('%I.%I', n.nspname, t.relname) FROM pg_class c \
+         JOIN pg_class t ON t.oid = c.reltoastrelid \
+         JOIN pg_namespace n ON n.oid = t.relnamespace WHERE c.oid = 'external_vector'::regclass",
+        )
+        .await;
+    let toast_rows: i64 = db
+        .query_scalar(&format!("SELECT count(*) FROM {toast_relation}"))
+        .await;
+    assert!(toast_rows > 0, "vector input must be stored in TOAST");
     let mut tx = db.pool.begin().await.expect("begin");
+    sqlx::query("SAVEPOINT bad_seed")
+        .execute(&mut *tx)
+        .await
+        .expect("savepoint before invalid aggregate state");
+    let err = sqlx::query("SELECT public.delta_bad_seed(ARRAY[1,1]::real[], 1::smallint)")
+        .execute(&mut *tx)
+        .await
+        .expect_err("reject inconsistent aggregate state");
+    assert!(
+        err.to_string().contains("invalid accumulator state"),
+        "{err}"
+    );
+    sqlx::query("ROLLBACK TO SAVEPOINT bad_seed")
+        .execute(&mut *tx)
+        .await
+        .expect("recover from invalid aggregate state");
+    let toasted: Vec<f64> = sqlx::query_scalar(
+        "SELECT pgtrickle._centroid_delta(v, 1::smallint) FROM external_vector, generate_series(1,2)",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("aggregate toasted vector across repeated transitions");
+    assert_eq!(toasted.len(), 3074);
+    assert_eq!(
+        (toasted[0], toasted[1], toasted[2], toasted[3073]),
+        (2.0, 2.0, 2.0, 3072.0)
+    );
     sqlx::query("SAVEPOINT before_error")
         .execute(&mut *tx)
         .await

@@ -234,13 +234,18 @@ fn accumulate_delta_in_place(
         return Err(invalid("contribution count exceeds exact float64 range"));
     }
     let sign_f = f64::from(sign);
+    let no_operations = state[1] == 0.0;
     let (sums, mags) = state[2..].split_at_mut(dimensions);
     for ((sum, mag), &raw_value) in sums.iter_mut().zip(mags.iter_mut()).zip(values.iter()) {
         let value = f64::from(raw_value);
         if !value.is_finite() {
             return Err(invalid("vector components must be finite"));
         }
-        if !sum.is_finite() || !(*mag >= 0.0 && mag.is_finite()) {
+        if !sum.is_finite()
+            || !(*mag >= 0.0 && mag.is_finite())
+            || (no_operations && (*sum != 0.0 || *mag != 0.0))
+            || sum.abs() > 2.0 * *mag
+        {
             return Err(invalid("invalid accumulator state"));
         }
         let next_sum = *sum + sign_f * value;
@@ -1219,5 +1224,21 @@ mod tests {
         assert!(accumulate_delta_in_place(&mut bad_state, &v1, 1).is_err());
         // Rejects mismatched dimension
         assert!(accumulate_delta_in_place(&mut state, &[1.0_f32, 2.0], 1).is_err());
+    }
+
+    #[test]
+    fn test_accumulate_delta_in_place_rejects_inconsistent_state() {
+        for mut state in [
+            vec![0.0, 0.0, 5.0, 5.0],
+            vec![0.0, 0.0, 0.0, 5.0],
+            vec![1.0, 1.0, 3.0, 1.0],
+        ] {
+            assert!(validate_delta_state_slice(&state).is_err());
+            assert!(accumulate_delta_in_place(&mut state, &[1.0], 1).is_err());
+        }
+        let mut state = vec![1.0, 1.0, 2.0, 1.0];
+        assert!(validate_delta_state_slice(&state).is_ok());
+        accumulate_delta_in_place(&mut state, &[1.0], -1).unwrap();
+        assert_eq!(state, vec![0.0, 2.0, 1.0, 2.0]);
     }
 }

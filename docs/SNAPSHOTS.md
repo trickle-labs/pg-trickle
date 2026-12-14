@@ -6,18 +6,18 @@ derived state, bootstrap a replica, build deterministic test
 fixtures, or compare two refresh runs without having to re-derive
 the data.
 
-> **Supported feature.** Snapshot mutation is accepted only for a relation
-> recorded in `pgtrickle.pgt_snapshots` with matching OID, provenance token,
-> relation kind, schema, and stream-table owner.
+> **Supported feature.** Snapshot management requires a relation recorded in
+> `pgtrickle.pgt_snapshots` with matching OID, provenance token, relation kind,
+> schema, and stream-table owner. Snapshot row contents must remain unmodified.
 
 ---
 
 ## Why snapshots?
 
-A stream table's contents are *derived* — pg_trickle can always
-recompute them from the source tables. But recomputation is not
-free, and there are operational situations where having a frozen
-copy is cheaper, safer, or simpler:
+A stream table's contents are *derived* and can be recomputed when
+the necessary source history is available. Recomputation is not free,
+and there are operational situations where having a frozen copy is
+cheaper, safer, or simpler:
 
 - **Replica bootstrap.** When you stand up a new read replica or a
   fresh environment, you can restore from a snapshot in seconds
@@ -28,8 +28,9 @@ copy is cheaper, safer, or simpler:
   table later.
 - **Test fixtures.** Snapshot a stream table from a representative
   environment and check it into a test database.
-- **Cheap rollback.** If a defining-query change goes wrong,
-  restore from the most recent snapshot while you investigate.
+- **Investigation.** Preserve a copy before a defining-query change for
+  comparison. A change that replaces the stream table's storage changes its
+  relation identity, so an older snapshot bound to that storage is rejected.
 
 ---
 
@@ -156,8 +157,34 @@ SELECT pgtrickle.restore_from_snapshot(
 ### Disaster recovery
 
 Combine snapshots with regular `pg_dump` of the source tables.
-After a restore, pg_trickle's frontier tracking ensures the stream
-table will catch up correctly when CDC resumes.
+An unmodified snapshot retains its recorded frontier; restore uses that
+frontier and the available history to decide whether differential catch-up is
+safe or a protected reinitialization is needed.
+
+### Snapshot integrity and recovery
+
+Do not modify snapshot rows or their hidden identity columns. Row edits are
+out-of-band corruption: the saved frontier describes the original row image.
+Restore checks relation identity, provenance, ownership, and layout, but does
+not verify the snapshot's contents against the source. A modified snapshot may
+therefore be accepted, and later differential refreshes can leave incorrect
+rows or duplicate counts in place without detecting them.
+
+If snapshot contents or a materialization are suspect, preserve the archive
+and source history before taking recovery action. At a stable source boundary,
+compare the stream table with its defining query, including duplicate counts
+and any representation differences relevant to the application. For ordinary
+streams whose results can be reconstructed from trusted sources, reinitialize
+and refresh affected streams in dependency order, from sources to consumers;
+verify the results and reconcile external consumers before resuming delivery.
+Coordinate any orchestration-mode handoff with the owner of an externally
+managed graph.
+
+Do not assume a whole-query rebuild is safe when source history has been
+removed or `RETAIN` has sealed historical groups. Preserve existing data and
+use a trusted recovery source and the applicable
+[partition-retention recovery guidance](tutorials/PARTITIONED_TABLES.md)
+before rebuilding.
 
 ---
 

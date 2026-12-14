@@ -8,6 +8,117 @@ mod reference_clients;
 use e2e::E2eDb;
 
 #[tokio::test]
+async fn test_graph_no_data_join_uses_defining_owner_search_path() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute_seq(&[
+        "CREATE ROLE graph_path_owner NOLOGIN",
+        "GRANT pgtrickle_admin, pgtrickle_operator TO graph_path_owner",
+        "GRANT EXECUTE ON FUNCTION pgtrickle.refresh_graph_strict(regclass[], bytea, text) TO graph_path_owner",
+        "CREATE SCHEMA graph_path_private AUTHORIZATION graph_path_owner",
+        "CREATE TABLE graph_path_private.path_left (id int NOT NULL, n int NOT NULL)",
+        "CREATE TABLE graph_path_private.path_right (id int NOT NULL, label text NOT NULL)",
+        "INSERT INTO graph_path_private.path_left VALUES (1, 2), (1, 2)",
+        "INSERT INTO graph_path_private.path_right VALUES (1, 'private')",
+        "GRANT SELECT, MAINTAIN ON graph_path_private.path_left, graph_path_private.path_right TO graph_path_owner",
+        "CREATE TABLE public.path_left (id int NOT NULL, n int NOT NULL)",
+        "CREATE TABLE public.path_right (id int NOT NULL, label text NOT NULL)",
+        "INSERT INTO public.path_left VALUES (9, 1)",
+        "INSERT INTO public.path_right VALUES (9, 'decoy')",
+    ]).await;
+    let mut setup = db.pool.begin().await.expect("begin owner setup");
+    sqlx::raw_sql(
+        "SET LOCAL ROLE graph_path_owner;
+         SET LOCAL search_path = graph_path_private, pg_catalog;
+         SELECT pgtrickle.create_stream_table(name => 'graph_path_private.path_join', query => 'SELECT l.id, g.value, r.label FROM path_left l CROSS JOIN LATERAL generate_series(1, l.n) g(value) JOIN path_right r ON r.id = l.id', schedule => '1h', refresh_mode => 'DIFFERENTIAL', initialize => false, orchestration_mode => 'EXTERNAL');
+         SELECT pgtrickle.create_stream_table(name => 'graph_path_private.path_child', query => 'SELECT id, value, label FROM path_join', schedule => '1h', refresh_mode => 'DIFFERENTIAL', initialize => false, orchestration_mode => 'EXTERNAL')",
+    ).execute(&mut *setup).await.expect("create graph under defining owner path");
+    setup.commit().await.expect("commit owner setup");
+    let saved_path: String = db.query_scalar("SELECT defining_search_path FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = 'graph_path_private' AND pgt_name = 'path_join'").await;
+    assert_eq!(saved_path, "graph_path_private, pg_catalog");
+
+    let root = "graph_path_private.path_child";
+    let digest = reference_clients::graph_digest(&db.pool, root).await;
+    reference_clients::refresh_graph(&db.pool, root, &digest).await;
+    let mut tx = db.pool.begin().await.expect("begin no-data refresh");
+    sqlx::raw_sql("SET LOCAL ROLE graph_path_owner; SET LOCAL search_path = public, pg_catalog")
+        .execute(&mut *tx)
+        .await
+        .expect("set caller role and path");
+    let no_data: bool = sqlx::query_scalar(
+        "SELECT count(*) = 2 AND bool_and(value->>'result_class' = 'NO_DATA') FROM pgtrickle.refresh_graph_strict(ARRAY[$1::regclass], $2::bytea, 'ERROR') r CROSS JOIN LATERAL jsonb_each(r.node_results)",
+    ).bind(root).bind(&digest).fetch_one(&mut *tx).await.expect("refresh no-data graph with owner path");
+    assert!(no_data);
+    let (role, path): (String, String) =
+        sqlx::query_as("SELECT current_user::text, current_setting('search_path')")
+            .fetch_one(&mut *tx)
+            .await
+            .expect("read caller context after refresh");
+    assert_eq!(role, "graph_path_owner");
+    assert_eq!(path, "public, pg_catalog");
+    tx.commit().await.expect("commit no-data refresh");
+
+    let expected = "SELECT l.id, g.value, r.label FROM graph_path_private.path_left l CROSS JOIN LATERAL generate_series(1, l.n) g(value) JOIN graph_path_private.path_right r ON r.id = l.id";
+    for table in ["graph_path_private.path_join", root] {
+        db.assert_st_matches_query(table, expected).await;
+        let rows: i64 = db
+            .query_scalar(&format!("SELECT count(*) FROM {table}"))
+            .await;
+        assert_eq!(rows, 4, "duplicate multiplicity in {table}");
+    }
+    db.execute("UPDATE graph_path_private.path_right SET label = 'changed'")
+        .await;
+    reference_clients::refresh_graph_without_full(&db.pool, root, &digest).await;
+    for table in ["graph_path_private.path_join", root] {
+        db.assert_st_matches_query(table, expected).await;
+    }
+
+    let before: String = db
+        .query_scalar(
+            "SELECT frontier::text FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'path_join'",
+        )
+        .await;
+    db.execute("REVOKE SELECT ON graph_path_private.path_right FROM graph_path_owner")
+        .await;
+    db.execute("UPDATE graph_path_private.path_right SET label = 'denied'")
+        .await;
+    let mut denied = db.pool.begin().await.expect("begin denied refresh");
+    sqlx::raw_sql("SET LOCAL ROLE graph_path_owner; SET LOCAL search_path = public, pg_catalog; SAVEPOINT before_denied")
+        .execute(&mut *denied).await.expect("set denied caller context");
+    let error = sqlx::query("SELECT graph_refresh_id FROM pgtrickle.refresh_graph_strict(ARRAY[$1::regclass], $2::bytea, 'ERROR')")
+        .bind(root).bind(&digest).execute(&mut *denied).await.expect_err("owner without source access must be rejected");
+    assert_eq!(
+        error.as_database_error().and_then(|e| e.code()).as_deref(),
+        Some("0A000")
+    );
+    assert!(error.to_string().contains("PGT_EXT_GRAPH_INVALID"));
+    sqlx::query("ROLLBACK TO SAVEPOINT before_denied")
+        .execute(&mut *denied)
+        .await
+        .expect("recover denied refresh");
+    let (role, path): (String, String) =
+        sqlx::query_as("SELECT current_user::text, current_setting('search_path')")
+            .fetch_one(&mut *denied)
+            .await
+            .expect("read caller context after error");
+    assert_eq!(role, "graph_path_owner");
+    assert_eq!(path, "public, pg_catalog");
+    denied
+        .commit()
+        .await
+        .expect("commit denied caller transaction");
+    let after: String = db
+        .query_scalar(
+            "SELECT frontier::text FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'path_join'",
+        )
+        .await;
+    assert_eq!(after, before, "denied refresh must not advance frontier");
+    let label: String = db
+        .query_scalar("SELECT min(label) FROM graph_path_private.path_child")
+        .await;
+    assert_eq!(label, "changed");
+}
+
+#[tokio::test]
 async fn test_graph_small_projection_delta_preserves_temporal_null_duplicates() {
     let db = E2eDb::new().await.with_extension().await;
     sqlx::raw_sql("CREATE TABLE temporal_rows(value text, day date, local_stamp timestamp, stamp timestamptz);
@@ -232,6 +343,31 @@ async fn test_graph_rowwise_join_reconciles_stale_contract_baseline() {
         assert_eq!(strategy, expected, "label={label}");
         db.assert_st_matches_query("baseline_join", "SELECT l.id, g.value, r.label FROM baseline_left l CROSS JOIN LATERAL generate_series(1, l.n) g(value) JOIN baseline_right r ON r.id = l.id").await;
     }
+    db.execute("DELETE FROM pgtrickle.pgt_refresh_history WHERE pgt_id = (SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'baseline_join')").await;
+    for (label, expected) in [
+        ("history_missing", "explicit_dml_reconciled"),
+        ("history_restored", "explicit_dml_exact_join"),
+    ] {
+        sqlx::query("UPDATE baseline_right SET label = $1")
+            .bind(label)
+            .execute(&db.pool)
+            .await
+            .expect("mutate source after history removal");
+        reference_clients::refresh_graph_without_full(&db.pool, root, &digest).await;
+        let strategy: String = db.query_scalar("SELECT merge_strategy_used FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'baseline_join' AND h.status = 'COMPLETED' ORDER BY h.refresh_id DESC LIMIT 1").await;
+        assert_eq!(strategy, expected, "label={label}");
+        db.assert_st_matches_query("baseline_join", "SELECT l.id, g.value, r.label FROM baseline_left l CROSS JOIN LATERAL generate_series(1, l.n) g(value) JOIN baseline_right r ON r.id = l.id").await;
+    }
+    db.execute("UPDATE pgtrickle.pgt_refresh_history SET contract_generation = NULL WHERE refresh_id = (SELECT max(h.refresh_id) FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'baseline_join' AND h.status = 'COMPLETED')").await;
+    sqlx::query("UPDATE baseline_right SET label = $1")
+        .bind("history_legacy")
+        .execute(&db.pool)
+        .await
+        .expect("mutate source after legacy history");
+    reference_clients::refresh_graph_without_full(&db.pool, root, &digest).await;
+    let strategy: String = db.query_scalar("SELECT merge_strategy_used FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'baseline_join' AND h.status = 'COMPLETED' ORDER BY h.refresh_id DESC LIMIT 1").await;
+    assert_eq!(strategy, "explicit_dml_reconciled");
+    db.assert_st_matches_query("baseline_join", "SELECT l.id, g.value, r.label FROM baseline_left l CROSS JOIN LATERAL generate_series(1, l.n) g(value) JOIN baseline_right r ON r.id = l.id").await;
 }
 
 #[tokio::test]

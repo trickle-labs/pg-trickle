@@ -6447,6 +6447,14 @@ The caller must own the destination stream table and have `SELECT` privilege on
 the snapshot. The snapshot relation must still match its cataloged OID,
 provenance, owner, stream binding, and user-column layout.
 
+Snapshot rows and hidden identity columns must remain unmodified. Provenance
+checks establish the relation's identity, not the integrity of its contents.
+An edited snapshot is out-of-band corruption: restore may accept it and later
+differential refreshes may retain incorrect rows or multiplicities without
+detecting them. Preserve the archive and source history, and follow the
+[snapshot integrity and recovery guidance](SNAPSHOTS.md#snapshot-integrity-and-recovery)
+before rebuilding affected streams or resuming external consumers.
+
 ```sql
 SELECT pgtrickle.restore_from_snapshot(
     'public.orders_agg',
