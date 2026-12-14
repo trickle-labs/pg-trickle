@@ -12109,6 +12109,18 @@
       "observed_light_s": null,
       "observed_full_s": 53.398
     },
+    "e2e_graph_keyless_snapshot_tests::test_graph_rowwise_join_reconciles_stale_contract_baseline": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "extension runtime / regression witness",
+      "assertion": "Contract generation invalidates the rowwise join baseline",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_graph_keyless_snapshot_tests::test_graph_small_projection_delta_preserves_temporal_null_duplicates": {
       "allocation": "full_only",
       "features": "pg18",

@@ -201,6 +201,40 @@ async fn test_graph_join_keeps_row_security_admission_barrier_after_reconciled_b
 }
 
 #[tokio::test]
+async fn test_graph_rowwise_join_reconciles_stale_contract_baseline() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute_seq(&[
+        "CREATE TABLE baseline_left (id int NOT NULL, n int NOT NULL)",
+        "CREATE TABLE baseline_right (id int NOT NULL, label text NOT NULL)",
+        "INSERT INTO baseline_left VALUES (1, 2)",
+        "INSERT INTO baseline_right VALUES (1, 'old')",
+        "SELECT pgtrickle.create_stream_table(name => 'baseline_join', query => 'SELECT l.id, g.value, r.label FROM baseline_left l CROSS JOIN LATERAL generate_series(1, l.n) g(value) JOIN baseline_right r ON r.id = l.id', schedule => '1h', refresh_mode => 'DIFFERENTIAL', initialize => false, orchestration_mode => 'EXTERNAL')",
+    ]).await;
+    let root = "public.baseline_join";
+    let digest = reference_clients::graph_digest(&db.pool, root).await;
+    reference_clients::refresh_graph(&db.pool, root, &digest).await;
+    for (label, stale, expected) in [
+        ("warm", false, "explicit_dml_reconciled"),
+        ("current", false, "explicit_dml_exact_join"),
+        ("stale", true, "explicit_dml_reconciled"),
+        ("restored", false, "explicit_dml_exact_join"),
+    ] {
+        if stale {
+            db.execute("UPDATE pgtrickle.pgt_refresh_history SET contract_generation = contract_generation - 1 WHERE refresh_id = (SELECT max(h.refresh_id) FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'baseline_join' AND h.status = 'COMPLETED')").await;
+        }
+        sqlx::query("UPDATE baseline_right SET label = $1")
+            .bind(label)
+            .execute(&db.pool)
+            .await
+            .expect("mutate source");
+        reference_clients::refresh_graph_without_full(&db.pool, root, &digest).await;
+        let strategy: String = db.query_scalar("SELECT merge_strategy_used FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'baseline_join' AND h.status = 'COMPLETED' ORDER BY h.refresh_id DESC LIMIT 1").await;
+        assert_eq!(strategy, expected, "label={label}");
+        db.assert_st_matches_query("baseline_join", "SELECT l.id, g.value, r.label FROM baseline_left l CROSS JOIN LATERAL generate_series(1, l.n) g(value) JOIN baseline_right r ON r.id = l.id").await;
+    }
+}
+
+#[tokio::test]
 async fn test_graph_rowwise_join_delivers_bulk_duplicates_across_mutation_cycles() {
     use std::collections::BTreeMap;
     type Row = (i32, i32, Option<String>);

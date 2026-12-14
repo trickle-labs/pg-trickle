@@ -78,19 +78,24 @@ pub(crate) fn exact_rowwise_join_has_deterministic_row_id(
     expr.starts_with("pgtrickle.encode_row_id_v3('JOIN_KEY',")
 }
 
-pub(crate) fn has_reconciled_baseline(pgt_id: i64) -> Result<bool, PgTrickleError> {
-    let strategy = Spi::get_one_with_args::<String>(
-        "SELECT merge_strategy_used FROM pgtrickle.pgt_refresh_history \
+pub(crate) fn has_reconciled_baseline(
+    pgt_id: i64,
+    contract_generation: i64,
+) -> Result<bool, PgTrickleError> {
+    if !crate::catalog::history_has_contract_generation()? {
+        return Ok(false);
+    }
+    let valid = Spi::get_one_with_args::<bool>(
+        "SELECT COALESCE(contract_generation = $2 AND merge_strategy_used IN \
+         ('explicit_dml_reconciled', 'explicit_dml_exact_join', 'reconciliation_delta'), false) \
+         FROM pgtrickle.pgt_refresh_history \
          WHERE pgt_id = $1 AND status = 'COMPLETED' ORDER BY refresh_id DESC LIMIT 1",
-        &[pgt_id.into()],
+        &[pgt_id.into(), contract_generation.into()],
     )
     .map_err(|e| {
         PgTrickleError::SpiError(format!("reconciliation baseline lookup for {pgt_id}: {e}"))
     })?;
-    Ok(matches!(
-        strategy.as_deref(),
-        Some("explicit_dml_reconciled" | "explicit_dml_exact_join" | "reconciliation_delta")
-    ))
+    Ok(valid.unwrap_or(false))
 }
 
 /// Return `true` when the latest completed refresh for `pgt_id` under the exact

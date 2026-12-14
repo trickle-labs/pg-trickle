@@ -3889,7 +3889,7 @@ fn execute_differential_refresh_inner(
     let use_vector_agg = vector_plan.is_some();
     let reconciled_baseline = crate::refresh::current_graph_sources_locked()
         && query_has_join
-        && super::phd1::has_reconciled_baseline(st.pgt_id)?;
+        && super::phd1::has_reconciled_baseline(st.pgt_id, st.contract_generation)?;
     let exact_pointwise_scans = super::phd1::exact_rowwise_join_scan_count(&parsed_query.tree);
     let exact_pointwise = crate::refresh::current_graph_sources_locked()
         && (query_has_join || !resolved.is_deduplicated)
@@ -3923,7 +3923,8 @@ fn execute_differential_refresh_inner(
     // deterministic JOIN_KEY row_id, and explicit_dml applies exact image-matched
     // counted DELETE + plain INSERT, skip the O(N) full-table phantom scan iff
     // runtime verification proves every 'D' and 'I' row in __pgt_delta applied
-    // with exact multiplicity (`del_count + ins_count == delta_rows`).
+    // with exact multiplicity (`del_count + ins_count == delta_rows`). This
+    // checks the applied delta, not the correctness of untouched baseline rows.
     let exact_signed_multiset_join = query_has_join
         && !resolved.is_deduplicated
         && use_explicit_dml
