@@ -320,7 +320,9 @@ def main():
                 raise AssertionError(
                     f"expected increasing MERGE temp writes for {mode}: {small}, {large}"
                 )
-            run(mode, 5000, wide=True)
+            # Exercise inline 4 KiB rows at the same cardinalities as narrow rows.
+            for size in (5000, 50000):
+                run(mode, size, wide=True)
     except subprocess.CalledProcessError as error:
         print(error.stdout or "", error.stderr or "", file=sys.stderr)
         raise

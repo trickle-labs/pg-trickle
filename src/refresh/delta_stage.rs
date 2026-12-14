@@ -6,6 +6,11 @@ use crate::version::Frontier;
 use pgrx::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+/// Keep SPI result memory proportional to a small number of tuples, even for
+/// wide rows. Larger batches trade higher transient memory for fewer fetches.
+#[cfg(not(test))]
+const BOUNDED_STAGE_BATCH_ROWS: std::ffi::c_long = 32;
+
 #[derive(Debug, Clone)]
 struct PendingBoundedSource {
     source_relid: pg_sys::Oid,
@@ -267,7 +272,7 @@ unsafe fn execute_bounded_stage_scan(fcinfo: pg_sys::FunctionCallInfo) -> pg_sys
         let mut nulls = vec![false; expected_types.len()];
         let mut witnessed_batch = false;
         loop {
-            pg_sys::SPI_cursor_fetch(portal, true, 32);
+            pg_sys::SPI_cursor_fetch(portal, true, BOUNDED_STAGE_BATCH_ROWS);
             let processed = pg_sys::SPI_processed;
             let tuptable = pg_sys::SPI_tuptable;
             if tuptable.is_null() {

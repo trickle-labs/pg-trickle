@@ -698,9 +698,13 @@ async fn bounded_reader_cancelled_batch_recovers_on_same_backend() {
             .execute(&mut *connection)
             .await
             .expect_err("cancelled capability must be revoked");
+        let db_error = direct.as_database_error().expect("database error");
+        assert_eq!(db_error.code().as_deref(), Some("42501"));
+        // A still-armed capability could reject the call on a later validation
+        // check. Require the error from the capability lookup itself.
         assert_eq!(
-            direct.as_database_error().and_then(|e| e.code()).as_deref(),
-            Some("42501")
+            db_error.message(),
+            "bounded stage scan is not authorized outside an active refresh boundary"
         );
         let unchanged: (i32, i64) =
             sqlx::query_as(AssertSqlSafe(format!("SELECT ex, n FROM {st}")))
