@@ -537,6 +537,238 @@ fn upgrade_image_available() -> bool {
     matches!(std::env::var("PGS_UPGRADE_FROM"), Ok(v) if !v.is_empty())
 }
 
+// A restart is required because PostgreSQL keeps loaded extension libraries
+// in each backend until it exits.
+async fn switch_upgrade_files(db: &mut E2eDb, library: &str, sql_dir: &str, quiesce: bool) {
+    if quiesce {
+        let drained: bool = db.query_scalar("SELECT pgtrickle.quiesce(60)").await;
+        assert!(drained, "historical upgrade did not quiesce");
+    }
+    db.pool.close().await;
+    let container = db.container_id().to_owned();
+    let destination = format!("{container}:/usr/lib/postgresql/18/lib/pg_trickle.so");
+    let sql_source = format!("{sql_dir}/.");
+    let sql_destination = format!("{container}:/usr/share/postgresql/18/extension/");
+    for args in [
+        vec!["stop", &container],
+        vec!["cp", library, &destination],
+        vec!["cp", &sql_source, &sql_destination],
+        vec!["start", &container],
+    ] {
+        let status = std::process::Command::new("docker")
+            .args(&args)
+            .status()
+            .expect("execute upgrade container operation");
+        assert!(
+            status.success(),
+            "upgrade container operation failed: {args:?}"
+        );
+    }
+    db.pool = db.reconnect_after_restart().await;
+}
+
+async fn install_historical(db: &mut E2eDb, quiesce: bool) {
+    let root = std::env::var("PGS_UPGRADE_HISTORICAL_DIR")
+        .expect("the upgrade suite must supply its verified historical package");
+    switch_upgrade_files(
+        db,
+        &format!("{root}/lib/pg_trickle.so"),
+        &format!("{root}/extension"),
+        quiesce,
+    )
+    .await;
+}
+
+async fn install_intermediate(db: &mut E2eDb, quiesce: bool) {
+    let root = std::env::var("PGS_UPGRADE_INTERMEDIATE_DIR")
+        .expect("the upgrade suite must supply its verified intermediate package");
+    switch_upgrade_files(
+        db,
+        &format!("{root}/lib/pg_trickle.so"),
+        &format!("{root}/extension"),
+        quiesce,
+    )
+    .await;
+}
+
+async fn install_candidate(db: &mut E2eDb, quiesce: bool) {
+    let root = std::env::var("PGT_EXTENSION_DIR").expect("candidate package directory is required");
+    assert!(
+        quiesce,
+        "candidate transition must drain historical refreshes"
+    );
+    let drained: bool = db.query_scalar("SELECT pgtrickle.quiesce(60)").await;
+    assert!(drained, "candidate transition did not quiesce");
+    let previous: i64 = db
+        .query_scalar("SELECT COALESCE(max(refresh_id), 0) FROM pgtrickle.pgt_refresh_history")
+        .await;
+    let old_version: String = db
+        .query_scalar("SELECT extversion FROM pg_extension WHERE extname='pg_trickle'")
+        .await;
+    let since = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("current time")
+        .as_secs()
+        .to_string();
+    switch_upgrade_files(
+        db,
+        &format!("{root}/usr/lib/postgresql/18/lib/pg_trickle.so"),
+        &format!("{root}/usr/share/postgresql/18/extension"),
+        false,
+    )
+    .await;
+    e2e::attest_release_installation(db.container_id());
+    let warning = format!(
+        "shared library is {} but installed SQL extension is {old_version}",
+        env!("CARGO_PKG_VERSION")
+    );
+    let mut blocked = false;
+    for _ in 0..30 {
+        let output = std::process::Command::new("docker")
+            .args(["logs", "--since", &since, db.container_id()])
+            .output()
+            .expect("read scheduler logs");
+        let logs = String::from_utf8_lossy(&output.stderr);
+        if logs.contains(&warning) && logs.contains("scheduler: refusing to refresh") {
+            blocked = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    assert!(
+        blocked,
+        "candidate scheduler did not report the version mismatch"
+    );
+    let after: i64 = db
+        .query_scalar("SELECT COALESCE(max(refresh_id), 0) FROM pgtrickle.pgt_refresh_history")
+        .await;
+    assert_eq!(after, previous, "a refresh ran while versions differed");
+}
+
+async fn prepare_intermediate_scheduler(db: &mut E2eDb, streams: &str) {
+    db.execute("ALTER SYSTEM SET pg_trickle.enabled = 'off'")
+        .await;
+    install_intermediate(db, false).await;
+    db.execute(&format!(
+        "SELECT pgtrickle.pause_scheduler(ARRAY[{streams}])"
+    ))
+    .await;
+    db.execute("ALTER SYSTEM RESET pg_trickle.enabled").await;
+    db.execute("SELECT pg_reload_conf()").await;
+    db.execute("SELECT pgtrickle.resume_all()").await;
+    tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+}
+
+async fn refresh_identity_graph(db: &E2eDb, root: &str) {
+    db.execute(&format!("SELECT * FROM pgtrickle.refresh_graph_strict(ARRAY['public.{root}'::regclass], (SELECT graph_digest FROM pgtrickle.graph_contract(ARRAY['public.{root}'::regclass])), 'ALLOW')")).await;
+}
+
+async fn affected_historical_identity_scenario() {
+    let mut db = E2eDb::new_dedicated().await;
+    install_historical(&mut db, false).await;
+    db.execute("CREATE EXTENSION pg_trickle VERSION '0.108.1' CASCADE")
+        .await;
+    db.execute("CREATE TABLE affected_src (key char(8) PRIMARY KEY, value int NOT NULL)")
+        .await;
+    db.execute("INSERT INTO affected_src VALUES (('ab' || chr(9))::bpchar, 1)")
+        .await;
+    db.create_st(
+        "affected_root",
+        "SELECT key, 100 / value AS value FROM affected_src",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.create_st(
+        "affected_downstream",
+        "SELECT key, value FROM affected_root",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.execute("SELECT pgtrickle.pause_scheduler(ARRAY['public.affected_root', 'public.affected_downstream'])").await;
+    db.execute("SELECT pgtrickle.create_stream_table(name=>'affected_consumer', query=>'SELECT key FROM affected_src', schedule=>'1h', refresh_mode=>'DIFFERENTIAL', orchestration_mode=>'EXTERNAL')").await;
+    refresh_identity_graph(&db, "affected_consumer").await;
+    let consumer: String = db.query_scalar("SELECT consumer_id::text FROM pgtrickle.register_output_delta_consumer('public.affected_consumer'::regclass, 'affected-identity', (SELECT contract_digest FROM pgtrickle.stream_table_contract('public.affected_consumer'::regclass)), 'RESNAPSHOT_REQUIRED')").await;
+    let frontier: i64 = db.query_scalar(&format!("SELECT acknowledged_batch_token FROM pgtrickle.pgt_output_delta_consumers WHERE consumer_id='{consumer}'::uuid")).await;
+    db.execute("UPDATE affected_src SET value=2").await;
+    install_intermediate(&mut db, true).await;
+    db.execute("ALTER EXTENSION pg_trickle UPDATE TO '0.108.2'")
+        .await;
+    prepare_intermediate_scheduler(
+        &mut db,
+        "'public.affected_root','public.affected_downstream'",
+    )
+    .await;
+    db.execute("INSERT INTO affected_src VALUES ('ab',4)").await;
+    db.refresh_st("affected_root").await;
+    db.execute("UPDATE affected_src SET value=5 WHERE key='ab'")
+        .await;
+    db.refresh_st("affected_root").await;
+    let old_counts: (i64, i64, i64) = sqlx::query_as("SELECT count(*), count(*) FILTER (WHERE get_byte(__pgt_row_id,0)=2), count(*) FILTER (WHERE get_byte(__pgt_row_id,0)=3) FROM affected_root").fetch_one(&db.pool).await.expect("read historical identity multiset");
+    assert_eq!(
+        old_counts,
+        (3, 1, 2),
+        "published v0.108.2 must reproduce the specific mixed-identity defect"
+    );
+    let historical_diff: bool = db.query_scalar("SELECT EXISTS ((SELECT key, value FROM affected_root EXCEPT ALL SELECT key, 100/value FROM affected_src) UNION ALL (SELECT key, 100/value FROM affected_src EXCEPT ALL SELECT key, value FROM affected_root))").await;
+    assert!(
+        historical_diff,
+        "the historical result must expose the reproduced discrepancy"
+    );
+    install_candidate(&mut db, true).await;
+    db.execute("ALTER EXTENSION pg_trickle UPDATE TO '0.109.0'")
+        .await;
+    db.execute("SELECT pgtrickle.resume_all()").await;
+    db.execute("SELECT pgtrickle.rebuild_cdc_triggers()").await;
+    let retained: (i64, bool) = sqlx::query_as("SELECT (SELECT count(*) FROM affected_root), needs_reinit FROM pgtrickle.pgt_stream_tables WHERE pgt_name='affected_root'").fetch_one(&db.pool).await.expect("inspect affected migration");
+    assert_eq!(
+        retained,
+        (3, true),
+        "migration must preserve rows and mark a protected rebuild"
+    );
+    db.refresh_st("affected_root").await;
+    db.refresh_st("affected_downstream").await;
+    db.assert_st_matches_query(
+        "affected_root",
+        "SELECT key, 100/value AS value FROM affected_src",
+    )
+    .await;
+    db.assert_st_matches_query(
+        "affected_downstream",
+        "SELECT key, 100/value AS value FROM affected_src",
+    )
+    .await;
+    let repaired: (i64, i64) = sqlx::query_as(
+        "SELECT count(*), count(*) FILTER (WHERE get_byte(__pgt_row_id,0)=2) FROM affected_root",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("inspect repaired identities");
+    assert_eq!(repaired, (2, 0));
+    db.execute("UPDATE affected_src SET value=6 WHERE key='ab'")
+        .await;
+    db.refresh_st("affected_root").await;
+    db.refresh_st("affected_downstream").await;
+    db.assert_st_matches_query(
+        "affected_root",
+        "SELECT key, 100/value AS value FROM affected_src",
+    )
+    .await;
+    db.assert_st_matches_query(
+        "affected_downstream",
+        "SELECT key, 100/value AS value FROM affected_src",
+    )
+    .await;
+    let strategy: bool = db.query_scalar("SELECT h.action='DIFFERENTIAL' AND h.status='COMPLETED' AND NOT h.was_full_fallback FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING(pgt_id) WHERE s.pgt_name='affected_root' ORDER BY h.refresh_id DESC LIMIT 1").await;
+    assert!(
+        strategy,
+        "the repaired root must subsequently refresh differentially"
+    );
+    let after: i64 = db.query_scalar(&format!("SELECT acknowledged_batch_token FROM pgtrickle.pgt_output_delta_consumers WHERE consumer_id='{consumer}'::uuid")).await;
+    assert_eq!(after, frontier);
+}
+
 #[tokio::test]
 #[ignore]
 async fn test_upgrade_embedding_helpers_from_01083() {
@@ -545,7 +777,8 @@ async fn test_upgrade_embedding_helpers_from_01083() {
     {
         return;
     }
-    let db = E2eDb::new_without_extension().await;
+    let mut db = E2eDb::new_dedicated().await;
+    install_historical(&mut db, false).await;
     db.execute("CREATE EXTENSION vector").await;
     db.execute("CREATE EXTENSION pg_trickle VERSION '0.108.3' CASCADE")
         .await;
@@ -560,8 +793,10 @@ async fn test_upgrade_embedding_helpers_from_01083() {
          'SELECT 1 AS id', 'SELECT 1 AS id', 'FULL', 'FULL', 'ACTIVE', true, 'public, pg_catalog')",
     )
     .await;
+    install_candidate(&mut db, true).await;
     db.execute("ALTER EXTENSION pg_trickle UPDATE TO '0.109.0'")
         .await;
+    db.execute("SELECT pgtrickle.resume_all()").await;
     let legacy_failure_recorded: bool = db.query_scalar("SELECT member_failure_recorded FROM pgtrickle.pgt_scheduler_jobs WHERE unit_key = 'legacy'").await;
     assert!(
         !legacy_failure_recorded,
@@ -821,7 +1056,8 @@ async fn test_upgrade_preserves_existing_vector_expression_index() {
     {
         return;
     }
-    let db = E2eDb::new_without_extension().await;
+    let mut db = E2eDb::new_dedicated().await;
+    install_historical(&mut db, false).await;
     db.execute("CREATE EXTENSION vector").await;
     db.execute("CREATE EXTENSION pg_trickle VERSION '0.108.3' CASCADE")
         .await;
@@ -839,8 +1075,10 @@ async fn test_upgrade_preserves_existing_vector_expression_index() {
     db.execute("CREATE INDEX upgrade_existing_ann ON upgrade_index_st USING hnsw ((embedding::vector(3)) vector_l2_ops)").await;
     let before: (i64, i64, String) = sqlx::query_as("SELECT c.oid::bigint, pg_relation_filenode(c.oid)::bigint, format_type(a.atttypid, a.atttypmod) FROM pg_class c JOIN pg_attribute a ON a.attrelid='upgrade_index_st'::regclass AND a.attname='embedding' WHERE c.oid='upgrade_existing_ann'::regclass")
         .fetch_one(&db.pool).await.expect("inspect pre-upgrade index and type");
+    install_candidate(&mut db, true).await;
     db.execute("ALTER EXTENSION pg_trickle UPDATE TO '0.109.0'")
         .await;
+    db.execute("SELECT pgtrickle.resume_all()").await;
     db.execute("UPDATE upgrade_index_src SET embedding='[0,0,1]' WHERE id=2")
         .await;
     let previous: i64 = db.query_scalar("SELECT COALESCE(MAX(h.refresh_id), 0) FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name='upgrade_index_st'").await;
@@ -888,7 +1126,8 @@ async fn test_upgrade_distance_subscriptions_preserves_legacy_rows() {
     {
         return;
     }
-    let db = E2eDb::new_without_extension().await;
+    let mut db = E2eDb::new_dedicated().await;
+    install_historical(&mut db, false).await;
     db.execute("CREATE EXTENSION vector").await;
     db.execute("CREATE EXTENSION pg_trickle VERSION '0.108.3' CASCADE")
         .await;
@@ -904,8 +1143,10 @@ async fn test_upgrade_distance_subscriptions_preserves_legacy_rows() {
     )
     .await;
     db.execute("INSERT INTO pgtrickle.pgt_distance_subscriptions(stream_table,channel,vector_column,query_vector,op,threshold) VALUES ('public.upgrade_alert_st','known','embedding','[1,0,0]','<->',0.5), ('missing.legacy','unresolved','embedding','[1,0,0]','<->',0.5), ('public.upgrade_alert_st','legacy_bits','bits','101','<<->>',1)").await;
+    install_candidate(&mut db, true).await;
     db.execute("ALTER EXTENSION pg_trickle UPDATE TO '0.109.0'")
         .await;
+    db.execute("SELECT pgtrickle.resume_all()").await;
     let bound: i64 = db.query_scalar("SELECT count(*) FROM pgtrickle.pgt_distance_subscriptions WHERE pgt_id=(SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name='upgrade_alert_st')").await;
     let unresolved: i64 = db.query_scalar("SELECT count(*) FROM pgtrickle.pgt_distance_subscriptions WHERE stream_table='missing.legacy' AND pgt_id IS NULL").await;
     assert_eq!(bound, 0);
@@ -931,7 +1172,8 @@ async fn test_upgrade_ann_epoch_handles_old_catalog_and_rollback() {
     {
         return;
     }
-    let db = E2eDb::new_without_extension().await;
+    let mut db = E2eDb::new_dedicated().await;
+    install_historical(&mut db, false).await;
     db.execute("CREATE EXTENSION pg_trickle VERSION '0.108.3' CASCADE")
         .await;
     db.execute("CREATE TABLE upgrade_epoch_source (id int PRIMARY KEY)")
@@ -948,6 +1190,7 @@ async fn test_upgrade_ann_epoch_handles_old_catalog_and_rollback() {
     db.execute("INSERT INTO upgrade_epoch_immediate_source VALUES (1)")
         .await;
     db.execute("SELECT pgtrickle.create_stream_table('upgrade_epoch_immediate', 'SELECT id FROM upgrade_epoch_immediate_source', NULL, 'IMMEDIATE')").await;
+    install_candidate(&mut db, true).await;
     let mut conn = db.pool.acquire().await.expect("acquire upgrade connection");
     sqlx::query("BEGIN")
         .execute(&mut *conn)
@@ -957,20 +1200,24 @@ async fn test_upgrade_ann_epoch_handles_old_catalog_and_rollback() {
         .execute(&mut *conn)
         .await
         .expect("upgrade in transaction");
-    sqlx::query("INSERT INTO upgrade_epoch_source VALUES (1)")
-        .execute(&mut *conn)
-        .await
-        .expect("insert during upgrade");
-    sqlx::query("SELECT pgtrickle.refresh_stream_table('upgrade_epoch_stream')")
-        .execute(&mut *conn)
-        .await
-        .expect("refresh during upgrade");
-    let epoch: i64 = sqlx::query_scalar("SELECT ann_refresh_epoch FROM pgtrickle.pgt_stream_tables WHERE pgt_name='upgrade_epoch_stream'").fetch_one(&mut *conn).await.expect("read upgraded epoch");
-    assert!(epoch > 0);
+    let upgraded_version: String =
+        sqlx::query_scalar("SELECT extversion FROM pg_extension WHERE extname='pg_trickle'")
+            .fetch_one(&mut *conn)
+            .await
+            .expect("read transactional extension version");
+    assert_eq!(upgraded_version, "0.109.0");
     sqlx::query("ROLLBACK")
         .execute(&mut *conn)
         .await
         .expect("roll back upgrade");
+    drop(conn);
+    install_historical(&mut db, false).await;
+    db.execute("SELECT pgtrickle.resume_all()").await;
+    let mut conn = db
+        .pool
+        .acquire()
+        .await
+        .expect("acquire historical connection");
     sqlx::query("INSERT INTO upgrade_epoch_immediate_source VALUES (2)")
         .execute(&mut *conn)
         .await
@@ -986,11 +1233,47 @@ async fn test_upgrade_ann_epoch_handles_old_catalog_and_rollback() {
     sqlx::query("SELECT pgtrickle.refresh_stream_table('upgrade_epoch_stream')")
         .execute(&mut *conn)
         .await
-        .expect("old catalog still refreshes in same backend");
+        .expect("old catalog refreshes after historical binary restoration");
+    drop(conn);
+    install_candidate(&mut db, true).await;
+    let mut conn = db
+        .pool
+        .acquire()
+        .await
+        .expect("acquire candidate connection");
     sqlx::query("ALTER EXTENSION pg_trickle UPDATE TO '0.109.0'")
         .execute(&mut *conn)
         .await
         .expect("commit upgrade");
+    sqlx::query("SELECT pgtrickle.resume_all()")
+        .execute(&mut *conn)
+        .await
+        .expect("resume capture after upgrade");
+    sqlx::query("BEGIN")
+        .execute(&mut *conn)
+        .await
+        .expect("begin upgraded refresh transaction");
+    sqlx::query("INSERT INTO upgrade_epoch_source VALUES (1)")
+        .execute(&mut *conn)
+        .await
+        .expect("insert in upgraded transaction");
+    sqlx::query("SELECT pgtrickle.refresh_stream_table('upgrade_epoch_stream')")
+        .execute(&mut *conn)
+        .await
+        .expect("refresh in upgraded transaction");
+    let epoch: i64 = sqlx::query_scalar("SELECT ann_refresh_epoch FROM pgtrickle.pgt_stream_tables WHERE pgt_name='upgrade_epoch_stream'")
+        .fetch_one(&mut *conn).await.expect("read transactional refresh epoch");
+    assert!(epoch > 0);
+    sqlx::query("ROLLBACK")
+        .execute(&mut *conn)
+        .await
+        .expect("roll back upgraded refresh transaction");
+    let rolled_back: bool =
+        sqlx::query_scalar("SELECT NOT EXISTS (SELECT 1 FROM upgrade_epoch_source WHERE id=1)")
+            .fetch_one(&mut *conn)
+            .await
+            .expect("check source transaction rollback");
+    assert!(rolled_back);
     sqlx::query("INSERT INTO upgrade_epoch_source VALUES (3)")
         .execute(&mut *conn)
         .await
@@ -2744,40 +3027,23 @@ async fn test_upgrade_v1082_rebuilds_bpchar_identity_before_differential() {
         return;
     }
 
-    let db = E2eDb::new_without_extension().await;
+    let mut db = E2eDb::new_dedicated().await;
+    install_historical(&mut db, false).await;
     db.execute("CREATE EXTENSION pg_trickle VERSION '0.108.1' CASCADE")
         .await;
     let installed_version: String = db
         .query_scalar("SELECT extversion FROM pg_extension WHERE extname = 'pg_trickle'")
         .await;
     assert_eq!(installed_version, "0.108.1");
-    // The upgrade image loads the current Rust library with the historical
-    // 0.108.1 SQL archive. Provide the future SQL symbol temporarily and
-    // delegate it to V2. This test seeds semantically old persisted state;
-    // it does not run the 0.108.1 library.
-    db.execute(
-        "CREATE FUNCTION pgtrickle.encode_row_id_v3(identity_domain text, record anyelement) \
-         RETURNS bytea STABLE PARALLEL SAFE LANGUAGE SQL \
-         AS $$ SELECT pgtrickle.encode_row_id_v2($1, $2) $$",
-    )
-    .await;
-    db.execute(
-        "ALTER EXTENSION pg_trickle ADD FUNCTION \
-         pgtrickle.encode_row_id_v3(text, anyelement)",
-    )
-    .await;
     db.execute("CREATE TABLE bpchar_upgrade_source (key CHAR(8) PRIMARY KEY, value INT NOT NULL)")
         .await;
     db.execute("INSERT INTO bpchar_upgrade_source VALUES (('ab' || chr(9))::bpchar, 1)")
         .await;
-    db.create_st(
-        "bpchar_upgrade_st",
-        "SELECT key, CASE WHEN value = 0 THEN 1 / value ELSE 100 / value END AS value \
-         FROM public.bpchar_upgrade_source",
-        "1m",
-        "DIFFERENTIAL",
-    )
-    .await;
+    db.execute("SELECT pgtrickle.create_stream_table(name=>'bpchar_upgrade_st', query=>'SELECT key, CASE WHEN value = 0 THEN 1 / value ELSE 100 / value END AS value FROM public.bpchar_upgrade_source', schedule=>'1h', refresh_mode=>'DIFFERENTIAL', orchestration_mode=>'EXTERNAL')").await;
+    db.execute("SELECT pgtrickle.create_stream_table(name=>'bpchar_upgrade_downstream', query=>'SELECT key, value FROM public.bpchar_upgrade_st', schedule=>'1h', refresh_mode=>'DIFFERENTIAL', orchestration_mode=>'EXTERNAL')").await;
+    refresh_identity_graph(&db, "bpchar_upgrade_downstream").await;
+    let consumer: String = db.query_scalar("SELECT consumer_id::text FROM pgtrickle.register_output_delta_consumer('public.bpchar_upgrade_st'::regclass, 'identity-upgrade', (SELECT contract_digest FROM pgtrickle.stream_table_contract('public.bpchar_upgrade_st'::regclass)), 'RESNAPSHOT_REQUIRED')").await;
+    let consumer_frontier: i64 = db.query_scalar(&format!("SELECT acknowledged_batch_token FROM pgtrickle.pgt_output_delta_consumers WHERE consumer_id='{consumer}'::uuid")).await;
 
     let (current_st_version, source_oid, old_ids_are_v2, current_buffer_version): (
         i16,
@@ -2797,23 +3063,12 @@ async fn test_upgrade_v1082_rebuilds_bpchar_identity_before_differential() {
     .fetch_one(&db.pool)
     .await
     .expect("read old persisted identity version");
-    assert_eq!(current_st_version, 3);
+    assert_eq!(current_st_version, 2);
     assert!(
         old_ids_are_v2,
         "the persisted row identities must be V2 bytes"
     );
-    assert_eq!(current_buffer_version, Some(3));
-    db.execute(
-        "UPDATE pgtrickle.pgt_stream_tables SET row_identity_version = 2 \
-         WHERE pgt_name = 'bpchar_upgrade_st'",
-    )
-    .await;
-    db.execute(
-        "UPDATE pgtrickle.pgt_change_buffers SET row_identity_version = 2, row_probe_version = 1 \
-         WHERE source_kind = 'BASE' \
-           AND source_id = 'public.bpchar_upgrade_source'::regclass::oid::bigint",
-    )
-    .await;
+    assert_eq!(current_buffer_version, Some(2));
     let (seeded_st_version, seeded_buffer_version): (Option<i16>, Option<i16>) = sqlx::query_as(
         "SELECT st.row_identity_version, cb.row_identity_version \
          FROM pgtrickle.pgt_stream_tables st \
@@ -2848,14 +3103,7 @@ async fn test_upgrade_v1082_rebuilds_bpchar_identity_before_differential() {
         queued_bytes_are_v2,
         "queued CDC identities must be V2 bytes"
     );
-    db.execute(
-        "ALTER EXTENSION pg_trickle DROP FUNCTION \
-         pgtrickle.encode_row_id_v3(text, anyelement)",
-    )
-    .await;
-    db.execute("DROP FUNCTION pgtrickle.encode_row_id_v3(text, anyelement)")
-        .await;
-
+    install_intermediate(&mut db, true).await;
     db.execute("ALTER EXTENSION pg_trickle UPDATE TO '0.108.2'")
         .await;
     let (st_version, needs_reinit, buffer_version): (Option<i16>, bool, Option<i16>) =
@@ -2887,8 +3135,19 @@ async fn test_upgrade_v1082_rebuilds_bpchar_identity_before_differential() {
         "migration must preserve queued V2 bytes"
     );
 
+    prepare_intermediate_scheduler(
+        &mut db,
+        "'public.bpchar_upgrade_st','public.bpchar_upgrade_downstream'",
+    )
+    .await;
+    install_candidate(&mut db, true).await;
+    db.execute("ALTER EXTENSION pg_trickle UPDATE TO '0.109.0'")
+        .await;
+    db.execute("SELECT pgtrickle.resume_all()").await;
+    db.execute("SELECT pgtrickle.rebuild_cdc_triggers()").await;
+
     let failed_rebuild = db
-        .try_execute("SELECT pgtrickle.refresh_stream_table('public.bpchar_upgrade_st')")
+        .try_execute("SELECT * FROM pgtrickle.refresh_graph_strict(ARRAY['public.bpchar_upgrade_downstream'::regclass], (SELECT graph_digest FROM pgtrickle.graph_contract(ARRAY['public.bpchar_upgrade_downstream'::regclass])), 'ALLOW')")
         .await
         .expect_err("a failing defining query must not complete the rebuild");
     assert!(
@@ -2917,7 +3176,7 @@ async fn test_upgrade_v1082_rebuilds_bpchar_identity_before_differential() {
         .await;
     db.execute("INSERT INTO bpchar_upgrade_source VALUES ('ab', 4)")
         .await;
-    db.refresh_st("public.bpchar_upgrade_st").await;
+    refresh_identity_graph(&db, "bpchar_upgrade_downstream").await;
     let (st_version, needs_reinit): (Option<i16>, bool) = sqlx::query_as(
         "SELECT row_identity_version, needs_reinit FROM pgtrickle.pgt_stream_tables \
          WHERE pgt_name = 'bpchar_upgrade_st'",
@@ -2940,16 +3199,29 @@ async fn test_upgrade_v1082_rebuilds_bpchar_identity_before_differential() {
          FROM public.bpchar_upgrade_source",
     )
     .await;
+    db.assert_st_matches_query(
+        "public.bpchar_upgrade_downstream",
+        "SELECT key, CASE WHEN value = 0 THEN 1 / value ELSE 100 / value END AS value FROM public.bpchar_upgrade_source",
+    )
+    .await;
 
     db.execute("UPDATE bpchar_upgrade_source SET value = 5 WHERE key = 'ab'")
         .await;
-    db.refresh_st("public.bpchar_upgrade_st").await;
+    refresh_identity_graph(&db, "bpchar_upgrade_downstream").await;
     db.assert_st_matches_query(
         "public.bpchar_upgrade_st",
         "SELECT key, CASE WHEN value = 0 THEN 1 / value ELSE 100 / value END AS value \
          FROM public.bpchar_upgrade_source",
     )
     .await;
+    db.assert_st_matches_query(
+        "public.bpchar_upgrade_downstream",
+        "SELECT key, CASE WHEN value = 0 THEN 1 / value ELSE 100 / value END AS value FROM public.bpchar_upgrade_source",
+    )
+    .await;
+    let after_frontier: i64 = db.query_scalar(&format!("SELECT acknowledged_batch_token FROM pgtrickle.pgt_output_delta_consumers WHERE consumer_id='{consumer}'::uuid")).await;
+    assert_eq!(after_frontier, consumer_frontier);
+    affected_historical_identity_scenario().await;
 }
 
 #[tokio::test]
