@@ -808,7 +808,10 @@ async fn bounded_reader_cancelled_batch_recovers_on_same_backend() {
         .fetch_one(&mut *connection)
         .await
         .unwrap();
-        assert!(recovered_differentially, "recovery must complete differentially");
+        assert!(
+            recovered_differentially,
+            "recovery must complete differentially"
+        );
         db.assert_st_matches_query(&st, &query).await;
         assert_no_full_fallback(&db, &st).await;
     }
