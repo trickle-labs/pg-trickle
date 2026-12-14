@@ -17,9 +17,10 @@ for entry in \
 done
 export PGS_UPGRADE_HISTORICAL_DIR="$history_dir/0.108.1"
 export PGS_UPGRADE_INTERMEDIATE_DIR="$history_dir/0.108.2"
+export PGS_UPGRADE_IMAGE="pg_trickle_upgrade_e2e:identity-$$"
 PGS_E2E_BASE_IMAGE="${PGS_E2E_BASE_IMAGE:-pg_trickle_release_candidate:local}" \
     tests/build_e2e_upgrade_image.sh 0.108.1 0.109.0
-export PGS_E2E_IMAGE=pg_trickle_upgrade_e2e:latest
+export PGS_E2E_IMAGE="$PGS_UPGRADE_IMAGE"
 export PGS_UPGRADE_FROM=0.108.1 PGS_UPGRADE_TO=0.109.0
 bash scripts/run_e2e_tests.sh --test e2e_upgrade_tests \
     test_upgrade_v1082_rebuilds_bpchar_identity_before_differential \

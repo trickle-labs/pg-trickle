@@ -9,6 +9,19 @@ import unittest
 
 
 class UpgradeSliceCommandTests(unittest.TestCase):
+    def test_upgrade_image_builder_uses_requested_tag(self):
+        root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as directory:
+            docker = Path(directory) / "docker"
+            build_args = Path(directory) / "build-args"
+            docker.write_text('#!/bin/sh\nif [ "$1" = build ]; then printf "%s\\n" "$@" > "$BUILD_ARGS"; fi\n')
+            docker.chmod(0o755)
+            env = {**os.environ, "PATH": directory + os.pathsep + os.environ["PATH"],
+                   "BUILD_ARGS": str(build_args), "PGS_UPGRADE_IMAGE": "pg_trickle_upgrade_e2e:isolated-test"}
+            subprocess.run(["bash", "tests/build_e2e_upgrade_image.sh", "0.108.1", "0.109.0"],
+                           cwd=root, env=env, check=True, capture_output=True, text=True)
+            self.assertIn("-t\npg_trickle_upgrade_e2e:isolated-test\n", build_args.read_text())
+
     def test_nextest_outcomes_are_preserved(self):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text()
         step = workflow.split("      - name: Run upgrade E2E slice\n", 1)[1]

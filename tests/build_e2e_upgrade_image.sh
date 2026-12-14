@@ -35,8 +35,7 @@ EXTRA_ARGS="${*:-}"
 # without --platform defaults to the native OS/arch of the host, which is
 # correct for local developer and CI builds alike.
 
-IMAGE_NAME="pg_trickle_upgrade_e2e"
-IMAGE_TAG="latest"
+IMAGE="${PGS_UPGRADE_IMAGE:-pg_trickle_upgrade_e2e:latest}"
 BASE_IMAGE="${PGS_E2E_BASE_IMAGE:-pg_trickle_e2e:latest}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -78,14 +77,14 @@ if [[ ${#chain_steps[@]} -gt 0 ]]; then
 fi
 
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-echo "  Building upgrade E2E image: ${IMAGE_NAME}:${IMAGE_TAG}"
+echo "  Building upgrade E2E image: ${IMAGE}"
 echo "  Upgrade path: ${FROM_VERSION} → ${TO_VERSION}"
 echo "  Base image:   ${BASE_IMAGE}"
 echo "  Dockerfile:   ${SCRIPT_DIR}/Dockerfile.e2e-upgrade"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
 docker build \
-    -t "${IMAGE_NAME}:${IMAGE_TAG}" \
+    -t "${IMAGE}" \
     --build-arg "BASE_IMAGE=${BASE_IMAGE}" \
     --build-arg "FROM_VERSION=${FROM_VERSION}" \
     --build-arg "TO_VERSION=${TO_VERSION}" \
@@ -95,12 +94,12 @@ docker build \
 
 echo ""
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-echo "  ✓ Image built: ${IMAGE_NAME}:${IMAGE_TAG}"
+echo "  ✓ Image built: ${IMAGE}"
 echo "  Upgrade path: ${FROM_VERSION} → ${TO_VERSION}"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 echo ""
 echo "To test manually:"
-echo "  docker run --rm -d --name pgs-upgrade -e POSTGRES_PASSWORD=postgres -p 15432:5432 ${IMAGE_NAME}:${IMAGE_TAG}"
+echo "  docker run --rm -d --name pgs-upgrade -e POSTGRES_PASSWORD=postgres -p 15432:5432 ${IMAGE}"
 echo "  sleep 3"
 echo "  psql -h localhost -p 15432 -U postgres -c \"CREATE EXTENSION pg_trickle VERSION '${FROM_VERSION}';\""
 echo "  psql -h localhost -p 15432 -U postgres -c \"ALTER EXTENSION pg_trickle UPDATE TO '${TO_VERSION}';\""
