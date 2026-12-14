@@ -368,6 +368,50 @@ async fn test_graph_rowwise_join_reconciles_stale_contract_baseline() {
     let strategy: String = db.query_scalar("SELECT merge_strategy_used FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'baseline_join' AND h.status = 'COMPLETED' ORDER BY h.refresh_id DESC LIMIT 1").await;
     assert_eq!(strategy, "explicit_dml_reconciled");
     db.assert_st_matches_query("baseline_join", "SELECT l.id, g.value, r.label FROM baseline_left l CROSS JOIN LATERAL generate_series(1, l.n) g(value) JOIN baseline_right r ON r.id = l.id").await;
+    db.execute("UPDATE pgtrickle.pgt_refresh_history SET status = 'FAILED' WHERE pgt_id = (SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'baseline_join')").await;
+    for (label, expected) in [
+        ("history_incomplete", "explicit_dml_reconciled"),
+        ("history_recovered", "explicit_dml_exact_join"),
+    ] {
+        sqlx::query("UPDATE baseline_right SET label = $1")
+            .bind(label)
+            .execute(&db.pool)
+            .await
+            .expect("mutate source after incomplete history");
+        reference_clients::refresh_graph_without_full(&db.pool, root, &digest).await;
+        let strategy: String = db.query_scalar("SELECT merge_strategy_used FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'baseline_join' AND h.status = 'COMPLETED' ORDER BY h.refresh_id DESC LIMIT 1").await;
+        assert_eq!(strategy, expected, "label={label}");
+        db.assert_st_matches_query("baseline_join", "SELECT l.id, g.value, r.label FROM baseline_left l CROSS JOIN LATERAL generate_series(1, l.n) g(value) JOIN baseline_right r ON r.id = l.id").await;
+    }
+    db.execute("ALTER TABLE pgtrickle.pgt_refresh_history DROP COLUMN contract_generation")
+        .await;
+    for label in ["legacy_column_missing_1", "legacy_column_missing_2"] {
+        sqlx::query("UPDATE baseline_right SET label = $1")
+            .bind(label)
+            .execute(&db.pool)
+            .await
+            .expect("mutate source with legacy history schema");
+        reference_clients::refresh_graph_without_full(&db.pool, root, &digest).await;
+        let strategy: String = db.query_scalar("SELECT merge_strategy_used FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'baseline_join' AND h.status = 'COMPLETED' ORDER BY h.refresh_id DESC LIMIT 1").await;
+        assert_eq!(strategy, "explicit_dml_reconciled", "label={label}");
+        db.assert_st_matches_query("baseline_join", "SELECT l.id, g.value, r.label FROM baseline_left l CROSS JOIN LATERAL generate_series(1, l.n) g(value) JOIN baseline_right r ON r.id = l.id").await;
+    }
+    db.execute("ALTER TABLE pgtrickle.pgt_refresh_history ADD COLUMN contract_generation bigint")
+        .await;
+    for (label, expected) in [
+        ("history_column_restored", "explicit_dml_reconciled"),
+        ("history_column_rebound", "explicit_dml_exact_join"),
+    ] {
+        sqlx::query("UPDATE baseline_right SET label = $1")
+            .bind(label)
+            .execute(&db.pool)
+            .await
+            .expect("mutate source after history schema restoration");
+        reference_clients::refresh_graph_without_full(&db.pool, root, &digest).await;
+        let strategy: String = db.query_scalar("SELECT merge_strategy_used FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'baseline_join' AND h.status = 'COMPLETED' ORDER BY h.refresh_id DESC LIMIT 1").await;
+        assert_eq!(strategy, expected, "label={label}");
+        db.assert_st_matches_query("baseline_join", "SELECT l.id, g.value, r.label FROM baseline_left l CROSS JOIN LATERAL generate_series(1, l.n) g(value) JOIN baseline_right r ON r.id = l.id").await;
+    }
 }
 
 #[tokio::test]
