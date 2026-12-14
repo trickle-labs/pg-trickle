@@ -49,6 +49,7 @@
     "e2e_output_delta_qualification_disabled_tests",
     "e2e_ownership_tests",
     "e2e_partition_tests",
+    "e2e_pg_dump_tests",
     "e2e_pg_mdm_compiler_v9_tests",
     "e2e_pgbouncer_tests",
     "e2e_pgvector_hybrid_tests",
@@ -108,6 +109,9 @@
     "e2e_window_state_recovery_tests"
   ],
   "pr_full_case_allowlist": {
+    "e2e_pg_dump_tests": [
+      "test_pg_dump_restore_recreates_oid_shifted_dag"
+    ],
     "e2e_hypertable_tests": [
       "test_inheritance_scheduler_zero_dml_catches_detach"
     ],
@@ -18145,16 +18149,16 @@
       "observed_full_s": null
     },
     "e2e_pg_dump_tests::test_pg_dump_restore_recreates_oid_shifted_dag": {
-      "allocation": "light_only",
-      "features": "light-e2e",
-      "harness": "stock PG 18.6 with packaged extension",
-      "risk_surface": "SQL API, catalog metadata, manual DVM refresh, partition/view/error semantics",
-      "assertion": "Manual refresh / extension SQL assertions without bgworker dependency",
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "logical restore, worker quiescence and recovery",
+      "assertion": "Full-section restore on a quiescent server, recovery and resumed refresh",
       "isolation": "dedicated_instance",
       "dual_reason": null,
-      "cfg_note": null,
-      "observed_light_s": 3.52,
-      "observed_full_s": null
+      "cfg_note": "requires full-harness container restart and installation attestation",
+      "observed_light_s": null,
+      "observed_full_s": 15.743
     },
     "e2e_pg_mdm_compiler_v9_tests::test_graph_using_composite_keys_preserve_differential_rows": {
       "allocation": "full_only",

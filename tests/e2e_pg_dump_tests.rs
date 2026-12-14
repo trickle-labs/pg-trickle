@@ -2,6 +2,7 @@ mod e2e;
 use e2e::E2eDb;
 use std::process::Command;
 
+#[cfg(not(feature = "light-e2e"))]
 async fn assert_no_pg_trickle_workers(db: &E2eDb) {
     let count: i64 = db
         .query_scalar("SELECT count(*) FROM pg_stat_activity WHERE backend_type LIKE 'pg_trickle%'")
@@ -99,6 +100,7 @@ async fn test_definition_exporters_preserve_orchestration_mode() {
     }
 }
 
+#[cfg(not(feature = "light-e2e"))]
 #[tokio::test]
 async fn test_pg_dump_restore_recreates_oid_shifted_dag() {
     let mut db = E2eDb::new_dedicated().await.with_extension().await;
