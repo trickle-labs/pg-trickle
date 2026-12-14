@@ -9157,6 +9157,18 @@
       "observed_light_s": 1.17,
       "observed_full_s": null
     },
+    "e2e_differential_bound_tests::bounded_reader_cancelled_batch_recovers_on_same_backend": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "bounded cursor cancellation and capability cleanup",
+      "assertion": "Cancel each reader mode after copying a batch row, then recover on the same backend",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_differential_bound_tests::bounded_reader_ignores_other_consumers_columns": {
       "allocation": "full_only",
       "features": "pg18",

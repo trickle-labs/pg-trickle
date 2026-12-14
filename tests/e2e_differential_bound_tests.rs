@@ -18,6 +18,7 @@ use std::time::Duration;
 
 const INPUT_BOUNDARY: i32 = 1;
 const BOUNDED_SOURCE_PROBED: i32 = 7;
+const BOUNDED_STAGE_BATCH: i32 = 8;
 type RefreshObservations = Option<(i64, i64, i64, i64)>;
 type PinnedRefreshTask = tokio::task::JoinHandle<(PoolConnection<Postgres>, RefreshObservations)>;
 
@@ -288,7 +289,7 @@ async fn refresh_normally(db: &E2eDb, st: &'static str) {
     refresh_with_optional_barrier(&db.pool, st, false).await;
 }
 
-async fn assert_no_full_fallback(db: &E2eDb, st: &'static str) {
+async fn assert_no_full_fallback(db: &E2eDb, st: &str) {
     let fallbacks: i64 = sqlx::query_scalar(
         "SELECT count(*)::bigint FROM pgtrickle.pgt_refresh_history \
          WHERE was_full_fallback = true \
@@ -492,6 +493,10 @@ async fn bounded_reader_ignores_other_consumers_columns() {
         start_bounded_refresh_on_connection(&db, "bound_cols_st", connection, None).await;
     db.execute("UPDATE bound_cols_src SET extra = extra || 'x' WHERE id <= 100")
         .await;
+    db.execute("DELETE FROM bound_cols_src WHERE id = 199")
+        .await;
+    db.execute("UPDATE bound_cols_src SET v = 10000 WHERE id = 198")
+        .await;
     let (_connection, _) = finish_bounded_refresh_on_connection(&mut blocker, id, refresh).await;
     let logs = std::process::Command::new("docker")
         .args(["logs", db.container_id()])
@@ -517,6 +522,215 @@ async fn bounded_reader_ignores_other_consumers_columns() {
     refresh_normally(&db, "bound_cols_st").await;
     db.assert_st_matches_query("bound_cols_st", query).await;
     assert_no_full_fallback(&db, "bound_cols_st").await;
+}
+
+#[cfg(not(feature = "light-e2e"))]
+#[tokio::test]
+async fn bounded_reader_cancelled_batch_recovers_on_same_backend() {
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
+    for (suffix, polling, expected_mode) in [("cdc", false, 1), ("poll", true, 2)] {
+        let source = format!("cancel_batch_{suffix}_src");
+        let view = format!("cancel_batch_{suffix}_mv");
+        let st = format!("cancel_batch_{suffix}_st");
+        db.execute(&format!(
+            "CREATE TABLE {source}(id int PRIMARY KEY, v int NOT NULL)"
+        ))
+        .await;
+        db.execute(&format!(
+            "INSERT INTO {source} SELECT i, i FROM generate_series(1, 200) i"
+        ))
+        .await;
+        let relation = if polling {
+            db.execute(&format!(
+                "CREATE MATERIALIZED VIEW {view} AS SELECT * FROM {source}"
+            ))
+            .await;
+            db.execute(&format!("CREATE UNIQUE INDEX ON {view}(id)"))
+                .await;
+            &view
+        } else {
+            &source
+        };
+        let query = format!("SELECT max(v) AS ex, count(*) AS n FROM {relation}");
+        db.try_execute_with_config(
+            &["SET pg_trickle.matview_polling = on"],
+            &format!(
+                "SELECT pgtrickle.create_stream_table('{st}', $${query}$$, '1h', 'DIFFERENTIAL')"
+            ),
+        )
+        .await
+        .expect("create cancellation fixture");
+        db.execute(&format!(
+            "SELECT pgtrickle.pause_scheduler(ARRAY['public.{st}'])"
+        ))
+        .await;
+        db.execute(&format!("DELETE FROM {source} WHERE id = 200"))
+            .await;
+        if polling {
+            db.execute(&format!("REFRESH MATERIALIZED VIEW CONCURRENTLY {view}"))
+                .await;
+        }
+        let id: i64 = sqlx::query_scalar(
+            "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = $1",
+        )
+        .bind(&st)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        let id = i32::try_from(id).unwrap();
+        let frontier_before: Option<String> = sqlx::query_scalar(
+            "SELECT frontier::text FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1",
+        )
+        .bind(i64::from(id))
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        let (mut boundary, boundary_pid) = hold_boundary(&db, id).await;
+        let (mut batch, batch_pid) =
+            hold_phase(&db, id, "bounded_stage_batch", BOUNDED_STAGE_BATCH).await;
+        let mut connection = db.pool.acquire().await.unwrap();
+        let refresh_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *connection)
+            .await
+            .unwrap();
+        let portals_before: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_cursors")
+            .fetch_one(&mut *connection)
+            .await
+            .unwrap();
+        let leftovers_before: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_class WHERE relnamespace = pg_my_temp_schema() \
+             AND relname LIKE '__pgt_%'",
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        let task_st = st.clone();
+        let task = tokio::spawn(async move {
+            let mut tx = connection.begin().await.unwrap();
+            for setting in [
+                "SET LOCAL statement_timeout = '60s'",
+                "SET LOCAL work_mem = '1MB'",
+                "SET LOCAL pg_trickle.matview_polling = on",
+                "SET LOCAL pg_trickle.refresh_strategy = 'differential'",
+                "SET LOCAL pg_trickle.test_chaos_phase = 'bounded_stage_batch'",
+            ] {
+                sqlx::query(setting).execute(&mut *tx).await.unwrap();
+            }
+            sqlx::query("SELECT set_config('pg_trickle.test_chaos_for_table', $1, true)")
+                .bind(&task_st)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            let result = sqlx::query("SELECT pgtrickle.refresh_stream_table($1)")
+                .bind(&task_st)
+                .execute(&mut *tx)
+                .await;
+            tx.rollback().await.unwrap();
+            (connection, result)
+        });
+        wait_for_input_boundary(&db, id, boundary_pid).await;
+        if polling {
+            db.execute(&format!("INSERT INTO {source} VALUES (201, 10000)"))
+                .await;
+            db.execute(&format!("REFRESH MATERIALIZED VIEW CONCURRENTLY {view}"))
+                .await;
+        } else {
+            db.execute(&format!("DELETE FROM {source} WHERE id = 199"))
+                .await;
+        }
+        release_boundary(&mut boundary, id).await;
+        wait_for_phase(&db, id, batch_pid, "bounded_stage_batch").await;
+        let app: String =
+            sqlx::query_scalar("SELECT application_name FROM pg_stat_activity WHERE pid = $1")
+                .bind(refresh_pid)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert!(
+            app.ends_with(&format!("rows={expected_mode}")),
+            "wrong reader mode: {app}"
+        );
+        let cancelled: bool = sqlx::query_scalar("SELECT pg_cancel_backend($1)")
+            .bind(refresh_pid)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        assert!(cancelled);
+        let (mut connection, result) = tokio::time::timeout(Duration::from_secs(30), task)
+            .await
+            .expect("cancelled refresh returned")
+            .expect("refresh task completed");
+        let error = result.expect_err("batch cancellation must abort refresh");
+        assert_eq!(
+            error.as_database_error().and_then(|e| e.code()).as_deref(),
+            Some("57014")
+        );
+        release_phase(&mut batch, id, BOUNDED_STAGE_BATCH).await;
+        let same_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *connection)
+            .await
+            .unwrap();
+        assert_eq!(same_pid, refresh_pid);
+        let portals: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_cursors")
+            .fetch_one(&mut *connection)
+            .await
+            .unwrap();
+        assert_eq!(portals, portals_before, "cancelled cursor must be closed");
+        let leftovers: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_class WHERE relnamespace = pg_my_temp_schema() \
+             AND relname LIKE '__pgt_%'",
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        assert_eq!(
+            leftovers, leftovers_before,
+            "cancelled staging relations must be removed"
+        );
+        let source_oid: i64 = sqlx::query_scalar("SELECT $1::regclass::oid::bigint")
+            .bind(relation)
+            .fetch_one(&mut *connection)
+            .await
+            .unwrap();
+        let direct = sqlx::query("SELECT * FROM pgtrickle._bounded_stage_scan($1, $2::bigint::oid, '0/0'::pg_lsn, 0::smallint) AS s(id int)")
+            .bind(i64::from(id))
+            .bind(source_oid)
+            .execute(&mut *connection)
+            .await
+            .expect_err("cancelled capability must be revoked");
+        assert_eq!(
+            direct.as_database_error().and_then(|e| e.code()).as_deref(),
+            Some("42501")
+        );
+        let unchanged: (i32, i64) =
+            sqlx::query_as(AssertSqlSafe(format!("SELECT ex, n FROM {st}")))
+                .fetch_one(&mut *connection)
+                .await
+                .unwrap();
+        assert_eq!(unchanged, (200, 200));
+        let frontier_after: Option<String> = sqlx::query_scalar(
+            "SELECT frontier::text FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1",
+        )
+        .bind(i64::from(id))
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        assert_eq!(
+            frontier_after, frontier_before,
+            "cancel must not advance the frontier"
+        );
+        sqlx::query("SET pg_trickle.matview_polling = on")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        sqlx::query("SELECT pgtrickle.refresh_stream_table($1)")
+            .bind(&st)
+            .execute(&mut *connection)
+            .await
+            .expect("same backend refreshes after cancellation");
+        db.assert_st_matches_query(&st, &query).await;
+        assert_no_full_fallback(&db, &st).await;
+    }
 }
 
 #[tokio::test]

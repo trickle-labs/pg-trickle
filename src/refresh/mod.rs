@@ -940,7 +940,10 @@ pub(crate) fn test_atomicity_barrier(
             chaos_phase.as_str(),
             "control_early_progress" | "control_partial_finalization"
         );
-    if chaos_table != st.pgt_name || (chaos_phase != phase && !control_at_finalize) {
+    let batch_input_boundary = phase == "input_boundary" && chaos_phase == "bounded_stage_batch";
+    if chaos_table != st.pgt_name
+        || (chaos_phase != phase && !control_at_finalize && !batch_input_boundary)
+    {
         return None;
     }
     // A no-data refresh has no applied state whose finalization can fail.
@@ -961,6 +964,7 @@ pub(crate) fn test_atomicity_barrier(
         "before_upstream_lock" => 5,
         "before_downstream_capture" => 6,
         "bounded_source_probed" => 7,
+        "bounded_stage_batch" => 8,
         "shadow_preparing" => 101,
         "shadow_after_pin" => 102,
         "shadow_building" => 103,

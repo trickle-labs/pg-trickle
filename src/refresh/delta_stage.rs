@@ -31,6 +31,8 @@ struct ArmedBoundedSource {
     snapshot_sql: Option<String>,
     snapshot_col_types: Option<Vec<(pg_sys::Oid, i32)>>,
     #[cfg(not(test))]
+    batch_barrier: Option<StreamTableMeta>,
+    #[cfg(not(test))]
     subxid: pg_sys::SubTransactionId,
 }
 
@@ -263,6 +265,7 @@ unsafe fn execute_bounded_stage_scan(fcinfo: pg_sys::FunctionCallInfo) -> pg_sys
 
         let mut values = vec![pg_sys::Datum::from(0usize); expected_types.len()];
         let mut nulls = vec![false; expected_types.len()];
+        let mut witnessed_batch = false;
         loop {
             pg_sys::SPI_cursor_fetch(portal, true, 32);
             let processed = pg_sys::SPI_processed;
@@ -304,6 +307,14 @@ unsafe fn execute_bounded_stage_scan(fcinfo: pg_sys::FunctionCallInfo) -> pg_sys
                     values.as_mut_ptr(),
                     nulls.as_mut_ptr(),
                 );
+                if !witnessed_batch && let Some(st) = &armed.batch_barrier {
+                    witnessed_batch = true;
+                    let _ = crate::refresh::test_atomicity_barrier(
+                        st,
+                        "bounded_stage_batch",
+                        i64::from(mode) + 1,
+                    );
+                }
             }
             pg_sys::SPI_freetuptable(tuptable);
             if processed == 0 {
@@ -1041,6 +1052,10 @@ impl DeltaStage {
                 cdc_col_types,
                 snapshot_sql,
                 snapshot_col_types,
+                #[cfg(not(test))]
+                batch_barrier: (crate::config::pg_trickle_test_chaos_for_table() == st.pgt_name
+                    && crate::config::pg_trickle_test_chaos_phase() == "bounded_stage_batch")
+                    .then(|| st.clone()),
                 #[cfg(not(test))]
                 subxid: current_subxid(),
             },
