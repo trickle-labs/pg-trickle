@@ -1213,6 +1213,11 @@ async fn test_upgrade_ann_epoch_handles_old_catalog_and_rollback() {
     drop(conn);
     install_historical(&mut db, false).await;
     db.execute("SELECT pgtrickle.resume_all()").await;
+    assert!(
+        db.wait_for_scheduler(std::time::Duration::from_secs(30))
+            .await,
+        "historical scheduler did not restart after restoring the old binary"
+    );
     let mut conn = db
         .pool
         .acquire()
