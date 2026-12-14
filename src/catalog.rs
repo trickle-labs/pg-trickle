@@ -3692,25 +3692,34 @@ impl RefreshRecord {
         // the last refresh.
         let _ = Self::update_freshness_state(pgt_id);
         let source_commit_at = Self::source_commit_at(pgt_id, tick_watermark_lsn)?;
-        // The 0.108.3 catalog predates history provenance. Leave legacy rows unbound.
-        let (generation_column, generation_value) = if history_has_contract_generation()? {
-            (
+        // Keep both catalog layouts static and all refresh values parameterized.
+        macro_rules! history_insert {
+            ($column:literal, $value:literal) => {
+                concat!(
+                    "INSERT INTO pgtrickle.pgt_refresh_history \
+                     (pgt_id, data_timestamp, start_time, action, status, \
+                      rows_inserted, rows_deleted, error_message, initiated_by, freshness_deadline, \
+                      delta_row_count, merge_strategy_used, was_full_fallback, tick_watermark_lsn, \
+                      source_commit_at, plan_identity",
+                    $column,
+                    ") VALUES ($1, $2, clock_timestamp(), $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::pg_lsn, $14, \
+                       (SELECT defining_query_hash FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1)",
+                    $value,
+                    ") RETURNING refresh_id"
+                )
+            };
+        }
+        let sql = if history_has_contract_generation()? {
+            history_insert!(
                 ", contract_generation",
-                ", (SELECT contract_generation FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1)",
+                ", (SELECT contract_generation FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1)"
             )
         } else {
-            ("", "")
+            // 0.108.3 has no provenance column. Leave legacy rows unbound.
+            history_insert!("", "")
         };
         let refresh_id = Spi::get_one_with_args::<i64>(
-            &format!("INSERT INTO pgtrickle.pgt_refresh_history \
-             (pgt_id, data_timestamp, start_time, action, status, \
-              rows_inserted, rows_deleted, error_message, \
-              initiated_by, freshness_deadline, \
-              delta_row_count, merge_strategy_used, was_full_fallback, tick_watermark_lsn,
-              source_commit_at, plan_identity{generation_column}) \
-             VALUES ($1, $2, clock_timestamp(), $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::pg_lsn, $14, \
-                     (SELECT defining_query_hash FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1){generation_value}) \
-             RETURNING refresh_id"),
+            sql,
             &[
                 pgt_id.into(),
                 data_timestamp.into(),
