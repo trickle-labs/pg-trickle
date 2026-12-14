@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import os
 import json
 import shutil
@@ -20,6 +21,7 @@ QUALIFICATION = ROOT / f"tests/release/v{PACKAGE_VERSION}-qualification.json"
 BASELINE_VERSION: str | None = None
 BASELINE_TAG: str | None = None
 MAX_COMPARISON_ATTEMPTS = 2
+ALLOWED_BENCHES = ("refresh_bench", "diff_operators")
 
 
 def configure_release(version: str) -> None:
@@ -38,10 +40,28 @@ def run(command: list[str], *, cwd: Path, env: dict[str, str] | None = None) -> 
     subprocess.run(command, cwd=cwd, env=env, check=True)
 
 
-def main() -> int:
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--shard-id", help="Optional execution shard identifier")
+    parser.add_argument(
+        "--bench",
+        dest="benches",
+        choices=ALLOWED_BENCHES,
+        action="append",
+        help="Run specific Criterion bench target(s) on this runner",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    arg_parser = build_parser()
+    args = arg_parser.parse_args([] if argv is None else argv)
+    selected_benches = list(args.benches or [])
+    if len(selected_benches) != len(set(selected_benches)):
+        arg_parser.error("duplicate --bench targets are not allowed")
     configure_release(PACKAGE_VERSION)
     measurement = Path(os.environ["PGS_RELEASE_MEASUREMENT_JSON"])
-    raw_dir = measurement.parent / "criterion-raw"
+    raw_dir = measurement.parent / (f"criterion-raw-{args.shard_id}" if args.shard_id else "criterion-raw")
     baseline_snapshot = raw_dir / "baseline"
     target_criterion = ROOT / "target/criterion"
     env = os.environ.copy()
@@ -63,6 +83,7 @@ def main() -> int:
             [
                 "bash",
                 "scripts/run_benchmarks.sh",
+                *selected_benches,
                 "--",
             ],
             cwd=ROOT,
@@ -85,6 +106,7 @@ def main() -> int:
                     [
                         "bash",
                         str(ROOT / "scripts/run_benchmarks.sh"),
+                        *selected_benches,
                         "--",
                         "--save-baseline",
                         BASELINE_VERSION,
@@ -114,6 +136,7 @@ def main() -> int:
                     [
                         "bash",
                         "scripts/run_benchmarks.sh",
+                        *selected_benches,
                         "--",
                         "--baseline",
                         BASELINE_VERSION,
@@ -151,14 +174,25 @@ def main() -> int:
                 if attempt + 1 < MAX_COMPARISON_ATTEMPTS:
                     print("Criterion comparison failed; retrying once on the same runner", flush=True)
 
-        archive = raw_dir / "criterion-estimates.tar.gz"
+        archive_name = (
+            f"criterion-estimates-{args.shard_id}.tar.gz"
+            if args.shard_id
+            else "criterion-estimates.tar.gz"
+        )
+        archive = raw_dir / archive_name
         with tarfile.open(archive, "w:gz") as evidence:
             evidence.add(baseline_snapshot, arcname="baseline")
             for attempt, snapshot in enumerate(candidate_snapshots):
                 evidence.add(snapshot, arcname="candidate" if attempt == 0 else f"candidate-retry-{attempt}")
+        shutil.rmtree(baseline_snapshot, ignore_errors=True)
+        for snapshot in candidate_snapshots:
+            shutil.rmtree(snapshot, ignore_errors=True)
 
         result = json.loads(measurement.read_text(encoding="utf-8"))
         result["raw_evidence_files"] = [archive.relative_to(ROOT).as_posix()]
+        if args.shard_id:
+            result["shard_id"] = args.shard_id
+            result["benches"] = selected_benches or list(ALLOWED_BENCHES)
         measurement.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
         return int(comparison_failed)
     except (OSError, subprocess.CalledProcessError, RuntimeError) as error:
@@ -167,4 +201,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(sys.argv[1:]))

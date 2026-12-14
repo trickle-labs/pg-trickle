@@ -35,10 +35,34 @@ APPROACH_LABELS = {
 }
 
 
+def parse_case_spec(value: str) -> tuple[int, int]:
+    rows_text, separator, dim_text = value.partition(":")
+    if not separator:
+        raise argparse.ArgumentTypeError(f"case must be ROWS:DIMENSIONS, got {value!r}")
+    try:
+        rows = int(rows_text)
+        dimensions = int(dim_text)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(f"case must use integer ROWS:DIMENSIONS, got {value!r}") from error
+    if rows not in ROWS:
+        raise argparse.ArgumentTypeError(f"invalid rows {rows}; choose from {ROWS}")
+    if dimensions not in DIMENSIONS:
+        raise argparse.ArgumentTypeError(f"invalid dimensions {dimensions}; choose from {DIMENSIONS}")
+    return rows, dimensions
+
+
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description=__doc__)
-    result.add_argument("--rows", type=int, choices=ROWS, nargs="+", required=True)
-    result.add_argument("--dimensions", type=int, choices=DIMENSIONS, nargs="+", required=True)
+    result.add_argument("--rows", type=int, choices=ROWS, nargs="+")
+    result.add_argument("--dimensions", type=int, choices=DIMENSIONS, nargs="+")
+    result.add_argument(
+        "--case",
+        dest="cases",
+        type=parse_case_spec,
+        action="append",
+        help="Run explicit ROWS:DIMENSIONS case(s) for sharded release qualification",
+    )
+    result.add_argument("--shard-id", help="Execution shard identifier when running a subset via --case")
     return result
 
 
@@ -442,56 +466,86 @@ def write_report_artifacts(measurement_path: Path, result: dict, evidence: list[
 
 
 def main() -> int:
-    args = parser().parse_args()
-    if tuple(args.rows) != ROWS or tuple(args.dimensions) != DIMENSIONS:
-        parser().error(f"release matrix requires rows {ROWS} and dimensions {DIMENSIONS} in order")
+    arg_parser = parser()
+    args = arg_parser.parse_args()
+    shard_mode = bool(args.cases or args.shard_id)
+    if shard_mode:
+        if args.rows or args.dimensions:
+            arg_parser.error("--case/--shard-id cannot be combined with --rows/--dimensions")
+        if not args.cases or not args.shard_id:
+            arg_parser.error("sharded execution requires both --shard-id and at least one --case")
+        selected_cases: list[tuple[int, int]] = list(args.cases)
+        if len(selected_cases) != len(set(selected_cases)):
+            arg_parser.error("duplicate --case entries are not allowed")
+        selected_rows = sorted({rows for rows, _ in selected_cases})
+        selected_dimensions = sorted({dimensions for _, dimensions in selected_cases})
+    else:
+        if not args.rows or not args.dimensions:
+            arg_parser.error("--rows and --dimensions are required unless --case is specified")
+        if tuple(args.rows) != ROWS or tuple(args.dimensions) != DIMENSIONS:
+            arg_parser.error(f"release matrix requires rows {ROWS} and dimensions {DIMENSIONS} in order")
+        selected_cases = [(rows, dimensions) for rows in args.rows for dimensions in args.dimensions]
+        selected_rows = list(args.rows)
+        selected_dimensions = list(args.dimensions)
     measurement_path = Path(os.environ["PGS_RELEASE_MEASUREMENT_JSON"]).resolve()
     if not measurement_path.is_relative_to(ROOT):
-        parser().error("measurement output must stay inside the repository workspace")
+        arg_parser.error("measurement output must stay inside the repository workspace")
     reports: list[dict] = []
     evidence: list[Path] = []
-    for rows in args.rows:
+    for rows, dimensions in selected_cases:
         size = f"{rows // 1000}k"
-        for dimensions in args.dimensions:
-            evidence.extend(
-                [
-                    measurement_path.with_name(f"live-rag-{size}-{dimensions}-docker-stats.jsonl"),
-                    measurement_path.with_name(f"live-rag-{size}-{dimensions}-checkpoint.json"),
-                ]
-            )
+        evidence.extend(
+            [
+                measurement_path.with_name(f"live-rag-{size}-{dimensions}-docker-stats.jsonl"),
+                measurement_path.with_name(f"live-rag-{size}-{dimensions}-checkpoint.json"),
+            ]
+        )
     for path in evidence:
         path.unlink(missing_ok=True)
-    decision_path = measurement_path.with_name("live-rag-100k-decision-table.md")
-    maintenance_plot = measurement_path.with_name("live-rag-100k-maintenance-p50.svg")
-    retrieval_plot = measurement_path.with_name("live-rag-100k-hybrid-recall.svg")
-    for path in (decision_path, maintenance_plot, retrieval_plot):
-        path.unlink(missing_ok=True)
+    if not shard_mode:
+        decision_path = measurement_path.with_name("live-rag-100k-decision-table.md")
+        maintenance_plot = measurement_path.with_name("live-rag-100k-maintenance-p50.svg")
+        retrieval_plot = measurement_path.with_name("live-rag-100k-hybrid-recall.svg")
+        for path in (decision_path, maintenance_plot, retrieval_plot):
+            path.unlink(missing_ok=True)
     result = {
         "status": "running",
-        "rows": list(args.rows),
-        "dimensions": list(args.dimensions),
+        "rows": selected_rows,
+        "dimensions": selected_dimensions,
         "cases": reports,
         "raw_evidence_files": [],
         "candidate_commit": os.environ["PGT_RELEASE_CANDIDATE_COMMIT"],
         "package_sha256": os.environ["PGT_RELEASE_ARTIFACT_SHA256"],
     }
-    write_report_artifacts(measurement_path, result, evidence)
+    if shard_mode:
+        result["shard_id"] = args.shard_id
+        result["selected_cases"] = [[rows, dimensions] for rows, dimensions in selected_cases]
+
+    def flush_output() -> None:
+        if shard_mode:
+            result["raw_evidence_files"] = sorted(
+                path.relative_to(ROOT).as_posix() for path in evidence if path.is_file()
+            )
+            write_measurement(measurement_path, result)
+        else:
+            write_report_artifacts(measurement_path, result, evidence)
+
+    flush_output()
     try:
-        for rows in args.rows:
-            for dimensions in args.dimensions:
-                print(f"=== Exact-package live RAG: {rows} rows, {dimensions} dimensions ===", flush=True)
-                report = run_case(rows, dimensions, measurement_path)
-                reports.append(report)
-                write_report_artifacts(measurement_path, result, evidence)
+        for rows, dimensions in selected_cases:
+            print(f"=== Exact-package live RAG: {rows} rows, {dimensions} dimensions ===", flush=True)
+            report = run_case(rows, dimensions, measurement_path)
+            reports.append(report)
+            flush_output()
         result["status"] = "complete"
         result["workload"] = "10,000/100,000-document mixed update/insert/delete corpus, 384/768/1536 dimensions"
-        write_report_artifacts(measurement_path, result, evidence)
+        flush_output()
         print(json.dumps(result, sort_keys=True), flush=True)
         return 0
     except Exception as error:
         result["status"] = "failed"
         result["error"] = f"{type(error).__name__}: {error}"
-        write_report_artifacts(measurement_path, result, evidence)
+        flush_output()
         raise
 
 
