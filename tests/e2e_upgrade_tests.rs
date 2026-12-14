@@ -539,6 +539,7 @@ fn upgrade_image_available() -> bool {
 
 // A restart is required because PostgreSQL keeps loaded extension libraries
 // in each backend until it exits.
+#[cfg(not(feature = "light-e2e"))]
 async fn switch_upgrade_files(db: &mut E2eDb, library: &str, sql_dir: &str, quiesce: bool) {
     if quiesce {
         let drained: bool = db.query_scalar("SELECT pgtrickle.quiesce(60)").await;
@@ -567,6 +568,7 @@ async fn switch_upgrade_files(db: &mut E2eDb, library: &str, sql_dir: &str, quie
     db.pool = db.reconnect_after_restart().await;
 }
 
+#[cfg(not(feature = "light-e2e"))]
 async fn install_historical(db: &mut E2eDb, quiesce: bool) {
     let root = std::env::var("PGS_UPGRADE_HISTORICAL_DIR")
         .expect("the upgrade suite must supply its verified historical package");
@@ -579,6 +581,7 @@ async fn install_historical(db: &mut E2eDb, quiesce: bool) {
     .await;
 }
 
+#[cfg(not(feature = "light-e2e"))]
 async fn install_intermediate(db: &mut E2eDb, quiesce: bool) {
     let root = std::env::var("PGS_UPGRADE_INTERMEDIATE_DIR")
         .expect("the upgrade suite must supply its verified intermediate package");
@@ -591,6 +594,7 @@ async fn install_intermediate(db: &mut E2eDb, quiesce: bool) {
     .await;
 }
 
+#[cfg(not(feature = "light-e2e"))]
 async fn install_candidate(db: &mut E2eDb, quiesce: bool) {
     let root = std::env::var("PGT_EXTENSION_DIR").expect("candidate package directory is required");
     assert!(
@@ -645,6 +649,7 @@ async fn install_candidate(db: &mut E2eDb, quiesce: bool) {
     assert_eq!(after, previous, "a refresh ran while versions differed");
 }
 
+#[cfg(not(feature = "light-e2e"))]
 async fn prepare_intermediate_scheduler(db: &mut E2eDb, streams: &str) {
     db.execute("ALTER SYSTEM SET pg_trickle.enabled = 'off'")
         .await;
@@ -659,10 +664,12 @@ async fn prepare_intermediate_scheduler(db: &mut E2eDb, streams: &str) {
     tokio::time::sleep(std::time::Duration::from_secs(15)).await;
 }
 
+#[cfg(not(feature = "light-e2e"))]
 async fn refresh_identity_graph(db: &E2eDb, root: &str) {
     db.execute(&format!("SELECT * FROM pgtrickle.refresh_graph_strict(ARRAY['public.{root}'::regclass], (SELECT graph_digest FROM pgtrickle.graph_contract(ARRAY['public.{root}'::regclass])), 'ALLOW')")).await;
 }
 
+#[cfg(not(feature = "light-e2e"))]
 async fn affected_historical_identity_scenario() {
     let mut db = E2eDb::new_dedicated().await;
     install_historical(&mut db, false).await;
@@ -769,6 +776,7 @@ async fn affected_historical_identity_scenario() {
     assert_eq!(after, frontier);
 }
 
+#[cfg(not(feature = "light-e2e"))]
 #[tokio::test]
 #[ignore]
 async fn test_upgrade_embedding_helpers_from_01083() {
@@ -1048,6 +1056,7 @@ async fn test_upgrade_scheduler_failure_marker_from_01084() {
     assert!(!recorded, "old failures retain the scheduler safety net");
 }
 
+#[cfg(not(feature = "light-e2e"))]
 #[tokio::test]
 #[ignore]
 async fn test_upgrade_preserves_existing_vector_expression_index() {
@@ -1137,6 +1146,7 @@ async fn test_upgrade_preserves_existing_vector_expression_index() {
     tx.rollback().await.expect("end upgraded plan check");
 }
 
+#[cfg(not(feature = "light-e2e"))]
 #[tokio::test]
 #[ignore]
 async fn test_upgrade_distance_subscriptions_preserves_legacy_rows() {
@@ -1183,6 +1193,7 @@ async fn test_upgrade_distance_subscriptions_preserves_legacy_rows() {
     assert_eq!(remaining, 0);
 }
 
+#[cfg(not(feature = "light-e2e"))]
 #[tokio::test]
 #[ignore]
 async fn test_upgrade_ann_epoch_handles_old_catalog_and_rollback() {
@@ -3082,6 +3093,7 @@ async fn test_upgrade_major_version_active_stream_table_with_pending_deltas() {
         .await;
 }
 
+#[cfg(not(feature = "light-e2e"))]
 #[tokio::test]
 #[ignore]
 async fn test_upgrade_v1082_rebuilds_bpchar_identity_before_differential() {
