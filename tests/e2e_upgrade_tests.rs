@@ -1240,6 +1240,31 @@ async fn test_upgrade_ann_epoch_handles_old_catalog_and_rollback() {
         .await
         .expect("old catalog refreshes after historical binary restoration");
     drop(conn);
+    let scheduler_logs = || {
+        let output = std::process::Command::new("docker")
+            .args(["logs", db.container_id()])
+            .output()
+            .expect("read historical scheduler logs");
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+    let reloads = scheduler_logs().matches("SIGHUP processed").count();
+    db.execute("ALTER SYSTEM SET log_min_messages = 'info'")
+        .await;
+    db.execute("ALTER SYSTEM SET pg_trickle.enabled = 'off'")
+        .await;
+    db.execute("SELECT pg_reload_conf()").await;
+    let mut paused = false;
+    for _ in 0..150 {
+        if scheduler_logs().matches("SIGHUP processed").count() > reloads {
+            paused = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    assert!(
+        paused,
+        "historical scheduler did not reload the dispatch pause"
+    );
     install_candidate(&mut db, true).await;
     let mut conn = db
         .pool
@@ -1250,6 +1275,18 @@ async fn test_upgrade_ann_epoch_handles_old_catalog_and_rollback() {
         .execute(&mut *conn)
         .await
         .expect("commit upgrade");
+    sqlx::query("ALTER SYSTEM RESET pg_trickle.enabled")
+        .execute(&mut *conn)
+        .await
+        .expect("restore scheduler configuration");
+    sqlx::query("ALTER SYSTEM RESET log_min_messages")
+        .execute(&mut *conn)
+        .await
+        .expect("restore logging configuration");
+    sqlx::query("SELECT pg_reload_conf()")
+        .execute(&mut *conn)
+        .await
+        .expect("reload scheduler configuration");
     sqlx::query("SELECT pgtrickle.resume_all()")
         .execute(&mut *conn)
         .await
