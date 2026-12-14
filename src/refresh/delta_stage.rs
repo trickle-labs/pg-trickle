@@ -6,6 +6,11 @@ use crate::version::Frontier;
 use pgrx::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+/// Keep SPI result memory proportional to a small number of tuples, even for
+/// wide rows. Larger batches trade higher transient memory for fewer fetches.
+#[cfg(not(test))]
+const BOUNDED_STAGE_BATCH_ROWS: std::ffi::c_long = 32;
+
 #[derive(Debug, Clone)]
 struct PendingBoundedSource {
     source_relid: pg_sys::Oid,
@@ -14,6 +19,7 @@ struct PendingBoundedSource {
     new_lsn: String,
     source_table: String,
     hash_columns: Vec<String>,
+    columns_used: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone)]
@@ -29,6 +35,8 @@ struct ArmedBoundedSource {
     cdc_col_types: Vec<(pg_sys::Oid, i32)>,
     snapshot_sql: Option<String>,
     snapshot_col_types: Option<Vec<(pg_sys::Oid, i32)>>,
+    #[cfg(not(test))]
+    batch_barrier: Option<(StreamTableMeta, &'static str)>,
     #[cfg(not(test))]
     subxid: pg_sys::SubTransactionId,
 }
@@ -237,38 +245,43 @@ unsafe fn execute_bounded_stage_scan(fcinfo: pg_sys::FunctionCallInfo) -> pg_sys
             );
         }
 
-        // read_only = true forces PostgreSQL's SPI to reuse GetActiveSnapshot(),
-        // ensuring both the live source relation and the future CDC buffer share
-        // the exact same MVCC snapshot within the caller statement.
-        let exec_rc = if mode == 0 {
-            let mut arg_types = [pg_sys::PG_LSNOID];
-            let mut datums = [pg_sys::Datum::from(armed.new_lsn_u64)];
-            let nulls = [b' ' as std::os::raw::c_char];
-            pg_sys::SPI_execute_with_args(
-                c_sql.as_ptr(),
-                1,
-                arg_types.as_mut_ptr(),
-                datums.as_mut_ptr(),
-                nulls.as_ptr(),
-                true,
-                0,
-            )
-        } else {
-            pg_sys::SPI_execute(c_sql.as_ptr(), true, 0)
-        };
-
-        if exec_rc != pg_sys::SPI_OK_SELECT as i32 {
+        // A read-only portal retains the caller's active snapshot across fetches.
+        let mut arg_types = [pg_sys::PG_LSNOID];
+        let mut datums = [pg_sys::Datum::from(armed.new_lsn_u64)];
+        let nulls = [b' ' as std::os::raw::c_char];
+        let portal = pg_sys::SPI_cursor_open_with_args(
+            std::ptr::null(),
+            c_sql.as_ptr(),
+            if mode == 0 { 1 } else { 0 },
+            arg_types.as_mut_ptr(),
+            datums.as_mut_ptr(),
+            nulls.as_ptr(),
+            true,
+            0,
+        );
+        if portal.is_null() {
             pg_sys::SPI_finish();
             pgrx::ereport!(
                 PgLogLevel::ERROR,
                 PgSqlErrorCode::ERRCODE_INTERNAL_ERROR,
-                "SPI_execute failed in bounded stage scan"
+                "SPI cursor open failed in bounded stage scan"
             );
         }
 
-        let processed = pg_sys::SPI_processed;
-        if processed > 0 {
+        let mut values = vec![pg_sys::Datum::from(0usize); expected_types.len()];
+        let mut nulls = vec![false; expected_types.len()];
+        let mut witnessed_batch = false;
+        loop {
+            pg_sys::SPI_cursor_fetch(portal, true, BOUNDED_STAGE_BATCH_ROWS);
+            let processed = pg_sys::SPI_processed;
             let tuptable = pg_sys::SPI_tuptable;
+            if tuptable.is_null() {
+                pgrx::ereport!(
+                    PgLogLevel::ERROR,
+                    PgSqlErrorCode::ERRCODE_INTERNAL_ERROR,
+                    "SPI cursor fetch failed in bounded stage scan"
+                );
+            }
             let spi_desc = (*tuptable).tupdesc;
             if (*spi_desc).natts as usize != expected_types.len() {
                 pg_sys::SPI_finish();
@@ -289,9 +302,8 @@ unsafe fn execute_bounded_stage_scan(fcinfo: pg_sys::FunctionCallInfo) -> pg_sys
                     );
                 }
             }
-            let mut values = vec![pg_sys::Datum::from(0usize); expected_types.len()];
-            let mut nulls = vec![false; expected_types.len()];
             for row_idx in 0..processed {
+                pgrx::check_for_interrupts!();
                 let tuple = *(*tuptable).vals.add(row_idx as usize);
                 pg_sys::heap_deform_tuple(tuple, spi_desc, values.as_mut_ptr(), nulls.as_mut_ptr());
                 pg_sys::tuplestore_putvalues(
@@ -300,9 +312,24 @@ unsafe fn execute_bounded_stage_scan(fcinfo: pg_sys::FunctionCallInfo) -> pg_sys
                     values.as_mut_ptr(),
                     nulls.as_mut_ptr(),
                 );
+                // The spill checkpoint must observe the actual tuplestore state,
+                // not infer it from row count. Both test checkpoints run while
+                // the cursor, SPI result and partially copied store are live.
+                if !witnessed_batch
+                    && let Some((st, phase)) = &armed.batch_barrier
+                    && (*phase == "bounded_stage_batch" || !pg_sys::tuplestore_in_memory(tupstore))
+                {
+                    witnessed_batch = true;
+                    let _ = crate::refresh::test_atomicity_barrier(st, phase, i64::from(mode) + 1);
+                }
+            }
+            pg_sys::SPI_freetuptable(tuptable);
+            if processed == 0 {
+                break;
             }
         }
 
+        pg_sys::SPI_cursor_close(portal);
         pg_sys::SPI_finish();
 
         (*rsinfo).returnMode = pg_sys::SetFunctionReturnMode::SFRM_Materialize;
@@ -569,6 +596,7 @@ impl DeltaStage {
                     new_lsn: new_lsn.to_string(),
                     source_table,
                     hash_columns,
+                    columns_used: dependency.columns_used.clone(),
                 },
             );
         }
@@ -804,6 +832,15 @@ impl DeltaStage {
             .into_iter()
             .filter(|col| buffer_attrs.contains_key(&crate::cdc::cb_col_name(col)))
             .collect::<Vec<_>>();
+        if !signed_bag
+            && !is_st
+            && let Some(used) = pending
+                .columns_used
+                .as_ref()
+                .filter(|used| !used.is_empty())
+        {
+            cols.retain(|col| used.contains(col) || hash_columns.contains(col));
+        }
         if is_st && !cols.iter().any(|col| col == "__pgt_row_id") {
             cols.push("__pgt_row_id".to_string());
         }
@@ -1022,6 +1059,16 @@ impl DeltaStage {
                 cdc_col_types,
                 snapshot_sql,
                 snapshot_col_types,
+                #[cfg(not(test))]
+                batch_barrier: if crate::config::pg_trickle_test_chaos_for_table() == st.pgt_name {
+                    match crate::config::pg_trickle_test_chaos_phase().as_str() {
+                        "bounded_stage_batch" => Some((st.clone(), "bounded_stage_batch")),
+                        "bounded_stage_spill" => Some((st.clone(), "bounded_stage_spill")),
+                        _ => None,
+                    }
+                } else {
+                    None
+                },
                 #[cfg(not(test))]
                 subxid: current_subxid(),
             },
