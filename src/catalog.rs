@@ -13,20 +13,25 @@ use crate::dvm::parser::WindowStrategyPlan;
 use crate::error::PgTrickleError;
 use crate::version::Frontier;
 
-/// Keep the new library usable with an old catalog until ALTER EXTENSION commits.
-fn ann_epoch_assignment() -> Result<&'static str, PgTrickleError> {
-    let exists = Spi::connect(|client| {
-        let rows = client.select(
-            "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute \
-             WHERE attrelid = 'pgtrickle.pgt_stream_tables'::regclass \
-               AND attname = 'ann_refresh_epoch' AND attnum > 0 AND NOT attisdropped)",
-            None,
-            &[],
-        )?;
-        rows.first().get::<bool>(1)
-    })
+/// Probe the live catalog because an ALTER EXTENSION in this transaction can roll back.
+fn catalog_column_exists(table: &str, column: &str) -> Result<bool, PgTrickleError> {
+    Spi::get_one_with_args::<bool>(
+        "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute \
+         WHERE attrelid = $1::regclass AND attname = $2::name AND attnum > 0 AND NOT attisdropped)",
+        &[table.into(), column.into()],
+    )
     .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-    .ok_or_else(|| PgTrickleError::InternalError("epoch column lookup returned NULL".into()))?;
+    .ok_or_else(|| {
+        PgTrickleError::InternalError(format!("column lookup for {table}.{column} returned NULL"))
+    })
+}
+
+pub(crate) fn history_has_contract_generation() -> Result<bool, PgTrickleError> {
+    catalog_column_exists("pgtrickle.pgt_refresh_history", "contract_generation")
+}
+
+fn ann_epoch_assignment() -> Result<&'static str, PgTrickleError> {
+    let exists = catalog_column_exists("pgtrickle.pgt_stream_tables", "ann_refresh_epoch")?;
     Ok(if exists {
         "ann_refresh_epoch = CASE WHEN ann_refresh_epoch < 9223372036854775807 \
          THEN ann_refresh_epoch + 1 ELSE NULL END, "
@@ -3687,17 +3692,25 @@ impl RefreshRecord {
         // the last refresh.
         let _ = Self::update_freshness_state(pgt_id);
         let source_commit_at = Self::source_commit_at(pgt_id, tick_watermark_lsn)?;
+        // The 0.108.3 catalog predates history provenance. Leave legacy rows unbound.
+        let (generation_column, generation_value) = if history_has_contract_generation()? {
+            (
+                ", contract_generation",
+                ", (SELECT contract_generation FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1)",
+            )
+        } else {
+            ("", "")
+        };
         let refresh_id = Spi::get_one_with_args::<i64>(
-            "INSERT INTO pgtrickle.pgt_refresh_history \
+            &format!("INSERT INTO pgtrickle.pgt_refresh_history \
              (pgt_id, data_timestamp, start_time, action, status, \
               rows_inserted, rows_deleted, error_message, \
               initiated_by, freshness_deadline, \
               delta_row_count, merge_strategy_used, was_full_fallback, tick_watermark_lsn,
-              source_commit_at, plan_identity, contract_generation) \
+              source_commit_at, plan_identity{generation_column}) \
              VALUES ($1, $2, clock_timestamp(), $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::pg_lsn, $14, \
-                     (SELECT defining_query_hash FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1), \
-                     (SELECT contract_generation FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1)) \
-             RETURNING refresh_id",
+                     (SELECT defining_query_hash FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1){generation_value}) \
+             RETURNING refresh_id"),
             &[
                 pgt_id.into(),
                 data_timestamp.into(),

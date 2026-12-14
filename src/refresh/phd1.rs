@@ -100,6 +100,9 @@ pub(crate) fn has_exact_join_baseline(
     pgt_id: i64,
     contract_generation: i64,
 ) -> Result<bool, PgTrickleError> {
+    if !crate::catalog::history_has_contract_generation()? {
+        return Ok(false);
+    }
     Spi::connect(|client| {
         let rows = client.select(
             "SELECT action, merge_strategy_used, contract_generation \

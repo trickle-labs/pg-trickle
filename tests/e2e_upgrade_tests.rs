@@ -843,15 +843,34 @@ async fn test_upgrade_preserves_existing_vector_expression_index() {
         .await;
     db.execute("UPDATE upgrade_index_src SET embedding='[0,0,1]' WHERE id=2")
         .await;
-    let previous: i64 = db.query_scalar("SELECT COALESCE(MAX(h.refresh_id), 0) FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name='upgrade_index_st'").await;
+    let (previous, legacy_unbound): (i64, bool) = sqlx::query_as(
+        "SELECT max(h.refresh_id), bool_and(h.contract_generation IS NULL) \
+         FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+         WHERE s.pgt_name='upgrade_index_st'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("inspect pre-upgrade history");
+    assert!(
+        legacy_unbound,
+        "migration must leave pre-upgrade history unbound"
+    );
     db.execute_seq(&[
         "SET pg_trickle.refresh_strategy = 'differential'",
         "SET pg_trickle.differential_max_change_ratio = 0",
         "SELECT pgtrickle.refresh_stream_table('upgrade_index_st')",
     ])
     .await;
-    let differential: bool = sqlx::query_scalar("SELECT h.refresh_id > $1 AND h.action='DIFFERENTIAL' AND h.status='COMPLETED' AND NOT h.was_full_fallback FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name='upgrade_index_st' ORDER BY h.refresh_id DESC LIMIT 1")
-        .bind(previous).fetch_one(&db.pool).await.expect("inspect upgraded refresh");
+    let differential: bool = sqlx::query_scalar(
+        "SELECT h.refresh_id > $1 AND h.action='DIFFERENTIAL' AND h.status='COMPLETED' \
+                AND NOT h.was_full_fallback AND h.contract_generation = s.contract_generation \
+         FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+         WHERE s.pgt_name='upgrade_index_st' ORDER BY h.refresh_id DESC LIMIT 1",
+    )
+    .bind(previous)
+    .fetch_one(&db.pool)
+    .await
+    .expect("inspect upgraded refresh");
     assert!(differential, "upgraded stream must refresh differentially");
     let after: (i64, i64, String, bool) = sqlx::query_as("SELECT c.oid::bigint, pg_relation_filenode(c.oid)::bigint, format_type(a.atttypid, a.atttypmod), i.indisvalid AND i.indisready FROM pg_class c JOIN pg_index i ON i.indexrelid=c.oid JOIN pg_attribute a ON a.attrelid='upgrade_index_st'::regclass AND a.attname='embedding' WHERE c.oid='upgrade_existing_ann'::regclass")
         .fetch_one(&db.pool).await.expect("inspect post-upgrade index and type");
