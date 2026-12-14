@@ -1994,18 +1994,12 @@ pub fn is_simple_child(op: &OpTree) -> bool {
     }
 }
 
-/// Build per-column `alias."col"::TEXT` expressions for the base-table
-/// side of a join, suitable for inclusion in a flat
-/// `pg_trickle_hash_multi(ARRAY[...])` call.
-///
-/// For `Scan` nodes this uses the PK (non-nullable) columns; for
-/// non-Scan children it falls back to `row_to_json(alias)::text`.
 /// Collect disambiguated primary-key column references from a pure InnerJoin
 /// tree of keyed Scan leaves when every PK column has a built-in row-id type.
 fn collect_inner_join_pk_exprs(
     op: &OpTree,
     alias: &str,
-    prefix: Option<&str>,
+    root: &OpTree,
     registry: &crate::dvm::row_id_v2::TypeRegistry,
     out: &mut Vec<String>,
 ) -> bool {
@@ -2033,25 +2027,17 @@ fn collect_inner_join_pk_exprs(
                 {
                     return false;
                 }
-                let col_name = match prefix {
-                    Some(p) => snapshot_join_column_name(p, &col.name),
-                    None => snapshot_join_column_name(scan_alias, &col.name),
+                let Some(col_name) = resolve_disambiguated_column(root, scan_alias, &col.name)
+                else {
+                    return false;
                 };
                 out.push(format!("{alias}.{}", quote_ident(&col_name)));
             }
             true
         }
         OpTree::InnerJoin { left, right, .. } => {
-            let left_prefix = match prefix {
-                Some(p) => format!("{p}__{}", left.alias()),
-                None => left.alias().to_string(),
-            };
-            let right_prefix = match prefix {
-                Some(p) => format!("{p}__{}", right.alias()),
-                None => right.alias().to_string(),
-            };
-            collect_inner_join_pk_exprs(left, alias, Some(&left_prefix), registry, out)
-                && collect_inner_join_pk_exprs(right, alias, Some(&right_prefix), registry, out)
+            collect_inner_join_pk_exprs(left, alias, root, registry, out)
+                && collect_inner_join_pk_exprs(right, alias, root, registry, out)
         }
         _ => false,
     }
@@ -2120,7 +2106,7 @@ pub fn build_base_table_key_exprs(op: &OpTree, alias: &str) -> Vec<String> {
         }
         OpTree::InnerJoin { .. } => {
             let mut exprs = Vec::new();
-            if collect_inner_join_pk_exprs(op, alias, None, &registry, &mut exprs)
+            if collect_inner_join_pk_exprs(op, alias, op, &registry, &mut exprs)
                 && !exprs.is_empty()
             {
                 return exprs;
@@ -2909,6 +2895,22 @@ mod tests {
         assert_eq!(
             build_base_table_key_exprs(&node, "l"),
             vec!["l.\"d__id\"", "l.\"a__document_id\""]
+        );
+    }
+
+    #[test]
+    fn test_nested_pk_shortening_matches_each_snapshot_level() {
+        let pk = "k".repeat(62);
+        let a = scan_with_pk(1, "a", "public", "a", &[&pk, "k"], &[&pk]);
+        let b = scan_with_pk(2, "b", "public", "b", &["id"], &["id"]);
+        let c = scan_with_pk(3, "c", "public", "c", &["id"], &["id"]);
+        let ab = inner_join(eq_cond("a", "k", "b", "id"), a, b);
+        let inner = snapshot_join_column_name("a", &pk);
+        let expected = snapshot_join_column_name(ab.alias(), &inner);
+        let abc = inner_join(eq_cond("b", "id", "c", "id"), ab, c);
+        assert_eq!(
+            build_base_table_key_exprs(&abc, "l")[0],
+            format!("l.\"{expected}\"")
         );
     }
 

@@ -2740,28 +2740,40 @@ async fn test_issue_1642_ignore_pre_fix_l2_sql() {
         "DIFFERENTIAL",
     )
     .await;
-    db.execute(
-        "UPDATE pgtrickle.pgt_template_cache SET planning_version=2,delta_sql='stale_template_sql'
-        WHERE pgt_id=(SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name='old1642_st')",
-    )
-    .await;
-    assert!(db.query_scalar::<bool>("SELECT EXISTS(SELECT FROM pgtrickle.pgt_template_cache WHERE delta_sql='stale_template_sql')").await);
-    db.execute("UPDATE old1642 SET v=88 WHERE id=4").await;
-    let pool = PgPoolOptions::new()
-        .max_connections(1)
-        .connect(db.connection_string())
+    // V2 predates keyed capture ordering, V3 predates exact join endpoint images.
+    for (version, expected) in [(2, 5), (3, 6)] {
+        let planted = sqlx::query(
+            "UPDATE pgtrickle.pgt_template_cache SET planning_version=$1, delta_sql='stale_template_sql' \
+             WHERE pgt_id=(SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name='old1642_st')",
+        )
+        .bind(version)
+        .execute(&db.pool)
         .await
-        .unwrap();
-    let mut fresh = pool.acquire().await.unwrap();
-    refresh_on_connection(&mut fresh, "old1642_st", false, None).await;
-    assert_eq!(
-        db.query_scalar::<i32>("SELECT v FROM old1642_st WHERE id=4")
-            .await,
-        88
-    );
-    assert!(db.query_scalar::<bool>("SELECT planning_version>=3 AND delta_sql <> 'stale_template_sql'
-        FROM pgtrickle.pgt_template_cache JOIN pgtrickle.pgt_stream_tables USING(pgt_id) WHERE pgt_name='old1642_st'").await);
-    assert_no_full_fallback(&db, "old1642_st").await;
+        .expect("plant stale template");
+        assert_eq!(planted.rows_affected(), 1);
+        db.execute("UPDATE old1642 SET v=v+1 WHERE id=4").await;
+        let pool = PgPoolOptions::new()
+            .max_connections(1)
+            .connect(db.connection_string())
+            .await
+            .unwrap();
+        let mut fresh = pool.acquire().await.unwrap();
+        refresh_on_connection(&mut fresh, "old1642_st", false, None).await;
+        assert_eq!(
+            db.query_scalar::<i32>("SELECT v FROM old1642_st WHERE id=4")
+                .await,
+            expected
+        );
+        let regenerated: bool = db
+            .query_scalar(
+                "SELECT planning_version>=4 AND delta_sql <> 'stale_template_sql' \
+             FROM pgtrickle.pgt_template_cache JOIN pgtrickle.pgt_stream_tables USING(pgt_id) \
+             WHERE pgt_name='old1642_st'",
+            )
+            .await;
+        assert!(regenerated, "stale V{version} SQL survived refresh");
+        assert_no_full_fallback(&db, "old1642_st").await;
+    }
 }
 
 // The inner INSERT's statement trigger runs before the outer DELETE's.

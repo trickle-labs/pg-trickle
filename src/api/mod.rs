@@ -3251,11 +3251,11 @@ pub(crate) fn fire_distance_subscriptions(st: &StreamTableMeta, refresh_id: i64)
         let batch_sql = format!(
             "WITH pivots(pivot_idx, qvec) AS MATERIALIZED ( \
                SELECT idx, val::{type_sql} \
-               FROM pg_catalog.unnest($1::int4[], $2::text[]) AS p(idx, val) \
+               FROM ROWS FROM (pg_catalog.unnest($1::int4[]), pg_catalog.unnest($2::text[])) AS p(idx, val) \
              ), \
              preds(pred_idx, pivot_idx, threshold) AS MATERIALIZED ( \
                SELECT idx, p_idx, thresh \
-               FROM pg_catalog.unnest($3::int4[], $4::int4[], $5::float8[]) AS t(idx, p_idx, thresh) \
+               FROM ROWS FROM (pg_catalog.unnest($3::int4[]), pg_catalog.unnest($4::int4[]), pg_catalog.unnest($5::float8[])) AS t(idx, p_idx, thresh) \
              ), \
              before_dist AS MATERIALIZED ( \
                SELECT p.pivot_idx, b.__pgt_row_id, \
@@ -3299,10 +3299,10 @@ pub(crate) fn fire_distance_subscriptions(st: &StreamTableMeta, refresh_id: i64)
                         None,
                         &[
                             pivot_ids.clone().into(),
-                            pivot_vecs.clone().into(),
+                            pivot_vecs.into(),
                             pred_ids.clone().into(),
-                            pred_pivot_ids.clone().into(),
-                            pred_thresholds.clone().into(),
+                            pred_pivot_ids.into(),
+                            pred_thresholds.into(),
                         ],
                     )?;
                     for row in rows {
@@ -3347,7 +3347,7 @@ pub(crate) fn fire_distance_subscriptions(st: &StreamTableMeta, refresh_id: i64)
                 } else if !notify_channels.is_empty() {
                     Spi::run_with_args(
                         "SELECT pg_catalog.pg_notify(c, p) \
-                         FROM pg_catalog.unnest($1::text[], $2::text[]) AS t(c, p)",
+                         FROM ROWS FROM (pg_catalog.unnest($1::text[]), pg_catalog.unnest($2::text[])) AS t(c, p)",
                         &[notify_channels.into(), notify_payloads.into()],
                     )
                     .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
@@ -3356,7 +3356,13 @@ pub(crate) fn fire_distance_subscriptions(st: &StreamTableMeta, refresh_id: i64)
             })
         });
 
-        if batch_result.is_err() {
+        if batch_result.is_ok() {
+            pgrx::debug1!(
+                "pg_trickle: distance batch evaluated {} predicates using {} pivots",
+                pred_ids.len(),
+                pivot_ids.len()
+            );
+        } else {
             // Fault-isolated fallback: evaluate each subscription individually so
             // one invalid stored literal cannot block valid sibling subscriptions.
             for entry in &entries {

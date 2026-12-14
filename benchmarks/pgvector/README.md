@@ -176,14 +176,21 @@ more rows per round, up to the surviving source rows less two fixed inputs.
 It checks each selected strategy and all affected groups against native AVG
 with an absolute bound of `1e-5` plus a relative bound of `1e-6`, rejects
 missing components, and records each round's maximum absolute component error,
-refresh time, WAL, tuple visits, storage and logical state bytes without EXPLAIN. Set
-`PGVECTOR_CENTROID_SAMPLES` from 1 to 50 to change the number of rounds; a
-small sample cannot establish tail latency. The algebraic measurement asserts
-that every round uses algebraic state, so batches that trigger a rebase fail
-the benchmark rather than being silently counted as algebraic. The workload
-records source mutation time but does not measure concurrent load or natural
-rebase frequency. Use a dedicated host and more repetitions before drawing
-performance conclusions.
+refresh time, WAL, tuple visits, storage and logical state bytes. Each refresh
+uses `EXPLAIN (ANALYZE, BUFFERS, WAL)`. Set `PGVECTOR_CENTROID_SAMPLES` from
+1 to 50 to change the number of rounds. Small samples cannot establish tail
+latency.
+
+For the algebraic variant, compare `actual_strategy`, `fallback_reason` and
+`rebase` before interpreting a timing. Each changed vector contributes a
+retraction and an insertion. Rewriting 2,500 rows in one group can therefore
+exceed the 4,096-change limit. The workload accepts a successful change-limit
+rebase, suppression of a consecutive change-limit rebase, and subsequent
+unbound rescans of that same stream. Unexpected fallbacks fail the run.
+The decision timings in `centroid_decision_timings_ms` include time spent on
+rejected candidates. The `discarded` total overlaps the attempted stages.
+The optional controlled writer holds one transaction open during refresh.
+It measures lock overlap and cannot establish sustained writer throughput.
 
 The scheduled run also measures distance subscriptions separately with 1,000
 and 10,000 rows and zero, one, or ten subscriptions. Five one-row changes per

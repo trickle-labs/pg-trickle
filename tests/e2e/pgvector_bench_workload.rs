@@ -1492,6 +1492,7 @@ async fn test_pgvector_filtered_ann_workload() {
     .await
     .expect("check repeated centroid inputs");
     assert!(distinct_inputs, "repeated source vectors must be distinct");
+    let mut suppressed = group_shapes.map(|_| false);
     for round in 0..warmup_rounds + centroid_samples {
         let source_id = if round % 2 == 0 {
             alternate_source
@@ -1660,33 +1661,41 @@ async fn test_pgvector_filtered_ann_workload() {
                     }
                 );
                 assert!(!history.1, "repeated centroid refresh fell back to FULL");
-                if variant == "algebraic" {
-                    let allowed = if centroid_rewrite_rows < 2048 {
-                        history.2 == "centroid_algebraic"
-                    } else {
-                        matches!(
-                            history.2.as_str(),
-                            "centroid_algebraic"
-                                | "centroid_rebase_group_rescan"
-                                | "centroid_group_rescan"
-                                | "merge"
-                                | "pipeline"
-                        )
-                    };
-                    if !allowed {
-                        let detail: String = sqlx::query_scalar("SELECT format('baseline=%s frontier=%s materialized_xid=%s rebase_marker=%s history=%s', COALESCE(c.baseline_frontier::text, 'null'), COALESCE(t.frontier::text, 'null'), COALESCE(c.materialized_xid::text, 'null'), COALESCE(c.last_change_limit_rebase::text, 'null'), COALESCE(h.refresh_reason_detail, 'null')) FROM pgtrickle.pgt_stream_tables t LEFT JOIN pgtrickle.pgt_centroid_states c USING (pgt_id) LEFT JOIN LATERAL (SELECT refresh_reason_detail FROM pgtrickle.pgt_refresh_history h WHERE h.pgt_id = t.pgt_id AND h.status = 'COMPLETED' ORDER BY h.refresh_id DESC LIMIT 1) h ON true WHERE t.pgt_name = $1")
-                            .bind(&stream).fetch_one(&mut *conn).await.expect("inspect unexpected centroid fallback");
-                        panic!(
-                            "round {round} {group} expected algebraic maintenance, got {}: {detail}",
-                            history.2
-                        );
-                    }
-                }
                 let detail = history
                     .3
                     .as_deref()
                     .and_then(|value| serde_json::from_str::<serde_json::Value>(value).ok())
                     .unwrap_or_default();
+                if variant == "algebraic" {
+                    let fallback = detail["centroid_fallback"]["reason"].as_str();
+                    let rebase = &detail["centroid_rebase"];
+                    let limit = centroid_rewrite_rows >= 2048
+                        && fallback == Some("STATE_REJECTED")
+                        && rebase["reason"].as_str().is_some_and(|r| {
+                            r.contains("centroid state requires rebase: ChangeLimit")
+                        });
+                    let allowed = match history.2.as_str() {
+                        "centroid_algebraic" => fallback.is_none() && rebase.is_null(),
+                        "centroid_rebase_group_rescan" => limit && rebase["outcome"] == "bound",
+                        "centroid_group_rescan" | "merge" | "pipeline" => {
+                            (limit
+                                && rebase["outcome"] == "unbound"
+                                && rebase["rebuild"] == "suppressed_consecutive_change_limit")
+                                || (suppressed[group_idx]
+                                    && fallback == Some("STATE_UNBOUND")
+                                    && rebase.is_null())
+                        }
+                        _ => false,
+                    };
+                    assert!(
+                        allowed,
+                        "round {round} {group} unexpected centroid strategy {}: {detail}",
+                        history.2
+                    );
+                    suppressed[group_idx] = rebase["rebuild"]
+                        == "suppressed_consecutive_change_limit"
+                        || fallback == Some("STATE_UNBOUND");
+                }
                 let concurrent_group = if centroid_concurrent_writer {
                     " UNION SELECT 1000"
                 } else {
@@ -1766,6 +1775,7 @@ async fn test_pgvector_filtered_ann_workload() {
                         "auxiliary_state_logical_bytes": state_bytes,
                         "fallback_reason": detail.get("centroid_fallback").and_then(|value| value.get("reason")),
                         "rebase": detail.get("centroid_rebase"),
+                        "centroid_decision_timings_ms": detail.get("centroid_decision_timings_ms"),
                         "max_absolute_component_error": max_error
                     }));
                 }

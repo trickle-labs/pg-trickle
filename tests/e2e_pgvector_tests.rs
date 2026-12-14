@@ -13174,7 +13174,8 @@ async fn test_centroid_consecutive_skewed_large_rewrites_suppress_and_preserve_c
     let round0: (String, Option<String>, bool) = sqlx::query_as(
         "SELECT h.merge_strategy_used, \
                 h.refresh_reason_detail::jsonb->'centroid_rebase'->>'reason', \
-                (h.refresh_reason_detail::jsonb->'centroid_decision_timings_ms' ? 'delta_exec') \
+                ((h.refresh_reason_detail::jsonb #>> '{centroid_decision_timings_ms,candidate_stage}')::float8 > 0 \
+                 AND (h.refresh_reason_detail::jsonb #>> '{centroid_decision_timings_ms,rebase}')::float8 > 0) \
          FROM pgtrickle.pgt_stream_tables t \
          JOIN LATERAL ( \
              SELECT * FROM pgtrickle.pgt_refresh_history h \
@@ -13217,7 +13218,8 @@ async fn test_centroid_consecutive_skewed_large_rewrites_suppress_and_preserve_c
         "SELECT h.merge_strategy_used, \
                 h.refresh_reason_detail::jsonb->'centroid_rebase'->>'rebuild', \
                 h.refresh_reason_detail::jsonb->'centroid_rebase'->>'outcome', \
-                (h.refresh_reason_detail::jsonb->'centroid_decision_timings_ms' ? 'delta_exec') \
+                ((h.refresh_reason_detail::jsonb #>> '{centroid_decision_timings_ms,candidate_stage}')::float8 > 0 \
+                 AND (h.refresh_reason_detail::jsonb #>> '{centroid_decision_timings_ms,rebase}')::float8 > 0) \
          FROM pgtrickle.pgt_stream_tables t \
          JOIN LATERAL ( \
              SELECT * FROM pgtrickle.pgt_refresh_history h \
@@ -13518,15 +13520,20 @@ async fn test_distance_subscriptions_batched_shared_pivots_and_fault_isolation()
         .await
         .expect("listen channels");
 
-    // 1. Bounded batched path: row 1 moves to [0.6, 0.8, 0] (L2 to [1,0,0] = sqrt(0.16+0.64)=0.894 > 0.80;
-    //    actually use [0.5, 0.2, 0]: L2 to [1,0,0] = sqrt(0.25+0.04)=0.538 => enters ch_wide, not ch_tight;
-    //    cosine dist to [0,1,0] = 1 - 0.2/sqrt(0.29) = 0.629 > 0.20 => exits ch_cos!)
-    //    Row 2 moves to [0, 1, 0] => exits ch_tight & ch_wide, enters ch_cos!
+    // Row 1 enters only the wider L2 ball and exits cosine. Row 2 does the reverse for both L2 thresholds.
     db.execute("UPDATE alert_batch1671_src SET embedding = '[0.5,0.2,0]' WHERE id = 1")
         .await;
     db.execute("UPDATE alert_batch1671_src SET embedding = '[0,1,0]' WHERE id = 2")
         .await;
-    db.refresh_st("alert_batch1671_st").await;
+    let notices = db.try_execute_with_notices(
+        "SET client_min_messages = debug1; SELECT pgtrickle.refresh_stream_table('alert_batch1671_st')"
+    ).await.expect("refresh shared pivots");
+    assert!(
+        notices
+            .iter()
+            .any(|n| n.contains("distance batch evaluated 3 predicates using 1 pivots")),
+        "expected successful shared-pivot evaluation: {notices:?}"
+    );
 
     let mut received: HashMap<String, serde_json::Value> = HashMap::new();
     for _ in 0..3 {
@@ -13591,9 +13598,7 @@ async fn test_distance_subscriptions_batched_shared_pivots_and_fault_isolation()
     assert_eq!(payload["entered"], 1);
     assert_eq!(payload["exited"], 0);
 
-    // 4. Forced-explicit path (triggered by FULL refresh / user trigger fallback):
-    //    delete ch_bad and run FULL refresh with a user trigger to exercise prepare_distance_changed_rows
-    //    keyed FULL OUTER JOIN + record_image_ne optimization.
+    // A user trigger forces explicit evaluation of changed rows.
     db.execute("DELETE FROM pgtrickle.pgt_distance_subscriptions WHERE channel = 'ch_bad'")
         .await;
     db.execute_seq(&[
@@ -13603,7 +13608,15 @@ async fn test_distance_subscriptions_batched_shared_pivots_and_fault_isolation()
     .await;
     db.execute("UPDATE alert_batch1671_src SET embedding = '[0,1,0]' WHERE id = 1")
         .await;
-    db.refresh_st("alert_batch1671_st").await;
+    let notices = db.try_execute_with_notices(
+        "SET client_min_messages = debug1; SELECT pgtrickle.refresh_stream_table('alert_batch1671_st')"
+    ).await.expect("refresh explicit rows");
+    assert!(
+        notices
+            .iter()
+            .any(|n| n.contains("distance batch evaluated 2 predicates using 1 pivots")),
+        "expected successful explicit-row batch: {notices:?}"
+    );
 
     let mut explicit_received: HashMap<String, serde_json::Value> = HashMap::new();
     for _ in 0..3 {
@@ -13617,4 +13630,85 @@ async fn test_distance_subscriptions_batched_shared_pivots_and_fault_isolation()
     assert_eq!(explicit_received["ch_tight"]["exited"], 1);
     assert_eq!(explicit_received["ch_wide"]["exited"], 1);
     assert_eq!(explicit_received["ch_cos"]["entered"], 1);
+}
+
+#[tokio::test]
+async fn test_join_endpoint_preserves_distinct_stored_images() {
+    let db = E2eDb::new_dedicated().await.with_extension().await;
+    setup_pgvector(&db).await;
+    db.execute_seq(&[
+        "SET pg_trickle.refresh_strategy = 'differential'",
+        "SET pg_trickle.differential_max_change_ratio = 0",
+        "CREATE TABLE img_a(id text PRIMARY KEY, k int NOT NULL, n numeric NOT NULL, span interval NOT NULL, v vector(3) NOT NULL)",
+        "CREATE TABLE img_b(id int PRIMARY KEY, m int NOT NULL)",
+        "INSERT INTO img_a SELECT i::text,i,1.0,'1 month','[0,0,0]' FROM generate_series(1,80) i",
+        "INSERT INTO img_b SELECT i,0 FROM generate_series(1,80) i",
+    ]).await;
+    db.create_st(
+        "img_st",
+        "SELECT a.id,b.id AS bid,a.n,a.span,a.v FROM img_a a JOIN img_b b ON a.k=b.id AND a.k>b.m",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    for update in [
+        "UPDATE img_a SET span='30 days', n=1.00, v='[-0,0,0]' WHERE id='4'",
+        "UPDATE img_a SET n=CASE WHEN id='6' THEN 2.5 ELSE 1.00 END, v='[0,-0,0]' WHERE id IN ('6','7')",
+    ] {
+        db.execute(update).await;
+        db.refresh_st("img_st").await;
+        let exact: bool = db
+            .query_scalar(
+                "SELECT count(*) = 80 AND bool_and(a.id IS NOT NULL AND s.id IS NOT NULL \
+                AND a.k = s.bid AND a.n::text = s.n::text \
+                AND date '2026-02-01' + a.span = date '2026-02-01' + s.span \
+                AND vector_send(a.v) = vector_send(s.v)) \
+             FROM img_a a FULL JOIN img_st s USING(id)",
+            )
+            .await;
+        assert!(exact, "lost a stored image after {update}");
+    }
+}
+
+#[tokio::test]
+async fn test_centroid_refresh_preserves_placeholder_like_identifiers() {
+    let db = E2eDb::new_dedicated().await.with_extension().await;
+    setup_pgvector(&db).await;
+    // Keep both deltas on one backend to exercise reuse across frontiers.
+    let mut conn = db.pool.acquire().await.expect("centroid backend");
+    for sql in [
+        "SET pg_trickle.refresh_strategy = 'differential'",
+        "SET pg_trickle.differential_max_change_ratio = 0",
+        "SET pg_trickle.enable_vector_agg = on",
+        "SET pg_trickle.enable_centroid_state = on",
+        "SET pg_trickle.template_cache_max_entries = 1",
+        "CREATE TABLE ident_src(id int PRIMARY KEY, grp int, v vector(3))",
+        "INSERT INTO ident_src SELECT i,i%3,'[1,2,3]' FROM generate_series(1,60)i",
+        "DO $body$ DECLARE col text := 'vec__PGT_NEW_LSN_' || 'ident_src'::regclass::oid || '__'; \
+         BEGIN EXECUTE format('ALTER TABLE ident_src RENAME v TO %I', col); \
+           PERFORM pgtrickle.create_stream_table('ident_st', \
+             format('SELECT grp, avg(%I) AS centroid FROM ident_src GROUP BY grp', col),'1h','DIFFERENTIAL'); \
+         END $body$",
+        "UPDATE pgtrickle.pgt_stream_tables SET frontier=NULL WHERE pgt_name='ident_st'",
+        "SELECT pgtrickle.refresh_stream_table('ident_st')",
+        "INSERT INTO ident_src VALUES (61,1,'[2,3,4]')",
+        "SELECT pgtrickle.refresh_stream_table('ident_st')",
+        "INSERT INTO ident_src VALUES (62,2,'[2,3,4]')",
+        "SELECT pgtrickle.refresh_stream_table('ident_st')",
+    ] {
+        sqlx::query(sql)
+            .execute(&mut *conn)
+            .await
+            .unwrap_or_else(|err| panic!("{sql}: {err}"));
+    }
+    drop(conn);
+    let correct: bool = db.query_scalar(
+        "SELECT (SELECT count(*) FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables t USING(pgt_id) \
+                 WHERE t.pgt_name='ident_st' AND h.merge_strategy_used='centroid_algebraic') = 2 \
+            AND (SELECT count(*) FROM ident_st WHERE grp IN (1,2) AND centroid = ARRAY[22.0/21,43.0/21,64.0/21]::real[]::vector) = 2"
+    ).await;
+    assert!(
+        correct,
+        "both algebraic refreshes must update the intended vector column"
+    );
 }

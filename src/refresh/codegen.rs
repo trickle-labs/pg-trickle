@@ -1737,8 +1737,6 @@ pub fn flush_local_template_cache() {
     });
     // Flush delta SQL template cache.
     crate::dvm::flush_all_delta_caches();
-    // Flush centroid plan cache.
-    crate::api::centroid_stage::clear_centroid_plan_cache();
 }
 
 /// Compare complete value representations, not SQL equality or a text hash.

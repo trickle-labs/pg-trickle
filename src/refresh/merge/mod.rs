@@ -2559,7 +2559,7 @@ fn execute_differential_refresh_inner(
                     centroid_fallback = Some(crate::refresh::centroid_cost::RESCAN_ACTIVE);
                 }
             }
-            let admission_ms = t_admission_start.elapsed().as_secs_f64() * 1000.0;
+            let admission_ms = t_admission_start.elapsed().as_secs_f64() * 1000.0 - cost_history_ms;
             if state_bound == Some(true) && !cost_rescan {
                 let t_attempt_start = Instant::now();
                 let mut stage_timings = crate::api::centroid_stage::CentroidStageTimings::default();
@@ -2587,16 +2587,11 @@ fn execute_differential_refresh_inner(
                         prev_frontier,
                         new_frontier,
                         false,
-                        Some(&mut stage_timings),
+                        &mut stage_timings,
                     )?;
-                    let t_apply = Instant::now();
-                    let applied = crate::api::centroid_stage::apply_centroid_candidates(
-                        st,
-                        &staged,
-                        new_frontier,
-                    )?;
-                    stage_timings.apply_ms = t_apply.elapsed().as_secs_f64() * 1000.0;
-                    Ok(applied)
+                    let _apply =
+                        crate::api::centroid_stage::StageTimer::start(&mut stage_timings.apply_ms);
+                    crate::api::centroid_stage::apply_centroid_candidates(st, &staged, new_frontier)
                 }))
                 .catch_when(pgrx::PgSqlErrorCode::ERRCODE_INTERNAL_ERROR, |error| {
                     use pgrx::pg_sys::panic::CaughtError;
@@ -5125,6 +5120,7 @@ fn execute_differential_refresh_inner(
 
     let mut centroid_rebase = None;
     if let Some(reason) = centroid_rebase_reason {
+        let rebase_start = Instant::now();
         let change_limit = reason.contains("centroid state requires rebase: ChangeLimit");
         let consecutive_change_limit = if change_limit {
             Spi::get_one_with_args::<bool>(
@@ -5220,6 +5216,9 @@ fn execute_differential_refresh_inner(
                     }));
                 }
             }
+        }
+        if let Some(timings) = &mut centroid_decision_timings {
+            timings["rebase"] = serde_json::json!(rebase_start.elapsed().as_secs_f64() * 1000.0);
         }
     }
     if centroid_fallback == Some(crate::refresh::centroid_cost::RESCAN)

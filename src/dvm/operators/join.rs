@@ -1635,27 +1635,13 @@ pub(crate) fn diff_join_by_endpoints(
         .map(|column| quote_ident(column))
         .collect::<Vec<_>>()
         .join(", ");
-    let inserted_cols = output_cols
-        .iter()
-        .map(|column| format!("__pgt_inserted.{}", quote_ident(column)))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let deleted_cols = output_cols
-        .iter()
-        .map(|column| format!("__pgt_deleted.{}", quote_ident(column)))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let sql = format!(
-        "SELECT __pgt_inserted.__pgt_row_id, 'I'::CHAR(1) AS __pgt_action, {inserted_cols} \
-         FROM (SELECT __pgt_row_id, {selected_output_cols} FROM {new_cte} \
-               EXCEPT ALL \
-               SELECT __pgt_row_id, {selected_output_cols} FROM {old_cte}) __pgt_inserted \
+    // SQL equality (e.g. 1 month = 30 days) can cancel distinct stored images.
+    let signed = format!(
+        "SELECT __pgt_row_id, 'I'::text AS __pgt_action, {selected_output_cols} FROM {new_cte} \
          UNION ALL \
-         SELECT __pgt_deleted.__pgt_row_id, 'D'::CHAR(1) AS __pgt_action, {deleted_cols} \
-         FROM (SELECT __pgt_row_id, {selected_output_cols} FROM {old_cte} \
-               EXCEPT ALL \
-               SELECT __pgt_row_id, {selected_output_cols} FROM {new_cte}) __pgt_deleted"
+         SELECT __pgt_row_id, 'D'::text AS __pgt_action, {selected_output_cols} FROM {old_cte}"
     );
+    let sql = crate::refresh::build_keyless_weight_agg(&signed, &selected_output_cols);
     let cte_name = ctx.next_cte_name("join");
     ctx.add_cte(cte_name.clone(), sql);
 
@@ -2631,7 +2617,7 @@ mod tests {
         let result = diff_inner_join(&mut ctx, &tree).unwrap();
         let sql = ctx.build_with_query(&result.cte_name);
 
-        assert_sql_contains(&sql, "EXCEPT ALL");
+        assert_sql_contains(&sql, "USING OPERATOR(pg_catalog.*<)");
         assert_sql_contains(&sql, "__pgt_cte_join_endpoint_new_");
         assert_sql_contains(&sql, "__pgt_cte_join_endpoint_old_");
         assert_sql_contains(&sql, "l.\"id\" IN (SELECT \"id\" FROM");

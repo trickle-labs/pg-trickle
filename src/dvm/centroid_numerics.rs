@@ -48,6 +48,46 @@ pub(crate) fn centroid_staging_sql(query: &str) -> Result<Option<String>, PgTric
     )))
 }
 
+pub(crate) struct CentroidPlanMeta {
+    pub(crate) group_columns: Vec<String>,
+    pub(crate) aggregate_alias: String,
+    pub(crate) vector_type_schema: String,
+    pub(crate) vector_typmod: i32,
+}
+
+pub(crate) fn extract_centroid_plan_meta(
+    parsed: &crate::dvm::ParseResult,
+) -> Result<CentroidPlanMeta, PgTrickleError> {
+    let crate::dvm::parser::OpTree::Aggregate {
+        group_by,
+        aggregates,
+        ..
+    } = &parsed.tree
+    else {
+        return Err(PgTrickleError::UnsupportedOperator(
+            "centroid aggregate is missing".into(),
+        ));
+    };
+    let [aggregate] = aggregates.as_slice() else {
+        return Err(PgTrickleError::UnsupportedOperator(
+            "centroid aggregate is ambiguous".into(),
+        ));
+    };
+    let metadata = aggregate
+        .analyzed_argument
+        .as_ref()
+        .ok_or_else(|| PgTrickleError::InvalidArgument("centroid vector type is missing".into()))?;
+    Ok(CentroidPlanMeta {
+        group_columns: group_by
+            .iter()
+            .map(crate::dvm::parser::Expr::output_name)
+            .collect(),
+        aggregate_alias: aggregate.alias.clone(),
+        vector_type_schema: metadata.type_schema.clone(),
+        vector_typmod: metadata.typmod,
+    })
+}
+
 /// Check centroid admission using an already-parsed and vector-enriched `ParseResult`.
 pub(crate) fn centroid_staging_sql_parsed(
     query: &str,
@@ -442,23 +482,22 @@ unsafe fn execute_centroid_delta_step(fcinfo: pg_sys::FunctionCallInfo) -> pg_sy
             )
             .unwrap_or_else(|msg| pgrx::error!("{msg}"));
             validate_delta_state_slice(state_slice).unwrap_or_else(|err| pgrx::error!("{err}"));
-            if state_was_copied {
-                // Allocate in CurrentMemoryContext: inside an aggregate PostgreSQL's
-                // advance_transition_function copies any new pointer into aggcontext
-                // via datumCopy and frees the old transValue, so allocating in
-                // CurrentMemoryContext avoids leaving an unreferenced copy in aggctx.
-                if state_slice.is_empty() {
-                    let empty = pg_sys::construct_empty_array(pg_sys::FLOAT8OID);
-                    pg_sys::pfree(detoasted_state.cast());
-                    return pg_sys::Datum::from(empty);
-                }
-                let out = alloc_flat_1d_f64_array(state_slice.len(), pg_sys::CurrentMemoryContext);
-                let out_data = out.cast::<u8>().add(ARRAY_1D_HEADER_BYTES).cast::<f64>();
-                std::ptr::copy_nonoverlapping(state_slice.as_ptr(), out_data, state_slice.len());
-                pg_sys::pfree(detoasted_state.cast());
-                return pg_sys::Datum::from(out);
+            if in_agg && !state_was_copied {
+                return state_datum;
             }
-            return state_datum;
+            // Normalize direct calls regardless of TOAST storage or input bounds.
+            let out = if state_slice.is_empty() {
+                pg_sys::construct_empty_array(pg_sys::FLOAT8OID)
+            } else {
+                let out = alloc_flat_1d_f64_array(state_slice.len(), pg_sys::CurrentMemoryContext);
+                let data = out.cast::<u8>().add(ARRAY_1D_HEADER_BYTES).cast::<f64>();
+                std::ptr::copy_nonoverlapping(state_slice.as_ptr(), data, state_slice.len());
+                out
+            };
+            if state_was_copied {
+                pg_sys::pfree(detoasted_state.cast());
+            }
+            return pg_sys::Datum::from(out);
         }
 
         let raw_vals = args[1].value.cast_mut_ptr::<pg_sys::varlena>();
