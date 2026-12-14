@@ -61,6 +61,8 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   NEXTEST_PROFILE: ci
+  NEXTEST_RETRIES: "0"
+  PGT_RELEASE_NEXTEST_RETRIES: "0"
   PG_VERSION: "18"
 
 jobs:
