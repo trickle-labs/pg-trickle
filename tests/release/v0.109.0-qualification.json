@@ -657,6 +657,7 @@
         "bash",
         "scripts/run_v107_resource_tests.sh"
       ],
+      "e2e_image": "pg_trickle_release_candidate:local",
       "required_cases": [
         "e2e_coverage_error_tests::test_wb2_wide_table_gt63_cols_differential_refresh",
         "e2e_buffer_growth_tests::test_buffer_growth_triggers_full_fallback",

@@ -510,6 +510,13 @@ class ParallelQualificationPlanTests(unittest.TestCase):
         light_job = next(job for job in plan["jobs"] if job["id"] == "contract-light-and-upgrade")
         self.assertIn("new-functional-contract-suite", [u["suite_id"] for u in light_job["units"]])
 
+    def test_resource_boundaries_gets_candidate_image(self) -> None:
+        suite = next(s for s in self.contract["required_suites"] if s["id"] == "resource-boundaries")
+        self.assertEqual(suite["e2e_image"], "pg_trickle_release_candidate:local")
+        plan = plan_mod.build_plan(self.contract)
+        job = next(j for j in plan["jobs"] if any(u["suite_id"] == suite["id"] for u in j["units"]))
+        self.assertEqual(job["image_mode"], "candidate")
+
     def test_unallocated_measurement_or_pgvector_suite_fails_closed(self) -> None:
         for extra_id, extra_fields, expected_msg in (
             ("new-perf-bench", {"kind": "measurement"}, "dedicated runner"),
