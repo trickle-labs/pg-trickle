@@ -8215,26 +8215,52 @@ async fn test_ann_refresh_epoch_tracks_snapshot_restore_transactionally() {
     db.execute("INSERT INTO ann_snapshot_source VALUES (2, '[0,1,0]')")
         .await;
     db.refresh_st("ann_snapshot_stream").await;
-    let epoch_sql = "SELECT ann_refresh_epoch FROM pgtrickle.pgt_stream_tables WHERE pgt_name='ann_snapshot_stream'";
-    let before: i64 = db.query_scalar(epoch_sql).await;
+    // A rewind makes reinitialization due immediately, even on a one-hour schedule.
+    db.execute("SELECT pgtrickle.pause_scheduler(ARRAY['public.ann_snapshot_stream'])")
+        .await;
+    let state = || {
+        sqlx::query_as::<_, (i64, bool, Vec<i32>)>(
+            "SELECT ann_refresh_epoch, needs_reinit, ARRAY(SELECT id FROM ann_snapshot_stream ORDER BY id) \
+             FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'ann_snapshot_stream'",
+        )
+    };
+    let restore = "SELECT pgtrickle.restore_from_snapshot('ann_snapshot_stream', 'public.ann_snapshot_archive')";
+    let before = state().fetch_one(&db.pool).await.expect("before restore");
+    assert_eq!(before.2, [1, 2]);
+
     let mut tx = db.pool.begin().await.expect("begin restore transaction");
-    sqlx::query("SELECT pgtrickle.restore_from_snapshot('ann_snapshot_stream', 'public.ann_snapshot_archive')")
-        .execute(&mut *tx).await.expect("restore snapshot");
-    let uncommitted: i64 = sqlx::query_scalar(epoch_sql)
+    sqlx::query(restore)
+        .execute(&mut *tx)
+        .await
+        .expect("restore snapshot");
+    let restored = state()
         .fetch_one(&mut *tx)
         .await
-        .expect("read epoch");
-    assert!(uncommitted > before);
+        .expect("uncommitted restore");
+    assert!(restored.0 > before.0);
+    assert!(restored.1);
+    assert_eq!(restored.2, [1]);
     tx.rollback().await.expect("roll back restore");
-    let rolled_back: i64 = db.query_scalar(epoch_sql).await;
-    assert_eq!(rolled_back, before);
-    db.execute("SELECT pgtrickle.restore_from_snapshot('ann_snapshot_stream', 'public.ann_snapshot_archive')").await;
-    let committed: i64 = db.query_scalar(epoch_sql).await;
-    assert!(committed > before);
-    let rows: i64 = db
-        .query_scalar("SELECT count(*) FROM ann_snapshot_stream")
+    assert_eq!(
+        state().fetch_one(&db.pool).await.expect("after rollback"),
+        before
+    );
+
+    db.execute(restore).await;
+    assert_eq!(
+        state().fetch_one(&db.pool).await.expect("after commit"),
+        restored
+    );
+    db.refresh_st("ann_snapshot_stream").await;
+    let (epoch, needs_reinit, ids) = state()
+        .fetch_one(&db.pool)
+        .await
+        .expect("after reinitialization");
+    assert!(epoch > restored.0);
+    assert!(!needs_reinit);
+    assert_eq!(ids, [1, 2]);
+    db.execute("SELECT pgtrickle.resume_scheduler(ARRAY['public.ann_snapshot_stream'])")
         .await;
-    assert_eq!(rows, 1);
 }
 
 #[tokio::test]
