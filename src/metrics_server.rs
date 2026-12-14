@@ -322,7 +322,20 @@ mod tests {
         let mut client = TcpStream::connect(addr).unwrap();
         let timeout = Duration::from_secs(1);
         client.set_read_timeout(Some(timeout)).unwrap();
-        client.write_all(b"GET /metrics HTTP/1.1\r\nHost:").unwrap();
+        let first_fragment = b"GET /metrics HTTP/1.1\r\nHost:";
+        client.write_all(first_fragment).unwrap();
+        let deadline = Instant::now() + timeout;
+        while server
+            .connections
+            .first()
+            .is_none_or(|connection| connection.request.as_slice() != first_fragment)
+            && Instant::now() < deadline
+        {
+            server.poll(|_| panic!("collected before headers were complete"));
+            std::thread::yield_now();
+        }
+        assert_eq!(server.connections.len(), 1);
+        assert_eq!(server.connections[0].request.as_slice(), first_fragment);
         for _ in 0..2 {
             server.poll(|_| panic!("collected before headers were complete"));
             assert_eq!(server.connections.len(), 1);
@@ -350,7 +363,11 @@ mod tests {
     fn incomplete_request_expires_without_collection() {
         let (mut server, addr) = test_server();
         let _client = TcpStream::connect(addr).unwrap();
-        server.poll(|_| panic!("collected on an idle connection"));
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while server.connections.is_empty() && Instant::now() < deadline {
+            server.poll(|_| panic!("collected on an idle connection"));
+            std::thread::yield_now();
+        }
         assert_eq!(server.connections.len(), 1);
         server.connections[0].deadline = Instant::now();
         server.poll(|_| panic!("collected after timeout"));
