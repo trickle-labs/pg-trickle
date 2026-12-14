@@ -941,7 +941,10 @@ pub(crate) fn test_atomicity_barrier(
             "control_early_progress" | "control_partial_finalization"
         );
     let batch_input_boundary = phase == "input_boundary"
-        && matches!(chaos_phase.as_str(), "bounded_stage_batch" | "bounded_stage_spill");
+        && matches!(
+            chaos_phase.as_str(),
+            "bounded_stage_batch" | "bounded_stage_spill"
+        );
     if chaos_table != st.pgt_name
         || (chaos_phase != phase && !control_at_finalize && !batch_input_boundary)
     {

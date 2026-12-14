@@ -18,6 +18,7 @@ use std::time::Duration;
 
 const INPUT_BOUNDARY: i32 = 1;
 const BOUNDED_SOURCE_PROBED: i32 = 7;
+#[cfg(not(feature = "light-e2e"))]
 const BOUNDED_STAGE_BATCH: i32 = 8;
 #[cfg(not(feature = "light-e2e"))]
 const BOUNDED_STAGE_SPILL: i32 = 9;
@@ -781,15 +782,33 @@ async fn bounded_reader_cancelled_batch_recovers_on_same_backend() {
             frontier_after, frontier_before,
             "cancel must not advance the frontier"
         );
-        sqlx::query("SET pg_trickle.matview_polling = on")
-            .execute(&mut *connection)
-            .await
-            .unwrap();
+        // The larger CDC fixture can exceed the adaptive change-ratio guard.
+        // Recovery must exercise differential refresh, not an elective FULL.
+        let mut recovery = connection.begin().await.unwrap();
+        for setting in [
+            "SET LOCAL statement_timeout = '60s'",
+            "SET LOCAL work_mem = '1MB'",
+            "SET LOCAL pg_trickle.matview_polling = on",
+            "SET LOCAL pg_trickle.refresh_strategy = 'differential'",
+        ] {
+            sqlx::query(setting).execute(&mut *recovery).await.unwrap();
+        }
         sqlx::query("SELECT pgtrickle.refresh_stream_table($1)")
             .bind(&st)
-            .execute(&mut *connection)
+            .execute(&mut *recovery)
             .await
             .expect("same backend refreshes after cancellation");
+        recovery.commit().await.unwrap();
+        let recovered_differentially: bool = sqlx::query_scalar(
+            "SELECT action = 'DIFFERENTIAL' AND status = 'COMPLETED' AND NOT was_full_fallback
+             FROM pgtrickle.pgt_refresh_history WHERE pgt_id = $1
+             ORDER BY refresh_id DESC LIMIT 1",
+        )
+        .bind(i64::from(id))
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        assert!(recovered_differentially, "recovery must complete differentially");
         db.assert_st_matches_query(&st, &query).await;
         assert_no_full_fallback(&db, &st).await;
     }
