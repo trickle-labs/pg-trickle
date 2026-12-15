@@ -3294,6 +3294,7 @@ fn refresh_single_st(
                 && let Ok(count) = StreamTableMeta::record_scheduled_failure(
                     pgt_id,
                     failure.kind.code(),
+                    &failure.message,
                     true,
                     reduce_memory,
                     increase_lock_backoff,
@@ -3482,6 +3483,15 @@ fn should_inject_before_apply_chaos(
         && chaos_phase == "before_apply"
 }
 
+thread_local! {
+    static LAST_ATTEMPTED_REFRESH: std::cell::Cell<Option<(i64, RefreshAction)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+pub(super) fn take_last_attempted_refresh() -> Option<(i64, RefreshAction)> {
+    LAST_ATTEMPTED_REFRESH.with(|cell| cell.take())
+}
+
 /// Execute a scheduled refresh for a stream table.
 ///
 /// Returns a [`RefreshOutcome`] indicating whether the refresh succeeded,
@@ -3503,6 +3513,7 @@ fn execute_scheduled_refresh(
     drift_counter: Option<&mut i32>,
 ) -> RefreshOutcome {
     refresh::reset_execution_state();
+    LAST_ATTEMPTED_REFRESH.with(|cell| cell.set(None));
 
     if let Err(e) = apply_scheduled_deadlines(st) {
         pgrx::warning!(
@@ -3602,6 +3613,7 @@ fn execute_scheduled_refresh(
     } else {
         action
     };
+    LAST_ATTEMPTED_REFRESH.with(|cell| cell.set(Some((st.pgt_id, action))));
 
     // v0.93.0: Re-check after acquiring the row lock so a mode change racing
     // with scheduler dispatch cannot enter the refresh path.
@@ -4331,10 +4343,12 @@ fn execute_scheduled_refresh(
                 }
             }
 
+            LAST_ATTEMPTED_REFRESH.with(|cell| cell.set(None));
             let _ = StreamTableMeta::record_scheduled_success(st.pgt_id);
             RefreshOutcome::Success
         }
         Err(e) => {
+            LAST_ATTEMPTED_REFRESH.with(|cell| cell.set(None));
             // Executor faults can occur after applying target DML. Route the
             // deliberate fault through the same rollback boundary used by
             // the after-apply and during-finalize atomicity witnesses.
@@ -4440,6 +4454,7 @@ fn execute_scheduled_refresh(
                 match StreamTableMeta::record_scheduled_failure(
                     st.pgt_id,
                     failure.kind.code(),
+                    &failure.message,
                     is_retryable,
                     reduce_memory,
                     increase_lock_backoff,

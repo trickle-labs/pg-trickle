@@ -10261,6 +10261,30 @@
       "observed_light_s": null,
       "observed_full_s": 3.646
     },
+    "e2e_error_state_tests::test_parallel_worker_permanent_42p01_records_error_and_history_without_retry_loop": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "dedicated cluster / ALTER SYSTEM / restart",
+      "assertion": "Preloaded bgworker / logical WAL / cluster restart / concurrency oracle",
+      "isolation": "dedicated_instance",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": 10.0
+    },
+    "e2e_error_state_tests::test_parallel_worker_retryable_error_suspends_and_updates_error_message_and_history": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "dedicated cluster / ALTER SYSTEM / restart",
+      "assertion": "Preloaded bgworker / logical WAL / cluster restart / concurrency oracle",
+      "isolation": "dedicated_instance",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": 10.0
+    },
     "e2e_error_state_tests::test_permanent_error_sets_error_status_and_alter_clears": {
       "allocation": "full_only",
       "features": "pg18",
