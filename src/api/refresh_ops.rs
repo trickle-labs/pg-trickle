@@ -637,8 +637,19 @@ pub fn reinit_rewrite_if_needed(st: &StreamTableMeta) -> Result<StreamTableMeta,
         None => return Ok(st.clone()),
     };
 
-    let rw = refresh::with_stream_owner(st, || run_query_rewrite_pipeline(&original))?;
-    let new_defining = rw.query;
+    let (new_defining, view_oids) = refresh::with_stream_owner(st, || {
+        let rw = run_query_rewrite_pipeline(&original)?;
+        let new_defining = if st.topk_limit.is_some() {
+            crate::dvm::detect_topk_pattern(&rw.query)?
+                .map(|topk| topk.base_query)
+                .unwrap_or(rw.query)
+        } else {
+            rw.query
+        };
+        let view_oids =
+            collect_transitive_view_oids(&[], &[original.as_str(), new_defining.as_str()])?;
+        Ok((new_defining, view_oids))
+    })?;
     let query_hash = crate::catalog::compute_defining_query_hash(&new_defining);
     let plan_is_current = st
         .window_strategy
@@ -646,6 +657,7 @@ pub fn reinit_rewrite_if_needed(st: &StreamTableMeta) -> Result<StreamTableMeta,
         .is_none_or(|plan| plan.query_hash == query_hash);
     if new_defining == st.defining_query && st.defining_query_hash == query_hash && plan_is_current
     {
+        sync_view_dependencies(st.pgt_id, &view_oids)?;
         return Ok(st.clone());
     }
 
@@ -673,6 +685,7 @@ pub fn reinit_rewrite_if_needed(st: &StreamTableMeta) -> Result<StreamTableMeta,
         ],
     )
     .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+    sync_view_dependencies(st.pgt_id, &view_oids)?;
 
     let mut updated = st.clone();
     updated.defining_query = new_defining;
