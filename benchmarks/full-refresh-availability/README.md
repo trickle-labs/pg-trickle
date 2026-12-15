@@ -131,21 +131,26 @@ The runner first verifies the extension default is `locked`. It then sets
 `ALTER SYSTEM` plus `pg_reload_conf()`, verifies the effective setting, and
 restores `locked` before cleanup. Shadow arms cannot silently pass via a
 locked fallback. The container has explicit 10-CPU and 8-GiB limits. The
-qualification-only profile sets a 7,200-second build limit, a 16-GiB pin limit,
-and 20 catch-up rounds for both strategy arms; it retains the 3-round
-no-progress limit, 10,000-row cutover threshold, and 2.5x disk preflight.
-These do not change extension defaults; `pg_trickle.shadow_max_catchup_rounds`
-remains 10 in production. The runner verifies the worker reports 20 rounds.
+ordinary qualification profile sets a 5,000,000 signed-image cap, a
+7,200-second build limit, a 16-GiB pin limit, and 20 catch-up rounds for both
+strategy arms; it retains the 3-round no-progress limit, 10,000-row cutover
+threshold, and 2.5x disk preflight. These are harness startup settings;
+production defaults remain `locked` and 10 catch-up rounds. The runner verifies
+the effective runtime profile, and the worker reports its configured round
+count.
 
 At 25M, an arm passes only when the availability monitor ran, source/reader
 traffic and freshness were sampled, an unrelated `other_st` refresh completed
 during the measured FULL, and no workload SQL errors occurred. Locked controls
-must show source-writer and silver-reader blocking; shadow arms must show no
-sampled source-writer or silver-reader wait and no silver-reader wait at the
-50 ms server-log threshold. The report includes unrelated refresh duration and
-completion-gap measurements. The lock sampler is 10 Hz, so its `0 ms` result
-means no wait was sampled; `log_lock_waits` gives a separate 50 ms threshold.
-These measurement limits are recorded with each gate result. The 25M coordinator rejects an arm
+must show source-writer and silver-reader blocking. Shadow source-writer waits
+are checked against the refresh-attributable phase thresholds in
+[Source-writer availability evidence](#source-writer-availability-evidence);
+ordinary writer-to-writer contention is reported separately, and uncertain
+attribution is inconclusive. Shadow arms must still show no silver-reader wait
+at the 50 ms server-log threshold. The report includes unrelated refresh
+duration and completion-gap measurements. The lock sampler is 10 Hz; its
+interval estimates and `log_lock_waits` records with a 50 ms threshold are
+recorded with each gate result. The 25M coordinator rejects an arm
 unless this availability gate passes, in addition to the exact-oracle,
 differential-cycle, resource, and plan gates.
 
@@ -196,8 +201,8 @@ no downstream gold diff stage. The actual 25M deferred silver-to-gold shadow
 topology remains unverified. Do not restore full temporary copies of large
 relations.
 
-The next attempt uses only the bounded experimental increase to 20 rounds.
-Production defaults remain unchanged. Each catch-up round logs fenced frontiers,
+The 20-round setting remains qualification-only; production defaults remain
+unchanged. Each catch-up round logs fenced frontiers,
 estimated CDC input rows, materialized and applied delta rows, bounded pending
 rows, pin bytes, remaining budgets, and phase timings. CDC input rows come from
 `ANALYZE` statistics and are labeled estimates. EXPLAIN evidence records actual
@@ -211,39 +216,113 @@ two CDC images for a mixed-mode UPDATE and one for DELETE. CDC input estimates
 divided by inter-frontier and round durations also estimate catch-up throughput.
 Neither estimate provides an exact backlog delta.
 
-### Prepared 25M execution order
+## Phase 3.5 signed-image cap and resource findings
 
-Before each arm, verify no `ffavail-1561` container or other qualification job
-is active, run `--self-check`, bind the candidate source diff and image ID, and
-verify the data volume has the early disk reserve. Before starting PostgreSQL,
-the runner requires free space for 2.5x the largest silver size accepted by the
-11 GB ±15% scale gate. It starts host-disk sampling before the initial 25M load
-and reporting-index builds; the coordinator enforces that reserve during setup,
-the runner records a sample inside the setup interval, then sets the threshold
-to 2.5x measured silver size before refresh. The pass gate requires that setup
-sample as evidence.
-The runner enforces one container name, explicit 10-CPU/8-GiB Docker limits,
-and a maximum 7,200-second build timeout. It polls pin bytes every ten seconds
-and cancels above 16 GiB; PostgreSQL also checks time and pin budgets at round
-boundaries and after expensive rounds. The runner records disk free space, temp
-files and bytes, WAL, and relation sizes. Do not start without the setup reserve.
-Use one active attempt only; do not use `--keep-container`.
+The observed Phase 3.5 diff contained 18,090,002 signed images: one delete and
+18,090,001 inserts. The existing 5,000,000-image cap correctly rejected it.
+Keep that cap unchanged until a correctness-preserving implementation reduces
+the logical image count or the owner explicitly changes the safety limit.
 
-Run the bounded coordinator after authorizing the future qualification window:
+The cap applies to the single Phase 3.5 signed-diff relation for the refreshed
+stream table. The relation contains one `D` or `I` row per changed output
+image, across the complete comparison; an update contributes two images. The
+unique-row-ID path matches narrow row IDs and CTIDs, then fetches wide tuples
+to compare matched rows. Its SQL `LIMIT cap + 1` bounds rows inserted into the
+staging relation, but the cap is checked after comparison work, not before
+wide-tuple reads. The legacy occurrence path uses the same aggregate cap.
+Shadow baseline construction, catch-up DML, unrelated stream refreshes, and
+later downstream refresh cycles do not add to this Phase 3.5 count. Cutover
+publishes staged rows one-for-one with a publication LSN, adding heap and WAL
+work but no logical images. An over-cap Rust error rolls back the staging
+transaction, leaving no committed private relation; common abort cleanup also
+removes an OID-attested registered diff if cutover later fails.
 
-```sh
-python3 benchmarks/full-refresh-availability/qualify-25m-1612.py
-```
+The previous failed run used about 122.4 GB of additional disk before staging
+and publication completed, with 46.7 GB temp-directory use, 45.0 GB WAL,
+7.454 GB retained CDC, and 7,001 seconds of build time. Those are observed
+failure costs, not a successful-run budget. No larger disk or image cap is
+proposed here. Pin bytes are checked at catch-up round boundaries and by the
+runner sampler, so one long catch-up statement can exceed the pin limit before
+the next check. The harness's disk watchdog can cancel the process group but
+cannot make a long PostgreSQL statement resumable.
 
-For a separately authorized insert-only attempt, select just that arm so the
-coordinator records every later arm as deferred and cannot advance the matrix:
+Phase 3.5 staging and cutover SQL set a transaction-local `statement_timeout`
+from the remaining build-time budget. A statement-timeout error rolls back the
+transaction, maps specifically to `SHADOW_BUILD_TIMEOUT`, and enters common
+cleanup. The timeout E2E test checks cancellation and cleanup while preserving
+the live relation and downstream output.
 
-```sh
-python3 benchmarks/full-refresh-availability/qualify-25m-1612.py --single-insert-shadow --qualification-id retry-20261209-a
-```
+### Bounded Phase 3.5 performance evidence
 
-Use a fresh `--qualification-id` for each separately authorized attempt so the
-prior incomplete attempt and consumed budget remain unchanged.
+`test_shadow_diff_bounded_explain_compare_wide_unique_row_ids` uses deterministic
+20K-row, 61-user-column nullable fixtures at 1%, 25%, and 100% changed rows. It
+runs the occurrence-window SQL and unique-row-ID narrow-pair SQL on identical
+old/new tables, captures `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)`, and compares
+the signed output multisets. The test records execution time, plan node types,
+sort/window operations, plan width, shared buffers, temp blocks, and staged
+output rows. These results show local plan differences only; they do not prove
+25M performance. Dense cases remain because wide tuple fetches can erase the
+narrow-path gains. Keep the implementation if bounded measurements show the
+expected lower intermediate width without a dense-case regression; do not make
+speculative plan changes without evidence.
+
+### Source-writer availability evidence
+
+Owner decision (2026-12-09): apply #1561's existing thresholds to source-writer
+blocking attributable to the Shadow FULL refresh strategy: under 100 ms in
+Phase 1 (`SNAPSHOT_FENCING`) and zero waits in Phases 2–4 (`BUILDING`,
+`INDEXING`, `CATCHING_UP`, `STAGING_DIFF`, and `CUTOVER`). The harness requires
+an exact match between the blocker PID and the active shadow build's registered
+worker or helper PID before calling a wait refresh-attributable. Proven
+writer-to-writer relation-extension and relation-lock waits are measured and
+reported as ordinary workload contention, separately from that strategy
+threshold. This does not change the workload, reader gates, or correctness
+requirements.
+
+Unmatched background-worker candidates, mixed blockers, missing blocker
+identity, and waits with no phase attribution are reported as `INCONCLUSIVE`;
+they are not converted to zero refresh blocking. Known violations remain
+`FAIL`. The report preserves phase, waiter PID, blocker PIDs and identities,
+relation, lock mode, and the lock-kind categories relation extension,
+relation-level, snapshot-fencing candidate, and other. Server-log parsing also
+retains wait mode, target, duration, waiter and holder PIDs, and app identity.
+Ordinary writer-to-writer contention remains visible in its own count and
+duration summary and in the raw records.
+
+Historical results are immutable. The earlier broad gate recorded 8 waits with
+an 88.294 ms maximum in its summary; raw-log parsing recorded 6 waits with a
+56.081 ms maximum, including writer-to-writer `ExclusiveLock` waits for
+relation extension on `erp_sales_a`. Those attempts remain failed under the
+gate then in force. The raw records identify writer-to-writer contention; they
+do not establish shadow-refresh causality, and the summary/log count and maximum
+discrepancy remains unresolved. This owner decision does not retroactively
+reclassify them.
+Short waits can fall between 100 ms samples and below the 50 ms server-log
+threshold, so retain and report both sampled and PostgreSQL log evidence.
+
+### Portable evidence and credentials
+
+The runner generates an ephemeral PostgreSQL test password per process, passes
+it through the child environment rather than command arguments, removes
+container environment variables from inspection metadata, and redacts
+credential-like settings and connection strings from `pg-settings.json`.
+Malformed Docker-info output is discarded instead of copied raw. The old fixed
+test-container password was local test-only material; the prior push was
+rejected and no remote publication was made. No production credential scope is
+indicated, so production credential rotation is not warranted from current
+evidence. Retire any old disposable test container through its normal cleanup.
+
+The portable evidence manifest was checked before editing: its 16 listed files
+had valid checksums and gzip streams, and the credential-pattern scan found no
+matches. The 56-entry raw local manifest had 55 matching checksums and valid
+gzip streams; its one mismatch was the mutable
+`plans/PLAN_FULL_REFRESH_AVAILABILITY.md`. A credential-pattern scan did find
+test-only material in raw local hardware/runner artifacts; those artifacts
+remain local and were not included in the portable manifest. The prior push
+was rejected and no remote publication occurred. No production credential
+scope is indicated, so rotation is not warranted from the evidence reviewed.
+Do not modify or publish the raw bundle as part of preparation. Re-run checksum
+and secret scans on any new portable subset before publication.
 
 Verify a built candidate on an empty PostgreSQL instance without creating a
 qualification ledger or starting an arm:

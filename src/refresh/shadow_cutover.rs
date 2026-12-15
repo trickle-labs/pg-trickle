@@ -8,7 +8,7 @@ use crate::catalog::{RefreshRecord, StreamTableMeta};
 use crate::error::PgTrickleError;
 use crate::refresh::shadow_build::{
     ShadowBuildContext, abort_current_transaction_cleanly, extract_panic_error,
-    is_retryable_lock_or_deadlock, shadow_transaction,
+    is_retryable_lock_or_deadlock, is_shadow_build_statement_timeout, shadow_transaction,
 };
 use crate::refresh::shadow_eligibility::compute_storage_fingerprint;
 use crate::refresh::shadow_lifecycle::{
@@ -38,6 +38,7 @@ pub(crate) fn execute_shadow_diff_staging(
 
     let start = Instant::now();
     let staged = shadow_transaction(AssertUnwindSafe(|| {
+        set_shadow_build_statement_timeout(ctx, "Phase 3.5 staging")?;
         crate::catalog::StDependency::lock_stream_table_sources(&[(
             ctx.live_relid,
             "STREAM_TABLE".to_string(),
@@ -173,6 +174,7 @@ pub(crate) fn execute_shadow_diff_staging(
         let shadow_row_id_match =
             crate::refresh::codegen::build_row_id_match("new.__pgt_row_id", "old.__pgt_row_id");
 
+        set_shadow_build_statement_timeout(ctx, "Phase 3.5 staging")?;
         let unique_row_ids =
             shadow_diff_has_unique_row_ids(ctx.live_relid, ctx.shadow_relid, &q_live, &q_shadow)?;
         let max_diff_rows = crate::config::pg_trickle_shadow_max_diff_rows();
@@ -205,10 +207,13 @@ pub(crate) fn execute_shadow_diff_staging(
             unique_row_ids,
             diff_probe_limit,
         );
+        set_shadow_build_statement_timeout(ctx, "Phase 3.5 staging")?;
+        crate::refresh::shadow_test_barrier(ctx.pgt_id, &ctx.pgt_name, "shadow_diff_insert");
         Spi::run(&insert_sql)
             .map_err(|e| PgTrickleError::SpiError(format!("stage shadow downstream diff: {e}")))?;
 
         // nosemgrep: rust.spi.query.dynamic-format — both names are internal and quote_identifier-escaped.
+        set_shadow_build_statement_timeout(ctx, "Phase 3.5 staging")?;
         let diff_rows = Spi::get_one::<i64>(&format!("SELECT count(*) FROM {q_schema}.{q_diff}"))
             .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
             .unwrap_or(0);
@@ -304,6 +309,41 @@ pub(crate) fn execute_shadow_diff_staging(
         }
         Ok(())
     }))
+}
+
+fn set_shadow_build_statement_timeout(
+    ctx: &ShadowBuildContext,
+    phase: &str,
+) -> Result<(), PgTrickleError> {
+    let max_duration_ms =
+        i64::from(crate::config::pg_trickle_shadow_max_build_duration_s()).saturating_mul(1_000);
+    if max_duration_ms <= 0 {
+        return Ok(());
+    }
+    let elapsed_ms = i64::try_from(ctx.started_at.elapsed().as_millis()).unwrap_or(i64::MAX);
+    let remaining_ms = max_duration_ms.saturating_sub(elapsed_ms);
+    if remaining_ms <= 0 {
+        return Err(shadow_build_timeout_error(
+            phase,
+            format!(
+                "elapsed {elapsed_ms} ms reached shadow_max_build_duration_s ({} s)",
+                max_duration_ms / 1_000
+            ),
+        ));
+    }
+    let timeout = format!("{remaining_ms}ms");
+    Spi::run_with_args(
+        "SELECT pg_catalog.set_config('statement_timeout', $1, true)",
+        &[timeout.as_str().into()],
+    )
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))
+}
+
+fn shadow_build_timeout_error(phase: &str, detail: String) -> PgTrickleError {
+    PgTrickleError::ShadowBuildAborted {
+        code: "SHADOW_BUILD_TIMEOUT".to_string(),
+        detail: format!("{phase} exceeded shadow_max_build_duration_s: {detail}"),
+    }
 }
 
 fn shadow_diff_has_unique_row_ids(
@@ -497,6 +537,7 @@ pub(crate) fn execute_shadow_cutover_and_retire(
 
         let attempt = std::panic::catch_unwind(AssertUnwindSafe(|| {
             shadow_transaction(AssertUnwindSafe(|| {
+                set_shadow_build_statement_timeout(ctx, "Phase 4 cutover")?;
                 execute_single_cutover_attempt(
                     ctx,
                     &retired_table_name,
@@ -539,6 +580,14 @@ pub(crate) fn execute_shadow_cutover_and_retire(
             Err(payload) => {
                 abort_current_transaction_cleanly();
                 let (msg, sqlstate) = extract_panic_error(&payload);
+                if is_shadow_build_statement_timeout(
+                    sqlstate.as_deref(),
+                    &msg,
+                    ctx.started_at.elapsed(),
+                    crate::config::pg_trickle_shadow_max_build_duration_s(),
+                ) {
+                    return Err(shadow_build_timeout_error("Phase 4 cutover", msg));
+                }
                 if is_retryable_lock_or_deadlock(sqlstate.as_deref(), &msg)
                     && Instant::now() < deadline
                 {
@@ -922,6 +971,7 @@ fn execute_single_cutover_attempt(
         };
         let copy_start = Instant::now();
         // nosemgrep: rust.spi.run.dynamic-format — every interpolated relation and column name is quote_identifier-escaped or catalog-generated.
+        set_shadow_build_statement_timeout(ctx, "Phase 4 cutover")?;
         Spi::run(&format!(
             "WITH published AS MATERIALIZED ( \
                      SELECT pg_catalog.pg_current_wal_insert_lsn() AS l_pub \

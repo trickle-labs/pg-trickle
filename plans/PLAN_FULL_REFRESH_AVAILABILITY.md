@@ -1507,3 +1507,32 @@ The code and harness checks below ran against working-tree candidate based on `6
 - `python3 benchmarks/full-refresh-availability/run.py --self-check`, `python3 benchmarks/full-refresh-availability/qualify-25m-1612.py --self-check`, `python3 scripts/ci_pr_suite.py --list`, and `git diff --check` passed.
 - The final E2E image was `sha256:aa29cba5af3c4b7959e9437b949210942f8723572f5a901c73d0ac74f1e56f66` (`linux/amd64`, built 2026-12-09 18:37:25 UTC) from the candidate source and test diff above. `DYLD_LIBRARY_PATH=/private/tmp/codex-llhttp-compat /opt/homebrew/bin/bash scripts/run_e2e_tests.sh --test e2e_shadow_full_tests --retries 0 --no-fail-fast` passed all 17 tests, with 0 skipped. An earlier run exposed an assertion that expected private relation inventory to be cleared; the test was corrected to verify the relations were dropped and the active marker cleared, then the suite passed against the rebuilt image.
 - The E2E result covers small deterministic fixtures and five differential cycles; it does not provide the missing 25M exact oracle, five post-cutover cycles, or a passing source-writer availability result. The candidate checks are revision-bound implementation evidence, not scale qualification.
+
+### Owner-approved availability attribution clarification (2026-12-09)
+
+The owner approved applying the existing #1561 source-writer thresholds to
+blocking attributable to the Shadow FULL refresh strategy: Phase 1
+(`SNAPSHOT_FENCING`) must remain under 100 ms; Phases 2–4 (`BUILDING`,
+`INDEXING`, `CATCHING_UP`, `STAGING_DIFF`, and `CUTOVER`) allow zero waits.
+The harness attributes a wait to the refresh only when the blocker PID matches
+the active shadow build's registered worker or helper PID. Proven ordinary
+writer-to-writer contention, including relation-extension waits, remains
+measured and reported separately. It is not erased or combined with the
+strategy-specific threshold.
+
+Background-worker candidates without an exact active-build PID match, mixed
+blockers, missing blocker identity, and unassigned phases produce an
+`INCONCLUSIVE` availability result. They never imply zero shadow-induced
+blocking. Exact known threshold violations remain failures. The sampler and
+PostgreSQL logs retain phase, waiter and blocker identities, lock kind, target,
+and mode where available. Reader availability, workload, and correctness
+requirements remain unchanged.
+
+This decision governs future qualification reports only. Historical attempts
+retain their original outcomes and gate results. In particular, the 2026-12-09
+attempt remains failed under the broader gate then in force; its captured
+relation-extension waits were writer-to-writer contention, while refresh
+causality was not established. Its summary's 8 waits / 88.294 ms and raw-log
+parser's 6 waits / 56.081 ms discrepancy remains unresolved. This policy
+clarification does not authorize a new full-scale run or change any historical
+artifact or manifest.

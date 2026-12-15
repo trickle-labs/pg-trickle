@@ -83,7 +83,12 @@ def disk_watchdog_error(
     return None
 
 
-def attempt_passed(summary: dict[str, object], mode: str, strategy: str, seed: int) -> bool:
+def attempt_passed(
+    summary: dict[str, object],
+    mode: str,
+    strategy: str,
+    seed: int,
+) -> bool:
     runs = summary.get("runs")
     if not isinstance(runs, list) or len(runs) != 1 or not isinstance(runs[0], dict):
         return False
@@ -132,6 +137,7 @@ def attempt_passed(summary: dict[str, object], mode: str, strategy: str, seed: i
             "max_no_progress_rounds": 3, "cutover_rows_threshold": 10_000,
             "cutover_lock_wait_ms": 25, "cutover_deadline_ms": 10_000,
             "max_build_duration_s": 7200, "max_pin_buffer_bytes": 17_179_869_184,
+            "max_diff_rows": 5_000_000,
             "disk_headroom_factor": 2.5,
         }
         and limits.get("cpus") == 10
@@ -531,6 +537,7 @@ def self_check() -> None:
             "max_no_progress_rounds": 3, "cutover_rows_threshold": 10_000,
             "cutover_lock_wait_ms": 25, "cutover_deadline_ms": 10_000,
             "max_build_duration_s": 7200, "max_pin_buffer_bytes": 17_179_869_184,
+            "max_diff_rows": 5_000_000,
             "disk_headroom_factor": 2.5,
         },
         "container_resource_limits": {"cpus": 10, "memory_bytes": 8 * 1024**3},
@@ -626,17 +633,15 @@ def main() -> int:
         if args.qualification_id:
             parser.error("--qualification-id is only used for qualification attempts, not preflight-only checks")
         self_check()
-        return run_step(
-            ["python3", str(RUNNER), "--preflight-only", "--image", args.image],
-            time.monotonic() + 30 * 60,
-        )
+        preflight = ["python3", str(RUNNER), "--preflight-only", "--image", args.image]
+        return run_step(preflight, time.monotonic() + 30 * 60)
     if args.qualification_id and not re.fullmatch(r"[A-Za-z0-9_.-]+", args.qualification_id):
         parser.error("qualification-id may contain only letters, digits, dot, underscore, and hyphen")
     if args.override_memory_gate_once and not args.single_insert_shadow:
         parser.error("--override-memory-gate-once requires --single-insert-shadow")
     if args.override_memory_gate_once and not args.qualification_id:
         parser.error("--override-memory-gate-once requires a unique --qualification-id")
-    if args.override_memory_gate_once and (not image_was_explicit or args.image == "pg_trickle_e2e:latest"):
+    if args.override_memory_gate_once and (args.image == "pg_trickle_e2e:latest"):
         parser.error("the memory override requires an explicit unique prebuilt image; shared latest will not be rebuilt")
     global LEDGER
     if args.qualification_id:
@@ -698,10 +703,11 @@ def main() -> int:
         if args.override_memory_gate_once:
             preflight_report = RESULTS / f"qualification-preflight-1612-{args.qualification_id}.json"
             if preflight_report.exists():
-                raise RuntimeError(f"memory override preflight evidence already exists: {preflight_report}")
+                raise RuntimeError(f"preflight evidence already exists: {preflight_report}")
+            preflight_env["PGTRICKLE_FFAVAIL_PREFLIGHT_REPORT"] = str(preflight_report)
+        if args.override_memory_gate_once:
             preflight_env[COORDINATOR_ID_ENV] = f"1612-{args.qualification_id}-attempt-1"
             preflight_env[MEMORY_OVERRIDE_ENV] = f"1612-{args.qualification_id}-attempt-1"
-            preflight_env["PGTRICKLE_FFAVAIL_PREFLIGHT_REPORT"] = str(preflight_report)
             preflight_command.extend([
                 "--rows", "25000000", "--mode", "insert", "--strategy", "shadow",
                 "--qualification-id", f"1612-{args.qualification_id}-attempt-1",
@@ -719,6 +725,10 @@ def main() -> int:
         code = run_step(preflight_command, deadline, env=preflight_env)
         if code:
             raise RuntimeError(f"preflight step failed ({code}): {' '.join(preflight_command)}")
+        if preflight_report:
+            preflight_result = json.loads(preflight_report.read_text(encoding="utf-8"))
+            ledger["preflight"] = preflight_result
+            save_ledger(ledger)
 
         attempts = selected_attempts(args.single_insert_shadow)
         for attempt_number, (label, mode, strategy, seed) in enumerate(attempts, 1):
@@ -771,7 +781,9 @@ def main() -> int:
             try:
                 candidate = json.loads((artifact / "summary.json").read_text(encoding="utf-8"))
                 result = candidate if isinstance(candidate, dict) else None
-                passed = result is not None and attempt_passed(result, mode, strategy, seed) and not cleanup_errors
+                passed = result is not None and attempt_passed(
+                    result, mode, strategy, seed
+                ) and not cleanup_errors
             except (OSError, json.JSONDecodeError, TypeError):
                 passed = False
             runs = result.get("runs") if result else None

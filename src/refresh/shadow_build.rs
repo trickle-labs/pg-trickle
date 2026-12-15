@@ -152,6 +152,18 @@ pub(crate) fn extract_panic_error(
     crate::scheduler::dispatch::extract_panic_details(payload)
 }
 
+pub(crate) fn is_shadow_build_statement_timeout(
+    sqlstate: Option<&str>,
+    message: &str,
+    elapsed: Duration,
+    max_duration_s: i32,
+) -> bool {
+    sqlstate == Some("57014")
+        && message.to_ascii_lowercase().contains("statement timeout")
+        && max_duration_s > 0
+        && elapsed >= Duration::from_secs(u64::try_from(max_duration_s).unwrap_or_default())
+}
+
 fn current_database_name() -> Result<String, PgTrickleError> {
     Spi::get_one::<String>("SELECT pg_catalog.current_database()::text")
         .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
@@ -1454,6 +1466,34 @@ fn lock_relation_share(oid: pg_sys::Oid, nowait: bool) -> Result<(), PgTrickleEr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_shadow_statement_timeout_classification_requires_timeout_cause() {
+        assert!(is_shadow_build_statement_timeout(
+            Some("57014"),
+            "canceling statement due to statement timeout",
+            Duration::from_secs(10),
+            10,
+        ));
+        assert!(!is_shadow_build_statement_timeout(
+            Some("57014"),
+            "canceling statement due to user request",
+            Duration::from_secs(10),
+            10,
+        ));
+        assert!(!is_shadow_build_statement_timeout(
+            Some("XX000"),
+            "canceling statement due to statement timeout",
+            Duration::from_secs(10),
+            10,
+        ));
+        assert!(!is_shadow_build_statement_timeout(
+            Some("57014"),
+            "canceling statement due to statement timeout",
+            Duration::from_secs(9),
+            10,
+        ));
+    }
 
     #[test]
     fn test_rewrite_user_index_def_for_shadow() {
