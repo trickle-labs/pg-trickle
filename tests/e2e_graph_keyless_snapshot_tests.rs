@@ -466,6 +466,8 @@ async fn test_graph_rowwise_join_query_alter_replaces_storage_and_refreshes() {
         new_generation > old_generation,
         "query alter advances the contract generation"
     );
+    let alter_history_generation: i64 = db.query_scalar("SELECT h.contract_generation FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'alter_join_st' AND h.status = 'COMPLETED' ORDER BY h.refresh_id DESC LIMIT 1").await;
+    assert_eq!(alter_history_generation, new_generation);
     db.assert_st_matches_query("alter_join_st", new_query).await;
     let row_count: i64 = db
         .query_scalar("SELECT count(*) FROM alter_join_st WHERE label = 'new'")
