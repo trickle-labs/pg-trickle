@@ -458,6 +458,7 @@ fn locked_capture_owner(skip_locked: bool) -> Result<Option<String>, PgTrickleEr
     } else {
         "FOR SHARE"
     };
+    // nosemgrep: rust.spi.query.dynamic-format — lock_clause is selected from fixed SQL literals.
     Spi::get_one::<String>(&format!(
         "SELECT (SELECT instance_id::text FROM pgtrickle.pgt_capture_instance
          WHERE singleton AND state='ACTIVE'

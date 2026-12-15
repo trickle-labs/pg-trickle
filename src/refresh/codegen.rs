@@ -1864,6 +1864,25 @@ pub(crate) fn build_keyless_weight_agg(delta_sql: &str, user_col_list: &str) -> 
     )
 }
 
+/// Skip wide image ranking for keyless deltas whose row IDs are unique.
+pub(crate) fn build_keyless_weight_agg_with_unique_fast_path(
+    delta_sql: &str,
+    user_col_list: &str,
+) -> String {
+    let weighted = build_keyless_weight_agg("SELECT * FROM __pgt_raw", user_col_list);
+    format!(
+        "(WITH __pgt_raw AS MATERIALIZED ({delta_sql}), \
+             __pgt_duplicate_ids AS MATERIALIZED ( \
+                 SELECT 1 FROM __pgt_raw GROUP BY __pgt_row_id HAVING count(*) > 1 LIMIT 1 \
+             ) \
+         SELECT __pgt_row_id, __pgt_action, {user_col_list} FROM __pgt_raw \
+          WHERE NOT EXISTS (SELECT 1 FROM __pgt_duplicate_ids) \
+         UNION ALL \
+         SELECT * FROM {weighted} \
+          WHERE EXISTS (SELECT 1 FROM __pgt_duplicate_ids))"
+    )
+}
+
 /// EC-06: Build a counted DELETE template for keyless sources.
 ///
 /// For keyless tables, multiple stream table rows can share the same

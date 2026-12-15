@@ -212,8 +212,8 @@ pub(crate) fn execute_shadow_diff_staging(
         Spi::run(&insert_sql)
             .map_err(|e| PgTrickleError::SpiError(format!("stage shadow downstream diff: {e}")))?;
 
-        // nosemgrep: rust.spi.query.dynamic-format — both names are internal and quote_identifier-escaped.
         set_shadow_build_statement_timeout(ctx, "Phase 3.5 staging")?;
+        // nosemgrep: rust.spi.query.dynamic-format — both names are internal and quote_identifier-escaped.
         let diff_rows = Spi::get_one::<i64>(&format!("SELECT count(*) FROM {q_schema}.{q_diff}"))
             .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
             .unwrap_or(0);
@@ -421,6 +421,7 @@ fn shadow_diff_has_unique_row_ids(
     }
 
     // Equal row IDs must have equal probes, so a duplicate-free probe index proves unique IDs.
+    // nosemgrep: rust.spi.query.dynamic-format — q_live and q_shadow use quote_identifier-escaped catalog names.
     let has_duplicate_probe = Spi::get_one::<bool>(&format!(
         "SELECT EXISTS (
              SELECT 1 FROM {q_live}
@@ -970,8 +971,8 @@ fn execute_single_cutover_attempt(
             )
         };
         let copy_start = Instant::now();
-        // nosemgrep: rust.spi.run.dynamic-format — every interpolated relation and column name is quote_identifier-escaped or catalog-generated.
         set_shadow_build_statement_timeout(ctx, "Phase 4 cutover")?;
+        // nosemgrep: rust.spi.run.dynamic-format — every interpolated relation and column name is quote_identifier-escaped or catalog-generated.
         Spi::run(&format!(
             "WITH published AS MATERIALIZED ( \
                      SELECT pg_catalog.pg_current_wal_insert_lsn() AS l_pub \
