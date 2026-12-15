@@ -2533,6 +2533,163 @@ pub(super) fn normalize_source_relations(
         .collect()
 }
 
+/// Expand a list of direct view OIDs into the full transitive closure of
+/// referenced views (`relkind = 'v'`) via `pg_rewrite` and `pg_depend`.
+pub(crate) fn expand_view_dependencies(
+    seed_view_oids: &[pg_sys::Oid],
+) -> Result<Vec<pg_sys::Oid>, PgTrickleError> {
+    if seed_view_oids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    Spi::connect(|client| {
+        let rows = client
+            .select(
+                "WITH RECURSIVE view_closure(view_oid) AS (
+                     SELECT unnest($1::oid[])
+                     UNION
+                     SELECT d.refobjid
+                     FROM view_closure vc
+                     JOIN pg_catalog.pg_rewrite rw
+                       ON rw.ev_class = vc.view_oid
+                      AND rw.ev_type = '1'
+                     JOIN pg_catalog.pg_depend d
+                       ON d.classid = 'pg_catalog.pg_rewrite'::regclass
+                      AND d.objid = rw.oid
+                      AND d.refclassid = 'pg_catalog.pg_class'::regclass
+                      AND d.refobjid <> vc.view_oid
+                     JOIN pg_catalog.pg_class c
+                       ON c.oid = d.refobjid
+                      AND c.relkind = 'v'
+                 )
+                 SELECT view_oid
+                 FROM view_closure
+                 ORDER BY view_oid",
+                None,
+                &[seed_view_oids.to_vec().into()],
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+
+        let mut view_oids = Vec::new();
+        for row in rows {
+            if let Some(oid) = row
+                .get::<pg_sys::Oid>(1)
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+            {
+                view_oids.push(oid);
+            }
+        }
+        Ok(view_oids)
+    })
+}
+
+/// Collect all `VIEW` OIDs referenced directly or transitively by `base_sources`
+/// and `queries`, expanding nested views via `pg_rewrite` and `pg_depend`.
+pub(crate) fn collect_transitive_view_oids(
+    base_sources: &[(pg_sys::Oid, String)],
+    queries: &[&str],
+) -> Result<Vec<pg_sys::Oid>, PgTrickleError> {
+    let mut seed_set = std::collections::BTreeSet::new();
+    for (oid, source_type) in base_sources {
+        if source_type == "VIEW" {
+            seed_set.insert(oid.to_u32());
+        }
+    }
+    for query in queries {
+        if let Ok(sources) = extract_source_relations(query) {
+            for (oid, source_type) in sources {
+                if source_type == "VIEW" {
+                    seed_set.insert(oid.to_u32());
+                }
+            }
+        }
+    }
+    if seed_set.is_empty() {
+        return Ok(Vec::new());
+    }
+    let seeds: Vec<pg_sys::Oid> = seed_set.into_iter().map(pg_sys::Oid::from).collect();
+    expand_view_dependencies(&seeds)
+}
+
+/// Insert `VIEW` soft-dependency rows for every transitive view OID not already
+/// present in `existing_sources`.
+pub(crate) fn register_transitive_view_dependencies(
+    pgt_id: i64,
+    existing_sources: &[(pg_sys::Oid, String)],
+    view_oids: &[pg_sys::Oid],
+) -> Result<(), PgTrickleError> {
+    for &view_oid in view_oids {
+        let already_registered = existing_sources.iter().any(|(o, _)| *o == view_oid);
+        if !already_registered {
+            StDependency::insert_with_snapshot(pgt_id, view_oid, "VIEW", None, None, None)?;
+        }
+    }
+    Ok(())
+}
+
+/// Reconcile `VIEW` soft-dependency rows for `pgt_id` against `view_oids`.
+pub(crate) fn sync_view_dependencies(
+    pgt_id: i64,
+    view_oids: &[pg_sys::Oid],
+) -> Result<(), PgTrickleError> {
+    let existing = Spi::connect(|client| {
+        let rows = client
+            .select(
+                "SELECT source_relid, source_type::text \
+                 FROM pgtrickle.pgt_dependencies \
+                 WHERE pgt_id = $1",
+                None,
+                &[pgt_id.into()],
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+
+        let mut deps = Vec::new();
+        for row in rows {
+            let relid = row
+                .get::<pg_sys::Oid>(1)
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                .ok_or_else(|| {
+                    PgTrickleError::InternalError("dependency source_relid is null".into())
+                })?;
+            let source_type = row
+                .get::<String>(2)
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                .unwrap_or_default();
+            deps.push((relid, source_type));
+        }
+        Ok::<_, PgTrickleError>(deps)
+    })?;
+
+    let desired: std::collections::BTreeSet<u32> = view_oids.iter().map(|o| o.to_u32()).collect();
+    let mut existing_all = std::collections::HashSet::new();
+    for (relid, source_type) in &existing {
+        existing_all.insert(relid.to_u32());
+        if source_type == "VIEW" && !desired.contains(&relid.to_u32()) {
+            Spi::run_with_args(
+                "DELETE FROM pgtrickle.pgt_dependencies \
+                 WHERE pgt_id = $1 AND source_relid = $2 AND source_type = 'VIEW'",
+                &[pgt_id.into(), (*relid).into()],
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        }
+    }
+
+    for view_oid_raw in desired {
+        if !existing_all.contains(&view_oid_raw) {
+            StDependency::insert_with_snapshot(
+                pgt_id,
+                pg_sys::Oid::from(view_oid_raw),
+                "VIEW",
+                None,
+                None,
+                None,
+            )?;
+        }
+    }
+
+    Ok(())
+}
+
 /// DIAG-2: Estimate the GROUP BY cardinality from pg_stats.n_distinct.
 ///
 /// Queries `pg_stats` for the GROUP BY columns on any source table. Returns
