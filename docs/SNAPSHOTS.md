@@ -200,7 +200,8 @@ before rebuilding.
   determined by the most recent refresh of the stream table at the
   moment you take the snapshot.
 - Restoring a snapshot whose frontier is older than the current stream-table
-  frontier schedules reinitialization even when source CDC entries remain.
+  frontier marks the stream table for reinitialization on its next refresh,
+  even when source CDC entries remain.
   A same-frontier restore may continue differentially when its refresh history
   and the other eligibility checks permit it.
 - Legacy snapshots whose OID and provenance cannot be proven remain cataloged
