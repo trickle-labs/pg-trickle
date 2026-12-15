@@ -352,3 +352,236 @@ async fn test_append_only_no_data_cycle() {
     let count: i64 = db.count("public.ao_nodata").await;
     assert_eq!(count, 1, "no-data cycle should not change row count");
 }
+
+/// Issue #1688: append_only => true on a plain projection of a partitioned
+/// table with an unbounded (text) primary key must refresh differentially
+/// without failing with "no unique or exclusion constraint matching ON CONFLICT".
+#[tokio::test]
+async fn test_append_only_partitioned_unbounded_pk_projection() {
+    let db = E2eDb::new().await.with_extension().await;
+
+    db.execute(
+        "CREATE TABLE usage_log (
+            request_id text NOT NULL,
+            event_day  date NOT NULL,
+            occurred_at timestamptz NOT NULL,
+            meter text NOT NULL,
+            value numeric NOT NULL,
+            PRIMARY KEY (request_id, meter, event_day)
+        ) PARTITION BY RANGE (event_day)",
+    )
+    .await;
+    db.execute(
+        "CREATE TABLE usage_log_p1 PARTITION OF usage_log
+         FOR VALUES FROM ('2020-01-01') TO ('2100-01-01')",
+    )
+    .await;
+
+    let flat_query =
+        "SELECT request_id, meter, event_day, occurred_at, value FROM public.usage_log";
+    db.execute(&format!(
+        "SELECT pgtrickle.create_stream_table(
+            name => 'public.usage_flat',
+            query => $q${flat_query}$q$,
+            schedule => '1h',
+            refresh_mode => 'DIFFERENTIAL',
+            append_only => true
+        )"
+    ))
+    .await;
+
+    let (is_ao, is_keyless): (bool, bool) = sqlx::query_as(
+        "SELECT is_append_only, has_keyless_source
+         FROM pgtrickle.pgt_stream_tables
+         WHERE pgt_name = 'usage_flat'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(is_ao, "is_append_only should be true at creation");
+    assert!(
+        is_keyless,
+        "unbounded text PK uses probe-indexed storage (has_keyless_source = true)"
+    );
+
+    // Three rounds of 200 rows, including >128-byte request_id values so
+    // row_probe_v1 hashing and exact __pgt_row_id checks are both exercised.
+    for round in 0..3 {
+        let start = round * 200 + 1;
+        let end = (round + 1) * 200;
+        let prefix = if round == 2 {
+            "long-prefix-".repeat(12)
+        } else {
+            "r".to_string()
+        };
+        db.execute(&format!(
+            "INSERT INTO usage_log
+             SELECT '{prefix}' || g, date '2024-01-01' + (g % 7),
+                    timestamptz '2024-01-01 00:00+00', 'm' || (g % 2), g
+             FROM generate_series({start}, {end}) g"
+        ))
+        .await;
+
+        db.refresh_st("public.usage_flat").await;
+
+        let (action, status, strategy, fallback): (String, String, Option<String>, bool) =
+            sqlx::query_as(
+                "SELECT h.action, h.status, h.merge_strategy_used,
+                        COALESCE(h.was_full_fallback, false)
+                 FROM pgtrickle.pgt_refresh_history h
+                 JOIN pgtrickle.pgt_stream_tables s USING (pgt_id)
+                 WHERE s.pgt_name = 'usage_flat'
+                 ORDER BY h.refresh_id DESC
+                 LIMIT 1",
+            )
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(status, "COMPLETED");
+        assert_eq!(action, "DIFFERENTIAL");
+        assert_eq!(strategy.as_deref(), Some("APPEND_ONLY"));
+        assert!(!fallback);
+
+        let expected_count = (end) as i64;
+        let actual_count: i64 = db.count("public.usage_flat").await;
+        assert_eq!(actual_count, expected_count);
+        db.assert_st_matches_query("public.usage_flat", flat_query)
+            .await;
+    }
+
+    let still_ao: bool = db
+        .query_scalar(
+            "SELECT is_append_only FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'usage_flat'",
+        )
+        .await;
+    assert!(
+        still_ao,
+        "is_append_only must remain true for insert-only batches"
+    );
+}
+
+/// Unbounded (text) PK on a non-partitioned table with append_only => true:
+/// insert-only batches use APPEND_ONLY, and a subsequent UPDATE/DELETE reverts
+/// cleanly to MERGE and converges to exact query results.
+#[tokio::test]
+async fn test_append_only_unbounded_pk_delete_update_fallback() {
+    let db = E2eDb::new().await.with_extension().await;
+
+    db.execute("CREATE TABLE ao_text_pk_src (id text PRIMARY KEY, val text NOT NULL)")
+        .await;
+    db.execute("INSERT INTO ao_text_pk_src VALUES ('k1', 'v1'), ('k2', 'v2')")
+        .await;
+
+    let query = "SELECT id, val FROM public.ao_text_pk_src";
+    db.execute(&format!(
+        "SELECT pgtrickle.create_stream_table(
+            name => 'public.ao_text_pk_st',
+            query => $q${query}$q$,
+            schedule => '1h',
+            refresh_mode => 'DIFFERENTIAL',
+            append_only => true
+        )"
+    ))
+    .await;
+
+    db.execute("INSERT INTO ao_text_pk_src VALUES ('k3', 'v3'), ('k4', 'v4')")
+        .await;
+    db.refresh_st("public.ao_text_pk_st").await;
+    db.assert_st_matches_query("public.ao_text_pk_st", query)
+        .await;
+
+    let is_ao_before: bool = db
+        .query_scalar(
+            "SELECT is_append_only FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'ao_text_pk_st'",
+        )
+        .await;
+    assert!(is_ao_before);
+
+    // Mutate existing rows via UPDATE and DELETE -> triggers fallback to MERGE/PH-D1.
+    db.execute("UPDATE ao_text_pk_src SET val = 'v1_updated' WHERE id = 'k1'")
+        .await;
+    db.execute("DELETE FROM ao_text_pk_src WHERE id = 'k2'")
+        .await;
+    db.refresh_st("public.ao_text_pk_st").await;
+
+    let is_ao_after: bool = db
+        .query_scalar(
+            "SELECT is_append_only FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'ao_text_pk_st'",
+        )
+        .await;
+    assert!(
+        !is_ao_after,
+        "is_append_only should revert to false after UPDATE/DELETE"
+    );
+    db.assert_st_matches_query("public.ao_text_pk_st", query)
+        .await;
+
+    // Subsequent INSERT after fallback should continue to converge.
+    db.execute("INSERT INTO ao_text_pk_src VALUES ('k5', 'v5')")
+        .await;
+    db.refresh_st("public.ao_text_pk_st").await;
+    db.assert_st_matches_query("public.ao_text_pk_st", query)
+        .await;
+}
+
+/// ALTER STREAM TABLE enabling append_only works on sources with unbounded
+/// primary keys, while still rejecting genuinely keyless source tables.
+#[tokio::test]
+async fn test_alter_enable_append_only_unbounded_pk_and_reject_keyless() {
+    let db = E2eDb::new().await.with_extension().await;
+
+    db.execute(
+        "CREATE TABLE ao_alt_text_pk_src (
+            request_id text NOT NULL,
+            meter text NOT NULL,
+            event_day date NOT NULL,
+            value numeric NOT NULL,
+            PRIMARY KEY (request_id, meter, event_day)
+        )",
+    )
+    .await;
+    let query = "SELECT request_id, meter, event_day, value FROM public.ao_alt_text_pk_src";
+    db.create_st("ao_alt_text_pk_st", query, "1h", "DIFFERENTIAL")
+        .await;
+
+    db.alter_st("ao_alt_text_pk_st", "append_only => true")
+        .await;
+    let is_ao: bool = db
+        .query_scalar(
+            "SELECT is_append_only FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'ao_alt_text_pk_st'",
+        )
+        .await;
+    assert!(
+        is_ao,
+        "ALTER append_only => true should succeed for text PK source"
+    );
+
+    db.execute(
+        "INSERT INTO ao_alt_text_pk_src VALUES
+         ('req-1', 'cpu', '2025-01-01', 10),
+         ('req-2', 'mem', '2025-01-02', 20)",
+    )
+    .await;
+    db.refresh_st("ao_alt_text_pk_st").await;
+    db.assert_st_matches_query("public.ao_alt_text_pk_st", query)
+        .await;
+
+    // Truly keyless source must still reject ALTER append_only => true.
+    db.execute("CREATE TABLE ao_alt_keyless_src (id int, val text)")
+        .await;
+    db.create_st(
+        "ao_alt_keyless_st",
+        "SELECT id, val FROM public.ao_alt_keyless_src",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    let err = db
+        .try_execute(
+            "SELECT pgtrickle.alter_stream_table('ao_alt_keyless_st', append_only => true)",
+        )
+        .await
+        .expect_err("ALTER append_only => true must still reject truly keyless sources")
+        .to_string();
+    assert!(err.contains("keyless"), "unexpected error: {err}");
+}

@@ -1997,7 +1997,16 @@ pub(crate) fn has_non_monotonic_cte(sql: &str) -> bool {
 ///
 /// This is significantly faster than MERGE for append-only workloads
 /// because it skips the DELETE, UPDATE, and IS DISTINCT FROM checks.
-pub(crate) fn build_append_only_insert_sql(schema: &str, name: &str, merge_sql: &str) -> String {
+/// When the target lacks a direct unique index on `__pgt_row_id` (e.g.
+/// unbounded primary keys using the `row_probe_v1` expression index),
+/// deduplicate within the batch and guard against existing rows via
+/// `NOT EXISTS` instead of `ON CONFLICT (__pgt_row_id)`.
+pub(crate) fn build_append_only_insert_sql(
+    schema: &str,
+    name: &str,
+    merge_sql: &str,
+    has_unique_row_id_index: bool,
+) -> String {
     let quoted_table = format!(
         "\"{}\".\"{}\"",
         schema.replace('"', "\"\""),
@@ -2042,13 +2051,28 @@ pub(crate) fn build_append_only_insert_sql(schema: &str, name: &str, merge_sql: 
         .unwrap_or(merge_sql.len());
     let d_col_list = &merge_sql[values_start..values_end];
 
-    format!(
-        "INSERT INTO {quoted_table} ({col_list}) \
-         SELECT {d_col_list} \
-         FROM {using_clause} AS d \
-         WHERE d.__pgt_action = 'I' \
-         ON CONFLICT (__pgt_row_id) DO NOTHING"
-    )
+    if has_unique_row_id_index {
+        format!(
+            "INSERT INTO {quoted_table} ({col_list}) \
+             SELECT {d_col_list} \
+             FROM {using_clause} AS d \
+             WHERE d.__pgt_action = 'I' \
+             ON CONFLICT (__pgt_row_id) DO NOTHING"
+        )
+    } else {
+        let row_id_match = build_row_id_match("st.__pgt_row_id", "d.__pgt_row_id");
+        format!(
+            "INSERT INTO {quoted_table} ({col_list}) \
+             SELECT DISTINCT ON (d.__pgt_row_id) {d_col_list} \
+             FROM {using_clause} AS d \
+             WHERE d.__pgt_action = 'I' \
+               AND NOT EXISTS (\
+                 SELECT 1 FROM {quoted_table} AS st \
+                 WHERE {row_id_match}\
+               ) \
+             ORDER BY d.__pgt_row_id"
+        )
+    }
 }
 
 // ── TG2-MERGE: Extracted pure template builders ─────────────────────

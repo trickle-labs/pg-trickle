@@ -3516,7 +3516,17 @@ fn execute_differential_refresh_inner(
             // The MERGE SQL has the form:
             //   MERGE INTO "schema"."table" AS st USING (...delta...) AS d ON ...
             // We extract the delta subquery and wrap it in INSERT INTO.
-            let insert_sql = build_append_only_insert_sql(schema, name, &resolved.merge_sql);
+            // Streams with `has_keyless_source` (including unbounded primary
+            // keys using `row_probe_v1`) lack a unique index on `__pgt_row_id`
+            // and must use the probe-guarded NOT EXISTS path instead of
+            // `ON CONFLICT (__pgt_row_id)`.
+            let has_unique_row_id_index = !st.has_keyless_source && st.st_partition_key.is_none();
+            let insert_sql = build_append_only_insert_sql(
+                schema,
+                name,
+                &resolved.merge_sql,
+                has_unique_row_id_index,
+            );
 
             // A-3a: If user_triggers = 'off' and the ST has user triggers,
             // suppress them around the INSERT (same as the normal MERGE path).
