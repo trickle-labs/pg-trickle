@@ -2010,8 +2010,13 @@ impl OpTree {
             // Transparent wrappers — delegate to child
             OpTree::Filter { child, .. }
             | OpTree::Project { child, .. }
-            | OpTree::Subquery { child, .. }
             | OpTree::Window { child, .. } => child.needs_pgt_count(),
+            // A Subquery in FROM introduces a new SELECT scope (like CteScan),
+            // hiding any inner GROUP BY / DISTINCT from the outer SELECT.
+            // Injecting COUNT(*) AS __pgt_count at the outer level would fail
+            // with "column must appear in the GROUP BY clause". Aggregates
+            // inside a Subquery use intermediate-aggregate maintenance instead.
+            OpTree::Subquery { .. } => false,
             // INTERSECT/EXCEPT use guarded legacy/private dual state, not
             // __pgt_count in the FULL storage relation.
             OpTree::Intersect { .. } | OpTree::Except { .. } => false,
@@ -2052,8 +2057,8 @@ impl OpTree {
             }
             OpTree::Filter { child, .. }
             | OpTree::Project { child, .. }
-            | OpTree::Subquery { child, .. }
             | OpTree::Window { child, .. } => child.avg_aux_columns(),
+            OpTree::Subquery { .. } => Vec::new(),
             _ => Vec::new(),
         }
     }
@@ -2085,8 +2090,8 @@ impl OpTree {
             }
             OpTree::Filter { child, .. }
             | OpTree::Project { child, .. }
-            | OpTree::Subquery { child, .. }
             | OpTree::Window { child, .. } => child.sum2_aux_columns(),
+            OpTree::Subquery { .. } => Vec::new(),
             _ => Vec::new(),
         }
     }
@@ -2134,8 +2139,8 @@ impl OpTree {
             }
             OpTree::Filter { child, .. }
             | OpTree::Project { child, .. }
-            | OpTree::Subquery { child, .. }
             | OpTree::Window { child, .. } => child.covar_aux_columns(),
+            OpTree::Subquery { .. } => Vec::new(),
             _ => Vec::new(),
         }
     }
@@ -2166,8 +2171,8 @@ impl OpTree {
             }
             OpTree::Filter { child, .. }
             | OpTree::Project { child, .. }
-            | OpTree::Subquery { child, .. }
             | OpTree::Window { child, .. } => child.statistical_aux_types(),
+            OpTree::Subquery { .. } => Vec::new(),
             _ => Vec::new(),
         }
     }
@@ -2218,8 +2223,8 @@ impl OpTree {
             }
             OpTree::Filter { child, .. }
             | OpTree::Project { child, .. }
-            | OpTree::Subquery { child, .. }
             | OpTree::Window { child, .. } => child.nonnull_aux_columns(),
+            OpTree::Subquery { .. } => Vec::new(),
             _ => Vec::new(),
         }
     }

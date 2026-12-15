@@ -352,6 +352,7 @@ pub struct E2eDb {
     admin_connection_string: String,
     db_name: String,
     container_id: String,
+    pool_preloads_extension: bool,
     _container: ContainerLease,
 }
 
@@ -403,6 +404,7 @@ impl E2eDb {
             admin_connection_string: shared.admin_connection_string.clone(),
             db_name: db_name.clone(),
             container_id: shared.container_id.clone(),
+            pool_preloads_extension: true,
             _container: ContainerLease::Shared { _shared: shared },
         }
     }
@@ -433,7 +435,7 @@ impl E2eDb {
         let db_name = shared_db_name("pgt_upgrade_light_e2e");
         create_database(&shared.admin_connection_string, &db_name).await;
         let connection_string = connection_string(shared.port, &db_name);
-        let pool = Self::connect_with_retry(&connection_string, 15).await;
+        let pool = Self::connect_with_retry_with_preload(&connection_string, 15, false).await;
 
         E2eDb {
             pool,
@@ -441,6 +443,7 @@ impl E2eDb {
             admin_connection_string: shared.admin_connection_string.clone(),
             db_name: db_name.clone(),
             container_id: shared.container_id.clone(),
+            pool_preloads_extension: false,
             _container: ContainerLease::Shared { _shared: shared },
         }
     }
@@ -472,10 +475,34 @@ impl E2eDb {
         &self.connection_string
     }
 
-    /// Retry connection with backoff.
+    /// Retry connection with backoff, preloading `pg_trickle.so` on every
+    /// newly opened pooled connection so `light-e2e` matches `shared_preload_libraries`.
     pub(super) async fn connect_with_retry(url: &str, max_attempts: u32) -> PgPool {
+        Self::connect_with_retry_with_preload(url, max_attempts, true).await
+    }
+
+    async fn connect_with_retry_with_preload(
+        url: &str,
+        max_attempts: u32,
+        preload_extension: bool,
+    ) -> PgPool {
         for attempt in 1..=max_attempts {
-            match PgPool::connect(url).await {
+            let mut opts = PgPoolOptions::new();
+            if preload_extension {
+                opts = opts.after_connect(|conn, _| {
+                    Box::pin(async move {
+                        // In light-e2e there is no shared_preload_libraries, so each new
+                        // pooled backend loads pg_trickle.so lazily on its first C-function
+                        // call. Preload outside any transaction so pooled connections do not
+                        // load pg_trickle.so mid-transaction after acquiring an XID.
+                        let _ = sqlx::query("SELECT pgtrickle.version()")
+                            .execute(&mut *conn)
+                            .await;
+                        Ok(())
+                    })
+                });
+            }
+            match opts.connect(url).await {
                 Ok(pool) => match sqlx::query("SELECT 1").execute(&pool).await {
                     Ok(_) => return pool,
                     Err(e) if attempt < max_attempts => {
@@ -510,11 +537,16 @@ impl E2eDb {
     }
 
     /// Install the extension (`CREATE EXTENSION pg_trickle`).
-    pub async fn with_extension(self) -> Self {
+    pub async fn with_extension(mut self) -> Self {
         sqlx::query("CREATE EXTENSION IF NOT EXISTS pg_trickle CASCADE")
             .execute(&self.pool)
             .await
             .expect("Failed to CREATE EXTENSION pg_trickle");
+        if !self.pool_preloads_extension {
+            self.pool.close().await;
+            self.pool = Self::connect_with_retry(&self.connection_string, 15).await;
+            self.pool_preloads_extension = true;
+        }
         self
     }
 
