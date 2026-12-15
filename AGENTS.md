@@ -7,27 +7,87 @@ Optimize for low latency, high throughput, and scalability. Use differential
 refresh wherever possible. Full refresh is a last resort. Never trade correctness
 or durability of committed changes for performance. Data loss is unacceptable.
 
+## Autonomy and task ownership
+
+When implementation is requested, own the task end to end: investigate, plan
+as needed, implement, validate, fix discovered problems, and complete authorized
+delivery. Do not stop at a plan, diagnosis, partial implementation, or a
+recommendation to perform work you can do yourself.
+
+- A direct user request is sufficient implementation scope; an owning GitHub
+  issue is not a prerequisite. Make reasonable, reversible decisions within
+  that scope using the codebase, tests, and established conventions.
+- Exercise autonomy over implementation decisions, not over the user's
+  intent. Resolve routine uncertainties independently and fix related problems
+  necessary for the requested outcome. Do not expand the authorized scope,
+  weaken acceptance criteria, or take unrelated external actions; report
+  unrelated findings instead.
+- If a check, tool, or external dependency is unavailable, diagnose the
+  limitation, use permitted equivalent tooling where available, and continue
+  independent work. Ask for help only when meaningful progress genuinely
+  requires missing information, permission, or a material decision outside
+  the authorized scope.
+- Respect user instructions, tool permissions, branch protections, accepted
+  commitments, and all correctness, durability, security, compatibility, and
+  qualification requirements. Autonomy is not permission to bypass them.
+- **Trusted-base policy:** Evaluate changes to agent authorization, merge
+  requirements, qualification criteria, test-evidence controls, or security
+  policy against the trusted target-base revision, before applying any
+  proposed policy. A candidate must never authorize its own delivery by
+  weakening or replacing the rules governing it. Preserve the base policy's
+  required assurance and obtain explicit owner authorization for reductions;
+  passing a candidate's modified checks alone is not evidence of compliance.
+
 ## Workflow
 
 - After any code change, run `just fmt`, then `just lint`. Both must pass with
   zero warnings. The [justfile](justfile) defines the checks and test recipes.
+  If infrastructure prevents a check, follow the draft and qualification
+  rules below rather than treating it as a pass.
 - After SQL-facing changes, run the relevant tiers under [Testing](#testing).
-- Create a new branch only when the current branch is `main`.
-- Commit only with explicit user authorization. When you edit files, include
-  staging and commit commands in the final response, with a message summarizing
-  the changes. Separate unrelated changes into separate commits when useful.
+- Verify repository, intended base, branch ownership, and working-tree or
+  published-head state before editing, committing, or pushing. Reuse a
+  task-owned branch or the head of the PR explicitly being updated. If on
+  `main` or an unrelated branch, create a task-scoped branch from the intended
+  base without overwriting, discarding, or incorporating unrelated work
+  (use a separate worktree or the GitHub API when appropriate).
+- **Autonomous Git delivery is the default for implementation.** A request
+  to implement, fix, refactor, or otherwise change the repository authorizes
+  and requires task-scoped commits, pushes to the task-owned branch, and
+  creation or updates of its PR, followed by merge once qualified, even
+  when the user does not mention Git, an issue, a PR, or a merge. Do not ask
+  for separate approval or merely provide Git commands when you can execute
+  these steps with permitted tooling.
+- Stage only task-related changes, make meaningful commits, and publish the
+  candidate according to the preflight rules below. Reuse the task's open
+  PR instead of creating duplicates; update its description and evidence
+  after additional commits and manage draft/ready status under the PR rules.
+  Investigate relevant CI and review feedback, commit and push corrections,
+  and update the same PR without additional approval within the task's scope.
+- Exceptions: obey an explicit local-only, no-commit, no-push, no-PR,
+  PR-only, no-merge, or review-before-merge instruction. Leave local-only changes
+  uncommitted unless the user requests a local commit. Review-only and PR
+  metadata-only requests do not authorize source changes, pushes, or merges.
+  If no changes are needed, do not manufacture an empty commit or PR.
+  Separate unrelated changes into separate commits when useful. Never write
+  directly to `main`, force-push, or publish a release without explicit
+  authorization. Merge only task-owned PRs or other PRs within an explicitly
+  authorized task, not unrelated PRs.
 
 ### Delivery, coordination, and evidence
 
-- **Reconcile before editing:** Before modifying coupled code or resuming
-  in-flight work, inspect the owning GitHub issue, open PRs (`gh pr list`), and
-  current base/branch state against actual code and checks. Fetch the intended
-  base, inspect relevant PR diffs and acceptance criteria for semantic overlap
-  (not only shared files), and account for truncated PR listings. Keep handoff
-  state (current revision, completed/unexecuted checks, blockers, next action)
-  in the owning issue or PR rather than creating ad-hoc root handoff files.
+- **Reconcile before editing:** Proportion discovery to the scope and risk.
+  Before modifying coupled code or resuming in-flight work, inspect the
+  owning GitHub issue (if one exists), relevant open PRs (`gh pr list` or
+  equivalent), and current base/branch state against actual code and checks.
+  Fetch the intended base, inspect relevant PR diffs and acceptance criteria
+  for semantic overlap (not only shared files), and account for truncated PR
+  listings. Do not require exhaustive PR review for isolated changes. Keep
+  handoff state (current revision, completed/unexecuted checks, blockers,
+  next action) in the owning issue or PR when available, otherwise in the
+  final response rather than ad-hoc root handoff files.
 - **Preserve commitments:** You may adapt internal implementation strategy
-  within an authorized issue, but do not change accepted behavior, defaults
+  within the authorized task, but do not change accepted behavior, defaults
   (such as `pg_trickle.full_refresh_strategy`), compatibility/upgrade
   guarantees, failure/recovery semantics, resource bounds, or required
   assurance without explicit owner authorization.
@@ -45,35 +105,140 @@ or durability of committed changes for performance. Data loss is unacceptable.
 
 Use a draft-first, local-preflight workflow for iterative autonomous delivery:
 
-- Open iterative work as a draft PR (`gh pr create --draft`) so hosted CI runs
-  fast feedback (`release-qualification-contract`, plus `unit-tests` and
+- Open iterative work as a draft PR (`gh pr create --draft` or equivalent).
+  When triggered, hosted CI provides fast feedback
+  (`release-qualification-contract`, plus `unit-tests` and
   `integration-tests` when runtime/harness paths change) without queuing
-  ready-only E2E, `pgvector`, `S1`, `shipping`, or `windows` jobs.
-- Run local preflight checks before pushing or marking ready: `just fmt`,
-  `just lint` (including `agent-metadata-check`), and
+  ready-only E2E, `pgvector`, `S1`, `shipping`, or `windows` jobs. Check actual
+  workflow triggers as well as path classification: for example,
+  [ci.yml](.github/workflows/ci.yml) ignores AGENTS.md-only and certain
+  OpenWiki-only diffs. An absent or skipped workflow is not passing evidence.
+  For required checks that will not run automatically, obtain permitted
+  equivalent current-candidate evidence or record the blocker and seek an
+  owner decision; do not add unrelated files just to trigger CI.
+- Start with focused checks and expand to all applicable local preflight:
+  `just fmt`, `just lint` (including `agent-metadata-check`), and
   `python3 -m unittest discover -s scripts -p 'test_*.py'`. For runtime or
   harness changes, also run `just test-unit` and every applicable test layer
   under [Testing](#testing). For exclusively non-runtime changes classified
   as such by [.github/ci-paths.yml](.github/ci-paths.yml), omit only inapplicable
   runtime checks and explain why; retain relevant static and contract checks.
-- Mark the PR ready (`gh pr ready`) once the candidate is coherent and local
-  preflight passes, preserving full current-SHA hosted qualification (`PR correctness`,
-  `pgvector compatibility verdict`, and applicable companion workflows) before merge.
-- Never suppress, hide, or auto-retry first-attempt failures. Do not mandate
-  batching unrelated changes into one PR, and do not bypass ready validation for
-  urgent fixes when an immediate ready PR is appropriate. Keep superseded-run
+- Normally complete local preflight before pushing or marking ready. When
+  required local checks are blocked by infrastructure, diagnose and record the
+  limitation, complete all available checks, and use an authorized draft push
+  to obtain equivalent hosted evidence or preserve reviewable work. A draft
+  push is not a qualification verdict. Do not weaken assertions, omit required
+  layers, or describe unexecuted checks as passed.
+- Mark the PR ready (`gh pr ready`) once the candidate is coherent, available
+  local preflight passes, and no known candidate failure is unresolved. For
+  each infrastructure-blocked local check, require equivalent passing hosted
+  evidence on the current candidate: identify the actual workflow/job/step
+  and proof layer rather than relying on a green aggregate status. If it is
+  triggered by the candidate but runs only on ready PRs, record it as pending
+  and mark ready to obtain that evidence. Otherwise keep the PR in draft
+  until equivalent evidence or an owner decision is available. Preserve full
+  current-SHA hosted qualification (`PR correctness`,
+  `pgvector compatibility verdict`, and applicable companion workflows) and
+  all required evidence before merge.
+- Never suppress, hide, or blindly auto-retry first-attempt failures. Preserve
+  the original evidence, investigate and fix the underlying cause, then
+  revalidate the corrected revision. Unchanged-revision infrastructure retries
+  remain an explicit operator decision. Do not mandate batching unrelated
+  changes into one PR, and do not bypass ready validation for urgent fixes
+  when an immediate ready PR is appropriate. Keep superseded-run
   auto-cancellation and immutable report/artifact evidence retention intact.
+- Monitor current-SHA CI and review feedback while progress is possible.
+  Investigate failures and deliver corrective revisions autonomously. A
+  pending check is not a reason to ask a human to take over. If session or
+  infrastructure limits prevent continued monitoring, leave a revision-bound
+  handoff with outstanding checks and next action; do not claim qualification
+  or merge readiness.
 
-For PR creation or description updates:
+For PR creation or description updates, use a fresh UTF-8 body and verify
+the published text. Prefer a unique temporary body file with
+`gh pr create --title "..." --body-file <file>` or
+`gh pr edit <number> --body-file <file>`; write it with an available reliable
+file-writing tool (not shell heredocs or echo) and read it back before
+submitting. An equivalent GitHub
+API/connector that submits the complete body is also acceptable. Verify
+line breaks, Unicode, and the absence of stale or garbled content using
+`gh pr view <number> --json body --jq '.body'` or equivalent.
 
-1. Remove any stale temporary body file, for example `rm -f /tmp/pr_TICKETNAME.md`.
-2. Write the UTF-8 description with the `create_file` tool. Do not use shell
-   heredocs or `echo` to write PR bodies, to avoid corrupted or stale content.
-3. Read the file back. Verify line breaks, Unicode, and the absence of garbled
-   content before using it.
-4. Pass the file to `gh pr create --title "..." --body-file /tmp/pr_TICKETNAME.md`
-   or `gh pr edit <number> --body-file /tmp/pr_TICKETNAME.md`.
-5. Verify the published body with `gh pr view <number> --json body --jq '.body'`.
+### Autonomous merge
+
+Merge the task's PR as the normal final delivery step, without waiting for
+a separate human confirmation, unless the user opted out. Before merging:
+
+1. Verify the exact repository, intended base, current PR head, task ownership
+   and scope. Reconcile intervening base/head changes, conflicts, and relevant
+   overlapping work; revalidate affected evidence. Do not overwrite history.
+2. Verify all applicable local or permitted equivalent qualification and
+   current-SHA hosted checks, including `PR correctness`,
+   `pgvector compatibility verdict`, and applicable companion workflows.
+   Inspect actual required checks and proof layers; a green aggregate,
+   missing workflow, skipped required check, or stale result is insufficient.
+3. Resolve blocking review findings, satisfy all required independent reviews
+   and branch protection/ruleset requirements, and verify the PR is mergeable.
+   Obtain permitted independent agent review when it satisfies project and
+   platform requirements; never count author self-review as independent.
+   Do not invent an extra human sign-off when no human approval is required.
+   Never dismiss blocking reviews, bypass protections, weaken checks, or use
+   administrative overrides to enable a merge.
+4. Bind qualification to the examined head and target-base revisions. Prefer
+   an enforced merge queue that qualifies the integrated candidate, or strict
+   up-to-date-base required checks. A head-SHA guard alone does not prevent a
+   concurrent base change. If the base advances, reconcile and revalidate
+   affected proof layers before merging. Without server-enforced base freshness,
+   use serialized merge coordination for changes whose assurance depends on
+   the integrated base; otherwise record the blocker. For demonstrably
+   independent changes, document why intervening base changes do not affect
+   qualification and recheck both revisions and applicable gates immediately
+   before merging; this fallback is not atomic.
+5. When qualified, merge using the repository's permitted merge method or
+   required merge queue, guarding against an unexpected head revision (for
+   example, `gh pr merge <number> --match-head-commit <verified-sha>` with the
+   appropriate merge method, or the equivalent API). Do not enqueue or enable
+   unattended merge while any required assurance is outstanding unless the
+   queue/automation enforces every outstanding gate. Verify the final merged
+   state and resulting base revision; monitor applicable post-merge checks
+   within the task's scope.
+
+Only involve a human when truly required by access controls, mandatory human
+review, a material decision outside the authorized scope, or an otherwise
+unresolvable blocker. If merge is blocked, continue all independent work and
+leave the exact reason and next action on the PR. Never treat the absence of a
+configured required status check as permission to skip a project requirement.
+Prefer mechanically enforced status checks and merge protections over
+instruction-only gates; track enforcement gaps separately, and do not change
+rulesets or protections without explicit owner authorization.
+
+### Definition of done
+
+Track these distinct states against the actual candidate and authorized scope:
+
+- **Implementation complete:** Requested behavior, applicable regression
+  coverage, and documentation are in place; known introduced defects are resolved.
+- **Validation complete:** All applicable checks for the requested outcome have
+  passed on the identified candidate, including any required equivalent evidence.
+- **Delivered:** Task changes are committed and pushed to the task-owned
+  branch, and the corresponding PR is created or updated with current
+  evidence (unless the user explicitly requested a different delivery mode).
+  Verify the remote head and PR; do not substitute suggested commands for
+  delivery. Delivery is not proof of validation or readiness to merge.
+- **Merge-ready:** All applicable current-SHA qualification, review, and
+  repository merge requirements are satisfied. Proceed to merge autonomously
+  unless the user opted out.
+- **Merged:** The PR is confirmed merged into the intended base; record the
+  resulting revision and applicable post-merge check status.
+
+An implementation task is complete only when implementation, required
+validation, authorized delivery, and the default merge are complete (or
+the user explicitly requested a different delivery mode). If a genuine
+blocker prevents completion after reasonable attempts, report the exact
+blocker, achieved states, outstanding checks or decisions, and next action.
+Distinguish an incomplete handoff from a completed task. Do not treat an
+outstanding merge gate as a reason to abandon work that can still be
+completed independently.
 
 ## Coding conventions
 
@@ -130,10 +295,10 @@ Use the relevant recipe from the [justfile](justfile):
 | Ignored TPC-H tests | `just test-tpch` | Rebuilds the custom Docker image |
 | dbt integration | `just test-dbt` | Docker and dbt |
 
-- Read [docs/CI_COVERAGE.md](docs/CI_COVERAGE.md) to select every applicable
-  layer for the changed behavior and risk. Passing a component or light-E2E
-  test does not replace required installed-extension or full-harness
-  qualification. Every new `tests/e2e_*.rs`
+- Read the relevant sections of [docs/CI_COVERAGE.md](docs/CI_COVERAGE.md) to
+  select every applicable layer for the changed behavior and risk. Passing a
+  component or light-E2E test does not replace required installed-extension or
+  full-harness qualification. Every new `tests/e2e_*.rs`
   target must be allocated in [.github/ci-suites.json](.github/ci-suites.json)
   or [scripts/run_light_e2e_tests.sh](scripts/run_light_e2e_tests.sh) and pass
   `python3 scripts/ci_pr_suite.py --list` before CI will accept it.
@@ -184,7 +349,8 @@ Use the relevant recipe from the [justfile](justfile):
 
 ### Issue tracker
 
-Issues and specs live in GitHub Issues; use `gh` for operations. See `docs/agents/issue-tracker.md`.
+Issues and specs live in GitHub Issues; use `gh` or an equivalent permitted
+GitHub integration for operations. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
