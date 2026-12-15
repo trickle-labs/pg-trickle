@@ -43,6 +43,8 @@ fn plan_summary(plan: &serde_json::Value, staged_rows: i64) -> serde_json::Value
                     "relation": object.get("Relation Name"),
                     "index": object.get("Index Name"),
                     "sort_method": object.get("Sort Method"),
+                    "sort_space_kb": object.get("Sort Space Used"),
+                    "peak_memory_kb": object.get("Peak Memory Usage"),
                 }));
             }
             if let Some(children) = object.get("Plans").and_then(|v| v.as_array()) {
@@ -62,6 +64,15 @@ fn plan_summary(plan: &serde_json::Value, staged_rows: i64) -> serde_json::Value
         .filter_map(|node| node["width"].as_u64())
         .max()
         .unwrap_or_default();
+    let peak_memory_kb = nodes
+        .iter()
+        .filter_map(|node| node["peak_memory_kb"].as_u64())
+        .max()
+        .unwrap_or_default();
+    let sort_space_kb = nodes
+        .iter()
+        .filter_map(|node| node["sort_space_kb"].as_u64())
+        .sum::<u64>();
     let temp_read = plan_root["Temp Read Blocks"].as_u64().unwrap_or_default();
     let temp_written = plan_root["Temp Written Blocks"]
         .as_u64()
@@ -70,12 +81,17 @@ fn plan_summary(plan: &serde_json::Value, staged_rows: i64) -> serde_json::Value
         "execution_ms": root["Execution Time"],
         "staged_rows": staged_rows,
         "max_plan_width_bytes": max_width,
+        "peak_node_memory_kb": peak_memory_kb,
+        "sort_space_kb": sort_space_kb,
+        "planning": root.get("Planning"),
+        "wal_records": plan_root.get("WAL Records"),
+        "wal_fpi": plan_root.get("WAL FPI"),
+        "wal_bytes": plan_root.get("WAL Bytes"),
         "shared_hit_blocks": plan_root["Shared Hit Blocks"],
         "shared_read_blocks": plan_root["Shared Read Blocks"],
         "temp_read_blocks": temp_read,
         "temp_written_blocks": temp_written,
         "temp_io_bytes": (temp_read + temp_written) * 8192,
-        "nodes": nodes,
     })
 }
 
@@ -2619,7 +2635,7 @@ async fn test_shadow_diff_bounded_explain_compare_wide_unique_row_ids() {
         .join(", ");
     db.execute(&format!(
         "CREATE TABLE public.shadow_plan_live (
-             __pgt_row_id BYTEA NOT NULL, {column_defs}, UNIQUE (__pgt_row_id)
+             __pgt_row_id BYTEA NOT NULL, {column_defs}
          )"
     ))
     .await;
@@ -2780,7 +2796,7 @@ async fn test_shadow_diff_bounded_explain_compare_wide_unique_row_ids() {
             .await
             .expect("clear signed-image staging tables");
         let old_plan: serde_json::Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {old_query}"
+            "EXPLAIN (ANALYZE, BUFFERS, WAL, MEMORY, FORMAT JSON) {old_query}"
         )))
         .fetch_one(&mut *conn)
         .await
@@ -2791,7 +2807,7 @@ async fn test_shadow_diff_bounded_explain_compare_wide_unique_row_ids() {
                 .await
                 .expect("count occurrence signed images");
         let new_plan: serde_json::Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {narrow_query}"
+            "EXPLAIN (ANALYZE, BUFFERS, WAL, MEMORY, FORMAT JSON) {narrow_query}"
         )))
         .fetch_one(&mut *conn)
         .await
@@ -2830,8 +2846,459 @@ async fn test_shadow_diff_bounded_explain_compare_wide_unique_row_ids() {
             })
         );
     }
+
+    sqlx::query("DROP INDEX public.shadow_plan_new_row_id")
+        .execute(&mut *conn)
+        .await
+        .expect("allow repeated row IDs in bounded duplicate experiments");
+    let payload_updates = payloads
+        .iter()
+        .enumerate()
+        .map(|(index, column)| format!(
+            "{column} = CASE WHEN {column} IS NULL THEN 'changed_{index}' ELSE {column} || 'y' END"
+        ))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let logical_diff_count_sql = format!(
+        "SELECT count(*) FROM (
+             (SELECT __pgt_row_id, {signed_cols} FROM public.shadow_plan_live
+              EXCEPT ALL SELECT __pgt_row_id, {signed_cols} FROM public.shadow_plan_new)
+             UNION ALL
+             (SELECT __pgt_row_id, {signed_cols} FROM public.shadow_plan_new
+              EXCEPT ALL SELECT __pgt_row_id, {signed_cols} FROM public.shadow_plan_live)
+         ) logical_diff"
+    );
+    let applied_diff_count_sql = format!(
+        "WITH remaining AS (
+             (SELECT __pgt_row_id, {signed_cols} FROM public.shadow_plan_live)
+             EXCEPT ALL
+             (SELECT __pgt_row_id, {signed_cols} FROM public.shadow_plan_occurrence
+               WHERE action = 'D')
+         ), applied AS (
+             SELECT * FROM remaining
+             UNION ALL
+             SELECT __pgt_row_id, {signed_cols} FROM public.shadow_plan_occurrence
+              WHERE action = 'I'
+         )
+         SELECT count(*) FROM (
+             (SELECT * FROM applied EXCEPT ALL
+              SELECT __pgt_row_id, {signed_cols} FROM public.shadow_plan_new)
+             UNION ALL
+             (SELECT __pgt_row_id, {signed_cols} FROM public.shadow_plan_new
+              EXCEPT ALL SELECT * FROM applied)
+         ) exact_multiset_diff"
+    );
+    for (label, rows, percent_changed) in [
+        ("duplicate_images_sparse_4k", 4_000, 1),
+        ("duplicate_images_moderate_10k", 10_000, 25),
+        ("duplicate_images_dense_20k", ROWS, 100),
+    ] {
+        let groups = rows / 4;
+        let changed_groups = (groups * percent_changed + 99) / 100;
+        let changed_rows = changed_groups * 4;
+        sqlx::query(
+            "TRUNCATE public.shadow_plan_live, public.shadow_plan_new,
+                      public.shadow_plan_occurrence, public.shadow_plan_narrow",
+        )
+        .execute(&mut *conn)
+        .await
+        .expect("reset duplicate-image workload");
+        sqlx::query(AssertSqlSafe(format!(
+            "INSERT INTO public.shadow_plan_live
+             SELECT pg_catalog.int8send(group_id::bigint), group_id, {}
+               FROM (SELECT ((g - 1) / 4 + 1)::int AS group_id
+                       FROM generate_series(1, {rows}) AS rows(g)) grouped",
+            (1..=60)
+                .map(|index| format!(
+                    "CASE WHEN (group_id + {index}) % 7 = 0 THEN NULL ELSE pg_catalog.repeat('x', 32) || group_id::text END"
+                ))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )))
+        .execute(&mut *conn)
+        .await
+        .expect("load repeated identical signed images");
+        sqlx::query("INSERT INTO public.shadow_plan_new SELECT * FROM public.shadow_plan_live")
+            .execute(&mut *conn)
+            .await
+            .expect("copy duplicate-image baseline");
+        sqlx::query(AssertSqlSafe(format!(
+            "UPDATE public.shadow_plan_new SET {payload_updates} WHERE id <= $1"
+        )))
+        .bind(changed_groups)
+        .execute(&mut *conn)
+        .await
+        .expect("change complete duplicate groups");
+        sqlx::query("ANALYZE public.shadow_plan_live")
+            .execute(&mut *conn)
+            .await
+            .expect("analyze duplicate-image live table");
+        sqlx::query("ANALYZE public.shadow_plan_new")
+            .execute(&mut *conn)
+            .await
+            .expect("analyze duplicate-image shadow table");
+
+        let occurrence_plan: serde_json::Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "EXPLAIN (ANALYZE, BUFFERS, WAL, MEMORY, FORMAT JSON) {old_query}"
+        )))
+        .fetch_one(&mut *conn)
+        .await
+        .expect("explain duplicate-image occurrence matching");
+        let staged_rows: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM public.shadow_plan_occurrence")
+                .fetch_one(&mut *conn)
+                .await
+                .expect("count duplicate-image signed images");
+        let logical_rows: i64 =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(logical_diff_count_sql.as_str()))
+                .fetch_one(&mut *conn)
+                .await
+                .expect("count exact duplicate-image multiset difference");
+        let exact_mismatch: i64 =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(applied_diff_count_sql.as_str()))
+                .fetch_one(&mut *conn)
+                .await
+                .expect("apply duplicate-image signed images as a multiset");
+        assert_eq!(staged_rows, i64::from(changed_rows) * 2, "{label} staging");
+        assert_eq!(logical_rows, staged_rows, "{label} logical image count");
+        assert_eq!(
+            exact_mismatch, 0,
+            "{label} must reconstruct the exact multiset"
+        );
+        println!(
+            "shadow_diff_cardinality_scaling {}",
+            serde_json::json!({
+                "distribution": label,
+                "rows_per_relation": rows,
+                "duplicate_group_size": 4,
+                "change_density_percent": percent_changed,
+                "changed_rows": changed_rows,
+                "staged_signed_images": staged_rows,
+                "logical_signed_images": logical_rows,
+                "algorithmic_amplification": staged_rows - logical_rows,
+                "exact_multiset_mismatches": exact_mismatch,
+                "occurrence": plan_summary(&occurrence_plan, staged_rows),
+            })
+        );
+    }
+
+    // Force repeated row IDs with different row images and reverse their physical
+    // order in the shadow to bound the fallback's collision amplification.
+    const COLLISION_ROWS: i32 = 4_000;
     sqlx::query(
-        "DROP TABLE public.shadow_plan_occurrence, public.shadow_plan_narrow,
+        "TRUNCATE public.shadow_plan_live, public.shadow_plan_new,
+                  public.shadow_plan_occurrence, public.shadow_plan_narrow",
+    )
+    .execute(&mut *conn)
+    .await
+    .expect("reset row-ID collision workload");
+    sqlx::query(AssertSqlSafe(format!(
+        "INSERT INTO public.shadow_plan_live
+         SELECT pg_catalog.int8send((((g - 1) / 4 + 1)::int)::bigint), g, {}
+           FROM generate_series(1, {COLLISION_ROWS}) AS rows(g)",
+        (1..=60)
+            .map(|index| format!(
+                "CASE WHEN (g + {index}) % 7 = 0 THEN NULL ELSE pg_catalog.repeat('x', 32) || g::text END"
+            ))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )))
+    .execute(&mut *conn)
+    .await
+    .expect("load mixed-image duplicate row IDs");
+    sqlx::query(
+        "INSERT INTO public.shadow_plan_new SELECT * FROM public.shadow_plan_live ORDER BY id DESC",
+    )
+    .execute(&mut *conn)
+    .await
+    .expect("reverse physical order within repeated row IDs");
+    sqlx::query("ANALYZE public.shadow_plan_live")
+        .execute(&mut *conn)
+        .await
+        .expect("analyze collision live table");
+    sqlx::query("ANALYZE public.shadow_plan_new")
+        .execute(&mut *conn)
+        .await
+        .expect("analyze collision shadow table");
+    let collision_plan: serde_json::Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN (ANALYZE, BUFFERS, WAL, MEMORY, FORMAT JSON) {old_query}"
+    )))
+    .fetch_one(&mut *conn)
+    .await
+    .expect("explain reordered duplicate row-ID fallback");
+    let collision_staged: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM public.shadow_plan_occurrence")
+            .fetch_one(&mut *conn)
+            .await
+            .expect("count collision signed images");
+    let collision_logical: i64 =
+        sqlx::query_scalar(sqlx::AssertSqlSafe(logical_diff_count_sql.as_str()))
+            .fetch_one(&mut *conn)
+            .await
+            .expect("count collision logical difference");
+    let collision_mismatch: i64 =
+        sqlx::query_scalar(sqlx::AssertSqlSafe(applied_diff_count_sql.as_str()))
+            .fetch_one(&mut *conn)
+            .await
+            .expect("apply collision signed images as a multiset");
+    assert_eq!(
+        collision_logical, 0,
+        "reordering must preserve the exact multiset"
+    );
+    assert_eq!(collision_staged, i64::from(COLLISION_ROWS) * 2);
+    assert_eq!(
+        collision_mismatch, 0,
+        "collision fallback must reconstruct the exact multiset"
+    );
+    println!(
+        "shadow_diff_cardinality_scaling {}",
+        serde_json::json!({
+            "distribution": "synthetic_duplicate_row_id_reordered_images",
+            "rows_per_relation": COLLISION_ROWS,
+            "change_density_percent": 0,
+            "staged_signed_images": collision_staged,
+            "logical_signed_images": collision_logical,
+            "algorithmic_amplification": collision_staged - collision_logical,
+            "exact_multiset_mismatches": collision_mismatch,
+            "occurrence": plan_summary(&collision_plan, collision_staged),
+        })
+    );
+
+    sqlx::query(AssertSqlSafe(format!(
+        "CREATE TABLE public.shadow_plan_delta AS
+         SELECT 'I'::character(1) AS __pgt_action, __pgt_row_id, {signed_cols}
+           FROM public.shadow_plan_live WITH NO DATA"
+    )))
+    .execute(&mut *conn)
+    .await
+    .expect("create bounded keyless delta workload");
+    for table in ["shadow_plan_weight_legacy", "shadow_plan_weight_fast"] {
+        sqlx::query(AssertSqlSafe(format!(
+            "CREATE TABLE public.{table} AS
+             SELECT __pgt_row_id, 'D'::character(1) AS __pgt_action, {signed_cols}
+               FROM public.shadow_plan_live WITH NO DATA"
+        )))
+        .execute(&mut *conn)
+        .await
+        .expect("create keyless weighting result table");
+    }
+    let legacy_weighted = format!(
+        "(SELECT __pgt_row_id, CASE WHEN __pgt_weight > 0 THEN 'I' ELSE 'D' END AS __pgt_action,
+                {signed_cols}
+           FROM (SELECT __pgt_images.*,
+                        SUM(CASE WHEN __pgt_action = 'I' THEN 1 ELSE -1 END)
+                          OVER (PARTITION BY __pgt_row_id, __pgt_image) AS __pgt_weight,
+                        ROW_NUMBER() OVER (PARTITION BY __pgt_row_id, __pgt_image)
+                          AS __pgt_occurrence
+                   FROM (SELECT __pgt_raw.*,
+                                dense_rank() OVER (PARTITION BY __pgt_row_id
+                                  ORDER BY ROW({signed_cols}) USING OPERATOR(pg_catalog.*<))
+                                  AS __pgt_image
+                           FROM (SELECT * FROM public.shadow_plan_delta) __pgt_raw
+                        ) __pgt_images
+                ) __pgt_weighted
+           CROSS JOIN LATERAL generate_series(1, ABS(__pgt_weight)) __pgt_expansion
+          WHERE __pgt_occurrence = 1 AND __pgt_weight <> 0)"
+    );
+    let fast_weighted = format!(
+        "(WITH __pgt_raw AS MATERIALIZED (SELECT * FROM public.shadow_plan_delta),
+              __pgt_duplicate_ids AS MATERIALIZED (
+                  SELECT 1 FROM __pgt_raw GROUP BY __pgt_row_id
+                   HAVING count(*) > 1 LIMIT 1
+              )
+         SELECT __pgt_row_id, __pgt_action, {signed_cols} FROM __pgt_raw
+          WHERE NOT EXISTS (SELECT 1 FROM __pgt_duplicate_ids)
+         UNION ALL
+         SELECT * FROM {legacy_fallback}
+          WHERE EXISTS (SELECT 1 FROM __pgt_duplicate_ids))",
+        legacy_fallback = legacy_weighted.replace(
+            "(SELECT * FROM public.shadow_plan_delta)",
+            "(SELECT * FROM __pgt_raw)",
+        ),
+    );
+    for (rows, density) in [
+        (4_000_i32, 1_i32),
+        (4_000, 25),
+        (4_000, 100),
+        (10_000, 1),
+        (10_000, 25),
+        (10_000, 100),
+        (20_000, 1),
+        (20_000, 25),
+        (20_000, 100),
+    ] {
+        let changed_rows = (rows * density + 99) / 100;
+        sqlx::query(
+            "TRUNCATE public.shadow_plan_delta,
+                      public.shadow_plan_weight_legacy, public.shadow_plan_weight_fast",
+        )
+        .execute(&mut *conn)
+        .await
+        .expect("reset unique-ID weighting workload");
+        let delta_payloads = (1..=60)
+            .map(|_| "pg_catalog.repeat('x', 32) || g::text || signed.side::text".to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        sqlx::query(AssertSqlSafe(format!(
+            "INSERT INTO public.shadow_plan_delta
+             SELECT signed.action::character(1),
+                    pg_catalog.int8send((g::bigint * 2 + signed.side)::bigint),
+                    g, {delta_payloads}
+               FROM generate_series(1, {changed_rows}) AS rows(g)
+               CROSS JOIN (VALUES ('D', 0), ('I', 1)) AS signed(action, side)"
+        )))
+        .execute(&mut *conn)
+        .await
+        .expect("load unique row-ID signed delta images");
+        sqlx::query("ANALYZE public.shadow_plan_delta")
+            .execute(&mut *conn)
+            .await
+            .expect("analyze unique-ID weighting workload");
+        for (name, target, query) in [
+            ("legacy", "shadow_plan_weight_legacy", &legacy_weighted),
+            (
+                "unique_fast_path",
+                "shadow_plan_weight_fast",
+                &fast_weighted,
+            ),
+        ] {
+            let plan: serde_json::Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "EXPLAIN (ANALYZE, BUFFERS, WAL, MEMORY, FORMAT JSON)
+                 INSERT INTO public.{target}
+                 SELECT __pgt_row_id, __pgt_action, {signed_cols} FROM {query}"
+            )))
+            .fetch_one(&mut *conn)
+            .await
+            .expect("explain keyless signed-image weighting");
+            let output_rows: i64 = sqlx::query_scalar(AssertSqlSafe(format!(
+                "SELECT count(*) FROM public.{target}"
+            )))
+            .fetch_one(&mut *conn)
+            .await
+            .expect("count keyless weighted images");
+            assert_eq!(output_rows, i64::from(changed_rows) * 2);
+            println!(
+                "shadow_keyless_weight_scaling {}",
+                serde_json::json!({
+                    "distribution": "unique_row_ids",
+                    "algorithm": name,
+                    "source_rows": rows,
+                    "change_density_percent": density,
+                    "changed_rows": changed_rows,
+                    "input_signed_images": changed_rows * 2,
+                    "output_signed_images": output_rows,
+                    "plan": plan_summary(&plan, output_rows),
+                })
+            );
+        }
+        let unequal: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM (
+                 (SELECT * FROM public.shadow_plan_weight_legacy
+                  EXCEPT ALL SELECT * FROM public.shadow_plan_weight_fast)
+                 UNION ALL
+                 (SELECT * FROM public.shadow_plan_weight_fast
+                  EXCEPT ALL SELECT * FROM public.shadow_plan_weight_legacy)
+             ) exact_diff",
+        )
+        .fetch_one(&mut *conn)
+        .await
+        .expect("compare keyless weighted signed-image multisets");
+        assert_eq!(unequal, 0, "unique-ID weighting paths must be equivalent");
+    }
+
+    for (distribution, rows, image_expr, action_expr) in [
+        (
+            "duplicate_same_image_group4",
+            20_000_i32,
+            "g",
+            "CASE WHEN occurrence < 4 THEN 'I' ELSE 'D' END",
+        ),
+        (
+            "duplicate_mixed_image_group4",
+            4_000_i32,
+            "g * 10 + occurrence",
+            "CASE WHEN occurrence % 2 = 0 THEN 'I' ELSE 'D' END",
+        ),
+    ] {
+        sqlx::query(
+            "TRUNCATE public.shadow_plan_delta,
+                      public.shadow_plan_weight_legacy, public.shadow_plan_weight_fast",
+        )
+        .execute(&mut *conn)
+        .await
+        .expect("reset duplicate-ID weighting workload");
+        let delta_payloads = (1..=60)
+            .map(|_| format!("pg_catalog.repeat('x', 32) || ({image_expr})::text"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        sqlx::query(AssertSqlSafe(format!(
+            "INSERT INTO public.shadow_plan_delta
+             SELECT ({action_expr})::character(1), pg_catalog.int8send(g::bigint),
+                    ({image_expr})::int, {delta_payloads}
+               FROM generate_series(1, {}) AS groups(g)
+               CROSS JOIN generate_series(1, 4) AS images(occurrence)",
+            rows / 4
+        )))
+        .execute(&mut *conn)
+        .await
+        .expect("load duplicate row-ID weighting workload");
+        sqlx::query("ANALYZE public.shadow_plan_delta")
+            .execute(&mut *conn)
+            .await
+            .expect("analyze duplicate-ID weighting workload");
+        for (name, target, query) in [
+            ("legacy", "shadow_plan_weight_legacy", &legacy_weighted),
+            (
+                "unique_fast_path_fallback",
+                "shadow_plan_weight_fast",
+                &fast_weighted,
+            ),
+        ] {
+            let plan: serde_json::Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "EXPLAIN (ANALYZE, BUFFERS, WAL, MEMORY, FORMAT JSON)
+                 INSERT INTO public.{target}
+                 SELECT __pgt_row_id, __pgt_action, {signed_cols} FROM {query}"
+            )))
+            .fetch_one(&mut *conn)
+            .await
+            .expect("explain duplicate-ID keyless weighting");
+            let output_rows: i64 = sqlx::query_scalar(AssertSqlSafe(format!(
+                "SELECT count(*) FROM public.{target}"
+            )))
+            .fetch_one(&mut *conn)
+            .await
+            .expect("count duplicate-ID weighted images");
+            println!(
+                "shadow_keyless_weight_scaling {}",
+                serde_json::json!({
+                    "distribution": distribution,
+                    "algorithm": name,
+                    "source_rows": rows,
+                    "input_signed_images": rows,
+                    "output_signed_images": output_rows,
+                    "plan": plan_summary(&plan, output_rows),
+                })
+            );
+        }
+        let unequal: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM (
+                 (SELECT * FROM public.shadow_plan_weight_legacy
+                  EXCEPT ALL SELECT * FROM public.shadow_plan_weight_fast)
+                 UNION ALL
+                 (SELECT * FROM public.shadow_plan_weight_fast
+                  EXCEPT ALL SELECT * FROM public.shadow_plan_weight_legacy)
+             ) exact_diff",
+        )
+        .fetch_one(&mut *conn)
+        .await
+        .expect("compare duplicate-ID signed-image multisets");
+        assert_eq!(unequal, 0, "duplicate-ID weighting fallback must be exact");
+    }
+
+    sqlx::query(
+        "DROP TABLE public.shadow_plan_weight_legacy, public.shadow_plan_weight_fast,
+                    public.shadow_plan_delta,
+                    public.shadow_plan_occurrence, public.shadow_plan_narrow,
                     public.shadow_plan_new, public.shadow_plan_live",
     )
     .execute(&mut *conn)
@@ -2896,6 +3363,59 @@ async fn test_shadow_diff_empty_relation_duplicate_multiplicity_and_nulls() {
     );
     assert_exact_row_id_and_columns_oracle(&db, "public.dupe_silver", defining_query).await;
 
+    // Exercise the unique-row-ID catch-up shortcut, then its exact duplicate fallback.
+    let (barrier_conn, blocker_pid) =
+        hold_shadow_barrier(&db, silver_id, "shadow_before_catchup").await;
+    set_shadow_chaos(&db, "dupe_silver", "shadow_before_catchup").await;
+    let build_id: i64 = db
+        .query_scalar("SELECT pgtrickle.start_shadow_full_refresh('dupe_silver')")
+        .await;
+    wait_for_shadow_barrier(&db, silver_id, "shadow_before_catchup", blocker_pid).await;
+    db.execute(
+        "INSERT INTO public.shadow_dupe_src
+         SELECT 'unique_catchup_' || g::text FROM generate_series(1, 20000) AS rows(g)",
+    )
+    .await;
+    clear_shadow_chaos(&db).await;
+    release_shadow_barrier(barrier_conn, silver_id, "shadow_before_catchup").await;
+    let (state, code, detail) = wait_for_shadow_build_terminal(&db, build_id).await;
+    assert_eq!(state, "COMPLETED", "unique catch-up: {code:?} {detail:?}");
+    assert_exact_row_id_and_columns_oracle(&db, "public.dupe_silver", defining_query).await;
+    let container_logs = std::process::Command::new("docker")
+        .args(["logs", "--tail", "500", db.container_id()])
+        .output()
+        .expect("read keyless catch-up round telemetry");
+    let logs = format!(
+        "{}{}",
+        String::from_utf8_lossy(&container_logs.stdout),
+        String::from_utf8_lossy(&container_logs.stderr)
+    );
+    let catchup_round = logs
+        .lines()
+        .find(|line| {
+            line.contains(&format!("build_id={build_id}")) && line.contains("SHADOW_CATCHUP_ROUND")
+        })
+        .unwrap_or("missing SHADOW_CATCHUP_ROUND telemetry");
+    println!("shadow_keyless_catchup_round {catchup_round}");
+
+    let (barrier_conn, blocker_pid) =
+        hold_shadow_barrier(&db, silver_id, "shadow_before_catchup").await;
+    set_shadow_chaos(&db, "dupe_silver", "shadow_before_catchup").await;
+    let build_id: i64 = db
+        .query_scalar("SELECT pgtrickle.start_shadow_full_refresh('dupe_silver')")
+        .await;
+    wait_for_shadow_barrier(&db, silver_id, "shadow_before_catchup", blocker_pid).await;
+    db.execute("INSERT INTO public.shadow_dupe_src VALUES (NULL), (NULL), ('x'), ('x')")
+        .await;
+    clear_shadow_chaos(&db).await;
+    release_shadow_barrier(barrier_conn, silver_id, "shadow_before_catchup").await;
+    let (state, code, detail) = wait_for_shadow_build_terminal(&db, build_id).await;
+    assert_eq!(
+        state, "COMPLETED",
+        "duplicate catch-up: {code:?} {detail:?}"
+    );
+    assert_exact_row_id_and_columns_oracle(&db, "public.dupe_silver", defining_query).await;
+
     db.execute("INSERT INTO public.shadow_dupe_src VALUES (NULL), ('x')")
         .await;
     let (build_id, stage_conn) = start_shadow_until_diff_stage(&db, silver_id, "dupe_silver").await;
@@ -2924,10 +3444,13 @@ async fn test_shadow_diff_empty_relation_duplicate_multiplicity_and_nulls() {
     assert_exact_row_id_and_columns_oracle(&db, "public.dupe_silver", defining_query).await;
     db.execute("SELECT pgtrickle.refresh_stream_table('public.dupe_gold')")
         .await;
+    let expected_rows: i64 = db
+        .query_scalar("SELECT count(*) FROM public.shadow_dupe_src")
+        .await;
     assert_eq!(
         db.query_scalar::<i64>("SELECT row_count FROM public.dupe_gold")
             .await,
-        6
+        expected_rows
     );
 }
 
