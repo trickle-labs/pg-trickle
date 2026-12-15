@@ -30,6 +30,13 @@ recommendation to perform work you can do yourself.
 - Respect user instructions, tool permissions, branch protections, accepted
   commitments, and all correctness, durability, security, compatibility, and
   qualification requirements. Autonomy is not permission to bypass them.
+- **Trusted-base policy:** Evaluate changes to agent authorization, merge
+  requirements, qualification criteria, test-evidence controls, or security
+  policy against the trusted target-base revision, before applying any
+  proposed policy. A candidate must never authorize its own delivery by
+  weakening or replacing the rules governing it. Preserve the base policy's
+  required assurance and obtain explicit owner authorization for reductions;
+  passing a candidate's modified checks alone is not evidence of compliance.
 
 ## Workflow
 
@@ -177,7 +184,17 @@ a separate human confirmation, unless the user opted out. Before merging:
    Do not invent an extra human sign-off when no human approval is required.
    Never dismiss blocking reviews, bypass protections, weaken checks, or use
    administrative overrides to enable a merge.
-4. When qualified, merge using the repository's permitted merge method or
+4. Bind qualification to the examined head and target-base revisions. Prefer
+   an enforced merge queue that qualifies the integrated candidate, or strict
+   up-to-date-base required checks. A head-SHA guard alone does not prevent a
+   concurrent base change. If the base advances, reconcile and revalidate
+   affected proof layers before merging. Without server-enforced base freshness,
+   use serialized merge coordination for changes whose assurance depends on
+   the integrated base; otherwise record the blocker. For demonstrably
+   independent changes, document why intervening base changes do not affect
+   qualification and recheck both revisions and applicable gates immediately
+   before merging; this fallback is not atomic.
+5. When qualified, merge using the repository's permitted merge method or
    required merge queue, guarding against an unexpected head revision (for
    example, `gh pr merge <number> --match-head-commit <verified-sha>` with the
    appropriate merge method, or the equivalent API). Do not enqueue or enable
@@ -191,6 +208,9 @@ review, a material decision outside the authorized scope, or an otherwise
 unresolvable blocker. If merge is blocked, continue all independent work and
 leave the exact reason and next action on the PR. Never treat the absence of a
 configured required status check as permission to skip a project requirement.
+Prefer mechanically enforced status checks and merge protections over
+instruction-only gates; track enforcement gaps separately, and do not change
+rulesets or protections without explicit owner authorization.
 
 ### Definition of done
 

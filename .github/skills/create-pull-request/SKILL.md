@@ -148,11 +148,14 @@ absence of stale content. If garbled or stale, correct and verify again.
 Follow the autonomous merge section in AGENTS.md. Monitor the current
 candidate, resolve relevant failures and blocking review feedback, and
 verify the applicable qualification, independent review requirements,
-current head/base, and branch protections. When qualified, merge without a
-separate confirmation using the permitted method or merge queue; require
-the verified head SHA and never use administrative overrides. Verify the
-PR is merged into the intended base. If a gate remains blocked, record the
-exact outstanding requirement and next action on the PR.
+current head/base, and branch protections. Evaluate changes to authorization,
+qualification, or security policy against the trusted target base, not the
+candidate's own policy. Follow AGENTS.md for base freshness and concurrent
+merges; a head-SHA guard alone does not protect the base. When qualified,
+merge without a separate confirmation using the permitted method or merge
+queue; require the verified head SHA and never use administrative overrides.
+Verify the PR is merged into the intended base. If a gate remains blocked,
+record the exact outstanding requirement and next action on the PR.
 
 ## Branch Rules
 
