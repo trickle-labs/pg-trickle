@@ -9,9 +9,9 @@ use e2e::E2eDb;
 use sqlx::{AssertSqlSafe, Postgres, pool::PoolConnection};
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, AtomicI64, Ordering},
+    atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const SCHEDULER_TIMEOUT: Duration = Duration::from_secs(45);
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
@@ -202,6 +202,165 @@ async fn dump_shadow_diagnostics(db: &E2eDb, pgt_id: i64) -> String {
         })
         .unwrap_or_default();
     format!("builds={builds:?}\njobs={jobs:?}\nhistory={history:?}\ndocker_logs:\n{logs}")
+}
+
+fn docker_memory_bytes(container_id: &str) -> Option<u64> {
+    let output = std::process::Command::new("docker")
+        .args([
+            "stats",
+            "--no-stream",
+            "--format",
+            "{{.MemUsage}}",
+            container_id,
+        ])
+        .output()
+        .ok()?;
+    let usage = String::from_utf8(output.stdout).ok()?;
+    let used = usage.trim().split('/').next()?.trim();
+    let split = used
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(used.len());
+    let amount = used[..split].parse::<f64>().ok()?;
+    let unit = used[split..].trim().to_ascii_lowercase();
+    let multiplier = match unit.as_str() {
+        "b" => 1.0,
+        "kb" | "kib" => 1024.0,
+        "mb" | "mib" => 1024.0_f64.powi(2),
+        "gb" | "gib" => 1024.0_f64.powi(3),
+        _ => return None,
+    };
+    Some((amount * multiplier) as u64)
+}
+
+async fn run_sparse_worker_trial(
+    db: &E2eDb,
+    st_name: &str,
+    enabled: bool,
+    change_sql: &str,
+    expected_path: &str,
+) -> serde_json::Value {
+    let pgt_id = pgt_id_of(db, st_name).await;
+    let value = if enabled { "on" } else { "off" };
+    db.alter_system_set_and_wait(
+        "pg_trickle.shadow_experimental_sparse_catchup",
+        value,
+        value,
+    )
+    .await;
+    assert_eq!(
+        db.show_setting("pg_trickle.shadow_experimental_sparse_catchup")
+            .await,
+        value,
+        "experimental dispatch GUC must bind to this worker"
+    );
+    let (barrier_conn, blocker_pid) =
+        hold_shadow_barrier(db, pgt_id, "shadow_before_catchup").await;
+    set_shadow_chaos(db, st_name, "shadow_before_catchup").await;
+    let build_id: i64 = db
+        .query_scalar(&format!(
+            "SELECT pgtrickle.start_shadow_full_refresh('{st_name}')"
+        ))
+        .await;
+    wait_for_shadow_barrier(db, pgt_id, "shadow_before_catchup", blocker_pid).await;
+    db.execute(change_sql).await;
+    let source_oid = db.table_oid("sparse_worker_source").await;
+    let change_buffer = db.change_buffer_table(source_oid as i64).await;
+    let captured_changes = db.count(&change_buffer).await;
+    assert!(
+        captured_changes > 0,
+        "worker comparison must stage source changes in {change_buffer}"
+    );
+    let (temp_before, wal_before): (i64, i64) = sqlx::query_as(
+        "SELECT d.temp_bytes, w.wal_bytes::bigint
+           FROM pg_catalog.pg_stat_database d CROSS JOIN pg_catalog.pg_stat_wal w
+          WHERE d.datname = pg_catalog.current_database()",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("read worker I/O counters before catch-up");
+
+    let container_id = db.container_id().to_string();
+    let sampling = Arc::new(AtomicBool::new(true));
+    let peak_memory = Arc::new(AtomicU64::new(
+        docker_memory_bytes(&container_id).unwrap_or_default(),
+    ));
+    let sampling_task = {
+        let sampling = Arc::clone(&sampling);
+        let peak_memory = Arc::clone(&peak_memory);
+        let container_id = container_id.clone();
+        tokio::spawn(async move {
+            while sampling.load(Ordering::Relaxed) {
+                if let Some(bytes) = docker_memory_bytes(&container_id) {
+                    peak_memory.fetch_max(bytes, Ordering::Relaxed);
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+    };
+    let wall_start = Instant::now();
+    release_shadow_barrier(barrier_conn, pgt_id, "shadow_before_catchup").await;
+    let (state, code, detail) = wait_for_shadow_build_terminal(db, build_id).await;
+    let wall_ms = wall_start.elapsed().as_millis() as u64;
+    sampling.store(false, Ordering::Relaxed);
+    sampling_task.await.expect("join memory sampler");
+    clear_shadow_chaos(db).await;
+    assert_eq!(state, "COMPLETED", "{code:?} {detail:?}");
+
+    let (temp_after, wal_after): (i64, i64) = sqlx::query_as(
+        "SELECT d.temp_bytes, w.wal_bytes::bigint
+           FROM pg_catalog.pg_stat_database d CROSS JOIN pg_catalog.pg_stat_wal w
+          WHERE d.datname = pg_catalog.current_database()",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("read worker I/O counters after catch-up");
+    let logs = std::process::Command::new("docker")
+        .args(["logs", "--tail", "2000", &container_id])
+        .output()
+        .expect("read worker logs");
+    let logs = format!(
+        "{}{}",
+        String::from_utf8_lossy(&logs.stdout),
+        String::from_utf8_lossy(&logs.stderr)
+    );
+    let round_lines: Vec<_> = logs
+        .lines()
+        .filter(|line| {
+            line.contains("SHADOW_CATCHUP_ROUND") && line.contains(&format!("build_id={build_id}"))
+        })
+        .collect();
+    let sum_field = |field: &str| {
+        round_lines
+            .iter()
+            .filter_map(|line| {
+                line.split_whitespace()
+                    .find_map(|part| part.strip_prefix(&format!("{field}=")))
+                    .and_then(|value| value.parse::<u64>().ok())
+            })
+            .sum::<u64>()
+    };
+    serde_json::json!({
+        "build_id": build_id,
+        "mode": if enabled { "experimental" } else { "general" },
+        "expected_path": expected_path,
+        "observed_paths": round_lines.iter().filter_map(|line| {
+            line.split_whitespace().find_map(|part| part.strip_prefix("delta_apply_path="))
+        }).collect::<Vec<_>>(),
+        "rounds": round_lines.len(),
+        "captured_changes": captured_changes,
+        "round_ms": sum_field("round_ms"),
+        "wall_to_terminal_ms": wall_ms,
+        "cdc_input_rows": sum_field("cdc_input_rows_estimate"),
+        "delta_rows": sum_field("delta_materialized_rows"),
+        "applied_rows": sum_field("applied_delta_rows"),
+        "cdc_staging_ms": sum_field("cdc_staging_ms"),
+        "dvm_generation_ms": sum_field("dvm_generation_ms"),
+        "delta_materialization_ms": sum_field("delta_materialization_ms"),
+        "shadow_apply_ms": sum_field("shadow_apply_ms"),
+        "temp_bytes": temp_after.saturating_sub(temp_before),
+        "wal_bytes": wal_after.saturating_sub(wal_before),
+        "peak_container_memory_bytes": peak_memory.load(Ordering::Relaxed),
+    })
 }
 
 async fn wait_for_shadow_barrier(db: &E2eDb, pgt_id: i64, phase: &str, blocker_pid: i32) {
@@ -680,6 +839,123 @@ async fn test_shadow_full_oracle_exact_multiset_and_row_id_under_concurrent_dml(
         "no leaked shadow/retired relations allowed after completion"
     );
     let _ = build_id;
+}
+
+#[tokio::test]
+async fn test_shadow_full_experimental_sparse_keyed_catchup_worker() {
+    const ROWS: i32 = 20_000;
+    const CHANGED_ROWS: i32 = 1_000;
+    const INSERTED_ROWS: i32 = 200;
+    let general_db = E2eDb::new_dedicated_instance().await.with_extension().await;
+    let sparse_db = E2eDb::new_dedicated_instance().await.with_extension().await;
+    let query = "SELECT id, value FROM public.sparse_worker_source WHERE active";
+    for db in [&general_db, &sparse_db] {
+        db.execute(
+            "CREATE TABLE public.sparse_worker_source (
+                 id INT PRIMARY KEY,
+                 value INT NOT NULL,
+                 active BOOLEAN NOT NULL
+             )",
+        )
+        .await;
+        db.execute(&format!(
+            "INSERT INTO public.sparse_worker_source
+             SELECT g, 0, TRUE FROM generate_series(1, {ROWS}) AS rows(g)"
+        ))
+        .await;
+        db.create_st("sparse_worker_st", query, "1h", "FULL").await;
+        db.execute("SELECT pgtrickle.refresh_stream_table('sparse_worker_st')")
+            .await;
+        assert_eq!(
+            db.query_scalar::<i64>("SELECT count(*) FROM sparse_worker_st")
+                .await,
+            i64::from(ROWS),
+            "seed each matched fixture before worker experiment"
+        );
+    }
+    configure_fast_scheduler(&general_db, "shadow_required").await;
+    configure_fast_scheduler(&sparse_db, "shadow_required").await;
+
+    let update_sql = format!(
+        "UPDATE public.sparse_worker_source SET value = value + 1 WHERE id <= {CHANGED_ROWS}"
+    );
+    let general_update =
+        run_sparse_worker_trial(&general_db, "sparse_worker_st", false, &update_sql, "merge").await;
+    assert_exact_row_id_and_columns_oracle(&general_db, "public.sparse_worker_st", query).await;
+    assert_eq!(
+        general_update["rounds"], 1,
+        "general update must log one catch-up round: {general_update}"
+    );
+    assert_eq!(
+        general_update["observed_paths"][0], "merge",
+        "general update path: {general_update}"
+    );
+    let sparse_update = run_sparse_worker_trial(
+        &sparse_db,
+        "sparse_worker_st",
+        true,
+        &update_sql,
+        "merge_fallback",
+    )
+    .await;
+    assert_exact_row_id_and_columns_oracle(&sparse_db, "public.sparse_worker_st", query).await;
+    assert_eq!(
+        sparse_update["rounds"], 1,
+        "update fallback must log one catch-up round: {sparse_update}"
+    );
+    assert_eq!(
+        sparse_update["observed_paths"][0], "merge_fallback",
+        "update fallback path: {sparse_update}"
+    );
+
+    let insert_sql = format!(
+        "INSERT INTO public.sparse_worker_source
+         SELECT g, 1, TRUE FROM generate_series({first}, {last}) AS rows(g)",
+        first = ROWS + 1,
+        last = ROWS + INSERTED_ROWS,
+    );
+    let general_insert =
+        run_sparse_worker_trial(&general_db, "sparse_worker_st", false, &insert_sql, "merge").await;
+    assert_exact_row_id_and_columns_oracle(&general_db, "public.sparse_worker_st", query).await;
+    assert_eq!(
+        general_insert["rounds"], 1,
+        "general insert must log one catch-up round: {general_insert}"
+    );
+    assert_eq!(
+        general_insert["observed_paths"][0], "merge",
+        "general insert path: {general_insert}"
+    );
+    let sparse_insert = run_sparse_worker_trial(
+        &sparse_db,
+        "sparse_worker_st",
+        true,
+        &insert_sql,
+        "sparse_keyed_insert",
+    )
+    .await;
+    assert_exact_row_id_and_columns_oracle(&sparse_db, "public.sparse_worker_st", query).await;
+    assert_eq!(
+        sparse_insert["rounds"], 1,
+        "sparse insert must log one catch-up round: {sparse_insert}"
+    );
+    assert_eq!(
+        sparse_insert["observed_paths"][0], "sparse_keyed_insert",
+        "sparse insert path: {sparse_insert}"
+    );
+
+    println!(
+        "shadow_sparse_worker_comparison {}",
+        serde_json::json!({
+            "rows": ROWS,
+            "update_density_percent": CHANGED_ROWS * 100 / ROWS,
+            "insert_density_percent": INSERTED_ROWS * 100 / ROWS,
+            "general_update": general_update,
+            "sparse_update": sparse_update,
+            "general_insert": general_insert,
+            "sparse_insert": sparse_insert,
+            "qualification_note": "bounded fixture; does not establish the 11,000 rows/s full-scale target",
+        })
+    );
 }
 
 // ── Test 2: Catch-Up HeldBack, 2PC Prepared Xacts, Monotonic Frontier ─────────
