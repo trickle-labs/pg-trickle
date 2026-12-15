@@ -357,6 +357,15 @@ CDC mode is `wal`, pg_trickle rejects the call with `PGT_EXT_CDC_UNAVAILABLE`.
 | Alias | — | `'@monthly'` | First of every month |
 | Weekday range | — | `'0 6 * * 1-5'` | 6 AM on weekdays |
 
+Cron schedules are evaluated in UTC, independent of the server's local time zone.
+
+Croner 5 uses stricter cron validation: weekday and month names must appear in
+their respective fields, empty list entries are rejected, and a day-of-week
+`L` must follow a weekday (for example, `5L`). Before upgrading from an
+earlier version, correct any stored malformed cron schedules using
+`pgtrickle.alter_stream_table(..., schedule => ...)` to avoid a schedule that
+no longer fires.
+
 > **Note:** Cron-scheduled stream tables do not participate in CALCULATED schedule resolution. The `stale` column in monitoring views returns `NULL` for cron-scheduled tables.
 
 **Schedule mode quick-reference:**

@@ -2048,6 +2048,11 @@ pub(super) fn validate_cron(expr: &str) -> Result<(), PgTrickleError> {
 /// Returns `true` if `now >= next_occurrence(last_refresh_at, cron_expr)`.
 /// If `last_refresh_at` is `None`, always returns `true` (never refreshed).
 pub(crate) fn cron_is_due(cron_expr: &str, last_refresh_epoch: Option<i64>) -> bool {
+    cron_is_due_at(cron_expr, last_refresh_epoch, jiff::Timestamp::now())
+}
+
+/// Evaluate against an explicit UTC instant so schedule boundaries are testable.
+fn cron_is_due_at(cron_expr: &str, last_refresh_epoch: Option<i64>, now: jiff::Timestamp) -> bool {
     use std::str::FromStr;
 
     let cron = match croner::Cron::from_str(cron_expr) {
@@ -2055,13 +2060,13 @@ pub(crate) fn cron_is_due(cron_expr: &str, last_refresh_epoch: Option<i64>) -> b
         Err(_) => return false,
     };
 
-    let now = jiff::Timestamp::now().to_zoned(jiff::tz::TimeZone::UTC);
+    let now = now.to_zoned_datetime(jiff::tz::TimeZone::UTC);
 
     match last_refresh_epoch {
         None => true, // never refreshed → always due
         Some(epoch) => {
             let last = match jiff::Timestamp::from_second(epoch) {
-                Ok(timestamp) => timestamp.to_zoned(jiff::tz::TimeZone::UTC),
+                Ok(timestamp) => timestamp.to_zoned_datetime(jiff::tz::TimeZone::UTC),
                 Err(_) => return true,
             };
             // Find the next occurrence after the last refresh
@@ -4676,6 +4681,37 @@ mod tests {
         assert!(cron_is_due("0 * * * *", Some(0)));
     }
 
+    #[test]
+    fn test_cron_is_due_at_utc_boundaries() {
+        // A refresh at a scheduled instant must wait for the next occurrence.
+        // Include a leap day, month rollover, and European DST transitions:
+        // cron schedules use UTC, not the host's local time zone.
+        let cases = [
+            ("*/5 * * * *", "2024-02-29T12:00:00Z", 300),
+            ("*/10 * * * * *", "2024-02-29T12:00:00Z", 10),
+            ("@monthly", "2024-02-01T00:00:00Z", 29 * 86_400),
+            ("0 0 29 2 *", "2024-02-28T00:00:00Z", 86_400),
+            ("@hourly", "2026-03-29T00:00:00Z", 3600),
+            ("@hourly", "2026-10-25T00:00:00Z", 3600),
+        ];
+        for (expr, last, seconds) in cases {
+            let last = last.parse::<jiff::Timestamp>().unwrap().as_second();
+            let next = jiff::Timestamp::from_second(last + seconds).unwrap();
+            let before = jiff::Timestamp::new(next.as_second() - 1, 999_999_999).unwrap();
+            assert!(!cron_is_due_at(expr, Some(last), before), "{expr}: before");
+            assert!(cron_is_due_at(expr, Some(last), next), "{expr}: at");
+        }
+    }
+
+    #[test]
+    fn test_cron_is_due_at_missing_and_invalid_refresh() {
+        let now = jiff::Timestamp::from_second(0).unwrap();
+        assert!(cron_is_due_at("@hourly", None, now));
+        assert!(cron_is_due_at("@hourly", Some(i64::MIN), now));
+        assert!(!cron_is_due_at("invalid cron", None, now));
+        assert!(!cron_is_due_at("@hourly", Some(0), now));
+    }
+
     // ── validate_cron ──────────────────────────────────────────────────
 
     #[test]
@@ -4691,6 +4727,19 @@ mod tests {
     #[test]
     fn test_validate_cron_invalid_expression() {
         assert!(validate_cron("not-a-cron").is_err());
+    }
+
+    #[test]
+    fn test_validate_cron_standard_formats_and_strict_fields() {
+        assert!(validate_cron("0 */5 * * * *").is_ok());
+        assert!(validate_cron("0 6 * * MON-FRI").is_ok());
+        assert!(validate_cron("0 0 1 JAN,FEB *").is_ok());
+        // Croner 5 rejects malformed patterns rather than scheduling them
+        // at an unintended time or accepting a schedule that never fires.
+        assert!(validate_cron("MON * * * *").is_err());
+        assert!(validate_cron("0 0 * * SUN6").is_err());
+        assert!(validate_cron("0 0 5, * *").is_err());
+        assert!(validate_cron("0 0 * * L").is_err());
     }
 
     // ── format_export_definition ────────────────────────────────────────

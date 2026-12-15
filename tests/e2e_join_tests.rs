@@ -1167,3 +1167,161 @@ async fn test_nested_join_long_primary_key_matches_snapshot_name() {
         .await;
     assert!(correct);
 }
+
+#[tokio::test]
+async fn test_issue_1693_aggregate_over_join_subquery_and_cte_forms() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute_seq(&[
+        "CREATE SCHEMA r1693",
+        "CREATE TABLE r1693.a (id int PRIMARY KEY, k int NOT NULL)",
+        "CREATE TABLE r1693.b (k int PRIMARY KEY, name text)",
+        "CREATE TABLE r1693.c (id int PRIMARY KEY, k int, x text)",
+    ])
+    .await;
+
+    let forms = [
+        (
+            "r1693_st_f1",
+            "SELECT s.k, s.n, c.x \
+             FROM (SELECT b.k, count(*) AS n FROM r1693.a JOIN r1693.b ON b.k = a.k GROUP BY b.k) s \
+             JOIN r1693.c ON c.id = s.k",
+        ),
+        (
+            "r1693_st_f2",
+            "SELECT s.k, s.n, e.x \
+             FROM (SELECT b.k, count(*) AS n FROM r1693.a JOIN r1693.b ON b.k = a.k GROUP BY b.k) s \
+             LEFT JOIN (SELECT c.k, min(c.x) AS x FROM r1693.c GROUP BY c.k) e ON e.k = s.k",
+        ),
+        (
+            "r1693_st_f3",
+            "WITH s AS (SELECT b.k, count(*) AS n FROM r1693.a JOIN r1693.b ON b.k = a.k GROUP BY b.k) \
+             SELECT s.k, s.n, c.x FROM s JOIN r1693.c ON c.id = s.k",
+        ),
+        (
+            "r1693_st_f8",
+            "SELECT s.k, s.n \
+             FROM (SELECT b.k, count(*) AS n FROM r1693.a JOIN r1693.b ON b.k = a.k GROUP BY b.k) s",
+        ),
+    ];
+
+    // Create on empty tables — matching the original issue reproduction.
+    for (name, query) in forms {
+        db.create_st(name, query, "1h", "DIFFERENTIAL").await;
+        db.assert_st_matches_query(name, query).await;
+    }
+
+    // Cycle 1: initial bulk inserts.
+    db.execute_seq(&[
+        "INSERT INTO r1693.b SELECT g, 'B' || g FROM generate_series(1, 20) g",
+        "INSERT INTO r1693.a SELECT g, g % 20 + 1 FROM generate_series(1, 60) g",
+        "INSERT INTO r1693.c SELECT g, g % 15 + 1, 'X' || (g % 7) FROM generate_series(1, 40) g",
+    ])
+    .await;
+    for (name, query) in forms {
+        refresh_differential_and_assert(&db, name, query).await;
+    }
+
+    // Cycle 2: mixed UPDATEs and DELETEs across all three tables.
+    db.execute_seq(&[
+        "UPDATE r1693.a SET k = 3 WHERE id <= 5",
+        "DELETE FROM r1693.a WHERE k = 7",
+        "UPDATE r1693.c SET x = 'Y' WHERE id % 3 = 0",
+        "UPDATE r1693.b SET name = 'neu' WHERE k = 4",
+    ])
+    .await;
+    for (name, query) in forms {
+        refresh_differential_and_assert(&db, name, query).await;
+    }
+
+    // Cycle 3: delete a join partner completely and re-insert.
+    db.execute_seq(&[
+        "DELETE FROM r1693.b WHERE k = 3",
+        "DELETE FROM r1693.c WHERE k = 2",
+        "INSERT INTO r1693.b VALUES (21, 'B21')",
+        "INSERT INTO r1693.a VALUES (101, 21), (102, 21)",
+        "INSERT INTO r1693.c VALUES (41, 21, 'X21')",
+        "UPDATE r1693.c SET x = 'X21_c' WHERE id = 21",
+    ])
+    .await;
+    for (name, query) in forms {
+        refresh_differential_and_assert(&db, name, query).await;
+    }
+}
+
+#[tokio::test]
+async fn test_issue_1693_agg_over_join_where_having_three_way_and_non_algebraic() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute_seq(&[
+        "CREATE SCHEMA r1693_ext",
+        "CREATE TABLE r1693_ext.a (id int PRIMARY KEY, k int NOT NULL, v int NOT NULL)",
+        "CREATE TABLE r1693_ext.b (k int PRIMARY KEY, name text)",
+        "CREATE TABLE r1693_ext.d (k int PRIMARY KEY, weight int NOT NULL)",
+        "CREATE TABLE r1693_ext.c (id int PRIMARY KEY, k int, x text)",
+    ])
+    .await;
+
+    let cases = [
+        // WHERE + HAVING inside aggregate-over-join joined to c.
+        (
+            "r1693_ext_st_where_having",
+            "SELECT s.k, s.n, c.x \
+             FROM (SELECT b.k, count(*) AS n FROM r1693_ext.a JOIN r1693_ext.b ON b.k = a.k \
+                   WHERE a.v > 0 GROUP BY b.k HAVING count(*) >= 2) s \
+             JOIN r1693_ext.c ON c.id = s.k",
+        ),
+        // 3-way join inside aggregate subquery joined to c.
+        (
+            "r1693_ext_st_three_way",
+            "SELECT s.k, s.total_w, c.x \
+             FROM (SELECT b.k, sum(d.weight + a.v) AS total_w \
+                   FROM r1693_ext.a \
+                   JOIN r1693_ext.b ON b.k = a.k \
+                   JOIN r1693_ext.d ON d.k = b.k \
+                   GROUP BY b.k) s \
+             LEFT JOIN r1693_ext.c ON c.id = s.k",
+        ),
+        // Non-algebraic MIN/AVG over join in subquery joined to c.
+        (
+            "r1693_ext_st_min_join",
+            "SELECT s.k, s.min_v, s.avg_v, c.x \
+             FROM (SELECT b.k, min(a.v) AS min_v, avg(a.v)::numeric(10,2) AS avg_v \
+                   FROM r1693_ext.a JOIN r1693_ext.b ON b.k = a.k GROUP BY b.k) s \
+             JOIN r1693_ext.c ON c.id = s.k",
+        ),
+        // Non-algebraic MIN/AVG over join alone in FROM (f8 variant).
+        (
+            "r1693_ext_st_min_alone",
+            "SELECT s.k, s.min_v \
+             FROM (SELECT b.k, min(a.v) AS min_v FROM r1693_ext.a JOIN r1693_ext.b ON b.k = a.k GROUP BY b.k) s",
+        ),
+    ];
+
+    for (name, query) in cases {
+        db.create_st(name, query, "1h", "DIFFERENTIAL").await;
+    }
+
+    db.execute_seq(&[
+        "INSERT INTO r1693_ext.b VALUES (1, 'b1'), (2, 'b2'), (3, 'b3')",
+        "INSERT INTO r1693_ext.d VALUES (1, 10), (2, 20), (3, 30)",
+        "INSERT INTO r1693_ext.a VALUES (1, 1, 5), (2, 1, 10), (3, 2, 0), (4, 2, 7), (5, 3, 2), (6, 3, 8)",
+        "INSERT INTO r1693_ext.c VALUES (1, 1, 'c1'), (2, 2, 'c2'), (3, 3, 'c3')",
+    ])
+    .await;
+    for (name, query) in cases {
+        refresh_differential_and_assert(&db, name, query).await;
+    }
+
+    // Mutate extremum values, cross HAVING threshold, update 3-way weights, and delete rows.
+    db.execute_seq(&[
+        "DELETE FROM r1693_ext.a WHERE id = 1",
+        "UPDATE r1693_ext.a SET v = 12 WHERE id = 3",
+        "UPDATE r1693_ext.d SET weight = 25 WHERE k = 2",
+        "DELETE FROM r1693_ext.a WHERE id = 5",
+        "INSERT INTO r1693_ext.a VALUES (7, 1, 1), (8, 3, 4)",
+        "UPDATE r1693_ext.c SET x = 'c1_upd' WHERE id = 1",
+    ])
+    .await;
+    for (name, query) in cases {
+        refresh_differential_and_assert(&db, name, query).await;
+    }
+}

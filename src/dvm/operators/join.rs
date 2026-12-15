@@ -2157,8 +2157,20 @@ pub fn mark_leaf_delta_ctes_not_materialized(op: &OpTree, ctx: &mut DiffContext)
         }
         OpTree::Filter { child, .. }
         | OpTree::Project { child, .. }
-        | OpTree::Subquery { child, .. } => {
+        | OpTree::Subquery { child, .. }
+        | OpTree::Aggregate { child, .. }
+        | OpTree::LateralFunction { child, .. } => {
             mark_leaf_delta_ctes_not_materialized(child, ctx);
+        }
+        OpTree::CteScan {
+            body: Some(body), ..
+        } => {
+            mark_leaf_delta_ctes_not_materialized(body, ctx);
+        }
+        OpTree::UnionAll { children } => {
+            for child in children {
+                mark_leaf_delta_ctes_not_materialized(child, ctx);
+            }
         }
         _ => {}
     }
