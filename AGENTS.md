@@ -17,8 +17,11 @@ recommendation to perform work you can do yourself.
 - A direct user request is sufficient implementation scope; an owning GitHub
   issue is not a prerequisite. Make reasonable, reversible decisions within
   that scope using the codebase, tests, and established conventions.
-- Resolve routine uncertainties independently. Fix related problems necessary
-  for the requested outcome; report unrelated findings without expanding scope.
+- Exercise autonomy over implementation decisions, not over the user's
+  intent. Resolve routine uncertainties independently and fix related problems
+  necessary for the requested outcome. Do not expand the authorized scope,
+  weaken acceptance criteria, or take unrelated external actions; report
+  unrelated findings instead.
 - If a check, tool, or external dependency is unavailable, diagnose the
   limitation, use permitted equivalent tooling where available, and continue
   independent work. Ask for help only when meaningful progress genuinely
@@ -35,14 +38,21 @@ recommendation to perform work you can do yourself.
   If infrastructure prevents a check, follow the draft and qualification
   rules below rather than treating it as a pass.
 - After SQL-facing changes, run the relevant tiers under [Testing](#testing).
-- Create a new branch only when the current branch is `main`.
-- A request to implement a GitHub issue or create/update a PR authorizes
-  task-related commits, pushes to the working branch, and draft PR creation
-  or updates, unless the user says otherwise. For local-only work, leave
-  changes uncommitted unless authorized and include suggested staging and
-  commit commands in the final response. Separate unrelated changes into
-  separate commits when useful. Never write directly to `main`, merge a PR,
-  force-push, or publish a release without explicit authorization.
+- Verify repository, intended base, branch ownership, and working-tree or
+  published-head state before editing, committing, or pushing. Reuse a
+  task-owned branch or the head of the PR explicitly being updated. If on
+  `main` or an unrelated branch, create a task-scoped branch from the intended
+  base without overwriting, discarding, or incorporating unrelated work
+  (use a separate worktree or the GitHub API when appropriate).
+- A request to implement a GitHub issue or deliver implementation changes
+  through a PR authorizes task-related commits, pushes to the task-owned
+  branch, and draft PR creation or updates, unless the user says otherwise.
+  Review-only requests and PR metadata-only edits do not authorize source
+  changes or pushes. For local-only work, leave changes uncommitted unless
+  authorized and include suggested staging and commit commands in the final
+  response. Separate unrelated changes into separate commits when useful.
+  Never write directly to `main`, merge a PR, force-push, or publish a release
+  without explicit authorization.
 
 ### Delivery, coordination, and evidence
 
@@ -75,10 +85,17 @@ recommendation to perform work you can do yourself.
 
 Use a draft-first, local-preflight workflow for iterative autonomous delivery:
 
-- Open iterative work as a draft PR (`gh pr create --draft`) so hosted CI runs
-  fast feedback (`release-qualification-contract`, plus `unit-tests` and
+- Open iterative work as a draft PR (`gh pr create --draft` or equivalent).
+  When triggered, hosted CI provides fast feedback
+  (`release-qualification-contract`, plus `unit-tests` and
   `integration-tests` when runtime/harness paths change) without queuing
-  ready-only E2E, `pgvector`, `S1`, `shipping`, or `windows` jobs.
+  ready-only E2E, `pgvector`, `S1`, `shipping`, or `windows` jobs. Check actual
+  workflow triggers as well as path classification: for example,
+  [ci.yml](.github/workflows/ci.yml) ignores AGENTS.md-only and certain
+  OpenWiki-only diffs. An absent or skipped workflow is not passing evidence.
+  For required checks that will not run automatically, obtain permitted
+  equivalent current-candidate evidence or record the blocker and seek an
+  owner decision; do not add unrelated files just to trigger CI.
 - Start with focused checks and expand to all applicable local preflight:
   `just fmt`, `just lint` (including `agent-metadata-check`), and
   `python3 -m unittest discover -s scripts -p 'test_*.py'`. For runtime or
@@ -95,12 +112,14 @@ Use a draft-first, local-preflight workflow for iterative autonomous delivery:
 - Mark the PR ready (`gh pr ready`) once the candidate is coherent, available
   local preflight passes, and no known candidate failure is unresolved. For
   each infrastructure-blocked local check, require equivalent passing hosted
-  evidence; if that equivalent check runs only on ready PRs, record it as
-  pending and mark ready to obtain that evidence. Otherwise keep the PR in
-  draft until equivalent evidence or an owner decision is available. Preserve
-  full current-SHA hosted
-  qualification (`PR correctness`, `pgvector compatibility verdict`, and
-  applicable companion workflows) and all required evidence before merge.
+  evidence on the current candidate: identify the actual workflow/job/step
+  and proof layer rather than relying on a green aggregate status. If it is
+  triggered by the candidate but runs only on ready PRs, record it as pending
+  and mark ready to obtain that evidence. Otherwise keep the PR in draft
+  until equivalent evidence or an owner decision is available. Preserve full
+  current-SHA hosted qualification (`PR correctness`,
+  `pgvector compatibility verdict`, and applicable companion workflows) and
+  all required evidence before merge.
 - Never suppress, hide, or blindly auto-retry first-attempt failures. Preserve
   the original evidence, investigate and fix the underlying cause, then
   revalidate the corrected revision. Unchanged-revision infrastructure retries
@@ -125,14 +144,26 @@ line breaks, Unicode, and the absence of stale or garbled content using
 
 ### Definition of done
 
-An implementation task is complete when the requested behavior is implemented,
-relevant regressions and documentation are addressed, applicable validation
-has passed, introduced failures are resolved, and authorized delivery steps
-are complete. If a genuine blocker prevents completion after reasonable
-attempts, report the exact blocker, completed work, outstanding checks or
-decisions, and next action. Distinguish an incomplete handoff from a completed
-task. Do not treat an outstanding merge gate as a reason to abandon work that
-can still be completed independently.
+Track these distinct states against the actual candidate and authorized scope:
+
+- **Implementation complete:** Requested behavior, applicable regression
+  coverage, and documentation are in place; known introduced defects are resolved.
+- **Validation complete:** All applicable checks for the requested outcome have
+  passed on the identified candidate, including any required equivalent evidence.
+- **Delivered:** Authorized delivery steps are complete (for example, a
+  committed and pushed draft PR, or a local-only handoff). Delivery is not
+  proof of validation and does not imply readiness to merge.
+- **Merge-ready:** All applicable current-SHA hosted qualification, review,
+  and repository merge requirements are satisfied. This is not authorization
+  to merge.
+
+An implementation task is complete only when implementation, required
+validation, and authorized delivery are complete; merge readiness is an
+additional state where applicable. If a genuine blocker prevents completion
+after reasonable attempts, report the exact blocker, achieved states,
+outstanding checks or decisions, and next action. Distinguish an incomplete
+handoff from a completed task. Do not treat an outstanding merge gate as a
+reason to abandon work that can still be completed independently.
 
 ## Coding conventions
 
