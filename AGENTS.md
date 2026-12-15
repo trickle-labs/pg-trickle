@@ -44,15 +44,25 @@ recommendation to perform work you can do yourself.
   `main` or an unrelated branch, create a task-scoped branch from the intended
   base without overwriting, discarding, or incorporating unrelated work
   (use a separate worktree or the GitHub API when appropriate).
-- A request to implement a GitHub issue or deliver implementation changes
-  through a PR authorizes task-related commits, pushes to the task-owned
-  branch, and draft PR creation or updates, unless the user says otherwise.
-  Review-only requests and PR metadata-only edits do not authorize source
-  changes or pushes. For local-only work, leave changes uncommitted unless
-  authorized and include suggested staging and commit commands in the final
-  response. Separate unrelated changes into separate commits when useful.
-  Never write directly to `main`, merge a PR, force-push, or publish a release
-  without explicit authorization.
+- **Autonomous Git delivery is the default for implementation.** A request
+  to implement, fix, refactor, or otherwise change the repository authorizes
+  and requires task-scoped commits, pushes to the task-owned branch, and
+  creation or updates of its PR, even when the user does not mention Git,
+  an issue, or a PR. Do not ask for separate approval or merely provide Git
+  commands when you can execute these steps with permitted tooling.
+- Stage only task-related changes, make meaningful commits, and publish the
+  candidate according to the preflight rules below. Reuse the task's open
+  PR instead of creating duplicates; update its description and evidence
+  after additional commits and manage draft/ready status under the PR rules.
+  Investigate relevant CI and review feedback, commit and push corrections,
+  and update the same PR without additional approval within the task's scope.
+- Exceptions: obey an explicit local-only, no-commit, no-push, or no-PR
+  instruction. Leave local-only changes uncommitted unless the user requests
+  a local commit. Review-only and PR metadata-only requests do not authorize
+  source changes or pushes. If no changes are needed, do not manufacture an
+  empty commit or PR. Separate unrelated changes into separate commits when
+  useful. Never write directly to `main`, merge a PR, force-push, or publish
+  a release without explicit authorization.
 
 ### Delivery, coordination, and evidence
 
@@ -150,9 +160,11 @@ Track these distinct states against the actual candidate and authorized scope:
   coverage, and documentation are in place; known introduced defects are resolved.
 - **Validation complete:** All applicable checks for the requested outcome have
   passed on the identified candidate, including any required equivalent evidence.
-- **Delivered:** Authorized delivery steps are complete (for example, a
-  committed and pushed draft PR, or a local-only handoff). Delivery is not
-  proof of validation and does not imply readiness to merge.
+- **Delivered:** Task changes are committed and pushed to the task-owned
+  branch, and the corresponding PR is created or updated with current
+  evidence (unless the user explicitly requested a different delivery mode).
+  Verify the remote head and PR; do not substitute suggested commands for
+  delivery. Delivery is not proof of validation or readiness to merge.
 - **Merge-ready:** All applicable current-SHA hosted qualification, review,
   and repository merge requirements are satisfied. This is not authorization
   to merge.

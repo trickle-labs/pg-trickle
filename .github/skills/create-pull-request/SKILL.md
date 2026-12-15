@@ -16,9 +16,15 @@ through the API/connector, then verify the published text.
 
 ## When to Use
 
-- Opening a new pull request after completing a fix, feature, or refactor
+- Delivering implementation changes by default, including direct user
+  requests for a fix, feature, documentation change, or refactor; no separate
+  request to commit, push, or open a PR is necessary (see AGENTS.md).
+- Creating a PR for a task-owned branch or updating its existing open PR,
+  including the body and evidence after new commits.
 - Repairing a garbled PR description (`gh pr edit`)
-- Updating the PR body after new commits
+
+Honor explicit local-only or no-PR instructions. A review-only or metadata-only
+request does not authorize source changes or pushes.
 
 ## Prerequisites
 
@@ -102,6 +108,11 @@ UTF-8 body is also acceptable.
 
 ### Step 5 — Create or Update the PR
 
+For implementation delivery, commit task-related changes and push the
+task-owned branch according to AGENTS.md. Do not stop after printing commands
+or wait for separate authorization. Verify the published head, and reuse its
+existing open PR if present.
+
 **New PR (draft-first for iterative autonomous work; follow AGENTS.md for
 preflight and infrastructure-blocked delivery):**
 ```bash
@@ -115,7 +126,7 @@ in AGENTS.md are satisfied. If infrastructure prevents required local
 preflight, apply its draft/equivalent-evidence policy; do not mistake an
 absent or skipped workflow for a pass.
 
-**Fix garbled description on existing PR:**
+**Update the existing PR after new commits or to correct its description:**
 ```bash
 gh pr edit <number> --body-file <verified-body-file>
 ```
