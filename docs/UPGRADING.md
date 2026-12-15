@@ -543,7 +543,7 @@ SELECT table_name, p95_freshness_ms, sla_status
 ```
 
 `commit_to_visible_ms` is populated only after a committed refresh is settled
-by a later scheduler or refresh transaction. It is never inferred from
+by a later scheduler maintenance transaction. It is never inferred from
 refresh duration. The controller is advisory and remains bounded by the
 existing `max_dynamic_refresh_workers` limit.
 

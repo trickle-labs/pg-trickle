@@ -453,20 +453,21 @@ pub fn drop_replication_slot(slot_name: &str) -> Result<(), PgTrickleError> {
 }
 
 fn locked_capture_owner(skip_locked: bool) -> Result<Option<String>, PgTrickleError> {
-    let lock_clause = if skip_locked {
-        "FOR SHARE SKIP LOCKED"
-    } else {
-        "FOR SHARE"
-    };
-    // nosemgrep: rust.spi.query.dynamic-format — lock_clause is selected from fixed SQL literals.
-    Spi::get_one::<String>(&format!(
+    let sql = if skip_locked {
         "SELECT (SELECT instance_id::text FROM pgtrickle.pgt_capture_instance
          WHERE singleton AND state='ACTIVE'
            AND database_oid=(SELECT oid FROM pg_database WHERE datname=current_database())
            AND system_identifier=(SELECT system_identifier::text FROM pg_control_system())
-         {lock_clause})"
-    ))
-    .map_err(|e| PgTrickleError::SpiError(format!("WAL retirement capture ownership: {e}")))
+         FOR SHARE SKIP LOCKED)"
+    } else {
+        "SELECT (SELECT instance_id::text FROM pgtrickle.pgt_capture_instance
+         WHERE singleton AND state='ACTIVE'
+           AND database_oid=(SELECT oid FROM pg_database WHERE datname=current_database())
+           AND system_identifier=(SELECT system_identifier::text FROM pg_control_system())
+         FOR SHARE)"
+    };
+    Spi::get_one::<String>(sql)
+        .map_err(|e| PgTrickleError::SpiError(format!("WAL retirement capture ownership: {e}")))
 }
 
 /// Enqueue in the same transaction that removes or downgrades its consumers.

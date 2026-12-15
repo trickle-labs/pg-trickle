@@ -1050,3 +1050,368 @@ async fn test_refresh_worker_sigterm_interrupts_spi_and_recovers() {
         .await;
     assert_eq!(st_status, "ACTIVE", "SIGTERM must not put the ST in ERROR");
 }
+
+/// Issue #1603: Visibility settlement must run in periodic scheduler
+/// maintenance rather than inside `RefreshRecord::insert()`, so a long-running
+/// locked FULL refresh never holds tuple locks on prior `pgt_refresh_history`
+/// rows and never stalls unrelated scheduled streams or freshness accounting.
+#[tokio::test]
+async fn test_scheduler_progresses_and_settles_visibility_while_locked_full_active() {
+    let db = E2eDb::new_on_postgres_db().await.with_extension().await;
+    configure_fast_scheduler(&db).await;
+
+    let track_commit_ts = db.show_setting("track_commit_timestamp").await;
+    assert_eq!(
+        track_commit_ts, "on",
+        "track_commit_timestamp must be enabled to exercise visibility settlement"
+    );
+    let full_strategy = db.show_setting("pg_trickle.full_refresh_strategy").await;
+    assert_eq!(
+        full_strategy, "locked",
+        "test must exercise the shipping locked FULL strategy"
+    );
+
+    db.execute("CREATE TABLE public.prior_src (id INT PRIMARY KEY, val INT)")
+        .await;
+    db.execute("INSERT INTO public.prior_src VALUES (1, 10)")
+        .await;
+    db.execute(
+        "SELECT pgtrickle.create_stream_table(\
+         'prior_st', \
+         $$SELECT id, val FROM public.prior_src$$, \
+         target_freshness => '1 hour', \
+         refresh_mode => 'DIFFERENTIAL')",
+    )
+    .await;
+
+    db.execute("CREATE TABLE public.unrelated_src (id INT PRIMARY KEY, val INT)")
+        .await;
+    db.execute("INSERT INTO public.unrelated_src VALUES (1, 10)")
+        .await;
+    db.execute(
+        "SELECT pgtrickle.create_stream_table(\
+         'unrelated_st', \
+         $$SELECT id, val FROM public.unrelated_src$$, \
+         target_freshness => '1 second', \
+         refresh_mode => 'DIFFERENTIAL')",
+    )
+    .await;
+
+    db.execute(
+        "CREATE FUNCTION public.locked_full_slow_val(v INT) RETURNS INT \
+         LANGUAGE plpgsql VOLATILE STRICT AS $$ \
+         BEGIN \
+             IF v = 10 THEN \
+                 PERFORM pg_advisory_xact_lock_shared(991603); \
+             END IF; \
+             RETURN v; \
+         END $$",
+    )
+    .await;
+    db.execute("CREATE TABLE public.locked_full_src (id INT PRIMARY KEY, val INT)")
+        .await;
+    db.execute("INSERT INTO public.locked_full_src VALUES (1, 10)")
+        .await;
+    db.execute(
+        "SELECT pgtrickle.create_stream_table(\
+         'locked_full_st', \
+         $$SELECT id, public.locked_full_slow_val(val) AS val FROM public.locked_full_src$$, \
+         target_freshness => '1 hour', \
+         refresh_mode => 'FULL')",
+    )
+    .await;
+
+    // Pause the scheduler long enough to leave an unsettled COMPLETED refresh
+    // with exact commit provenance in pgt_refresh_history before the locked FULL
+    // refresh begins.
+    db.alter_system_set_and_wait("pg_trickle.enabled", "false", "off")
+        .await;
+    tokio::time::sleep(Duration::from_millis(250)).await;
+
+    db.execute("INSERT INTO public.prior_src VALUES (2, 20)")
+        .await;
+    db.execute("SELECT pgtrickle.refresh_stream_table('prior_st')")
+        .await;
+
+    let prior_refresh_id: i64 = db
+        .query_scalar(
+            "SELECT h.refresh_id \
+             FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+             WHERE st.pgt_name = 'prior_st' \
+               AND h.status = 'COMPLETED' \
+               AND h.action = 'DIFFERENTIAL' \
+             ORDER BY h.refresh_id DESC LIMIT 1",
+        )
+        .await;
+    let prior_ready_unsettled: bool = sqlx::query_scalar(
+        "SELECT visible_at IS NULL \
+            AND commit_to_visible_ms IS NULL \
+            AND visibility_xid IS NOT NULL \
+            AND source_commit_at IS NOT NULL \
+            AND status = 'COMPLETED' \
+         FROM pgtrickle.pgt_refresh_history \
+         WHERE refresh_id = $1",
+    )
+    .bind(prior_refresh_id)
+    .fetch_one(&db.pool)
+    .await
+    .expect("inspect unsettled prior refresh record");
+    assert!(
+        prior_ready_unsettled,
+        "prior_st refresh {prior_refresh_id} must start unsettled with commit provenance"
+    );
+
+    // Give locked_full_st a pending source commit too so its own FULL refresh
+    // records source_commit_at and settles after completion.
+    db.execute("INSERT INTO public.locked_full_src VALUES (2, 20)")
+        .await;
+
+    let mut locker_tx = db
+        .pool
+        .begin()
+        .await
+        .expect("begin advisory lock holder transaction");
+    sqlx::query("SELECT pg_advisory_xact_lock(991603)")
+        .execute(&mut *locker_tx)
+        .await
+        .expect("acquire exclusive advisory lock");
+
+    let refresh_task = {
+        let pool = db.pool.clone();
+        tokio::spawn(async move {
+            sqlx::query("SELECT pgtrickle.refresh_stream_table('locked_full_st')")
+                .execute(&pool)
+                .await
+        })
+    };
+
+    let locked_full_waiting = db
+        .wait_for_condition(
+            "manual locked FULL is active inside materialization",
+            "SELECT EXISTS ( \
+                 SELECT 1 FROM pg_stat_activity \
+                 WHERE datname = current_database() \
+                   AND state = 'active' \
+                   AND wait_event_type = 'Lock' \
+                   AND wait_event = 'advisory' \
+                   AND query LIKE '%refresh_stream_table%' \
+                   AND query LIKE '%locked_full_st%' \
+             )",
+            Duration::from_secs(10),
+            Duration::from_millis(50),
+        )
+        .await;
+    assert!(
+        locked_full_waiting,
+        "locked_full_st manual refresh did not reach the advisory gate"
+    );
+    let locked_full_pid: i32 = db
+        .query_scalar(
+            "SELECT pid FROM pg_stat_activity \
+             WHERE datname = current_database() \
+               AND state = 'active' \
+               AND wait_event_type = 'Lock' \
+               AND wait_event = 'advisory' \
+               AND query LIKE '%refresh_stream_table%' \
+               AND query LIKE '%locked_full_st%' \
+             LIMIT 1",
+        )
+        .await;
+
+    // RefreshRecord::insert() has already executed for locked_full_st.
+    // Verify it neither settled nor row-locked the prior history entry.
+    {
+        let mut probe_tx = db.pool.begin().await.expect("begin history probe tx");
+        let unlocked_id: i64 = sqlx::query_scalar(
+            "SELECT refresh_id \
+             FROM pgtrickle.pgt_refresh_history \
+             WHERE refresh_id = $1 \
+             FOR UPDATE NOWAIT",
+        )
+        .bind(prior_refresh_id)
+        .fetch_one(&mut *probe_tx)
+        .await
+        .expect("prior_refresh_id must not be locked by the active locked FULL refresh");
+        assert_eq!(unlocked_id, prior_refresh_id);
+        let still_unsettled: bool = sqlx::query_scalar(
+            "SELECT visible_at IS NULL AND commit_to_visible_ms IS NULL \
+             FROM pgtrickle.pgt_refresh_history WHERE refresh_id = $1",
+        )
+        .bind(prior_refresh_id)
+        .fetch_one(&mut *probe_tx)
+        .await
+        .expect("check prior_refresh_id remains unsettled before scheduler resumes");
+        assert!(
+            still_unsettled,
+            "refresh transaction must not settle prior history rows"
+        );
+        probe_tx.rollback().await.expect("rollback probe tx");
+    }
+
+    // Re-enable the scheduler while locked_full_st remains active.
+    db.alter_system_set_and_wait("pg_trickle.enabled", "true", "on")
+        .await;
+
+    let prior_settled_while_locked = db
+        .wait_for_condition(
+            "scheduler settled prior history row while locked FULL active",
+            &format!(
+                "SELECT EXISTS ( \
+                     SELECT 1 FROM pgtrickle.pgt_refresh_history \
+                     WHERE refresh_id = {prior_refresh_id} \
+                       AND visible_at IS NOT NULL \
+                       AND commit_to_visible_ms IS NOT NULL \
+                 ) AND EXISTS ( \
+                     SELECT 1 FROM pg_stat_activity \
+                     WHERE pid = {locked_full_pid} AND state = 'active' \
+                 )"
+            ),
+            Duration::from_secs(15),
+            Duration::from_millis(100),
+        )
+        .await;
+    if !prior_settled_while_locked {
+        let diag: String = db
+            .query_scalar(&format!(
+                "SELECT jsonb_build_object( \
+                    'enabled', current_setting('pg_trickle.enabled', true), \
+                    'track_commit_timestamp', current_setting('track_commit_timestamp', true), \
+                    'history', (SELECT to_jsonb(h) FROM pgtrickle.pgt_refresh_history h WHERE refresh_id = {prior_refresh_id}), \
+                    'activity', (SELECT jsonb_agg(jsonb_build_object( \
+                        'pid', pid, 'backend_type', backend_type, 'state', state, \
+                        'wait_event_type', wait_event_type, 'wait_event', wait_event, \
+                        'blocking', pg_blocking_pids(pid), 'query', left(query, 120) \
+                    )) FROM pg_stat_activity WHERE datname = current_database() OR backend_type LIKE 'pg_trickle%'), \
+                    'blocked_locks', (SELECT jsonb_agg(jsonb_build_object( \
+                        'pid', l.pid, 'locktype', l.locktype, 'mode', l.mode, 'granted', l.granted, \
+                        'relation', l.relation::regclass::text, 'page', l.page, 'tuple', l.tuple, \
+                        'transactionid', l.transactionid::text, 'objid', l.objid \
+                    )) FROM pg_locks l WHERE l.pid IN (SELECT pid FROM pg_stat_activity WHERE backend_type = 'pg_trickle scheduler' AND wait_event_type = 'Lock')), \
+                    'commit_ts', pg_xact_commit_timestamp((SELECT visibility_xid FROM pgtrickle.pgt_refresh_history WHERE refresh_id = {prior_refresh_id}))::text, \
+                    'sched_dbs', (SELECT jsonb_agg(jsonb_build_object('pid', pid, 'datname', datname, 'wait', wait_event)) FROM pg_stat_activity WHERE backend_type = 'pg_trickle scheduler') \
+                )::text"
+            ))
+            .await;
+        panic!(
+            "periodic scheduler settlement must settle prior_refresh_id while locked FULL holds its transaction; diag={diag}"
+        );
+    }
+
+    // An unrelated scheduled stream must progress and have its visibility and
+    // freshness accounting settled while the locked FULL remains active.
+    db.execute("INSERT INTO public.unrelated_src VALUES (2, 20)")
+        .await;
+
+    let unrelated_progressed_and_settled = db
+        .wait_for_condition(
+            "unrelated stream refreshed and settled while locked FULL active",
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM public.unrelated_st WHERE id = 2) \
+                 AND EXISTS ( \
+                     SELECT 1 FROM pgtrickle.pgt_refresh_history h \
+                     JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+                     WHERE st.pgt_name = 'unrelated_st' \
+                       AND h.action = 'DIFFERENTIAL' \
+                       AND h.status = 'COMPLETED' \
+                       AND h.visible_at IS NOT NULL \
+                       AND h.commit_to_visible_ms IS NOT NULL \
+                 ) \
+                 AND EXISTS ( \
+                     SELECT 1 FROM pgtrickle.pgt_freshness_controller_state f \
+                     JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+                     WHERE st.pgt_name = 'unrelated_st' \
+                       AND f.sample_count >= 1 \
+                       AND f.last_settled_refresh_id IS NOT NULL \
+                       AND f.last_sample_ms IS NOT NULL \
+                 ) \
+                 AND EXISTS ( \
+                     SELECT 1 FROM pg_stat_activity \
+                     WHERE pid = {locked_full_pid} AND state = 'active' \
+                 )"
+            ),
+            Duration::from_secs(15),
+            Duration::from_millis(100),
+        )
+        .await;
+    if !unrelated_progressed_and_settled {
+        let diag: String = db
+            .query_scalar(
+                "SELECT jsonb_build_object( \
+                    'unrelated_rows', (SELECT count(*) FROM public.unrelated_st), \
+                    'all_sts', (SELECT jsonb_agg(jsonb_build_object('pgt_id', pgt_id, 'name', pgt_name, 'mode', target_freshness_mode, 'status', status)) FROM pgtrickle.pgt_stream_tables), \
+                    'all_controllers', (SELECT jsonb_agg(jsonb_build_object('pgt_id', pgt_id, 'last_decision_at', last_decision_at, 'updated_at', updated_at, 'last_settled_refresh_id', last_settled_refresh_id)) FROM pgtrickle.pgt_freshness_controller_state), \
+                    'unrelated_history', (SELECT jsonb_agg(to_jsonb(h)) FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) WHERE st.pgt_name = 'unrelated_st'), \
+                    'activity', (SELECT jsonb_agg(jsonb_build_object( \
+                        'pid', pid, 'backend_type', backend_type, 'state', state, \
+                        'wait_event_type', wait_event_type, 'wait_event', wait_event, \
+                        'blocking', pg_blocking_pids(pid), 'query', left(query, 120) \
+                    )) FROM pg_stat_activity WHERE datname = current_database() OR backend_type LIKE 'pg_trickle%'), \
+                    'blocked_locks', (SELECT jsonb_agg(jsonb_build_object( \
+                        'pid', l.pid, 'locktype', l.locktype, 'mode', l.mode, 'granted', l.granted, \
+                        'relation', l.relation::regclass::text, 'page', l.page, 'tuple', l.tuple, \
+                        'transactionid', l.transactionid::text, 'objid', l.objid \
+                    )) FROM pg_locks l WHERE l.pid IN (SELECT pid FROM pg_stat_activity WHERE backend_type = 'pg_trickle scheduler' AND wait_event_type = 'Lock')) \
+                )::text",
+            )
+            .await;
+        panic!(
+            "unrelated scheduled stream must complete and settle freshness metrics while locked FULL is active; diag={diag}"
+        );
+    }
+
+    let stats_count_while_locked: i64 = db
+        .query_scalar(
+            "SELECT count(*) FROM pgtrickle.commit_latency_stats() \
+             WHERE pgt_name IN ('prior_st', 'unrelated_st') AND samples >= 1",
+        )
+        .await;
+    assert_eq!(
+        stats_count_while_locked, 2,
+        "commit_latency_stats() must report settled samples for prior_st and unrelated_st during locked FULL"
+    );
+
+    // Release the locked FULL refresh and verify it completes and settles too.
+    locker_tx
+        .commit()
+        .await
+        .expect("release advisory lock transaction");
+    let refresh_result = tokio::time::timeout(Duration::from_secs(30), refresh_task)
+        .await
+        .expect("locked FULL refresh did not finish after releasing advisory lock")
+        .expect("locked FULL refresh task panicked");
+    refresh_result.expect("locked FULL refresh failed");
+    assert_eq!(db.count("public.locked_full_st").await, 2);
+
+    let locked_full_settled = db
+        .wait_for_condition(
+            "locked FULL visibility and freshness settled after commit",
+            "SELECT EXISTS ( \
+                 SELECT 1 FROM pgtrickle.pgt_refresh_history h \
+                 JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+                 WHERE st.pgt_name = 'locked_full_st' \
+                   AND h.action = 'FULL' \
+                   AND h.initiated_by = 'MANUAL' \
+                   AND h.status = 'COMPLETED' \
+                   AND h.visible_at IS NOT NULL \
+                   AND h.commit_to_visible_ms IS NOT NULL \
+             ) AND EXISTS ( \
+                 SELECT 1 FROM pgtrickle.pgt_freshness_controller_state f \
+                 JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+                 WHERE st.pgt_name = 'locked_full_st' \
+                   AND f.sample_count >= 1 \
+                   AND f.last_settled_refresh_id IS NOT NULL \
+                   AND f.last_sample_ms IS NOT NULL \
+             ) AND EXISTS ( \
+                 SELECT 1 FROM pgtrickle.commit_latency_stats() \
+                 WHERE pgt_name = 'locked_full_st' AND samples >= 1 \
+             )",
+            Duration::from_secs(15),
+            Duration::from_millis(100),
+        )
+        .await;
+    assert!(
+        locked_full_settled,
+        "locked_full_st visibility and freshness measurements must settle via periodic scheduler maintenance"
+    );
+}

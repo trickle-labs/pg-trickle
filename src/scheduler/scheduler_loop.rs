@@ -790,8 +790,21 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
         // bounded SLA summaries. Missing commit timestamps remain NULL and
         // therefore cannot become fabricated freshness evidence.
         BackgroundWorker::transaction(AssertUnwindSafe(|| {
-            if let Err(error) = crate::catalog::RefreshRecord::settle_and_refresh_freshness() {
+            if let Err(error) = crate::catalog::RefreshRecord::settle_visibility_timestamps() {
+                pgrx::warning!("pg_trickle: visibility settlement failed: {}", error);
+            }
+        }));
+        BackgroundWorker::transaction(AssertUnwindSafe(|| {
+            if let Err(error) = crate::catalog::RefreshRecord::refresh_freshness_states() {
                 pgrx::warning!("pg_trickle: freshness maintenance failed: {}", error);
+            }
+        }));
+        BackgroundWorker::transaction(AssertUnwindSafe(|| {
+            if let Err(error) = crate::catalog::RefreshRecord::refresh_controller_advisories() {
+                pgrx::warning!(
+                    "pg_trickle: freshness advisory maintenance failed: {}",
+                    error
+                );
             }
         }));
 
