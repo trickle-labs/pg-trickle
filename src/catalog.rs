@@ -1012,6 +1012,7 @@ impl StreamTableMeta {
     pub fn record_scheduled_failure(
         pgt_id: i64,
         error_code: &str,
+        error_message: &str,
         retryable: bool,
         reduce_memory: bool,
         increase_lock_backoff: bool,
@@ -1028,6 +1029,8 @@ impl StreamTableMeta {
                  self_heal_success_streak = 0,
                  last_error_code = $4,
                  last_error_retryable = $5,
+                 last_error_message = $6,
+                 last_error_at = now(),
                  updated_at = now()
              WHERE pgt_id = $1
              RETURNING self_heal_work_mem_percent",
@@ -1037,6 +1040,7 @@ impl StreamTableMeta {
                 increase_lock_backoff.into(),
                 error_code.into(),
                 retryable.into(),
+                error_message.into(),
             ],
         )
         .map_err(|e: pgrx::spi::SpiError| PgTrickleError::SpiError(e.to_string()))?
@@ -1061,6 +1065,8 @@ impl StreamTableMeta {
                      ELSE self_heal_lock_backoff_exponent END,
                  last_error_code = NULL,
                  last_error_retryable = NULL,
+                 last_error_message = NULL,
+                 last_error_at = NULL,
                  updated_at = now()
              WHERE pgt_id = $1",
             &[pgt_id.into()],
