@@ -886,10 +886,11 @@ fn test_extract_using_clause_complex_cte() {
 fn test_build_append_only_insert_sql_basic() {
     let merge_sql = r#"MERGE INTO "public"."test_st" AS st USING (SELECT * FROM delta) AS d ON st.__pgt_row_id = d.__pgt_row_id WHEN MATCHED AND d.__pgt_action = 'D' THEN DELETE WHEN MATCHED AND d.__pgt_action = 'I' AND (st."val"::text IS DISTINCT FROM d."val"::text) THEN UPDATE SET "val" = d."val" WHEN NOT MATCHED AND d.__pgt_action = 'I' THEN INSERT (__pgt_row_id, "val") VALUES (d.__pgt_row_id, d."val")"#;
 
-    let result = build_append_only_insert_sql("public", "test_st", merge_sql);
+    let result = build_append_only_insert_sql("public", "test_st", merge_sql, true);
     assert!(result.contains(r#"INSERT INTO "public"."test_st""#));
     assert!(result.contains("__pgt_row_id"));
     assert!(result.contains("WHERE d.__pgt_action = 'I'"));
+    assert!(result.contains("ON CONFLICT (__pgt_row_id) DO NOTHING"));
     assert!(!result.contains("MERGE"));
     assert!(!result.contains("DELETE"));
     assert!(!result.contains("UPDATE SET"));
@@ -899,10 +900,26 @@ fn test_build_append_only_insert_sql_basic() {
 fn test_build_append_only_insert_sql_multi_column() {
     let merge_sql = r#"MERGE INTO "myschema"."events" AS st USING (SELECT * FROM changes) AS d ON st.__pgt_row_id = d.__pgt_row_id WHEN MATCHED AND d.__pgt_action = 'D' THEN DELETE WHEN NOT MATCHED AND d.__pgt_action = 'I' THEN INSERT (__pgt_row_id, "id", "type", "payload") VALUES (d.__pgt_row_id, d."id", d."type", d."payload")"#;
 
-    let result = build_append_only_insert_sql("myschema", "events", merge_sql);
+    let result = build_append_only_insert_sql("myschema", "events", merge_sql, true);
     assert!(result.contains(r#"INSERT INTO "myschema"."events""#));
     assert!(result.contains(r#"__pgt_row_id, "id", "type", "payload""#));
     assert!(result.contains(r#"d.__pgt_row_id, d."id", d."type", d."payload""#));
+    assert!(result.contains("ON CONFLICT (__pgt_row_id) DO NOTHING"));
+}
+
+#[test]
+fn test_build_append_only_insert_sql_without_unique_index() {
+    let merge_sql = r#"MERGE INTO "public"."usage_flat" AS st USING (SELECT * FROM delta) AS d ON pgtrickle.row_probe_v1(st.__pgt_row_id) = pgtrickle.row_probe_v1(d.__pgt_row_id) AND st.__pgt_row_id = d.__pgt_row_id WHEN MATCHED AND d.__pgt_action = 'D' THEN DELETE WHEN MATCHED AND d.__pgt_action = 'I' AND (st."value"::text IS DISTINCT FROM d."value"::text) THEN UPDATE SET "value" = d."value" WHEN NOT MATCHED AND d.__pgt_action = 'I' THEN INSERT (__pgt_row_id, "request_id", "meter", "event_day", "value") VALUES (d.__pgt_row_id, d."request_id", d."meter", d."event_day", d."value")"#;
+
+    let result = build_append_only_insert_sql("public", "usage_flat", merge_sql, false);
+    assert!(result.contains(r#"INSERT INTO "public"."usage_flat""#));
+    assert!(result.contains("SELECT DISTINCT ON (d.__pgt_row_id)"));
+    assert!(result.contains("ORDER BY d.__pgt_row_id"));
+    assert!(result.contains("AND NOT EXISTS (SELECT 1 FROM \"public\".\"usage_flat\" AS st WHERE pgtrickle.row_probe_v1(st.__pgt_row_id) = pgtrickle.row_probe_v1(d.__pgt_row_id) AND st.__pgt_row_id = d.__pgt_row_id)"));
+    assert!(!result.contains("ON CONFLICT"));
+    assert!(!result.contains("MERGE"));
+    assert!(!result.contains("DELETE"));
+    assert!(!result.contains("UPDATE SET"));
 }
 
 // ── DAG-3: compute_amplification_ratio tests ────────────────────
