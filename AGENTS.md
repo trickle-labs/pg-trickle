@@ -47,22 +47,25 @@ recommendation to perform work you can do yourself.
 - **Autonomous Git delivery is the default for implementation.** A request
   to implement, fix, refactor, or otherwise change the repository authorizes
   and requires task-scoped commits, pushes to the task-owned branch, and
-  creation or updates of its PR, even when the user does not mention Git,
-  an issue, or a PR. Do not ask for separate approval or merely provide Git
-  commands when you can execute these steps with permitted tooling.
+  creation or updates of its PR, followed by merge once qualified, even
+  when the user does not mention Git, an issue, a PR, or a merge. Do not ask
+  for separate approval or merely provide Git commands when you can execute
+  these steps with permitted tooling.
 - Stage only task-related changes, make meaningful commits, and publish the
   candidate according to the preflight rules below. Reuse the task's open
   PR instead of creating duplicates; update its description and evidence
   after additional commits and manage draft/ready status under the PR rules.
   Investigate relevant CI and review feedback, commit and push corrections,
   and update the same PR without additional approval within the task's scope.
-- Exceptions: obey an explicit local-only, no-commit, no-push, or no-PR
-  instruction. Leave local-only changes uncommitted unless the user requests
-  a local commit. Review-only and PR metadata-only requests do not authorize
-  source changes or pushes. If no changes are needed, do not manufacture an
-  empty commit or PR. Separate unrelated changes into separate commits when
-  useful. Never write directly to `main`, merge a PR, force-push, or publish
-  a release without explicit authorization.
+- Exceptions: obey an explicit local-only, no-commit, no-push, no-PR,
+  PR-only, no-merge, or review-before-merge instruction. Leave local-only changes
+  uncommitted unless the user requests a local commit. Review-only and PR
+  metadata-only requests do not authorize source changes, pushes, or merges.
+  If no changes are needed, do not manufacture an empty commit or PR.
+  Separate unrelated changes into separate commits when useful. Never write
+  directly to `main`, force-push, or publish a release without explicit
+  authorization. Merge only task-owned PRs or other PRs within an explicitly
+  authorized task, not unrelated PRs.
 
 ### Delivery, coordination, and evidence
 
@@ -137,10 +140,12 @@ Use a draft-first, local-preflight workflow for iterative autonomous delivery:
   changes into one PR, and do not bypass ready validation for urgent fixes
   when an immediate ready PR is appropriate. Keep superseded-run
   auto-cancellation and immutable report/artifact evidence retention intact.
-- Review available CI results and investigate failures on the current SHA
-  within the authorized scope. If a run remains pending or an external
-  decision is needed, leave a revision-bound handoff with the outstanding
-  checks and next action; do not claim qualification or merge readiness.
+- Monitor current-SHA CI and review feedback while progress is possible.
+  Investigate failures and deliver corrective revisions autonomously. A
+  pending check is not a reason to ask a human to take over. If session or
+  infrastructure limits prevent continued monitoring, leave a revision-bound
+  handoff with outstanding checks and next action; do not claim qualification
+  or merge readiness.
 
 For PR creation or description updates, use a fresh UTF-8 body and verify
 the published text. Prefer a unique temporary body file with
@@ -151,6 +156,41 @@ submitting. An equivalent GitHub
 API/connector that submits the complete body is also acceptable. Verify
 line breaks, Unicode, and the absence of stale or garbled content using
 `gh pr view <number> --json body --jq '.body'` or equivalent.
+
+### Autonomous merge
+
+Merge the task's PR as the normal final delivery step, without waiting for
+a separate human confirmation, unless the user opted out. Before merging:
+
+1. Verify the exact repository, intended base, current PR head, task ownership
+   and scope. Reconcile intervening base/head changes, conflicts, and relevant
+   overlapping work; revalidate affected evidence. Do not overwrite history.
+2. Verify all applicable local or permitted equivalent qualification and
+   current-SHA hosted checks, including `PR correctness`,
+   `pgvector compatibility verdict`, and applicable companion workflows.
+   Inspect actual required checks and proof layers; a green aggregate,
+   missing workflow, skipped required check, or stale result is insufficient.
+3. Resolve blocking review findings, satisfy all required independent reviews
+   and branch protection/ruleset requirements, and verify the PR is mergeable.
+   Obtain permitted independent agent review when it satisfies project and
+   platform requirements; never count author self-review as independent.
+   Do not invent an extra human sign-off when no human approval is required.
+   Never dismiss blocking reviews, bypass protections, weaken checks, or use
+   administrative overrides to enable a merge.
+4. When qualified, merge using the repository's permitted merge method or
+   required merge queue, guarding against an unexpected head revision (for
+   example, `gh pr merge <number> --match-head-commit <verified-sha>` with the
+   appropriate merge method, or the equivalent API). Do not enqueue or enable
+   unattended merge while any required assurance is outstanding unless the
+   queue/automation enforces every outstanding gate. Verify the final merged
+   state and resulting base revision; monitor applicable post-merge checks
+   within the task's scope.
+
+Only involve a human when truly required by access controls, mandatory human
+review, a material decision outside the authorized scope, or an otherwise
+unresolvable blocker. If merge is blocked, continue all independent work and
+leave the exact reason and next action on the PR. Never treat the absence of a
+configured required status check as permission to skip a project requirement.
 
 ### Definition of done
 
@@ -165,17 +205,20 @@ Track these distinct states against the actual candidate and authorized scope:
   evidence (unless the user explicitly requested a different delivery mode).
   Verify the remote head and PR; do not substitute suggested commands for
   delivery. Delivery is not proof of validation or readiness to merge.
-- **Merge-ready:** All applicable current-SHA hosted qualification, review,
-  and repository merge requirements are satisfied. This is not authorization
-  to merge.
+- **Merge-ready:** All applicable current-SHA qualification, review, and
+  repository merge requirements are satisfied. Proceed to merge autonomously
+  unless the user opted out.
+- **Merged:** The PR is confirmed merged into the intended base; record the
+  resulting revision and applicable post-merge check status.
 
 An implementation task is complete only when implementation, required
-validation, and authorized delivery are complete; merge readiness is an
-additional state where applicable. If a genuine blocker prevents completion
-after reasonable attempts, report the exact blocker, achieved states,
-outstanding checks or decisions, and next action. Distinguish an incomplete
-handoff from a completed task. Do not treat an outstanding merge gate as a
-reason to abandon work that can still be completed independently.
+validation, authorized delivery, and the default merge are complete (or
+the user explicitly requested a different delivery mode). If a genuine
+blocker prevents completion after reasonable attempts, report the exact
+blocker, achieved states, outstanding checks or decisions, and next action.
+Distinguish an incomplete handoff from a completed task. Do not treat an
+outstanding merge gate as a reason to abandon work that can still be
+completed independently.
 
 ## Coding conventions
 

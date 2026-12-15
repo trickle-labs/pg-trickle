@@ -9,7 +9,7 @@ argument-hint: "Branch name or short description of the change (e.g. fix/schedul
 Safe, Unicode-correct workflow for creating or updating GitHub pull requests in
 the pg_trickle repository. Follow [AGENTS.md](../../../AGENTS.md) as the source
 of truth for authorization, task-owned branches, proportional reconciliation,
-validation, draft/ready gates, and completion states. CLI examples below have
+validation, draft/ready/merge gates, and completion states. CLI examples below have
 equivalent permitted GitHub API/connector operations. Never use shell heredocs
 or `echo` for PR bodies; use a reliable UTF-8 writer or submit the complete body
 through the API/connector, then verify the published text.
@@ -18,13 +18,15 @@ through the API/connector, then verify the published text.
 
 - Delivering implementation changes by default, including direct user
   requests for a fix, feature, documentation change, or refactor; no separate
-  request to commit, push, or open a PR is necessary (see AGENTS.md).
+  request to commit, push, open a PR, or merge once qualified is necessary
+  (see AGENTS.md).
 - Creating a PR for a task-owned branch or updating its existing open PR,
   including the body and evidence after new commits.
 - Repairing a garbled PR description (`gh pr edit`)
 
-Honor explicit local-only or no-PR instructions. A review-only or metadata-only
-request does not authorize source changes or pushes.
+Honor explicit local-only, no-PR, PR-only, no-merge, or review-before-merge
+instructions. A review-only or metadata-only request does not authorize
+source changes, pushes, or merges.
 
 ## Prerequisites
 
@@ -140,6 +142,17 @@ gh pr view <number> --json body --jq '.body'
 Read back the entire published body (or use the equivalent API/connector).
 Confirm headings, line breaks, Unicode, current candidate evidence, and
 absence of stale content. If garbled or stale, correct and verify again.
+
+### Step 7 — Qualify and Merge Autonomously
+
+Follow the autonomous merge section in AGENTS.md. Monitor the current
+candidate, resolve relevant failures and blocking review feedback, and
+verify the applicable qualification, independent review requirements,
+current head/base, and branch protections. When qualified, merge without a
+separate confirmation using the permitted method or merge queue; require
+the verified head SHA and never use administrative overrides. Verify the
+PR is merged into the intended base. If a gate remains blocked, record the
+exact outstanding requirement and next action on the PR.
 
 ## Branch Rules
 
