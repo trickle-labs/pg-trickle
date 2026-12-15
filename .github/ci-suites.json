@@ -27832,6 +27832,18 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_upgrade_tests::test_upgrade_v1083_rowwise_keyless_join_reconciles_legacy_baseline": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "e2e-nightly",
+      "risk_surface": "Historical extension upgrade and rowwise differential refresh recovery",
+      "assertion": "The 0.108.3 history baseline is invalidated, then reconciliation and exact join recovery succeed",
+      "isolation": "scheduled",
+      "dual_reason": null,
+      "cfg_note": "#[ignore]; requires PGS_UPGRADE_FROM=0.108.3",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_upgrade_tests::test_upgrade_drop_recreate_roundtrip": {
       "allocation": "full_only",
       "features": "pg18",

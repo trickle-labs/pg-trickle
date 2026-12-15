@@ -1146,6 +1146,204 @@ async fn test_upgrade_preserves_existing_vector_expression_index() {
     tx.rollback().await.expect("end upgraded plan check");
 }
 
+/// A real catalog upgrade must leave old join history unbound so it cannot
+/// authorize reuse of the current rowwise baseline. The first post-upgrade
+/// differential refresh reconciles that baseline; the next may use exact join.
+#[cfg(not(feature = "light-e2e"))]
+#[tokio::test]
+#[ignore]
+async fn test_upgrade_v1083_rowwise_keyless_join_reconciles_legacy_baseline() {
+    if std::env::var("PGS_UPGRADE_FROM").as_deref() != Ok("0.108.3")
+        || std::env::var("PGS_UPGRADE_TO").as_deref() != Ok(CURRENT_PG_TRICKLE_VERSION)
+    {
+        return;
+    }
+
+    async fn assert_row_images_match_query(db: &E2eDb, query: &str) {
+        let comparison = format!(
+            "WITH actual AS (\
+                 SELECT pg_catalog.record_send(ROW(id, value, label)) AS image \
+                 FROM upgrade_rowwise_st\
+             ), expected AS (\
+                 SELECT pg_catalog.record_send(ROW(id, value, label)) AS image \
+                 FROM ({query}) q\
+             ) \
+             SELECT NOT EXISTS (\
+                 (SELECT image FROM actual EXCEPT ALL SELECT image FROM expected) \
+                 UNION ALL \
+                 (SELECT image FROM expected EXCEPT ALL SELECT image FROM actual)\
+             )"
+        );
+        let equal: bool = db.query_scalar(&comparison).await;
+        assert!(
+            equal,
+            "row images and multiplicity must match the defining query"
+        );
+    }
+
+    async fn refresh_without_full(db: &E2eDb) {
+        db.execute(
+            "SELECT * FROM pgtrickle.refresh_graph_strict(\
+                 ARRAY['public.upgrade_rowwise_st'::regclass], \
+                 (SELECT graph_digest FROM pgtrickle.graph_contract(\
+                     ARRAY['public.upgrade_rowwise_st'::regclass])), 'ERROR')",
+        )
+        .await;
+    }
+
+    async fn source_frontier_advanced(db: &E2eDb, previous: &str) -> bool {
+        sqlx::query_scalar(
+            "SELECT COALESCE(\
+                 (frontier->'sources'->('upgrade_rowwise_right'::regclass::oid::text)\
+                     ->>'lsn')::pg_lsn > \
+                 (($1::jsonb)->'sources'\
+                     ->('upgrade_rowwise_right'::regclass::oid::text)->>'lsn')::pg_lsn, \
+                 false) \
+             FROM pgtrickle.pgt_stream_tables \
+             WHERE pgt_name = 'upgrade_rowwise_st'",
+        )
+        .bind(previous)
+        .fetch_one(&db.pool)
+        .await
+        .expect("compare upgraded source frontier")
+    }
+
+    async fn latest_completed_strategy_and_generation(db: &E2eDb) -> (String, Option<i64>) {
+        sqlx::query_as(
+            "SELECT h.merge_strategy_used, h.contract_generation \
+             FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+             WHERE s.pgt_name = 'upgrade_rowwise_st' AND h.status = 'COMPLETED' \
+             ORDER BY h.refresh_id DESC LIMIT 1",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .expect("read latest completed refresh history")
+    }
+
+    let mut db = E2eDb::new_dedicated().await;
+    install_historical(&mut db, false).await;
+    db.execute("CREATE EXTENSION pg_trickle VERSION '0.108.3' CASCADE")
+        .await;
+    db.execute_seq(&[
+        "CREATE TABLE upgrade_rowwise_left (id INT NOT NULL, value INT NOT NULL)",
+        "CREATE TABLE upgrade_rowwise_right (id INT NOT NULL, label TEXT NOT NULL)",
+        "INSERT INTO upgrade_rowwise_left VALUES (1, 7), (1, 7), (2, 8)",
+        "INSERT INTO upgrade_rowwise_right VALUES (1, 'old'), (2, 'untouched')",
+        "SELECT pgtrickle.create_stream_table(\
+             name => 'upgrade_rowwise_st', \
+             query => 'SELECT l.id, l.value, r.label \
+                      FROM upgrade_rowwise_left l \
+                      JOIN upgrade_rowwise_right r ON r.id = l.id', \
+             schedule => '1h', refresh_mode => 'DIFFERENTIAL', \
+             initialize => false, orchestration_mode => 'EXTERNAL')",
+    ])
+    .await;
+    let query = "SELECT l.id, l.value, r.label \
+                 FROM upgrade_rowwise_left l \
+                 JOIN upgrade_rowwise_right r ON r.id = l.id";
+    refresh_identity_graph(&db, "upgrade_rowwise_st").await;
+    assert_row_images_match_query(&db, query).await;
+    let initial_rows: i64 = db
+        .query_scalar("SELECT count(*) FROM upgrade_rowwise_st")
+        .await;
+    assert_eq!(
+        initial_rows, 3,
+        "initial FULL baseline preserves duplicates"
+    );
+    let initial_completed: bool = db
+        .query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pgtrickle.pgt_refresh_history h \
+         JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+         WHERE s.pgt_name = 'upgrade_rowwise_st' AND h.status = 'COMPLETED')",
+        )
+        .await;
+    assert!(
+        initial_completed,
+        "old extension must establish a completed baseline"
+    );
+    let previous_frontier: String = db
+        .query_scalar(
+            "SELECT frontier::text FROM pgtrickle.pgt_stream_tables \
+             WHERE pgt_name = 'upgrade_rowwise_st'",
+        )
+        .await;
+
+    install_candidate(&mut db, true).await;
+    db.execute(&format!(
+        "ALTER EXTENSION pg_trickle UPDATE TO '{CURRENT_PG_TRICKLE_VERSION}'"
+    ))
+    .await;
+    db.execute("SELECT pgtrickle.resume_all()").await;
+    db.execute("SELECT pgtrickle.rebuild_cdc_triggers()").await;
+
+    let (legacy_history_unbound, needs_reinit, generation): (bool, bool, i64) = sqlx::query_as(
+        "SELECT count(h.refresh_id) > 0 AND bool_and(h.contract_generation IS NULL), \
+                    s.needs_reinit, s.contract_generation \
+             FROM pgtrickle.pgt_stream_tables s \
+             LEFT JOIN pgtrickle.pgt_refresh_history h USING (pgt_id) \
+             WHERE s.pgt_name = 'upgrade_rowwise_st' \
+             GROUP BY s.needs_reinit, s.contract_generation",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("inspect upgraded rowwise baseline");
+    assert!(
+        legacy_history_unbound,
+        "the real migration must leave old refreshes unbound"
+    );
+    assert!(
+        !needs_reinit,
+        "this non-aggregate join must reach history-based baseline invalidation"
+    );
+
+    let frontier_sql = "SELECT frontier::text FROM pgtrickle.pgt_stream_tables \
+                        WHERE pgt_name = 'upgrade_rowwise_st'";
+    sqlx::query("UPDATE upgrade_rowwise_right SET label = 'warm' WHERE id = 1")
+        .execute(&db.pool)
+        .await
+        .expect("mutate source after upgrade");
+    refresh_without_full(&db).await;
+    let (first_strategy, first_generation) = latest_completed_strategy_and_generation(&db).await;
+    assert_eq!(first_strategy, "explicit_dml_reconciled");
+    assert_eq!(first_generation, Some(generation));
+    assert_row_images_match_query(&db, query).await;
+    let first_rows: i64 = db
+        .query_scalar("SELECT count(*) FROM upgrade_rowwise_st")
+        .await;
+    assert_eq!(
+        first_rows, 3,
+        "reconciliation preserves duplicate multiplicity"
+    );
+    let first_frontier: String = db.query_scalar(frontier_sql).await;
+    assert!(
+        source_frontier_advanced(&db, &previous_frontier).await,
+        "first refresh must advance the source frontier"
+    );
+
+    sqlx::query("UPDATE upgrade_rowwise_right SET label = 'exact' WHERE id = 1")
+        .execute(&db.pool)
+        .await
+        .expect("mutate source after reconciled baseline");
+    refresh_without_full(&db).await;
+    let (resumed_strategy, resumed_generation) =
+        latest_completed_strategy_and_generation(&db).await;
+    assert_eq!(resumed_strategy, "explicit_dml_exact_join");
+    assert_eq!(resumed_generation, Some(generation));
+    assert_row_images_match_query(&db, query).await;
+    let resumed_rows: i64 = db
+        .query_scalar("SELECT count(*) FROM upgrade_rowwise_st")
+        .await;
+    assert_eq!(
+        resumed_rows, 3,
+        "exact join preserves duplicate multiplicity"
+    );
+    assert!(
+        source_frontier_advanced(&db, &first_frontier).await,
+        "resumed exact refresh must advance the source frontier"
+    );
+}
+
 #[cfg(not(feature = "light-e2e"))]
 #[tokio::test]
 #[ignore]
