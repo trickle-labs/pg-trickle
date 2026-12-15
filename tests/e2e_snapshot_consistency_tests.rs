@@ -73,6 +73,19 @@ async fn test_snapshot_restore_same_frontier_preserves_join_baseline_and_downstr
         .execute(&mut *tx)
         .await
         .expect("restore in transaction");
+    let snapshot_rows_match: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "WITH actual AS (SELECT pg_catalog.record_send(ROW(id, value, label, __pgt_row_id)) AS image FROM snap_join), \
+         archived AS (SELECT pg_catalog.record_send(ROW(id, value, label, __pgt_row_id)) AS image FROM {old_snapshot}) \
+         SELECT NOT EXISTS ((SELECT image FROM actual EXCEPT ALL SELECT image FROM archived) \
+         UNION ALL (SELECT image FROM archived EXCEPT ALL SELECT image FROM actual))"
+    )))
+    .fetch_one(&mut *tx)
+    .await
+    .expect("compare restored rows to the older snapshot");
+    assert!(
+        snapshot_rows_match,
+        "older restore must preserve snapshot row images and multiplicity"
+    );
     let child_needs_reinit: bool = sqlx::query_scalar(
         "SELECT needs_reinit FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'snap_join_child'",
     )
@@ -161,6 +174,16 @@ async fn test_snapshot_restore_same_frontier_preserves_join_baseline_and_downstr
         .execute(&db.pool)
         .await
         .expect("restore same-frontier snapshot");
+    let snapshot_rows_match: bool = db.query_scalar(&format!(
+        "WITH actual AS (SELECT pg_catalog.record_send(ROW(id, value, label, __pgt_row_id)) AS image FROM snap_join), \
+         archived AS (SELECT pg_catalog.record_send(ROW(id, value, label, __pgt_row_id)) AS image FROM {snapshot}) \
+         SELECT NOT EXISTS ((SELECT image FROM actual EXCEPT ALL SELECT image FROM archived) \
+         UNION ALL (SELECT image FROM archived EXCEPT ALL SELECT image FROM actual))"
+    )).await;
+    assert!(
+        snapshot_rows_match,
+        "same-frontier restore must preserve snapshot row images and multiplicity"
+    );
     let restored_frontier: String = db.query_scalar(frontier_sql).await;
     assert_eq!(restored_frontier, frontier);
     let needs_reinit: bool = db
