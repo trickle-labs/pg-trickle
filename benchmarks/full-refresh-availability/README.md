@@ -139,6 +139,17 @@ production defaults remain `locked` and 10 catch-up rounds. The runner verifies
 the effective runtime profile, and the worker reports its configured round
 count.
 
+The separate 25M signed-image profile is opt-in through
+`--large-diff-profile`; both the runner and coordinator default to 5M. The
+opt-in is restricted to one 25M insert-shadow arm with a coordinator-matched
+qualification ID and an explicit immutable image ID. It keeps the 20-round,
+16-GiB pin, and 7,200-second build limits and requires at least 500 GB free
+before setup. The run-time disk watchdog preserves a 31.625 GB reserve and
+starts cancellation with a separate 100 GB buffer above that reserve. It checks
+host and Docker VM storage, and can stop only the PostgreSQL container labeled
+for the active qualification. This task restores the profile implementation;
+it does not activate or run it. Production defaults remain unchanged.
+
 At 25M, an arm passes only when the availability monitor ran, source/reader
 traffic and freshness were sampled, an unrelated `other_st` refresh completed
 during the measured FULL, and no workload SQL errors occurred. Locked controls
@@ -219,9 +230,11 @@ Neither estimate provides an exact backlog delta.
 ## Phase 3.5 signed-image cap and resource findings
 
 The observed Phase 3.5 diff contained 18,090,002 signed images: one delete and
-18,090,001 inserts. The existing 5,000,000-image cap correctly rejected it.
-Keep that cap unchanged until a correctness-preserving implementation reduces
-the logical image count or the owner explicitly changes the safety limit.
+18,090,001 inserts. The ordinary 5,000,000-image profile correctly rejected
+it. The separate qualification-only 25,000,000-image profile provides a
+bounded experimental ceiling for this observed cardinality; it is not a
+production limit or evidence that a full-scale run fits the resource budget.
+The cap remains unchanged for production.
 
 The cap applies to the single Phase 3.5 signed-diff relation for the refreshed
 stream table. The relation contains one `D` or `I` row per changed output
@@ -240,8 +253,9 @@ removes an OID-attested registered diff if cutover later fails.
 The previous failed run used about 122.4 GB of additional disk before staging
 and publication completed, with 46.7 GB temp-directory use, 45.0 GB WAL,
 7.454 GB retained CDC, and 7,001 seconds of build time. Those are observed
-failure costs, not a successful-run budget. No larger disk or image cap is
-proposed here. Pin bytes are checked at catch-up round boundaries and by the
+failure costs, not a successful-run budget. The 25M profile keeps the existing
+host, container, disk, pin, time, and watchdog bounds; it does not enlarge the
+resource budget. Pin bytes are checked at catch-up round boundaries and by the
 runner sampler, so one long catch-up statement can exceed the pin limit before
 the next check. The harness's disk watchdog can cancel the process group but
 cannot make a long PostgreSQL statement resumable.
