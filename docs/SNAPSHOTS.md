@@ -199,10 +199,10 @@ before rebuilding.
 - Snapshots do not freeze the source tables. The "as-of" time is
   determined by the most recent refresh of the stream table at the
   moment you take the snapshot.
-- A restore reinitialises the frontier — if you want the stream
-  table to *replay* changes between the snapshot time and now, the
-  source CDC slots / change buffers must still hold those entries.
-  Otherwise, expect a full refresh on the next cycle.
+- Restoring a snapshot whose frontier is older than the current stream-table
+  frontier schedules reinitialization even when source CDC entries remain.
+  A same-frontier restore may continue differentially when its refresh history
+  and the other eligibility checks permit it.
 - Legacy snapshots whose OID and provenance cannot be proven remain cataloged
   but are read-only until explicitly repaired; an ordinary table with a
   plausible name is never accepted.
