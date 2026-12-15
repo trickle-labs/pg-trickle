@@ -429,6 +429,12 @@ async fn test_graph_rowwise_join_query_alter_replaces_storage_and_refreshes() {
         tx.commit().await.expect("commit differential refresh");
     }
 
+    async fn refresh_graph_without_full(pool: &sqlx::PgPool) {
+        let root = "public.alter_join_st";
+        let digest = reference_clients::graph_digest(pool, root).await;
+        reference_clients::refresh_graph_without_full(pool, root, &digest).await;
+    }
+
     let db = E2eDb::new().await.with_extension().await;
     db.execute_seq(&[
         "CREATE TABLE alter_join_left (id int NOT NULL, n int NOT NULL)",
@@ -477,7 +483,7 @@ async fn test_graph_rowwise_join_query_alter_replaces_storage_and_refreshes() {
         .await;
     assert_eq!(row_count, 4, "the rebuilt query preserves duplicate rows");
 
-    // Query alteration requires MANAGED mode; later differential refreshes are checked directly.
+    // Query alteration requires MANAGED; keep direct-refresh coverage first.
     for label in ["new_warm", "new_exact"] {
         sqlx::query("UPDATE alter_join_new_right SET label = $1")
             .bind(label)
@@ -491,6 +497,38 @@ async fn test_graph_rowwise_join_query_alter_replaces_storage_and_refreshes() {
         }
         let history_generation: i64 = db.query_scalar("SELECT h.contract_generation FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'alter_join_st' AND h.status = 'COMPLETED' ORDER BY h.refresh_id DESC LIMIT 1").await;
         assert_eq!(history_generation, new_generation);
+        db.assert_st_matches_query("alter_join_st", new_query).await;
+    }
+
+    // The public API switches the altered table to graph refresh.
+    let mode: String = db
+        .query_scalar(
+            "SELECT pgtrickle.set_orchestration_mode('public.alter_join_st'::regclass, 'EXTERNAL')",
+        )
+        .await;
+    assert_eq!(mode, "EXTERNAL");
+    let mode_generation: i64 = db.query_scalar(
+        "SELECT contract_generation FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'alter_join_st'",
+    ).await;
+    assert!(
+        mode_generation > new_generation,
+        "mode transition advances the ownership contract generation"
+    );
+
+    for (label, expected_strategy) in [
+        ("graph_warm", "explicit_dml_reconciled"),
+        ("graph_exact", "explicit_dml_exact_join"),
+    ] {
+        sqlx::query("UPDATE alter_join_new_right SET label = $1")
+            .bind(label)
+            .execute(&db.pool)
+            .await
+            .expect("mutate new defining source");
+        refresh_graph_without_full(&db.pool).await;
+        let strategy: String = db.query_scalar("SELECT h.merge_strategy_used FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'alter_join_st' AND h.status = 'COMPLETED' ORDER BY h.refresh_id DESC LIMIT 1").await;
+        assert_eq!(strategy, expected_strategy, "label={label}");
+        let history_generation: i64 = db.query_scalar("SELECT h.contract_generation FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'alter_join_st' AND h.status = 'COMPLETED' ORDER BY h.refresh_id DESC LIMIT 1").await;
+        assert_eq!(history_generation, mode_generation);
         db.assert_st_matches_query("alter_join_st", new_query).await;
     }
 }
