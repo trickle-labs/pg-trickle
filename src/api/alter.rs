@@ -1763,21 +1763,15 @@ fn alter_stream_table_query(
         }
     }
 
-    // Register view soft-dependencies if view inlining was applied
-    if original_query_opt.is_some()
-        && let Ok(original_sources) = extract_source_relations(&original_new_query)
-    {
-        for (src_oid, src_type) in &original_sources {
-            if src_type == "VIEW" {
-                let already_registered = vq.source_relids.iter().any(|(o, _)| o == src_oid);
-                if !already_registered {
-                    StDependency::insert_with_snapshot(
-                        st.pgt_id, *src_oid, src_type, None, None, None,
-                    )?;
-                }
-            }
+    // Register view soft-dependencies (including nested views) if views were referenced
+    let view_oids = with_invoker_search_path(caller_search_path, || {
+        if original_query_opt.is_some() {
+            collect_transitive_view_oids(&vq.source_relids, &[original_new_query.as_str()])
+        } else {
+            collect_transitive_view_oids(&vq.source_relids, &[])
         }
-    }
+    })?;
+    register_transitive_view_dependencies(st.pgt_id, &vq.source_relids, &view_oids)?;
 
     // Signal DAG rebuild and cache invalidation
     shmem::signal_dag_invalidation(st.pgt_id);
@@ -2653,23 +2647,15 @@ pub(crate) fn create_stream_table_impl(
         assign_scc_ids_from_dag()?;
     }
 
-    // ── Phase 2b: Register view soft-dependencies for DDL tracking ──
-    if original_query_opt.is_some()
-        && let Ok(original_sources) = with_invoker_search_path(&invoker_search_path, || {
-            extract_source_relations(&original_query)
-        })
-    {
-        for (src_oid, src_type) in &original_sources {
-            if src_type == "VIEW" {
-                let already_registered = vq.source_relids.iter().any(|(o, _)| o == src_oid);
-                if !already_registered {
-                    StDependency::insert_with_snapshot(
-                        pgt_id, *src_oid, src_type, None, None, None,
-                    )?;
-                }
-            }
+    // ── Phase 2b: Register view soft-dependencies (including nested views) for DDL tracking ──
+    let view_oids = with_invoker_search_path(&invoker_search_path, || {
+        if original_query_opt.is_some() {
+            collect_transitive_view_oids(&vq.source_relids, &[original_query.as_str()])
+        } else {
+            collect_transitive_view_oids(&vq.source_relids, &[])
         }
-    }
+    })?;
+    register_transitive_view_dependencies(pgt_id, &vq.source_relids, &view_oids)?;
 
     // Initialize if requested
     if should_initialize {

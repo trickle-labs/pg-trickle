@@ -2963,18 +2963,39 @@ fn find_downstream_pgt_ids(source_oid: pg_sys::Oid) -> Result<Vec<i64>, PgTrickl
     })
 }
 
-/// Find ST IDs that directly depend on a given view OID.
+/// Find ST IDs that depend on a given view OID directly or through outer views.
 ///
 /// Used when a view is altered or dropped: views are recorded as
 /// `source_type = 'VIEW'` in `pgt_dependencies` and are not covered by
-/// the CDC-focused `find_downstream_pgt_ids`.
+/// the CDC-focused `find_downstream_pgt_ids`. Walking `pg_depend` / `pg_rewrite`
+/// transitively also catches outer views that reference `view_oid` in
+/// pre-existing catalogs or un-inlined subqueries.
 fn find_view_downstream_pgt_ids(view_oid: pg_sys::Oid) -> Result<Vec<i64>, PgTrickleError> {
     Spi::connect(|client| {
         let table = client
             .select(
-                "SELECT pgt_id FROM pgtrickle.pgt_dependencies \
-                 WHERE source_relid = $1 \
-                   AND source_type = 'VIEW'",
+                "WITH RECURSIVE upstream_views(view_oid) AS (
+                     SELECT $1::oid
+                     UNION
+                     SELECT rw.ev_class
+                     FROM upstream_views uv
+                     JOIN pg_catalog.pg_depend d
+                       ON d.refclassid = 'pg_catalog.pg_class'::regclass
+                      AND d.refobjid = uv.view_oid
+                      AND d.classid = 'pg_catalog.pg_rewrite'::regclass
+                     JOIN pg_catalog.pg_rewrite rw
+                       ON rw.oid = d.objid
+                      AND rw.ev_class <> uv.view_oid
+                      AND rw.ev_type = '1'
+                     JOIN pg_catalog.pg_class c
+                       ON c.oid = rw.ev_class
+                      AND c.relkind = 'v'
+                 )
+                 SELECT DISTINCT dep.pgt_id
+                 FROM pgtrickle.pgt_dependencies dep
+                 JOIN upstream_views uv ON uv.view_oid = dep.source_relid
+                 WHERE dep.source_type = 'VIEW'
+                 ORDER BY dep.pgt_id",
                 None,
                 &[view_oid.into()],
             )
