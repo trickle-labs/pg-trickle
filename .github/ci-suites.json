@@ -12153,7 +12153,7 @@
       "features": "pg18",
       "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
       "risk_surface": "rowwise join storage replacement and generation transition",
-      "assertion": "Public query alter replaces storage, advances contract generation, and preserves bag results through differential refresh",
+      "assertion": "Public query alter replaces storage; old-generation rebuild history is reconciled before later differential refreshes",
       "isolation": "parallel",
       "dual_reason": null,
       "cfg_note": null,
