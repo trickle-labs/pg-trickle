@@ -316,6 +316,123 @@ async fn test_snapshot_restore_after_cdc_cleanup_reinitializes_from_sources() {
     );
 }
 
+#[tokio::test]
+async fn test_snapshot_restore_behind_frontier_with_retained_cdc_reinitializes() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute_seq(&[
+        "CREATE TABLE retained_snap_left (id int NOT NULL, n int NOT NULL)",
+        "CREATE TABLE retained_snap_right (id int NOT NULL, label text NOT NULL)",
+        "INSERT INTO retained_snap_left VALUES (1, 2), (1, 2), (2, 2), (2, 2)",
+        "INSERT INTO retained_snap_right VALUES (1, 'initial'), (2, 'untouched')",
+        "SELECT pgtrickle.create_stream_table(name => 'retained_snap_join', query => 'SELECT l.id, g.value, r.label FROM retained_snap_left l CROSS JOIN LATERAL generate_series(1, l.n) g(value) JOIN retained_snap_right r ON r.id = l.id', schedule => '1h', refresh_mode => 'DIFFERENTIAL', initialize => false, orchestration_mode => 'EXTERNAL')",
+        "SELECT pgtrickle.create_stream_table(name => 'retained_snap_sibling', query => 'SELECT id, label FROM retained_snap_right', schedule => '1h', refresh_mode => 'DIFFERENTIAL', initialize => false, orchestration_mode => 'EXTERNAL')",
+    ])
+    .await;
+    let root = "public.retained_snap_join";
+    let query = "SELECT l.id, g.value, r.label FROM retained_snap_left l CROSS JOIN LATERAL generate_series(1, l.n) g(value) JOIN retained_snap_right r ON r.id = l.id";
+    let digest = reference_clients::graph_digest(&db.pool, root).await;
+    reference_clients::refresh_graph(&db.pool, root, &digest).await;
+    let sibling = "public.retained_snap_sibling";
+    let sibling_digest = reference_clients::graph_digest(&db.pool, sibling).await;
+    reference_clients::refresh_graph(&db.pool, sibling, &sibling_digest).await;
+    for label in ["warm", "exact"] {
+        sqlx::query("UPDATE retained_snap_right SET label = $1 WHERE id = 1")
+            .bind(label)
+            .execute(&db.pool)
+            .await
+            .expect("warm the rowwise join baseline");
+        reference_clients::refresh_graph_without_full(&db.pool, root, &digest).await;
+    }
+    let strategy: String = db.query_scalar("SELECT merge_strategy_used FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'retained_snap_join' AND h.status = 'COMPLETED' ORDER BY h.refresh_id DESC LIMIT 1").await;
+    assert_eq!(strategy, "explicit_dml_exact_join");
+
+    let frontier_sql = "SELECT frontier::text FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'retained_snap_join'";
+    let snapshot_frontier: String = db.query_scalar(frontier_sql).await;
+    let snapshot: String = db
+        .query_scalar("SELECT pgtrickle.snapshot_stream_table('retained_snap_join')")
+        .await;
+    sqlx::query("UPDATE retained_snap_right SET label = 'newer' WHERE id = 1")
+        .execute(&db.pool)
+        .await
+        .expect("advance source beyond snapshot");
+    reference_clients::refresh_graph_without_full(&db.pool, root, &digest).await;
+
+    let source_oid = db.table_oid("retained_snap_right").await;
+    let old_lsn: String = sqlx::query_scalar("SELECT ($1::jsonb->'sources'->$2->>'lsn')::text")
+        .bind(&snapshot_frontier)
+        .bind(source_oid.to_string())
+        .fetch_one(&db.pool)
+        .await
+        .expect("read snapshot source frontier");
+    let source_buffer: String = db
+        .query_scalar(&format!(
+            "SELECT format('%I.%I', current_setting('pg_trickle.change_buffer_schema'), \
+             'changes_' || coalesce(source_stable_name, source_relid::text)) \
+             FROM pgtrickle.pgt_change_tracking WHERE source_relid = {source_oid}"
+        ))
+        .await;
+    let retained_sql = sqlx::AssertSqlSafe(format!(
+        "SELECT count(*) FROM {source_buffer} WHERE lsn > $1::pg_lsn"
+    ));
+    let retained_after_refresh: i64 = sqlx::query_scalar(retained_sql)
+        .bind(&old_lsn)
+        .fetch_one(&db.pool)
+        .await
+        .expect("inspect CDC retained for lagging sibling");
+    assert!(
+        retained_after_refresh > 0,
+        "the sibling's old frontier must retain changes beyond the snapshot"
+    );
+
+    sqlx::query("SELECT pgtrickle.restore_from_snapshot('retained_snap_join', $1)")
+        .bind(&snapshot)
+        .execute(&db.pool)
+        .await
+        .expect("restore the older snapshot");
+    let needs_reinit: bool = db
+        .query_scalar("SELECT needs_reinit FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'retained_snap_join'")
+        .await;
+    assert!(
+        needs_reinit,
+        "a backward source frontier requires reinitialization"
+    );
+    let retained_before_reinit: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT count(*) FROM {source_buffer} WHERE lsn > $1::pg_lsn"
+    )))
+    .bind(&old_lsn)
+    .fetch_one(&db.pool)
+    .await
+    .expect("confirm CDC remains available until reinitialization");
+    assert!(retained_before_reinit > 0);
+
+    reference_clients::refresh_graph(&db.pool, root, &digest).await;
+    let action: String = db.query_scalar("SELECT action FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'retained_snap_join' AND h.status = 'COMPLETED' ORDER BY h.refresh_id DESC LIMIT 1").await;
+    assert_eq!(action, "REINITIALIZE");
+    db.assert_st_matches_query("retained_snap_join", query)
+        .await;
+    let row_count: i64 = db
+        .query_scalar("SELECT count(*) FROM retained_snap_join")
+        .await;
+    assert_eq!(row_count, 8, "reinitialization preserves duplicate rows");
+
+    let digest = reference_clients::graph_digest(&db.pool, root).await;
+    for (label, expected) in [
+        ("rewarm", "explicit_dml_reconciled"),
+        ("resumed", "explicit_dml_exact_join"),
+    ] {
+        sqlx::query("UPDATE retained_snap_right SET label = $1 WHERE id = 1")
+            .bind(label)
+            .execute(&db.pool)
+            .await
+            .expect("mutate after snapshot recovery");
+        reference_clients::refresh_graph_without_full(&db.pool, root, &digest).await;
+        let strategy: String = db.query_scalar("SELECT merge_strategy_used FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'retained_snap_join' AND h.status = 'COMPLETED' ORDER BY h.refresh_id DESC LIMIT 1").await;
+        assert_eq!(strategy, expected);
+        db.assert_st_matches_query("retained_snap_join", query)
+            .await;
+    }
+}
+
 /// IMMEDIATE tables have no deferred history with which to replay a rewind.
 /// A rejected restore must not replace visible rows or disable future IVM.
 #[tokio::test]

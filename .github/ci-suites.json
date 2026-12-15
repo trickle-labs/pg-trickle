@@ -12136,6 +12136,30 @@
       "observed_light_s": null,
       "observed_full_s": 53.398
     },
+    "e2e_graph_keyless_snapshot_tests::test_graph_rowwise_join_failed_refresh_rolls_back_and_recovers": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "rowwise join refresh rollback and recovery",
+      "assertion": "Failed apply preserves the last committed rows and frontier, then resumes the exact join path",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_graph_keyless_snapshot_tests::test_graph_rowwise_join_query_alter_replaces_storage_and_refreshes": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "rowwise join storage replacement and generation transition",
+      "assertion": "Public query alter replaces storage, advances contract generation, and preserves bag results through differential refresh",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_graph_keyless_snapshot_tests::test_graph_rowwise_join_reconciles_stale_contract_baseline": {
       "allocation": "full_only",
       "features": "pg18",
@@ -18152,8 +18176,8 @@
       "allocation": "full_only",
       "features": "pg18",
       "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
-      "risk_surface": "logical restore, worker quiescence and recovery",
-      "assertion": "Full-section restore on a quiescent server, recovery and resumed refresh",
+      "risk_surface": "logical restore, rowwise join baseline recovery and worker quiescence",
+      "assertion": "Full-section restore shifts rowwise storage OIDs, preserves bag results and resumes exact join refresh",
       "isolation": "dedicated_instance",
       "dual_reason": null,
       "cfg_note": "requires full-harness container restart and installation attestation",
@@ -25947,6 +25971,18 @@
       "cfg_note": null,
       "observed_light_s": 1.021,
       "observed_full_s": 10.421
+    },
+    "e2e_snapshot_consistency_tests::test_snapshot_restore_behind_frontier_with_retained_cdc_reinitializes": {
+      "allocation": "dual",
+      "features": "light-e2e (packaged ext) + pg18 (full container)",
+      "harness": "stock PG 18.6 packaged extension + custom E2E container",
+      "risk_surface": "snapshot rewind with retained CDC and rowwise join recovery",
+      "assertion": "A lagging sibling retains post-snapshot CDC; restore reinitializes and later resumes exact join refresh",
+      "isolation": "parallel",
+      "dual_reason": "The restore frontier and optimized join recovery must hold in both installed-extension harnesses.",
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
     },
     "e2e_snapshot_consistency_tests::test_snapshot_restore_immediate_rejects_rewind_without_mutating_state": {
       "allocation": "dual",

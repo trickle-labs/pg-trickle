@@ -415,6 +415,174 @@ async fn test_graph_rowwise_join_reconciles_stale_contract_baseline() {
 }
 
 #[tokio::test]
+async fn test_graph_rowwise_join_query_alter_replaces_storage_and_refreshes() {
+    async fn refresh_without_full(pool: &sqlx::PgPool) {
+        let mut tx = pool.begin().await.expect("begin differential refresh");
+        sqlx::query("SET LOCAL pg_trickle.refresh_strategy = 'differential'")
+            .execute(&mut *tx)
+            .await
+            .expect("forbid FULL fallback");
+        sqlx::query("SELECT pgtrickle.refresh_stream_table('alter_join_st')")
+            .execute(&mut *tx)
+            .await
+            .expect("refresh without FULL fallback");
+        tx.commit().await.expect("commit differential refresh");
+    }
+
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute_seq(&[
+        "CREATE TABLE alter_join_left (id int NOT NULL, n int NOT NULL)",
+        "CREATE TABLE alter_join_old_right (id int NOT NULL, label text NOT NULL)",
+        "CREATE TABLE alter_join_new_right (id int NOT NULL, label text NOT NULL)",
+        "INSERT INTO alter_join_left VALUES (1, 2), (1, 2)",
+        "INSERT INTO alter_join_old_right VALUES (1, 'old')",
+        "INSERT INTO alter_join_new_right VALUES (1, 'new')",
+        "SELECT pgtrickle.create_stream_table(name => 'alter_join_st', query => 'SELECT l.id, g.value, r.label FROM alter_join_left l CROSS JOIN LATERAL generate_series(1, l.n) g(value) JOIN alter_join_old_right r ON r.id = l.id', schedule => '1h', refresh_mode => 'DIFFERENTIAL', initialize => false, orchestration_mode => 'MANAGED')",
+    ])
+    .await;
+    let old_query = "SELECT l.id, g.value, r.label FROM alter_join_left l CROSS JOIN LATERAL generate_series(1, l.n) g(value) JOIN alter_join_old_right r ON r.id = l.id";
+    let new_query = "SELECT l.id, g.value, r.label FROM alter_join_left l CROSS JOIN LATERAL generate_series(1, l.n) g(value) JOIN alter_join_new_right r ON r.id = l.id";
+    db.refresh_st("alter_join_st").await;
+    db.assert_st_matches_query("alter_join_st", old_query).await;
+
+    let (old_relid, old_generation): (i64, i64) = sqlx::query_as(
+        "SELECT pgt_relid::bigint, contract_generation FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'alter_join_st'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("read original storage contract");
+    db.execute(&format!(
+        "SELECT pgtrickle.alter_stream_table('alter_join_st', query => $${new_query}$$)"
+    ))
+    .await;
+    let (new_relid, new_generation): (i64, i64) = sqlx::query_as(
+        "SELECT pgt_relid::bigint, contract_generation FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'alter_join_st'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("read rebuilt storage contract");
+    assert_ne!(new_relid, old_relid, "query alter replaces stream storage");
+    assert!(
+        new_generation > old_generation,
+        "query alter advances the contract generation"
+    );
+    db.assert_st_matches_query("alter_join_st", new_query).await;
+    let row_count: i64 = db
+        .query_scalar("SELECT count(*) FROM alter_join_st WHERE label = 'new'")
+        .await;
+    assert_eq!(row_count, 4, "the rebuilt query preserves duplicate rows");
+
+    // Query alteration requires MANAGED mode; later differential refreshes are checked directly.
+    for label in ["new_warm", "new_exact"] {
+        sqlx::query("UPDATE alter_join_new_right SET label = $1")
+            .bind(label)
+            .execute(&db.pool)
+            .await
+            .expect("mutate new defining source");
+        refresh_without_full(&db.pool).await;
+        let history_generation: i64 = db.query_scalar("SELECT h.contract_generation FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'alter_join_st' AND h.status = 'COMPLETED' ORDER BY h.refresh_id DESC LIMIT 1").await;
+        assert_eq!(history_generation, new_generation);
+        db.assert_st_matches_query("alter_join_st", new_query).await;
+    }
+}
+
+#[tokio::test]
+async fn test_graph_rowwise_join_failed_refresh_rolls_back_and_recovers() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute_seq(&[
+        "CREATE TABLE failed_join_left (id int NOT NULL, n int NOT NULL)",
+        "CREATE TABLE failed_join_right (id int NOT NULL, label text NOT NULL)",
+        "INSERT INTO failed_join_left VALUES (1, 2), (1, 2)",
+        "INSERT INTO failed_join_right VALUES (1, 'initial')",
+        "SELECT pgtrickle.create_stream_table(name => 'failed_join_st', query => 'SELECT l.id, g.value, r.label FROM failed_join_left l CROSS JOIN LATERAL generate_series(1, l.n) g(value) JOIN failed_join_right r ON r.id = l.id', schedule => '1h', refresh_mode => 'DIFFERENTIAL', initialize => false, orchestration_mode => 'EXTERNAL')",
+    ])
+    .await;
+    let root = "public.failed_join_st";
+    let query = "SELECT l.id, g.value, r.label FROM failed_join_left l CROSS JOIN LATERAL generate_series(1, l.n) g(value) JOIN failed_join_right r ON r.id = l.id";
+    let digest = reference_clients::graph_digest(&db.pool, root).await;
+    reference_clients::refresh_graph(&db.pool, root, &digest).await;
+    for (label, expected) in [
+        ("warm", "explicit_dml_reconciled"),
+        ("committed", "explicit_dml_exact_join"),
+    ] {
+        sqlx::query("UPDATE failed_join_right SET label = $1")
+            .bind(label)
+            .execute(&db.pool)
+            .await
+            .expect("mutate source before failure");
+        reference_clients::refresh_graph_without_full(&db.pool, root, &digest).await;
+        let strategy: String = db.query_scalar("SELECT merge_strategy_used FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'failed_join_st' AND h.status = 'COMPLETED' ORDER BY h.refresh_id DESC LIMIT 1").await;
+        assert_eq!(strategy, expected);
+    }
+
+    let prior_frontier: String = db
+        .query_scalar("SELECT frontier::text FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'failed_join_st'")
+        .await;
+    sqlx::query("UPDATE failed_join_right SET label = 'retry'")
+        .execute(&db.pool)
+        .await
+        .expect("commit source change before injected failure");
+    let mut tx = db
+        .pool
+        .begin()
+        .await
+        .expect("begin failed refresh transaction");
+    for (name, value) in [
+        ("pg_trickle.test_chaos_phase", "after_apply"),
+        ("pg_trickle.test_chaos_for_table", "failed_join_st"),
+    ] {
+        sqlx::query("SELECT set_config($1, $2, true)")
+            .bind(name)
+            .bind(value)
+            .execute(&mut *tx)
+            .await
+            .expect("set transaction-local refresh failpoint");
+    }
+    let failure = sqlx::query(
+        "SELECT * FROM pgtrickle.refresh_graph_strict(ARRAY[$1::regclass], $2::bytea, 'ERROR')",
+    )
+    .bind(root)
+    .bind(&digest)
+    .execute(&mut *tx)
+    .await
+    .expect_err("injected failure after apply must abort the refresh");
+    assert!(failure.to_string().contains("PGT_TEST_FAILPOINT_REACHED"));
+    assert!(failure.to_string().contains("phase=after_apply"));
+    tx.rollback().await.expect("roll back failed refresh");
+
+    let after_failure_frontier: String = db
+        .query_scalar("SELECT frontier::text FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'failed_join_st'")
+        .await;
+    assert_eq!(after_failure_frontier, prior_frontier);
+    let old_rows: Vec<(i32, i32, String)> =
+        sqlx::query_as("SELECT id, value, label FROM failed_join_st ORDER BY id, value, label")
+            .fetch_all(&db.pool)
+            .await
+            .expect("read rows after rollback");
+    assert_eq!(
+        old_rows,
+        vec![
+            (1, 1, "committed".into()),
+            (1, 1, "committed".into()),
+            (1, 2, "committed".into()),
+            (1, 2, "committed".into()),
+        ]
+    );
+
+    reference_clients::refresh_graph_without_full(&db.pool, root, &digest).await;
+    let strategy: String = db.query_scalar("SELECT merge_strategy_used FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'failed_join_st' AND h.status = 'COMPLETED' ORDER BY h.refresh_id DESC LIMIT 1").await;
+    assert_eq!(strategy, "explicit_dml_exact_join");
+    db.assert_st_matches_query("failed_join_st", query).await;
+    let new_frontier: String = db
+        .query_scalar("SELECT frontier::text FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'failed_join_st'")
+        .await;
+    assert_ne!(
+        new_frontier, prior_frontier,
+        "recovery advances the committed frontier"
+    );
+}
+
+#[tokio::test]
 async fn test_graph_rowwise_join_delivers_bulk_duplicates_across_mutation_cycles() {
     use std::collections::BTreeMap;
     type Row = (i32, i32, Option<String>);

@@ -1,4 +1,7 @@
 mod e2e;
+#[allow(dead_code)]
+#[path = "conformance/reference_clients.rs"]
+mod reference_clients;
 use e2e::E2eDb;
 use std::process::Command;
 
@@ -116,6 +119,13 @@ async fn test_pg_dump_restore_recreates_oid_shifted_dag() {
         .await;
     db.execute("INSERT INTO source VALUES (1, 'one'), (2, 'two')")
         .await;
+    db.execute_seq(&[
+        "CREATE TABLE dump_join_left (id int NOT NULL, n int NOT NULL)",
+        "CREATE TABLE dump_join_right (id int NOT NULL, label text NOT NULL)",
+        "INSERT INTO dump_join_left VALUES (1, 2), (1, 2)",
+        "INSERT INTO dump_join_right VALUES (1, 'initial')",
+    ])
+    .await;
 
     db.execute(
         "SELECT pgtrickle.create_stream_table(\
@@ -138,6 +148,28 @@ async fn test_pg_dump_restore_recreates_oid_shifted_dag() {
         "DIFFERENTIAL",
     )
     .await;
+    let rowwise_query = "SELECT l.id, g.value, r.label FROM dump_join_left l CROSS JOIN LATERAL generate_series(1, l.n) g(value) JOIN dump_join_right r ON r.id = l.id";
+    db.execute(&format!(
+        "SELECT pgtrickle.create_stream_table(name => 'dump_rowwise_st', query => $${rowwise_query}$$, schedule => '1m', refresh_mode => 'DIFFERENTIAL', initialize => false, orchestration_mode => 'EXTERNAL')"
+    ))
+    .await;
+    let rowwise_root = "public.dump_rowwise_st";
+    let rowwise_digest = reference_clients::graph_digest(&db.pool, rowwise_root).await;
+    reference_clients::refresh_graph(&db.pool, rowwise_root, &rowwise_digest).await;
+    for (label, expected) in [
+        ("warm", "explicit_dml_reconciled"),
+        ("committed", "explicit_dml_exact_join"),
+    ] {
+        sqlx::query("UPDATE dump_join_right SET label = $1")
+            .bind(label)
+            .execute(&db.pool)
+            .await
+            .expect("mutate the rowwise source before dump");
+        reference_clients::refresh_graph_without_full(&db.pool, rowwise_root, &rowwise_digest)
+            .await;
+        let strategy: String = db.query_scalar("SELECT merge_strategy_used FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'dump_rowwise_st' AND h.status = 'COMPLETED' ORDER BY h.refresh_id DESC LIMIT 1").await;
+        assert_eq!(strategy, expected);
+    }
 
     assert_eq!(db.count("public.dump_test_st").await, 2);
     assert_eq!(db.count("public.dump_test_downstream").await, 2);
@@ -146,6 +178,9 @@ async fn test_pg_dump_restore_recreates_oid_shifted_dag() {
         .await;
     let downstream_ddl: String = db
         .query_scalar("SELECT pgtrickle.export_definition('public.dump_test_downstream')")
+        .await;
+    let rowwise_ddl: String = db
+        .query_scalar("SELECT pgtrickle.export_definition('public.dump_rowwise_st')")
         .await;
     let consumer_id: String = db
         .query_scalar(
@@ -574,6 +609,17 @@ async fn test_pg_dump_restore_recreates_oid_shifted_dag() {
         stored_delta_relid, restored_delta_relid,
         "logical restore must shift the output-delta payload OID"
     );
+    let (stored_rowwise_relid, restored_rowwise_relid): (i64, i64) = sqlx::query_as(
+        "SELECT st.pgt_relid::bigint, 'public.dump_rowwise_st'::regclass::oid::bigint \
+           FROM pgtrickle.pgt_stream_tables st WHERE st.pgt_name = 'dump_rowwise_st'",
+    )
+    .fetch_one(&restored_pool)
+    .await
+    .expect("inspect restored rowwise stream-table OID");
+    assert_ne!(
+        stored_rowwise_relid, restored_rowwise_relid,
+        "logical restore must shift the rowwise stream-table OID"
+    );
 
     // The legacy bulk restore helper remains disabled. The supported workflow
     // explicitly adopts the database, drops restored stream tables, and
@@ -685,7 +731,7 @@ async fn test_pg_dump_restore_recreates_oid_shifted_dag() {
 
     sqlx::query(
         "SELECT pgtrickle.bulk_drop_stream_tables(
-             ARRAY['public.dump_test_st', 'public.dump_test_downstream'])",
+             ARRAY['public.dump_test_st', 'public.dump_test_downstream', 'public.dump_rowwise_st'])",
     )
     .execute(&restored_pool)
     .await
@@ -699,6 +745,10 @@ async fn test_pg_dump_restore_recreates_oid_shifted_dag() {
         .execute(&restored_pool)
         .await
         .expect("recreate downstream stream table verbatim");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(rowwise_ddl))
+        .execute(&restored_pool)
+        .await
+        .expect("recreate rowwise stream table against restored source OIDs");
     sqlx::query("SELECT pgtrickle.rebuild_cdc_triggers()")
         .execute(&restored_pool)
         .await
@@ -717,6 +767,20 @@ async fn test_pg_dump_restore_recreates_oid_shifted_dag() {
         .execute(&restored_pool)
         .await
         .expect("initialize recreated downstream before resuming");
+    let rowwise_digest: Vec<u8> = sqlx::query_scalar(
+        "SELECT graph_digest FROM pgtrickle.graph_contract(ARRAY['public.dump_rowwise_st'::regclass])",
+    )
+    .fetch_one(&restored_pool)
+    .await
+    .expect("read recreated rowwise graph contract");
+    sqlx::query(
+        "SELECT * FROM pgtrickle.refresh_graph_strict(\
+             ARRAY['public.dump_rowwise_st'::regclass], $1::bytea, 'ALLOW')",
+    )
+    .bind(&rowwise_digest)
+    .execute(&restored_pool)
+    .await
+    .expect("initialize recreated rowwise stream table");
 
     let recovery_report: String = sqlx::query_scalar("SELECT pgtrickle.validate_recovery()")
         .fetch_one(&restored_pool)
@@ -737,6 +801,67 @@ async fn test_pg_dump_restore_recreates_oid_shifted_dag() {
             matches,
             "{table} must match its defining query before resuming"
         );
+    }
+    let rowwise_compare_sql = format!(
+        "WITH actual AS (SELECT record_send(ROW(id, value, label)) AS image FROM dump_rowwise_st), \
+         expected AS (SELECT record_send(ROW(id, value, label)) AS image FROM ({rowwise_query}) q) \
+         SELECT NOT EXISTS ((SELECT image FROM actual EXCEPT ALL SELECT image FROM expected) \
+         UNION ALL (SELECT image FROM expected EXCEPT ALL SELECT image FROM actual))"
+    );
+    let rowwise_matches: bool =
+        sqlx::query_scalar(sqlx::AssertSqlSafe(rowwise_compare_sql.clone()))
+            .fetch_one(&restored_pool)
+            .await
+            .expect("compare recreated rowwise result with its defining query");
+    assert!(
+        rowwise_matches,
+        "rowwise restore preserves exact duplicate rows"
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM dump_rowwise_st")
+            .fetch_one(&restored_pool)
+            .await
+            .expect("count recreated rowwise rows"),
+        4
+    );
+    for (label, expected) in [
+        ("restore_warm", "explicit_dml_reconciled"),
+        ("restore_ready", "explicit_dml_exact_join"),
+    ] {
+        sqlx::query("UPDATE dump_join_right SET label = $1")
+            .bind(label)
+            .execute(&restored_pool)
+            .await
+            .expect("mutate restored rowwise source");
+        sqlx::query(
+            "SELECT * FROM pgtrickle.refresh_graph_strict(\
+                 ARRAY['public.dump_rowwise_st'::regclass], $1::bytea, 'ERROR')",
+        )
+        .bind(&rowwise_digest)
+        .execute(&restored_pool)
+        .await
+        .expect("refresh restored rowwise join without full fallback");
+        let strategy: String = sqlx::query_scalar(
+            "SELECT merge_strategy_used FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+             WHERE s.pgt_name = 'dump_rowwise_st' AND h.status = 'COMPLETED' \
+             ORDER BY h.refresh_id DESC LIMIT 1",
+        )
+        .fetch_one(&restored_pool)
+        .await
+        .expect("read restored rowwise merge strategy");
+        assert_eq!(strategy, expected);
+        let rowwise_matches: bool =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(rowwise_compare_sql.clone()))
+                .fetch_one(&restored_pool)
+                .await
+                .expect("compare updated rowwise result with its defining query");
+        assert!(rowwise_matches, "restored rowwise rows after {label}");
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM dump_rowwise_st")
+            .fetch_one(&restored_pool)
+            .await
+            .expect("count rows after restored rowwise refresh");
+        assert_eq!(count, 4);
     }
     assert_no_pg_trickle_workers(&db).await;
     restored_pool.close().await;
