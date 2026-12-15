@@ -157,9 +157,11 @@ SELECT pgtrickle.restore_from_snapshot(
 ### Disaster recovery
 
 Combine snapshots with regular `pg_dump` of the source tables.
-An unmodified snapshot retains its recorded frontier; restore uses that
-frontier and the available history to decide whether differential catch-up is
-safe or a protected reinitialization is needed.
+An unmodified snapshot restores its recorded frontier. If that frontier is
+behind the stream table's current frontier for any source, the next refresh
+uses protected reinitialization even when the intervening CDC entries remain
+available. A same-frontier restore can continue differentially when required
+source history remains available.
 
 ### Snapshot integrity and recovery
 

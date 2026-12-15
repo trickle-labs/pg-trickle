@@ -6436,11 +6436,11 @@ pgtrickle.restore_from_snapshot(
 After `restore_from_snapshot()` completes:
 
 1. The stream table's rows are replaced with the snapshot contents.
-2. The frontier is set to the snapshot's frontier. Differential catch-up is
-   retained when an existing consumer still protects each required table-source
-   cut (or the target already has that exact cut). Otherwise the next refresh
-   performs protected reinitialization, because cleanup may have removed the
-   history needed to replay an older snapshot. Snapshot creation and restore
+2. The frontier is set to the snapshot's frontier. If it is older than the
+   current stream-table frontier for any source, the next refresh uses protected
+   reinitialization, even when a consumer still retains CDC entries for that
+   interval. A same-frontier restore can continue differentially when the
+   required source history remains available. Snapshot creation and restore
    serialize metadata and row copying with refreshes.
 
 The caller must own the destination stream table and have `SELECT` privilege on

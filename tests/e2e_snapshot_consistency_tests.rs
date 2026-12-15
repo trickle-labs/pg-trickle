@@ -99,6 +99,15 @@ async fn test_snapshot_restore_same_frontier_preserves_join_baseline_and_downstr
     .expect("read restored reinitialization state");
     assert!(needs_reinit);
     tx.rollback().await.expect("roll back restore");
+    let parent_needs_reinit: bool = db
+        .query_scalar(
+            "SELECT needs_reinit FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'snap_join'",
+        )
+        .await;
+    assert!(
+        !parent_needs_reinit,
+        "rollback must restore the parent reinitialization state"
+    );
     let child_needs_reinit: bool = db.query_scalar("SELECT needs_reinit FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'snap_join_child'").await;
     assert!(!child_needs_reinit);
     let after_rollback: String = db.query_scalar(frontier_sql).await;
