@@ -1222,6 +1222,8 @@ async fn test_upgrade_v1083_rowwise_keyless_join_reconciles_legacy_baseline() {
     }
 
     let mut db = E2eDb::new_dedicated().await;
+    // The E2E image seeds this database with the current extension at initdb.
+    db.execute("DROP EXTENSION pg_trickle CASCADE").await;
     install_historical(&mut db, false).await;
     db.execute("CREATE EXTENSION pg_trickle VERSION '0.108.3' CASCADE")
         .await;
