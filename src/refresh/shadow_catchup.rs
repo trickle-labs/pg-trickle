@@ -10,8 +10,8 @@ use crate::error::PgTrickleError;
 use crate::refresh::codegen::{
     build_keyless_image_delete_template, build_keyless_weight_agg_with_unique_fast_path,
     build_merge_sql, build_trigger_delete_sql, build_trigger_insert_for_storage,
-    build_trigger_update_sql, build_weight_agg_using, format_col_list, get_st_user_columns,
-    uses_signed_multiset_apply,
+    build_trigger_update_sql, build_weight_agg_using, format_col_list, format_prefixed_col_list,
+    get_st_user_columns, uses_signed_multiset_apply,
 };
 use crate::refresh::delta_stage::DeltaStage;
 use crate::refresh::shadow_build::{
@@ -133,6 +133,7 @@ struct CatchupApplyMetrics {
     diagnostic_pending_saturated: bool,
     delta_materialized_rows: i64,
     applied_delta_rows: i64,
+    delta_apply_path: &'static str,
 }
 
 fn elapsed_ms(start: Instant) -> u64 {
@@ -146,7 +147,7 @@ fn log_catchup_abort(
     metrics: &CatchupApplyMetrics,
 ) {
     pgrx::log!(
-        "[pg_trickle] SHADOW_CATCHUP_ABORT build_id={} generation={} reason_code={} elapsed_s={} duration_remaining_s={} pinned_buffer_bytes={} pin_budget_remaining_bytes={} rounds_remaining={} no_progress_rounds={} no_progress_rounds_remaining={} cdc_input_rows_estimate={} delta_materialized_rows={} applied_delta_rows={} pinned_buffer_probe_ms={} writer_fence_ms={} apply_window_ms={} frontier_persist_ms={} pending_probe_ms={} diagnostic_pending_probe_ms={} diagnostic_pending_rows={} diagnostic_pending_saturated={} cdc_staging_ms={} dvm_generation_ms={} bounded_source_ms={} delta_materialization_ms={} shadow_apply_ms={}",
+        "[pg_trickle] SHADOW_CATCHUP_ABORT build_id={} generation={} reason_code={} elapsed_s={} duration_remaining_s={} pinned_buffer_bytes={} pin_budget_remaining_bytes={} rounds_remaining={} no_progress_rounds={} no_progress_rounds_remaining={} cdc_input_rows_estimate={} delta_materialized_rows={} applied_delta_rows={} delta_apply_path={} pinned_buffer_probe_ms={} writer_fence_ms={} apply_window_ms={} frontier_persist_ms={} pending_probe_ms={} diagnostic_pending_probe_ms={} diagnostic_pending_rows={} diagnostic_pending_saturated={} cdc_staging_ms={} dvm_generation_ms={} bounded_source_ms={} delta_materialization_ms={} shadow_apply_ms={}",
         ctx.build_id,
         ctx.generation,
         reason_code,
@@ -168,6 +169,7 @@ fn log_catchup_abort(
         metrics.cdc_input_rows_estimate,
         metrics.delta_materialized_rows,
         metrics.applied_delta_rows,
+        metrics.delta_apply_path,
         metrics.pinned_buffer_probe_ms,
         metrics.writer_fence_ms,
         metrics.apply_window_ms,
@@ -615,7 +617,7 @@ pub(crate) fn execute_shadow_catchup(
             .saturating_add(apply_metrics.diagnostic_pending_probe_ms);
         let round_unattributed_ms = round_ms.saturating_sub(round_accounted_ms);
         pgrx::log!(
-            "[pg_trickle] SHADOW_CATCHUP_ROUND build_id={} generation={} round={} progress_rounds={} outcome={} round_ms={} round_accounted_ms={} round_unattributed_ms={} frontier_before={} frontier_after={} fenced_bound={} cdc_input_rows_estimate={} delta_materialized_rows={} applied_delta_rows={} pending_probe_sampled={} pending_cdc_rows_capped={} pending_saturated={} diagnostic_pending_probe_sampled={} diagnostic_pending_rows_capped={} diagnostic_pending_saturated={} heldback_rounds={} pinned_buffer_bytes={} pin_budget_bytes={} duration_budget_s={} duration_remaining_s={} rounds_remaining={} pinned_buffer_probe_ms={} writer_fence_ms={} apply_window_ms={} apply_unattributed_ms={} frontier_persist_ms={} pending_probe_ms={} diagnostic_pending_probe_ms={} cdc_staging_ms={} dvm_generation_ms={} bounded_source_ms={} delta_materialization_ms={} shadow_apply_ms={}",
+            "[pg_trickle] SHADOW_CATCHUP_ROUND build_id={} generation={} round={} progress_rounds={} outcome={} round_ms={} round_accounted_ms={} round_unattributed_ms={} frontier_before={} frontier_after={} fenced_bound={} cdc_input_rows_estimate={} delta_materialized_rows={} applied_delta_rows={} delta_apply_path={} pending_probe_sampled={} pending_cdc_rows_capped={} pending_saturated={} diagnostic_pending_probe_sampled={} diagnostic_pending_rows_capped={} diagnostic_pending_saturated={} heldback_rounds={} pinned_buffer_bytes={} pin_budget_bytes={} duration_budget_s={} duration_remaining_s={} rounds_remaining={} pinned_buffer_probe_ms={} writer_fence_ms={} apply_window_ms={} apply_unattributed_ms={} frontier_persist_ms={} pending_probe_ms={} diagnostic_pending_probe_ms={} cdc_staging_ms={} dvm_generation_ms={} bounded_source_ms={} delta_materialization_ms={} shadow_apply_ms={}",
             ctx.build_id,
             ctx.generation,
             round_number,
@@ -630,6 +632,7 @@ pub(crate) fn execute_shadow_catchup(
             apply_metrics.cdc_input_rows_estimate,
             apply_metrics.delta_materialized_rows,
             apply_metrics.applied_delta_rows,
+            apply_metrics.delta_apply_path,
             pending_cdc_rows.is_some(),
             pending_rows,
             pending_rows > cutover_rows_threshold,
@@ -840,6 +843,64 @@ fn count_pending_cdc_rows_capped(
     Ok(total)
 }
 
+fn sparse_keyed_dispatch_enabled(
+    requested: bool,
+    has_keyless_source: bool,
+    unique_row_id_index: bool,
+    has_count_column: bool,
+) -> bool {
+    requested && !has_keyless_source && unique_row_id_index && !has_count_column
+}
+
+fn shadow_has_unique_row_id_index(ctx: &ShadowBuildContext) -> Result<bool, PgTrickleError> {
+    let index_name = format!("{}_row_id_idx", ctx.shadow_table_name);
+    Spi::get_one_with_args::<bool>(
+        "SELECT EXISTS (
+             SELECT 1
+               FROM pg_catalog.pg_index i
+               JOIN pg_catalog.pg_class idx ON idx.oid = i.indexrelid
+               JOIN pg_catalog.pg_attribute a
+                 ON a.attrelid = i.indrelid AND a.attname = '__pgt_row_id' AND a.attnum > 0
+              WHERE i.indrelid = $1 AND idx.relname = $2
+                AND i.indisunique AND i.indisvalid AND i.indisready
+                AND i.indpred IS NULL AND i.indexprs IS NULL
+                AND i.indnkeyatts = 1 AND i.indkey[0] = a.attnum
+         )",
+        &[ctx.shadow_relid.into(), index_name.as_str().into()],
+    )
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))
+    .map(|unique| unique.unwrap_or(false))
+}
+
+fn raw_delta_is_insert_only_and_conflict_free(
+    raw_delta: &str,
+    shadow: &str,
+    is_deduplicated: bool,
+) -> Result<bool, PgTrickleError> {
+    let unique_ids = if is_deduplicated {
+        "TRUE".to_string()
+    } else {
+        format!("(SELECT count(*) = count(DISTINCT __pgt_row_id) FROM {raw_delta})")
+    };
+    let sql = format!(
+        "SELECT {unique_ids}
+             AND NOT EXISTS (
+                 SELECT 1 FROM {raw_delta} d
+                  WHERE d.__pgt_action IS DISTINCT FROM 'I'
+             )
+             AND NOT EXISTS (
+                 SELECT 1 FROM {raw_delta} d
+                 JOIN {shadow} st
+                   ON pgtrickle.row_probe_v1(st.__pgt_row_id) = pgtrickle.row_probe_v1(d.__pgt_row_id)
+                  AND st.__pgt_row_id = d.__pgt_row_id
+             )"
+    );
+    // nosemgrep: rust.spi.query.dynamic-format — raw_delta and shadow are internal, quoted relation names.
+    Spi::get_one::<bool>(&sql)
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))
+        .map(|eligible| eligible.unwrap_or(false))
+}
+
 /// Side-effect-free differential apply targeting `__pgt_shadow_*` only.
 ///
 /// Forbids elective FULL fallback, GC, compaction, downstream capture, and
@@ -962,48 +1023,149 @@ fn apply_shadow_catchup_window(
         delta_result.output_columns.clone()
     };
     let user_col_list = format_col_list(&user_cols);
-    let using_sql = if delta_result.is_deduplicated && delta_result.has_key_changed {
-        format!(
-            "(SELECT * FROM ({}) __d WHERE NOT (__d.__pgt_action = 'D' AND __d.__pgt_key_changed = FALSE))",
-            delta_result.delta_sql
-        )
-    } else if delta_result.is_deduplicated {
-        format!("({})", delta_result.delta_sql)
-    } else if st.has_keyless_source {
-        build_keyless_weight_agg_with_unique_fast_path(&delta_result.delta_sql, &user_col_list)
-    } else {
-        build_weight_agg_using(&delta_result.delta_sql, &user_col_list)
-    };
-
-    // 5. Materialize delta into pg_temp.__pgt_delta_{pgt_id} under stream owner.
-    let delta_basename = format!("__pgt_delta_{}", st.pgt_id);
-    let delta_select = format!("SELECT * FROM {using_sql} AS d");
-    let delta_materialization_start = Instant::now();
-    let delta_table = crate::refresh::with_stream_owner(st, || {
-        crate::refresh::prepare_owner_temp_table(st, &delta_basename, &delta_select)
-    })?;
-    let delta_rows = crate::refresh::with_stream_owner(st, || {
-        Spi::connect_mut(|client| {
-            // nosemgrep: rust.spi.connect_mut.dynamic-format — delta_table is quoted pg_temp relation and delta_select is DVM delta SQL.
-            let res = client
-                .update(
-                    &format!("INSERT INTO {delta_table} {delta_select}"),
-                    None,
-                    &[],
-                )
-                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-            Ok::<i64, PgTrickleError>(res.len() as i64)
-        })
-    })?;
-    metrics.delta_materialization_ms = elapsed_ms(delta_materialization_start);
-    metrics.delta_materialized_rows = delta_rows;
-
-    // 6. Apply materialized delta to extension-owned __pgt_shadow_* as extension role.
     let shadow_quoted = format!(
         "{}.{}",
         quote_identifier(&ctx.pgt_schema),
         quote_identifier(&ctx.shadow_table_name),
     );
+    let delta_materialization_start = Instant::now();
+    let sparse_requested = crate::config::pg_trickle_shadow_experimental_sparse_catchup();
+    let sparse_index = if sparse_requested {
+        shadow_has_unique_row_id_index(ctx)?
+    } else {
+        false
+    };
+    let has_count_column = user_cols.iter().any(|column| column == "__pgt_count");
+    let sparse_enabled = sparse_keyed_dispatch_enabled(
+        sparse_requested,
+        st.has_keyless_source,
+        sparse_index,
+        has_count_column,
+    );
+    if sparse_requested {
+        pgrx::log!(
+            "[pg_trickle] SHADOW_SPARSE_CATCHUP_DISPATCH pgt_id={} enabled={} keyless_source={} key_changed={} unique_row_id_index={} count_column={}",
+            st.pgt_id,
+            sparse_enabled,
+            st.has_keyless_source,
+            delta_result.has_key_changed,
+            sparse_index,
+            has_count_column,
+        );
+    }
+    let mut sparse_insert_only = false;
+    let mut merge_using_clause: Option<String> = None;
+    let mut delta_apply_path = if st.has_keyless_source {
+        "keyless"
+    } else {
+        "merge"
+    };
+
+    // 5. Materialize the DVM output; experimental keyed dispatch first proves
+    // insert-only eligibility from this exact staged output before any mutation.
+    let (delta_table, delta_rows) = if sparse_enabled {
+        let raw_basename = format!("__pgt_raw_delta_{}", st.pgt_id);
+        let raw_select = format!("SELECT * FROM ({}) AS d", delta_result.delta_sql);
+        let raw_table = crate::refresh::with_stream_owner(st, || {
+            crate::refresh::prepare_owner_temp_table(st, &raw_basename, &raw_select)
+        })?;
+        let raw_rows = crate::refresh::with_stream_owner(st, || {
+            Spi::connect_mut(|client| {
+                // nosemgrep: rust.spi.connect_mut.dynamic-format — both names are internally generated and owner-qualified.
+                let res = client
+                    .update(&format!("INSERT INTO {raw_table} {raw_select}"), None, &[])
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+                Ok::<i64, PgTrickleError>(res.len() as i64)
+            })
+        })?;
+        if raw_delta_is_insert_only_and_conflict_free(
+            &raw_table,
+            &shadow_quoted,
+            delta_result.is_deduplicated,
+        )? {
+            sparse_insert_only = true;
+            delta_apply_path = "sparse_keyed_insert";
+            (raw_table, raw_rows)
+        } else if delta_result.is_deduplicated {
+            let raw_sql = format!("SELECT * FROM {raw_table}");
+            let using_sql = if delta_result.has_key_changed {
+                format!(
+                    "(SELECT * FROM {raw_table} AS __d \
+                     WHERE NOT (__d.__pgt_action = 'D' AND __d.__pgt_key_changed = FALSE))"
+                )
+            } else {
+                format!("({raw_sql})")
+            };
+            let count_sql = format!("SELECT count(*) FROM {using_sql} AS d");
+            // nosemgrep: rust.spi.query.dynamic-format — raw_table is an internally generated pg_temp relation.
+            let delta_rows = Spi::get_one::<i64>(&count_sql)
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                .unwrap_or(0);
+            merge_using_clause = Some(using_sql);
+            delta_apply_path = "merge_fallback";
+            (raw_table, delta_rows)
+        } else {
+            let raw_sql = format!("SELECT * FROM {raw_table}");
+            let using_sql = build_weight_agg_using(&raw_sql, &user_col_list);
+            let delta_basename = format!("__pgt_delta_{}", st.pgt_id);
+            let delta_select = format!("SELECT * FROM {using_sql} AS d");
+            let delta_table = crate::refresh::with_stream_owner(st, || {
+                crate::refresh::prepare_owner_temp_table(st, &delta_basename, &delta_select)
+            })?;
+            let delta_rows = crate::refresh::with_stream_owner(st, || {
+                Spi::connect_mut(|client| {
+                    // nosemgrep: rust.spi.connect_mut.dynamic-format — relation names are internal and delta_select is generated from staged DVM output.
+                    let res = client
+                        .update(
+                            &format!("INSERT INTO {delta_table} {delta_select}"),
+                            None,
+                            &[],
+                        )
+                        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+                    Ok::<i64, PgTrickleError>(res.len() as i64)
+                })
+            })?;
+            delta_apply_path = "merge_fallback";
+            (delta_table, delta_rows)
+        }
+    } else {
+        let using_sql = if delta_result.is_deduplicated && delta_result.has_key_changed {
+            format!(
+                "(SELECT * FROM ({}) __d WHERE NOT (__d.__pgt_action = 'D' AND __d.__pgt_key_changed = FALSE))",
+                delta_result.delta_sql
+            )
+        } else if delta_result.is_deduplicated {
+            format!("({})", delta_result.delta_sql)
+        } else if st.has_keyless_source {
+            build_keyless_weight_agg_with_unique_fast_path(&delta_result.delta_sql, &user_col_list)
+        } else {
+            build_weight_agg_using(&delta_result.delta_sql, &user_col_list)
+        };
+        let delta_basename = format!("__pgt_delta_{}", st.pgt_id);
+        let delta_select = format!("SELECT * FROM {using_sql} AS d");
+        let delta_table = crate::refresh::with_stream_owner(st, || {
+            crate::refresh::prepare_owner_temp_table(st, &delta_basename, &delta_select)
+        })?;
+        let delta_rows = crate::refresh::with_stream_owner(st, || {
+            Spi::connect_mut(|client| {
+                // nosemgrep: rust.spi.connect_mut.dynamic-format — delta_table is quoted pg_temp relation and delta_select is DVM delta SQL.
+                let res = client
+                    .update(
+                        &format!("INSERT INTO {delta_table} {delta_select}"),
+                        None,
+                        &[],
+                    )
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+                Ok::<i64, PgTrickleError>(res.len() as i64)
+            })
+        })?;
+        (delta_table, delta_rows)
+    };
+    metrics.delta_materialization_ms = elapsed_ms(delta_materialization_start);
+    metrics.delta_materialized_rows = delta_rows;
+    metrics.delta_apply_path = delta_apply_path;
+
+    // 6. Apply materialized delta to extension-owned __pgt_shadow_* as extension role.
     Spi::run("SET LOCAL pg_trickle.internal_refresh = 'true'")
         .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
     Spi::run("SET LOCAL row_security = off") // nosemgrep: sql.row-security.disabled — privileged shadow apply into extension-owned shadow table.
@@ -1012,8 +1174,23 @@ fn apply_shadow_catchup_window(
     let shadow_apply_start = Instant::now();
     let applied = if delta_rows == 0 {
         0
+    } else if sparse_insert_only {
+        let insert_sql = format!(
+            "INSERT INTO {shadow_quoted} (__pgt_row_id, {user_col_list}) \
+             SELECT d.__pgt_row_id, {delta_user_cols} FROM {delta_table} d \
+              WHERE d.__pgt_action = 'I'",
+            delta_user_cols = format_prefixed_col_list("d", &user_cols),
+        );
+        Spi::connect_mut(|client| {
+            // nosemgrep: rust.spi.connect_mut.dynamic-format — relation/column names are quoted internal catalog values.
+            let res = client
+                .update(&insert_sql, None, &[])
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+            Ok::<i64, PgTrickleError>(res.len() as i64)
+        })?
     } else if !st.has_keyless_source {
-        let merge_sql = build_merge_sql(&shadow_quoted, &delta_table, &user_cols, false);
+        let merge_using = merge_using_clause.as_deref().unwrap_or(&delta_table);
+        let merge_sql = build_merge_sql(&shadow_quoted, merge_using, &user_cols, false);
         Spi::connect_mut(|client| {
             // nosemgrep: rust.spi.connect_mut.dynamic-format — shadow_quoted and delta_table are internally built quoted identifiers.
             let res = client
@@ -1112,6 +1289,15 @@ mod tests {
             classify_catchup_bound(0x201, 0x200),
             CatchupBoundDecision::Advance
         );
+    }
+
+    #[test]
+    fn test_sparse_keyed_dispatch_fails_closed_without_every_precondition() {
+        assert!(sparse_keyed_dispatch_enabled(true, false, true, false));
+        assert!(!sparse_keyed_dispatch_enabled(false, false, true, false));
+        assert!(!sparse_keyed_dispatch_enabled(true, true, true, false));
+        assert!(!sparse_keyed_dispatch_enabled(true, false, false, false));
+        assert!(!sparse_keyed_dispatch_enabled(true, false, true, true));
     }
 
     #[test]
