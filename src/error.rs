@@ -708,8 +708,8 @@ pub fn classify_error_for_retry(error_msg: &str) -> bool {
     // Try to parse a leading SQLSTATE code of the form "[XXXXX]: message".
     // `PgTrickleError::SpiErrorCode` formats as "SPI error [<code>]: <msg>"
     // but raw panic messages may also carry codes in this bracket form.
-    if crate::config::pg_trickle_use_sqlstate_classification()
-        && let Some(code) = extract_sqlstate_code_from_message(error_msg)
+    if let Some(code) = extract_sqlstate_code_from_message(error_msg)
+        && crate::config::pg_trickle_use_sqlstate_classification()
     {
         return classify_spi_sqlstate_retryable(code);
     }
