@@ -17,11 +17,14 @@
 //!    these aliases are *inside* the snapshot subquery and must be
 //!    translated to disambiguated column names (e.g., `l."o__prod_id"`).
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use crate::dvm::diff::quote_ident;
 use crate::dvm::operators::aggregate::agg_to_rescan_sql;
-use crate::dvm::parser::{Column, Expr, OpTree, lateral_function_output_columns};
+use crate::dvm::parser::{
+    AggExpr, AggFunc, Column, Expr, OpTree, SortExpr, WindowExpr, lateral_function_output_columns,
+};
 
 const MAX_POSTGRES_IDENTIFIER_BYTES: usize = 63;
 const SNAPSHOT_COLUMN_HASH_SEED: u64 = 0x7067_745f_736e_6170;
@@ -43,6 +46,38 @@ pub(crate) fn snapshot_join_column_name(source_alias: &str, column_name: &str) -
 }
 
 // ── Snapshot SQL generation ─────────────────────────────────────────────
+
+fn format_subquery_snapshot_with_aliases(
+    inner: &str,
+    child_alias: &str,
+    child_cols: &[String],
+    selects: &[String],
+) -> String {
+    if crate::dvm::diff::has_duplicate_column_names(child_cols) {
+        let ordinal_cols = (1..=child_cols.len())
+            .map(|i| format!("col{i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return format!(
+            "(SELECT {} FROM {} AS __sub({ordinal_cols}))",
+            selects.join(", "),
+            inner,
+        );
+    }
+
+    let inner_selects: Vec<String> = child_cols
+        .iter()
+        .enumerate()
+        .map(|(i, c)| format!("{} AS col{}", quote_ident(c), i + 1))
+        .collect();
+    format!(
+        "(SELECT {} FROM (SELECT {} FROM {} {}) __sub)",
+        selects.join(", "),
+        inner_selects.join(", "),
+        inner,
+        quote_ident(child_alias),
+    )
+}
 
 /// Build a SQL expression for the current snapshot of an operator subtree.
 ///
@@ -149,79 +184,19 @@ pub fn build_snapshot_sql(op: &OpTree) -> String {
             )
         }
         OpTree::Filter { predicate, child } => {
-            let child_snap = build_snapshot_sql(child);
-            if matches!(child.as_ref(), OpTree::Scan { .. }) {
-                let alias = child.alias();
-                format!(
-                    "(SELECT * FROM {} {} WHERE {})",
-                    child_snap,
-                    quote_ident(alias),
-                    predicate.to_sql()
-                )
-            } else if matches!(child.as_ref(), OpTree::Aggregate { .. }) {
-                // Filter on top of Aggregate = HAVING clause.
-                // The child_snap is a `(SELECT ... GROUP BY ...)` subquery.
-                // Wrap in an outer SELECT to apply the HAVING predicate.
-                format!(
-                    "(SELECT * FROM {} __having_sub WHERE {})",
-                    child_snap,
-                    predicate.to_sql()
-                )
-            } else {
-                // For non-Scan children (e.g. Filter over Join), the filter
-                // is applied by diff_filter in the diff pipeline. The
-                // snapshot represents the unfiltered child state.
-                child_snap
-            }
+            build_filter_snapshot_sql(predicate, child, &build_snapshot_sql)
         }
         OpTree::Project {
             expressions,
             aliases,
             child,
-        } => {
-            // A Project renames/transforms columns. The snapshot must preserve
-            // these aliases so that downstream join conditions can reference
-            // the projected column names (e.g., `__pgt_scalar_1` from a
-            // scalar subquery CROSS JOIN rewrite).
-            //
-            // When the child is a join, inline its FROM clause to keep the
-            // original table aliases (e.g., "a", "b") accessible so that
-            // project expressions like COALESCE(a.k, b.k) can reference them.
-            // Without this, wrapping the join snapshot as "full_join" hides
-            // the inner aliases, causing "missing FROM-clause entry" errors.
-            let child_columns = child.output_columns();
-            let selects: Vec<String> = expressions
-                .iter()
-                .zip(aliases.iter())
-                .map(|(expr, alias)| {
-                    let expr = crate::dvm::operators::project::rewrite_aggregate_projection_expr(
-                        expr,
-                        &child_columns,
-                        child,
-                    )
-                    .unwrap_or_else(|| rewrite_project_expr_for_snapshot(expr, child));
-                    let expr_sql = expr.to_sql();
-                    let alias_ident = quote_ident(alias);
-                    if expr_sql == *alias {
-                        alias_ident
-                    } else {
-                        format!("{expr_sql} AS {alias_ident}")
-                    }
-                })
-                .collect();
-            if let Some(from_clause) = build_snapshot_inline_from(child) {
-                format!("(SELECT {} FROM {})", selects.join(", "), from_clause)
-            } else {
-                let inner = build_snapshot_sql(child);
-                let child_alias = child.alias();
-                format!(
-                    "(SELECT {} FROM {} {})",
-                    selects.join(", "),
-                    inner,
-                    quote_ident(child_alias),
-                )
-            }
-        }
+        } => build_project_snapshot_sql(
+            expressions,
+            aliases,
+            child,
+            &build_snapshot_sql,
+            &build_snapshot_inline_from,
+        ),
         OpTree::Subquery {
             column_aliases,
             child,
@@ -244,52 +219,20 @@ pub fn build_snapshot_sql(op: &OpTree) -> String {
                     .collect();
                 // Wrap inner snapshot with ordinal column names
                 let child_cols = child.output_columns();
-                let inner_selects: Vec<String> = child_cols
-                    .iter()
-                    .enumerate()
-                    .map(|(i, c)| format!("{} AS col{}", quote_ident(c), i + 1))
-                    .collect();
-                format!(
-                    "(SELECT {} FROM (SELECT {} FROM {} {}) __sub)",
-                    selects.join(", "),
-                    inner_selects.join(", "),
-                    inner,
-                    quote_ident(child_alias),
-                )
+                format_subquery_snapshot_with_aliases(&inner, child_alias, &child_cols, &selects)
             }
         }
         OpTree::Aggregate {
             group_by,
             aggregates,
             child,
-        } => {
-            let inner = build_snapshot_sql(child);
-            let child_alias = child.alias();
-            let mut selects = Vec::new();
-            for expr in group_by {
-                selects.push(expr.to_sql());
-            }
-            for agg in aggregates {
-                selects.push(format!(
-                    "{} AS {}",
-                    agg_to_rescan_sql(agg),
-                    quote_ident(&agg.alias),
-                ));
-            }
-            let gb = if group_by.is_empty() {
-                String::new()
-            } else {
-                let cols: Vec<String> = group_by.iter().map(|e| e.to_sql()).collect();
-                format!(" GROUP BY {}", cols.join(", "))
-            };
-            format!(
-                "(SELECT {} FROM {} {}{})",
-                selects.join(", "),
-                inner,
-                quote_ident(child_alias),
-                gb,
-            )
-        }
+        } => build_aggregate_snapshot_sql(
+            group_by,
+            aggregates,
+            child,
+            &build_snapshot_sql,
+            &build_snapshot_inline_from,
+        ),
         OpTree::UnionAll { children } => {
             let branches = children
                 .iter()
@@ -350,23 +293,13 @@ pub fn build_snapshot_sql(op: &OpTree) -> String {
             pass_through,
             child,
             ..
-        } => {
-            let inner = build_snapshot_sql(child);
-            let child_alias = child.alias();
-            let mut selects: Vec<String> = pass_through
-                .iter()
-                .map(|(_, alias)| quote_ident(alias))
-                .collect();
-            for w in window_exprs {
-                selects.push(format!("{} AS {}", w.to_sql(), quote_ident(&w.alias)));
-            }
-            format!(
-                "(SELECT {} FROM {} {})",
-                selects.join(", "),
-                inner,
-                quote_ident(child_alias),
-            )
-        }
+        } => build_window_snapshot_sql(
+            window_exprs,
+            pass_through,
+            child,
+            &build_snapshot_sql,
+            &build_snapshot_inline_from,
+        ),
         _ => {
             // This node type cannot appear as a direct join child in a snapshot.
             // Raise a PostgreSQL-level error so the user gets a clear message
@@ -549,38 +482,65 @@ fn build_lateral_function_snapshot(
     format!("(SELECT {} FROM {from_clause})", selects.join(", "))
 }
 
+/// Return distinct FROM aliases for the left and right children of a join.
+///
+/// When both sides share the same default operator alias (e.g., two `InnerJoin`
+/// subtrees both named `"join"` in a bushy join), suffix them with `_l` / `_r`
+/// so PostgreSQL never rejects duplicate table aliases in the same `FROM`.
+fn join_snapshot_aliases<'a>(left: &'a OpTree, right: &'a OpTree) -> (Cow<'a, str>, Cow<'a, str>) {
+    let left_alias = left.alias();
+    let right_alias = right.alias();
+    if left_alias == right_alias {
+        (
+            Cow::Owned(format!("{left_alias}_l")),
+            Cow::Owned(format!("{right_alias}_r")),
+        )
+    } else {
+        (Cow::Borrowed(left_alias), Cow::Borrowed(right_alias))
+    }
+}
+
 /// Build an inline FROM clause that keeps direct child aliases visible.
 ///
 /// Returns the raw FROM clause string (e.g., `<left_snap> "a" FULL JOIN <right_snap> "b" ON ...`)
 /// *without* a wrapping `(SELECT ... FROM ...)`. This preserves the original table aliases (`a`, `b`)
-/// so that `Project` expressions like `COALESCE(a.k, b.k)` can reference them directly.
+/// so that `Project` and `Aggregate` expressions can reference them directly.
+fn build_inline_join_from_with(
+    join_type: &str,
+    condition: &Expr,
+    left: &OpTree,
+    right: &OpTree,
+    snap_fn: &dyn Fn(&OpTree) -> String,
+) -> String {
+    let (left_alias, right_alias) = join_snapshot_aliases(left, right);
+    let left_snap = snap_fn(left);
+    let right_snap = snap_fn(right);
+    let cond_sql = rewrite_join_condition(condition, left, &left_alias, right, &right_alias);
+    format!(
+        "{} {} {} {} {} ON {}",
+        left_snap,
+        quote_ident(&left_alias),
+        join_type,
+        right_snap,
+        quote_ident(&right_alias),
+        cond_sql,
+    )
+}
+
 fn build_snapshot_inline_join_from(
     join_type: &str,
     condition: &Expr,
     left: &OpTree,
     right: &OpTree,
 ) -> String {
-    let left_alias = left.alias();
-    let right_alias = right.alias();
-    let left_snap = build_snapshot_sql(left);
-    let right_snap = build_snapshot_sql(right);
-    let cond_sql = rewrite_join_condition(condition, left, left_alias, right, right_alias);
-    format!(
-        "{} {} {} {} {} ON {}",
-        left_snap,
-        quote_ident(left_alias),
-        join_type,
-        right_snap,
-        quote_ident(right_alias),
-        cond_sql,
-    )
+    build_inline_join_from_with(join_type, condition, left, right, &build_snapshot_sql)
 }
 
-/// When a `Project` node sits directly over a join, return an inline FROM clause that
-/// keeps the original join table aliases accessible.
+/// When a `Project` or `Aggregate` node sits directly over a join, return an inline FROM clause
+/// that keeps the original join table aliases accessible.
 ///
 /// This prevents the "missing FROM-clause entry for table 'a'" error that arises when
-/// a Project wraps a join snapshot subquery (aliased as `"full_join"` etc.) — inside
+/// wrapping a join snapshot subquery (aliased as `"join"` / `"full_join"` etc.) — inside
 /// that subquery the original aliases `a`, `b` are no longer visible.
 ///
 /// Returns `Some(from_clause)` for direct join or LATERAL-function children.
@@ -633,23 +593,31 @@ pub(crate) fn build_snapshot_inline_from(op: &OpTree) -> Option<String> {
             child,
             &build_snapshot_sql(child),
         )),
-        // No recursion through Filter (would lose the predicate) or other wrappers.
+        // No recursion through Filter here (use prepare_snapshot_source to preserve predicates).
         _ => None,
     }
 }
 
-/// Build a snapshot subquery for a join node.
+/// Build a snapshot subquery for a join node, optionally applying a `WHERE` predicate.
 ///
 /// Produces a parenthesized SELECT with disambiguated column names:
 /// ```sql
 /// (SELECT l."id" AS "l__id", ..., r."id" AS "r__id", ...
-///  FROM left_snap l JOIN right_snap r ON condition)
+///  FROM left_snap l JOIN right_snap r ON condition [WHERE pred])
 /// ```
-fn build_join_snapshot(join_type: &str, condition: &Expr, left: &OpTree, right: &OpTree) -> String {
-    let left_snap = build_snapshot_sql(left);
-    let right_snap = build_snapshot_sql(right);
-    let left_alias = left.alias();
-    let right_alias = right.alias();
+fn build_join_snapshot_with_filter(
+    join_type: &str,
+    condition: &Expr,
+    left: &OpTree,
+    right: &OpTree,
+    where_predicate: Option<&Expr>,
+    snap_fn: &dyn Fn(&OpTree) -> String,
+) -> String {
+    let left_snap = snap_fn(left);
+    let right_snap = snap_fn(right);
+    let left_prefix = left.alias();
+    let right_prefix = right.alias();
+    let (left_from_alias, right_from_alias) = join_snapshot_aliases(left, right);
 
     // Use snapshot_output_columns instead of output_columns to get the
     // correct disambiguated names that nested join snapshots produce.
@@ -663,33 +631,572 @@ fn build_join_snapshot(join_type: &str, condition: &Expr, left: &OpTree, right: 
     for c in &left_cols {
         select_parts.push(format!(
             "{}.{} AS {}",
-            quote_ident(left_alias),
+            quote_ident(&left_from_alias),
             quote_ident(c),
-            quote_ident(&snapshot_join_column_name(left_alias, c))
+            quote_ident(&snapshot_join_column_name(left_prefix, c))
         ));
     }
     for c in &right_cols {
         select_parts.push(format!(
             "{}.{} AS {}",
-            quote_ident(right_alias),
+            quote_ident(&right_from_alias),
             quote_ident(c),
-            quote_ident(&snapshot_join_column_name(right_alias, c))
+            quote_ident(&snapshot_join_column_name(right_prefix, c))
         ));
     }
 
-    // Rewrite condition for snapshot: use child aliases directly
-    let cond_sql = rewrite_join_condition(condition, left, left_alias, right, right_alias);
+    // Rewrite condition (and optional WHERE predicate) for snapshot: use child FROM aliases.
+    let cond_sql =
+        rewrite_join_condition(condition, left, &left_from_alias, right, &right_from_alias);
+    let where_sql = where_predicate
+        .map(|pred| {
+            format!(
+                " WHERE {}",
+                rewrite_join_condition(pred, left, &left_from_alias, right, &right_from_alias)
+            )
+        })
+        .unwrap_or_default();
 
     format!(
-        "(SELECT {} FROM {} {} {} {} {} ON {})",
+        "(SELECT {} FROM {} {} {} {} {} ON {}{})",
         select_parts.join(", "),
         left_snap,
-        quote_ident(left_alias),
+        quote_ident(&left_from_alias),
         join_type,
         right_snap,
-        quote_ident(right_alias),
-        cond_sql
+        quote_ident(&right_from_alias),
+        cond_sql,
+        where_sql,
     )
+}
+
+fn build_join_snapshot(join_type: &str, condition: &Expr, left: &OpTree, right: &OpTree) -> String {
+    build_join_snapshot_with_filter(join_type, condition, left, right, None, &build_snapshot_sql)
+}
+
+enum SnapshotExprContext<'a> {
+    Inline(&'a OpTree),
+    SingleAlias { child: &'a OpTree, alias: &'a str },
+}
+
+fn is_simple_lateral_child(op: &OpTree) -> bool {
+    matches!(
+        op,
+        OpTree::Scan { .. } | OpTree::CteScan { .. } | OpTree::Subquery { .. }
+    )
+}
+
+fn resolve_column_against_snapshot_child(
+    child: &OpTree,
+    table_alias: &str,
+    column_name: &str,
+    snap_cols: &[String],
+) -> Option<String> {
+    if let OpTree::Project {
+        expressions,
+        aliases,
+        ..
+    } = child
+        && let Some(pos) = expressions.iter().position(|expr| {
+            matches!(
+                expr,
+                Expr::ColumnRef {
+                    table_alias: Some(a),
+                    column_name: c,
+                } if a == table_alias && c == column_name
+            )
+        })
+        && let Some(alias) = aliases.get(pos)
+    {
+        return Some(alias.clone());
+    }
+
+    if let Some(disambiguated) = resolve_disambiguated_column(child, table_alias, column_name)
+        && snap_cols.contains(&disambiguated)
+    {
+        return Some(disambiguated);
+    }
+
+    if (is_simple_source(child, table_alias) || has_source_alias(child, table_alias))
+        && snap_cols.iter().any(|c| c == column_name)
+    {
+        return Some(column_name.to_string());
+    }
+
+    None
+}
+
+fn rewrite_expr_for_subquery_alias_except(
+    expr: &Expr,
+    child: &OpTree,
+    target_alias: &str,
+    keep_alias: Option<&str>,
+) -> Expr {
+    let snap_cols = snapshot_output_columns(child);
+    rewrite_expr_for_subquery_alias_inner(expr, child, target_alias, keep_alias, &snap_cols)
+}
+
+fn rewrite_expr_for_subquery_alias_inner(
+    expr: &Expr,
+    child: &OpTree,
+    target_alias: &str,
+    keep_alias: Option<&str>,
+    snap_cols: &[String],
+) -> Expr {
+    match expr {
+        Expr::ColumnRef {
+            table_alias: Some(alias),
+            column_name,
+        } => {
+            if alias == target_alias || keep_alias == Some(alias.as_str()) {
+                return expr.clone();
+            }
+            if let Some(resolved) =
+                resolve_column_against_snapshot_child(child, alias, column_name, snap_cols)
+            {
+                Expr::ColumnRef {
+                    table_alias: Some(target_alias.to_string()),
+                    column_name: resolved,
+                }
+            } else {
+                expr.clone()
+            }
+        }
+        Expr::ColumnRef {
+            table_alias: None,
+            column_name,
+        } => {
+            if snap_cols.iter().any(|c| c == column_name) {
+                return expr.clone();
+            }
+            if let Some(source_alias) = find_column_source(child, column_name)
+                && let Some(resolved) = resolve_column_against_snapshot_child(
+                    child,
+                    &source_alias,
+                    column_name,
+                    snap_cols,
+                )
+            {
+                Expr::ColumnRef {
+                    table_alias: Some(target_alias.to_string()),
+                    column_name: resolved,
+                }
+            } else {
+                expr.clone()
+            }
+        }
+        Expr::BinaryOp { op, left, right } => Expr::BinaryOp {
+            op: op.clone(),
+            left: Box::new(rewrite_expr_for_subquery_alias_inner(
+                left,
+                child,
+                target_alias,
+                keep_alias,
+                snap_cols,
+            )),
+            right: Box::new(rewrite_expr_for_subquery_alias_inner(
+                right,
+                child,
+                target_alias,
+                keep_alias,
+                snap_cols,
+            )),
+        },
+        Expr::FuncCall { func_name, args } => Expr::FuncCall {
+            func_name: func_name.clone(),
+            args: args
+                .iter()
+                .map(|a| {
+                    rewrite_expr_for_subquery_alias_inner(
+                        a,
+                        child,
+                        target_alias,
+                        keep_alias,
+                        snap_cols,
+                    )
+                })
+                .collect(),
+        },
+        Expr::Raw(sql) => {
+            let rewritten = crate::dvm::operators::filter::replace_qualified_column_refs_with(
+                sql,
+                |raw_alias, column| {
+                    if raw_alias == target_alias || keep_alias == Some(raw_alias) {
+                        return None;
+                    }
+                    let resolved =
+                        resolve_column_against_snapshot_child(child, raw_alias, column, snap_cols)?;
+                    Some(format!(
+                        "{}.{}",
+                        quote_ident(target_alias),
+                        quote_ident(&resolved)
+                    ))
+                },
+            );
+            Expr::Raw(rewritten)
+        }
+        Expr::Literal(_) | Expr::Star { .. } => expr.clone(),
+    }
+}
+
+fn rewrite_expr_for_inline_base(expr: &Expr, base: &OpTree) -> Expr {
+    match base {
+        OpTree::InnerJoin { left, right, .. }
+        | OpTree::LeftJoin { left, right, .. }
+        | OpTree::FullJoin { left, right, .. } => {
+            let (left_alias, right_alias) = join_snapshot_aliases(left, right);
+            rewrite_expr_for_join(expr, left, &left_alias, right, &right_alias)
+        }
+        OpTree::LateralFunction {
+            alias: func_alias,
+            child,
+            ..
+        } if !is_simple_lateral_child(child) => {
+            rewrite_expr_for_subquery_alias_except(expr, child, child.alias(), Some(func_alias))
+        }
+        _ => expr.clone(),
+    }
+}
+
+fn rewrite_expr_for_snapshot_ctx(expr: &Expr, ctx: &SnapshotExprContext<'_>) -> Expr {
+    match ctx {
+        SnapshotExprContext::Inline(base) => rewrite_expr_for_inline_base(expr, base),
+        SnapshotExprContext::SingleAlias { child, alias } => {
+            rewrite_expr_for_subquery_alias_except(expr, child, alias, None)
+        }
+    }
+}
+
+fn rewrite_agg_for_snapshot(agg: &AggExpr, ctx: &SnapshotExprContext<'_>) -> AggExpr {
+    let rewrite_raw =
+        |raw: &str| rewrite_expr_for_snapshot_ctx(&Expr::Raw(raw.to_string()), ctx).to_sql();
+    let function = match &agg.function {
+        AggFunc::JsonObjectAggStd(raw) => AggFunc::JsonObjectAggStd(rewrite_raw(raw)),
+        AggFunc::JsonArrayAggStd(raw) => AggFunc::JsonArrayAggStd(rewrite_raw(raw)),
+        AggFunc::ComplexExpression(raw) => AggFunc::ComplexExpression(rewrite_raw(raw)),
+        AggFunc::UserDefined(raw) => AggFunc::UserDefined(rewrite_raw(raw)),
+        other => other.clone(),
+    };
+    AggExpr {
+        analyzed_argument: agg.analyzed_argument.clone(),
+        function,
+        argument: agg
+            .argument
+            .as_ref()
+            .map(|e| rewrite_expr_for_snapshot_ctx(e, ctx)),
+        alias: agg.alias.clone(),
+        is_distinct: agg.is_distinct,
+        second_arg: agg
+            .second_arg
+            .as_ref()
+            .map(|e| rewrite_expr_for_snapshot_ctx(e, ctx)),
+        filter: agg
+            .filter
+            .as_ref()
+            .map(|e| rewrite_expr_for_snapshot_ctx(e, ctx)),
+        order_within_group: agg.order_within_group.as_ref().map(|sorts| {
+            sorts
+                .iter()
+                .map(|s| SortExpr {
+                    expr: rewrite_expr_for_snapshot_ctx(&s.expr, ctx),
+                    ascending: s.ascending,
+                    nulls_first: s.nulls_first,
+                })
+                .collect()
+        }),
+        statistical_support: agg.statistical_support.clone(),
+    }
+}
+
+fn unwrap_filters_for_snapshot(op: &OpTree) -> (Vec<&Expr>, &OpTree) {
+    let mut predicates = Vec::new();
+    let mut current = op;
+    while let OpTree::Filter { predicate, child } = current {
+        predicates.push(predicate);
+        current = child;
+    }
+    let can_unwrap = matches!(
+        current,
+        OpTree::InnerJoin { .. }
+            | OpTree::LeftJoin { .. }
+            | OpTree::FullJoin { .. }
+            | OpTree::LateralFunction { .. }
+            | OpTree::Scan { .. }
+            | OpTree::CteScan { .. }
+            | OpTree::Subquery { .. }
+    );
+    if can_unwrap {
+        predicates.reverse();
+        (predicates, current)
+    } else {
+        (Vec::new(), op)
+    }
+}
+
+fn prepare_snapshot_source<'a>(
+    child: &'a OpTree,
+    snap_fn: &dyn Fn(&OpTree) -> String,
+    inline_from_fn: &dyn Fn(&OpTree) -> Option<String>,
+) -> (String, String, SnapshotExprContext<'a>) {
+    let (predicates, base) = unwrap_filters_for_snapshot(child);
+    if let Some(from_clause) = inline_from_fn(base) {
+        let ctx = SnapshotExprContext::Inline(base);
+        let where_sql = if predicates.is_empty() {
+            String::new()
+        } else {
+            let conds: Vec<String> = predicates
+                .iter()
+                .map(|p| rewrite_expr_for_snapshot_ctx(p, &ctx).to_sql())
+                .collect();
+            format!(" WHERE {}", conds.join(" AND "))
+        };
+        (from_clause, where_sql, ctx)
+    } else {
+        let inner = snap_fn(base);
+        let alias = base.alias();
+        let from_clause = format!("{inner} {}", quote_ident(alias));
+        let ctx = SnapshotExprContext::SingleAlias { child: base, alias };
+        let where_sql = if predicates.is_empty() {
+            String::new()
+        } else {
+            let conds: Vec<String> = predicates
+                .iter()
+                .map(|p| rewrite_expr_for_snapshot_ctx(p, &ctx).to_sql())
+                .collect();
+            format!(" WHERE {}", conds.join(" AND "))
+        };
+        (from_clause, where_sql, ctx)
+    }
+}
+
+fn build_filter_snapshot_sql(
+    predicate: &Expr,
+    child: &OpTree,
+    snap_fn: &dyn Fn(&OpTree) -> String,
+) -> String {
+    match child {
+        OpTree::InnerJoin {
+            condition,
+            left,
+            right,
+        } => build_join_snapshot_with_filter(
+            "JOIN",
+            condition,
+            left,
+            right,
+            Some(predicate),
+            snap_fn,
+        ),
+        OpTree::LeftJoin {
+            condition,
+            left,
+            right,
+        } => build_join_snapshot_with_filter(
+            "LEFT JOIN",
+            condition,
+            left,
+            right,
+            Some(predicate),
+            snap_fn,
+        ),
+        OpTree::FullJoin {
+            condition,
+            left,
+            right,
+        } => build_join_snapshot_with_filter(
+            "FULL JOIN",
+            condition,
+            left,
+            right,
+            Some(predicate),
+            snap_fn,
+        ),
+        OpTree::Aggregate { .. } => {
+            let child_snap = snap_fn(child);
+            let pred =
+                rewrite_expr_for_subquery_alias_except(predicate, child, "__having_sub", None);
+            format!(
+                "(SELECT * FROM {} __having_sub WHERE {})",
+                child_snap,
+                pred.to_sql()
+            )
+        }
+        _ => {
+            let child_snap = snap_fn(child);
+            let alias = child.alias();
+            let pred = rewrite_expr_for_subquery_alias_except(predicate, child, alias, None);
+            format!(
+                "(SELECT * FROM {} {} WHERE {})",
+                child_snap,
+                quote_ident(alias),
+                pred.to_sql()
+            )
+        }
+    }
+}
+
+fn build_project_snapshot_sql(
+    expressions: &[Expr],
+    aliases: &[String],
+    child: &OpTree,
+    snap_fn: &dyn Fn(&OpTree) -> String,
+    inline_from_fn: &dyn Fn(&OpTree) -> Option<String>,
+) -> String {
+    let child_columns = child.output_columns();
+    let (from_clause, where_sql, expr_ctx) =
+        prepare_snapshot_source(child, snap_fn, inline_from_fn);
+    let selects: Vec<String> = expressions
+        .iter()
+        .zip(aliases.iter())
+        .map(|(expr, alias)| {
+            let expr = crate::dvm::operators::project::rewrite_aggregate_projection_expr(
+                expr,
+                &child_columns,
+                child,
+            )
+            .unwrap_or_else(|| expr.clone());
+            let expr = rewrite_expr_for_snapshot_ctx(&expr, &expr_ctx);
+            let expr_sql = expr.to_sql();
+            let alias_ident = quote_ident(alias);
+            if expr_sql == *alias {
+                alias_ident
+            } else {
+                format!("{expr_sql} AS {alias_ident}")
+            }
+        })
+        .collect();
+    format!(
+        "(SELECT {} FROM {from_clause}{where_sql})",
+        selects.join(", ")
+    )
+}
+
+fn build_aggregate_snapshot_sql(
+    group_by: &[Expr],
+    aggregates: &[AggExpr],
+    child: &OpTree,
+    snap_fn: &dyn Fn(&OpTree) -> String,
+    inline_from_fn: &dyn Fn(&OpTree) -> Option<String>,
+) -> String {
+    let (from_clause, where_sql, expr_ctx) =
+        prepare_snapshot_source(child, snap_fn, inline_from_fn);
+    let mut selects = Vec::with_capacity(group_by.len() + aggregates.len());
+    let mut group_by_items = Vec::with_capacity(group_by.len());
+    for expr in group_by {
+        let rewritten = rewrite_expr_for_snapshot_ctx(expr, &expr_ctx);
+        let rewritten_sql = rewritten.to_sql();
+        if rewritten_sql == expr.to_sql() {
+            selects.push(rewritten_sql.clone());
+        } else {
+            selects.push(format!(
+                "{rewritten_sql} AS {}",
+                quote_ident(&expr.output_name())
+            ));
+        }
+        group_by_items.push(rewritten_sql);
+    }
+    for agg in aggregates {
+        let rewritten_agg = rewrite_agg_for_snapshot(agg, &expr_ctx);
+        selects.push(format!(
+            "{} AS {}",
+            agg_to_rescan_sql(&rewritten_agg),
+            quote_ident(&agg.alias),
+        ));
+    }
+    let gb = if group_by_items.is_empty() {
+        String::new()
+    } else {
+        format!(" GROUP BY {}", group_by_items.join(", "))
+    };
+    format!(
+        "(SELECT {} FROM {from_clause}{where_sql}{gb})",
+        selects.join(", "),
+    )
+}
+
+fn build_window_snapshot_sql(
+    window_exprs: &[WindowExpr],
+    pass_through: &[(Expr, String)],
+    child: &OpTree,
+    snap_fn: &dyn Fn(&OpTree) -> String,
+    inline_from_fn: &dyn Fn(&OpTree) -> Option<String>,
+) -> String {
+    let (from_clause, where_sql, expr_ctx) =
+        prepare_snapshot_source(child, snap_fn, inline_from_fn);
+    let mut selects = Vec::with_capacity(pass_through.len() + window_exprs.len());
+    for (expr, alias) in pass_through {
+        let rewritten = rewrite_expr_for_snapshot_ctx(expr, &expr_ctx);
+        let rewritten_sql = rewritten.to_sql();
+        if rewritten_sql == *alias {
+            selects.push(quote_ident(alias));
+        } else {
+            selects.push(format!("{rewritten_sql} AS {}", quote_ident(alias)));
+        }
+    }
+    for w in window_exprs {
+        let rewritten_w = WindowExpr {
+            func_name: w.func_name.clone(),
+            args: w
+                .args
+                .iter()
+                .map(|a| rewrite_expr_for_snapshot_ctx(a, &expr_ctx))
+                .collect(),
+            partition_by: w
+                .partition_by
+                .iter()
+                .map(|p| rewrite_expr_for_snapshot_ctx(p, &expr_ctx))
+                .collect(),
+            order_by: w
+                .order_by
+                .iter()
+                .map(|s| SortExpr {
+                    expr: rewrite_expr_for_snapshot_ctx(&s.expr, &expr_ctx),
+                    ascending: s.ascending,
+                    nulls_first: s.nulls_first,
+                })
+                .collect(),
+            frame_clause: w.frame_clause.clone(),
+            alias: w.alias.clone(),
+        };
+        selects.push(format!(
+            "{} AS {}",
+            rewritten_w.to_sql(),
+            quote_ident(&w.alias)
+        ));
+    }
+    format!(
+        "(SELECT {} FROM {from_clause}{where_sql})",
+        selects.join(", "),
+    )
+}
+
+/// Build an inline pre-change source `(from_sql, where_sql, rewritten_group_by)` for
+/// intermediate aggregate old-state rescanning without `EXCEPT ALL` when `SnapshotPlan`
+/// supports per-leaf or combined pre-change reconstruction.
+pub(crate) fn build_pre_change_aggregate_rescan_parts(
+    child: &OpTree,
+    group_by: &[Expr],
+    aggregates: &[AggExpr],
+    scan_delta_ctes: &HashMap<(u32, String), String>,
+    fallback_oids: &HashSet<u32>,
+    st_source_pgt_ids: &HashMap<u32, i64>,
+) -> (String, String, Vec<Expr>, Vec<AggExpr>) {
+    let snap_fn = |node: &OpTree| {
+        build_pre_change_snapshot_sql(node, scan_delta_ctes, fallback_oids, st_source_pgt_ids)
+    };
+    let inline_fn = |node: &OpTree| {
+        build_pre_change_inline_from(node, scan_delta_ctes, fallback_oids, st_source_pgt_ids)
+    };
+    let (from_clause, where_sql, expr_ctx) = prepare_snapshot_source(child, &snap_fn, &inline_fn);
+    let rewritten_group_by = group_by
+        .iter()
+        .map(|e| rewrite_expr_for_snapshot_ctx(e, &expr_ctx))
+        .collect();
+    let rewritten_aggs = aggregates
+        .iter()
+        .map(|a| rewrite_agg_for_snapshot(a, &expr_ctx))
+        .collect();
+    (from_clause, where_sql, rewritten_group_by, rewritten_aggs)
 }
 
 // ── DI-2: NOT EXISTS anti-join for pre-change snapshot ──────────────────
@@ -920,76 +1427,38 @@ pub fn build_pre_change_snapshot_sql(
             st_source_pgt_ids,
         ),
         OpTree::Filter { child, predicate } => {
-            let child_snap = build_pre_change_snapshot_sql(
-                child,
-                scan_delta_ctes,
-                fallback_oids,
-                st_source_pgt_ids,
-            );
-            if matches!(child.as_ref(), OpTree::Scan { .. }) {
-                let alias = child.alias();
-                format!(
-                    "(SELECT * FROM {} {} WHERE {})",
-                    child_snap,
-                    quote_ident(alias),
-                    predicate.to_sql()
+            let snap_fn = |node: &OpTree| {
+                build_pre_change_snapshot_sql(
+                    node,
+                    scan_delta_ctes,
+                    fallback_oids,
+                    st_source_pgt_ids,
                 )
-            } else {
-                child_snap
-            }
+            };
+            build_filter_snapshot_sql(predicate, child, &snap_fn)
         }
         OpTree::Project {
             expressions,
             aliases,
             child,
         } => {
-            // When the child is a join, inline its FROM clause to preserve the
-            // original table aliases (e.g., "a", "b") so that project expressions
-            // like COALESCE(a.k, b.k) can reference them directly. Without this,
-            // wrapping the join snapshot as a subquery (e.g., aliased "full_join")
-            // hides the inner aliases, causing "missing FROM-clause entry" errors.
-            let child_columns = child.output_columns();
-            let selects: Vec<String> = expressions
-                .iter()
-                .zip(aliases.iter())
-                .map(|(expr, alias)| {
-                    let expr = crate::dvm::operators::project::rewrite_aggregate_projection_expr(
-                        expr,
-                        &child_columns,
-                        child,
-                    )
-                    .unwrap_or_else(|| rewrite_project_expr_for_snapshot(expr, child));
-                    let expr_sql = expr.to_sql();
-                    let alias_ident = quote_ident(alias);
-                    if expr_sql == *alias {
-                        alias_ident
-                    } else {
-                        format!("{expr_sql} AS {alias_ident}")
-                    }
-                })
-                .collect();
-            if let Some(from_clause) = build_pre_change_inline_from(
-                child,
-                scan_delta_ctes,
-                fallback_oids,
-                st_source_pgt_ids,
-            ) {
-                format!("(SELECT {} FROM {})", selects.join(", "), from_clause)
-            } else {
-                let inner = build_pre_change_snapshot_sql(
-                    child,
+            let snap_fn = |node: &OpTree| {
+                build_pre_change_snapshot_sql(
+                    node,
                     scan_delta_ctes,
                     fallback_oids,
                     st_source_pgt_ids,
-                );
-                let child_alias = child.alias();
-                format!(
-                    "(SELECT {} FROM {} {})",
-                    selects.join(", "),
-                    inner,
-                    quote_ident(child_alias),
                 )
-            }
+            };
+            let inline_fn = |node: &OpTree| {
+                build_pre_change_inline_from(
+                    node,
+                    scan_delta_ctes,
+                    fallback_oids,
+                    st_source_pgt_ids,
+                )
+            };
+            build_project_snapshot_sql(expressions, aliases, child, &snap_fn, &inline_fn)
         }
         OpTree::LateralFunction {
             func_sql,
@@ -1043,24 +1512,13 @@ pub fn build_pre_change_snapshot_sql(
                 );
                 let child_alias = child.alias();
                 let child_cols = child.output_columns();
-                let inner_selects: Vec<String> = child_cols
-                    .iter()
-                    .enumerate()
-                    .map(|(i, c)| format!("{} AS col{}", quote_ident(c), i + 1))
-                    .collect();
                 let output_columns = op.output_columns();
                 let selects: Vec<String> = output_columns
                     .iter()
                     .enumerate()
                     .map(|(i, alias)| format!("__sub.col{} AS {}", i + 1, quote_ident(alias)))
                     .collect();
-                format!(
-                    "(SELECT {} FROM (SELECT {} FROM {} {}) __sub)",
-                    selects.join(", "),
-                    inner_selects.join(", "),
-                    inner,
-                    quote_ident(child_alias),
-                )
+                format_subquery_snapshot_with_aliases(&inner, child_alias, &child_cols, &selects)
             }
         }
         OpTree::Aggregate {
@@ -1068,43 +1526,23 @@ pub fn build_pre_change_snapshot_sql(
             aggregates,
             child,
         } => {
-            let inner = build_pre_change_snapshot_sql(
-                child,
-                scan_delta_ctes,
-                fallback_oids,
-                st_source_pgt_ids,
-            );
-            let child_alias = child.alias();
-            let mut selects = Vec::new();
-            for expr in group_by {
-                selects.push(expr.to_sql());
-            }
-            for agg in aggregates {
-                selects.push(format!(
-                    "{} AS {}",
-                    agg_to_rescan_sql(agg),
-                    quote_ident(&agg.alias),
-                ));
-            }
-            let group_by_sql = if group_by.is_empty() {
-                String::new()
-            } else {
-                format!(
-                    " GROUP BY {}",
-                    group_by
-                        .iter()
-                        .map(Expr::to_sql)
-                        .collect::<Vec<_>>()
-                        .join(", ")
+            let snap_fn = |node: &OpTree| {
+                build_pre_change_snapshot_sql(
+                    node,
+                    scan_delta_ctes,
+                    fallback_oids,
+                    st_source_pgt_ids,
                 )
             };
-            format!(
-                "(SELECT {} FROM {} {}{})",
-                selects.join(", "),
-                inner,
-                quote_ident(child_alias),
-                group_by_sql,
-            )
+            let inline_fn = |node: &OpTree| {
+                build_pre_change_inline_from(
+                    node,
+                    scan_delta_ctes,
+                    fallback_oids,
+                    st_source_pgt_ids,
+                )
+            };
+            build_aggregate_snapshot_sql(group_by, aggregates, child, &snap_fn, &inline_fn)
         }
         OpTree::UnionAll { children } => {
             let branches = children
@@ -1191,22 +1629,10 @@ fn build_pre_change_inline_join_from(
     fallback_oids: &HashSet<u32>,
     st_source_pgt_ids: &HashMap<u32, i64>,
 ) -> String {
-    let left_alias = left.alias();
-    let right_alias = right.alias();
-    let left_snap =
-        build_pre_change_snapshot_sql(left, scan_delta_ctes, fallback_oids, st_source_pgt_ids);
-    let right_snap =
-        build_pre_change_snapshot_sql(right, scan_delta_ctes, fallback_oids, st_source_pgt_ids);
-    let cond_sql = rewrite_join_condition(condition, left, left_alias, right, right_alias);
-    format!(
-        "{} {} {} {} {} ON {}",
-        left_snap,
-        quote_ident(left_alias),
-        join_type,
-        right_snap,
-        quote_ident(right_alias),
-        cond_sql,
-    )
+    let snap_fn = |node: &OpTree| {
+        build_pre_change_snapshot_sql(node, scan_delta_ctes, fallback_oids, st_source_pgt_ids)
+    };
+    build_inline_join_from_with(join_type, condition, left, right, &snap_fn)
 }
 
 /// Pre-change variant of [`build_snapshot_inline_from`].
@@ -1301,46 +1727,10 @@ fn build_pre_change_join_snapshot(
     fallback_oids: &HashSet<u32>,
     st_source_pgt_ids: &HashMap<u32, i64>,
 ) -> String {
-    let left_snap =
-        build_pre_change_snapshot_sql(left, scan_delta_ctes, fallback_oids, st_source_pgt_ids);
-    let right_snap =
-        build_pre_change_snapshot_sql(right, scan_delta_ctes, fallback_oids, st_source_pgt_ids);
-    let left_alias = left.alias();
-    let right_alias = right.alias();
-
-    let left_cols = snapshot_output_columns(left);
-    let right_cols = snapshot_output_columns(right);
-
-    let mut select_parts = Vec::new();
-    for c in &left_cols {
-        select_parts.push(format!(
-            "{}.{} AS {}",
-            quote_ident(left_alias),
-            quote_ident(c),
-            quote_ident(&snapshot_join_column_name(left_alias, c))
-        ));
-    }
-    for c in &right_cols {
-        select_parts.push(format!(
-            "{}.{} AS {}",
-            quote_ident(right_alias),
-            quote_ident(c),
-            quote_ident(&snapshot_join_column_name(right_alias, c))
-        ));
-    }
-
-    let cond_sql = rewrite_join_condition(condition, left, left_alias, right, right_alias);
-
-    format!(
-        "(SELECT {} FROM {} {} {} {} {} ON {})",
-        select_parts.join(", "),
-        left_snap,
-        quote_ident(left_alias),
-        join_type,
-        right_snap,
-        quote_ident(right_alias),
-        cond_sql
-    )
+    let snap_fn = |node: &OpTree| {
+        build_pre_change_snapshot_sql(node, scan_delta_ctes, fallback_oids, st_source_pgt_ids)
+    };
+    build_join_snapshot_with_filter(join_type, condition, left, right, None, &snap_fn)
 }
 
 /// Return the column names as they appear in a snapshot subquery built by
@@ -1604,17 +1994,6 @@ pub(super) fn rewrite_expr_for_join(
             }
             Expr::Raw(result)
         }
-    }
-}
-
-fn rewrite_project_expr_for_snapshot(expr: &Expr, child: &OpTree) -> Expr {
-    match child {
-        OpTree::InnerJoin { left, right, .. }
-        | OpTree::LeftJoin { left, right, .. }
-        | OpTree::FullJoin { left, right, .. } => {
-            rewrite_expr_for_join(expr, left, left.alias(), right, right.alias())
-        }
-        _ => expr.clone(),
     }
 }
 
@@ -1984,25 +2363,92 @@ pub fn is_simple_child(op: &OpTree) -> bool {
     }
 }
 
-/// Build per-column `alias."col"::TEXT` expressions for the base-table
-/// side of a join, suitable for inclusion in a flat
-/// `pg_trickle_hash_multi(ARRAY[...])` call.
-///
-/// For `Scan` nodes this uses the PK (non-nullable) columns; for
-/// non-Scan children it falls back to `row_to_json(alias)::text`.
-pub fn build_base_table_key_exprs(op: &OpTree, alias: &str) -> Vec<String> {
+/// Collect disambiguated primary-key column references from a pure InnerJoin
+/// tree of keyed Scan leaves when every PK column has a built-in row-id type.
+fn collect_inner_join_pk_exprs(
+    op: &OpTree,
+    alias: &str,
+    root: &OpTree,
+    registry: &crate::dvm::row_id_v2::TypeRegistry,
+    out: &mut Vec<String>,
+) -> bool {
     match op {
-        OpTree::Scan { columns, .. } => {
-            let non_nullable: Vec<&crate::dvm::parser::Column> =
-                columns.iter().filter(|c| !c.is_nullable).collect();
+        OpTree::Scan {
+            columns,
+            pk_columns,
+            alias: scan_alias,
+            ..
+        } => {
+            if pk_columns.is_empty() {
+                return false;
+            }
+            for pk in pk_columns {
+                let Some(col) = columns.iter().find(|c| c.name == *pk) else {
+                    return false;
+                };
+                if registry
+                    .validate_type(
+                        &col.name,
+                        col.type_oid,
+                        crate::dvm::row_id_v2::SUPPORTED_POSTGRES_MAJORS[0],
+                    )
+                    .is_err()
+                {
+                    return false;
+                }
+                let Some(col_name) = resolve_disambiguated_column(root, scan_alias, &col.name)
+                else {
+                    return false;
+                };
+                out.push(format!("{alias}.{}", quote_ident(&col_name)));
+            }
+            true
+        }
+        OpTree::InnerJoin { left, right, .. } => {
+            collect_inner_join_pk_exprs(left, alias, root, registry, out)
+                && collect_inner_join_pk_exprs(right, alias, root, registry, out)
+        }
+        _ => false,
+    }
+}
 
-            let key_cols = if non_nullable.is_empty() {
-                columns.iter().collect::<Vec<_>>()
+pub fn build_base_table_key_exprs(op: &OpTree, alias: &str) -> Vec<String> {
+    let registry = crate::dvm::row_id_v2::TypeRegistry::new();
+    match op {
+        OpTree::Scan {
+            columns,
+            pk_columns,
+            ..
+        } => {
+            // Prefer declared primary key columns when all are projected: this
+            // avoids hashing or JSON-serializing wide NOT NULL payload columns
+            // (such as vector(1536) embeddings or large text bodies).
+            let pk_cols: Vec<&crate::dvm::parser::Column> = if !pk_columns.is_empty() {
+                let resolved: Vec<_> = pk_columns
+                    .iter()
+                    .filter_map(|pk| columns.iter().find(|c| c.name == *pk))
+                    .collect();
+                if resolved.len() == pk_columns.len() {
+                    resolved
+                } else {
+                    Vec::new()
+                }
             } else {
-                non_nullable
+                Vec::new()
             };
 
-            let registry = crate::dvm::row_id_v2::TypeRegistry::new();
+            let key_cols = if !pk_cols.is_empty() {
+                pk_cols
+            } else {
+                let non_nullable: Vec<&crate::dvm::parser::Column> =
+                    columns.iter().filter(|c| !c.is_nullable).collect();
+                if non_nullable.is_empty() {
+                    columns.iter().collect::<Vec<_>>()
+                } else {
+                    non_nullable
+                }
+            };
+
             if key_cols.iter().any(|column| {
                 registry
                     .validate_type(
@@ -2026,6 +2472,15 @@ pub fn build_base_table_key_exprs(op: &OpTree, alias: &str) -> Vec<String> {
                 .iter()
                 .map(|column| format!("{alias}.{}", quote_ident(&column.name)))
                 .collect()
+        }
+        OpTree::InnerJoin { .. } => {
+            let mut exprs = Vec::new();
+            if collect_inner_join_pk_exprs(op, alias, op, &registry, &mut exprs)
+                && !exprs.is_empty()
+            {
+                return exprs;
+            }
+            vec![format!("row_to_json({alias})::text")]
         }
         _ => {
             // Non-Scan child: fall back to row_to_json
@@ -2771,6 +3226,63 @@ mod tests {
         assert_eq!(exprs, vec!["row_to_json(l)::text"]);
     }
 
+    #[test]
+    fn test_key_exprs_prefers_pk_columns_over_wide_non_null_payloads() {
+        let mut node = scan_not_null(1, "results", "embedding_demo", "e", &["id", "embedding"]);
+        if let OpTree::Scan {
+            columns,
+            pk_columns,
+            ..
+        } = &mut node
+        {
+            // Simulate custom pgvector OID on a NOT NULL payload column.
+            columns[1].type_oid = 99999;
+            pk_columns.push("id".to_string());
+        }
+        assert_eq!(build_base_table_key_exprs(&node, "dr"), vec!["dr.\"id\""]);
+    }
+
+    #[test]
+    fn test_key_exprs_nested_keyed_inner_join_avoids_row_to_json() {
+        let d = scan_with_pk(
+            1,
+            "documents",
+            "embedding_demo",
+            "d",
+            &["id", "body"],
+            &["id"],
+        );
+        let a = scan_with_pk(
+            2,
+            "access",
+            "live_rag",
+            "a",
+            &["document_id", "visible"],
+            &["document_id"],
+        );
+        let node = inner_join(eq_cond("d", "id", "a", "document_id"), d, a);
+        assert_eq!(
+            build_base_table_key_exprs(&node, "l"),
+            vec!["l.\"d__id\"", "l.\"a__document_id\""]
+        );
+    }
+
+    #[test]
+    fn test_nested_pk_shortening_matches_each_snapshot_level() {
+        let pk = "k".repeat(62);
+        let a = scan_with_pk(1, "a", "public", "a", &[&pk, "k"], &[&pk]);
+        let b = scan_with_pk(2, "b", "public", "b", &["id"], &["id"]);
+        let c = scan_with_pk(3, "c", "public", "c", &["id"], &["id"]);
+        let ab = inner_join(eq_cond("a", "k", "b", "id"), a, b);
+        let inner = snapshot_join_column_name("a", &pk);
+        let expected = snapshot_join_column_name(ab.alias(), &inner);
+        let abc = inner_join(eq_cond("b", "id", "c", "id"), ab, c);
+        assert_eq!(
+            build_base_table_key_exprs(&abc, "l")[0],
+            format!("l.\"{expected}\"")
+        );
+    }
+
     // ── Raw SQL alias rewriting (quoted identifiers) ────────────
 
     #[test]
@@ -3239,5 +3751,184 @@ mod tests {
             !sql.contains("EXCEPT ALL"),
             "DI-2: Scan with different OID should NOT use EXCEPT ALL\n{sql}"
         );
+    }
+
+    #[test]
+    fn test_snapshot_aggregate_over_inner_join_inlines_from() {
+        let a = scan_with_pk(1, "a", "r", "a", &["id", "k"], &["id"]);
+        let b = scan_with_pk(2, "b", "r", "b", &["k", "name"], &["k"]);
+        let agg = aggregate(
+            vec![qcolref("b", "k")],
+            vec![count_star("n")],
+            inner_join(eq_cond("b", "k", "a", "k"), a, b),
+        );
+        let snap = build_snapshot_sql(&agg);
+        assert!(
+            snap.contains(
+                r#"(SELECT "b"."k", COUNT(*) AS "n" FROM "r"."a" "a" JOIN "r"."b" "b" ON ("b"."k" = "a"."k") GROUP BY "b"."k")"#
+            ),
+            "{snap}"
+        );
+        assert!(!snap.contains(r#""join""#), "{snap}");
+
+        let scan_deltas = HashMap::from([
+            ((1, "a".to_string()), "delta_a".to_string()),
+            ((2, "b".to_string()), "delta_b".to_string()),
+        ]);
+        let pre =
+            build_pre_change_snapshot_sql(&agg, &scan_deltas, &HashSet::new(), &HashMap::new());
+        assert!(pre.contains("delta_a"), "{pre}");
+        assert!(pre.contains("delta_b"), "{pre}");
+        assert!(pre.contains(r#"GROUP BY "b"."k""#), "{pre}");
+        assert!(!pre.contains(r#""join""#), "{pre}");
+    }
+
+    #[test]
+    fn test_snapshot_aggregate_over_three_way_join_rewrites_nested_aliases() {
+        let a = scan_with_pk(1, "a", "r", "a", &["id", "k", "val"], &["id"]);
+        let b = scan_with_pk(2, "b", "r", "b", &["k", "name"], &["k"]);
+        let d = scan_with_pk(3, "d", "r", "d", &["k", "extra"], &["k"]);
+        let ab = inner_join(eq_cond("b", "k", "a", "k"), a, b);
+        let abd = inner_join(eq_cond("d", "k", "b", "k"), ab, d);
+        let agg = aggregate(
+            vec![qcolref("b", "k")],
+            vec![
+                sum_col_expr(qcolref("a", "val"), "total_a"),
+                sum_col_expr(qcolref("d", "extra"), "total_d"),
+            ],
+            abd,
+        );
+
+        let snap = build_snapshot_sql(&agg);
+        assert!(snap.contains(r#""join"."b__k" AS "k""#), "{snap}");
+        assert!(
+            snap.contains(r#"SUM("join"."a__val") AS "total_a""#),
+            "{snap}"
+        );
+        assert!(snap.contains(r#"SUM("d"."extra") AS "total_d""#), "{snap}");
+        assert!(snap.contains(r#"GROUP BY "join"."b__k""#), "{snap}");
+
+        let scan_deltas = HashMap::from([((1, "a".to_string()), "delta_a".to_string())]);
+        let pre =
+            build_pre_change_snapshot_sql(&agg, &scan_deltas, &HashSet::new(), &HashMap::new());
+        assert!(pre.contains(r#""join"."b__k" AS "k""#), "{pre}");
+        assert!(pre.contains(r#"GROUP BY "join"."b__k""#), "{pre}");
+        assert!(pre.contains("delta_a"), "{pre}");
+    }
+
+    #[test]
+    fn test_snapshot_aggregate_over_filter_over_join_and_scan_preserves_where() {
+        let a = scan_with_pk(1, "a", "r", "a", &["id", "k"], &["id"]);
+        let b = scan_with_pk(2, "b", "r", "b", &["k", "name"], &["k"]);
+        let filtered_join = filter(
+            binop(">", qcolref("a", "id"), lit("5")),
+            inner_join(eq_cond("b", "k", "a", "k"), a.clone(), b),
+        );
+        let agg_join = aggregate(
+            vec![qcolref("b", "k")],
+            vec![count_star("n")],
+            filtered_join,
+        );
+        let snap_join = build_snapshot_sql(&agg_join);
+        assert!(
+            snap_join.contains(r#"WHERE ("a"."id" > 5) GROUP BY "b"."k""#),
+            "{snap_join}"
+        );
+
+        let filtered_scan = filter(binop(">", qcolref("a", "id"), lit("5")), a);
+        let agg_scan = aggregate(
+            vec![qcolref("a", "k")],
+            vec![count_star("n")],
+            filtered_scan,
+        );
+        let snap_scan = build_snapshot_sql(&agg_scan);
+        assert_eq!(
+            snap_scan,
+            r#"(SELECT "a"."k", COUNT(*) AS "n" FROM "r"."a" "a" WHERE ("a"."id" > 5) GROUP BY "a"."k")"#
+        );
+    }
+
+    #[test]
+    fn test_snapshot_having_filter_over_aggregate_preserved_in_pre_change() {
+        let a = scan_with_pk(1, "a", "r", "a", &["id", "k"], &["id"]);
+        let b = scan_with_pk(2, "b", "r", "b", &["k", "name"], &["k"]);
+        let agg = aggregate(
+            vec![qcolref("b", "k")],
+            vec![count_star("n")],
+            inner_join(eq_cond("b", "k", "a", "k"), a, b),
+        );
+        let having = filter(binop(">", colref("n"), lit("1")), agg);
+
+        let snap = build_snapshot_sql(&having);
+        assert!(snap.contains("__having_sub WHERE (n > 1)"), "{snap}");
+
+        let scan_deltas = HashMap::from([((1, "a".to_string()), "delta_a".to_string())]);
+        let pre =
+            build_pre_change_snapshot_sql(&having, &scan_deltas, &HashSet::new(), &HashMap::new());
+        assert!(pre.contains("__having_sub WHERE (n > 1)"), "{pre}");
+        assert!(pre.contains("delta_a"), "{pre}");
+    }
+
+    #[test]
+    fn test_snapshot_bushy_join_disambiguates_duplicate_child_aliases() {
+        let a = scan_with_pk(1, "a", "r", "a", &["id", "k"], &["id"]);
+        let b = scan_with_pk(2, "b", "r", "b", &["k"], &["k"]);
+        let c = scan_with_pk(3, "c", "r", "c", &["id", "k"], &["id"]);
+        let d = scan_with_pk(4, "d", "r", "d", &["k"], &["k"]);
+        let left = inner_join(eq_cond("a", "k", "b", "k"), a, b);
+        let right = inner_join(eq_cond("c", "k", "d", "k"), c, d);
+        let bushy = inner_join(eq_cond("b", "k", "d", "k"), left, right);
+        let agg = aggregate(vec![qcolref("b", "k")], vec![count_star("n")], bushy);
+
+        let snap = build_snapshot_sql(&agg);
+        assert!(snap.contains(r#""join_l" JOIN"#), "{snap}");
+        assert!(snap.contains(r#""join_r" ON"#), "{snap}");
+        assert!(snap.contains(r#""join_l"."b__k" AS "k""#), "{snap}");
+        assert!(snap.contains(r#"GROUP BY "join_l"."b__k""#), "{snap}");
+    }
+
+    #[test]
+    fn test_snapshot_window_over_join_inlines_from() {
+        let a = scan_with_pk(1, "a", "r", "a", &["id", "k"], &["id"]);
+        let b = scan_with_pk(2, "b", "r", "b", &["k"], &["k"]);
+        let w = OpTree::Window {
+            window_exprs: vec![crate::dvm::parser::WindowExpr {
+                func_name: "row_number".into(),
+                args: vec![],
+                partition_by: vec![qcolref("b", "k")],
+                order_by: vec![crate::dvm::parser::SortExpr {
+                    expr: qcolref("a", "id"),
+                    ascending: true,
+                    nulls_first: false,
+                }],
+                frame_clause: None,
+                alias: "rn".into(),
+            }],
+            partition_by: vec![qcolref("b", "k")],
+            pass_through: vec![(qcolref("b", "k"), "k".into())],
+            child: Box::new(inner_join(eq_cond("b", "k", "a", "k"), a, b)),
+        };
+
+        let snap = build_snapshot_sql(&w);
+        assert!(
+            snap.contains(r#"FROM "r"."a" "a" JOIN "r"."b" "b""#),
+            "{snap}"
+        );
+        assert!(snap.contains(r#"PARTITION BY "b"."k""#), "{snap}");
+        assert!(snap.contains(r#"ORDER BY "a"."id""#), "{snap}");
+    }
+
+    fn sum_col_expr(arg: Expr, alias: &str) -> crate::dvm::parser::AggExpr {
+        crate::dvm::parser::AggExpr {
+            analyzed_argument: None,
+            function: crate::dvm::parser::AggFunc::Sum,
+            argument: Some(arg),
+            alias: alias.to_string(),
+            is_distinct: false,
+            second_arg: None,
+            filter: None,
+            order_within_group: None,
+            statistical_support: None,
+        }
     }
 }

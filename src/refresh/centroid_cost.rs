@@ -107,7 +107,7 @@ impl CostHistory {
                 "centroid_algebraic" if observation.reason().is_none() => {
                     algebraic.push(elapsed_ms)
                 }
-                "merge" | "merge_prepared" | "explicit_dml"
+                "merge" | "merge_prepared" | "explicit_dml" | "pipeline"
                     if matches!(
                         observation.reason(),
                         None | Some(RESCAN | SAMPLE | RESCAN_ACTIVE)
@@ -281,5 +281,16 @@ mod tests {
         }
         let history = CostHistory { observations };
         assert!(!history.in_cooldown(42, 7));
+    }
+
+    #[test]
+    fn preference_counts_pipelined_rescans() {
+        let mut observations = Vec::new();
+        for _ in 0..3 {
+            observations.push(observation("centroid_algebraic", 40.0, None));
+            observations.push(observation("pipeline", 12.0, Some(RESCAN_ACTIVE)));
+        }
+        let history = CostHistory { observations };
+        assert_eq!(history.preference(42, 7, 4, 1000), Preference::Rescan);
     }
 }

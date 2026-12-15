@@ -501,6 +501,37 @@ SELECT pgtrickle.create_stream_table(
 -- only FULL refresh mode or polling-based change detection is supported.
 ```
 
+## TimescaleDB Hypertables (Chunk Drop / Detach Recovery)
+
+TimescaleDB hypertables organize chunks via PostgreSQL inheritance
+(`pg_inherits`) and internal catalog operations rather than declarative
+`pg_partitioned_table` partitions:
+
+- **Silent chunk drop and detach detection**: `drop_chunks()`,
+  `add_retention_policy()`, and `CALL detach_chunk(...)` remove or unlink chunks
+  without firing PostgreSQL `ddl_command_end` or `sql_drop` event triggers.
+  `pg_trickle` compares saved descendant snapshots against `pg_inherits` during
+  manual refreshes and zero-DML scheduler ticks (propagating topology inspection
+  errors as retryable failures rather than `NO_DATA` skips).
+- **Protected recovery and trigger cleanup**:
+  - Removed or detached chunks invalidate dependent stream tables and trigger a
+    protected `FULL` reinitialization (or explicit `SUSPENDED` recovery for
+    `IMMEDIATE` streams).
+  - Row-level CDC trigger functions generated for authentic TimescaleDB
+    hypertables check `pg_inherits` and trusted hypertable metadata without
+    embedded numeric OIDs, blocking writes on detached chunks even before the
+    next refresh runs while adding zero extra queries to ordinary heap row
+    triggers.
+  - During reconciliation, verified `pg_trickle` triggers on detached chunks
+    are dropped under `ACCESS EXCLUSIVE` locks after re-checking `pg_inherits`
+    and trigger identity.
+- **Ordinary chunk additions**: Creating new chunks during `INSERT` updates
+  tracked descendants without forcing spurious reinitializations; compressed
+  chunks retain their `pg_inherits` OIDs.
+- **Deferred / separately tracked scope**: Hypertable `TRIM`/`RETAIN` partition
+  retention and automatic delete-with-source are deferred to `#1663`. WAL CDC
+  (`#1660`) and `IMMEDIATE` admission (`#1661`) safeguards are tracked separately.
+
 ## Known Caveats
 
 | Caveat | Description |

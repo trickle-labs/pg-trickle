@@ -42,43 +42,43 @@ REVOKE ALL ON TABLE pgtrickle.pgt_centroid_states, pgtrickle.pgt_centroid_groups
 SELECT pg_catalog.pg_extension_config_dump('pgtrickle.pgt_centroid_states', 'WHERE false');
 SELECT pg_catalog.pg_extension_config_dump('pgtrickle.pgt_centroid_groups', 'WHERE false');
 
-CREATE FUNCTION pgtrickle._centroid_initialization_sql(text)
-RETURNS text STABLE LANGUAGE c AS 'MODULE_PATHNAME', '_centroid_initialization_sql_wrapper';
+CREATE FUNCTION pgtrickle._centroid_initialization_sql("query" text)
+RETURNS text STABLE STRICT LANGUAGE c AS 'MODULE_PATHNAME', '_centroid_initialization_sql_wrapper';
 
-CREATE FUNCTION pgtrickle._centroid_staging_sql(text)
-RETURNS text STABLE LANGUAGE c AS 'MODULE_PATHNAME', '_centroid_staging_sql_wrapper';
+CREATE FUNCTION pgtrickle._centroid_staging_sql("query" text)
+RETURNS text STABLE STRICT LANGUAGE c AS 'MODULE_PATHNAME', '_centroid_staging_sql_wrapper';
 
-CREATE FUNCTION pgtrickle._centroid_stage_state(oid)
-RETURNS text SECURITY DEFINER SET search_path TO pgtrickle, pg_catalog, pg_temp
+CREATE FUNCTION pgtrickle._centroid_stage_state("stream_table" oid)
+RETURNS text STRICT SECURITY DEFINER SET search_path TO pgtrickle, pg_catalog, pg_temp
 LANGUAGE c AS 'MODULE_PATHNAME', '_centroid_stage_state_wrapper';
 REVOKE ALL ON FUNCTION pgtrickle._centroid_stage_state(oid) FROM PUBLIC;
 
-CREATE FUNCTION pgtrickle._centroid_prepare_state(oid)
-RETURNS text SECURITY DEFINER SET search_path TO pgtrickle, pg_catalog, pg_temp
+CREATE FUNCTION pgtrickle._centroid_prepare_state("stream_table" oid)
+RETURNS text STRICT SECURITY DEFINER SET search_path TO pgtrickle, pg_catalog, pg_temp
 LANGUAGE c AS 'MODULE_PATHNAME', '_centroid_prepare_state_wrapper';
 REVOKE ALL ON FUNCTION pgtrickle._centroid_prepare_state(oid) FROM PUBLIC;
 
-CREATE FUNCTION pgtrickle._centroid_delta_sql(oid, text, text)
-RETURNS text SECURITY DEFINER SET search_path TO pgtrickle, pg_catalog, pg_temp
+CREATE FUNCTION pgtrickle._centroid_delta_sql("stream_table" oid, "previous" text, "next" text)
+RETURNS text STRICT SECURITY DEFINER SET search_path TO pgtrickle, pg_catalog, pg_temp
 LANGUAGE c AS 'MODULE_PATHNAME', '_centroid_delta_sql_wrapper';
 REVOKE ALL ON FUNCTION pgtrickle._centroid_delta_sql(oid, text, text) FROM PUBLIC;
 
-CREATE FUNCTION pgtrickle._centroid_stage_delta(oid, text, text)
-RETURNS text SECURITY DEFINER SET search_path TO pgtrickle, pg_catalog, pg_temp
+CREATE FUNCTION pgtrickle._centroid_stage_delta("stream_table" oid, "previous" text, "next" text)
+RETURNS text STRICT SECURITY DEFINER SET search_path TO pgtrickle, pg_catalog, pg_temp
 LANGUAGE c AS 'MODULE_PATHNAME', '_centroid_stage_delta_wrapper';
 REVOKE ALL ON FUNCTION pgtrickle._centroid_stage_delta(oid, text, text) FROM PUBLIC;
 
-CREATE FUNCTION pgtrickle._centroid_stage_candidates(oid, text, text)
-RETURNS text SECURITY DEFINER SET search_path TO pgtrickle, pg_catalog, pg_temp
+CREATE FUNCTION pgtrickle._centroid_stage_candidates("stream_table" oid, "previous" text, "next" text)
+RETURNS text STRICT SECURITY DEFINER SET search_path TO pgtrickle, pg_catalog, pg_temp
 LANGUAGE c AS 'MODULE_PATHNAME', '_centroid_stage_candidates_wrapper';
 REVOKE ALL ON FUNCTION pgtrickle._centroid_stage_candidates(oid, text, text) FROM PUBLIC;
 
-CREATE FUNCTION pgtrickle._centroid_candidate_sql(oid, text, text)
-RETURNS text SECURITY DEFINER SET search_path TO pgtrickle, pg_catalog, pg_temp
+CREATE FUNCTION pgtrickle._centroid_candidate_sql("stream_table" oid, "previous" text, "next" text)
+RETURNS text STRICT SECURITY DEFINER SET search_path TO pgtrickle, pg_catalog, pg_temp
 LANGUAGE c AS 'MODULE_PATHNAME', '_centroid_candidate_sql_wrapper';
 REVOKE ALL ON FUNCTION pgtrickle._centroid_candidate_sql(oid, text, text) FROM PUBLIC;
 
-CREATE FUNCTION pgtrickle._centroid_delta_step(double precision[], real[], smallint)
+CREATE FUNCTION pgtrickle._centroid_delta_step("state" double precision[], "values" real[], "sign" smallint)
 RETURNS double precision[] IMMUTABLE PARALLEL SAFE
 LANGUAGE c AS 'MODULE_PATHNAME', '_centroid_delta_step_wrapper';
 
@@ -89,11 +89,11 @@ CREATE AGGREGATE pgtrickle._centroid_delta(real[], smallint) (
     PARALLEL = UNSAFE
 );
 
-CREATE FUNCTION pgtrickle._centroid_init_raw(double precision[], integer)
+CREATE FUNCTION pgtrickle._centroid_init_raw("delta" double precision[], "dimensions" integer)
 RETURNS double precision[] IMMUTABLE PARALLEL SAFE
 LANGUAGE c AS 'MODULE_PATHNAME', '_centroid_init_raw_wrapper';
 
-CREATE FUNCTION pgtrickle._centroid_init(double precision[], integer)
+CREATE FUNCTION pgtrickle._centroid_init("delta" double precision[], "dimensions" integer)
 RETURNS double precision[] LANGUAGE SQL IMMUTABLE PARALLEL SAFE AS $$
     SELECT pgtrickle._centroid_init_raw(
         CASE WHEN $1 IS NULL OR (pg_catalog.cardinality($1) > 0 AND
@@ -106,16 +106,16 @@ GRANT EXECUTE ON FUNCTION pgtrickle._centroid_delta(real[], smallint) TO PUBLIC;
 GRANT EXECUTE ON FUNCTION pgtrickle._centroid_init_raw(double precision[], integer) TO PUBLIC;
 GRANT EXECUTE ON FUNCTION pgtrickle._centroid_init(double precision[], integer) TO PUBLIC;
 
-CREATE FUNCTION pgtrickle._centroid_finalize_raw(double precision[], integer)
+CREATE FUNCTION pgtrickle._centroid_finalize_raw("state" double precision[], "dimensions" integer)
 RETURNS real[] IMMUTABLE PARALLEL SAFE
 LANGUAGE c AS 'MODULE_PATHNAME', '_centroid_finalize_raw_wrapper';
 
-CREATE FUNCTION pgtrickle._centroid_check_count(double precision[], bigint, integer)
+CREATE FUNCTION pgtrickle._centroid_check_count("state" double precision[], "group_count" bigint, "dimensions" integer)
 RETURNS double precision[] IMMUTABLE PARALLEL SAFE
 LANGUAGE c AS 'MODULE_PATHNAME', '_centroid_check_count_wrapper';
 REVOKE ALL ON FUNCTION pgtrickle._centroid_check_count(double precision[], bigint, integer) FROM PUBLIC;
 
-CREATE FUNCTION pgtrickle._centroid_finalize(double precision[], integer)
+CREATE FUNCTION pgtrickle._centroid_finalize("state" double precision[], "dimensions" integer)
 RETURNS real[] LANGUAGE SQL IMMUTABLE PARALLEL SAFE AS $$
     SELECT pgtrickle._centroid_finalize_raw(
         CASE WHEN $1 IS NULL OR pg_catalog.array_ndims($1) IS DISTINCT FROM 1
@@ -123,11 +123,11 @@ RETURNS real[] LANGUAGE SQL IMMUTABLE PARALLEL SAFE AS $$
              THEN NULL::double precision[] ELSE $1 END, $2)
 $$;
 
-CREATE FUNCTION pgtrickle._centroid_merge_raw(double precision[], double precision[], integer, boolean)
+CREATE FUNCTION pgtrickle._centroid_merge_raw("previous" double precision[], "delta" double precision[], "dimensions" integer, "new_group" boolean)
 RETURNS double precision[] IMMUTABLE PARALLEL SAFE
 LANGUAGE c AS 'MODULE_PATHNAME', '_centroid_merge_raw_wrapper';
 
-CREATE FUNCTION pgtrickle._centroid_merge(double precision[], double precision[], integer, boolean)
+CREATE FUNCTION pgtrickle._centroid_merge("previous" double precision[], "delta" double precision[], "dimensions" integer, "new_group" boolean)
 RETURNS double precision[] LANGUAGE SQL IMMUTABLE PARALLEL SAFE AS $$
     SELECT pgtrickle._centroid_merge_raw(
         CASE WHEN $1 IS NULL OR $2 IS NULL
@@ -140,12 +140,12 @@ RETURNS double precision[] LANGUAGE SQL IMMUTABLE PARALLEL SAFE AS $$
 $$;
 
 CREATE FUNCTION pgtrickle._centroid_rebase_reason_raw(
-    bigint, bigint, bigint, double precision[], double precision[]
+    "count" bigint, "operations" bigint, "changes" bigint, "sums" double precision[], "magnitudes" double precision[]
 ) RETURNS text IMMUTABLE PARALLEL SAFE
 LANGUAGE c AS 'MODULE_PATHNAME', '_centroid_rebase_reason_raw_wrapper';
 
 CREATE FUNCTION pgtrickle._centroid_rebase_reason(
-    bigint, bigint, bigint, double precision[], double precision[]
+    "count" bigint, "operations" bigint, "changes" bigint, "sums" double precision[], "magnitudes" double precision[]
 ) RETURNS text LANGUAGE SQL IMMUTABLE PARALLEL SAFE AS $$
     SELECT CASE WHEN pg_catalog.array_ndims($4) IS DISTINCT FROM 1
                       OR pg_catalog.array_ndims($5) IS DISTINCT FROM 1
@@ -455,3 +455,467 @@ SET search_path TO pgtrickle, pg_catalog, pg_temp
 AS 'MODULE_PATHNAME', '_bounded_stage_scan_wrapper';
 
 GRANT EXECUTE ON FUNCTION pgtrickle._bounded_stage_scan(bigint, oid, pg_lsn, smallint) TO PUBLIC;
+
+-- #1560 / OP-6: Concurrent shadow FULL operator API.
+CREATE OR REPLACE FUNCTION pgtrickle."start_shadow_full_refresh"("name" text)
+RETURNS bigint
+LANGUAGE c STRICT SECURITY DEFINER
+SET search_path TO pgtrickle, pg_catalog, pg_temp
+AS 'MODULE_PATHNAME', 'start_shadow_full_refresh_wrapper';
+
+REVOKE EXECUTE ON FUNCTION pgtrickle.start_shadow_full_refresh(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION pgtrickle.start_shadow_full_refresh(text) TO pgtrickle_operator;
+
+CREATE OR REPLACE FUNCTION pgtrickle."shadow_build_status"()
+RETURNS TABLE (
+    "build_id" bigint,
+    "pgt_id" bigint,
+    "pgt_name" text,
+    "state" text,
+    "trigger_kind" text,
+    "started_at" timestamp with time zone,
+    "updated_at" timestamp with time zone,
+    "error_code" text,
+    "error_detail" text,
+    "diff_stage_ms" bigint,
+    "cutover_queue_ms" bigint,
+    "cutover_hold_ms" bigint,
+    "cutover_commit_ms" bigint
+)
+LANGUAGE c STRICT SECURITY DEFINER
+SET search_path TO pgtrickle, pg_catalog, pg_temp
+AS 'MODULE_PATHNAME', 'shadow_build_status_wrapper';
+
+REVOKE EXECUTE ON FUNCTION pgtrickle.shadow_build_status() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION pgtrickle.shadow_build_status() TO pgtrickle_operator;
+
+CREATE OR REPLACE PROCEDURE pgtrickle."refresh_stream_table_concurrent"(p_name text)
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_build_id bigint;
+    v_state text;
+    v_error_code text;
+    v_error_detail text;
+BEGIN
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'refresh_stream_table_concurrent requires READ COMMITTED isolation';
+    END IF;
+
+    SELECT pgtrickle.start_shadow_full_refresh(p_name) INTO v_build_id;
+    LOOP
+        SELECT s.state, s.error_code, s.error_detail
+          INTO v_state, v_error_code, v_error_detail
+          FROM pgtrickle.shadow_build_status() s
+         WHERE s.build_id = v_build_id;
+
+        IF v_state = 'COMPLETED' THEN
+            RETURN;
+        ELSIF v_state IN ('ABORTED', 'FAILED') THEN
+            RAISE EXCEPTION 'concurrent shadow FULL build % ended in % (%): %',
+                v_build_id, v_state, v_error_code, v_error_detail;
+        END IF;
+        PERFORM pg_catalog.pg_sleep(0.1);
+    END LOOP;
+END;
+$$;
+
+COMMENT ON PROCEDURE pgtrickle."refresh_stream_table_concurrent"(text) IS
+    'Start and wait for an operator-requested concurrent shadow FULL refresh. Requires READ COMMITTED isolation.';
+
+REVOKE EXECUTE ON PROCEDURE pgtrickle.refresh_stream_table_concurrent(text) FROM PUBLIC;
+GRANT EXECUTE ON PROCEDURE pgtrickle.refresh_stream_table_concurrent(text) TO pgtrickle_operator;
+
+-- Refresh stream_tables_info while preserving existing column positions and appending new v0.109.0 columns.
+CREATE OR REPLACE VIEW pgtrickle.stream_tables_info AS
+SELECT st.pgt_id,
+       st.pgt_relid,
+       st.pgt_name,
+       st.pgt_schema,
+       st.defining_query,
+       st.original_query,
+       st.schedule,
+       st.refresh_mode,
+       st.requested_refresh_mode,
+       st.status,
+       st.is_populated,
+       st.data_timestamp,
+       st.frontier,
+       st.tentative_frontier,
+       st.last_refresh_at,
+       st.consecutive_errors,
+       st.needs_reinit,
+       st.auto_threshold,
+       st.last_full_ms,
+       st.functions_used,
+       st.topk_limit,
+       st.topk_order_by,
+       st.topk_offset,
+       st.diamond_consistency,
+       st.diamond_schedule_policy,
+       st.has_keyless_source,
+       st.function_hashes,
+       st.requested_cdc_mode,
+       st.is_append_only,
+       st.scc_id,
+       st.last_fixpoint_iterations,
+       st.max_differential_joins,
+       st.max_delta_fraction,
+       st.pooler_compatibility_mode,
+       st.refresh_tier,
+       st.effective_refresh_mode,
+       st.fuse_mode,
+       st.fuse_state,
+       st.fuse_ceiling,
+       st.fuse_sensitivity,
+       st.blown_at,
+       st.blow_reason,
+       st.last_error_message,
+       st.last_error_at,
+       st.self_heal_work_mem_percent,
+       st.self_heal_lock_backoff_exponent,
+       st.self_heal_success_streak,
+       st.last_error_code,
+       st.last_error_retryable,
+       st.downstream_publication_name,
+       st.freshness_deadline_ms,
+       st.target_freshness_mode,
+       st.refresh_reason,
+       st.refresh_reason_detail,
+       st.st_partition_key,
+       st.in_shadow_build,
+       st.shadow_table_name,
+       st.st_placement,
+       st.temporal_mode,
+       st.storage_backend,
+       st.post_refresh_action,
+       st.reindex_drift_threshold,
+       st.rows_changed_since_last_reindex,
+       st.last_reindex_at,
+       st.column_lineage,
+       st.defining_query_hash,
+       st.storage_fillfactor,
+       st.query_complexity_class,
+       st.row_identity_version,
+       st.row_probe_version,
+       st.window_strategy,
+       st.created_at,
+       st.updated_at,
+       st.defining_search_path,
+       st.orchestration_mode,
+       st.contract_generation,
+       now() - st.last_refresh_at AS staleness,
+       CASE WHEN st.schedule IS NOT NULL
+                 AND st.schedule !~ '[\s@]'
+            THEN EXTRACT(EPOCH FROM (now() - st.last_refresh_at)) >
+                 pgtrickle.parse_duration_seconds(st.schedule)
+            ELSE NULL::boolean
+       END AS stale,
+       CASE WHEN st.topk_limit IS NOT NULL THEN TRUE ELSE FALSE END AS is_topk,
+       st.recovery_generation,
+       st.ann_refresh_epoch,
+       st.ann_churn_generation,
+       st.ann_churn_operations,
+       st.fuse_over_ceiling_cycles
+FROM pgtrickle.pgt_stream_tables st;
+
+
+-- Keep upgraded function definitions and execution attributes aligned with fresh installs.
+CREATE OR REPLACE FUNCTION pgtrickle.row_identity_v2_recreation_preflight()
+RETURNS JSONB
+LANGUAGE plpgsql
+SET search_path TO pgtrickle, pg_catalog, pg_temp
+AS $row_identity_v2_recreation_preflight$
+DECLARE
+    v_checks JSONB[] := ARRAY[]::JSONB[];
+    v_check JSONB;
+    v_check_list JSONB;
+    v_ok BOOLEAN;
+    v_server_major INTEGER;
+    v_bad_metadata BIGINT;
+    v_bad_storage BIGINT;
+    v_bad_buffers BIGINT;
+    v_bad_sources BIGINT;
+    v_bad_identity_types BIGINT;
+    v_bad_indexes BIGINT;
+    v_bad_index_sizes BIGINT;
+    v_max_index_bytes BIGINT;
+    v_scheduler_paused BOOLEAN;
+    v_inventory_ack BOOLEAN;
+    v_unacknowledged_consumers BIGINT;
+    v_change_schema TEXT := COALESCE(
+        current_setting('pg_trickle.change_buffer_schema', TRUE),
+        'pgtrickle_changes'
+    );
+BEGIN
+    IF NOT pgtrickle._row_identity_v2_admin() THEN
+        RAISE EXCEPTION 'pg_trickle: recreation preflight requires the extension owner or superuser'
+            USING ERRCODE = '42501';
+    END IF;
+
+    v_server_major := COALESCE(
+        current_setting('server_version_num', TRUE), '0'
+    )::INTEGER / 10000;
+    SELECT count(*) INTO v_bad_metadata
+      FROM (
+          SELECT 1
+            FROM pgtrickle.pgt_stream_tables
+           WHERE row_identity_version IS DISTINCT FROM 3
+              OR row_probe_version IS DISTINCT FROM 1
+          UNION ALL
+          SELECT 1
+            FROM pgtrickle.pgt_change_buffers
+           WHERE row_identity_version IS DISTINCT FROM 3
+              OR row_probe_version IS DISTINCT FROM 1
+      ) invalid_metadata;
+
+    SELECT count(*) INTO v_bad_storage
+      FROM pgtrickle.pgt_stream_tables st
+      LEFT JOIN pg_attribute a
+        ON a.attrelid = st.pgt_relid
+       AND a.attname = '__pgt_row_id'
+       AND a.attnum > 0
+       AND NOT a.attisdropped
+     WHERE a.atttypid IS DISTINCT FROM 'bytea'::regtype
+        OR a.attnotnull IS DISTINCT FROM TRUE;
+
+    SELECT count(*) INTO v_bad_buffers
+      FROM pgtrickle.pgt_change_buffers cb
+      LEFT JOIN pg_attribute a
+        ON a.attrelid = to_regclass(format('%I.%I', v_change_schema, cb.buffer_key))
+       AND a.attname = '__pgt_row_id'
+       AND a.attnum > 0
+       AND NOT a.attisdropped
+     WHERE a.atttypid IS DISTINCT FROM 'bytea'::regtype
+        OR a.attnotnull IS DISTINCT FROM TRUE;
+
+    SELECT count(*) INTO v_bad_sources
+      FROM pgtrickle.pgt_dependencies d
+      LEFT JOIN pg_class c ON c.oid = d.source_relid
+     WHERE d.source_type IN ('TABLE', 'STREAM_TABLE', 'VIEW', 'MATVIEW', 'FOREIGN_TABLE')
+       AND c.oid IS NULL;
+
+    SELECT count(*) INTO v_bad_identity_types
+      FROM pgtrickle.pgt_dependencies d
+      CROSS JOIN LATERAL unnest(COALESCE(d.columns_used, ARRAY[]::TEXT[])) AS u(column_name)
+      LEFT JOIN pg_attribute a
+        ON a.attrelid = d.source_relid
+       AND a.attname = u.column_name
+       AND a.attnum > 0
+       AND NOT a.attisdropped
+      LEFT JOIN pg_type t ON t.oid = a.atttypid
+      LEFT JOIN pg_collation co ON co.oid = a.attcollation
+     WHERE d.source_type IN ('TABLE', 'STREAM_TABLE', 'VIEW', 'MATVIEW', 'FOREIGN_TABLE')
+       AND (
+           a.attrelid IS NULL
+           OR (
+               t.typtype <> 'e'
+               AND t.typname <> ALL (ARRAY[
+                   'bool', 'int2', 'int4', 'int8', 'oid', 'float4', 'float8',
+                   'numeric', 'text', 'varchar', 'bpchar', 'bytea', 'uuid',
+                   'date', 'time', 'timestamp', 'timestamptz', 'timetz',
+                   'interval', 'inet', 'cidr', 'macaddr', 'macaddr8',
+                   'bit', 'varbit'
+               ]::NAME[])
+           )
+               OR a.atttypmod IS NULL
+               OR (co.oid IS NOT NULL AND co.collisdeterministic IS DISTINCT FROM TRUE)
+       );
+
+    SELECT count(*) INTO v_bad_indexes
+      FROM pgtrickle.pgt_stream_tables st
+     WHERE NOT EXISTS (
+         SELECT 1
+           FROM pg_index i
+           JOIN pg_class ic ON ic.oid = i.indexrelid
+           JOIN pg_am am ON am.oid = ic.relam
+          WHERE i.indrelid = st.pgt_relid
+            AND i.indisvalid
+            AND i.indisready
+            AND am.amname = 'btree'
+            AND NOT (0 = ANY (i.indclass))
+            AND pg_get_indexdef(i.indexrelid) LIKE '%__pgt_row_id%'
+     );
+    SELECT count(*) INTO v_bad_index_sizes
+      FROM pgtrickle.pgt_stream_tables st
+      JOIN pg_index i ON i.indrelid = st.pgt_relid
+     WHERE i.indisvalid
+       AND pg_get_indexdef(i.indexrelid) LIKE '%__pgt_row_id%'
+       AND pg_relation_size(i.indexrelid) IS NULL;
+    SELECT COALESCE(max(pg_relation_size(i.indexrelid)), 0)
+      INTO v_max_index_bytes
+      FROM pgtrickle.pgt_stream_tables st
+      JOIN pg_index i ON i.indrelid = st.pgt_relid
+     WHERE i.indisvalid
+       AND pg_get_indexdef(i.indexrelid) LIKE '%__pgt_row_id%';
+
+    v_scheduler_paused := COALESCE(
+        current_setting('pg_trickle.enabled', TRUE), 'on'
+    )::BOOLEAN = FALSE;
+    SELECT COALESCE(bool_and(acknowledged), FALSE)
+      INTO v_inventory_ack
+      FROM pgtrickle.pgt_row_identity_v2_inventory
+     WHERE inventory_id;
+    SELECT count(*) INTO v_unacknowledged_consumers
+      FROM pgtrickle.pgt_row_identity_v2_consumers
+     WHERE NOT acknowledged;
+
+    v_check := jsonb_build_object(
+        'check', 'SUPPORTED_POSTGRESQL_MAJOR', 'ok', v_server_major = 18,
+        'detail', format('server major=%s; V2 registry supports major 18', v_server_major)
+    );
+    v_checks := array_append(v_checks, v_check);
+    v_checks := array_append(v_checks, jsonb_build_object(
+        'check', 'IDENTITY_METADATA', 'ok', v_bad_metadata = 0,
+        'detail', format('%s stream-table/buffer rows have stale or unknown version markers', v_bad_metadata)
+    ));
+    v_checks := array_append(v_checks, jsonb_build_object(
+        'check', 'STORAGE_SCHEMA', 'ok', v_bad_storage = 0,
+        'detail', format('%s stream tables lack __pgt_row_id BYTEA NOT NULL', v_bad_storage)
+    ));
+    v_checks := array_append(v_checks, jsonb_build_object(
+        'check', 'BUFFER_SCHEMA', 'ok', v_bad_buffers = 0,
+        'detail', format('%s change buffers lack __pgt_row_id BYTEA NOT NULL', v_bad_buffers)
+    ));
+    v_checks := array_append(v_checks, jsonb_build_object(
+        'check', 'IDENTITY_TYPES_AND_COLLATIONS', 'ok', v_bad_identity_types = 0,
+        'detail', format('%s source identity columns are missing, unsupported, or nondeterministically collated', v_bad_identity_types)
+    ));
+    v_checks := array_append(v_checks, jsonb_build_object(
+        'check', 'SOURCE_KEY_ELIGIBILITY', 'ok', v_bad_sources = 0,
+        'detail', format('%s source relations are missing; keyless sources remain valid and use exact full-ID matching', v_bad_sources)
+    ));
+    v_checks := array_append(v_checks, jsonb_build_object(
+        'check', 'ROW_ID_INDEXES', 'ok', v_bad_indexes = 0 AND v_bad_index_sizes = 0,
+        'detail', format('%s stream tables lack a valid row-id index; %s index sizes could not be read; largest=%s bytes', v_bad_indexes, v_bad_index_sizes, v_max_index_bytes)
+    ));
+    v_checks := array_append(v_checks, jsonb_build_object(
+        'check', 'SCHEDULER_PAUSED', 'ok', v_scheduler_paused,
+        'detail', CASE WHEN v_scheduler_paused
+            THEN 'pg_trickle.enabled is off for this database'
+            ELSE 'set pg_trickle.enabled=off and reload configuration before teardown'
+        END
+    ));
+    v_checks := array_append(v_checks, jsonb_build_object(
+        'check', 'EXTERNAL_CONSUMER_INVENTORY',
+        'ok', v_inventory_ack AND v_unacknowledged_consumers = 0,
+        'detail', format('inventory acknowledged=%s; unacknowledged consumers=%s', v_inventory_ack, v_unacknowledged_consumers)
+    ));
+
+    SELECT jsonb_agg(value) INTO v_check_list FROM unnest(v_checks) AS checks(value);
+    SELECT COALESCE(bool_and((value ->> 'ok')::BOOLEAN), TRUE)
+      INTO v_ok
+      FROM unnest(v_checks) AS checks(value);
+
+    RETURN jsonb_build_object(
+        'ok', v_ok,
+        'release', '0.87.17',
+        'checks', COALESCE(v_check_list, '[]'::JSONB),
+        'instructions', jsonb_build_array(
+            'Pause the scheduler and wait for in-flight refreshes to drain.',
+            'Export stream-table definitions and metadata before dropping anything.',
+            'Drop V1 stream tables in reverse dependency order and clean only unused V1 buffers.',
+            'Install and restart the v0.87.17 binary, then run ALTER EXTENSION pg_trickle UPDATE.',
+            'Recreate stream tables in dependency order and perform fresh initial refreshes.',
+            'Update every external consumer to BYTEA, resnapshot after refresh, and acknowledge completion.',
+            'Writes made during the recreation window are not replayed; resume writes only after resnapshot.'
+        )
+    );
+END
+$row_identity_v2_recreation_preflight$;
+
+CREATE OR REPLACE FUNCTION pgtrickle."canary_diff"(
+    p_name text
+)
+RETURNS TABLE(
+    row_source text,
+    diff_row   text
+)
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_schema        text;
+    v_table         text;
+    v_canary        text;
+    v_dot           int;
+    v_live_oid      oid;
+    v_canary_oid    oid;
+    v_live_names    text[];
+    v_canary_names  text[];
+    v_live_columns  text;
+    v_canary_columns text;
+    v_sql           text;
+BEGIN
+    v_dot    := strpos(p_name, '.');
+    IF v_dot > 0 THEN
+        v_schema := substr(p_name, 1, v_dot - 1);
+        v_table  := substr(p_name, v_dot + 1);
+    ELSE
+        v_schema := current_schema();
+        v_table  := p_name;
+    END IF;
+
+    v_canary := '__pgt_canary_' || v_table;
+
+    v_live_oid := to_regclass(format('%I.%I', v_schema, v_table));
+    IF v_live_oid IS NULL THEN
+        RAISE EXCEPTION 'Live stream table %.% does not exist', v_schema, v_table
+            USING ERRCODE = '42P01';
+    END IF;
+
+    v_canary_oid := to_regclass(format('%I.%I', v_schema, v_canary));
+    IF v_canary_oid IS NULL THEN
+        RAISE EXCEPTION 'Canary stream table %.% does not exist', v_schema, v_canary
+            USING ERRCODE = '42P01';
+    END IF;
+
+    SELECT
+        array_agg(a.attname::text ORDER BY a.attnum),
+        string_agg(format('%I', a.attname), ', ' ORDER BY a.attnum)
+      INTO v_live_names, v_live_columns
+      FROM pg_attribute a
+     WHERE a.attrelid = v_live_oid
+       AND a.attnum > 0
+       AND NOT a.attisdropped
+       AND left(a.attname::text, 6) <> '__pgt_';
+
+    SELECT
+        array_agg(a.attname::text ORDER BY a.attnum),
+        string_agg(format('%I', a.attname), ', ' ORDER BY a.attnum)
+      INTO v_canary_names, v_canary_columns
+      FROM pg_attribute a
+     WHERE a.attrelid = v_canary_oid
+       AND a.attnum > 0
+       AND NOT a.attisdropped
+       AND left(a.attname::text, 6) <> '__pgt_';
+
+    IF v_live_names IS NULL OR v_live_names IS DISTINCT FROM v_canary_names THEN
+        RAISE EXCEPTION 'Live and canary stream tables have incompatible visible column names or order'
+            USING ERRCODE = '42804';
+    END IF;
+
+    -- Compare typed visible values as multisets. Apply the side label only after
+    -- EXCEPT ALL so it cannot prevent equal rows from cancelling.
+    v_sql := format(
+        'SELECT %L::text AS row_source, ROW(d.*)::text AS diff_row
+           FROM (SELECT %s FROM %I.%I EXCEPT ALL SELECT %s FROM %I.%I) AS d
+         UNION ALL
+         SELECT %L::text, ROW(d.*)::text
+           FROM (SELECT %s FROM %I.%I EXCEPT ALL SELECT %s FROM %I.%I) AS d',
+        'live_only', v_live_columns, v_schema, v_table,
+        v_canary_columns, v_schema, v_canary,
+        'canary_only', v_canary_columns, v_schema, v_canary,
+        v_live_columns, v_schema, v_table
+    );
+
+    BEGIN
+        RETURN QUERY EXECUTE v_sql;
+    EXCEPTION WHEN datatype_mismatch THEN
+        RAISE EXCEPTION 'Live and canary stream tables have incompatible visible column types'
+            USING ERRCODE = '42804';
+    END;
+END;
+$$;
+
+ALTER FUNCTION pgtrickle.write_and_refresh(text, text) SECURITY DEFINER;
+ALTER FUNCTION pgtrickle.write_and_refresh(text, text) SET search_path TO pgtrickle, pg_catalog, pg_temp;

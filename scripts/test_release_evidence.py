@@ -160,6 +160,20 @@ class ReleaseEvidenceTests(unittest.TestCase):
             [[{"id": case, "status": "passed"}]],
         )
 
+    def test_machine_case_parser_ignores_non_object_json_lines(self) -> None:
+        output = "\n".join(
+            [
+                '"search_path=pgtrickle, pg_catalog, pg_temp"',
+                "123",
+                '["list", "line"]',
+                '{"type":"test","event":"ok","name":"pg_trickle::e2e_example_tests$test_required_case"}',
+            ]
+        )
+        self.assertEqual(
+            machine_case_attempts(output, [CASE]),
+            [[{"id": CASE, "status": "passed"}]],
+        )
+
     def test_machine_case_parser_keeps_retried_failures(self) -> None:
         name = "pg_trickle::e2e_example_tests$test_required_case"
         output = "\n".join(

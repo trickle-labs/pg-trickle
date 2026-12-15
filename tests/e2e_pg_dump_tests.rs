@@ -2,6 +2,47 @@ mod e2e;
 use e2e::E2eDb;
 use std::process::Command;
 
+fn dump_sql(db: &E2eDb) -> String {
+    let output = Command::new(env!("CARGO_BIN_EXE_pg_trickle_dump"))
+        .args(["--dsn", db.connection_string()])
+        .output()
+        .expect("run pg_trickle_dump");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).expect("UTF-8 dump")
+}
+
+#[tokio::test]
+async fn test_dump_restores_cdc_append_only_and_pooler_settings() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE events (id int PRIMARY KEY)").await;
+    db.execute(
+        "SELECT pgtrickle.create_stream_table('event_stream', 'SELECT id FROM events', \
+         '1h', 'DIFFERENTIAL', cdc_mode => 'trigger', append_only => true, \
+         pooler_compatibility_mode => true)",
+    )
+    .await;
+
+    let sql = dump_sql(&db).replace("event_stream", "event_copy");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+        .execute(&db.pool)
+        .await
+        .expect("replay CLI export");
+
+    let restored: bool = db
+        .query_scalar(
+            "SELECT requested_cdc_mode IS NOT DISTINCT FROM 'trigger' \
+             AND is_append_only AND pooler_compatibility_mode \
+             FROM pgtrickle.pgt_stream_tables \
+             WHERE pgt_schema = 'public' AND pgt_name = 'event_copy'",
+        )
+        .await;
+    assert!(restored);
+}
+
 #[tokio::test]
 async fn test_definition_exporters_preserve_orchestration_mode() {
     let db = E2eDb::new().await.with_extension().await;
@@ -16,16 +57,7 @@ async fn test_definition_exporters_preserve_orchestration_mode() {
         .await;
     }
 
-    let output = Command::new(env!("CARGO_BIN_EXE_pg_trickle_dump"))
-        .args(["--dsn", db.connection_string()])
-        .output()
-        .expect("run pg_trickle_dump");
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let cli_sql = String::from_utf8(output.stdout).expect("UTF-8 dump");
+    let cli_sql = dump_sql(&db);
 
     for mode in ["EXTERNAL", "MANAGED"] {
         let name = format!("export_{}", mode.to_lowercase());
@@ -624,7 +656,8 @@ async fn test_export_definition_psql_gexec_verbatim_and_topk() {
              'public.audit_top',\
              'SELECT id FROM public.audit_src ORDER BY id LIMIT 1',\
              '1h',\
-             'FULL'\
+             'FULL',\
+             diamond_consistency => 'none'\
          )",
     )
     .await;
@@ -682,4 +715,13 @@ async fn test_export_definition_psql_gexec_verbatim_and_topk() {
     .await
     .expect("count original and copied TopK stream tables");
     assert_eq!((orig_count, copy_count), (1, 1));
+
+    let opted_out: i64 = db
+        .query_scalar(
+            "SELECT count(*) FROM pgtrickle.pgt_stream_tables \
+             WHERE pgt_schema = 'public' AND pgt_name IN ('audit_top', 'audit_top_copy') \
+             AND diamond_consistency = 'none'",
+        )
+        .await;
+    assert_eq!(opted_out, 2);
 }

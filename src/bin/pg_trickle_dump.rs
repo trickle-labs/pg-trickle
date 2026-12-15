@@ -31,6 +31,9 @@ struct StreamTableDumpRow {
     initialize: bool,
     diamond_consistency: String,
     diamond_schedule_policy: String,
+    requested_cdc_mode: Option<String>,
+    append_only: bool,
+    pooler_compatibility_mode: bool,
 }
 
 impl StreamTableDumpRow {
@@ -147,7 +150,10 @@ fn load_stream_tables(client: &mut Client) -> Result<Vec<StreamTableDumpRow>, Bo
              status,
              is_populated,
              diamond_consistency,
-             diamond_schedule_policy
+             diamond_schedule_policy,
+             to_jsonb(st)->>'requested_cdc_mode' AS requested_cdc_mode,
+             COALESCE((to_jsonb(st)->>'is_append_only')::bool, false) AS is_append_only,
+             COALESCE((to_jsonb(st)->>'pooler_compatibility_mode')::bool, false) AS pooler_compatibility_mode
          FROM pgtrickle.pgt_stream_tables st
          ORDER BY pgt_schema, pgt_name",
         &[],
@@ -167,6 +173,9 @@ fn load_stream_tables(client: &mut Client) -> Result<Vec<StreamTableDumpRow>, Bo
             initialize: row.get("is_populated"),
             diamond_consistency: row.get("diamond_consistency"),
             diamond_schedule_policy: row.get("diamond_schedule_policy"),
+            requested_cdc_mode: row.get("requested_cdc_mode"),
+            append_only: row.get("is_append_only"),
+            pooler_compatibility_mode: row.get("pooler_compatibility_mode"),
         })
         .collect())
 }
@@ -315,9 +324,9 @@ fn generate_restore_sql(stream_tables: &[StreamTableDumpRow]) -> String {
     for stream_table in stream_tables {
         let qualified_name = stream_table.qualified_name();
         let _ = writeln!(out, "-- Recreate {qualified_name}");
-        let _ = writeln!(
+        let _ = write!(
             out,
-            "SELECT pgtrickle.create_stream_table(\n    {},\n    {},\n    schedule => {},\n    refresh_mode => {},\n    initialize => {},\n    diamond_consistency => {},\n    diamond_schedule_policy => {},\n    orchestration_mode => {}\n);",
+            "SELECT pgtrickle.create_stream_table(\n    {},\n    {},\n    schedule => {},\n    refresh_mode => {},\n    initialize => {},\n    diamond_consistency => {},\n    diamond_schedule_policy => {},\n    orchestration_mode => {}",
             sql_literal(&qualified_name),
             dollar_quote(&stream_table.query),
             sql_literal(&stream_table.schedule),
@@ -331,6 +340,16 @@ fn generate_restore_sql(stream_tables: &[StreamTableDumpRow]) -> String {
             sql_literal(&stream_table.diamond_schedule_policy),
             sql_literal(&stream_table.orchestration_mode),
         );
+        if let Some(mode) = &stream_table.requested_cdc_mode {
+            let _ = write!(out, ",\n    cdc_mode => {}", sql_literal(mode));
+        }
+        if stream_table.append_only {
+            out.push_str(",\n    append_only => true");
+        }
+        if stream_table.pooler_compatibility_mode {
+            out.push_str(",\n    pooler_compatibility_mode => true");
+        }
+        out.push_str("\n);\n");
 
         if stream_table.status != "ACTIVE" {
             let _ = writeln!(
@@ -398,6 +417,9 @@ mod tests {
                 initialize: true,
                 diamond_consistency: "atomic".to_string(),
                 diamond_schedule_policy: "fastest".to_string(),
+                requested_cdc_mode: None,
+                append_only: false,
+                pooler_compatibility_mode: false,
             },
             StreamTableDumpRow {
                 pgt_id: 1,
@@ -411,6 +433,9 @@ mod tests {
                 initialize: true,
                 diamond_consistency: "atomic".to_string(),
                 diamond_schedule_policy: "fastest".to_string(),
+                requested_cdc_mode: None,
+                append_only: false,
+                pooler_compatibility_mode: false,
             },
         ];
 
@@ -425,8 +450,8 @@ mod tests {
     }
 
     #[test]
-    fn test_generate_restore_sql_restores_non_active_status() {
-        let sql = generate_restore_sql(&[StreamTableDumpRow {
+    fn test_generate_restore_sql_restores_status_and_overrides() {
+        let mut row = StreamTableDumpRow {
             pgt_id: 7,
             schema_name: "public".to_string(),
             stream_name: "orders_st".to_string(),
@@ -438,14 +463,29 @@ mod tests {
             initialize: false,
             diamond_consistency: "atomic".to_string(),
             diamond_schedule_policy: "fastest".to_string(),
-        }]);
+            requested_cdc_mode: Some("trigger".to_string()),
+            append_only: true,
+            pooler_compatibility_mode: true,
+        };
+        let sql = generate_restore_sql(std::slice::from_ref(&row));
 
         assert!(sql.contains("SELECT pgtrickle.create_stream_table("));
         assert!(sql.contains("initialize => false"));
         assert!(sql.contains("orchestration_mode => 'EXTERNAL'"));
+        assert!(sql.contains("cdc_mode => 'trigger'"));
+        assert!(sql.contains("append_only => true"));
+        assert!(sql.contains("pooler_compatibility_mode => true"));
         assert!(sql.contains(
             "SELECT pgtrickle.alter_stream_table('public.orders_st', status => 'SUSPENDED');"
         ));
+
+        row.requested_cdc_mode = None;
+        row.append_only = false;
+        row.pooler_compatibility_mode = false;
+        let sql = generate_restore_sql(&[row]);
+        assert!(!sql.contains("cdc_mode =>"));
+        assert!(!sql.contains("append_only =>"));
+        assert!(!sql.contains("pooler_compatibility_mode =>"));
     }
 
     #[test]

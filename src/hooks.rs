@@ -633,11 +633,36 @@ fn classify_alter_table(fcinfo: pg_sys::FunctionCallInfo) -> AlterTableHint {
         let Some(node) = event.parsetree.as_ref() else {
             return AlterTableHint::Other;
         };
+        // ALTER TABLE RENAME and SET SCHEMA have their own parse node types.
+        // They can change identifiers embedded in cached storage SQL.
+        if matches!(
+            node.type_,
+            pg_sys::NodeTag::T_RenameStmt | pg_sys::NodeTag::T_AlterObjectSchemaStmt
+        ) {
+            return AlterTableHint::StorageShapeChange;
+        }
         if node.type_ != pg_sys::NodeTag::T_AlterTableStmt {
             return AlterTableHint::Other;
         }
         let stmt = &*(event.parsetree as *const pg_sys::AlterTableStmt);
-        if pg_sys::list_length(stmt.cmds) != 1 {
+        // Check every subcommand before the single-command hints below.
+        // A multi-action ALTER TABLE can also change output types or names.
+        let ncmds = pg_sys::list_length(stmt.cmds);
+        for i in 0..ncmds {
+            let cmd = pg_sys::list_nth(stmt.cmds, i) as *const pg_sys::AlterTableCmd;
+            if let Some(cmd) = cmd.as_ref()
+                && cmd.type_ == pg_sys::NodeTag::T_AlterTableCmd
+                && matches!(
+                    cmd.subtype,
+                    pg_sys::AlterTableType::AT_AddColumn
+                        | pg_sys::AlterTableType::AT_DropColumn
+                        | pg_sys::AlterTableType::AT_AlterColumnType
+                )
+            {
+                return AlterTableHint::StorageShapeChange;
+            }
+        }
+        if ncmds != 1 {
             return AlterTableHint::Other;
         }
         let cmd = pg_sys::list_nth(stmt.cmds, 0) as *const pg_sys::AlterTableCmd;
@@ -720,6 +745,8 @@ fn pg_string(value: *const std::ffi::c_char) -> Option<String> {
 #[derive(Debug, Clone)]
 enum AlterTableHint {
     Other,
+    // Output column layout, type, typmod, or storage identifier changes.
+    StorageShapeChange,
     OwnerOnly,
     ReplicaIdentityFull,
     AttachPartition {
@@ -1484,6 +1511,22 @@ fn handle_alter_table(
     identity: &str,
     alter_table_hint: &AlterTableHint,
 ) {
+    // Invalidate storage templates only for DDL that can change their
+    // column layout, types, typmods or identifiers. Benign ALTER TABLE
+    // operations (including refresh-internal trigger toggles) must not
+    // evict warm templates or advance the cluster-wide cache generation.
+    #[cfg(not(test))]
+    if matches!(alter_table_hint, AlterTableHint::StorageShapeChange)
+        && let Ok(Some(pgt_id)) = Spi::get_one_with_args::<i64>(
+            "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_relid = $1",
+            &[objid.into()],
+        )
+    {
+        crate::template_cache::invalidate(pgt_id);
+        crate::refresh::invalidate_merge_cache(pgt_id);
+        shmem::bump_cache_generation();
+    }
+
     // Check if this OID is an upstream source of any ST.
     // Fail closed when relevance cannot be determined: allowing the DDL could
     // leave a tracked source's CDC and downstream stream tables inconsistent.
@@ -1690,6 +1733,24 @@ fn handle_alter_table(
                             e,
                         );
                     }
+                    continue;
+                }
+                // ADD COLUMN changes every keyless identity, including the
+                // identities of unchanged live rows. Keep complete capture,
+                // but never consume deltas across that descriptor boundary.
+                if cdc::resolve_pk_columns(objid)
+                    .unwrap_or_else(|e| {
+                        pgrx::error!("cannot verify CDC identity for {}: {}", identity, e)
+                    })
+                    .is_empty()
+                {
+                    let cs = config::pg_trickle_change_buffer_schema();
+                    invalidate_keyless_consumers(objid)
+                        .and_then(|_| cdc::alter_change_buffer_add_columns(objid, &cs, *pgt_id))
+                        .unwrap_or_else(|e| {
+                            pgrx::error!("cannot rebuild keyless capture for {}: {}", identity, e)
+                        });
+                    reinit_pgt_ids.push(*pgt_id);
                     continue;
                 }
                 // Task 3.5: Only new columns were added — extend the change buffer
@@ -2861,6 +2922,18 @@ fn handle_dropped_function(obj: &DroppedObject) {
 }
 
 // ── Dependency queries ─────────────────────────────────────────────────────
+
+/// A new keyless generation cannot consume pending images of the old one.
+pub(crate) fn invalidate_keyless_consumers(source: pg_sys::Oid) -> Result<(), PgTrickleError> {
+    let roots = find_downstream_pgt_ids(source)?;
+    let descendants = find_transitive_downstream_sts(&roots)?;
+    for id in roots.into_iter().chain(descendants) {
+        StreamTableMeta::mark_for_reinitialize(id)?;
+        crate::template_cache::invalidate(id);
+    }
+    shmem::bump_cache_generation();
+    Ok(())
+}
 
 /// Find ST IDs that directly depend on a given base or foreign-table source OID.
 ///

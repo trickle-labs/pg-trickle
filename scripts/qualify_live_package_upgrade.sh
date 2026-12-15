@@ -37,13 +37,19 @@ trap cleanup EXIT INT TERM
 if [[ -n "${PGS_PREVIOUS_RELEASE_ARCHIVE:-}" ]]; then
     cp "$PGS_PREVIOUS_RELEASE_ARCHIVE" "$WORK_DIR/$ARCHIVE_NAME"
 elif [[ "$FROM_VERSION" == "0.108.4" && "$TO_VERSION" == "0.109.0" ]]; then
-    # v0.108.4 was never published; use its archived install SQL with the
-    # exact candidate library to exercise the direct catalog migration.
+    # v0.108.4 was never published. Use the last published binary to seed
+    # its archived catalog before switching to the candidate at restart.
     mkdir -p "$WORK_DIR/previous/lib" "$WORK_DIR/previous/extension"
-    cp -a "$CANDIDATE_DIR/usr/lib/postgresql/18/lib/." "$WORK_DIR/previous/lib/"
+    curl --fail --location --retry 3 \
+        "https://github.com/trickle-labs/pg-trickle/releases/download/v0.108.3/pg_trickle-0.108.3-pg18-linux-amd64.tar.gz" \
+        --output "$WORK_DIR/0.108.3.tar.gz"
+    echo "e36202e84687953a0ad58e78a27f8a52c13983cc5512abcd1abc6020425e256f  $WORK_DIR/0.108.3.tar.gz" | shasum -a 256 -c -
+    mkdir "$WORK_DIR/published"
+    tar xzf "$WORK_DIR/0.108.3.tar.gz" -C "$WORK_DIR/published" --strip-components=1
+    cp -a "$WORK_DIR/published/lib/." "$WORK_DIR/previous/lib/"
     cp -a "$CANDIDATE_DIR/usr/share/postgresql/18/extension/." "$WORK_DIR/previous/extension/"
     cp sql/archive/pg_trickle--0.108.4.sql "$WORK_DIR/previous/extension/"
-    sed -i "s/^default_version = .*/default_version = '${FROM_VERSION}'/" \
+    sed -i.bak "s/^default_version = .*/default_version = '${FROM_VERSION}'/" \
         "$WORK_DIR/previous/extension/pg_trickle.control"
     grep -Fxq "default_version = '${FROM_VERSION}'" \
         "$WORK_DIR/previous/extension/pg_trickle.control"
@@ -63,9 +69,8 @@ fi
 
 EXTRA_PG_ARGS=()
 if [[ "$SYNTHETIC_BASELINE" == true ]]; then
-    # Keep the candidate worker idle while its binary is loaded against the
-    # intentionally older synthetic catalog; this fixture carries CDC backlog
-    # across the upgrade and has no running refresh to quiesce.
+    # Keep workers idle while the synthetic catalog carries CDC backlog
+    # across the upgrade, so no refresh needs to be drained.
     EXTRA_PG_ARGS=(-c pg_trickle.enabled=off)
 fi
 
@@ -397,6 +402,51 @@ UPDATED_VERSION="$(psql "SELECT extversion FROM pg_extension WHERE extname = 'pg
     echo "extension update reported $UPDATED_VERSION, expected $TO_VERSION" >&2
     exit 1
 }
+
+if printf '%s\n%s\n' "0.109.0" "$TO_VERSION" | sort -V -C; then
+    cat > "$WORK_DIR/docker-psql" <<EOF
+#!/usr/bin/env bash
+exec docker exec "$CONTAINER_ID" psql -U postgres "\$@"
+EOF
+    chmod +x "$WORK_DIR/docker-psql"
+
+    PARITY_ALLOW_ARGS=(--allow-table-ordinal-drift)
+    if ! printf '%s\n%s\n' "0.109.0" "$FROM_VERSION" | sort -V -C; then
+        # Migrations crossing < 0.109.0 -> >= 0.109.0 add these CHECK constraints
+        # NOT VALID to preserve existing rows; only is_validated may differ.
+        PARITY_ALLOW_ARGS+=(
+            --allow-path '$.constraints.pgtrickle.pgt_distance_subscriptions.pgt_distance_subscriptions_op_check.is_validated'
+            --allow-path '$.constraints.pgtrickle.pgt_distance_subscriptions.pgt_distance_subscriptions_threshold_check.is_validated'
+        )
+    fi
+    if [[ "$TO_VERSION" == "0.109.0" ]] && grep -q 'would_replace_stream_table_storage' "$UPGRADE_DIR/pg_trickle--0.109.0.sql" 2>/dev/null; then
+        # Raw pgrx dev/CI packages export this v0.110.2 preflight helper prior to
+        # release packaging swapping in sql/archive/pg_trickle--0.109.0.sql.
+        PARITY_ALLOW_ARGS+=(
+            --allow-path '$.extension_membership.function pgtrickle.would_replace_stream_table_storage(text,text)'
+            --allow-path '$.routines.pgtrickle.would_replace_stream_table_storage(name text, query text)'
+        )
+    fi
+
+    psql "CREATE DATABASE parity_fresh" >/dev/null
+    docker exec "$CONTAINER_ID" psql -X -v ON_ERROR_STOP=1 -U postgres -d parity_fresh \
+        -Atc "CREATE EXTENSION pg_trickle VERSION '${TO_VERSION}' CASCADE" >/dev/null
+
+    python3 scripts/catalog_manifest.py dump \
+        --psql "$WORK_DIR/docker-psql" \
+        --database parity_fresh \
+        --output "$WORK_DIR/parity_fresh.json"
+    python3 scripts/catalog_manifest.py dump \
+        --psql "$WORK_DIR/docker-psql" \
+        --database postgres \
+        --output "$WORK_DIR/parity_upgraded.json"
+    python3 scripts/catalog_manifest.py parity \
+        "${PARITY_ALLOW_ARGS[@]}" \
+        "$WORK_DIR/parity_fresh.json" \
+        "$WORK_DIR/parity_upgraded.json"
+    psql "ALTER DATABASE parity_fresh WITH ALLOW_CONNECTIONS false" >/dev/null
+    psql "DROP DATABASE parity_fresh WITH (FORCE)" >/dev/null
+fi
 if [[ "$VECTOR_UPGRADE" == true ]]; then
     VECTOR_AFTER="$(psql "SELECT s.pgt_id::text || '|' || s.pgt_relid::text || '|' || s.defining_query || '|' ||
         i.indexrelid::text || '|' || pg_relation_filenode(i.indexrelid)::text || '|' || pg_get_indexdef(i.indexrelid)
@@ -647,4 +697,8 @@ if [[ -n "$WAL_SLOT" ]]; then
     [[ "$retired" == t ]] || { echo "upgraded scheduler did not retire committed slot" >&2; exit 1; }
     echo "Published WAL state survived upgrade; durable private retirement catalog, rollback and committed drain passed."
 fi
-echo "Published v${FROM_VERSION} binary upgraded to v${TO_VERSION} with pending changes and durable consumer data preserved."
+if [[ "$SYNTHETIC_BASELINE" == true ]]; then
+    echo "Synthetic v${FROM_VERSION} catalog with published v0.108.3 binary upgraded to v${TO_VERSION} with pending changes and durable consumer data preserved."
+else
+    echo "Published v${FROM_VERSION} binary upgraded to v${TO_VERSION} with pending changes and durable consumer data preserved."
+fi

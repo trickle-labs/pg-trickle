@@ -1192,7 +1192,7 @@ fn get_or_compute_ivm_delta(
     use crate::version::Frontier;
 
     let defining_query = &st.defining_query;
-    let query_hash = hash_str(defining_query);
+    let query_hash = hash_str(&format!("storage-type-align-v1:{defining_query}"));
 
     let cache_key = IvmCacheKey {
         pgt_id,
@@ -1202,14 +1202,18 @@ fn get_or_compute_ivm_delta(
     };
 
     // Cross-session invalidation: flush if the shared generation counter
-    // has advanced past our local snapshot.
-    let shared_gen = crate::shmem::current_cache_generation();
-    LOCAL_IVM_CACHE_GEN.with(|local| {
-        if local.get() < shared_gen {
-            IVM_DELTA_CACHE.with(|cache| cache.borrow_mut().clear());
-            local.set(shared_gen);
-        }
-    });
+    // has advanced past our local snapshot, or when shared memory is unavailable.
+    if !crate::shmem::is_shmem_available() {
+        IVM_DELTA_CACHE.with(|cache| cache.borrow_mut().clear());
+    } else {
+        let shared_gen = crate::shmem::current_cache_generation();
+        LOCAL_IVM_CACHE_GEN.with(|local| {
+            if local.get() < shared_gen {
+                IVM_DELTA_CACHE.with(|cache| cache.borrow_mut().clear());
+                local.set(shared_gen);
+            }
+        });
+    }
 
     // Check the thread-local cache.
     let cached = IVM_DELTA_CACHE.with(|cache| {
@@ -1224,10 +1228,11 @@ fn get_or_compute_ivm_delta(
     }
 
     // Cache miss — parse, differentiate, and cache.
-    let result = crate::refresh::with_stream_owner(st, || {
+    let (result, defining_col_types) = crate::refresh::with_stream_owner(st, || {
         let mut result = parse_defining_query_full(defining_query)?;
         crate::dvm::parser::enrich_vector_aggregates(defining_query, &mut result, false)?;
-        Ok(result)
+        let defining_col_types = crate::dvm::parser::analyzed_output_column_types(defining_query);
+        Ok((result, defining_col_types))
     })
     .map_err(|e| {
         PgTrickleError::InternalError(format!("Failed to parse defining query for IVM: {e}"))
@@ -1267,9 +1272,21 @@ fn get_or_compute_ivm_delta(
     ctx.st_full_row_identity_expr = Some(full_identity_expr);
     ctx.st_has_pgt_count = has_pgt_count;
 
-    // Differentiate the operator tree to get delta SQL.
-    let (delta_sql, user_columns, is_deduplicated, _has_key_changed) =
-        ctx.differentiate_with_columns(&op_tree)?;
+    // Differentiate the operator tree and align output columns/types to storage.
+    let mut diff_result = ctx.diff_node(&op_tree)?;
+    if let Some(actual_st_cols) =
+        crate::dvm::resolve_actual_st_output_columns(&st.pgt_schema, &st.pgt_name, Some(st))
+    {
+        diff_result = crate::dvm::align_diff_result_with_columns(
+            &mut ctx,
+            diff_result,
+            &actual_st_cols,
+            &defining_col_types,
+        );
+    }
+    let delta_sql = ctx.build_with_query(&diff_result.cte_name);
+    let user_columns = diff_result.columns;
+    let is_deduplicated = diff_result.is_deduplicated;
 
     // Store in cache.
     // STAB-2 (v0.30.0): Clock-style eviction respecting `template_cache_max_entries`.
@@ -1394,9 +1411,25 @@ fn pgt_ivm_handle_truncate(pgt_id: i64) -> Result<(), PgTrickleError> {
         effective_query = crate::api::inject_nonnull_aux(&effective_query, &nonnull_aux);
     }
 
-    let row_id_expr = crate::refresh::with_stream_owner(&st, || {
-        Ok(crate::dvm::row_id_expr_for_query(&st.defining_query))
-    })?;
+    let use_union_all_refresh = !crate::dvm::query_needs_pgt_count(&st.defining_query)
+        && avg_aux.is_empty()
+        && sum2_aux.is_empty()
+        && covar_aux.is_empty()
+        && nonnull_aux.is_empty();
+    let union_all_insert_body = if use_union_all_refresh {
+        crate::refresh::with_stream_owner(&st, || {
+            Ok(crate::dvm::try_union_all_refresh_sql(&st.defining_query))
+        })?
+    } else {
+        None
+    };
+    let row_id_expr = if union_all_insert_body.is_none() {
+        Some(crate::refresh::with_stream_owner(&st, || {
+            Ok(crate::dvm::row_id_expr_for_query(&st.defining_query))
+        })?)
+    } else {
+        None
+    };
 
     crate::refresh::with_stream_owner(&st, || {
         // Truncate the stream table.
@@ -1433,10 +1466,15 @@ fn pgt_ivm_handle_truncate(pgt_id: i64) -> Result<(), PgTrickleError> {
                     .collect::<Vec<_>>()
                     .join(", ");
 
-                let repopulate_sql = format!(
-                    "INSERT INTO {st_qualified} (__pgt_row_id, {col_list})
-                 SELECT {row_id_expr}, {col_list} FROM ({effective_query}) sub"
-                );
+                let repopulate_sql = if let Some(ref ua_sql) = union_all_insert_body {
+                    format!("INSERT INTO {st_qualified} (__pgt_row_id, {col_list}) {ua_sql}")
+                } else {
+                    let row_id = row_id_expr.as_deref().unwrap_or_default();
+                    format!(
+                        "INSERT INTO {st_qualified} (__pgt_row_id, {col_list})
+                 SELECT {row_id}, {col_list} FROM ({effective_query}) sub"
+                    )
+                };
                 Spi::run(&repopulate_sql).map_err(|e| {
                     PgTrickleError::SpiError(format!("IVM repopulate after TRUNCATE failed: {e}"))
                 })?;

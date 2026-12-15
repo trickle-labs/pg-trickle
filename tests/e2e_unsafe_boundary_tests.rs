@@ -39,6 +39,48 @@ fn docker_output(args: &[&str]) -> std::process::Output {
 }
 
 #[tokio::test]
+async fn test_centroid_accumulator_toast_and_error_recovery() {
+    let db = E2eDb::new_dedicated().await.with_extension().await;
+    db.execute_seq(&[
+        "CREATE TABLE external_state(s float8[])",
+        "ALTER TABLE external_state ALTER COLUMN s SET STORAGE EXTERNAL",
+        "INSERT INTO external_state SELECT array_fill(0::float8,ARRAY[3074],ARRAY[2])",
+    ])
+    .await;
+    let normalized: bool = db.query_scalar(
+        "SELECT array_dims(pgtrickle._centroid_delta_step(s,NULL,1::smallint)) = '[1:3074]' \
+         AND pgtrickle._centroid_delta_step(s,NULL,1::smallint) = \
+             pgtrickle._centroid_delta_step(array_fill(0::float8,ARRAY[3074],ARRAY[2]),NULL,1::smallint) \
+         FROM external_state"
+    ).await;
+    assert!(normalized);
+    let mut tx = db.pool.begin().await.expect("begin");
+    sqlx::query("SAVEPOINT before_error")
+        .execute(&mut *tx)
+        .await
+        .expect("savepoint");
+    let err = sqlx::query(
+        "SELECT pgtrickle._centroid_delta(CASE WHEN i=5 THEN ARRAY[1,2]::real[] \
+        ELSE array_fill(1::real,ARRAY[1536]) END,1::smallint) FROM generate_series(1,10)i",
+    )
+    .execute(&mut *tx)
+    .await
+    .expect_err("reject inconsistent dimensions");
+    assert!(err.to_string().contains("dimension"), "{err}");
+    sqlx::query("ROLLBACK TO before_error")
+        .execute(&mut *tx)
+        .await
+        .expect("recover");
+    let valid: bool = sqlx::query_scalar(
+        "SELECT cardinality(a)=32002 AND a[1]=9 AND a[2]=9 AND a[3]=9 AND a[32002]=9 \
+         FROM (SELECT pgtrickle._centroid_delta(CASE WHEN i<>5 THEN array_fill(1::real,ARRAY[16000]) END,1::smallint) a \
+               FROM generate_series(1,10)i)t"
+    ).fetch_one(&mut *tx).await.expect("aggregate after recovery");
+    assert!(valid);
+    tx.commit().await.expect("commit");
+}
+
+#[tokio::test]
 async fn test_instrumented_pg18_boot_and_assertions_enabled() {
     let db = E2eDb::new_dedicated().await.with_extension().await;
     let assertions: String = sqlx::query_scalar("SHOW debug_assertions")

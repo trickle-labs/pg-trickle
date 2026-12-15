@@ -13,20 +13,25 @@ use crate::dvm::parser::WindowStrategyPlan;
 use crate::error::PgTrickleError;
 use crate::version::Frontier;
 
-/// Keep the new library usable with an old catalog until ALTER EXTENSION commits.
-fn ann_epoch_assignment() -> Result<&'static str, PgTrickleError> {
-    let exists = Spi::connect(|client| {
-        let rows = client.select(
-            "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute \
-             WHERE attrelid = 'pgtrickle.pgt_stream_tables'::regclass \
-               AND attname = 'ann_refresh_epoch' AND attnum > 0 AND NOT attisdropped)",
-            None,
-            &[],
-        )?;
-        rows.first().get::<bool>(1)
-    })
+/// Probe the live catalog because an ALTER EXTENSION in this transaction can roll back.
+fn catalog_column_exists(table: &str, column: &str) -> Result<bool, PgTrickleError> {
+    Spi::get_one_with_args::<bool>(
+        "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute \
+         WHERE attrelid = $1::regclass AND attname = $2::name AND attnum > 0 AND NOT attisdropped)",
+        &[table.into(), column.into()],
+    )
     .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-    .ok_or_else(|| PgTrickleError::InternalError("epoch column lookup returned NULL".into()))?;
+    .ok_or_else(|| {
+        PgTrickleError::InternalError(format!("column lookup for {table}.{column} returned NULL"))
+    })
+}
+
+pub(crate) fn history_has_contract_generation() -> Result<bool, PgTrickleError> {
+    catalog_column_exists("pgtrickle.pgt_refresh_history", "contract_generation")
+}
+
+fn ann_epoch_assignment() -> Result<&'static str, PgTrickleError> {
+    let exists = catalog_column_exists("pgtrickle.pgt_stream_tables", "ann_refresh_epoch")?;
     Ok(if exists {
         "ann_refresh_epoch = CASE WHEN ann_refresh_epoch < 9223372036854775807 \
          THEN ann_refresh_epoch + 1 ELSE NULL END, "
@@ -2402,8 +2407,10 @@ pub fn build_column_snapshot(
     // the bound node as well as ancestry before that DDL, without deparsing
     // timestamp bounds using the session's time zone or DateStyle.
     let (oids, descendants) = query_partition_snapshot(source_oid)?;
+    let is_hypertable = crate::cdc::is_timescaledb_hypertable(source_oid)?;
     snapshot_obj["partition_descendant_oids"] = oids;
     snapshot_obj["partition_descendants"] = descendants;
+    snapshot_obj["is_hypertable"] = serde_json::json!(is_hypertable);
     let snapshot = pgrx::JsonB(snapshot_obj);
     Ok((snapshot, fingerprint))
 }
@@ -2578,71 +2585,314 @@ pub fn query_partition_descendant_oids(
     Ok(Vec::new())
 }
 
-/// Level-triggered partition-DDL recovery compares durable membership and
-/// bounds to the current recursive tree before processing a differential delta.
-/// Only actual partitioned roots participate: plain TABLE dependencies are
-/// common in scheduled refreshes and have no partition ancestry to reconcile.
-/// The saved catalog tracks range metadata as well as child OIDs. A missed
-/// hook must force a protected rebuild (or fail closed with sealed RETAIN).
+/// Outcome of classifying a single tracked `TABLE` dependency's descendant topology.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum DescendantTopologyStatus {
+    Unchanged,
+    ChunkAdditionsOnly,
+    Invalidated {
+        removed_oids: Vec<u32>,
+        needs_cdc_rebuild: bool,
+    },
+}
+
+/// Outcome of reconciling source descendant topology for a stream table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum DescendantReconcileOutcome {
+    NoActionNeeded,
+    RequiresReinitialize,
+    Suspended(String),
+}
+
+/// Compute `(removed_oids, added_oids)` between saved and live sorted descendant OID lists.
+pub(crate) fn diff_descendant_oids(saved: &[u32], live: &[u32]) -> (Vec<u32>, Vec<u32>) {
+    use std::collections::BTreeSet;
+    let saved_set: BTreeSet<u32> = saved.iter().copied().collect();
+    let live_set: BTreeSet<u32> = live.iter().copied().collect();
+    let removed = saved_set.difference(&live_set).copied().collect();
+    let added = live_set.difference(&saved_set).copied().collect();
+    (removed, added)
+}
+
+/// Pure classifier deciding how a source descendant snapshot diff affects a stream table.
+///
+/// Ordinary hypertable chunk creation (`added_oids` only, zero removals, matching
+/// `was_hypertable == is_hypertable`) does not invalidate the stream table; any
+/// removal, hypertable conversion, or declarative partition change invalidates it.
+pub(crate) fn classify_descendant_topology(
+    is_declarative_partitioned: bool,
+    was_hypertable: bool,
+    is_hypertable: bool,
+    removed_oids: Vec<u32>,
+    added_oids: &[u32],
+    metadata_changed: bool,
+) -> DescendantTopologyStatus {
+    if !removed_oids.is_empty() {
+        return DescendantTopologyStatus::Invalidated {
+            removed_oids,
+            needs_cdc_rebuild: was_hypertable != is_hypertable,
+        };
+    }
+    if was_hypertable != is_hypertable {
+        return DescendantTopologyStatus::Invalidated {
+            removed_oids: Vec::new(),
+            needs_cdc_rebuild: true,
+        };
+    }
+    if metadata_changed {
+        return DescendantTopologyStatus::Invalidated {
+            removed_oids: Vec::new(),
+            needs_cdc_rebuild: false,
+        };
+    }
+    if !added_oids.is_empty() {
+        if is_hypertable && !is_declarative_partitioned {
+            return DescendantTopologyStatus::ChunkAdditionsOnly;
+        }
+        return DescendantTopologyStatus::Invalidated {
+            removed_oids: Vec::new(),
+            needs_cdc_rebuild: false,
+        };
+    }
+    DescendantTopologyStatus::Unchanged
+}
+
 #[cfg(not(test))]
-pub(crate) fn partition_snapshot_changed(pgt_id: i64) -> Result<bool, PgTrickleError> {
-    let changed = Spi::get_one_with_args::<bool>(
-        r#"WITH RECURSIVE descendants(root_oid, relid, parent_oid) AS (
-             SELECT dep.source_relid, inh.inhrelid, inh.inhparent
-               FROM pgtrickle.pgt_dependencies dep
-               JOIN pg_catalog.pg_partitioned_table p ON p.partrelid = dep.source_relid
-               JOIN pg_catalog.pg_inherits inh ON inh.inhparent = dep.source_relid
-              WHERE dep.pgt_id = $1 AND dep.source_type = 'TABLE'
-             UNION ALL
-             SELECT d.root_oid, inh.inhrelid, inh.inhparent
-               FROM descendants d
-               JOIN pg_catalog.pg_inherits inh ON inh.inhparent = d.relid
-           ), current_children AS (
-             SELECT d.root_oid,
-                    pg_catalog.jsonb_agg(DISTINCT d.relid::bigint
-                                         ORDER BY d.relid::bigint) AS oids,
-                    pg_catalog.jsonb_object_agg(d.relid::text,
-                      pg_catalog.jsonb_build_object(
-                        'parent_oid', d.parent_oid::bigint,
-                        'bound_node', c.relpartbound::text,
-                        'relkind', c.relkind::text)) AS metadata
-               FROM descendants d
-               JOIN pg_catalog.pg_class c ON c.oid = d.relid
-              GROUP BY d.root_oid
-           )
-           SELECT EXISTS (
-             SELECT 1 FROM pgtrickle.pgt_dependencies dep
-             LEFT JOIN current_children children ON children.root_oid = dep.source_relid
-             WHERE dep.pgt_id = $1 AND dep.source_type = 'TABLE'
-               AND EXISTS (
-                 SELECT 1 FROM pg_catalog.pg_partitioned_table p
-                  WHERE p.partrelid = dep.source_relid
-               )
-               AND (
-                 (dep.column_snapshot ? 'partition_descendant_oids'
-                  AND dep.column_snapshot->'partition_descendant_oids'
-                      IS DISTINCT FROM COALESCE(children.oids, '[]'::jsonb))
-                 OR
-                 (dep.column_snapshot ? 'partition_descendants'
-                  AND COALESCE(
-                    (SELECT pg_catalog.jsonb_object_agg(
-                              entry->>'oid', entry - 'oid' - 'range')
-                       FROM pg_catalog.jsonb_array_elements(
-                         dep.column_snapshot->'partition_descendants') entry),
-                     '{}'::jsonb)
-                      IS DISTINCT FROM COALESCE(children.metadata, '{}'::jsonb))
-               )
-           )"#,
-        &[pgt_id.into()],
+fn inspect_source_dependency_topology(
+    source_relid: pg_sys::Oid,
+    saved_snapshot: Option<&serde_json::Value>,
+) -> Result<DescendantTopologyStatus, PgTrickleError> {
+    let relkind = Spi::get_one_with_args::<String>(
+        "SELECT c.relkind::text FROM pg_catalog.pg_class c WHERE c.oid = $1",
+        &[source_relid.into()],
     )
     .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-    .ok_or_else(|| PgTrickleError::InternalError("cannot inspect partition ancestry".into()))?;
-    Ok(changed)
+    .ok_or_else(|| {
+        PgTrickleError::NotFound(format!(
+            "source relation OID {} missing from pg_class",
+            source_relid.to_u32()
+        ))
+    })?;
+    let is_declarative_partitioned = relkind == "p";
+    let is_hypertable = crate::cdc::is_timescaledb_hypertable(source_relid)?;
+
+    let saved_oids: Vec<u32> =
+        match saved_snapshot.and_then(|snap| snap.get("partition_descendant_oids")) {
+            None => Vec::new(),
+            Some(val) => {
+                let arr = val.as_array().ok_or_else(|| {
+                    PgTrickleError::InternalError(format!(
+                        "malformed partition_descendant_oids snapshot for source {}",
+                        source_relid.to_u32()
+                    ))
+                })?;
+                let mut parsed = Vec::with_capacity(arr.len());
+                for elem in arr {
+                    let raw = elem.as_u64().ok_or_else(|| {
+                        PgTrickleError::InternalError(format!(
+                            "non-OID element in partition_descendant_oids for source {}",
+                            source_relid.to_u32()
+                        ))
+                    })?;
+                    let oid_u32 = u32::try_from(raw).map_err(|_| {
+                        PgTrickleError::InternalError(format!(
+                            "out-of-range OID in partition_descendant_oids for source {}",
+                            source_relid.to_u32()
+                        ))
+                    })?;
+                    parsed.push(oid_u32);
+                }
+                parsed
+            }
+        };
+
+    let was_hypertable = saved_snapshot
+        .and_then(|snap| snap.get("is_hypertable"))
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(is_hypertable && !saved_oids.is_empty());
+
+    let (live_oids, live_descendants) = query_partition_snapshot(source_relid)?;
+    let live_oid_vec: Vec<u32> = live_oids
+        .as_array()
+        .ok_or_else(|| PgTrickleError::InternalError("invalid live descendant OIDs".into()))?
+        .iter()
+        .map(|v| {
+            v.as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or_else(|| PgTrickleError::InternalError("invalid live descendant OID".into()))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+
+    if !is_declarative_partitioned
+        && !is_hypertable
+        && !was_hypertable
+        && saved_oids.is_empty()
+        && live_oid_vec.is_empty()
+    {
+        return Ok(DescendantTopologyStatus::Unchanged);
+    }
+
+    let (removed_oids, added_oids) = diff_descendant_oids(&saved_oids, &live_oid_vec);
+
+    let metadata_changed = if is_declarative_partitioned
+        && let Some(saved_meta_val) = saved_snapshot.and_then(|s| s.get("partition_descendants"))
+    {
+        let normalize = |val: &serde_json::Value| -> Result<
+            std::collections::BTreeMap<String, serde_json::Value>,
+            PgTrickleError,
+        > {
+            let arr = val.as_array().ok_or_else(|| {
+                PgTrickleError::InternalError("malformed partition_descendants array".into())
+            })?;
+            let mut map = std::collections::BTreeMap::new();
+            for entry in arr {
+                let obj = entry.as_object().ok_or_else(|| {
+                    PgTrickleError::InternalError("malformed partition_descendants object".into())
+                })?;
+                let oid_key = obj
+                    .get("oid")
+                    .and_then(serde_json::Value::as_i64)
+                    .map(|n| n.to_string())
+                    .ok_or_else(|| {
+                        PgTrickleError::InternalError("missing oid in partition_descendants".into())
+                    })?;
+                let mut stripped = obj.clone();
+                stripped.remove("oid");
+                stripped.remove("range");
+                map.insert(oid_key, serde_json::Value::Object(stripped));
+            }
+            Ok(map)
+        };
+        normalize(saved_meta_val)? != normalize(&live_descendants)?
+    } else {
+        false
+    };
+
+    Ok(classify_descendant_topology(
+        is_declarative_partitioned,
+        was_hypertable,
+        is_hypertable,
+        removed_oids,
+        &added_oids,
+        metadata_changed,
+    ))
+}
+
+/// Level-triggered partition and hypertable chunk topology check.
+///
+/// Inspects every `TABLE` dependency with declarative partitions, TimescaleDB
+/// hypertable status, or inherited descendants. Never swallows inspection errors.
+#[cfg(not(test))]
+pub(crate) fn partition_snapshot_changed(pgt_id: i64) -> Result<bool, PgTrickleError> {
+    let deps = StDependency::get_for_st(pgt_id)?;
+    for dep in deps.iter().filter(|d| d.source_type == "TABLE") {
+        let snap_val = dep.column_snapshot.as_ref();
+        if matches!(
+            inspect_source_dependency_topology(dep.source_relid, snap_val)?,
+            DescendantTopologyStatus::Invalidated { .. }
+        ) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 #[cfg(test)]
 pub(crate) fn partition_snapshot_changed(_pgt_id: i64) -> Result<bool, PgTrickleError> {
     Ok(false)
+}
+
+/// Reconcile source descendant topology before executing a refresh or no-data skip:
+///
+/// - Cleans up verified CDC triggers on detached/removed child tables under lock.
+/// - Suspends `IMMEDIATE` stream tables explicitly when chunks disappear.
+/// - Marks `DIFFERENTIAL`/`FULL` stream tables for protected FULL reinitialization
+///   when chunks are removed or a heap source was converted to a hypertable.
+/// - Syncs `column_snapshot` silently when only ordinary hypertable chunks were added.
+#[cfg(not(test))]
+pub(crate) fn reconcile_source_descendants(
+    pgt_id: i64,
+) -> Result<DescendantReconcileOutcome, PgTrickleError> {
+    let deps = StDependency::get_for_st(pgt_id)?;
+    let mut invalidated: Vec<(pg_sys::Oid, Vec<u32>, bool)> = Vec::new();
+    let mut chunk_additions_only: Vec<pg_sys::Oid> = Vec::new();
+
+    for dep in deps.iter().filter(|d| d.source_type == "TABLE") {
+        let snap_val = dep.column_snapshot.as_ref();
+        match inspect_source_dependency_topology(dep.source_relid, snap_val)? {
+            DescendantTopologyStatus::Unchanged => {}
+            DescendantTopologyStatus::ChunkAdditionsOnly => {
+                chunk_additions_only.push(dep.source_relid);
+            }
+            DescendantTopologyStatus::Invalidated {
+                removed_oids,
+                needs_cdc_rebuild,
+            } => {
+                invalidated.push((dep.source_relid, removed_oids, needs_cdc_rebuild));
+            }
+        }
+    }
+
+    if invalidated.is_empty() {
+        if !chunk_additions_only.is_empty() {
+            let st = StreamTableMeta::get_by_id(pgt_id)?
+                .ok_or_else(|| PgTrickleError::NotFound(format!("stream table {pgt_id}")))?;
+            if st.status == StStatus::Active && !st.needs_reinit {
+                for source_relid in chunk_additions_only {
+                    store_column_snapshot_for_pgt_id(pgt_id, source_relid)?;
+                }
+            }
+        }
+        return Ok(DescendantReconcileOutcome::NoActionNeeded);
+    }
+
+    for (source_relid, removed_oids, needs_cdc_rebuild) in &invalidated {
+        if !removed_oids.is_empty() {
+            let oids: Vec<pg_sys::Oid> = removed_oids
+                .iter()
+                .map(|&raw| pg_sys::Oid::from(raw))
+                .collect();
+            crate::cdc::cleanup_detached_child_triggers(*source_relid, &oids)?;
+        }
+        if *needs_cdc_rebuild {
+            let change_schema = crate::config::pg_trickle_change_buffer_schema();
+            crate::cdc::rebuild::rebuild_cdc_trigger(*source_relid, &change_schema)?;
+        }
+    }
+
+    let st = StreamTableMeta::get_by_id(pgt_id)?
+        .ok_or_else(|| PgTrickleError::NotFound(format!("stream table {pgt_id}")))?;
+    if st.refresh_mode.is_immediate() {
+        let detail = format!(
+            "source chunk topology changed on {}.{}; IMMEDIATE stream suspended for protected recovery via resume_stream_table",
+            st.pgt_schema, st.pgt_name
+        );
+        if st.status == StStatus::Active {
+            Spi::run_with_args(
+                "UPDATE pgtrickle.pgt_stream_tables \
+                    SET status = 'SUSPENDED', \
+                        needs_reinit = TRUE, \
+                        refresh_reason = 'PARTITION_TOPOLOGY_CHANGE', \
+                        refresh_reason_detail = $1, \
+                        last_error_message = $1, \
+                        last_error_at = now(), \
+                        updated_at = now() \
+                  WHERE pgt_id = $2",
+                &[detail.as_str().into(), pgt_id.into()],
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        }
+        return Ok(DescendantReconcileOutcome::Suspended(detail));
+    }
+
+    Ok(DescendantReconcileOutcome::RequiresReinitialize)
+}
+
+#[cfg(test)]
+pub(crate) fn reconcile_source_descendants(
+    _pgt_id: i64,
+) -> Result<DescendantReconcileOutcome, PgTrickleError> {
+    Ok(DescendantReconcileOutcome::NoActionNeeded)
 }
 
 /// Get the stored column snapshot for a dependency pair.
@@ -2785,16 +3035,16 @@ impl RefreshRecord {
         pgt_id: i64,
         tick_watermark_lsn: Option<&str>,
     ) -> Result<Option<TimestampWithTimeZone>, PgTrickleError> {
-        let keys: Vec<(String, i64)> = Spi::connect(|client| {
+        let keys: Vec<(String, String)> = Spi::connect(|client| {
             let rows = client
                 .select(
-                    "SELECT cb.buffer_key::text, cb.source_id
+                    "SELECT cb.buffer_key::text, cb.source_id::text
                        FROM pgtrickle.pgt_dependencies d
                        JOIN pgtrickle.pgt_change_buffers cb
                          ON cb.source_kind = 'BASE' AND cb.source_id = d.source_relid::bigint
                       WHERE d.pgt_id = $1 AND d.source_type <> 'STREAM_TABLE'
                       UNION
-                     SELECT cb.buffer_key::text, cb.source_id
+                     SELECT cb.buffer_key::text, 'pgt_' || cb.source_id::text
                        FROM pgtrickle.pgt_dependencies d
                        JOIN pgtrickle.pgt_stream_tables st ON st.pgt_relid = d.source_relid
                        JOIN pgtrickle.pgt_change_buffers cb
@@ -2809,7 +3059,7 @@ impl RefreshRecord {
                 if let (Some(key), Some(source_id)) = (
                     row.get::<String>(1)
                         .map_err(|e| PgTrickleError::SpiError(e.to_string()))?,
-                    row.get::<i64>(2)
+                    row.get::<String>(2)
                         .map_err(|e| PgTrickleError::SpiError(e.to_string()))?,
                 ) {
                     keys.push((key, source_id));
@@ -3439,17 +3689,34 @@ impl RefreshRecord {
         // Keep global history settlement in the scheduler's short maintenance
         // transaction; a long FULL refresh would otherwise hold these row locks.
         let source_commit_at = Self::source_commit_at(pgt_id, tick_watermark_lsn)?;
+        // Keep both catalog layouts static and all refresh values parameterized.
+        macro_rules! history_insert {
+            ($column:literal, $value:literal) => {
+                concat!(
+                    "INSERT INTO pgtrickle.pgt_refresh_history \
+                     (pgt_id, data_timestamp, start_time, action, status, \
+                      rows_inserted, rows_deleted, error_message, initiated_by, freshness_deadline, \
+                      delta_row_count, merge_strategy_used, was_full_fallback, tick_watermark_lsn, \
+                      source_commit_at, plan_identity",
+                    $column,
+                    ") VALUES ($1, $2, clock_timestamp(), $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::pg_lsn, $14, \
+                       (SELECT defining_query_hash FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1)",
+                    $value,
+                    ") RETURNING refresh_id"
+                )
+            };
+        }
+        let sql = if history_has_contract_generation()? {
+            history_insert!(
+                ", contract_generation",
+                ", (SELECT contract_generation FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1)"
+            )
+        } else {
+            // 0.108.3 has no provenance column. Leave legacy rows unbound.
+            history_insert!("", "")
+        };
         let refresh_id = Spi::get_one_with_args::<i64>(
-            "INSERT INTO pgtrickle.pgt_refresh_history \
-             (pgt_id, data_timestamp, start_time, action, status, \
-              rows_inserted, rows_deleted, error_message, \
-              initiated_by, freshness_deadline, \
-              delta_row_count, merge_strategy_used, was_full_fallback, tick_watermark_lsn,
-              source_commit_at, plan_identity, contract_generation) \
-             VALUES ($1, $2, clock_timestamp(), $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::pg_lsn, $14, \
-                     (SELECT defining_query_hash FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1), \
-                     (SELECT contract_generation FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1)) \
-             RETURNING refresh_id",
+            sql,
             &[
                 pgt_id.into(),
                 data_timestamp.into(),
@@ -5087,6 +5354,66 @@ mod pg_tests {
         assert!(
             !StreamTableMeta::set_error_state_if_generation(pgt_id, "stale", resumed_generation)
                 .expect("previous generation still fenced")
+        );
+    }
+}
+
+#[cfg(test)]
+mod descendant_topology_unit_tests {
+    use super::*;
+
+    #[test]
+    fn test_diff_descendant_oids_detects_removals_and_additions() {
+        assert_eq!(
+            diff_descendant_oids(&[10, 20], &[20, 30]),
+            (vec![10], vec![30])
+        );
+        assert_eq!(diff_descendant_oids(&[10, 20], &[10, 20]), (vec![], vec![]));
+        assert_eq!(diff_descendant_oids(&[], &[100]), (vec![], vec![100]));
+    }
+
+    #[test]
+    fn test_classify_descendant_topology_policy() {
+        // Hypertable adding a chunk on INSERT does not invalidate
+        assert_eq!(
+            classify_descendant_topology(false, true, true, vec![], &[2], false),
+            DescendantTopologyStatus::ChunkAdditionsOnly
+        );
+
+        // Hypertable removing (drop_chunks / detach_chunk) a chunk always invalidates
+        assert_eq!(
+            classify_descendant_topology(false, true, true, vec![1], &[], false),
+            DescendantTopologyStatus::Invalidated {
+                removed_oids: vec![1],
+                needs_cdc_rebuild: false,
+            }
+        );
+
+        // Concurrent creation + removal between refreshes invalidates
+        assert_eq!(
+            classify_descendant_topology(false, true, true, vec![1], &[3], false),
+            DescendantTopologyStatus::Invalidated {
+                removed_oids: vec![1],
+                needs_cdc_rebuild: false,
+            }
+        );
+
+        // Heap-to-hypertable conversion invalidates and schedules CDC rebuild
+        assert_eq!(
+            classify_descendant_topology(false, false, true, vec![], &[1], false),
+            DescendantTopologyStatus::Invalidated {
+                removed_oids: vec![],
+                needs_cdc_rebuild: true,
+            }
+        );
+
+        // Declarative partition attachment still invalidates identically
+        assert_eq!(
+            classify_descendant_topology(true, false, false, vec![], &[2], true),
+            DescendantTopologyStatus::Invalidated {
+                removed_oids: vec![],
+                needs_cdc_rebuild: false,
+            }
         );
     }
 }

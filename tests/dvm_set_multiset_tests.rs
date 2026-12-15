@@ -734,3 +734,396 @@ async fn test_diff_except_and_except_all_hidden_state_and_negative_controls() {
     db.assert_sets_equal(all_visible, all_oracle, &["grp", "label"])
         .await;
 }
+
+#[tokio::test]
+async fn test_diff_union_all_reads_later_branch_duplicate_columns_by_position() {
+    let db = setup_setop_db().await;
+    db.execute("ALTER TABLE public.right_src ADD COLUMN extra TEXT")
+        .await;
+    db.execute("ALTER TABLE pgtrickle_changes.changes_2 ADD COLUMN extra TEXT")
+        .await;
+    db.execute(
+        "CREATE TABLE public.union_dup_st (
+            __pgt_row_id BYTEA PRIMARY KEY,
+            grp INT,
+            first_text TEXT,
+            second_text TEXT
+        )",
+    )
+    .await;
+
+    let col_ref = |name: &str| pg_trickle::dvm::parser::Expr::ColumnRef {
+        table_alias: None,
+        column_name: name.to_string(),
+    };
+    let branch_0 = OpTree::Project {
+        expressions: vec![col_ref("grp"), col_ref("label"), col_ref("label")],
+        aliases: vec![
+            "grp".to_string(),
+            "first_text".to_string(),
+            "second_text".to_string(),
+        ],
+        child: Box::new(scan_with_pk(
+            1,
+            "left_src",
+            "l",
+            vec![int_col("id"), int_col("grp"), text_col("label")],
+            &["id"],
+        )),
+    };
+    // Distinct columns sharing identical explicit alias `x` -> must preserve both values positionally.
+    let branch_1 = OpTree::Project {
+        expressions: vec![col_ref("grp"), col_ref("label"), col_ref("extra")],
+        aliases: vec!["grp".to_string(), "x".to_string(), "x".to_string()],
+        child: Box::new(scan_with_pk(
+            2,
+            "right_src",
+            "r1",
+            vec![
+                int_col("id"),
+                int_col("grp"),
+                text_col("label"),
+                text_col("extra"),
+            ],
+            &["id"],
+        )),
+    };
+    // Same bare column output twice without aliases.
+    let branch_2 = OpTree::Project {
+        expressions: vec![col_ref("grp"), col_ref("label"), col_ref("label")],
+        aliases: vec!["grp".to_string(), "label".to_string(), "label".to_string()],
+        child: Box::new(scan_with_pk(
+            2,
+            "right_src",
+            "r2",
+            vec![
+                int_col("id"),
+                int_col("grp"),
+                text_col("label"),
+                text_col("extra"),
+            ],
+            &["id"],
+        )),
+    };
+    let tree = OpTree::UnionAll {
+        children: vec![branch_0, branch_1, branch_2],
+    };
+    let delta_sql = make_pair_ctx(None)
+        .differentiate(&tree)
+        .expect("UNION ALL with duplicate later-branch column names should differentiate");
+
+    let oracle_query = "(
+        SELECT grp, label AS first_text, label AS second_text FROM public.left_src
+        UNION ALL
+        SELECT grp, label, extra FROM public.right_src
+        UNION ALL
+        SELECT grp, label, label FROM public.right_src
+    )";
+
+    db.execute("INSERT INTO public.left_src VALUES (1, 10, 'left_a'), (2, 20, NULL)")
+        .await;
+    db.execute("INSERT INTO public.right_src VALUES (10, 30, 'r_one', 'r_two'), (11, 40, NULL, 'only_second')")
+        .await;
+    db.execute(
+        "INSERT INTO pgtrickle_changes.changes_1 (lsn, action, __pgt_row_id, id, grp, label) VALUES
+         ('0/1', 'I', pgtrickle.test_int_to_row_id(1), 1, 10, 'left_a'),
+         ('0/2', 'I', pgtrickle.test_int_to_row_id(2), 2, 20, NULL)",
+    )
+    .await;
+    db.execute(
+        "INSERT INTO pgtrickle_changes.changes_2 (lsn, action, __pgt_row_id, id, grp, label, extra) VALUES
+         ('0/1', 'I', pgtrickle.test_int_to_row_id(10), 10, 30, 'r_one', 'r_two'),
+         ('0/2', 'I', pgtrickle.test_int_to_row_id(11), 11, 40, NULL, 'only_second')",
+    )
+    .await;
+    db.execute(&format!(
+        "WITH delta AS ({delta_sql})
+         INSERT INTO public.union_dup_st (__pgt_row_id, grp, first_text, second_text)
+         SELECT __pgt_row_id, grp, first_text, second_text FROM delta WHERE __pgt_action = 'I'"
+    ))
+    .await;
+    db.assert_sets_equal(
+        "public.union_dup_st",
+        oracle_query,
+        &["grp", "first_text", "second_text"],
+    )
+    .await;
+
+    // Round 2: UPDATE + DELETE + INSERT via signed delta oracle.
+    db.execute(
+        "TRUNCATE pgtrickle_changes.changes_1, pgtrickle_changes.changes_2 RESTART IDENTITY",
+    )
+    .await;
+    db.execute(&format!(
+        "CREATE TABLE public.union_dup_before AS {oracle_query}"
+    ))
+    .await;
+    db.execute("DELETE FROM public.left_src WHERE id = 2").await;
+    db.execute(
+        "UPDATE public.right_src SET label = 'r_updated', extra = 'r_two_updated' WHERE id = 10",
+    )
+    .await;
+    db.execute("INSERT INTO public.left_src VALUES (3, 50, 'left_new')")
+        .await;
+    db.execute(
+        "INSERT INTO pgtrickle_changes.changes_1 (lsn, action, __pgt_row_id, id, grp, label) VALUES
+         ('0/3', 'D', pgtrickle.test_int_to_row_id(2), 2, 20, NULL),
+         ('0/4', 'I', pgtrickle.test_int_to_row_id(3), 3, 50, 'left_new')",
+    )
+    .await;
+    db.execute(
+        "INSERT INTO pgtrickle_changes.changes_2 (lsn, action, __pgt_row_id, id, grp, label, extra) VALUES
+         ('0/3', 'D', pgtrickle.test_int_to_row_id(10), 10, 30, 'r_one', 'r_two'),
+         ('0/3', 'I', pgtrickle.test_int_to_row_id(10), 10, 30, 'r_updated', 'r_two_updated')",
+    )
+    .await;
+    db.assert_signed_delta_matches_after_query(
+        &delta_sql,
+        "SELECT grp, first_text, second_text FROM public.union_dup_before",
+        oracle_query,
+        &["grp", "first_text", "second_text"],
+        "UNION ALL duplicate later-branch columns update/delete/insert",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn test_diff_intersect_and_except_read_right_branch_duplicate_columns_by_position() {
+    let db = setup_setop_db().await;
+    db.execute(
+        "CREATE TABLE public.isect_dup_state (
+            __pgt_row_id BYTEA PRIMARY KEY,
+            grp INT,
+            dup INT,
+            __pgt_count_l BIGINT NOT NULL,
+            __pgt_count_r BIGINT NOT NULL
+        )",
+    )
+    .await;
+    db.execute(
+        "CREATE TABLE public.exct_dup_st (
+            __pgt_row_id BYTEA PRIMARY KEY,
+            grp INT,
+            dup INT,
+            __pgt_count_l BIGINT NOT NULL,
+            __pgt_count_r BIGINT NOT NULL
+        )",
+    )
+    .await;
+
+    let col_ref = |name: &str| pg_trickle::dvm::parser::Expr::ColumnRef {
+        table_alias: None,
+        column_name: name.to_string(),
+    };
+    let left_tree = || OpTree::Project {
+        expressions: vec![col_ref("grp"), col_ref("grp")],
+        aliases: vec!["grp".to_string(), "dup".to_string()],
+        child: Box::new(scan_with_pk(
+            1,
+            "left_src",
+            "l",
+            vec![int_col("id"), int_col("grp"), text_col("label")],
+            &["id"],
+        )),
+    };
+    let right_tree = || OpTree::Project {
+        expressions: vec![col_ref("grp"), col_ref("grp")],
+        aliases: vec!["grp".to_string(), "grp".to_string()],
+        child: Box::new(scan_with_pk(
+            2,
+            "right_src",
+            "r",
+            vec![int_col("id"), int_col("grp"), text_col("label")],
+            &["id"],
+        )),
+    };
+
+    let isect_delta = make_pair_ctx(None)
+        .with_setop_state_relation("public.isect_dup_state".to_string())
+        .differentiate(&OpTree::Intersect {
+            left: Box::new(left_tree()),
+            right: Box::new(right_tree()),
+            all: false,
+        })
+        .expect("INTERSECT with duplicate right-branch columns should differentiate");
+    let exct_delta = make_pair_ctx(Some("exct_dup_st"))
+        .differentiate(&OpTree::Except {
+            left: Box::new(left_tree()),
+            right: Box::new(right_tree()),
+            all: false,
+        })
+        .expect("EXCEPT with duplicate right-branch columns should differentiate");
+
+    db.execute("INSERT INTO public.left_src VALUES (1, 10, 'a'), (2, 20, 'b'), (3, NULL, 'n')")
+        .await;
+    db.execute("INSERT INTO public.right_src VALUES (10, 10, 'x'), (11, NULL, 'y')")
+        .await;
+    db.execute(
+        "INSERT INTO pgtrickle_changes.changes_1 (lsn, action, __pgt_row_id, id, grp, label) VALUES
+         ('0/1', 'I', pgtrickle.test_int_to_row_id(1), 1, 10, 'a'),
+         ('0/2', 'I', pgtrickle.test_int_to_row_id(2), 2, 20, 'b'),
+         ('0/3', 'I', pgtrickle.test_int_to_row_id(3), 3, NULL, 'n')",
+    )
+    .await;
+    db.execute(
+        "INSERT INTO pgtrickle_changes.changes_2 (lsn, action, __pgt_row_id, id, grp, label) VALUES
+         ('0/1', 'I', pgtrickle.test_int_to_row_id(10), 10, 10, 'x'),
+         ('0/2', 'I', pgtrickle.test_int_to_row_id(11), 11, NULL, 'y')",
+    )
+    .await;
+
+    db.execute(&format!(
+        "WITH delta AS ({isect_delta})
+         INSERT INTO public.isect_dup_state (__pgt_row_id, grp, dup, __pgt_count_l, __pgt_count_r)
+         SELECT d.__pgt_row_id, d.grp, d.dup, d.__pgt_count_l, d.__pgt_count_r
+         FROM delta d
+         ON CONFLICT (__pgt_row_id) DO UPDATE
+             SET grp = EXCLUDED.grp, dup = EXCLUDED.dup,
+                 __pgt_count_l = EXCLUDED.__pgt_count_l, __pgt_count_r = EXCLUDED.__pgt_count_r"
+    ))
+    .await;
+    db.execute(&format!(
+        "WITH delta AS ({exct_delta})
+         INSERT INTO public.exct_dup_st (__pgt_row_id, grp, dup, __pgt_count_l, __pgt_count_r)
+         SELECT d.__pgt_row_id, d.grp, d.dup, d.__pgt_count_l, d.__pgt_count_r
+         FROM delta d WHERE d.__pgt_action = 'I'
+         ON CONFLICT (__pgt_row_id) DO UPDATE
+             SET grp = EXCLUDED.grp, dup = EXCLUDED.dup,
+                 __pgt_count_l = EXCLUDED.__pgt_count_l, __pgt_count_r = EXCLUDED.__pgt_count_r"
+    ))
+    .await;
+
+    db.assert_sets_equal(
+        "(SELECT grp, dup FROM public.isect_dup_state WHERE __pgt_count_l > 0 AND __pgt_count_r > 0)",
+        "(SELECT grp, grp AS dup FROM public.left_src INTERSECT SELECT grp, grp FROM public.right_src)",
+        &["grp", "dup"],
+    )
+    .await;
+    db.assert_sets_equal(
+        "(SELECT grp, dup FROM public.exct_dup_st WHERE __pgt_count_l > 0 AND __pgt_count_r = 0)",
+        "(SELECT grp, grp AS dup FROM public.left_src EXCEPT SELECT grp, grp FROM public.right_src)",
+        &["grp", "dup"],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn test_diff_union_all_pk_hidden_behind_duplicate_alias_keeps_distinct_row_ids() {
+    let db = setup_setop_db().await;
+    db.execute(
+        "CREATE TABLE public.pk_dup_st (
+            __pgt_row_id BYTEA PRIMARY KEY,
+            payload INT NOT NULL,
+            id INT NOT NULL
+        )",
+    )
+    .await;
+
+    let col_ref = |name: &str| pg_trickle::dvm::parser::Expr::ColumnRef {
+        table_alias: None,
+        column_name: name.to_string(),
+    };
+    let branch_0 = OpTree::Project {
+        expressions: vec![col_ref("grp"), col_ref("id")],
+        aliases: vec!["payload".to_string(), "id".to_string()],
+        child: Box::new(scan_with_pk(
+            1,
+            "left_src",
+            "l",
+            vec![int_col("id"), int_col("grp"), text_col("label")],
+            &["id"],
+        )),
+    };
+    // PK `id` is at position 1, hidden behind duplicate alias `x` (while non-PK `grp` is at position 0).
+    let branch_1 = OpTree::Project {
+        expressions: vec![col_ref("grp"), col_ref("id")],
+        aliases: vec!["x".to_string(), "x".to_string()],
+        child: Box::new(scan_with_pk(
+            1,
+            "left_src",
+            "r",
+            vec![int_col("id"), int_col("grp"), text_col("label")],
+            &["id"],
+        )),
+    };
+    assert_eq!(branch_1.row_id_key_positions(), Some(vec![1]));
+
+    let tree = OpTree::UnionAll {
+        children: vec![branch_0, branch_1],
+    };
+    let delta_sql = make_single_ctx("pk_dup_st")
+        .differentiate(&tree)
+        .expect("UNION ALL with PK hidden behind duplicate alias should differentiate");
+
+    // Two rows with identical payload (100) and distinct PKs (1, 2).
+    db.execute("INSERT INTO public.left_src VALUES (1, 100, 'a'), (2, 100, 'b')")
+        .await;
+    db.execute(
+        "INSERT INTO pgtrickle_changes.changes_1 (lsn, action, __pgt_row_id, id, grp, label) VALUES
+         ('0/1', 'I', pgtrickle.test_int_to_row_id(1), 1, 100, 'a'),
+         ('0/2', 'I', pgtrickle.test_int_to_row_id(2), 2, 100, 'b')",
+    )
+    .await;
+
+    db.execute(&format!(
+        "WITH delta AS ({delta_sql})
+         INSERT INTO public.pk_dup_st (__pgt_row_id, payload, id)
+         SELECT __pgt_row_id, payload, id FROM delta WHERE __pgt_action = 'I'"
+    ))
+    .await;
+
+    let oracle_query = "(SELECT grp AS payload, id FROM public.left_src UNION ALL SELECT grp AS x, id AS x FROM public.left_src)";
+    db.assert_sets_equal(
+        "(SELECT payload, id FROM public.pk_dup_st)",
+        oracle_query,
+        &["payload", "id"],
+    )
+    .await;
+
+    let distinct_row_ids: i64 =
+        sqlx::query_scalar("SELECT count(DISTINCT __pgt_row_id) FROM public.pk_dup_st")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        distinct_row_ids, 4,
+        "each branch/PK row must receive a unique __pgt_row_id even when payload (100) collides"
+    );
+
+    // Update row 1's payload and delete row 2 in Round 2.
+    db.execute("TRUNCATE pgtrickle_changes.changes_1 RESTART IDENTITY")
+        .await;
+    db.execute("UPDATE public.left_src SET grp = 200 WHERE id = 1")
+        .await;
+    db.execute("DELETE FROM public.left_src WHERE id = 2").await;
+    db.execute(
+        "INSERT INTO pgtrickle_changes.changes_1
+            (lsn, action, __pgt_row_id, id, grp, label)
+         VALUES
+            ('0/3', 'D', pgtrickle.test_int_to_row_id(1), 1, 100, 'a'),
+            ('0/3', 'I', pgtrickle.test_int_to_row_id(1), 1, 200, 'a'),
+            ('0/4', 'D', pgtrickle.test_int_to_row_id(2), 2, 100, 'b')",
+    )
+    .await;
+
+    db.execute(&format!(
+        "WITH delta AS ({delta_sql})
+         DELETE FROM public.pk_dup_st s USING delta d
+         WHERE d.__pgt_action = 'D' AND s.__pgt_row_id = d.__pgt_row_id"
+    ))
+    .await;
+    db.execute(&format!(
+        "WITH delta AS ({delta_sql})
+         INSERT INTO public.pk_dup_st (__pgt_row_id, payload, id)
+         SELECT __pgt_row_id, payload, id FROM delta WHERE __pgt_action = 'I'
+         ON CONFLICT (__pgt_row_id) DO UPDATE SET payload = EXCLUDED.payload, id = EXCLUDED.id"
+    ))
+    .await;
+
+    db.assert_sets_equal(
+        "(SELECT payload, id FROM public.pk_dup_st)",
+        oracle_query,
+        &["payload", "id"],
+    )
+    .await;
+}

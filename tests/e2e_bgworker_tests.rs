@@ -128,6 +128,130 @@ async fn wait_for_scheduler_refresh(db: &E2eDb, pgt_name: &str, timeout: Duratio
 
 // ── Tests ──────────────────────────────────────────────────────────────────
 
+#[tokio::test]
+async fn test_scheduler_idle_catalog_scaling_and_fresh_state() {
+    let mut db = E2eDb::new_dedicated().await.with_extension().await;
+    db.execute("ALTER SYSTEM SET shared_preload_libraries = 'pg_trickle', 'pg_stat_statements'")
+        .await;
+    db.execute("ALTER SYSTEM SET pg_stat_statements.track = 'all'")
+        .await;
+    let restart = tokio::process::Command::new("docker")
+        .args(["restart", db.container_id()])
+        .output()
+        .await
+        .expect("restart PostgreSQL");
+    assert!(
+        restart.status.success(),
+        "docker restart failed: {}",
+        String::from_utf8_lossy(&restart.stderr)
+    );
+    db.pool = db.reconnect_after_restart().await;
+    db.execute("CREATE EXTENSION pg_stat_statements").await;
+    configure_fast_scheduler(&db).await;
+    db.execute("CREATE TABLE idle_lookup_src(id int PRIMARY KEY)")
+        .await;
+    for i in 1..=32 {
+        db.create_st(
+            &format!("idle_lookup_{i}"),
+            "SELECT id FROM idle_lookup_src",
+            "1h",
+            "DIFFERENTIAL",
+        )
+        .await;
+    }
+
+    for mode in ["off", "on"] {
+        db.alter_system_set_and_wait("pg_trickle.parallel_refresh_mode", mode, mode)
+            .await;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let scheduled_before: i64 = db.query_scalar("SELECT count(*) FROM pgtrickle.pgt_refresh_history WHERE initiated_by = 'SCHEDULER'").await;
+        db.execute("SELECT pg_stat_statements_reset()").await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let (point_calls, point_rows, scan_calls, scan_rows): (i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT COALESCE(sum(calls) FILTER (WHERE query LIKE '%WHERE pgt_id = $1'), 0)::bigint, \
+                    COALESCE(sum(rows) FILTER (WHERE query LIKE '%WHERE pgt_id = $1'), 0)::bigint, \
+                    COALESCE(sum(calls) FILTER (WHERE query LIKE '%WHERE status = $%'), 0)::bigint, \
+                    COALESCE(sum(rows) FILTER (WHERE query LIKE '%WHERE status = $%'), 0)::bigint \
+             FROM pg_stat_statements WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+               AND query LIKE 'SELECT pgt_id, pgt_relid, pgt_name, pgt_schema, defining_query,%'"
+        ).fetch_one(&db.pool).await.expect("catalog query statistics");
+        eprintln!(
+            "mode={mode}: point calls={point_calls}, rows={point_rows}; active scan calls={scan_calls}, rows={scan_rows}"
+        );
+        assert!(
+            point_calls >= 32,
+            "no complete idle sweep in {mode} mode: {point_calls}"
+        );
+        assert!(
+            point_rows <= point_calls,
+            "point lookup returned more than one row per call"
+        );
+        assert_eq!(
+            (scan_calls, scan_rows),
+            (0, 0),
+            "active-list scan in {mode} mode"
+        );
+        let scheduled: i64 = db.query_scalar("SELECT count(*) FROM pgtrickle.pgt_refresh_history WHERE initiated_by = 'SCHEDULER'").await;
+        assert_eq!(
+            scheduled, scheduled_before,
+            "idle streams unexpectedly dispatched"
+        );
+
+        db.alter_st("idle_lookup_1", "status => 'SUSPENDED'").await;
+        db.alter_st("idle_lookup_2", "schedule => '1s'").await;
+        let before: Option<String> = db.query_scalar_opt("SELECT data_timestamp::text FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'idle_lookup_2'").await;
+        db.execute("INSERT INTO idle_lookup_src VALUES (1) ON CONFLICT DO NOTHING")
+            .await;
+        assert!(
+            db.wait_for_auto_refresh_since("idle_lookup_2", before, Duration::from_secs(60))
+                .await,
+            "altered stream did not dispatch in {mode} mode"
+        );
+        let suspended_count: i64 = db.query_scalar("SELECT count(*) FROM idle_lookup_1").await;
+        assert_eq!(
+            suspended_count, 0,
+            "suspended stream refreshed in {mode} mode"
+        );
+        let before: Option<String> = db.query_scalar_opt("SELECT data_timestamp::text FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'idle_lookup_1'").await;
+        db.execute("SELECT pgtrickle.resume_stream_table('idle_lookup_1')")
+            .await;
+        db.alter_st("idle_lookup_1", "schedule => '1s'").await;
+        assert!(
+            db.wait_for_auto_refresh_since("idle_lookup_1", before, Duration::from_secs(60))
+                .await,
+            "resumed stream did not dispatch in {mode} mode"
+        );
+        db.assert_st_matches_query("idle_lookup_1", "SELECT id FROM idle_lookup_src")
+            .await;
+        db.drop_st("idle_lookup_1").await;
+        let before: Option<String> = db.query_scalar_opt("SELECT data_timestamp::text FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'idle_lookup_2'").await;
+        db.execute("INSERT INTO idle_lookup_src VALUES (2)").await;
+        assert!(
+            db.wait_for_auto_refresh_since("idle_lookup_2", before, Duration::from_secs(60))
+                .await,
+            "surviving stream did not dispatch after drop in {mode} mode"
+        );
+        db.assert_st_matches_query("idle_lookup_2", "SELECT id FROM idle_lookup_src")
+            .await;
+        db.drop_st("idle_lookup_2").await;
+        db.execute("DELETE FROM idle_lookup_src").await;
+        db.create_st(
+            "idle_lookup_1",
+            "SELECT id FROM idle_lookup_src",
+            "1h",
+            "DIFFERENTIAL",
+        )
+        .await;
+        db.create_st(
+            "idle_lookup_2",
+            "SELECT id FROM idle_lookup_src",
+            "1h",
+            "DIFFERENTIAL",
+        )
+        .await;
+    }
+}
+
 /// Verify the container starts with `shared_preload_libraries` configured
 /// and the extension can be created without errors.
 #[tokio::test]

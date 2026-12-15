@@ -709,7 +709,7 @@ fn resume_or_rollback_shadow_build(pgt_id: i64, schema: &str) -> Result<(), PgTr
         // nosemgrep: rust.spi.run.dynamic-format — shadow is a validated private identifier.
         Spi::run(&format!("DROP TABLE {shadow} CASCADE"))
             .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-        cleanup_dml_guard_functions(schema, &guard_functions)?;
+        cleanup_dml_guard_functions(guard_functions)?;
     }
     Spi::run_with_args(
         "UPDATE pgtrickle.pgt_stream_tables
@@ -1056,7 +1056,7 @@ fn atomic_swap_shadow_table(
     // nosemgrep: rust.spi.run.dynamic-format — backup is a quote_identifier-escaped private relation.
     Spi::run(&format!("DROP TABLE {backup} RESTRICT"))
         .map_err(|e| PgTrickleError::SpiError(format!("failed to remove old stream table: {e}")))?;
-    cleanup_dml_guard_functions(schema, &old_guard_functions)?;
+    cleanup_dml_guard_functions(old_guard_functions)?;
 
     let shadow_index = quote_identifier(&format!("{shadow_name}_row_id_idx"));
     let stream_index = quote_identifier(&format!("{table_name}_row_id_idx"));
@@ -1972,7 +1972,7 @@ fn alter_stream_table_partition_key(
     );
     Spi::run(&drop_sql)
         .map_err(|e| PgTrickleError::SpiError(format!("Failed to drop storage table: {e}")))?;
-    cleanup_dml_guard_functions(schema, &old_guard_functions)?;
+    cleanup_dml_guard_functions(old_guard_functions)?;
 
     // Recompute auxiliary column needs from the defining query.
     let needs_pgt_count = crate::dvm::query_needs_pgt_count(&st.defining_query);
@@ -2143,6 +2143,7 @@ impl<'a> CreateStreamTableOptions<'a> {
 pub(crate) fn create_stream_table_impl(
     opts: CreateStreamTableOptions<'_>,
 ) -> Result<(), PgTrickleError> {
+    crate::cdc::window::require_complete()?;
     let CreateStreamTableOptions {
         name,
         query,
@@ -2854,6 +2855,7 @@ pub(crate) struct AlterStreamTableOptions<'a> {
 pub(crate) fn alter_stream_table_impl(
     opts: AlterStreamTableOptions<'_>,
 ) -> Result<(), PgTrickleError> {
+    crate::cdc::window::require_complete()?;
     let AlterStreamTableOptions {
         name,
         query,
@@ -3936,7 +3938,7 @@ pub(crate) fn execute_drop_stream_table(qualified_name: &str) -> Result<(), PgTr
     );
     Spi::run(&drop_sql)
         .map_err(|e| PgTrickleError::SpiError(format!("Failed to drop storage table: {}", e)))?;
-    cleanup_dml_guard_functions(&schema, &guard_functions)?;
+    cleanup_dml_guard_functions(guard_functions)?;
 
     // Delete catalog entries (cascade handles pgt_dependencies)
     StreamTableMeta::delete(st.pgt_id)?;
@@ -4061,6 +4063,7 @@ fn resume_stream_table(name: &str) {
 }
 
 fn resume_stream_table_impl(name: &str) -> Result<(), PgTrickleError> {
+    crate::cdc::window::require_complete()?;
     crate::api::recovery::assert_capture_ready()?;
     let (schema, table_name, st) =
         resolve_owned_stream_table(name, security_context::EntryContext::SecurityDefiner)?;
@@ -4242,6 +4245,7 @@ fn repair_stream_table(name: &str) -> String {
 }
 
 fn repair_stream_table_impl(name: &str, refresh_immediate: bool) -> Result<String, PgTrickleError> {
+    crate::cdc::window::require_complete()?;
     crate::api::recovery::assert_capture_ready()?;
     let caller =
         security_context::capture_caller_context(security_context::EntryContext::SecurityDefiner)?;
@@ -4383,6 +4387,24 @@ fn repair_stream_table_impl(name: &str, refresh_immediate: bool) -> Result<Strin
         .unwrap_or(false);
 
         let mut buffer_rebuilt = false;
+        if buf_exists && cdc::incomplete_keyless_layout(source_oid, &change_schema, &buf_name)? {
+            cdc::rebuild::sync_change_buffer_columns(
+                source_oid,
+                &change_schema,
+                &cdc::resolve_source_column_defs(source_oid)?,
+            )?;
+            if cdc::incomplete_keyless_layout(source_oid, &change_schema, &buf_name)? {
+                return Err(PgTrickleError::InvalidArgument(format!(
+                    "cannot restore complete keyless capture for source {source_oid:?}"
+                )));
+            }
+            buffer_rebuilt = true;
+            cdc_rebuilt = true;
+            actions.push(format!(
+                "keyless capture descriptor restored for OID {}",
+                source_oid.to_u32()
+            ));
+        }
         if !buf_exists {
             let col_defs = cdc::resolve_referenced_column_defs(source_oid).unwrap_or_default();
             let stable_name = cdc::get_cdc_name_for_source(source_oid);

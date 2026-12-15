@@ -627,6 +627,8 @@ pub(crate) fn is_rowwise_scan_tree(tree: &parser::OpTree) -> bool {
 /// together with metadata extracted from the single parse so callers
 /// do not need to re-parse the defining query.
 pub struct DeltaQueryResult {
+    /// Candidate metadata from the same owner-authorized parse as the delta.
+    pub(crate) centroid_meta: Option<centroid_numerics::CentroidPlanMeta>,
     /// The complete delta SQL (WITH … SELECT …).
     pub delta_sql: String,
     /// User-facing output column names (excludes __pgt_row_id / __pgt_action).
@@ -813,25 +815,34 @@ fn generate_delta_query_impl(
     let parse_query = || {
         let mut result = parse_defining_query_full(defining_query)?;
         parser::enrich_vector_aggregates(defining_query, &mut result, false)?;
-        Ok(result)
+        let defining_col_types = parser::analyzed_output_column_types(defining_query);
+        Ok((result, defining_col_types))
     };
-    let result = match stream_owner {
+    let (result, defining_col_types) = match stream_owner {
         Some(st) => crate::refresh::with_stream_owner(st, parse_query)?,
         None => parse_query()?,
     };
-    if centroid_delta {
+    let centroid_meta = if centroid_delta {
         let admitted = match stream_owner {
             Some(st) => crate::refresh::with_stream_owner(st, || {
-                Ok(centroid_numerics::centroid_staging_sql(defining_query)?.is_some())
+                Ok(
+                    centroid_numerics::centroid_staging_sql_parsed(defining_query, &result)?
+                        .is_some(),
+                )
             })?,
-            None => centroid_numerics::centroid_staging_sql(defining_query)?.is_some(),
+            None => {
+                centroid_numerics::centroid_staging_sql_parsed(defining_query, &result)?.is_some()
+            }
         };
         if !admitted {
             return Err(PgTrickleError::UnsupportedOperator(
                 "centroid differential query is not admitted".into(),
             ));
         }
-    }
+        Some(centroid_numerics::extract_centroid_plan_meta(&result)?)
+    } else {
+        None
+    };
 
     // Extract source OIDs before moving cte_registry.
     let mut source_oids: Vec<u32> = result.tree.source_oids();
@@ -875,11 +886,15 @@ fn generate_delta_query_impl(
     // scan operator can build a changed_cols bitmask filter.
     ctx.set_source_cdc_columns(resolve_cdc_columns_for_sources(&source_oids));
     ctx.set_source_deferred_keys(resolve_deferred_keys_for_sources(&source_oids)?);
-    if operators::join::computed_projection_needs_endpoints(&result.tree) {
+    let needs_endpoints = operators::join::computed_projection_needs_endpoints(&result.tree);
+    if needs_endpoints || (crate::refresh::current_graph_sources_locked() && source_oids.len() > 1)
+    {
         ctx.set_builtin_equality_types(match stream_owner {
             Some(st) => crate::refresh::with_stream_owner(st, resolve_builtin_equality_types)?,
             None => resolve_builtin_equality_types()?,
         });
+    }
+    if needs_endpoints {
         ctx.set_fenced_endpoint_sources(resolve_fenced_endpoint_sources(
             &source_oids,
             prev_frontier,
@@ -996,6 +1011,7 @@ fn generate_delta_query_impl(
     // exceeds max_delta_fraction use EXCEPT ALL instead of NOT EXISTS.
     ctx.set_fallback_leaf_oids(crate::refresh::get_fallback_leaf_oids());
 
+    let actual_st_cols = resolve_actual_st_output_columns(pgt_schema, pgt_name, stream_owner);
     let (delta_sql, output_columns, diff_dedup, diff_has_key_changed) = if centroid_delta {
         let parser::OpTree::Aggregate { child, .. } = &result.tree else {
             return Err(PgTrickleError::UnsupportedOperator(
@@ -1013,9 +1029,30 @@ fn generate_delta_query_impl(
             PgTrickleError::UnsupportedOperator("centroid delta shape is unsupported".into())
         })?;
         columns.extend(["__pgt_group_delta".into(), "__pgt_centroid_delta".into()]);
-        (sql, columns, true, false)
+        let aligned_sql = match actual_st_cols.as_deref() {
+            Some(st_cols) => align_delta_output_columns_to_storage(
+                sql,
+                &mut columns,
+                false,
+                st_cols,
+                &defining_col_types,
+            ),
+            None => sql,
+        };
+        (aligned_sql, columns, true, false)
     } else {
-        ctx.differentiate_with_columns(&result.tree)?
+        let mut diff_result = ctx.diff_node(&result.tree)?;
+        if let Some(st_cols) = actual_st_cols.as_deref() {
+            diff_result =
+                align_diff_result_with_columns(&mut ctx, diff_result, st_cols, &defining_col_types);
+        }
+        let sql = ctx.build_with_query(&diff_result.cte_name);
+        (
+            sql,
+            diff_result.columns,
+            diff_result.is_deduplicated,
+            diff_result.has_key_changed,
+        )
     };
     ctx.record_changed_leaf_bucket(&source_oids);
 
@@ -1037,11 +1074,263 @@ fn generate_delta_query_impl(
         output_columns,
         source_oids,
         required_bounded_sources,
+        centroid_meta,
         cache_path: DeltaTemplateCachePath::Uncached,
         is_deduplicated: diff_dedup,
         has_key_changed: diff_has_key_changed,
         is_all_algebraic: result.tree.is_all_algebraic_agg(),
     })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct StOutputColumn {
+    pub(crate) name: String,
+    pub(crate) type_oid: u32,
+    pub(crate) typmod: i32,
+    pub(crate) formatted_type: String,
+}
+
+/// Resolve the storage table's actual PostgreSQL user column names and types
+/// when running inside a backend, so delta output columns match `pg_attribute`
+/// (including typmods like `numeric(10,2)` and synthetic names like `?column?`).
+pub(crate) fn resolve_actual_st_output_columns(
+    pgt_schema: &str,
+    pgt_name: &str,
+    stream_owner: Option<&crate::catalog::StreamTableMeta>,
+) -> Option<Vec<StOutputColumn>> {
+    #[cfg(any(not(test), feature = "pg_test"))]
+    {
+        use pgrx::prelude::*;
+
+        let owned_meta;
+        let st = match stream_owner {
+            Some(st) => st,
+            None => {
+                owned_meta =
+                    crate::catalog::StreamTableMeta::get_by_name(pgt_schema, pgt_name).ok()?;
+                &owned_meta
+            }
+        };
+        let fetch = || {
+            Spi::connect(|client| {
+                let rows = client
+                    .select(
+                        "SELECT a.attname::text, a.atttypid::bigint, a.atttypmod::int4, \
+                                pg_catalog.format_type(a.atttypid, a.atttypmod) AS type_name \
+                         FROM pg_catalog.pg_attribute a \
+                         WHERE a.attrelid = $1 \
+                           AND a.attnum > 0 \
+                           AND NOT a.attisdropped \
+                           AND NOT pg_catalog.starts_with(a.attname::text, '__pgt_') \
+                         ORDER BY a.attnum",
+                        None,
+                        &[st.pgt_relid.into()],
+                    )
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+
+                let mut cols = Vec::new();
+                for row in rows {
+                    let name = row
+                        .get::<String>(1)
+                        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                        .unwrap_or_default();
+                    let type_oid = row
+                        .get::<i64>(2)
+                        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                        .and_then(|v| u32::try_from(v).ok())
+                        .unwrap_or(0);
+                    let typmod = row
+                        .get::<i32>(3)
+                        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                        .unwrap_or(-1);
+                    let formatted_type = row
+                        .get::<String>(4)
+                        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                        .unwrap_or_else(|| "text".to_string());
+                    cols.push(StOutputColumn {
+                        name,
+                        type_oid,
+                        typmod,
+                        formatted_type,
+                    });
+                }
+                Ok::<_, PgTrickleError>(cols)
+            })
+        };
+        let cols = crate::refresh::with_stream_owner(st, fetch)
+            .or_else(|_| fetch())
+            .ok()?;
+        if !cols.is_empty() {
+            return Some(cols);
+        }
+    }
+    #[cfg(all(test, not(feature = "pg_test")))]
+    let _ = (pgt_schema, pgt_name, stream_owner);
+    None
+}
+
+fn st_column_needs_cast(st_col: &StOutputColumn, def_type: Option<(u32, i32)>) -> bool {
+    st_col.typmod != -1
+        || def_type.is_some_and(|(def_oid, def_typmod)| {
+            def_oid != st_col.type_oid || def_typmod != st_col.typmod
+        })
+}
+
+/// Align the outermost `DiffResult` CTE inside `ctx` to match the storage
+/// table's PostgreSQL column names and types (including typmods such as
+/// `numeric(10,2)`), keeping the top-level `WITH` structure intact.
+pub(crate) fn align_diff_result_to_storage(
+    ctx: &mut DiffContext,
+    result: diff::DiffResult,
+    pgt_schema: &str,
+    pgt_name: &str,
+    stream_owner: Option<&crate::catalog::StreamTableMeta>,
+    defining_query: &str,
+) -> diff::DiffResult {
+    let Some(actual_st_cols) = resolve_actual_st_output_columns(pgt_schema, pgt_name, stream_owner)
+    else {
+        return result;
+    };
+    let defining_col_types = parser::analyzed_output_column_types(defining_query);
+    align_diff_result_with_columns(ctx, result, &actual_st_cols, &defining_col_types)
+}
+
+pub(crate) fn align_diff_result_with_columns(
+    ctx: &mut DiffContext,
+    mut result: diff::DiffResult,
+    actual_st_cols: &[StOutputColumn],
+    defining_col_types: &[(u32, i32)],
+) -> diff::DiffResult {
+    let user_indices: Vec<usize> = result
+        .columns
+        .iter()
+        .enumerate()
+        .filter(|(_, col)| !col.starts_with("__pgt_"))
+        .map(|(i, _)| i)
+        .collect();
+    if user_indices.len() != actual_st_cols.len() {
+        return result;
+    }
+
+    let needs_alignment = user_indices
+        .iter()
+        .zip(actual_st_cols.iter())
+        .enumerate()
+        .any(|(u_pos, (&idx, st_col))| {
+            result.columns[idx] != st_col.name
+                || st_column_needs_cast(st_col, defining_col_types.get(u_pos).copied())
+        });
+    if !needs_alignment {
+        return result;
+    }
+
+    let input = ctx.positional_cte_input(&result.cte_name, &result.columns, "__pgt_st_align_input");
+    let mut select_items = Vec::with_capacity(result.columns.len() + 3);
+    select_items.push("\"__pgt_row_id\"".to_string());
+    select_items.push("\"__pgt_action\"".to_string());
+
+    let mut st_iter = actual_st_cols.iter().enumerate();
+    for (col, col_ref) in result.columns.iter_mut().zip(input.col_refs.iter()) {
+        if !col.starts_with("__pgt_")
+            && let Some((u_pos, st_col)) = st_iter.next()
+        {
+            let target_ident = diff::quote_ident(&st_col.name);
+            if st_column_needs_cast(st_col, defining_col_types.get(u_pos).copied()) {
+                select_items.push(format!(
+                    "CAST({col_ref} AS {}) AS {target_ident}",
+                    st_col.formatted_type
+                ));
+            } else if *col != st_col.name || col_ref != &target_ident {
+                select_items.push(format!("{col_ref} AS {target_ident}"));
+            } else {
+                select_items.push(target_ident);
+            }
+            *col = st_col.name.clone();
+        } else {
+            let ident = diff::quote_ident(col);
+            if col_ref != &ident {
+                select_items.push(format!("{col_ref} AS {ident}"));
+            } else {
+                select_items.push(ident);
+            }
+        }
+    }
+    if result.has_key_changed && !result.columns.iter().any(|c| c == "__pgt_key_changed") {
+        select_items.push("\"__pgt_key_changed\"".to_string());
+    }
+
+    let align_cte = ctx.next_cte_name("st_align");
+    let sql = format!("SELECT {} FROM {}", select_items.join(", "), input.from_sql);
+    ctx.add_cte(align_cte.clone(), sql);
+    result.cte_name = align_cte;
+    result
+}
+
+/// Rename or cast any mismatched non-internal user columns on an already-built
+/// delta query string (used by standalone delta generators such as centroid
+/// deltas) to match the target storage table's PostgreSQL column names/types.
+fn align_delta_output_columns_to_storage(
+    delta_sql: String,
+    output_columns: &mut [String],
+    has_key_changed: bool,
+    actual_st_cols: &[StOutputColumn],
+    defining_col_types: &[(u32, i32)],
+) -> String {
+    let user_indices: Vec<usize> = output_columns
+        .iter()
+        .enumerate()
+        .filter(|(_, col)| !col.starts_with("__pgt_"))
+        .map(|(i, _)| i)
+        .collect();
+    if user_indices.len() != actual_st_cols.len() {
+        return delta_sql;
+    }
+    if !user_indices
+        .iter()
+        .zip(actual_st_cols.iter())
+        .enumerate()
+        .any(|(u_pos, (&idx, st_col))| {
+            output_columns[idx] != st_col.name
+                || st_column_needs_cast(st_col, defining_col_types.get(u_pos).copied())
+        })
+    {
+        return delta_sql;
+    }
+
+    let mut select_items = Vec::with_capacity(output_columns.len() + 3);
+    select_items.push("\"__pgt_row_id\"".to_string());
+    select_items.push("\"__pgt_action\"".to_string());
+
+    let mut st_iter = actual_st_cols.iter().enumerate();
+    for col in output_columns.iter_mut() {
+        if !col.starts_with("__pgt_")
+            && let Some((u_pos, st_col)) = st_iter.next()
+        {
+            let source_ident = diff::quote_ident(col);
+            let target_ident = diff::quote_ident(&st_col.name);
+            if st_column_needs_cast(st_col, defining_col_types.get(u_pos).copied()) {
+                select_items.push(format!(
+                    "CAST({source_ident} AS {}) AS {target_ident}",
+                    st_col.formatted_type
+                ));
+            } else if *col != st_col.name {
+                select_items.push(format!("{source_ident} AS {target_ident}"));
+            } else {
+                select_items.push(target_ident);
+            }
+            *col = st_col.name.clone();
+        } else {
+            select_items.push(diff::quote_ident(col));
+        }
+    }
+    if has_key_changed && !output_columns.iter().any(|c| c == "__pgt_key_changed") {
+        select_items.push("\"__pgt_key_changed\"".to_string());
+    }
+
+    format!(
+        "SELECT {} FROM ({delta_sql}) __pgt_st_col_align",
+        select_items.join(", "),
+    )
 }
 
 /// Derive which source OIDs' bounded historical stages (`__pgt_bound_{pgt_id}_{oid}`)
@@ -1126,28 +1415,34 @@ pub fn generate_delta_query_cached(
 
     // Invalidate templates predating deferred-key histories, raw aggregate inputs, and endpoint joins.
     let query_hash = hash_string(&format!(
-        "v0.108.3-deferred-history:nonfinite-state:raw-aggregate-columns-v1:join-endpoints-v1:{defining_query}"
+        "v0.108.3-deferred-history:nonfinite-state:raw-aggregate-columns-v1:join-endpoints-v1:storage-type-align-v1:{defining_query}"
     ));
 
     // G8.1: Cross-session cache invalidation — flush if the shared
-    // generation counter has advanced past our local snapshot.
-    let shared_gen = crate::shmem::current_cache_generation();
-    LOCAL_DELTA_CACHE_GEN.with(|local| {
-        if local.get() < shared_gen {
-            DELTA_TEMPLATE_CACHE.with(|cache| {
-                let mut map = cache.borrow_mut();
-                // UX-1 / CACHE-OBS: Track evictions before clearing.
-                let evicted = map.len() as u64;
-                map.clear();
-                if evicted > 0 && crate::shmem::is_shmem_available() {
-                    crate::shmem::TEMPLATE_CACHE_EVICTIONS
-                        .get()
-                        .fetch_add(evicted, std::sync::atomic::Ordering::Relaxed);
-                }
-            });
-            local.set(shared_gen);
-        }
-    });
+    // generation counter has advanced past our local snapshot, or if shared
+    // memory is unavailable (without shared_preload_libraries, backends cannot
+    // observe cross-session bump_cache_generation() calls and must rely on L2).
+    if !crate::shmem::is_shmem_available() {
+        flush_all_delta_caches();
+    } else {
+        let shared_gen = crate::shmem::current_cache_generation();
+        LOCAL_DELTA_CACHE_GEN.with(|local| {
+            if local.get() < shared_gen {
+                DELTA_TEMPLATE_CACHE.with(|cache| {
+                    let mut map = cache.borrow_mut();
+                    // UX-1 / CACHE-OBS: Track evictions before clearing.
+                    let evicted = map.len() as u64;
+                    map.clear();
+                    if evicted > 0 {
+                        crate::shmem::TEMPLATE_CACHE_EVICTIONS
+                            .get()
+                            .fetch_add(evicted, std::sync::atomic::Ordering::Relaxed);
+                    }
+                });
+                local.set(shared_gen);
+            }
+        });
+    }
 
     // Check the thread-local cache.
     // OPS-10-02: Detect stale entries (hash mismatch) and count them.
@@ -1189,6 +1484,7 @@ pub fn generate_delta_query_cached(
             output_columns: entry.output_columns,
             source_oids: entry.source_oids,
             required_bounded_sources: entry.required_bounded_sources,
+            centroid_meta: None,
             cache_path: DeltaTemplateCachePath::L1Hit,
             is_deduplicated: entry.is_deduplicated,
             has_key_changed: entry.has_key_changed,
@@ -1235,6 +1531,7 @@ pub fn generate_delta_query_cached(
             output_columns: ct.output_columns,
             source_oids: ct.source_oids,
             required_bounded_sources,
+            centroid_meta: None,
             cache_path: DeltaTemplateCachePath::L2Hit,
             is_deduplicated: ct.is_deduplicated,
             has_key_changed: ct.has_key_changed,
@@ -1256,9 +1553,14 @@ pub fn generate_delta_query_cached(
         let parse_start = std::time::Instant::now();
         let mut result = parse_defining_query_full(defining_query)?;
         parser::enrich_vector_aggregates(defining_query, &mut result, false)?;
-        Ok((result, parse_start.elapsed().as_millis() as u64))
+        let defining_col_types = parser::analyzed_output_column_types(defining_query);
+        Ok((
+            result,
+            defining_col_types,
+            parse_start.elapsed().as_millis() as u64,
+        ))
     };
-    let (result, parse_elapsed_ms) = match stream_owner {
+    let (result, defining_col_types, parse_elapsed_ms) = match stream_owner {
         Some(st) => crate::refresh::with_stream_owner(st, parse_query)?,
         None => parse_query()?,
     };
@@ -1353,8 +1655,21 @@ pub fn generate_delta_query_cached(
         // path), but reconstructed FROMs still reference those leaves.
         ctx.register_all_source_scans(&source_oids)?;
 
-        let (template_sql, output_columns, diff_dedup, diff_has_key_changed) =
-            ctx.differentiate_with_columns(&result.tree)?;
+        let mut diff_result = ctx.diff_node(&result.tree)?;
+        if let Some(actual_st_cols) =
+            resolve_actual_st_output_columns(pgt_schema, pgt_name, stream_owner)
+        {
+            diff_result = align_diff_result_with_columns(
+                &mut ctx,
+                diff_result,
+                &actual_st_cols,
+                &defining_col_types,
+            );
+        }
+        let template_sql = ctx.build_with_query(&diff_result.cte_name);
+        let output_columns = diff_result.columns;
+        let diff_dedup = diff_result.is_deduplicated;
+        let diff_has_key_changed = diff_result.has_key_changed;
         let required_bounded_sources = ctx.required_bounded_sources(&template_sql);
 
         Ok(CachedDeltaTemplate {
@@ -1410,6 +1725,7 @@ pub fn generate_delta_query_cached(
         output_columns,
         source_oids,
         required_bounded_sources,
+        centroid_meta: None,
         cache_path: DeltaTemplateCachePath::Miss,
         is_deduplicated: entry.is_deduplicated,
         has_key_changed: entry.has_key_changed,
@@ -1999,16 +2315,29 @@ fn row_id_keys_match_output(key_columns: &[String], output_columns: &[String]) -
 pub(crate) fn row_id_expr_for_tree(defining_query: &str, tree: Option<&parser::OpTree>) -> String {
     let key_cols = tree.and_then(parser::OpTree::row_id_key_columns);
     let domain = tree.map(row_identity_domain).unwrap_or("SCAN_KEY");
+    row_id_expr_for_tree_with_cols(defining_query, tree, key_cols.as_deref(), None, domain)
+}
+
+fn row_id_expr_for_tree_with_cols(
+    defining_query: &str,
+    tree: Option<&parser::OpTree>,
+    key_cols: Option<&[String]>,
+    sub_cols_override: Option<&[String]>,
+    domain: &str,
+) -> String {
     match key_cols {
-        Some(cols) if domain == "WINDOW_KEY" => window_row_identity_expr("sub", &cols),
-        Some(cols) if !key_cols_have_unsupported_types(defining_query, &cols) => {
-            if cols.len() == 1 {
+        Some(cols) if domain == "WINDOW_KEY" => window_row_identity_expr("sub", cols),
+        Some(cols)
+            if !cols.is_empty() && !key_cols_have_unsupported_types(defining_query, cols) =>
+        {
+            let hash_cols = sub_cols_override.unwrap_or(cols);
+            if hash_cols.len() == 1 {
                 format!(
                     "pgtrickle.encode_row_id_v3('{domain}', ROW(sub.{}))",
-                    diff::quote_ident(&cols[0]),
+                    diff::quote_ident(&hash_cols[0]),
                 )
             } else {
-                let array_items: Vec<String> = cols
+                let array_items: Vec<String> = hash_cols
                     .iter()
                     .map(|c| format!("sub.{}", diff::quote_ident(c)))
                     .collect();
@@ -2066,55 +2395,780 @@ fn is_scalar_aggregate_root(tree: &parser::OpTree) -> bool {
     }
 }
 
-/// For UNION ALL queries, generate a full-refresh SELECT SQL that computes
-/// per-branch child-prefixed row IDs matching the delta query's formula.
+/// For UNION ALL queries — including `SELECT * FROM <view/subquery>` and
+/// `WHERE`-filtered wrappers around a `UNION ALL` — generate a full-refresh
+/// SELECT SQL that computes per-branch child-prefixed row IDs matching the
+/// delta query's formula.
 ///
-/// Returns `None` if the query is not a top-level UNION ALL or the branches
-/// cannot be decomposed (e.g., a branch has no deterministic PK columns).
+/// Returns `None` if the query is not a `UNION ALL` (or transparent
+/// `Filter`/`Subquery` wrapper over one) or if the branches cannot be
+/// decomposed (e.g., a branch has no deterministic identity).
 ///
 /// The returned SQL is a SELECT producing `__pgt_row_id` plus user columns,
 /// ready to be prefixed with `INSERT INTO schema.table`.
 pub fn try_union_all_refresh_sql(defining_query: &str) -> Option<String> {
-    // A UNION ALL inside an EXCEPT/INTERSECT is not the complete query.
+    let tree = parse_defining_query(defining_query).ok()?;
+    build_union_all_refresh_sql_for_tree(defining_query, &tree, &[])
+}
+
+fn build_union_all_refresh_sql_for_tree(
+    query_sql: &str,
+    tree: &parser::OpTree,
+    outer_withs: &[&str],
+) -> Option<String> {
     if !matches!(
-        parse_defining_query(defining_query).ok()?,
+        parser::unwrap_transparent(tree),
         parser::OpTree::UnionAll { .. }
     ) {
         return None;
     }
-    let branches = split_top_level_union_all(defining_query)?;
 
-    let mut parts = Vec::new();
-    for (i, branch_sql) in branches.iter().enumerate() {
-        let idx = i + 1;
-        // Parse the branch to determine its row-id key columns.
-        let tree = parse_defining_query(branch_sql).ok()?;
-        let key_cols = tree.row_id_key_columns()?;
+    let trimmed = strip_outer_parens(query_sql)?;
+    let (with_prefix, body_sql) = match split_leading_with_clause(trimmed) {
+        Some((with_sql, rest)) => (Some(with_sql), strip_outer_parens(rest)?),
+        None => (None, trimmed),
+    };
+    let mut all_withs: Vec<&str> = outer_withs.to_vec();
+    if let Some(w) = with_prefix {
+        all_withs.push(w);
+    }
 
-        // Bail out if any key column is a parser-internal synthetic name
-        // (e.g. "col_0" from target_alias_for_res_target for expression
-        // columns like `val + 1`).  These names do not correspond to actual
-        // SQL output column names and would cause "column sub.col_N does
-        // not exist" errors at runtime.
-        if key_cols.iter().any(|c| is_synthetic_column_name(c)) {
-            return None;
+    let select_sql = match tree {
+        parser::OpTree::UnionAll { children } => {
+            let union_body = strip_trailing_order_by(body_sql)?;
+            let branches = split_top_level_union_all(union_body)?;
+            if branches.len() != children.len() {
+                return None;
+            }
+            let mut parts = Vec::with_capacity(branches.len());
+            for (i, (branch_sql, child_tree)) in branches.iter().zip(children).enumerate() {
+                let branch_query_for_types = combine_with_prefixes(&all_withs, branch_sql);
+                parts.push(build_union_all_branch_refresh_sql_with_outer(
+                    i + 1,
+                    branch_sql,
+                    &branch_query_for_types,
+                    child_tree,
+                    &all_withs,
+                )?);
+            }
+            parts.join("\nUNION ALL\n")
         }
+        parser::OpTree::Filter { .. } | parser::OpTree::Subquery { .. } => {
+            let layer = parse_select_star_subquery_layer(body_sql)?;
+            let (alias, column_aliases, inner_tree) = if layer.where_sql.is_some() {
+                let parser::OpTree::Filter { child, .. } = tree else {
+                    return None;
+                };
+                let parser::OpTree::Subquery {
+                    alias,
+                    column_aliases,
+                    child: inner_tree,
+                } = child.as_ref()
+                else {
+                    return None;
+                };
+                (alias, column_aliases, inner_tree.as_ref())
+            } else {
+                let parser::OpTree::Subquery {
+                    alias,
+                    column_aliases,
+                    child: inner_tree,
+                } = tree
+                else {
+                    return None;
+                };
+                (alias, column_aliases, inner_tree.as_ref())
+            };
+            let inner_refresh_sql =
+                build_union_all_refresh_sql_for_tree(layer.inner_sql, inner_tree, &all_withs)?;
+            let alias_ident = diff::quote_ident(alias);
+            let from_clause = if column_aliases.is_empty() {
+                format!("({inner_refresh_sql}) AS {alias_ident}")
+            } else {
+                let mut col_list = Vec::with_capacity(1 + column_aliases.len());
+                col_list.push("\"__pgt_row_id\"".to_string());
+                col_list.extend(column_aliases.iter().map(|c| diff::quote_ident(c)));
+                format!(
+                    "({inner_refresh_sql}) AS {alias_ident}({})",
+                    col_list.join(", ")
+                )
+            };
+            match layer.where_sql {
+                Some(pred) => format!("SELECT * FROM {from_clause} WHERE {pred}"),
+                None => format!("SELECT * FROM {from_clause}"),
+            }
+        }
+        _ => return None,
+    };
 
-        // Keep the branch identity formula aligned with its differential DVM.
-        // A branch can be keyless, a join, a window, or a scalar aggregate;
-        // these use different domains and some need a non-column sentinel.
-        let child_hash = row_id_expr_for_tree(branch_sql, Some(&tree));
+    Some(match with_prefix {
+        Some(with_sql) => format!("{with_sql}\n{select_sql}"),
+        None => select_sql,
+    })
+}
 
-        // Wrap with branch prefix (matching diff_union_all's idx = i + 1).
-        let row_id_expr =
-            crate::hash::build_row_identity_expr("SET_KEY", &[format!("{idx}::int4"), child_hash]);
+fn combine_with_prefixes(with_prefixes: &[&str], branch_sql: &str) -> String {
+    match with_prefixes {
+        [] => branch_sql.to_string(),
+        [w] => format!("{w} {branch_sql}"),
+        _ => {
+            let mut sql = branch_sql.to_string();
+            for w in with_prefixes.iter().rev() {
+                sql = format!("{w} SELECT * FROM ({sql}) __pgt_type_probe");
+            }
+            sql
+        }
+    }
+}
 
-        parts.push(format!(
-            "SELECT {row_id_expr} AS __pgt_row_id, sub.* FROM ({branch_sql}) sub",
+fn build_union_all_branch_refresh_sql_with_outer(
+    idx: usize,
+    branch_sql: &str,
+    branch_query_for_types: &str,
+    tree: &parser::OpTree,
+    outer_withs: &[&str],
+) -> Option<String> {
+    if matches!(
+        parser::unwrap_transparent(tree),
+        parser::OpTree::UnionAll { .. }
+    ) {
+        let inner_sql = build_union_all_refresh_sql_for_tree(branch_sql, tree, outer_withs)?;
+        let branch_cols = tree.output_columns();
+        let unique_cols = diff::unique_positional_column_names(&branch_cols);
+        let mut sub_aliases = Vec::with_capacity(1 + unique_cols.len());
+        sub_aliases.push("\"__pgt_row_id\"".to_string());
+        sub_aliases.extend(unique_cols.iter().map(|c| diff::quote_ident(c)));
+        let row_id_expr = crate::hash::build_row_identity_expr(
+            "SET_KEY",
+            &[format!("{idx}::int4"), "sub.\"__pgt_row_id\"".to_string()],
+        );
+        let user_cols = unique_cols
+            .iter()
+            .zip(&branch_cols)
+            .map(|(u, orig)| {
+                if u == orig {
+                    format!("sub.{}", diff::quote_ident(u))
+                } else {
+                    format!(
+                        "sub.{} AS {}",
+                        diff::quote_ident(u),
+                        diff::quote_ident(orig)
+                    )
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Some(format!(
+            "SELECT {row_id_expr} AS __pgt_row_id, {user_cols} FROM ({inner_sql}) sub({})",
+            sub_aliases.join(", "),
         ));
     }
 
-    Some(parts.join("\nUNION ALL\n"))
+    build_union_all_branch_refresh_sql(idx, branch_sql, branch_query_for_types, tree)
+}
+
+fn build_union_all_branch_refresh_sql(
+    idx: usize,
+    branch_sql: &str,
+    branch_query_for_types: &str,
+    tree: &parser::OpTree,
+) -> Option<String> {
+    let branch_cols = tree.output_columns();
+    let has_dups = diff::has_duplicate_column_names(&branch_cols);
+    let has_synth = branch_cols.iter().any(|c| is_synthetic_column_name(c));
+
+    let (sub_clause, child_hash) = match tree.row_id_key_positions() {
+        Some(key_positions) => {
+            let key_cols: Vec<String> = key_positions
+                .iter()
+                .map(|&pos| branch_cols.get(pos).cloned())
+                .collect::<Option<Vec<_>>>()?;
+
+            // Unnamed expressions (e.g. `id + 1`) receive parser-internal
+            // aliases (`col_0`, `col_1`) while PostgreSQL names them
+            // `?column?`. Alias `sub(...)` positionally whenever duplicates or
+            // synthetic key names are present so `sub.<col>` resolves cleanly.
+            let need_positional_aliases =
+                has_dups || key_cols.iter().any(|c| is_synthetic_column_name(c));
+            let (sub_clause, mapped_key_cols) = if need_positional_aliases {
+                let unique_cols = diff::unique_positional_column_names(&branch_cols);
+                let mapped: Vec<String> = key_positions
+                    .iter()
+                    .map(|&pos| unique_cols.get(pos).cloned())
+                    .collect::<Option<Vec<_>>>()?;
+                let alias_list = unique_cols
+                    .iter()
+                    .map(|c| diff::quote_ident(c))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                (format!("({branch_sql}) sub({alias_list})"), Some(mapped))
+            } else {
+                (format!("({branch_sql}) sub"), None)
+            };
+
+            // Keep the branch identity formula aligned with its differential DVM.
+            // A branch can be keyless, a join, a window, or a scalar aggregate;
+            // these use different domains and some need a non-column sentinel.
+            let child_hash = row_id_expr_for_tree_with_cols(
+                branch_query_for_types,
+                Some(tree),
+                Some(&key_cols),
+                mapped_key_cols.as_deref(),
+                row_identity_domain(tree),
+            );
+            (sub_clause, child_hash)
+        }
+        None if matches!(
+            parser::unwrap_transparent(tree),
+            parser::OpTree::Project { .. }
+        ) =>
+        {
+            // A Project branch returning `None` (e.g. over an inlined view with
+            // a dropped or non-trivial transformed key) computes a SYNTHETIC
+            // row_to_json identity in `diff_project`, wrapped in SET_KEY(idx)
+            // by `diff_union_all`. Mirror that exact formula here so FULL and
+            // DIFFERENTIAL row IDs always agree.
+            let (sub_clause, row_json_expr) = if has_dups || has_synth {
+                let unique_cols = diff::unique_positional_column_names(&branch_cols);
+                let alias_list = unique_cols
+                    .iter()
+                    .map(|c| diff::quote_ident(c))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let select_list = unique_cols
+                    .iter()
+                    .zip(&branch_cols)
+                    .map(|(u, orig)| {
+                        if u == orig {
+                            format!("sub.{}", diff::quote_ident(u))
+                        } else {
+                            format!(
+                                "sub.{} AS {}",
+                                diff::quote_ident(u),
+                                diff::quote_ident(orig)
+                            )
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                (
+                    format!("({branch_sql}) sub({alias_list})"),
+                    format!(
+                        "(SELECT row_to_json(__pgt_project_row)::text FROM (SELECT {select_list}) AS __pgt_project_row)"
+                    ),
+                )
+            } else {
+                (
+                    format!("({branch_sql}) sub"),
+                    "row_to_json(sub)::text".to_string(),
+                )
+            };
+            let child_hash =
+                format!("pgtrickle.encode_row_id_v3('SYNTHETIC', ROW({row_json_expr}))");
+            (sub_clause, child_hash)
+        }
+        None => return None,
+    };
+
+    // Wrap with branch prefix (matching diff_union_all's idx = i + 1).
+    let row_id_expr =
+        crate::hash::build_row_identity_expr("SET_KEY", &[format!("{idx}::int4"), child_hash]);
+
+    Some(format!(
+        "SELECT {row_id_expr} AS __pgt_row_id, sub.* FROM {sub_clause}",
+    ))
+}
+
+fn has_keyword_at(bytes: &[u8], pos: usize, keyword: &[u8]) -> bool {
+    let end = pos + keyword.len();
+    bytes.len() >= end
+        && bytes[pos..end].eq_ignore_ascii_case(keyword)
+        && (pos == 0 || !(bytes[pos - 1].is_ascii_alphanumeric() || bytes[pos - 1] == b'_'))
+        && (end >= bytes.len() || !(bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_'))
+}
+
+/// Advance past PostgreSQL whitespace and comments (`--...\n` and nested
+/// `/*...*/`) starting at byte index `pos`. Returns `Err(())` if a block
+/// comment is left unclosed.
+fn skip_pg_ws_and_comments(bytes: &[u8], mut pos: usize) -> Result<usize, ()> {
+    let len = bytes.len();
+    while pos < len {
+        if bytes[pos].is_ascii_whitespace() {
+            pos += 1;
+        } else if bytes[pos..].starts_with(b"--") {
+            pos += 2;
+            while pos < len && bytes[pos] != b'\n' {
+                pos += 1;
+            }
+        } else if bytes[pos..].starts_with(b"/*") {
+            pos += 2;
+            let mut depth = 1_usize;
+            while pos < len && depth > 0 {
+                if bytes[pos..].starts_with(b"/*") {
+                    depth += 1;
+                    pos += 2;
+                } else if bytes[pos..].starts_with(b"*/") {
+                    depth -= 1;
+                    pos += 2;
+                } else {
+                    pos += 1;
+                }
+            }
+            if depth != 0 {
+                return Err(());
+            }
+        } else {
+            break;
+        }
+    }
+    Ok(pos)
+}
+
+/// If `sql` at byte index `pos` starts a PostgreSQL non-token span (whitespace,
+/// `--` line comment, nested `/*...*/` block comment, `E'...'` escape string,
+/// `'...'` string, `"..."` identifier, or `$tag$...$tag$` dollar-quoted string),
+/// return `Ok(Some(next_pos))` positioned right after the span.
+///
+/// Returns `Ok(None)` for ordinary SQL code bytes (such as `(`, `)`, keywords,
+/// or `$1` positional parameters). Returns `Err(())` when a literal,
+/// identifier, dollar-quoted body, or block comment is unclosed.
+fn skip_pg_non_code_span(sql: &str, pos: usize) -> Result<Option<usize>, ()> {
+    let bytes = sql.as_bytes();
+    let len = bytes.len();
+    if pos >= len {
+        return Ok(None);
+    }
+
+    if bytes[pos].is_ascii_whitespace()
+        || bytes[pos..].starts_with(b"--")
+        || bytes[pos..].starts_with(b"/*")
+    {
+        return skip_pg_ws_and_comments(bytes, pos).map(Some);
+    }
+
+    // Escape string literal `E'...'` / `e'...'` at word boundary.
+    if (bytes[pos] == b'e' || bytes[pos] == b'E')
+        && pos + 1 < len
+        && bytes[pos + 1] == b'\''
+        && (pos == 0 || !(bytes[pos - 1].is_ascii_alphanumeric() || bytes[pos - 1] == b'_'))
+    {
+        let mut i = pos + 2;
+        while i < len {
+            if bytes[i] == b'\\' {
+                if i + 1 >= len {
+                    return Err(());
+                }
+                i += 2;
+            } else if bytes[i] == b'\'' {
+                i += 1;
+                if i < len && bytes[i] == b'\'' {
+                    i += 1;
+                    continue;
+                }
+                return Ok(Some(i));
+            } else {
+                i += 1;
+            }
+        }
+        return Err(());
+    }
+
+    // Standard single-quoted string `'...'` (doubled quotes escape quotes).
+    if bytes[pos] == b'\'' {
+        let mut i = pos + 1;
+        while i < len {
+            if bytes[i] == b'\'' {
+                i += 1;
+                if i < len && bytes[i] == b'\'' {
+                    i += 1;
+                    continue;
+                }
+                return Ok(Some(i));
+            }
+            i += 1;
+        }
+        return Err(());
+    }
+
+    // Quoted identifier `"..."` (doubled quotes escape quotes).
+    if bytes[pos] == b'"' {
+        let mut i = pos + 1;
+        while i < len {
+            if bytes[i] == b'"' {
+                i += 1;
+                if i < len && bytes[i] == b'"' {
+                    i += 1;
+                    continue;
+                }
+                return Ok(Some(i));
+            }
+            i += 1;
+        }
+        return Err(());
+    }
+
+    // Dollar-quoted string `$tag$...$tag$` (`$1` placeholders are left as code).
+    if bytes[pos] == b'$' {
+        let mut j = pos + 1;
+        while j < len && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
+            j += 1;
+        }
+        if j < len && bytes[j] == b'$' {
+            let tag = &bytes[pos + 1..j];
+            if tag.is_empty() || !tag[0].is_ascii_digit() {
+                let end = j + 1;
+                let delimiter = &sql[pos..end];
+                let Some(close) = sql[end..].find(delimiter) else {
+                    return Err(());
+                };
+                return Ok(Some(end + close + delimiter.len()));
+            }
+        }
+    }
+
+    Ok(None)
+}
+
+/// Split a leading `WITH [RECURSIVE] ...` clause from a query at `depth == 0`.
+/// Returns `(with_prefix, body)` if the query begins with `WITH`, else `None`.
+/// Fails closed (`None`) on unclosed literals/comments, unbalanced
+/// parentheses, or `SEARCH` / `CYCLE` clauses.
+fn split_leading_with_clause(query: &str) -> Option<(&str, &str)> {
+    let bytes = query.as_bytes();
+    let len = bytes.len();
+    let start = skip_pg_ws_and_comments(bytes, 0).ok()?;
+    if !has_keyword_at(bytes, start, b"WITH") {
+        return None;
+    }
+
+    let mut i = start + 4;
+    let mut depth: i32 = 0;
+
+    while i < len {
+        if let Some(next) = skip_pg_non_code_span(query, i).ok()? {
+            i = next;
+            continue;
+        }
+
+        match bytes[i] {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth < 0 {
+                    return None;
+                }
+                if depth == 0 {
+                    let after = skip_pg_ws_and_comments(bytes, i + 1).ok()?;
+                    if after < len {
+                        if has_keyword_at(bytes, after, b"AS") {
+                            // Closing paren of CTE column alias list
+                            // `cte(c1, c2) /* comment */ AS (...)`.
+                            i = after + 2;
+                            continue;
+                        }
+                        if bytes[after] == b',' {
+                            i = after + 1;
+                            continue;
+                        }
+                        if has_keyword_at(bytes, after, b"SEARCH")
+                            || has_keyword_at(bytes, after, b"CYCLE")
+                        {
+                            return None;
+                        }
+                        return Some((query[..i + 1].trim(), query[after..].trim()));
+                    }
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+
+    None
+}
+
+struct SelectStarSubqueryLayer<'a> {
+    inner_sql: &'a str,
+    where_sql: Option<&'a str>,
+}
+
+fn find_matching_paren(sql: &str, open_pos: usize) -> Option<usize> {
+    let bytes = sql.as_bytes();
+    if bytes.get(open_pos) != Some(&b'(') {
+        return None;
+    }
+    let mut i = open_pos + 1;
+    let mut depth: i32 = 1;
+    while i < bytes.len() {
+        if let Some(next) = skip_pg_non_code_span(sql, i).ok()? {
+            i = next;
+            continue;
+        }
+        match bytes[i] {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn strip_outer_parens(mut sql: &str) -> Option<&str> {
+    loop {
+        sql = sql.trim();
+        let bytes = sql.as_bytes();
+        let start = skip_pg_ws_and_comments(bytes, 0).ok()?;
+        if start < bytes.len() && bytes[start] == b'(' {
+            let close = find_matching_paren(sql, start)?;
+            let after = skip_pg_ws_and_comments(bytes, close + 1).ok()?;
+            if after == bytes.len() {
+                sql = &sql[start + 1..close];
+                continue;
+            }
+        }
+        return Some(sql);
+    }
+}
+
+fn has_forbidden_top_level_clause(bytes: &[u8], pos: usize) -> bool {
+    bytes[pos] == b';'
+        || [
+            b"GROUP".as_slice(),
+            b"HAVING".as_slice(),
+            b"WINDOW".as_slice(),
+            b"LIMIT".as_slice(),
+            b"OFFSET".as_slice(),
+            b"FETCH".as_slice(),
+            b"FOR".as_slice(),
+            b"UNION".as_slice(),
+            b"INTERSECT".as_slice(),
+            b"EXCEPT".as_slice(),
+        ]
+        .iter()
+        .any(|kw| has_keyword_at(bytes, pos, kw))
+}
+
+fn validate_trailing_order_by_tail(sql: &str, order_pos: usize) -> Option<()> {
+    let bytes = sql.as_bytes();
+    let by_pos = skip_pg_ws_and_comments(bytes, order_pos + 5).ok()?;
+    if !has_keyword_at(bytes, by_pos, b"BY") {
+        return None;
+    }
+    let mut i = skip_pg_ws_and_comments(bytes, by_pos + 2).ok()?;
+    if i >= bytes.len() {
+        return None;
+    }
+    let mut depth: i32 = 0;
+    while i < bytes.len() {
+        if let Some(next) = skip_pg_non_code_span(sql, i).ok()? {
+            i = next;
+            continue;
+        }
+        match bytes[i] {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth < 0 {
+                    return None;
+                }
+            }
+            _ if depth == 0 && has_forbidden_top_level_clause(bytes, i) => return None,
+            _ => {}
+        }
+        i += 1;
+    }
+    (depth == 0).then_some(())
+}
+
+fn strip_trailing_order_by(sql: &str) -> Option<&str> {
+    let bytes = sql.as_bytes();
+    let mut i = 0;
+    let mut depth: i32 = 0;
+    while i < bytes.len() {
+        if let Some(next) = skip_pg_non_code_span(sql, i).ok()? {
+            i = next;
+            continue;
+        }
+        match bytes[i] {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth < 0 {
+                    return None;
+                }
+            }
+            _ if depth == 0 && has_keyword_at(bytes, i, b"ORDER") => {
+                validate_trailing_order_by_tail(sql, i)?;
+                return Some(sql[..i].trim());
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    (depth == 0).then_some(sql.trim())
+}
+
+fn skip_pg_identifier(sql: &str, pos: usize) -> Option<usize> {
+    let bytes = sql.as_bytes();
+    if pos >= bytes.len() {
+        return None;
+    }
+    if bytes[pos] == b'"' {
+        return skip_pg_non_code_span(sql, pos).ok()?;
+    }
+    if bytes[pos].is_ascii_alphabetic() || bytes[pos] == b'_' || !bytes[pos].is_ascii() {
+        let mut i = pos + 1;
+        while i < bytes.len()
+            && (bytes[i].is_ascii_alphanumeric()
+                || bytes[i] == b'_'
+                || bytes[i] == b'$'
+                || !bytes[i].is_ascii())
+        {
+            i += 1;
+        }
+        return Some(i);
+    }
+    None
+}
+
+fn is_clause_boundary_after_from(bytes: &[u8], pos: usize) -> bool {
+    matches!(bytes[pos], b',' | b';' | b')' | b'(')
+        || [
+            b"WHERE".as_slice(),
+            b"GROUP".as_slice(),
+            b"HAVING".as_slice(),
+            b"WINDOW".as_slice(),
+            b"ORDER".as_slice(),
+            b"LIMIT".as_slice(),
+            b"OFFSET".as_slice(),
+            b"FETCH".as_slice(),
+            b"FOR".as_slice(),
+            b"UNION".as_slice(),
+            b"INTERSECT".as_slice(),
+            b"EXCEPT".as_slice(),
+            b"JOIN".as_slice(),
+            b"LEFT".as_slice(),
+            b"RIGHT".as_slice(),
+            b"FULL".as_slice(),
+            b"INNER".as_slice(),
+            b"OUTER".as_slice(),
+            b"CROSS".as_slice(),
+            b"NATURAL".as_slice(),
+            b"ON".as_slice(),
+            b"USING".as_slice(),
+        ]
+        .iter()
+        .any(|kw| has_keyword_at(bytes, pos, kw))
+}
+
+fn parse_select_star_subquery_layer(sql: &str) -> Option<SelectStarSubqueryLayer<'_>> {
+    let body = strip_outer_parens(sql)?;
+    let bytes = body.as_bytes();
+    let len = bytes.len();
+
+    let mut i = skip_pg_ws_and_comments(bytes, 0).ok()?;
+    if !has_keyword_at(bytes, i, b"SELECT") {
+        return None;
+    }
+    i = skip_pg_ws_and_comments(bytes, i + 6).ok()?;
+    if has_keyword_at(bytes, i, b"ALL") {
+        i = skip_pg_ws_and_comments(bytes, i + 3).ok()?;
+    }
+    if i >= len || bytes[i] != b'*' {
+        return None;
+    }
+    i = skip_pg_ws_and_comments(bytes, i + 1).ok()?;
+    if !has_keyword_at(bytes, i, b"FROM") {
+        return None;
+    }
+    i = skip_pg_ws_and_comments(bytes, i + 4).ok()?;
+    if i >= len || bytes[i] != b'(' {
+        return None;
+    }
+    let close_sub = find_matching_paren(body, i)?;
+    let inner_sql = body[i + 1..close_sub].trim();
+    i = skip_pg_ws_and_comments(bytes, close_sub + 1).ok()?;
+
+    let mut saw_alias = false;
+    if i < len && has_keyword_at(bytes, i, b"AS") {
+        i = skip_pg_ws_and_comments(bytes, i + 2).ok()?;
+        i = skip_pg_identifier(body, i)?;
+        i = skip_pg_ws_and_comments(bytes, i).ok()?;
+        saw_alias = true;
+    } else if i < len && !is_clause_boundary_after_from(bytes, i) {
+        i = skip_pg_identifier(body, i)?;
+        i = skip_pg_ws_and_comments(bytes, i).ok()?;
+        saw_alias = true;
+    }
+
+    if saw_alias && i < len && bytes[i] == b'(' {
+        let close_cols = find_matching_paren(body, i)?;
+        i = skip_pg_ws_and_comments(bytes, close_cols + 1).ok()?;
+    }
+
+    if i == len {
+        return Some(SelectStarSubqueryLayer {
+            inner_sql,
+            where_sql: None,
+        });
+    }
+
+    if has_keyword_at(bytes, i, b"WHERE") {
+        let where_start = skip_pg_ws_and_comments(bytes, i + 5).ok()?;
+        let mut k = where_start;
+        let mut depth: i32 = 0;
+        let mut where_end = len;
+        while k < len {
+            if let Some(next) = skip_pg_non_code_span(body, k).ok()? {
+                k = next;
+                continue;
+            }
+            match bytes[k] {
+                b'(' => depth += 1,
+                b')' => {
+                    depth -= 1;
+                    if depth < 0 {
+                        return None;
+                    }
+                }
+                _ if depth == 0 && has_keyword_at(bytes, k, b"ORDER") => {
+                    validate_trailing_order_by_tail(body, k)?;
+                    where_end = k;
+                    break;
+                }
+                _ if depth == 0 && has_forbidden_top_level_clause(bytes, k) => return None,
+                _ => {}
+            }
+            k += 1;
+        }
+        if depth != 0 {
+            return None;
+        }
+        let pred = body[where_start..where_end].trim();
+        if pred.is_empty() {
+            return None;
+        }
+        return Some(SelectStarSubqueryLayer {
+            inner_sql,
+            where_sql: Some(pred),
+        });
+    }
+
+    if has_keyword_at(bytes, i, b"ORDER") {
+        validate_trailing_order_by_tail(body, i)?;
+        return Some(SelectStarSubqueryLayer {
+            inner_sql,
+            where_sql: None,
+        });
+    }
+
+    None
 }
 
 /// Returns `true` if the column name is a parser-internal synthetic alias
@@ -2126,65 +3180,33 @@ fn is_synthetic_column_name(name: &str) -> bool {
 
 /// Split a SQL query on top-level `UNION ALL` boundaries.
 ///
-/// Returns `None` if the query has no top-level UNION ALL.
-/// Respects parentheses, single-quoted strings, and double-quoted identifiers.
+/// Returns `None` if the query has no top-level UNION ALL, or fails closed
+/// on unbalanced parentheses or unclosed PostgreSQL string/comment spans.
 fn split_top_level_union_all(query: &str) -> Option<Vec<String>> {
     let bytes = query.as_bytes();
     let len = bytes.len();
     let mut parts = Vec::new();
     let mut depth: i32 = 0;
-    let mut in_single_quote = false;
-    let mut in_double_quote = false;
     let mut last_split = 0;
 
     let mut i = 0;
     while i < len {
-        let ch = bytes[i];
-
-        if in_single_quote {
-            if ch == b'\'' {
-                if i + 1 < len && bytes[i + 1] == b'\'' {
-                    i += 2; // escaped quote
-                    continue;
-                }
-                in_single_quote = false;
-            }
-            i += 1;
-            continue;
-        }
-        if in_double_quote {
-            if ch == b'"' {
-                if i + 1 < len && bytes[i + 1] == b'"' {
-                    i += 2;
-                    continue;
-                }
-                in_double_quote = false;
-            }
-            i += 1;
+        if let Some(next) = skip_pg_non_code_span(query, i).ok()? {
+            i = next;
             continue;
         }
 
-        match ch {
-            b'\'' => in_single_quote = true,
-            b'"' => in_double_quote = true,
+        match bytes[i] {
             b'(' => depth += 1,
-            b')' => depth -= 1,
-            _ if depth == 0
-                && i + 5 <= len
-                && bytes[i..i + 5].eq_ignore_ascii_case(b"UNION")
-                && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_')) =>
-            {
-                // Skip whitespace after "UNION"
-                let mut j = i + 5;
-                while j < len && bytes[j].is_ascii_whitespace() {
-                    j += 1;
+            b')' => {
+                depth -= 1;
+                if depth < 0 {
+                    return None;
                 }
-                // Check for "ALL" keyword
-                if j + 3 <= len
-                    && bytes[j..j + 3].eq_ignore_ascii_case(b"ALL")
-                    && (j + 3 >= len
-                        || !(bytes[j + 3].is_ascii_alphanumeric() || bytes[j + 3] == b'_'))
-                {
+            }
+            _ if depth == 0 && has_keyword_at(bytes, i, b"UNION") => {
+                let j = skip_pg_ws_and_comments(bytes, i + 5).ok()?;
+                if has_keyword_at(bytes, j, b"ALL") {
                     parts.push(query[last_split..i].trim().to_string());
                     last_split = j + 3;
                     i = j + 3;
@@ -2197,6 +3219,10 @@ fn split_top_level_union_all(query: &str) -> Option<Vec<String>> {
         i += 1;
     }
 
+    if depth != 0 {
+        return None;
+    }
+
     parts.push(query[last_split..].trim().to_string());
 
     if parts.len() >= 2 { Some(parts) } else { None }
@@ -2204,80 +3230,50 @@ fn split_top_level_union_all(query: &str) -> Option<Vec<String>> {
 
 /// Replace top-level `UNION` (without `ALL`) keywords with `UNION ALL`.
 ///
-/// Returns `None` when no replaceable `UNION` is found.
-/// Respects parentheses, single-quoted strings, and double-quoted identifiers.
+/// Returns `None` when no replaceable `UNION` is found or when lexical
+/// scanning fails closed (unbalanced parentheses or unclosed spans).
 fn replace_top_level_union_with_union_all(query: &str) -> Option<String> {
     let bytes = query.as_bytes();
     let len = bytes.len();
     let mut result = String::new();
     let mut depth: i32 = 0;
-    let mut in_single_quote = false;
-    let mut in_double_quote = false;
     let mut last_copy = 0;
     let mut found = false;
 
     let mut i = 0;
     while i < len {
-        let ch = bytes[i];
-
-        if in_single_quote {
-            if ch == b'\'' {
-                if i + 1 < len && bytes[i + 1] == b'\'' {
-                    i += 2;
-                    continue;
-                }
-                in_single_quote = false;
-            }
-            i += 1;
-            continue;
-        }
-        if in_double_quote {
-            if ch == b'"' {
-                if i + 1 < len && bytes[i + 1] == b'"' {
-                    i += 2;
-                    continue;
-                }
-                in_double_quote = false;
-            }
-            i += 1;
+        if let Some(next) = skip_pg_non_code_span(query, i).ok()? {
+            i = next;
             continue;
         }
 
-        match ch {
-            b'\'' => in_single_quote = true,
-            b'"' => in_double_quote = true,
+        match bytes[i] {
             b'(' => depth += 1,
-            b')' => depth -= 1,
-            _ if depth == 0
-                // Look for UNION keyword at word boundary
-                && i + 5 <= len
-                && bytes[i..i + 5].eq_ignore_ascii_case(b"UNION")
-                && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_'))
-                && (i + 5 >= len
-                    || !(bytes[i + 5].is_ascii_alphanumeric() || bytes[i + 5] == b'_')) =>
-            {
-                // Skip whitespace after UNION
-                let mut j = i + 5;
-                while j < len && bytes[j].is_ascii_whitespace() {
-                    j += 1;
+            b')' => {
+                depth -= 1;
+                if depth < 0 {
+                    return None;
                 }
-                // Check if NOT followed by ALL
-                let has_all = j + 3 <= len
-                    && bytes[j..j + 3].eq_ignore_ascii_case(b"ALL")
-                    && (j + 3 >= len
-                        || !(bytes[j + 3].is_ascii_alphanumeric() || bytes[j + 3] == b'_'));
-                if !has_all {
-                    // Insert " ALL" after UNION
+            }
+            _ if depth == 0 && has_keyword_at(bytes, i, b"UNION") => {
+                let j = skip_pg_ws_and_comments(bytes, i + 5).ok()?;
+                if !has_keyword_at(bytes, j, b"ALL") {
                     result.push_str(&query[last_copy..i + 5]);
                     result.push_str(" ALL");
                     last_copy = i + 5;
                     found = true;
                 }
+                i += 5;
+                continue;
             }
             _ => {}
         }
 
         i += 1;
+    }
+
+    if depth != 0 {
+        return None;
     }
 
     if found {
@@ -3379,6 +4375,507 @@ mod tests {
         assert!(!is_scalar_aggregate_root(&s));
     }
 
+    #[test]
+    fn test_split_leading_with_clause_handles_aliases_and_multiple_ctes() {
+        let q1 = "WITH sub AS (SELECT a, b, b FROM t) SELECT a, b, b AS c FROM t UNION ALL SELECT x, y, z FROM sub AS s(x, y, z)";
+        let (w1, b1) = split_leading_with_clause(q1).expect("should split CTE");
+        assert_eq!(w1, "WITH sub AS (SELECT a, b, b FROM t)");
+        assert_eq!(
+            b1,
+            "SELECT a, b, b AS c FROM t UNION ALL SELECT x, y, z FROM sub AS s(x, y, z)"
+        );
+
+        let q2 = "WITH a(x, y) AS (SELECT 1, 2), b AS MATERIALIZED (SELECT 3, 4) SELECT * FROM a UNION ALL SELECT * FROM b";
+        let (w2, b2) = split_leading_with_clause(q2).expect("should split multi CTE");
+        assert_eq!(
+            w2,
+            "WITH a(x, y) AS (SELECT 1, 2), b AS MATERIALIZED (SELECT 3, 4)"
+        );
+        assert_eq!(b2, "SELECT * FROM a UNION ALL SELECT * FROM b");
+
+        assert_eq!(
+            split_leading_with_clause("SELECT 1 UNION ALL SELECT 2"),
+            None
+        );
+
+        // Comments between CTE column alias list and AS, plus nested block comments and -- comments.
+        let q_comment = "WITH /* lead */ c(a, b) /* outer /* ) AS ( */ comment */ AS (\n  -- inner ) AS ( comment\n  SELECT a, b FROM t\n) SELECT a, b FROM c UNION ALL SELECT a, b FROM c";
+        let (w_c, b_c) = split_leading_with_clause(q_comment).expect("should skip nested comments");
+        assert_eq!(
+            w_c,
+            "WITH /* lead */ c(a, b) /* outer /* ) AS ( */ comment */ AS (\n  -- inner ) AS ( comment\n  SELECT a, b FROM t\n)"
+        );
+        assert_eq!(b_c, "SELECT a, b FROM c UNION ALL SELECT a, b FROM c");
+
+        // Dollar-quoted strings and E'...' escape strings inside CTE bodies must not break depth tracking.
+        let q_quotes = "WITH q AS (SELECT $$) AS ($$ AS s, E'ok\\') AS (' AS e, $1 AS p) SELECT * FROM q UNION ALL SELECT * FROM q";
+        let (w_q, b_q) = split_leading_with_clause(q_quotes).expect("should handle $$ and E'...'");
+        assert_eq!(
+            w_q,
+            "WITH q AS (SELECT $$) AS ($$ AS s, E'ok\\') AS (' AS e, $1 AS p)"
+        );
+        assert_eq!(b_q, "SELECT * FROM q UNION ALL SELECT * FROM q");
+
+        // Positional parameters `$1` must not trigger dollar-quote scanning; comments inside UNION ALL must work.
+        let u_parts = split_top_level_union_all(
+            "SELECT $1, $$UNION ALL$$ FROM t UNION /* note */ ALL SELECT $2, E'\\') UNION ALL' FROM t",
+        )
+        .expect("should handle $1, dollar-quotes, E-strings, and comments between UNION and ALL");
+        assert_eq!(u_parts.len(), 2);
+        assert_eq!(u_parts[0], "SELECT $1, $$UNION ALL$$ FROM t");
+        assert_eq!(u_parts[1], "SELECT $2, E'\\') UNION ALL' FROM t");
+
+        // Fail closed on unclosed spans, unbalanced parens, or SEARCH/CYCLE clauses.
+        assert_eq!(
+            split_leading_with_clause("WITH c AS (SELECT 'unclosed) SELECT 1"),
+            None
+        );
+        assert_eq!(
+            split_leading_with_clause("WITH c AS (SELECT $$unclosed) SELECT 1"),
+            None
+        );
+        assert_eq!(
+            split_leading_with_clause("WITH c AS (SELECT /* outer /* inner */ ) SELECT 1"),
+            None
+        );
+        assert_eq!(
+            split_leading_with_clause("WITH c AS (SELECT E'bad\\') SELECT 1"),
+            None
+        );
+        assert_eq!(
+            split_leading_with_clause(
+                "WITH c AS (SELECT 1) SEARCH DEPTH FIRST BY x SET ord SELECT * FROM c"
+            ),
+            None
+        );
+        assert_eq!(
+            split_leading_with_clause(
+                "WITH c AS (SELECT 1) CYCLE x SET is_cyc USING p SELECT * FROM c"
+            ),
+            None
+        );
+        assert_eq!(
+            split_top_level_union_all("SELECT 1) UNION ALL SELECT 2"),
+            None
+        );
+        assert_eq!(
+            split_top_level_union_all("SELECT 'unclosed UNION ALL SELECT 2"),
+            None
+        );
+        assert_eq!(
+            replace_top_level_union_with_union_all("SELECT 'unclosed UNION SELECT 2"),
+            None
+        );
+    }
+
+    #[test]
+    fn test_row_id_expr_for_tree_with_cols_empty_key_cols_uses_singleton_group() {
+        let s = scan(1, "t", "public", "t", &["id", "amount"]);
+        let agg = aggregate(vec![], vec![sum_col("amount", "total")], s);
+        let p = project(vec![colref("total")], vec!["revenue"], agg);
+        let empty: [String; 0] = [];
+        let expr = row_id_expr_for_tree_with_cols(
+            "SELECT sum(amount) AS revenue FROM t",
+            Some(&p),
+            Some(&empty),
+            None,
+            row_identity_domain(&p),
+        );
+        assert_eq!(
+            expr,
+            "pgtrickle.encode_row_id_v3('GROUP_KEY', ROW('__singleton_group'::text))"
+        );
+    }
+
+    #[test]
+    fn test_build_union_all_branch_refresh_sql_handles_project_fallback_scalar_agg_and_synthetic_cols()
+     {
+        // 1. Project over an inlined view (Subquery -> Project -> Scan) where the PK is dropped:
+        //    row_id_key_positions() returns None, yet FULL refresh must still wrap the SYNTHETIC
+        //    row_to_json identity with SET_KEY(branch_idx, ...) to match diff_union_all.
+        let inner_scan = scan_with_pk(1, "t1", "public", "t1", &["id", "txt"], &["id"]);
+        let view_proj = project(
+            vec![colref("id"), colref("txt")],
+            vec!["id", "txt"],
+            inner_scan,
+        );
+        let view_subq = parser::OpTree::Subquery {
+            alias: "v".to_string(),
+            column_aliases: vec![],
+            child: Box::new(view_proj),
+        };
+        let outer_proj = project(vec![colref("txt")], vec!["txt"], view_subq);
+        assert_eq!(outer_proj.row_id_key_positions(), None);
+        let view_sql = build_union_all_branch_refresh_sql(
+            1,
+            "SELECT txt FROM (SELECT id, txt FROM t1) v",
+            "SELECT txt FROM (SELECT id, txt FROM t1) v",
+            &outer_proj,
+        )
+        .expect("Project returning None must still produce a branch-prefixed UNION ALL SQL");
+        assert!(view_sql.contains("pgtrickle.encode_row_id_v3('SET_KEY', ROW(1::int4, pgtrickle.encode_row_id_v3('SYNTHETIC', ROW(row_to_json(sub)::text))))"));
+
+        // 2. Scalar aggregate branch must produce __singleton_group, never invalid ROW().
+        let agg_scan = scan_with_pk(2, "t2", "public", "t2", &["id", "amount"], &["id"]);
+        let scalar_agg = aggregate(vec![], vec![sum_col("amount", "total")], agg_scan);
+        let scalar_proj = project(
+            vec![lit("'A'"), colref("total")],
+            vec!["src", "total"],
+            scalar_agg,
+        );
+        let agg_sql = build_union_all_branch_refresh_sql(
+            2,
+            "SELECT 'A' AS src, sum(amount) AS total FROM t2",
+            "SELECT 'A' AS src, sum(amount) AS total FROM t2",
+            &scalar_proj,
+        )
+        .expect("Scalar aggregate branch must build valid SET_KEY(__singleton_group) SQL");
+        assert!(agg_sql.contains("pgtrickle.encode_row_id_v3('SET_KEY', ROW(2::int4, pgtrickle.encode_row_id_v3('GROUP_KEY', ROW('__singleton_group'::text))))"));
+        assert!(!agg_sql.contains("ROW()"));
+
+        // 3. Unnamed expression key column (`col_1`) must alias sub(...) positionally instead of bailing out.
+        let expr_scan = scan_with_pk(3, "t3", "public", "t3", &["id", "txt"], &["id"]);
+        let expr_proj = project(
+            vec![
+                lit("'A'"),
+                parser::Expr::Raw("id + 1".into()),
+                colref("txt"),
+            ],
+            vec!["src", "col_1", "txt"],
+            expr_scan,
+        );
+        let synth_sql = build_union_all_branch_refresh_sql(
+            1,
+            "SELECT 'A' AS src, id + 1, txt FROM t3",
+            "SELECT 'A' AS src, id + 1, txt FROM t3",
+            &expr_proj,
+        )
+        .expect("Unnamed expression column must use positional sub(...) aliases");
+        assert!(synth_sql.contains("sub(\"src\", \"col_1\", \"txt\")"));
+        assert!(synth_sql.contains("sub.\"col_1\""));
+    }
+
+    #[test]
+    fn test_align_delta_output_columns_to_storage_renames_unnamed_cols_and_keeps_internal() {
+        let st_cols = vec![
+            StOutputColumn {
+                name: "src".to_string(),
+                type_oid: 25,
+                typmod: -1,
+                formatted_type: "text".to_string(),
+            },
+            StOutputColumn {
+                name: "?column?".to_string(),
+                type_oid: 23,
+                typmod: -1,
+                formatted_type: "integer".to_string(),
+            },
+            StOutputColumn {
+                name: "v".to_string(),
+                type_oid: 1700,
+                typmod: -1,
+                formatted_type: "numeric".to_string(),
+            },
+        ];
+        let def_types = vec![(25, -1), (23, -1), (1700, -1)];
+        let mut cols = vec![
+            "src".to_string(),
+            "col_1".to_string(),
+            "v".to_string(),
+            "__pgt_count".to_string(),
+        ];
+        let sql = align_delta_output_columns_to_storage(
+            "SELECT * FROM __pgt_cte".to_string(),
+            &mut cols,
+            true,
+            &st_cols,
+            &def_types,
+        );
+        assert_eq!(cols, vec!["src", "?column?", "v", "__pgt_count"]);
+        assert!(sql.contains("\"col_1\" AS \"?column?\""));
+        assert!(sql.contains("\"__pgt_count\""));
+        assert!(sql.contains("\"__pgt_key_changed\""));
+
+        // Matching names and untyped matching OIDs return original SQL untouched.
+        let untouched = align_delta_output_columns_to_storage(
+            "SELECT * FROM __pgt_cte".to_string(),
+            &mut cols,
+            false,
+            &st_cols,
+            &def_types,
+        );
+        assert_eq!(untouched, "SELECT * FROM __pgt_cte");
+    }
+
+    #[test]
+    fn test_align_diff_result_with_columns_casts_typmods_and_preserves_top_level_with() {
+        let mut ctx = operators::test_helpers::test_ctx();
+        let scan = operators::test_helpers::scan_with_pk(
+            1,
+            "a",
+            "public",
+            "a",
+            &["src", "id", "w"],
+            &["id"],
+        );
+        let diff_res = ctx.diff_node(&scan).unwrap();
+        let initial_cte = diff_res.cte_name.clone();
+
+        // Untyped matching columns stay untouched.
+        let untyped_cols = vec![
+            StOutputColumn {
+                name: "src".into(),
+                type_oid: 25,
+                typmod: -1,
+                formatted_type: "text".into(),
+            },
+            StOutputColumn {
+                name: "id".into(),
+                type_oid: 23,
+                typmod: -1,
+                formatted_type: "integer".into(),
+            },
+            StOutputColumn {
+                name: "w".into(),
+                type_oid: 1700,
+                typmod: -1,
+                formatted_type: "numeric".into(),
+            },
+        ];
+        let def_types = vec![(25, -1), (23, -1), (1700, -1)];
+        let untouched =
+            align_diff_result_with_columns(&mut ctx, diff_res.clone(), &untyped_cols, &def_types);
+        assert_eq!(untouched.cte_name, initial_cte);
+
+        // Storage columns with typmod (numeric(10,2), character varying(2)) or altered
+        // base type (bigint) add a top-level alignment CTE inside the WITH chain.
+        let typed_cols = vec![
+            StOutputColumn {
+                name: "src".into(),
+                type_oid: 1043,
+                typmod: 6,
+                formatted_type: "character varying(2)".into(),
+            },
+            StOutputColumn {
+                name: "id".into(),
+                type_oid: 20,
+                typmod: -1,
+                formatted_type: "bigint".into(),
+            },
+            StOutputColumn {
+                name: "w".into(),
+                type_oid: 1700,
+                typmod: 655_366,
+                formatted_type: "numeric(10,2)".into(),
+            },
+        ];
+        let aligned = align_diff_result_with_columns(&mut ctx, diff_res, &typed_cols, &def_types);
+        assert_ne!(aligned.cte_name, initial_cte);
+        assert_eq!(aligned.columns, vec!["src", "id", "w"]);
+        let sql = ctx.build_with_query(&aligned.cte_name);
+        assert!(sql.starts_with("WITH "), "expected top-level WITH: {sql}");
+        assert!(
+            sql.contains("CAST(\"src\" AS character varying(2)) AS \"src\""),
+            "{sql}"
+        );
+        assert!(sql.contains("CAST(\"id\" AS bigint) AS \"id\""), "{sql}");
+        assert!(
+            sql.contains("CAST(\"w\" AS numeric(10,2)) AS \"w\""),
+            "{sql}"
+        );
+    }
+
+    #[test]
+    fn test_align_diff_result_with_columns_handles_duplicate_cols_and_key_changed() {
+        let mut ctx = operators::test_helpers::test_ctx();
+        ctx.add_cte(
+            "__pgt_cte_dup".to_string(),
+            "SELECT 1 AS __pgt_row_id, 'I' AS __pgt_action, true AS __pgt_key_changed, 1 AS x, 2.5 AS x".to_string(),
+        );
+        ctx.mark_cte_key_changed_before_columns("__pgt_cte_dup");
+        let diff_res = diff::DiffResult {
+            cte_name: "__pgt_cte_dup".to_string(),
+            columns: vec!["x".to_string(), "x".to_string()],
+            schema: schema::RelationSchema::from_names(&["x".into(), "x".into()]),
+            is_deduplicated: true,
+            has_key_changed: true,
+        };
+        let st_cols = vec![
+            StOutputColumn {
+                name: "x".into(),
+                type_oid: 23,
+                typmod: -1,
+                formatted_type: "integer".into(),
+            },
+            StOutputColumn {
+                name: "x_1".into(),
+                type_oid: 1700,
+                typmod: 655_366,
+                formatted_type: "numeric(10,2)".into(),
+            },
+        ];
+        let aligned =
+            align_diff_result_with_columns(&mut ctx, diff_res, &st_cols, &[(23, -1), (1700, -1)]);
+        assert_eq!(aligned.columns, vec!["x", "x_1"]);
+        let sql = ctx.build_with_query(&aligned.cte_name);
+        assert!(
+            sql.contains("__pgt_cte_dup AS __pgt_st_align_input(\"__pgt_row_id\", \"__pgt_action\", \"__pgt_key_changed\", \"__pgt_pos_0\", \"__pgt_pos_1\")"),
+            "{sql}"
+        );
+        assert!(sql.contains("\"__pgt_pos_0\" AS \"x\""), "{sql}");
+        assert!(
+            sql.contains("CAST(\"__pgt_pos_1\" AS numeric(10,2)) AS \"x_1\""),
+            "{sql}"
+        );
+        assert!(sql.contains("\"__pgt_key_changed\""), "{sql}");
+    }
+
+    #[test]
+    fn test_strip_outer_parens_and_trailing_order_by() {
+        assert_eq!(
+            strip_outer_parens("((SELECT 1 UNION ALL SELECT 2))"),
+            Some("SELECT 1 UNION ALL SELECT 2")
+        );
+        assert_eq!(
+            strip_outer_parens("(SELECT 1) UNION ALL (SELECT 2)"),
+            Some("(SELECT 1) UNION ALL (SELECT 2)")
+        );
+        assert_eq!(
+            strip_trailing_order_by("SELECT k FROM a UNION ALL SELECT k FROM b ORDER BY k DESC"),
+            Some("SELECT k FROM a UNION ALL SELECT k FROM b")
+        );
+        assert_eq!(
+            strip_trailing_order_by(
+                "SELECT array_agg(k ORDER BY k) FROM a UNION ALL SELECT array_agg(k ORDER BY k) FROM b"
+            ),
+            Some(
+                "SELECT array_agg(k ORDER BY k) FROM a UNION ALL SELECT array_agg(k ORDER BY k) FROM b"
+            )
+        );
+        assert_eq!(
+            strip_trailing_order_by(
+                "SELECT k, count(*) FROM a GROUP BY k UNION ALL SELECT k, count(*) FROM b GROUP BY k ORDER BY k"
+            ),
+            Some(
+                "SELECT k, count(*) FROM a GROUP BY k UNION ALL SELECT k, count(*) FROM b GROUP BY k"
+            )
+        );
+        assert_eq!(
+            strip_trailing_order_by("SELECT k FROM a UNION ALL SELECT k FROM b ORDER BY k LIMIT 5"),
+            None
+        );
+    }
+
+    #[test]
+    fn test_parse_select_star_subquery_layer_variants() {
+        let l1 = parse_select_star_subquery_layer("SELECT * FROM (SELECT 1 UNION ALL SELECT 2) x")
+            .unwrap();
+        assert_eq!(l1.inner_sql, "SELECT 1 UNION ALL SELECT 2");
+        assert_eq!(l1.where_sql, None);
+
+        let l2 = parse_select_star_subquery_layer(
+            "SELECT /* c */ * FROM (SELECT a, b FROM t1 UNION ALL SELECT a, b FROM t2) AS \"My Sub\"(c1, c2) WHERE c1 > 10 AND 'ORDER BY' <> c2 ORDER BY c1",
+        )
+        .unwrap();
+        assert_eq!(
+            l2.inner_sql,
+            "SELECT a, b FROM t1 UNION ALL SELECT a, b FROM t2"
+        );
+        assert_eq!(l2.where_sql, Some("c1 > 10 AND 'ORDER BY' <> c2"));
+
+        // PG16+ alias-free subquery in FROM with WHERE
+        let l3 = parse_select_star_subquery_layer(
+            "SELECT * FROM (SELECT k FROM a UNION ALL SELECT k FROM b) WHERE k > 0",
+        )
+        .unwrap();
+        assert_eq!(l3.inner_sql, "SELECT k FROM a UNION ALL SELECT k FROM b");
+        assert_eq!(l3.where_sql, Some("k > 0"));
+
+        // Non-`*`, DISTINCT, joins, and GROUP BY must fail closed.
+        assert!(parse_select_star_subquery_layer("SELECT k FROM (SELECT k FROM a) x").is_none());
+        assert!(
+            parse_select_star_subquery_layer("SELECT DISTINCT * FROM (SELECT k FROM a) x")
+                .is_none()
+        );
+        assert!(
+            parse_select_star_subquery_layer(
+                "SELECT * FROM (SELECT k FROM a) x JOIN b ON x.k = b.k"
+            )
+            .is_none()
+        );
+        assert!(
+            parse_select_star_subquery_layer("SELECT * FROM (SELECT k FROM a) x GROUP BY k")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn test_build_union_all_refresh_sql_for_tree_subquery_filter_and_nested() {
+        let branch1 = project(
+            vec![lit("'A'"), colref("k"), colref("v")],
+            vec!["src", "k", "v"],
+            scan_with_pk(1, "a", "public", "a", &["k", "v"], &["k"]),
+        );
+        let branch2 = project(
+            vec![lit("'B'"), colref("k"), colref("v")],
+            vec!["src", "k", "v"],
+            scan_with_pk(2, "b", "public", "b", &["k", "v"], &["k"]),
+        );
+        let ua = union_all(vec![branch1.clone(), branch2.clone()]);
+
+        // 1. SELECT * FROM (<UNION ALL>) AS u_expr
+        let subq_tree = parser::OpTree::Subquery {
+            alias: "u_expr".to_string(),
+            column_aliases: vec![],
+            child: Box::new(ua.clone()),
+        };
+        let sql1 = build_union_all_refresh_sql_for_tree(
+            "SELECT * FROM (SELECT 'A' AS src, k, v FROM a UNION ALL SELECT 'B' AS src, k, v FROM b) AS u_expr",
+            &subq_tree,
+            &[],
+        )
+        .expect("Subquery over UnionAll must build per-branch SET_KEY SQL");
+        assert!(sql1.starts_with(
+            "SELECT * FROM (SELECT pgtrickle.encode_row_id_v3('SET_KEY', ROW(1::int4,"
+        ));
+        assert!(sql1.contains("encode_row_id_v3('SET_KEY', ROW(2::int4,"));
+        assert!(sql1.ends_with(") AS \"u_expr\""));
+
+        // 2. Filter(WHERE) + Subquery with column aliases
+        let subq_aliased = parser::OpTree::Subquery {
+            alias: "x".to_string(),
+            column_aliases: vec!["c_src".into(), "c_k".into(), "c_v".into()],
+            child: Box::new(ua.clone()),
+        };
+        let filtered_tree = filter(binop(">", colref("c_k"), lit("10")), subq_aliased);
+        let sql2 = build_union_all_refresh_sql_for_tree(
+            "SELECT * FROM (SELECT 'A' AS src, k, v FROM a UNION ALL SELECT 'B' AS src, k, v FROM b) AS x(c_src, c_k, c_v) WHERE c_k > 10",
+            &filtered_tree,
+            &[],
+        )
+        .expect("Filter + aliased Subquery over UnionAll must build matching SQL");
+        assert!(
+            sql2.contains("AS \"x\"(\"__pgt_row_id\", \"c_src\", \"c_k\", \"c_v\") WHERE c_k > 10")
+        );
+
+        // 3. UnionAll branch containing SELECT * FROM u_expr
+        let branch3 = project(
+            vec![lit("'C'"), colref("k"), colref("v")],
+            vec!["src", "k", "v"],
+            scan_with_pk(3, "c", "public", "c", &["k", "v"], &["k"]),
+        );
+        let outer_ua = union_all(vec![subq_tree, branch3]);
+        let sql3 = build_union_all_refresh_sql_for_tree(
+            "SELECT * FROM (SELECT 'A' AS src, k, v FROM a UNION ALL SELECT 'B' AS src, k, v FROM b) AS u_expr UNION ALL SELECT 'C' AS src, k, v FROM c",
+            &outer_ua,
+            &[],
+        )
+        .expect("UnionAll with Subquery(UnionAll) branch must nest SET_KEY cleanly");
+        assert!(sql3.contains("sub(\"__pgt_row_id\", \"src\", \"k\", \"v\")"));
+        assert!(sql3.contains("ROW(1::int4, sub.\"__pgt_row_id\")"));
+        assert!(sql3.contains("ROW(2::int4,"));
+    }
+
     // ── P2 property / fuzz tests ──────────────────────────────────────────
 
     proptest! {
@@ -3388,8 +4885,20 @@ mod tests {
         }
 
         #[test]
+        fn prop_split_leading_with_clause_no_panic(input in ".*") {
+            let _ = split_leading_with_clause(&input);
+        }
+
+        #[test]
         fn prop_split_top_level_set_op_no_panic(input in ".*") {
             let _ = split_top_level_set_op(&input);
+        }
+
+        #[test]
+        fn prop_parse_select_star_subquery_layer_no_panic(input in ".*") {
+            let _ = parse_select_star_subquery_layer(&input);
+            let _ = strip_outer_parens(&input);
+            let _ = strip_trailing_order_by(&input);
         }
     }
 }

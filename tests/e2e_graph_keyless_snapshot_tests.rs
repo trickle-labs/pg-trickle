@@ -201,6 +201,40 @@ async fn test_graph_join_keeps_row_security_admission_barrier_after_reconciled_b
 }
 
 #[tokio::test]
+async fn test_graph_rowwise_join_reconciles_stale_contract_baseline() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute_seq(&[
+        "CREATE TABLE baseline_left (id int NOT NULL, n int NOT NULL)",
+        "CREATE TABLE baseline_right (id int NOT NULL, label text NOT NULL)",
+        "INSERT INTO baseline_left VALUES (1, 2)",
+        "INSERT INTO baseline_right VALUES (1, 'old')",
+        "SELECT pgtrickle.create_stream_table(name => 'baseline_join', query => 'SELECT l.id, g.value, r.label FROM baseline_left l CROSS JOIN LATERAL generate_series(1, l.n) g(value) JOIN baseline_right r ON r.id = l.id', schedule => '1h', refresh_mode => 'DIFFERENTIAL', initialize => false, orchestration_mode => 'EXTERNAL')",
+    ]).await;
+    let root = "public.baseline_join";
+    let digest = reference_clients::graph_digest(&db.pool, root).await;
+    reference_clients::refresh_graph(&db.pool, root, &digest).await;
+    for (label, stale, expected) in [
+        ("warm", false, "explicit_dml_reconciled"),
+        ("current", false, "explicit_dml_exact_join"),
+        ("stale", true, "explicit_dml_reconciled"),
+        ("restored", false, "explicit_dml_exact_join"),
+    ] {
+        if stale {
+            db.execute("UPDATE pgtrickle.pgt_refresh_history SET contract_generation = contract_generation - 1 WHERE refresh_id = (SELECT max(h.refresh_id) FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'baseline_join' AND h.status = 'COMPLETED')").await;
+        }
+        sqlx::query("UPDATE baseline_right SET label = $1")
+            .bind(label)
+            .execute(&db.pool)
+            .await
+            .expect("mutate source");
+        reference_clients::refresh_graph_without_full(&db.pool, root, &digest).await;
+        let strategy: String = db.query_scalar("SELECT merge_strategy_used FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'baseline_join' AND h.status = 'COMPLETED' ORDER BY h.refresh_id DESC LIMIT 1").await;
+        assert_eq!(strategy, expected, "label={label}");
+        db.assert_st_matches_query("baseline_join", "SELECT l.id, g.value, r.label FROM baseline_left l CROSS JOIN LATERAL generate_series(1, l.n) g(value) JOIN baseline_right r ON r.id = l.id").await;
+    }
+}
+
+#[tokio::test]
 async fn test_graph_rowwise_join_delivers_bulk_duplicates_across_mutation_cycles() {
     use std::collections::BTreeMap;
     type Row = (i32, i32, Option<String>);
@@ -215,14 +249,17 @@ async fn test_graph_rowwise_join_delivers_bulk_duplicates_across_mutation_cycles
         rows.sort();
         rows
     }
-    'profiles: for (extra, exact_allowed, reduced_join_limits, nested, three_inputs) in [
-        ("", Some(true), false, false, false),
+    'profiles: for (extra, exact_allowed, reduced_join_limits, nested, three_inputs, predicate) in [
+        ("", Some(true), false, false, false, ""),
+        // Residual predicate forces endpoint recomputation over a lateral expansion.
+        ("", Some(true), false, false, false, " AND l.n > 1"),
         (
             ", current_setting('server_version') AS runtime_setting",
             None,
             false,
             false,
             false,
+            "",
         ),
         (
             ", (SELECT 1) AS scalar_guard",
@@ -230,10 +267,11 @@ async fn test_graph_rowwise_join_delivers_bulk_duplicates_across_mutation_cycles
             false,
             false,
             false,
+            "",
         ),
-        ("", Some(false), true, false, false),
-        ("", Some(false), false, true, false),
-        ("", Some(true), false, false, true),
+        ("", Some(false), true, false, false, ""),
+        ("", Some(false), false, true, false, ""),
+        ("", Some(true), false, false, true, ""),
     ] {
         let reference_query = if three_inputs {
             format!(
@@ -243,7 +281,7 @@ async fn test_graph_rowwise_join_delivers_bulk_duplicates_across_mutation_cycles
         } else if nested {
             "SELECT l.id, l.n AS value, r.label FROM public.point_left l JOIN public.point_right r ON r.id = l.id JOIN public.point_dim d1 ON d1.id = l.id JOIN public.point_dim d2 ON d2.id = l.id".to_string()
         } else {
-            QUERY.to_string()
+            format!("{QUERY}{predicate}")
         };
         let query = reference_query.replacen("r.label FROM", &format!("r.label{extra} FROM"), 1);
         let mut db = E2eDb::new().await.with_extension().await;
@@ -340,7 +378,7 @@ async fn test_graph_rowwise_join_delivers_bulk_duplicates_across_mutation_cycles
         ))).bind(batch.batch_token).fetch_all(&mut *tx).await.expect("read every rowwise delta occurrence");
         actual.sort();
         assert_eq!(batch.mode, "EXACT");
-        assert_eq!(actual, expected, "cycle={cycle}, extra={extra}, reduced_limits={reduced_join_limits}, nested={nested}, three_inputs={three_inputs}");
+        assert_eq!(actual, expected, "cycle={cycle}, query={query}, reduced_limits={reduced_join_limits}");
         assert_eq!(batch.row_count, actual.len() as i64);
         reference_clients::ack(&mut *tx, &consumer.consumer_id, batch.batch_token).await;
         tx.commit().await.expect("commit rowwise refresh and exact acknowledgement");

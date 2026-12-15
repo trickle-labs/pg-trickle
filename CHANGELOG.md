@@ -225,6 +225,12 @@ Run `ALTER EXTENSION pg_trickle UPDATE` after installing the 0.87.12 files.
 
 ### Added
 
+- Qualify **pgvector 1.0.0** as the recommended deployment version on
+  PostgreSQL 18 with version-attributed `0.8.7` vs `1.0.0` filtered ANN,
+  live RAG (10k/100k), centroid drift, distance-subscription, asynchronous I/O,
+  and ANN maintenance evidence (#1621); preserve pgvector `0.8.7` minimum
+  compatibility and add `sparsevec` HNSW + `vector_dims(sparsevec)`
+  differential E2E coverage.
 - Add durable shadow-build lifecycle catalog (`pgtrickle.pgt_shadow_builds`),
   worker ownership session advisory locking, unified per-source CDC retention
   synchronization across GC, compaction, partition detach, and
@@ -234,6 +240,8 @@ Run `ALTER EXTENSION pg_trickle UPDATE` after installing the 0.87.12 files.
 
 ### Fixes
 
+- Bound SPI result memory during differential reconstruction of polling
+  snapshots and future changes by reading rows in batches (#1678).
 - Preserve the recorded reason for a shadow FULL refresh cancellation when
   cleanup is completed by the crash reaper (#1589).
 - Keep idle/background backends and pg_trickle refresh workers out of
@@ -349,8 +357,9 @@ covered behavior in PostgreSQL.
 
 ### Upgrading
 
-After installing the new extension files, update each database that uses
-pg_trickle:
+Follow the upgrade guide to pause writes and drain refreshes. Install the
+new extension files, restart PostgreSQL and update each database that uses
+pg_trickle.
 
 ```sql
 ALTER EXTENSION pg_trickle UPDATE TO '0.109.0';
@@ -363,6 +372,10 @@ automatically repair every result produced by an earlier version.
   may be incorrect and the upgrade retains them inactive.
 - If you use trigger-based change capture, rebuild the existing capture
   triggers so they recognize the corrected update rules.
+- Check results after nested trigger writes, incomplete capture, keyless
+  schema changes, or TimescaleDB chunk removal. Check `UNION ALL` row
+  counts after casts and type changes. Repair affected streams and their
+  downstream consumers in dependency order.
 - Review tables with complex aggregates, counts of composite values containing
   NULL fields, or filtered averages and statistical calculations. Affected
   tables may need their saved results and calculation state rebuilt.

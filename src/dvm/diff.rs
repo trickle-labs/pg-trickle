@@ -114,6 +114,7 @@ pub struct OptimizationContext {
     cte_counter: usize,
     ctes: Vec<(String, String, bool, bool)>,
     not_materialized_ctes: HashSet<String>,
+    key_changed_before_columns: HashSet<String>,
     diff_depth: usize,
     max_diff_depth: usize,
     max_diff_ctes: usize,
@@ -712,6 +713,7 @@ impl DiffContext {
                 cte_counter: 0,
                 ctes: Vec::new(),
                 not_materialized_ctes: HashSet::new(),
+                key_changed_before_columns: HashSet::new(),
                 diff_depth: 0,
                 max_diff_depth,
                 max_diff_ctes,
@@ -1268,6 +1270,67 @@ impl DiffContext {
         self.optimization.mark_cte_not_materialized(name);
     }
 
+    /// Record that `name` places `__pgt_key_changed` directly after
+    /// `__pgt_action` (before user columns), as `diff_subquery` and
+    /// `diff_cte_scan` do.
+    pub(crate) fn mark_cte_key_changed_before_columns(&mut self, name: &str) {
+        self.optimization
+            .key_changed_before_columns
+            .insert(name.to_string());
+    }
+
+    /// Returns true if `name` places `__pgt_key_changed` before user columns.
+    pub(crate) fn cte_has_key_changed_before_columns(&self, name: &str) -> bool {
+        self.optimization.key_changed_before_columns.contains(name)
+    }
+
+    /// Build a `FROM` source and unambiguous column names for reading a child
+    /// CTE when `columns` may contain repeated column names.
+    pub(crate) fn positional_cte_input(
+        &self,
+        cte_name: &str,
+        columns: &[String],
+        alias: &str,
+    ) -> PositionalCteInput {
+        if !has_duplicate_column_names(columns) {
+            return PositionalCteInput {
+                from_sql: cte_name.to_string(),
+                from_aliased_sql: format!("{cte_name} {alias}"),
+                qualifier: cte_name.to_string(),
+                column_names: columns.to_vec(),
+                col_refs: columns.iter().map(|c| quote_ident(c)).collect(),
+                has_duplicates: false,
+            };
+        }
+
+        let unique_names = unique_positional_column_names(columns);
+
+        let mut cte_aliases = Vec::with_capacity(unique_names.len() + 3);
+        cte_aliases.push("__pgt_row_id".to_string());
+        cte_aliases.push("__pgt_action".to_string());
+        if self.cte_has_key_changed_before_columns(cte_name) {
+            cte_aliases.push("__pgt_key_changed".to_string());
+        }
+        cte_aliases.extend(unique_names.iter().cloned());
+
+        let alias_list = cte_aliases
+            .iter()
+            .map(|c| quote_ident(c))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let from_sql = format!("{cte_name} AS {alias}({alias_list})");
+        let col_refs = unique_names.iter().map(|c| quote_ident(c)).collect();
+
+        PositionalCteInput {
+            from_aliased_sql: from_sql.clone(),
+            from_sql,
+            qualifier: alias.to_string(),
+            column_names: unique_names,
+            col_refs,
+            has_duplicates: true,
+        }
+    }
+
     /// DI-1: Get or register a named CTE for a pre-change snapshot.
     ///
     /// On first call for a given subtree (identified by `op.alias()`),
@@ -1521,6 +1584,94 @@ fn rewrite_bounded_source_reads(sql: &str, source: &str, bounded: &str) -> (Stri
     }
     result.push_str(&sql[previous..]);
     (result, replaced)
+}
+
+/// Positional source metadata for reading a child CTE that may expose
+/// repeated column names (e.g., `SELECT a, b, b FROM t`).
+pub(crate) struct PositionalCteInput {
+    /// Unaliased when column names are unique, or `{cte} AS {alias}(...)`
+    /// when column names repeat.
+    pub from_sql: String,
+    /// Always aliased as `{cte} {alias}` or `{cte} AS {alias}(...)`.
+    pub from_aliased_sql: String,
+    /// Qualifier for referencing `__pgt_row_id` or columns unambiguously.
+    pub qualifier: String,
+    /// Unambiguous positional column names in output order.
+    pub column_names: Vec<String>,
+    /// Quoted positional column references matching `column_names`.
+    pub col_refs: Vec<String>,
+    /// True when the child CTE had duplicate column names.
+    pub has_duplicates: bool,
+}
+
+/// Returns true when `columns` contains any repeated column name.
+pub(crate) fn has_duplicate_column_names(columns: &[String]) -> bool {
+    columns
+        .iter()
+        .enumerate()
+        .any(|(index, col)| columns[..index].contains(col))
+}
+
+/// Disambiguate repeated column names in `columns` while preserving unique
+/// user column names at their original positions.
+pub(crate) fn unique_positional_column_names(columns: &[String]) -> Vec<String> {
+    if !has_duplicate_column_names(columns) {
+        return columns.to_vec();
+    }
+
+    let mut counts: HashMap<&str, usize> = HashMap::with_capacity(columns.len());
+    let mut used: HashSet<String> = HashSet::with_capacity(columns.len() + 3);
+    used.insert("__pgt_row_id".to_string());
+    used.insert("__pgt_action".to_string());
+    used.insert("__pgt_key_changed".to_string());
+    for col in columns {
+        *counts.entry(col.as_str()).or_insert(0) += 1;
+        used.insert(col.clone());
+    }
+
+    let mut unique_names = Vec::with_capacity(columns.len());
+    for (index, col) in columns.iter().enumerate() {
+        let is_unique_user_col = counts.get(col.as_str()).copied().unwrap_or(0) == 1
+            && !matches!(
+                col.as_str(),
+                "__pgt_row_id" | "__pgt_action" | "__pgt_key_changed"
+            );
+        if is_unique_user_col {
+            unique_names.push(col.clone());
+        } else {
+            let mut candidate = format!("__pgt_pos_{index}");
+            let mut suffix = 0usize;
+            while used.contains(&candidate) {
+                suffix += 1;
+                candidate = format!("__pgt_pos_{index}_{suffix}");
+            }
+            used.insert(candidate.clone());
+            unique_names.push(candidate);
+        }
+    }
+    unique_names
+}
+
+/// Build a comma-separated projection list mapping positional input columns
+/// (`input_names`, `input_refs`) to `target_columns`.
+pub(crate) fn positional_projection_list(
+    input_names: &[String],
+    input_refs: &[String],
+    target_columns: &[String],
+) -> String {
+    input_names
+        .iter()
+        .zip(input_refs)
+        .zip(target_columns)
+        .map(|((src_name, src_ref), dst_name)| {
+            if src_name == dst_name {
+                src_ref.clone()
+            } else {
+                format!("{src_ref} AS {}", quote_ident(dst_name))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Helper: quote a SQL identifier.
@@ -2396,5 +2547,44 @@ mod bounded_source_tests {
         let tree = aggregate(vec![colref("g")], vec![max_col("v", "mx")], child);
         let sql = ctx.differentiate(&tree).unwrap();
         assert_eq!(ctx.required_bounded_sources(&sql), HashSet::from([10]));
+    }
+
+    #[test]
+    fn positional_cte_input_unique_vs_duplicate_columns() {
+        let mut ctx = test_ctx();
+        let unique = ctx.positional_cte_input(
+            "__pgt_cte_a",
+            &["a".into(), "b".into(), "c".into()],
+            "__pgt_in",
+        );
+        assert!(!unique.has_duplicates);
+        assert_eq!(unique.from_sql, "__pgt_cte_a");
+        assert_eq!(unique.col_refs, vec!["\"a\"", "\"b\"", "\"c\""]);
+
+        let dup = ctx.positional_cte_input(
+            "__pgt_cte_b",
+            &["a".into(), "b".into(), "b".into(), "__pgt_pos_1".into()],
+            "__pgt_in",
+        );
+        assert!(dup.has_duplicates);
+        assert_eq!(
+            dup.column_names,
+            vec!["a", "__pgt_pos_1_1", "__pgt_pos_2", "__pgt_pos_1"]
+        );
+        assert_eq!(
+            dup.from_sql,
+            "__pgt_cte_b AS __pgt_in(\"__pgt_row_id\", \"__pgt_action\", \"a\", \"__pgt_pos_1_1\", \"__pgt_pos_2\", \"__pgt_pos_1\")"
+        );
+
+        ctx.mark_cte_key_changed_before_columns("__pgt_cte_subq");
+        let with_key_changed = ctx.positional_cte_input(
+            "__pgt_cte_subq",
+            &["a".into(), "b".into(), "b".into()],
+            "__pgt_in",
+        );
+        assert_eq!(
+            with_key_changed.from_sql,
+            "__pgt_cte_subq AS __pgt_in(\"__pgt_row_id\", \"__pgt_action\", \"__pgt_key_changed\", \"a\", \"__pgt_pos_1\", \"__pgt_pos_2\")"
+        );
     }
 }

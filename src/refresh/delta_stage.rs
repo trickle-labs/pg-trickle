@@ -6,6 +6,11 @@ use crate::version::Frontier;
 use pgrx::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+/// Keep SPI result memory proportional to a small number of tuples, even for
+/// wide rows. Larger batches trade higher transient memory for fewer fetches.
+#[cfg(not(test))]
+const BOUNDED_STAGE_BATCH_ROWS: std::ffi::c_long = 32;
+
 #[derive(Debug, Clone)]
 struct PendingBoundedSource {
     source_relid: pg_sys::Oid,
@@ -14,6 +19,7 @@ struct PendingBoundedSource {
     new_lsn: String,
     source_table: String,
     hash_columns: Vec<String>,
+    columns_used: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone)]
@@ -29,6 +35,8 @@ struct ArmedBoundedSource {
     cdc_col_types: Vec<(pg_sys::Oid, i32)>,
     snapshot_sql: Option<String>,
     snapshot_col_types: Option<Vec<(pg_sys::Oid, i32)>>,
+    #[cfg(not(test))]
+    batch_barrier: Option<(StreamTableMeta, &'static str)>,
     #[cfg(not(test))]
     subxid: pg_sys::SubTransactionId,
 }
@@ -237,38 +245,43 @@ unsafe fn execute_bounded_stage_scan(fcinfo: pg_sys::FunctionCallInfo) -> pg_sys
             );
         }
 
-        // read_only = true forces PostgreSQL's SPI to reuse GetActiveSnapshot(),
-        // ensuring both the live source relation and the future CDC buffer share
-        // the exact same MVCC snapshot within the caller statement.
-        let exec_rc = if mode == 0 {
-            let mut arg_types = [pg_sys::PG_LSNOID];
-            let mut datums = [pg_sys::Datum::from(armed.new_lsn_u64)];
-            let nulls = [b' ' as std::os::raw::c_char];
-            pg_sys::SPI_execute_with_args(
-                c_sql.as_ptr(),
-                1,
-                arg_types.as_mut_ptr(),
-                datums.as_mut_ptr(),
-                nulls.as_ptr(),
-                true,
-                0,
-            )
-        } else {
-            pg_sys::SPI_execute(c_sql.as_ptr(), true, 0)
-        };
-
-        if exec_rc != pg_sys::SPI_OK_SELECT as i32 {
+        // A read-only portal retains the caller's active snapshot across fetches.
+        let mut arg_types = [pg_sys::PG_LSNOID];
+        let mut datums = [pg_sys::Datum::from(armed.new_lsn_u64)];
+        let nulls = [b' ' as std::os::raw::c_char];
+        let portal = pg_sys::SPI_cursor_open_with_args(
+            std::ptr::null(),
+            c_sql.as_ptr(),
+            if mode == 0 { 1 } else { 0 },
+            arg_types.as_mut_ptr(),
+            datums.as_mut_ptr(),
+            nulls.as_ptr(),
+            true,
+            0,
+        );
+        if portal.is_null() {
             pg_sys::SPI_finish();
             pgrx::ereport!(
                 PgLogLevel::ERROR,
                 PgSqlErrorCode::ERRCODE_INTERNAL_ERROR,
-                "SPI_execute failed in bounded stage scan"
+                "SPI cursor open failed in bounded stage scan"
             );
         }
 
-        let processed = pg_sys::SPI_processed;
-        if processed > 0 {
+        let mut values = vec![pg_sys::Datum::from(0usize); expected_types.len()];
+        let mut nulls = vec![false; expected_types.len()];
+        let mut witnessed_batch = false;
+        loop {
+            pg_sys::SPI_cursor_fetch(portal, true, BOUNDED_STAGE_BATCH_ROWS);
+            let processed = pg_sys::SPI_processed;
             let tuptable = pg_sys::SPI_tuptable;
+            if tuptable.is_null() {
+                pgrx::ereport!(
+                    PgLogLevel::ERROR,
+                    PgSqlErrorCode::ERRCODE_INTERNAL_ERROR,
+                    "SPI cursor fetch failed in bounded stage scan"
+                );
+            }
             let spi_desc = (*tuptable).tupdesc;
             if (*spi_desc).natts as usize != expected_types.len() {
                 pg_sys::SPI_finish();
@@ -289,9 +302,8 @@ unsafe fn execute_bounded_stage_scan(fcinfo: pg_sys::FunctionCallInfo) -> pg_sys
                     );
                 }
             }
-            let mut values = vec![pg_sys::Datum::from(0usize); expected_types.len()];
-            let mut nulls = vec![false; expected_types.len()];
             for row_idx in 0..processed {
+                pgrx::check_for_interrupts!();
                 let tuple = *(*tuptable).vals.add(row_idx as usize);
                 pg_sys::heap_deform_tuple(tuple, spi_desc, values.as_mut_ptr(), nulls.as_mut_ptr());
                 pg_sys::tuplestore_putvalues(
@@ -300,9 +312,24 @@ unsafe fn execute_bounded_stage_scan(fcinfo: pg_sys::FunctionCallInfo) -> pg_sys
                     values.as_mut_ptr(),
                     nulls.as_mut_ptr(),
                 );
+                // The spill checkpoint must observe the actual tuplestore state,
+                // not infer it from row count. Both test checkpoints run while
+                // the cursor, SPI result and partially copied store are live.
+                if !witnessed_batch
+                    && let Some((st, phase)) = &armed.batch_barrier
+                    && (*phase == "bounded_stage_batch" || !pg_sys::tuplestore_in_memory(tupstore))
+                {
+                    witnessed_batch = true;
+                    let _ = crate::refresh::test_atomicity_barrier(st, phase, i64::from(mode) + 1);
+                }
+            }
+            pg_sys::SPI_freetuptable(tuptable);
+            if processed == 0 {
+                break;
             }
         }
 
+        pg_sys::SPI_cursor_close(portal);
         pg_sys::SPI_finish();
 
         (*rsinfo).returnMode = pg_sys::SetFunctionReturnMode::SFRM_Materialize;
@@ -569,6 +596,7 @@ impl DeltaStage {
                     new_lsn: new_lsn.to_string(),
                     source_table,
                     hash_columns,
+                    columns_used: dependency.columns_used.clone(),
                 },
             );
         }
@@ -739,8 +767,7 @@ impl DeltaStage {
         // Stream-table storage may contain repeated identities; its row-id
         // index is not necessarily unique. A deferred base primary key also
         // permits an INSERT of a replacement before DELETE of the old image.
-        // Only an immediately enforced, unique identity justifies inferring
-        // the old state from the first future event.
+        // Unique sources have at most one residual image per sign.
         let unique_st_identity = if is_st {
             Spi::get_one_with_args::<bool>(
                 "SELECT EXISTS (
@@ -772,7 +799,8 @@ impl DeltaStage {
         } else {
             false
         };
-        let signed_bag = (is_st && !unique_st_identity) || deferred_key;
+        // A keyless identity can canonicalize distinct images (1.0, 1.00).
+        let signed_bag = keyless || (is_st && !unique_st_identity) || deferred_key;
 
         // Use the real column order, but only columns captured in CDC.
         // The change buffer can track a superset of this ST's columns;
@@ -804,6 +832,15 @@ impl DeltaStage {
             .into_iter()
             .filter(|col| buffer_attrs.contains_key(&crate::cdc::cb_col_name(col)))
             .collect::<Vec<_>>();
+        if !signed_bag
+            && !is_st
+            && let Some(used) = pending
+                .columns_used
+                .as_ref()
+                .filter(|used| !used.is_empty())
+        {
+            cols.retain(|col| used.contains(col) || hash_columns.contains(col));
+        }
         if is_st && !cols.iter().any(|col| col == "__pgt_row_id") {
             cols.push("__pgt_row_id".to_string());
         }
@@ -988,23 +1025,7 @@ impl DeltaStage {
                 &cols,
                 is_st,
                 &pk_columns,
-            ));
-        } else if keyless {
-            let identity = crate::refresh::codegen::build_content_hash_expr_for_domain(
-                "s.",
-                hash_columns,
-                "KEYLESS_ROW",
-            );
-            cte_defs.extend(build_keyless_inverse_ctes(
-                &prefix,
-                &name,
-                st.pgt_id,
-                source_oid,
-                new_lsn,
-                &effective_source_table,
-                &srf_col_defs_sql,
-                &cols,
-                &identity,
+                keyless.then_some(hash_columns),
             ));
         } else {
             let identity = if is_st {
@@ -1038,6 +1059,16 @@ impl DeltaStage {
                 cdc_col_types,
                 snapshot_sql,
                 snapshot_col_types,
+                #[cfg(not(test))]
+                batch_barrier: if crate::config::pg_trickle_test_chaos_for_table() == st.pgt_name {
+                    match crate::config::pg_trickle_test_chaos_phase().as_str() {
+                        "bounded_stage_batch" => Some((st.clone(), "bounded_stage_batch")),
+                        "bounded_stage_spill" => Some((st.clone(), "bounded_stage_spill")),
+                        _ => None,
+                    }
+                } else {
+                    None
+                },
                 #[cfg(not(test))]
                 subxid: current_subxid(),
             },
@@ -1190,53 +1221,48 @@ fn build_normal_inverse_ctes(
     is_st: bool,
     identity: &str,
 ) -> Vec<String> {
-    let (srf_call, future_cols, _) =
+    let (srf_call, _, fields) =
         build_srf_future_scan_sql(pgt_id, source_oid, new_lsn, srf_col_defs_sql, cols, is_st);
     let live_cols = cols
         .iter()
         .map(|c| format!("s.{}", quote_ident(c)))
         .collect::<Vec<_>>()
         .join(", ");
-    let first_cols = cols
-        .iter()
-        .map(|c| format!("f.{}", quote_ident(c)))
+    // A unique key gives a single old and new endpoint, not capture
+    // order. Remove identities changed by the future signed bag and
+    // restore precisely their negative images. A zero bag leaves live intact.
+    let payload = fields
+        .into_iter()
+        .map(|(_, field)| field)
         .collect::<Vec<_>>()
         .join(", ");
-    let projected = cols
-        .iter()
-        .filter(|c| *c != "__pgt_row_id")
-        .map(|c| format!("f.{}", quote_ident(c)))
-        .collect::<Vec<_>>();
-    let selected = if projected.is_empty() {
-        String::new()
-    } else {
-        format!(", {}", projected.join(", "))
-    };
     let f_cte = format!("{prefix}_f");
-    let first_cte = format!("{prefix}_1");
+    let endpoints = format!("{prefix}_1");
     let q_bound = quote_ident(bound_name);
+    let weight = crate::cdc_elision::image_event_weight_sql("__pgt_event_action");
     vec![
         format!(
-            "{f_cte} AS MATERIALIZED (\
-               SELECT c.__pgt_event_identity, c.__pgt_event_action, c.__pgt_event_sequence{future_cols} \
-               FROM {srf_call}\
+            "{f_cte} AS MATERIALIZED (
+               SELECT c.*,
+                      dense_rank() OVER (PARTITION BY c.__pgt_event_identity
+                        ORDER BY ROW({payload}) USING OPERATOR(pg_catalog.*<)) AS __pgt_image_rank
+               FROM {srf_call}
              )"
         ),
         format!(
-            "{first_cte} AS (\
-               SELECT DISTINCT ON (f.__pgt_event_identity) \
-                 f.__pgt_event_identity AS __pgt_row_id, \
-                 f.__pgt_event_action AS __pgt_future_action{selected} \
-               FROM {f_cte} f \
-               ORDER BY f.__pgt_event_identity, f.__pgt_event_sequence\
+            "{endpoints} AS MATERIALIZED (
+               SELECT DISTINCT ON (f.__pgt_event_identity, f.__pgt_event_action) f.*
+               FROM (SELECT *,SUM({weight}) OVER (PARTITION BY __pgt_event_identity,__pgt_image_rank) AS __pgt_balance
+                     FROM {f_cte}) f
+               WHERE (f.__pgt_balance<0 AND f.__pgt_event_action='D')
+                  OR (f.__pgt_balance>0 AND f.__pgt_event_action='I')
              )"
         ),
         format!(
-            "{q_bound} AS NOT MATERIALIZED (\
-               SELECT {live_cols} FROM {source_table} s \
-               WHERE NOT EXISTS (SELECT 1 FROM {first_cte} f WHERE f.__pgt_row_id = {identity}) \
-               UNION ALL SELECT {first_cols} FROM {first_cte} f \
-               WHERE f.__pgt_future_action = 'D'\
+            "{q_bound} AS NOT MATERIALIZED (
+               SELECT {live_cols} FROM {source_table} s
+               WHERE NOT EXISTS (SELECT FROM {endpoints} f WHERE f.__pgt_event_identity={identity})
+               UNION ALL SELECT {payload} FROM {endpoints} c WHERE c.__pgt_event_action='D'
              )"
         ),
     ]
@@ -1254,6 +1280,7 @@ fn build_signed_bag_inverse_ctes(
     cols: &[String],
     is_st: bool,
     pk_columns: &[String],
+    keyless_columns: Option<&[String]>,
 ) -> Vec<String> {
     let (srf_call, _, srf_col_exprs) =
         build_srf_future_scan_sql(pgt_id, source_oid, new_lsn, srf_col_defs_sql, cols, is_st);
@@ -1262,14 +1289,20 @@ fn build_signed_bag_inverse_ctes(
         .map(|c| format!("s.{}", quote_ident(c)))
         .collect::<Vec<_>>()
         .join(", ");
-    let result_cols = cols
+    // Only the first UNION arm supplies output names. Keep user fields
+    // out of the namespace of all intermediate event and ranking columns.
+    let live_projection = cols
         .iter()
-        .map(|c| format!("l.{}", quote_ident(c)))
+        .enumerate()
+        .map(|(i, c)| format!("s.{} AS v{i}", quote_ident(c)))
         .collect::<Vec<_>>()
         .join(", ");
-    let first_cols = cols
-        .iter()
-        .map(|c| format!("f.{}", quote_ident(c)))
+    let result_cols = (0..cols.len())
+        .map(|i| format!("l.v{i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let first_cols = (0..cols.len())
+        .map(|i| format!("f.v{i}"))
         .collect::<Vec<_>>()
         .join(", ");
     let future_payload = srf_col_exprs
@@ -1279,7 +1312,8 @@ fn build_signed_bag_inverse_ctes(
         .join(", ");
     let future_projection = srf_col_exprs
         .iter()
-        .map(|(col, expr)| format!("{expr} AS {}", quote_ident(col)))
+        .enumerate()
+        .map(|(i, (_, expr))| format!("{expr} AS v{i}"))
         .collect::<Vec<_>>()
         .join(", ");
 
@@ -1287,25 +1321,44 @@ fn build_signed_bag_inverse_ctes(
     // to candidate keys that have at least one net-inserted future row image.
     // Unaffected live rows bypass record_send() and window ranking completely
     // and retain outer predicate pushdown onto the live relation.
-    let key_strategy = if is_st && cols.iter().any(|c| c == "__pgt_row_id") {
-        let key_select = quote_ident("__pgt_row_id");
-        let key_match = "pgtrickle.row_probe_v1(s.\"__pgt_row_id\") = pgtrickle.row_probe_v1(k.\"__pgt_row_id\") AND s.\"__pgt_row_id\" = k.\"__pgt_row_id\"".to_string();
-        Some((key_select, key_match))
-    } else if !is_st && !pk_columns.is_empty() && pk_columns.iter().all(|pk| cols.contains(pk)) {
-        let key_select = pk_columns
+    let mut extra_key = String::new();
+    let mut future_key = String::new();
+    let mut live_key = String::new();
+    let key_strategy = if let Some(all_cols) = keyless_columns {
+        // Canonical IDs restrict the candidates. Only complete images cancel.
+        let identity = crate::refresh::codegen::build_content_hash_expr_for_domain(
+            "s.",
+            all_cols,
+            "KEYLESS_ROW",
+        );
+        let alias = "__pgt_affected_identity".to_owned();
+        extra_key = format!("c.__pgt_event_identity AS {alias}, ");
+        future_key = ", c.__pgt_event_identity".into();
+        live_key = format!(", {identity}");
+        let key_match = format!("{identity}=k.{alias}");
+        Some((alias, key_match))
+    } else if is_st {
+        cols.iter().position(|c| c == "__pgt_row_id").map(|i| {
+            (format!("v{i}"), format!("pgtrickle.row_probe_v1(s.\"__pgt_row_id\") = pgtrickle.row_probe_v1(k.v{i}) AND s.\"__pgt_row_id\" = k.v{i}"))
+        })
+    } else if !pk_columns.is_empty() {
+        pk_columns
             .iter()
-            .map(|c| quote_ident(c))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let key_match = pk_columns
-            .iter()
-            .map(|c| {
-                let q = quote_ident(c);
-                format!("s.{q} = k.{q}")
+            .map(|pk| cols.iter().position(|col| col == pk))
+            .collect::<Option<Vec<_>>>()
+            .map(|indices| {
+                let key_select = indices
+                    .iter()
+                    .map(|i| format!("v{i}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let key_match = indices
+                    .iter()
+                    .map(|&i| format!("s.{} = k.v{i}", quote_ident(&cols[i])))
+                    .collect::<Vec<_>>()
+                    .join(" AND ");
+                (key_select, key_match)
             })
-            .collect::<Vec<_>>()
-            .join(" AND ");
-        Some((key_select, key_match))
     } else {
         None
     };
@@ -1319,7 +1372,7 @@ fn build_signed_bag_inverse_ctes(
     let future_def = format!(
         "{f_cte} AS MATERIALIZED (\
            SELECT c.__pgt_event_action, c.__pgt_event_sequence, \
-             pg_catalog.record_send(ROW({future_payload})) AS __pgt_event_payload, \
+             {extra_key}pg_catalog.record_send(ROW({future_payload}{future_key})) AS __pgt_event_payload, \
              {future_projection} FROM {srf_call}\
          )"
     );
@@ -1352,7 +1405,7 @@ fn build_signed_bag_inverse_ctes(
                      SELECT DISTINCT ON (__pgt_event_payload) * FROM {f_cte} \
                      ORDER BY __pgt_event_payload, __pgt_event_sequence\
                    ), __pgt_live_affected AS (\
-                     SELECT {live_cols}, pg_catalog.record_send(ROW({live_cols})) AS __pgt_bound_payload \
+                     SELECT {live_projection}, pg_catalog.record_send(ROW({live_cols}{live_key})) AS __pgt_bound_payload \
                      FROM {keys_cte} k \
                      JOIN {source_table} s ON {key_match}\
                    ), __pgt_live AS (\
@@ -1394,7 +1447,7 @@ fn build_signed_bag_inverse_ctes(
                      SELECT DISTINCT ON (__pgt_event_payload) * FROM {f_cte} \
                      ORDER BY __pgt_event_payload, __pgt_event_sequence\
                    ), __pgt_live_affected AS (\
-                     SELECT {live_cols}, pg_catalog.record_send(ROW({live_cols})) AS __pgt_bound_payload \
+                     SELECT {live_projection}, pg_catalog.record_send(ROW({live_cols}{live_key})) AS __pgt_bound_payload \
                      FROM {source_table} s WHERE EXISTS (SELECT 1 FROM {pos_cte})\
                    ), __pgt_live AS (\
                      SELECT {result_cols}, l.__pgt_bound_payload, \
@@ -1412,105 +1465,6 @@ fn build_signed_bag_inverse_ctes(
             ),
         ]
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn build_keyless_inverse_ctes(
-    prefix: &str,
-    bound_name: &str,
-    pgt_id: i64,
-    source_oid: u32,
-    new_lsn: &str,
-    source_table: &str,
-    srf_col_defs_sql: &str,
-    cols: &[String],
-    identity: &str,
-) -> Vec<String> {
-    let (srf_call, future_cols, _) =
-        build_srf_future_scan_sql(pgt_id, source_oid, new_lsn, srf_col_defs_sql, cols, false);
-    let live_cols = cols
-        .iter()
-        .map(|c| format!("s.{}", quote_ident(c)))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let result_cols = cols
-        .iter()
-        .map(|c| format!("l.{}", quote_ident(c)))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let first_cols = cols
-        .iter()
-        .map(|c| format!("f.{}", quote_ident(c)))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let projected = cols
-        .iter()
-        .filter(|c| *c != "__pgt_row_id")
-        .map(|c| format!("f.{}", quote_ident(c)))
-        .collect::<Vec<_>>();
-    let selected = if projected.is_empty() {
-        String::new()
-    } else {
-        format!(", {}", projected.join(", "))
-    };
-    let f_cte = format!("{prefix}_f");
-    let first_cte = format!("{prefix}_1");
-    let net_cte = format!("{prefix}_n");
-    let pos_cte = format!("{prefix}_p");
-    let q_bound = quote_ident(bound_name);
-
-    vec![
-        format!(
-            "{f_cte} AS MATERIALIZED (\
-               SELECT c.__pgt_event_identity, c.__pgt_event_action, c.__pgt_event_sequence{future_cols} \
-               FROM {srf_call}\
-             )"
-        ),
-        format!(
-            "{first_cte} AS (\
-               SELECT DISTINCT ON (f.__pgt_event_identity) \
-                 f.__pgt_event_identity AS __pgt_row_id, \
-                 f.__pgt_event_action AS __pgt_future_action{selected} \
-               FROM {f_cte} f \
-               ORDER BY f.__pgt_event_identity, f.__pgt_event_sequence\
-             )"
-        ),
-        format!(
-            "{net_cte} AS MATERIALIZED (\
-               SELECT __pgt_event_identity AS __pgt_row_id, \
-                 SUM(CASE WHEN __pgt_event_action = 'I' THEN 1 ELSE -1 END)::bigint AS __pgt_net_count \
-               FROM {f_cte} GROUP BY __pgt_event_identity \
-               HAVING SUM(CASE WHEN __pgt_event_action = 'I' THEN 1 ELSE -1 END) <> 0\
-             )"
-        ),
-        format!(
-            "{pos_cte} AS MATERIALIZED (\
-               SELECT __pgt_row_id, __pgt_net_count FROM {net_cte} WHERE __pgt_net_count > 0\
-             )"
-        ),
-        format!(
-            "{q_bound} AS NOT MATERIALIZED (\
-               WITH __pgt_live_affected AS (\
-                 SELECT {live_cols}, {identity} AS __pgt_bound_identity \
-                 FROM {source_table} s \
-                 WHERE EXISTS (SELECT 1 FROM {pos_cte}) \
-                   AND EXISTS (SELECT 1 FROM {pos_cte} p WHERE p.__pgt_row_id = {identity})\
-               ), __pgt_live AS (\
-                 SELECT {result_cols}, l.__pgt_bound_identity, \
-                   ROW_NUMBER() OVER (PARTITION BY l.__pgt_bound_identity) AS __pgt_bound_rn \
-                 FROM __pgt_live_affected l\
-               ) \
-               SELECT {live_cols} FROM {source_table} s \
-               WHERE NOT EXISTS (SELECT 1 FROM {pos_cte} p WHERE p.__pgt_row_id = {identity}) \
-               UNION ALL SELECT {result_cols} FROM __pgt_live l \
-               JOIN {pos_cte} n ON n.__pgt_row_id = l.__pgt_bound_identity \
-               WHERE l.__pgt_bound_rn > n.__pgt_net_count \
-               UNION ALL SELECT {first_cols} FROM {first_cte} f \
-               JOIN {net_cte} n ON n.__pgt_row_id = f.__pgt_row_id AND n.__pgt_net_count < 0 \
-               CROSS JOIN LATERAL pg_catalog.generate_series(1::bigint, -n.__pgt_net_count) g\
-             )"
-        ),
-    ]
 }
 
 /// Replace identifier-bounded references to `pg_temp."<bound_name>"`,
@@ -1754,6 +1708,7 @@ mod tests {
             &cols,
             true,
             &[],
+            None,
         )
         .join(", ");
         // Unaffected live rows must be filtered by __pgt_b_5_12_k without
@@ -1761,14 +1716,14 @@ mod tests {
         assert!(sql.contains(
             "pgtrickle._bounded_stage_scan(5::bigint, 12::oid, '0/1000'::pg_lsn, 0::smallint)"
         ));
+        assert!(
+            sql.contains("__pgt_b_5_12_k AS MATERIALIZED (SELECT DISTINCT v2 FROM __pgt_b_5_12_p)")
+        );
         assert!(sql.contains(
-            "__pgt_b_5_12_k AS MATERIALIZED (SELECT DISTINCT \"__pgt_row_id\" FROM __pgt_b_5_12_p)"
+            "FROM __pgt_b_5_12_k k JOIN \"silver\".\"umsatzstatistik\" s ON pgtrickle.row_probe_v1(s.\"__pgt_row_id\") = pgtrickle.row_probe_v1(k.v2) AND s.\"__pgt_row_id\" = k.v2"
         ));
         assert!(sql.contains(
-            "FROM __pgt_b_5_12_k k JOIN \"silver\".\"umsatzstatistik\" s ON pgtrickle.row_probe_v1(s.\"__pgt_row_id\") = pgtrickle.row_probe_v1(k.\"__pgt_row_id\") AND s.\"__pgt_row_id\" = k.\"__pgt_row_id\""
-        ));
-        assert!(sql.contains(
-            "SELECT s.\"g\", s.\"v\", s.\"__pgt_row_id\" FROM \"silver\".\"umsatzstatistik\" s WHERE NOT EXISTS (SELECT 1 FROM __pgt_b_5_12_k k WHERE pgtrickle.row_probe_v1(s.\"__pgt_row_id\") = pgtrickle.row_probe_v1(k.\"__pgt_row_id\") AND s.\"__pgt_row_id\" = k.\"__pgt_row_id\")"
+            "SELECT s.\"g\", s.\"v\", s.\"__pgt_row_id\" FROM \"silver\".\"umsatzstatistik\" s WHERE NOT EXISTS (SELECT 1 FROM __pgt_b_5_12_k k WHERE pgtrickle.row_probe_v1(s.\"__pgt_row_id\") = pgtrickle.row_probe_v1(k.v2) AND s.\"__pgt_row_id\" = k.v2)"
         ));
         assert!(sql.contains("ROW_NUMBER() OVER (PARTITION BY l.__pgt_bound_payload)"));
         assert!(sql.contains("__pgt_net_count < 0"));
@@ -1791,17 +1746,18 @@ mod tests {
             &cols,
             false,
             &pk,
+            None,
         )
         .join(", ");
-        assert!(sql.contains("SELECT DISTINCT \"id\", \"net\" FROM __pgt_b_9_1_p"));
-        assert!(sql.contains("s.\"id\" = k.\"id\" AND s.\"net\" = k.\"net\""));
+        assert!(sql.contains("SELECT DISTINCT v0, v1 FROM __pgt_b_9_1_p"));
+        assert!(sql.contains("s.\"id\" = k.v0 AND s.\"net\" = k.v1"));
         assert!(sql.contains("AS __pgt_net_count"));
     }
 
     #[test]
-    fn keyless_inverse_only_ranks_net_inserted_identities() {
+    fn keyless_inverse_matches_complete_payloads() {
         let cols = vec!["a".to_string(), "b".to_string()];
-        let sql = build_keyless_inverse_ctes(
+        let sql = build_signed_bag_inverse_ctes(
             "__pgt_b_3_7",
             "__pgt_bound_3_7",
             3,
@@ -1810,13 +1766,13 @@ mod tests {
             "\"public\".\"keyless_src\"",
             "__pgt_event_identity bytea, __pgt_event_action character(1), __pgt_event_sequence bigint, __pgt_c0 integer, __pgt_c1 text",
             &cols,
-            "pgtrickle.pg_trickle_hash('x')",
+            false, &[], Some(&cols),
         )
         .join(", ");
-        assert!(sql.contains("__pgt_b_3_7_p AS MATERIALIZED"));
-        assert!(sql.contains("WHERE NOT EXISTS (SELECT 1 FROM __pgt_b_3_7_p p WHERE p.__pgt_row_id = pgtrickle.pg_trickle_hash('x'))"));
-        assert!(sql.contains("FROM __pgt_live_affected l"));
-        assert!(sql.contains("\"__pgt_bound_3_7\" AS NOT MATERIALIZED"));
+        assert!(sql.contains("FROM __pgt_b_3_7_k k JOIN"));
+        assert!(sql.contains("pg_catalog.record_send(ROW(s."));
+        assert!(sql.contains("PARTITION BY l.__pgt_bound_payload"));
+        assert!(sql.contains("GROUP BY __pgt_event_payload"));
     }
 
     #[test]

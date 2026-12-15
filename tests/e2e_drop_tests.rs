@@ -68,9 +68,11 @@ async fn test_drop_removes_dml_guard_function_so_schema_can_be_dropped() {
         )
         .await;
     assert_eq!(
-        guards_after, 0,
-        "drop_stream_table should remove its guard function"
+        guards_after, 1,
+        "only the registered guard should be removed"
     );
+    db.execute("DROP FUNCTION dr_guard._pgt_guard_legacy()")
+        .await;
 
     db.execute("DROP TABLE dr_guard.src").await;
     db.execute("DROP SCHEMA dr_guard").await;
@@ -283,4 +285,69 @@ async fn test_drop_preserves_source_table() {
         .query_scalar("SELECT val FROM public.dr_preserved WHERE id = 1")
         .await;
     assert_eq!(val, "keep_me");
+}
+
+#[tokio::test]
+async fn test_guard_cleanup_preserves_unrelated_function() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE trr_src(k int PRIMARY KEY,v int)")
+        .await;
+    db.execute("INSERT INTO trr_src VALUES(1,4)").await;
+    db.execute("CREATE FUNCTION public._pgt_guard_payment_report() RETURNS integer LANGUAGE sql AS 'select 123'").await;
+    let witness = "SELECT 'public._pgt_guard_payment_report()'::regprocedure::oid::text || ':' || pg_get_functiondef('public._pgt_guard_payment_report()'::regprocedure) || ':' || public._pgt_guard_payment_report()";
+    let before = db.query_scalar::<String>(witness).await;
+    db.create_st(
+        "cleanprobe",
+        "SELECT k,v FROM trr_src",
+        "1m",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.execute(
+        "SELECT pgtrickle.alter_stream_table('cleanprobe',query=>'SELECT k,v+1 AS v FROM trr_src')",
+    )
+    .await;
+    assert_eq!(db.query_scalar::<String>(witness).await, before);
+    db.execute("SELECT pgtrickle.repair_stream_table('cleanprobe')")
+        .await;
+    db.execute("SELECT pgtrickle.refresh_stream_table('cleanprobe')")
+        .await;
+    assert_eq!(db.query_scalar::<String>(witness).await, before);
+    db.drop_st("cleanprobe").await;
+    assert_eq!(db.query_scalar::<String>(witness).await, before);
+}
+
+#[tokio::test]
+async fn test_guard_cleanup_preserves_replaced_body() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE replacement_src(id int primary key)")
+        .await;
+    db.create_st(
+        "replacement_st",
+        "SELECT id FROM replacement_src",
+        "1m",
+        "FULL",
+    )
+    .await;
+    let oid=db.query_scalar::<i64>("SELECT tgfoid::bigint FROM pg_trigger WHERE tgrelid='replacement_st'::regclass AND tgname='pgt_dml_guard'").await;
+    let function = db
+        .query_scalar::<String>(&format!("SELECT {oid}::regprocedure::text"))
+        .await;
+    db.execute(&format!("CREATE OR REPLACE FUNCTION {function} RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'owner replacement'; END $$")).await;
+    db.drop_st("replacement_st").await;
+    assert!(db.query_scalar::<bool>(&format!("SELECT EXISTS(SELECT FROM pg_proc WHERE oid={oid} AND prosrc LIKE '%owner replacement%')")).await);
+}
+
+#[tokio::test]
+async fn test_guard_cleanup_preserves_new_generation() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE gen_src(id int primary key)").await;
+    db.create_st("gen_st", "SELECT id FROM gen_src", "1m", "FULL")
+        .await;
+    let oid=db.query_scalar::<i64>("SELECT tgfoid::bigint FROM pg_trigger WHERE tgrelid='gen_st'::regclass AND tgname='pgt_dml_guard'").await;
+    let query = format!("SELECT pg_get_functiondef({oid}::oid)");
+    let original = db.query_scalar::<String>(&query).await;
+    db.execute(&original).await;
+    db.drop_st("gen_st").await;
+    assert_eq!(db.query_scalar::<String>(&query).await, original);
 }

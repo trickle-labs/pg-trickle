@@ -91,10 +91,67 @@ primary key and `REPLICA IDENTITY FULL`.
 
 ## 0.108.3 to 0.109.0
 
-Install the v0.109.0 library and extension files, then apply the upgrade:
+Back up the database and identify potentially affected streams and their
+downstream consumers before upgrading. Pause source writes, external refresh
+jobs and delivery. Stop application calls to pg_trickle, including calls
+through pooled connections, until the migration succeeds. On preloaded
+installations, run
+`SELECT pgtrickle.quiesce(60);` in each database using pg_trickle and
+confirm it returns true before proceeding.
+
+If quiescence times out, stop the upgrade. In a v0.108.3 rollback fixture,
+the scheduler and quiesce call contended on the capture-instance row; pausing
+dispatch globally and confirming the scheduler had reloaded its configuration
+allowed quiescence to complete. Coordinate any global configuration change
+across all databases and restore the previous setting after the migration.
+
+Install the v0.109.0 library and extension files, restart PostgreSQL to load
+the new library, and apply the upgrade in each affected database.
 
 ```sql
 ALTER EXTENSION pg_trickle UPDATE TO '0.109.0';
+```
+
+After a successful update, run `SELECT pgtrickle.resume_all();` in each
+quiesced database and verify capture is active. Keep application writes and
+delivery paused while checking capture rules and planning repairs.
+
+If the migration is rolled back, the historical SQL catalog remains installed.
+Restore the historical library and extension files, restart PostgreSQL, and
+verify the installed and loaded versions before resuming historical
+operations. Keep application calls and external maintenance paused while
+the library and catalog versions differ.
+
+**Production advisory.** The upgrade fixes future maintenance. Previously
+missed changes, stale rows and wrong duplicate counts can survive an upgrade
+and a successful differential refresh. Keep affected results out of use until
+you have verified them against their sources.
+
+Review streams where triggers wrote to a source again in the same statement,
+where a refresh could run before capture finished, or where keyless rows
+changed representation or schema. Also check `UNION ALL` queries with casts,
+views, subqueries or constrained numeric columns. Include downstream streams
+that may have consumed incorrect results.
+
+In a reproduced v0.108.1 to v0.108.2 upgrade involving a `char(8)`
+primary key, a protected identity rebuild succeeded, but a later
+differential refresh left both v2 and v3 identities for one key. Review
+streams that underwent that upgrade and may have refreshed afterward.
+Compare their results and downstream consumers with the source before use.
+Rebuilding capture triggers alone did not repair the reproduced discrepancy.
+
+For TimescaleDB sources, check for earlier chunk drops or detachments.
+Review [chunk removal recovery](tutorials/PARTITIONED_TABLES.md) before
+resuming writes or rebuilding. A rebuild reflects the remaining source
+rows and can discard previously materialized history. Hypertable WAL CDC
+and IMMEDIATE mode remain unqualified.
+
+For trigger CDC, rebuild the capture functions after upgrading and before
+repairing results. This updates capture rules for future writes, including
+numeric scale-only updates. It cannot recreate missing historical images.
+
+```sql
+SELECT pgtrickle.rebuild_cdc_triggers();
 ```
 
 The upgrade adds the metric-aware embedding helper, durable ANN maintenance,
@@ -136,21 +193,24 @@ allow the protected rebuild before resuming differential refreshes.
 This release also corrects several differential-refresh and CDC cases. Review
 existing stream tables that use casted or complex aggregates, count composite
 values containing NULL fields, or use filtered `AVG`, statistical, or
-covariance aggregates. If they could have refreshed under the affected
-behavior, reinitialize and refresh only those tables:
+covariance aggregates.
+
+Repair affected ordinary streams in dependency order, working from sources
+to consumers. If source history is unavailable, preserve the existing data
+and establish a trusted recovery source before rebuilding. For each stream,
+substitute its qualified name below.
 
 ```sql
 SELECT pgtrickle.reinitialize_stream_table('public.my_stream_table');
 SELECT pgtrickle.refresh_stream_table('public.my_stream_table');
 ```
 
-For existing installations that use trigger CDC, rebuild the trigger masks so
-numeric scale-only updates are captured by the new library, then reinitialize
-any affected stream tables whose results may already be stale:
-
-```sql
-SELECT pgtrickle.rebuild_cdc_triggers();
-```
+Allow the protected FULL rebuild to finish. At a stable write boundary,
+compare the public columns with the defining query using `EXCEPT ALL` in
+both directions. Check representation separately where equality hides
+differences such as numeric scale. Verify the next differential refresh
+after a known change. Reconcile external consumers against the repaired
+results before resuming delivery.
 
 The release notes describe the affected query shapes and any narrower recovery
 conditions. Other stream tables do not require a full rebuild solely because
@@ -2131,3 +2191,28 @@ just check-version-sync
   for a stream table (for inspection/EXPLAIN)
 - `pgtrickle.pgtrickle_refresh_stats()` — Per-stream-table timing stats
   with avg/p95/p99 percentiles
+
+---
+
+## Upgrading to v0.109.0 (Pre-Release Development Repair)
+
+Databases upgraded to `0.109.0` from `0.108.3` or `0.108.4` using an
+unreleased development build prior to the catalog-parity fix (GitHub issue
+`#1614`, commit `a3b807d8`) already record `extversion = '0.109.0'` in
+`pg_extension`, so PostgreSQL will not re-run `0.108.3--0.109.0` or
+`0.108.4--0.109.0` on subsequent restarts.
+
+To repair an existing `0.109.0` development database in place without dropping
+the extension or dependent views:
+
+```bash
+psql -v ON_ERROR_STOP=1 -f scripts/repair_v01090_upgrade.sql <database>
+```
+
+The repair script runs inside a single transaction, is idempotent, preserves
+dependent views on `pgtrickle.stream_tables_info`, exposes the five new
+`v0.109.0` columns in `pgtrickle.stream_tables_info`, restores the shadow FULL
+API (`start_shadow_full_refresh`, `shadow_build_status`,
+`refresh_stream_table_concurrent`, and `cancel_shadow_refresh` operator grants),
+and aligns `_centroid_*` parameter names and `STRICT` attributes with the
+canonical `v0.109.0` release catalog.

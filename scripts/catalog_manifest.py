@@ -47,6 +47,28 @@ def parse_args() -> argparse.Namespace:
         help="Write the diff JSON to this path instead of stdout.",
     )
 
+    parity_parser = subparsers.add_parser(
+        "parity",
+        help="Verify upgraded catalog parity against a fresh install manifest, allowing only documented exceptions.",
+    )
+    parity_parser.add_argument("fresh", help="Fresh install manifest JSON file.")
+    parity_parser.add_argument("upgraded", help="Upgraded install manifest JSON file.")
+    parity_parser.add_argument(
+        "--allow-table-ordinal-drift",
+        action="store_true",
+        help="Ignore physical column ordinal differences on base tables (relkind r/p), never views.",
+    )
+    parity_parser.add_argument(
+        "--allow-path",
+        action="append",
+        default=[],
+        help="Exact JSON diff path (or prefix ending with '.*') to permit as a documented migration exception.",
+    )
+    parity_parser.add_argument(
+        "--output",
+        help="Write the filtered parity diff JSON to this path instead of stdout.",
+    )
+
     return parser.parse_args()
 
 
@@ -305,7 +327,11 @@ def build_manifest(psql: str, database: str | None) -> dict[str, object]:
             'relation', rel.relation_identity,
             'name', con.conname,
             'type', con.contype,
-            'definition', pg_catalog.pg_get_constraintdef(con.oid, true),
+            'definition', pg_catalog.regexp_replace(
+                pg_catalog.pg_get_constraintdef(con.oid, true),
+                '\\s+NOT\\s+VALID$',
+                ''
+            ),
             'is_deferrable', con.condeferrable,
             'initially_deferred', con.condeferred,
             'is_validated', con.convalidated
@@ -360,11 +386,12 @@ def build_manifest(psql: str, database: str | None) -> dict[str, object]:
     routine_rows = run_psql_json_rows(
         psql,
         database,
-        """
+        f"""
         SELECT json_build_object(
             'schema', n.nspname,
             'name', p.proname,
             'identity_arguments', pg_catalog.pg_get_function_identity_arguments(p.oid),
+            'arguments', pg_catalog.pg_get_function_arguments(p.oid),
             'kind', p.prokind,
             'result_type', pg_catalog.pg_get_function_result(p.oid),
             'language', l.lanname,
@@ -375,6 +402,65 @@ def build_manifest(psql: str, database: str | None) -> dict[str, object]:
             'leakproof', p.proleakproof,
             'owner', pg_get_userbyid(p.proowner),
             'proconfig', COALESCE(to_json(p.proconfig), '[]'::json),
+            'library', CASE
+                WHEN l.lanname = 'c' THEN CASE
+                    WHEN p.probin IS NULL THEN NULL
+                    WHEN p.probin LIKE '$libdir/%' THEN pg_catalog.substr(p.probin, 9)
+                    ELSE p.probin
+                END
+                ELSE NULL
+            END,
+            'symbol', CASE
+                WHEN l.lanname = 'c' THEN pg_catalog.btrim(p.prosrc)
+                ELSE NULL
+            END,
+            'body_sha256', CASE
+                WHEN p.prokind = 'a' OR l.lanname = 'c' THEN NULL
+                ELSE pg_catalog.encode(
+                    pg_catalog.sha256(
+                        pg_catalog.convert_to(
+                            pg_catalog.regexp_replace(
+                                pg_catalog.btrim(p.prosrc),
+                                '\\s+',
+                                ' ',
+                                'g'
+                            ),
+                            'UTF8'
+                        )
+                    ),
+                    'hex'
+                )
+            END,
+            'source', CASE
+                WHEN p.prokind = 'a' OR l.lanname = 'c' THEN NULL
+                ELSE pg_catalog.regexp_replace(pg_catalog.btrim(p.prosrc), '\\s+', ' ', 'g')
+            END,
+            'aggregate', CASE
+                WHEN p.prokind = 'a' THEN json_build_object(
+                    'kind', agg.aggkind,
+                    'num_direct_args', agg.aggnumdirectargs,
+                    'transfn', CASE WHEN agg.aggtransfn <> 0 THEN agg.aggtransfn::pg_catalog.regprocedure::text ELSE NULL END,
+                    'finalfn', CASE WHEN agg.aggfinalfn <> 0 THEN agg.aggfinalfn::pg_catalog.regprocedure::text ELSE NULL END,
+                    'combinefn', CASE WHEN agg.aggcombinefn <> 0 THEN agg.aggcombinefn::pg_catalog.regprocedure::text ELSE NULL END,
+                    'serialfn', CASE WHEN agg.aggserialfn <> 0 THEN agg.aggserialfn::pg_catalog.regprocedure::text ELSE NULL END,
+                    'deserialfn', CASE WHEN agg.aggdeserialfn <> 0 THEN agg.aggdeserialfn::pg_catalog.regprocedure::text ELSE NULL END,
+                    'mtransfn', CASE WHEN agg.aggmtransfn <> 0 THEN agg.aggmtransfn::pg_catalog.regprocedure::text ELSE NULL END,
+                    'minvtransfn', CASE WHEN agg.aggminvtransfn <> 0 THEN agg.aggminvtransfn::pg_catalog.regprocedure::text ELSE NULL END,
+                    'mfinalfn', CASE WHEN agg.aggmfinalfn <> 0 THEN agg.aggmfinalfn::pg_catalog.regprocedure::text ELSE NULL END,
+                    'sortop', CASE WHEN agg.aggsortop <> 0 THEN agg.aggsortop::pg_catalog.regoperator::text ELSE NULL END,
+                    'final_extra', agg.aggfinalextra,
+                    'mfinal_extra', agg.aggmfinalextra,
+                    'final_modify', agg.aggfinalmodify,
+                    'mfinal_modify', agg.aggmfinalmodify,
+                    'transtype', agg.aggtranstype::pg_catalog.regtype::text,
+                    'transspace', agg.aggtransspace,
+                    'mtranstype', CASE WHEN agg.aggmtranstype <> 0 THEN agg.aggmtranstype::pg_catalog.regtype::text ELSE NULL END,
+                    'mtransspace', agg.aggmtransspace,
+                    'initval', agg.agginitval,
+                    'minitval', agg.aggminitval
+                )
+                ELSE NULL
+            END,
             'dependency_type', dep.deptype,
             'acl', COALESCE((
                 SELECT json_agg(
@@ -402,6 +488,8 @@ def build_manifest(psql: str, database: str | None) -> dict[str, object]:
           ON n.oid = p.pronamespace
         JOIN pg_catalog.pg_language l
           ON l.oid = p.prolang
+        LEFT JOIN pg_catalog.pg_aggregate agg
+          ON agg.aggfnoid = p.oid
         JOIN pg_catalog.pg_depend dep
           ON dep.classid = 'pg_proc'::regclass
          AND dep.objid = p.oid
@@ -620,6 +708,77 @@ def compare(left: object, right: object, path: str = "$") -> dict[str, list[dict
     return diff
 
 
+def _is_allowed_path(
+    path: str,
+    fresh: dict[str, object],
+    *,
+    allow_table_ordinal_drift: bool,
+    allowed_paths: Iterable[str],
+) -> bool:
+    for pattern in allowed_paths:
+        if pattern.endswith(".*"):
+            if path.startswith(pattern[:-1]):
+                return True
+        elif path == pattern:
+            return True
+
+    if allow_table_ordinal_drift and path.startswith("$.columns.") and path.endswith(".ordinal"):
+        parts = path.split(".")
+        # Format: $.columns.<schema>.<rel>.<col>.ordinal
+        if len(parts) == 6:
+            relation_key = f"{parts[2]}.{parts[3]}"
+            relations = fresh.get("relations", {})
+            if isinstance(relations, dict):
+                rel_meta = relations.get(relation_key, {})
+                if isinstance(rel_meta, dict) and rel_meta.get("relkind") in ("r", "p"):
+                    return True
+    return False
+
+
+def filter_parity_diff(
+    fresh: dict[str, object],
+    upgraded: dict[str, object],
+    *,
+    allow_table_ordinal_drift: bool = False,
+    allowed_paths: Iterable[str] = (),
+) -> dict[str, list[dict[str, object] | str]]:
+    raw = compare(fresh, upgraded)
+    patterns = tuple(allowed_paths)
+    return {
+        "left_only": [
+            path
+            for path in raw["left_only"]
+            if not _is_allowed_path(
+                str(path),
+                fresh,
+                allow_table_ordinal_drift=allow_table_ordinal_drift,
+                allowed_paths=patterns,
+            )
+        ],
+        "right_only": [
+            path
+            for path in raw["right_only"]
+            if not _is_allowed_path(
+                str(path),
+                fresh,
+                allow_table_ordinal_drift=allow_table_ordinal_drift,
+                allowed_paths=patterns,
+            )
+        ],
+        "changed": [
+            entry
+            for entry in raw["changed"]
+            if isinstance(entry, dict)
+            and not _is_allowed_path(
+                str(entry["path"]),
+                fresh,
+                allow_table_ordinal_drift=allow_table_ordinal_drift,
+                allowed_paths=patterns,
+            )
+        ],
+    }
+
+
 def write_json(payload: object, output: str | None) -> None:
     rendered = json.dumps(payload, indent=2, sort_keys=True) + "\n"
     if output:
@@ -644,6 +803,18 @@ def main() -> int:
         left = json.loads(Path(args.left).read_text(encoding="utf-8"))
         right = json.loads(Path(args.right).read_text(encoding="utf-8"))
         diff = compare(left, right)
+        write_json(diff, args.output)
+        return 0 if not any(diff.values()) else 1
+
+    if args.command == "parity":
+        fresh = json.loads(Path(args.fresh).read_text(encoding="utf-8"))
+        upgraded = json.loads(Path(args.upgraded).read_text(encoding="utf-8"))
+        diff = filter_parity_diff(
+            fresh,
+            upgraded,
+            allow_table_ordinal_drift=args.allow_table_ordinal_drift,
+            allowed_paths=args.allow_path,
+        )
         write_json(diff, args.output)
         return 0 if not any(diff.values()) else 1
 

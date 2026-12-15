@@ -1,0 +1,63 @@
+Full E2E run id: full-e2e-33103-1797099035
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.21s
+────────────
+ Nextest run ID 1b5bdba1-cdf4-4368-b8a2-00c61624c8a5 with nextest profile: default
+    Starting 56 tests across 1 binary (100 tests skipped)
+        PASS [   6.077s] ( 1/56) pg_trickle::e2e_pgvector_tests test_ann_churn_tracks_immediate_changes_and_preserves_unknown_triggers
+        PASS [   6.131s] ( 2/56) pg_trickle::e2e_pgvector_tests test_ann_churn_reports_unknown_with_user_triggers
+        PASS [   6.156s] ( 3/56) pg_trickle::e2e_pgvector_tests test_ann_churn_reports_unknown_for_partitioned_refresh
+        PASS [   6.706s] ( 4/56) pg_trickle::e2e_pgvector_tests test_ann_churn_preserves_concurrent_work_and_unknown_rewrites
+        PASS [   5.837s] ( 5/56) pg_trickle::e2e_pgvector_tests test_ann_maintenance_cancel_is_transactional_and_reopens_only_on_request
+        PASS [   5.823s] ( 6/56) pg_trickle::e2e_pgvector_tests test_ann_maintenance_cancellation_preserves_later_request
+        PASS [   6.704s] ( 7/56) pg_trickle::e2e_pgvector_tests test_ann_interrupted_claims_back_off_and_success_resets
+        PASS [   8.628s] ( 8/56) pg_trickle::e2e_pgvector_tests test_ann_claim_interval_starts_after_guard_lock_wait
+        PASS [   5.805s] ( 9/56) pg_trickle::e2e_pgvector_tests test_ann_maintenance_claim_is_session_bound_and_retryable
+        PASS [   5.661s] (10/56) pg_trickle::e2e_pgvector_tests test_ann_maintenance_claim_serializes_concurrent_reindex_replacement
+        PASS [   5.671s] (11/56) pg_trickle::e2e_pgvector_tests test_ann_maintenance_cooldown_survives_reindex_and_failure_backoff
+        PASS [   5.999s] (12/56) pg_trickle::e2e_pgvector_tests test_ann_maintenance_coverage_preserves_refreshes_after_claim
+        PASS [   5.466s] (13/56) pg_trickle::e2e_pgvector_tests test_ann_maintenance_coverage_rolls_back_and_keeps_unknown_unknown
+        PASS [   5.707s] (14/56) pg_trickle::e2e_pgvector_tests test_ann_maintenance_intent_delayed_request_cannot_regress_epoch
+        PASS [   5.533s] (15/56) pg_trickle::e2e_pgvector_tests test_ann_maintenance_intent_is_transactional_deduplicated_and_identity_bound
+        PASS [   5.282s] (16/56) pg_trickle::e2e_pgvector_tests test_ann_maintenance_intent_requires_execute_select_and_maintain
+        PASS [   6.081s] (17/56) pg_trickle::e2e_pgvector_tests test_ann_maintenance_intent_survives_restart
+        PASS [   5.543s] (18/56) pg_trickle::e2e_pgvector_tests test_ann_refresh_epoch_covers_immediate_and_full_rebuilds
+        PASS [   5.512s] (19/56) pg_trickle::e2e_pgvector_tests test_ann_refresh_epoch_is_transactional_and_independent_of_legacy_counter
+        PASS [   5.607s] (20/56) pg_trickle::e2e_pgvector_tests test_ann_refresh_epoch_overflow_becomes_unknown_without_losing_refresh
+        PASS [   5.240s] (21/56) pg_trickle::e2e_pgvector_tests test_ann_refresh_epoch_tracks_immediate_phantom_cleanup_without_delta
+        PASS [   5.174s] (22/56) pg_trickle::e2e_pgvector_tests test_ann_refresh_epoch_tracks_immediate_topk_changes
+        PASS [   6.180s] (23/56) pg_trickle::e2e_pgvector_tests test_ann_refresh_epoch_survives_database_restart
+        PASS [   5.422s] (24/56) pg_trickle::e2e_pgvector_tests test_ann_refresh_epoch_tracks_immediate_truncate_transactionally
+        PASS [   5.564s] (25/56) pg_trickle::e2e_pgvector_tests test_ann_refresh_epoch_tracks_snapshot_restore_transactionally
+        PASS [   5.544s] (26/56) pg_trickle::e2e_pgvector_tests test_ann_request_listing_filters_privileges_and_pages
+        PASS [  12.174s] (27/56) pg_trickle::e2e_pgvector_tests test_ann_supervisor_allows_restricted_reads_and_writes_during_reindex
+        PASS [  11.909s] (28/56) pg_trickle::e2e_pgvector_tests test_ann_supervisor_bounds_repeated_failures
+        PASS [  13.934s] (29/56) pg_trickle::e2e_pgvector_tests test_ann_supervisor_reconnects_after_database_restart
+        PASS [   5.936s] (30/56) pg_trickle::e2e_pgvector_tests test_ann_threshold_requests_deduplicate_and_reject_stale_estimates
+        PASS [   8.981s] (31/56) pg_trickle::e2e_pgvector_tests test_ann_threshold_request_script_records_only_eligible_work
+        PASS [   5.509s] (32/56) pg_trickle::e2e_pgvector_tests test_ann_worker_limits_concurrent_requests_per_database
+        PASS [   5.482s] (33/56) pg_trickle::e2e_pgvector_tests test_ann_worker_rebuilds_only_the_requested_index
+        PASS [  10.124s] (34/56) pg_trickle::e2e_pgvector_tests test_ann_worker_allows_reads_and_refresh_during_concurrent_reindex
+        PASS [   4.663s] (35/56) pg_trickle::e2e_pgvector_tests test_ann_worker_rebuilds_only_the_requested_partition_leaf
+        PASS [   4.994s] (36/56) pg_trickle::e2e_pgvector_tests test_ann_worker_records_backend_cancellation
+        PASS [   4.584s] (37/56) pg_trickle::e2e_pgvector_tests test_ann_worker_rejects_a_replaced_index
+        PASS [   5.589s] (38/56) pg_trickle::e2e_pgvector_tests test_ann_worker_records_lock_timeout_and_can_retry
+        PASS [   6.870s] (39/56) pg_trickle::e2e_pgvector_tests test_ann_worker_retries_after_restart_during_concurrent_reindex
+        PASS [   4.592s] (40/56) pg_trickle::e2e_pgvector_tests test_ann_worker_revalidates_index_after_claim
+        PASS [   6.257s] (41/56) pg_trickle::e2e_pgvector_tests test_centroid_crash_recovers_committed_source_and_rolls_back_refresh
+        PASS [   5.342s] (42/56) pg_trickle::e2e_pgvector_tests test_centroid_unsafe_rebase_remains_unbound_without_retry_storm
+        PASS [   5.592s] (43/56) pg_trickle::e2e_pgvector_tests test_centroid_refresh_serializes_concurrent_source_writer
+        PASS [   7.410s] (44/56) pg_trickle::e2e_pgvector_tests test_distance_subscription_concurrent_commit_and_rollback
+        PASS [  44.349s] (45/56) pg_trickle::e2e_pgvector_tests test_ann_supervisor_processes_authorized_request
+        PASS [   5.516s] (46/56) pg_trickle::e2e_pgvector_tests test_distance_subscription_failed_alter_retry_restores_snapshot_context
+        PASS [   7.528s] (47/56) pg_trickle::e2e_pgvector_tests test_distance_subscription_trigger_concurrent_commit_and_rollback
+        PASS [   5.209s] (48/56) pg_trickle::e2e_pgvector_tests test_embedding_stream_table_legacy_l2_is_atomic_and_has_no_reindex_policy
+        PASS [   5.188s] (49/56) pg_trickle::e2e_pgvector_tests test_manual_ann_candidates_select_only_authorized_leaf_indexes
+        PASS [   5.803s] (50/56) pg_trickle::e2e_pgvector_tests test_manual_concurrent_ann_rebuild_allows_reads_and_refresh_writes
+        PASS [   5.491s] (51/56) pg_trickle::e2e_pgvector_tests test_pgvector_hnsw_index_on_stream_table
+        PASS [   5.609s] (52/56) pg_trickle::e2e_pgvector_tests test_pgvector_sparsevec_vector_dims_and_hnsw_differential
+        PASS [   5.575s] (53/56) pg_trickle::e2e_pgvector_tests test_post_refresh_reindex_failure_does_not_rollback_refresh
+        PASS [   5.628s] (54/56) pg_trickle::e2e_pgvector_tests test_post_refresh_reindex_success_and_transaction_rollback
+        PASS [   5.334s] (55/56) pg_trickle::e2e_pgvector_tests test_vector_post_refresh_action_reindex_if_drift
+        PASS [   4.999s] (56/56) pg_trickle::e2e_pgvector_tests test_vector_projection_retains_typmod_for_direct_ann_index
+────────────
+     Summary [  99.401s] 56 tests run: 56 passed, 100 skipped

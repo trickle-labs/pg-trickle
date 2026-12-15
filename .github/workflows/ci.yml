@@ -61,6 +61,8 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   NEXTEST_PROFILE: ci
+  NEXTEST_RETRIES: "0"
+  PGT_RELEASE_NEXTEST_RETRIES: "0"
   PG_VERSION: "18"
 
 jobs:
@@ -1510,7 +1512,7 @@ jobs:
           python3 scripts/ci_test_reports.py exec-nextest \
             --dir "$PGT_TEST_REPORT_DIR" \
             --label e2e-all \
-            -- cargo nextest run --profile ci --test 'e2e_*'
+            -- cargo nextest run --profile ci --retries 0 --no-fail-fast --test 'e2e_*'
 
       - name: Run TPC-H-derived correctness tests
         id: run-e2e-tpch
@@ -1518,7 +1520,7 @@ jobs:
           python3 scripts/ci_test_reports.py exec-nextest \
             --dir "$PGT_TEST_REPORT_DIR" \
             --label e2e-tpch \
-            -- cargo nextest run --profile ci --test e2e_tpch_tests --run-ignored all
+            -- cargo nextest run --profile ci --retries 0 --no-fail-fast --test e2e_tpch_tests --run-ignored all
 
       - name: Run E2E tests with sequential refresh mode
         id: run-e2e-seq
@@ -1531,7 +1533,7 @@ jobs:
           python3 scripts/ci_test_reports.py exec-nextest \
             --dir "$PGT_TEST_REPORT_DIR" \
             --label e2e-sequential \
-            -- cargo nextest run --profile ci \
+            -- cargo nextest run --profile ci --retries 0 --no-fail-fast \
               --test e2e_refresh_tests \
               --test e2e_scheduler_tests \
               --test e2e_tier_scheduler_tests \
@@ -2373,7 +2375,7 @@ jobs:
 
           echo "Primary pod: ${PRIMARY}"
 
-          # Run all checks in a SINGLE psql session.
+          # Run all checks in one psql session, with a transaction per statement.
           #
           # Why one session? Without shared_preload_libraries the extension
           # .so is loaded dynamically when CREATE EXTENSION runs. PostgreSQL
@@ -2383,11 +2385,9 @@ jobs:
           # so SHOW pg_trickle.enabled returns "unrecognized configuration parameter".
           # Consolidating into one session avoids this limitation entirely.
           #
-          # Note: heredoc (<<EOF) is avoided here because GitHub Actions YAML
-          # parses << as a merge key even inside run: | block scalars,
-          # causing a syntax error. Use -c with a multi-line string instead.
-          kubectl exec "${PRIMARY}" -- \
-            psql -U postgres -d app -v ON_ERROR_STOP=1 -c "
+          # Feed stdin rather than a single -c string so the dynamic load and
+          # source writes do not share one transaction.
+          printf '%s\n' "
               CREATE EXTENSION pg_trickle VERSION '0.107.0';
               SELECT extname, extversion FROM pg_extension WHERE extname = 'pg_trickle';
               ALTER EXTENSION pg_trickle UPDATE;
@@ -2404,10 +2404,17 @@ jobs:
               SELECT * FROM cnpg_test_dt;
               INSERT INTO cnpg_test_src VALUES (2, 'upgraded');
               SELECT pgtrickle.refresh_stream_table('cnpg_test_dt');
-              SELECT count(*) FROM cnpg_test_dt;
+              DO \$\$ BEGIN
+                IF (SELECT extversion FROM pg_extension WHERE extname = 'pg_trickle')
+                   IS DISTINCT FROM (SELECT default_version FROM pg_available_extensions WHERE name = 'pg_trickle')
+                   OR (SELECT count(*) = 2 AND count(*) FILTER (WHERE id = 1 AND val = 'hello') = 1
+                       AND count(*) FILTER (WHERE id = 2 AND val = 'upgraded') = 1 FROM cnpg_test_dt) IS NOT TRUE THEN
+                  RAISE EXCEPTION 'CNPG upgrade or refresh returned an unexpected result';
+                END IF;
+              END \$\$;
               SELECT pgtrickle.drop_stream_table('cnpg_test_dt');
               DROP TABLE cnpg_test_src;
-            "
+            " | kubectl exec -i "${PRIMARY}" -- psql -U postgres -d app -v ON_ERROR_STOP=1
 
           echo "CNPG smoke test passed!"
 
@@ -2446,20 +2453,26 @@ jobs:
           done
           docker cp sql/archive/pg_trickle--0.107.0.sql \
             pgtrickle-shipping-upgrade:/usr/share/postgresql/18/extension/
-          docker exec pgtrickle-shipping-upgrade psql -U postgres -v ON_ERROR_STOP=1 <<'SQL'
+          docker exec -i pgtrickle-shipping-upgrade psql -U postgres -v ON_ERROR_STOP=1 <<'SQL'
             DROP EXTENSION pg_trickle CASCADE;
             CREATE EXTENSION pg_trickle VERSION '0.107.0';
             CREATE TABLE shipping_upgrade_src (id INT PRIMARY KEY, val TEXT);
             INSERT INTO shipping_upgrade_src VALUES (1, 'before');
-            ALTER EXTENSION pg_trickle UPDATE TO '0.108.2';
+            ALTER EXTENSION pg_trickle UPDATE;
             SELECT pgtrickle.create_stream_table(
               'shipping_upgrade_st',
               'SELECT id, val FROM shipping_upgrade_src',
               '1m', 'DIFFERENTIAL');
             INSERT INTO shipping_upgrade_src VALUES (2, 'after');
             SELECT pgtrickle.refresh_stream_table('shipping_upgrade_st');
-            SELECT extversion FROM pg_extension WHERE extname = 'pg_trickle';
-            SELECT count(*) FROM shipping_upgrade_st;
+            DO $$ BEGIN
+              IF (SELECT extversion FROM pg_extension WHERE extname = 'pg_trickle')
+                 IS DISTINCT FROM (SELECT default_version FROM pg_available_extensions WHERE name = 'pg_trickle')
+                 OR (SELECT count(*) = 2 AND count(*) FILTER (WHERE id = 1 AND val = 'before') = 1
+                     AND count(*) FILTER (WHERE id = 2 AND val = 'after') = 1 FROM shipping_upgrade_st) IS NOT TRUE THEN
+                RAISE EXCEPTION 'shipping upgrade or refresh returned an unexpected result';
+              END IF;
+            END $$;
           SQL
 
       - name: Show container logs on failure

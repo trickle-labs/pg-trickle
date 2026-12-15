@@ -1,0 +1,9 @@
+Full E2E run id: full-e2e-32961-1797099020
+   Compiling pg_trickle v0.109.0 (/Users/grove/projects/pg-trickle3)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.31s
+────────────
+ Nextest run ID 6d0dd1aa-3df7-4f6a-8843-40fa481304b8 with nextest profile: default
+    Starting 1 test across 1 binary (155 tests skipped)
+        PASS [   5.172s] (1/1) pg_trickle::e2e_pgvector_tests test_pgvector_sparsevec_vector_dims_and_hnsw_differential
+────────────
+     Summary [   5.173s] 1 test run: 1 passed, 155 skipped

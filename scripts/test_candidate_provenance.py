@@ -221,7 +221,7 @@ class CandidateProvenanceTests(unittest.TestCase):
             def render_output(
                 *,
                 pg_ver: str = "PostgreSQL 18.7 (Debian 18.7-1.pgdg12+1)",
-                vec_ver: str = "0.8.1",
+                vec_ver: str = "0.8.7",
                 vec_so: str = "123456\tregular file\t/usr/lib/postgresql/18/lib/vector.so",
                 stat_blk: str = stat_lines,
                 sha_blk: str = sha_lines,
@@ -239,7 +239,7 @@ class CandidateProvenanceTests(unittest.TestCase):
                     sha_blk,
                 ])
 
-            for vec_ver in ("0.8.1", "0.8.7"):
+            for vec_ver in ("0.8.7", "1.0.0"):
                 ok = candidate_provenance.verify_pgvector_image_output(
                     output=render_output(vec_ver=vec_ver),
                     provenance=provenance,
@@ -255,44 +255,50 @@ class CandidateProvenanceTests(unittest.TestCase):
                     provenance=provenance,
                     expected_pgvector_version="0.8.7",
                 )
+            with self.assertRaisesRegex(ValueError, "installed pgvector version mismatch"):
+                candidate_provenance.verify_pgvector_image_output(
+                    output=render_output(vec_ver="0.8.7"),
+                    provenance=provenance,
+                    expected_pgvector_version="1.0.0",
+                )
             with self.assertRaisesRegex(ValueError, "installed PostgreSQL major mismatch"):
                 candidate_provenance.verify_pgvector_image_output(
                     output=render_output(pg_ver="PostgreSQL 17.4"),
                     provenance=provenance,
-                    expected_pgvector_version="0.8.1",
+                    expected_pgvector_version="0.8.7",
                 )
             with self.assertRaisesRegex(ValueError, "invalid installed vector.so"):
                 candidate_provenance.verify_pgvector_image_output(
                     output=render_output(vec_so="123\tsymbolic link\t/usr/lib/postgresql/18/lib/vector.so"),
                     provenance=provenance,
-                    expected_pgvector_version="0.8.1",
+                    expected_pgvector_version="0.8.7",
                 )
             tampered_sha = sha_lines.replace(files[0]["sha256"], "0" * 64, 1)
             with self.assertRaisesRegex(ValueError, "installed file SHA-256 mismatch"):
                 candidate_provenance.verify_pgvector_image_output(
                     output=render_output(sha_blk=tampered_sha),
                     provenance=provenance,
-                    expected_pgvector_version="0.8.1",
+                    expected_pgvector_version="0.8.7",
                 )
             symlink_stat = stat_lines.replace("regular file", "symbolic link", 1)
             with self.assertRaisesRegex(ValueError, "not a regular file"):
                 candidate_provenance.verify_pgvector_image_output(
                     output=render_output(stat_blk=symlink_stat),
                     provenance=provenance,
-                    expected_pgvector_version="0.8.1",
+                    expected_pgvector_version="0.8.7",
                 )
             with self.assertRaisesRegex(ValueError, "incomplete pgvector image inspection"):
                 candidate_provenance.verify_pgvector_image_output(
                     output="partial",
                     provenance=provenance,
-                    expected_pgvector_version="0.8.1",
+                    expected_pgvector_version="0.8.7",
                 )
             truncated_sha = "\n".join(sha_lines.splitlines()[:-1])
             with self.assertRaisesRegex(ValueError, "installed pg_trickle files"):
                 candidate_provenance.verify_pgvector_image_output(
                     output=render_output(sha_blk=truncated_sha),
                     provenance=provenance,
-                    expected_pgvector_version="0.8.1",
+                    expected_pgvector_version="0.8.7",
                 )
 
     def test_build_e2e_image_from_package_rejects_missing_or_stale_provenance(self) -> None:

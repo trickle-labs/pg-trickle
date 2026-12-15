@@ -291,10 +291,22 @@ for failures, expected_calls in ((2, 3), (5, 5)):
 vanished_internal = subprocess.CompletedProcess(
     [], 1, "1024 /data\n",
     "du: cannot access '/var/lib/postgresql/18/docker/base/27081/pg_internal.init': No such file or directory\n")
-with patch.object(bounded.subprocess, "run", side_effect=[vanished_internal, healthy]) as run_mock, \
+vanished_internal_pid = subprocess.CompletedProcess(
+    [], 1, "473728\t/var/lib/postgresql/18/docker\n",
+    "du: cannot access '/var/lib/postgresql/18/docker/base/27245/pg_internal.init.2371': No such file or directory\n")
+for internal_race in (vanished_internal, vanished_internal_pid):
+    with patch.object(bounded.subprocess, "run", side_effect=[internal_race, healthy]) as run_mock, \
+         patch.object(bounded.time, "sleep") as sleep_mock:
+        assert bounded.disk_metrics(["docker", "exec", name, "sh"]) is healthy
+        assert run_mock.call_count == 2 and sleep_mock.call_count == 1
+with patch.object(bounded.subprocess, "run",
+                  return_value=subprocess.CompletedProcess(
+                      [], 1, "",
+                      "du: cannot access '/data/base/27245/pg_internal.init.2371.bak': No such file or directory")) as run_mock, \
      patch.object(bounded.time, "sleep") as sleep_mock:
-    assert bounded.disk_metrics(["docker", "exec", name, "sh"]) is healthy
-    assert run_mock.call_count == 2 and sleep_mock.call_count == 1
+    assert bounded.disk_metrics([]).returncode == 1
+    run_mock.assert_called_once()
+    sleep_mock.assert_not_called()
 
 for failures, expected_calls in ((2, 3), (5, 5)):
     with patch.object(bounded.subprocess, "run", side_effect=[silent_exit] * failures + [healthy]) as run_mock, \
@@ -324,6 +336,54 @@ for message in ("permission denied", "du: cannot access '/data/global/pg_control
     with patch.object(bounded.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, "", message)) as run_mock:
         assert bounded.disk_metrics([]).returncode == 1
         assert run_mock.call_count == 1
+
+vanished_wal = subprocess.CompletedProcess(
+    [], 1, "1139536\t/var/lib/postgresql/18/docker\n",
+    "du: cannot access '/var/lib/postgresql/18/docker/pg_wal/xlogtemp.5065': No such file or directory\n")
+mixed_wal = subprocess.CompletedProcess([], 1, "1024 /data\n", vanished_wal.stderr + vanished.stderr)
+for failed in (vanished_wal, mixed_wal):
+    for failures, expected_calls in ((2, 3), (5, 5)):
+        with patch.object(bounded.subprocess, "run", side_effect=[failed] * failures + [healthy]) as run_mock, \
+             patch.object(bounded.time, "sleep") as sleep_mock:
+            result = bounded.disk_metrics([])
+        assert run_mock.call_count == expected_calls
+        assert sleep_mock.call_count == expected_calls - 1
+        assert result is (healthy if failures == 2 else failed)
+for message in ("du: cannot access '/data/pg_wal/000000010000000000000001': No such file or directory",
+                "du: cannot access '/data/pg_wal/xlogtemp.5065.bak': No such file or directory",
+                "du: cannot access '/data/pg_wal/xlogtemp.5065': Permission denied",
+                vanished_wal.stderr + "permission denied"):
+    failed = subprocess.CompletedProcess([], 1, "", message)
+    with patch.object(bounded.subprocess, "run", return_value=failed) as run_mock, \
+         patch.object(bounded.time, "sleep") as sleep_mock:
+        assert bounded.disk_metrics([]) is failed
+        run_mock.assert_called_once()
+        sleep_mock.assert_not_called()
+
+vanished_spill = subprocess.CompletedProcess(
+    [], 1, "1238304\t/var/lib/postgresql/18/docker\n",
+    "du: cannot access '/var/lib/postgresql/18/docker/base/pgsql_tmp/pgsql_tmp4373.0': No such file or directory\n")
+healthy_spill = subprocess.CompletedProcess([], 0, "1238304\t/data\n", "")
+mixed_spill = subprocess.CompletedProcess([], 1, "1024 /data\n", vanished_spill.stderr + vanished_wal.stderr)
+for failed in (vanished_spill, mixed_spill):
+    for failures, expected_calls in ((2, 3), (5, 5)):
+        with patch.object(bounded.subprocess, "run", side_effect=[failed] * failures + [healthy_spill]) as run_mock, \
+             patch.object(bounded.time, "sleep") as sleep_mock:
+            result = bounded.disk_metrics([])
+        assert run_mock.call_count == expected_calls
+        assert sleep_mock.call_count == expected_calls - 1
+        assert result is (healthy_spill if failures == 2 else failed)
+for message in ("du: cannot access '/data/base/pgsql_tmp/pgsql_tmp4373.0.bak': No such file or directory",
+                "du: cannot access '/data/base/pgsql_tmp/pgsql_tmp4373': No such file or directory",
+                "du: cannot access '/data/base/pgsql_tmp/pgsql_tmp4373.0': Permission denied",
+                "du: cannot access '/data/base/pgsql_tmp': No such file or directory",
+                vanished_spill.stderr + "du: cannot access '/data/global/pg_control': No such file or directory"):
+    failed = subprocess.CompletedProcess([], 1, "", message)
+    with patch.object(bounded.subprocess, "run", return_value=failed) as run_mock, \
+         patch.object(bounded.time, "sleep") as sleep_mock:
+        assert bounded.disk_metrics([]) is failed
+        run_mock.assert_called_once()
+        sleep_mock.assert_not_called()
 
 for exited in (False, True):
     processes = []

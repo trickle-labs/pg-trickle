@@ -37,12 +37,18 @@ ignore = [
   "RUSTSEC-2021-0127",
   # Owner: geir-gronmo
   # Added: 2026-11-08
-  # Review-By: 2026-12-08
+  # Reviewed: 2026-12-11 (previous deadline: 2026-12-08)
+  # Review-By: 2027-01-08
   # Tracking: https://github.com/trickle-labs/pg-trickle/issues/1407
-  # Upstream: https://github.com/testcontainers/testcontainers-rs
-  # Remove-When: testcontainers replaces astral-tokio-tar
-  # Unmaintained advisory for a test-only transitive dependency; no patched
-  # release is available. Vulnerability advisories remain enabled.
+  # Upstream: https://github.com/testcontainers/testcontainers-rs/pull/1006
+  # Remove-When: a released testcontainers/modules pair removes astral-tokio-tar
+  # RustSec classifies this as an unmaintained advisory, not a vulnerability.
+  # The root lockfile still resolves astral-tokio-tar 0.6.2 via the test-only
+  # testcontainers 0.27.3 dependency; the fuzz lockfile does not contain it.
+  # Upstream merged the replacement with tar on 2026-12-11, but the latest
+  # released testcontainers (0.28.0) predates that fix. Recheck releases and
+  # remove this exception as soon as a compatible released pair is available.
+  # No vulnerability advisory is waived; all existing checks remain enabled.
   "RUSTSEC-2026-0440",
   # Owner: pg_trickle maintainers
   # Added: 2026-11-24

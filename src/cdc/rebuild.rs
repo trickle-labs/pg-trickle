@@ -59,8 +59,14 @@ pub fn rebuild_cdc_trigger_function(
             })?;
         }
         config::CdcTriggerMode::Row => {
-            let fn_sql =
-                super::build_row_trigger_fn_sql(change_schema, &cdc_name, &pk_columns, &columns);
+            let hypertable_lookup = super::hypertable_trigger_root_lookup(source_oid)?;
+            let fn_sql = super::build_row_trigger_fn_sql(
+                change_schema,
+                &cdc_name,
+                &pk_columns,
+                &columns,
+                hypertable_lookup,
+            );
             Spi::run(&super::with_sync_guard(&fn_sql, sync_commit)).map_err(|e| {
                 PgTrickleError::SpiError(format!("Failed to rebuild CDC trigger function: {}", e))
             })?;
@@ -270,8 +276,14 @@ fn rebuild_cdc_trigger_inner(
             )?;
         }
         config::CdcTriggerMode::Row => {
-            let fn_sql =
-                super::build_row_trigger_fn_sql(change_schema, &cdc_name, &pk_columns, &columns);
+            let hypertable_lookup = super::hypertable_trigger_root_lookup(source_oid)?;
+            let fn_sql = super::build_row_trigger_fn_sql(
+                change_schema,
+                &cdc_name,
+                &pk_columns,
+                &columns,
+                hypertable_lookup,
+            );
             replace_trigger_function(
                 change_schema,
                 &format!("pg_trickle_cdc_fn_{cdc_name}"),
@@ -413,6 +425,13 @@ pub(crate) fn sync_change_buffer_columns(
     columns: &[(String, String)],
 ) -> Result<(), PgTrickleError> {
     let buffer_table = super::buffer_qualified_name_for_oid(change_schema, source_oid);
+
+    // Shared rebuilds (including attaching another consumer) must fence
+    // pre-upgrade images before making the physical layout look complete.
+    let name = super::buffer_base_name_for_oid(source_oid);
+    if super::incomplete_keyless_layout(source_oid, change_schema, &name)? {
+        crate::hooks::invalidate_keyless_consumers(source_oid)?;
+    }
 
     // Fetch existing column names and types from the change buffer table.
     let existing_sql = format!(

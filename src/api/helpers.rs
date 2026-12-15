@@ -165,14 +165,14 @@ fn active_search_path_or_pinned() -> String {
 pub(super) fn install_dml_guard_trigger(
     schema: &str,
     table_name: &str,
+    relid: pg_sys::Oid,
 ) -> Result<(), PgTrickleError> {
     let qualified = format!(
         "{}.{}",
         quote_identifier(schema),
         quote_identifier(table_name),
     );
-    let digest = crate::integration_contract::sha256_hex(table_name.as_bytes());
-    let guard_name = format!("_pgt_guard_{}", &digest[..32]);
+    let guard_name = format!("_pgt_guard_{}", relid.to_u32());
     let trigger_func_name = format!(
         "{}.{}",
         quote_identifier(schema),
@@ -186,15 +186,8 @@ pub(super) fn install_dml_guard_trigger(
     // operation. We must return OLD for DELETE and NEW for INSERT/UPDATE
     // to allow the managed refresh executor to proceed.
     let create_func_sql = format!(
-        "CREATE OR REPLACE FUNCTION {}() RETURNS trigger \
-         LANGUAGE plpgsql AS $$ \
-         BEGIN \
-           IF current_setting('pg_trickle.internal_refresh', true) IS DISTINCT FROM 'true' THEN \
-             RAISE EXCEPTION 'Direct DML on stream table % is not allowed. \
-             Stream tables are maintained automatically by pg_trickle.', TG_TABLE_NAME; \
-           END IF; \
-           IF TG_OP = 'DELETE' THEN RETURN OLD; ELSE RETURN NEW; END IF; \
-         END; $$",
+        "CREATE FUNCTION {}() RETURNS trigger \
+         LANGUAGE plpgsql AS $guard${DML_GUARD_BODY}$guard$",
         trigger_func_name,
     );
     Spi::run(&create_func_sql).map_err(|e| {
@@ -223,124 +216,172 @@ pub(super) fn install_dml_guard_trigger(
         PgTrickleError::SpiError(format!("Failed to create TRUNCATE guard trigger: {}", e))
     })?;
 
+    let guard = guard_binding(relid, false)?
+        .filter(|g| g.name == guard_name)
+        .ok_or_else(|| {
+            PgTrickleError::InternalError("cannot bind newly created DML guard".into())
+        })?;
+    mark_guard(&guard)
+}
+
+#[derive(PartialEq)]
+pub(crate) struct GuardBinding {
+    oid: pg_sys::Oid,
+    name: String,
+    marker: String,
+}
+
+// Bind the function tuple as well as the two attachments. CREATE OR
+// REPLACE keeps the OID and comment, but changes the tuple generation.
+fn guard_binding(
+    relid: pg_sys::Oid,
+    registered: bool,
+) -> Result<Option<GuardBinding>, PgTrickleError> {
+    Spi::connect_mut(|client|{
+        let rows=client.update(
+        "SELECT p.oid,p.proname::text,m.marker
+           FROM pg_catalog.pg_class c
+           JOIN pg_catalog.pg_trigger d ON d.tgrelid=c.oid AND d.tgname='pgt_dml_guard'
+           JOIN pg_catalog.pg_trigger t ON t.tgrelid=c.oid AND t.tgname='pgt_truncate_guard'
+           JOIN pg_catalog.pg_proc p ON p.oid=d.tgfoid AND p.oid=t.tgfoid
+             AND p.pronamespace=c.relnamespace
+           CROSS JOIN LATERAL (SELECT pg_catalog.format(
+             'pg_trickle guard v1 %s/%s/%s/%s/%s/%s/%s/%s',
+             c.oid,c.reltype,d.oid,t.oid,p.oid,p.proowner,p.xmin,p.ctid) AS marker) m
+          WHERE c.oid=$1 AND p.proname::text=('_pgt_guard_'||c.oid::text) AND p.prosrc=$3 AND p.pronargs=0 AND p.prorettype='pg_catalog.trigger'::regtype
+            AND d.tgtype=31 AND t.tgtype=34 AND d.tgqual IS NULL AND t.tgqual IS NULL
+            AND NOT d.tgisinternal AND NOT t.tgisinternal
+            AND pg_catalog.pg_has_role(p.proowner,'USAGE')
+            AND (NOT $2 OR (pg_catalog.current_setting('transaction_isolation') IN ('read committed','read uncommitted')
+                AND pg_catalog.obj_description(p.oid,'pg_proc')=m.marker))",
+        None,&[relid.into(),registered.into(),DML_GUARD_BODY.into()]
+        )?;
+        if rows.is_empty(){return Ok(None);}
+        let (oid,name,marker)=rows.first().get_three::<pg_sys::Oid,String,String>()?;
+        Ok(match (oid, name, marker) {
+            (Some(oid), Some(name), Some(marker)) => Some(GuardBinding { oid, name, marker }),
+            _ => None,
+        })
+    }).map_err(|e:pgrx::spi::Error|PgTrickleError::SpiError(e.to_string()))
+}
+
+fn mark_guard(guard: &GuardBinding) -> Result<(), PgTrickleError> {
+    let marker = std::ffi::CString::new(guard.marker.as_str())
+        .map_err(|e| PgTrickleError::InternalError(e.to_string()))?;
+    // SAFETY: The function was just created or transferred under lock.
+    unsafe {
+        pg_sys::CreateComments(guard.oid, pg_sys::ProcedureRelationId, 0, marker.as_ptr());
+        pg_sys::CommandCounterIncrement();
+    }
     Ok(())
 }
 
-/// Find pg_trickle's guard functions attached to a storage relation.
-///
-/// Guard functions are named from the relation name at creation time, which
-/// can differ from its current name after a protected shadow-table swap.
+/// Capture under lock before dropping storage. Legacy and altered functions
+/// stay in place. Never infer ownership from a name or absence of users.
 pub(crate) fn dml_guard_function_identities(
     relid: pg_sys::Oid,
-) -> Result<Vec<String>, PgTrickleError> {
-    Spi::connect(|client| {
-        let rows = client.select(
-            "SELECT DISTINCT pn.nspname::text, p.proname::text
-               FROM pg_catalog.pg_trigger t
-               JOIN pg_catalog.pg_class r ON r.oid = t.tgrelid
-               JOIN pg_catalog.pg_namespace rn ON rn.oid = r.relnamespace
-               JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
-               JOIN pg_catalog.pg_namespace pn ON pn.oid = p.pronamespace
-              WHERE t.tgrelid = $1
-                AND t.tgname::text IN ('pgt_dml_guard', 'pgt_truncate_guard')
-                AND pn.oid = rn.oid
-                AND pg_catalog.starts_with(p.proname::text, '_pgt_guard_')
-              ORDER BY pn.nspname::text, p.proname::text",
+) -> Result<Option<GuardBinding>, PgTrickleError> {
+    // SAFETY: Retain a DDL lock on this exact relation until transaction end.
+    if !unsafe {
+        pg_sys::ConditionalLockRelationOid(relid, pg_sys::ShareUpdateExclusiveLock as i32)
+    } {
+        return Err(PgTrickleError::InternalError(format!(
+            "cannot lock guard storage {relid:?}"
+        )));
+    }
+    let Some(guard) = guard_binding(relid, true)? else {
+        pgrx::warning!(
+            "no verified guard for storage {:?}, preserving any functions",
+            relid
+        );
+        return Ok(None);
+    };
+    // SAFETY: Serialize DROP/ALTER by OID, then pin the catalog tuple too
+    // because CREATE OR REPLACE can update it without an object lock.
+    if !unsafe {
+        pg_sys::ConditionalLockDatabaseObject(
+            pg_sys::ProcedureRelationId,
+            guard.oid,
+            0,
+            pg_sys::AccessExclusiveLock as i32,
+        )
+    } {
+        pgrx::warning!("guard {:?} is busy, preserving it", guard.oid);
+        return Ok(None);
+    }
+    Spi::connect_mut(|c| {
+        c.update(
+            "SELECT oid FROM pg_catalog.pg_proc WHERE oid=$1 FOR UPDATE NOWAIT",
             None,
-            &[relid.into()],
-        )?;
-        let mut identities = Vec::new();
-        for row in rows {
-            let schema = row.get::<String>(1)?.unwrap_or_default();
-            let name = row.get::<String>(2)?.unwrap_or_default();
-            identities.push(format!(
-                "{}.{}()",
-                quote_identifier(&schema),
-                quote_identifier(&name)
-            ));
-        }
-        Ok(identities)
+            &[guard.oid.into()],
+        )
+        .map(|_| ())
     })
-    .map_err(|e: pgrx::spi::Error| PgTrickleError::SpiError(e.to_string()))
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+    if guard_binding(relid, true)?.as_ref() != Some(&guard) {
+        pgrx::warning!("guard changed on storage {:?}, preserving it", relid);
+        return Ok(None);
+    }
+    Ok(Some(guard))
 }
 
-/// Drop guard functions after their storage relation has removed its triggers.
-pub(crate) fn cleanup_dml_guard_functions(
+pub(crate) fn transfer_guard_owner(
+    relid: pg_sys::Oid,
     schema: &str,
-    identities: &[String],
+    owner: &str,
 ) -> Result<(), PgTrickleError> {
-    for identity in identities {
-        let unused = Spi::get_one_with_args::<bool>(
-            "SELECT pg_catalog.to_regprocedure($1) IS NULL OR (
-                     NOT EXISTS (
-                         SELECT 1 FROM pg_catalog.pg_trigger t
-                          WHERE t.tgfoid = pg_catalog.to_regprocedure($1)::oid
-                     )
-                 AND NOT EXISTS (
-                         SELECT 1 FROM pg_catalog.pg_depend d
-                          WHERE d.refclassid = 'pg_catalog.pg_proc'::pg_catalog.regclass
-                            AND d.refobjid = pg_catalog.to_regprocedure($1)::oid
-                            AND d.deptype <> 'i'
-                     )
-                 )",
-            &[identity.as_str().into()],
-        )
-        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-        .unwrap_or(false);
-        if !unused {
-            continue;
-        }
-        // nosemgrep: rust.spi.run.dynamic-format — identity was built from catalog names quoted by quote_identifier.
-        Spi::run(&format!("DROP FUNCTION IF EXISTS {identity}")).map_err(|e| {
-            PgTrickleError::SpiError(format!("Failed to drop DML guard function {identity}: {e}"))
-        })?;
-    }
+    let err = || PgTrickleError::InternalError(format!("cannot verify guard for {relid:?}"));
+    let old = dml_guard_function_identities(relid)?.ok_or_else(err)?;
+    let name = quote_identifier(&old.name);
+    // nosemgrep: rust.spi.run.dynamic-format — schema and role quoted by caller, function from locked catalog.
+    Spi::run(&format!(
+        "ALTER FUNCTION {schema}.{name}() OWNER TO {owner}"
+    ))
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+    let new = guard_binding(relid, false)?
+        .filter(|g| g.oid == old.oid)
+        .ok_or_else(err)?;
+    mark_guard(&new)
+}
 
-    // Remove guard functions orphaned by older pg_trickle versions. Restrict
-    // this cleanup to unreferenced functions with the reserved guard prefix.
-    let orphaned = Spi::connect(|client| {
-        let rows = client.select(
-            "SELECT p.proname::text
-               FROM pg_catalog.pg_proc p
-               JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-              WHERE n.nspname = $1
-                AND p.pronargs = 0
-                AND p.prokind = 'f'
-                AND p.proowner = (
-                    SELECT e.extowner FROM pg_catalog.pg_extension e
-                     WHERE e.extname = 'pg_trickle'
-                )
-                AND pg_catalog.starts_with(p.proname::text, '_pgt_guard_')
-                AND NOT EXISTS (
-                    SELECT 1 FROM pg_catalog.pg_trigger t WHERE t.tgfoid = p.oid
-                )
-                AND NOT EXISTS (
-                    SELECT 1 FROM pg_catalog.pg_depend d
-                     WHERE d.refclassid = 'pg_catalog.pg_proc'::pg_catalog.regclass
-                       AND d.refobjid = p.oid AND d.deptype <> 'i'
-                )
-              ORDER BY p.proname::text",
-            None,
-            &[schema.into()],
-        )?;
-        let mut names = Vec::new();
-        for row in rows {
-            names.push(row.get::<String>(1)?.unwrap_or_default());
-        }
-        Ok(names)
-    })
-    .map_err(|e: pgrx::spi::Error| PgTrickleError::SpiError(e.to_string()))?;
-    for name in orphaned {
-        let identity = format!("{}.{}()", quote_identifier(schema), quote_identifier(&name));
-        // nosemgrep: rust.spi.run.dynamic-format — identity is built from the target schema and catalog function names quoted by quote_identifier.
-        Spi::run(&format!("DROP FUNCTION IF EXISTS {identity}")).map_err(|e| {
-            PgTrickleError::SpiError(format!(
-                "Failed to drop orphaned DML guard function {identity}: {e}"
-            ))
-        })?;
+pub(crate) fn cleanup_dml_guard_functions(
+    guard: Option<GuardBinding>,
+) -> Result<(), PgTrickleError> {
+    let Some(guard) = guard else { return Ok(()) };
+    // Recheck even under lock. Event triggers can change the object in this transaction.
+    if Spi::get_one_with_args::<bool>(
+        "SELECT EXISTS(SELECT FROM pg_catalog.pg_proc p
+          WHERE p.oid=$1 AND pg_catalog.obj_description(p.oid,'pg_proc')=$2
+            AND $2 LIKE pg_catalog.format('%%/%s/%s/%s/%s',p.oid,p.proowner,p.xmin,p.ctid)
+            AND NOT EXISTS(SELECT FROM pg_catalog.pg_trigger WHERE tgfoid=p.oid)
+            AND NOT EXISTS(SELECT FROM pg_catalog.pg_depend WHERE refclassid='pg_catalog.pg_proc'::regclass AND refobjid=p.oid)
+            AND NOT EXISTS(SELECT FROM pg_catalog.pg_depend WHERE classid='pg_catalog.pg_proc'::regclass AND objid=p.oid AND deptype IN ('e','i')))",
+        &[guard.oid.into(),guard.marker.as_str().into()]
+    ).map_err(|e|PgTrickleError::SpiError(e.to_string()))? !=Some(true) {
+        pgrx::warning!("cannot retire changed or referenced guard {:?}",guard.oid);
+        return Ok(());
+    }
+    let address = pg_sys::ObjectAddress {
+        classId: pg_sys::ProcedureRelationId,
+        objectId: guard.oid,
+        objectSubId: 0,
+    };
+    // SAFETY: This exact generation remains locked, authorized and unused.
+    unsafe {
+        pg_sys::performDeletion(&address, pg_sys::DropBehavior::DROP_RESTRICT, 0);
+        pg_sys::CommandCounterIncrement();
     }
     Ok(())
 }
+
+const DML_GUARD_BODY: &str = " \
+         BEGIN \
+           IF current_setting('pg_trickle.internal_refresh', true) IS DISTINCT FROM 'true' THEN \
+             RAISE EXCEPTION 'Direct DML on stream table % is not allowed. \
+             Stream tables are maintained automatically by pg_trickle.', TG_TABLE_NAME; \
+           END IF; \
+           IF TG_OP = 'DELETE' THEN RETURN OLD; ELSE RETURN NEW; END IF; \
+         END; ";
 
 /// Set up CDC tracking for a base table source.
 ///
@@ -2007,6 +2048,11 @@ pub(super) fn validate_cron(expr: &str) -> Result<(), PgTrickleError> {
 /// Returns `true` if `now >= next_occurrence(last_refresh_at, cron_expr)`.
 /// If `last_refresh_at` is `None`, always returns `true` (never refreshed).
 pub(crate) fn cron_is_due(cron_expr: &str, last_refresh_epoch: Option<i64>) -> bool {
+    cron_is_due_at(cron_expr, last_refresh_epoch, jiff::Timestamp::now())
+}
+
+/// Evaluate against an explicit UTC instant so schedule boundaries are testable.
+fn cron_is_due_at(cron_expr: &str, last_refresh_epoch: Option<i64>, now: jiff::Timestamp) -> bool {
     use std::str::FromStr;
 
     let cron = match croner::Cron::from_str(cron_expr) {
@@ -2014,13 +2060,13 @@ pub(crate) fn cron_is_due(cron_expr: &str, last_refresh_epoch: Option<i64>) -> b
         Err(_) => return false,
     };
 
-    let now = jiff::Timestamp::now().to_zoned(jiff::tz::TimeZone::UTC);
+    let now = now.to_zoned_datetime(jiff::tz::TimeZone::UTC);
 
     match last_refresh_epoch {
         None => true, // never refreshed → always due
         Some(epoch) => {
             let last = match jiff::Timestamp::from_second(epoch) {
-                Ok(timestamp) => timestamp.to_zoned(jiff::tz::TimeZone::UTC),
+                Ok(timestamp) => timestamp.to_zoned_datetime(jiff::tz::TimeZone::UTC),
                 Err(_) => return true,
             };
             // Find the next occurrence after the last refresh
@@ -3247,13 +3293,13 @@ pub(super) fn initialize_st(
                      FROM ({query}) sub",
                 )
             }
-        } else if let Some(ua_sql) = crate::dvm::try_union_all_refresh_sql(query) {
-            ua_sql
         } else if st.topk_limit.is_some() {
             crate::dvm::direct_full_refresh_insert_body(
                 &st.defining_query,
                 st.materialization_query(),
             )
+        } else if let Some(ua_sql) = crate::dvm::try_union_all_refresh_sql(query) {
+            ua_sql
         } else {
             let row_id_expr = crate::dvm::row_id_expr_for_query(query);
             format!("SELECT {row_id_expr} AS __pgt_row_id, sub.* FROM ({effective_query}) sub",)
@@ -3273,7 +3319,11 @@ pub(super) fn initialize_st(
 
     // Initial population bypasses the normal FULL-refresh orchestrator, so
     // build the durable private branch-multiplicity state explicitly here.
-    if crate::dvm::query_needs_dual_count(query) {
+    let builds_setop_state = needs_dual_count
+        || crate::refresh::with_stream_owner(&st, || {
+            Ok(crate::dvm::query_needs_dual_count(query))
+        })?;
+    if builds_setop_state {
         crate::setop_state::rebuild_for_full_refresh(&st)?;
     }
 
@@ -3674,7 +3724,7 @@ pub(super) fn detect_and_strip_distinct(query: &str) -> Option<DistinctStripped>
     let after_distinct = &trimmed[8..]; // len("DISTINCT") == 8
     if !after_distinct.is_empty() {
         let next_byte = after_distinct.as_bytes()[0];
-        if next_byte.is_ascii_alphanumeric() || next_byte == b'_' {
+        if identifier_byte(next_byte) {
             return None; // e.g., DISTINCTLY or DISTINCT_SOMETHING
         }
     }
@@ -3694,61 +3744,72 @@ pub(super) fn detect_and_strip_distinct(query: &str) -> Option<DistinctStripped>
     Some(DistinctStripped { stripped, columns })
 }
 
-/// Split a string on top-level commas (not inside parentheses or string literals).
-/// Returns trimmed column expressions.
-pub(super) fn split_top_level_commas(s: &str) -> Vec<String> {
+/// Split the SELECT list using the same SQL boundaries as the FROM lookup.
+pub(super) fn split_top_level_commas(mut s: &str) -> Vec<String> {
     let mut result = Vec::new();
-    let mut depth: i32 = 0;
-    let mut in_string = false;
-    let mut start = 0;
-    let bytes = s.as_bytes();
-
-    for i in 0..bytes.len() {
-        if in_string {
-            if bytes[i] == b'\'' {
-                if i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
-                    // skip escaped quote
-                    continue;
-                }
-                in_string = false;
-            }
-            continue;
+    while let Some(i) = find_top_level(s, |i| s.as_bytes()[i] == b',') {
+        let col = s[..i].trim();
+        if !col.is_empty() {
+            result.push(col.to_string());
         }
-        match bytes[i] {
-            b'\'' => in_string = true,
-            b'(' => depth += 1,
-            b')' => depth -= 1,
-            b',' if depth == 0 => {
-                let col = s[start..i].trim().to_string();
-                if !col.is_empty() {
-                    result.push(col);
-                }
-                start = i + 1;
-            }
-            _ => {}
-        }
+        s = &s[i + 1..];
     }
-    // Last segment
-    let col = s[start..].trim().to_string();
-    if !col.is_empty() {
-        result.push(col);
+    if !s.trim().is_empty() {
+        result.push(s.trim().to_string());
     }
     result
 }
 
-/// Find the byte offset of the first top-level occurrence of a SQL keyword
-/// (outside parentheses, quoted identifiers, single-quoted strings, and comments).
+fn identifier_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || b >= 0x80
+}
+
+/// Find the byte offset of the first top-level occurrence of a SQL keyword.
 pub(crate) fn find_top_level_keyword(sql: &str, keyword: &str) -> Option<usize> {
-    let kw_len = keyword.len();
     let bytes = sql.as_bytes();
-    let kw_upper = keyword.to_ascii_uppercase();
-    let kw_bytes = kw_upper.as_bytes();
+    find_top_level(sql, |i| {
+        let end = i + keyword.len();
+        end <= bytes.len()
+            && bytes[i..end].eq_ignore_ascii_case(keyword.as_bytes())
+            && (i == 0 || !identifier_byte(bytes[i - 1]))
+            && (end == bytes.len() || !identifier_byte(bytes[end]))
+    })
+}
+
+/// Recognize $$ or a PostgreSQL dollar tag at a token boundary.
+fn dollar_quoted_end(sql: &str, start: usize) -> Option<usize> {
+    let bytes = sql.as_bytes();
+    if start > 0 && identifier_byte(bytes[start - 1]) {
+        return None;
+    }
+    let mut end = start + 1;
+    while let Some(&b) = bytes.get(end) {
+        if b == b'$' {
+            let tag = &sql[start..=end];
+            let rest = &sql[end + 1..];
+            let offset = rest.find(tag).map(|i| end + 1 + i + tag.len());
+            return Some(offset.unwrap_or(sql.len()));
+        }
+        if !identifier_byte(b) || (end == start + 1 && b.is_ascii_digit()) {
+            break;
+        }
+        end += 1;
+    }
+    None
+}
+
+/// Visit candidate byte offsets outside nested expressions, quotes and comments.
+fn find_top_level(sql: &str, matches: impl Fn(usize) -> bool) -> Option<usize> {
+    let bytes = sql.as_bytes();
     let mut depth: i32 = 0;
     let mut in_string = false;
+    let mut escape_string = false;
     let mut i = 0;
     while i < bytes.len() {
         if in_string {
-            if bytes[i] == b'\'' {
+            if escape_string && bytes[i] == b'\\' {
+                i += 2;
+            } else if bytes[i] == b'\'' {
                 // Check for escaped quote ''
                 if i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
                     i += 2;
@@ -3759,6 +3820,12 @@ pub(crate) fn find_top_level_keyword(sql: &str, keyword: &str) -> Option<usize> 
             } else {
                 i += 1;
             }
+            continue;
+        }
+        if bytes[i] == b'$'
+            && let Some(end) = dollar_quoted_end(sql, i)
+        {
+            i = end;
             continue;
         }
         match bytes[i] {
@@ -3778,13 +3845,16 @@ pub(crate) fn find_top_level_keyword(sql: &str, keyword: &str) -> Option<usize> 
                 }
             }
             b'\'' => {
+                escape_string = i > 0
+                    && matches!(bytes[i - 1], b'e' | b'E')
+                    && (i == 1 || !identifier_byte(bytes[i - 2]));
                 in_string = true;
                 i += 1;
             }
             // Skip single-line comments: -- until end of line
             b'-' if i + 1 < bytes.len() && bytes[i + 1] == b'-' => {
                 i += 2;
-                while i < bytes.len() && bytes[i] != b'\n' {
+                while i < bytes.len() && !matches!(bytes[i], b'\n' | b'\r') {
                     i += 1;
                 }
                 if i < bytes.len() {
@@ -3807,33 +3877,15 @@ pub(crate) fn find_top_level_keyword(sql: &str, keyword: &str) -> Option<usize> 
                     }
                 }
             }
-            b'(' => {
+            b'(' | b'[' => {
                 depth += 1;
                 i += 1;
             }
-            b')' => {
+            b')' | b']' => {
                 depth -= 1;
                 i += 1;
             }
-            _ if depth == 0 && i + kw_len <= bytes.len() => {
-                // Check if this position matches the keyword (case-insensitive)
-                let candidate = &bytes[i..i + kw_len];
-                if candidate
-                    .iter()
-                    .zip(kw_bytes.iter())
-                    .all(|(a, b)| a.to_ascii_uppercase() == *b)
-                {
-                    // Verify word boundaries
-                    let identifier_byte =
-                        |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || b >= 0x80;
-                    let before_ok = i == 0 || !identifier_byte(bytes[i - 1]);
-                    let after_ok = i + kw_len >= bytes.len() || !identifier_byte(bytes[i + kw_len]);
-                    if before_ok && after_ok {
-                        return Some(i);
-                    }
-                }
-                i += 1;
-            }
+            _ if depth == 0 && matches(i) => return Some(i),
             _ => {
                 i += 1;
             }
@@ -4183,10 +4235,10 @@ pub(super) fn format_export_definition(st: &StreamTableMeta) -> String {
         ddl.push_str(&format!(",\n  max_delta_fraction => {}", mdf));
     }
 
-    let dc = st.diamond_consistency.as_str();
-    if dc != "none" {
-        ddl.push_str(&format!(",\n  diamond_consistency => '{}'", dc));
-    }
+    ddl.push_str(&format!(
+        ",\n  diamond_consistency => '{}'",
+        st.diamond_consistency.as_str()
+    ));
 
     let dsp = st.diamond_schedule_policy.as_str();
     if dsp != "fastest" {
@@ -4278,6 +4330,34 @@ fn restore_stream_tables_blocked_error() -> PgTrickleError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_distinct_count_groups_only_real_select_items() {
+        for expr in [
+            r#""a""b,c""#,
+            "'it''s, fine'",
+            r"E'it\'s, FROM here'",
+            "ARRAY[a, b]",
+            "a /* outer, /* FROM */ inner */",
+            "a -- comma, FROM\n AS label",
+            "$tag$comma, FROM here$tag$",
+            "$$comma, FROM here$$",
+        ] {
+            let sql = format!("SELECT DISTINCT {expr}, b FROM src");
+            let expected =
+                format!("SELECT {expr}, b, COUNT(*) AS __pgt_count FROM src GROUP BY 1, 2");
+            assert_eq!(inject_pgt_count(&sql), expected);
+        }
+    }
+
+    #[test]
+    fn test_distinct_prefix_and_dollar_signs_in_identifiers() {
+        for name in ["distinct$tag$", "distincté", "price$usd"] {
+            let sql = format!("SELECT {name}, count(*) FROM src GROUP BY 1");
+            assert!(detect_and_strip_distinct(&sql).is_none());
+            assert_eq!(find_top_level_keyword(&sql, "FROM"), sql.find("FROM"));
+        }
+    }
 
     #[test]
     fn test_statistical_auxiliary_products_cast_to_numeric() {
@@ -4601,6 +4681,37 @@ mod tests {
         assert!(cron_is_due("0 * * * *", Some(0)));
     }
 
+    #[test]
+    fn test_cron_is_due_at_utc_boundaries() {
+        // A refresh at a scheduled instant must wait for the next occurrence.
+        // Include a leap day, month rollover, and European DST transitions:
+        // cron schedules use UTC, not the host's local time zone.
+        let cases = [
+            ("*/5 * * * *", "2024-02-29T12:00:00Z", 300),
+            ("*/10 * * * * *", "2024-02-29T12:00:00Z", 10),
+            ("@monthly", "2024-02-01T00:00:00Z", 29 * 86_400),
+            ("0 0 29 2 *", "2024-02-28T00:00:00Z", 86_400),
+            ("@hourly", "2026-03-29T00:00:00Z", 3600),
+            ("@hourly", "2026-10-25T00:00:00Z", 3600),
+        ];
+        for (expr, last, seconds) in cases {
+            let last = last.parse::<jiff::Timestamp>().unwrap().as_second();
+            let next = jiff::Timestamp::from_second(last + seconds).unwrap();
+            let before = jiff::Timestamp::new(next.as_second() - 1, 999_999_999).unwrap();
+            assert!(!cron_is_due_at(expr, Some(last), before), "{expr}: before");
+            assert!(cron_is_due_at(expr, Some(last), next), "{expr}: at");
+        }
+    }
+
+    #[test]
+    fn test_cron_is_due_at_missing_and_invalid_refresh() {
+        let now = jiff::Timestamp::from_second(0).unwrap();
+        assert!(cron_is_due_at("@hourly", None, now));
+        assert!(cron_is_due_at("@hourly", Some(i64::MIN), now));
+        assert!(!cron_is_due_at("invalid cron", None, now));
+        assert!(!cron_is_due_at("@hourly", Some(0), now));
+    }
+
     // ── validate_cron ──────────────────────────────────────────────────
 
     #[test]
@@ -4616,6 +4727,19 @@ mod tests {
     #[test]
     fn test_validate_cron_invalid_expression() {
         assert!(validate_cron("not-a-cron").is_err());
+    }
+
+    #[test]
+    fn test_validate_cron_standard_formats_and_strict_fields() {
+        assert!(validate_cron("0 */5 * * * *").is_ok());
+        assert!(validate_cron("0 6 * * MON-FRI").is_ok());
+        assert!(validate_cron("0 0 1 JAN,FEB *").is_ok());
+        // Croner 5 rejects malformed patterns rather than scheduling them
+        // at an unintended time or accepting a schedule that never fires.
+        assert!(validate_cron("MON * * * *").is_err());
+        assert!(validate_cron("0 0 * * SUN6").is_err());
+        assert!(validate_cron("0 0 5, * *").is_err());
+        assert!(validate_cron("0 0 * * L").is_err());
     }
 
     // ── format_export_definition ────────────────────────────────────────
@@ -4697,6 +4821,7 @@ mod tests {
         let ddl = format_export_definition(&meta);
 
         assert!(!ddl.contains("DROP STREAM TABLE"));
+        assert!(ddl.contains("diamond_consistency => 'none'"));
         assert!(ddl.starts_with(
             "DO $$ BEGIN PERFORM pgtrickle.drop_stream_table('public.audit_top'); EXCEPTION WHEN undefined_table THEN NULL; END $$;\n"
         ));

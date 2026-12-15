@@ -10,7 +10,9 @@
 //! will have its DELETE (old values) filtered out and its INSERT (new values)
 //! kept — net result: INSERT into the ST. The converse is also correct.
 
-use crate::dvm::diff::{DeltaSource, DiffContext, DiffResult, quote_ident};
+use crate::dvm::diff::{
+    DeltaSource, DiffContext, DiffResult, positional_projection_list, quote_ident,
+};
 use crate::dvm::operators::join_common::snapshot_join_column_name;
 use crate::dvm::parser::{Expr, OpTree, unwrap_transparent};
 use crate::error::PgTrickleError;
@@ -71,19 +73,25 @@ pub fn diff_filter(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, PgT
 
     let cte_name = ctx.next_cte_name("filter");
 
+    let child_input = ctx.positional_cte_input(
+        &child_result.cte_name,
+        &child_result.columns,
+        "__pgt_filter_input",
+    );
+
     // Resolve predicate column references against the child CTE's actual
     // column names.  When the child is a join delta CTE, columns are
     // disambiguated (e.g. `customer__c_custkey` or
     // `join__customer__c_custkey`).  The predicate may contain bare
     // column references like `c_custkey` that must be mapped to the
     // matching disambiguated name.
-    let predicate_sql = resolve_predicate_for_child(predicate, &child_result.columns);
+    let predicate_sql = resolve_predicate_for_child(predicate, &child_input.column_names);
 
-    let col_refs: Vec<String> = child_result
-        .columns
-        .iter()
-        .map(|c| quote_ident(c))
-        .collect();
+    let cols_sql = positional_projection_list(
+        &child_input.column_names,
+        &child_input.col_refs,
+        &child_result.columns,
+    );
 
     // ── HAVING-aware filter ───────────────────────────────────────────
     //
@@ -141,7 +149,7 @@ pub fn diff_filter(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, PgT
         format!(
             "-- Part 1: delta rows that satisfy the predicate — pass through\n\
              SELECT __pgt_row_id, __pgt_action, {cols}\n\
-             FROM {child_cte}\n\
+             FROM {child_from}\n\
              WHERE {admission}\n\
              \n\
              UNION ALL\n\
@@ -149,16 +157,17 @@ pub fn diff_filter(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, PgT
              -- Part 2: aggregate updates that no longer satisfy HAVING\n\
              -- but the row IS in the ST → emit DELETE to remove stale row\n\
              SELECT __pgt_row_id, 'D' AS __pgt_action, {cols}\n\
-             FROM {child_cte}\n\
+             FROM {child_from}\n\
              WHERE {retraction}\n\
                AND __pgt_action = 'I'\n\
                AND EXISTS (\n\
                    SELECT 1 FROM {st_table} st\n\
-                   WHERE pgtrickle.row_probe_v1(st.__pgt_row_id) = pgtrickle.row_probe_v1({child_cte}.__pgt_row_id)\n\
-                     AND st.__pgt_row_id = {child_cte}.__pgt_row_id\n\
+                   WHERE pgtrickle.row_probe_v1(st.__pgt_row_id) = pgtrickle.row_probe_v1({child_qual}.__pgt_row_id)\n\
+                     AND st.__pgt_row_id = {child_qual}.__pgt_row_id\n\
                )",
-            cols = col_refs.join(", "),
-            child_cte = child_result.cte_name,
+            cols = cols_sql,
+            child_from = child_input.from_sql,
+            child_qual = child_input.qualifier,
             admission = admission,
             retraction = retraction,
             st_table = st_table,
@@ -166,19 +175,19 @@ pub fn diff_filter(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, PgT
     } else if is_lateral_child || is_window_child {
         format!(
             "SELECT __pgt_row_id, __pgt_action, {cols}\n\
-             FROM {child_cte}\n\
+             FROM {child_from}\n\
              WHERE \"__pgt_action\" = 'D' OR ({predicate})",
-            cols = col_refs.join(", "),
-            child_cte = child_result.cte_name,
+            cols = cols_sql,
+            child_from = child_input.from_sql,
             predicate = predicate_sql,
         )
     } else {
         format!(
             "SELECT __pgt_row_id, __pgt_action, {cols}\n\
-             FROM {child_cte}\n\
+             FROM {child_from}\n\
              WHERE {predicate}",
-            cols = col_refs.join(", "),
-            child_cte = child_result.cte_name,
+            cols = cols_sql,
+            child_from = child_input.from_sql,
             predicate = predicate_sql,
         )
     };
@@ -796,6 +805,28 @@ mod tests {
         assert!(
             !sql.contains("__pgt_action\" = 'D' OR"),
             "Normal filter should not bypass DELETE rows.\nSQL:\n{sql}"
+        );
+    }
+
+    #[test]
+    fn test_diff_filter_reads_duplicate_child_columns_by_position() {
+        let mut ctx = test_ctx();
+        let inner = project(
+            vec![colref("a"), colref("b"), colref("b")],
+            vec!["a", "b", "b"],
+            scan(1, "t", "public", "t", &["a", "b"]),
+        );
+        let tree = filter(binop(">", colref("a"), lit("0")), inner);
+        let result = diff_filter(&mut ctx, &tree).unwrap();
+        let sql = ctx.build_with_query(&result.cte_name);
+
+        assert_sql_contains(
+            &sql,
+            "AS __pgt_filter_input(\"__pgt_row_id\", \"__pgt_action\", \"a\", \"__pgt_pos_1\", \"__pgt_pos_2\")",
+        );
+        assert_sql_contains(
+            &sql,
+            "\"a\", \"__pgt_pos_1\" AS \"b\", \"__pgt_pos_2\" AS \"b\"",
         );
     }
 }

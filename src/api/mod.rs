@@ -1798,7 +1798,7 @@ pub(crate) fn setup_storage_table_with_options(
 
     // DML guard trigger (always installed immediately at table creation, even
     // when index creation is deferred for shadow builds).
-    install_dml_guard_trigger(schema, table_name)?;
+    install_dml_guard_trigger(schema, table_name, pgt_relid)?;
 
     if defer_indexes {
         return Ok(pgt_relid);
@@ -2025,7 +2025,7 @@ pub(crate) fn setup_shadow_storage_relation(
 
     let shadow_relid = get_table_oid(&st.pgt_schema, shadow_table_name)?;
     strip_non_owner_table_grants(shadow_relid, &st.pgt_schema, shadow_table_name)?;
-    install_dml_guard_trigger(&st.pgt_schema, shadow_table_name)?;
+    install_dml_guard_trigger(&st.pgt_schema, shadow_table_name, shadow_relid)?;
     Ok(shadow_relid)
 }
 
@@ -2284,8 +2284,11 @@ fn distance_predicate_type(
     column: &str,
     op: &str,
 ) -> Result<(String, String, Option<i32>), PgTrickleError> {
-    let metadata = Spi::connect(|client| {
-        let mut rows = client.select(
+    // Use `connect_mut` so the catalog lookup takes a fresh command snapshot
+    // and sees newly swapped relations created earlier in the same transaction
+    // (for example during ALTER QUERY shadow rebuilds or partition rebuilds).
+    let metadata = Spi::connect_mut(|client| {
+        let mut rows = client.update(
             "SELECT n.nspname::text, t.typname::text, a.atttypmod, en.nspname::text \
              FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_type t ON t.oid=a.atttypid \
              JOIN pg_catalog.pg_namespace n ON n.oid=t.typnamespace \
@@ -2714,6 +2717,49 @@ pub(crate) fn prepare_distance_delta_snapshot(st: &StreamTableMeta, delta: &str)
     prepare_distance_snapshot_inner(st, Some(delta));
 }
 
+/// Return the quoted projection list (`__pgt_row_id` plus every distance-capable
+/// column on `st`) so snapshots never copy unrelated wide payload columns while
+/// still covering any concurrently added subscription on another vector/bit column.
+fn distance_snapshot_projection(st: &StreamTableMeta) -> Result<Option<String>, PgTrickleError> {
+    let cols = Spi::connect_mut(|client| {
+        let rows = client.update(
+            "SELECT a.attname::text \
+             FROM pg_catalog.pg_attribute a \
+             JOIN pg_catalog.pg_type t ON t.oid = a.atttypid \
+             LEFT JOIN pg_catalog.pg_extension e ON e.extname = 'vector' \
+             WHERE a.attrelid = $1 AND a.attnum > 0 AND NOT a.attisdropped \
+               AND (a.attname = '__pgt_row_id' \
+                 OR t.oid = 'pg_catalog.bit'::regtype \
+                 OR (e.oid IS NOT NULL AND EXISTS ( \
+                       SELECT 1 FROM pg_catalog.pg_depend d \
+                       WHERE d.classid = 'pg_catalog.pg_type'::regclass \
+                         AND d.objid = t.oid AND d.refobjid = e.oid AND d.deptype = 'e' \
+                         AND t.typname IN ('vector','halfvec','sparsevec')))) \
+             ORDER BY a.attnum",
+            None,
+            &[st.pgt_relid.into()],
+        )?;
+        let mut names = Vec::new();
+        for row in rows {
+            if let Some(name) = row.get::<String>(1)? {
+                names.push(name);
+            }
+        }
+        Ok::<_, pgrx::spi::Error>(names)
+    })
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+    if cols.iter().any(|c| c == "__pgt_row_id") && cols.len() >= 2 {
+        Ok(Some(
+            cols.iter()
+                .map(|c| format!("st.{}", quote_identifier(c)))
+                .collect::<Vec<_>>()
+                .join(", "),
+        ))
+    } else {
+        Ok(None)
+    }
+}
+
 fn prepare_distance_snapshot_inner(st: &StreamTableMeta, delta: Option<&str>) {
     clear_distance_snapshot();
     if !has_distance_subscriptions(st) {
@@ -2740,6 +2786,7 @@ fn prepare_distance_snapshot_inner(st: &StreamTableMeta, delta: Option<&str>) {
             quote_identifier(&st.pgt_schema),
             quote_identifier(&st.pgt_name)
         );
+        let projection = distance_snapshot_projection(st)?.unwrap_or_else(|| "st.*".to_string());
         let basename = format!("__pgt_distance_pre_{}", st.pgt_id);
         crate::refresh::with_stream_owner(st, || {
             let select = if let Some(delta) = delta {
@@ -2749,10 +2796,10 @@ fn prepare_distance_snapshot_inner(st: &StreamTableMeta, delta: Option<&str>) {
                 Spi::run(&format!("INSERT INTO {ids} {ids_select}")) // nosemgrep: rust.spi.run.dynamic-format — temporary relation names are generated internally.
                     .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
                 format!(
-                    "SELECT st.* FROM {ids} d CROSS JOIN LATERAL (SELECT st.* FROM {table} st WHERE pgtrickle.row_probe_v1(st.__pgt_row_id) = pgtrickle.row_probe_v1(d.__pgt_row_id) AND st.__pgt_row_id = d.__pgt_row_id OFFSET 0) st"
+                    "SELECT st.* FROM {ids} d CROSS JOIN LATERAL (SELECT {projection} FROM {table} st WHERE pgtrickle.row_probe_v1(st.__pgt_row_id) = pgtrickle.row_probe_v1(d.__pgt_row_id) AND st.__pgt_row_id = d.__pgt_row_id OFFSET 0) st"
                 )
             } else {
-                format!("SELECT * FROM {table}")
+                format!("SELECT {projection} FROM {table} st")
             };
             let snapshot = crate::refresh::prepare_owner_temp_table(st, &basename, &select)?;
             Spi::run(&format!("INSERT INTO {snapshot} {select}")) // nosemgrep: rust.spi.run.dynamic-format — relation identifiers are quoted.
@@ -2785,9 +2832,10 @@ fn prepare_distance_changed_rows(
         return Ok(None);
     };
     let senders = crate::dvm::pgvector_binary_senders()?;
-    let Some(sender) = senders.get(&oid) else {
+    let sender = senders.get(&oid);
+    if sender.is_none() {
         return Ok(None);
-    };
+    }
     let table = format!(
         "{}.{}",
         quote_identifier(&st.pgt_schema),
@@ -2807,25 +2855,134 @@ fn prepare_distance_changed_rows(
             &format!("__pgt_distance_changed_after_{}_{}", st.pgt_id, index),
             &after_select,
         )?;
-        // Identical identity/value multiplicities cancel for every distance predicate.
-        let compact = format!(
-            "WITH b AS MATERIALIZED (SELECT __pgt_row_id, {column} AS value, {sender}({column}) AS image FROM {snapshot}), \
-             a AS MATERIALIZED (SELECT __pgt_row_id, {column} AS value, {sender}({column}) AS image FROM {table}), \
-             changed AS MATERIALIZED (SELECT DISTINCT __pgt_row_id FROM \
-               ((SELECT __pgt_row_id, image FROM b EXCEPT ALL SELECT __pgt_row_id, image FROM a) UNION ALL \
-                (SELECT __pgt_row_id, image FROM a EXCEPT ALL SELECT __pgt_row_id, image FROM b) UNION ALL \
-                SELECT __pgt_row_id, image FROM b WHERE __pgt_row_id IS NULL UNION ALL \
-                SELECT __pgt_row_id, image FROM a WHERE __pgt_row_id IS NULL) differences), \
-             old_rows AS (INSERT INTO {old} SELECT b.__pgt_row_id, b.value FROM b JOIN changed d \
-               ON b.__pgt_row_id = d.__pgt_row_id UNION ALL SELECT b.__pgt_row_id, b.value FROM b \
-               WHERE b.__pgt_row_id IS NULL RETURNING 1) \
-             INSERT INTO {new} SELECT a.__pgt_row_id, a.value FROM a JOIN changed d \
-               ON a.__pgt_row_id = d.__pgt_row_id UNION ALL SELECT a.__pgt_row_id, a.value FROM a \
-               WHERE a.__pgt_row_id IS NULL"
-        );
+        // Keyed stream tables have unique non-null __pgt_row_id values, so a single
+        // FULL OUTER JOIN using record_image_ne avoids vector_send bytea allocations
+        // and two full-relation EXCEPT ALL passes.
+        let compact = if !st.has_keyless_source {
+            format!(
+                "WITH diff AS MATERIALIZED ( \
+                   SELECT b.__pgt_row_id AS b_id, b.{column} AS b_val, \
+                          a.__pgt_row_id AS a_id, a.{column} AS a_val \
+                   FROM {snapshot} b \
+                   FULL OUTER JOIN {table} a ON b.__pgt_row_id = a.__pgt_row_id \
+                   WHERE b.__pgt_row_id IS NULL OR a.__pgt_row_id IS NULL \
+                      OR pg_catalog.record_image_ne(ROW(b.{column}), ROW(a.{column})) \
+                 ), \
+                 old_rows AS ( \
+                   INSERT INTO {old} SELECT b_id, b_val FROM diff WHERE b_id IS NOT NULL RETURNING 1 \
+                 ) \
+                 INSERT INTO {new} SELECT a_id, a_val FROM diff WHERE a_id IS NOT NULL"
+            )
+        } else {
+            let Some(sender) = sender else {
+                return Ok(None);
+            };
+            // Identical identity/value multiplicities cancel for every distance predicate.
+            format!(
+                "WITH b AS MATERIALIZED (SELECT __pgt_row_id, {column} AS value, {sender}({column}) AS image FROM {snapshot}), \
+                 a AS MATERIALIZED (SELECT __pgt_row_id, {column} AS value, {sender}({column}) AS image FROM {table}), \
+                 changed AS MATERIALIZED (SELECT DISTINCT __pgt_row_id FROM \
+                   ((SELECT __pgt_row_id, image FROM b EXCEPT ALL SELECT __pgt_row_id, image FROM a) UNION ALL \
+                    (SELECT __pgt_row_id, image FROM a EXCEPT ALL SELECT __pgt_row_id, image FROM b) UNION ALL \
+                    SELECT __pgt_row_id, image FROM b WHERE __pgt_row_id IS NULL UNION ALL \
+                    SELECT __pgt_row_id, image FROM a WHERE __pgt_row_id IS NULL) differences), \
+                 old_rows AS (INSERT INTO {old} SELECT b.__pgt_row_id, b.value FROM b JOIN changed d \
+                   ON b.__pgt_row_id = d.__pgt_row_id UNION ALL SELECT b.__pgt_row_id, b.value FROM b \
+                   WHERE b.__pgt_row_id IS NULL RETURNING 1) \
+                 INSERT INTO {new} SELECT a.__pgt_row_id, a.value FROM a JOIN changed d \
+                   ON a.__pgt_row_id = d.__pgt_row_id UNION ALL SELECT a.__pgt_row_id, a.value FROM a \
+                   WHERE a.__pgt_row_id IS NULL"
+            )
+        };
         Spi::run(&compact).map_err(|error| PgTrickleError::SpiError(error.to_string()))?;
         Ok(Some((old, new)))
     })
+}
+
+/// Evaluate one distance subscription individually (used as a fault-isolated
+/// fallback if a batched `(column, op)` query fails due to one invalid literal).
+#[allow(clippy::too_many_arguments)]
+fn evaluate_single_distance_subscription(
+    st: &StreamTableMeta,
+    full_name: &str,
+    channel: &str,
+    column: &str,
+    query: &str,
+    op: &str,
+    threshold: f64,
+    type_sql: &str,
+    operator_schema: &str,
+    before_source: &str,
+    after_source: &str,
+    refresh_id: i64,
+    evaluated: &mut HashMap<(String, String, String, u64), (i64, i64)>,
+) {
+    let key = (
+        column.to_owned(),
+        query.to_owned(),
+        op.to_owned(),
+        threshold.to_bits(),
+    );
+    let cached = evaluated.get(&key).copied();
+    let result = isolate_distance_notification(|| {
+        let predicate = format!(
+            "{} OPERATOR({}.{}) $1::{type_sql} < $2",
+            quote_identifier(column),
+            quote_identifier(operator_schema),
+            op
+        );
+        let sql = format!(
+            "WITH before_rows AS (SELECT __pgt_row_id, count(*)::bigint AS n FROM {before_source} WHERE {predicate} GROUP BY __pgt_row_id), \
+             after_rows AS (SELECT st.__pgt_row_id, count(*)::bigint AS n FROM {after_source} WHERE {predicate} GROUP BY st.__pgt_row_id) \
+             SELECT COALESCE(sum(greatest(COALESCE(a.n,0)-COALESCE(b.n,0),0)),0)::bigint, \
+                    COALESCE(sum(greatest(COALESCE(b.n,0)-COALESCE(a.n,0),0)),0)::bigint \
+             FROM before_rows b FULL JOIN after_rows a USING (__pgt_row_id)"
+        );
+        crate::refresh::with_stream_owner(st, || {
+            let (entered, exited) = if let Some(counts) = cached {
+                counts
+            } else {
+                Spi::connect_mut(|client| {
+                    let rows = client.update(&sql, None, &[query.into(), threshold.into()])?;
+                    let row = rows.first();
+                    Ok::<_, pgrx::spi::Error>((
+                        row.get::<i64>(1)?.unwrap_or(0),
+                        row.get::<i64>(2)?.unwrap_or(0),
+                    ))
+                })
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+            };
+            if entered > 0 || exited > 0 {
+                let payload = serde_json::json!({
+                    "schema": st.pgt_schema,
+                    "stream_table": st.pgt_name,
+                    "op": op,
+                    "threshold": threshold,
+                    "entered": entered,
+                    "exited": exited,
+                    "refresh_id": refresh_id
+                })
+                .to_string();
+                Spi::run_with_args(
+                    "SELECT pg_catalog.pg_notify($1,$2)",
+                    &[channel.into(), payload.as_str().into()],
+                )
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+            }
+            Ok((entered, exited))
+        })
+    });
+    match result {
+        Ok(counts) => {
+            evaluated.insert(key, counts);
+        }
+        Err(error) => pgrx::warning!(
+            "pg_trickle: distance subscription failed for {} on {}: {}",
+            channel,
+            full_name,
+            error
+        ),
+    }
 }
 
 pub(crate) fn fire_distance_subscriptions(st: &StreamTableMeta, refresh_id: i64) {
@@ -2842,18 +2999,29 @@ pub(crate) fn fire_distance_subscriptions(st: &StreamTableMeta, refresh_id: i64)
     let loaded = isolate_distance_notification(|| {
         // A fresh SPI snapshot sees subscriptions committed while the refresh waited for the catalog lock.
         Spi::connect_mut(|client| {
-        let rows = client.update(
-            "SELECT channel, vector_column, query_vector, op, threshold FROM pgtrickle.pgt_distance_subscriptions WHERE pgt_id=$1",
-            None, &[st.pgt_id.into()],
-        )?;
-        let mut subscriptions = Vec::new();
-        for row in rows {
-            if let (Some(channel), Some(column), Some(query), Some(op), Some(threshold)) = (
-                row.get::<String>(1)?, row.get::<String>(2)?, row.get::<String>(3)?, row.get::<String>(4)?, row.get::<f64>(5)?,
-            ) { subscriptions.push((channel, column, query, op, threshold)); }
-        }
-        Ok::<_, pgrx::spi::Error>(subscriptions)
-    }).map_err(|e| PgTrickleError::SpiError(e.to_string()))
+            let rows = client.update(
+                "SELECT channel, vector_column, query_vector, op, threshold \
+                 FROM pgtrickle.pgt_distance_subscriptions \
+                 WHERE pgt_id=$1 \
+                 ORDER BY created_at, channel",
+                None,
+                &[st.pgt_id.into()],
+            )?;
+            let mut subscriptions = Vec::new();
+            for row in rows {
+                if let (Some(channel), Some(column), Some(query), Some(op), Some(threshold)) = (
+                    row.get::<String>(1)?,
+                    row.get::<String>(2)?,
+                    row.get::<String>(3)?,
+                    row.get::<String>(4)?,
+                    row.get::<f64>(5)?,
+                ) {
+                    subscriptions.push((channel, column, query, op, threshold));
+                }
+            }
+            Ok::<_, pgrx::spi::Error>(subscriptions)
+        })
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))
     });
     let subscriptions = match loaded {
         Ok(subscriptions) => subscriptions,
@@ -2866,6 +3034,38 @@ pub(crate) fn fire_distance_subscriptions(st: &StreamTableMeta, refresh_id: i64)
             return;
         }
     };
+    if subscriptions.is_empty() {
+        return;
+    }
+    let snapshot = format!(
+        "pg_temp.{}",
+        quote_identifier(&format!("__pgt_distance_pre_{}", st.pgt_id))
+    );
+    let snapshot_exists = isolate_distance_notification(|| {
+        Ok(Spi::get_one_with_args::<pg_sys::Oid>(
+            "SELECT pg_catalog.to_regclass($1)::oid",
+            &[snapshot.as_str().into()],
+        )
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+        .is_some())
+    })
+    .unwrap_or(false);
+    if !snapshot_exists {
+        for (channel, ..) in &subscriptions {
+            pgrx::warning!(
+                "pg_trickle: distance subscription failed for {} on {}: distance snapshot is unavailable for this refresh",
+                channel,
+                full_name
+            );
+        }
+        return;
+    }
+
+    let table = format!(
+        "{}.{}",
+        quote_identifier(&st.pgt_schema),
+        quote_identifier(&st.pgt_name)
+    );
     let mut changed_sources = HashMap::new();
     if !bounded {
         let mut distinct = HashMap::<&str, std::collections::HashSet<(&str, &str, u64)>>::new();
@@ -2875,15 +3075,13 @@ pub(crate) fn fire_distance_subscriptions(st: &StreamTableMeta, refresh_id: i64)
                 .or_default()
                 .insert((query, op, threshold.to_bits()));
         }
-        let snapshot = format!(
-            "pg_temp.{}",
-            quote_identifier(&format!("__pgt_distance_pre_{}", st.pgt_id))
-        );
-        for (index, (column, _)) in distinct
+        let mut columns: Vec<&str> = distinct
             .into_iter()
             .filter(|(_, values)| values.len() > 1)
-            .enumerate()
-        {
+            .map(|(col, _)| col)
+            .collect();
+        columns.sort_unstable();
+        for (index, column) in columns.into_iter().enumerate() {
             let changed = isolate_distance_notification(|| {
                 prepare_distance_changed_rows(st, &snapshot, column, index)
             });
@@ -2902,107 +3100,288 @@ pub(crate) fn fire_distance_subscriptions(st: &StreamTableMeta, refresh_id: i64)
             }
         }
     }
-    let mut evaluated = HashMap::new();
-    for (channel, column, query, op, threshold) in subscriptions {
-        let key = (
-            column.clone(),
-            query.clone(),
-            op.clone(),
-            threshold.to_bits(),
+
+    // In bounded mode with multiple subscriptions, stage the affected post-refresh
+    // rows once instead of re-probing the stream table per subscription group.
+    let bounded_after_table: Option<String> = if bounded && subscriptions.len() > 1 {
+        let ids = format!(
+            "pg_temp.{}",
+            quote_identifier(&format!("__pgt_distance_ids_{}", st.pgt_id))
         );
-        let cached = evaluated.get(&key).copied();
-        let result = isolate_distance_notification(|| {
-            if !matches!(op.as_str(), "<->" | "<=>" | "<#>" | "<+>" | "<~>" | "<%>")
-                || !threshold.is_finite()
-            {
-                return Err(PgTrickleError::InvalidArgument(
-                    "invalid stored distance predicate".into(),
-                ));
-            }
-            let snapshot = format!(
-                "pg_temp.{}",
-                quote_identifier(&format!("__pgt_distance_pre_{}", st.pgt_id))
-            );
-            let exists = Spi::get_one_with_args::<pg_sys::Oid>(
-                "SELECT pg_catalog.to_regclass($1)::oid",
-                &[snapshot.as_str().into()],
-            )
-            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-            .is_some();
-            if !exists {
-                return Err(PgTrickleError::InvalidArgument(
-                    "distance snapshot is unavailable for this refresh".into(),
-                ));
-            }
-            let (type_sql, operator_schema, _) = distance_predicate_type(st, &column, &op)?;
-            let predicate = format!(
-                "{} OPERATOR({}.{}) $1::{type_sql} < $2",
-                quote_identifier(&column),
-                quote_identifier(&operator_schema),
-                op
-            );
-            let table = format!(
-                "{}.{}",
-                quote_identifier(&st.pgt_schema),
-                quote_identifier(&st.pgt_name)
-            );
-            let compacted = changed_sources.get(&column);
-            let before_source = compacted.map_or(snapshot.as_str(), |sources| sources.0.as_str());
-            let after_source = if let Some((_, after)) = compacted {
-                format!("{after} st")
-            } else if bounded {
-                let ids = format!(
-                    "pg_temp.{}",
-                    quote_identifier(&format!("__pgt_distance_ids_{}", st.pgt_id))
-                );
-                format!(
-                    "{ids} d CROSS JOIN LATERAL (SELECT st.* FROM {table} st WHERE pgtrickle.row_probe_v1(st.__pgt_row_id) = pgtrickle.row_probe_v1(d.__pgt_row_id) AND st.__pgt_row_id = d.__pgt_row_id OFFSET 0) st"
-                )
-            } else {
-                format!("{table} st")
-            };
-            let sql = format!(
-                "WITH before_rows AS (SELECT __pgt_row_id, count(*)::bigint AS n FROM {before_source} WHERE {predicate} GROUP BY __pgt_row_id), after_rows AS (SELECT st.__pgt_row_id, count(*)::bigint AS n FROM {after_source} WHERE {predicate} GROUP BY st.__pgt_row_id) SELECT COALESCE(sum(greatest(COALESCE(a.n,0)-COALESCE(b.n,0),0)),0)::bigint, COALESCE(sum(greatest(COALESCE(b.n,0)-COALESCE(a.n,0),0)),0)::bigint FROM before_rows b FULL JOIN after_rows a USING (__pgt_row_id)"
-            );
+        let after_basename = format!("__pgt_distance_post_{}", st.pgt_id);
+        isolate_distance_notification(|| {
+            let projection = distance_snapshot_projection(st)?
+                .unwrap_or_else(|| "st.*".to_string());
             crate::refresh::with_stream_owner(st, || {
-                let (entered, exited) = if let Some(counts) = cached {
-                    counts
-                } else {
-                    Spi::connect_mut(|client| {
-                        let rows = client.update(
-                            &sql,
-                            None,
-                            &[query.as_str().into(), threshold.into()],
-                        )?;
-                        let row = rows.first();
-                        Ok::<_, pgrx::spi::Error>((
-                            row.get::<i64>(1)?.unwrap_or(0),
-                            row.get::<i64>(2)?.unwrap_or(0),
-                        ))
-                    })
-                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-                };
-                if entered > 0 || exited > 0 {
-                    let payload = serde_json::json!({"schema": st.pgt_schema, "stream_table": st.pgt_name, "op": op, "threshold": threshold, "entered": entered, "exited": exited, "refresh_id": refresh_id}).to_string();
+                let select = format!(
+                    "SELECT st.* FROM {ids} d CROSS JOIN LATERAL (SELECT {projection} FROM {table} st WHERE pgtrickle.row_probe_v1(st.__pgt_row_id) = pgtrickle.row_probe_v1(d.__pgt_row_id) AND st.__pgt_row_id = d.__pgt_row_id OFFSET 0) st"
+                );
+                let after_tbl =
+                    crate::refresh::prepare_owner_temp_table(st, &after_basename, &select)?;
+                Spi::run(&format!("INSERT INTO {after_tbl} {select}")) // nosemgrep: rust.spi.run.dynamic-format — relation identifiers are quoted.
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+                Ok(after_tbl)
+            })
+        })
+        .ok()
+    } else {
+        None
+    };
+
+    // Group valid subscriptions by (column, op) so each group resolves type
+    // metadata once, shares distance calculations across identical pivots, and
+    // evaluates all predicates in one batched query inside one subtransaction.
+    struct DistanceSubEntry {
+        channel: String,
+        query: String,
+        threshold: f64,
+    }
+    let mut grouped: std::collections::BTreeMap<(String, String), Vec<DistanceSubEntry>> =
+        std::collections::BTreeMap::new();
+    for (channel, column, query, op, threshold) in subscriptions {
+        if !matches!(op.as_str(), "<->" | "<=>" | "<#>" | "<+>" | "<~>" | "<%>")
+            || !threshold.is_finite()
+        {
+            pgrx::warning!(
+                "pg_trickle: distance subscription failed for {} on {}: invalid stored distance predicate",
+                channel,
+                full_name
+            );
+            continue;
+        }
+        grouped
+            .entry((column, op))
+            .or_default()
+            .push(DistanceSubEntry {
+                channel,
+                query,
+                threshold,
+            });
+    }
+
+    let mut evaluated = HashMap::new();
+    for ((column, op), entries) in grouped {
+        let type_info = isolate_distance_notification(|| distance_predicate_type(st, &column, &op));
+        let (type_sql, operator_schema, _) = match type_info {
+            Ok(info) => info,
+            Err(error) => {
+                for entry in &entries {
+                    pgrx::warning!(
+                        "pg_trickle: distance subscription failed for {} on {}: {}",
+                        entry.channel,
+                        full_name,
+                        error
+                    );
+                }
+                continue;
+            }
+        };
+
+        let compacted = changed_sources.get(&column);
+        let before_source = compacted.map_or(snapshot.as_str(), |sources| sources.0.as_str());
+        let after_source = if let Some((_, after)) = compacted {
+            format!("{after} st")
+        } else if let Some(ref after_tbl) = bounded_after_table {
+            format!("{after_tbl} st")
+        } else if bounded {
+            let ids = format!(
+                "pg_temp.{}",
+                quote_identifier(&format!("__pgt_distance_ids_{}", st.pgt_id))
+            );
+            format!(
+                "{ids} d CROSS JOIN LATERAL (SELECT st.* FROM {table} st WHERE pgtrickle.row_probe_v1(st.__pgt_row_id) = pgtrickle.row_probe_v1(d.__pgt_row_id) AND st.__pgt_row_id = d.__pgt_row_id OFFSET 0) st"
+            )
+        } else {
+            format!("{table} st")
+        };
+
+        // Deduplicate pivots and (pivot, threshold) predicates within this (column, op) group.
+        let mut pivot_map: HashMap<&str, i32> = HashMap::new();
+        let mut pivot_ids: Vec<i32> = Vec::new();
+        let mut pivot_vecs: Vec<String> = Vec::new();
+        let mut pred_map: HashMap<(i32, u64), i32> = HashMap::new();
+        let mut pred_ids: Vec<i32> = Vec::new();
+        let mut pred_pivot_ids: Vec<i32> = Vec::new();
+        let mut pred_thresholds: Vec<f64> = Vec::new();
+        let mut entry_pred_idx: Vec<i32> = Vec::with_capacity(entries.len());
+
+        for entry in &entries {
+            let p_idx = *pivot_map.entry(entry.query.as_str()).or_insert_with(|| {
+                let next = pivot_ids.len() as i32;
+                pivot_ids.push(next);
+                pivot_vecs.push(entry.query.clone());
+                next
+            });
+            let pr_idx = *pred_map
+                .entry((p_idx, entry.threshold.to_bits()))
+                .or_insert_with(|| {
+                    let next = pred_ids.len() as i32;
+                    pred_ids.push(next);
+                    pred_pivot_ids.push(p_idx);
+                    pred_thresholds.push(entry.threshold);
+                    next
+                });
+            entry_pred_idx.push(pr_idx);
+        }
+
+        // Single-predicate fast path avoids unnest/join scaffolding when there is only 1 predicate.
+        if pred_ids.len() == 1 {
+            for entry in &entries {
+                evaluate_single_distance_subscription(
+                    st,
+                    &full_name,
+                    &entry.channel,
+                    &column,
+                    &entry.query,
+                    &op,
+                    entry.threshold,
+                    &type_sql,
+                    &operator_schema,
+                    before_source,
+                    &after_source,
+                    refresh_id,
+                    &mut evaluated,
+                );
+            }
+            continue;
+        }
+
+        let col_ident = quote_identifier(&column);
+        let op_schema_ident = quote_identifier(&operator_schema);
+        let batch_sql = format!(
+            "WITH pivots(pivot_idx, qvec) AS MATERIALIZED ( \
+               SELECT idx, val::{type_sql} \
+               FROM ROWS FROM (pg_catalog.unnest($1::int4[]), pg_catalog.unnest($2::text[])) AS p(idx, val) \
+             ), \
+             preds(pred_idx, pivot_idx, threshold) AS MATERIALIZED ( \
+               SELECT idx, p_idx, thresh \
+               FROM ROWS FROM (pg_catalog.unnest($3::int4[]), pg_catalog.unnest($4::int4[]), pg_catalog.unnest($5::float8[])) AS t(idx, p_idx, thresh) \
+             ), \
+             before_dist AS MATERIALIZED ( \
+               SELECT p.pivot_idx, b.__pgt_row_id, \
+                      b.{col_ident} OPERATOR({op_schema_ident}.{op}) p.qvec AS dist \
+               FROM {before_source} b CROSS JOIN pivots p \
+               WHERE b.{col_ident} IS NOT NULL \
+             ), \
+             after_dist AS MATERIALIZED ( \
+               SELECT p.pivot_idx, st.__pgt_row_id, \
+                      st.{col_ident} OPERATOR({op_schema_ident}.{op}) p.qvec AS dist \
+               FROM {after_source} CROSS JOIN pivots p \
+               WHERE st.{col_ident} IS NOT NULL \
+             ), \
+             before_counts AS ( \
+               SELECT pr.pred_idx, d.__pgt_row_id, count(*)::bigint AS n \
+               FROM preds pr JOIN before_dist d \
+                 ON d.pivot_idx = pr.pivot_idx AND d.dist < pr.threshold \
+               GROUP BY pr.pred_idx, d.__pgt_row_id \
+             ), \
+             after_counts AS ( \
+               SELECT pr.pred_idx, d.__pgt_row_id, count(*)::bigint AS n \
+               FROM preds pr JOIN after_dist d \
+                 ON d.pivot_idx = pr.pivot_idx AND d.dist < pr.threshold \
+               GROUP BY pr.pred_idx, d.__pgt_row_id \
+             ) \
+             SELECT COALESCE(b.pred_idx, a.pred_idx) AS pred_idx, \
+                    COALESCE(sum(greatest(COALESCE(a.n, 0) - COALESCE(b.n, 0), 0)), 0)::bigint, \
+                    COALESCE(sum(greatest(COALESCE(b.n, 0) - COALESCE(a.n, 0), 0)), 0)::bigint \
+             FROM before_counts b \
+             FULL JOIN after_counts a \
+               ON b.pred_idx = a.pred_idx AND b.__pgt_row_id = a.__pgt_row_id \
+             GROUP BY COALESCE(b.pred_idx, a.pred_idx)"
+        );
+
+        let batch_result = isolate_distance_notification(|| {
+            crate::refresh::with_stream_owner(st, || {
+                let mut counts_by_pred: HashMap<i32, (i64, i64)> = HashMap::new();
+                Spi::connect_mut(|client| {
+                    let rows = client.update(
+                        &batch_sql,
+                        None,
+                        &[
+                            pivot_ids.clone().into(),
+                            pivot_vecs.into(),
+                            pred_ids.clone().into(),
+                            pred_pivot_ids.into(),
+                            pred_thresholds.into(),
+                        ],
+                    )?;
+                    for row in rows {
+                        if let Some(pid) = row.get::<i32>(1)? {
+                            let entered = row.get::<i64>(2)?.unwrap_or(0);
+                            let exited = row.get::<i64>(3)?.unwrap_or(0);
+                            counts_by_pred.insert(pid, (entered, exited));
+                        }
+                    }
+                    Ok::<_, pgrx::spi::Error>(())
+                })
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+
+                let mut notify_channels: Vec<String> = Vec::new();
+                let mut notify_payloads: Vec<String> = Vec::new();
+                for (entry, &pr_idx) in entries.iter().zip(&entry_pred_idx) {
+                    let (entered, exited) = counts_by_pred.get(&pr_idx).copied().unwrap_or((0, 0));
+                    if entered > 0 || exited > 0 {
+                        let payload = serde_json::json!({
+                            "schema": st.pgt_schema,
+                            "stream_table": st.pgt_name,
+                            "op": op,
+                            "threshold": entry.threshold,
+                            "entered": entered,
+                            "exited": exited,
+                            "refresh_id": refresh_id
+                        })
+                        .to_string();
+                        notify_channels.push(entry.channel.clone());
+                        notify_payloads.push(payload);
+                    }
+                }
+                if notify_channels.len() == 1 {
                     Spi::run_with_args(
                         "SELECT pg_catalog.pg_notify($1,$2)",
-                        &[channel.as_str().into(), payload.as_str().into()],
+                        &[
+                            notify_channels[0].as_str().into(),
+                            notify_payloads[0].as_str().into(),
+                        ],
+                    )
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+                } else if !notify_channels.is_empty() {
+                    Spi::run_with_args(
+                        "SELECT pg_catalog.pg_notify(c, p) \
+                         FROM ROWS FROM (pg_catalog.unnest($1::text[]), pg_catalog.unnest($2::text[])) AS t(c, p)",
+                        &[notify_channels.into(), notify_payloads.into()],
                     )
                     .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
                 }
-                Ok((entered, exited))
+                Ok(())
             })
         });
-        match result {
-            Ok(counts) => {
-                evaluated.insert(key, counts);
+
+        if batch_result.is_ok() {
+            pgrx::debug1!(
+                "pg_trickle: distance batch evaluated {} predicates using {} pivots",
+                pred_ids.len(),
+                pivot_ids.len()
+            );
+        } else {
+            // Fault-isolated fallback: evaluate each subscription individually so
+            // one invalid stored literal cannot block valid sibling subscriptions.
+            for entry in &entries {
+                evaluate_single_distance_subscription(
+                    st,
+                    &full_name,
+                    &entry.channel,
+                    &column,
+                    &entry.query,
+                    &op,
+                    entry.threshold,
+                    &type_sql,
+                    &operator_schema,
+                    before_source,
+                    &after_source,
+                    refresh_id,
+                    &mut evaluated,
+                );
             }
-            Err(error) => pgrx::warning!(
-                "pg_trickle: distance subscription failed for {} on {}: {}",
-                channel,
-                full_name,
-                error
-            ),
         }
     }
 }
@@ -3869,6 +4248,9 @@ fn cancel_shadow_refresh(name: &str) -> bool {
 #[pg_extern(schema = "pgtrickle", security_definer)]
 #[search_path(pgtrickle, pg_catalog, pg_temp)]
 fn start_shadow_full_refresh(name: &str) -> i64 {
+    if let Err(e) = crate::cdc::window::require_complete() {
+        raise_error_with_context(e);
+    }
     let result = (|| -> Result<i64, PgTrickleError> {
         let (_schema, _table, st) = helpers::resolve_owned_stream_table(
             name,

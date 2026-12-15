@@ -93,7 +93,7 @@ def main() -> None:
     parser.add_argument("--iterative-scan", choices=("off", "strict_order", "relaxed_order"), default="strict_order")
     parser.add_argument("--candidate-commit", required=True)
     parser.add_argument("--package-sha256", required=True)
-    parser.add_argument("--expected-pgvector", choices=("0.8.1", "0.8.7"), required=True)
+    parser.add_argument("--expected-pgvector", choices=("0.8.7", "1.0.0"), required=True)
     args = parser.parse_args()
     if not 1 <= args.dimensions <= 1536 or not 1 <= args.k <= 1000 or args.tenant < 0:
         parser.error("dimensions, k or tenant is outside the supported range")

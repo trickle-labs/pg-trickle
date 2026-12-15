@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import re
@@ -22,6 +23,18 @@ ROWS = 5000
 SAMPLES = 20
 WARMUP = 3
 MARKER = "PGVECTOR_BENCHMARK_JSON="
+DEFAULT_PGVECTOR_VERSION = "1.0.0"
+SUPPORTED_PGVECTOR_VERSIONS = ("0.8.7", "1.0.0")
+
+
+def expected_pgvector_version() -> str:
+    version = os.environ.get("PGVECTOR_EXPECTED_VERSION", DEFAULT_PGVECTOR_VERSION)
+    if version not in SUPPORTED_PGVECTOR_VERSIONS:
+        raise ValueError(
+            f"unsupported PGVECTOR_EXPECTED_VERSION {version!r}; "
+            f"expected one of {', '.join(SUPPORTED_PGVECTOR_VERSIONS)}"
+        )
+    return version
 
 
 def parse_measurement(
@@ -132,6 +145,7 @@ def run_case(dimensions: int, changed_rows: int, cache_mode: str, concurrent_wri
     stats_path = measurement_path.with_name(f"{stem}-docker-stats.jsonl")
     log_path.unlink(missing_ok=True)
     stats_path.unlink(missing_ok=True)
+    pgvector_version = expected_pgvector_version()
     environment = os.environ.copy()
     environment.update(
         {
@@ -143,7 +157,7 @@ def run_case(dimensions: int, changed_rows: int, cache_mode: str, concurrent_wri
             "PGVECTOR_CENTROID_REWRITE_ROWS": str(changed_rows),
             "PGVECTOR_CENTROID_CACHE_MODE": cache_mode,
             "PGVECTOR_CENTROID_CONCURRENT_WRITER": "1" if concurrent_writer else "0",
-            "PGVECTOR_EXPECTED_VERSION": "0.8.7",
+            "PGVECTOR_EXPECTED_VERSION": pgvector_version,
             "PGT_RELEASE_NEXTEST_RETRIES": "0",
         }
     )
@@ -176,7 +190,7 @@ def run_case(dimensions: int, changed_rows: int, cache_mode: str, concurrent_wri
     if completed.returncode != 0:
         raise RuntimeError(f"{stem} test failed; see {log_path}:\n{completed.stdout[-4000:]}")
     report = parse_measurement(completed.stdout, dimensions, cache_mode, concurrent_writer)
-    if report.get("pgvector") != "0.8.7" or not report.get("postgres", "").startswith("PostgreSQL 18."):
+    if report.get("pgvector") != pgvector_version or not report.get("postgres", "").startswith("PostgreSQL 18."):
         raise ValueError(f"{stem} ran against an unsupported database image")
     if sampler.samples == 0:
         raise RuntimeError(f"{stem} produced no Docker CPU/memory samples; see {stats_path}")
@@ -207,7 +221,40 @@ def write_measurement(path: Path, report: dict) -> None:
     temporary.replace(path)
 
 
-def main() -> int:
+def parse_mode_spec(value: str) -> tuple[str, bool]:
+    mapping = {
+        "warm:serial": ("warm", False),
+        "cold:serial": ("cold", False),
+        "warm:concurrent": ("warm", True),
+    }
+    if value not in mapping:
+        raise argparse.ArgumentTypeError(
+            f"unsupported mode {value!r}; choose from {', '.join(sorted(mapping))}"
+        )
+    return mapping[value]
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--shard-id", help="Optional execution shard identifier")
+    parser.add_argument("--dimensions", type=int, nargs="+", choices=DIMENSIONS)
+    parser.add_argument("--rewrites", type=int, nargs="+", choices=REWRITES)
+    parser.add_argument("--modes", type=parse_mode_spec, nargs="+")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    arg_parser = build_parser()
+    args = arg_parser.parse_args([] if argv is None else argv)
+    selected_dimensions = tuple(args.dimensions) if args.dimensions else DIMENSIONS
+    selected_rewrites = tuple(args.rewrites) if args.rewrites else REWRITES
+    selected_modes = tuple(args.modes) if args.modes else MODES
+    if len(selected_dimensions) != len(set(selected_dimensions)):
+        arg_parser.error("duplicate --dimensions values are not allowed")
+    if len(selected_rewrites) != len(set(selected_rewrites)):
+        arg_parser.error("duplicate --rewrites values are not allowed")
+    if len(selected_modes) != len(set(selected_modes)):
+        arg_parser.error("duplicate --modes values are not allowed")
     measurement_path = Path(os.environ["PGS_RELEASE_MEASUREMENT_JSON"]).resolve()
     if not measurement_path.is_relative_to(ROOT):
         raise ValueError("measurement output must stay inside the repository workspace")
@@ -215,23 +262,27 @@ def main() -> int:
     evidence: list[Path] = []
     result = {
         "status": "running",
+        "pgvector_version": expected_pgvector_version(),
         "rows": ROWS,
-        "dimensions": list(DIMENSIONS),
+        "dimensions": list(selected_dimensions),
         "warmup_rounds": WARMUP,
         "measured_rounds": SAMPLES,
         "modes": [
             {"cache_mode": cache_mode, "concurrent_writer": concurrent_writer}
-            for cache_mode, concurrent_writer in MODES
+            for cache_mode, concurrent_writer in selected_modes
         ],
         "workloads": cases,
         "cases": cases,
         "raw_evidence_files": [],
     }
+    if args.shard_id:
+        result["shard_id"] = args.shard_id
+        result["rewrites"] = list(selected_rewrites)
     write_measurement(measurement_path, result)
     try:
-        for dimensions in DIMENSIONS:
-            for changed_rows in REWRITES:
-                for cache_mode, concurrent_writer in MODES:
+        for dimensions in selected_dimensions:
+            for changed_rows in selected_rewrites:
+                for cache_mode, concurrent_writer in selected_modes:
                     writer_mode = "concurrent" if concurrent_writer else "serial"
                     print(
                         f"=== Exact-package centroid cost: {dimensions} dimensions, "
@@ -266,4 +317,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(sys.argv[1:]))

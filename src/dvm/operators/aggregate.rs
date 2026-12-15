@@ -534,7 +534,13 @@ pub(crate) fn centroid_signed_delta_sql(
         .iter()
         .map(|name| qualified_column("d", name))
         .collect::<Vec<_>>();
-    let row_id = build_hash_expr_for_domain("GROUP_KEY", &keys);
+    // Match the singleton identity used by FULL refresh and centroid initialization.
+    // A scalar aggregate retains this identity even when its last input is deleted.
+    let row_id = if keys.is_empty() {
+        "pgtrickle.encode_row_id_v3('GROUP_KEY', ROW('__singleton_group'::text))".to_string()
+    } else {
+        build_hash_expr_for_domain("GROUP_KEY", &keys)
+    };
     let sql = format!(
         "SELECT {row_id} AS __pgt_row_id, d.* FROM (\
          SELECT {prefix}SUM(CASE __pgt_action WHEN 'I' THEN 1::bigint WHEN 'D' THEN -1::bigint ELSE NULL END)::bigint AS __pgt_group_delta, \
@@ -1116,6 +1122,7 @@ fn build_intermediate_agg_delta(
     group_output: &[String],
     aggregates: &[AggExpr],
     delta_cte: &str,
+    child_diff_result: Option<DiffResult>,
 ) -> Result<DiffResult, PgTrickleError> {
     let source_from = child_to_from_sql_in_context(child, ctx, true);
 
@@ -1302,27 +1309,17 @@ fn build_intermediate_agg_delta(
             hashable_group_match(&d_keys, &n_keys)
         };
 
-        // Format column sections
-        let extra_d_groups = if d_group_refs.is_empty() {
-            String::new()
-        } else {
-            format!("{}, ", d_group_refs.join(", "))
+        let format_cols = |groups: Vec<String>, aggs: Vec<String>| -> String {
+            let mut cols = groups;
+            cols.extend(aggs);
+            if cols.is_empty() {
+                String::new()
+            } else {
+                format!(",\n       {}", cols.join(",\n       "))
+            }
         };
-        let extra_n_groups = if n_group_refs.is_empty() {
-            String::new()
-        } else {
-            format!("{}, ", n_group_refs.join(", "))
-        };
-        let extra_old_aggs = if old_agg_exprs.is_empty() {
-            String::new()
-        } else {
-            format!(",\n       {}", old_agg_exprs.join(",\n       "))
-        };
-        let extra_new_aggs = if new_agg_refs.is_empty() {
-            String::new()
-        } else {
-            format!(",\n       {}", new_agg_refs.join(",\n       "))
-        };
+        let d_cols = format_cols(d_group_refs, old_agg_exprs);
+        let n_cols = format_cols(n_group_refs, new_agg_refs);
 
         let delta_group_aliases = group_columns
             .iter()
@@ -1355,8 +1352,7 @@ fn build_intermediate_agg_delta(
             "\
 -- D events: old state (algebraic: old = new - ins + del)
 SELECT {row_id_d} AS __pgt_row_id,
-       'D'::TEXT AS __pgt_action,
-       {extra_d_groups}{old_pgt_count} AS __pgt_count{extra_old_aggs}
+       'D'::TEXT AS __pgt_action{d_cols}
 FROM {delta_from}
 LEFT JOIN {new_rescan_cte} n ON {join_cond}{old_presence}
 
@@ -1364,8 +1360,7 @@ UNION ALL
 
 -- I events: new state of affected groups
 SELECT {row_id_n} AS __pgt_row_id,
-       'I'::TEXT AS __pgt_action,
-       {extra_n_groups}n.__pgt_count{extra_new_aggs}
+       'I'::TEXT AS __pgt_action{n_cols}
 FROM {new_rescan_cte} n{new_presence}",
         );
 
@@ -1379,51 +1374,106 @@ FROM {new_rescan_cte} n{new_presence}",
             has_key_changed: false,
         })
     } else {
-        // ── EXCEPT ALL path: rescan old data ────────────────────────
+        // ── Pre-change rescan path: rescan old data ─────────────────
         //
-        // Old data = current data - delta inserts + delta deletes.
-        // We use EXCEPT ALL / UNION ALL which works positionally (by column
-        // position, not by name). The source side uses SELECT * from the
-        // original FROM clause, while the delta side uses the child delta
-        // CTE columns. Positional matching handles name differences.
+        // Prefer per-leaf / combined pre-change reconstruction (NOT EXISTS per
+        // keyed leaf + inline join FROM) whenever SnapshotPlan supports it,
+        // avoiding a duplicate diff_node(child) traversal, full-table EXCEPT ALL
+        // spills, and hidden-alias errors when child is a join.
+        let old_rescan_cte = ctx.next_cte_name("agg_old");
+        let old_rescan_sql = if crate::dvm::snapshot::SnapshotPlan::for_tree(child)
+            .uses_pre_change()
+            && child_diff_result.is_some()
+        {
+            let (pre_from_sql, pre_where_sql, pre_group_by, pre_aggs) =
+                crate::dvm::operators::join_common::build_pre_change_aggregate_rescan_parts(
+                    child,
+                    group_by,
+                    aggregates,
+                    ctx.scan_delta_ctes(),
+                    ctx.fallback_leaf_oids(),
+                    ctx.st_source_pgt_ids(),
+                );
+            let mut old_selects = Vec::with_capacity(pre_group_by.len() + 1 + pre_aggs.len());
+            for (expr, output) in pre_group_by.iter().zip(group_columns.iter()) {
+                let expr_sql = expr.to_sql();
+                let qt_output = quote_ident(output);
+                if expr_sql == *output && !expr_sql.contains('(') {
+                    old_selects.push(qt_output);
+                } else {
+                    old_selects.push(format!("{expr_sql} AS {qt_output}"));
+                }
+            }
+            old_selects.push("COUNT(*) AS __pgt_count".to_string());
+            for agg in &pre_aggs {
+                old_selects.push(format!(
+                    "{} AS {}",
+                    agg_to_rescan_sql(agg),
+                    quote_ident(&agg.alias),
+                ));
+            }
+            let pre_group_by_sql = if pre_group_by.is_empty() {
+                String::new()
+            } else {
+                let gb: Vec<String> = pre_group_by.iter().map(Expr::to_sql).collect();
+                format!("\nGROUP BY {}", gb.join(", "))
+            };
+            let pre_group_filter = if group_output.is_empty() {
+                String::new()
+            } else {
+                build_group_filter(delta_cte, &pre_group_by, group_output, None)
+            };
+            let pre_where_clause = match (pre_where_sql.is_empty(), pre_group_filter.is_empty()) {
+                (true, true) => String::new(),
+                (false, true) => format!("\n{}", pre_where_sql.trim_start()),
+                (true, false) => format!("\nWHERE {pre_group_filter}"),
+                (false, false) => {
+                    format!("\n{}\n  AND {pre_group_filter}", pre_where_sql.trim_start())
+                }
+            };
+            format!(
+                "SELECT {selects}\nFROM {pre_from_sql}{pre_where_clause}{pre_group_by_sql}",
+                selects = old_selects.join(",\n       "),
+            )
+        } else {
+            // Fallback EXCEPT ALL path (e.g. SemiJoin, AntiJoin, Distinct, Window)
+            let child_result = match child_diff_result {
+                Some(result) => result,
+                None => ctx.diff_node(child)?,
+            };
+            let child_input = ctx.positional_cte_input(
+                &child_result.cte_name,
+                &child_result.columns,
+                "__pgt_agg_old_input",
+            );
+            let delta_col_list = child_input.col_refs.join(", ");
 
-        // Get the child's delta CTE columns (these are what diff_node
-        // produced for the child). We need data columns only (excluding
-        // __pgt_action, __pgt_row_id).
-        let child_result = ctx.diff_node(child)?;
-        let delta_data_cols: Vec<String> = child_result
-            .columns
-            .iter()
-            .map(|c| quote_ident(c))
-            .collect();
-        let delta_col_list = delta_data_cols.join(", ");
-
-        // Use the same alias for the old_rescan wrapper as the original
-        // FROM expression so qualified column refs resolve correctly.
-        let old_rescan_alias = if from_sql.starts_with('(') {
-            if let Some(as_pos) = from_sql.rfind(" AS ") {
-                from_sql[as_pos + 4..].trim_matches('"').to_string()
+            // Use the same alias for the old_rescan wrapper as the original
+            // FROM expression so qualified column refs resolve correctly.
+            let old_rescan_alias = if from_sql.starts_with('(') {
+                if let Some(as_pos) = from_sql.rfind(" AS ") {
+                    from_sql[as_pos + 4..].trim_matches('"').to_string()
+                } else {
+                    "__pgt_old".to_string()
+                }
             } else {
                 "__pgt_old".to_string()
-            }
-        } else {
-            "__pgt_old".to_string()
-        };
+            };
 
-        let old_rescan_cte = ctx.next_cte_name("agg_old");
-        let old_rescan_sql = format!(
-            "SELECT {selects}\nFROM (\
-             SELECT * FROM {from_sql}{where_connector} \
-             EXCEPT ALL \
-             SELECT {delta_col_list} FROM {child_delta} WHERE __pgt_action = 'I' \
-             UNION ALL \
-             SELECT {delta_col_list} FROM {child_delta} WHERE __pgt_action = 'D'\
-             ) {old_alias}{group_by}",
-            selects = rescan_selects.join(",\n       "),
-            child_delta = child_result.cte_name,
-            old_alias = quote_ident(&old_rescan_alias),
-            group_by = group_by_sql,
-        );
+            format!(
+                "SELECT {selects}\nFROM (\
+                 SELECT * FROM {from_sql}{where_connector} \
+                 EXCEPT ALL \
+                 SELECT {delta_col_list} FROM {child_delta} WHERE __pgt_action = 'I' \
+                 UNION ALL \
+                 SELECT {delta_col_list} FROM {child_delta} WHERE __pgt_action = 'D'\
+                 ) {old_alias}{group_by}",
+                selects = rescan_selects.join(",\n       "),
+                child_delta = child_input.from_sql,
+                old_alias = quote_ident(&old_rescan_alias),
+                group_by = group_by_sql,
+            )
+        };
         ctx.add_cte(old_rescan_cte.clone(), old_rescan_sql);
 
         // ── Final CTE: emit D/I pairs ───────────────────────────────
@@ -1448,18 +1498,16 @@ FROM {new_rescan_cte} n{new_presence}",
             build_hash_expr_for_domain("GROUP_KEY", &group_hash_o)
         };
 
-        let new_group_refs = group_columns
+        let new_group_refs: Vec<String> = group_columns
             .iter()
             .zip(group_output)
             .map(|(column, output)| format!("n.{} AS {}", quote_ident(column), quote_ident(output)))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let old_group_refs = group_columns
+            .collect();
+        let old_group_refs: Vec<String> = group_columns
             .iter()
             .zip(group_output)
             .map(|(column, output)| format!("o.{} AS {}", quote_ident(column), quote_ident(output)))
-            .collect::<Vec<_>>()
-            .join(", ");
+            .collect();
 
         let new_agg_refs: Vec<String> = aggregates
             .iter()
@@ -1470,41 +1518,30 @@ FROM {new_rescan_cte} n{new_presence}",
             .map(|a| format!("o.{}", quote_ident(&a.alias)))
             .collect();
 
-        let extra_new_groups = if new_group_refs.is_empty() {
-            String::new()
-        } else {
-            format!("{new_group_refs}, ")
+        let format_cols = |groups: Vec<String>, aggs: Vec<String>| -> String {
+            let mut cols = groups;
+            cols.extend(aggs);
+            if cols.is_empty() {
+                String::new()
+            } else {
+                format!(",\n       {}", cols.join(",\n       "))
+            }
         };
-        let extra_old_groups = if old_group_refs.is_empty() {
-            String::new()
-        } else {
-            format!("{old_group_refs}, ")
-        };
-        let extra_new_aggs = if new_agg_refs.is_empty() {
-            String::new()
-        } else {
-            format!(",\n       {}", new_agg_refs.join(",\n       "))
-        };
-        let extra_old_aggs = if old_agg_refs.is_empty() {
-            String::new()
-        } else {
-            format!(",\n       {}", old_agg_refs.join(",\n       "))
-        };
+        let old_cols = format_cols(old_group_refs, old_agg_refs);
+        let new_cols = format_cols(new_group_refs, new_agg_refs);
 
         let final_sql = format!(
             "\
 -- D events: old state of affected groups
 SELECT {row_id_old} AS __pgt_row_id,
-       'D'::TEXT AS __pgt_action,
-       {extra_old_groups}o.__pgt_count{extra_old_aggs}
+       'D'::TEXT AS __pgt_action{old_cols}
 FROM {old_rescan_cte} o
 
 UNION ALL
 
 -- I events: new state of affected groups
 SELECT {row_id_new} AS __pgt_row_id,
-       'I'::TEXT AS __pgt_action,
-       {extra_new_groups}n.__pgt_count{extra_new_aggs}
+       'I'::TEXT AS __pgt_action{new_cols}
 FROM {new_rescan_cte} n",
         );
 
@@ -2446,14 +2483,21 @@ pub fn diff_aggregate(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
     // reads from the trigger transition temp tables via diff_scan.
     let use_p5 = matches!(ctx.delta_source(), DeltaSource::ChangeBuffer)
         && is_direct_agg_eligible(child, group_by, aggregates, ctx);
-    let (delta_cte, group_output) = if use_p5 {
-        generate_direct_agg_delta(ctx, child, group_by, aggregates)?
+    let (delta_cte, group_output, child_diff_result) = if use_p5 {
+        let (delta_cte, group_output) =
+            generate_direct_agg_delta(ctx, child, group_by, aggregates)?;
+        (delta_cte, group_output, None)
     } else {
         // ── Standard path: differentiate child first ───────────────────
         let child_result = ctx.diff_node_in_intermediate(child)?;
+        let child_input = ctx.positional_cte_input(
+            &child_result.cte_name,
+            &child_result.columns,
+            "__pgt_agg_input",
+        );
 
         // Resolve group-by expressions against child CTE's column names.
-        let child_cols = &child_result.columns;
+        let child_cols = &child_input.column_names;
         let group_resolved: Vec<String> = group_by
             .iter()
             .map(|e| resolve_group_col(e, child_cols))
@@ -2586,12 +2630,12 @@ pub fn diff_aggregate(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
         let delta_sql = format!(
             "SELECT {selects}\nFROM {child_cte}{group_by}",
             selects = delta_selects.join(",\n       "),
-            child_cte = child_result.cte_name,
+            child_cte = child_input.from_sql,
             group_by = group_by_clause,
         );
         ctx.add_cte(delta_cte.clone(), delta_sql);
 
-        (delta_cte, group_output)
+        (delta_cte, group_output, Some(child_result))
     };
     let group_columns = internal_group_columns(&group_output);
 
@@ -2641,6 +2685,7 @@ pub fn diff_aggregate(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
             &group_output,
             aggregates,
             &delta_cte,
+            child_diff_result,
         );
     }
 
@@ -4105,6 +4150,35 @@ pub fn agg_merge_expr(agg: &AggExpr, has_rescan: bool) -> String {
 mod tests {
     use super::*;
     use crate::dvm::operators::test_helpers::*;
+
+    #[test]
+    fn test_centroid_signed_delta_uses_scalar_group_identity() {
+        let mut avg = avg_col("embedding", "centroid");
+        avg.function = AggFunc::VectorAvg;
+        let child = scan(1, "source", "public", "s", &["grp", "embedding"]);
+        let scalar = aggregate(vec![], vec![avg.clone()], child.clone());
+        let columns = vec!["grp".to_string(), "embedding".to_string()];
+        let (sql, groups) =
+            centroid_signed_delta_sql(&scalar, "SELECT * FROM changes", &columns).unwrap();
+        let row_id = crate::dvm::row_id_expr_for_tree(
+            "SELECT avg(embedding) AS centroid FROM source",
+            Some(&scalar),
+        );
+        assert_eq!(
+            row_id,
+            "pgtrickle.encode_row_id_v3('GROUP_KEY', ROW('__singleton_group'::text))"
+        );
+        assert!(sql.starts_with(&format!("SELECT {row_id} AS __pgt_row_id,")));
+        assert!(groups.is_empty());
+
+        let grouped = aggregate(vec![colref("grp")], vec![avg], child);
+        let (sql, groups) =
+            centroid_signed_delta_sql(&grouped, "SELECT * FROM changes", &columns).unwrap();
+        assert_eq!(groups, vec!["grp"]);
+        assert!(sql.starts_with(
+            "SELECT pgtrickle.encode_row_id_v3('GROUP_KEY', ROW(d.\"grp\")) AS __pgt_row_id,"
+        ));
+    }
 
     #[test]
     fn test_centroid_initialization_admits_fixed_vector_and_rejects_distinct() {
@@ -7627,6 +7701,7 @@ mod tests {
             &[],
             &aggregates,
             "candidate_delta",
+            None,
         )
         .expect("COUNT over a deduped UNION subquery should be reconstructible");
         let sql = ctx.build_with_query(&result.cte_name);
@@ -7676,6 +7751,7 @@ mod tests {
             &group_output,
             &[],
             "candidate_delta",
+            None,
         )
         .expect("duplicate public group names should remain positionally addressable");
         let sql = ctx.build_with_query(&result.cte_name);
@@ -7715,6 +7791,7 @@ mod tests {
             &[],
             &[count_star("item_count")],
             "items_delta",
+            None,
         )
         .expect("scalar COUNT delta should be generated");
         let sql = ctx.build_with_query(&result.cte_name);

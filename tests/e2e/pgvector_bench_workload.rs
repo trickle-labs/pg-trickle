@@ -224,17 +224,25 @@ async fn centroid_refresh_with_writer_lock(
     )
 }
 
-fn centroid_plan_buffers(explain: &serde_json::Value) -> serde_json::Value {
-    let root = explain
-        .as_array()
-        .and_then(|items| items.first())
-        .and_then(|item| item.get("Plan"))
-        .unwrap_or(explain);
+fn centroid_plan_buffers(
+    first: &serde_json::Value,
+    catchup: Option<&serde_json::Value>,
+) -> serde_json::Value {
+    let blocks = |key: &str| {
+        std::iter::once(first)
+            .chain(catchup)
+            .map(|plan| {
+                plan.pointer("/0/Plan").unwrap_or(plan)[key]
+                    .as_i64()
+                    .unwrap_or(0)
+            })
+            .sum::<i64>()
+    };
     serde_json::json!({
-        "shared_hit_blocks": root.get("Shared Hit Blocks").and_then(serde_json::Value::as_i64).unwrap_or(0),
-        "shared_read_blocks": root.get("Shared Read Blocks").and_then(serde_json::Value::as_i64).unwrap_or(0),
-        "shared_dirtied_blocks": root.get("Shared Dirtied Blocks").and_then(serde_json::Value::as_i64).unwrap_or(0),
-        "shared_written_blocks": root.get("Shared Written Blocks").and_then(serde_json::Value::as_i64).unwrap_or(0)
+        "shared_hit_blocks": blocks("Shared Hit Blocks"),
+        "shared_read_blocks": blocks("Shared Read Blocks"),
+        "shared_dirtied_blocks": blocks("Shared Dirtied Blocks"),
+        "shared_written_blocks": blocks("Shared Written Blocks")
     })
 }
 
@@ -247,7 +255,7 @@ fn centroid_plan_buffers_reads_root_buffer_counts() {
         "Shared Written Blocks": 1
     }}]);
     assert_eq!(
-        centroid_plan_buffers(&plan),
+        centroid_plan_buffers(&plan, None),
         serde_json::json!({
             "shared_hit_blocks": 7,
             "shared_read_blocks": 3,
@@ -255,6 +263,10 @@ fn centroid_plan_buffers_reads_root_buffer_counts() {
             "shared_written_blocks": 1
         })
     );
+    let catchup = serde_json::json!([{"Plan": {"Shared Hit Blocks": 5}}]);
+    let total = centroid_plan_buffers(&plan, Some(&catchup));
+    assert_eq!(total["shared_hit_blocks"], 12);
+    assert_eq!(total["shared_read_blocks"], 3);
 }
 
 fn has_index(value: &serde_json::Value, index: &str) -> bool {
@@ -979,7 +991,16 @@ async fn test_pgvector_filtered_ann_workload() {
         let mut recalls = Vec::new();
         let mut recorded_plan = serde_json::Value::Null;
         let mut exact_plan = serde_json::Value::Null;
-        let mut settings = (String::new(), String::new());
+        let mut settings = (
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+        );
+        let hnsw_iterative_override = std::env::var("PGVECTOR_BENCH_HNSW_ITERATIVE_SCAN").ok();
+        let ivfflat_probes_override = std::env::var("PGVECTOR_BENCH_IVFFLAT_PROBES").ok();
+        let effective_io_override = std::env::var("PGVECTOR_BENCH_EFFECTIVE_IO_CONCURRENCY").ok();
         for id in 1..=samples {
             let (tenant, query): (i32, String) = sqlx::query_as(
                 "SELECT tenant, embedding::text FROM vector_bench_source WHERE id = $1",
@@ -989,6 +1010,27 @@ async fn test_pgvector_filtered_ann_workload() {
             .await
             .expect("query vector");
             let mut tx = db.pool.begin().await.expect("benchmark transaction");
+            if let Some(ref mode) = hnsw_iterative_override {
+                sqlx::query("SELECT set_config('hnsw.iterative_scan', $1, true)")
+                    .bind(mode)
+                    .execute(&mut *tx)
+                    .await
+                    .expect("set hnsw.iterative_scan");
+            }
+            if let Some(ref probes) = ivfflat_probes_override {
+                sqlx::query("SELECT set_config('ivfflat.probes', $1, true)")
+                    .bind(probes)
+                    .execute(&mut *tx)
+                    .await
+                    .expect("set ivfflat.probes");
+            }
+            if let Some(ref io_conc) = effective_io_override {
+                sqlx::query("SELECT set_config('effective_io_concurrency', $1, true)")
+                    .bind(io_conc)
+                    .execute(&mut *tx)
+                    .await
+                    .expect("set effective_io_concurrency");
+            }
             sqlx::query("SET LOCAL enable_seqscan = off")
                 .execute(&mut *tx)
                 .await
@@ -1014,7 +1056,11 @@ async fn test_pgvector_filtered_ann_workload() {
                     .await
                     .expect("ANN plan");
                 settings = sqlx::query_as(
-                    "SELECT current_setting('hnsw.ef_search'), current_setting('ivfflat.probes')",
+                    "SELECT current_setting('hnsw.ef_search'), \
+                            current_setting('ivfflat.probes'), \
+                            current_setting('hnsw.iterative_scan'), \
+                            current_setting('effective_io_concurrency'), \
+                            current_setting('io_method')",
                 )
                 .fetch_one(&mut *tx)
                 .await
@@ -1081,6 +1127,7 @@ async fn test_pgvector_filtered_ann_workload() {
         results.push(serde_json::json!({"method": method, "metric": "cosine", "tenant_fraction": 0.1,
             "k": 10, "retrieval_ms": percentiles(latencies), "recall_at_k": recalls,
             "hnsw_ef_search": settings.0, "ivfflat_probes": settings.1,
+            "hnsw_iterative_scan": settings.2, "effective_io_concurrency": settings.3, "io_method": settings.4,
             "index_bytes": index_bytes, "corpus_total_bytes_including_indexes": corpus_bytes, "ann_plan": recorded_plan, "exact_plan": exact_plan}));
         db.execute("DROP INDEX vector_bench_ann").await;
     }
@@ -1457,6 +1504,7 @@ async fn test_pgvector_filtered_ann_workload() {
     .await
     .expect("check repeated centroid inputs");
     assert!(distinct_inputs, "repeated source vectors must be distinct");
+    let mut suppressed = group_shapes.map(|_| false);
     for round in 0..warmup_rounds + centroid_samples {
         let source_id = if round % 2 == 0 {
             alternate_source
@@ -1559,7 +1607,9 @@ async fn test_pgvector_filtered_ann_workload() {
                 let refresh_sql = format!(
                     "EXPLAIN (ANALYZE, BUFFERS, WAL, FORMAT JSON) SELECT pgtrickle.refresh_stream_table('{stream}')"
                 );
-                let (refresh_plan, elapsed_ms, writer_lock_wait_ms, writer_transaction_ms) =
+                let mut catchup_plan = None;
+                let mut catchup_ms = 0.0;
+                let (refresh_plan, first_refresh_ms, writer_lock_wait_ms, writer_transaction_ms) =
                     if centroid_concurrent_writer && round >= warmup_rounds {
                         let (plan, elapsed, lock_wait, writer_tx) =
                             centroid_refresh_with_writer_lock(
@@ -1578,15 +1628,16 @@ async fn test_pgvector_filtered_ann_workload() {
                         .await
                         .expect("check concurrent centroid refresh progress");
                         if held_back {
+                            let catchup_start = Instant::now();
                             let catchup: serde_json::Value =
                                 sqlx::query_scalar(sqlx::AssertSqlSafe(refresh_sql.clone()))
                                     .fetch_one(&mut *conn)
                                     .await
                                     .expect("catch up centroid refresh after writer commit");
-                            (catchup, elapsed, lock_wait, writer_tx)
-                        } else {
-                            (plan, elapsed, lock_wait, writer_tx)
+                            catchup_ms = catchup_start.elapsed().as_secs_f64() * 1000.0;
+                            catchup_plan = Some(catchup);
                         }
+                        (plan, elapsed, lock_wait, writer_tx)
                     } else {
                         let plan: serde_json::Value =
                             sqlx::query_scalar(sqlx::AssertSqlSafe(refresh_sql))
@@ -1595,8 +1646,10 @@ async fn test_pgvector_filtered_ann_workload() {
                                 .expect("repeat centroid refresh with buffer counts");
                         (plan, start.elapsed().as_secs_f64() * 1000.0, 0.0, 0.0)
                     };
+                // Include both calls, excluding the history probe between them.
+                let elapsed_ms = first_refresh_ms + catchup_ms;
                 let refresh_execution_ms = (elapsed_ms - writer_lock_wait_ms).max(0.0);
-                let buffer_usage = centroid_plan_buffers(&refresh_plan);
+                let buffer_usage = centroid_plan_buffers(&refresh_plan, catchup_plan.as_ref());
                 let after_source: (i64, i64) = sqlx::query_as(
                     "SELECT COALESCE(pg_stat_get_xact_tuples_returned('vector_centroid_source'::regclass), 0)::bigint, \
                             COALESCE(pg_stat_get_xact_tuples_fetched('vector_centroid_source'::regclass), 0)::bigint",
@@ -1625,32 +1678,41 @@ async fn test_pgvector_filtered_ann_workload() {
                     }
                 );
                 assert!(!history.1, "repeated centroid refresh fell back to FULL");
-                if variant == "algebraic" {
-                    let allowed = if centroid_rewrite_rows < 2048 {
-                        history.2 == "centroid_algebraic"
-                    } else {
-                        matches!(
-                            history.2.as_str(),
-                            "centroid_algebraic"
-                                | "centroid_rebase_group_rescan"
-                                | "centroid_group_rescan"
-                                | "merge"
-                        )
-                    };
-                    if !allowed {
-                        let detail: String = sqlx::query_scalar("SELECT format('baseline=%s frontier=%s materialized_xid=%s rebase_marker=%s history=%s', COALESCE(c.baseline_frontier::text, 'null'), COALESCE(t.frontier::text, 'null'), COALESCE(c.materialized_xid::text, 'null'), COALESCE(c.last_change_limit_rebase::text, 'null'), COALESCE(h.refresh_reason_detail, 'null')) FROM pgtrickle.pgt_stream_tables t LEFT JOIN pgtrickle.pgt_centroid_states c USING (pgt_id) LEFT JOIN LATERAL (SELECT refresh_reason_detail FROM pgtrickle.pgt_refresh_history h WHERE h.pgt_id = t.pgt_id AND h.status = 'COMPLETED' ORDER BY h.refresh_id DESC LIMIT 1) h ON true WHERE t.pgt_name = $1")
-                            .bind(&stream).fetch_one(&mut *conn).await.expect("inspect unexpected centroid fallback");
-                        panic!(
-                            "round {round} {group} expected algebraic maintenance, got {}: {detail}",
-                            history.2
-                        );
-                    }
-                }
                 let detail = history
                     .3
                     .as_deref()
                     .and_then(|value| serde_json::from_str::<serde_json::Value>(value).ok())
                     .unwrap_or_default();
+                if variant == "algebraic" {
+                    let fallback = detail["centroid_fallback"]["reason"].as_str();
+                    let rebase = &detail["centroid_rebase"];
+                    let limit = centroid_rewrite_rows >= 2048
+                        && fallback == Some("STATE_REJECTED")
+                        && rebase["reason"].as_str().is_some_and(|r| {
+                            r.contains("centroid state requires rebase: ChangeLimit")
+                        });
+                    let allowed = match history.2.as_str() {
+                        "centroid_algebraic" => fallback.is_none() && rebase.is_null(),
+                        "centroid_rebase_group_rescan" => limit && rebase["outcome"] == "bound",
+                        "centroid_group_rescan" | "merge" | "pipeline" => {
+                            (limit
+                                && rebase["outcome"] == "unbound"
+                                && rebase["rebuild"] == "suppressed_consecutive_change_limit")
+                                || (suppressed[group_idx]
+                                    && fallback == Some("STATE_UNBOUND")
+                                    && rebase.is_null())
+                        }
+                        _ => false,
+                    };
+                    assert!(
+                        allowed,
+                        "round {round} {group} unexpected centroid strategy {}: {detail}",
+                        history.2
+                    );
+                    suppressed[group_idx] = rebase["rebuild"]
+                        == "suppressed_consecutive_change_limit"
+                        || fallback == Some("STATE_UNBOUND");
+                }
                 let concurrent_group = if centroid_concurrent_writer {
                     " UNION SELECT 1000"
                 } else {
@@ -1718,6 +1780,8 @@ async fn test_pgvector_filtered_ann_workload() {
                         "affected_source_rows": affected_source_rows,
                         "source_mutation_ms": mutation_ms,
                         "refresh_ms": elapsed_ms,
+                        "first_refresh_ms": first_refresh_ms,
+                        "catchup_ms": catchup_ms,
                         "refresh_execution_after_lock_ms": refresh_execution_ms,
                         "cache_reset_ms": cache_reset_ms,
                         "writer_lock_wait_ms": if centroid_concurrent_writer { Some(writer_lock_wait_ms) } else { None },
@@ -1730,6 +1794,7 @@ async fn test_pgvector_filtered_ann_workload() {
                         "auxiliary_state_logical_bytes": state_bytes,
                         "fallback_reason": detail.get("centroid_fallback").and_then(|value| value.get("reason")),
                         "rebase": detail.get("centroid_rebase"),
+                        "centroid_decision_timings_ms": detail.get("centroid_decision_timings_ms"),
                         "max_absolute_component_error": max_error
                     }));
                 }
@@ -1796,7 +1861,7 @@ async fn test_pgvector_filtered_ann_workload() {
         serde_json::json!({"schema": 1, "postgres": versions.0,
         "pgvector": versions.1, "pg_trickle": versions.2, "host_arch": std::env::consts::ARCH,
         "data": "md5(id:dimension), seedless deterministic", "rows": rows, "dimensions": dim,
-        "ann": results, "centroid_baseline": centroid, "centroid_repeated": {"warmup_rounds": warmup_rounds, "measured_rounds": centroid_samples, "changed_rows_per_round": centroid_rewrite_rows, "cache_mode": &centroid_cache_mode, "concurrent_writer": centroid_concurrent_writer, "lock_wait_ms": lock_wait_summary, "cache_reset_ms": cache_reset_summary, "observations": repeated, "summary": repeated_summary, "notes": "Each measured round changes the configured number of source vectors; group and strategy order rotate after three warmup rounds. Warm samples pre-read source, materialized, and centroid-state pages. Cold samples stop PostgreSQL, drop the Linux host page cache, then start the isolated container before each timed refresh; reset time is reported separately. Concurrent samples toggle an unprojected source key while refresh runs, preserving centroid values; observed writer lock waits are sampled at 1 ms intervals, and the writer transaction remains open for at least 10 ms. This is a controlled single-writer overlap case, not sustained writer throughput. All affected groups are checked against native AVG. Refresh timings exclude mutation, cache reset, and validation; mutation time, WAL, tuple visits, buffer counts, storage, and state bytes are recorded separately."}, "centroid_notes": "The one-row baseline refreshes use EXPLAIN ANALYZE; SPI work may not be individually visible in the plan. Repeated samples use EXPLAIN ANALYZE BUFFERS WAL and record top-level shared block counts, source tuple visits, storage, and auxiliary bytes. WAL is cluster-wide and includes the concurrent writer in writer cases; auxiliary bytes are logical payload estimates.", "refresh": {"operations": ["update embedding", "update embedding", "delete"],
+        "ann": results, "centroid_baseline": centroid, "centroid_repeated": {"warmup_rounds": warmup_rounds, "measured_rounds": centroid_samples, "changed_rows_per_round": centroid_rewrite_rows, "cache_mode": &centroid_cache_mode, "concurrent_writer": centroid_concurrent_writer, "lock_wait_ms": lock_wait_summary, "cache_reset_ms": cache_reset_summary, "observations": repeated, "summary": repeated_summary, "notes": "Each measured round changes the configured number of source vectors; group and strategy order rotate after three warmup rounds. Warm samples pre-read source, materialized, and centroid-state pages. Cold samples stop PostgreSQL, drop the Linux host page cache, then start the isolated container before each timed refresh; reset time is reported separately. Concurrent samples toggle an unprojected source key while refresh runs, preserving centroid values; observed writer lock waits are sampled at 1 ms intervals, and the writer transaction remains open for at least 10 ms. This is a controlled single-writer overlap case, not sustained writer throughput. All affected groups are checked against native AVG. Refresh time and buffer counts include any post-commit catch-up call. Refresh timings exclude mutation, cache reset, and validation; mutation time, WAL, tuple visits, buffer counts, storage, and state bytes are recorded separately."}, "centroid_notes": "The one-row baseline refreshes use EXPLAIN ANALYZE; SPI work may not be individually visible in the plan. Repeated samples use EXPLAIN ANALYZE BUFFERS WAL and record top-level shared block counts, source tuple visits, storage, and auxiliary bytes. WAL is cluster-wide and includes the concurrent writer in writer cases; auxiliary bytes are logical payload estimates.", "refresh": {"operations": ["update embedding", "update embedding", "delete"],
         "changed_rows": [1, rows / 10, rows / 10], "elapsed_ms": refresh_ms,
         "wal_bytes_cluster_wide": wal_bytes,
         "full_elapsed_ms": full_refresh_ms, "full_wal_bytes_cluster_wide": full_wal_bytes,

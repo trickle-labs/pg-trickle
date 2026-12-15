@@ -6,7 +6,7 @@ The end-to-end revision-safe RAG comparison is documented in
 ### Long-running centroid drift
 
 The `centroid-drift` job in the manually dispatched E2E Benchmarks workflow runs 2,000 seeded
-mutation and refresh calls against a development image with pgvector 0.8.7.
+mutation and refresh calls against a development image with pgvector 1.0.0.
 It compares every group to native `avg(vector)` after each call and records
 the largest component error and fraction of the absolute-plus-relative
 tolerance at 100-call checkpoints. The run includes updates, deletes, NULL
@@ -17,7 +17,7 @@ The uploaded results identify the image and its extension files.
 To run it locally after building the version-specific image:
 
 ```sh
-PGS_E2E_IMAGE=pg_trickle_e2e_pgvector:0.8.7 PGVECTOR_EXPECTED_VERSION=0.8.7 \
+PGS_E2E_IMAGE=pg_trickle_e2e_pgvector:1.0.0 PGVECTOR_EXPECTED_VERSION=1.0.0 \
   ./scripts/run_e2e_tests.sh --retries 0 --test e2e_pgvector_tests \
   --run-ignored ignored-only --no-capture \
   -E 'test(test_centroid_long_running_drift_matches_native_avg)'
@@ -72,7 +72,7 @@ kind and row count; run without the trigger to investigate the bounded path.
 For a bounded control run on a packaged candidate image:
 
 ```sh
-PGS_E2E_IMAGE=pg_trickle_e2e_pgvector:0.8.7 \
+PGS_E2E_IMAGE=pg_trickle_e2e_pgvector:1.0.0 \
 PGVECTOR_SUB_ROWS=1000,10000 PGVECTOR_SUB_COUNTS=0,1,10 \
 PGVECTOR_SUB_DIM=384 PGVECTOR_SUB_STATISTICS=both PGVECTOR_SUB_FORCE_EXPLICIT=1 \
 PGVECTOR_SUB_PLAN_LOG=subscription-postgres.log \
@@ -99,18 +99,26 @@ subscriptions, with representative nested plans and explicit limitations.
 
 ## Version conformance
 
-The PR compatibility workflow packages pg_trickle for PostgreSQL 18.6 and
-tests pgvector 0.8.1 and 0.8.7 from digest-pinned upstream images. The first
-is a historical PostgreSQL 18 compatibility target, not a deployment
-recommendation; see the [pgvector changelog](https://github.com/pgvector/pgvector/blob/master/CHANGELOG.md)
-for fixes in later releases. The selected tests assert the installed versions
-and exercise a bounded set of helper, index, aggregate, security, and example
-paths. They do not prove every pgvector capability.
+The PR compatibility workflow packages pg_trickle for PostgreSQL 18 and
+targets pgvector 0.8.7 (minimum supported version) and 1.0.0 from digest-pinned
+upstream images. Versions 0.8.1 through 0.8.6 are retired from active
+qualification; consult the
+[pgvector changelog](https://github.com/pgvector/pgvector/blob/master/CHANGELOG.md)
+for index, aggregate and security fixes. Historical 0.8.1 benchmark logs,
+evidence-matrix tooling and measurement inputs remain available for
+reproducibility, not as a support claim. The selected tests assert the installed
+versions and exercise a bounded set of helper, index, aggregate, security, and
+example paths. The 1.0.0 job also exercises an actual upgrade from 0.8.7.
+Comparative 0.8.7 vs 1.0.0 performance, recall, centroid, subscription, and
+maintenance measurements are recorded in the
+[1.0.0 qualification report](results/2026-12-12-pgvector-1.0.0-qualification-amd64/README.md);
+pgvector 1.0.0 is the recommended deployment version on PostgreSQL 18, subject
+to passing exact-candidate release gates.
 
 To build a matching image locally, run `just build-e2e-image` followed by
-`./tests/build_e2e_pgvector_image.sh 0.8.7`. Set
-`PGS_E2E_IMAGE=pg_trickle_e2e_pgvector:0.8.7` and
-`PGVECTOR_EXPECTED_VERSION=0.8.7` when running the cases in
+`./tests/build_e2e_pgvector_image.sh 1.0.0` (or `0.8.7`). Set
+`PGS_E2E_IMAGE=pg_trickle_e2e_pgvector:1.0.0` and
+`PGVECTOR_EXPECTED_VERSION=1.0.0` when running the cases in
 `.github/workflows/pgvector-conformance.yml`.
 
 ## Workload measurements
@@ -168,14 +176,24 @@ more rows per round, up to the surviving source rows less two fixed inputs.
 It checks each selected strategy and all affected groups against native AVG
 with an absolute bound of `1e-5` plus a relative bound of `1e-6`, rejects
 missing components, and records each round's maximum absolute component error,
-refresh time, WAL, tuple visits, storage and logical state bytes without EXPLAIN. Set
-`PGVECTOR_CENTROID_SAMPLES` from 1 to 50 to change the number of rounds; a
-small sample cannot establish tail latency. The algebraic measurement asserts
-that every round uses algebraic state, so batches that trigger a rebase fail
-the benchmark rather than being silently counted as algebraic. The workload
-records source mutation time but does not measure concurrent load or natural
-rebase frequency. Use a dedicated host and more repetitions before drawing
-performance conclusions.
+refresh time, WAL, tuple visits, storage and logical state bytes. Each refresh
+uses `EXPLAIN (ANALYZE, BUFFERS, WAL)`. Set `PGVECTOR_CENTROID_SAMPLES` from
+1 to 50 to change the number of rounds. Small samples cannot establish tail
+latency.
+
+For the algebraic variant, compare `actual_strategy`, `fallback_reason` and
+`rebase` before interpreting a timing. Each changed vector contributes a
+retraction and an insertion. Rewriting 2,500 rows in one group can therefore
+exceed the 4,096-change limit. The workload accepts a successful change-limit
+rebase, suppression of a consecutive change-limit rebase, and subsequent
+unbound rescans of that same stream. Unexpected fallbacks fail the run.
+The decision timings in `centroid_decision_timings_ms` include time spent on
+rejected candidates. The `discarded` total overlaps the attempted stages.
+The optional controlled writer holds one transaction open during refresh.
+If the first call holds back its frontier, the workload refreshes again after
+commit. The reported refresh time sums `first_refresh_ms` and `catchup_ms`,
+excluding the intervening history probe. Buffer counts cover both calls.
+This measures lock overlap and cannot establish sustained writer throughput.
 
 The scheduled run also measures distance subscriptions separately with 1,000
 and 10,000 rows and zero, one, or ten subscriptions. Five one-row changes per

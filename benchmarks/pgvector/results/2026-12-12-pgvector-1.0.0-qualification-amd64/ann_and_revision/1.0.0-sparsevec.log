@@ -1,0 +1,8 @@
+Full E2E run id: full-e2e-33042-1797099029
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.22s
+────────────
+ Nextest run ID e333013a-6680-4637-b1ca-82959089f568 with nextest profile: default
+    Starting 1 test across 1 binary (155 tests skipped)
+        PASS [   5.518s] (1/1) pg_trickle::e2e_pgvector_tests test_pgvector_sparsevec_vector_dims_and_hnsw_differential
+────────────
+     Summary [   5.518s] 1 test run: 1 passed, 155 skipped

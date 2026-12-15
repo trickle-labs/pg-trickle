@@ -147,6 +147,9 @@ fn execute_caller_sql(sql: &str) -> Result<(), PgTrickleError> {
 #[pg_extern(schema = "pgtrickle", security_definer)]
 #[search_path(pgtrickle, pg_catalog, pg_temp)]
 fn write_and_refresh(sql: &str, stream_table_name: &str) {
+    if let Err(e) = crate::cdc::window::require_complete() {
+        raise_error_with_context(e);
+    }
     let caller = match security_context::capture_caller_context(
         security_context::EntryContext::SecurityDefiner,
     ) {
@@ -173,6 +176,7 @@ fn refresh_stream_table_impl(
     name: &str,
     entry_context: security_context::EntryContext,
 ) -> Result<(), PgTrickleError> {
+    crate::cdc::window::require_complete()?;
     // F16 (G8.2): Block manual refresh on read replicas — writes are not possible.
     let is_replica = Spi::get_one::<bool>("SELECT pg_is_in_recovery()")
         .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
@@ -331,13 +335,22 @@ pub(crate) fn execute_manual_refresh(
     table_name: &str,
     source_oids: &[pg_sys::Oid],
 ) -> Result<ManualRefreshResult, PgTrickleError> {
+    crate::cdc::window::require_complete()?;
     // Level-triggered recovery closes the gap when DDL notification was
     // missed. A retention catch-up runs inside the prepared detach protocol:
     // the snapshot is intentionally updated only after that cut completes.
     let mut checked = st.clone();
-    if !refresh::is_retention_catchup() && crate::catalog::partition_snapshot_changed(st.pgt_id)? {
-        StreamTableMeta::mark_for_reinitialize(st.pgt_id)?;
-        checked.needs_reinit = true;
+    if !refresh::is_retention_catchup() {
+        match crate::catalog::reconcile_source_descendants(st.pgt_id)? {
+            crate::catalog::DescendantReconcileOutcome::NoActionNeeded => {}
+            crate::catalog::DescendantReconcileOutcome::RequiresReinitialize => {
+                StreamTableMeta::mark_for_reinitialize(st.pgt_id)?;
+                checked.needs_reinit = true;
+            }
+            crate::catalog::DescendantReconcileOutcome::Suspended(reason) => {
+                return Err(PgTrickleError::InvalidArgument(reason));
+            }
+        }
     }
     let st = &checked;
     crate::dvm::retention::ensure_retention_capture(st.pgt_id)?;
@@ -441,16 +454,32 @@ pub(crate) fn execute_manual_refresh(
     // TopK tables use the scoped-recomputation refresh path regardless of
     // refresh_mode (they always do ORDER BY … LIMIT N via MERGE).
     let result = if st.topk_limit.is_some() {
-        refresh::execute_topk_refresh(st).map(|(ins, del)| {
-            pgrx::info!(
-                "Stream table {}.{} refreshed (TopK MERGE: +{} -{})",
-                schema,
-                table_name,
-                ins,
-                del,
+        let topk_res = refresh::execute_topk_refresh(st)?;
+        if st.needs_reinit {
+            for dep in StDependency::get_for_st(st.pgt_id)? {
+                if dep.source_type == "TABLE"
+                    && dep
+                        .column_snapshot
+                        .as_ref()
+                        .is_some_and(|snapshot| snapshot.get("partition_descendant_oids").is_some())
+                {
+                    crate::catalog::store_column_snapshot_for_pgt_id(st.pgt_id, dep.source_relid)?;
+                }
+            }
+            let sql = format!(
+                "UPDATE pgtrickle.pgt_stream_tables SET needs_reinit = FALSE WHERE pgt_id = {}",
+                st.pgt_id,
             );
-            (ins, del)
-        })
+            Spi::run(&sql).map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        }
+        pgrx::info!(
+            "Stream table {}.{} refreshed (TopK MERGE: +{} -{})",
+            schema,
+            table_name,
+            topk_res.0,
+            topk_res.1,
+        );
+        Ok(topk_res)
     } else if st.needs_reinit {
         // When needs_reinit is set (e.g. by DDL hooks for ATTACH/DETACH
         // PARTITION, or EC-16 function body change detection), force a
@@ -712,6 +741,11 @@ fn execute_manual_full_refresh_target(
     lock_sources: bool,
     distance_snapshot_prepared: bool,
 ) -> Result<(i64, i64), PgTrickleError> {
+    // Only the legacy IMMEDIATE transition trigger executes inside its
+    // source statement. It consumes no deferred CDC window.
+    if lock_sources || !st.refresh_mode.is_immediate() {
+        crate::cdc::window::require_complete()?;
+    }
     if schema == st.pgt_schema && table_name == st.pgt_name && st.is_populated && !st.needs_reinit {
         let strategy = crate::config::pg_trickle_full_refresh_strategy();
         let fallback = crate::config::pg_trickle_shadow_full_fallback();

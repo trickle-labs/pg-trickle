@@ -514,25 +514,60 @@ jobs:
         if: always()
         run: docker rm -f smoketest 2>/dev/null || true
 
-  # ── Publish GitHub Release ──────────────────────────────────────────────
+  # ── Packaged release qualification (parallel execution lanes) ──────────
   qualification-heavy:
-    name: Packaged release qualification (heavy vector/RAG)
+    name: Packaged release qualification (heavy / ${{ matrix.id }})
     needs: [build-release, test-release]
     runs-on: ubuntu-latest
-    timeout-minutes: 360
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: live-rag-100k-1536
+            artifact_name: qualification-evidence-heavy-live-rag-100k-1536
+            image_mode: pgvector
+            pgvector_version: "1.0.0"
+          - id: centroid-cost-1536
+            artifact_name: qualification-evidence-heavy-centroid-cost-1536
+            image_mode: pgvector
+            pgvector_version: "1.0.0"
+          - id: centroid-cost-768
+            artifact_name: qualification-evidence-heavy-centroid-cost-768
+            image_mode: pgvector
+            pgvector_version: "1.0.0"
+          - id: centroid-cost-384
+            artifact_name: qualification-evidence-heavy-centroid-cost-384
+            image_mode: pgvector
+            pgvector_version: "1.0.0"
+          - id: live-rag-10k-100k-384
+            artifact_name: qualification-evidence-heavy-live-rag-10k-100k-384
+            image_mode: pgvector
+            pgvector_version: "1.0.0"
+          - id: live-rag-100k-768
+            artifact_name: qualification-evidence-heavy-live-rag-100k-768
+            image_mode: pgvector
+            pgvector_version: "1.0.0"
+          - id: subscription-scale-100k
+            artifact_name: qualification-evidence-heavy-subscription-scale-100k
+            image_mode: pgvector
+            pgvector_version: "1.0.0"
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
+      - name: Prepare runner disk space
+        run: bash scripts/ci_prepare_disk.sh
+
       - name: Setup pgrx environment
         uses: ./.github/actions/setup-pgrx
 
-      - name: Download release packages
+      - name: Download Linux release package
         uses: actions/download-artifact@v8
         with:
-          pattern: release-*
-          path: dist/
+          name: release-linux-amd64
+          path: dist/release-linux-amd64
 
       - name: Build candidate PostgreSQL image for live workloads
         run: |
@@ -544,52 +579,159 @@ jobs:
           test -f candidate/lib/pg_trickle.so
           docker build -t pg_trickle_release_candidate:local \
             -f tests/Dockerfile.release-e2e .
-          PGS_E2E_BASE_IMAGE=pg_trickle_release_candidate:local tests/build_e2e_pgvector_image.sh 0.8.7
+          PGS_E2E_BASE_IMAGE=pg_trickle_release_candidate:local tests/build_e2e_pgvector_image.sh "${{ matrix.pgvector_version }}"
 
-      - name: Run heavy vector/RAG suites against the exact Linux package
+      - name: Run heavy qualification shard against the exact Linux package
         id: qualify-heavy
         env:
           QUALIFICATION_ONLY: ${{ inputs.qualification_only }}
         run: |
           set +e
-          mkdir -p qualification-logs/logs qualification-logs/results qualification-logs/raw
           ARCHIVE="$(find dist/release-linux-amd64 -maxdepth 1 -name '*.tar.gz' -print -quit)"
           VERSION="${GITHUB_REF_NAME#v}"
           if [[ "$QUALIFICATION_ONLY" == "true" ]]; then
             VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
           fi
           QUALIFICATION="tests/release/v${VERSION}-qualification.json"
-          FAILED=0
-          for suite in live-rag-100k subscription-scale-100k centroid-cost-matrix; do
-            echo "=== Qualification suite: ${suite} ==="
-            python3 scripts/run_release_suite.py \
-              --qualification "$QUALIFICATION" \
-              --suite "$suite" \
-              --artifact "$ARCHIVE" \
-              --candidate-commit "$GITHUB_SHA" \
-              --log "qualification-logs/logs/${suite}.log" \
-              --result "qualification-logs/results/${suite}.json"
-            if [[ $? -ne 0 ]]; then
-              FAILED=1
-            fi
-          done
-          echo "failed=${FAILED}" >> "$GITHUB_OUTPUT"
+          python3 scripts/run_release_qualification_job.py \
+            --qualification "$QUALIFICATION" \
+            --lane heavy \
+            --job-id "${{ matrix.id }}" \
+            --artifact "$ARCHIVE" \
+            --candidate-commit "$GITHUB_SHA" \
+            --output-dir qualification-logs
+          rc=$?
+          echo "failed=$(( rc != 0 ))" >> "$GITHUB_OUTPUT"
           exit 0
 
-      - name: Retain heavy qualification logs
+      - name: Retain heavy qualification shard logs
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: qualification-evidence-heavy
+          name: ${{ matrix.artifact_name }}
           path: qualification-logs/
           retention-days: 30
           if-no-files-found: error
+          overwrite: true
 
-      - name: Require all heavy qualification suites to pass
+      - name: Require heavy qualification shard to pass
         if: always()
         run: |
           if [[ "${{ steps.qualify-heavy.outputs.failed }}" != "0" ]]; then
-            echo "One or more heavy package qualification suites failed."
+            echo "Heavy package qualification shard ${{ matrix.id }} failed."
+            exit 1
+          fi
+
+  qualification-regular:
+    name: Packaged release qualification (regular / ${{ matrix.id }})
+    needs: [build-release, test-release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: criterion-diff-operators
+            artifact_name: qualification-evidence-regular-criterion-diff-operators
+            image_mode: none
+            pgvector_version: ""
+          - id: criterion-refresh-bench
+            artifact_name: qualification-evidence-regular-criterion-refresh-bench
+            image_mode: none
+            pgvector_version: ""
+          - id: pgvector-0.8.7
+            artifact_name: qualification-evidence-regular-pgvector-0.8.7
+            image_mode: pgvector
+            pgvector_version: "0.8.7"
+          - id: pgvector-1.0.0
+            artifact_name: qualification-evidence-regular-pgvector-1.0.0
+            image_mode: pgvector
+            pgvector_version: "1.0.0"
+          - id: contract-candidate-e2e
+            artifact_name: qualification-evidence-regular-contract-candidate-e2e
+            image_mode: candidate
+            pgvector_version: ""
+          - id: contract-light-and-upgrade
+            artifact_name: qualification-evidence-regular-contract-light-and-upgrade
+            image_mode: candidate
+            pgvector_version: ""
+          - id: database-workloads
+            artifact_name: qualification-evidence-regular-database-workloads
+            image_mode: candidate
+            pgvector_version: ""
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Prepare runner disk space
+        run: bash scripts/ci_prepare_disk.sh
+
+      - name: Setup pgrx environment
+        uses: ./.github/actions/setup-pgrx
+
+      - name: Download Linux release package
+        uses: actions/download-artifact@v8
+        with:
+          name: release-linux-amd64
+          path: dist/release-linux-amd64
+
+      - name: Build candidate PostgreSQL image for live workloads
+        if: matrix.image_mode != 'none'
+        run: |
+          ARCHIVE="$(find dist/release-linux-amd64 -maxdepth 1 -name '*.tar.gz' -print -quit)"
+          test -n "$ARCHIVE"
+          mkdir -p candidate
+          tar xzf "$ARCHIVE" -C candidate --strip-components=1
+          test -f candidate/extension/pg_trickle.control
+          test -f candidate/lib/pg_trickle.so
+          docker build -t pg_trickle_release_candidate:local \
+            -f tests/Dockerfile.release-e2e .
+          if [[ "${{ matrix.image_mode }}" == "pgvector" ]]; then
+            if [[ "${{ matrix.pgvector_version }}" == "1.0.0" ]]; then
+              PGS_E2E_BASE_IMAGE=pg_trickle_release_candidate:local tests/build_e2e_pgvector_image.sh 0.8.7
+            fi
+            PGS_E2E_BASE_IMAGE=pg_trickle_release_candidate:local tests/build_e2e_pgvector_image.sh "${{ matrix.pgvector_version }}"
+          fi
+
+      - name: Run regular qualification group against the exact Linux package
+        id: qualify-regular
+        env:
+          QUALIFICATION_ONLY: ${{ inputs.qualification_only }}
+        run: |
+          set +e
+          ARCHIVE="$(find dist/release-linux-amd64 -maxdepth 1 -name '*.tar.gz' -print -quit)"
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [[ "$QUALIFICATION_ONLY" == "true" ]]; then
+            VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
+          fi
+          QUALIFICATION="tests/release/v${VERSION}-qualification.json"
+          python3 scripts/run_release_qualification_job.py \
+            --qualification "$QUALIFICATION" \
+            --lane regular \
+            --job-id "${{ matrix.id }}" \
+            --artifact "$ARCHIVE" \
+            --candidate-commit "$GITHUB_SHA" \
+            --output-dir qualification-logs
+          rc=$?
+          echo "failed=$(( rc != 0 ))" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - name: Retain regular qualification group logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: qualification-logs/
+          retention-days: 30
+          if-no-files-found: error
+          overwrite: true
+
+      - name: Require regular qualification group to pass
+        if: always()
+        run: |
+          if [[ "${{ steps.qualify-regular.outputs.failed }}" != "0" ]]; then
+            echo "Regular package qualification group ${{ matrix.id }} failed."
             exit 1
           fi
 
@@ -611,7 +753,11 @@ jobs:
         continue-on-error: true
         run: |
           set -o pipefail
-          mkdir -p qualification-logs/unsafe-asan
+          mkdir -p qualification-logs/unsafe-asan qualification-logs/timings
+          STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          START_EPOCH="$(date +%s)"
+          echo "started_at=${STARTED_AT}" >> "$GITHUB_OUTPUT"
+          echo "start_epoch=${START_EPOCH}" >> "$GITHUB_OUTPUT"
           # Bookworm's ASan runtime can hang at startup with 32-bit mmap randomization.
           sudo sysctl -w vm.mmap_rnd_bits=28
           docker build --platform=linux/amd64 \
@@ -624,19 +770,59 @@ jobs:
             tee qualification-logs/unsafe-asan/workloads.log
 
       - name: Require every declared instrumented case to pass
+        id: unsafe-asan-cases
         if: always()
         run: >
           python3 scripts/v0_109_0_release_gate.py
           --unsafe-asan-log qualification-logs/unsafe-asan/workloads.log
+
+      - name: Record ASan qualification timing
+        if: always()
+        env:
+          STARTED_AT: ${{ steps.unsafe-asan.outputs.started_at }}
+          START_EPOCH: ${{ steps.unsafe-asan.outputs.start_epoch }}
+          OUTCOME: ${{ steps.unsafe-asan.outcome }}
+          CASES_OUTCOME: ${{ steps.unsafe-asan-cases.outcome }}
+        run: |
+          python3 - <<'PY'
+          import json, os, time
+          from datetime import datetime, timezone
+          from pathlib import Path
+          end_utc = datetime.now(timezone.utc).isoformat()
+          start_epoch = float(os.environ.get("START_EPOCH") or time.time())
+          duration = round(max(0.0, time.time() - start_epoch), 3)
+          status = "passed" if os.environ.get("OUTCOME") == "success" and os.environ.get("CASES_OUTCOME") == "success" else "failed"
+          path = Path("qualification-logs/timings/unsafe-asan--unsafe-asan.json")
+          path.parent.mkdir(parents=True, exist_ok=True)
+          path.write_text(json.dumps({
+              "lane": "unsafe-asan",
+              "job_id": "unsafe-asan",
+              "artifact_name": "qualification-evidence-unsafe-asan",
+              "candidate_commit": os.environ["GITHUB_SHA"],
+              "started_at_utc": os.environ.get("STARTED_AT") or end_utc,
+              "completed_at_utc": end_utc,
+              "duration_seconds": duration,
+              "status": status,
+              "units": [{
+                  "suite_id": "unsafe-boundary-asan",
+                  "shard_id": None,
+                  "started_at_utc": os.environ.get("STARTED_AT") or end_utc,
+                  "completed_at_utc": end_utc,
+                  "duration_seconds": duration,
+                  "status": status,
+              }],
+          }, indent=2) + "\n", encoding="utf-8")
+          PY
 
       - name: Retain ASan qualification logs
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: qualification-evidence-unsafe-asan
-          path: qualification-logs/unsafe-asan/
+          path: qualification-logs/
           retention-days: 30
           if-no-files-found: error
+          overwrite: true
 
       - name: Require the ASan workload step to succeed
         if: always()
@@ -659,11 +845,11 @@ jobs:
       - name: Prepare runner disk space
         run: bash scripts/ci_prepare_disk.sh
 
-      - name: Download release packages
+      - name: Download Linux release package
         uses: actions/download-artifact@v8
         with:
-          pattern: release-*
-          path: dist/
+          name: release-linux-amd64
+          path: dist/release-linux-amd64
 
       - name: Build candidate PostgreSQL image for field regressions
         run: |
@@ -682,13 +868,16 @@ jobs:
           QUALIFICATION_ONLY: ${{ inputs.qualification_only }}
         run: |
           set +e
-          mkdir -p qualification-logs/logs qualification-logs/results qualification-logs/raw
+          mkdir -p qualification-logs/logs qualification-logs/results qualification-logs/raw qualification-logs/timings
           ARCHIVE="$(find dist/release-linux-amd64 -maxdepth 1 -name '*.tar.gz' -print -quit)"
           VERSION="${GITHUB_REF_NAME#v}"
           if [[ "$QUALIFICATION_ONLY" == "true" ]]; then
             VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
           fi
           QUALIFICATION="tests/release/v${VERSION}-qualification.json"
+          STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          START_EPOCH="$(date +%s)"
+          echo "=== Qualification suite: field-regressions (started ${STARTED_AT}) ==="
           python3 scripts/run_release_suite.py \
             --qualification "$QUALIFICATION" \
             --suite field-regressions \
@@ -697,6 +886,35 @@ jobs:
             --log "qualification-logs/logs/field-regressions.log" \
             --result "qualification-logs/results/field-regressions.json"
           rc=$?
+          ENDED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          python3 - "$ARCHIVE" "$STARTED_AT" "$START_EPOCH" "$ENDED_AT" "$rc" <<'PY'
+          import hashlib, json, os, sys, time
+          from pathlib import Path
+          archive, started_at, start_epoch, ended_at, rc = sys.argv[1], sys.argv[2], float(sys.argv[3]), sys.argv[4], int(sys.argv[5])
+          duration = round(max(0.0, time.time() - start_epoch), 3)
+          status = "passed" if rc == 0 else "failed"
+          digest = hashlib.sha256(Path(archive).read_bytes()).hexdigest()
+          Path("qualification-logs/timings/field--field-regressions.json").write_text(json.dumps({
+              "lane": "field",
+              "job_id": "field-regressions",
+              "artifact_name": "qualification-evidence-field-regressions",
+              "candidate_commit": os.environ["GITHUB_SHA"],
+              "artifact_digest": digest,
+              "started_at_utc": started_at,
+              "completed_at_utc": ended_at,
+              "duration_seconds": duration,
+              "status": status,
+              "units": [{
+                  "suite_id": "field-regressions",
+                  "shard_id": None,
+                  "started_at_utc": started_at,
+                  "completed_at_utc": ended_at,
+                  "duration_seconds": duration,
+                  "status": status,
+                  "exit_code": rc,
+              }],
+          }, indent=2) + "\n", encoding="utf-8")
+          PY
           echo "failed=$(( rc != 0 ))" >> "$GITHUB_OUTPUT"
           exit 0
 
@@ -708,6 +926,7 @@ jobs:
           path: qualification-logs/
           retention-days: 30
           if-no-files-found: error
+          overwrite: true
 
       - name: Require all field regression cases to pass
         if: always()
@@ -717,19 +936,20 @@ jobs:
             exit 1
           fi
 
+  # ── Final fan-in evidence aggregation & release gate ───────────────────
   qualification:
     name: Packaged release qualification
-    needs: [build-release, test-release, qualification-heavy, qualification-unsafe-asan, qualification-field-regressions]
+    needs: [build-release, test-release, qualification-heavy, qualification-regular, qualification-unsafe-asan, qualification-field-regressions]
     if: always() && needs.build-release.result == 'success' && needs.test-release.result == 'success'
     runs-on: ubuntu-latest
-    timeout-minutes: 360
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-
-      - name: Setup pgrx environment
-        uses: ./.github/actions/setup-pgrx
 
       - name: Download release packages
         uses: actions/download-artifact@v8
@@ -737,79 +957,43 @@ jobs:
           pattern: release-*
           path: dist/
 
-      - name: Build candidate PostgreSQL image for live workloads
+      - name: Download all parallel qualification artifacts
+        if: always()
+        uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          pattern: qualification-evidence-*
+          path: qualification-artifacts/
+          merge-multiple: false
+
+      - name: Assemble, verify, and merge parallel qualification evidence
+        id: assemble
+        if: always()
+        continue-on-error: true
+        env:
+          QUALIFICATION_ONLY: ${{ inputs.qualification_only }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           ARCHIVE="$(find dist/release-linux-amd64 -maxdepth 1 -name '*.tar.gz' -print -quit)"
           test -n "$ARCHIVE"
-          mkdir -p candidate
-          tar xzf "$ARCHIVE" -C candidate --strip-components=1
-          test -f candidate/extension/pg_trickle.control
-          test -f candidate/lib/pg_trickle.so
-          docker build -t pg_trickle_release_candidate:local \
-            -f tests/Dockerfile.release-e2e .
-          PGS_E2E_BASE_IMAGE=pg_trickle_release_candidate:local tests/build_e2e_pgvector_image.sh 0.8.1
-          PGS_E2E_BASE_IMAGE=pg_trickle_release_candidate:local tests/build_e2e_pgvector_image.sh 0.8.7
-
-      - name: Run contract suites against the exact Linux package
-        id: qualify
-        env:
-          QUALIFICATION_ONLY: ${{ inputs.qualification_only }}
-        run: |
-          set +e
-          mkdir -p qualification-logs/logs qualification-logs/results qualification-logs/raw
-          ARCHIVE="$(find dist/release-linux-amd64 -maxdepth 1 -name '*.tar.gz' -print -quit)"
           VERSION="${GITHUB_REF_NAME#v}"
           if [[ "$QUALIFICATION_ONLY" == "true" ]]; then
             VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
           fi
           QUALIFICATION="tests/release/v${VERSION}-qualification.json"
-          mapfile -t SUITES < <(python3 -c 'import json, sys; print("\n".join(s["id"] for s in json.load(open(sys.argv[1]))["required_suites"]))' "$QUALIFICATION")
-          FAILED=0
-          for suite in "${SUITES[@]}"; do
-            if [[ "$suite" == "live-rag-100k" || "$suite" == "subscription-scale-100k" || "$suite" == "centroid-cost-matrix" || "$suite" == "field-regressions" ]]; then
-              continue
-            fi
-            echo "=== Qualification suite: ${suite} ==="
-            python3 scripts/run_release_suite.py \
-              --qualification "$QUALIFICATION" \
-              --suite "$suite" \
-              --artifact "$ARCHIVE" \
-              --candidate-commit "$GITHUB_SHA" \
-              --log "qualification-logs/logs/${suite}.log" \
-              --result "qualification-logs/results/${suite}.json"
-            if [[ $? -ne 0 ]]; then
-              FAILED=1
-            fi
-          done
-          echo "failed=${FAILED}" >> "$GITHUB_OUTPUT"
-          exit 0
-
-      - name: Download heavy qualification logs
-        if: always()
-        uses: actions/download-artifact@v8
-        continue-on-error: true
-        with:
-          name: qualification-evidence-heavy
-          path: qualification-logs/
-
-      - name: Download unsafe-boundary ASan logs
-        if: always()
-        uses: actions/download-artifact@v8
-        continue-on-error: true
-        with:
-          name: qualification-evidence-unsafe-asan
-          path: qualification-logs/unsafe-asan/
-
-      - name: Download field regression qualification logs
-        if: always()
-        uses: actions/download-artifact@v8
-        continue-on-error: true
-        with:
-          name: qualification-evidence-field-regressions
-          path: qualification-logs/
+          python3 scripts/assemble_release_qualification.py \
+            --qualification "$QUALIFICATION" \
+            --artifacts-dir qualification-artifacts \
+            --output-dir qualification-logs \
+            --candidate-commit "$GITHUB_SHA" \
+            --linux-artifact "$ARCHIVE" \
+            --github-repo "$GITHUB_REPOSITORY" \
+            --github-run-id "$GITHUB_RUN_ID"
 
       - name: Write candidate-bound release evidence
+        id: evidence
         if: always()
+        continue-on-error: true
         env:
           QUALIFICATION_ONLY: ${{ inputs.qualification_only }}
         run: |
@@ -831,6 +1015,15 @@ jobs:
             --artifact dist/release-*/* \
             "${suite_args[@]}"
 
+      - name: Revalidate unsafe-boundary ASan evidence
+        id: verify-asan
+        if: always()
+        continue-on-error: true
+        run: |
+          test -f qualification-logs/unsafe-asan/workloads.log
+          python3 scripts/v0_109_0_release_gate.py \
+            --unsafe-asan-log qualification-logs/unsafe-asan/workloads.log
+
       - name: Retain qualification logs
         if: always()
         uses: actions/upload-artifact@v7
@@ -839,19 +1032,26 @@ jobs:
           path: qualification-logs/
           retention-days: 30
           if-no-files-found: error
+          overwrite: true
 
       - name: Require all qualification suites to pass
         if: always()
         run: |
-          if [[ "${{ needs.qualification-heavy.result }}" != "success" || "${{ steps.qualify.outputs.failed }}" != "0" || "${{ needs.qualification-unsafe-asan.result }}" != "success" || "${{ needs.qualification-field-regressions.result }}" != "success" ]]; then
-            echo "One or more package, field regression, or separate instrumented qualification suites failed."
+          if [[ "${{ needs.qualification-heavy.result }}" != "success" \
+            || "${{ needs.qualification-regular.result }}" != "success" \
+            || "${{ needs.qualification-unsafe-asan.result }}" != "success" \
+            || "${{ needs.qualification-field-regressions.result }}" != "success" \
+            || "${{ steps.assemble.outcome }}" != "success" \
+            || "${{ steps.evidence.outcome }}" != "success" \
+            || "${{ steps.verify-asan.outcome }}" != "success" ]]; then
+            echo "One or more parallel qualification lanes, shard merges, ASan checks, or release evidence gates failed."
             exit 1
           fi
 
   publish-release:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.qualification_only != true }}
     name: Publish GitHub Release
-    needs: [build-release, test-release, qualification-heavy, qualification]
+    needs: [build-release, test-release, qualification-heavy, qualification-regular, qualification-unsafe-asan, qualification-field-regressions, qualification]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -932,7 +1132,7 @@ jobs:
   publish-docker-arch:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.qualification_only != true }}
     name: Docker image (${{ matrix.arch }})
-    needs: [build-release, test-release, qualification-heavy, qualification]
+    needs: [build-release, test-release, qualification-heavy, qualification-regular, qualification-unsafe-asan, qualification-field-regressions, qualification]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     strategy:
@@ -1052,7 +1252,7 @@ jobs:
   publication-result:
     name: Require every release stage to succeed
     if: always()
-    needs: [build-release, test-release, qualification-heavy, qualification, publish-release, publish-docker-arch, publish-docker]
+    needs: [build-release, test-release, qualification-heavy, qualification-regular, qualification-unsafe-asan, qualification-field-regressions, qualification, publish-release, publish-docker-arch, publish-docker]
     runs-on: ubuntu-latest
     steps:
       - name: Reject failed or skipped release stages
@@ -1060,6 +1260,9 @@ jobs:
           BUILD: ${{ needs.build-release.result }}
           SMOKE: ${{ needs.test-release.result }}
           QUALIFICATION_HEAVY: ${{ needs.qualification-heavy.result }}
+          QUALIFICATION_REGULAR: ${{ needs.qualification-regular.result }}
+          QUALIFICATION_ASAN: ${{ needs.qualification-unsafe-asan.result }}
+          QUALIFICATION_FIELD: ${{ needs.qualification-field-regressions.result }}
           QUALIFICATION: ${{ needs.qualification.result }}
           GITHUB_RELEASE: ${{ needs.publish-release.result }}
           CNPG_IMAGES: ${{ needs.publish-docker-arch.result }}
@@ -1067,7 +1270,7 @@ jobs:
           QUALIFICATION_ONLY: ${{ inputs.qualification_only }}
         run: |
           if [[ "$QUALIFICATION_ONLY" == "true" ]]; then
-            for stage in "$BUILD" "$SMOKE" "$QUALIFICATION_HEAVY" "$QUALIFICATION"; do
+            for stage in "$BUILD" "$SMOKE" "$QUALIFICATION_HEAVY" "$QUALIFICATION_REGULAR" "$QUALIFICATION_ASAN" "$QUALIFICATION_FIELD" "$QUALIFICATION"; do
               if [[ "$stage" != "success" ]]; then
                 echo "Qualification-only stage ended as $stage."
                 exit 1
@@ -1082,7 +1285,7 @@ jobs:
             echo "Candidate qualification passed; publication jobs were skipped."
             exit 0
           fi
-          for stage in "$BUILD" "$SMOKE" "$QUALIFICATION_HEAVY" "$QUALIFICATION" "$GITHUB_RELEASE" "$CNPG_IMAGES" "$CNPG_MANIFEST"; do
+          for stage in "$BUILD" "$SMOKE" "$QUALIFICATION_HEAVY" "$QUALIFICATION_REGULAR" "$QUALIFICATION_ASAN" "$QUALIFICATION_FIELD" "$QUALIFICATION" "$GITHUB_RELEASE" "$CNPG_IMAGES" "$CNPG_MANIFEST"; do
             if [[ "$stage" != "success" ]]; then
               echo "Release stage ended as $stage; release workflow must not be successful."
               exit 1

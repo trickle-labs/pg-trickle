@@ -5,6 +5,7 @@ import json
 import re
 
 import check_ann_release_payload
+import release_qualification_plan
 import v0_108_3_release_gate as prior
 
 
@@ -106,11 +107,14 @@ RETENTION_CASES = {
 def check_pgvector_contract(contract: dict) -> None:
     suites = {suite["id"]: suite for suite in contract["required_suites"]}
     workflow = (prior.ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
-    for version in ("0.8.1", "0.8.7"):
-        suite = suites[f"pgvector-{version}"]
+    prior.shared.require("pgvector-0.8.1" not in suites, "pgvector 0.8.1 is no longer an active qualification target")
+    for version in ("0.8.7", "1.0.0"):
+        suite = suites.get(f"pgvector-{version}", {})
         cases = suite.get("required_cases", [])
+        expected_cases = PGVECTOR_CASES | ({"e2e_pgvector_upgrade_tests::test_pgvector_upgrade_087_to_100"} if version == "1.0.0" else set())
         prior.shared.require(
-            set(cases) == PGVECTOR_CASES and len(cases) == len(PGVECTOR_CASES)
+            set(cases) == expected_cases and len(cases) == len(expected_cases)
+            and suite.get("required") is True and suite.get("kind") == "test"
             and suite.get("command_argv") == ["python3", "scripts/run_release_pgvector_suite.py", version]
             and suite.get("e2e_image") == f"pg_trickle_e2e_pgvector:{version}"
             and suite.get("runtime") is True and suite.get("requires_postgresql") is True
@@ -118,7 +122,11 @@ def check_pgvector_contract(contract: dict) -> None:
             f"pgvector {version} must run every required case against the candidate package",
         )
         prior.shared.require(
-            f"PGS_E2E_BASE_IMAGE=pg_trickle_release_candidate:local tests/build_e2e_pgvector_image.sh {version}" in workflow,
+            f"PGS_E2E_BASE_IMAGE=pg_trickle_release_candidate:local tests/build_e2e_pgvector_image.sh {version}" in workflow
+            or (
+                "PGS_E2E_BASE_IMAGE=pg_trickle_release_candidate:local tests/build_e2e_pgvector_image.sh" in workflow
+                and f'pgvector_version: "{version}"' in workflow
+            ),
             f"pgvector {version} image must derive from the candidate package",
         )
     upgrade = suites["pgvector-catalog-upgrade"]
@@ -139,7 +147,7 @@ def check_pgvector_contract(contract: dict) -> None:
         and centroid_cost.get("upgrade") is False
         and centroid_cost.get("requires_postgresql") is True
         and centroid_cost.get("suite_version") == "0.109.0"
-        and centroid_cost.get("e2e_image") == "pg_trickle_e2e_pgvector:0.8.7"
+        and centroid_cost.get("e2e_image") == "pg_trickle_e2e_pgvector:1.0.0"
         and centroid_cost.get("command_argv") == ["python3", "scripts/run_release_centroid_cost.py"]
         and centroid_cost.get("measurement_file") == "qualification-logs/raw/centroid-cost-matrix.json"
         and centroid_cost.get("nextest_retries") == 0
@@ -172,7 +180,7 @@ def check_live_rag_contract(contract: dict) -> None:
             "--rows", "10000", "100000", "--dimensions", "384", "768", "1536",
         ]
         and suite.get("measurement_file") == "qualification-logs/raw/live-rag-100k.json"
-        and suite.get("e2e_image") == "pg_trickle_e2e_pgvector:0.8.7"
+        and suite.get("e2e_image") == "pg_trickle_e2e_pgvector:1.0.0"
         and not suite.get("required_cases")
         and all(marker in runner for marker in (
             "live-rag-100k-decision-table.md",
@@ -180,9 +188,19 @@ def check_live_rag_contract(contract: dict) -> None:
             "live-rag-100k-hybrid-recall.svg",
             '"raw_evidence_files"',
         ))
-        and "timeout-minutes: 360" in workflow,
+        and (
+            "timeout-minutes: 360" in workflow
+            or "timeout-minutes: 180" in prior.shared.job_block(workflow, "qualification-heavy")
+        ),
         "release qualification must measure the exact package at 10,000 and 100,000 RAG documents, retain the decision table and plots, and omit a 1M case",
     )
+
+
+def check_parallel_qualification_dag(contract: dict, workflow: str) -> None:
+    try:
+        release_qualification_plan.validate_workflow_dag(contract, workflow)
+    except ValueError as error:
+        prior.shared.require(False, str(error))
 
 
 def check_pgvector_upgrade_script(script: str) -> None:
@@ -275,7 +293,7 @@ def check_subscription_scale_contract(contract: dict) -> None:
         and suite.get("suite_version") == "0.109.0"
         and suite.get("command_argv") == ["python3", "scripts/run_release_subscription_scale.py"]
         and suite.get("measurement_file") == "qualification-logs/raw/subscription-scale-100k.json"
-        and suite.get("e2e_image") == "pg_trickle_e2e_pgvector:0.8.7"
+        and suite.get("e2e_image") == "pg_trickle_e2e_pgvector:1.0.0"
         and suite.get("nextest_retries") == 0
         and suite.get("workload")
         == "exact-package 384-dimensional 1k/10k/100k source-row subscription matrix plus 100k-row analyzed trigger-free controls at 384/768 dimensions; not a RAG benchmark",
@@ -357,7 +375,7 @@ def main() -> None:
     prior.REQUIRED_CASES = prior.REQUIRED_CASES | CASES | PAUSE_CASES
     prior.REQUIRED_SHARDS = prior.REQUIRED_SHARDS | {"wal-retirement"}
     prior.EXPECTED_SUITES = prior.EXPECTED_SUITES | {
-        "wal-retirement", "wal-retirement-upgrade", "pgvector-0.8.1", "pgvector-0.8.7",
+        "wal-retirement", "wal-retirement-upgrade", "pgvector-0.8.7", "pgvector-1.0.0",
         "pgvector-catalog-upgrade", "live-rag-100k", "subscription-scale-100k",
         "centroid-cost-matrix", "partition-retention", "retention-upgrade-1084",
         "field-regressions",
@@ -367,7 +385,9 @@ def main() -> None:
     check_retention_contract(contract)
     check_pgvector_contract(contract)
     check_field_regressions_contract(contract)
-    check_ann_packaging_workflow((prior.ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8"))
+    workflow_text = (prior.ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    check_ann_packaging_workflow(workflow_text)
+    check_parallel_qualification_dag(contract, workflow_text)
     prior.shared.require(
         "would_replace_stream_table_storage" not in
         (prior.ROOT / "sql/archive/pg_trickle--0.109.0.sql").read_text(encoding="utf-8"),

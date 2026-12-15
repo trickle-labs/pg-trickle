@@ -10,7 +10,7 @@
 //! - Inlined CTEs: `WITH x AS (SELECT ...) SELECT ... FROM x`
 //! - Explicit subqueries: `SELECT ... FROM (SELECT ...) AS x(c1, c2)`
 
-use crate::dvm::diff::{DiffContext, DiffResult, quote_ident};
+use crate::dvm::diff::{DiffContext, DiffResult, positional_projection_list};
 use crate::dvm::parser::{OpTree, apply_column_aliases};
 use crate::error::PgTrickleError;
 
@@ -42,34 +42,33 @@ pub fn diff_subquery(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, P
     // Column aliases present — generate a renaming CTE.
     // Map child output columns → alias names.
     let output_columns = apply_column_aliases(&child_result.columns, column_aliases);
-    let rename_exprs: Vec<String> = child_result
-        .columns
-        .iter()
-        .zip(&output_columns)
-        .map(|(src, dst)| {
-            let src_ident = quote_ident(src);
-            let dst_ident = quote_ident(dst);
-            if src == dst {
-                dst_ident
-            } else {
-                format!("{src_ident} AS {dst_ident}")
-            }
-        })
-        .collect();
+    let child_input = ctx.positional_cte_input(
+        &child_result.cte_name,
+        &child_result.columns,
+        "__pgt_subq_input",
+    );
+    let rename_sql = positional_projection_list(
+        &child_input.column_names,
+        &child_input.col_refs,
+        &output_columns,
+    );
 
     let cte_name = ctx.next_cte_name(&format!("subq_{alias}"));
     let mut projections = vec!["__pgt_row_id".to_string(), "__pgt_action".to_string()];
     if child_result.has_key_changed {
         projections.push("__pgt_key_changed".to_string());
     }
-    projections.extend(rename_exprs);
+    projections.push(rename_sql);
     let sql = format!(
         "SELECT {}\nFROM {}",
         projections.join(", "),
-        child_result.cte_name,
+        child_input.from_sql,
     );
 
     ctx.add_cte(cte_name.clone(), sql);
+    if child_result.has_key_changed {
+        ctx.mark_cte_key_changed_before_columns(&cte_name);
+    }
 
     Ok(DiffResult {
         cte_name,
@@ -144,5 +143,32 @@ mod tests {
         let tree = scan(1, "t", "public", "t", &["id"]);
         let result = diff_subquery(&mut ctx, &tree);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_diff_subquery_reads_duplicate_child_columns_by_position() {
+        let mut ctx = test_ctx();
+        ctx.source_cdc_columns_mut()
+            .insert(1, vec!["a".into(), "b".into()]);
+        ctx.source_key_columns_mut().insert(1, vec!["a".into()]);
+        let inner = project(
+            vec![colref("a"), colref("b"), colref("b")],
+            vec!["a", "b", "b"],
+            scan_with_pk(1, "t", "public", "t", &["a", "b"], &["a"]),
+        );
+        let tree = subquery("sq", vec!["x", "y", "z"], inner);
+        let result = diff_subquery(&mut ctx, &tree).unwrap();
+        let sql = ctx.build_with_query(&result.cte_name);
+
+        assert_eq!(result.columns, vec!["x", "y", "z"]);
+        assert!(result.has_key_changed);
+        assert_sql_contains(
+            &sql,
+            "AS __pgt_subq_input(\"__pgt_row_id\", \"__pgt_action\", \"a\", \"__pgt_pos_1\", \"__pgt_pos_2\")",
+        );
+        assert_sql_contains(
+            &sql,
+            "\"a\" AS \"x\", \"__pgt_pos_1\" AS \"y\", \"__pgt_pos_2\" AS \"z\"",
+        );
     }
 }

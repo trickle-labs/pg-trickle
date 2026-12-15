@@ -15,7 +15,13 @@ import tarfile
 import tempfile
 import time
 import zipfile
+from datetime import datetime, timezone
 from pathlib import Path
+
+if __package__:
+    from .release_qualification_plan import get_suite_shard
+else:
+    from release_qualification_plan import get_suite_shard
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -78,7 +84,7 @@ def machine_case_attempts(output: str, required_cases: list[str]) -> list[list[d
             message = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if message.get("type") != "test" or message.get("event") not in MACHINE_STATUS:
+        if not isinstance(message, dict) or message.get("type") != "test" or message.get("event") not in MACHINE_STATUS:
             continue
         name = message.get("name")
         if not isinstance(name, str):
@@ -100,11 +106,15 @@ def machine_case_attempts(output: str, required_cases: list[str]) -> list[list[d
 
 
 def machine_summary(output: str) -> tuple[int, int, int] | None:
-    summary = [
-        json.loads(line)
-        for line in output.splitlines()
-        if line.startswith("{") and '"type":"suite"' in line
-    ]
+    summary = []
+    for line in output.splitlines():
+        if line.startswith("{") and '"type":"suite"' in line:
+            try:
+                parsed = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(parsed, dict):
+                summary.append(parsed)
     completed = [item for item in summary if item.get("event") in {"ok", "failed"}]
     if not completed:
         return None
@@ -167,6 +177,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qualification", type=Path, required=True)
     parser.add_argument("--suite", required=True)
+    parser.add_argument("--shard-id", help="Optional planned execution shard ID for sharded measurement suites")
     parser.add_argument("--artifact", type=Path, required=True)
     parser.add_argument("--candidate-commit", required=True)
     parser.add_argument("--log", type=Path, required=True)
@@ -208,7 +219,23 @@ def main() -> int:
         measurement = None
         measurement_evidence = None
         postgres_version = None
-        command = suite["command_argv"]
+        execution_shard = None
+        if args.shard_id:
+            shard_spec = get_suite_shard(contract, args.suite, args.shard_id)
+            command = shard_spec["command_argv"]
+            command_text = " ".join(command)
+            suite_measurement_file = shard_spec["measurement_file"]
+            execution_shard = {
+                "suite_id": suite["id"],
+                "shard_id": shard_spec["shard_id"],
+                "index": shard_spec["index"],
+                "count": shard_spec["count"],
+                "selector": shard_spec["selector"],
+            }
+        else:
+            command = suite["command_argv"]
+            command_text = suite["command"]
+            suite_measurement_file = suite.get("measurement_file")
         if not isinstance(command, list) or not command or not all(isinstance(arg, str) for arg in command):
             raise ValueError(f"suite {args.suite!r} has no valid command_argv")
         required_cases = suite.get("required_cases", [])
@@ -228,6 +255,8 @@ def main() -> int:
         observed_case_results: list[dict[str, str]] = []
         attempt_case_results: list[list[dict[str, str]]] = []
         attempt_started_at = time.time()
+        started_at_utc = datetime.now(timezone.utc).isoformat()
+        started_monotonic = time.monotonic()
 
         with tempfile.TemporaryDirectory(prefix="pgt-release-suite-") as temp_name:
             temp = Path(temp_name)
@@ -255,8 +284,8 @@ def main() -> int:
             if suite.get("e2e_image"):
                 environment["PGS_E2E_IMAGE"] = suite["e2e_image"]
             measurement_path = None
-            if suite.get("measurement_file"):
-                measurement_path = (ROOT / suite["measurement_file"]).resolve()
+            if suite_measurement_file:
+                measurement_path = (ROOT / suite_measurement_file).resolve()
                 measurement_path.parent.mkdir(parents=True, exist_ok=True)
                 measurement_path.unlink(missing_ok=True)
                 environment["PGS_RELEASE_MEASUREMENT_JSON"] = str(measurement_path)
@@ -404,6 +433,8 @@ def main() -> int:
             skipped = sum(case["status"] in {"skipped", "missing"} for case in observed_case_results)
         attempts = attempt_records(attempt_case_results, completed.returncode, log)
         retry_count = len(attempts) - 1
+        completed_at_utc = datetime.now(timezone.utc).isoformat()
+        duration_seconds = round(time.monotonic() - started_monotonic, 3)
         record = {
             "suite_id": suite["id"],
             "candidate_commit": args.candidate_commit,
@@ -415,7 +446,7 @@ def main() -> int:
             "feature_scope": feature_scope,
             "postgresql_version": postgres_version,
             "suite_version": suite["suite_version"],
-            "command": suite["command"],
+            "command": command_text,
             "command_argv": command,
             "effective_workload": suite["workload"],
             "executed_tests": executed,
@@ -430,7 +461,12 @@ def main() -> int:
             "server_configuration": server_configuration,
             "status": status,
             "log": log,
+            "started_at_utc": started_at_utc,
+            "completed_at_utc": completed_at_utc,
+            "duration_seconds": duration_seconds,
         }
+        if execution_shard is not None:
+            record["execution_shard"] = execution_shard
         if measurement is not None:
             record["measurement"] = measurement
             record["measurement_evidence"] = measurement_evidence

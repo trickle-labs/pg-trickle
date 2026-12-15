@@ -25,9 +25,9 @@ use crate::shmem;
 use super::cost::compute_per_db_quota;
 use super::tier::RefreshTier;
 use super::{
-    RefreshOutcome, check_schedule, emit_stale_alert_if_needed, execute_worker_atomic_group,
-    execute_worker_cyclic_scc, execute_worker_fused_chain, execute_worker_immediate_closure,
-    execute_worker_singleton, is_load_shed_exempt, load_st_by_id,
+    RefreshOutcome, check_schedule_with_jitter, emit_stale_alert_if_needed,
+    execute_worker_atomic_group, execute_worker_cyclic_scc, execute_worker_fused_chain,
+    execute_worker_immediate_closure, execute_worker_singleton, is_load_shed_exempt, load_st_by_id,
 };
 
 // Register PostgreSQL's native handler rather than pg_sys::die: pgrx
@@ -1131,11 +1131,13 @@ impl ParallelDispatchState {
 ///
 /// A unit is due if any member ST is due (schedule or upstream changes).
 fn is_unit_due(unit: &ExecutionUnit, dag: &StDag) -> bool {
+    let jitter_pgt_id =
+        (unit.kind == crate::dag::ExecutionUnitKind::FusedChain).then_some(unit.root_pgt_id);
     unit.member_pgt_ids.iter().any(|&pgt_id| {
         load_st_by_id(pgt_id)
             .map(|st| {
                 (st.status == StStatus::Active || st.status == StStatus::Initializing)
-                    && (check_schedule(&st, dag) || st.needs_reinit)
+                    && (check_schedule_with_jitter(&st, dag, jitter_pgt_id) || st.needs_reinit)
             })
             .unwrap_or(false)
     })
@@ -1157,7 +1159,8 @@ fn is_unit_due(unit: &ExecutionUnit, dag: &StDag) -> bool {
 /// The secondary sort key is `tier_priority`: tier values should be
 /// `0 = Hot` (highest urgency), `1 = Warm`, `2 = Cold`.  Pass an empty map
 /// when tier information is unavailable (all units treated as Hot).
-pub(super) fn sort_ready_queue_by_priority(
+#[doc(hidden)]
+pub fn sort_ready_queue_by_priority(
     queue: VecDeque<ExecutionUnitId>,
     eu_dag: &ExecutionUnitDag,
     tier_priorities: &HashMap<ExecutionUnitId, u8>,
@@ -1179,8 +1182,7 @@ pub(super) fn sort_ready_queue_by_priority(
     // stable sort preserves topological order within each priority tier.
     items.sort_by_key(|&uid| {
         let (kind_prio, tier_prio) = eu_dag
-            .units()
-            .find(|u| u.id == uid)
+            .unit_by_id(uid)
             .map(|u| {
                 let kp = unit_priority(u.kind);
                 // ImmediateClosure ignores tier — it always wins.
@@ -1376,10 +1378,7 @@ pub(super) fn parallel_dispatch_tick(
         // DAG-2: Track completion for adaptive poll reset.
         state.completions_this_tick += 1;
 
-        let root_pgt_id = eu_dag
-            .units()
-            .find(|u| u.id == unit_id)
-            .map(|u| u.root_pgt_id);
+        let root_pgt_id = eu_dag.unit_by_id(unit_id).map(|u| u.root_pgt_id);
 
         match job.status {
             JobStatus::Succeeded => {
