@@ -1459,18 +1459,11 @@ fn validate_and_parse_query(
     }
 
     // EC-06: Detect keyless sources
-    let has_keyless_input_source = source_relids.iter().any(|(oid, source_type)| {
-        if source_type != "TABLE"
-            && source_type != "STREAM_TABLE"
-            && source_type != "FOREIGN_TABLE"
-            && source_type != "MATVIEW"
-        {
-            return false;
-        }
-        cdc::resolve_pk_columns(*oid)
-            .map(|pk| pk.is_empty())
-            .unwrap_or(false)
-    });
+    let has_keyless_input_source = any_source_lacks_primary_key(
+        source_relids
+            .iter()
+            .map(|(oid, source_type)| (*oid, source_type.as_str())),
+    );
 
     // EC-06b: Join queries whose output does not include PK columns from
     // both sides cannot produce unique __pgt_row_id hashes. Treat them
@@ -1578,6 +1571,24 @@ fn validate_and_parse_query(
         covar_aux_columns,
         nonnull_aux_columns,
         statistical_aux_types,
+    })
+}
+
+/// Return `true` when any tracked relation source lacks a primary key.
+pub(crate) fn any_source_lacks_primary_key<'a>(
+    sources: impl IntoIterator<Item = (pg_sys::Oid, &'a str)>,
+) -> bool {
+    sources.into_iter().any(|(oid, source_type)| {
+        if source_type != "TABLE"
+            && source_type != "STREAM_TABLE"
+            && source_type != "FOREIGN_TABLE"
+            && source_type != "MATVIEW"
+        {
+            return false;
+        }
+        cdc::resolve_pk_columns(oid)
+            .map(|pk| pk.is_empty())
+            .unwrap_or(false)
     })
 }
 

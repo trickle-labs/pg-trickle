@@ -3349,7 +3349,11 @@ pub(crate) fn alter_stream_table_impl(
                         "append_only is not supported with IMMEDIATE refresh mode.".to_string(),
                     ));
                 }
-                if st.has_keyless_source {
+                let deps = StDependency::get_for_st(st.pgt_id)?;
+                if any_source_lacks_primary_key(
+                    deps.iter()
+                        .map(|dep| (dep.source_relid, dep.source_type.as_str())),
+                ) {
                     return Err(PgTrickleError::InvalidArgument(
                         "append_only is not supported for stream tables with keyless sources."
                             .to_string(),

@@ -2857,6 +2857,18 @@
       "observed_light_s": 1.107,
       "observed_full_s": null
     },
+    "e2e_append_only_tests::test_alter_enable_append_only_unbounded_pk_and_reject_keyless": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "SQL API, catalog metadata, manual DVM refresh, partition/view/error semantics",
+      "assertion": "Manual refresh / extension SQL assertions without bgworker dependency",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_append_only_tests::test_append_only_basic_insert_path": {
       "allocation": "light_only",
       "features": "light-e2e",
@@ -2917,6 +2929,18 @@
       "observed_light_s": 0.901,
       "observed_full_s": null
     },
+    "e2e_append_only_tests::test_append_only_partitioned_unbounded_pk_projection": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "SQL API, catalog metadata, manual DVM refresh, partition/view/error semantics",
+      "assertion": "Manual refresh / extension SQL assertions without bgworker dependency",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_append_only_tests::test_append_only_rejected_for_full_mode": {
       "allocation": "light_only",
       "features": "light-e2e",
@@ -2951,6 +2975,18 @@
       "dual_reason": null,
       "cfg_note": null,
       "observed_light_s": 0.744,
+      "observed_full_s": null
+    },
+    "e2e_append_only_tests::test_append_only_unbounded_pk_delete_update_fallback": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "SQL API, catalog metadata, manual DVM refresh, partition/view/error semantics",
+      "assertion": "Manual refresh / extension SQL assertions without bgworker dependency",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
       "observed_full_s": null
     },
     "e2e_bench_tests::bench_aggregate_100k_10pct": {
