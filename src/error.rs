@@ -59,16 +59,21 @@ pub struct RefreshFailure {
 
 /// Classify a scheduler refresh failure, preferring SQLSTATE over localized text.
 pub fn classify_refresh_failure(sqlstate: Option<&str>, message: &str) -> RefreshFailure {
+    let normalized_sqlstate = sqlstate.filter(|code| !code.is_empty() && *code != "00000");
     let lower = message.to_ascii_lowercase();
-    let kind = match sqlstate {
+    let kind = match normalized_sqlstate {
         Some("55P03") => RefreshFailureKind::LockTimeout,
         Some("40P01") => RefreshFailureKind::Deadlock,
         Some("40001") => RefreshFailureKind::Serialization,
         Some("53200") => RefreshFailureKind::OutOfMemory,
+        Some("57014") if lower.contains("statement timeout") => {
+            RefreshFailureKind::StatementTimeout
+        }
         Some("57014") if lower.contains("user request") || lower.contains("cancel") => {
             RefreshFailureKind::Cancelled
         }
         Some("57014") => RefreshFailureKind::StatementTimeout,
+        Some(code) if !classify_sqlstate_str_retryable(code) => RefreshFailureKind::Permanent,
         _ if lower.contains("canceling statement due to user request")
             || lower.contains("query canceled by user")
             || lower.contains("query cancelled by user") =>
@@ -101,7 +106,7 @@ pub fn classify_refresh_failure(sqlstate: Option<&str>, message: &str) -> Refres
     );
     RefreshFailure {
         kind,
-        sqlstate: sqlstate.map(str::to_owned),
+        sqlstate: normalized_sqlstate.map(str::to_owned),
         message: message.to_owned(),
         retryable,
         counts_toward_suspension: !matches!(
@@ -653,6 +658,27 @@ pub fn classify_spi_sqlstate_retryable(sqlstate_code: u32) -> bool {
     classify_spi_sqlstate_retryable_for_test(sqlstate_code)
 }
 
+/// Classify a 5-character SQLSTATE code string for retry eligibility.
+///
+/// Non-retryable classes include syntax/access rule violations (`42`),
+/// integrity constraint violations (`23`), data exceptions (`22`),
+/// invalid authorization (`28`), cardinality violations (`21`),
+/// feature not supported (`0A`), WITH CHECK OPTION (`44`), and
+/// program limit exceeded (`54`).
+/// For class `55` only `55P03` (lock_not_available) is retryable, and for
+/// class `57` only `57014` (query_canceled / statement_timeout) is retryable.
+pub(crate) fn classify_sqlstate_str_retryable(code_str: &str) -> bool {
+    let class = code_str.get(..2).unwrap_or(code_str);
+    match class {
+        "40" => true,                // transaction rollback (serialization, deadlock)
+        "08" => true,                // connection exception
+        "55" => code_str == "55P03", // 55P03 = lock_not_available: retryable; others are not
+        "57" => code_str == "57014", // 57014 = query_canceled: retryable; others (57P01 admin abort) not
+        "42" | "23" | "22" | "28" | "21" | "0A" | "44" | "54" => false, // permanent errors
+        _ => true,                   // conservative default: retry unknown codes
+    }
+}
+
 /// Test-only SQLSTATE classification using raw integer codes computed from
 /// PostgreSQL's MAKE_SQLSTATE macro, so tests don't need a live PG backend.
 ///
@@ -660,33 +686,8 @@ pub fn classify_spi_sqlstate_retryable(sqlstate_code: u32) -> bool {
 /// starting with the least-significant group.
 /// For 5 chars c[0..5], each encoded in 6 bits.
 pub fn classify_spi_sqlstate_retryable_for_test(sqlstate_code: u32) -> bool {
-    // Well-known integer codes for tests (from PostgreSQL errcodes.h):
-    // 40001 → serialization_failure   → MAKE_SQLSTATE('4','0','0','0','1')
-    // 40P01 → deadlock_detected       → MAKE_SQLSTATE('4','0','P','0','1')
-    // 55P03 → lock_not_available      → MAKE_SQLSTATE('5','5','P','0','3')
-    // 57014 → query_canceled          → MAKE_SQLSTATE('5','7','0','1','4')
-    // 42xxx → syntax/access errors    → many codes starting with '4','2'
-    // 23xxx → constraint violations   → codes starting with '2','3'
-    // 22xxx → data exceptions         → codes starting with '2','2'
-    //
-    // We use a helper to extract the 5-char string from the integer.
-    let class = sqlstate_class(sqlstate_code);
-    match class.as_str() {
-        "40" => true, // transaction rollback (serialization, deadlock)
-        "08" => true, // connection exception
-        "55" => {
-            // 55P03 = lock_not_available: retryable; others are not
-            let code_str = sqlstate_to_string(sqlstate_code);
-            code_str == "55P03"
-        }
-        "57" => {
-            // 57014 = query_canceled: retryable; others (57P01 admin abort) not
-            let code_str = sqlstate_to_string(sqlstate_code);
-            code_str == "57014"
-        }
-        "42" | "23" | "22" | "28" => false, // permanent errors
-        _ => true,                          // conservative default: retry unknown codes
-    }
+    let code_str = sqlstate_to_string(sqlstate_code);
+    classify_sqlstate_str_retryable(&code_str)
 }
 
 /// O39-6 (v0.39.0): SQLSTATE-first unified retry classifier for scheduler and
@@ -725,12 +726,6 @@ fn extract_sqlstate_code_from_message(msg: &str) -> Option<u32> {
     let start = msg.find('[')? + 1;
     let end = msg[start..].find(']')? + start;
     msg[start..end].parse::<u32>().ok()
-}
-
-/// Extract the 2-character SQLSTATE class from a PostgreSQL integer error code.
-fn sqlstate_class(code: u32) -> String {
-    let s = sqlstate_to_string(code);
-    s.chars().take(2).collect()
 }
 
 /// Convert a PostgreSQL integer SQLSTATE code to its 5-character string representation.
@@ -1372,6 +1367,70 @@ mod tests {
         assert_eq!(cancelled.kind, RefreshFailureKind::Cancelled);
         assert!(!cancelled.retryable);
         assert!(!cancelled.counts_toward_suspension);
+
+        let stmt_timeout = classify_refresh_failure(
+            Some("57014"),
+            "canceling statement due to statement timeout",
+        );
+        assert_eq!(stmt_timeout.kind, RefreshFailureKind::StatementTimeout);
+        assert!(stmt_timeout.retryable);
+        assert!(stmt_timeout.counts_toward_suspension);
+    }
+
+    #[test]
+    fn test_classify_refresh_failure_permanent_sqlstate_classes() {
+        // Exact #1694 case: 42P01 with message that has no text-pattern match.
+        let missing_from =
+            classify_refresh_failure(Some("42P01"), r#"missing FROM-clause entry for table "j""#);
+        assert_eq!(missing_from.kind, RefreshFailureKind::Permanent);
+        assert!(!missing_from.retryable);
+        assert!(missing_from.counts_toward_suspension);
+        assert_eq!(missing_from.sqlstate.as_deref(), Some("42P01"));
+
+        // Localized / arbitrary message text still classifies by SQLSTATE class.
+        for code in [
+            "42601", "42703", "42883", "42501", "22012", "22P02", "23505", "23503", "28000",
+            "21000", "0A000", "44000", "54000", "55000", "57P01",
+        ] {
+            let f = classify_refresh_failure(Some(code), "localized or opaque error message");
+            assert_eq!(
+                f.kind,
+                RefreshFailureKind::Permanent,
+                "SQLSTATE {code} should classify as Permanent"
+            );
+            assert!(!f.retryable, "SQLSTATE {code} must not be retryable");
+        }
+
+        // A permanent SQLSTATE whose identifier mentions timeout text must still be Permanent.
+        let tricky = classify_refresh_failure(
+            Some("42P01"),
+            r#"relation "statement timeout" does not exist"#,
+        );
+        assert_eq!(tricky.kind, RefreshFailureKind::Permanent);
+        assert!(!tricky.retryable);
+    }
+
+    #[test]
+    fn test_classify_refresh_failure_retryable_sqlstates_and_zero_sqlstate() {
+        assert_eq!(
+            classify_refresh_failure(Some("40001"), "could not serialize access").kind,
+            RefreshFailureKind::Serialization
+        );
+        assert_eq!(
+            classify_refresh_failure(Some("40P01"), "deadlock detected").kind,
+            RefreshFailureKind::Deadlock
+        );
+        assert_eq!(
+            classify_refresh_failure(Some("53200"), "out of memory").kind,
+            RefreshFailureKind::OutOfMemory
+        );
+        assert_eq!(
+            classify_refresh_failure(Some("08006"), "connection failure").kind,
+            RefreshFailureKind::UnknownRetryable
+        );
+        let zero = classify_refresh_failure(Some("00000"), "transient failure");
+        assert_eq!(zero.kind, RefreshFailureKind::UnknownRetryable);
+        assert_eq!(zero.sqlstate, None);
     }
 
     /// O39-13-SQLSTATE-3: sqlstate_to_string is total and stable.

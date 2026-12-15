@@ -1012,6 +1012,7 @@ impl StreamTableMeta {
     pub fn record_scheduled_failure(
         pgt_id: i64,
         error_code: &str,
+        error_message: &str,
         retryable: bool,
         reduce_memory: bool,
         increase_lock_backoff: bool,
@@ -1028,6 +1029,8 @@ impl StreamTableMeta {
                  self_heal_success_streak = 0,
                  last_error_code = $4,
                  last_error_retryable = $5,
+                 last_error_message = $6,
+                 last_error_at = now(),
                  updated_at = now()
              WHERE pgt_id = $1
              RETURNING self_heal_work_mem_percent",
@@ -1037,6 +1040,7 @@ impl StreamTableMeta {
                 increase_lock_backoff.into(),
                 error_code.into(),
                 retryable.into(),
+                error_message.into(),
             ],
         )
         .map_err(|e: pgrx::spi::SpiError| PgTrickleError::SpiError(e.to_string()))?
@@ -1061,6 +1065,8 @@ impl StreamTableMeta {
                      ELSE self_heal_lock_backoff_exponent END,
                  last_error_code = NULL,
                  last_error_retryable = NULL,
+                 last_error_message = NULL,
+                 last_error_at = NULL,
                  updated_at = now()
              WHERE pgt_id = $1",
             &[pgt_id.into()],
@@ -2969,6 +2975,10 @@ pub fn store_column_snapshot_for_pgt_id(
 impl RefreshRecord {
     /// Settle committed refreshes using PostgreSQL's authoritative commit
     /// timestamp. Rows without both provenance values remain unmeasured.
+    ///
+    /// Runs in the periodic scheduler maintenance transaction rather than
+    /// inside refresh transactions, and skips any rows locked by concurrent
+    /// transactions so visibility settlement never stalls refresh progress.
     pub fn settle_visibility_timestamps() -> Result<(), PgTrickleError> {
         let limit = crate::config::pg_trickle_scheduler_maintenance_batch_size();
         Spi::run_with_args(
@@ -2984,6 +2994,7 @@ impl RefreshRecord {
                              THEN pg_xact_commit_timestamp(visibility_xid) END IS NOT NULL
                   ORDER BY refresh_id
                   LIMIT $1
+                  FOR UPDATE SKIP LOCKED
              )
              UPDATE pgtrickle.pgt_refresh_history h
                 SET visible_at = pg_xact_commit_timestamp(h.visibility_xid),
@@ -2999,12 +3010,41 @@ impl RefreshRecord {
         .map_err(|e| PgTrickleError::SpiError(e.to_string()))
     }
 
+    /// Refresh bounded SLA controller summaries for active interval targets.
+    pub fn refresh_freshness_states() -> Result<(), PgTrickleError> {
+        let ids = Self::interval_target_pgt_ids()?;
+        for id in ids {
+            Self::update_freshness_state_row(id)?;
+        }
+        Ok(())
+    }
+
+    /// Refresh bounded advisory controller snapshots for active interval targets.
+    ///
+    /// Runs in a separate scheduler maintenance transaction from
+    /// [`Self::refresh_freshness_states`] so each transaction updates a given
+    /// `pgt_freshness_controller_state` row at most once, avoiding PostgreSQL's
+    /// same-transaction foreign-key recheck (`FOR KEY SHARE` on
+    /// `pgt_stream_tables`) when a refresh holds `FOR UPDATE` on that row.
+    pub fn refresh_controller_advisories() -> Result<(), PgTrickleError> {
+        let ids = Self::interval_target_pgt_ids()?;
+        for id in ids {
+            Self::update_controller_advisory(id)?;
+        }
+        Ok(())
+    }
+
     /// Settle committed history and refresh the bounded summaries for active
     /// interval targets. This is intentionally scheduler-maintenance work;
     /// refresh execution never waits for an external metrics consumer.
     pub fn settle_and_refresh_freshness() -> Result<(), PgTrickleError> {
         Self::settle_visibility_timestamps()?;
-        let ids = Spi::connect(|client| {
+        Self::refresh_freshness_states()?;
+        Self::refresh_controller_advisories()
+    }
+
+    fn interval_target_pgt_ids() -> Result<Vec<i64>, PgTrickleError> {
+        Spi::connect(|client| {
             let rows = client
                 .select(
                     "SELECT pgt_id FROM pgtrickle.pgt_stream_tables
@@ -3024,11 +3064,7 @@ impl RefreshRecord {
                 }
             }
             Ok::<_, PgTrickleError>(ids)
-        })?;
-        for id in ids {
-            Self::update_freshness_state(id)?;
-        }
-        Ok(())
+        })
     }
 
     fn source_commit_at(
@@ -3441,142 +3477,228 @@ impl RefreshRecord {
     }
 
     fn update_freshness_state(pgt_id: i64) -> Result<(), PgTrickleError> {
-        let window_hours = crate::config::pg_trickle_sla_window_hours().max(1);
-        Spi::run_with_args(
-            "WITH samples AS (
-                     SELECT h.refresh_id, h.commit_to_visible_ms
-                       FROM pgtrickle.pgt_refresh_history h
-                      WHERE h.pgt_id = $1
-                        AND h.status = 'COMPLETED'
-                        AND h.commit_to_visible_ms IS NOT NULL
-                        AND h.start_time >= clock_timestamp() - $2::double precision * interval '1 hour'
-                      ORDER BY h.refresh_id DESC
-                      LIMIT 128
-                 ), stats AS (
-                     SELECT count(*)::integer AS sample_count,
-                            max(refresh_id) AS last_refresh_id,
-                            (array_agg(commit_to_visible_ms ORDER BY refresh_id DESC))[1] AS last_sample,
-                            percentile_cont(0.50) WITHIN GROUP (ORDER BY commit_to_visible_ms) AS p50,
-                            percentile_cont(0.95) WITHIN GROUP (ORDER BY commit_to_visible_ms) AS p95,
-                            percentile_cont(0.99) WITHIN GROUP (ORDER BY commit_to_visible_ms) AS p99
-                       FROM samples
-                 ), costs AS (
-                     SELECT min(h.duration_ms) AS minimum_cost_ms,
-                            count(h.duration_ms)::integer AS cost_samples
-                       FROM pgtrickle.pgt_refresh_history h
-                      WHERE h.pgt_id = $1
-                        AND h.status = 'COMPLETED'
-                        AND h.plan_identity = (SELECT defining_query_hash
-                                                 FROM pgtrickle.pgt_stream_tables
-                                                WHERE pgt_id = $1)
-                        AND h.duration_ms IS NOT NULL
-                        AND h.start_time >= clock_timestamp() - $2::double precision * interval '1 hour'
-                 ), previous AS (
-                     SELECT * FROM pgtrickle.pgt_freshness_controller_state WHERE pgt_id = $1
-                 ), decision AS (
-                     SELECT st.pgt_id, st.defining_query_hash, st.freshness_deadline_ms,
-                            stats.sample_count, stats.last_refresh_id, stats.last_sample,
-                            stats.p50, stats.p95, stats.p99,
-                            costs.minimum_cost_ms, costs.cost_samples,
-                            COALESCE(previous.breach_streak, 0) AS old_breach_streak,
-                            COALESCE(previous.recovery_streak, 0) AS old_recovery_streak,
-                            COALESCE(previous.infeasibility_streak, 0) AS old_infeasibility_streak,
-                            COALESCE(previous.last_settled_refresh_id, 0) AS old_last_refresh_id,
-                            COALESCE(previous.sla_status, '') AS old_status,
-                            previous.next_due_at
-                       FROM pgtrickle.pgt_stream_tables st
-                      CROSS JOIN stats CROSS JOIN costs
-                      LEFT JOIN previous ON true
-                      WHERE st.pgt_id = $1
-                        AND st.target_freshness_mode = 'INTERVAL'
-                 )
-                 INSERT INTO pgtrickle.pgt_freshness_controller_state
-                 (pgt_id, controller_version, plan_identity, target_ms,
-                  sample_count, last_settled_refresh_id, last_sample_ms,
-                  p50_freshness_ms, p95_freshness_ms, p99_freshness_ms,
-                  sla_status, evidence_state, breach_streak, recovery_streak,
-                  breach_started_at, infeasibility_streak, minimum_cost_ms,
-                  infeasibility_reason, next_due_at, last_decision_at,
-                  last_input_snapshot)
-             SELECT pgt_id, 1, defining_query_hash, freshness_deadline_ms,
-                    sample_count, last_refresh_id, last_sample,
-                    p50, p95, p99,
-                    CASE
-                      WHEN current_setting('track_commit_timestamp', true) <> 'on'
-                        OR EXISTS (SELECT 1 FROM pgtrickle.pgt_dependencies d
-                                    WHERE d.pgt_id = decision.pgt_id
-                                      AND d.source_type NOT IN ('TABLE', 'STREAM_TABLE'))
-                        THEN 'EVIDENCE_UNAVAILABLE'
-                      WHEN sample_count < 20 THEN 'INSUFFICIENT_DATA'
-                      WHEN cost_samples >= 5 AND minimum_cost_ms > freshness_deadline_ms
-                           AND old_infeasibility_streak >= 2 THEN 'INFEASIBLE'
-                      WHEN old_status = 'BREACHING' AND p95 <= freshness_deadline_ms
-                           AND old_recovery_streak < 2 THEN 'BREACHING'
-                      WHEN old_breach_streak >= 2 AND p95 > freshness_deadline_ms THEN 'BREACHING'
-                      WHEN p95 <= freshness_deadline_ms THEN 'MEETING'
-                      ELSE 'AT_RISK'
-                    END,
-                    CASE
-                      WHEN current_setting('track_commit_timestamp', true) = 'on'
-                       AND NOT EXISTS (SELECT 1 FROM pgtrickle.pgt_dependencies d
-                                        WHERE d.pgt_id = decision.pgt_id
-                                          AND d.source_type NOT IN ('TABLE', 'STREAM_TABLE'))
-                        THEN 'EXACT' ELSE 'UNAVAILABLE'
-                    END,
-                    CASE WHEN last_refresh_id > old_last_refresh_id AND p95 > freshness_deadline_ms
-                         THEN LEAST(old_breach_streak + 1, 3) ELSE 0 END,
-                    CASE WHEN last_refresh_id > old_last_refresh_id AND p95 <= freshness_deadline_ms
-                         THEN LEAST(old_recovery_streak + 1, 3) ELSE 0 END,
-                    CASE WHEN last_refresh_id > old_last_refresh_id AND p95 > freshness_deadline_ms
-                              AND old_breach_streak = 0
-                         THEN clock_timestamp() ELSE NULL END,
-                    CASE WHEN last_refresh_id > old_last_refresh_id
-                               AND cost_samples >= 5 AND minimum_cost_ms > freshness_deadline_ms
-                         THEN LEAST(old_infeasibility_streak + 1, 3) ELSE 0 END,
-                    minimum_cost_ms,
-                    CASE WHEN cost_samples >= 5 AND minimum_cost_ms > freshness_deadline_ms
-                         THEN 'FASTEST_COMPATIBLE_REFRESH_EXCEEDS_TARGET' ELSE NULL END,
-                    COALESCE(next_due_at,
-                             clock_timestamp() + freshness_deadline_ms * interval '1 millisecond'),
-                    clock_timestamp(),
-                    jsonb_build_object(
-                        'controller_version', 1,
-                        'sample_count', sample_count,
-                        'last_settled_refresh_id', last_refresh_id,
-                        'minimum_cost_ms', minimum_cost_ms,
-                        'cost_samples', cost_samples)
-               FROM decision
-             ON CONFLICT (pgt_id) DO UPDATE SET
-                 controller_version = EXCLUDED.controller_version,
-                 plan_identity = EXCLUDED.plan_identity,
-                 target_ms = EXCLUDED.target_ms,
-                 last_settled_refresh_id = EXCLUDED.last_settled_refresh_id,
-                 last_sample_ms = EXCLUDED.last_sample_ms,
-                 sample_count = EXCLUDED.sample_count,
-                 p50_freshness_ms = EXCLUDED.p50_freshness_ms,
-                 p95_freshness_ms = EXCLUDED.p95_freshness_ms,
-                 p99_freshness_ms = EXCLUDED.p99_freshness_ms,
-                 sla_status = EXCLUDED.sla_status,
-                 evidence_state = EXCLUDED.evidence_state,
-                 breach_streak = EXCLUDED.breach_streak,
-                 recovery_streak = EXCLUDED.recovery_streak,
-                 breach_started_at = CASE
-                     WHEN EXCLUDED.sla_status = 'MEETING' THEN NULL
-                     WHEN pgtrickle.pgt_freshness_controller_state.breach_started_at IS NOT NULL
-                         THEN pgtrickle.pgt_freshness_controller_state.breach_started_at
-                     ELSE EXCLUDED.breach_started_at END,
-                 infeasibility_streak = EXCLUDED.infeasibility_streak,
-                 minimum_cost_ms = EXCLUDED.minimum_cost_ms,
-                 infeasibility_reason = EXCLUDED.infeasibility_reason,
-                 next_due_at = COALESCE(pgtrickle.pgt_freshness_controller_state.next_due_at,
-                                        EXCLUDED.next_due_at),
-                 last_input_snapshot = EXCLUDED.last_input_snapshot,
-                 last_decision_at = EXCLUDED.last_decision_at,
-                 updated_at = now()",
-            &[pgt_id.into(), window_hours.into()],
-        )
-        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        Self::update_freshness_state_row(pgt_id)?;
         Self::update_controller_advisory(pgt_id)
+    }
+
+    fn update_freshness_state_row(pgt_id: i64) -> Result<(), PgTrickleError> {
+        let window_hours = crate::config::pg_trickle_sla_window_hours().max(1);
+        macro_rules! freshness_state_sql {
+            ($stmt:literal) => {
+                concat!(
+                    "WITH samples AS (
+                         SELECT h.refresh_id, h.commit_to_visible_ms
+                           FROM pgtrickle.pgt_refresh_history h
+                          WHERE h.pgt_id = $1
+                            AND h.status = 'COMPLETED'
+                            AND h.commit_to_visible_ms IS NOT NULL
+                            AND h.start_time >= clock_timestamp() - $2::double precision * interval '1 hour'
+                          ORDER BY h.refresh_id DESC
+                          LIMIT 128
+                     ), stats AS (
+                         SELECT count(*)::integer AS sample_count,
+                                max(refresh_id) AS last_refresh_id,
+                                (array_agg(commit_to_visible_ms ORDER BY refresh_id DESC))[1] AS last_sample,
+                                percentile_cont(0.50) WITHIN GROUP (ORDER BY commit_to_visible_ms) AS p50,
+                                percentile_cont(0.95) WITHIN GROUP (ORDER BY commit_to_visible_ms) AS p95,
+                                percentile_cont(0.99) WITHIN GROUP (ORDER BY commit_to_visible_ms) AS p99
+                           FROM samples
+                     ), costs AS (
+                         SELECT min(h.duration_ms) AS minimum_cost_ms,
+                                count(h.duration_ms)::integer AS cost_samples
+                           FROM pgtrickle.pgt_refresh_history h
+                          WHERE h.pgt_id = $1
+                            AND h.status = 'COMPLETED'
+                            AND h.plan_identity = (SELECT defining_query_hash
+                                                     FROM pgtrickle.pgt_stream_tables
+                                                    WHERE pgt_id = $1)
+                            AND h.duration_ms IS NOT NULL
+                            AND h.start_time >= clock_timestamp() - $2::double precision * interval '1 hour'
+                     ), previous AS (
+                         SELECT * FROM pgtrickle.pgt_freshness_controller_state WHERE pgt_id = $1
+                     ), decision AS (
+                         SELECT st.pgt_id, st.defining_query_hash, st.freshness_deadline_ms,
+                                stats.sample_count, stats.last_refresh_id, stats.last_sample,
+                                stats.p50, stats.p95, stats.p99,
+                                costs.minimum_cost_ms, costs.cost_samples,
+                                COALESCE(previous.breach_streak, 0) AS old_breach_streak,
+                                COALESCE(previous.recovery_streak, 0) AS old_recovery_streak,
+                                COALESCE(previous.infeasibility_streak, 0) AS old_infeasibility_streak,
+                                COALESCE(previous.last_settled_refresh_id, 0) AS old_last_refresh_id,
+                                COALESCE(previous.sla_status, '') AS old_status,
+                                previous.next_due_at
+                           FROM pgtrickle.pgt_stream_tables st
+                          CROSS JOIN stats CROSS JOIN costs
+                          LEFT JOIN previous ON true
+                          WHERE st.pgt_id = $1
+                            AND st.target_freshness_mode = 'INTERVAL'
+                     ), computed AS (
+                         SELECT pgt_id, defining_query_hash, freshness_deadline_ms,
+                                sample_count, last_refresh_id, last_sample,
+                                p50, p95, p99,
+                                CASE
+                                  WHEN current_setting('track_commit_timestamp', true) <> 'on'
+                                    OR EXISTS (SELECT 1 FROM pgtrickle.pgt_dependencies d
+                                                WHERE d.pgt_id = decision.pgt_id
+                                                  AND d.source_type NOT IN ('TABLE', 'STREAM_TABLE'))
+                                    THEN 'EVIDENCE_UNAVAILABLE'
+                                  WHEN sample_count < 20 THEN 'INSUFFICIENT_DATA'
+                                  WHEN cost_samples >= 5 AND minimum_cost_ms > freshness_deadline_ms
+                                       AND old_infeasibility_streak >= 2 THEN 'INFEASIBLE'
+                                  WHEN old_status = 'BREACHING' AND p95 <= freshness_deadline_ms
+                                       AND old_recovery_streak < 2 THEN 'BREACHING'
+                                  WHEN old_breach_streak >= 2 AND p95 > freshness_deadline_ms THEN 'BREACHING'
+                                  WHEN p95 <= freshness_deadline_ms THEN 'MEETING'
+                                  ELSE 'AT_RISK'
+                                END AS sla_status,
+                                CASE
+                                  WHEN current_setting('track_commit_timestamp', true) = 'on'
+                                   AND NOT EXISTS (SELECT 1 FROM pgtrickle.pgt_dependencies d
+                                                    WHERE d.pgt_id = decision.pgt_id
+                                                      AND d.source_type NOT IN ('TABLE', 'STREAM_TABLE'))
+                                    THEN 'EXACT' ELSE 'UNAVAILABLE'
+                                END AS evidence_state,
+                                CASE WHEN last_refresh_id > old_last_refresh_id AND p95 > freshness_deadline_ms
+                                     THEN LEAST(old_breach_streak + 1, 3) ELSE 0 END AS breach_streak,
+                                CASE WHEN last_refresh_id > old_last_refresh_id AND p95 <= freshness_deadline_ms
+                                     THEN LEAST(old_recovery_streak + 1, 3) ELSE 0 END AS recovery_streak,
+                                CASE WHEN last_refresh_id > old_last_refresh_id AND p95 > freshness_deadline_ms
+                                          AND old_breach_streak = 0
+                                     THEN clock_timestamp() ELSE NULL END AS breach_started_at,
+                                CASE WHEN last_refresh_id > old_last_refresh_id
+                                          AND cost_samples >= 5 AND minimum_cost_ms > freshness_deadline_ms
+                                     THEN LEAST(old_infeasibility_streak + 1, 3) ELSE 0 END AS infeasibility_streak,
+                                minimum_cost_ms,
+                                CASE WHEN cost_samples >= 5 AND minimum_cost_ms > freshness_deadline_ms
+                                     THEN 'FASTEST_COMPATIBLE_REFRESH_EXCEEDS_TARGET' ELSE NULL END AS infeasibility_reason,
+                                COALESCE(next_due_at,
+                                         clock_timestamp() + freshness_deadline_ms * interval '1 millisecond') AS next_due_at,
+                                jsonb_build_object(
+                                    'controller_version', 1,
+                                    'sample_count', sample_count,
+                                    'last_settled_refresh_id', last_refresh_id,
+                                    'minimum_cost_ms', minimum_cost_ms,
+                                    'cost_samples', cost_samples) AS last_input_snapshot
+                           FROM decision
+                     ) ",
+                    $stmt
+                )
+            };
+        }
+
+        // Update existing controller rows in place without acquiring a parent
+        // FK FOR KEY SHARE lock on pgt_stream_tables, so an active refresh
+        // holding FOR UPDATE on pgt_stream_tables never blocks maintenance.
+        let updated = Spi::connect_mut(|client| {
+            let table = client.update(
+                freshness_state_sql!(
+                    "UPDATE pgtrickle.pgt_freshness_controller_state f
+                        SET controller_version = 1,
+                            plan_identity = computed.defining_query_hash,
+                            target_ms = computed.freshness_deadline_ms,
+                            last_settled_refresh_id = computed.last_refresh_id,
+                            last_sample_ms = computed.last_sample,
+                            sample_count = computed.sample_count,
+                            p50_freshness_ms = computed.p50,
+                            p95_freshness_ms = computed.p95,
+                            p99_freshness_ms = computed.p99,
+                            sla_status = computed.sla_status,
+                            evidence_state = computed.evidence_state,
+                            breach_streak = computed.breach_streak,
+                            recovery_streak = computed.recovery_streak,
+                            breach_started_at = CASE
+                                WHEN computed.sla_status = 'MEETING' THEN NULL
+                                WHEN f.breach_started_at IS NOT NULL THEN f.breach_started_at
+                                ELSE computed.breach_started_at END,
+                            infeasibility_streak = computed.infeasibility_streak,
+                            minimum_cost_ms = computed.minimum_cost_ms,
+                            infeasibility_reason = computed.infeasibility_reason,
+                            next_due_at = COALESCE(f.next_due_at, computed.next_due_at),
+                            last_input_snapshot = computed.last_input_snapshot,
+                            last_decision_at = clock_timestamp(),
+                            updated_at = now()
+                       FROM computed
+                      WHERE f.pgt_id = computed.pgt_id
+                      RETURNING f.pgt_id"
+                ),
+                None,
+                &[pgt_id.into(), window_hours.into()],
+            )?;
+            Ok::<bool, pgrx::spi::SpiError>(!table.is_empty())
+        })
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+
+        if !updated {
+            // Only insert a missing controller state row if the parent row in
+            // pgt_stream_tables is not currently locked by another transaction.
+            let can_insert = Spi::connect_mut(|client| {
+                let table = client.update(
+                    "SELECT 1
+                       FROM pgtrickle.pgt_stream_tables
+                      WHERE pgt_id = $1
+                        AND target_freshness_mode = 'INTERVAL'
+                        FOR KEY SHARE SKIP LOCKED",
+                    None,
+                    &[pgt_id.into()],
+                )?;
+                Ok::<bool, pgrx::spi::SpiError>(!table.is_empty())
+            })
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+            if !can_insert {
+                return Ok(());
+            }
+
+            Spi::run_with_args(
+                freshness_state_sql!(
+                    "INSERT INTO pgtrickle.pgt_freshness_controller_state
+                     (pgt_id, controller_version, plan_identity, target_ms,
+                      sample_count, last_settled_refresh_id, last_sample_ms,
+                      p50_freshness_ms, p95_freshness_ms, p99_freshness_ms,
+                      sla_status, evidence_state, breach_streak, recovery_streak,
+                      breach_started_at, infeasibility_streak, minimum_cost_ms,
+                      infeasibility_reason, next_due_at, last_decision_at,
+                      last_input_snapshot)
+                     SELECT pgt_id, 1, defining_query_hash, freshness_deadline_ms,
+                            sample_count, last_refresh_id, last_sample,
+                            p50, p95, p99,
+                            sla_status, evidence_state, breach_streak, recovery_streak,
+                            breach_started_at, infeasibility_streak, minimum_cost_ms,
+                            infeasibility_reason, next_due_at, clock_timestamp(),
+                            last_input_snapshot
+                       FROM computed
+                     ON CONFLICT (pgt_id) DO UPDATE SET
+                         controller_version = EXCLUDED.controller_version,
+                         plan_identity = EXCLUDED.plan_identity,
+                         target_ms = EXCLUDED.target_ms,
+                         last_settled_refresh_id = EXCLUDED.last_settled_refresh_id,
+                         last_sample_ms = EXCLUDED.last_sample_ms,
+                         sample_count = EXCLUDED.sample_count,
+                         p50_freshness_ms = EXCLUDED.p50_freshness_ms,
+                         p95_freshness_ms = EXCLUDED.p95_freshness_ms,
+                         p99_freshness_ms = EXCLUDED.p99_freshness_ms,
+                         sla_status = EXCLUDED.sla_status,
+                         evidence_state = EXCLUDED.evidence_state,
+                         breach_streak = EXCLUDED.breach_streak,
+                         recovery_streak = EXCLUDED.recovery_streak,
+                         breach_started_at = CASE
+                             WHEN EXCLUDED.sla_status = 'MEETING' THEN NULL
+                             WHEN pgtrickle.pgt_freshness_controller_state.breach_started_at IS NOT NULL
+                                 THEN pgtrickle.pgt_freshness_controller_state.breach_started_at
+                             ELSE EXCLUDED.breach_started_at END,
+                         infeasibility_streak = EXCLUDED.infeasibility_streak,
+                         minimum_cost_ms = EXCLUDED.minimum_cost_ms,
+                         infeasibility_reason = EXCLUDED.infeasibility_reason,
+                         next_due_at = COALESCE(pgtrickle.pgt_freshness_controller_state.next_due_at,
+                                                EXCLUDED.next_due_at),
+                         last_input_snapshot = EXCLUDED.last_input_snapshot,
+                         last_decision_at = EXCLUDED.last_decision_at,
+                         updated_at = now()"
+                ),
+                &[pgt_id.into(), window_hours.into()],
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        }
+        Ok(())
     }
 
     fn upsert_refresh_summary_for_refresh(refresh_id: i64) -> Result<(), PgTrickleError> {
@@ -3686,11 +3808,9 @@ impl RefreshRecord {
         was_full_fallback: bool,
         tick_watermark_lsn: Option<&str>,
     ) -> Result<i64, PgTrickleError> {
-        Self::settle_visibility_timestamps()?;
-        // Settlement runs before the new row is inserted, so refresh the
-        // bounded summary now to include any rows that became visible since
-        // the last refresh.
-        let _ = Self::update_freshness_state(pgt_id);
+        // Visibility settlement and bounded freshness-summary refreshes run in
+        // the periodic scheduler maintenance transaction so a long refresh
+        // never holds tuple locks on prior history or controller state rows.
         let source_commit_at = Self::source_commit_at(pgt_id, tick_watermark_lsn)?;
         // Keep both catalog layouts static and all refresh values parameterized.
         macro_rules! history_insert {

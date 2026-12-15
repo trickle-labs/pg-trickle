@@ -429,6 +429,7 @@ pub extern "C-unwind" fn pg_trickle_refresh_worker_main(_arg: pg_sys::Datum) {
     // worker exits — leaving the job stuck in RUNNING and the ST never
     // transitioning to ERROR.
     let mut shadow_defer_detail: Option<(String, String)> = None;
+    let _ = super::take_last_attempted_refresh();
     let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
         if job.unit_kind == "singleton"
             && config::pg_trickle_full_refresh_strategy() != config::FullRefreshStrategy::Locked
@@ -518,66 +519,11 @@ pub extern "C-unwind" fn pg_trickle_refresh_worker_main(_arg: pg_sys::Datum) {
             };
             // Publish the error and terminal job together, so a resume cannot
             // be overwritten by later reconciliation of the same failure.
+            let attempted_refresh = super::take_last_attempted_refresh();
             let recorded = BackgroundWorker::transaction(AssertUnwindSafe(|| {
                 let subtxn = super::SubTransaction::begin();
-                let result = (|| -> Result<(), crate::error::PgTrickleError> {
-                    for &pgt_id in &job.member_pgt_ids {
-                        let Some(member_generation) = job.generation_for_member(pgt_id) else {
-                            warning!(
-                                "pg_trickle: job {} has no recovery fence for member {}, skipping stale failure",
-                                job_id,
-                                pgt_id,
-                            );
-                            continue;
-                        };
-                        match StreamTableMeta::lock_for_scheduled_failure(pgt_id, member_generation)
-                        {
-                            Ok(true) => {}
-                            Ok(false) => continue,
-                            Err(error) => return Err(error),
-                        }
-                        if failure.retryable && failure.counts_toward_suspension {
-                            let tuning = load_st_by_id(pgt_id)
-                                .map(|st| st.runtime_tuning())
-                                .unwrap_or_else(|| crate::catalog::RefreshRuntimeTuning {
-                                    merge_work_mem_mb: 0,
-                                    delta_work_mem_mb: 0,
-                                    delta_work_mem_cap_mb: 0,
-                                    lock_backoff_exponent: 0,
-                                });
-                            StreamTableMeta::record_scheduled_failure(
-                                pgt_id,
-                                failure.kind.code(),
-                                true,
-                                failure.kind == crate::error::RefreshFailureKind::OutOfMemory
-                                    && config::pg_trickle_self_heal_oom()
-                                    && tuning.merge_work_mem_mb > 0,
-                                failure.kind == crate::error::RefreshFailureKind::LockTimeout
-                                    && config::pg_trickle_self_heal_lock_timeout(),
-                            )?;
-                        } else {
-                            StreamTableMeta::set_typed_error(
-                                pgt_id,
-                                &failure.message,
-                                failure.kind.code(),
-                                failure.retryable,
-                            )?;
-                        }
-                    }
-                    SchedulerJob::complete_typed(
-                        job_id,
-                        status,
-                        Some(&error_msg),
-                        Some(failure.retryable),
-                        Some(failure.kind.code()),
-                        failure.sqlstate.as_deref(),
-                    )?;
-                    Spi::run_with_args(
-                        "UPDATE pgtrickle.pgt_scheduler_jobs SET member_failure_recorded = true WHERE job_id = $1",
-                        &[job_id.into()],
-                    )
-                    .map_err(|e| crate::error::PgTrickleError::SpiError(e.to_string()))
-                })();
+                let result =
+                    record_worker_panic_failure(&job, job_id, status, &failure, attempted_refresh);
                 match result {
                     Ok(()) => {
                         subtxn.commit();
@@ -651,6 +597,153 @@ pub extern "C-unwind" fn pg_trickle_refresh_worker_main(_arg: pg_sys::Datum) {
 
     // Release the cluster-wide worker token
     shmem::release_worker_slot(database_oid, job_id, generation);
+}
+
+/// Derive the refresh action to log in `pgt_refresh_history` when a worker panics.
+fn resolve_panic_refresh_action(
+    job: &SchedulerJob,
+    pgt_id: i64,
+    st_opt: Option<&StreamTableMeta>,
+    attempted: Option<(i64, super::RefreshAction)>,
+) -> &'static str {
+    if let Some((attempted_id, action)) = attempted
+        && attempted_id == pgt_id
+    {
+        return action.as_str();
+    }
+    if job.unit_kind == "cyclic_scc" {
+        return "FULL";
+    }
+    match st_opt {
+        Some(st) if st.needs_reinit => "REINITIALIZE",
+        Some(st) if st.refresh_mode == crate::dag::RefreshMode::Full => "FULL",
+        _ => "DIFFERENTIAL",
+    }
+}
+
+/// Record a worker panic failure across `pgt_refresh_history`, `pgt_stream_tables`,
+/// monitoring alerts, and `pgt_scheduler_jobs`.
+fn record_worker_panic_failure(
+    job: &SchedulerJob,
+    job_id: i64,
+    status: JobStatus,
+    failure: &crate::error::RefreshFailure,
+    attempted_refresh: Option<(i64, super::RefreshAction)>,
+) -> Result<(), crate::error::PgTrickleError> {
+    let now = Spi::get_one::<TimestampWithTimeZone>("SELECT now()")
+        .ok()
+        .flatten();
+    for &pgt_id in &job.member_pgt_ids {
+        let Some(member_generation) = job.generation_for_member(pgt_id) else {
+            warning!(
+                "pg_trickle: job {} has no recovery fence for member {}, skipping stale failure",
+                job_id,
+                pgt_id,
+            );
+            continue;
+        };
+        match StreamTableMeta::lock_for_scheduled_failure(pgt_id, member_generation) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(error) => return Err(error),
+        }
+        let st_opt = load_st_by_id(pgt_id);
+        let action_str =
+            resolve_panic_refresh_action(job, pgt_id, st_opt.as_ref(), attempted_refresh);
+        if let Some(now) = now
+            && let Ok(refresh_id) = crate::catalog::RefreshRecord::insert(
+                pgt_id,
+                now,
+                action_str,
+                "RUNNING",
+                0,
+                0,
+                None,
+                Some("SCHEDULER"),
+                None,
+                0,
+                None,
+                false,
+                job.tick_watermark_lsn.as_deref(),
+            )
+        {
+            let _ = crate::catalog::RefreshRecord::complete_with_failure(
+                refresh_id,
+                "FAILED",
+                &failure.message,
+                failure.kind.code(),
+                failure.sqlstate.as_deref(),
+                failure.retryable,
+            );
+        }
+        if let Some(ref st) = st_opt {
+            crate::monitor::alert_refresh_failed(
+                &st.pgt_schema,
+                &st.pgt_name,
+                action_str,
+                &failure.message,
+                st.pooler_compatibility_mode,
+            );
+        }
+        if failure.retryable && failure.counts_toward_suspension {
+            let tuning = st_opt
+                .as_ref()
+                .map(|st| st.runtime_tuning())
+                .unwrap_or_else(|| crate::catalog::RefreshRuntimeTuning {
+                    merge_work_mem_mb: 0,
+                    delta_work_mem_mb: 0,
+                    delta_work_mem_cap_mb: 0,
+                    lock_backoff_exponent: 0,
+                });
+            let count = StreamTableMeta::record_scheduled_failure(
+                pgt_id,
+                failure.kind.code(),
+                &failure.message,
+                true,
+                failure.kind == crate::error::RefreshFailureKind::OutOfMemory
+                    && config::pg_trickle_self_heal_oom()
+                    && tuning.merge_work_mem_mb > 0,
+                false,
+            )?;
+            if count >= config::pg_trickle_max_consecutive_errors() {
+                StreamTableMeta::update_status(pgt_id, StStatus::Suspended)?;
+                if let Some(ref st) = st_opt {
+                    crate::monitor::alert_auto_suspended(
+                        &st.pgt_schema,
+                        &st.pgt_name,
+                        count,
+                        st.pooler_compatibility_mode,
+                    );
+                    log!(
+                        "pg_trickle: suspended {}.{} after {} consecutive errors",
+                        st.pgt_schema,
+                        st.pgt_name,
+                        count,
+                    );
+                }
+            }
+        } else {
+            StreamTableMeta::set_typed_error(
+                pgt_id,
+                &failure.message,
+                failure.kind.code(),
+                failure.retryable,
+            )?;
+        }
+    }
+    SchedulerJob::complete_typed(
+        job_id,
+        status,
+        Some(&failure.message),
+        Some(failure.retryable),
+        Some(failure.kind.code()),
+        failure.sqlstate.as_deref(),
+    )?;
+    Spi::run_with_args(
+        "UPDATE pgtrickle.pgt_scheduler_jobs SET member_failure_recorded = true WHERE job_id = $1",
+        &[job_id.into()],
+    )
+    .map_err(|e| crate::error::PgTrickleError::SpiError(e.to_string()))
 }
 
 /// Try running differential refresh with elective FULL fallbacks suppressed.
@@ -972,12 +1065,17 @@ pub(crate) fn extract_panic_details(
         return match caught {
             CaughtError::PostgresError(ereport)
             | CaughtError::ErrorReport(ereport)
-            | CaughtError::RustPanic { ereport, .. } => (
-                format!("{:?}", ereport),
-                Some(crate::error::sqlstate_to_string(
-                    ereport.sql_error_code() as isize as u32,
-                )),
-            ),
+            | CaughtError::RustPanic { ereport, .. } => {
+                let msg = ereport.message();
+                let message = if msg.is_empty() {
+                    format!("{:?}", ereport)
+                } else {
+                    msg.to_owned()
+                };
+                let code = ereport.sql_error_code() as isize as u32;
+                let sqlstate = (code != 0).then(|| crate::error::sqlstate_to_string(code));
+                (message, sqlstate)
+            }
         };
     }
     if let Some(msg) = payload.downcast_ref::<&str>() {
@@ -1406,21 +1504,36 @@ pub(super) fn parallel_dispatch_tick(
                 if let Some(rpid) = root_pgt_id {
                     let retry = retry_states.entry(rpid).or_default();
                     let will_retry = retry.record_failure(retry_policy, now_ms);
-                    if will_retry {
+                    let unit_suspended = eu_dag.unit_by_id(unit_id).is_some_and(|u| {
+                        u.member_pgt_ids.iter().all(|&pgt_id| {
+                            load_st_by_id(pgt_id).is_none_or(|st| {
+                                st.status != StStatus::Active && st.status != StStatus::Initializing
+                            })
+                        })
+                    });
+                    if will_retry && !unit_suspended {
                         warning!(
                             "pg_trickle: parallel dispatch — job {} failed (retryable), backoff {}ms",
                             job_id,
                             retry_policy.backoff_ms(retry.attempts - 1),
                         );
                     } else {
-                        // Retry budget exhausted — unblock downstream units
+                        if unit_suspended {
+                            retry.reset();
+                        }
+                        // Retry budget exhausted or unit suspended — unblock downstream units
                         // so the wave can complete. Without this, downstreams
                         // remain permanently blocked because the failed unit
                         // never sets succeeded=true and remaining_upstreams
                         // is never decremented.
                         warning!(
-                            "pg_trickle: parallel dispatch — job {} retries exhausted, unblocking downstreams",
+                            "pg_trickle: parallel dispatch — job {} {}, unblocking downstreams",
                             job_id,
+                            if unit_suspended {
+                                "suspended member(s)"
+                            } else {
+                                "retries exhausted"
+                            },
                         );
                         if let Some(us) = state.unit_states.get_mut(&unit_id) {
                             us.succeeded = true;
@@ -2231,5 +2344,60 @@ mod tests {
         assert_eq!(reset, 0);
         assert!(state.unit_states[&u1].succeeded);
         assert_eq!(state.unit_states[&u2].remaining_upstreams, 0);
+    }
+
+    #[test]
+    fn test_resolve_panic_refresh_action_prefers_attempted_and_falls_back() {
+        let now = TimestampWithTimeZone::try_from(0i64).unwrap();
+        let singleton_job = SchedulerJob {
+            job_id: 1,
+            dag_version: 1,
+            unit_key: "u1".to_string(),
+            unit_kind: "singleton".to_string(),
+            member_pgt_ids: vec![10],
+            member_recovery_generations: vec![0],
+            root_pgt_id: 10,
+            status: JobStatus::Running,
+            scheduler_pid: 1,
+            worker_pid: Some(2),
+            attempt_no: 1,
+            enqueued_at: now,
+            started_at: Some(now),
+            finished_at: None,
+            outcome_detail: None,
+            retryable: None,
+            dispatch_tick_id: Some(1),
+            tick_watermark_lsn: Some("0/10".to_string()),
+            outcome_code: None,
+            outcome_sqlstate: None,
+            worker_slot_generation: Some(1),
+            member_failure_recorded: false,
+        };
+        assert_eq!(
+            resolve_panic_refresh_action(
+                &singleton_job,
+                10,
+                None,
+                Some((10, super::super::RefreshAction::Reinitialize)),
+            ),
+            "REINITIALIZE"
+        );
+        assert_eq!(
+            resolve_panic_refresh_action(
+                &singleton_job,
+                10,
+                None,
+                Some((99, super::super::RefreshAction::Full)),
+            ),
+            "DIFFERENTIAL"
+        );
+        let scc_job = SchedulerJob {
+            unit_kind: "cyclic_scc".to_string(),
+            ..singleton_job
+        };
+        assert_eq!(
+            resolve_panic_refresh_action(&scc_job, 10, None, None),
+            "FULL"
+        );
     }
 }
