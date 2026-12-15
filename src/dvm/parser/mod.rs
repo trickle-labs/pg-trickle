@@ -2661,6 +2661,40 @@ mod tests {
         assert!(!tree.needs_pgt_count());
     }
 
+    #[test]
+    fn test_needs_pgt_count_and_aux_stop_at_subquery_wrapping_aggregate() {
+        let agg = OpTree::Aggregate {
+            group_by: vec![col("region")],
+            aggregates: vec![AggExpr {
+                analyzed_argument: None,
+                function: AggFunc::Avg,
+                argument: Some(col("amount")),
+                alias: "avg_amt".to_string(),
+                is_distinct: false,
+                second_arg: None,
+                filter: None,
+                order_within_group: None,
+                statistical_support: None,
+            }],
+            child: Box::new(scan_node("t", 1, &["region", "amount"])),
+        };
+        let subq = OpTree::Subquery {
+            alias: "s".to_string(),
+            column_aliases: vec![],
+            child: Box::new(agg),
+        };
+        let outer = OpTree::Project {
+            expressions: vec![col("region"), col("avg_amt")],
+            aliases: vec!["region".to_string(), "avg_amt".to_string()],
+            child: Box::new(subq),
+        };
+        assert!(!outer.needs_pgt_count());
+        assert!(outer.avg_aux_columns().is_empty());
+        assert!(outer.sum2_aux_columns().is_empty());
+        assert!(outer.covar_aux_columns().is_empty());
+        assert!(outer.nonnull_aux_columns().is_empty());
+    }
+
     // ── OpTree::group_by_columns tests ──────────────────────────────
 
     #[test]

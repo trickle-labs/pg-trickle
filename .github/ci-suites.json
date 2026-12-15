@@ -13201,6 +13201,30 @@
       "observed_light_s": 1.372,
       "observed_full_s": null
     },
+    "e2e_join_tests::test_issue_1693_agg_over_join_where_having_three_way_and_non_algebraic": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "SQL API, catalog metadata, manual DVM refresh, partition/view/error semantics",
+      "assertion": "Manual refresh / extension SQL assertions without bgworker dependency",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_join_tests::test_issue_1693_aggregate_over_join_subquery_and_cte_forms": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "SQL API, catalog metadata, manual DVM refresh, partition/view/error semantics",
+      "assertion": "Manual refresh / extension SQL assertions without bgworker dependency",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_join_tests::test_join_endpoint_scope_preserves_throwing_projections_and_unaffected_rows": {
       "allocation": "light_only",
       "features": "light-e2e",

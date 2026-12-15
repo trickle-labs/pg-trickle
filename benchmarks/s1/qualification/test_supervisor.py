@@ -291,10 +291,22 @@ for failures, expected_calls in ((2, 3), (5, 5)):
 vanished_internal = subprocess.CompletedProcess(
     [], 1, "1024 /data\n",
     "du: cannot access '/var/lib/postgresql/18/docker/base/27081/pg_internal.init': No such file or directory\n")
-with patch.object(bounded.subprocess, "run", side_effect=[vanished_internal, healthy]) as run_mock, \
+vanished_internal_pid = subprocess.CompletedProcess(
+    [], 1, "473728\t/var/lib/postgresql/18/docker\n",
+    "du: cannot access '/var/lib/postgresql/18/docker/base/27245/pg_internal.init.2371': No such file or directory\n")
+for internal_race in (vanished_internal, vanished_internal_pid):
+    with patch.object(bounded.subprocess, "run", side_effect=[internal_race, healthy]) as run_mock, \
+         patch.object(bounded.time, "sleep") as sleep_mock:
+        assert bounded.disk_metrics(["docker", "exec", name, "sh"]) is healthy
+        assert run_mock.call_count == 2 and sleep_mock.call_count == 1
+with patch.object(bounded.subprocess, "run",
+                  return_value=subprocess.CompletedProcess(
+                      [], 1, "",
+                      "du: cannot access '/data/base/27245/pg_internal.init.2371.bak': No such file or directory")) as run_mock, \
      patch.object(bounded.time, "sleep") as sleep_mock:
-    assert bounded.disk_metrics(["docker", "exec", name, "sh"]) is healthy
-    assert run_mock.call_count == 2 and sleep_mock.call_count == 1
+    assert bounded.disk_metrics([]).returncode == 1
+    run_mock.assert_called_once()
+    sleep_mock.assert_not_called()
 
 for failures, expected_calls in ((2, 3), (5, 5)):
     with patch.object(bounded.subprocess, "run", side_effect=[silent_exit] * failures + [healthy]) as run_mock, \
