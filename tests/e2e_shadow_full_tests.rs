@@ -235,6 +235,7 @@ fn docker_memory_bytes(container_id: &str) -> Option<u64> {
 async fn run_sparse_worker_trial(
     db: &E2eDb,
     st_name: &str,
+    source_names: &[&str],
     enabled: bool,
     change_sql: &str,
     expected_path: &str,
@@ -263,12 +264,15 @@ async fn run_sparse_worker_trial(
         .await;
     wait_for_shadow_barrier(db, pgt_id, "shadow_before_catchup", blocker_pid).await;
     db.execute(change_sql).await;
-    let source_oid = db.table_oid("sparse_worker_source").await;
-    let change_buffer = db.change_buffer_table(source_oid as i64).await;
-    let captured_changes = db.count(&change_buffer).await;
+    let mut captured_changes = 0;
+    for source_name in source_names {
+        let source_oid = db.table_oid(source_name).await;
+        let change_buffer = db.change_buffer_table(source_oid as i64).await;
+        captured_changes += db.count(&change_buffer).await;
+    }
     assert!(
         captured_changes > 0,
-        "worker comparison must stage source changes in {change_buffer}"
+        "worker comparison must stage source changes from {source_names:?}"
     );
     let (temp_before, wal_before): (i64, i64) = sqlx::query_as(
         "SELECT d.temp_bytes, w.wal_bytes::bigint
@@ -846,6 +850,7 @@ async fn test_shadow_full_experimental_sparse_keyed_catchup_worker() {
     const ROWS: i32 = 20_000;
     const CHANGED_ROWS: i32 = 1_000;
     const INSERTED_ROWS: i32 = 200;
+    const SOURCE_NAMES: [&str; 1] = ["sparse_worker_source"];
     let general_db = E2eDb::new_dedicated_instance().await.with_extension().await;
     let sparse_db = E2eDb::new_dedicated_instance().await.with_extension().await;
     let query = "SELECT id, value FROM public.sparse_worker_source WHERE active";
@@ -879,8 +884,15 @@ async fn test_shadow_full_experimental_sparse_keyed_catchup_worker() {
     let update_sql = format!(
         "UPDATE public.sparse_worker_source SET value = value + 1 WHERE id <= {CHANGED_ROWS}"
     );
-    let general_update =
-        run_sparse_worker_trial(&general_db, "sparse_worker_st", false, &update_sql, "merge").await;
+    let general_update = run_sparse_worker_trial(
+        &general_db,
+        "sparse_worker_st",
+        &SOURCE_NAMES,
+        false,
+        &update_sql,
+        "merge",
+    )
+    .await;
     assert_exact_row_id_and_columns_oracle(&general_db, "public.sparse_worker_st", query).await;
     assert_eq!(
         general_update["rounds"], 1,
@@ -893,6 +905,7 @@ async fn test_shadow_full_experimental_sparse_keyed_catchup_worker() {
     let sparse_update = run_sparse_worker_trial(
         &sparse_db,
         "sparse_worker_st",
+        &SOURCE_NAMES,
         true,
         &update_sql,
         "merge_fallback",
@@ -914,8 +927,15 @@ async fn test_shadow_full_experimental_sparse_keyed_catchup_worker() {
         first = ROWS + 1,
         last = ROWS + INSERTED_ROWS,
     );
-    let general_insert =
-        run_sparse_worker_trial(&general_db, "sparse_worker_st", false, &insert_sql, "merge").await;
+    let general_insert = run_sparse_worker_trial(
+        &general_db,
+        "sparse_worker_st",
+        &SOURCE_NAMES,
+        false,
+        &insert_sql,
+        "merge",
+    )
+    .await;
     assert_exact_row_id_and_columns_oracle(&general_db, "public.sparse_worker_st", query).await;
     assert_eq!(
         general_insert["rounds"], 1,
@@ -928,6 +948,7 @@ async fn test_shadow_full_experimental_sparse_keyed_catchup_worker() {
     let sparse_insert = run_sparse_worker_trial(
         &sparse_db,
         "sparse_worker_st",
+        &SOURCE_NAMES,
         true,
         &insert_sql,
         "sparse_keyed_insert",
@@ -954,6 +975,149 @@ async fn test_shadow_full_experimental_sparse_keyed_catchup_worker() {
             "general_insert": general_insert,
             "sparse_insert": sparse_insert,
             "qualification_note": "bounded fixture; does not establish the 11,000 rows/s full-scale target",
+        })
+    );
+}
+
+#[tokio::test]
+async fn test_shadow_full_experimental_keyed_union_identity_split_worker() {
+    const ROWS: i32 = 10_000;
+    const INSERTS_PER_ROUND: i32 = 4_000;
+    const UPDATES_PER_ROUND: i32 = 100;
+    const DELETES_PER_ROUND: i32 = 50;
+    const PAYLOAD_BYTES: i32 = 4_096;
+    const SOURCE_NAMES: [&str; 2] = ["sparse_union_source_a", "sparse_union_source_b"];
+    let general_db = E2eDb::new_dedicated_instance().await.with_extension().await;
+    let sparse_db = E2eDb::new_dedicated_instance().await.with_extension().await;
+    let query = "SELECT id, payload FROM public.sparse_union_source_a WHERE active
+                 UNION ALL
+                 SELECT id, payload FROM public.sparse_union_source_b WHERE active";
+    for db in [&general_db, &sparse_db] {
+        for source_name in SOURCE_NAMES {
+            db.execute(&format!(
+                "CREATE TABLE public.{source_name} (
+                     id INT PRIMARY KEY,
+                     payload TEXT NOT NULL,
+                     active BOOLEAN NOT NULL
+                 )"
+            ))
+            .await;
+            db.execute(&format!(
+                "INSERT INTO public.{source_name}
+                 SELECT g, repeat('x', {PAYLOAD_BYTES}), TRUE
+                   FROM generate_series(1, {ROWS}) AS rows(g)"
+            ))
+            .await;
+        }
+        db.create_st("sparse_union_st", query, "1h", "FULL").await;
+        db.execute("SELECT pgtrickle.refresh_stream_table('sparse_union_st')")
+            .await;
+        assert_eq!(
+            db.query_scalar::<i64>("SELECT count(*) FROM sparse_union_st")
+                .await,
+            i64::from(ROWS * SOURCE_NAMES.len() as i32),
+            "seed each matched UNION ALL fixture before worker experiment"
+        );
+    }
+    configure_fast_scheduler(&general_db, "shadow_required").await;
+    configure_fast_scheduler(&sparse_db, "shadow_required").await;
+
+    let mut comparisons = Vec::new();
+    for repetition in 0..3 {
+        let insert_first = ROWS + repetition * INSERTS_PER_ROUND + 1;
+        let insert_last = insert_first + INSERTS_PER_ROUND - 1;
+        let update_first = repetition * UPDATES_PER_ROUND + 1_000;
+        let update_last = update_first + UPDATES_PER_ROUND - 1;
+        let delete_first = repetition * DELETES_PER_ROUND + 3_000;
+        let delete_last = delete_first + DELETES_PER_ROUND - 1;
+        let mixed_sql = format!(
+            "WITH inserted AS (
+                 INSERT INTO public.sparse_union_source_a
+                 SELECT g, repeat('m', {PAYLOAD_BYTES}), TRUE
+                   FROM generate_series({insert_first}, {insert_last}) AS rows(g)
+                 RETURNING id
+             ), updated AS (
+                 UPDATE public.sparse_union_source_b
+                    SET payload = payload || 'u'
+                  WHERE id BETWEEN {update_first} AND {update_last}
+                 RETURNING id
+             ), deleted AS (
+                 DELETE FROM public.sparse_union_source_a
+                  WHERE id BETWEEN {delete_first} AND {delete_last}
+                 RETURNING id
+             )
+             SELECT (SELECT count(*) FROM inserted)
+                  + (SELECT count(*) FROM updated)
+                  + (SELECT count(*) FROM deleted)"
+        );
+        let general;
+        let experimental;
+        if repetition % 2 == 0 {
+            general = run_sparse_worker_trial(
+                &general_db,
+                "sparse_union_st",
+                &SOURCE_NAMES,
+                false,
+                &mixed_sql,
+                "keyless",
+            )
+            .await;
+            experimental = run_sparse_worker_trial(
+                &sparse_db,
+                "sparse_union_st",
+                &SOURCE_NAMES,
+                true,
+                &mixed_sql,
+                "sparse_keyed_union_id_split",
+            )
+            .await;
+        } else {
+            experimental = run_sparse_worker_trial(
+                &sparse_db,
+                "sparse_union_st",
+                &SOURCE_NAMES,
+                true,
+                &mixed_sql,
+                "sparse_keyed_union_id_split",
+            )
+            .await;
+            general = run_sparse_worker_trial(
+                &general_db,
+                "sparse_union_st",
+                &SOURCE_NAMES,
+                false,
+                &mixed_sql,
+                "keyless",
+            )
+            .await;
+        }
+        assert_eq!(general["rounds"], 1, "general mixed worker: {general}");
+        assert_eq!(
+            experimental["rounds"], 1,
+            "experimental mixed worker: {experimental}"
+        );
+        assert_eq!(
+            experimental["observed_paths"][0], "sparse_keyed_union_id_split",
+            "experimental mixed path: {experimental}"
+        );
+        assert_exact_row_id_and_columns_oracle(&general_db, "public.sparse_union_st", query).await;
+        assert_exact_row_id_and_columns_oracle(&sparse_db, "public.sparse_union_st", query).await;
+        comparisons.push(serde_json::json!({
+            "repetition": repetition + 1,
+            "general": general,
+            "experimental": experimental,
+        }));
+    }
+    println!(
+        "shadow_keyed_union_identity_split_comparison {}",
+        serde_json::json!({
+            "rows_per_source": ROWS,
+            "payload_bytes": PAYLOAD_BYTES,
+            "inserts_per_round": INSERTS_PER_ROUND,
+            "updates_per_round": UPDATES_PER_ROUND,
+            "deletes_per_round": DELETES_PER_ROUND,
+            "comparisons": comparisons,
+            "qualification_note": "bounded matched worker experiment; does not establish full-scale throughput",
         })
     );
 }

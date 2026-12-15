@@ -1883,6 +1883,29 @@ pub(crate) fn build_keyless_weight_agg_with_unique_fast_path(
     )
 }
 
+/// Keep unique signed rows out of the wide image-ranking fallback.
+pub(crate) fn build_keyless_weight_agg_with_unique_id_split(
+    delta_sql: &str,
+    user_col_list: &str,
+) -> String {
+    let weighted = build_keyless_weight_agg(
+        "SELECT r.* FROM __pgt_raw r JOIN __pgt_duplicate_ids d USING (__pgt_row_id)",
+        user_col_list,
+    );
+    format!(
+        "(WITH __pgt_raw AS MATERIALIZED ({delta_sql}), \
+             __pgt_duplicate_ids AS MATERIALIZED ( \
+                 SELECT __pgt_row_id FROM __pgt_raw \
+                  GROUP BY __pgt_row_id HAVING count(*) > 1 \
+             ) \
+         SELECT __pgt_row_id, __pgt_action, {user_col_list} FROM __pgt_raw \
+          WHERE NOT EXISTS (SELECT 1 FROM __pgt_duplicate_ids d \
+                            WHERE d.__pgt_row_id = __pgt_raw.__pgt_row_id) \
+         UNION ALL \
+         SELECT * FROM {weighted} AS __pgt_weighted)"
+    )
+}
+
 /// EC-06: Build a counted DELETE template for keyless sources.
 ///
 /// For keyless tables, multiple stream table rows can share the same

@@ -9,9 +9,9 @@ use crate::dvm;
 use crate::error::PgTrickleError;
 use crate::refresh::codegen::{
     build_keyless_image_delete_template, build_keyless_weight_agg_with_unique_fast_path,
-    build_merge_sql, build_trigger_delete_sql, build_trigger_insert_for_storage,
-    build_trigger_update_sql, build_weight_agg_using, format_col_list, format_prefixed_col_list,
-    get_st_user_columns, uses_signed_multiset_apply,
+    build_keyless_weight_agg_with_unique_id_split, build_merge_sql, build_trigger_delete_sql,
+    build_trigger_insert_for_storage, build_trigger_update_sql, build_weight_agg_using,
+    format_col_list, format_prefixed_col_list, get_st_user_columns, uses_signed_multiset_apply,
 };
 use crate::refresh::delta_stage::DeltaStage;
 use crate::refresh::shadow_build::{
@@ -1053,9 +1053,16 @@ fn apply_shadow_catchup_window(
             has_count_column,
         );
     }
+    let sparse_weight_split = sparse_requested
+        && delta_result.supports_keyed_union_identity_split
+        && st.has_keyless_source
+        && !has_count_column
+        && !delta_result.has_key_changed;
     let mut sparse_insert_only = false;
     let mut merge_using_clause: Option<String> = None;
-    let mut delta_apply_path = if st.has_keyless_source {
+    let mut delta_apply_path = if sparse_weight_split {
+        "sparse_keyed_union_id_split"
+    } else if st.has_keyless_source {
         "keyless"
     } else {
         "merge"
@@ -1136,6 +1143,8 @@ fn apply_shadow_catchup_window(
             )
         } else if delta_result.is_deduplicated {
             format!("({})", delta_result.delta_sql)
+        } else if sparse_weight_split {
+            build_keyless_weight_agg_with_unique_id_split(&delta_result.delta_sql, &user_col_list)
         } else if st.has_keyless_source {
             build_keyless_weight_agg_with_unique_fast_path(&delta_result.delta_sql, &user_col_list)
         } else {

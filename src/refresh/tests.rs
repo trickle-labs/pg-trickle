@@ -2057,6 +2057,16 @@ fn test_build_keyless_weight_agg_unique_fast_path_keeps_duplicate_fallback() {
     assert!(sql.contains("WHERE EXISTS (SELECT 1 FROM __pgt_duplicate_ids)"));
 }
 
+#[test]
+fn test_build_keyless_weight_agg_unique_id_split_ranks_only_duplicate_identities() {
+    let sql = build_keyless_weight_agg_with_unique_id_split("SELECT * FROM my_delta", "\"value\"");
+    assert!(sql.contains("GROUP BY __pgt_row_id HAVING count(*) > 1"));
+    assert!(sql.contains("WHERE d.__pgt_row_id = __pgt_raw.__pgt_row_id"));
+    assert!(sql.contains("FROM __pgt_raw r JOIN __pgt_duplicate_ids d USING (__pgt_row_id)"));
+    assert!(sql.contains("dense_rank() OVER (PARTITION BY __pgt_row_id"));
+    assert!(sql.contains("UNION ALL"));
+}
+
 // ── build_keyless_delete_template ────────────────────────────────────────
 
 #[test]

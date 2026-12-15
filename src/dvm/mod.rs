@@ -623,6 +623,71 @@ pub(crate) fn is_rowwise_scan_tree(tree: &parser::OpTree) -> bool {
     }
 }
 
+fn supports_keyed_union_identity_split(tree: &parser::OpTree) -> bool {
+    fn safe_rowwise_expr(expr: &parser::Expr) -> bool {
+        match expr {
+            parser::Expr::ColumnRef { .. } | parser::Expr::Literal(_) => true,
+            parser::Expr::BinaryOp { left, right, .. } => {
+                safe_rowwise_expr(left) && safe_rowwise_expr(right)
+            }
+            parser::Expr::FuncCall { .. } | parser::Expr::Star { .. } | parser::Expr::Raw(_) => {
+                false
+            }
+        }
+    }
+
+    fn rowwise_keyed(tree: &parser::OpTree) -> bool {
+        match tree {
+            parser::OpTree::Scan { pk_columns, .. } => !pk_columns.is_empty(),
+            parser::OpTree::Filter { predicate, child } => {
+                safe_rowwise_expr(predicate) && rowwise_keyed(child)
+            }
+            parser::OpTree::Subquery { child, .. } => rowwise_keyed(child),
+            parser::OpTree::Project {
+                expressions, child, ..
+            } => {
+                let Some(key_positions) = child.row_id_key_positions() else {
+                    return false;
+                };
+                let child_columns = child.output_columns();
+                !expressions.is_empty()
+                    && expressions
+                        .iter()
+                        .all(|expression| matches!(expression, parser::Expr::ColumnRef { .. }))
+                    && !key_positions.is_empty()
+                    && key_positions.iter().all(|position| {
+                        child_columns.get(*position).is_some_and(|key| {
+                            expressions.iter().any(|expression| {
+                                matches!(
+                                    expression,
+                                    parser::Expr::ColumnRef { column_name, .. }
+                                        if column_name == key
+                                )
+                            })
+                        })
+                    })
+                    && rowwise_keyed(child)
+            }
+            parser::OpTree::UnionAll { children } => {
+                children.len() > 1 && children.iter().all(rowwise_keyed)
+            }
+            _ => false,
+        }
+    }
+
+    fn contains_union_all(tree: &parser::OpTree) -> bool {
+        match tree {
+            parser::OpTree::UnionAll { .. } => true,
+            parser::OpTree::Project { child, .. }
+            | parser::OpTree::Filter { child, .. }
+            | parser::OpTree::Subquery { child, .. } => contains_union_all(child),
+            _ => false,
+        }
+    }
+
+    rowwise_keyed(tree) && contains_union_all(tree)
+}
+
 /// Result returned by [`generate_delta_query`], bundling the delta SQL
 /// together with metadata extracted from the single parse so callers
 /// do not need to re-parse the defining query.
@@ -652,6 +717,8 @@ pub struct DeltaQueryResult {
     /// (COUNT, SUM, AVG, STDDEV, etc.), enabling the explicit DML fast-path
     /// at refresh time instead of MERGE.
     pub is_all_algebraic: bool,
+    /// Safe to isolate unique signed row identities before wide image weighting.
+    pub supports_keyed_union_identity_split: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -822,6 +889,7 @@ fn generate_delta_query_impl(
         Some(st) => crate::refresh::with_stream_owner(st, parse_query)?,
         None => parse_query()?,
     };
+    let supports_keyed_union_identity_split = supports_keyed_union_identity_split(&result.tree);
     let centroid_meta = if centroid_delta {
         let admitted = match stream_owner {
             Some(st) => crate::refresh::with_stream_owner(st, || {
@@ -1079,6 +1147,7 @@ fn generate_delta_query_impl(
         is_deduplicated: diff_dedup,
         has_key_changed: diff_has_key_changed,
         is_all_algebraic: result.tree.is_all_algebraic_agg(),
+        supports_keyed_union_identity_split,
     })
 }
 
@@ -1489,6 +1558,7 @@ pub fn generate_delta_query_cached(
             is_deduplicated: entry.is_deduplicated,
             has_key_changed: entry.has_key_changed,
             is_all_algebraic: entry.is_all_algebraic,
+            supports_keyed_union_identity_split: false,
         });
     }
 
@@ -1536,6 +1606,7 @@ pub fn generate_delta_query_cached(
             is_deduplicated: ct.is_deduplicated,
             has_key_changed: ct.has_key_changed,
             is_all_algebraic: ct.is_all_algebraic,
+            supports_keyed_union_identity_split: false,
         });
     }
 
@@ -1730,6 +1801,7 @@ pub fn generate_delta_query_cached(
         is_deduplicated: entry.is_deduplicated,
         has_key_changed: entry.has_key_changed,
         is_all_algebraic: entry.is_all_algebraic,
+        supports_keyed_union_identity_split: false,
     })
 }
 
@@ -3573,6 +3645,131 @@ mod tests {
     use super::*;
     use crate::dvm::operators::test_helpers::*;
     use proptest::prelude::*;
+
+    fn keyed_projection(table: &str, oid: u32) -> parser::OpTree {
+        parser::OpTree::Project {
+            expressions: vec![
+                parser::Expr::ColumnRef {
+                    table_alias: Some(table.to_string()),
+                    column_name: "id".to_string(),
+                },
+                parser::Expr::ColumnRef {
+                    table_alias: Some(table.to_string()),
+                    column_name: "payload".to_string(),
+                },
+            ],
+            aliases: vec!["id".to_string(), "payload".to_string()],
+            child: Box::new(parser::OpTree::Scan {
+                table_oid: oid,
+                table_name: table.to_string(),
+                schema: "public".to_string(),
+                columns: vec![
+                    parser::Column {
+                        name: "id".to_string(),
+                        type_oid: 23,
+                        is_nullable: false,
+                    },
+                    parser::Column {
+                        name: "payload".to_string(),
+                        type_oid: 25,
+                        is_nullable: false,
+                    },
+                ],
+                pk_columns: vec!["id".to_string()],
+                alias: table.to_string(),
+            }),
+        }
+    }
+
+    #[test]
+    fn test_keyed_union_identity_split_eligibility_fails_closed() {
+        assert!(supports_keyed_union_identity_split(
+            &parser::OpTree::UnionAll {
+                children: vec![
+                    keyed_projection("left_src", 1),
+                    keyed_projection("right_src", 2)
+                ],
+            }
+        ));
+        assert!(!supports_keyed_union_identity_split(&keyed_projection(
+            "only_src", 1
+        )));
+
+        let mut keyless = keyed_projection("keyless_src", 3);
+        if let parser::OpTree::Project { child, .. } = &mut keyless
+            && let parser::OpTree::Scan { pk_columns, .. } = child.as_mut()
+        {
+            pk_columns.clear();
+        }
+        assert!(!supports_keyed_union_identity_split(
+            &parser::OpTree::UnionAll {
+                children: vec![keyless, keyed_projection("right_src", 2)],
+            }
+        ));
+
+        let dropped_key = parser::OpTree::Project {
+            expressions: vec![parser::Expr::ColumnRef {
+                table_alias: None,
+                column_name: "payload".to_string(),
+            }],
+            aliases: vec!["payload".to_string()],
+            child: Box::new(parser::OpTree::Scan {
+                table_oid: 4,
+                table_name: "dropped_key".to_string(),
+                schema: "public".to_string(),
+                columns: vec![parser::Column {
+                    name: "payload".to_string(),
+                    type_oid: 25,
+                    is_nullable: false,
+                }],
+                pk_columns: vec!["id".to_string()],
+                alias: "dropped_key".to_string(),
+            }),
+        };
+        assert!(!supports_keyed_union_identity_split(
+            &parser::OpTree::UnionAll {
+                children: vec![dropped_key, keyed_projection("right_src", 2)],
+            }
+        ));
+
+        let volatile_projection = parser::OpTree::Project {
+            expressions: vec![
+                parser::Expr::ColumnRef {
+                    table_alias: Some("volatile_src".to_string()),
+                    column_name: "id".to_string(),
+                },
+                parser::Expr::FuncCall {
+                    func_name: "random".to_string(),
+                    args: Vec::new(),
+                },
+            ],
+            aliases: vec!["id".to_string(), "payload".to_string()],
+            child: Box::new(parser::OpTree::Scan {
+                table_oid: 5,
+                table_name: "volatile_src".to_string(),
+                schema: "public".to_string(),
+                columns: vec![
+                    parser::Column {
+                        name: "id".to_string(),
+                        type_oid: 23,
+                        is_nullable: false,
+                    },
+                    parser::Column {
+                        name: "payload".to_string(),
+                        type_oid: 25,
+                        is_nullable: false,
+                    },
+                ],
+                pk_columns: vec!["id".to_string()],
+                alias: "volatile_src".to_string(),
+            }),
+        };
+        assert!(!supports_keyed_union_identity_split(
+            &parser::OpTree::UnionAll {
+                children: vec![volatile_projection, keyed_projection("right_src", 2)],
+            }
+        ));
+    }
 
     #[test]
     fn test_row_id_keys_match_complete_output_only() {
