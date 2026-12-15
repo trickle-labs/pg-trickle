@@ -3708,3 +3708,92 @@ async fn test_adaptive_workers_scales_up_when_long_refresh_blocks_unrelated_unit
         .await
     );
 }
+
+#[tokio::test]
+async fn test_scheduler_reinitializes_on_inner_nested_view_replace() {
+    let db = E2eDb::new_on_postgres_db().await.with_extension().await;
+    configure_fast_scheduler(&db).await;
+
+    db.execute_seq(&[
+        "CREATE SCHEMA r_sched",
+        "CREATE TABLE r_sched.a (id INT PRIMARY KEY, k INT NOT NULL, menge BIGINT NOT NULL)",
+        "INSERT INTO r_sched.a SELECT g, g % 10, 1000 FROM generate_series(1, 100) g",
+        "CREATE VIEW r_sched.innen AS SELECT id, k, CAST(menge AS numeric) / 1000 AS menge FROM r_sched.a",
+        "CREATE VIEW r_sched.aussen AS SELECT id, k, menge FROM r_sched.innen",
+    ])
+    .await;
+
+    let query = "SELECT k, sum(menge) AS summe, count(*) AS n FROM r_sched.aussen GROUP BY k";
+    db.create_st("r_sched.g", query, "1s", "DIFFERENTIAL").await;
+    db.assert_st_matches_query("r_sched.g", query).await;
+
+    let baseline_reinit: i64 = db
+        .query_scalar(
+            "SELECT COALESCE(MAX(h.refresh_id), 0) FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+             WHERE s.pgt_schema = 'r_sched' AND s.pgt_name = 'g'",
+        )
+        .await;
+
+    // Replace only the inner view with changed logic (same columns and types).
+    db.execute(
+        "CREATE OR REPLACE VIEW r_sched.innen AS \
+         SELECT id, k, CAST(menge AS numeric) / 100 AS menge FROM r_sched.a",
+    )
+    .await;
+
+    assert!(
+        db.wait_for_condition(
+            "scheduler automatically reinitializes r_sched.g after inner view replace",
+            &format!(
+                "SELECT EXISTS ( \
+                    SELECT 1 FROM pgtrickle.pgt_refresh_history h \
+                    JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+                    WHERE s.pgt_schema = 'r_sched' AND s.pgt_name = 'g' \
+                      AND h.refresh_id > {baseline_reinit} \
+                      AND h.action = 'REINITIALIZE' AND h.status = 'COMPLETED' \
+                      AND h.initiated_by = 'SCHEDULER' \
+                      AND NOT s.needs_reinit \
+                )"
+            ),
+            Duration::from_secs(30),
+            Duration::from_millis(100),
+        )
+        .await,
+        "Scheduler should automatically reinitialize r_sched.g after inner view replacement"
+    );
+
+    db.assert_st_matches_query("r_sched.g", query).await;
+
+    let post_reinit_id: i64 = db
+        .query_scalar(
+            "SELECT COALESCE(MAX(h.refresh_id), 0) FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+             WHERE s.pgt_schema = 'r_sched' AND s.pgt_name = 'g'",
+        )
+        .await;
+
+    // Subsequent base table insert must be processed differentially with the new inner view logic
+    db.execute("INSERT INTO r_sched.a VALUES (101, 0, 1000)")
+        .await;
+    assert!(
+        db.wait_for_condition(
+            "scheduler applies post-reinit insert differentially",
+            &format!(
+                "SELECT EXISTS ( \
+                    SELECT 1 FROM pgtrickle.pgt_refresh_history h \
+                    JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+                    WHERE s.pgt_schema = 'r_sched' AND s.pgt_name = 'g' \
+                      AND h.refresh_id > {post_reinit_id} \
+                      AND h.action = 'DIFFERENTIAL' AND h.status = 'COMPLETED' \
+                      AND NOT h.was_full_fallback \
+                )"
+            ),
+            Duration::from_secs(30),
+            Duration::from_millis(100),
+        )
+        .await,
+        "Post-reinit insert should be refreshed differentially by scheduler"
+    );
+    db.assert_st_matches_query("r_sched.g", query).await;
+}

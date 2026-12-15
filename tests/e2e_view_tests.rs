@@ -883,3 +883,422 @@ async fn test_view_inline_dependency_registered() {
         "Base table should be registered as a dependency"
     );
 }
+
+#[tokio::test]
+async fn test_view_inline_nested_view_dependency_registered() {
+    let db = E2eDb::new().await.with_extension().await;
+
+    db.execute_seq(&[
+        "CREATE SCHEMA vi_nest_dep",
+        "CREATE TABLE vi_nest_dep.base (id INT PRIMARY KEY, k INT NOT NULL, menge BIGINT NOT NULL)",
+        "INSERT INTO vi_nest_dep.base VALUES (1, 0, 1000), (2, 1, 2000)",
+        "CREATE VIEW vi_nest_dep.tief AS SELECT id, k, CAST(menge AS numeric) / 1000 AS menge FROM vi_nest_dep.base",
+        "CREATE VIEW vi_nest_dep.innen AS SELECT id, k, menge FROM vi_nest_dep.tief",
+        // Diamond through two outer views both referencing vi_nest_dep.innen
+        "CREATE VIEW vi_nest_dep.aussen_a AS SELECT id, k, menge FROM vi_nest_dep.innen",
+        "CREATE VIEW vi_nest_dep.aussen_b AS SELECT id, menge AS menge_b FROM vi_nest_dep.innen",
+    ])
+    .await;
+
+    db.create_st(
+        "vi_nest_dep.g",
+        "SELECT a.k, sum(a.menge + b.menge_b) AS summe, count(*) AS n \
+         FROM vi_nest_dep.aussen_a a JOIN vi_nest_dep.aussen_b b USING (id) GROUP BY a.k",
+        "1m",
+        "DIFFERENTIAL",
+    )
+    .await;
+
+    let deps: Vec<(String, String)> = sqlx::query_as(
+        "SELECT d.source_relid::regclass::text, d.source_type \
+         FROM pgtrickle.pgt_dependencies d \
+         JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+         WHERE s.pgt_schema = 'vi_nest_dep' AND s.pgt_name = 'g' \
+         ORDER BY 1",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .expect("query pgt_dependencies");
+
+    assert_eq!(
+        deps,
+        vec![
+            ("vi_nest_dep.aussen_a".to_string(), "VIEW".to_string()),
+            ("vi_nest_dep.aussen_b".to_string(), "VIEW".to_string()),
+            ("vi_nest_dep.base".to_string(), "TABLE".to_string()),
+            ("vi_nest_dep.innen".to_string(), "VIEW".to_string()),
+            ("vi_nest_dep.tief".to_string(), "VIEW".to_string()),
+        ],
+        "All transitive nested views and base table should be registered once each"
+    );
+}
+
+#[tokio::test]
+async fn test_view_inline_nested_view_replaced() {
+    let db = E2eDb::new().await.with_extension().await;
+
+    db.execute_seq(&[
+        "CREATE SCHEMA r",
+        "CREATE TABLE r.a (id INT PRIMARY KEY, k INT NOT NULL, menge BIGINT NOT NULL)",
+        "INSERT INTO r.a SELECT g, g % 10, 1000 FROM generate_series(1, 100) g",
+        "CREATE VIEW r.innen AS SELECT id, k, CAST(menge AS numeric) / 1000 AS menge FROM r.a",
+        "CREATE VIEW r.aussen AS SELECT id, k, menge FROM r.innen",
+    ])
+    .await;
+
+    let query = "SELECT k, sum(menge) AS summe, count(*) AS n FROM r.aussen GROUP BY k";
+    db.create_st("r.g", query, "1m", "DIFFERENTIAL").await;
+    db.assert_st_matches_query("r.g", query).await;
+
+    #[cfg(not(feature = "light-e2e"))]
+    db.execute("SELECT pgtrickle.pause_scheduler(ARRAY['r.g'])")
+        .await;
+
+    // Differential update before replacing the inner view
+    db.execute("INSERT INTO r.a VALUES (101, 0, 1000)").await;
+    db.refresh_st("r.g").await;
+    db.assert_st_matches_query("r.g", query).await;
+
+    // Replace the inner view with changed logic (same columns and types)
+    db.execute(
+        "CREATE OR REPLACE VIEW r.innen AS \
+         SELECT id, k, CAST(menge AS numeric) / 100 AS menge FROM r.a",
+    )
+    .await;
+
+    let needs_reinit: bool = db
+        .query_scalar(
+            "SELECT needs_reinit FROM pgtrickle.pgt_stream_tables \
+             WHERE pgt_schema = 'r' AND pgt_name = 'g'",
+        )
+        .await;
+    assert!(
+        needs_reinit,
+        "Replacing inner view r.innen must mark r.g with needs_reinit = true"
+    );
+
+    // Reinitialize via refresh_st and verify defining_query + stored rows match
+    db.refresh_st("r.g").await;
+    let needs_reinit_after: bool = db
+        .query_scalar(
+            "SELECT needs_reinit FROM pgtrickle.pgt_stream_tables \
+             WHERE pgt_schema = 'r' AND pgt_name = 'g'",
+        )
+        .await;
+    assert!(!needs_reinit_after, "needs_reinit must clear after reinit");
+    db.assert_st_matches_query("r.g", query).await;
+
+    let baseline: i64 = db
+        .query_scalar(
+            "SELECT COALESCE(MAX(h.refresh_id), 0) FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables t USING (pgt_id) \
+             WHERE t.pgt_schema = 'r' AND t.pgt_name = 'g'",
+        )
+        .await;
+
+    // Subsequent DML must apply differentially using the new inner view expression
+    db.execute("INSERT INTO r.a VALUES (102, 0, 1000)").await;
+    db.refresh_st("r.g").await;
+    db.assert_st_matches_query("r.g", query).await;
+
+    let diff_ran: bool = sqlx::query_scalar(
+        "SELECT EXISTS ( \
+            SELECT 1 FROM pgtrickle.pgt_refresh_history h \
+            JOIN pgtrickle.pgt_stream_tables t USING (pgt_id) \
+            WHERE t.pgt_schema = 'r' AND t.pgt_name = 'g' \
+              AND h.refresh_id > $1 AND h.status = 'COMPLETED' \
+              AND h.action = 'DIFFERENTIAL' AND NOT h.was_full_fallback \
+        )",
+    )
+    .bind(baseline)
+    .fetch_one(&db.pool)
+    .await
+    .expect("check differential refresh after inner view reinit");
+    assert!(
+        diff_ran,
+        "Post-reinit insert should converge via DIFFERENTIAL refresh"
+    );
+}
+
+#[tokio::test]
+async fn test_view_inline_nested_view_preexisting_catalog_detected() {
+    let db = E2eDb::new().await.with_extension().await;
+
+    db.execute_seq(&[
+        "CREATE SCHEMA pre_up",
+        "CREATE TABLE pre_up.base (id INT PRIMARY KEY, val INT NOT NULL)",
+        "INSERT INTO pre_up.base VALUES (1, 10), (2, 20)",
+        "CREATE VIEW pre_up.inner_v AS SELECT id, val * 2 AS val FROM pre_up.base",
+        "CREATE VIEW pre_up.outer_v AS SELECT id, val FROM pre_up.inner_v",
+    ])
+    .await;
+
+    let query = "SELECT id, val FROM pre_up.outer_v";
+    db.create_st("pre_up.st", query, "1m", "DIFFERENTIAL").await;
+
+    #[cfg(not(feature = "light-e2e"))]
+    db.execute("SELECT pgtrickle.pause_scheduler(ARRAY['pre_up.st'])")
+        .await;
+
+    // Simulate a pre-upgrade catalog where only the top-level view was registered
+    db.execute(
+        "DELETE FROM pgtrickle.pgt_dependencies \
+         WHERE pgt_id = (SELECT pgt_id FROM pgtrickle.pgt_stream_tables \
+                         WHERE pgt_schema = 'pre_up' AND pgt_name = 'st') \
+           AND source_relid = 'pre_up.inner_v'::regclass",
+    )
+    .await;
+
+    db.execute(
+        "CREATE OR REPLACE VIEW pre_up.inner_v AS \
+         SELECT id, val * 3 AS val FROM pre_up.base",
+    )
+    .await;
+
+    let needs_reinit: bool = db
+        .query_scalar(
+            "SELECT needs_reinit FROM pgtrickle.pgt_stream_tables \
+             WHERE pgt_schema = 'pre_up' AND pgt_name = 'st'",
+        )
+        .await;
+    assert!(
+        needs_reinit,
+        "pg_depend/pg_rewrite transitive lookup must detect inner view change even for pre-existing catalogs"
+    );
+
+    db.refresh_st("pre_up.st").await;
+    db.assert_st_matches_query("pre_up.st", query).await;
+
+    let inner_backfilled: bool = db
+        .query_scalar(
+            "SELECT EXISTS ( \
+                SELECT 1 FROM pgtrickle.pgt_dependencies d \
+                JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+                WHERE s.pgt_schema = 'pre_up' AND s.pgt_name = 'st' \
+                  AND d.source_relid = 'pre_up.inner_v'::regclass \
+                  AND d.source_type = 'VIEW' \
+            )",
+        )
+        .await;
+    assert!(
+        inner_backfilled,
+        "Reinit should backfill the missing inner view dependency"
+    );
+}
+
+#[tokio::test]
+async fn test_view_inline_nested_view_dropped_cascade() {
+    let db = E2eDb::new().await.with_extension().await;
+
+    db.execute_seq(&[
+        "CREATE TABLE vi_drop_nest_base (id INT PRIMARY KEY, val INT)",
+        "INSERT INTO vi_drop_nest_base VALUES (1, 10), (2, 20)",
+        "CREATE VIEW vi_drop_nest_inner AS SELECT id, val FROM vi_drop_nest_base",
+        "CREATE VIEW vi_drop_nest_outer AS SELECT id, val FROM vi_drop_nest_inner",
+    ])
+    .await;
+
+    db.create_st(
+        "vi_drop_nest_st",
+        "SELECT id, val FROM vi_drop_nest_outer",
+        "1m",
+        "DIFFERENTIAL",
+    )
+    .await;
+
+    let res = db.try_execute("DROP VIEW vi_drop_nest_inner CASCADE").await;
+    if res.is_ok() {
+        let status: String = db
+            .query_scalar(
+                "SELECT status FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'vi_drop_nest_st'",
+            )
+            .await;
+        assert_eq!(
+            status, "ERROR",
+            "ST should transition to ERROR when inner view is dropped with CASCADE"
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_view_inline_outer_view_swaps_inner_view_syncs_deps() {
+    let db = E2eDb::new().await.with_extension().await;
+
+    db.execute_seq(&[
+        "CREATE TABLE vi_swap_base (id INT PRIMARY KEY, val INT)",
+        "INSERT INTO vi_swap_base VALUES (1, 10), (2, 20)",
+        "CREATE VIEW vi_swap_in1 AS SELECT id, val FROM vi_swap_base",
+        "CREATE VIEW vi_swap_in2 AS SELECT id, val * 10 AS val FROM vi_swap_base",
+        "CREATE VIEW vi_swap_out AS SELECT id, val FROM vi_swap_in1",
+    ])
+    .await;
+
+    let query = "SELECT id, val FROM vi_swap_out";
+    db.create_st("vi_swap_st", query, "1m", "DIFFERENTIAL")
+        .await;
+
+    #[cfg(not(feature = "light-e2e"))]
+    db.execute("SELECT pgtrickle.pause_scheduler(ARRAY['public.vi_swap_st'])")
+        .await;
+
+    // Replace outer view to read vi_swap_in2 instead of vi_swap_in1
+    db.execute("CREATE OR REPLACE VIEW vi_swap_out AS SELECT id, val FROM vi_swap_in2")
+        .await;
+    db.refresh_st("vi_swap_st").await;
+    db.assert_st_matches_query("vi_swap_st", query).await;
+
+    let view_deps: Vec<String> = sqlx::query_scalar(
+        "SELECT d.source_relid::regclass::text \
+         FROM pgtrickle.pgt_dependencies d \
+         JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+         WHERE s.pgt_name = 'vi_swap_st' AND d.source_type = 'VIEW' \
+         ORDER BY 1",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .expect("query synced view deps");
+    assert_eq!(
+        view_deps,
+        vec!["vi_swap_in2".to_string(), "vi_swap_out".to_string()],
+        "Reinit must remove stale vi_swap_in1 and register vi_swap_in2"
+    );
+
+    // Dropping the now-unused vi_swap_in1 must not affect vi_swap_st
+    db.execute("DROP VIEW vi_swap_in1").await;
+    let status: String = db
+        .query_scalar(
+            "SELECT status FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'vi_swap_st'",
+        )
+        .await;
+    assert_eq!(status, "ACTIVE");
+
+    // Replacing vi_swap_in2 must mark vi_swap_st for reinit
+    db.execute(
+        "CREATE OR REPLACE VIEW vi_swap_in2 AS SELECT id, val * 20 AS val FROM vi_swap_base",
+    )
+    .await;
+    let needs_reinit: bool = db
+        .query_scalar(
+            "SELECT needs_reinit FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'vi_swap_st'",
+        )
+        .await;
+    assert!(needs_reinit);
+
+    db.refresh_st("vi_swap_st").await;
+    db.assert_st_matches_query("vi_swap_st", query).await;
+}
+
+#[tokio::test]
+async fn test_view_inline_alter_query_nested_view_registers_all_views() {
+    let db = E2eDb::new().await.with_extension().await;
+
+    db.execute_seq(&[
+        "CREATE SCHEMA alt_v",
+        "CREATE TABLE alt_v.base (id INT PRIMARY KEY, val INT)",
+        "INSERT INTO alt_v.base VALUES (1, 5), (2, 15)",
+        "CREATE VIEW alt_v.inner_v AS SELECT id, val FROM alt_v.base",
+        "CREATE VIEW alt_v.outer_v AS SELECT id, val FROM alt_v.inner_v",
+    ])
+    .await;
+
+    db.create_st(
+        "alt_v.st",
+        "SELECT id, val FROM alt_v.base",
+        "1m",
+        "DIFFERENTIAL",
+    )
+    .await;
+
+    #[cfg(not(feature = "light-e2e"))]
+    db.execute("SELECT pgtrickle.pause_scheduler(ARRAY['alt_v.st'])")
+        .await;
+
+    // Alter query using unqualified nested view on caller's search_path
+    sqlx::raw_sql(
+        "BEGIN; \
+         SET LOCAL search_path = alt_v, public; \
+         SELECT pgtrickle.alter_stream_table('alt_v.st', query => 'SELECT id, val FROM outer_v'); \
+         COMMIT;",
+    )
+    .execute(&db.pool)
+    .await
+    .expect("alter_stream_table with unqualified nested view");
+
+    let view_deps: Vec<String> = sqlx::query_scalar(
+        "SELECT d.source_relid::regclass::text \
+         FROM pgtrickle.pgt_dependencies d \
+         JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+         WHERE s.pgt_schema = 'alt_v' AND s.pgt_name = 'st' AND d.source_type = 'VIEW' \
+         ORDER BY 1",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .expect("query altered view deps");
+    assert_eq!(
+        view_deps,
+        vec!["alt_v.inner_v".to_string(), "alt_v.outer_v".to_string()],
+        "alter_stream_table must register both outer and inner views under caller search_path"
+    );
+
+    db.execute("CREATE OR REPLACE VIEW alt_v.inner_v AS SELECT id, val + 1 AS val FROM alt_v.base")
+        .await;
+    let needs_reinit: bool = db
+        .query_scalar(
+            "SELECT needs_reinit FROM pgtrickle.pgt_stream_tables \
+             WHERE pgt_schema = 'alt_v' AND pgt_name = 'st'",
+        )
+        .await;
+    assert!(needs_reinit);
+
+    db.refresh_st("alt_v.st").await;
+    db.assert_st_matches_query("alt_v.st", "SELECT id, val FROM alt_v.outer_v")
+        .await;
+}
+
+#[tokio::test]
+async fn test_view_inline_sublink_nested_view_replaced() {
+    let db = E2eDb::new().await.with_extension().await;
+
+    db.execute_seq(&[
+        "CREATE TABLE vi_sub_base (id INT PRIMARY KEY, keep BOOLEAN NOT NULL)",
+        "INSERT INTO vi_sub_base VALUES (1, true), (2, false), (3, true)",
+        "CREATE VIEW vi_sub_inner AS SELECT id FROM vi_sub_base WHERE keep",
+        "CREATE VIEW vi_sub_outer AS SELECT id FROM vi_sub_base WHERE id IN (SELECT id FROM vi_sub_inner)",
+    ])
+    .await;
+
+    let query = "SELECT id FROM vi_sub_outer";
+    db.create_st("vi_sub_st", query, "1m", "DIFFERENTIAL").await;
+    db.assert_st_matches_query("vi_sub_st", query).await;
+
+    #[cfg(not(feature = "light-e2e"))]
+    db.execute("SELECT pgtrickle.pause_scheduler(ARRAY['public.vi_sub_st'])")
+        .await;
+
+    let view_deps: Vec<String> = sqlx::query_scalar(
+        "SELECT d.source_relid::regclass::text \
+         FROM pgtrickle.pgt_dependencies d \
+         JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+         WHERE s.pgt_name = 'vi_sub_st' AND d.source_type = 'VIEW' \
+         ORDER BY 1",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .expect("query sublink view deps");
+    assert_eq!(
+        view_deps,
+        vec!["vi_sub_inner".to_string(), "vi_sub_outer".to_string()]
+    );
+
+    db.execute("CREATE OR REPLACE VIEW vi_sub_inner AS SELECT id FROM vi_sub_base WHERE NOT keep")
+        .await;
+    let needs_reinit: bool = db
+        .query_scalar(
+            "SELECT needs_reinit FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'vi_sub_st'",
+        )
+        .await;
+    assert!(needs_reinit);
+
+    db.refresh_st("vi_sub_st").await;
+    db.assert_st_matches_query("vi_sub_st", query).await;
+}
