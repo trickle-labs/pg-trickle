@@ -1,3 +1,0 @@
-SET application_name = 'ffavail-other-writer';
-SET auto_explain.log_min_duration = -1;
-INSERT INTO other_1.source (k, v) VALUES ((random() * 1000)::integer, (random() * 1000000)::bigint);
