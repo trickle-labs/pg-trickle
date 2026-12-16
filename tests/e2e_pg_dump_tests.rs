@@ -370,7 +370,6 @@ async fn test_pg_dump_restore_recreates_oid_shifted_dag() {
         "pg_dump failed: {:?}",
         String::from_utf8_lossy(&dump_output.stderr)
     );
-
     let before_restart: String = db
         .query_scalar("SELECT pg_postmaster_start_time()::text")
         .await;
@@ -491,7 +490,8 @@ async fn test_pg_dump_restore_recreates_oid_shifted_dag() {
             "restored_db",
             "--section=data",
             "--exit-on-error",
-            "--jobs=4",
+            // PostgreSQL 18.7 archives omit FK ordering edges between extension config data.
+            "--jobs=1",
             "/tmp/dump.backup",
         ])
         .output()

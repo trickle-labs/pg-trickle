@@ -73,11 +73,11 @@ rows retain source-cluster identities and are not trusted after restore. The
 private window-state registry is excluded, and the current release does not
 reconcile the remaining state automatically.
 
-**The one ordering rule:** restore must follow the standard
-PostgreSQL "schema, then data, then constraints/indexes" order.
-`pg_restore --section=pre-data --section=data --section=post-data`
-does this for you. Avoid hand-editing the dump to interleave
-sections.
+**Restore in order:** restore pre-data, data, then post-data. With PostgreSQL
+18.7, custom archives do not expose foreign-key ordering dependencies between
+extension configuration table data items to parallel `pg_restore`. Restore the
+data section with one job; pre-data and post-data can remain parallel. This
+keeps pg_trickle catalog rows in foreign-key order during restore.
 
 ### Recommended workflow
 
@@ -119,7 +119,7 @@ use suitable PostgreSQL credentials for each connection.
 pg_dump --host="$SOURCE_HOST" --port="$SOURCE_PORT" --format=custom --file=mydb.dump mydb && \
 createdb --host="$DEST_HOST" --port="$DEST_PORT" mydb_restored && \
 pg_restore --host="$DEST_HOST" --port="$DEST_PORT" --exit-on-error --dbname=mydb_restored --jobs=4 --section=pre-data mydb.dump && \
-pg_restore --host="$DEST_HOST" --port="$DEST_PORT" --exit-on-error --dbname=mydb_restored --jobs=4 --section=data mydb.dump && \
+pg_restore --host="$DEST_HOST" --port="$DEST_PORT" --exit-on-error --dbname=mydb_restored --jobs=1 --section=data mydb.dump && \
 pg_restore --host="$DEST_HOST" --port="$DEST_PORT" --exit-on-error --dbname=mydb_restored --jobs=4 --section=post-data mydb.dump
 ```
 
