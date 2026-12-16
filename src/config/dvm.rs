@@ -596,8 +596,20 @@ pub static PGS_ENABLE_VECTOR_AGG: GucSetting<bool> = GucSetting::<bool>::new(fal
 /// Enable experimental algebraic maintenance for supported vector averages.
 pub static PGS_ENABLE_CENTROID_STATE: GucSetting<bool> = GucSetting::<bool>::new(false);
 
+/// Default-off, SIGHUP-reloadable Shadow FULL direct apply for proven append-only keyed plans.
+pub static PGS_SHADOW_DIRECT_APPEND_EXPERIMENTAL: GucSetting<bool> = GucSetting::<bool>::new(false);
+
 /// Register all DVM-related GUC variables.
 pub fn register_dvm_gucs() {
+    GucRegistry::define_bool_guc(
+        c"pg_trickle.shadow_direct_append_experimental",
+        c"Use the experimental direct Shadow FULL append path for eligible keyed queries.",
+        c"When enabled, complete insert-only windows for keyed row-preserving scans and UNION ALL plans may insert generated DVM output directly into the private shadow relation. Default false; changes take effect after configuration reload.",
+        &PGS_SHADOW_DIRECT_APPEND_EXPERIMENTAL,
+        GucContext::Sighup,
+        GucFlags::default(),
+    );
+
     // C4: Consolidated planner aggressiveness switch (v0.14.0).
     GucRegistry::define_bool_guc(
         c"pg_trickle.planner_aggressive",
@@ -1194,6 +1206,10 @@ pub fn register_dvm_gucs() {
 /// `merge_planner_hints` GUC is ignored at runtime.
 pub fn pg_trickle_merge_planner_hints() -> bool {
     PGS_PLANNER_AGGRESSIVE.get()
+}
+
+pub fn pg_trickle_shadow_direct_append_experimental() -> bool {
+    PGS_SHADOW_DIRECT_APPEND_EXPERIMENTAL.get()
 }
 
 /// Returns the work_mem value (in MB) for large-delta MERGE.

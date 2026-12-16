@@ -4,7 +4,7 @@
 
 # GUC Reference — pg_trickle
 
-**169 configuration parameters** extracted from `src/config/`.
+**170 configuration parameters** extracted from `src/config/`.
 
 See [docs/CONFIGURATION.md](CONFIGURATION.md) for full descriptions and usage examples.
 
@@ -139,6 +139,7 @@ See [docs/CONFIGURATION.md](CONFIGURATION.md) for full descriptions and usage ex
 | `pg_trickle.shadow_catchup_cutover_rows` | `int4` | `10000` | Pending CDC row threshold at which Phase 3 transitions to cutover when not held back (default 10,000). |
 | `pg_trickle.shadow_cutover_deadline_ms` | `int4` | `10000` | Absolute phase deadline in milliseconds across Phase 4 cutover lock retries (default 10,000 ms). |
 | `pg_trickle.shadow_cutover_lock_wait_ms` | `int4` | `25` | Per-lock wait in milliseconds for Phase 4 cutover ACCESS EXCLUSIVE acquisition (0 = NOWAIT, default 25 ms). |
+| `pg_trickle.shadow_direct_append_experimental` | `bool` | `false` | Default-off, SIGHUP-reloadable Shadow FULL direct apply for proven append-only keyed plans. |
 | `pg_trickle.shadow_experimental_sparse_catchup` | `bool` | `false` | Experimental sparse keyed Phase 3 dispatch; default off and SIGHUP-reloadable. |
 | `pg_trickle.shadow_full_fallback` | `text` | `"defer"` | Availability fallback policy when a shadow FULL refresh is ineligible or aborts: `'defer'` (default) or `'locked'`. |
 | `pg_trickle.shadow_full_min_bytes` | `int4` | `67108864` | Minimum live relation size in bytes for `'auto'` full_refresh_strategy to prefer shadow FULL (default 64 MB). |

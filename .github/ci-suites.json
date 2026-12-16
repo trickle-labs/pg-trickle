@@ -25105,6 +25105,18 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_shadow_full_tests::test_shadow_full_direct_append_worker_matched_wide_union_all": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "Default-off keyed Shadow FULL direct append, complete CDC staging, exact branch identities, and mixed-history fallback",
+      "assertion": "Matched wide UNION ALL insert windows preserve exact row-ID multisets; mixed updates and deletes use the general path; worker timing and temp-write evidence is recorded",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_shadow_lifecycle_tests::test_shadow_lifecycle_schema_privileges_and_gucs": {
       "allocation": "full_only",
       "features": "pg18",

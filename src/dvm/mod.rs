@@ -623,6 +623,224 @@ pub(crate) fn is_rowwise_scan_tree(tree: &parser::OpTree) -> bool {
     }
 }
 
+fn is_key_preserving_append_tree(tree: &parser::OpTree) -> bool {
+    match tree {
+        parser::OpTree::Scan { pk_columns, .. } => !pk_columns.is_empty(),
+        parser::OpTree::Project {
+            expressions, child, ..
+        } => {
+            let child_columns = child.output_columns();
+            let Some(key_positions) = child.row_id_key_positions() else {
+                return false;
+            };
+            expressions.iter().all(|expr| matches!(expr, parser::Expr::ColumnRef { .. }))
+                && key_positions.iter().all(|position| {
+                    let Some(key) = child_columns.get(*position) else {
+                        return false;
+                    };
+                    child_columns.iter().filter(|column| *column == key).count() == 1
+                        && expressions.iter().any(|expr| {
+                            matches!(expr, parser::Expr::ColumnRef { column_name, .. } if column_name == key)
+                        })
+                })
+                && is_key_preserving_append_tree(child)
+        }
+        parser::OpTree::Subquery { child, .. } => is_key_preserving_append_tree(child),
+        parser::OpTree::UnionAll { children } => {
+            children.len() > 1 && children.iter().all(is_key_preserving_append_tree)
+        }
+        _ => false,
+    }
+}
+
+struct DirectAppendTreeSql {
+    sql: String,
+    columns: Vec<String>,
+}
+
+fn direct_append_tree_sql(
+    tree: &parser::OpTree,
+    staged_sources: &HashMap<u32, String>,
+) -> Option<DirectAppendTreeSql> {
+    use parser::OpTree;
+
+    match tree {
+        OpTree::Scan {
+            table_oid,
+            columns,
+            pk_columns,
+            ..
+        } if !pk_columns.is_empty() && !columns.is_empty() => {
+            let relation = staged_sources.get(table_oid)?;
+            let output = columns
+                .iter()
+                .enumerate()
+                .map(|(index, column)| {
+                    format!(
+                        "c.{} AS {}",
+                        diff::quote_ident(&crate::cdc::cb_col_name(&column.name)),
+                        diff::quote_ident(&format!("__pgt_col_{index}")),
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            Some(DirectAppendTreeSql {
+                sql: format!(
+                    "SELECT c.__pgt_row_id, 'I'::text AS __pgt_action, {output} \
+                       FROM {relation} AS c WHERE c.action = 'I'"
+                ),
+                columns: columns.iter().map(|column| column.name.clone()).collect(),
+            })
+        }
+        OpTree::Project {
+            expressions,
+            aliases,
+            child,
+        } => {
+            if expressions.len() != aliases.len()
+                || aliases.iter().collect::<HashSet<_>>().len() != aliases.len()
+            {
+                return None;
+            }
+            let child = direct_append_tree_sql(child, staged_sources)?;
+            let mut projected = Vec::with_capacity(expressions.len());
+            for (index, expression) in expressions.iter().enumerate() {
+                let parser::Expr::ColumnRef { column_name, .. } = expression else {
+                    return None;
+                };
+                let positions = child
+                    .columns
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(position, column)| (column == column_name).then_some(position))
+                    .collect::<Vec<_>>();
+                let [position] = positions.as_slice() else {
+                    return None;
+                };
+                projected.push(format!(
+                    "__pgt_append_src.{} AS {}",
+                    diff::quote_ident(&format!("__pgt_col_{position}")),
+                    diff::quote_ident(&format!("__pgt_col_{index}")),
+                ));
+            }
+            Some(DirectAppendTreeSql {
+                sql: format!(
+                    "SELECT __pgt_append_src.__pgt_row_id, __pgt_append_src.__pgt_action, {} \
+                       FROM ({}) AS __pgt_append_src",
+                    projected.join(", "),
+                    child.sql
+                ),
+                columns: aliases.clone(),
+            })
+        }
+        OpTree::Subquery {
+            column_aliases,
+            child,
+            ..
+        } => {
+            let mut child = direct_append_tree_sql(child, staged_sources)?;
+            if !column_aliases.is_empty() {
+                if column_aliases.len() != child.columns.len()
+                    || column_aliases.iter().collect::<HashSet<_>>().len() != column_aliases.len()
+                {
+                    return None;
+                }
+                child.columns.clone_from(column_aliases);
+            }
+            Some(child)
+        }
+        OpTree::UnionAll { children } if children.len() > 1 => {
+            let children = children
+                .iter()
+                .map(|child| direct_append_tree_sql(child, staged_sources))
+                .collect::<Option<Vec<_>>>()?;
+            let columns = children.first()?.columns.clone();
+            if children
+                .iter()
+                .any(|child| child.columns.len() != columns.len())
+            {
+                return None;
+            }
+            let branches = children
+                .into_iter()
+                .enumerate()
+                .map(|(index, child)| {
+                    let branch_id = index + 1;
+                    let row_id = crate::hash::build_row_identity_expr(
+                        "SET_KEY",
+                        &[
+                            format!("{branch_id}::int4"),
+                            "__pgt_append_src.__pgt_row_id".to_string(),
+                        ],
+                    );
+                    let output = (0..columns.len())
+                        .map(|position| {
+                            format!(
+                                "__pgt_append_src.{} AS {}",
+                                diff::quote_ident(&format!("__pgt_col_{position}")),
+                                diff::quote_ident(&format!("__pgt_col_{position}")),
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!(
+                        "SELECT {row_id} AS __pgt_row_id, __pgt_append_src.__pgt_action, {output} \
+                           FROM ({}) AS __pgt_append_src",
+                        child.sql
+                    )
+                })
+                .collect::<Vec<_>>();
+            Some(DirectAppendTreeSql {
+                sql: branches.join(" UNION ALL "),
+                columns,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Emit insert images directly from a complete staged window for keyed,
+/// row-preserving scans and UNION ALL trees; all other shapes use DVM.
+pub(crate) fn generate_direct_append_delta_query(
+    defining_query: &str,
+    staged_sources: &HashMap<u32, String>,
+) -> Result<Option<(String, Vec<String>)>, PgTrickleError> {
+    let parsed = parse_defining_query_full(defining_query)?;
+    if !parsed.cte_registry.entries.is_empty() || !is_key_preserving_append_tree(&parsed.tree) {
+        return Ok(None);
+    }
+    let Some(delta) = direct_append_tree_sql(&parsed.tree, staged_sources) else {
+        return Ok(None);
+    };
+    let output_columns = parsed.tree.output_columns();
+    if output_columns != delta.columns
+        || output_columns.iter().collect::<HashSet<_>>().len() != output_columns.len()
+    {
+        return Ok(None);
+    }
+    let projected = output_columns
+        .iter()
+        .enumerate()
+        .map(|(index, column)| {
+            format!(
+                "__pgt_append_result.{} AS {}",
+                diff::quote_ident(&format!("__pgt_col_{index}")),
+                diff::quote_ident(column),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    Ok(Some((
+        format!(
+            "SELECT __pgt_append_result.__pgt_row_id, \
+                    __pgt_append_result.__pgt_action, {projected} \
+               FROM ({}) AS __pgt_append_result",
+            delta.sql
+        ),
+        output_columns,
+    )))
+}
+
 fn supports_keyed_union_identity_split(tree: &parser::OpTree) -> bool {
     fn safe_rowwise_expr(expr: &parser::Expr) -> bool {
         match expr {
@@ -4240,6 +4458,78 @@ mod tests {
         let r = scan(2, "t2", "public", "t2", &["id"]);
         let j = inner_join(eq_cond("t1", "id", "t2", "id"), l, r);
         assert!(!is_rowwise_scan_tree(&j));
+    }
+
+    #[test]
+    fn test_direct_append_shape_requires_keyed_row_preserving_union_branches() {
+        let left = keyed_projection("left_src", 1);
+        let right = keyed_projection("right_src", 2);
+        let union = union_all(vec![left.clone(), right]);
+        assert!(is_key_preserving_append_tree(&union));
+        let staged_sources = HashMap::from([
+            (1, "pg_temp.left_changes".to_string()),
+            (2, "pg_temp.right_changes".to_string()),
+        ]);
+        let append_delta = direct_append_tree_sql(&union, &staged_sources).unwrap();
+        assert_eq!(append_delta.columns, vec!["id", "payload"]);
+        assert!(append_delta.sql.contains("FROM pg_temp.left_changes AS c"));
+        assert!(append_delta.sql.contains("FROM pg_temp.right_changes AS c"));
+        assert!(append_delta.sql.contains("WHERE c.action = 'I'"));
+        assert!(
+            append_delta
+                .sql
+                .contains("encode_row_id_v3('SET_KEY', ROW(1::int4")
+        );
+        assert!(
+            append_delta
+                .sql
+                .contains("encode_row_id_v3('SET_KEY', ROW(2::int4")
+        );
+        assert!(!append_delta.sql.contains("ORDER BY"));
+        assert!(!append_delta.sql.contains("dense_rank"));
+
+        let keyless = project(
+            vec![colref("id"), colref("payload")],
+            vec!["id", "payload"],
+            scan(
+                3,
+                "keyless_src",
+                "public",
+                "keyless_src",
+                &["id", "payload"],
+            ),
+        );
+        assert!(!is_key_preserving_append_tree(&keyless));
+
+        let computed = project(
+            vec![
+                colref("id"),
+                crate::dvm::parser::Expr::Raw("payload || 'x'".into()),
+            ],
+            vec!["id", "payload"],
+            crate::dvm::operators::test_helpers::scan_with_pk(
+                4,
+                "computed_src",
+                "public",
+                "computed_src",
+                &["id", "payload"],
+                &["id"],
+            ),
+        );
+        assert!(!is_key_preserving_append_tree(&computed));
+
+        let filtered = filter(binop("=", colref("id"), lit("1")), left);
+        assert!(!is_key_preserving_append_tree(&filtered));
+
+        let zero_column_scan = crate::dvm::operators::test_helpers::scan_with_pk(
+            5,
+            "zero_column_src",
+            "public",
+            "zero_column_src",
+            &[],
+            &["id"],
+        );
+        assert!(direct_append_tree_sql(&zero_column_scan, &staged_sources).is_none());
     }
 
     // ── Cache ops: invalidate / get / is_deduplicated ───────────────

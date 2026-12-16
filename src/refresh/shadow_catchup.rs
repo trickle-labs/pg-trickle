@@ -118,10 +118,30 @@ fn check_catchup_resource_limits(s: &CatchupBudgetSnapshot) -> Option<(&'static 
 #[derive(Default)]
 struct CatchupApplyMetrics {
     cdc_input_rows_estimate: i64,
+    cdc_stage_bytes: i64,
+    cdc_stage_temp_read_bytes: i64,
+    cdc_stage_temp_write_bytes: i64,
+    cdc_stage_temp_extend_bytes: i64,
+    cdc_stage_temp_hits: i64,
+    delta_work_mem_mb: i32,
     cdc_staging_ms: u64,
+    direct_append_classification_ms: u64,
     dvm_generation_ms: u64,
     bounded_source_ms: u64,
     delta_materialization_ms: u64,
+    delta_materialized_bytes: i64,
+    delta_temp_read_bytes: i64,
+    delta_temp_write_bytes: i64,
+    delta_temp_extend_bytes: i64,
+    delta_temp_hits: i64,
+    direct_class_temp_read_bytes: i64,
+    direct_class_temp_write_bytes: i64,
+    direct_class_temp_extend_bytes: i64,
+    direct_class_temp_hits: i64,
+    shadow_apply_temp_read_bytes: i64,
+    shadow_apply_temp_write_bytes: i64,
+    shadow_apply_temp_extend_bytes: i64,
+    shadow_apply_temp_hits: i64,
     shadow_apply_ms: u64,
     apply_window_ms: u64,
     pinned_buffer_probe_ms: u64,
@@ -136,8 +156,197 @@ struct CatchupApplyMetrics {
     delta_apply_path: &'static str,
 }
 
+#[derive(Clone, Copy, Default)]
+struct TempRelationIoStats {
+    read_bytes: i64,
+    write_bytes: i64,
+    extend_bytes: i64,
+    hits: i64,
+}
+
+impl TempRelationIoStats {
+    fn since(self, earlier: Self) -> Self {
+        Self {
+            read_bytes: self.read_bytes.saturating_sub(earlier.read_bytes),
+            write_bytes: self.write_bytes.saturating_sub(earlier.write_bytes),
+            extend_bytes: self.extend_bytes.saturating_sub(earlier.extend_bytes),
+            hits: self.hits.saturating_sub(earlier.hits),
+        }
+    }
+}
+
 fn elapsed_ms(start: Instant) -> u64 {
     start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64
+}
+
+fn temp_relation_io_stats() -> Result<TempRelationIoStats, PgTrickleError> {
+    Spi::run("SELECT pg_catalog.pg_stat_force_next_flush()")
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+    Spi::run("SELECT pg_catalog.pg_stat_clear_snapshot()")
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+    Spi::connect(|client| {
+        let mut rows = client
+            .select(
+                "SELECT COALESCE(sum(io.read_bytes), 0)::bigint, \
+                        COALESCE(sum(io.write_bytes), 0)::bigint, \
+                        COALESCE(sum(io.extend_bytes), 0)::bigint, \
+                        COALESCE(sum(io.hits), 0)::bigint \
+                   FROM pg_catalog.pg_stat_get_backend_io(pg_catalog.pg_backend_pid()) AS io \
+                  WHERE io.object = 'temp relation'",
+                None,
+                &[],
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        let row = rows.next().ok_or_else(|| {
+            PgTrickleError::InternalError("could not inspect backend temp relation I/O".into())
+        })?;
+        let value = |column| {
+            row.get::<i64>(column)
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))
+                .map(|value| value.unwrap_or(0))
+        };
+        Ok(TempRelationIoStats {
+            read_bytes: value(1)?,
+            write_bytes: value(2)?,
+            extend_bytes: value(3)?,
+            hits: value(4)?,
+        })
+    })
+}
+
+fn temp_relation_bytes(table: &str) -> Result<i64, PgTrickleError> {
+    Spi::get_one_with_args::<i64>(
+        "SELECT COALESCE(pg_catalog.pg_total_relation_size(pg_catalog.to_regclass($1)), 0)::bigint",
+        &[table.into()],
+    )
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))
+    .map(|bytes| bytes.unwrap_or(0))
+}
+
+fn staged_source_bytes(delta_stage: &DeltaStage) -> Result<i64, PgTrickleError> {
+    delta_stage
+        .source_tables()
+        .values()
+        .try_fold(0_i64, |total, table| {
+            temp_relation_bytes(table).map(|bytes| total.saturating_add(bytes))
+        })
+}
+
+fn staged_window_is_insert_only(delta_stage: &DeltaStage) -> Result<bool, PgTrickleError> {
+    for table in delta_stage.source_tables().values() {
+        let has_non_insert = Spi::get_one::<bool>(&format!(
+            "SELECT EXISTS (SELECT 1 FROM {table} WHERE action <> 'I')"
+        ))
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+        .unwrap_or(true);
+        if has_non_insert {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn direct_append_conflict_free(
+    st: &StreamTableMeta,
+    shadow: &str,
+    direct_delta_sql: &str,
+) -> Result<bool, PgTrickleError> {
+    // The AST gate proves uniqueness from source PKs and branch tags; probe only prior shadow IDs.
+    let owner = crate::refresh::stream_owner_name(st)?;
+    let current_user = Spi::get_one::<String>("SELECT current_user::text")
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+        .unwrap_or_default();
+    let needs_grant = owner != current_user;
+    let quoted_owner = quote_identifier(&owner);
+    if needs_grant {
+        // nosemgrep: rust.spi.run.dynamic-format — shadow and owner are quoted catalog identifiers.
+        Spi::run(&format!("GRANT SELECT ON TABLE {shadow} TO {quoted_owner}"))
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+    }
+    let conflict_free = crate::refresh::with_stream_owner(st, || {
+        // nosemgrep: rust.spi.get_one.dynamic-format — direct_delta_sql is generated from a strict keyed scan/project/UNION ALL tree; shadow is quoted extension-owned storage.
+        Spi::get_one::<bool>(&format!(
+            "SELECT NOT EXISTS ( \
+                 SELECT 1 FROM ({direct_delta_sql}) AS d \
+                 JOIN {shadow} AS s \
+                   ON pgtrickle.row_probe_v1(s.__pgt_row_id) = pgtrickle.row_probe_v1(d.__pgt_row_id) \
+                  AND s.__pgt_row_id = d.__pgt_row_id \
+                WHERE d.__pgt_action = 'I' \
+             )"
+        ))
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))
+        .map(|eligible| eligible.unwrap_or(false))
+    });
+    if needs_grant {
+        Spi::run(&format!(
+            "REVOKE SELECT ON TABLE {shadow} FROM {quoted_owner}"
+        ))
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+    }
+    conflict_free
+}
+
+fn apply_direct_append_query(
+    st: &StreamTableMeta,
+    shadow: &str,
+    direct_delta_sql: &str,
+    user_cols: &[String],
+) -> Result<i64, PgTrickleError> {
+    let owner = crate::refresh::stream_owner_name(st)?;
+    let current_user = Spi::get_one::<String>("SELECT current_user::text")
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+        .unwrap_or_default();
+    let needs_grant = owner != current_user;
+    let quoted_owner = quote_identifier(&owner);
+    let target_cols = std::iter::once("__pgt_row_id".to_string())
+        .chain(user_cols.iter().cloned())
+        .map(|column| quote_identifier(&column).to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let projected_cols = std::iter::once("__pgt_delta.__pgt_row_id".to_string())
+        .chain(
+            user_cols
+                .iter()
+                .map(|column| format!("__pgt_delta.{}", quote_identifier(column))),
+        )
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!(
+        "INSERT INTO {shadow} ({target_cols}) \
+         SELECT {projected_cols} FROM ({direct_delta_sql}) AS __pgt_delta \
+          WHERE __pgt_delta.__pgt_action = 'I'"
+    );
+    if needs_grant {
+        // nosemgrep: rust.spi.run.dynamic-format — shadow and owner are quoted catalog identifiers.
+        Spi::run(&format!("GRANT INSERT ON TABLE {shadow} TO {quoted_owner}"))
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+    }
+    let applied = crate::refresh::with_stream_owner(st, || {
+        Spi::connect_mut(|client| {
+            // nosemgrep: rust.spi.connect_mut.dynamic-format — shadow/column identifiers are quoted and the DVM SQL has strict keyed scan eligibility.
+            let result = client
+                .update(&sql, None, &[])
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+            Ok::<i64, PgTrickleError>(result.len() as i64)
+        })
+    });
+    if needs_grant {
+        Spi::run(&format!(
+            "REVOKE INSERT ON TABLE {shadow} FROM {quoted_owner}"
+        ))
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+    }
+    applied
+}
+
+fn capture_shadow_catchup_plan(st: &StreamTableMeta, query: &str) -> Result<(), PgTrickleError> {
+    if crate::config::pg_trickle_log_delta_sql() {
+        crate::refresh::with_stream_owner(st, || {
+            crate::refresh::merge::capture_delta_explain(&st.pgt_schema, &st.pgt_name, query);
+            Ok(())
+        })?;
+    }
+    Ok(())
 }
 
 fn log_catchup_abort(
@@ -601,6 +810,7 @@ pub(crate) fn execute_shadow_catchup(
         let round_ms = elapsed_ms(round_start);
         let apply_component_ms = apply_metrics
             .cdc_staging_ms
+            .saturating_add(apply_metrics.direct_append_classification_ms)
             .saturating_add(apply_metrics.dvm_generation_ms)
             .saturating_add(apply_metrics.bounded_source_ms)
             .saturating_add(apply_metrics.delta_materialization_ms)
@@ -617,7 +827,7 @@ pub(crate) fn execute_shadow_catchup(
             .saturating_add(apply_metrics.diagnostic_pending_probe_ms);
         let round_unattributed_ms = round_ms.saturating_sub(round_accounted_ms);
         pgrx::log!(
-            "[pg_trickle] SHADOW_CATCHUP_ROUND build_id={} generation={} round={} progress_rounds={} outcome={} round_ms={} round_accounted_ms={} round_unattributed_ms={} frontier_before={} frontier_after={} fenced_bound={} cdc_input_rows_estimate={} delta_materialized_rows={} applied_delta_rows={} delta_apply_path={} pending_probe_sampled={} pending_cdc_rows_capped={} pending_saturated={} diagnostic_pending_probe_sampled={} diagnostic_pending_rows_capped={} diagnostic_pending_saturated={} heldback_rounds={} pinned_buffer_bytes={} pin_budget_bytes={} duration_budget_s={} duration_remaining_s={} rounds_remaining={} pinned_buffer_probe_ms={} writer_fence_ms={} apply_window_ms={} apply_unattributed_ms={} frontier_persist_ms={} pending_probe_ms={} diagnostic_pending_probe_ms={} cdc_staging_ms={} dvm_generation_ms={} bounded_source_ms={} delta_materialization_ms={} shadow_apply_ms={}",
+            "[pg_trickle] SHADOW_CATCHUP_ROUND build_id={} generation={} round={} progress_rounds={} outcome={} round_ms={} round_accounted_ms={} round_unattributed_ms={} frontier_before={} frontier_after={} fenced_bound={} cdc_input_rows_estimate={} cdc_stage_bytes={} cdc_stage_temp_read_bytes={} cdc_stage_temp_write_bytes={} cdc_stage_temp_extend_bytes={} cdc_stage_temp_hits={} delta_work_mem_mb={} delta_materialized_rows={} delta_materialized_bytes={} delta_temp_read_bytes={} delta_temp_write_bytes={} delta_temp_extend_bytes={} delta_temp_hits={} applied_delta_rows={} delta_apply_path={} direct_class_temp_read_bytes={} direct_class_temp_write_bytes={} direct_class_temp_extend_bytes={} direct_class_temp_hits={} shadow_apply_temp_read_bytes={} shadow_apply_temp_write_bytes={} shadow_apply_temp_extend_bytes={} shadow_apply_temp_hits={} pending_probe_sampled={} pending_cdc_rows_capped={} pending_saturated={} diagnostic_pending_probe_sampled={} diagnostic_pending_rows_capped={} diagnostic_pending_saturated={} heldback_rounds={} pinned_buffer_bytes={} pin_budget_bytes={} duration_budget_s={} duration_remaining_s={} rounds_remaining={} pinned_buffer_probe_ms={} writer_fence_ms={} apply_window_ms={} apply_unattributed_ms={} frontier_persist_ms={} pending_probe_ms={} diagnostic_pending_probe_ms={} cdc_staging_ms={} direct_append_classification_ms={} dvm_generation_ms={} bounded_source_ms={} delta_materialization_ms={} shadow_apply_ms={}",
             ctx.build_id,
             ctx.generation,
             round_number,
@@ -630,9 +840,28 @@ pub(crate) fn execute_shadow_catchup(
             frontier_after,
             fenced_bound,
             apply_metrics.cdc_input_rows_estimate,
+            apply_metrics.cdc_stage_bytes,
+            apply_metrics.cdc_stage_temp_read_bytes,
+            apply_metrics.cdc_stage_temp_write_bytes,
+            apply_metrics.cdc_stage_temp_extend_bytes,
+            apply_metrics.cdc_stage_temp_hits,
+            apply_metrics.delta_work_mem_mb,
             apply_metrics.delta_materialized_rows,
+            apply_metrics.delta_materialized_bytes,
+            apply_metrics.delta_temp_read_bytes,
+            apply_metrics.delta_temp_write_bytes,
+            apply_metrics.delta_temp_extend_bytes,
+            apply_metrics.delta_temp_hits,
             apply_metrics.applied_delta_rows,
             apply_metrics.delta_apply_path,
+            apply_metrics.direct_class_temp_read_bytes,
+            apply_metrics.direct_class_temp_write_bytes,
+            apply_metrics.direct_class_temp_extend_bytes,
+            apply_metrics.direct_class_temp_hits,
+            apply_metrics.shadow_apply_temp_read_bytes,
+            apply_metrics.shadow_apply_temp_write_bytes,
+            apply_metrics.shadow_apply_temp_extend_bytes,
+            apply_metrics.shadow_apply_temp_hits,
             pending_cdc_rows.is_some(),
             pending_rows,
             pending_rows > cutover_rows_threshold,
@@ -657,6 +886,7 @@ pub(crate) fn execute_shadow_catchup(
             apply_metrics.pending_probe_ms,
             apply_metrics.diagnostic_pending_probe_ms,
             apply_metrics.cdc_staging_ms,
+            apply_metrics.direct_append_classification_ms,
             apply_metrics.dvm_generation_ms,
             apply_metrics.bounded_source_ms,
             apply_metrics.delta_materialization_ms,
@@ -872,6 +1102,30 @@ fn shadow_has_unique_row_id_index(ctx: &ShadowBuildContext) -> Result<bool, PgTr
     .map(|unique| unique.unwrap_or(false))
 }
 
+fn shadow_direct_append_indexes_eligible(ctx: &ShadowBuildContext) -> Result<bool, PgTrickleError> {
+    // Keyless identity domains use the engine-owned row-probe expression index.
+    let row_id_index_name = format!("{}_row_id_idx", ctx.shadow_table_name);
+    Spi::get_one_with_args::<bool>(
+        "SELECT EXISTS (
+             SELECT 1
+               FROM pg_catalog.pg_index i
+               JOIN pg_catalog.pg_class idx ON idx.oid = i.indexrelid
+              WHERE i.indrelid = $1 AND idx.relname = $2
+                AND i.indisvalid AND i.indisready
+         )
+         AND NOT EXISTS (
+             SELECT 1
+               FROM pg_catalog.pg_index i
+               JOIN pg_catalog.pg_class idx ON idx.oid = i.indexrelid
+              WHERE i.indrelid = $1 AND i.indisvalid AND i.indisready
+                AND idx.relname <> $2
+         )",
+        &[ctx.shadow_relid.into(), row_id_index_name.as_str().into()],
+    )
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))
+    .map(|eligible| eligible.unwrap_or(false))
+}
+
 fn raw_delta_is_insert_only_and_conflict_free(
     raw_delta: &str,
     shadow: &str,
@@ -982,6 +1236,7 @@ fn apply_shadow_catchup_window(
     }
 
     // 3. Stage bounded CDC window (lazy bounded-source views; skips full inverse copy unless needed).
+    let cdc_io_before = temp_relation_io_stats()?;
     let cdc_staging_start = Instant::now();
     let mut delta_stage = DeltaStage::prepare(st, &dependencies, prev_frontier, new_frontier)?;
     // Fresh CDC temp tables lack statistics; catch-up DVM can otherwise choose quadratic joins.
@@ -997,8 +1252,101 @@ fn apply_shadow_catchup_window(
         .unwrap_or(0);
         metrics.cdc_input_rows_estimate = metrics.cdc_input_rows_estimate.saturating_add(rows);
     }
-    crate::refresh::apply_delta_execution_settings(&st.runtime_tuning());
+    let runtime_tuning = st.runtime_tuning();
+    crate::refresh::apply_delta_execution_settings(&runtime_tuning);
+    metrics.delta_work_mem_mb = runtime_tuning.delta_work_mem_mb;
+    metrics.cdc_stage_bytes = staged_source_bytes(&delta_stage)?;
+    let cdc_io = temp_relation_io_stats()?.since(cdc_io_before);
+    metrics.cdc_stage_temp_read_bytes = cdc_io.read_bytes;
+    metrics.cdc_stage_temp_write_bytes = cdc_io.write_bytes;
+    metrics.cdc_stage_temp_extend_bytes = cdc_io.extend_bytes;
+    metrics.cdc_stage_temp_hits = cdc_io.hits;
     metrics.cdc_staging_ms = elapsed_ms(cdc_staging_start);
+
+    let shadow_quoted = format!(
+        "{}.{}",
+        quote_identifier(&ctx.pgt_schema),
+        quote_identifier(&ctx.shadow_table_name),
+    );
+    let direct_class_io_before = temp_relation_io_stats()?;
+    let mut direct_append_delta = None;
+    let direct_indexes_start = Instant::now();
+    let direct_requested = crate::config::pg_trickle_shadow_direct_append_experimental();
+    let direct_indexes_eligible = direct_requested && shadow_direct_append_indexes_eligible(ctx)?;
+    metrics.direct_append_classification_ms = elapsed_ms(direct_indexes_start);
+    if direct_indexes_eligible {
+        let insert_only_start = Instant::now();
+        let insert_only = staged_window_is_insert_only(&delta_stage)?;
+        metrics.direct_append_classification_ms = metrics
+            .direct_append_classification_ms
+            .saturating_add(elapsed_ms(insert_only_start));
+        if insert_only {
+            let direct_generation_start = Instant::now();
+            let direct_candidate = crate::refresh::with_stream_owner(st, || {
+                dvm::generate_direct_append_delta_query(
+                    &st.defining_query,
+                    delta_stage.source_tables(),
+                )
+            })?;
+            metrics.dvm_generation_ms = elapsed_ms(direct_generation_start);
+            if let Some((sql, columns)) = direct_candidate
+                && !st.temporal_mode
+                && !columns.iter().any(|column| column == "__pgt_count")
+                && columns == get_st_user_columns(st)
+            {
+                let conflict_check_start = Instant::now();
+                let conflict_free = direct_append_conflict_free(st, &shadow_quoted, &sql)?;
+                metrics.direct_append_classification_ms = metrics
+                    .direct_append_classification_ms
+                    .saturating_add(elapsed_ms(conflict_check_start));
+                if conflict_free {
+                    direct_append_delta = Some((sql, columns));
+                }
+            }
+        }
+    }
+    let direct_class_io = temp_relation_io_stats()?.since(direct_class_io_before);
+    metrics.direct_class_temp_read_bytes = direct_class_io.read_bytes;
+    metrics.direct_class_temp_write_bytes = direct_class_io.write_bytes;
+    metrics.direct_class_temp_extend_bytes = direct_class_io.extend_bytes;
+    metrics.direct_class_temp_hits = direct_class_io.hits;
+
+    if let Some((direct_sql, user_cols)) = direct_append_delta {
+        let user_col_list = format_col_list(&user_cols);
+        let plan_query = format!(
+            "SELECT __pgt_delta.__pgt_row_id, {user_col_list} \
+               FROM ({direct_sql}) AS __pgt_delta \
+              WHERE __pgt_delta.__pgt_action = 'I'"
+        );
+        capture_shadow_catchup_plan(st, &plan_query)?;
+        Spi::run("SET LOCAL pg_trickle.internal_refresh = 'true'")
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        Spi::run("SET LOCAL row_security = off") // nosemgrep: sql.row-security.disabled — privileged shadow apply into extension-owned shadow table.
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        let apply_io_before = temp_relation_io_stats()?;
+        let shadow_apply_start = Instant::now();
+        let applied = apply_direct_append_query(st, &shadow_quoted, &direct_sql, &user_cols)?;
+        metrics.shadow_apply_ms = elapsed_ms(shadow_apply_start);
+        let apply_io = temp_relation_io_stats()?.since(apply_io_before);
+        metrics.shadow_apply_temp_read_bytes = apply_io.read_bytes;
+        metrics.shadow_apply_temp_write_bytes = apply_io.write_bytes;
+        metrics.shadow_apply_temp_extend_bytes = apply_io.extend_bytes;
+        metrics.shadow_apply_temp_hits = apply_io.hits;
+        metrics.applied_delta_rows = applied;
+        metrics.delta_apply_path = "direct_append";
+        if let Err(e) = delta_stage.verify_and_cleanup_bounded_views() {
+            return match e {
+                PgTrickleError::UnsupportedOperator(msg) if msg.contains("TRUNCATE") => {
+                    Err(PgTrickleError::ShadowBuildAborted {
+                        code: "SHADOW_TRUNCATE_BARRIER".to_string(),
+                        detail: msg,
+                    })
+                }
+                other => Err(other),
+            };
+        }
+        return Ok(metrics);
+    }
 
     // 4. Generate concrete DVM delta SQL without touching live MERGE_TEMPLATE_CACHE.
     let dvm_generation_start = Instant::now();
@@ -1011,7 +1359,9 @@ fn apply_shadow_catchup_window(
         &ctx.pgt_name,
         Some(st),
     )?;
-    metrics.dvm_generation_ms = elapsed_ms(dvm_generation_start);
+    metrics.dvm_generation_ms = metrics
+        .dvm_generation_ms
+        .saturating_add(elapsed_ms(dvm_generation_start));
 
     let bounded_source_start = Instant::now();
     delta_stage.ensure_bounded_sources(st, &delta_result.required_bounded_sources)?;
@@ -1023,11 +1373,7 @@ fn apply_shadow_catchup_window(
         delta_result.output_columns.clone()
     };
     let user_col_list = format_col_list(&user_cols);
-    let shadow_quoted = format!(
-        "{}.{}",
-        quote_identifier(&ctx.pgt_schema),
-        quote_identifier(&ctx.shadow_table_name),
-    );
+    let delta_io_before = temp_relation_io_stats()?;
     let delta_materialization_start = Instant::now();
     let sparse_requested = crate::config::pg_trickle_shadow_experimental_sparse_catchup();
     let sparse_index = if sparse_requested {
@@ -1070,9 +1416,10 @@ fn apply_shadow_catchup_window(
 
     // 5. Materialize the DVM output; experimental keyed dispatch first proves
     // insert-only eligibility from this exact staged output before any mutation.
-    let (delta_table, delta_rows) = if sparse_enabled {
+    let (delta_table, delta_rows, delta_bytes) = if sparse_enabled {
         let raw_basename = format!("__pgt_raw_delta_{}", st.pgt_id);
         let raw_select = format!("SELECT * FROM ({}) AS d", delta_result.delta_sql);
+        capture_shadow_catchup_plan(st, &raw_select)?;
         let raw_table = crate::refresh::with_stream_owner(st, || {
             crate::refresh::prepare_owner_temp_table(st, &raw_basename, &raw_select)
         })?;
@@ -1092,7 +1439,8 @@ fn apply_shadow_catchup_window(
         )? {
             sparse_insert_only = true;
             delta_apply_path = "sparse_keyed_insert";
-            (raw_table, raw_rows)
+            let bytes = temp_relation_bytes(&raw_table)?;
+            (raw_table, raw_rows, bytes)
         } else if delta_result.is_deduplicated {
             let raw_sql = format!("SELECT * FROM {raw_table}");
             let using_sql = if delta_result.has_key_changed {
@@ -1110,12 +1458,14 @@ fn apply_shadow_catchup_window(
                 .unwrap_or(0);
             merge_using_clause = Some(using_sql);
             delta_apply_path = "merge_fallback";
-            (raw_table, delta_rows)
+            let bytes = temp_relation_bytes(&raw_table)?;
+            (raw_table, delta_rows, bytes)
         } else {
             let raw_sql = format!("SELECT * FROM {raw_table}");
             let using_sql = build_weight_agg_using(&raw_sql, &user_col_list);
             let delta_basename = format!("__pgt_delta_{}", st.pgt_id);
             let delta_select = format!("SELECT * FROM {using_sql} AS d");
+            capture_shadow_catchup_plan(st, &delta_select)?;
             let delta_table = crate::refresh::with_stream_owner(st, || {
                 crate::refresh::prepare_owner_temp_table(st, &delta_basename, &delta_select)
             })?;
@@ -1133,7 +1483,9 @@ fn apply_shadow_catchup_window(
                 })
             })?;
             delta_apply_path = "merge_fallback";
-            (delta_table, delta_rows)
+            let bytes =
+                temp_relation_bytes(&raw_table)?.saturating_add(temp_relation_bytes(&delta_table)?);
+            (delta_table, delta_rows, bytes)
         }
     } else {
         let using_sql = if delta_result.is_deduplicated && delta_result.has_key_changed {
@@ -1152,6 +1504,7 @@ fn apply_shadow_catchup_window(
         };
         let delta_basename = format!("__pgt_delta_{}", st.pgt_id);
         let delta_select = format!("SELECT * FROM {using_sql} AS d");
+        capture_shadow_catchup_plan(st, &delta_select)?;
         let delta_table = crate::refresh::with_stream_owner(st, || {
             crate::refresh::prepare_owner_temp_table(st, &delta_basename, &delta_select)
         })?;
@@ -1168,10 +1521,17 @@ fn apply_shadow_catchup_window(
                 Ok::<i64, PgTrickleError>(res.len() as i64)
             })
         })?;
-        (delta_table, delta_rows)
+        let bytes = temp_relation_bytes(&delta_table)?;
+        (delta_table, delta_rows, bytes)
     };
     metrics.delta_materialization_ms = elapsed_ms(delta_materialization_start);
     metrics.delta_materialized_rows = delta_rows;
+    metrics.delta_materialized_bytes = delta_bytes;
+    let delta_io = temp_relation_io_stats()?.since(delta_io_before);
+    metrics.delta_temp_read_bytes = delta_io.read_bytes;
+    metrics.delta_temp_write_bytes = delta_io.write_bytes;
+    metrics.delta_temp_extend_bytes = delta_io.extend_bytes;
+    metrics.delta_temp_hits = delta_io.hits;
     metrics.delta_apply_path = delta_apply_path;
 
     // 6. Apply materialized delta to extension-owned __pgt_shadow_* as extension role.
@@ -1180,6 +1540,7 @@ fn apply_shadow_catchup_window(
     Spi::run("SET LOCAL row_security = off") // nosemgrep: sql.row-security.disabled — privileged shadow apply into extension-owned shadow table.
         .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
 
+    let apply_io_before = temp_relation_io_stats()?;
     let shadow_apply_start = Instant::now();
     let applied = if delta_rows == 0 {
         0
@@ -1273,6 +1634,11 @@ fn apply_shadow_catchup_window(
 
     metrics.shadow_apply_ms = elapsed_ms(shadow_apply_start);
     metrics.applied_delta_rows = applied;
+    let apply_io = temp_relation_io_stats()?.since(apply_io_before);
+    metrics.shadow_apply_temp_read_bytes = apply_io.read_bytes;
+    metrics.shadow_apply_temp_write_bytes = apply_io.write_bytes;
+    metrics.shadow_apply_temp_extend_bytes = apply_io.extend_bytes;
+    metrics.shadow_apply_temp_hits = apply_io.hits;
     Ok(metrics)
 }
 
