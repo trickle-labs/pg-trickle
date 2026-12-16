@@ -44,6 +44,27 @@ consistent across restart observations. The check does not by itself bind an
 image to a source build or orchestrate the paired matrix. Retain its
 observations with the attempt evidence.
 
+`scripts/run_exploratory_centroid_pair.py` runs one version/dimension shard on
+a disposable hosted Linux x86-64 runner. It builds both packages from clean,
+pinned source checkouts with the same recorded toolchain and packages each
+into an explicitly exploratory archive; both are overlaid into one common
+image. Builds use a fresh Cargo home, discard inherited compiler overrides,
+reject ancestor Cargo configuration and require matching source Cargo config
+hashes. The fresh homes may need network access to download build dependencies.
+The shard executes all six
+rewrite/mode combinations in baseline, candidate, candidate, baseline order,
+with 20 measured rounds per group and strategy in each repetition. Six shards
+cover both supported pgvector versions and all three dimensions. Failed first
+attempts and unexecuted repetitions remain in the new output directory. Use
+`--help` for inputs. The runner checks for active containers but cannot prove
+host-wide idleness; inspect runner conditions and the retained raw data before
+interpreting results. This is exploratory evidence, not release qualification.
+On interruption the runner attempts to terminate its process group and remove
+only containers with its unique test-run label. A hard kill, runner loss, or
+Docker cleanup failure can leave incomplete evidence or resources; inspect the
+retained status and runner before attempting another run. No command aggregates
+the six shards or determines whether the full matrix is complete.
+
 The `centroid-cost-matrix` v0.109.0 qualification suite runs the filtered
 workload against the candidate package copied into the PostgreSQL test image.
 It covers 5,000 rows at 384, 768 and 1,536 dimensions, with small, medium, large
