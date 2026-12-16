@@ -1,0 +1,282 @@
+"""Synthetic paired orchestration tests; no builds or containers are run."""
+
+import argparse
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import run_exploratory_rag_pair as pair
+
+
+class ExploratoryRagPairTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        (pair.ROOT / "target").mkdir(exist_ok=True)
+
+    def args(self, output):
+        return argparse.Namespace(output=output, baseline_source=Path("/baseline"), baseline_commit="a" * 40,
+            candidate_source=Path("/candidate"), candidate_commit="b" * 40, harness_commit="c" * 40,
+            pg_config=Path("/pg_config"), pgvector="0.8.7", rows=10_000, dimensions=768)
+
+    def test_sides_build_and_run_serially_and_report_non_release(self):
+        with tempfile.TemporaryDirectory(dir=pair.ROOT / "target") as directory:
+            output = Path(directory) / "pair"
+            events = []
+            def build(source, commit, pg_config, target, harness):
+                events.append(("build", commit))
+                target.mkdir()
+                (target / "status.json").write_text(json.dumps({"harness_commit": harness,
+                    "pg_config_sha256": "hash", "pg_config_version": "18.6", "tool_versions": {"cargo": "v"},
+                    "source_cargo_config": {}}))
+                return target / "package"
+            def provision(package, commit, version, target, label):
+                events.append(("image", commit))
+                (target / "image.json").write_text(json.dumps({"postgres_base_image_id": "sha256:" + "d" * 64}))
+                return "sha256:" + commit[0] * 64
+            def measure(package, commit, image, version, rows, dimensions, target, label):
+                events.append(("case", commit))
+            with mock.patch.object(pair, "capture_host"), mock.patch.object(pair, "build_package", side_effect=build), \
+                    mock.patch.object(pair.builder, "check_harness"), \
+                    mock.patch.object(pair, "provision", side_effect=provision), \
+                    mock.patch.object(pair, "check_runner_idle"), \
+                    mock.patch.object(pair, "measure", side_effect=measure):
+                pair.run_pair(self.args(output))
+            self.assertEqual(events, [("build", "a" * 40), ("image", "a" * 40),
+                ("build", "b" * 40), ("image", "b" * 40), ("case", "a" * 40), ("case", "b" * 40)])
+            result = json.loads((output / "status.json").read_text())
+            self.assertEqual(result["status"], "complete")
+            self.assertFalse(result["release_qualification"])
+            self.assertEqual([side["status"] for side in result["sides"]], ["complete", "complete"])
+
+    def test_first_failure_is_retained_and_candidate_is_not_started(self):
+        with tempfile.TemporaryDirectory(dir=pair.ROOT / "target") as directory:
+            output = Path(directory) / "pair"
+            def fail(source, commit, pg_config, target, harness):
+                target.mkdir()
+                (target / "build.log").write_text("first failure")
+                raise RuntimeError("build failed")
+            with mock.patch.object(pair, "capture_host"), mock.patch.object(pair, "build_package", side_effect=fail) as build:
+                with self.assertRaisesRegex(RuntimeError, "build failed"):
+                    pair.run_pair(self.args(output))
+                with self.assertRaises(FileExistsError):
+                    pair.run_pair(self.args(output))
+            self.assertEqual(build.call_count, 1)
+            self.assertEqual((output / "baseline/build/build.log").read_text(), "first failure")
+            result = json.loads((output / "status.json").read_text())
+            self.assertEqual(result["status"], "failed")
+            self.assertEqual(result["sides"][0]["status"], "failed")
+            self.assertFalse((output / "candidate").exists())
+            self.assertEqual(result["sides"][1]["status"], "not_run")
+            self.assertGreaterEqual(result["sides"][0]["build_elapsed_seconds"], 0)
+
+    def test_mismatched_build_tools_fail_before_either_measurement(self):
+        with tempfile.TemporaryDirectory(dir=pair.ROOT / "target") as directory:
+            output = Path(directory) / "pair"
+            def build(source, commit, pg_config, target, harness):
+                target.mkdir()
+                (target / "status.json").write_text(json.dumps({"harness_commit": harness,
+                    "pg_config_sha256": commit[0], "pg_config_version": "18.6", "tool_versions": {"cargo": "v"}}))
+                return target / "package"
+            with mock.patch.object(pair, "capture_host"), mock.patch.object(pair, "build_package", side_effect=build), \
+                    mock.patch.object(pair, "provision", return_value="sha256:" + "a" * 64), \
+                    mock.patch.object(pair, "measure") as measure:
+                with self.assertRaisesRegex(ValueError, "mismatched pg_config_sha256"):
+                    pair.run_pair(self.args(output))
+            measure.assert_not_called()
+            result = json.loads((output / "status.json").read_text())
+            self.assertEqual(result["status"], "failed")
+
+    def test_mismatched_source_cargo_config_fails_before_measurement(self):
+        with tempfile.TemporaryDirectory(dir=pair.ROOT / "target") as directory:
+            output = Path(directory) / "pair"
+            def build(source, commit, pg_config, target, harness):
+                target.mkdir()
+                (target / "status.json").write_text(json.dumps({"harness_commit": harness,
+                    "pg_config_sha256": "hash", "pg_config_version": "18.6", "tool_versions": {"cargo": "v"},
+                    "source_cargo_config": {"config.toml": commit[0]}}))
+                return target / "package"
+            with mock.patch.object(pair, "capture_host"), mock.patch.object(pair, "build_package", side_effect=build), \
+                    mock.patch.object(pair, "provision", return_value="sha256:" + "a" * 64), \
+                    mock.patch.object(pair, "measure") as measure:
+                with self.assertRaisesRegex(ValueError, "mismatched source_cargo_config"):
+                    pair.run_pair(self.args(output))
+            measure.assert_not_called()
+
+    def test_failed_case_stops_sampler_and_removes_container(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stats = mock.Mock()
+            with mock.patch.object(pair.rag, "start_database", return_value=54321), \
+                    mock.patch.object(pair.rag, "DockerStats", return_value=stats), \
+                    mock.patch.object(pair, "logged", side_effect=RuntimeError("case failed")), \
+                    mock.patch.object(pair.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout="f" * 64)) as process, \
+                    mock.patch.dict(pair.os.environ, {"GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1"}):
+                with self.assertRaisesRegex(RuntimeError, "case failed"):
+                    pair.measure(Path("/pkg"), "a" * 40, "sha256:" + "c" * 64, "1.0.0", 10_000,
+                                 384, Path(directory), "case")
+            stats.stop.assert_called_once()
+            self.assertEqual(process.call_args.args[0], ["docker", "rm", "-f", "f" * 64])
+
+    def test_startup_interruption_removes_container_and_preserves_interrupt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with mock.patch.object(pair.rag, "start_database", side_effect=KeyboardInterrupt("startup")), \
+                    mock.patch.object(pair.rag, "DockerStats") as sampler, \
+                    mock.patch.object(pair.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as process:
+                with self.assertRaisesRegex(KeyboardInterrupt, "startup"):
+                    pair.measure(Path("/pkg"), "a" * 40, "sha256:" + "c" * 64, "1.0.0", 10_000,
+                                 384, Path(directory), "case")
+            sampler.assert_not_called()
+            self.assertEqual(process.call_args.args[0], ["docker", "rm", "-f", "pgt-explore-case"])
+            self.assertEqual(json.loads((Path(directory) / "cleanup.json").read_text()), {"errors": []})
+
+    def test_interrupted_child_group_is_terminated_and_escalated(self):
+        process = mock.Mock(pid=12345)
+        process.wait.side_effect = [InterruptedError("terminated"), 0, 0]
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(pair.subprocess, "Popen", return_value=process), \
+                mock.patch.object(pair.os, "killpg") as kill:
+            with self.assertRaises(InterruptedError):
+                pair.logged(["example"], Path(directory) / "first.log")
+        self.assertEqual(kill.call_args_list, [mock.call(12345, signal.SIGTERM),
+                                              mock.call(12345, 0), mock.call(12345, signal.SIGKILL)])
+
+    def test_real_interruption_stops_descendant_ignoring_term(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ready, leader = root / "ready", root / "leader"
+            child = root / "child.py"
+            child.write_text(
+                "import os, pathlib, signal, subprocess, sys, time\n"
+                "pathlib.Path(sys.argv[2]).write_text(str(os.getpid()))\n"
+                "code = 'import os,pathlib,signal,sys,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); ' "
+                "+ 'pathlib.Path(sys.argv[1]).write_text(str(os.getpid())); time.sleep(60)'\n"
+                "subprocess.Popen([sys.executable, '-c', code, sys.argv[1]])\n"
+                "time.sleep(60)\n"
+            )
+            controller = (
+                "import signal, sys; from pathlib import Path; sys.path.insert(0, sys.argv[5]); "
+                "import run_exploratory_rag_pair as p\n"
+                "def stop(*_): raise InterruptedError('terminated')\n"
+                "signal.signal(signal.SIGTERM, stop)\n"
+                "try: p.logged([sys.executable, sys.argv[1], sys.argv[2], sys.argv[3]], Path(sys.argv[4]))\n"
+                "except InterruptedError: sys.exit(0)\n"
+            )
+            proc = subprocess.Popen([sys.executable, "-c", controller, str(child), str(ready), str(leader),
+                                     str(root / "child.log"), str(pair.ROOT / "scripts")], cwd=pair.ROOT)
+            try:
+                deadline = time.monotonic() + 10
+                while not ready.exists() and proc.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertTrue(ready.exists(), "descendant did not start")
+                os.kill(proc.pid, signal.SIGTERM)
+                self.assertEqual(proc.wait(timeout=20), 0)
+                state = subprocess.run(["ps", "-o", "stat=", "-p", ready.read_text()],
+                                       text=True, stdout=subprocess.PIPE, check=False).stdout.strip()
+                self.assertTrue(not state or state.startswith("Z"), f"descendant remains active: {state}")
+            finally:
+                if leader.exists():
+                    try:
+                        os.killpg(int(leader.read_text()), signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+
+    def test_harness_change_after_baseline_fails_pair_before_candidate(self):
+        with tempfile.TemporaryDirectory(dir=pair.ROOT / "target") as directory:
+            output = Path(directory) / "pair"
+            def build(source, commit, pg_config, target, harness):
+                target.mkdir()
+                (target / "status.json").write_text(json.dumps({"harness_commit": harness,
+                    "pg_config_sha256": "hash", "pg_config_version": "18.6", "tool_versions": {"cargo": "v"},
+                    "source_cargo_config": {}}))
+                return target / "package"
+            def provision(package, commit, version, target, label):
+                (target / "image.json").write_text(json.dumps({"postgres_base_image_id": "sha256:" + "d" * 64}))
+                return "sha256:" + commit[0] * 64
+            with mock.patch.object(pair, "capture_host"), mock.patch.object(pair, "build_package", side_effect=build), \
+                    mock.patch.object(pair, "provision", side_effect=provision), mock.patch.object(pair, "check_runner_idle"), \
+                    mock.patch.object(pair.builder, "check_harness", side_effect=[None, ValueError("changed")]), \
+                    mock.patch.object(pair, "measure") as measurement:
+                with self.assertRaisesRegex(ValueError, "changed"):
+                    pair.run_pair(self.args(output))
+            self.assertEqual(measurement.call_count, 1)
+            result = json.loads((output / "status.json").read_text())
+            self.assertEqual(result["status"], "failed")
+            self.assertEqual([side["status"] for side in result["sides"]], ["failed", "prepared"])
+
+    def test_harness_failure_during_failed_case_does_not_mask_case_failure(self):
+        with tempfile.TemporaryDirectory(dir=pair.ROOT / "target") as directory:
+            output = Path(directory) / "pair"
+            def build(source, commit, pg_config, target, harness):
+                target.mkdir()
+                (target / "status.json").write_text(json.dumps({"harness_commit": harness,
+                    "pg_config_sha256": "hash", "pg_config_version": "18.6", "tool_versions": {"cargo": "v"},
+                    "source_cargo_config": {}}))
+                return target / "package"
+            def provision(package, commit, version, target, label):
+                (target / "image.json").write_text(json.dumps({"postgres_base_image_id": "sha256:" + "d" * 64}))
+                return "sha256:" + commit[0] * 64
+            with mock.patch.object(pair, "capture_host"), mock.patch.object(pair, "build_package", side_effect=build), \
+                    mock.patch.object(pair, "provision", side_effect=provision), mock.patch.object(pair, "check_runner_idle"), \
+                    mock.patch.object(pair.builder, "check_harness", side_effect=[None, ValueError("changed")]), \
+                    mock.patch.object(pair, "measure", side_effect=RuntimeError("case failed")):
+                with self.assertRaisesRegex(RuntimeError, "case failed"):
+                    pair.run_pair(self.args(output))
+            result = json.loads((output / "status.json").read_text())
+            self.assertIn("changed", result["sides"][0]["post_measurement_harness_error"])
+
+    def test_case_requires_matching_two_attestations_and_resource_sample(self):
+        for mismatch in (False, True):
+            with self.subTest(mismatch=mismatch), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                package = root / "package"
+                package.mkdir()
+                provenance = {"payload_digest": "d" * 64}
+                (package / "candidate-provenance.json").write_text(json.dumps(provenance))
+                commit, image = "a" * 40, "sha256:" + "b" * 64
+                observation = {"kind": "exploratory-package-attestation", "release_qualification": False,
+                    "candidate_commit": commit, "image_id": image, "pgvector_version": "1.0.0",
+                    "package_provenance": provenance}
+                class Stats:
+                    def __init__(self, container, path):
+                        if container != "f" * 64:
+                            raise AssertionError("statistics must use the immutable container ID")
+                        self.path = path
+                    def start(self):
+                        self.path.write_text('{"stats":"cpu", "error":null}\n')
+                    def stop(self):
+                        pass
+                def logged(command, log_path, **kwargs):
+                    self.assertEqual(command[command.index("--container") + 1], "f" * 64)
+                    out = root / "measurement"
+                    out.mkdir()
+                    for name, item in (("attestation-before.json", observation),
+                                       ("attestation-after.json", {**observation, "image_id": "wrong"} if mismatch else observation)):
+                        (out / name).write_text(json.dumps({"status": "verified", "observation": item}))
+                    checkpoint = {"status": "complete", "release_qualification": False,
+                        "result_kind": "exploratory-package-measurement", "candidate_commit": commit,
+                        "rows": 10_000, "dimensions": 384, "samples": [{}, {}, {}],
+                        "attestation": observation, "final_attestation": observation,
+                        "package_payload_digest": provenance["payload_digest"]}
+                    (out / "checkpoint.json").write_text(json.dumps(checkpoint))
+                with mock.patch.object(pair.rag, "start_database", return_value=54321), \
+                        mock.patch.object(pair.rag, "DockerStats", Stats), mock.patch.object(pair, "logged", side_effect=logged), \
+                        mock.patch.object(pair.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout="f" * 64)), \
+                        mock.patch.dict(pair.os.environ, {"GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1"}):
+                    if mismatch:
+                        with self.assertRaisesRegex(ValueError, "complete"):
+                            pair.measure(package, commit, image, "1.0.0", 10_000, 384, root, "case")
+                    else:
+                        pair.measure(package, commit, image, "1.0.0", 10_000, 384, root, "case")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -255,7 +255,14 @@ def reader_summary(reads, client_window, begin, end, readers):
             "overlapping_client_latency_seconds": summary([read["client_seconds"] for read in overlap]) if overlap else None}
 
 
-def _run(args: argparse.Namespace, checkpoint: CheckpointWriter) -> dict:
+def _run(args: argparse.Namespace, checkpoint: CheckpointWriter, exploratory_observation: dict | None = None) -> dict:
+    if exploratory_observation is not None and (
+        args.attest_container or args.candidate_archive
+        or exploratory_observation.get("kind") != "exploratory-package-attestation"
+        or exploratory_observation.get("release_qualification") is not False
+        or exploratory_observation.get("candidate_commit") != args.candidate_commit
+    ):
+        raise ValueError("invalid or conflicting exploratory attestation")
     checkpoint.update({"phase": "metadata"})
     metadata = database_metadata()
     if metadata["occupied"]:
@@ -266,6 +273,11 @@ def _run(args: argparse.Namespace, checkpoint: CheckpointWriter) -> dict:
             f"got pg_trickle={metadata['pg_trickle']!r}, pgvector={metadata['pgvector']!r}, "
             f"PostgreSQL={metadata['postgres']!r}"
         )
+    if exploratory_observation is not None and (
+        metadata["pgvector"] != exploratory_observation.get("pgvector_version")
+        or metadata["pg_trickle"] != exploratory_observation.get("package_provenance", {}).get("extension_version")
+    ):
+        raise ValueError("database extension versions do not match the exploratory package and image")
 
     def attest():
         identity = json_result(worker.psql(attestation.IDENTITY_SQL))
@@ -290,6 +302,15 @@ def _run(args: argparse.Namespace, checkpoint: CheckpointWriter) -> dict:
         "concurrent_readers": args.concurrent_readers,
         "retrieval_tenant": args.tenant,
     }
+    if exploratory_observation is not None:
+        base_report.pop("package_sha256")
+        base_report.update(
+            result_kind="exploratory-package-measurement",
+            release_qualification=False,
+            package_payload_digest=exploratory_observation["payload_digest"],
+            identity_source="exploratory package, image and database attestation",
+            attestation=exploratory_observation,
+        )
     samples = []
     checkpoint.update(
         {"phase": "initial_setup", "step": "create_schemas"},

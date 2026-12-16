@@ -27,6 +27,22 @@ Use `test_centroid_high_dimensional_drift_matches_native_avg` in the same
 command to run the 1,536-dimensional variant. It uses the same seed and a
 small corpus, so it does not establish a general numerical operating envelope.
 
+### Exploratory paired RAG probe
+
+The manual `e2e-benchmarks.yml` workflow accepts
+`exploratory-rag-pair|HARNESS_SHA|BASELINE_SHA|CANDIDATE_SHA|PGVECTOR|ROWS|DIMENSIONS`
+in its existing `job` input. It builds two clean pinned source checkouts,
+verifies their packages and images, and records one serial baseline/candidate
+pair for one supported version, row count, and dimension. The harness SHA must
+match the dispatched workflow revision. Each attempt uploads separate logs,
+measurements, attestations, and packages when the runner reaches artifact
+collection; cancellation or host loss can prevent upload.
+
+This path is an integration probe, not release qualification or the complete
+paired matrix. One ordering and three samples do not establish a performance
+distribution. It checks for running containers, but cannot establish host
+idleness; its hosted end-to-end behavior remains unverified.
+
 ### Exact-package centroid cost matrix
 
 Exploratory paired runs may set `PGT_CENTROID_POST_RESTART_ATTEST=1` together
