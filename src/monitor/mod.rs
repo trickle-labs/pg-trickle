@@ -1916,6 +1916,77 @@ pub fn emit_cdc_transition_notify(
 /// leaves the SPI session in an inconsistent state, the EC-34 slot-existence
 /// check inside this function would fail silently and the TRIGGER fallback
 /// would never fire. Running here in a fresh transaction guarantees SPI works.
+fn run_batched_buffer_counts(indexed_buffers: &[(usize, &str)]) -> Result<Vec<(usize, i64)>, ()> {
+    if indexed_buffers.is_empty() {
+        return Ok(Vec::new());
+    }
+    let lock_list = indexed_buffers
+        .iter()
+        .map(|(_, buf)| *buf)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let union_sql = indexed_buffers
+        .iter()
+        .map(|(idx, buf)| {
+            // SAFETY: buf is constructed by buffer_qualified_name_for_oid from catalog OIDs.
+            format!("SELECT {idx}::int AS idx, count(*)::bigint AS cnt FROM {buf}") // nosemgrep: rust.spi.query.dynamic-format
+        })
+        .collect::<Vec<_>>()
+        .join(" UNION ALL ");
+
+    let subtxn = crate::scheduler::SubTransaction::begin();
+    let result = pgrx::PgTryBuilder::new(std::panic::AssertUnwindSafe(|| {
+        // Acquire AccessShareLock NOWAIT so periodic buffer-size monitoring never
+        // blocks the scheduler behind an AccessExclusiveLock on a change buffer.
+        // nosemgrep: rust.spi.run.dynamic-format -- buf is constructed from catalog OIDs.
+        Spi::run(&format!(
+            "LOCK TABLE {lock_list} IN ACCESS SHARE MODE NOWAIT"
+        ))
+        .map_err(|_| ())?;
+        Spi::connect(|client| {
+            let rows = client.select(&union_sql, None, &[]).map_err(|_| ())?;
+            Ok(rows
+                .filter_map(|row| {
+                    let idx = row.get::<i32>(1).ok().flatten()?;
+                    let cnt = row.get::<i64>(2).ok().flatten().unwrap_or(0);
+                    usize::try_from(idx).ok().map(|u| (u, cnt))
+                })
+                .collect())
+        })
+    }))
+    .catch_others(|_| Err(()))
+    .execute();
+
+    match result {
+        Ok(counts) => {
+            subtxn.commit();
+            Ok(counts)
+        }
+        Err(()) => {
+            subtxn.rollback();
+            Err(())
+        }
+    }
+}
+
+pub(crate) fn count_unlocked_buffers(buffers: &[String]) -> Vec<(usize, i64)> {
+    let indexed: Vec<(usize, &str)> = buffers
+        .iter()
+        .enumerate()
+        .map(|(i, buf)| (i, buf.as_str()))
+        .collect();
+    if let Ok(counts) = run_batched_buffer_counts(&indexed) {
+        return counts;
+    }
+    let mut out = Vec::new();
+    for (idx, buf) in indexed {
+        if let Ok(mut single) = run_batched_buffer_counts(&[(idx, buf)]) {
+            out.append(&mut single);
+        }
+    }
+    out
+}
+
 pub fn check_slot_health_and_alert() {
     // With trigger-based CDC, we check pending change buffer size instead
     // of replication slot WAL retention. Alert if buffer tables grow too large.
@@ -1952,34 +2023,15 @@ pub fn check_slot_health_and_alert() {
     });
 
     if !sources.is_empty() {
-        // Build a single UNION ALL query covering all tracked buffers.
-        // SAFETY: buf names are derived from PostgreSQL OIDs (numeric) and the
-        // schema name comes from a server-controlled GUC — neither is user input.
-        let union_parts: Vec<String> = sources
-            .iter()
-            .enumerate()
-            .map(|(i, (_, buf))| {
-                format!(
-                    "SELECT {i}::int AS idx, count(*)::bigint AS cnt FROM {buf}" // nosemgrep: rust.spi.query.dynamic-format
-                )
-            })
-            .collect();
-        let batch_sql = union_parts.join(" UNION ALL ");
-
+        let buffers: Vec<String> = sources.iter().map(|(_, buf)| buf.clone()).collect();
         let threshold = config::pg_trickle_buffer_alert_threshold();
-        Spi::connect(|client| {
-            if let Ok(result) = client.select(&batch_sql, None, &[]) {
-                for row in result {
-                    let idx = row.get::<i32>(1).unwrap_or(None).unwrap_or(-1) as usize;
-                    let pending = row.get::<i64>(2).unwrap_or(None).unwrap_or(0);
-                    if let Some((trigger_name, _)) = sources.get(idx)
-                        && pending > threshold
-                    {
-                        alert_buffer_growth(trigger_name, pending);
-                    }
-                }
+        for (idx, pending) in count_unlocked_buffers(&buffers) {
+            if let Some((trigger_name, _)) = sources.get(idx)
+                && pending > threshold
+            {
+                alert_buffer_growth(trigger_name, pending);
             }
-        });
+        }
     }
 
     let lag_warning_threshold = config::pg_trickle_slot_lag_warning_threshold_bytes();

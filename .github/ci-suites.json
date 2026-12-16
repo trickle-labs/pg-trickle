@@ -3541,6 +3541,18 @@
       "observed_light_s": null,
       "observed_full_s": 5.38
     },
+    "e2e_bgworker_tests::test_scheduler_backfills_cost_model_and_scans_buffer_guard_while_locked_full_active": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "bgworker scheduler / cost-model backfill / buffer-guard size scan / locked FULL concurrency",
+      "assertion": "Non-blocking cost-model backfill skips and retries locked stream-table rows and change-buffer size scans avoid locked target relations without missing overflow handling while unrelated streams progress",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_bgworker_tests::test_scheduler_defers_pending_slot_retirement_and_progresses_while_locked_full_active": {
       "allocation": "full_only",
       "features": "pg18",

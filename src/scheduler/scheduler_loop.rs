@@ -42,7 +42,9 @@ use super::{
     self_monitoring_auto_apply_tick, sla_tier_adjustment_tick, update_backoff_factor,
     upstream_change_state,
 };
-use crate::refresh::orchestrator::batch_update_cost_model_summary;
+use crate::refresh::orchestrator::{
+    backfill_cost_model_summary_nonblocking, update_cost_model_percentiles,
+};
 
 fn sample_load_snapshot() -> LoadSnapshot {
     let available_cpus = std::thread::available_parallelism()
@@ -560,6 +562,7 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
     // DF-G2: Dog-feeding auto-apply — timestamp-gated, rate-limited.
     let mut last_auto_apply_ms: u64 = 0;
     const AUTO_APPLY_INTERVAL_MS: u64 = 10 * 60 * 1000; // 10 minutes
+    let mut cost_model_backfill_pending = false;
     let mut last_shadow_reaper_ms: u64 = 0;
     const SHADOW_REAPER_INTERVAL_MS: u64 = 5_000; // 5 seconds
 
@@ -1191,7 +1194,9 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
         // DF-G2: Dog-feeding auto-apply — read df_threshold_advice, apply changes.
         {
             let now_for_auto_apply = current_epoch_ms();
-            if now_for_auto_apply.saturating_sub(last_auto_apply_ms) >= AUTO_APPLY_INTERVAL_MS {
+            let auto_apply_due =
+                now_for_auto_apply.saturating_sub(last_auto_apply_ms) >= AUTO_APPLY_INTERVAL_MS;
+            if auto_apply_due {
                 let auto_apply_mode = config::pg_trickle_self_monitoring_auto_apply();
                 if auto_apply_mode != config::SelfMonitoringAutoApply::Off {
                     BackgroundWorker::transaction(AssertUnwindSafe(|| {
@@ -1205,16 +1210,34 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
                 BackgroundWorker::transaction(AssertUnwindSafe(|| {
                     sla_tier_adjustment_tick();
                 }));
+            }
 
-                // P-3 (v0.78.0): Batch-refresh the cost-model summary table.
-                // Replaces N per-ST history subqueries with a single grouped
-                // upsert. Runs once per auto-apply interval (same cadence as
-                // SLA tier adjustment — 10 minutes). Monitoring only; the refresh
-                // decision reads fresh size-comparable history.
-                BackgroundWorker::transaction(AssertUnwindSafe(|| {
-                    batch_update_cost_model_summary();
+            // P-3 (v0.78.0): Backfill missing cost-model summary rows non-blockingly
+            // and refresh historical percentiles in separate transactions so each
+            // summary row is modified at most once per transaction. If a stream-table
+            // row is locked by an active refresh, retry backfill on subsequent ticks
+            // until the lock clears.
+            if auto_apply_due || cost_model_backfill_pending {
+                let skipped_locked = BackgroundWorker::transaction(AssertUnwindSafe(|| {
+                    match backfill_cost_model_summary_nonblocking() {
+                        Ok(skipped) => skipped,
+                        Err(e) => {
+                            pgrx::warning!(
+                                "[pg_trickle] P-3: failed to backfill pgt_cost_model_summary: {e}"
+                            );
+                            false
+                        }
+                    }
                 }));
+                cost_model_backfill_pending = skipped_locked;
+                if auto_apply_due || !skipped_locked {
+                    BackgroundWorker::transaction(AssertUnwindSafe(|| {
+                        update_cost_model_percentiles();
+                    }));
+                }
+            }
 
+            if auto_apply_due {
                 // OPS-6: Refresh interference overlap count for workload-aware poll.
                 // Only reads if the DF ST exists (safe even without self-monitoring).
                 BackgroundWorker::transaction(AssertUnwindSafe(|| {
