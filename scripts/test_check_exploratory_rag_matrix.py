@@ -136,6 +136,23 @@ class ExploratoryRagMatrixTests(unittest.TestCase):
         self.assertEqual(summary["status"], "failed")
         self.assertIn("hosted job metadata", summary["coordinates"][0]["error"])
 
+    def test_rejects_unexpected_artifact_entry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            make_artifact(root)
+            (root / "unexpected-coordinate").mkdir()
+            summary = self.check(root)
+        self.assertEqual(summary["status"], "failed")
+        self.assertTrue(any("unexpected artifact entry" in error for error in summary["errors"]))
+
+    def test_rejects_unsuccessful_shard_job_result(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            make_artifact(root)
+            summary = self.check(root, result="failure")
+        self.assertEqual(summary["status"], "failed")
+        self.assertTrue(any("coordinate jobs concluded failure" in error for error in summary["errors"]))
+
     def test_rejects_incomplete_abba_sequence_without_retry(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
