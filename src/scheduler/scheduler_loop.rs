@@ -559,6 +559,7 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
     // previous hard-coded 24-hour constant.
     let mut last_history_cleanup_ms: u64 = 0;
     let mut last_scheduler_job_prune_ms: u64 = 0;
+    let mut last_buffer_alert_check_ms: u64 = 0;
     // DF-G2: Dog-feeding auto-apply — timestamp-gated, rate-limited.
     let mut last_auto_apply_ms: u64 = 0;
     const AUTO_APPLY_INTERVAL_MS: u64 = 10 * 60 * 1000; // 10 minutes
@@ -614,8 +615,11 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
         // that resets to 20ms on worker completion, making parallel mode
         // competitive for cheap refreshes.
         let scheduler_interval_ms = config::pg_trickle_scheduler_interval_ms() as u64;
-        let mut base_interval_ms =
-            scheduler_interval_ms.saturating_mul(u64::from(pressure_state.deferral_factor()));
+        // PressureState::observe already spaces admissions via
+        // last_pressure_admission_ms. Keep coordinator wakeups at the base
+        // interval so writer fences keep advancing and recovery after a burst
+        // completes within two ticks rather than sleeping up to 16x longer.
+        let mut base_interval_ms = scheduler_interval_ms;
 
         // OPS-6: Workload-aware poll — if df_scheduling_interference detects
         // heavy overlap, slightly increase the base interval to reduce
@@ -976,50 +980,58 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
             // ensures reliable fallback-to-TRIGGER detection.
         }));
 
-        // Slot / buffer health check in its own pristine transaction.
+        // Slot health check in its own pristine transaction.
         // Must be separate from Phase 1 so that WAL poll errors (which can
         // corrupt the Phase 1 SPI session) do not prevent the EC-34 missing-
         // slot detection from running.  This is the primary path for automatic
         // fallback from WAL mode to TRIGGER mode when a replication slot is
         // externally dropped.
         BackgroundWorker::transaction(AssertUnwindSafe(|| {
-            monitor::check_slot_health_and_alert();
+            monitor::check_wal_slot_health_and_alert();
         }));
 
-        // SCAL-1 (v0.31.0): Back-pressure detection — check change buffer sizes
-        // and emit change_buffer_backpressure alerts when buffers are persistently
-        // large across multiple consecutive refresh cycles.
-        {
+        // SCAL-1 (v0.31.0): Periodic buffer-growth and back-pressure check.
+        // Rate-limited to at most once every max(scheduler_interval_ms, 5s) so
+        // adaptive 200ms worker polls do not repeatedly scan large buffers.
+        let now_for_buffer_alert = current_epoch_ms();
+        if buffer_alert_scan_due(
+            last_buffer_alert_check_ms,
+            now_for_buffer_alert,
+            scheduler_interval_ms,
+        ) {
+            last_buffer_alert_check_ms = now_for_buffer_alert;
             let limit = config::pg_trickle_backpressure_consecutive_limit();
-            if limit > 0 {
+            let threshold = config::pg_trickle_buffer_alert_threshold();
+            if threshold > 0 {
                 BackgroundWorker::transaction(AssertUnwindSafe(|| {
-                    let threshold = config::pg_trickle_buffer_alert_threshold();
-                    let over = monitor::check_change_buffer_sizes();
-                    // Update consecutive-cycle counters for each source.
-                    let now_over: std::collections::HashSet<u32> =
-                        over.iter().map(|(oid, _)| *oid).collect();
-                    // Increment counters for sources over threshold.
-                    for (oid, pending) in &over {
-                        let cnt = backpressure_cycles
-                            .entry(*oid)
-                            .and_modify(|c| *c += 1)
-                            .or_insert(1);
-                        if *cnt >= limit {
-                            monitor::alert_change_buffer_backpressure(
-                                *oid, *pending, *cnt, threshold,
-                            );
-                            pgrx::info!(
-                                "[pg_trickle] SCAL-1: back-pressure alert for source OID {} \
-                                 — {} rows over threshold {} for {} consecutive cycles",
-                                oid,
-                                pending,
-                                threshold,
-                                cnt,
-                            );
+                    let over = monitor::check_buffer_alerts_and_sizes();
+                    if limit > 0 {
+                        // Update consecutive-cycle counters for each source.
+                        let now_over: std::collections::HashSet<u32> =
+                            over.iter().map(|(oid, _)| *oid).collect();
+                        // Increment counters for sources over threshold.
+                        for (oid, pending) in &over {
+                            let cnt = backpressure_cycles
+                                .entry(*oid)
+                                .and_modify(|c| *c += 1)
+                                .or_insert(1);
+                            if *cnt >= limit {
+                                monitor::alert_change_buffer_backpressure(
+                                    *oid, *pending, *cnt, threshold,
+                                );
+                                pgrx::info!(
+                                    "[pg_trickle] SCAL-1: back-pressure alert for source OID {} \
+                                     — {} rows over threshold {} for {} consecutive cycles",
+                                    oid,
+                                    pending,
+                                    threshold,
+                                    cnt,
+                                );
+                            }
                         }
+                        // Reset counters for sources that came back under threshold.
+                        backpressure_cycles.retain(|oid, _| now_over.contains(oid));
                     }
-                    // Reset counters for sources that came back under threshold.
-                    backpressure_cycles.retain(|oid, _| now_over.contains(oid));
                 }));
             }
         }
@@ -2136,10 +2148,28 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
     }
 }
 
+const BUFFER_ALERT_SCAN_MIN_INTERVAL_MS: u64 = 5_000;
+
+fn buffer_alert_scan_due(last_scan_ms: u64, now_ms: u64, scheduler_interval_ms: u64) -> bool {
+    last_scan_ms == 0
+        || now_ms.saturating_sub(last_scan_ms)
+            >= scheduler_interval_ms.max(BUFFER_ALERT_SCAN_MIN_INTERVAL_MS)
+}
+
 // ── Unit tests ─────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
+    use super::buffer_alert_scan_due;
+
+    #[test]
+    fn test_buffer_alert_scan_due_respects_minimum_cadence() {
+        assert!(buffer_alert_scan_due(0, 1, 1_000));
+        assert!(!buffer_alert_scan_due(1_000, 5_999, 1_000));
+        assert!(buffer_alert_scan_due(1_000, 6_000, 1_000));
+        assert!(!buffer_alert_scan_due(1_000, 9_999, 10_000));
+        assert!(buffer_alert_scan_due(1_000, 11_000, 10_000));
+    }
     // scheduler_loop.rs contains the launcher BGW entry point and the per-DB
     // scheduler main loop.  All functions either register background workers
     // (which requires PostgreSQL startup) or call SPI (which requires a live

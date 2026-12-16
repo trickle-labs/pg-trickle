@@ -1409,47 +1409,10 @@ fn parallel_job_status(
 /// This version builds a UNION ALL query that fans out across all CDC-enabled
 /// source tables and returns one row per source with its pending-row count.
 pub fn check_change_buffer_sizes() -> Vec<(u32, i64)> {
-    let change_schema = crate::config::pg_trickle_change_buffer_schema();
     let threshold = crate::config::pg_trickle_buffer_alert_threshold();
-    if threshold <= 0 {
-        return Vec::new();
-    }
-
-    let sources: Vec<i64> = Spi::connect(|client| {
-        match client.select(
-            "SELECT DISTINCT source_relid::bigint FROM pgtrickle.pgt_change_tracking",
-            None,
-            &[],
-        ) {
-            Ok(result) => result
-                .into_iter()
-                .filter_map(|row| row.get::<i64>(1).ok().flatten())
-                .collect(),
-            Err(_) => Vec::new(),
-        }
-    });
-
-    if sources.is_empty() {
-        return Vec::new();
-    }
-
-    let source_oids: Vec<u32> = sources.iter().map(|&relid| relid as u32).collect();
-    let buffers: Vec<String> = source_oids
-        .iter()
-        .map(|&oid_u32| {
-            crate::cdc::buffer_qualified_name_for_oid(
-                &change_schema,
-                pgrx::pg_sys::Oid::from(oid_u32),
-            )
-        })
-        .collect();
-
-    super::count_unlocked_buffers(&buffers)
+    super::scan_change_buffers_over_threshold(threshold)
         .into_iter()
-        .filter_map(|(idx, cnt)| {
-            let &oid_u32 = source_oids.get(idx)?;
-            (cnt > threshold).then_some((oid_u32, cnt))
-        })
+        .map(|(_, relid, pending)| (relid, pending))
         .collect()
 }
 
