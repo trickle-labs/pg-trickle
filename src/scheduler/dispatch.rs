@@ -226,6 +226,13 @@ pub extern "C-unwind" fn pg_trickle_manual_shadow_worker_main(_arg: pg_sys::Datu
     match pipeline {
         Ok(Ok(())) => info!("manual shadow FULL build {} completed", build_id),
         Ok(Err(error)) => {
+            if shadow_build_already_published(ctx.build_id, ctx.generation) {
+                info!(
+                    "manual shadow FULL build {} already committed publication; housekeeping deferred",
+                    build_id
+                );
+                return;
+            }
             let (code, detail) = match &error {
                 crate::error::PgTrickleError::ShadowBuildAborted { code, detail } => {
                     (code.clone(), detail.clone())
@@ -237,13 +244,25 @@ pub extern "C-unwind" fn pg_trickle_manual_shadow_worker_main(_arg: pg_sys::Datu
         }
         Err(payload) => {
             crate::refresh::shadow_build::abort_current_transaction_cleanly();
-            let (detail, _) = extract_panic_details(&payload);
-            crate::refresh::shadow_build::abort_shadow_build_cleanly(
-                &ctx,
-                "SHADOW_BUILD_PANIC",
+            if shadow_build_already_published(ctx.build_id, ctx.generation) {
+                info!(
+                    "manual shadow FULL build {} already committed publication; housekeeping deferred",
+                    build_id
+                );
+                return;
+            }
+            let (detail, sqlstate) = extract_panic_details(&payload);
+            let code = if crate::refresh::shadow_build::is_shadow_build_statement_timeout(
+                sqlstate.as_deref(),
                 &detail,
-                true,
-            );
+                ctx.started_at.elapsed(),
+                config::pg_trickle_shadow_max_build_duration_s(),
+            ) {
+                "SHADOW_BUILD_TIMEOUT"
+            } else {
+                "SHADOW_BUILD_PANIC"
+            };
+            crate::refresh::shadow_build::abort_shadow_build_cleanly(&ctx, code, &detail, true);
             warning!("manual shadow FULL build {} panicked: {}", build_id, detail);
         }
     }
@@ -989,6 +1008,9 @@ fn execute_worker_singleton_with_shadow_support(
     match pipeline_res {
         Ok(Ok(())) => (RefreshOutcome::Success, None),
         Ok(Err(err)) => {
+            if shadow_build_already_published(ctx.build_id, ctx.generation) {
+                return (RefreshOutcome::Success, None);
+            }
             let (code, detail) = match &err {
                 crate::error::PgTrickleError::ShadowBuildAborted { code, detail } => {
                     (code.clone(), detail.clone())
@@ -1020,8 +1042,18 @@ fn execute_worker_singleton_with_shadow_support(
         }
         Err(payload) => {
             abort_current_transaction_cleanly();
-            let (msg, _) = extract_panic_details(&payload);
-            let fallback_code = if msg.contains("canceling statement") {
+            if shadow_build_already_published(ctx.build_id, ctx.generation) {
+                return (RefreshOutcome::Success, None);
+            }
+            let (msg, sqlstate) = extract_panic_details(&payload);
+            let fallback_code = if crate::refresh::shadow_build::is_shadow_build_statement_timeout(
+                sqlstate.as_deref(),
+                &msg,
+                ctx.started_at.elapsed(),
+                config::pg_trickle_shadow_max_build_duration_s(),
+            ) {
+                "SHADOW_BUILD_TIMEOUT"
+            } else if msg.contains("canceling statement") {
                 "SHADOW_CANCELLED"
             } else {
                 "SHADOW_BUILD_PANIC"
@@ -1050,6 +1082,35 @@ fn execute_worker_singleton_with_shadow_support(
             }
         }
     }
+}
+
+fn shadow_build_already_published(build_id: i64, generation: i64) -> bool {
+    let published = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        BackgroundWorker::transaction(AssertUnwindSafe(|| {
+            Spi::get_one_with_args::<bool>(
+                "SELECT EXISTS (
+                     SELECT 1 FROM pgtrickle.pgt_shadow_builds
+                      WHERE build_id = $1
+                        AND generation = $2
+                        AND state IN ('RETIRED_PENDING_DROP', 'COMPLETED')
+                 )",
+                &[build_id.into(), generation.into()],
+            )
+            .unwrap_or(Some(false))
+            .unwrap_or(false)
+        }))
+    }))
+    .unwrap_or(false);
+    if published {
+        let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            BackgroundWorker::transaction(AssertUnwindSafe(|| {
+                let _ = crate::refresh::shadow_lifecycle::release_shadow_build_owner_lock(
+                    crate::refresh::shadow_lifecycle::shadow_build_owner_lock_key(build_id),
+                );
+            }));
+        }));
+    }
+    published
 }
 
 /// ERR-1d: Extract a human-readable error message from a caught panic payload.

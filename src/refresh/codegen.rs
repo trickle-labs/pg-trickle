@@ -1312,14 +1312,21 @@ pub(crate) fn capture_incremental_diff_to_st_buffer(
     st: &StreamTableMeta,
     user_cols: &[String],
 ) -> Result<i64, PgTrickleError> {
-    let change_schema = crate::config::pg_trickle_change_buffer_schema().replace('"', "\"\"");
+    let raw_change_schema = crate::config::pg_trickle_change_buffer_schema();
+    let change_schema = raw_change_schema.replace('"', "\"\"");
     let pgt_id = st.pgt_id;
     let graph_lsn = graph_change_capture_lsn();
 
+    let target_table = format!("\"{change_schema}\".changes_pgt_{pgt_id}");
+    if crate::cdc::has_st_change_buffer(pgt_id, raw_change_schema.trim_matches('"')) {
+        // Hold ROW EXCLUSIVE before checking rewrite rules so CREATE RULE cannot
+        // race between validation and INSERT.
+        // nosemgrep: rust.spi.run.dynamic-format — change_schema is escaped and pgt_id is i64.
+        Spi::run(&format!("LOCK TABLE {target_table} IN ROW EXCLUSIVE MODE"))
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+    }
     crate::cdc::set_sync_commit_for_buffer(&format!("changes_pgt_{pgt_id}"))?;
     crate::cdc::validate_st_change_buffer(pgt_id, &change_schema)?;
-
-    let target_table = format!("\"{change_schema}\".changes_pgt_{pgt_id}");
     let total = capture_diff_to_table(
         st,
         user_cols,
@@ -1368,13 +1375,21 @@ pub(crate) fn capture_full_refresh_diff_to_st_buffer(
     st: &StreamTableMeta,
     user_cols: &[String],
 ) -> Result<i64, PgTrickleError> {
-    let change_schema = crate::config::pg_trickle_change_buffer_schema().replace('"', "\"\"");
+    let raw_change_schema = crate::config::pg_trickle_change_buffer_schema();
+    let change_schema = raw_change_schema.replace('"', "\"\"");
     let pgt_id = st.pgt_id;
     let graph_lsn = graph_change_capture_lsn();
 
+    let target_table = format!("\"{change_schema}\".changes_pgt_{pgt_id}");
+    if crate::cdc::has_st_change_buffer(pgt_id, raw_change_schema.trim_matches('"')) {
+        // Hold ROW EXCLUSIVE before checking rewrite rules so CREATE RULE cannot
+        // race between validation and INSERT.
+        // nosemgrep: rust.spi.run.dynamic-format — change_schema is escaped and pgt_id is i64.
+        Spi::run(&format!("LOCK TABLE {target_table} IN ROW EXCLUSIVE MODE"))
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+    }
     crate::cdc::set_sync_commit_for_buffer(&format!("changes_pgt_{pgt_id}"))?;
     crate::cdc::validate_st_change_buffer(pgt_id, &change_schema)?;
-    let target_table = format!("\"{change_schema}\".changes_pgt_{pgt_id}");
     capture_diff_to_table(
         st,
         user_cols,

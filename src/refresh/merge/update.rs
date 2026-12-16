@@ -8,28 +8,11 @@ pub(crate) fn check_proc_hashes_changed(st: &StreamTableMeta) -> bool {
         _ => return false,
     };
 
-    // Build current hash map: { func_name → md5(prosrc concatenated) }
-    let mut current_map: std::collections::BTreeMap<String, String> =
-        std::collections::BTreeMap::new();
-    for func_name in funcs {
-        let hash_opt = Spi::get_one_with_args::<String>(
-            "SELECT md5(string_agg(prosrc || coalesce(probin::text, ''), ',' ORDER BY oid)) \
-             FROM pg_catalog.pg_proc \
-             WHERE proname = $1",
-            &[func_name.as_str().into()],
-        )
-        .unwrap_or(None);
-
-        if let Some(h) = hash_opt {
-            current_map.insert(func_name.to_lowercase(), h);
-        }
-    }
-
-    // Serialize current map to JSON text.
-    let current_json = match serde_json::to_string(&current_map) {
-        Ok(j) => j,
+    let current_json = match crate::api::helpers::compute_function_hashes_json(funcs) {
+        Ok(Some(j)) => j,
+        Ok(None) => return false,
         Err(e) => {
-            pgrx::debug1!("[pg_trickle] EC-16: failed to serialize function hashes: {e}");
+            pgrx::debug1!("[pg_trickle] EC-16: failed to compute function hashes: {e}");
             return false;
         }
     };
@@ -61,4 +44,23 @@ pub(crate) fn check_proc_hashes_changed(st: &StreamTableMeta) -> bool {
             }
         }
     }
+}
+
+/// Side-effect-free function body hash verification against a frozen shadow
+/// build contract (never mutates live `pgt_stream_tables.function_hashes`).
+pub(crate) fn check_proc_hashes_changed_readonly(
+    funcs: &[String],
+    expected_json: Option<&str>,
+) -> bool {
+    if funcs.is_empty() {
+        return false;
+    }
+    let Some(expected) = expected_json else {
+        return false;
+    };
+    let current_json = match crate::api::helpers::compute_function_hashes_json(funcs) {
+        Ok(Some(j)) => j,
+        _ => return true,
+    };
+    current_json != expected
 }

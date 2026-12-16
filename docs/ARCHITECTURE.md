@@ -486,11 +486,20 @@ the old live storage intact. Catch-up does not resume after staging.
 At Phase 4, cutover takes advisory locks and `FOR UPDATE` catalog-row locks for
 the upstream stream table and its current direct consumers in `pgt_id` order.
 It verifies the frozen topology and both recorded frontiers, publishes staged
-rows to `changes_pgt_<id>` with a fresh `pg_current_wal_insert_lsn()`, swaps
-storage, and updates dependent `source_relid` values in one transaction. A
-consumer can refresh while the diff is staged: its next differential refresh
-sees the fresh publication LSN even if it advanced before cutover. A changed
-topology or frontier fails closed.
+rows to `changes_pgt_<id>` with a fresh `pg_current_wal_insert_lsn()` (verifying
+no suppressive rewrite rule or row-count loss), swaps storage, updates
+dependent `source_relid` values, and—when reinitializing under a frozen contract—
+atomically publishes the frozen defining query and clears `needs_reinit` in one
+transaction. Storage-only swaps advance `storage_generation` while keeping
+`semantic_generation` and `cost_model_generation` unchanged so `#1516` cost
+samples remain comparable; semantic reinitializations advance
+`semantic_generation` and `cost_model_generation` so pre-reinit cost evidence is
+never mixed with post-reinit behavior. If post-cutover Phase 6 relation
+retirement fails after publication commits, the cutover stands as `Success` and
+the reaper finishes dropping `RETIRED_PENDING_DROP` relations cleanly using
+OID-locked deletion. A consumer can refresh while the diff is staged: its next
+differential refresh sees the fresh publication LSN even if it advanced before
+cutover. A changed topology or frontier fails closed.
 
 Dependency registration, query alteration, and drop take `FOR SHARE` locks on
 upstream stream-table catalog rows before changing `pgt_dependencies`. This

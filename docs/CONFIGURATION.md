@@ -663,6 +663,17 @@ the old live relation. Consumers may refresh during staging; cutover publishes
 the staged rows with a new WAL LSN so their next differential refresh does not
 skip the swap.
 
+Eligible shadow FULL queries cover single-relation scans, filters, projections,
+`UNION ALL`, joins (`INNER`, `LEFT`, `FULL`, semi/anti), algebraic and
+group-rescan aggregates, `DISTINCT`, non-recursive CTEs, and schema-compatible
+semantic reinitializations (`needs_reinit = true`, executing under a frozen
+per-build contract). Queries with `INTERSECT`/`EXCEPT`, window functions,
+recursive CTEs, `LATERAL` subqueries/functions, scalar subqueries, partitioned
+sources/targets, sealed `RETAIN` history, adaptive centroid state, non-trigger
+CDC, non-heap/external storage, or non-stream/`IMMEDIATE` downstream consumers
+remain ineligible and follow `pg_trickle.shadow_full_fallback` (`'defer'` or
+`'locked'`). The default `pg_trickle.full_refresh_strategy` remains `'locked'`.
+
 The public table remains available while the build runs, though its data may
 be stale until atomic cutover. Cutover needs a brief bounded `ACCESS EXCLUSIVE`
 lock and waits for existing relation readers; configure

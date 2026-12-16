@@ -129,6 +129,9 @@ fn test_st(refresh_mode: RefreshMode, needs_reinit: bool) -> StreamTableMeta {
         window_strategy: None,
         orchestration_mode: "MANAGED".to_string(),
         contract_generation: 1,
+        semantic_generation: 1,
+        storage_generation: 1,
+        cost_model_generation: 1,
     }
 }
 

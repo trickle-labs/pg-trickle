@@ -2,18 +2,20 @@
 //! availability-preserving shadow FULL refresh (#1519 Phase 2, §3.3 P1, §4.4 I-5, §6.3).
 
 use crate::api::alter::check_storage_authorization_is_replaceable;
-use crate::api::helpers::quote_identifier;
+use crate::api::helpers::{quote_identifier, sync_view_dependencies};
 use crate::api::publication::check_storage_replacement_allowed_readonly;
 use crate::catalog::{RefreshRecord, StreamTableMeta};
 use crate::error::PgTrickleError;
 use crate::refresh::shadow_build::{
-    ShadowBuildContext, abort_current_transaction_cleanly, extract_panic_error,
-    is_retryable_lock_or_deadlock, shadow_transaction,
+    ShadowBuildContext, abort_current_transaction_cleanly, check_pin_buffer_budget,
+    check_remaining_build_duration_ms, extract_panic_error, is_retryable_lock_or_deadlock,
+    is_shadow_build_statement_timeout, set_shadow_build_statement_timeout,
+    shadow_build_timeout_error, shadow_transaction,
 };
 use crate::refresh::shadow_eligibility::compute_storage_fingerprint;
 use crate::refresh::shadow_lifecycle::{
     DropPrivateResult, ShadowBuildState, ShadowTriggerKind, release_shadow_build_owner_lock,
-    transition_shadow_build_state, verify_and_drop_private_relation,
+    transition_shadow_build_state, verify_and_drop_private_relation_tagged,
 };
 use pgrx::bgworkers::BackgroundWorker;
 use pgrx::prelude::*;
@@ -38,6 +40,8 @@ pub(crate) fn execute_shadow_diff_staging(
 
     let start = Instant::now();
     let staged = shadow_transaction(AssertUnwindSafe(|| {
+        set_shadow_build_statement_timeout(ctx, "Phase 3.5 staging")?;
+        check_pin_buffer_budget(&ctx.frozen_sources, "Phase 3.5 staging")?;
         crate::catalog::StDependency::lock_stream_table_sources(&[(
             ctx.live_relid,
             "STREAM_TABLE".to_string(),
@@ -172,6 +176,10 @@ pub(crate) fn execute_shadow_diff_staging(
             crate::refresh::codegen::build_row_id_match("old.__pgt_row_id", "new.__pgt_row_id");
         let shadow_row_id_match =
             crate::refresh::codegen::build_row_id_match("new.__pgt_row_id", "old.__pgt_row_id");
+        let max_diff_rows = crate::config::pg_trickle_shadow_max_diff_rows();
+        let limit_rows = max_diff_rows.max(0).saturating_add(1);
+        let both_unique_rid = has_unique_single_row_id_index(ctx.live_relid)?
+            && has_unique_single_row_id_index(ctx.shadow_relid)?;
 
         Spi::run(&format!(
             "CREATE TABLE {q_schema}.{q_diff} AS \
@@ -186,37 +194,64 @@ pub(crate) fn execute_shadow_diff_staging(
         ))
         .map_err(|e| PgTrickleError::SpiError(format!("secure shadow diff table: {e}")))?;
 
-        let insert_sql = format!(
-            "WITH old_rows AS (
-                 SELECT old.*, row_number() OVER (PARTITION BY old.__pgt_row_id ORDER BY old.tableoid, old.ctid) AS __pgt_occurrence
-                   FROM {q_live} old
-             ), new_rows AS (
-                 SELECT new.*, row_number() OVER (PARTITION BY new.__pgt_row_id ORDER BY new.tableoid, new.ctid) AS __pgt_occurrence
-                   FROM {q_shadow} new
-             ), changes AS (
-                 SELECT 'D'::character(1) AS action, old.__pgt_row_id, {old_cols}
-                   FROM old_rows old LEFT JOIN new_rows new
-                     ON {live_row_id_match} AND old.__pgt_occurrence = new.__pgt_occurrence
-                  WHERE new.__pgt_occurrence IS NULL OR ({changed})
-                 UNION ALL
-                 SELECT 'I'::character(1) AS action, new.__pgt_row_id, {new_cols}
-                   FROM new_rows new LEFT JOIN old_rows old
-                     ON {shadow_row_id_match} AND new.__pgt_occurrence = old.__pgt_occurrence
-                  WHERE old.__pgt_occurrence IS NULL OR ({changed})
-             )
-             INSERT INTO {q_schema}.{q_diff} (action, __pgt_row_id, {})
-             SELECT action, __pgt_row_id, {} FROM changes",
-            quoted_cols.join(", "),
-            columns.iter().map(|c| quote_identifier(c)).collect::<Vec<_>>().join(", ")
-        );
+        let quoted_col_list = quoted_cols
+            .iter()
+            .map(|c| c.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let insert_sql = if both_unique_rid {
+            format!(
+                "WITH changes AS (
+                     SELECT 'D'::character(1) AS action, old.__pgt_row_id, {old_cols}
+                       FROM {q_live} old LEFT JOIN {q_shadow} new
+                         ON {live_row_id_match}
+                      WHERE new.ctid IS NULL OR ({changed})
+                     UNION ALL
+                     SELECT 'I'::character(1) AS action, new.__pgt_row_id, {new_cols}
+                       FROM {q_shadow} new LEFT JOIN {q_live} old
+                         ON {shadow_row_id_match}
+                      WHERE old.ctid IS NULL OR ({changed})
+                 )
+                 INSERT INTO {q_schema}.{q_diff} (action, __pgt_row_id, {quoted_col_list})
+                 SELECT action, __pgt_row_id, {quoted_col_list}
+                   FROM changes
+                  LIMIT {limit_rows}"
+            )
+        } else {
+            format!(
+                "WITH old_rows AS (
+                     SELECT old.*, row_number() OVER (PARTITION BY old.__pgt_row_id ORDER BY old.tableoid, old.ctid) AS __pgt_occurrence
+                       FROM {q_live} old
+                 ), new_rows AS (
+                     SELECT new.*, row_number() OVER (PARTITION BY new.__pgt_row_id ORDER BY new.tableoid, new.ctid) AS __pgt_occurrence
+                       FROM {q_shadow} new
+                 ), changes AS (
+                     SELECT 'D'::character(1) AS action, old.__pgt_row_id, {old_cols}
+                       FROM old_rows old LEFT JOIN new_rows new
+                         ON {live_row_id_match} AND old.__pgt_occurrence = new.__pgt_occurrence
+                      WHERE new.__pgt_occurrence IS NULL OR ({changed})
+                     UNION ALL
+                     SELECT 'I'::character(1) AS action, new.__pgt_row_id, {new_cols}
+                       FROM new_rows new LEFT JOIN old_rows old
+                         ON {shadow_row_id_match} AND new.__pgt_occurrence = old.__pgt_occurrence
+                      WHERE old.__pgt_occurrence IS NULL OR ({changed})
+                 )
+                 INSERT INTO {q_schema}.{q_diff} (action, __pgt_row_id, {quoted_col_list})
+                 SELECT action, __pgt_row_id, {quoted_col_list}
+                   FROM changes
+                  LIMIT {limit_rows}"
+            )
+        };
         Spi::run(&insert_sql)
             .map_err(|e| PgTrickleError::SpiError(format!("stage shadow downstream diff: {e}")))?;
+
+        let _ = check_remaining_build_duration_ms(ctx, "Phase 3.5 staging")?;
+        let _ = check_pin_buffer_budget(&ctx.frozen_sources, "Phase 3.5 staging")?;
 
         // nosemgrep: rust.spi.query.dynamic-format — both names are internal and quote_identifier-escaped.
         let diff_rows = Spi::get_one::<i64>(&format!("SELECT count(*) FROM {q_schema}.{q_diff}"))
             .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
             .unwrap_or(0);
-        let max_diff_rows = crate::config::pg_trickle_shadow_max_diff_rows();
         if diff_rows > max_diff_rows {
             return Err(PgTrickleError::ShadowBuildAborted {
                 code: "SHADOW_DIFF_TOO_LARGE".into(),
@@ -293,6 +328,8 @@ pub(crate) fn execute_shadow_diff_staging(
     }
 
     shadow_transaction(AssertUnwindSafe(|| {
+        let _ = check_remaining_build_duration_ms(ctx, "Phase 3.5 staging")?;
+        let _ = check_pin_buffer_budget(&ctx.frozen_sources, "Phase 3.5 staging")?;
         crate::refresh::shadow_test_barrier(ctx.pgt_id, &ctx.pgt_name, "shadow_staging_diff");
         if !transition_shadow_build_state(
             ctx.build_id,
@@ -322,10 +359,17 @@ pub(crate) fn execute_shadow_cutover_and_retire(
     let deadline_ms =
         u64::try_from(crate::config::pg_trickle_shadow_cutover_deadline_ms()).unwrap_or(10_000);
     let queue_start = Instant::now();
-    let deadline = queue_start + Duration::from_millis(deadline_ms);
+    let mut deadline = queue_start + Duration::from_millis(deadline_ms);
+    if let Some(remaining_build_ms) = check_remaining_build_duration_ms(ctx, "Phase 4 cutover")? {
+        let build_deadline = queue_start + Duration::from_millis(remaining_build_ms as u64);
+        if build_deadline < deadline {
+            deadline = build_deadline;
+        }
+    }
     let retired_table_name = format!("__pgt_retired_{}_{}", ctx.pgt_id, ctx.generation);
 
     loop {
+        let _ = check_remaining_build_duration_ms(ctx, "Phase 4 cutover")?;
         if Instant::now() >= deadline {
             return Err(PgTrickleError::ShadowBuildAborted {
                 code: "SHADOW_CUTOVER_TIMEOUT".to_string(),
@@ -335,6 +379,8 @@ pub(crate) fn execute_shadow_cutover_and_retire(
 
         let attempt = std::panic::catch_unwind(AssertUnwindSafe(|| {
             shadow_transaction(AssertUnwindSafe(|| {
+                set_shadow_build_statement_timeout(ctx, "Phase 4 cutover")?;
+                check_pin_buffer_budget(&ctx.frozen_sources, "Phase 4 cutover")?;
                 execute_single_cutover_attempt(
                     ctx,
                     &retired_table_name,
@@ -358,25 +404,36 @@ pub(crate) fn execute_shadow_cutover_and_retire(
                     queue_start.elapsed().as_micros()
                 );
                 let commit_total_ms = commit.as_millis() as i64;
-                BackgroundWorker::transaction(AssertUnwindSafe(|| {
-                    let _ = Spi::run_with_args(
-                        "UPDATE pgtrickle.pgt_shadow_builds
-                            SET cutover_commit_ms = $1,
-                                updated_at = now()
-                          WHERE build_id = $2 AND generation = $3",
-                        &[
-                            commit_total_ms.into(),
-                            ctx.build_id.into(),
-                            ctx.generation.into(),
-                        ],
-                    );
-                }));
+                let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                    BackgroundWorker::transaction(AssertUnwindSafe(|| {
+                        let _ = Spi::run_with_args(
+                            "UPDATE pgtrickle.pgt_shadow_builds
+                                SET cutover_commit_ms = $1,
+                                    updated_at = now()
+                              WHERE build_id = $2 AND generation = $3",
+                            &[
+                                commit_total_ms.into(),
+                                ctx.build_id.into(),
+                                ctx.generation.into(),
+                            ],
+                        );
+                    }));
+                }))
+                .map_err(|_| abort_current_transaction_cleanly());
                 break;
             }
             Ok(Err(e)) => return Err(e),
             Err(payload) => {
                 abort_current_transaction_cleanly();
                 let (msg, sqlstate) = extract_panic_error(&payload);
+                if is_shadow_build_statement_timeout(
+                    sqlstate.as_deref(),
+                    &msg,
+                    ctx.started_at.elapsed(),
+                    crate::config::pg_trickle_shadow_max_build_duration_s(),
+                ) {
+                    return Err(shadow_build_timeout_error("Phase 4 cutover", msg));
+                }
                 if is_retryable_lock_or_deadlock(sqlstate.as_deref(), &msg)
                     && Instant::now() < deadline
                 {
@@ -398,58 +455,99 @@ pub(crate) fn execute_shadow_cutover_and_retire(
     }
 
     // Cutover has committed! Phase 6: deferred post-commit retirement.
+    // Publication is irrevocable: any error or panic during Phase 6 housekeeping
+    // is deferred to the reaper and MUST NOT abort or trigger fallback (#1645).
     if crate::config::pg_trickle_test_chaos_for_table() == ctx.pgt_name {
-        BackgroundWorker::transaction(AssertUnwindSafe(|| {
-            crate::refresh::shadow_test_barrier(
-                ctx.pgt_id,
-                &ctx.pgt_name,
-                "shadow_retired_pending_drop",
-            );
+        let barrier_res = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            BackgroundWorker::transaction(AssertUnwindSafe(|| {
+                crate::refresh::shadow_test_barrier(
+                    ctx.pgt_id,
+                    &ctx.pgt_name,
+                    "shadow_retired_pending_drop",
+                );
+            }));
         }));
-    }
-
-    let drop_res = shadow_transaction(AssertUnwindSafe(|| -> Result<(), PgTrickleError> {
-        let drop_outcome = verify_and_drop_private_relation(
-            &ctx.pgt_schema,
-            &retired_table_name,
-            ctx.live_relid,
-            true,
-        )?;
-        if matches!(
-            drop_outcome,
-            DropPrivateResult::Dropped | DropPrivateResult::AlreadyGone
-        ) {
-            if !transition_shadow_build_state(
-                ctx.build_id,
-                ctx.generation,
-                ShadowBuildState::RetiredPendingDrop,
-                ShadowBuildState::Completed,
-                None,
-                None,
-            )? {
-                return Err(PgTrickleError::InternalError(format!(
-                    "retirement CAS failed for build_id={}",
-                    ctx.build_id
-                )));
-            }
-            if let Some(updated_st) = StreamTableMeta::get_by_id(ctx.pgt_id)? {
-                crate::refresh::merge::post_full_refresh_cleanup(&updated_st);
-            }
+        if barrier_res.is_err() {
+            abort_current_transaction_cleanly();
+            pgrx::warning!(
+                "pg_trickle: Phase 6 retirement barrier deferred to reaper for build_id={}",
+                ctx.build_id
+            );
+            let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                BackgroundWorker::transaction(AssertUnwindSafe(|| {
+                    let _ = release_shadow_build_owner_lock(ctx.owner_lock_key);
+                }));
+            }));
+            return Ok(());
         }
-        Ok(())
-    }));
-
-    if let Err(e) = drop_res {
-        pgrx::warning!(
-            "pg_trickle: Phase 6 retirement drop deferred to reaper for build_id={}: {}",
-            ctx.build_id,
-            e
-        );
     }
 
-    BackgroundWorker::transaction(AssertUnwindSafe(|| {
-        let _ = release_shadow_build_owner_lock(ctx.owner_lock_key);
+    let retired_tag = format!(
+        "pg_trickle:retired:{}:{}:{}",
+        ctx.build_id,
+        ctx.generation,
+        ctx.live_relid.to_u32()
+    );
+    let drop_res = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        shadow_transaction(AssertUnwindSafe(|| -> Result<(), PgTrickleError> {
+            let drop_outcome = verify_and_drop_private_relation_tagged(
+                &ctx.pgt_schema,
+                &retired_table_name,
+                ctx.live_relid,
+                true,
+                Some(&retired_tag),
+            )?;
+            if matches!(
+                drop_outcome,
+                DropPrivateResult::Dropped | DropPrivateResult::AlreadyGone
+            ) {
+                if !transition_shadow_build_state(
+                    ctx.build_id,
+                    ctx.generation,
+                    ShadowBuildState::RetiredPendingDrop,
+                    ShadowBuildState::Completed,
+                    None,
+                    None,
+                )? {
+                    return Err(PgTrickleError::InternalError(format!(
+                        "retirement CAS failed for build_id={}",
+                        ctx.build_id
+                    )));
+                }
+                if let Some(updated_st) = StreamTableMeta::get_by_id(ctx.pgt_id)? {
+                    crate::refresh::merge::post_full_refresh_cleanup(&updated_st);
+                }
+            }
+            Ok(())
+        }))
     }));
+
+    match drop_res {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => {
+            pgrx::warning!(
+                "pg_trickle: Phase 6 retirement drop deferred to reaper for build_id={}: {}",
+                ctx.build_id,
+                e
+            );
+        }
+        Err(payload) => {
+            abort_current_transaction_cleanly();
+            let (msg, _) = extract_panic_error(&payload);
+            pgrx::warning!(
+                "pg_trickle: Phase 6 retirement panic deferred to reaper for build_id={}: {}",
+                ctx.build_id,
+                msg
+            );
+        }
+    }
+
+    let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        BackgroundWorker::transaction(AssertUnwindSafe(|| {
+            let _ = release_shadow_build_owner_lock(ctx.owner_lock_key);
+        }));
+    }))
+    .map_err(|_| abort_current_transaction_cleanly());
 
     Ok(())
 }
@@ -561,12 +659,24 @@ fn execute_single_cutover_attempt(
     )
     .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
     .unwrap_or(false);
-    if !in_shadow || st.contract_generation != ctx.start_contract_gen || st.needs_reinit {
+    let drifted = !in_shadow
+        || st.semantic_generation != ctx.start_semantic_gen
+        || st.storage_generation != ctx.start_storage_gen
+        || (!ctx.frozen_contract.is_reinit
+            && (st.contract_generation != ctx.start_contract_gen || st.needs_reinit));
+    if drifted {
         return Err(PgTrickleError::ShadowBuildAborted {
             code: "SHADOW_CONTRACT_DRIFT".to_string(),
             detail: format!(
-                "pre-cutover contract drifted (in_shadow={in_shadow}, gen={} vs {}, needs_reinit={})",
-                st.contract_generation, ctx.start_contract_gen, st.needs_reinit
+                "pre-cutover contract drifted (in_shadow={in_shadow}, semantic={} vs {}, storage={} vs {}, contract={} vs {}, needs_reinit={}, frozen_reinit={})",
+                st.semantic_generation,
+                ctx.start_semantic_gen,
+                st.storage_generation,
+                ctx.start_storage_gen,
+                st.contract_generation,
+                ctx.start_contract_gen,
+                st.needs_reinit,
+                ctx.frozen_contract.is_reinit,
             ),
         });
     }
@@ -707,16 +817,32 @@ fn execute_single_cutover_attempt(
             });
         }
 
-        crate::cdc::set_sync_commit_for_buffer(&format!("changes_pgt_{}", ctx.pgt_id))?;
-        crate::cdc::validate_st_change_buffer(ctx.pgt_id, &change_schema)?;
         let q_buffer = format!(
             "{}.{}",
             q_change_schema,
             quote_identifier(&format!("changes_pgt_{}", ctx.pgt_id))
         );
-        // nosemgrep: rust.spi.run.dynamic-format — q_buffer is built from catalog names escaped with quote_identifier.
-        Spi::run(&format!("LOCK TABLE {q_buffer} IN ROW EXCLUSIVE MODE"))
-            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        if crate::cdc::has_st_change_buffer(ctx.pgt_id, change_schema.trim_matches('"')) {
+            // Lock buffer BEFORE validate_st_change_buffer so CREATE RULE cannot
+            // sneak in between rewrite-rule check and INSERT (#1649).
+            // nosemgrep: rust.spi.run.dynamic-format — q_buffer is built from catalog names escaped with quote_identifier.
+            Spi::run(&format!("LOCK TABLE {q_buffer} IN ROW EXCLUSIVE MODE"))
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        }
+        crate::cdc::set_sync_commit_for_buffer(&format!("changes_pgt_{}", ctx.pgt_id))?;
+        if let Err(e) = crate::cdc::validate_st_change_buffer(ctx.pgt_id, &change_schema) {
+            return Err(PgTrickleError::ShadowBuildAborted {
+                code: "SHADOW_PUBLICATION_SUPPRESSED".into(),
+                detail: e.to_string(),
+            });
+        }
+
+        // nosemgrep: rust.spi.query.dynamic-format — internal diff schema/name escaped via quote_identifier.
+        let expected_diff_rows = Spi::get_one::<i64>(&format!(
+            "SELECT count(*)::bigint FROM {q_change_schema}.{q_diff}"
+        ))
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+        .unwrap_or(0);
 
         let columns = Spi::connect(|client| {
             let rows = client.select(
@@ -759,8 +885,7 @@ fn execute_single_cutover_attempt(
             )
         };
         let copy_start = Instant::now();
-        // nosemgrep: rust.spi.run.dynamic-format — every interpolated relation and column name is quote_identifier-escaped or catalog-generated.
-        Spi::run(&format!(
+        let insert_pub_sql = format!(
             "WITH published AS MATERIALIZED ( \
                      SELECT pg_catalog.pg_current_wal_insert_lsn() AS l_pub \
                  ) \
@@ -769,17 +894,36 @@ fn execute_single_cutover_attempt(
                  SELECT published.l_pub, d.action, NULL::xid, \
                     pg_catalog.clock_timestamp(), d.__pgt_row_id{staged_cols} \
                    FROM {q_change_schema}.{q_diff} d CROSS JOIN published"
-        ))
-        .map_err(|e| {
-            PgTrickleError::SpiError(format!("publish shadow diff to downstream buffer: {e}"))
+        );
+        let inserted_rows = Spi::connect_mut(|client| {
+            // nosemgrep: rust.spi.connect_mut.dynamic-format — every interpolated relation and column name is quote_identifier-escaped or catalog-generated.
+            let res = client.update(&insert_pub_sql, None, &[]).map_err(|e| {
+                PgTrickleError::SpiError(format!("publish shadow diff to downstream buffer: {e}"))
+            })?;
+            Ok::<i64, PgTrickleError>(res.len() as i64)
         })?;
+        if inserted_rows != expected_diff_rows {
+            return Err(PgTrickleError::ShadowBuildAborted {
+                code: "SHADOW_PUBLICATION_SUPPRESSED".to_string(),
+                detail: format!(
+                    "downstream buffer publication inserted {inserted_rows} of {expected_diff_rows} staged diff rows"
+                ),
+            });
+        }
         publication = copy_start.elapsed();
 
-        crate::refresh::shadow_lifecycle::verify_and_drop_private_relation(
+        let diff_tag = format!(
+            "pg_trickle:diff:{}:{}:{}",
+            ctx.build_id,
+            ctx.generation,
+            diff_relid.to_u32()
+        );
+        crate::refresh::shadow_lifecycle::verify_and_drop_private_relation_tagged(
             &change_schema,
             diff_name,
             diff_relid,
             false,
+            Some(&diff_tag),
         )?;
         Spi::run_with_args(
             "UPDATE pgtrickle.pgt_shadow_builds SET diff_relid = NULL, diff_table_name = NULL \
@@ -821,6 +965,11 @@ fn execute_single_cutover_attempt(
     }
 
     let cutover_queue_ms = hold_start.duration_since(queue_start).as_millis() as i64;
+
+    // Re-enforce remaining build duration & pin buffer budget under ACCESS EXCLUSIVE
+    // before mutating catalog/storage state (#1646).
+    let _ = check_remaining_build_duration_ms(ctx, "Phase 4 cutover under lock")?;
+    let _ = check_pin_buffer_budget(&ctx.frozen_sources, "Phase 4 cutover under lock")?;
 
     crate::refresh::shadow_test_barrier(st.pgt_id, &st.pgt_name, "shadow_in_cutover_lock");
 
@@ -890,6 +1039,13 @@ fn execute_single_cutover_attempt(
         });
     }
 
+    // Clear temporary shadow attestation comment so the swapped live table stays
+    // eligible for future shadow builds, then tag the retired relation with
+    // its OID/generation attestation (#1644).
+    // nosemgrep: rust.spi.run.dynamic-format — qualified_shadow is escaped via quote_identifier.
+    Spi::run(&format!("COMMENT ON TABLE {qualified_shadow} IS NULL"))
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+
     // Metadata-only ownership transfer & rename swap.
     let owner_name = crate::refresh::stream_owner_name(&st)?;
     let q_owner = quote_identifier(&owner_name);
@@ -935,6 +1091,16 @@ fn execute_single_cutover_attempt(
     ))
     .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
 
+    // nosemgrep: rust.spi.run.dynamic-format — quoted schema/retired names, numeric IDs only.
+    Spi::run(&format!(
+        "COMMENT ON TABLE {q_schema}.{} IS 'pg_trickle:retired:{}:{}:{}'",
+        quote_identifier(retired_table_name),
+        ctx.build_id,
+        ctx.generation,
+        ctx.live_relid.to_u32()
+    ))
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+
     // nosemgrep: rust.spi.run.dynamic-format — identifiers are escaped via quote_identifier.
     Spi::run(&format!(
         "ALTER TABLE {qualified_shadow} RENAME TO {q_live}"
@@ -961,45 +1127,134 @@ fn execute_single_cutover_attempt(
         .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
     }
 
-    // Update pgt_stream_tables (keeping _bump_contract_generation() intact).
+    // Update pgt_stream_tables atomically at cutover (keeping _bump_contract_generation() intact).
+    // When frozen_contract.is_reinit is true, publish the frozen rewritten query,
+    // dependency metadata, and clear needs_reinit in the exact cutover transaction.
     let frontier_json = ctx
         .shadow_frontier
         .to_json()
         .map_err(|e| PgTrickleError::InternalError(format!("serialize cutover frontier: {e}")))?;
     let total_full_ms = ctx.started_at.elapsed().as_secs_f64() * 1000.0;
 
-    let published = Spi::get_one_with_args::<bool>(
-        "WITH published AS (UPDATE pgtrickle.pgt_stream_tables
-            SET pgt_relid = $1,
-                frontier = $2::jsonb,
-                is_populated = TRUE,
-                in_shadow_build = FALSE,
-                shadow_table_name = NULL,
-                data_timestamp = now(),
-                last_refresh_at = now(),
-                effective_refresh_mode = 'FULL',
-                last_full_ms = $3,
-                refresh_reason = $4,
-                refresh_reason_detail = $5,
-                updated_at = now()
-          WHERE pgt_id = $6 RETURNING 1)
-         SELECT EXISTS (SELECT FROM published)",
-        &[
-            ctx.shadow_relid.into(),
-            frontier_json.as_str().into(),
-            total_full_ms.into(),
-            ctx.full_reason.code.as_str().into(),
-            ctx.full_reason.detail.as_str().into(),
-            ctx.pgt_id.into(),
-        ],
-    )
-    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+    let semantic_query_or_fn_changed = ctx.frozen_contract.is_reinit
+        && (ctx.frozen_contract.defining_query != st.defining_query
+            || ctx.frozen_contract.defining_query_hash != st.defining_query_hash
+            || ctx.frozen_contract.has_keyless_source != st.has_keyless_source
+            || ctx.frozen_contract.function_hashes != st.function_hashes);
+
+    let published = if ctx.frozen_contract.is_reinit {
+        let functions_used_opt = if ctx.frozen_contract.functions_used.is_empty() {
+            None
+        } else {
+            Some(ctx.frozen_contract.functions_used.clone())
+        };
+        Spi::get_one_with_args::<bool>(
+            "WITH published AS (UPDATE pgtrickle.pgt_stream_tables
+                SET pgt_relid = $1,
+                    frontier = $2::jsonb,
+                    is_populated = TRUE,
+                    in_shadow_build = FALSE,
+                    shadow_table_name = NULL,
+                    data_timestamp = now(),
+                    last_refresh_at = now(),
+                    effective_refresh_mode = 'FULL',
+                    last_full_ms = $3,
+                    refresh_reason = $4,
+                    refresh_reason_detail = $5,
+                    defining_query = $7,
+                    defining_query_hash = $8,
+                    has_keyless_source = $9,
+                    functions_used = $10,
+                    function_hashes = $11::jsonb,
+                    window_strategy = NULL,
+                    needs_reinit = FALSE,
+                    updated_at = now()
+              WHERE pgt_id = $6 RETURNING 1)
+             SELECT EXISTS (SELECT FROM published)",
+            &[
+                ctx.shadow_relid.into(),
+                frontier_json.as_str().into(),
+                total_full_ms.into(),
+                ctx.full_reason.code.as_str().into(),
+                ctx.full_reason.detail.as_str().into(),
+                ctx.pgt_id.into(),
+                ctx.frozen_contract.defining_query.as_str().into(),
+                ctx.frozen_contract.defining_query_hash.into(),
+                ctx.frozen_contract.has_keyless_source.into(),
+                functions_used_opt.into(),
+                ctx.frozen_contract.function_hashes.as_deref().into(),
+            ],
+        )
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+    } else {
+        Spi::get_one_with_args::<bool>(
+            "WITH published AS (UPDATE pgtrickle.pgt_stream_tables
+                SET pgt_relid = $1,
+                    frontier = $2::jsonb,
+                    is_populated = TRUE,
+                    in_shadow_build = FALSE,
+                    shadow_table_name = NULL,
+                    data_timestamp = now(),
+                    last_refresh_at = now(),
+                    effective_refresh_mode = 'FULL',
+                    last_full_ms = $3,
+                    refresh_reason = $4,
+                    refresh_reason_detail = $5,
+                    updated_at = now()
+              WHERE pgt_id = $6 RETURNING 1)
+             SELECT EXISTS (SELECT FROM published)",
+            &[
+                ctx.shadow_relid.into(),
+                frontier_json.as_str().into(),
+                total_full_ms.into(),
+                ctx.full_reason.code.as_str().into(),
+                ctx.full_reason.detail.as_str().into(),
+                ctx.pgt_id.into(),
+            ],
+        )
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+    };
 
     if published != Some(true) {
         return Err(PgTrickleError::ShadowBuildAborted {
             code: "SHADOW_TOPOLOGY_DRIFT".into(),
             detail: "stream table storage update did not publish".into(),
         });
+    }
+
+    if ctx.frozen_contract.is_reinit {
+        if st.original_query.is_some() {
+            let view_oids: Vec<pg_sys::Oid> = ctx
+                .frozen_contract
+                .view_oids
+                .iter()
+                .map(|&oid| pg_sys::Oid::from(oid))
+                .collect();
+            sync_view_dependencies(ctx.pgt_id, &view_oids)?;
+        }
+        if semantic_query_or_fn_changed {
+            // Reinitialized query/view semantics may reference additional columns on
+            // tracked sources; clear column-pruning filters so CDC retains all changes.
+            Spi::run_with_args(
+                "UPDATE pgtrickle.pgt_dependencies SET columns_used = NULL WHERE pgt_id = $1",
+                &[ctx.pgt_id.into()],
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+
+            // If function_hashes changed without triggering _bump_contract_generation()
+            // (which tracks defining_query / functions_used / has_keyless_source),
+            // advance semantic_generation + cost_model_generation so #1516 does not
+            // mix pre-reinit cost samples with the new function body.
+            Spi::run_with_args(
+                "UPDATE pgtrickle.pgt_stream_tables
+                    SET semantic_generation = semantic_generation + 1,
+                        cost_model_generation = cost_model_generation + 1
+                  WHERE pgt_id = $1
+                    AND cost_model_generation = $2",
+                &[ctx.pgt_id.into(), ctx.start_cost_model_gen.into()],
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        }
     }
 
     if !frozen_downstreams.is_empty() {
@@ -1031,20 +1286,23 @@ fn execute_single_cutover_attempt(
     }
 
     // Read new contract_generation bumped by pgt_stream_tables_contract_generation trigger
-    // and carry forward comparable #1516 cost evidence from start_contract_gen.
-    let new_contract_gen = Spi::get_one_with_args::<i64>(
-        "SELECT contract_generation FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1",
-        &[ctx.pgt_id.into()],
-    )
-    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-    .unwrap_or(ctx.start_contract_gen + 1);
+    // and carry forward comparable #1516 cost evidence from start_contract_gen ONLY
+    // when semantics and function hashes remained identical (§9 Q2).
+    if !semantic_query_or_fn_changed {
+        let new_contract_gen = Spi::get_one_with_args::<i64>(
+            "SELECT contract_generation FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1",
+            &[ctx.pgt_id.into()],
+        )
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+        .unwrap_or(ctx.start_contract_gen + 1);
 
-    carry_forward_cost_evidence(
-        ctx.pgt_id,
-        st.defining_query_hash,
-        ctx.start_contract_gen,
-        new_contract_gen,
-    )?;
+        carry_forward_cost_evidence(
+            ctx.pgt_id,
+            ctx.frozen_contract.defining_query_hash,
+            ctx.start_contract_gen,
+            new_contract_gen,
+        )?;
+    }
 
     // Record completed FULL refresh history & update cost-model summary.
     let now_ts = Spi::get_one::<TimestampWithTimeZone>("SELECT now()")
@@ -1147,6 +1405,26 @@ fn execute_single_cutover_attempt(
         hold: hold_start.elapsed(),
         before_commit: Instant::now(),
     })
+}
+
+fn has_unique_single_row_id_index(relid: pg_sys::Oid) -> Result<bool, PgTrickleError> {
+    Spi::get_one_with_args::<bool>(
+        "SELECT EXISTS (
+             SELECT 1
+               FROM pg_catalog.pg_index i
+               JOIN pg_catalog.pg_attribute a
+                 ON a.attrelid = i.indrelid
+                AND a.attnum = i.indkey[0]
+              WHERE i.indrelid = $1
+                AND i.indisunique
+                AND i.indisvalid
+                AND i.indnkeyatts = 1
+                AND a.attname::text = '__pgt_row_id'
+         )",
+        &[relid.into()],
+    )
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))
+    .map(|opt| opt.unwrap_or(false))
 }
 
 fn same_frontier_json(left: Option<&str>, right: &str) -> bool {

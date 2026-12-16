@@ -116,7 +116,10 @@ async fn test_upgrade_catalog_schema_stability() {
         ("rows_changed_since_last_reindex", "bigint"),
         ("last_reindex_at", "timestamp with time zone"),
         ("in_shadow_build", "boolean"),
-        ("query_complexity_class", "text"), // v0.78.0: P-2
+        ("query_complexity_class", "text"),  // v0.78.0: P-2
+        ("semantic_generation", "bigint"),   // v0.109.0: #1562 three-identity generation
+        ("storage_generation", "bigint"),    // v0.109.0: #1562 three-identity generation
+        ("cost_model_generation", "bigint"), // v0.109.0: #1562 three-identity generation
     ];
 
     for (col_name, expected_type) in &expected_columns {

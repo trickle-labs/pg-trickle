@@ -3,14 +3,21 @@
 //! (#1519 Phase 2, §5.1–§5.2).
 
 use crate::api::alter::check_storage_authorization_is_replaceable;
-use crate::api::helpers::quote_identifier;
+use crate::api::helpers::{
+    collect_transitive_view_oids, compute_function_hashes_json,
+    differential_storage_auxiliary_columns, extract_source_relations, normalize_source_relations,
+    quote_identifier, row_identity_columns, validate_defining_query,
+};
 use crate::api::publication::check_storage_replacement_allowed_readonly;
+use crate::api::{any_source_lacks_primary_key, run_query_rewrite_pipeline};
 use crate::catalog::{CdcMode, StDependency, StreamTableMeta};
 use crate::config::{FullRefreshStrategy, ShadowFullFallback};
 use crate::dvm::IncrementalAdmission;
 use crate::dvm::parser::{CteRegistry, OpTree};
 use crate::error::PgTrickleError;
-use crate::refresh::shadow_lifecycle::FrozenSourceEntry;
+use crate::refresh::shadow_lifecycle::{
+    FrozenExecutionContract, FrozenSourceDep, FrozenSourceEntry,
+};
 use pgrx::prelude::*;
 use sha2::{Digest, Sha256};
 
@@ -28,6 +35,7 @@ pub struct ShadowPreflightInfo {
     pub frozen_sources: Vec<FrozenSourceEntry>,
     pub live_bytes: i64,
     pub cloned_user_indexes: Vec<ClonedUserIndex>,
+    pub frozen_contract: FrozenExecutionContract,
 }
 
 /// Definition of an eligible non-unique, non-expression, non-partial, non-ANN
@@ -184,14 +192,17 @@ pub fn decide_runtime_abort_fallback(
     }
 }
 
-/// Pure AST check enforcing the narrowed Phase 2 query shape (§5.1):
-/// scans, filters, projections, subqueries, and `UNION ALL` only.
+/// Pure AST check enforcing the shadow FULL query-shape boundary (Phase 2 + Phase 5 #1562):
+/// scans, filters, projections, subqueries, `UNION ALL`, joins (inner/left/full/semi/anti),
+/// aggregates, `DISTINCT`, and non-recursive CTEs.
+/// Excludes `INTERSECT`/`EXCEPT`, window functions, recursive CTEs, LATERAL, and scalar subqueries.
 pub fn is_phase2_shadow_eligible_tree(
     tree: &OpTree,
     cte_registry: &CteRegistry,
 ) -> Result<(), String> {
-    if !cte_registry.entries.is_empty() {
-        return Err("CTEs are ineligible in Phase 2 shadow FULL".to_string());
+    for (cte_name, cte_body) in &cte_registry.entries {
+        check_tree_node(cte_body)
+            .map_err(|reason| format!("CTE '{cte_name}' is ineligible in shadow FULL: {reason}"))?;
     }
     check_tree_node(tree)
 }
@@ -201,10 +212,26 @@ fn check_tree_node(tree: &OpTree) -> Result<(), String> {
         OpTree::Scan { .. } => Ok(()),
         OpTree::Filter { child, .. }
         | OpTree::Project { child, .. }
-        | OpTree::Subquery { child, .. } => check_tree_node(child),
+        | OpTree::Subquery { child, .. }
+        | OpTree::Aggregate { child, .. }
+        | OpTree::Distinct { child } => check_tree_node(child),
+        OpTree::InnerJoin { left, right, .. }
+        | OpTree::LeftJoin { left, right, .. }
+        | OpTree::FullJoin { left, right, .. }
+        | OpTree::SemiJoin { left, right, .. }
+        | OpTree::AntiJoin { left, right, .. } => {
+            check_tree_node(left)?;
+            check_tree_node(right)
+        }
+        OpTree::CteScan { body, .. } => {
+            if let Some(cte_body) = body {
+                check_tree_node(cte_body)?;
+            }
+            Ok(())
+        }
         OpTree::UnionAll { children } => {
             if children.is_empty() {
-                return Err("empty UNION ALL is ineligible in Phase 2 shadow FULL".to_string());
+                return Err("empty UNION ALL is ineligible in shadow FULL".to_string());
             }
             for child in children {
                 check_tree_node(child)?;
@@ -212,7 +239,7 @@ fn check_tree_node(tree: &OpTree) -> Result<(), String> {
             Ok(())
         }
         other => Err(format!(
-            "operator '{}' is ineligible in Phase 2 shadow FULL (supported: scans, filters, projections, UNION ALL)",
+            "operator '{}' is ineligible in shadow FULL (unsupported: setops INTERSECT/EXCEPT, window, recursive CTE, LATERAL, scalar subquery)",
             other.node_kind()
         )),
     }
@@ -597,12 +624,6 @@ pub(crate) fn check_shadow_eligibility(
             "EXTERNAL orchestration stream tables are ineligible for shadow FULL".to_string()
         );
     }
-    if st.needs_reinit {
-        ineligible!(
-            "NEEDS_REINIT",
-            "semantic needs_reinit is ineligible in Phase 2 shadow FULL".to_string()
-        );
-    }
     if st.topk_limit.is_some() {
         ineligible!(
             "TOPK",
@@ -647,60 +668,211 @@ pub(crate) fn check_shadow_eligibility(
         );
     }
 
-    // Retention check
+    // Retention & adaptive-centroid checks
     if crate::dvm::retention::has_unreconstructible_history(st.pgt_id)? {
         ineligible!(
             "RETAIN_HISTORY",
             "streams with sealed RETAIN history are ineligible for shadow FULL".to_string()
         );
     }
-
-    // Query shape & ADR-006 admission under stream owner
-    let owner_oid = crate::api::security_context::stream_execution_context(st)?.owner_oid;
-    let shape_err: Option<(&'static str, String)> = crate::refresh::with_stream_owner(st, || {
-        if crate::dvm::query_needs_dual_count(&st.defining_query)
-            || crate::dvm::query_needs_union_dedup_count(&st.defining_query)
-            || crate::dvm::query_needs_pgt_count(&st.defining_query)
-            || crate::dvm::query_has_recursive_cte(&st.defining_query)?
-        {
-            return Ok(Some((
-                "QUERY_SHAPE",
-                "setop/distinct/aggregate/recursive query shape is ineligible in Phase 2 shadow FULL"
-                    .to_string(),
-            )));
-        }
-        let parsed = match crate::dvm::parse_defining_query_full(&st.defining_query) {
-            Ok(p) => p,
-            Err(e) => {
-                return Ok(Some((
-                    "QUERY_PARSE",
-                    format!("failed to parse defining query: {e}"),
-                )));
-            }
-        };
-        let admission = match crate::dvm::check_ivm_support_with_registry(&parsed) {
-            Ok(()) => IncrementalAdmission::Proven,
-            Err(e) => {
-                return Ok(Some((
-                    "NOT_IVM_ADMITTED",
-                    format!("defining query is not incrementally admitted: {e}"),
-                )));
-            }
-        };
-        if admission != IncrementalAdmission::Proven {
-            return Ok(Some((
-                "NOT_IVM_ADMITTED",
-                "defining query is not incrementally admitted".to_string(),
-            )));
-        }
-        if let Err(reason) = is_phase2_shadow_eligible_tree(&parsed.tree, &parsed.cte_registry) {
-            return Ok(Some(("QUERY_SHAPE", reason)));
-        }
-        Ok(None)
-    })?;
-    if let Some((code, detail)) = shape_err {
-        ineligible!(code, detail);
+    let has_centroid_state = Spi::get_one_with_args::<bool>(
+        "SELECT pg_catalog.to_regclass('pgtrickle.pgt_centroid_states') IS NOT NULL
+            AND EXISTS (SELECT 1 FROM pgtrickle.pgt_centroid_states WHERE pgt_id = $1)",
+        &[st.pgt_id.into()],
+    )
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+    .unwrap_or(false);
+    if has_centroid_state {
+        ineligible!(
+            "CENTROID_STATE",
+            "adaptive centroid state tables are ineligible for shadow FULL".to_string()
+        );
     }
+
+    // Query shape, frozen contract & ADR-006 admission under stream owner
+    let owner_oid = crate::api::security_context::stream_execution_context(st)?.owner_oid;
+    struct FrozenContractDraft {
+        defining_query: String,
+        defining_query_hash: i64,
+        has_keyless_source: bool,
+        functions_used: Vec<String>,
+        function_hashes: Option<String>,
+        view_oids: Vec<u32>,
+        aux_columns: Vec<(String, String)>,
+        extracted_sources: Vec<(u32, String)>,
+    }
+
+    let draft_res: Result<FrozenContractDraft, (&'static str, String)> =
+        crate::refresh::with_stream_owner(st, || {
+            let (frozen_query, view_oids, nested_window_rewritten) = if st.needs_reinit {
+                if let Some(orig) = st.original_query.as_deref() {
+                    let rw = match run_query_rewrite_pipeline(orig) {
+                        Ok(rw) => rw,
+                        Err(e) => {
+                            return Ok(Err((
+                                "REINIT_QUERY_INVALID",
+                                format!("reinit query rewrite failed: {e}"),
+                            )));
+                        }
+                    };
+                    let vo = match collect_transitive_view_oids(&[], &[orig, rw.query.as_str()]) {
+                        Ok(vo) => vo.into_iter().map(|o| o.to_u32()).collect(),
+                        Err(e) => {
+                            return Ok(Err((
+                                "REINIT_QUERY_INVALID",
+                                format!("failed to collect transitive view dependencies: {e}"),
+                            )));
+                        }
+                    };
+                    (rw.query, vo, rw.had_nested_window_rewrite)
+                } else {
+                    (st.defining_query.clone(), Vec::new(), false)
+                }
+            } else {
+                (st.defining_query.clone(), Vec::new(), false)
+            };
+
+            if nested_window_rewritten
+                || crate::dvm::query_needs_dual_count(&frozen_query)
+                || crate::dvm::query_has_recursive_cte(&frozen_query)?
+            {
+                return Ok(Err((
+                    "QUERY_SHAPE",
+                    "setop (INTERSECT/EXCEPT), nested-window, or recursive query shape is ineligible in shadow FULL"
+                        .to_string(),
+                )));
+            }
+            let parsed = match crate::dvm::parse_defining_query_full(&frozen_query) {
+                Ok(p) => p,
+                Err(e) => {
+                    return Ok(Err((
+                        "QUERY_PARSE",
+                        format!("failed to parse defining query: {e}"),
+                    )));
+                }
+            };
+            let admission = match crate::dvm::check_ivm_support_with_registry(&parsed) {
+                Ok(()) => IncrementalAdmission::Proven,
+                Err(e) => {
+                    return Ok(Err((
+                        "NOT_IVM_ADMITTED",
+                        format!("defining query is not incrementally admitted: {e}"),
+                    )));
+                }
+            };
+            if admission != IncrementalAdmission::Proven {
+                return Ok(Err((
+                    "NOT_IVM_ADMITTED",
+                    "defining query is not incrementally admitted".to_string(),
+                )));
+            }
+            if let Err(reason) = is_phase2_shadow_eligible_tree(&parsed.tree, &parsed.cte_registry)
+            {
+                return Ok(Err(("QUERY_SHAPE", reason)));
+            }
+
+            let functions_used = parsed.functions_used();
+            let function_hashes = compute_function_hashes_json(&functions_used)?;
+            let aux_columns = if st.refresh_mode == crate::dag::RefreshMode::Differential {
+                differential_storage_auxiliary_columns(&frozen_query)?
+            } else {
+                Vec::new()
+            };
+
+            let (defining_query_hash, has_keyless_source, extracted_sources) = if st.needs_reinit {
+                let (user_cols, _) = match validate_defining_query(&frozen_query) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        return Ok(Err((
+                            "REINIT_QUERY_INVALID",
+                            format!("reinit query validation failed: {e}"),
+                        )));
+                    }
+                };
+                // Output column names and exact PostgreSQL types must still match live.
+                let live_user_cols: Vec<(String, u32, i32)> = Spi::connect(|client| {
+                    let rows = client.select(
+                        "SELECT a.attname::text, a.atttypid::bigint, a.atttypmod
+                           FROM pg_catalog.pg_attribute a
+                          WHERE a.attrelid = $1
+                            AND a.attnum > 0
+                            AND NOT a.attisdropped
+                            AND NOT pg_catalog.starts_with(a.attname::text, '__pgt_')
+                          ORDER BY a.attnum",
+                        None,
+                        &[st.pgt_relid.into()],
+                    )?;
+                    let mut out = Vec::new();
+                    for row in rows {
+                        out.push((
+                            row.get::<String>(1)?.unwrap_or_default(),
+                            row.get::<i64>(2)?.unwrap_or(0) as u32,
+                            row.get::<i32>(3)?.unwrap_or(-1),
+                        ));
+                    }
+                    Ok(out)
+                })
+                .map_err(|e: pgrx::spi::Error| PgTrickleError::SpiError(e.to_string()))?;
+                if live_user_cols.len() != user_cols.len()
+                    || live_user_cols
+                        .iter()
+                        .zip(user_cols.iter())
+                        .any(|((n, tid, tm), c)| {
+                            n != &c.name || *tid != c.type_oid.value().to_u32() || *tm != c.typmod
+                        })
+                {
+                    return Ok(Err((
+                        "REINIT_SCHEMA_CHANGED",
+                        "reinitialized query output schema differs from live storage columns"
+                            .to_string(),
+                    )));
+                }
+                let id_cols = row_identity_columns(&user_cols, Some(&parsed));
+                let type_registry = crate::dvm::row_id_v2::TypeRegistry::new();
+                if let Some(err) = id_cols.iter().find_map(|c| {
+                    type_registry
+                        .validate_type(
+                            &c.name,
+                            c.type_oid.value().to_u32(),
+                            crate::dvm::row_id_v2::SUPPORTED_POSTGRES_MAJORS[0],
+                        )
+                        .err()
+                }) {
+                    return Ok(Err((
+                        "REINIT_ROW_ID_UNSUPPORTED",
+                        format!("reinit query row identity unsupported in V3: {err}"),
+                    )));
+                }
+                let extracted =
+                    normalize_source_relations(extract_source_relations(&frozen_query)?);
+                let keyless = any_source_lacks_primary_key(
+                    extracted.iter().map(|(oid, rtype)| (*oid, rtype.as_str())),
+                ) || crate::dvm::query_has_incomplete_join_pk(&frozen_query);
+                let hash = crate::catalog::compute_defining_query_hash(&frozen_query);
+                let srcs = extracted
+                    .into_iter()
+                    .map(|(oid, rt)| (oid.to_u32(), rt))
+                    .collect();
+                (hash, keyless, srcs)
+            } else {
+                (st.defining_query_hash, st.has_keyless_source, Vec::new())
+            };
+
+            Ok(Ok(FrozenContractDraft {
+                defining_query: frozen_query,
+                defining_query_hash,
+                has_keyless_source,
+                functions_used,
+                function_hashes,
+                view_oids,
+                aux_columns,
+                extracted_sources,
+            }))
+        })?;
+    let draft = match draft_res {
+        Ok(d) => d,
+        Err((code, detail)) => ineligible!(code, detail),
+    };
 
     // Pending retirements & per-DB concurrency limits (§5.1 & §6.5)
     let pending_retirements: i64 = Spi::get_one_with_args::<i64>(
@@ -757,7 +929,10 @@ pub(crate) fn check_shadow_eligibility(
     }
 
     // Sources & CDC checks (§5.1)
-    let mut deps = StDependency::get_for_st(st.pgt_id)?;
+    let mut deps: Vec<StDependency> = StDependency::get_for_st(st.pgt_id)?
+        .into_iter()
+        .filter(|d| d.source_type != "VIEW")
+        .collect();
     if deps.is_empty() {
         ineligible!(
             "NO_SOURCES",
@@ -765,6 +940,27 @@ pub(crate) fn check_shadow_eligibility(
         );
     }
     deps.sort_by_key(|d| d.source_relid.to_u32());
+    if st.needs_reinit {
+        let mut current_dep_keys: Vec<(u32, String)> = deps
+            .iter()
+            .map(|d| (d.source_relid.to_u32(), d.source_type.clone()))
+            .collect();
+        current_dep_keys.sort();
+        let mut new_dep_keys: Vec<(u32, String)> = draft
+            .extracted_sources
+            .iter()
+            .filter(|(_, rt)| rt != "VIEW")
+            .cloned()
+            .collect();
+        new_dep_keys.sort();
+        if new_dep_keys != current_dep_keys {
+            ineligible!(
+                "REINIT_SOURCES_CHANGED",
+                "reinitialized query source dependencies differ from tracked sources; falling back to locked reinit"
+                    .to_string()
+            );
+        }
+    }
 
     let change_schema = crate::config::pg_trickle_change_buffer_schema();
     let mut frozen_sources = Vec::with_capacity(deps.len());
@@ -1274,12 +1470,31 @@ pub(crate) fn check_shadow_eligibility(
 
     let storage_fingerprint = compute_storage_fingerprint(st.pgt_relid)?;
     let _ = quote_identifier(&st.pgt_name); // keep helper import clean
+    let frozen_contract = FrozenExecutionContract {
+        is_reinit: st.needs_reinit,
+        defining_query: draft.defining_query,
+        defining_query_hash: draft.defining_query_hash,
+        has_keyless_source: draft.has_keyless_source,
+        functions_used: draft.functions_used,
+        function_hashes: draft.function_hashes,
+        source_deps: deps
+            .iter()
+            .map(|d| FrozenSourceDep {
+                source_relid: d.source_relid.to_u32(),
+                source_type: d.source_type.clone(),
+                columns_used: d.columns_used.clone(),
+            })
+            .collect(),
+        view_oids: draft.view_oids,
+        aux_columns: draft.aux_columns,
+    };
 
     Ok(ShadowEligibility::Eligible(ShadowPreflightInfo {
         storage_fingerprint,
         frozen_sources,
         live_bytes,
         cloned_user_indexes,
+        frozen_contract,
     }))
 }
 
@@ -1334,18 +1549,89 @@ mod tests {
         let distinct = OpTree::Distinct {
             child: Box::new(scan.clone()),
         };
-        assert!(is_phase2_shadow_eligible_tree(&distinct, &empty_ctes).is_err());
+        assert!(is_phase2_shadow_eligible_tree(&distinct, &empty_ctes).is_ok());
 
         let join = OpTree::InnerJoin {
             condition: Expr::Literal("true".to_string()),
             left: Box::new(scan.clone()),
             right: Box::new(dummy_scan("t2")),
         };
-        assert!(is_phase2_shadow_eligible_tree(&join, &empty_ctes).is_err());
+        assert!(is_phase2_shadow_eligible_tree(&join, &empty_ctes).is_ok());
+
+        let left_join = OpTree::LeftJoin {
+            condition: Expr::Literal("true".to_string()),
+            left: Box::new(scan.clone()),
+            right: Box::new(dummy_scan("t2")),
+        };
+        assert!(is_phase2_shadow_eligible_tree(&left_join, &empty_ctes).is_ok());
+
+        let full_join = OpTree::FullJoin {
+            condition: Expr::Literal("true".to_string()),
+            left: Box::new(scan.clone()),
+            right: Box::new(dummy_scan("t2")),
+        };
+        assert!(is_phase2_shadow_eligible_tree(&full_join, &empty_ctes).is_ok());
+
+        let semi_join = OpTree::SemiJoin {
+            condition: Expr::Literal("true".to_string()),
+            left: Box::new(scan.clone()),
+            right: Box::new(dummy_scan("t2")),
+        };
+        assert!(is_phase2_shadow_eligible_tree(&semi_join, &empty_ctes).is_ok());
+
+        let anti_join = OpTree::AntiJoin {
+            condition: Expr::Literal("true".to_string()),
+            null_aware_keys: None,
+            left: Box::new(scan.clone()),
+            right: Box::new(dummy_scan("t2")),
+        };
+        assert!(is_phase2_shadow_eligible_tree(&anti_join, &empty_ctes).is_ok());
+
+        let agg = OpTree::Aggregate {
+            group_by: vec![],
+            aggregates: vec![],
+            child: Box::new(scan.clone()),
+        };
+        assert!(is_phase2_shadow_eligible_tree(&agg, &empty_ctes).is_ok());
 
         let mut non_empty_ctes = CteRegistry::default();
         non_empty_ctes.entries.push(("c".to_string(), scan.clone()));
-        assert!(is_phase2_shadow_eligible_tree(&scan, &non_empty_ctes).is_err());
+        let cte_scan = OpTree::CteScan {
+            cte_id: 0,
+            cte_name: "c".to_string(),
+            alias: "c".to_string(),
+            columns: vec!["id".to_string()],
+            cte_def_aliases: vec![],
+            column_aliases: vec![],
+            body: Some(Box::new(scan.clone())),
+        };
+        assert!(is_phase2_shadow_eligible_tree(&cte_scan, &non_empty_ctes).is_ok());
+
+        let intersect = OpTree::Intersect {
+            left: Box::new(scan.clone()),
+            right: Box::new(dummy_scan("t2")),
+            all: false,
+        };
+        assert!(is_phase2_shadow_eligible_tree(&intersect, &empty_ctes).is_err());
+
+        let except = OpTree::Except {
+            left: Box::new(scan.clone()),
+            right: Box::new(dummy_scan("t2")),
+            all: true,
+        };
+        assert!(is_phase2_shadow_eligible_tree(&except, &empty_ctes).is_err());
+
+        let window = OpTree::Window {
+            window_exprs: vec![],
+            partition_by: vec![],
+            pass_through: vec![],
+            child: Box::new(scan.clone()),
+        };
+        assert!(is_phase2_shadow_eligible_tree(&window, &empty_ctes).is_err());
+
+        let mut window_cte = CteRegistry::default();
+        window_cte.entries.push(("w".to_string(), window.clone()));
+        assert!(is_phase2_shadow_eligible_tree(&scan, &window_cte).is_err());
     }
 
     #[test]

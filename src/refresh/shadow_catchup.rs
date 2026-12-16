@@ -4,7 +4,7 @@
 
 use crate::api::helpers::quote_identifier;
 use crate::catalog::{StDependency, StreamTableMeta};
-use crate::cdc::{WriterFences, buffer_base_name_for_oid, compute_safe_upper_bound};
+use crate::cdc::{WriterFences, buffer_base_name_for_oid, compute_safe_upper_bound_for_relations};
 use crate::dvm;
 use crate::error::PgTrickleError;
 use crate::refresh::codegen::{
@@ -14,7 +14,9 @@ use crate::refresh::codegen::{
 };
 use crate::refresh::delta_stage::DeltaStage;
 use crate::refresh::shadow_build::{
-    ShadowBuildContext, build_uniform_frontier, data_ts_frontier_now, shadow_transaction,
+    ShadowBuildContext, build_uniform_frontier, check_pin_buffer_budget,
+    check_remaining_build_duration_ms, data_ts_frontier_now, set_shadow_build_statement_timeout,
+    shadow_transaction,
 };
 use crate::refresh::shadow_lifecycle::{ShadowBuildState, transition_shadow_build_state};
 use crate::version::{Frontier, lsn_to_u64};
@@ -127,8 +129,6 @@ pub(crate) fn execute_shadow_catchup(
     let max_rounds = crate::config::pg_trickle_shadow_max_catchup_rounds();
     let max_no_progress = crate::config::pg_trickle_shadow_max_no_progress_rounds();
     let cutover_rows_threshold = i64::from(crate::config::pg_trickle_shadow_catchup_cutover_rows());
-    let max_duration_s = crate::config::pg_trickle_shadow_max_build_duration_s();
-    let max_pin_bytes = crate::config::pg_trickle_shadow_max_pin_buffer_bytes();
 
     if crate::config::pg_trickle_test_chaos_for_table() == st.pgt_name {
         BackgroundWorker::transaction(AssertUnwindSafe(|| {
@@ -137,19 +137,12 @@ pub(crate) fn execute_shadow_catchup(
     }
 
     loop {
-        let elapsed_s = ctx.started_at.elapsed().as_secs();
-        if max_duration_s > 0 && elapsed_s > max_duration_s as u64 {
-            return Err(PgTrickleError::ShadowBuildAborted {
-                code: "SHADOW_BUILD_TIMEOUT".to_string(),
-                detail: format!(
-                    "shadow build elapsed {elapsed_s}s exceeded shadow_max_build_duration_s ({max_duration_s}s)"
-                ),
-            });
-        }
+        let _ = check_remaining_build_duration_ms(ctx, "Phase 3 catch-up")?;
 
         let round_outcome = shadow_transaction(AssertUnwindSafe(
             || -> Result<CatchupResult, PgTrickleError> {
                 crate::cdc::require_frontier_snapshot()?;
+                set_shadow_build_statement_timeout(ctx, "Phase 3 catch-up")?;
 
                 // Verify build is still CATCHING_UP and live contract has not drifted.
                 let build_state = Spi::get_one_with_args::<String>(
@@ -173,14 +166,24 @@ pub(crate) fn execute_shadow_catchup(
                         detail: format!("stream table pgt_id={} was dropped", ctx.pgt_id),
                     }
                 })?;
-                if live_st.contract_generation != ctx.start_contract_gen || live_st.needs_reinit {
+                let drifted = live_st.semantic_generation != ctx.start_semantic_gen
+                    || live_st.storage_generation != ctx.start_storage_gen
+                    || (!ctx.frozen_contract.is_reinit
+                        && (live_st.contract_generation != ctx.start_contract_gen
+                            || live_st.needs_reinit));
+                if drifted {
                     return Err(PgTrickleError::ShadowBuildAborted {
                         code: "SHADOW_CONTRACT_DRIFT".to_string(),
                         detail: format!(
-                            "stream table contract drifted (start={}, current={}, needs_reinit={})",
-                            ctx.start_contract_gen,
+                            "stream table contract drifted (semantic={} vs {}, storage={} vs {}, contract={} vs {}, needs_reinit={}, frozen_reinit={})",
+                            live_st.semantic_generation,
+                            ctx.start_semantic_gen,
+                            live_st.storage_generation,
+                            ctx.start_storage_gen,
                             live_st.contract_generation,
-                            live_st.needs_reinit
+                            ctx.start_contract_gen,
+                            live_st.needs_reinit,
+                            ctx.frozen_contract.is_reinit,
                         ),
                     });
                 }
@@ -210,34 +213,17 @@ pub(crate) fn execute_shadow_catchup(
                 }
 
                 // Check pinned change-buffer disk budget.
-                let buffer_oids_i64: Vec<i64> = ctx
-                    .frozen_sources
-                    .iter()
-                    .filter_map(|s| s.buffer_oid.map(i64::from))
-                    .collect();
-                let pinned_bytes: u64 = if buffer_oids_i64.is_empty() {
-                    0
-                } else {
-                    Spi::get_one_with_args::<i64>(
-                        "SELECT COALESCE(SUM(pg_catalog.pg_total_relation_size(o::oid)), 0)::bigint
-                           FROM unnest($1::bigint[]) AS o",
-                        &[buffer_oids_i64.into()],
-                    )
-                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-                    .unwrap_or(0)
-                    .max(0) as u64
-                };
-                if max_pin_bytes > 0 && pinned_bytes > max_pin_bytes {
-                    return Err(PgTrickleError::ShadowBuildAborted {
-                        code: "SHADOW_PIN_BUFFER_EXCEEDED".to_string(),
-                        detail: format!(
-                            "pinned change buffers ({pinned_bytes} bytes) exceeded limit ({max_pin_bytes} bytes)"
-                        ),
-                    });
-                }
+                let pinned_bytes =
+                    check_pin_buffer_budget(&ctx.frozen_sources, "Phase 3 catch-up")?;
 
                 // Compute writer-fenced safe upper bound using baseline-seeded WriterFences.
-                let cuts = compute_safe_upper_bound(&mut fences, Some(vec![ctx.pgt_id]), 1)?;
+                let relation_oids = ctx.fenced_relation_oids_u32();
+                let cuts = compute_safe_upper_bound_for_relations(
+                    &mut fences,
+                    ctx.pgt_id,
+                    &relation_oids,
+                    1,
+                )?;
                 let proposed_lsn = cuts
                     .bound(&[ctx.pgt_id])
                     .unwrap_or_else(|| "0/0".to_string());
@@ -277,14 +263,17 @@ pub(crate) fn execute_shadow_catchup(
                     return Ok(CatchupResult::HeldBack);
                 }
 
+                let _ = pinned_bytes;
+
                 let new_frontier = build_uniform_frontier(
                     &ctx.frozen_sources,
                     &proposed_lsn,
                     &data_ts_frontier_now(),
                 );
+                let build_st = ctx.build_st(&live_st);
                 let applied_rows = apply_shadow_catchup_window(
                     ctx,
-                    &live_st,
+                    &build_st,
                     &ctx.shadow_frontier,
                     &new_frontier,
                 )?;
@@ -336,6 +325,12 @@ pub(crate) fn execute_shadow_catchup(
                     cutover_rows_threshold,
                 )?;
                 if pending <= cutover_rows_threshold {
+                    // Enforce remaining build duration & pin budget before admitting Phase 3.5/4.
+                    let _ = check_remaining_build_duration_ms(ctx, "Phase 3 catch-up completion")?;
+                    let _ = check_pin_buffer_budget(
+                        &ctx.frozen_sources,
+                        "Phase 3 catch-up completion",
+                    )?;
                     let total_ms = catchup_start.elapsed().as_millis() as i64;
                     ctx.catchup_total_ms = total_ms;
                     Spi::run_with_args(
@@ -381,11 +376,15 @@ pub(crate) fn execute_shadow_catchup(
                 return Ok(());
             }
             CatchupResult::HeldBack => {
+                crate::refresh::shadow_build::reload_pending_guc_config();
+                let pinned_bytes = shadow_transaction(AssertUnwindSafe(|| {
+                    crate::refresh::shadow_build::measure_pinned_buffer_bytes(&ctx.frozen_sources)
+                }))?;
                 if let Some((code, detail)) = check_catchup_limits(&CatchupBudgetSnapshot {
                     elapsed_secs: ctx.started_at.elapsed().as_secs(),
-                    max_build_duration_s: max_duration_s,
-                    pinned_buffer_bytes: 0,
-                    max_pin_buffer_bytes: max_pin_bytes,
+                    max_build_duration_s: crate::config::pg_trickle_shadow_max_build_duration_s(),
+                    pinned_buffer_bytes: pinned_bytes,
+                    max_pin_buffer_bytes: crate::config::pg_trickle_shadow_max_pin_buffer_bytes(),
                     catchup_rounds,
                     max_catchup_rounds: max_rounds,
                     no_progress_rounds,
@@ -405,11 +404,15 @@ pub(crate) fn execute_shadow_catchup(
                 }
             }
             CatchupResult::Progressed { .. } => {
+                crate::refresh::shadow_build::reload_pending_guc_config();
+                let pinned_bytes = shadow_transaction(AssertUnwindSafe(|| {
+                    crate::refresh::shadow_build::measure_pinned_buffer_bytes(&ctx.frozen_sources)
+                }))?;
                 if let Some((code, detail)) = check_catchup_limits(&CatchupBudgetSnapshot {
                     elapsed_secs: ctx.started_at.elapsed().as_secs(),
-                    max_build_duration_s: max_duration_s,
-                    pinned_buffer_bytes: 0,
-                    max_pin_buffer_bytes: max_pin_bytes,
+                    max_build_duration_s: crate::config::pg_trickle_shadow_max_build_duration_s(),
+                    pinned_buffer_bytes: pinned_bytes,
+                    max_pin_buffer_bytes: crate::config::pg_trickle_shadow_max_pin_buffer_bytes(),
                     catchup_rounds,
                     max_catchup_rounds: max_rounds,
                     no_progress_rounds,
@@ -464,7 +467,12 @@ fn apply_shadow_catchup_window(
     new_frontier: &Frontier,
 ) -> Result<i64, PgTrickleError> {
     let change_schema = crate::config::pg_trickle_change_buffer_schema();
-    let dependencies = StDependency::get_for_st(st.pgt_id)?;
+    let mut dependencies = StDependency::get_for_st(st.pgt_id)?;
+    if ctx.frozen_contract.is_reinit {
+        for dep in &mut dependencies {
+            dep.columns_used = None;
+        }
+    }
 
     // 1. Fail closed on TRUNCATE barrier ('T') and check whether any changes exist.
     let mut any_changes = false;
@@ -525,7 +533,10 @@ fn apply_shadow_catchup_window(
             detail: format!("source '{rls_source}' enabled RLS during shadow catch-up"),
         });
     }
-    if crate::refresh::merge::check_proc_hashes_changed(st) {
+    if crate::refresh::merge::check_proc_hashes_changed_readonly(
+        &ctx.frozen_contract.functions_used,
+        ctx.frozen_contract.function_hashes.as_deref(),
+    ) {
         return Err(PgTrickleError::ShadowBuildAborted {
             code: "SHADOW_FUNCTION_DRIFT".to_string(),
             detail: "function body hash changed during shadow catch-up".to_string(),
@@ -535,14 +546,15 @@ fn apply_shadow_catchup_window(
     // 3. Stage bounded CDC window (lazy bounded-source views; skips full inverse copy unless needed).
     let mut delta_stage = DeltaStage::prepare(st, &dependencies, prev_frontier, new_frontier)?;
 
-    // 4. Generate concrete DVM delta SQL without touching live MERGE_TEMPLATE_CACHE.
+    // 4. Generate concrete DVM delta SQL referencing __pgt_shadow_* as target ST table
+    //    so aggregates / DISTINCT / HAVING read current shadow state instead of stale live.
     let delta_result = dvm::generate_delta_query_staged(
         st.pgt_id,
         &st.defining_query,
         prev_frontier,
         new_frontier,
         &ctx.pgt_schema,
-        &ctx.pgt_name,
+        &ctx.shadow_table_name,
         Some(st),
     )?;
 
@@ -568,31 +580,60 @@ fn apply_shadow_catchup_window(
     };
 
     // 5. Materialize delta into pg_temp.__pgt_delta_{pgt_id} under stream owner.
-    let delta_basename = format!("__pgt_delta_{}", st.pgt_id);
-    let delta_select = format!("SELECT * FROM {using_sql} AS d");
-    let delta_table = crate::refresh::with_stream_owner(st, || {
-        crate::refresh::prepare_owner_temp_table(st, &delta_basename, &delta_select)
-    })?;
-    let delta_rows = crate::refresh::with_stream_owner(st, || {
-        Spi::connect_mut(|client| {
-            // nosemgrep: rust.spi.connect_mut.dynamic-format — delta_table is quoted pg_temp relation and delta_select is DVM delta SQL.
-            let res = client
-                .update(
-                    &format!("INSERT INTO {delta_table} {delta_select}"),
-                    None,
-                    &[],
-                )
-                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-            Ok::<i64, PgTrickleError>(res.len() as i64)
-        })
-    })?;
-
-    // 6. Apply materialized delta to extension-owned __pgt_shadow_* as extension role.
+    // Aggregate / DISTINCT / HAVING queries may read __pgt_shadow_*, so grant
+    // transaction-scoped SELECT only if stream owner differs from current_user and
+    // REVOKE immediately afterwards (and on rollback nothing is committed).
     let shadow_quoted = format!(
         "{}.{}",
         quote_identifier(&ctx.pgt_schema),
         quote_identifier(&ctx.shadow_table_name),
     );
+    let owner_name = crate::refresh::stream_owner_name(st)?;
+    let current_user = Spi::get_one::<String>("SELECT current_user::text")
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+        .unwrap_or_default();
+    let needs_temp_select = owner_name != current_user;
+    if needs_temp_select {
+        let q_owner = quote_identifier(&owner_name);
+        // nosemgrep: rust.spi.run.dynamic-format — identifiers are escaped via quote_identifier.
+        Spi::run(&format!(
+            "GRANT SELECT ON TABLE {shadow_quoted} TO {q_owner}"
+        ))
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+    }
+
+    let delta_basename = format!("__pgt_delta_{}", st.pgt_id);
+    let delta_select = format!("SELECT * FROM {using_sql} AS d");
+    let delta_table_res = crate::refresh::with_stream_owner(st, || {
+        crate::refresh::prepare_owner_temp_table(st, &delta_basename, &delta_select)
+    });
+    let delta_rows_res = delta_table_res.and_then(|delta_table| {
+        let rows = crate::refresh::with_stream_owner(st, || {
+            Spi::connect_mut(|client| {
+                // nosemgrep: rust.spi.connect_mut.dynamic-format — delta_table is quoted pg_temp relation and delta_select is DVM delta SQL.
+                let res = client
+                    .update(
+                        &format!("INSERT INTO {delta_table} {delta_select}"),
+                        None,
+                        &[],
+                    )
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+                Ok::<i64, PgTrickleError>(res.len() as i64)
+            })
+        })?;
+        Ok((delta_table, rows))
+    });
+    if needs_temp_select {
+        let q_owner = quote_identifier(&owner_name);
+        // nosemgrep: rust.spi.run.dynamic-format — identifiers are escaped via quote_identifier.
+        Spi::run(&format!(
+            "REVOKE ALL ON TABLE {shadow_quoted} FROM {q_owner}"
+        ))
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+    }
+    let (delta_table, delta_rows) = delta_rows_res?;
+
+    // 6. Apply materialized delta to extension-owned __pgt_shadow_* as extension role.
     Spi::run("SET LOCAL pg_trickle.internal_refresh = 'true'")
         .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
     Spi::run("SET LOCAL row_security = off") // nosemgrep: sql.row-security.disabled — privileged shadow apply into extension-owned shadow table.

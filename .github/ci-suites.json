@@ -25120,6 +25120,78 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_shadow_full_tests::test_issue_1649_rewrite_rule_suppression_aborts_publication_and_ordinary_capture": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + dynamic bgworkers)",
+      "risk_surface": "Downstream change buffer INSERT rewrite rule suppression in shadow cutover and ordinary capture (#1649)",
+      "assertion": "INSTEAD NOTHING rule on changes_pgt_<id> is rejected fail-closed under buffer lock in both shadow publication and ordinary differential capture",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_shadow_full_tests::test_issue_1644_oid_locked_cleanup_spares_concurrent_ddl_replacement": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + dynamic bgworkers)",
+      "risk_surface": "OID-locked private cleanup vs concurrent DDL relation name replacement (#1644)",
+      "assertion": "Aborting worker cleanup verifies relation OID and attestation tag under lock and never drops a replacement user table",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_shadow_full_tests::test_issue_1645_post_cutover_retirement_failure_does_not_retrigger_locked_full": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + dynamic bgworkers)",
+      "risk_surface": "Post-cutover Phase 6 retirement error reconciliation under fallback = locked (#1645)",
+      "assertion": "Committed RETIRED_PENDING_DROP cutover returns Success without running a second locked FULL refresh and is reaped to COMPLETED",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_shadow_full_tests::test_issue_1646_duration_and_pin_budgets_enforced_through_cutover": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + dynamic bgworkers)",
+      "risk_surface": "shadow_max_build_duration_s and shadow_max_pin_buffer_bytes enforcement through STAGING_DIFF and CUTOVER (#1646)",
+      "assertion": "Exceeded pin buffer budget or build duration at cutover aborts fail-closed without swapping live relation",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_shadow_full_tests::test_issue_1562_phase5_joins_aggregates_distinct_ctes_and_oracles": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + dynamic bgworkers)",
+      "risk_surface": "Phase 5 shadow FULL query eligibility: joins, algebraic/group-rescan aggregates, DISTINCT, and non-recursive CTEs (#1562)",
+      "assertion": "Exact DIFFERENTIAL storage oracle (user columns + __pgt_row_id + aux cols) matches before/during concurrent DML and across post-cutover differential refresh",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_shadow_full_tests::test_issue_1562_frozen_contract_needs_reinit_and_three_generation_identities": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + dynamic bgworkers)",
+      "risk_surface": "Frozen execution contract during needs_reinit and three-identity generation model (#1562)",
+      "assertion": "Storage-only swap preserves semantic_generation and cost_model_generation; view reinit atomically publishes new contract and advances cost_model_generation",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_shadow_lifecycle_tests::test_shadow_lifecycle_schema_privileges_and_gucs": {
       "allocation": "full_only",
       "features": "pg18",

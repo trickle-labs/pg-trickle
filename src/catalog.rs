@@ -30,6 +30,10 @@ pub(crate) fn history_has_contract_generation() -> Result<bool, PgTrickleError> 
     catalog_column_exists("pgtrickle.pgt_refresh_history", "contract_generation")
 }
 
+pub(crate) fn history_has_cost_model_generation() -> Result<bool, PgTrickleError> {
+    catalog_column_exists("pgtrickle.pgt_refresh_history", "cost_model_generation")
+}
+
 fn ann_epoch_assignment() -> Result<&'static str, PgTrickleError> {
     let exists = catalog_column_exists("pgtrickle.pgt_stream_tables", "ann_refresh_epoch")?;
     Ok(if exists {
@@ -322,6 +326,12 @@ pub struct StreamTableMeta {
     pub orchestration_mode: String,
     /// v0.93.0: generation of the result-affecting execution contract.
     pub contract_generation: i64,
+    /// #1519 Phase 5: generation of query semantics / dependencies.
+    pub semantic_generation: i64,
+    /// #1519 Phase 5: generation of physical target storage relation/layout.
+    pub storage_generation: i64,
+    /// #1519 Phase 5: generation for #1516 cost-model comparability.
+    pub cost_model_generation: i64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -532,7 +542,10 @@ const STREAM_TABLE_SELECT: &str = "SELECT pgt_id, pgt_relid, pgt_name, pgt_schem
                      last_error_code, last_error_retryable, defining_search_path, \
                      NULLIF(to_jsonb(st)->'window_strategy', 'null'::jsonb) AS window_strategy, \
                      COALESCE(to_jsonb(st)->>'contract_generation', '1')::bigint AS contract_generation, \
-                     COALESCE(to_jsonb(st)->>'orchestration_mode', 'MANAGED') AS orchestration_mode \
+                     COALESCE(to_jsonb(st)->>'orchestration_mode', 'MANAGED') AS orchestration_mode, \
+                     COALESCE(to_jsonb(st)->>'semantic_generation', '1')::bigint AS semantic_generation, \
+                     COALESCE(to_jsonb(st)->>'storage_generation', '1')::bigint AS storage_generation, \
+                     COALESCE(to_jsonb(st)->>'cost_model_generation', '1')::bigint AS cost_model_generation \
                      FROM pgtrickle.pgt_stream_tables st";
 
 // ── StreamTableMeta CRUD ──────────────────────────────────────────────────
@@ -1264,7 +1277,10 @@ impl StreamTableMeta {
     pub fn bump_contract_generation(pgt_id: i64) -> Result<(), PgTrickleError> {
         Spi::run_with_args(
             "UPDATE pgtrickle.pgt_stream_tables \
-             SET contract_generation = contract_generation + 1, updated_at = now() \
+             SET contract_generation = contract_generation + 1, \
+                 semantic_generation = semantic_generation + 1, \
+                 cost_model_generation = cost_model_generation + 1, \
+                 updated_at = now() \
              WHERE pgt_id = $1",
             &[pgt_id.into()],
         )
@@ -1717,6 +1733,9 @@ impl StreamTableMeta {
             .get::<String>(64)
             .map_err(map_spi)?
             .unwrap_or_else(|| "MANAGED".to_string());
+        let semantic_generation = row.get::<i64>(65).map_err(map_spi)?.unwrap_or(1);
+        let storage_generation = row.get::<i64>(66).map_err(map_spi)?.unwrap_or(1);
+        let cost_model_generation = row.get::<i64>(67).map_err(map_spi)?.unwrap_or(1);
 
         Ok(StreamTableMeta {
             pgt_id,
@@ -1783,6 +1802,9 @@ impl StreamTableMeta {
             window_strategy,
             orchestration_mode,
             contract_generation,
+            semantic_generation,
+            storage_generation,
+            cost_model_generation,
         })
     }
 }
@@ -3908,7 +3930,13 @@ impl RefreshRecord {
                 )
             };
         }
-        let sql = if history_has_contract_generation()? {
+        let sql = if history_has_cost_model_generation()? {
+            history_insert!(
+                ", contract_generation, cost_model_generation",
+                ", (SELECT contract_generation FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1), \
+                 (SELECT cost_model_generation FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1)"
+            )
+        } else if history_has_contract_generation()? {
             history_insert!(
                 ", contract_generation",
                 ", (SELECT contract_generation FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1)"
