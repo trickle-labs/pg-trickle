@@ -29,9 +29,11 @@ small corpus, so it does not establish a general numerical operating envelope.
 
 ### Exploratory paired RAG probe
 
-The manual `e2e-benchmarks.yml` workflow accepts
+The manual `e2e-benchmarks.yml` workflow accepts either
 `exploratory-rag-pair|HARNESS_SHA|BASELINE_SHA|CANDIDATE_SHA|PGVECTOR|ROWS|DIMENSIONS`
-in its existing `job` input. It builds two clean pinned source checkouts,
+for one coordinate or `exploratory-rag-matrix|HARNESS_SHA|BASELINE_SHA|CANDIDATE_SHA`
+for all 12 combinations of supported version, row count, and dimension in its
+existing `job` input. It builds two clean pinned source checkouts,
 verifies their packages and images, and records one serial coordinate in
 baseline/candidate/candidate/baseline order for one supported version, row
 count, and dimension. It builds one package per revision and records each of
