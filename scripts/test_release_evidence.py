@@ -76,6 +76,42 @@ class ReleaseEvidenceTests(unittest.TestCase):
             self.assertEqual(observations[1]["installed_files"], mismatch)
             self.assertIn("payload differs", messages.getvalue())
 
+    def test_post_restart_attestation_requires_new_postmaster_and_retains_failure(self) -> None:
+        files = [{"path": "extension", "bytes": 1, "sha256": "expected"}]
+        container = "a" * 64
+        for current, expected_status in (("100.000001", 1), ("99.0", 1), ("100.000002", 0)):
+            with self.subTest(current=current), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory) / "attestations.json"
+                argv = ["attest", "--container", "test", "--candidate-root", directory, "--output", str(output)]
+                initial = {"container_id": container, "postmaster_start_time": "100.000001"}
+                restarted = {"container_id": container, "postmaster_start_time": current}
+                with (patch.object(sys, "argv", argv),
+                      patch.object(release_install_attestation, "payload_files", return_value=files),
+                      patch.object(release_install_attestation, "installed_files", return_value=files),
+                      patch.object(release_install_attestation, "server_observation", side_effect=[initial, restarted]),
+                      redirect_stderr(io.StringIO())):
+                    self.assertEqual(release_install_attestation.main(), 0)
+                    with patch.object(sys, "argv", [*argv, "--require-new-postmaster"]):
+                        self.assertEqual(release_install_attestation.main(), expected_status)
+                records = json.loads(output.read_text(encoding="utf-8"))
+                self.assertEqual(len(records), 2)
+                self.assertEqual(records[1]["restart_check"]["status"], "passed" if expected_status == 0 else "failed")
+                self.assertEqual(records[1]["restart_check"]["previous_start_time"], "100.000001")
+                self.assertEqual(records[1]["restart_check"]["current_start_time"], current)
+
+    def test_post_restart_attestation_rejects_missing_or_untrusted_prior(self) -> None:
+        container = "b" * 64
+        observation = {"candidate_commit": "c", "artifact_digest": "d", "payload_digest": "d" * 64,
+                       "installed_payload_digest": "d" * 64, "server": {"container_id": container,
+                       "postmaster_start_time": "101"}}
+        prior = {**observation, "server": {"container_id": container, "postmaster_start_time": "100"}}
+        for previous in ([], [{**prior, "server": {**prior["server"], "container_id": "c" * 64}}],
+                         [{**prior, "installed_payload_digest": "different"}],
+                         [{**prior, "restart_check": {"status": "failed"}}],
+                         [{**prior, "server": {**prior["server"], "postmaster_start_time": "NaN"}}]):
+            with self.subTest(previous=previous):
+                self.assertEqual(release_install_attestation.restart_check(previous, observation)["status"], "failed")
+
     def test_installed_files_batches_docker_exec_and_rejects_symlinks_and_mismatches(self) -> None:
         files = [
             {"path": "usr/lib/postgresql/18/lib/pg_trickle.so", "bytes": 42, "sha256": "a" * 64},

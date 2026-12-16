@@ -29,6 +29,18 @@ small corpus, so it does not establish a general numerical operating envelope.
 
 ### Exact-package centroid cost matrix
 
+Exploratory paired runs may set `PGT_CENTROID_POST_RESTART_ATTEST=1` together
+with `PGT_RELEASE_ATTESTATION_PATH` and `PGT_EXTENSION_DIR` to verify the
+installed payload after each measured cold-cache sample commits. The check is
+outside the measured refresh and before the next cache reset. For each sample
+that reaches this check, it requires the same container and a postmaster start
+time later than that container's previous successful payload observation. It
+records a failed comparison before rejecting the case. A sample that fails or
+is interrupted before commit has no post-sample attestation; retain its logs
+and do not treat it as attested. The check does not by itself bind an image to
+a source build, verify image identity, or orchestrate the paired matrix.
+Retain its observations with the attempt evidence.
+
 The `centroid-cost-matrix` v0.109.0 qualification suite runs the filtered
 workload against the candidate package copied into the PostgreSQL test image.
 It covers 5,000 rows at 384, 768 and 1,536 dimensions, with small, medium, large

@@ -8,9 +8,11 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 
@@ -162,7 +164,39 @@ def installed_files(container: str, files: list[dict[str, int | str]]) -> list[d
     return observed
 
 
-def append_observation(path: Path, observation: dict[str, object]) -> None:
+def restart_check(previous: list, observation: dict[str, object]) -> dict[str, object]:
+    """Compare against the latest observation of the same container."""
+    server = observation.get("server")
+    if not isinstance(server, dict):
+        return {"status": "failed", "reason": "missing server identity"}
+    container_id = server.get("container_id")
+    matches = [item for item in previous if isinstance(item, dict)
+               and isinstance(item.get("server"), dict) and item["server"].get("container_id") == container_id]
+    if not isinstance(container_id, str) or not re.fullmatch(r"[0-9a-f]{64}", container_id) or not matches:
+        return {"status": "failed", "reason": "missing prior observation for container"}
+    prior = matches[-1]
+    digest = observation.get("payload_digest")
+    if (not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
+        or prior.get("payload_digest") != digest
+        or prior.get("installed_payload_digest") != prior.get("payload_digest")
+        or prior.get("candidate_commit") != observation.get("candidate_commit")
+        or prior.get("artifact_digest") != observation.get("artifact_digest")
+        or ("restart_check" in prior and (not isinstance(prior["restart_check"], dict)
+                                          or prior["restart_check"].get("status") != "passed"))):
+        return {"status": "failed", "reason": "prior observation does not match verified candidate"}
+    before, after = prior["server"].get("postmaster_start_time"), server.get("postmaster_start_time")
+    try:
+        before_value, after_value = Decimal(str(before)), Decimal(str(after))
+        valid = (before_value.is_finite() and after_value.is_finite()
+                 and before_value > 0 and after_value > before_value)
+    except InvalidOperation:
+        valid = False
+    return {"status": "passed" if valid else "failed",
+            "reason": "new postmaster observed" if valid else "postmaster start time did not advance",
+            "previous_start_time": before, "current_start_time": after}
+
+
+def append_observation(path: Path, observation: dict[str, object], *, require_restart: bool = False) -> bool:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.with_suffix(path.suffix + ".lock").open("a", encoding="utf-8") as lock_file:
         fcntl.flock(lock_file, fcntl.LOCK_EX)
@@ -171,6 +205,8 @@ def append_observation(path: Path, observation: dict[str, object]) -> None:
             previous = json.loads(path.read_text(encoding="utf-8"))
             if not isinstance(previous, list):
                 raise ValueError("release installation attestation must contain a list")
+        if require_restart:
+            observation["restart_check"] = restart_check(previous, observation)
         previous.append(observation)
 
         temporary_path = None
@@ -186,6 +222,7 @@ def append_observation(path: Path, observation: dict[str, object]) -> None:
         finally:
             if temporary_path is not None:
                 temporary_path.unlink(missing_ok=True)
+        return not require_restart or observation["restart_check"]["status"] == "passed"
 
 
 def main() -> int:
@@ -193,6 +230,7 @@ def main() -> int:
     parser.add_argument("--container", required=True)
     parser.add_argument("--candidate-root", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--require-new-postmaster", action="store_true")
     args = parser.parse_args()
 
     files = payload_files(args.candidate_root.resolve())
@@ -201,7 +239,7 @@ def main() -> int:
     observed = installed_files(args.container, files)
     if observed != files:
         print("ERROR: installed PostgreSQL payload differs from the candidate payload", file=sys.stderr, flush=True)
-    append_observation(
+    restart_valid = append_observation(
         args.output.resolve(),
         {
             "candidate_commit": os.environ.get("PGT_RELEASE_CANDIDATE_COMMIT"),
@@ -216,8 +254,11 @@ def main() -> int:
             "installed_files": observed,
             "server": server,
         },
+        require_restart=args.require_new_postmaster,
     )
-    return int(observed != files)
+    if not restart_valid:
+        print("ERROR: post-restart observation did not establish a new postmaster", file=sys.stderr, flush=True)
+    return int(observed != files or not restart_valid)
 
 
 if __name__ == "__main__":

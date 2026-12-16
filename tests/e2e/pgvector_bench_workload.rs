@@ -10,6 +10,120 @@ use std::{
 
 const CENTROID_COMPONENT_WITHIN_BOUND: &str = "x.actual IS NOT NULL AND x.expected IS NOT NULL AND abs(x.actual::float8 - x.expected::float8) <= 1e-5 + 1e-6 * abs(x.expected::float8)";
 
+fn attest_measured_cold_sample(
+    enabled: bool,
+    cache_mode: &str,
+    round: usize,
+    warmup_rounds: usize,
+    attest: impl FnOnce(),
+) {
+    if enabled && cache_mode == "cold" && round >= warmup_rounds {
+        attest();
+    }
+}
+
+#[test]
+fn cold_sample_attestation_runs_only_for_opted_in_measured_cold_samples() {
+    let calls = std::cell::Cell::new(0);
+    for (enabled, cache_mode, round) in [
+        (false, "cold", 3),
+        (true, "warm", 3),
+        (true, "cold", 2),
+        (true, "cold", 3),
+    ] {
+        attest_measured_cold_sample(enabled, cache_mode, round, 3, || calls.set(calls.get() + 1));
+    }
+    assert_eq!(calls.get(), 1);
+}
+
+#[cfg(not(feature = "light-e2e"))]
+fn verify_restart_test_image(container_id: &str) {
+    let expected =
+        std::env::var("PGT_EXPECTED_IMAGE_ID").expect("test requires immutable image ID");
+    let inspected = Command::new("docker")
+        .args(["inspect", "--format={{.Image}}", container_id])
+        .output()
+        .expect("inspect dedicated test image");
+    assert!(
+        inspected.status.success(),
+        "could not inspect dedicated test image"
+    );
+    let observed = String::from_utf8(inspected.stdout).expect("Docker image ID is UTF-8");
+    assert_eq!(observed.trim(), expected);
+    println!("CENTROID_RESTART_TEST_IMAGE_ID={expected}");
+}
+
+#[cfg(not(feature = "light-e2e"))]
+fn latest_restart_observation() -> serde_json::Value {
+    let path = std::env::var_os("PGT_RELEASE_ATTESTATION_PATH")
+        .expect("test requires a unique PGT_RELEASE_ATTESTATION_PATH");
+    let bytes = std::fs::read(path).expect("read restart attestation evidence");
+    let observations: Vec<serde_json::Value> =
+        serde_json::from_slice(&bytes).expect("parse restart attestation evidence");
+    assert_eq!(
+        observations.len(),
+        2,
+        "expected startup and restart observations"
+    );
+    observations.last().expect("restart observation").clone()
+}
+
+#[cfg(not(feature = "light-e2e"))]
+#[tokio::test]
+#[ignore = "requires an isolated candidate container and unique attestation path"]
+async fn test_centroid_restart_attestation_accepts_new_postmaster() {
+    let db = E2eDb::new_dedicated().await.with_extension().await;
+    verify_restart_test_image(db.container_id());
+    db.pool.close().await;
+    let restarted = Command::new("docker")
+        .args(["restart", "--time", "5", db.container_id()])
+        .output()
+        .expect("restart dedicated attestation test container");
+    assert!(
+        restarted.status.success(),
+        "container restart failed: {}",
+        String::from_utf8_lossy(&restarted.stderr)
+    );
+    let pool = db.reconnect_after_restart().await;
+    attest_measured_cold_sample(true, "cold", 3, 3, || {
+        super::e2e::attest_installation(db.container_id(), true);
+    });
+    let observation = latest_restart_observation();
+    assert_eq!(observation["restart_check"]["status"], "passed");
+    assert_eq!(observation["server"]["container_id"], db.container_id());
+    assert_eq!(
+        observation["payload_digest"],
+        observation["installed_payload_digest"]
+    );
+    pool.close().await;
+}
+
+#[cfg(not(feature = "light-e2e"))]
+#[tokio::test]
+#[ignore = "requires an isolated candidate container and unique attestation path"]
+async fn test_centroid_restart_attestation_rejects_same_postmaster() {
+    let db = E2eDb::new_dedicated().await.with_extension().await;
+    verify_restart_test_image(db.container_id());
+    let container_id = db.container_id().to_owned();
+    let failure = std::panic::catch_unwind(|| {
+        attest_measured_cold_sample(true, "cold", 3, 3, || {
+            super::e2e::attest_installation(&container_id, true);
+        });
+    });
+    assert!(failure.is_err(), "unchanged postmaster must be rejected");
+    let observation = latest_restart_observation();
+    assert_eq!(observation["restart_check"]["status"], "failed");
+    assert_eq!(observation["server"]["container_id"], db.container_id());
+    assert_eq!(
+        observation["payload_digest"],
+        observation["installed_payload_digest"]
+    );
+    assert_eq!(
+        observation["restart_check"]["previous_start_time"],
+        observation["restart_check"]["current_start_time"]
+    );
+}
+
 struct SubscriptionPlanLog {
     container: String,
     path: PathBuf,
@@ -993,6 +1107,19 @@ async fn test_pgvector_subscription_scaling_workload() {
 #[tokio::test]
 #[ignore = "database benchmark; run explicitly with --run-ignored all --no-capture"]
 async fn test_pgvector_filtered_ann_workload() {
+    let post_restart_attestation =
+        std::env::var_os("PGT_CENTROID_POST_RESTART_ATTEST").is_some_and(|value| value == "1");
+    if post_restart_attestation {
+        #[cfg(feature = "light-e2e")]
+        panic!("centroid post-restart attestation requires the full E2E harness");
+        #[cfg(not(feature = "light-e2e"))]
+        for name in ["PGT_RELEASE_ATTESTATION_PATH", "PGT_EXTENSION_DIR"] {
+            assert!(
+                std::env::var_os(name).is_some_and(|value| !value.is_empty()),
+                "{name} is required for centroid post-restart attestation"
+            );
+        }
+    }
     let mut db = E2eDb::new_dedicated().await.with_extension().await;
     let centroid_cache_mode =
         std::env::var("PGVECTOR_CENTROID_CACHE_MODE").unwrap_or_else(|_| "warm".into());
@@ -1907,6 +2034,27 @@ async fn test_pgvector_filtered_ann_workload() {
                     .execute(&mut *conn)
                     .await
                     .expect("commit repeated centroid measurement");
+                // Check the restarted payload after timing and commit. The next
+                // cold sample clears the host cache again before measurement.
+                #[cfg(not(feature = "light-e2e"))]
+                attest_measured_cold_sample(
+                    post_restart_attestation,
+                    &centroid_cache_mode,
+                    round,
+                    warmup_rounds,
+                    || {
+                        super::e2e::attest_installation(db.container_id(), true);
+                        println!(
+                            "CENTROID_POST_RESTART_ATTEST_JSON={}",
+                            serde_json::json!({
+                                "sample": round - warmup_rounds,
+                                "group_shape": group,
+                                "strategy": variant,
+                                "container_id": db.container_id()
+                            })
+                        );
+                    },
+                );
             }
         }
     }
