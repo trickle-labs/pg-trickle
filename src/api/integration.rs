@@ -530,6 +530,9 @@ fn build_stream_contract(
     let json = serde_json::json!({
         "contract_version": CONTRACT_VERSION,
         "contract_generation": meta.contract_generation,
+        "semantic_generation": meta.semantic_generation,
+        "storage_generation": meta.storage_generation,
+        "cost_model_generation": meta.cost_model_generation,
         "contract_digest": contract_digest_hex(&fields),
         "relation": {
             "oid": info.oid.to_u32(),

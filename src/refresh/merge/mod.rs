@@ -69,9 +69,9 @@ fn is_independent_union_all(tree: &dvm::parser::OpTree) -> bool {
 }
 
 pub fn execute_full_refresh(st: &StreamTableMeta) -> Result<(i64, i64), PgTrickleError> {
-    if crate::refresh::should_defer_full_fallback_to_shadow()
+    if !crate::config::shadow_full_execution_contained()
+        && crate::refresh::should_defer_full_fallback_to_shadow()
         && crate::refresh::current_graph_refresh_id().is_none()
-        && !st.needs_reinit
     {
         let reason = crate::refresh::take_pending_elective_full_reason();
         let (trigger_kind, reason_code, reason_detail) = match reason {
@@ -111,10 +111,16 @@ pub fn execute_full_refresh(st: &StreamTableMeta) -> Result<(i64, i64), PgTrickl
 pub(crate) fn execute_full_refresh_target(
     st: &StreamTableMeta,
 ) -> Result<(i64, i64), PgTrickleError> {
-    if crate::config::pg_trickle_full_refresh_strategy()
+    if crate::config::shadow_full_execution_contained() {
+        crate::refresh::shadow_eligibility::check_shadow_containment_for_full_refresh(
+            st,
+            &st.pgt_schema,
+            &st.pgt_name,
+            false,
+        )?;
+    } else if crate::config::pg_trickle_full_refresh_strategy()
         == crate::config::FullRefreshStrategy::ShadowRequired
         && st.is_populated
-        && !st.needs_reinit
     {
         return Err(PgTrickleError::ShadowBuildAborted {
             code: "SHADOW_REQUIRED_INELIGIBLE_CONTEXT".to_string(),
@@ -2648,6 +2654,10 @@ fn execute_differential_refresh_inner(
                                 serde_json::json!(st.contract_generation),
                             );
                             fields.insert(
+                                "cost_model_generation".into(),
+                                serde_json::json!(st.cost_model_generation),
+                            );
+                            fields.insert(
                                 "merge_strategy".into(),
                                 serde_json::json!("centroid_algebraic"),
                             );
@@ -3621,6 +3631,10 @@ fn execute_differential_refresh_inner(
                 fields.insert(
                     "contract_generation".into(),
                     serde_json::json!(st.contract_generation),
+                );
+                fields.insert(
+                    "cost_model_generation".into(),
+                    serde_json::json!(st.cost_model_generation),
                 );
                 fields.insert("merge_strategy".into(), serde_json::json!("append_only"));
                 fields.insert(
@@ -5266,6 +5280,10 @@ fn execute_differential_refresh_inner(
         fields.insert(
             "contract_generation".into(),
             serde_json::json!(st.contract_generation),
+        );
+        fields.insert(
+            "cost_model_generation".into(),
+            serde_json::json!(st.cost_model_generation),
         );
         fields.insert("merge_strategy".into(), serde_json::json!(strategy_label));
         if let Some(rebase) = centroid_rebase {

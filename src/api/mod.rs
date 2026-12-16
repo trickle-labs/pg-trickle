@@ -695,15 +695,15 @@ fn raise_error_with_context(e: PgTrickleError) -> ! {
 }
 
 /// Metadata about which query rewrites were applied.
-struct RewriteResult {
+pub(crate) struct RewriteResult {
     /// The rewritten query string.
-    query: String,
+    pub(crate) query: String,
     /// Whether `rewrite_nested_window_exprs` lifted window functions out of
     /// expressions (e.g. `CASE WHEN ROW_NUMBER() OVER (...) ...`). This
     /// rewrite produces a subquery form that DVM parsing accepts but delta
     /// SQL generation cannot handle — so differential mode must fall back
     /// to full refresh (EC-03).
-    had_nested_window_rewrite: bool,
+    pub(crate) had_nested_window_rewrite: bool,
 }
 
 /// Run the full query rewrite pipeline: view inlining, nested window
@@ -713,7 +713,7 @@ struct RewriteResult {
 /// Returns the rewritten query and metadata about which rewrites fired.
 /// The caller should keep the original query separately if needed for
 /// `original_query` tracking.
-fn run_query_rewrite_pipeline(query: &str) -> Result<RewriteResult, PgTrickleError> {
+pub(crate) fn run_query_rewrite_pipeline(query: &str) -> Result<RewriteResult, PgTrickleError> {
     // View inlining — must run first so view definitions containing
     // DISTINCT ON, GROUPING SETS, etc. get further rewritten.
     let query = crate::dvm::rewrite_views_inline(query)?;
@@ -4267,6 +4267,16 @@ fn start_shadow_full_refresh(name: &str) -> i64 {
             name,
             security_context::EntryContext::SecurityDefiner,
         )?;
+        if crate::config::shadow_full_execution_contained() {
+            return Err(PgTrickleError::ShadowBuildAborted {
+                code: "SHADOW_FULL_CONTAINED".to_string(),
+                detail: format!(
+                    "shadow FULL execution is disabled in v0.109.0 release packages (#1519) \
+                     for {}.{}; use pgtrickle.refresh_stream_table(...) with full_refresh_strategy = 'locked'",
+                    st.pgt_schema, st.pgt_name
+                ),
+            });
+        }
         // SAFETY: IsTransactionBlock reads the current PostgreSQL backend's transaction state.
         let in_tx_block = unsafe { pg_sys::IsTransactionBlock() };
         match crate::refresh::shadow_eligibility::check_shadow_eligibility(&st, in_tx_block)? {
@@ -5764,6 +5774,9 @@ mod tests {
             window_strategy: None,
             orchestration_mode: "MANAGED".to_string(),
             contract_generation: 1,
+            semantic_generation: 1,
+            storage_generation: 1,
+            cost_model_generation: 1,
         }
     }
 

@@ -175,7 +175,8 @@ pub(crate) fn query_refresh_history_stats(
                         CROSS JOIN pgtrickle.pgt_stream_tables st
                         WHERE st.pgt_id = $1
                           AND evidence->'plan_identity' = to_jsonb(st.defining_query_hash)
-                          AND evidence->'contract_generation' = to_jsonb(st.contract_generation)
+                          AND COALESCE(evidence->'cost_model_generation', evidence->'contract_generation')
+                              = to_jsonb(st.cost_model_generation)
                           AND evidence->'schema_version' = '1'::jsonb
                           AND evidence->'input_delta_rows_may_be_incomplete' = 'false'::jsonb
                           AND (CASE WHEN jsonb_typeof(evidence->'input_delta_rows') = 'number'
@@ -188,7 +189,7 @@ pub(crate) fn query_refresh_history_stats(
                         JOIN pgtrickle.pgt_stream_tables st USING (pgt_id)
                         WHERE h.pgt_id = $1 AND h.start_time >= s.stats_reset_at
                           AND h.plan_identity = st.defining_query_hash
-                          AND h.contract_generation = st.contract_generation
+                          AND COALESCE(h.cost_model_generation, h.contract_generation) = st.cost_model_generation
                           AND h.start_time >= now() - make_interval(mins => $5)
                           AND h.status = 'COMPLETED' AND h.end_time > h.start_time
                           AND (h.action = 'FULL' OR h.merge_strategy_used = 'FULL')
@@ -435,6 +436,18 @@ pub(crate) fn batch_update_cost_model_summary() {
 /// (so current view definitions are resolved at execution time), then
 /// re-runs the rewrite pipeline to store the updated inlined query.
 pub fn execute_reinitialize_refresh(st: &StreamTableMeta) -> Result<(i64, i64), PgTrickleError> {
+    if crate::refresh::should_defer_full_fallback_to_shadow()
+        && crate::refresh::current_graph_refresh_id().is_none()
+        && st.is_populated
+    {
+        return Err(PgTrickleError::ShadowFullRedirect {
+            trigger_kind: "SCHEDULED_FULL",
+            reason_code: crate::refresh::FullRefreshReasonCode::SchemaChanged
+                .as_str()
+                .to_string(),
+            reason_detail: "reinitialize FULL refresh redirected to shadow executor".to_string(),
+        });
+    }
     // Materialize the stored user query first so PostgreSQL resolves its
     // current dependencies under the captured search path.
     let refresh_st = if let Some(original_query) = &st.original_query {

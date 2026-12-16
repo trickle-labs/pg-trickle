@@ -746,6 +746,67 @@ fn finalize_manual_full_refresh(
     Ok(result)
 }
 
+/// Inject `__pgt_count` and algebraic/statistical aggregate auxiliary columns
+/// into the materialization query when maintaining a `DIFFERENTIAL` stream table.
+pub(crate) fn build_effective_materialization_query(
+    st: &StreamTableMeta,
+) -> Result<String, PgTrickleError> {
+    refresh::with_stream_owner(st, || {
+        if st.refresh_mode == RefreshMode::Differential
+            && crate::dvm::query_needs_pgt_count(&st.defining_query)
+        {
+            let mut eq = inject_pgt_count(st.materialization_query());
+            let (avg_aux, nonnull_aux) =
+                crate::dvm::query_aggregate_aux_columns(&st.defining_query)?;
+            if !avg_aux.is_empty() {
+                eq = inject_avg_aux(&eq, &avg_aux);
+            }
+            let sum2_aux = crate::dvm::query_sum2_aux_columns(&st.defining_query);
+            if !sum2_aux.is_empty() {
+                let types = crate::dvm::query_statistical_aux_types(&st.defining_query);
+                let typed = crate::api::typed_statistical_aux_columns(&sum2_aux, &types);
+                eq = inject_sum2_aux_typed(&eq, &typed);
+            }
+            let covar_aux = crate::dvm::query_covar_aux_columns(&st.defining_query);
+            if !covar_aux.is_empty() {
+                let types = crate::dvm::query_statistical_aux_types(&st.defining_query);
+                let typed = crate::api::typed_statistical_aux_columns(&covar_aux, &types);
+                eq = inject_covar_aux_typed(&eq, &typed);
+            }
+            if !nonnull_aux.is_empty() {
+                eq = inject_nonnull_aux(&eq, &nonnull_aux);
+            }
+            Ok(eq)
+        } else {
+            Ok(st.materialization_query().to_owned())
+        }
+    })
+}
+
+/// Build the `SELECT __pgt_row_id, ...` INSERT body matching delta row-ID hashes
+/// for standard (non-centroid, non-dual-count) FULL materializations.
+pub(crate) fn build_standard_insert_body(
+    st: &StreamTableMeta,
+    effective_query: &str,
+) -> Result<String, PgTrickleError> {
+    refresh::with_stream_owner(st, || {
+        if crate::dvm::query_needs_union_dedup_count(&st.defining_query) {
+            let col_names = crate::dvm::get_defining_query_columns(&st.defining_query)?;
+            if let Some(union_sql) =
+                crate::dvm::try_union_dedup_refresh_sql(&st.defining_query, &col_names)
+            {
+                return Ok(union_sql);
+            }
+        } else if let Some(ua_sql) = crate::dvm::try_union_all_refresh_sql(&st.defining_query) {
+            return Ok(ua_sql);
+        }
+        let row_id_expr = crate::dvm::row_id_expr_for_query(&st.defining_query);
+        Ok(format!(
+            "SELECT {row_id_expr} AS __pgt_row_id, sub.* FROM ({effective_query}) sub",
+        ))
+    })
+}
+
 fn execute_manual_full_refresh_target(
     st: &StreamTableMeta,
     schema: &str,
@@ -759,28 +820,34 @@ fn execute_manual_full_refresh_target(
     if lock_sources || !st.refresh_mode.is_immediate() {
         crate::cdc::window::require_complete()?;
     }
-    if schema == st.pgt_schema && table_name == st.pgt_name && st.is_populated && !st.needs_reinit {
-        let strategy = crate::config::pg_trickle_full_refresh_strategy();
-        let fallback = crate::config::pg_trickle_shadow_full_fallback();
-        let blocks_manual_full = strategy == crate::config::FullRefreshStrategy::ShadowRequired
-            || (matches!(
-                strategy,
-                crate::config::FullRefreshStrategy::ShadowPreferred
-                    | crate::config::FullRefreshStrategy::Auto
-            ) && fallback == crate::config::ShadowFullFallback::Defer);
-        if blocks_manual_full {
-            let code = if strategy == crate::config::FullRefreshStrategy::ShadowRequired {
-                "SHADOW_REQUIRED_INELIGIBLE_TX_BLOCK"
-            } else {
-                "SHADOW_INELIGIBLE_TX_BLOCK"
-            };
-            return Err(PgTrickleError::ShadowBuildAborted {
-                code: code.to_string(),
-                detail: format!(
-                    "cannot execute blocking manual FULL refresh on {schema}.{table_name} inside a transaction block with full_refresh_strategy='{}'",
-                    strategy.as_str()
-                ),
-            });
+    if schema == st.pgt_schema && table_name == st.pgt_name && st.is_populated {
+        if crate::config::shadow_full_execution_contained() && !st.needs_reinit {
+            crate::refresh::shadow_eligibility::check_shadow_containment_for_full_refresh(
+                st, schema, table_name, true,
+            )?;
+        } else {
+            let strategy = crate::config::pg_trickle_full_refresh_strategy();
+            let fallback = crate::config::pg_trickle_shadow_full_fallback();
+            let blocks_manual_full = strategy == crate::config::FullRefreshStrategy::ShadowRequired
+                || (matches!(
+                    strategy,
+                    crate::config::FullRefreshStrategy::ShadowPreferred
+                        | crate::config::FullRefreshStrategy::Auto
+                ) && fallback == crate::config::ShadowFullFallback::Defer);
+            if blocks_manual_full {
+                let code = if strategy == crate::config::FullRefreshStrategy::ShadowRequired {
+                    "SHADOW_REQUIRED_INELIGIBLE_TX_BLOCK"
+                } else {
+                    "SHADOW_INELIGIBLE_TX_BLOCK"
+                };
+                return Err(PgTrickleError::ShadowBuildAborted {
+                    code: code.to_string(),
+                    detail: format!(
+                        "cannot execute blocking manual FULL refresh on {schema}.{table_name} inside a transaction block with full_refresh_strategy='{}'",
+                        strategy.as_str()
+                    ),
+                });
+            }
         }
     }
     refresh::ensure_scoped_full_policy(st, "manual refresh")?;
@@ -979,40 +1046,7 @@ fn execute_manual_full_refresh_target(
     // For aggregate/distinct STs in DIFFERENTIAL mode, inject COUNT(*)
     // into the defining query so __pgt_count is populated for subsequent
     // differential refreshes.
-    let effective_query = refresh::with_stream_owner(st, || {
-        if st.refresh_mode == RefreshMode::Differential
-            && crate::dvm::query_needs_pgt_count(&st.defining_query)
-        {
-            let mut eq = inject_pgt_count(st.materialization_query());
-            // Also inject AVG auxiliary columns for algebraic AVG maintenance.
-            let (avg_aux, nonnull_aux) =
-                crate::dvm::query_aggregate_aux_columns(&st.defining_query)?;
-            if !avg_aux.is_empty() {
-                eq = inject_avg_aux(&eq, &avg_aux);
-            }
-            // Also inject sum-of-squares columns for STDDEV/VAR maintenance.
-            let sum2_aux = crate::dvm::query_sum2_aux_columns(&st.defining_query);
-            if !sum2_aux.is_empty() {
-                let types = crate::dvm::query_statistical_aux_types(&st.defining_query);
-                let typed = crate::api::typed_statistical_aux_columns(&sum2_aux, &types);
-                eq = inject_sum2_aux_typed(&eq, &typed);
-            }
-            // Also inject cross-product columns for CORR/COVAR/REGR maintenance (P3-2).
-            let covar_aux = crate::dvm::query_covar_aux_columns(&st.defining_query);
-            if !covar_aux.is_empty() {
-                let types = crate::dvm::query_statistical_aux_types(&st.defining_query);
-                let typed = crate::api::typed_statistical_aux_columns(&covar_aux, &types);
-                eq = inject_covar_aux_typed(&eq, &typed);
-            }
-            // Also inject nonnull-count columns for SUM NULL-transition correction (P2-2).
-            if !nonnull_aux.is_empty() {
-                eq = inject_nonnull_aux(&eq, &nonnull_aux);
-            }
-            Ok(eq)
-        } else {
-            Ok(st.materialization_query().to_owned())
-        }
-    })?;
+    let effective_query = build_effective_materialization_query(st)?;
 
     // Compute row_id using the same hash formula as the delta query so
     // the MERGE ON clause matches during subsequent differential refreshes.
@@ -1020,35 +1054,18 @@ fn execute_manual_full_refresh_target(
     // UNION (dedup), convert to UNION ALL and count.
     // For UNION ALL, decompose into per-branch subqueries with
     // child-prefixed row IDs matching diff_union_all's formula.
-    let insert_body = refresh::with_stream_owner(st, || {
-        if let Some(insert) = &centroid_insert {
-            Ok(insert.clone())
-        } else if needs_dual_count {
+    let insert_body = if let Some(insert) = &centroid_insert {
+        insert.clone()
+    } else if needs_dual_count {
+        refresh::with_stream_owner(st, || {
             Ok(crate::dvm::direct_full_refresh_insert_body(
                 &st.defining_query,
                 &effective_query,
             ))
-        } else if crate::dvm::query_needs_union_dedup_count(&st.defining_query) {
-            let col_names = crate::dvm::get_defining_query_columns(&st.defining_query)?;
-            if let Some(union_sql) =
-                crate::dvm::try_union_dedup_refresh_sql(&st.defining_query, &col_names)
-            {
-                Ok(union_sql)
-            } else {
-                let row_id_expr = crate::dvm::row_id_expr_for_query(&st.defining_query);
-                Ok(format!(
-                    "SELECT {row_id_expr} AS __pgt_row_id, sub.* FROM ({effective_query}) sub",
-                ))
-            }
-        } else if let Some(ua_sql) = crate::dvm::try_union_all_refresh_sql(&st.defining_query) {
-            Ok(ua_sql)
-        } else {
-            let row_id_expr = crate::dvm::row_id_expr_for_query(&st.defining_query);
-            Ok(format!(
-                "SELECT {row_id_expr} AS __pgt_row_id, sub.* FROM ({effective_query}) sub",
-            ))
-        }
-    })?;
+        })?
+    } else {
+        build_standard_insert_body(st, &effective_query)?
+    };
 
     let insert_body = if let Some(spec) = &retained_live {
         format!(

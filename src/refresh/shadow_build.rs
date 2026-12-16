@@ -2,17 +2,20 @@
 //! Phase 2a (`BUILDING` under imported `Snap_0`), and Phase 2b (`INDEXING`)
 //! for availability-preserving shadow FULL refresh (#1519 Phase 2).
 
-use crate::api::helpers::{ColumnDef, quote_identifier};
+use crate::api::helpers::{
+    ColumnDef, ensure_differential_storage_auxiliary_columns, quote_identifier,
+};
 use crate::catalog::StreamTableMeta;
+use crate::dag::RefreshMode;
 use crate::error::PgTrickleError;
 use crate::refresh::FullRefreshReason;
 use crate::refresh::shadow_eligibility::{
     ClonedUserIndex, ShadowEligibility, check_shadow_eligibility, compute_storage_fingerprint,
 };
 use crate::refresh::shadow_lifecycle::{
-    FrozenSourceEntry, ShadowBuildState, ShadowTriggerKind, acquire_retention_locks_ordered,
-    acquire_shadow_build_owner_lock, release_shadow_build_owner_lock, shadow_build_owner_lock_key,
-    transition_shadow_build_state, verify_and_drop_private_relation,
+    FrozenExecutionContract, FrozenSourceEntry, ShadowBuildState, ShadowTriggerKind,
+    acquire_retention_locks_ordered, acquire_shadow_build_owner_lock,
+    release_shadow_build_owner_lock, shadow_build_owner_lock_key, transition_shadow_build_state,
 };
 use crate::shmem::{self, ShadowHandoffState};
 use crate::version::{Frontier, lsn_to_u64};
@@ -36,6 +39,10 @@ pub(crate) struct ShadowBuildContext {
     pub shadow_relid: pg_sys::Oid,
     pub shadow_table_name: String,
     pub start_contract_gen: i64,
+    pub start_semantic_gen: i64,
+    pub start_storage_gen: i64,
+    pub start_cost_model_gen: i64,
+    pub frozen_contract: FrozenExecutionContract,
     pub storage_fingerprint: Vec<u8>,
     pub shadow_fingerprint: Vec<u8>,
     pub frozen_sources: Vec<FrozenSourceEntry>,
@@ -69,6 +76,21 @@ impl ShadowBuildContext {
             }
         }
         set.into_iter().collect()
+    }
+
+    /// Project the frozen execution contract onto `live_st` so Phases 2a/2b/3
+    /// evaluate identical query semantics regardless of concurrent DDL/reinit.
+    pub fn build_st(&self, live_st: &StreamTableMeta) -> StreamTableMeta {
+        let mut st = live_st.clone();
+        if !self.frozen_contract.defining_query.is_empty() {
+            st.defining_query = self.frozen_contract.defining_query.clone();
+            st.defining_query_hash = self.frozen_contract.defining_query_hash;
+            st.has_keyless_source = self.frozen_contract.has_keyless_source;
+            st.functions_used = Some(self.frozen_contract.functions_used.clone());
+            st.function_hashes = self.frozen_contract.function_hashes.clone();
+        }
+        st.needs_reinit = false;
+        st
     }
 }
 
@@ -144,6 +166,112 @@ pub(crate) fn is_retryable_lock_or_deadlock(sqlstate: Option<&str>, message: &st
         || lower.contains("lock not available")
         || lower.contains("could not obtain lock")
         || lower.contains("deadlock detected")
+}
+
+pub(crate) fn is_shadow_build_statement_timeout(
+    sqlstate: Option<&str>,
+    message: &str,
+    elapsed: Duration,
+    max_duration_s: i32,
+) -> bool {
+    sqlstate == Some("57014")
+        && message.to_ascii_lowercase().contains("statement timeout")
+        && max_duration_s > 0
+        && elapsed >= Duration::from_secs(u64::try_from(max_duration_s).unwrap_or_default())
+}
+
+pub(crate) fn shadow_build_timeout_error(phase: &str, detail: impl Into<String>) -> PgTrickleError {
+    PgTrickleError::ShadowBuildAborted {
+        code: "SHADOW_BUILD_TIMEOUT".to_string(),
+        detail: format!(
+            "{phase} exceeded shadow_max_build_duration_s: {}",
+            detail.into()
+        ),
+    }
+}
+
+pub(crate) fn reload_pending_guc_config() {
+    // SAFETY: Reading ConfigReloadPending and invoking ProcessConfigFile(PGC_SIGHUP)
+    // follows PostgreSQL's background-worker SIGHUP reload protocol so dynamic
+    // shadow workers observe ALTER SYSTEM + pg_reload_conf() changes mid-build.
+    unsafe {
+        if pg_sys::ConfigReloadPending != 0 {
+            pg_sys::ConfigReloadPending = 0;
+            pg_sys::ProcessConfigFile(pg_sys::GucContext::PGC_SIGHUP);
+        }
+    }
+}
+
+pub(crate) fn check_remaining_build_duration_ms(
+    ctx: &ShadowBuildContext,
+    phase: &str,
+) -> Result<Option<i64>, PgTrickleError> {
+    reload_pending_guc_config();
+    let max_duration_s = crate::config::pg_trickle_shadow_max_build_duration_s();
+    if max_duration_s <= 0 {
+        return Ok(None);
+    }
+    let max_ms = i128::from(max_duration_s) * 1_000;
+    let elapsed_ms = ctx.started_at.elapsed().as_millis() as i128;
+    if elapsed_ms >= max_ms {
+        return Err(shadow_build_timeout_error(
+            phase,
+            format!("elapsed {}ms >= limit {}ms", elapsed_ms, max_ms),
+        ));
+    }
+    let remaining = (max_ms - elapsed_ms).clamp(1, i128::from(i32::MAX)) as i64;
+    Ok(Some(remaining))
+}
+
+pub(crate) fn set_shadow_build_statement_timeout(
+    ctx: &ShadowBuildContext,
+    phase: &str,
+) -> Result<(), PgTrickleError> {
+    if let Some(remaining_ms) = check_remaining_build_duration_ms(ctx, phase)? {
+        // nosemgrep: rust.spi.run.dynamic-format — remaining_ms is clamped positive integer milliseconds.
+        Spi::run(&format!("SET LOCAL statement_timeout = '{remaining_ms}ms'"))
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+    }
+    Ok(())
+}
+
+pub(crate) fn measure_pinned_buffer_bytes(
+    frozen_sources: &[FrozenSourceEntry],
+) -> Result<u64, PgTrickleError> {
+    let buffer_oids_i64: Vec<i64> = frozen_sources
+        .iter()
+        .filter_map(|s| s.buffer_oid.map(i64::from))
+        .collect();
+    if buffer_oids_i64.is_empty() {
+        return Ok(0);
+    }
+    let pinned_bytes = Spi::get_one_with_args::<i64>(
+        "SELECT COALESCE(SUM(pg_catalog.pg_total_relation_size(o::oid)), 0)::bigint
+           FROM unnest($1::bigint[]) AS o",
+        &[buffer_oids_i64.into()],
+    )
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+    .unwrap_or(0)
+    .max(0) as u64;
+    Ok(pinned_bytes)
+}
+
+pub(crate) fn check_pin_buffer_budget(
+    frozen_sources: &[FrozenSourceEntry],
+    phase: &str,
+) -> Result<u64, PgTrickleError> {
+    reload_pending_guc_config();
+    let pinned_bytes = measure_pinned_buffer_bytes(frozen_sources)?;
+    let max_pin_bytes = crate::config::pg_trickle_shadow_max_pin_buffer_bytes();
+    if max_pin_bytes > 0 && pinned_bytes > max_pin_bytes {
+        return Err(PgTrickleError::ShadowBuildAborted {
+            code: "SHADOW_PIN_BUFFER_EXCEEDED".to_string(),
+            detail: format!(
+                "{phase}: pinned change buffers ({pinned_bytes} bytes) exceeded shadow_max_pin_buffer_bytes ({max_pin_bytes} bytes)"
+            ),
+        });
+    }
+    Ok(pinned_bytes)
 }
 
 pub(crate) fn extract_panic_error(
@@ -262,6 +390,13 @@ pub(crate) fn prepare_shadow_build(
     is_in_tx_block: bool,
     reserved_build_id: Option<i64>,
 ) -> Result<Result<ShadowBuildContext, ShadowEligibility>, PgTrickleError> {
+    if crate::config::shadow_full_execution_contained() {
+        return Err(PgTrickleError::ShadowBuildAborted {
+            code: "SHADOW_FULL_CONTAINED".to_string(),
+            detail: "shadow FULL execution is disabled in v0.109.0 release packages (#1519)"
+                .to_string(),
+        });
+    }
     let started_at = Instant::now();
     shadow_transaction(AssertUnwindSafe(
         || -> Result<Result<ShadowBuildContext, ShadowEligibility>, PgTrickleError> {
@@ -323,6 +458,9 @@ pub(crate) fn prepare_shadow_build(
             let frozen_json = serde_json::to_string(&preflight.frozen_sources).map_err(|e| {
                 PgTrickleError::InternalError(format!("serialize frozen_sources: {e}"))
             })?;
+            let contract_json = serde_json::to_string(&preflight.frozen_contract).map_err(|e| {
+                PgTrickleError::InternalError(format!("serialize frozen_contract: {e}"))
+            })?;
             // SAFETY: MyProcPid is valid inside a connected backend/BGW.
             let worker_pid = unsafe { pg_sys::MyProcPid };
 
@@ -330,13 +468,15 @@ pub(crate) fn prepare_shadow_build(
                 "INSERT INTO pgtrickle.pgt_shadow_builds (
                      build_id, pgt_id, pgt_schema, pgt_name, generation, state, trigger_kind,
                      owner_lock_key, worker_pid, live_relid, shadow_table_name,
-                     start_contract_gen, storage_fingerprint, frozen_sources
+                     start_contract_gen, start_semantic_gen, start_storage_gen, start_cost_model_gen,
+                     storage_fingerprint, frozen_sources, frozen_contract
                  ) VALUES (
-                     COALESCE($12::bigint, nextval(pg_catalog.pg_get_serial_sequence(
+                     COALESCE($16::bigint, nextval(pg_catalog.pg_get_serial_sequence(
                          'pgtrickle.pgt_shadow_builds', 'build_id')::regclass)),
                      $1, $2, $3, $4, 'PREPARING', $5,
                      0, $6, $7, $8,
-                     $9, $10, $11::jsonb
+                     $9, $10, $11, $12,
+                     $13, $14::jsonb, $15::jsonb
                  )
                  RETURNING build_id",
                 &[
@@ -349,8 +489,12 @@ pub(crate) fn prepare_shadow_build(
                     st.pgt_relid.into(),
                     shadow_table_name.as_str().into(),
                     st.contract_generation.into(),
+                    st.semantic_generation.into(),
+                    st.storage_generation.into(),
+                    st.cost_model_generation.into(),
                     preflight.storage_fingerprint.as_slice().into(),
                     frozen_json.as_str().into(),
+                    contract_json.as_str().into(),
                     reserved_build_id.into(),
                 ],
             )
@@ -361,6 +505,32 @@ pub(crate) fn prepare_shadow_build(
 
             let owner_lock_key = shadow_build_owner_lock_key(build_id);
             let shadow_relid = crate::api::setup_shadow_storage_relation(&st, &shadow_table_name)?;
+            if st.refresh_mode == RefreshMode::Differential
+                && !preflight.frozen_contract.aux_columns.is_empty()
+            {
+                let frozen_def = preflight.frozen_contract.defining_query.as_str();
+                crate::refresh::with_stream_owner(&st, || {
+                    ensure_differential_storage_auxiliary_columns(
+                        &st.pgt_schema,
+                        &shadow_table_name,
+                        frozen_def,
+                    )
+                })?;
+            }
+            let qualified_shadow = format!(
+                "{}.{}",
+                quote_identifier(&st.pgt_schema),
+                quote_identifier(&shadow_table_name),
+            );
+            // Tag private shadow relation with generation & OID attestation so
+            // OID-locked cleanup can reject concurrent DDL replacements (#1644).
+            // Cleared under ACCESS EXCLUSIVE immediately before rename at cutover.
+            // nosemgrep: rust.spi.run.dynamic-format — qualified_shadow is quoted and tag values are numeric IDs.
+            Spi::run(&format!(
+                "COMMENT ON TABLE {qualified_shadow} IS 'pg_trickle:shadow:{build_id}:{generation}:{}'",
+                shadow_relid.to_u32()
+            ))
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
 
             let registered = Spi::get_one_with_args::<bool>(
                 "WITH inventory AS (
@@ -402,6 +572,10 @@ pub(crate) fn prepare_shadow_build(
                 shadow_relid,
                 shadow_table_name,
                 start_contract_gen: st.contract_generation,
+                start_semantic_gen: st.semantic_generation,
+                start_storage_gen: st.storage_generation,
+                start_cost_model_gen: st.cost_model_generation,
+                frozen_contract: preflight.frozen_contract,
                 storage_fingerprint: preflight.storage_fingerprint,
                 shadow_fingerprint: Vec::new(),
                 frozen_sources: preflight.frozen_sources,
@@ -429,6 +603,13 @@ pub(crate) fn execute_snapshot_fencing_and_bulk_build(
     ctx: &mut ShadowBuildContext,
     st: &StreamTableMeta,
 ) -> Result<(), PgTrickleError> {
+    if crate::config::shadow_full_execution_contained() {
+        return Err(PgTrickleError::ShadowBuildAborted {
+            code: "SHADOW_FULL_CONTAINED".to_string(),
+            detail: "shadow FULL execution is disabled in v0.109.0 release packages (#1519)"
+                .to_string(),
+        });
+    }
     // Txn 0b: Transition PREPARING -> SNAPSHOT_FENCING and look up db_name.
     let (db_name, database_oid) = shadow_transaction(AssertUnwindSafe(
         || -> Result<(String, u32), PgTrickleError> {
@@ -628,7 +809,10 @@ fn execute_fencing_and_bulk_inner(
     // Phase 2a (`BUILDING`): execute bulk INSERT under Snap_0 in REPEATABLE READ.
     let bulk_start = Instant::now();
     let bulk_res = std::panic::catch_unwind(AssertUnwindSafe(|| -> Result<i64, PgTrickleError> {
-        with_transaction_snapshot(|| execute_bulk_insert_under_snap0(ctx, st))
+        with_transaction_snapshot(|| {
+            set_shadow_build_statement_timeout(ctx, "Phase 2a bulk build")?;
+            execute_bulk_insert_under_snap0(ctx, st)
+        })
     }));
     match bulk_res {
         Ok(Ok(rows)) => {
@@ -643,7 +827,15 @@ fn execute_fencing_and_bulk_inner(
         }
         Err(payload) => {
             abort_current_transaction_cleanly();
-            let (msg, _sqlstate) = extract_panic_error(&payload);
+            let (msg, sqlstate) = extract_panic_error(&payload);
+            if is_shadow_build_statement_timeout(
+                sqlstate.as_deref(),
+                &msg,
+                ctx.started_at.elapsed(),
+                crate::config::pg_trickle_shadow_max_build_duration_s(),
+            ) {
+                return Err(shadow_build_timeout_error("Phase 2a bulk build", msg));
+            }
             Err(PgTrickleError::ShadowBuildAborted {
                 code: "SHADOW_BULK_BUILD_FAILED".to_string(),
                 detail: msg,
@@ -658,17 +850,11 @@ fn execute_bulk_insert_under_snap0(
 ) -> Result<i64, PgTrickleError> {
     crate::refresh::shadow_test_barrier(st.pgt_id, &st.pgt_name, "shadow_building");
 
-    let insert_body = crate::refresh::with_stream_owner(st, || {
-        if let Some(ua_sql) = crate::dvm::try_union_all_refresh_sql(&st.defining_query) {
-            Ok(ua_sql)
-        } else {
-            let row_id_expr = crate::dvm::row_id_expr_for_query(&st.defining_query);
-            Ok(format!(
-                "SELECT {row_id_expr} AS __pgt_row_id, sub.* FROM ({}) sub",
-                st.materialization_query()
-            ))
-        }
-    })?;
+    let build_st = ctx.build_st(st);
+    let effective_query =
+        crate::api::refresh_ops::build_effective_materialization_query(&build_st)?;
+    let insert_body =
+        crate::api::refresh_ops::build_standard_insert_body(&build_st, &effective_query)?;
 
     let mut target_columns = vec!["__pgt_row_id".to_string()];
     target_columns.extend(
@@ -676,6 +862,11 @@ fn execute_bulk_insert_under_snap0(
             .into_iter()
             .map(|(name, _)| name),
     );
+    if build_st.refresh_mode == RefreshMode::Differential {
+        for (aux_name, _) in &ctx.frozen_contract.aux_columns {
+            target_columns.push(aux_name.clone());
+        }
+    }
     let target_cols_sql = target_columns
         .iter()
         .map(|col| quote_identifier(col).to_string())
@@ -692,7 +883,7 @@ fn execute_bulk_insert_under_snap0(
     // Grant transaction-scoped INSERT privilege only if stream owner differs from
     // current_user, and immediately REVOKE before committing Txn 2 so
     // original_owner never holds any grant on __pgt_shadow_*.
-    let owner_name = crate::refresh::stream_owner_name(st)?;
+    let owner_name = crate::refresh::stream_owner_name(&build_st)?;
     let current_user = Spi::get_one::<String>("SELECT current_user::text")
         .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
         .unwrap_or_default();
@@ -712,7 +903,7 @@ fn execute_bulk_insert_under_snap0(
     Spi::run("SET LOCAL row_security = off") // nosemgrep: sql.row-security.disabled — privileged refresh bookkeeping; with_stream_owner restores row_security=on for owner.
         .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
 
-    let rows_res = crate::refresh::with_stream_owner(st, || {
+    let rows_res = crate::refresh::with_stream_owner(&build_st, || {
         Spi::connect_mut(|client| {
             // nosemgrep: rust.spi.connect_mut.dynamic-format — target is quoted shadow table and query is owner-validated defining query.
             let result = client
@@ -795,6 +986,8 @@ pub(crate) fn execute_shadow_indexing(
 ) -> Result<(), PgTrickleError> {
     let idx_start = Instant::now();
     shadow_transaction(AssertUnwindSafe(|| -> Result<(), PgTrickleError> {
+        set_shadow_build_statement_timeout(ctx, "Phase 2b indexing")?;
+        check_pin_buffer_budget(&ctx.frozen_sources, "Phase 2b indexing")?;
         let transitioned = transition_shadow_build_state(
             ctx.build_id,
             ctx.generation,
@@ -826,7 +1019,8 @@ pub(crate) fn execute_shadow_indexing(
         .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
 
         // Build ColumnDefs + parsed_tree to match setup_storage_table's exact
-        // __pgt_row_id index & REPLICA IDENTITY logic.
+        // __pgt_row_id index & REPLICA IDENTITY logic using user columns only.
+        let build_st = ctx.build_st(st);
         let columns: Vec<ColumnDef> = Spi::connect(|client| {
             let rows = client.select(
                 "SELECT a.attname::text, a.atttypid, a.atttypmod
@@ -834,7 +1028,7 @@ pub(crate) fn execute_shadow_indexing(
                   WHERE a.attrelid = $1
                     AND a.attnum > 0
                     AND NOT a.attisdropped
-                    AND a.attname::text <> '__pgt_row_id'
+                    AND NOT pg_catalog.starts_with(a.attname::text, '__pgt_')
                   ORDER BY a.attnum",
                 None,
                 &[ctx.live_relid.into()],
@@ -854,15 +1048,15 @@ pub(crate) fn execute_shadow_indexing(
         })
         .map_err(|e: pgrx::spi::Error| PgTrickleError::SpiError(e.to_string()))?;
 
-        let parsed = crate::refresh::with_stream_owner(st, || {
-            crate::dvm::parse_defining_query_full(&st.defining_query)
+        let parsed = crate::refresh::with_stream_owner(&build_st, || {
+            crate::dvm::parse_defining_query_full(&build_st.defining_query)
         })?;
         let auto_index = crate::config::pg_trickle_auto_index();
         crate::api::create_storage_row_id_index_and_replica_identity(
             &ctx.pgt_schema,
             &ctx.shadow_table_name,
             &columns,
-            st.has_keyless_source,
+            build_st.has_keyless_source,
             false,
             Some(&parsed),
             auto_index,
@@ -1047,12 +1241,26 @@ pub(crate) fn abort_shadow_build_cleanly(
             pgrx::warning!("pg_trickle: deferring cleanup after rollback: {}", e);
             return Err(e);
         }
-        let _ = verify_and_drop_private_relation(
+        let shadow_tag = format!(
+            "pg_trickle:shadow:{}:{}:{}",
+            ctx.build_id,
+            ctx.generation,
+            ctx.shadow_relid.to_u32()
+        );
+        if let Err(e) = super::shadow_lifecycle::verify_and_drop_private_relation_tagged(
             &ctx.pgt_schema,
             &ctx.shadow_table_name,
             ctx.shadow_relid,
             false,
-        );
+            Some(&shadow_tag),
+        ) {
+            pgrx::warning!(
+                "pg_trickle: deferring shadow relation cleanup for build {}: {}",
+                ctx.build_id,
+                e
+            );
+            return Err(e);
+        }
 
         let _ = Spi::run_with_args(
             "UPDATE pgtrickle.pgt_stream_tables
@@ -1122,6 +1330,12 @@ type HelperBuildSetup = (
 pub extern "C-unwind" fn pg_trickle_shadow_helper_main(_arg: pg_sys::Datum) {
     crate::scheduler::dispatch::install_postgres_sigterm_handler();
     BackgroundWorker::attach_signal_handlers(pgrx::bgworkers::SignalWakeFlags::SIGHUP);
+    if crate::config::shadow_full_execution_contained() {
+        pgrx::warning!(
+            "pg_trickle shadow helper: Shadow FULL execution is contained in v0.109.0 (#1519); exiting"
+        );
+        return;
+    }
 
     let extra = BackgroundWorker::get_extra();
     let Some((db_name, build_id, generation)) = parse_helper_extra(extra) else {

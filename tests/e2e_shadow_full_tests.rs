@@ -834,6 +834,8 @@ async fn test_shadow_full_fingerprint_drift_and_ddl_topology_abort() {
     let (barrier_conn, blocker_pid) = hold_shadow_barrier(&db, pgt_id, "shadow_indexing").await;
     set_shadow_chaos(&db, "drift_st", "shadow_indexing").await;
     configure_fast_scheduler(&db, "shadow_required").await;
+    db.alter_system_set_and_wait("pg_trickle.shadow_max_concurrent_builds", "6", "6")
+        .await;
     db.alter_system_set_and_wait("pg_trickle.max_consecutive_errors", "50", "50")
         .await;
     db.execute("INSERT INTO public.src_drift VALUES (3, 30)")
@@ -904,6 +906,8 @@ async fn test_shadow_full_truncate_barrier_budgets_and_cancel() {
         hold_shadow_barrier(&db, pgt_id, "shadow_before_catchup").await;
     set_shadow_chaos(&db, "trunc_st", "shadow_before_catchup").await;
     configure_fast_scheduler(&db, "shadow_required").await;
+    db.alter_system_set_and_wait("pg_trickle.shadow_max_concurrent_builds", "6", "6")
+        .await;
     db.alter_system_set_and_wait("pg_trickle.max_consecutive_errors", "50", "50")
         .await;
     db.execute("INSERT INTO public.src_trunc VALUES (51, 'trigger_trunc')")
@@ -938,11 +942,11 @@ async fn test_shadow_full_truncate_barrier_budgets_and_cancel() {
     let (pin_barrier, pin_pid) =
         hold_shadow_barrier(&db, budget_pgt_id, "shadow_before_catchup").await;
     set_shadow_chaos(&db, "budget_st", "shadow_before_catchup").await;
-    db.alter_system_set_and_wait("pg_trickle.shadow_max_pin_buffer_bytes", "1", "1")
-        .await;
     db.execute("INSERT INTO public.src_budget VALUES (9998, 'trigger_pin_budget')")
         .await;
     wait_for_shadow_barrier(&db, budget_pgt_id, "shadow_before_catchup", pin_pid).await;
+    db.alter_system_set_and_wait("pg_trickle.shadow_max_pin_buffer_bytes", "1", "1")
+        .await;
     db.execute("INSERT INTO public.src_budget VALUES (9999, 'exceed_pin_budget')")
         .await;
     clear_shadow_chaos(&db).await;
@@ -1037,7 +1041,7 @@ async fn test_shadow_full_strategy_matrix_and_no_fallback_under_shadow_required(
     .await;
     db.create_st(
         "public.strat_inelig_st",
-        "SELECT grp, sum(val) AS total FROM public.src_strat GROUP BY grp",
+        "SELECT id, ROW_NUMBER() OVER (ORDER BY id) AS rn FROM public.src_strat",
         "1s",
         "FULL",
     )
@@ -1165,6 +1169,8 @@ async fn test_shadow_full_retirement_overlap_gate_and_post_commit_drop() {
         hold_shadow_barrier(&db, pgt_id, "shadow_retired_pending_drop").await;
     set_shadow_chaos(&db, "retire_st", "shadow_retired_pending_drop").await;
     configure_fast_scheduler(&db, "shadow_required").await;
+    db.alter_system_set_and_wait("pg_trickle.shadow_max_concurrent_builds", "6", "6")
+        .await;
     db.alter_system_set_and_wait("pg_trickle.max_consecutive_errors", "50", "50")
         .await;
     db.execute("INSERT INTO public.src_ret VALUES (3, 300)")
@@ -1379,6 +1385,8 @@ async fn test_shadow_full_failpoints_rollback_cleanly_at_every_phase() {
     .await;
     let pgt_id = pgt_id_of(&db, "fp_st").await;
     configure_fast_scheduler(&db, "shadow_required").await;
+    db.alter_system_set_and_wait("pg_trickle.shadow_max_concurrent_builds", "6", "6")
+        .await;
     db.alter_system_set_and_wait("pg_trickle.max_consecutive_errors", "50", "50")
         .await;
 
@@ -2227,4 +2235,997 @@ async fn test_shadow_rollback_preserves_conflicting_stage() {
         .await
     );
     assert_eq!(db.query_scalar::<String>(&witness).await, before);
+}
+
+// ── P0/P1 Fixes (#1649, #1644, #1645, #1646) & Phase 5 (#1562) ───────────────
+
+async fn assert_differential_oracle_with_aux(
+    db: &E2eDb,
+    live_st: &str,
+    user_cols_csv: &str,
+    defining_query: &str,
+) {
+    // 1. User columns must match the raw defining query multiset.
+    let raw_diff: i64 = db
+        .query_scalar(&format!(
+            "SELECT count(*) FROM (
+                 (SELECT {user_cols_csv} FROM {live_st} EXCEPT ALL ({defining_query}))
+                 UNION ALL
+                 (({defining_query}) EXCEPT ALL SELECT {user_cols_csv} FROM {live_st})
+             ) diff"
+        ))
+        .await;
+    assert_eq!(
+        raw_diff, 0,
+        "user columns of {live_st} diverged from defining query"
+    );
+
+    // 2. Full storage (user columns + __pgt_row_id + aux columns when non-statistical)
+    // must also be cleanly refreshable via subsequent DIFFERENTIAL refreshes.
+    let ref_name = format!("__diff_oracle_ref_{}", live_st.replace('.', "_"));
+    db.execute(&format!(
+        "DO $$ BEGIN PERFORM pgtrickle.drop_stream_table('{ref_name}'); EXCEPTION WHEN OTHERS THEN NULL; END $$;"
+    ))
+    .await;
+    db.create_st(&ref_name, defining_query, "1h", "DIFFERENTIAL")
+        .await;
+    let ref_diff: i64 = db
+        .query_scalar(&format!(
+            "SELECT count(*) FROM (
+                 (SELECT * FROM {live_st} EXCEPT ALL SELECT * FROM {ref_name})
+                 UNION ALL
+                 (SELECT * FROM {ref_name} EXCEPT ALL SELECT * FROM {live_st})
+             ) diff"
+        ))
+        .await;
+    assert_eq!(
+        ref_diff, 0,
+        "shadow-refreshed {live_st} storage (including __pgt_row_id and aux cols) diverged from DIFFERENTIAL oracle"
+    );
+    db.execute(&format!("SELECT pgtrickle.drop_stream_table('{ref_name}')"))
+        .await;
+}
+
+#[tokio::test]
+async fn test_issue_1649_rewrite_rule_suppression_aborts_publication_and_ordinary_capture() {
+    // Part A: Shadow FULL cutover fails closed when an INSTEAD NOTHING INSERT rule
+    // exists on pgtrickle_changes.changes_pgt_<id>.
+    let (db, id) = cutover_fixture().await;
+    let witness = format!(
+        "SELECT jsonb_build_array(
+             'cut_live'::regclass::oid,
+             (SELECT jsonb_agg(l ORDER BY id) FROM cut_live l),
+             (SELECT jsonb_agg(g ORDER BY id) FROM cut_gold g),
+             (SELECT count(*) FROM pgtrickle_changes.changes_pgt_{id})
+         )::text"
+    );
+    let before: String = db.query_scalar(&witness).await;
+
+    let (build, barrier) = start_shadow_until_diff_stage(&db, id, "cut_live").await;
+    db.execute(&format!(
+        "CREATE RULE suppress_shadow_pub AS
+             ON INSERT TO pgtrickle_changes.changes_pgt_{id}
+             DO INSTEAD NOTHING"
+    ))
+    .await;
+    release_shadow_barrier(barrier, id, "shadow_staging_diff").await;
+
+    let (state, code, detail) = wait_for_shadow_build_terminal(&db, build).await;
+    assert_eq!(state, "FAILED", "{detail:?}");
+    assert_eq!(
+        code.as_deref(),
+        Some("SHADOW_PUBLICATION_SUPPRESSED"),
+        "unexpected error_code {code:?}: {detail:?}"
+    );
+    assert_eq!(db.query_scalar::<String>(&witness).await, before);
+
+    // Part B: Ordinary downstream capture fails closed when the buffer carries
+    // a suppressive INSERT rewrite rule.
+    db.execute(&format!(
+        "DROP RULE IF EXISTS suppress_shadow_pub ON pgtrickle_changes.changes_pgt_{id}"
+    ))
+    .await;
+    db.execute(&format!(
+        "CREATE RULE suppress_ordinary_pub AS
+             ON INSERT TO pgtrickle_changes.changes_pgt_{id}
+             DO INSTEAD NOTHING"
+    ))
+    .await;
+    db.execute("INSERT INTO cut_src VALUES (3, 30)").await;
+    let err = sqlx::query("SELECT pgtrickle.refresh_stream_table('cut_live')")
+        .execute(&db.pool)
+        .await
+        .expect_err("ordinary refresh must reject DO INSTEAD NOTHING rule on downstream buffer");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("rewrite rule") || msg.contains("INSTEAD"),
+        "unexpected error for suppressed ordinary downstream buffer: {msg}"
+    );
+}
+
+#[tokio::test]
+async fn test_issue_1644_oid_locked_cleanup_spares_concurrent_ddl_replacement() {
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
+    db.execute("CREATE TABLE public.i1644_src (id INT PRIMARY KEY, v INT NOT NULL)")
+        .await;
+    db.execute("INSERT INTO public.i1644_src SELECT g, g FROM generate_series(1, 20) g")
+        .await;
+    db.create_st(
+        "i1644_st",
+        "SELECT id, v FROM public.i1644_src",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    configure_fast_scheduler(&db, "locked").await;
+
+    let pgt_id = pgt_id_of(&db, "i1644_st").await;
+    let (barrier, barrier_pid) = hold_shadow_barrier(&db, pgt_id, "shadow_building").await;
+    set_shadow_chaos(&db, "i1644_st", "shadow_building").await;
+
+    let build_id: i64 = db
+        .query_scalar("SELECT pgtrickle.start_shadow_full_refresh('i1644_st')")
+        .await;
+
+    wait_for_shadow_barrier(&db, pgt_id, "shadow_building", barrier_pid).await;
+
+    let shadow_name: String = db
+        .query_scalar(&format!(
+            "SELECT shadow_table_name FROM pgtrickle.pgt_shadow_builds WHERE build_id = {build_id}"
+        ))
+        .await;
+
+    // Simulate concurrent DDL drop/recreate replacement on the same relation name
+    // while worker is pre-cutover: original tagged OID disappears and an unrelated
+    // user table now occupies shadow_name.
+    db.execute(&format!("DROP TABLE public.{shadow_name}"))
+        .await;
+    db.execute(&format!(
+        "CREATE TABLE public.{shadow_name} AS SELECT 999 AS user_payload"
+    ))
+    .await;
+
+    let cancelled: bool = db
+        .query_scalar("SELECT pgtrickle.cancel_shadow_refresh('i1644_st')")
+        .await;
+    assert!(cancelled, "cancel_shadow_refresh must return true");
+
+    clear_shadow_chaos(&db).await;
+    release_shadow_barrier(barrier, pgt_id, "shadow_building").await;
+
+    // Worker cleanup sees shadow_relid no longer exists; OID-locked verification
+    // must NEVER drop the unrelated replacement table!
+    let terminal = wait_for_shadow_build_terminal(&db, build_id).await;
+    assert!(
+        terminal.0 == "ABORTED" || terminal.0 == "FAILED",
+        "unexpected terminal state: {terminal:?}"
+    );
+    assert_eq!(
+        db.query_scalar::<i32>(&format!("SELECT user_payload FROM public.{shadow_name}"))
+            .await,
+        999,
+        "#1644: concurrent DDL replacement table at {shadow_name} must remain untouched!"
+    );
+}
+
+#[tokio::test]
+async fn test_issue_1645_post_cutover_retirement_failure_does_not_retrigger_locked_full() {
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
+    db.execute("CREATE TABLE public.i1645_src (id INT PRIMARY KEY, v INT NOT NULL)")
+        .await;
+    db.execute("INSERT INTO public.i1645_src SELECT g, g * 10 FROM generate_series(1, 10) g")
+        .await;
+    db.create_st(
+        "i1645_st",
+        "SELECT id, v FROM public.i1645_src",
+        "1h",
+        "FULL",
+    )
+    .await;
+    configure_fast_scheduler(&db, "auto").await;
+    db.alter_system_set_and_wait("pg_trickle.shadow_full_fallback", "'locked'", "locked")
+        .await;
+    db.alter_system_set_and_wait("pg_trickle.shadow_full_min_bytes", "0", "0")
+        .await;
+
+    let pgt_id = pgt_id_of(&db, "i1645_st").await;
+    db.execute("DELETE FROM pgtrickle.pgt_refresh_history WHERE pgt_id = (SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'i1645_st')")
+        .await;
+
+    // Force Phase 6 (RETIRED_PENDING_DROP -> COMPLETED) to raise an error AFTER cutover has
+    // already committed RETIRED_PENDING_DROP.
+    db.execute(
+        "CREATE FUNCTION public.fail_phase6_complete_1645() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+             RAISE EXCEPTION 'injected post-cutover retirement cleanup failure';
+         END $$",
+    )
+    .await;
+    db.execute(&format!(
+        "CREATE TRIGGER fail_phase6_complete_1645
+             BEFORE UPDATE OF state ON pgtrickle.pgt_shadow_builds
+             FOR EACH ROW
+             WHEN (NEW.pgt_id = {pgt_id} AND NEW.state = 'COMPLETED')
+             EXECUTE FUNCTION public.fail_phase6_complete_1645()"
+    ))
+    .await;
+
+    db.execute("INSERT INTO public.i1645_src VALUES (11, 110)")
+        .await;
+    // Run scheduled FULL refresh by updating schedule to '1s'.
+    db.execute("SELECT pgtrickle.alter_stream_table('i1645_st', schedule => '1s')")
+        .await;
+
+    let published = db
+        .wait_for_condition(
+            "shadow build commits RETIRED_PENDING_DROP and publishes row 11",
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM public.i1645_st WHERE id = 11)
+                    AND EXISTS (
+                        SELECT 1 FROM pgtrickle.pgt_shadow_builds
+                         WHERE pgt_id = {pgt_id} AND state = 'RETIRED_PENDING_DROP'
+                    )"
+            ),
+            SCHEDULER_TIMEOUT,
+            POLL_INTERVAL,
+        )
+        .await;
+    assert!(published, "shadow build did not publish cutover");
+
+    // Slow schedule cleanly so we inspect exact refresh history counts before another tick.
+    db.execute("SELECT pgtrickle.alter_stream_table('i1645_st', schedule => '1h')")
+        .await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+
+    let full_count: i64 = db
+        .query_scalar(&format!(
+            "SELECT count(*) FROM pgtrickle.pgt_refresh_history
+              WHERE pgt_id = {pgt_id} AND action = 'FULL' AND status = 'COMPLETED'"
+        ))
+        .await;
+    assert_eq!(
+        full_count, 1,
+        "#1645: failed Phase 6 retirement with fallback='locked' must NOT run a second locked FULL refresh (full_count={full_count})"
+    );
+    let methods: String = db
+        .query_scalar(&format!(
+            "SELECT merge_strategy_used FROM pgtrickle.pgt_refresh_history
+              WHERE pgt_id = {pgt_id} AND action = 'FULL' ORDER BY refresh_id DESC LIMIT 1"
+        ))
+        .await;
+    assert_eq!(methods, "SHADOW_FULL");
+
+    // Remove the Phase 6 fault trigger and verify reaper cleans RETIRED_PENDING_DROP -> COMPLETED.
+    db.execute("DROP TRIGGER fail_phase6_complete_1645 ON pgtrickle.pgt_shadow_builds")
+        .await;
+    let reaped = db
+        .wait_for_condition(
+            "reaper drops retired relation and marks COMPLETED",
+            &format!(
+                "SELECT NOT EXISTS (
+                     SELECT 1 FROM pgtrickle.pgt_shadow_builds
+                      WHERE pgt_id = {pgt_id} AND state <> 'COMPLETED'
+                 )"
+            ),
+            SCHEDULER_TIMEOUT,
+            POLL_INTERVAL,
+        )
+        .await;
+    assert!(reaped, "reaper did not finish RETIRED_PENDING_DROP cleanup");
+}
+
+#[tokio::test]
+async fn test_issue_1646_duration_and_pin_budgets_enforced_through_cutover() {
+    let (db, id) = cutover_fixture().await;
+    let witness = format!(
+        "SELECT jsonb_build_array(
+             'cut_live'::regclass::oid,
+             (SELECT jsonb_agg(l ORDER BY id) FROM cut_live l),
+             (SELECT count(*) FROM pgtrickle_changes.changes_pgt_{id})
+         )::text"
+    );
+    let before: String = db.query_scalar(&witness).await;
+
+    // 1. Bloat source change buffer above shadow_max_pin_buffer_bytes WHILE paused
+    // at shadow_staging_diff, and verify Phase 4 CUTOVER aborts cleanly before swap.
+    let (build1, barrier1) = start_shadow_until_diff_stage(&db, id, "cut_live").await;
+    db.alter_system_set_and_wait("pg_trickle.shadow_max_pin_buffer_bytes", "8192", "8192")
+        .await;
+    db.execute("INSERT INTO cut_src SELECT g, g * 10 FROM generate_series(100, 1500) g")
+        .await;
+    release_shadow_barrier(barrier1, id, "shadow_staging_diff").await;
+
+    let (state1, code1, detail1) = wait_for_shadow_build_terminal(&db, build1).await;
+    assert_eq!(state1, "FAILED", "{detail1:?}");
+    assert_eq!(
+        code1.as_deref(),
+        Some("SHADOW_PIN_BUFFER_EXCEEDED"),
+        "{detail1:?}"
+    );
+    assert_eq!(db.query_scalar::<String>(&witness).await, before);
+
+    // 2. Enforce shadow_max_build_duration_s across staging/cutover transition.
+    db.alter_system_set_and_wait(
+        "pg_trickle.shadow_max_pin_buffer_bytes",
+        "1073741824",
+        "1.07374e+09",
+    )
+    .await;
+    let (build2, barrier2) = start_shadow_until_diff_stage(&db, id, "cut_live").await;
+    db.alter_system_set_and_wait("pg_trickle.shadow_max_build_duration_s", "10", "10")
+        .await;
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    release_shadow_barrier(barrier2, id, "shadow_staging_diff").await;
+
+    let (state2, code2, detail2) = wait_for_shadow_build_terminal(&db, build2).await;
+    assert_eq!(state2, "FAILED", "{detail2:?}");
+    assert_eq!(
+        code2.as_deref(),
+        Some("SHADOW_BUILD_TIMEOUT"),
+        "{detail2:?}"
+    );
+    assert_eq!(db.query_scalar::<String>(&witness).await, before);
+}
+
+#[tokio::test]
+async fn test_issue_1562_phase5_joins_aggregates_distinct_ctes_and_oracles() {
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
+    db.execute("CREATE TABLE public.p5_a (id INT PRIMARY KEY, grp TEXT NOT NULL, val INT NOT NULL, amt DOUBLE PRECISION NOT NULL DEFAULT 0, tag TEXT)")
+        .await;
+    db.execute(
+        "CREATE TABLE public.p5_b (bid INT PRIMARY KEY, a_id INT NOT NULL, bonus INT NOT NULL)",
+    )
+    .await;
+    db.execute(
+        "INSERT INTO public.p5_a VALUES
+             (1, 'g1', 10, 10.0, 't1'),
+             (2, 'g1', 20, 20.0, 't2'),
+             (3, 'g2', 30, 30.0, 't3'),
+             (4, 'g3', 40, 40.0, NULL)",
+    )
+    .await;
+    db.execute("INSERT INTO public.p5_b VALUES (101, 1, 5), (102, 2, 7), (103, 3, 9)")
+        .await;
+
+    // 1. InnerJoin with both PKs
+    let q_pk_join = "SELECT a.id AS aid, b.bid, a.val + b.bonus AS total
+                       FROM public.p5_a a JOIN public.p5_b b ON a.id = b.a_id";
+    db.create_st("p5_pk_join_st", q_pk_join, "1h", "DIFFERENTIAL")
+        .await;
+
+    // 2. Incomplete-PK LeftJoin (row_id hash is non-unique across b matches)
+    let q_incomp_join =
+        "SELECT a.grp, b.bonus FROM public.p5_a a LEFT JOIN public.p5_b b ON a.id = b.a_id";
+    db.create_st("p5_incomp_join_st", q_incomp_join, "1h", "DIFFERENTIAL")
+        .await;
+
+    // 3. Algebraic Aggregate (COUNT, SUM, AVG, STDDEV_POP)
+    let q_agg = "SELECT grp, COUNT(*) AS cnt, SUM(val) AS s, AVG(val) AS a, STDDEV_POP(amt) AS sd
+                   FROM public.p5_a GROUP BY grp";
+    db.create_st("p5_agg_st", q_agg, "1h", "DIFFERENTIAL").await;
+
+    // 4. Group-rescan Aggregate (STRING_AGG)
+    let q_rescan = "SELECT grp, STRING_AGG(COALESCE(tag, '?'), ',' ORDER BY id) AS tags
+                      FROM public.p5_a GROUP BY grp";
+    db.create_st("p5_rescan_st", q_rescan, "1h", "DIFFERENTIAL")
+        .await;
+
+    // 5. DISTINCT
+    let q_distinct = "SELECT DISTINCT grp FROM public.p5_a";
+    db.create_st("p5_distinct_st", q_distinct, "1h", "DIFFERENTIAL")
+        .await;
+
+    // 6. Non-recursive CTE
+    let q_cte = "WITH filt AS (SELECT id, grp, val FROM public.p5_a WHERE val >= 20)
+                 SELECT id, grp, val FROM filt";
+    db.create_st("p5_cte_st", q_cte, "1h", "DIFFERENTIAL").await;
+
+    // Verify unsupported shape (window function) is still rejected under shadow_required.
+    db.create_st(
+        "p5_window_st",
+        "SELECT id, ROW_NUMBER() OVER (PARTITION BY grp ORDER BY id) AS rn FROM public.p5_a",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+
+    configure_fast_scheduler(&db, "shadow_required").await;
+    db.alter_system_set_and_wait("pg_trickle.shadow_max_concurrent_builds", "6", "6")
+        .await;
+
+    let win_err = sqlx::query("SELECT pgtrickle.start_shadow_full_refresh('p5_window_st')")
+        .execute(&db.pool)
+        .await
+        .expect_err("window function ST must remain ineligible in Phase 5 shadow FULL");
+    assert!(
+        win_err.to_string().contains("QUERY_SHAPE") || win_err.to_string().contains("window"),
+        "unexpected window rejection error: {win_err}"
+    );
+
+    // Trigger shadow FULL builds across all 6 Phase 5 STs concurrently while applying DML!
+    let mut build_ids = Vec::new();
+    for st in [
+        "p5_pk_join_st",
+        "p5_incomp_join_st",
+        "p5_agg_st",
+        "p5_rescan_st",
+        "p5_distinct_st",
+        "p5_cte_st",
+    ] {
+        let bid: i64 = db
+            .query_scalar(&format!(
+                "SELECT pgtrickle.start_shadow_full_refresh('{st}')"
+            ))
+            .await;
+        build_ids.push((st, bid));
+    }
+
+    // Concurrent DML picked up monotonically by Phase 3 catch-up!
+    db.execute(
+        "INSERT INTO public.p5_a VALUES (5, 'g1', 50, 50.0, 't5'), (6, 'g4', 60, 60.0, 't6')",
+    )
+    .await;
+    db.execute("INSERT INTO public.p5_b VALUES (104, 5, 11)")
+        .await;
+    db.execute("UPDATE public.p5_a SET val = 25, amt = 25.0, tag = 't2b' WHERE id = 2")
+        .await;
+    db.execute("DELETE FROM public.p5_a WHERE id = 4").await;
+
+    for (st, bid) in build_ids {
+        let (state, code, detail) = wait_for_shadow_build_terminal(&db, bid).await;
+        assert_eq!(
+            state, "COMPLETED",
+            "shadow build failed for {st}: {code:?} {detail:?}"
+        );
+    }
+
+    // Apply one more DIFFERENTIAL refresh after shadow cutover to confirm __pgt_count / aux
+    // columns populated on swapped live relations work cleanly for future differential ticks!
+    db.execute("INSERT INTO public.p5_a VALUES (7, 'g2', 70, 70.0, 't7')")
+        .await;
+    db.execute("DELETE FROM public.p5_b WHERE bid = 101").await;
+    for st in [
+        "p5_pk_join_st",
+        "p5_incomp_join_st",
+        "p5_agg_st",
+        "p5_rescan_st",
+        "p5_distinct_st",
+        "p5_cte_st",
+    ] {
+        db.execute(&format!("SELECT pgtrickle.refresh_stream_table('{st}')"))
+            .await;
+    }
+
+    assert_differential_oracle_with_aux(&db, "public.p5_pk_join_st", "aid, bid, total", q_pk_join)
+        .await;
+    assert_differential_oracle_with_aux(
+        &db,
+        "public.p5_incomp_join_st",
+        "grp, bonus",
+        q_incomp_join,
+    )
+    .await;
+    assert_differential_oracle_with_aux(&db, "public.p5_agg_st", "grp, cnt, s, a, sd", q_agg).await;
+    assert_differential_oracle_with_aux(&db, "public.p5_rescan_st", "grp, tags", q_rescan).await;
+    assert_differential_oracle_with_aux(&db, "public.p5_distinct_st", "grp", q_distinct).await;
+    assert_differential_oracle_with_aux(&db, "public.p5_cte_st", "id, grp, val", q_cte).await;
+}
+
+#[tokio::test]
+async fn test_issue_1562_frozen_contract_needs_reinit_and_three_generation_identities() {
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
+    db.execute(
+        "CREATE TABLE public.reinit_src (id INT PRIMARY KEY, grp TEXT NOT NULL, val INT NOT NULL)",
+    )
+    .await;
+    db.execute("INSERT INTO public.reinit_src VALUES (1, 'a', 10), (2, 'b', 20), (3, 'a', 30)")
+        .await;
+    db.execute("CREATE VIEW public.reinit_view AS SELECT id, grp, val FROM public.reinit_src WHERE val >= 10")
+        .await;
+
+    db.create_st(
+        "reinit_shadow_st",
+        "SELECT id, grp, val FROM public.reinit_view",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    configure_fast_scheduler(&db, "shadow_required").await;
+    db.alter_system_set_and_wait("pg_trickle.shadow_max_concurrent_builds", "6", "6")
+        .await;
+
+    let pgt_id = pgt_id_of(&db, "reinit_shadow_st").await;
+    let query_hash: i64 = db
+        .query_scalar(&format!(
+            "SELECT defining_query_hash FROM pgtrickle.pgt_stream_tables WHERE pgt_id = {pgt_id}"
+        ))
+        .await;
+
+    // Part A: Storage-only shadow swap must bump storage_generation and contract_generation,
+    // while keeping semantic_generation AND cost_model_generation identical (§9 Q2),
+    // and retaining comparable #1516 DIFFERENTIAL cost samples across the swap.
+    let (sem0, stor0, cost0, cgen0): (i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT semantic_generation, storage_generation, cost_model_generation, contract_generation
+           FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1",
+    )
+    .bind(pgt_id)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+
+    // Seed a comparable #1516 differential sample stamped with current cost_model_generation.
+    db.execute(&format!(
+        "INSERT INTO pgtrickle.pgt_refresh_history
+            (pgt_id, data_timestamp, start_time, end_time, action, status,
+             rows_inserted, delta_row_count, merge_strategy_used, was_full_fallback,
+             plan_identity, contract_generation, cost_model_generation, refresh_reason_detail)
+         VALUES
+            ({pgt_id}, now(), now() - interval '2 seconds', now(), 'DIFFERENTIAL', 'COMPLETED',
+             1, 1, 'merge', false, {query_hash}, {cgen0}, {cost0},
+             jsonb_build_object(
+                 'plan_identity', {query_hash},
+                 'contract_generation', {cgen0},
+                 'cost_model_generation', {cost0}
+             )::text)"
+    ))
+    .await;
+
+    let swap_bid: i64 = db
+        .query_scalar("SELECT pgtrickle.start_shadow_full_refresh('reinit_shadow_st')")
+        .await;
+    let (swap_state, _, swap_detail) = wait_for_shadow_build_terminal(&db, swap_bid).await;
+    assert_eq!(swap_state, "COMPLETED", "{swap_detail:?}");
+
+    let (sem1, stor1, cost1, cgen1): (i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT semantic_generation, storage_generation, cost_model_generation, contract_generation
+           FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1",
+    )
+    .bind(pgt_id)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        sem1, sem0,
+        "storage-only swap must preserve semantic_generation"
+    );
+    assert_eq!(
+        cost1, cost0,
+        "storage-only swap must preserve cost_model_generation"
+    );
+    assert_eq!(
+        stor1,
+        stor0 + 1,
+        "storage-only swap must increment storage_generation"
+    );
+    assert_eq!(
+        cgen1,
+        cgen0 + 1,
+        "storage-only swap must preserve legacy contract_generation bump"
+    );
+
+    // Part B: Modify view -> sets needs_reinit = TRUE; freeze contract before Phase 1 and
+    // verify shadow FULL executes frozen view semantics even with concurrent DML, clears
+    // needs_reinit, and advances BOTH semantic_generation and cost_model_generation!
+    db.execute("CREATE OR REPLACE VIEW public.reinit_view AS SELECT id, grp, val + 100 AS val FROM public.reinit_src WHERE val >= 20")
+        .await;
+
+    let marked_reinit = db
+        .wait_for_condition(
+            "DDL marks reinit_shadow_st needs_reinit",
+            &format!(
+                "SELECT needs_reinit FROM pgtrickle.pgt_stream_tables WHERE pgt_id = {pgt_id}"
+            ),
+            SCHEDULER_TIMEOUT,
+            POLL_INTERVAL,
+        )
+        .await;
+    assert!(
+        marked_reinit,
+        "CREATE OR REPLACE VIEW must mark needs_reinit = TRUE"
+    );
+
+    // Verify blocking manual FULL inside a tx block fails closed under shadow_required even
+    // when needs_reinit = TRUE (#1562).
+    let tx_err = sqlx::query("SELECT pgtrickle.refresh_stream_table('reinit_shadow_st')")
+        .execute(&db.pool)
+        .await
+        .expect_err("blocking manual refresh during needs_reinit must fail under shadow_required");
+    assert!(
+        tx_err.to_string().contains("SHADOW_REQUIRED_INELIGIBLE")
+            || tx_err.to_string().contains("shadow_required"),
+        "unexpected error for manual reinit under shadow_required: {tx_err}"
+    );
+
+    // Pause under shadow_after_catchup barrier to ensure frozen contract publishes atomically
+    // and concurrent DML before catch-up uses the NEW view semantics!
+    let reinit_bid: i64 = db
+        .query_scalar("SELECT pgtrickle.start_shadow_full_refresh('reinit_shadow_st')")
+        .await;
+    db.execute("INSERT INTO public.reinit_src VALUES (4, 'c', 25), (5, 'c', 5)")
+        .await;
+
+    let (reinit_state, reinit_code, reinit_detail) =
+        wait_for_shadow_build_terminal(&db, reinit_bid).await;
+    assert_eq!(
+        reinit_state, "COMPLETED",
+        "reinit shadow build failed: {reinit_code:?} {reinit_detail:?}"
+    );
+
+    let (still_reinit, sem2, stor2, cost2): (bool, i64, i64, i64) = sqlx::query_as(
+        "SELECT needs_reinit, semantic_generation, storage_generation, cost_model_generation
+           FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1",
+    )
+    .bind(pgt_id)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(!still_reinit, "cutover must clear needs_reinit");
+    assert!(
+        sem2 > sem1,
+        "semantic reinit cutover must advance semantic_generation ({sem2} > {sem1})"
+    );
+    assert!(
+        stor2 > stor1,
+        "semantic reinit cutover must advance storage_generation ({stor2} > {stor1})"
+    );
+    assert!(
+        cost2 > cost1,
+        "semantic reinit cutover must advance cost_model_generation ({cost2} > {cost1})"
+    );
+
+    // Pre-reinit cost samples remain stamped with old cost0 != cost2 (no stale cost reuse).
+    let stale_matching_new: i64 = db
+        .query_scalar(&format!(
+            "SELECT count(*) FROM pgtrickle.pgt_refresh_history
+              WHERE pgt_id = {pgt_id} AND action = 'DIFFERENTIAL' AND cost_model_generation = {cost2}"
+        ))
+        .await;
+    assert_eq!(
+        stale_matching_new, 0,
+        "pre-reinit DIFFERENTIAL cost samples must not be promoted across semantic reinit"
+    );
+
+    // Subsequent DIFFERENTIAL refresh after semantic reinit must use newly published query!
+    db.execute("INSERT INTO public.reinit_src VALUES (6, 'a', 40)")
+        .await;
+    db.execute("SELECT pgtrickle.refresh_stream_table('reinit_shadow_st')")
+        .await;
+    assert_differential_oracle_with_aux(
+        &db,
+        "public.reinit_shadow_st",
+        "id, grp, val",
+        "SELECT id, grp, val FROM public.reinit_view",
+    )
+    .await;
+}
+
+// ── Shared Safety Tests (#1649/#1644/#1643) ─────────────────────────────────
+
+#[tokio::test]
+async fn test_shadow_full_v109_persisted_state_recovery_and_reaper_isolation() {
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
+    configure_fast_scheduler(&db, "locked").await;
+
+    db.execute("CREATE TABLE public.rec_src (id INT PRIMARY KEY, val INT)")
+        .await;
+    db.execute("INSERT INTO public.rec_src VALUES (1, 10), (2, 20)")
+        .await;
+    db.create_st(
+        "public.rec_cancel_st",
+        "SELECT id, val FROM public.rec_src",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.create_st(
+        "public.rec_bad_st",
+        "SELECT id, val FROM public.rec_src",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.create_st(
+        "public.rec_good_st",
+        "SELECT id, val FROM public.rec_src",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.refresh_st("rec_cancel_st").await;
+    db.refresh_st("rec_bad_st").await;
+    db.refresh_st("rec_good_st").await;
+
+    let cancel_id = pgt_id_of(&db, "rec_cancel_st").await;
+    let bad_id = pgt_id_of(&db, "rec_bad_st").await;
+    let good_id = pgt_id_of(&db, "rec_good_st").await;
+
+    // 1. Pre-cutover persisted build row can still be inspected and cancelled cleanly via SQL API.
+    let cancel_shadow = format!("__pgt_shadow_{cancel_id}_1");
+    db.execute(&format!("CREATE TABLE public.{cancel_shadow} (id int)"))
+        .await;
+    db.execute(&format!(
+        "INSERT INTO pgtrickle.pgt_shadow_builds (
+             pgt_id, pgt_schema, pgt_name, generation, state, trigger_kind,
+             owner_lock_key, live_relid, shadow_relid, shadow_table_name,
+             start_contract_gen, storage_fingerprint, frozen_sources, pin_frontier
+         ) VALUES (
+             {cancel_id}, 'public', 'rec_cancel_st', 1, 'BUILDING', 'MANUAL_FULL',
+             910001, 'public.rec_cancel_st'::regclass, 'public.{cancel_shadow}'::regclass,
+             '{cancel_shadow}', 1, decode('01', 'hex'), '[]'::jsonb,
+             '{{\"sources\":{{\"1\":{{\"lsn\":\"0/1\"}}}}}}'::jsonb
+         )"
+    ))
+    .await;
+    db.execute(&format!(
+        "UPDATE pgtrickle.pgt_stream_tables
+            SET in_shadow_build = TRUE, shadow_table_name = '{cancel_shadow}'
+          WHERE pgt_id = {cancel_id}"
+    ))
+    .await;
+
+    let status_state: String = db
+        .query_scalar(
+            "SELECT state FROM pgtrickle.shadow_build_status() WHERE pgt_name = 'rec_cancel_st'",
+        )
+        .await;
+    assert_eq!(status_state, "BUILDING");
+
+    let cancelled: bool = db
+        .query_scalar("SELECT pgtrickle.cancel_shadow_refresh('public.rec_cancel_st')")
+        .await;
+    assert!(cancelled, "cancel_shadow_refresh must remain operational");
+    assert_eq!(
+        db.query_scalar::<String>(
+            "SELECT state FROM pgtrickle.shadow_build_status() WHERE pgt_name = 'rec_cancel_st' ORDER BY build_id DESC LIMIT 1"
+        )
+        .await,
+        "ABORTED"
+    );
+    assert!(
+        db.query_scalar::<bool>(&format!(
+            "SELECT to_regclass('public.{cancel_shadow}') IS NULL"
+        ))
+        .await
+    );
+    assert!(
+        !db.query_scalar::<bool>(&format!(
+            "SELECT in_shadow_build FROM pgtrickle.pgt_stream_tables WHERE pgt_id = {cancel_id}"
+        ))
+        .await
+    );
+    db.execute("INSERT INTO public.rec_src VALUES (3, 30)")
+        .await;
+    db.refresh_st("rec_cancel_st").await;
+    assert_eq!(
+        db.query_scalar::<i64>("SELECT count(*) FROM public.rec_cancel_st")
+            .await,
+        3
+    );
+
+    // 2. #1644 + #1643 reaper isolation: conflicting OID-mismatched table must NOT be dropped,
+    //    must release pin_frontier, and must NOT block reaping a subsequent abandoned build.
+    let bad_shadow = format!("__pgt_shadow_{bad_id}_2");
+    db.execute(&format!("CREATE TABLE public.{bad_shadow} (id int)"))
+        .await;
+    let old_bad_oid: i64 = db
+        .query_scalar(&format!(
+            "SELECT 'public.{bad_shadow}'::regclass::oid::bigint"
+        ))
+        .await;
+    // Simulate concurrent DDL replacement under the same name with a different OID + user data.
+    db.execute(&format!("DROP TABLE public.{bad_shadow}")).await;
+    db.execute(&format!(
+        "CREATE TABLE public.{bad_shadow} AS SELECT 999 AS payload"
+    ))
+    .await;
+    // Stale OID now gone, or point bad row at another user table's OID to force mismatch!
+    db.execute("CREATE TABLE public.unrelated_keeper (payload int)")
+        .await;
+    db.execute("INSERT INTO public.unrelated_keeper VALUES (777)")
+        .await;
+    let keeper_oid: i64 = db
+        .query_scalar("SELECT 'public.unrelated_keeper'::regclass::oid::bigint")
+        .await;
+    let _ = old_bad_oid;
+
+    let mut owner_conn = db.pool.acquire().await.expect("acquire owner conn");
+    let got_bad_lock: bool = sqlx::query_scalar("SELECT pg_catalog.pg_try_advisory_lock(910002)")
+        .fetch_one(&mut *owner_conn)
+        .await
+        .unwrap();
+    let got_good_lock: bool = sqlx::query_scalar("SELECT pg_catalog.pg_try_advisory_lock(910003)")
+        .fetch_one(&mut *owner_conn)
+        .await
+        .unwrap();
+    assert!(got_bad_lock && got_good_lock);
+
+    db.execute(&format!(
+        "INSERT INTO pgtrickle.pgt_shadow_builds (
+             pgt_id, pgt_schema, pgt_name, generation, state, trigger_kind,
+             owner_lock_key, live_relid, shadow_relid, shadow_table_name,
+             start_contract_gen, storage_fingerprint, frozen_sources, pin_frontier
+         ) VALUES (
+             {bad_id}, 'public', 'rec_bad_st', 2, 'BUILDING', 'MANUAL_FULL',
+             910002, 'public.rec_bad_st'::regclass, {keeper_oid}::bigint::oid,
+             '{bad_shadow}', 1, decode('01', 'hex'), '[]'::jsonb,
+             '{{\"sources\":{{\"1\":{{\"lsn\":\"0/1\"}}}}}}'::jsonb
+         )"
+    ))
+    .await;
+
+    let good_shadow = format!("__pgt_shadow_{good_id}_3");
+    db.execute(&format!("CREATE TABLE public.{good_shadow} (id int)"))
+        .await;
+    db.execute(&format!(
+        "INSERT INTO pgtrickle.pgt_shadow_builds (
+             pgt_id, pgt_schema, pgt_name, generation, state, trigger_kind,
+             owner_lock_key, live_relid, shadow_relid, shadow_table_name,
+             start_contract_gen, storage_fingerprint, frozen_sources, pin_frontier
+         ) VALUES (
+             {good_id}, 'public', 'rec_good_st', 3, 'BUILDING', 'MANUAL_FULL',
+             910003, 'public.rec_good_st'::regclass, 'public.{good_shadow}'::regclass,
+             '{good_shadow}', 1, decode('01', 'hex'), '[]'::jsonb,
+             '{{\"sources\":{{\"1\":{{\"lsn\":\"0/1\"}}}}}}'::jsonb
+         )"
+    ))
+    .await;
+
+    let _: () = sqlx::query("SELECT pg_catalog.pg_advisory_unlock_all()")
+        .execute(&mut *owner_conn)
+        .await
+        .map(|_| ())
+        .unwrap();
+    drop(owner_conn);
+
+    let reaped_good = format!(
+        "SELECT state = 'ABORTED' AND pin_frontier IS NULL
+           FROM pgtrickle.pgt_shadow_builds WHERE pgt_id = {good_id} AND generation = 3"
+    );
+    assert!(
+        db.wait_for_condition(
+            "good_st reaped despite bad_st error",
+            &reaped_good,
+            SCHEDULER_TIMEOUT,
+            POLL_INTERVAL,
+        )
+        .await
+    );
+    assert!(
+        db.query_scalar::<bool>(&format!(
+            "SELECT to_regclass('public.{good_shadow}') IS NULL"
+        ))
+        .await
+    );
+    assert_eq!(
+        db.query_scalar::<i32>("SELECT payload FROM public.unrelated_keeper")
+            .await,
+        777,
+        "OID mismatch must protect unrelated relation"
+    );
+    assert_eq!(
+        db.query_scalar::<i32>(&format!("SELECT payload FROM public.{bad_shadow}"))
+            .await,
+        999,
+        "OID verification must protect name-reused replacement relation"
+    );
+}
+
+#[tokio::test]
+async fn test_shared_downstream_publication_rejects_rewrite_rules_on_full_and_differential() {
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+
+    db.execute("CREATE TABLE public.pub_src (id INT PRIMARY KEY, grp TEXT, val INT)")
+        .await;
+    db.execute("INSERT INTO public.pub_src VALUES (1, 'a', 10), (2, 'b', 20)")
+        .await;
+
+    // 1. Downstream fed by DIFFERENTIAL upstream (capture_delta_to_st_buffer path).
+    db.create_st(
+        "public.pub_up_diff",
+        "SELECT id, grp, val FROM public.pub_src",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.create_st(
+        "public.pub_down_diff",
+        "SELECT grp, sum(val) AS total FROM public.pub_up_diff GROUP BY grp",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+
+    // 2. Downstream fed by FULL upstream (capture_full_refresh_diff_to_st_buffer path).
+    db.create_st(
+        "public.pub_up_full",
+        "SELECT id, grp, val FROM public.pub_src",
+        "1h",
+        "FULL",
+    )
+    .await;
+    db.create_st(
+        "public.pub_down_full",
+        "SELECT grp, sum(val) AS total FROM public.pub_up_full GROUP BY grp",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+
+    db.refresh_st("pub_up_diff").await;
+    db.refresh_st("pub_down_diff").await;
+    db.refresh_st("pub_up_full").await;
+    db.refresh_st("pub_down_full").await;
+
+    let up_diff_id = pgt_id_of(&db, "pub_up_diff").await;
+    let up_full_id = pgt_id_of(&db, "pub_up_full").await;
+
+    // Inject silent DO INSTEAD NOTHING rules onto both ST downstream buffers (#1649).
+    db.execute(&format!(
+        "CREATE RULE block_diff_pub AS ON INSERT TO pgtrickle_changes.changes_pgt_{up_diff_id} DO INSTEAD NOTHING"
+    ))
+    .await;
+    db.execute(&format!(
+        "CREATE RULE block_full_pub AS ON INSERT TO pgtrickle_changes.changes_pgt_{up_full_id} DO INSTEAD NOTHING"
+    ))
+    .await;
+
+    db.execute("INSERT INTO public.pub_src VALUES (3, 'a', 30)")
+        .await;
+
+    // Wait: both DIFFERENTIAL and FULL refreshes MUST fail closed and roll back completely!
+    let diff_err = db
+        .try_execute("SELECT pgtrickle.refresh_stream_table('public.pub_up_diff')")
+        .await
+        .expect_err("DIFFERENTIAL downstream capture must reject rewrite rule");
+    assert!(
+        diff_err.to_string().contains("rewrite rules"),
+        "expected rewrite-rule rejection on DIFFERENTIAL path, got: {diff_err}"
+    );
+    let full_err = db
+        .try_execute("SELECT pgtrickle.refresh_stream_table('public.pub_up_full')")
+        .await
+        .expect_err("FULL downstream capture must reject rewrite rule");
+    assert!(
+        full_err.to_string().contains("rewrite rules"),
+        "expected rewrite-rule rejection on FULL path, got: {full_err}"
+    );
+
+    // Rolled-back upstream refreshes must NOT expose partial storage rows or mark COMPLETED.
+    assert_eq!(
+        db.query_scalar::<i64>("SELECT count(*) FROM public.pub_up_diff")
+            .await,
+        2
+    );
+    assert_eq!(
+        db.query_scalar::<i64>("SELECT count(*) FROM public.pub_up_full")
+            .await,
+        2
+    );
+
+    // Removing the rules restores full end-to-end propagation cleanly without losing changes.
+    db.execute(&format!(
+        "DROP RULE block_diff_pub ON pgtrickle_changes.changes_pgt_{up_diff_id}"
+    ))
+    .await;
+    db.execute(&format!(
+        "DROP RULE block_full_pub ON pgtrickle_changes.changes_pgt_{up_full_id}"
+    ))
+    .await;
+
+    db.refresh_st("pub_up_diff").await;
+    db.refresh_st("pub_down_diff").await;
+    db.refresh_st("pub_up_full").await;
+    db.refresh_st("pub_down_full").await;
+
+    assert_eq!(
+        db.query_scalar::<i64>("SELECT total::bigint FROM public.pub_down_diff WHERE grp = 'a'")
+            .await,
+        40
+    );
+    assert_eq!(
+        db.query_scalar::<i64>("SELECT total::bigint FROM public.pub_down_full WHERE grp = 'a'")
+            .await,
+        40
+    );
 }

@@ -2524,13 +2524,41 @@ pub(super) fn classify_source_relation(oid: pg_sys::Oid) -> String {
     }
 }
 
-pub(super) fn normalize_source_relations(
+pub(crate) fn normalize_source_relations(
     source_relids: Vec<(pg_sys::Oid, String)>,
 ) -> Vec<(pg_sys::Oid, String)> {
     source_relids
         .into_iter()
         .map(|(oid, _)| (oid, classify_source_relation(oid)))
         .collect()
+}
+
+/// Compute the deterministic `{ func_name: md5 }` JSON hash map over `pg_proc`
+/// for `funcs`, returning `None` when `funcs` is empty.
+pub(crate) fn compute_function_hashes_json(
+    funcs: &[String],
+) -> Result<Option<String>, PgTrickleError> {
+    if funcs.is_empty() {
+        return Ok(None);
+    }
+    let mut current_map: std::collections::BTreeMap<String, String> =
+        std::collections::BTreeMap::new();
+    for func_name in funcs {
+        let hash_opt = Spi::get_one_with_args::<String>(
+            "SELECT md5(string_agg(prosrc || coalesce(probin::text, ''), ',' ORDER BY oid)) \
+             FROM pg_catalog.pg_proc \
+             WHERE proname = $1",
+            &[func_name.as_str().into()],
+        )
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+
+        if let Some(h) = hash_opt {
+            current_map.insert(func_name.to_lowercase(), h);
+        }
+    }
+    let json = serde_json::to_string(&current_map)
+        .map_err(|e| PgTrickleError::InternalError(format!("serialize function hashes: {e}")))?;
+    Ok(Some(json))
 }
 
 /// Expand a list of direct view OIDs into the full transitive closure of
@@ -4969,6 +4997,9 @@ mod tests {
             window_strategy: None,
             orchestration_mode: "MANAGED".to_string(),
             contract_generation: 1,
+            semantic_generation: 1,
+            storage_generation: 1,
+            cost_model_generation: 1,
         }
     }
 

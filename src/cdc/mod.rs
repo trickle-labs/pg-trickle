@@ -677,6 +677,29 @@ pub(crate) fn validate_st_change_buffer(
     )
 }
 
+/// Lock an ST downstream change buffer in `ROW EXCLUSIVE` mode before checking
+/// catalog and rewrite-rule invariants so concurrent DDL/`CREATE RULE` cannot
+/// race between validation and publication (#1649), then validate and return the
+/// schema-qualified target relation identifier.
+pub(crate) fn lock_and_validate_st_change_buffer(
+    pgt_id: i64,
+    raw_change_schema: &str,
+) -> Result<String, PgTrickleError> {
+    let trimmed_schema = raw_change_schema.trim_matches('"');
+    let escaped_schema = trimmed_schema.replace('"', "\"\"");
+    let target_table = format!("\"{escaped_schema}\".changes_pgt_{pgt_id}");
+    if has_st_change_buffer(pgt_id, trimmed_schema) {
+        // Hold ROW EXCLUSIVE before checking rewrite rules so CREATE RULE cannot
+        // sneak in between validation and downstream INSERT (#1649).
+        // nosemgrep: rust.spi.run.dynamic-format — escaped_schema is identifier-escaped and pgt_id is i64.
+        Spi::run(&format!("LOCK TABLE {target_table} IN ROW EXCLUSIVE MODE"))
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+    }
+    set_sync_commit_for_buffer(&format!("changes_pgt_{pgt_id}"))?;
+    validate_st_change_buffer(pgt_id, trimmed_schema)?;
+    Ok(target_table)
+}
+
 /// Older selective rebuilds could omit unprojected identity fields. Never
 /// treat SQL NULL backfilled by ADD COLUMN as a captured value.
 pub(crate) fn incomplete_keyless_layout(
@@ -860,6 +883,15 @@ fn validate_one_change_buffer(
     .unwrap_or(false);
     if !sentinel_ok {
         return Err(invalid("sentinel is missing or malformed".into()));
+    }
+    let has_rewrite_rules = Spi::get_one_with_args::<bool>(
+        "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_rewrite WHERE ev_class = $1)",
+        &[relation_oid.into()],
+    )
+    .map_err(|e| invalid(format!("rewrite rule lookup failed: {e}")))?
+    .unwrap_or(true);
+    if has_rewrite_rules {
+        return Err(invalid("change buffer has untrusted rewrite rules".into()));
     }
     Ok(ResolvedChangeBuffer {
         source_kind: source_kind.to_string(),
@@ -3906,12 +3938,8 @@ pub(crate) fn compute_safe_upper_bound(
     ids: Option<Vec<i64>>,
     margin: u64,
 ) -> Result<SourceFrontiers, PgTrickleError> {
-    require_frontier_snapshot()?;
-    let lsn = get_current_wal_lsn()?;
-    let insert = crate::version::lsn_to_u64(&lsn).map_err(frontier_error)?;
-    let candidate = strict_frontier(insert, 0);
-    let limit = strict_frontier(insert, margin);
-    let sql = format!("{FRONTIER_SOURCES}, writers AS MATERIALIZED (
+    let sql = format!(
+        "{FRONTIER_SOURCES}, writers AS MATERIALIZED (
         SELECT l.relation, l.virtualtransaction, l.pid IS NULL AS prepared,
                COALESCE(a.backend_xid, p.transaction)::text::bigint AS xid,
                floor(EXTRACT(EPOCH FROM (clock_timestamp() - COALESCE(a.xact_start, p.prepared))))::bigint AS age
@@ -3925,7 +3953,65 @@ pub(crate) fn compute_safe_upper_bound(
           AND l.mode IN ('RowExclusiveLock','ShareRowExclusiveLock','ExclusiveLock','AccessExclusiveLock')
     ) SELECT c.pgt_id, s.oid, w.virtualtransaction, w.prepared, w.xid, w.age
       FROM consumers c LEFT JOIN sources s USING (pgt_id)
-      LEFT JOIN writers w ON w.relation = s.oid");
+      LEFT JOIN writers w ON w.relation = s.oid"
+    );
+    compute_safe_upper_bound_with_query(
+        state,
+        margin,
+        &sql,
+        &[
+            ids.into(),
+            crate::config::pg_trickle_change_buffer_schema()
+                .as_str()
+                .into(),
+        ],
+    )
+}
+
+/// Compute a writer-fenced safe upper bound against an explicit frozen set of
+/// relation OIDs (sources + change buffers), used by shadow catch-up even when
+/// `needs_reinit` has changed the pending source set before Phase 4 cutover.
+pub(crate) fn compute_safe_upper_bound_for_relations(
+    state: &mut WriterFences,
+    pgt_id: i64,
+    relation_oids: &[u32],
+    margin: u64,
+) -> Result<SourceFrontiers, PgTrickleError> {
+    let oids_i64: Vec<i64> = relation_oids.iter().map(|&o| i64::from(o)).collect();
+    let sql = "WITH consumers AS (
+        SELECT $1::bigint AS pgt_id
+    ), sources AS (
+        SELECT $1::bigint AS pgt_id, o::oid AS oid
+          FROM unnest($2::bigint[]) AS o
+    ), writers AS MATERIALIZED (
+        SELECT l.relation, l.virtualtransaction, l.pid IS NULL AS prepared,
+               COALESCE(a.backend_xid, p.transaction)::text::bigint AS xid,
+               floor(EXTRACT(EPOCH FROM (clock_timestamp() - COALESCE(a.xact_start, p.prepared))))::bigint AS age
+        FROM pg_catalog.pg_locks l
+        LEFT JOIN pg_catalog.pg_stat_activity a ON a.pid = l.pid
+        LEFT JOIN pg_catalog.pg_prepared_xacts p ON l.pid IS NULL AND p.database = current_database()
+          AND l.virtualtransaction = '-1/' || p.transaction::text
+        WHERE l.locktype = 'relation' AND l.granted AND l.pid IS DISTINCT FROM pg_backend_pid()
+          AND l.database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
+          AND l.relation IN (SELECT oid FROM sources)
+          AND l.mode IN ('RowExclusiveLock','ShareRowExclusiveLock','ExclusiveLock','AccessExclusiveLock')
+    ) SELECT c.pgt_id, s.oid, w.virtualtransaction, w.prepared, w.xid, w.age
+      FROM consumers c LEFT JOIN sources s USING (pgt_id)
+      LEFT JOIN writers w ON w.relation = s.oid";
+    compute_safe_upper_bound_with_query(state, margin, sql, &[pgt_id.into(), oids_i64.into()])
+}
+
+fn compute_safe_upper_bound_with_query(
+    state: &mut WriterFences,
+    margin: u64,
+    sql: &str,
+    args: &[pgrx::datum::DatumWithOid<'_>],
+) -> Result<SourceFrontiers, PgTrickleError> {
+    require_frontier_snapshot()?;
+    let lsn = get_current_wal_lsn()?;
+    let insert = crate::version::lsn_to_u64(&lsn).map_err(frontier_error)?;
+    let candidate = strict_frontier(insert, 0);
+    let limit = strict_frontier(insert, margin);
     let mut next = WriterFences {
         previous_candidate: candidate,
         ..Default::default()
@@ -3935,18 +4021,7 @@ pub(crate) fn compute_safe_upper_bound(
         ..Default::default()
     };
     Spi::connect_mut(|client| {
-        let rows = client
-            .update(
-                &sql,
-                None,
-                &[
-                    ids.into(),
-                    crate::config::pg_trickle_change_buffer_schema()
-                        .as_str()
-                        .into(),
-                ],
-            )
-            .map_err(frontier_error)?;
+        let rows = client.update(sql, None, args).map_err(frontier_error)?;
         for row in rows {
             let id = row
                 .get::<i64>(1)

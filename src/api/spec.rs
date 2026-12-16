@@ -253,6 +253,9 @@ mod tests {
             window_strategy: None,
             orchestration_mode: "MANAGED".to_string(),
             contract_generation: 1,
+            semantic_generation: 1,
+            storage_generation: 1,
+            cost_model_generation: 1,
         };
 
         // Build the spec from metadata only (no SPI calls needed for the JSON struct).

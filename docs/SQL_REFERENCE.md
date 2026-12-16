@@ -1900,10 +1900,18 @@ return its `build_id`.
 pgtrickle.start_shadow_full_refresh(name text) → bigint
 ```
 
-The stream table must pass the shadow FULL eligibility checks. This call must
-run outside an explicit transaction block. Use the build ID with
+The stream table must pass the shadow FULL eligibility checks (scans,
+filters, projections, `UNION ALL`, joins, algebraic/group-rescan aggregates,
+`DISTINCT`, non-recursive CTEs, and schema-compatible `needs_reinit`
+reinitializations; excludes `INTERSECT`/`EXCEPT`, window functions, recursive
+CTEs, `LATERAL`, scalar subqueries, partitioned relations, non-trigger CDC, and
+non-stream/`IMMEDIATE` downstream consumers). This call must run outside an
+explicit transaction block. Use the build ID with
 `pgtrickle.shadow_build_status()` to inspect progress; use
-`pgtrickle.cancel_shadow_refresh(name)` to cancel before cutover.
+`pgtrickle.cancel_shadow_refresh(name)` to cancel before cutover. If post-cutover
+retirement (`RETIRED_PENDING_DROP`) is interrupted after publication commits, the
+published relation stays authoritative and background reaping completes the drop
+without re-running a FULL refresh.
 
 ---
 
