@@ -1,4 +1,62 @@
 # Shadow FULL direct-append worker experiment
+
+## Actual #1612 topology follow-up (2026-12-16)
+
+This section supersedes the earlier eligibility conclusion below: the actual 61-column #1612 shape now dispatches through direct append for insert-only windows and through per-identity partitioning for sparse mixed windows.
+
+- Candidate source: `6e335de5b6811e38c0b1d3e0038553fef03fd3b2`.
+- PostgreSQL: 18.7. E2E image: `pg_trickle_e2e:1711-topology-candidate`, manifest `sha256:ce44ba7597ab963410514c0fc56a215d61d3f3cbbe909e44421a82092160c80a`.
+- Fixture: 200,000 starting rows across two keyed sources (184,000 / 16,000), 61 projected columns including 52 text payloads, actual cast and `rtrim(translate(...))` forms, and the branch-tagged `UNION ALL` query. Each measured window generated 100,000 source change images. The live stream and shadow retained five indexes: the engine row identity `row_probe_v1(__pgt_row_id)` B-tree plus all four nonunique reporting B-trees. `work_mem=4MB`; two matched repetitions; mode order alternated; one worker test ran at a time.
+- Modes: `general` disables experimental dispatch; `whole` enables insert-only direct append but leaves mixed dispatch off; `partitioned` explicitly enables both default-off experimental GUCs.
+
+The prior computed-projection rejection was an implementation limitation: the emitter accepted pass-through columns only. It now evaluates only the exact row-local `int4` to `int8` casts and tab/newline/carriage-return `rtrim(translate(text,...))` forms used by this query. The owner-context type lookup must resolve `bigint` and `int8` to `pg_catalog.int8`; the text functions must resolve to immutable, strict `pg_catalog` built-ins. Other expressions still fall back before mutation.
+
+The prior extra-index rejection was a conservative performance gate, not a correctness requirement for these indexes. The worker now permits valid, ready, nonunique, nonpartial, nonexpression B-tree reporting indexes and PostgreSQL maintains them on the direct INSERT. It still requires the engine row-ID index shape and falls back for extra unique, non-B-tree, partial, or expression indexes. The benchmark kept every #1612 reporting index enabled; index maintenance is included in the measured apply time.
+
+### Matched round medians
+
+Times and byte sizes are medians of two repetitions. Delta rows and bytes are measured from the materialization INSERT result and temporary relation size. `DB temp writes` is the `pg_stat_database.temp_bytes` delta for the isolated test database; it counts query temp files, not explicit temporary-relation storage.
+
+| Workload | Mode and path | Round ms | CDC stage ms | Classification ms | DVM delta rows / bytes | Shadow apply ms | DB temp writes MB |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 100K inserts | General / keyless | 5,702 | 2,640 | 0 | 100,000 / 35.66 MB | 1,014 | 133.3 |
+| 100K inserts | Whole / direct append | 5,170 | 2,712 | 286 | 0 / 0 | 2,106 | 53.4 |
+| 100K inserts | Partitioned / direct append | 5,224 | 2,692 | 292 | 0 / 0 | 2,186 | 53.4 |
+| 99,999 inserts + 1 delete | General / keyless | 5,748 | 2,650 | 0 | 100,000 / 35.66 MB | 1,055 | 133.3 |
+| 99,999 inserts + 1 delete | Whole / keyless fallback | 5,784 | 2,705 | 18 | 100,000 / 35.66 MB | 1,000 | 133.3 |
+| 99,999 inserts + 1 delete | Partitioned / direct append + DVM | 5,524 | 2,686 | 488 | 1 / 16 KB | 2,246 | 54.1 |
+| Sparse mixed: 98,980 appends + 1,010 complex events | General / keyless | 6,271 | 2,680 | 0 | 100,000 / 35.66 MB | 1,020 | 196.3 |
+| Sparse mixed | Whole / keyless fallback | 6,250 | 2,692 | 3 | 100,000 / 35.66 MB | 1,002 | 196.3 |
+| Sparse mixed | Partitioned / direct append + DVM | 5,678 | 2,689 | 542 | 1,010 / 393 KB | 2,321 | 53.9 |
+| Dense mixed | General / keyless | 6,534 | 2,226 | 0 | about 99,000 / 35.30 MB | 1,384 | 249.7 |
+| Dense mixed | Whole / keyless fallback | 6,600 | 2,280 | 6 | about 99,000 / 35.30 MB | 1,378 | 249.7 |
+| Dense mixed | Partitioned / keyless fallback | 6,712 | 2,314 | 107 | about 99,000 / 35.30 MB | 1,345 | 249.7 |
+
+The actual topology benefits on the windows relevant to #1612. Insert-only rounds improved 9.3% in whole mode and 8.4% in partitioned mode despite direct shadow application taking about twice as long under five indexes. The one-delete partitioned round improved 3.9%; sparse mixed improved 9.5%. Dense mixed stayed on the general path and showed no benefit. The narrow classifier sent 98,990 events directly and 1,010 through DVM in sparse mixed; the one-delete case sent 99,999 and 1, respectively. Frontier advancement completed once per round.
+
+CDC staging remains common to both paths and writes about 34.1 MB of temporary relation pages for the 100K-image insert/sparse windows (stage relation size about 34.6 MB; dense stage about 36.2 MB). Direct classification on partitioned sparse windows still reads 144.7 MB for the one-delete case and 149.9 MB for sparse mixed and writes about 6.8 MB. These `pg_stat_io` temporary-relation counters include page reads and do not imply repeated detoasting of every payload. The classifier groups only by exact source OID, row ID, action count, and insert-only status; it reuses that history table to form the direct and complex subsets. `partition_staged_sources` renames the immutable complete stage and copies only the complex identities. The remaining traffic is measurable, but inspection found no second post-partition conflict probe to remove: the pre-mutation conflict check is performed once and the partition operation preserves those identities under the writer fence.
+
+The earlier 47% WAL increase is not attributable to the catch-up worker. `pg_stat_get_backend_wal(worker_pid)` returned no numeric row for the background worker. The available LSN distance is cluster-wide; in sparse mixed windows it was 109.8 MB general and 138.0 MB partitioned (a 25.7% increase), while other matched cases moved in the opposite direction. These are observations only, not evidence of worker WAL cost or savings.
+
+Every measured path passed the exact row-ID and all-column oracle against the defining query, and every round advanced its frontier. The dense workload's `cdc_input_rows_estimate` reported 98,000 in some rounds although the generator issued 100,000 source images; this is planner/stats telemetry and is no longer asserted as an exact count. Expected fixture cardinality is reported separately. The focused rollback regression also passed with a non-superuser owner: an injected error after direct INSERT preserved the original frontier and left the visible stream at its two baseline rows, released the CDC pin, then retry completed with 102 unique row IDs. If private shadow storage survived failure, the test also verified it held only the two baseline rows.
+
+A scoped independent review found no concrete blocker in computed-projection eligibility, index compatibility, mixed identity partitioning, rollback, or frontier advancement. The reviewer performed static review only; the installed-extension measurements above were run separately.
+
+Reproduction, using the image above, is:
+
+```sh
+PGS_E2E_IMAGE=pg_trickle_e2e:1711-topology-candidate \
+  scripts/run_e2e_tests.sh --test e2e_shadow_full_tests \
+  test_shadow_full_direct_append_matches_1612_source_and_index_topology \
+  --retries 0 --no-fail-fast --no-capture
+PGS_E2E_IMAGE=pg_trickle_e2e:1711-topology-candidate \
+  scripts/run_e2e_tests.sh --test e2e_shadow_full_tests \
+  test_shadow_full_direct_append_failure_rolls_back_before_frontier_advance \
+  --retries 0 --no-fail-fast --no-capture
+```
+
+This bounded 200K-base/100K-window experiment demonstrates applicability to the actual #1612 topology, not the approximately 11K rows/s full-scale target. It does not justify or include another 25M qualification; all production defaults and qualification limits remain unchanged.
+
 - Date: 2026-12-16
 - Parent: `648e4bc36d61b8766b665d5dc15e54f8afa4d721`
 - PG18 E2E image: `pg_trickle_e2e:shadow-materialization-648e4bc-amd64`
@@ -6,7 +64,7 @@
 - Extension build-input SHA-256: `e187e455246c70ad5ec45e2ed0415ef9ccb77784ec66224e96b194a36ac101f7`
 Extension build-input SHA-256: `e187e455246c70ad5ec45e2ed0415ef9ccb77784ec66224e96b194a36ac101f7`
 
-## Current mixed-window follow-up
+## Prior mixed-window results at `146aea2`
 
 - Tested source base: `146aea2eb0e17415ba8f6bf85659b007fd15c13f`
 - PG18 E2E image: `pg_trickle_e2e:direct-append-mixed-metrics`
@@ -37,7 +95,7 @@ PGS_E2E_IMAGE=pg_trickle_e2e:direct-append-mixed-metrics \
 
 This follow-up adds the default-off `pg_trickle.shadow_direct_append_mixed_experimental` flag. It requires `pg_trickle.shadow_direct_append_experimental=on` and is disabled when the separate sparse-catchup experiment is enabled. Both direct-append GUCs remain off by default.
 
-Eligibility remains limited to a CTE-free, row-preserving tree of keyed scans, pass-through projections, subqueries, and `UNION ALL`. Filters, expressions, joins, aggregates, and other shapes use general DVM. Within the complete writer-fenced staged window, the classifier groups by source OID and exact `__pgt_row_id`; only singleton `I` histories use direct append. Repeated identities and every other action stay in DVM. For a primary-key update, the new-key `I` can append while the old-key `D` stays in DVM. Branch-tagged UNION ALL row IDs preserve source-branch identity. Existing-shadow conflicts are checked before mutation. Both subsets execute in the same transaction, followed by one frontier advancement. Ineligible shapes fall back before mutation.
+At `146aea2`, eligibility was limited to a CTE-free, row-preserving tree of keyed scans, pass-through projections, subqueries, and `UNION ALL`; computed projections and the actual #1612 reporting indexes still fell back. Within the complete writer-fenced staged window, the classifier groups by source OID and exact `__pgt_row_id`; only singleton `I` histories use direct append. Repeated identities and every other action stay in DVM. For a primary-key update, the new-key `I` can append while the old-key `D` stays in DVM. Branch-tagged UNION ALL row IDs preserve source-branch identity. Existing-shadow conflicts are checked before mutation. Both subsets execute in the same transaction, followed by one frontier advancement. Ineligible shapes fall back before mutation.
 
 The worker logs the actual path split after the partitioned route is fully selected. In the 100,000-image one-delete window it recorded 99,999 direct insert events and one DVM event. In the moderate mix it recorded 98,990 direct events and 1,010 DVM events: 98,980 standalone inserts plus ten new-key inserts; 500 signed value-update images, 500 deletes, and ten old-key deletes remain in DVM.
 
@@ -62,11 +120,11 @@ Both repetitions passed the exact row-ID and column oracle, and cross-path `EXCE
 
 ### Security, #1612 topology, and remaining limits
 
-On the same image, a non-superuser stream owner test injected an error after direct INSERT and before frontier advancement. It passed by verifying exact shadow rollback, unchanged frontier, cleared CDC pin, successful retry, no duplicate row IDs, and equality with the defining query. The #1612 topology test observed 61 source columns, 52 payload columns, two keyed sources with freshness indexes, and five ready shadow indexes: the engine-owned `row_probe_v1(__pgt_row_id)` index plus four cloned reporting indexes. Computed projections and the extra ready indexes make that topology ineligible; the worker correctly used general DVM. This confirms the eligibility check matches the engine-owned shadow schema but does not make #1612 eligible for direct append.
+At `146aea2`, the #1612 topology test observed 61 source columns, 52 payload columns, two keyed sources with freshness indexes, and five ready shadow indexes: the engine-owned `row_probe_v1(__pgt_row_id)` index plus four cloned reporting indexes. That revision correctly fell back because the projection and index checks did not yet support this topology. The `6e335de` result above closes that gap.
 
 An independent read-only review confirmed the event counts match the source-OID/row-ID predicates, including both halves of primary-key changes. Result oracles and cross-path multiset comparisons cover identities, values, and multiplicities. The review found no correctness blocker for the restricted query shapes.
 
-These are warm-cache bounded fixtures. They do not establish the approximately 11K rows/s full-scale target, exercise cold storage or large TOAST values, or justify another 25M qualification. The partitioned path avoids most wide-delta work, but classification still scans and writes temporary relations. The actual #1612 projection/index topology remains on fallback. Qualification-only and production limits/defaults are unchanged; Phase 3.5 and publication semantics were not modified. #1711 remains draft, and #1561/#1612 remain open and unqualified.
+These are warm-cache bounded fixtures. They do not establish the approximately 11K rows/s full-scale target, exercise cold storage or large TOAST values, or justify another 25M qualification. The partitioned path avoids most wide-delta work, but classification still reads and writes temporary relations. At this historical revision the actual #1612 projection/index topology remained on fallback; see the current follow-up at the top. Qualification-only and production limits/defaults are unchanged; Phase 3.5 and publication semantics were not modified.
 
 This is a bounded worker experiment, not Shadow FULL qualification. It passed the focused E2E target once (285.4 seconds; 28 sibling tests filtered). The test used one active test container, no more than 200,000 existing rows before a measured round, and at most 100,000 CDC changes per case. It did not change container resource limits, production defaults, or qualification limits.
 
@@ -104,13 +162,13 @@ Two matched 96,000-action windows mixed inserts, value updates, deletes, and key
 
 A separate seeded-conflict case inserted a stale shadow row with the exact incoming row ID. The conflict probe rejected direct append before mutation; general DVM corrected the row, and the exact oracle passed.
 
-At the time of the original `648e4bc` run, the direct branch still lacked a non-superuser rollback test and the #1612 index check had not been validated. The current follow-up above records those installed-extension results. The index-name check is a performance gate and assumes the engine-owned shadow schema; a tampered same-name index could select a slower path, while exact conflict checks still govern correctness.
+At the original `648e4bc` run, the direct branch lacked a non-superuser rollback test and the #1612 index check had not been validated. The current follow-up above records the later installed-extension results and the verified engine-owned index shape.
 
 ## I/O limits and interpretation
 
 `pg_stat_database.temp_bytes` reports executor temporary-file writes, not explicit temporary relation extent. The explicit weighted relation's `pg_total_relation_size` is measured separately. In this run the per-backend temp-relation I/O deltas for delta materialization and shadow apply were zero even though the explicit delta relation occupied 117,088,256 B. Therefore this evidence does not claim a reliable physical read-byte count for the delta/apply boundary. PostgreSQL also provides no per-query temporary-file read-byte counter here. Database shared-block reads/hits and WAL LSN distances are database-wide and varied between pairs; they are not treated as worker-isolated reductions.
 
-The payload width was held at 1,028 bytes and runs were warm. The fixture varied existing shadow size (100K and 200K), CDC cardinality (100K insert-only and 96K mixed), secondary-index footprint, and worker delta work memory (4 MB and 64 MB). It did not exercise cold storage or a larger payload/TOAST representation. The measured rates are not evidence of the approximately 11K rows/s full-scale target: the direct route only applies to wholly insert-only, keyed, row-preserving windows with no user index on the target.
+The payload width was held at 1,028 bytes and runs were warm. The fixture varied existing shadow size (100K and 200K), CDC cardinality (100K insert-only and 96K mixed), secondary-index footprint, and worker delta work memory (4 MB and 64 MB). It did not exercise cold storage or a larger payload/TOAST representation. At revision `648e4bc`, direct append was insert-only and rejected user indexes; the later `6e335de` path accepts the four nonunique reporting B-trees from #1612. Neither fixture establishes the approximately 11K rows/s full-scale target.
 
 The sparse weight-split and raw-delta insert path still starts after general DVM output has been generated; it does not eliminate the dominant materialization work. Keep it default-off and treat it as a separate bounded prototype. At the original `648e4bc` run, mixed-window per-identity classification was unimplemented. The current restricted implementation and its query-shape contract are recorded above; arbitrary query plans still use the general-purpose path.
 
