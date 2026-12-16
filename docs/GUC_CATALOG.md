@@ -4,7 +4,7 @@
 
 # GUC Reference — pg_trickle
 
-**168 configuration parameters** extracted from `src/config/`.
+**169 configuration parameters** extracted from `src/config/`.
 
 See [docs/CONFIGURATION.md](CONFIGURATION.md) for full descriptions and usage examples.
 
@@ -45,7 +45,7 @@ See [docs/CONFIGURATION.md](CONFIGURATION.md) for full descriptions and usage ex
 | `pg_trickle.deep_join_l0_scan_threshold` | `int4` | `4` | Default: 4 (matches the previously hardcoded `DEEP_JOIN_L0_SCAN_THRESHOLD`). |
 | `pg_trickle.default_schedule_seconds` | `int4` | `1` | Default: 1 s. |
 | `pg_trickle.delta_amplification_threshold` | `float8` | `100.0` | Set to 0.0 to disable amplification detection. |
-| `pg_trickle.delta_enable_nestloop` | `bool` | `true` | When enabled, `SET LOCAL enable_nestloop = off` is applied inside `execute_delta_sql` before running the generated delta SQL. |
+| `pg_trickle.delta_enable_nestloop` | `bool` | `true` | When disabled, `SET LOCAL enable_nestloop = off` is applied before running generated delta SQL, including shadow catch-up. |
 | `pg_trickle.delta_work_mem` | `int4` | `0` | Set to 0 (default) to inherit the session `work_mem`. |
 | `pg_trickle.delta_work_mem_cap_mb` | `int4` | `256` | PERF-004 (v0.70.0): Default changed from 0 (disabled) to 256 MB. |
 | `pg_trickle.diff_output_format` | `text` | `"split"` | Controls how the DI-2 aggregate UPDATE-split surfaces changes: - `"split"` (default): Emit DELETE+INSERT pairs for aggregate UPDATEs. |
@@ -139,6 +139,7 @@ See [docs/CONFIGURATION.md](CONFIGURATION.md) for full descriptions and usage ex
 | `pg_trickle.shadow_catchup_cutover_rows` | `int4` | `10000` | Pending CDC row threshold at which Phase 3 transitions to cutover when not held back (default 10,000). |
 | `pg_trickle.shadow_cutover_deadline_ms` | `int4` | `10000` | Absolute phase deadline in milliseconds across Phase 4 cutover lock retries (default 10,000 ms). |
 | `pg_trickle.shadow_cutover_lock_wait_ms` | `int4` | `25` | Per-lock wait in milliseconds for Phase 4 cutover ACCESS EXCLUSIVE acquisition (0 = NOWAIT, default 25 ms). |
+| `pg_trickle.shadow_experimental_sparse_catchup` | `bool` | `false` | Experimental sparse keyed Phase 3 dispatch; default off and SIGHUP-reloadable. |
 | `pg_trickle.shadow_full_fallback` | `text` | `"defer"` | Availability fallback policy when a shadow FULL refresh is ineligible or aborts: `'defer'` (default) or `'locked'`. |
 | `pg_trickle.shadow_full_min_bytes` | `int4` | `67108864` | Minimum live relation size in bytes for `'auto'` full_refresh_strategy to prefer shadow FULL (default 64 MB). |
 | `pg_trickle.shadow_max_build_duration_s` | `int4` | `1800` | Hard ceiling in seconds on total shadow FULL build elapsed time (default 1,800 s / 30 min). |

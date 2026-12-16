@@ -4,7 +4,7 @@
 
 # SQL API Reference — pg_trickle
 
-**187 SQL-callable functions** discovered via `#[pg_extern]` in `src/`.
+**188 SQL-callable functions** discovered via `#[pg_extern]` in `src/`.
 
 See [docs/SQL_REFERENCE.md](SQL_REFERENCE.md) for full signatures and examples.
 
@@ -12,6 +12,7 @@ See [docs/SQL_REFERENCE.md](SQL_REFERENCE.md) for full signatures and examples.
 | Function | Schema | Returns | Description |
 |----------|--------|---------|-------------|
 | `pgtrickle._on_sql_drop()` | `pgtrickle` | `` | > **Internal**: This function is called by PostgreSQL trigger machinery, > not directly by users. |
+| `pgtrickle._shadow_max_pin_buffer_bytes()` | `pgtrickle` | `bigint` | This is an internal qualification diagnostic because the GUC's `SHOW` text is formatted as a real number and may not retain every byte of the configured value. |
 | `pgtrickle._signal_launcher_rescan()` | `pgtrickle` | `` | Also safe to call manually if the launcher needs a nudge. |
 | `pgtrickle.ack_output_delta()` | `pgtrickle` | `text` | Advance a consumer cursor transactionally. |
 | `pgtrickle.ack_output_delta_resnapshot()` | `pgtrickle` | `text` | Commit a resnapshot baseline and activate the consumer. |

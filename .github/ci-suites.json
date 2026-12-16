@@ -3589,6 +3589,18 @@
       "observed_light_s": null,
       "observed_full_s": 4.557
     },
+    "e2e_bgworker_tests::test_scheduler_progresses_while_capture_heartbeat_is_locked": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "Concurrent locked FULL and unrelated scheduled differential refresh",
+      "assertion": "An unrelated scheduler refresh completes while a slow locked FULL refresh holds source capture locks",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_bootstrap_gating_tests::test_bootstrap_gate_status_affected_stream_tables": {
       "allocation": "full_only",
       "features": "pg18",
@@ -24817,6 +24829,30 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_shadow_full_tests::test_shadow_full_experimental_sparse_keyed_catchup_worker": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "Default-off sparse keyed Shadow FULL worker dispatch and atomic catch-up apply",
+      "assertion": "Matched isolated worker rounds exercise general MERGE, its update fallback, and sparse insert-only dispatch with exact row-ID oracles and WAL/temp/memory telemetry",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_shadow_full_tests::test_shadow_full_experimental_keyed_union_identity_split_worker": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "Default-off keyed UNION ALL Shadow FULL delta identity split and exact worker catch-up",
+      "assertion": "Matched isolated worker rounds compare exact row-ID and output values against general-purpose DVM and record round, WAL, temporary I/O, and memory measurements",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_shadow_full_tests::test_shadow_full_privacy_and_ownership_enforcement": {
       "allocation": "full_only",
       "features": "pg18",
@@ -25015,6 +25051,54 @@
       "harness": "custom E2E container (shared_preload_libraries + dynamic bgworkers)",
       "risk_surface": "Phase 3.5 diff_from_frontier and diff_to_frontier invariants at Phase 4 cutover",
       "assertion": "Either staged frontier mismatch aborts fail-closed and preserves the old live relation",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_shadow_full_tests::test_shadow_diff_wide_rows_limit_and_five_downstream_cycles": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + dynamic bgworkers)",
+      "risk_surface": "Phase 3.5 unique-row fast path, capped staged row images, downstream refreshes, and rollback",
+      "assertion": "Wide nullable updates stage exact D/I images; five downstream cycles match exact oracles; over-cap staging preserves published state",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_shadow_full_tests::test_shadow_diff_empty_relation_duplicate_multiplicity_and_nulls": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + dynamic bgworkers)",
+      "risk_surface": "Phase 3.5 duplicate row identity fallback and empty relation handling",
+      "assertion": "Empty inputs stage no changes; duplicate NULL and non-NULL rows preserve exact multiplicity across repeated shadow builds",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_shadow_full_tests::test_shadow_staging_deadline_cancels_statement_and_cleans_private_relations": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "Phase 3.5 statement timeout, transaction rollback, and private staging cleanup",
+      "assertion": "A staging statement beyond the build deadline fails with SHADOW_BUILD_TIMEOUT, removes private state, preserves live output and downstream state, and clears the build flag",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_shadow_full_tests::test_shadow_diff_bounded_explain_compare_wide_unique_row_ids": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "Bounded Phase 3.5 occurrence-window versus unique-row-ID narrow-pair SQL on wide nullable rows",
+      "assertion": "Sparse, moderate, and dense 20K-row comparisons produce identical signed multisets and retain EXPLAIN buffer, width, sort, temp, and execution measurements",
       "isolation": "isolated",
       "dual_reason": null,
       "cfg_note": null,

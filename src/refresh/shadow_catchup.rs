@@ -8,9 +8,10 @@ use crate::cdc::{WriterFences, buffer_base_name_for_oid, compute_safe_upper_boun
 use crate::dvm;
 use crate::error::PgTrickleError;
 use crate::refresh::codegen::{
-    build_keyless_image_delete_template, build_keyless_weight_agg, build_merge_sql,
-    build_trigger_delete_sql, build_trigger_insert_for_storage, build_trigger_update_sql,
-    build_weight_agg_using, format_col_list, get_st_user_columns, uses_signed_multiset_apply,
+    build_keyless_image_delete_template, build_keyless_weight_agg_with_unique_fast_path,
+    build_keyless_weight_agg_with_unique_id_split, build_merge_sql, build_trigger_delete_sql,
+    build_trigger_insert_for_storage, build_trigger_update_sql, build_weight_agg_using,
+    format_col_list, format_prefixed_col_list, get_st_user_columns, uses_signed_multiset_apply,
 };
 use crate::refresh::delta_stage::DeltaStage;
 use crate::refresh::shadow_build::{
@@ -63,10 +64,27 @@ pub struct CatchupBudgetSnapshot {
     pub max_catchup_rounds: i32,
     pub no_progress_rounds: i32,
     pub max_no_progress_rounds: i32,
+    pub converged: bool,
 }
 
 /// Pure limit checker for Phase 3 catch-up termination/abort conditions.
 pub fn check_catchup_limits(s: &CatchupBudgetSnapshot) -> Option<(&'static str, String)> {
+    if let Some(reason) = check_catchup_resource_limits(s) {
+        return Some(reason);
+    }
+    if !s.converged && s.catchup_rounds >= s.max_catchup_rounds {
+        return Some((
+            "SHADOW_CATCHUP_NONCONVERGENT",
+            format!(
+                "shadow catch-up exceeded shadow_max_catchup_rounds ({}) without converging",
+                s.max_catchup_rounds
+            ),
+        ));
+    }
+    None
+}
+
+fn check_catchup_resource_limits(s: &CatchupBudgetSnapshot) -> Option<(&'static str, String)> {
     if s.max_build_duration_s > 0 && s.elapsed_secs > s.max_build_duration_s as u64 {
         return Some((
             "SHADOW_BUILD_TIMEOUT",
@@ -94,16 +112,78 @@ pub fn check_catchup_limits(s: &CatchupBudgetSnapshot) -> Option<(&'static str, 
             ),
         ));
     }
-    if s.catchup_rounds >= s.max_catchup_rounds {
-        return Some((
-            "SHADOW_CATCHUP_NONCONVERGENT",
-            format!(
-                "shadow catch-up exceeded shadow_max_catchup_rounds ({}) without converging",
-                s.max_catchup_rounds
-            ),
-        ));
-    }
     None
+}
+
+#[derive(Default)]
+struct CatchupApplyMetrics {
+    cdc_input_rows_estimate: i64,
+    cdc_staging_ms: u64,
+    dvm_generation_ms: u64,
+    bounded_source_ms: u64,
+    delta_materialization_ms: u64,
+    shadow_apply_ms: u64,
+    apply_window_ms: u64,
+    pinned_buffer_probe_ms: u64,
+    writer_fence_ms: u64,
+    frontier_persist_ms: u64,
+    pending_probe_ms: u64,
+    diagnostic_pending_probe_ms: u64,
+    diagnostic_pending_rows: Option<i64>,
+    diagnostic_pending_saturated: bool,
+    delta_materialized_rows: i64,
+    applied_delta_rows: i64,
+    delta_apply_path: &'static str,
+}
+
+fn elapsed_ms(start: Instant) -> u64 {
+    start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64
+}
+
+fn log_catchup_abort(
+    ctx: &ShadowBuildContext,
+    reason_code: &str,
+    budget: &CatchupBudgetSnapshot,
+    metrics: &CatchupApplyMetrics,
+) {
+    pgrx::log!(
+        "[pg_trickle] SHADOW_CATCHUP_ABORT build_id={} generation={} reason_code={} elapsed_s={} duration_remaining_s={} pinned_buffer_bytes={} pin_budget_remaining_bytes={} rounds_remaining={} no_progress_rounds={} no_progress_rounds_remaining={} cdc_input_rows_estimate={} delta_materialized_rows={} applied_delta_rows={} delta_apply_path={} pinned_buffer_probe_ms={} writer_fence_ms={} apply_window_ms={} frontier_persist_ms={} pending_probe_ms={} diagnostic_pending_probe_ms={} diagnostic_pending_rows={} diagnostic_pending_saturated={} cdc_staging_ms={} dvm_generation_ms={} bounded_source_ms={} delta_materialization_ms={} shadow_apply_ms={}",
+        ctx.build_id,
+        ctx.generation,
+        reason_code,
+        budget.elapsed_secs,
+        if budget.max_build_duration_s > 0 {
+            i128::from(budget.max_build_duration_s) - i128::from(budget.elapsed_secs)
+        } else {
+            -1
+        },
+        budget.pinned_buffer_bytes,
+        if budget.max_pin_buffer_bytes > 0 {
+            i128::from(budget.max_pin_buffer_bytes) - i128::from(budget.pinned_buffer_bytes)
+        } else {
+            -1
+        },
+        budget.max_catchup_rounds - budget.catchup_rounds,
+        budget.no_progress_rounds,
+        budget.max_no_progress_rounds - budget.no_progress_rounds,
+        metrics.cdc_input_rows_estimate,
+        metrics.delta_materialized_rows,
+        metrics.applied_delta_rows,
+        metrics.delta_apply_path,
+        metrics.pinned_buffer_probe_ms,
+        metrics.writer_fence_ms,
+        metrics.apply_window_ms,
+        metrics.frontier_persist_ms,
+        metrics.pending_probe_ms,
+        metrics.diagnostic_pending_probe_ms,
+        metrics.diagnostic_pending_rows.unwrap_or(-1),
+        metrics.diagnostic_pending_saturated,
+        metrics.cdc_staging_ms,
+        metrics.dvm_generation_ms,
+        metrics.bounded_source_ms,
+        metrics.delta_materialization_ms,
+        metrics.shadow_apply_ms,
+    );
 }
 
 /// Execute Phase 3 (`CATCHING_UP`) across bounded `READ COMMITTED` rounds
@@ -123,12 +203,31 @@ pub(crate) fn execute_shadow_catchup(
 
     let mut catchup_rounds: i32 = 0;
     let mut no_progress_rounds: i32 = 0;
+    let mut attempt_rounds: i32 = 0;
+    let mut pinned_bytes = 0_u64;
 
     let max_rounds = crate::config::pg_trickle_shadow_max_catchup_rounds();
     let max_no_progress = crate::config::pg_trickle_shadow_max_no_progress_rounds();
     let cutover_rows_threshold = i64::from(crate::config::pg_trickle_shadow_catchup_cutover_rows());
     let max_duration_s = crate::config::pg_trickle_shadow_max_build_duration_s();
     let max_pin_bytes = crate::config::pg_trickle_shadow_max_pin_buffer_bytes();
+    let baseline_frontier_ts = ctx
+        .baseline_frontier
+        .data_timestamp
+        .as_deref()
+        .unwrap_or("unknown");
+
+    pgrx::log!(
+        "[pg_trickle] SHADOW_CATCHUP_START build_id={} generation={} baseline_frontier_ts={} max_rounds={} max_no_progress_rounds={} max_build_duration_s={} max_pin_buffer_bytes={} cutover_rows_threshold={}",
+        ctx.build_id,
+        ctx.generation,
+        baseline_frontier_ts,
+        max_rounds,
+        max_no_progress,
+        max_duration_s,
+        max_pin_bytes,
+        cutover_rows_threshold,
+    );
 
     if crate::config::pg_trickle_test_chaos_for_table() == st.pgt_name {
         BackgroundWorker::transaction(AssertUnwindSafe(|| {
@@ -137,8 +236,30 @@ pub(crate) fn execute_shadow_catchup(
     }
 
     loop {
+        attempt_rounds += 1;
+        let round_number = attempt_rounds;
+        let round_start = Instant::now();
+        let frontier_before = ctx.shadow_frontier.to_json().map_err(|e| {
+            PgTrickleError::InternalError(format!("serialize shadow frontier for telemetry: {e}"))
+        })?;
+        let mut frontier_after = frontier_before.clone();
+        let mut fenced_bound = frontier_before.clone();
+        let mut pending_cdc_rows = None;
+        let mut apply_metrics = CatchupApplyMetrics::default();
         let elapsed_s = ctx.started_at.elapsed().as_secs();
         if max_duration_s > 0 && elapsed_s > max_duration_s as u64 {
+            let budget = CatchupBudgetSnapshot {
+                elapsed_secs: elapsed_s,
+                max_build_duration_s: max_duration_s,
+                pinned_buffer_bytes: pinned_bytes,
+                max_pin_buffer_bytes: max_pin_bytes,
+                catchup_rounds,
+                max_catchup_rounds: max_rounds,
+                no_progress_rounds,
+                max_no_progress_rounds: max_no_progress,
+                converged: false,
+            };
+            log_catchup_abort(ctx, "SHADOW_BUILD_TIMEOUT", &budget, &apply_metrics);
             return Err(PgTrickleError::ShadowBuildAborted {
                 code: "SHADOW_BUILD_TIMEOUT".to_string(),
                 detail: format!(
@@ -215,32 +336,50 @@ pub(crate) fn execute_shadow_catchup(
                     .iter()
                     .filter_map(|s| s.buffer_oid.map(i64::from))
                     .collect();
-                let pinned_bytes: u64 = if buffer_oids_i64.is_empty() {
+                let pin_probe_start = Instant::now();
+                let pinned_round_bytes: u64 = if buffer_oids_i64.is_empty() {
                     0
                 } else {
                     Spi::get_one_with_args::<i64>(
                         "SELECT COALESCE(SUM(pg_catalog.pg_total_relation_size(o::oid)), 0)::bigint
                            FROM unnest($1::bigint[]) AS o",
-                        &[buffer_oids_i64.into()],
+                        &[buffer_oids_i64.clone().into()],
                     )
                     .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
                     .unwrap_or(0)
                     .max(0) as u64
                 };
-                if max_pin_bytes > 0 && pinned_bytes > max_pin_bytes {
+                apply_metrics.pinned_buffer_probe_ms = elapsed_ms(pin_probe_start);
+                pinned_bytes = pinned_round_bytes;
+                if max_pin_bytes > 0 && pinned_round_bytes > max_pin_bytes {
+                    let budget = CatchupBudgetSnapshot {
+                        elapsed_secs: ctx.started_at.elapsed().as_secs(),
+                        max_build_duration_s: max_duration_s,
+                        pinned_buffer_bytes: pinned_round_bytes,
+                        max_pin_buffer_bytes: max_pin_bytes,
+                        catchup_rounds,
+                        max_catchup_rounds: max_rounds,
+                        no_progress_rounds,
+                        max_no_progress_rounds: max_no_progress,
+                        converged: false,
+                    };
+                    log_catchup_abort(ctx, "SHADOW_PIN_BUFFER_EXCEEDED", &budget, &apply_metrics);
                     return Err(PgTrickleError::ShadowBuildAborted {
                         code: "SHADOW_PIN_BUFFER_EXCEEDED".to_string(),
                         detail: format!(
-                            "pinned change buffers ({pinned_bytes} bytes) exceeded limit ({max_pin_bytes} bytes)"
+                            "pinned change buffers ({pinned_round_bytes} bytes) exceeded limit ({max_pin_bytes} bytes)"
                         ),
                     });
                 }
 
                 // Compute writer-fenced safe upper bound using baseline-seeded WriterFences.
+                let writer_fence_start = Instant::now();
                 let cuts = compute_safe_upper_bound(&mut fences, Some(vec![ctx.pgt_id]), 1)?;
+                apply_metrics.writer_fence_ms = elapsed_ms(writer_fence_start);
                 let proposed_lsn = cuts
                     .bound(&[ctx.pgt_id])
                     .unwrap_or_else(|| "0/0".to_string());
+                fenced_bound = proposed_lsn.clone();
                 let proposed_u64 = lsn_to_u64(&proposed_lsn).map_err(|e| {
                     PgTrickleError::InternalError(format!(
                         "invalid proposed LSN {proposed_lsn:?}: {e}"
@@ -282,13 +421,22 @@ pub(crate) fn execute_shadow_catchup(
                     &proposed_lsn,
                     &data_ts_frontier_now(),
                 );
-                let applied_rows = apply_shadow_catchup_window(
+                let apply_window_start = Instant::now();
+                let pin_probe_ms = apply_metrics.pinned_buffer_probe_ms;
+                let writer_fence_ms = apply_metrics.writer_fence_ms;
+                let mut window_metrics = apply_shadow_catchup_window(
                     ctx,
                     &live_st,
                     &ctx.shadow_frontier,
                     &new_frontier,
                 )?;
+                window_metrics.apply_window_ms = elapsed_ms(apply_window_start);
+                window_metrics.pinned_buffer_probe_ms = pin_probe_ms;
+                window_metrics.writer_fence_ms = writer_fence_ms;
+                apply_metrics = window_metrics;
+                let applied_rows = apply_metrics.applied_delta_rows;
 
+                let frontier_persist_start = Instant::now();
                 let new_frontier_json = new_frontier.to_json().map_err(|e| {
                     PgTrickleError::InternalError(format!("serialize shadow frontier: {e}"))
                 })?;
@@ -327,14 +475,66 @@ pub(crate) fn execute_shadow_catchup(
                             .to_string(),
                     });
                 }
+                apply_metrics.frontier_persist_ms = elapsed_ms(frontier_persist_start);
 
                 ctx.shadow_frontier = new_frontier;
+                frontier_after = new_frontier_json;
 
-                let pending = count_pending_cdc_rows_above(
+                let pending_probe_start = Instant::now();
+                let pending = count_pending_cdc_rows_capped(
                     &ctx.frozen_sources,
                     &proposed_lsn,
                     cutover_rows_threshold,
                 )?;
+                apply_metrics.pending_probe_ms = elapsed_ms(pending_probe_start);
+                pending_cdc_rows = Some(pending);
+                let pin_probe_start = Instant::now();
+                let pinned_after_round: u64 = if buffer_oids_i64.is_empty() {
+                    0
+                } else {
+                    Spi::get_one_with_args::<i64>(
+                        "SELECT COALESCE(SUM(pg_catalog.pg_total_relation_size(o::oid)), 0)::bigint
+                           FROM unnest($1::bigint[]) AS o",
+                        &[buffer_oids_i64.into()],
+                    )
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                    .unwrap_or(0)
+                    .max(0) as u64
+                };
+                apply_metrics.pinned_buffer_probe_ms = apply_metrics
+                    .pinned_buffer_probe_ms
+                    .saturating_add(elapsed_ms(pin_probe_start));
+                pinned_bytes = pinned_after_round;
+                if let Some((code, detail)) =
+                    check_catchup_resource_limits(&CatchupBudgetSnapshot {
+                        elapsed_secs: ctx.started_at.elapsed().as_secs(),
+                        max_build_duration_s: max_duration_s,
+                        pinned_buffer_bytes: pinned_after_round,
+                        max_pin_buffer_bytes: max_pin_bytes,
+                        catchup_rounds,
+                        max_catchup_rounds: max_rounds,
+                        no_progress_rounds: 0,
+                        max_no_progress_rounds: max_no_progress,
+                        converged: pending <= cutover_rows_threshold,
+                    })
+                {
+                    let budget = CatchupBudgetSnapshot {
+                        elapsed_secs: ctx.started_at.elapsed().as_secs(),
+                        max_build_duration_s: max_duration_s,
+                        pinned_buffer_bytes: pinned_after_round,
+                        max_pin_buffer_bytes: max_pin_bytes,
+                        catchup_rounds,
+                        max_catchup_rounds: max_rounds,
+                        no_progress_rounds: 0,
+                        max_no_progress_rounds: max_no_progress,
+                        converged: pending <= cutover_rows_threshold,
+                    };
+                    log_catchup_abort(ctx, code, &budget, &apply_metrics);
+                    return Err(PgTrickleError::ShadowBuildAborted {
+                        code: code.to_string(),
+                        detail,
+                    });
+                }
                 if pending <= cutover_rows_threshold {
                     let total_ms = catchup_start.elapsed().as_millis() as i64;
                     ctx.catchup_total_ms = total_ms;
@@ -367,8 +567,136 @@ pub(crate) fn execute_shadow_catchup(
             },
         ))?;
 
+        if matches!(round_outcome, CatchupResult::Progressed { .. })
+            && pending_cdc_rows.unwrap_or_default() > cutover_rows_threshold
+            && catchup_rounds % 5 == 0
+        {
+            let diagnostic_start = Instant::now();
+            let diagnostic = shadow_transaction(AssertUnwindSafe(|| {
+                count_pending_cdc_rows_capped(&ctx.frozen_sources, &fenced_bound, 100_000)
+            }));
+            apply_metrics.diagnostic_pending_probe_ms = elapsed_ms(diagnostic_start);
+            match diagnostic {
+                Ok(rows) => {
+                    apply_metrics.diagnostic_pending_saturated = rows > 100_000;
+                    apply_metrics.diagnostic_pending_rows = Some(rows);
+                }
+                Err(error) => pgrx::warning!(
+                    "[pg_trickle] SHADOW_CATCHUP_DIAGNOSTIC_PROBE_FAILED build_id={} generation={} round={} error={}",
+                    ctx.build_id,
+                    ctx.generation,
+                    round_number,
+                    error
+                ),
+            }
+        }
+
+        let outcome_name = match round_outcome {
+            CatchupResult::HeldBack => "held_back",
+            CatchupResult::Progressed { .. } => "progressed",
+            CatchupResult::Converged { .. } => "converged",
+        };
+        let elapsed_s = ctx.started_at.elapsed().as_secs();
+        let pending_rows = pending_cdc_rows.unwrap_or(-1);
+        let round_ms = elapsed_ms(round_start);
+        let apply_component_ms = apply_metrics
+            .cdc_staging_ms
+            .saturating_add(apply_metrics.dvm_generation_ms)
+            .saturating_add(apply_metrics.bounded_source_ms)
+            .saturating_add(apply_metrics.delta_materialization_ms)
+            .saturating_add(apply_metrics.shadow_apply_ms);
+        let apply_unattributed_ms = apply_metrics
+            .apply_window_ms
+            .saturating_sub(apply_component_ms);
+        let round_accounted_ms = apply_metrics
+            .pinned_buffer_probe_ms
+            .saturating_add(apply_metrics.writer_fence_ms)
+            .saturating_add(apply_metrics.apply_window_ms)
+            .saturating_add(apply_metrics.frontier_persist_ms)
+            .saturating_add(apply_metrics.pending_probe_ms)
+            .saturating_add(apply_metrics.diagnostic_pending_probe_ms);
+        let round_unattributed_ms = round_ms.saturating_sub(round_accounted_ms);
+        pgrx::log!(
+            "[pg_trickle] SHADOW_CATCHUP_ROUND build_id={} generation={} round={} progress_rounds={} outcome={} round_ms={} round_accounted_ms={} round_unattributed_ms={} frontier_before={} frontier_after={} fenced_bound={} cdc_input_rows_estimate={} delta_materialized_rows={} applied_delta_rows={} delta_apply_path={} pending_probe_sampled={} pending_cdc_rows_capped={} pending_saturated={} diagnostic_pending_probe_sampled={} diagnostic_pending_rows_capped={} diagnostic_pending_saturated={} heldback_rounds={} pinned_buffer_bytes={} pin_budget_bytes={} duration_budget_s={} duration_remaining_s={} rounds_remaining={} pinned_buffer_probe_ms={} writer_fence_ms={} apply_window_ms={} apply_unattributed_ms={} frontier_persist_ms={} pending_probe_ms={} diagnostic_pending_probe_ms={} cdc_staging_ms={} dvm_generation_ms={} bounded_source_ms={} delta_materialization_ms={} shadow_apply_ms={}",
+            ctx.build_id,
+            ctx.generation,
+            round_number,
+            catchup_rounds,
+            outcome_name,
+            round_ms,
+            round_accounted_ms,
+            round_unattributed_ms,
+            frontier_before,
+            frontier_after,
+            fenced_bound,
+            apply_metrics.cdc_input_rows_estimate,
+            apply_metrics.delta_materialized_rows,
+            apply_metrics.applied_delta_rows,
+            apply_metrics.delta_apply_path,
+            pending_cdc_rows.is_some(),
+            pending_rows,
+            pending_rows > cutover_rows_threshold,
+            apply_metrics.diagnostic_pending_rows.is_some(),
+            apply_metrics.diagnostic_pending_rows.unwrap_or(-1),
+            apply_metrics.diagnostic_pending_saturated,
+            no_progress_rounds,
+            pinned_bytes,
+            max_pin_bytes,
+            max_duration_s,
+            if max_duration_s > 0 {
+                i64::from(max_duration_s) - elapsed_s as i64
+            } else {
+                -1
+            },
+            max_rounds - catchup_rounds,
+            apply_metrics.pinned_buffer_probe_ms,
+            apply_metrics.writer_fence_ms,
+            apply_metrics.apply_window_ms,
+            apply_unattributed_ms,
+            apply_metrics.frontier_persist_ms,
+            apply_metrics.pending_probe_ms,
+            apply_metrics.diagnostic_pending_probe_ms,
+            apply_metrics.cdc_staging_ms,
+            apply_metrics.dvm_generation_ms,
+            apply_metrics.bounded_source_ms,
+            apply_metrics.delta_materialization_ms,
+            apply_metrics.shadow_apply_ms,
+        );
+
         match round_outcome {
             CatchupResult::Converged { .. } => {
+                if let Some((code, detail)) = check_catchup_limits(&CatchupBudgetSnapshot {
+                    elapsed_secs: ctx.started_at.elapsed().as_secs(),
+                    max_build_duration_s: max_duration_s,
+                    pinned_buffer_bytes: pinned_bytes,
+                    max_pin_buffer_bytes: max_pin_bytes,
+                    catchup_rounds,
+                    max_catchup_rounds: max_rounds,
+                    no_progress_rounds,
+                    max_no_progress_rounds: max_no_progress,
+                    converged: true,
+                }) {
+                    log_catchup_abort(
+                        ctx,
+                        code,
+                        &CatchupBudgetSnapshot {
+                            elapsed_secs: ctx.started_at.elapsed().as_secs(),
+                            max_build_duration_s: max_duration_s,
+                            pinned_buffer_bytes: pinned_bytes,
+                            max_pin_buffer_bytes: max_pin_bytes,
+                            catchup_rounds,
+                            max_catchup_rounds: max_rounds,
+                            no_progress_rounds,
+                            max_no_progress_rounds: max_no_progress,
+                            converged: true,
+                        },
+                        &apply_metrics,
+                    );
+                    return Err(PgTrickleError::ShadowBuildAborted {
+                        code: code.to_string(),
+                        detail,
+                    });
+                }
                 if crate::config::pg_trickle_test_chaos_for_table() == st.pgt_name {
                     BackgroundWorker::transaction(AssertUnwindSafe(|| {
                         crate::refresh::shadow_test_barrier(
@@ -384,19 +712,52 @@ pub(crate) fn execute_shadow_catchup(
                 if let Some((code, detail)) = check_catchup_limits(&CatchupBudgetSnapshot {
                     elapsed_secs: ctx.started_at.elapsed().as_secs(),
                     max_build_duration_s: max_duration_s,
-                    pinned_buffer_bytes: 0,
+                    pinned_buffer_bytes: pinned_bytes,
                     max_pin_buffer_bytes: max_pin_bytes,
                     catchup_rounds,
                     max_catchup_rounds: max_rounds,
                     no_progress_rounds,
                     max_no_progress_rounds: max_no_progress,
+                    converged: false,
                 }) {
+                    log_catchup_abort(
+                        ctx,
+                        code,
+                        &CatchupBudgetSnapshot {
+                            elapsed_secs: ctx.started_at.elapsed().as_secs(),
+                            max_build_duration_s: max_duration_s,
+                            pinned_buffer_bytes: pinned_bytes,
+                            max_pin_buffer_bytes: max_pin_bytes,
+                            catchup_rounds,
+                            max_catchup_rounds: max_rounds,
+                            no_progress_rounds,
+                            max_no_progress_rounds: max_no_progress,
+                            converged: false,
+                        },
+                        &apply_metrics,
+                    );
                     return Err(PgTrickleError::ShadowBuildAborted {
                         code: code.to_string(),
                         detail,
                     });
                 }
                 if !BackgroundWorker::wait_latch(Some(Duration::from_millis(50))) {
+                    log_catchup_abort(
+                        ctx,
+                        "SHADOW_INTERRUPTED",
+                        &CatchupBudgetSnapshot {
+                            elapsed_secs: ctx.started_at.elapsed().as_secs(),
+                            max_build_duration_s: max_duration_s,
+                            pinned_buffer_bytes: pinned_bytes,
+                            max_pin_buffer_bytes: max_pin_bytes,
+                            catchup_rounds,
+                            max_catchup_rounds: max_rounds,
+                            no_progress_rounds,
+                            max_no_progress_rounds: max_no_progress,
+                            converged: false,
+                        },
+                        &apply_metrics,
+                    );
                     return Err(PgTrickleError::ShadowBuildAborted {
                         code: "SHADOW_INTERRUPTED".to_string(),
                         detail: "shadow worker interrupted while waiting on writer holdback"
@@ -408,13 +769,30 @@ pub(crate) fn execute_shadow_catchup(
                 if let Some((code, detail)) = check_catchup_limits(&CatchupBudgetSnapshot {
                     elapsed_secs: ctx.started_at.elapsed().as_secs(),
                     max_build_duration_s: max_duration_s,
-                    pinned_buffer_bytes: 0,
+                    pinned_buffer_bytes: pinned_bytes,
                     max_pin_buffer_bytes: max_pin_bytes,
                     catchup_rounds,
                     max_catchup_rounds: max_rounds,
                     no_progress_rounds,
                     max_no_progress_rounds: max_no_progress,
+                    converged: false,
                 }) {
+                    log_catchup_abort(
+                        ctx,
+                        code,
+                        &CatchupBudgetSnapshot {
+                            elapsed_secs: ctx.started_at.elapsed().as_secs(),
+                            max_build_duration_s: max_duration_s,
+                            pinned_buffer_bytes: pinned_bytes,
+                            max_pin_buffer_bytes: max_pin_bytes,
+                            catchup_rounds,
+                            max_catchup_rounds: max_rounds,
+                            no_progress_rounds,
+                            max_no_progress_rounds: max_no_progress,
+                            converged: false,
+                        },
+                        &apply_metrics,
+                    );
                     return Err(PgTrickleError::ShadowBuildAborted {
                         code: code.to_string(),
                         detail,
@@ -425,15 +803,27 @@ pub(crate) fn execute_shadow_catchup(
     }
 }
 
-fn count_pending_cdc_rows_above(
+fn pending_probe_limit(cap: i64) -> i64 {
+    cap.saturating_add(1).max(1)
+}
+
+fn pending_probe_remaining(total: i64, cap: i64) -> i64 {
+    pending_probe_limit(cap).saturating_sub(total).max(0)
+}
+
+fn count_pending_cdc_rows_capped(
     frozen_sources: &[crate::refresh::shadow_lifecycle::FrozenSourceEntry],
     lsn: &str,
-    threshold: i64,
+    cap: i64,
 ) -> Result<i64, PgTrickleError> {
     let change_schema = crate::config::pg_trickle_change_buffer_schema();
-    let limit = threshold.saturating_add(1);
+    let limit = pending_probe_limit(cap);
     let mut total: i64 = 0;
     for entry in frozen_sources {
+        let remaining = pending_probe_remaining(total, cap);
+        if remaining == 0 {
+            return Ok(total);
+        }
         let buf_name = buffer_base_name_for_oid(pg_sys::Oid::from(entry.source_oid));
         let qualified = crate::sql_builder::qualified(&change_schema, &buf_name);
         // nosemgrep: rust.spi.get_one_with_args.dynamic-format — qualified uses sql_builder::qualified on catalog-derived schema/buffer names.
@@ -441,16 +831,74 @@ fn count_pending_cdc_rows_above(
             &format!(
                 "SELECT count(*)::bigint FROM (SELECT 1 FROM {qualified} WHERE lsn > $1::pg_lsn LIMIT $2) sub"
             ),
-            &[lsn.into(), limit.into()],
+            &[lsn.into(), remaining.into()],
         )
         .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
         .unwrap_or(0);
-        total = total.saturating_add(cnt);
-        if total > threshold {
+        total = total.saturating_add(cnt).min(limit);
+        if total == limit {
             return Ok(total);
         }
     }
     Ok(total)
+}
+
+fn sparse_keyed_dispatch_enabled(
+    requested: bool,
+    has_keyless_source: bool,
+    unique_row_id_index: bool,
+    has_count_column: bool,
+) -> bool {
+    requested && !has_keyless_source && unique_row_id_index && !has_count_column
+}
+
+fn shadow_has_unique_row_id_index(ctx: &ShadowBuildContext) -> Result<bool, PgTrickleError> {
+    let index_name = format!("{}_row_id_idx", ctx.shadow_table_name);
+    Spi::get_one_with_args::<bool>(
+        "SELECT EXISTS (
+             SELECT 1
+               FROM pg_catalog.pg_index i
+               JOIN pg_catalog.pg_class idx ON idx.oid = i.indexrelid
+               JOIN pg_catalog.pg_attribute a
+                 ON a.attrelid = i.indrelid AND a.attname = '__pgt_row_id' AND a.attnum > 0
+              WHERE i.indrelid = $1 AND idx.relname = $2
+                AND i.indisunique AND i.indisvalid AND i.indisready
+                AND i.indpred IS NULL AND i.indexprs IS NULL
+                AND i.indnkeyatts = 1 AND i.indkey[0] = a.attnum
+         )",
+        &[ctx.shadow_relid.into(), index_name.as_str().into()],
+    )
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))
+    .map(|unique| unique.unwrap_or(false))
+}
+
+fn raw_delta_is_insert_only_and_conflict_free(
+    raw_delta: &str,
+    shadow: &str,
+    is_deduplicated: bool,
+) -> Result<bool, PgTrickleError> {
+    let unique_ids = if is_deduplicated {
+        "TRUE".to_string()
+    } else {
+        format!("(SELECT count(*) = count(DISTINCT __pgt_row_id) FROM {raw_delta})")
+    };
+    let sql = format!(
+        "SELECT {unique_ids}
+             AND NOT EXISTS (
+                 SELECT 1 FROM {raw_delta} d
+                  WHERE d.__pgt_action IS DISTINCT FROM 'I'
+             )
+             AND NOT EXISTS (
+                 SELECT 1 FROM {raw_delta} d
+                 JOIN {shadow} st
+                   ON pgtrickle.row_probe_v1(st.__pgt_row_id) = pgtrickle.row_probe_v1(d.__pgt_row_id)
+                  AND st.__pgt_row_id = d.__pgt_row_id
+             )"
+    );
+    // nosemgrep: rust.spi.query.dynamic-format — raw_delta and shadow are internal, quoted relation names.
+    Spi::get_one::<bool>(&sql)
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))
+        .map(|eligible| eligible.unwrap_or(false))
 }
 
 /// Side-effect-free differential apply targeting `__pgt_shadow_*` only.
@@ -462,7 +910,8 @@ fn apply_shadow_catchup_window(
     st: &StreamTableMeta,
     prev_frontier: &Frontier,
     new_frontier: &Frontier,
-) -> Result<i64, PgTrickleError> {
+) -> Result<CatchupApplyMetrics, PgTrickleError> {
+    let mut metrics = CatchupApplyMetrics::default();
     let change_schema = crate::config::pg_trickle_change_buffer_schema();
     let dependencies = StDependency::get_for_st(st.pgt_id)?;
 
@@ -513,7 +962,7 @@ fn apply_shadow_catchup_window(
     }
 
     if !any_changes {
-        return Ok(0);
+        return Ok(metrics);
     }
 
     // 2. Re-verify source RLS & function hashes fail-closed.
@@ -533,9 +982,26 @@ fn apply_shadow_catchup_window(
     }
 
     // 3. Stage bounded CDC window (lazy bounded-source views; skips full inverse copy unless needed).
+    let cdc_staging_start = Instant::now();
     let mut delta_stage = DeltaStage::prepare(st, &dependencies, prev_frontier, new_frontier)?;
+    // Fresh CDC temp tables lack statistics; catch-up DVM can otherwise choose quadratic joins.
+    for table in delta_stage.source_tables().values() {
+        // nosemgrep: rust.spi.run.dynamic-format — source_tables contains only quoted pg_temp relation names created above.
+        Spi::run(&format!("ANALYZE {table}"))
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        let rows = Spi::get_one_with_args::<i64>(
+            "SELECT COALESCE(reltuples, 0)::bigint FROM pg_catalog.pg_class WHERE oid = pg_catalog.to_regclass($1)",
+            &[table.as_str().into()],
+        )
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+        .unwrap_or(0);
+        metrics.cdc_input_rows_estimate = metrics.cdc_input_rows_estimate.saturating_add(rows);
+    }
+    crate::refresh::apply_delta_execution_settings(&st.runtime_tuning());
+    metrics.cdc_staging_ms = elapsed_ms(cdc_staging_start);
 
     // 4. Generate concrete DVM delta SQL without touching live MERGE_TEMPLATE_CACHE.
+    let dvm_generation_start = Instant::now();
     let delta_result = dvm::generate_delta_query_staged(
         st.pgt_id,
         &st.defining_query,
@@ -545,8 +1011,11 @@ fn apply_shadow_catchup_window(
         &ctx.pgt_name,
         Some(st),
     )?;
+    metrics.dvm_generation_ms = elapsed_ms(dvm_generation_start);
 
+    let bounded_source_start = Instant::now();
     delta_stage.ensure_bounded_sources(st, &delta_result.required_bounded_sources)?;
+    metrics.bounded_source_ms = elapsed_ms(bounded_source_start);
 
     let user_cols = if delta_result.output_columns.is_empty() {
         get_st_user_columns(st)
@@ -554,54 +1023,183 @@ fn apply_shadow_catchup_window(
         delta_result.output_columns.clone()
     };
     let user_col_list = format_col_list(&user_cols);
-    let using_sql = if delta_result.is_deduplicated && delta_result.has_key_changed {
-        format!(
-            "(SELECT * FROM ({}) __d WHERE NOT (__d.__pgt_action = 'D' AND __d.__pgt_key_changed = FALSE))",
-            delta_result.delta_sql
-        )
-    } else if delta_result.is_deduplicated {
-        format!("({})", delta_result.delta_sql)
-    } else if st.has_keyless_source {
-        build_keyless_weight_agg(&delta_result.delta_sql, &user_col_list)
-    } else {
-        build_weight_agg_using(&delta_result.delta_sql, &user_col_list)
-    };
-
-    // 5. Materialize delta into pg_temp.__pgt_delta_{pgt_id} under stream owner.
-    let delta_basename = format!("__pgt_delta_{}", st.pgt_id);
-    let delta_select = format!("SELECT * FROM {using_sql} AS d");
-    let delta_table = crate::refresh::with_stream_owner(st, || {
-        crate::refresh::prepare_owner_temp_table(st, &delta_basename, &delta_select)
-    })?;
-    let delta_rows = crate::refresh::with_stream_owner(st, || {
-        Spi::connect_mut(|client| {
-            // nosemgrep: rust.spi.connect_mut.dynamic-format — delta_table is quoted pg_temp relation and delta_select is DVM delta SQL.
-            let res = client
-                .update(
-                    &format!("INSERT INTO {delta_table} {delta_select}"),
-                    None,
-                    &[],
-                )
-                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-            Ok::<i64, PgTrickleError>(res.len() as i64)
-        })
-    })?;
-
-    // 6. Apply materialized delta to extension-owned __pgt_shadow_* as extension role.
     let shadow_quoted = format!(
         "{}.{}",
         quote_identifier(&ctx.pgt_schema),
         quote_identifier(&ctx.shadow_table_name),
     );
+    let delta_materialization_start = Instant::now();
+    let sparse_requested = crate::config::pg_trickle_shadow_experimental_sparse_catchup();
+    let sparse_index = if sparse_requested {
+        shadow_has_unique_row_id_index(ctx)?
+    } else {
+        false
+    };
+    let has_count_column = user_cols.iter().any(|column| column == "__pgt_count");
+    let sparse_enabled = sparse_keyed_dispatch_enabled(
+        sparse_requested,
+        st.has_keyless_source,
+        sparse_index,
+        has_count_column,
+    );
+    if sparse_requested {
+        pgrx::log!(
+            "[pg_trickle] SHADOW_SPARSE_CATCHUP_DISPATCH pgt_id={} enabled={} keyless_source={} key_changed={} unique_row_id_index={} count_column={}",
+            st.pgt_id,
+            sparse_enabled,
+            st.has_keyless_source,
+            delta_result.has_key_changed,
+            sparse_index,
+            has_count_column,
+        );
+    }
+    let sparse_weight_split = sparse_requested
+        && delta_result.supports_keyed_union_identity_split
+        && st.has_keyless_source
+        && !has_count_column
+        && !delta_result.has_key_changed;
+    let mut sparse_insert_only = false;
+    let mut merge_using_clause: Option<String> = None;
+    let mut delta_apply_path = if sparse_weight_split {
+        "sparse_keyed_union_id_split"
+    } else if st.has_keyless_source {
+        "keyless"
+    } else {
+        "merge"
+    };
+
+    // 5. Materialize the DVM output; experimental keyed dispatch first proves
+    // insert-only eligibility from this exact staged output before any mutation.
+    let (delta_table, delta_rows) = if sparse_enabled {
+        let raw_basename = format!("__pgt_raw_delta_{}", st.pgt_id);
+        let raw_select = format!("SELECT * FROM ({}) AS d", delta_result.delta_sql);
+        let raw_table = crate::refresh::with_stream_owner(st, || {
+            crate::refresh::prepare_owner_temp_table(st, &raw_basename, &raw_select)
+        })?;
+        let raw_rows = crate::refresh::with_stream_owner(st, || {
+            Spi::connect_mut(|client| {
+                // nosemgrep: rust.spi.connect_mut.dynamic-format — both names are internally generated and owner-qualified.
+                let res = client
+                    .update(&format!("INSERT INTO {raw_table} {raw_select}"), None, &[])
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+                Ok::<i64, PgTrickleError>(res.len() as i64)
+            })
+        })?;
+        if raw_delta_is_insert_only_and_conflict_free(
+            &raw_table,
+            &shadow_quoted,
+            delta_result.is_deduplicated,
+        )? {
+            sparse_insert_only = true;
+            delta_apply_path = "sparse_keyed_insert";
+            (raw_table, raw_rows)
+        } else if delta_result.is_deduplicated {
+            let raw_sql = format!("SELECT * FROM {raw_table}");
+            let using_sql = if delta_result.has_key_changed {
+                format!(
+                    "(SELECT * FROM {raw_table} AS __d \
+                     WHERE NOT (__d.__pgt_action = 'D' AND __d.__pgt_key_changed = FALSE))"
+                )
+            } else {
+                format!("({raw_sql})")
+            };
+            let count_sql = format!("SELECT count(*) FROM {using_sql} AS d");
+            // nosemgrep: rust.spi.query.dynamic-format — raw_table is an internally generated pg_temp relation.
+            let delta_rows = Spi::get_one::<i64>(&count_sql)
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                .unwrap_or(0);
+            merge_using_clause = Some(using_sql);
+            delta_apply_path = "merge_fallback";
+            (raw_table, delta_rows)
+        } else {
+            let raw_sql = format!("SELECT * FROM {raw_table}");
+            let using_sql = build_weight_agg_using(&raw_sql, &user_col_list);
+            let delta_basename = format!("__pgt_delta_{}", st.pgt_id);
+            let delta_select = format!("SELECT * FROM {using_sql} AS d");
+            let delta_table = crate::refresh::with_stream_owner(st, || {
+                crate::refresh::prepare_owner_temp_table(st, &delta_basename, &delta_select)
+            })?;
+            let delta_rows = crate::refresh::with_stream_owner(st, || {
+                Spi::connect_mut(|client| {
+                    // nosemgrep: rust.spi.connect_mut.dynamic-format — relation names are internal and delta_select is generated from staged DVM output.
+                    let res = client
+                        .update(
+                            &format!("INSERT INTO {delta_table} {delta_select}"),
+                            None,
+                            &[],
+                        )
+                        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+                    Ok::<i64, PgTrickleError>(res.len() as i64)
+                })
+            })?;
+            delta_apply_path = "merge_fallback";
+            (delta_table, delta_rows)
+        }
+    } else {
+        let using_sql = if delta_result.is_deduplicated && delta_result.has_key_changed {
+            format!(
+                "(SELECT * FROM ({}) __d WHERE NOT (__d.__pgt_action = 'D' AND __d.__pgt_key_changed = FALSE))",
+                delta_result.delta_sql
+            )
+        } else if delta_result.is_deduplicated {
+            format!("({})", delta_result.delta_sql)
+        } else if sparse_weight_split {
+            build_keyless_weight_agg_with_unique_id_split(&delta_result.delta_sql, &user_col_list)
+        } else if st.has_keyless_source {
+            build_keyless_weight_agg_with_unique_fast_path(&delta_result.delta_sql, &user_col_list)
+        } else {
+            build_weight_agg_using(&delta_result.delta_sql, &user_col_list)
+        };
+        let delta_basename = format!("__pgt_delta_{}", st.pgt_id);
+        let delta_select = format!("SELECT * FROM {using_sql} AS d");
+        let delta_table = crate::refresh::with_stream_owner(st, || {
+            crate::refresh::prepare_owner_temp_table(st, &delta_basename, &delta_select)
+        })?;
+        let delta_rows = crate::refresh::with_stream_owner(st, || {
+            Spi::connect_mut(|client| {
+                // nosemgrep: rust.spi.connect_mut.dynamic-format — delta_table is quoted pg_temp relation and delta_select is DVM delta SQL.
+                let res = client
+                    .update(
+                        &format!("INSERT INTO {delta_table} {delta_select}"),
+                        None,
+                        &[],
+                    )
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+                Ok::<i64, PgTrickleError>(res.len() as i64)
+            })
+        })?;
+        (delta_table, delta_rows)
+    };
+    metrics.delta_materialization_ms = elapsed_ms(delta_materialization_start);
+    metrics.delta_materialized_rows = delta_rows;
+    metrics.delta_apply_path = delta_apply_path;
+
+    // 6. Apply materialized delta to extension-owned __pgt_shadow_* as extension role.
     Spi::run("SET LOCAL pg_trickle.internal_refresh = 'true'")
         .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
     Spi::run("SET LOCAL row_security = off") // nosemgrep: sql.row-security.disabled — privileged shadow apply into extension-owned shadow table.
         .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
 
+    let shadow_apply_start = Instant::now();
     let applied = if delta_rows == 0 {
         0
+    } else if sparse_insert_only {
+        let insert_sql = format!(
+            "INSERT INTO {shadow_quoted} (__pgt_row_id, {user_col_list}) \
+             SELECT d.__pgt_row_id, {delta_user_cols} FROM {delta_table} d \
+              WHERE d.__pgt_action = 'I'",
+            delta_user_cols = format_prefixed_col_list("d", &user_cols),
+        );
+        Spi::connect_mut(|client| {
+            // nosemgrep: rust.spi.connect_mut.dynamic-format — relation/column names are quoted internal catalog values.
+            let res = client
+                .update(&insert_sql, None, &[])
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+            Ok::<i64, PgTrickleError>(res.len() as i64)
+        })?
     } else if !st.has_keyless_source {
-        let merge_sql = build_merge_sql(&shadow_quoted, &delta_table, &user_cols, false);
+        let merge_using = merge_using_clause.as_deref().unwrap_or(&delta_table);
+        let merge_sql = build_merge_sql(&shadow_quoted, merge_using, &user_cols, false);
         Spi::connect_mut(|client| {
             // nosemgrep: rust.spi.connect_mut.dynamic-format — shadow_quoted and delta_table are internally built quoted identifiers.
             let res = client
@@ -673,7 +1271,9 @@ fn apply_shadow_catchup_window(
         };
     }
 
-    Ok(applied)
+    metrics.shadow_apply_ms = elapsed_ms(shadow_apply_start);
+    metrics.applied_delta_rows = applied;
+    Ok(metrics)
 }
 
 #[cfg(test)]
@@ -701,6 +1301,24 @@ mod tests {
     }
 
     #[test]
+    fn test_sparse_keyed_dispatch_fails_closed_without_every_precondition() {
+        assert!(sparse_keyed_dispatch_enabled(true, false, true, false));
+        assert!(!sparse_keyed_dispatch_enabled(false, false, true, false));
+        assert!(!sparse_keyed_dispatch_enabled(true, true, true, false));
+        assert!(!sparse_keyed_dispatch_enabled(true, false, false, false));
+        assert!(!sparse_keyed_dispatch_enabled(true, false, true, true));
+    }
+
+    #[test]
+    fn test_pending_probe_limit_is_global_across_sources() {
+        assert_eq!(pending_probe_limit(10_000), 10_001);
+        assert_eq!(pending_probe_remaining(0, 10_000), 10_001);
+        assert_eq!(pending_probe_remaining(9_000, 10_000), 1_001);
+        assert_eq!(pending_probe_remaining(10_001, 10_000), 0);
+        assert_eq!(pending_probe_limit(i64::MAX), i64::MAX);
+    }
+
+    #[test]
     fn test_check_catchup_limits_enforces_all_budgets() {
         assert!(
             check_catchup_limits(&CatchupBudgetSnapshot {
@@ -712,6 +1330,7 @@ mod tests {
                 max_catchup_rounds: 10,
                 no_progress_rounds: 0,
                 max_no_progress_rounds: 3,
+                converged: false,
             })
             .is_none()
         );
@@ -725,6 +1344,7 @@ mod tests {
                 max_catchup_rounds: 10,
                 no_progress_rounds: 0,
                 max_no_progress_rounds: 3,
+                converged: false,
             })
             .map(|(c, _)| c),
             Some("SHADOW_BUILD_TIMEOUT")
@@ -739,6 +1359,7 @@ mod tests {
                 max_catchup_rounds: 10,
                 no_progress_rounds: 0,
                 max_no_progress_rounds: 3,
+                converged: false,
             })
             .map(|(c, _)| c),
             Some("SHADOW_PIN_BUFFER_EXCEEDED")
@@ -753,6 +1374,7 @@ mod tests {
                 max_catchup_rounds: 10,
                 no_progress_rounds: 3,
                 max_no_progress_rounds: 3,
+                converged: false,
             })
             .map(|(c, _)| c),
             Some("SHADOW_CATCHUP_HELDBACK")
@@ -767,9 +1389,53 @@ mod tests {
                 max_catchup_rounds: 10,
                 no_progress_rounds: 0,
                 max_no_progress_rounds: 3,
+                converged: false,
             })
             .map(|(c, _)| c),
             Some("SHADOW_CATCHUP_NONCONVERGENT")
+        );
+        assert!(
+            check_catchup_limits(&CatchupBudgetSnapshot {
+                elapsed_secs: 10,
+                max_build_duration_s: 7200,
+                pinned_buffer_bytes: 100,
+                max_pin_buffer_bytes: 16 * 1024 * 1024 * 1024,
+                catchup_rounds: 19,
+                max_catchup_rounds: 20,
+                no_progress_rounds: 0,
+                max_no_progress_rounds: 3,
+                converged: false,
+            })
+            .is_none()
+        );
+        assert_eq!(
+            check_catchup_limits(&CatchupBudgetSnapshot {
+                elapsed_secs: 10,
+                max_build_duration_s: 7200,
+                pinned_buffer_bytes: 100,
+                max_pin_buffer_bytes: 16 * 1024 * 1024 * 1024,
+                catchup_rounds: 20,
+                max_catchup_rounds: 20,
+                no_progress_rounds: 0,
+                max_no_progress_rounds: 3,
+                converged: false,
+            })
+            .map(|(c, _)| c),
+            Some("SHADOW_CATCHUP_NONCONVERGENT")
+        );
+        assert!(
+            check_catchup_limits(&CatchupBudgetSnapshot {
+                elapsed_secs: 10,
+                max_build_duration_s: 7200,
+                pinned_buffer_bytes: 100,
+                max_pin_buffer_bytes: 16 * 1024 * 1024 * 1024,
+                catchup_rounds: 20,
+                max_catchup_rounds: 20,
+                no_progress_rounds: 0,
+                max_no_progress_rounds: 3,
+                converged: true,
+            })
+            .is_none()
         );
     }
 }

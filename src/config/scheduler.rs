@@ -590,6 +590,10 @@ pub static PGS_SHADOW_CUTOVER_DEADLINE_MS: GucSetting<i32> = GucSetting::<i32>::
 /// Maximum Phase 3 catch-up rounds before aborting with SHADOW_CATCHUP_NONCONVERGENT (default 10).
 pub static PGS_SHADOW_MAX_CATCHUP_ROUNDS: GucSetting<i32> = GucSetting::<i32>::new(10);
 
+/// Experimental sparse keyed Phase 3 dispatch; default off and SIGHUP-reloadable.
+pub static PGS_SHADOW_EXPERIMENTAL_SPARSE_CATCHUP: GucSetting<bool> =
+    GucSetting::<bool>::new(false);
+
 /// Maximum consecutive HeldBack or zero-progress Phase 3 rounds before aborting cleanly (default 3).
 pub static PGS_SHADOW_MAX_NO_PROGRESS_ROUNDS: GucSetting<i32> = GucSetting::<i32>::new(3);
 
@@ -1479,6 +1483,15 @@ pub fn register_scheduler_gucs() {
         GucFlags::default(),
     );
 
+    GucRegistry::define_bool_guc(
+        c"pg_trickle.shadow_experimental_sparse_catchup",
+        c"Experimental sparse keyed Phase 3 dispatch (default off).",
+        c"Uses bounded, mechanically checked row-ID dispatch for keyed Shadow FULL catch-up. The path requires a unique row-ID index and exact staged-delta checks; otherwise the general-purpose path is used. Experimental and disabled by default.",
+        &PGS_SHADOW_EXPERIMENTAL_SPARSE_CATCHUP,
+        GucContext::Sighup,
+        GucFlags::default(),
+    );
+
     GucRegistry::define_int_guc(
         c"pg_trickle.shadow_max_no_progress_rounds",
         c"Maximum consecutive HeldBack or zero-progress Phase 3 rounds before aborting.",
@@ -1925,6 +1938,11 @@ pub fn pg_trickle_shadow_cutover_deadline_ms() -> i32 {
 /// Returns the maximum Phase 3 catch-up rounds.
 pub fn pg_trickle_shadow_max_catchup_rounds() -> i32 {
     PGS_SHADOW_MAX_CATCHUP_ROUNDS.get().clamp(1, 1_000)
+}
+
+/// Returns whether experimental sparse keyed Shadow FULL catch-up is enabled.
+pub fn pg_trickle_shadow_experimental_sparse_catchup() -> bool {
+    PGS_SHADOW_EXPERIMENTAL_SPARSE_CATCHUP.get()
 }
 
 /// Returns the maximum consecutive no-progress Phase 3 rounds.

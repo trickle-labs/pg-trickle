@@ -663,6 +663,15 @@ the old live relation. Consumers may refresh during staging; cutover publishes
 the staged rows with a new WAL LSN so their next differential refresh does not
 skip the swap.
 
+`pg_trickle.shadow_experimental_sparse_catchup` is a default-off, SIGHUP-reloadable
+experiment for Phase 3. It enables sparse keyed delta application only when the
+shadow has a valid unique `__pgt_row_id` index. Insert-only dispatch additionally
+requires the staged output to contain only unique, nonconflicting inserts;
+otherwise the existing keyed DVM normalization and MERGE fallback remain in
+use. Keyless inputs and missing unique identity use the general-purpose path.
+This switch does not change Shadow FULL eligibility or any catch-up, diff, or
+resource limit.
+
 The public table remains available while the build runs, though its data may
 be stale until atomic cutover. Cutover needs a brief bounded `ACCESS EXCLUSIVE`
 lock and waits for existing relation readers; configure

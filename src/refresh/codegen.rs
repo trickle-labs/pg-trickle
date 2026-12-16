@@ -670,6 +670,29 @@ pub(crate) const PLANNER_HINT_NESTLOOP_THRESHOLD: i64 = 100;
 /// Minimum delta rows before raising `work_mem` for hash joins.
 pub(crate) const PLANNER_HINT_WORKMEM_THRESHOLD: i64 = 10_000;
 
+/// Apply explicit delta-execution settings shared by live and shadow refreshes.
+pub(crate) fn apply_delta_execution_settings(tuning: &crate::catalog::RefreshRuntimeTuning) {
+    let delta_wm = tuning.delta_work_mem_mb;
+    if delta_wm > 0 {
+        let work_mem_sql = format!("SET LOCAL work_mem = '{delta_wm}MB'");
+        if let Err(e) = Spi::run(&work_mem_sql) {
+            pgrx::warning!(
+                "[pg_trickle] P5-1: failed to SET LOCAL work_mem = '{delta_wm}MB': {}. \
+                 Falling back to session work_mem.",
+                e
+            );
+        }
+    }
+    if !crate::config::pg_trickle_delta_enable_nestloop()
+        && let Err(e) = Spi::run("SET LOCAL enable_nestloop = off")
+    {
+        pgrx::debug1!(
+            "[pg_trickle] P5-2: failed to SET LOCAL enable_nestloop: {}",
+            e
+        );
+    }
+}
+
 /// Minimum Scan-node count before deep-join planner hints activate.
 /// At 5+ tables the delta SQL generates cascading L₀ snapshot CTEs
 /// whose intermediate hash joins can spill multi-GB temp files under
@@ -1838,6 +1861,48 @@ pub(crate) fn build_keyless_weight_agg(delta_sql: &str, user_col_list: &str) -> 
                      ORDER BY ROW({user_col_list}) USING OPERATOR(pg_catalog.*<)) AS {image} \
                      FROM ({delta_sql}) __raw) __images) __w{expansion} \
          WHERE {occurrence} = 1 AND {weight} <> 0)"
+    )
+}
+
+/// Skip wide image ranking for keyless deltas whose row IDs are unique.
+pub(crate) fn build_keyless_weight_agg_with_unique_fast_path(
+    delta_sql: &str,
+    user_col_list: &str,
+) -> String {
+    let weighted = build_keyless_weight_agg("SELECT * FROM __pgt_raw", user_col_list);
+    format!(
+        "(WITH __pgt_raw AS MATERIALIZED ({delta_sql}), \
+             __pgt_duplicate_ids AS MATERIALIZED ( \
+                 SELECT 1 FROM __pgt_raw GROUP BY __pgt_row_id HAVING count(*) > 1 LIMIT 1 \
+             ) \
+         SELECT __pgt_row_id, __pgt_action, {user_col_list} FROM __pgt_raw \
+          WHERE NOT EXISTS (SELECT 1 FROM __pgt_duplicate_ids) \
+         UNION ALL \
+         SELECT * FROM {weighted} \
+          WHERE EXISTS (SELECT 1 FROM __pgt_duplicate_ids))"
+    )
+}
+
+/// Keep unique signed rows out of the wide image-ranking fallback.
+pub(crate) fn build_keyless_weight_agg_with_unique_id_split(
+    delta_sql: &str,
+    user_col_list: &str,
+) -> String {
+    let weighted = build_keyless_weight_agg(
+        "SELECT r.* FROM __pgt_raw r JOIN __pgt_duplicate_ids d USING (__pgt_row_id)",
+        user_col_list,
+    );
+    format!(
+        "(WITH __pgt_raw AS MATERIALIZED ({delta_sql}), \
+             __pgt_duplicate_ids AS MATERIALIZED ( \
+                 SELECT __pgt_row_id FROM __pgt_raw \
+                  GROUP BY __pgt_row_id HAVING count(*) > 1 \
+             ) \
+         SELECT __pgt_row_id, __pgt_action, {user_col_list} FROM __pgt_raw \
+          WHERE NOT EXISTS (SELECT 1 FROM __pgt_duplicate_ids d \
+                            WHERE d.__pgt_row_id = __pgt_raw.__pgt_row_id) \
+         UNION ALL \
+         SELECT * FROM {weighted} AS __pgt_weighted)"
     )
 }
 

@@ -195,7 +195,7 @@ async fn test_shadow_lifecycle_schema_privileges_and_gucs() {
         "pgtrickle_operator must be able to execute cancel_shadow_refresh"
     );
 
-    // 3. All 16 §6.5 operational GUCs and catalog defaults.
+    // 3. Shadow strategy and worker GUC defaults.
     let expected_gucs = [
         ("pg_trickle.full_refresh_strategy", "locked"),
         ("pg_trickle.shadow_full_fallback", "defer"),
@@ -205,6 +205,7 @@ async fn test_shadow_lifecycle_schema_privileges_and_gucs() {
         ("pg_trickle.shadow_cutover_lock_wait_ms", "25"),
         ("pg_trickle.shadow_cutover_deadline_ms", "10000"),
         ("pg_trickle.shadow_max_catchup_rounds", "10"),
+        ("pg_trickle.shadow_experimental_sparse_catchup", "off"),
         ("pg_trickle.shadow_max_no_progress_rounds", "3"),
         ("pg_trickle.shadow_catchup_cutover_rows", "10000"),
         ("pg_trickle.shadow_max_build_duration_s", "1800"),
@@ -217,16 +218,10 @@ async fn test_shadow_lifecycle_schema_privileges_and_gucs() {
         let actual = db.show_setting(name).await;
         assert_eq!(actual, expected_default, "unexpected default for {name}");
     }
-    let max_pin_bytes: f64 = db
-        .query_scalar(
-            "SELECT pg_catalog.current_setting('pg_trickle.shadow_max_pin_buffer_bytes')::float8",
-        )
+    let max_pin_bytes: i64 = db
+        .query_scalar("SELECT pgtrickle._shadow_max_pin_buffer_bytes()")
         .await;
-    // PostgreSQL formats GUC double values via %.6g (2.14748e+09).
-    assert!(
-        (max_pin_bytes - 2_147_483_648.0).abs() <= 10_000.0,
-        "unexpected shadow_max_pin_buffer_bytes default: {max_pin_bytes}"
-    );
+    assert_eq!(max_pin_bytes, 2_147_483_648);
 }
 
 #[tokio::test]

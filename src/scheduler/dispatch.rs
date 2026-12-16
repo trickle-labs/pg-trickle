@@ -237,13 +237,18 @@ pub extern "C-unwind" fn pg_trickle_manual_shadow_worker_main(_arg: pg_sys::Datu
         }
         Err(payload) => {
             crate::refresh::shadow_build::abort_current_transaction_cleanly();
-            let (detail, _) = extract_panic_details(&payload);
-            crate::refresh::shadow_build::abort_shadow_build_cleanly(
-                &ctx,
-                "SHADOW_BUILD_PANIC",
+            let (detail, sqlstate) = extract_panic_details(&payload);
+            let code = if crate::refresh::shadow_build::is_shadow_build_statement_timeout(
+                sqlstate.as_deref(),
                 &detail,
-                true,
-            );
+                ctx.started_at.elapsed(),
+                crate::config::pg_trickle_shadow_max_build_duration_s(),
+            ) {
+                "SHADOW_BUILD_TIMEOUT"
+            } else {
+                "SHADOW_BUILD_PANIC"
+            };
+            crate::refresh::shadow_build::abort_shadow_build_cleanly(&ctx, code, &detail, true);
             warning!("manual shadow FULL build {} panicked: {}", build_id, detail);
         }
     }
@@ -1020,8 +1025,15 @@ fn execute_worker_singleton_with_shadow_support(
         }
         Err(payload) => {
             abort_current_transaction_cleanly();
-            let (msg, _) = extract_panic_details(&payload);
-            let fallback_code = if msg.contains("canceling statement") {
+            let (msg, sqlstate) = extract_panic_details(&payload);
+            let fallback_code = if crate::refresh::shadow_build::is_shadow_build_statement_timeout(
+                sqlstate.as_deref(),
+                &msg,
+                ctx.started_at.elapsed(),
+                config::pg_trickle_shadow_max_build_duration_s(),
+            ) {
+                "SHADOW_BUILD_TIMEOUT"
+            } else if msg.contains("canceling statement") {
                 "SHADOW_CANCELLED"
             } else {
                 "SHADOW_BUILD_PANIC"

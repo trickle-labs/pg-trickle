@@ -1434,7 +1434,8 @@ pub fn check_change_buffer_sizes() -> Vec<(u32, i64)> {
     }
 
     // PERF-1: Build a single UNION ALL query covering all source OIDs.
-    // Each subquery returns (source_oid::bigint, count::bigint).
+    // Each count stops at threshold + 1, which is enough to detect back-pressure.
+    let limit = threshold.saturating_add(1);
     let union_parts: Vec<String> = sources
         .iter()
         .map(|&relid| {
@@ -1445,7 +1446,10 @@ pub fn check_change_buffer_sizes() -> Vec<(u32, i64)> {
             );
             // SAFETY: buf is constructed from a PostgreSQL OID via buffer_qualified_name_for_oid;
             // it is never user-supplied input.
-            format!("SELECT {oid_u32}::bigint AS oid, count(*)::bigint AS cnt FROM {buf}") // nosemgrep: rust.spi.query.dynamic-format
+            format!(
+                "SELECT {oid_u32}::bigint AS oid, {} AS cnt", // nosemgrep: rust.spi.query.dynamic-format
+                super::bounded_buffer_count_sql(&buf, limit)
+            )
         })
         .collect();
     let batched_sql = union_parts.join(" UNION ALL ");
