@@ -624,6 +624,13 @@ pub enum FullRefreshStrategy {
     Auto,
 }
 
+/// Phase 5 development branch enables full Shadow FULL execution (#1562 / #1519).
+///
+/// Release-safety v0.109.0 sets this gate to `true`; post-release Phase 5 keeps it `false`.
+pub(crate) const fn shadow_full_execution_contained() -> bool {
+    false
+}
+
 impl FullRefreshStrategy {
     pub const fn as_str(self) -> &'static str {
         match self {

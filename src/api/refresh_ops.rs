@@ -821,27 +821,33 @@ fn execute_manual_full_refresh_target(
         crate::cdc::window::require_complete()?;
     }
     if schema == st.pgt_schema && table_name == st.pgt_name && st.is_populated {
-        let strategy = crate::config::pg_trickle_full_refresh_strategy();
-        let fallback = crate::config::pg_trickle_shadow_full_fallback();
-        let blocks_manual_full = strategy == crate::config::FullRefreshStrategy::ShadowRequired
-            || (matches!(
-                strategy,
-                crate::config::FullRefreshStrategy::ShadowPreferred
-                    | crate::config::FullRefreshStrategy::Auto
-            ) && fallback == crate::config::ShadowFullFallback::Defer);
-        if blocks_manual_full {
-            let code = if strategy == crate::config::FullRefreshStrategy::ShadowRequired {
-                "SHADOW_REQUIRED_INELIGIBLE_TX_BLOCK"
-            } else {
-                "SHADOW_INELIGIBLE_TX_BLOCK"
-            };
-            return Err(PgTrickleError::ShadowBuildAborted {
-                code: code.to_string(),
-                detail: format!(
-                    "cannot execute blocking manual FULL refresh on {schema}.{table_name} inside a transaction block with full_refresh_strategy='{}'",
-                    strategy.as_str()
-                ),
-            });
+        if crate::config::shadow_full_execution_contained() && !st.needs_reinit {
+            crate::refresh::shadow_eligibility::check_shadow_containment_for_full_refresh(
+                st, schema, table_name, true,
+            )?;
+        } else {
+            let strategy = crate::config::pg_trickle_full_refresh_strategy();
+            let fallback = crate::config::pg_trickle_shadow_full_fallback();
+            let blocks_manual_full = strategy == crate::config::FullRefreshStrategy::ShadowRequired
+                || (matches!(
+                    strategy,
+                    crate::config::FullRefreshStrategy::ShadowPreferred
+                        | crate::config::FullRefreshStrategy::Auto
+                ) && fallback == crate::config::ShadowFullFallback::Defer);
+            if blocks_manual_full {
+                let code = if strategy == crate::config::FullRefreshStrategy::ShadowRequired {
+                    "SHADOW_REQUIRED_INELIGIBLE_TX_BLOCK"
+                } else {
+                    "SHADOW_INELIGIBLE_TX_BLOCK"
+                };
+                return Err(PgTrickleError::ShadowBuildAborted {
+                    code: code.to_string(),
+                    detail: format!(
+                        "cannot execute blocking manual FULL refresh on {schema}.{table_name} inside a transaction block with full_refresh_strategy='{}'",
+                        strategy.as_str()
+                    ),
+                });
+            }
         }
     }
     refresh::ensure_scoped_full_policy(st, "manual refresh")?;

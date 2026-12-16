@@ -355,6 +355,13 @@ pub(crate) fn execute_shadow_cutover_and_retire(
     ctx: &mut ShadowBuildContext,
     tick_watermark: Option<&str>,
 ) -> Result<(), PgTrickleError> {
+    if crate::config::shadow_full_execution_contained() {
+        return Err(PgTrickleError::ShadowBuildAborted {
+            code: "SHADOW_FULL_CONTAINED".to_string(),
+            detail: "shadow FULL cutover is disabled in v0.109.0 release packages (#1519)"
+                .to_string(),
+        });
+    }
     let lock_wait_ms = crate::config::pg_trickle_shadow_cutover_lock_wait_ms();
     let deadline_ms =
         u64::try_from(crate::config::pg_trickle_shadow_cutover_deadline_ms()).unwrap_or(10_000);
@@ -817,26 +824,11 @@ fn execute_single_cutover_attempt(
             });
         }
 
-        let q_buffer = format!(
-            "{}.{}",
-            q_change_schema,
-            quote_identifier(&format!("changes_pgt_{}", ctx.pgt_id))
-        );
-        if crate::cdc::has_st_change_buffer(ctx.pgt_id, change_schema.trim_matches('"')) {
-            // Lock buffer BEFORE validate_st_change_buffer so CREATE RULE cannot
-            // sneak in between rewrite-rule check and INSERT (#1649).
-            // nosemgrep: rust.spi.run.dynamic-format — q_buffer is built from catalog names escaped with quote_identifier.
-            Spi::run(&format!("LOCK TABLE {q_buffer} IN ROW EXCLUSIVE MODE"))
-                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-        }
-        crate::cdc::set_sync_commit_for_buffer(&format!("changes_pgt_{}", ctx.pgt_id))?;
-        if let Err(e) = crate::cdc::validate_st_change_buffer(ctx.pgt_id, &change_schema) {
-            return Err(PgTrickleError::ShadowBuildAborted {
-                code: "SHADOW_PUBLICATION_SUPPRESSED".into(),
-                detail: e.to_string(),
-            });
-        }
-
+        let q_buffer = crate::cdc::lock_and_validate_st_change_buffer(ctx.pgt_id, &change_schema)
+            .map_err(|e| PgTrickleError::ShadowBuildAborted {
+            code: "SHADOW_PUBLICATION_SUPPRESSED".into(),
+            detail: e.to_string(),
+        })?;
         // nosemgrep: rust.spi.query.dynamic-format — internal diff schema/name escaped via quote_identifier.
         let expected_diff_rows = Spi::get_one::<i64>(&format!(
             "SELECT count(*)::bigint FROM {q_change_schema}.{q_diff}"
@@ -904,9 +896,9 @@ fn execute_single_cutover_attempt(
         })?;
         if inserted_rows != expected_diff_rows {
             return Err(PgTrickleError::ShadowBuildAborted {
-                code: "SHADOW_PUBLICATION_SUPPRESSED".to_string(),
+                code: "SHADOW_PUBLICATION_SUPPRESSED".into(),
                 detail: format!(
-                    "downstream buffer publication inserted {inserted_rows} of {expected_diff_rows} staged diff rows"
+                    "downstream change buffer {q_buffer} published {inserted_rows} of {expected_diff_rows} staged diff rows"
                 ),
             });
         }

@@ -1008,6 +1008,132 @@ fn cleanup_pre_cutover_build(
     Ok(true)
 }
 
+fn reap_single_shadow_build_in_subtxn(build_id: i64) -> bool {
+    let subtxn = crate::scheduler::SubTransaction::begin();
+    let result = pgrx::PgTryBuilder::new(std::panic::AssertUnwindSafe(|| {
+        reap_single_shadow_build_inner(build_id).map_err(|e| e.to_string())
+    }))
+    .catch_others(|err| Err(format!("{err:?}")))
+    .execute();
+
+    match result {
+        Ok(reaped) => {
+            subtxn.commit();
+            reaped
+        }
+        Err(err) => {
+            subtxn.rollback();
+            pgrx::warning!(
+                "pg_trickle: isolated reaper failure for shadow build {}: {}",
+                build_id,
+                err
+            );
+            false
+        }
+    }
+}
+
+fn reap_single_shadow_build_inner(build_id: i64) -> Result<bool, PgTrickleError> {
+    let row: Option<ShadowBuildRow> = Spi::connect_mut(|client| {
+        let sql = format!(
+            "SELECT {SHADOW_BUILD_SELECT_COLS}
+               FROM pgtrickle.pgt_shadow_builds
+              WHERE build_id = $1
+              FOR UPDATE"
+        );
+        let mut rows = client
+            .update(&sql, None, &[build_id.into()])
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        if let Some(r) = rows.next() {
+            Ok(Some(read_shadow_build_row(&r)?))
+        } else {
+            Ok(None)
+        }
+    })?;
+
+    let Some(build) = row else {
+        return Ok(false);
+    };
+    if build.state.is_terminal() {
+        return Ok(false);
+    }
+
+    if build.state == ShadowBuildState::RetiredPendingDrop {
+        let retired_ready = if let (Some(retired_relid), Some(retired_name)) =
+            (build.retired_relid, build.retired_table_name.as_deref())
+        {
+            let retired_tag = format!(
+                "pg_trickle:retired:{}:{}:{}",
+                build.build_id,
+                build.generation,
+                retired_relid.to_u32()
+            );
+            match verify_and_drop_private_relation_tagged(
+                &build.pgt_schema,
+                retired_name,
+                retired_relid,
+                true,
+                Some(&retired_tag),
+            ) {
+                Ok(DropPrivateResult::DeferredHoldersActive) => false,
+                Ok(DropPrivateResult::Dropped | DropPrivateResult::AlreadyGone) => true,
+                Err(e) => {
+                    pgrx::warning!(
+                        "pg_trickle: deferring retired relation cleanup for build {}: {}",
+                        build.build_id,
+                        e
+                    );
+                    false
+                }
+            }
+        } else {
+            true
+        };
+        if !retired_ready {
+            return Ok(false);
+        }
+        if let (Some(diff_relid), Some(diff_name)) =
+            (build.diff_relid, build.diff_table_name.as_deref())
+        {
+            let change_schema = crate::config::pg_trickle_change_buffer_schema();
+            let diff_tag = format!(
+                "pg_trickle:diff:{}:{}:{}",
+                build.build_id,
+                build.generation,
+                diff_relid.to_u32()
+            );
+            match verify_and_drop_private_relation_tagged(
+                &change_schema,
+                diff_name,
+                diff_relid,
+                false,
+                Some(&diff_tag),
+            ) {
+                Ok(DropPrivateResult::DeferredHoldersActive) => return Ok(false),
+                Ok(DropPrivateResult::Dropped | DropPrivateResult::AlreadyGone) => {}
+                Err(e) => {
+                    pgrx::warning!(
+                        "pg_trickle: deferring diff relation cleanup for build {}: {}",
+                        build.build_id,
+                        e
+                    );
+                    return Ok(false);
+                }
+            }
+        }
+        return transition_shadow_build_state(
+            build.build_id,
+            build.generation,
+            ShadowBuildState::RetiredPendingDrop,
+            ShadowBuildState::Completed,
+            None,
+            None,
+        );
+    }
+
+    cleanup_pre_cutover_build(&build, "SHADOW_WORKER_CRASHED")
+}
+
 /// Reap abandoned or post-cutover-pending-drop shadow builds using the session
 /// advisory liveness lock so concurrent reapers never race against a live worker
 /// or each other.
@@ -1051,104 +1177,7 @@ pub(crate) fn reap_abandoned_shadow_builds() -> Result<usize, PgTrickleError> {
             continue;
         }
 
-        let row: Option<ShadowBuildRow> = Spi::connect(|client| {
-            let sql = format!(
-                "SELECT {SHADOW_BUILD_SELECT_COLS}
-                   FROM pgtrickle.pgt_shadow_builds
-                  WHERE build_id = $1
-                  FOR UPDATE"
-            );
-            let mut rows = client
-                .select(&sql, None, &[build_id.into()])
-                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-            if let Some(r) = rows.next() {
-                Ok(Some(read_shadow_build_row(&r)?))
-            } else {
-                Ok(None)
-            }
-        })?;
-
-        let Some(build) = row else {
-            continue;
-        };
-        if build.state.is_terminal() {
-            continue;
-        }
-
-        if build.state == ShadowBuildState::RetiredPendingDrop {
-            let retired_ready = if let (Some(retired_relid), Some(retired_name)) =
-                (build.retired_relid, build.retired_table_name.as_deref())
-            {
-                let retired_tag = format!(
-                    "pg_trickle:retired:{}:{}:{}",
-                    build.build_id,
-                    build.generation,
-                    retired_relid.to_u32()
-                );
-                match verify_and_drop_private_relation_tagged(
-                    &build.pgt_schema,
-                    retired_name,
-                    retired_relid,
-                    true,
-                    Some(&retired_tag),
-                ) {
-                    Ok(DropPrivateResult::DeferredHoldersActive) => false,
-                    Ok(DropPrivateResult::Dropped | DropPrivateResult::AlreadyGone) => true,
-                    Err(e) => {
-                        pgrx::warning!(
-                            "pg_trickle: deferring retired relation cleanup for build {}: {}",
-                            build.build_id,
-                            e
-                        );
-                        false
-                    }
-                }
-            } else {
-                true
-            };
-            if !retired_ready {
-                continue;
-            }
-            if let (Some(diff_relid), Some(diff_name)) =
-                (build.diff_relid, build.diff_table_name.as_deref())
-            {
-                let change_schema = crate::config::pg_trickle_change_buffer_schema();
-                let diff_tag = format!(
-                    "pg_trickle:diff:{}:{}:{}",
-                    build.build_id,
-                    build.generation,
-                    diff_relid.to_u32()
-                );
-                match verify_and_drop_private_relation_tagged(
-                    &change_schema,
-                    diff_name,
-                    diff_relid,
-                    false,
-                    Some(&diff_tag),
-                ) {
-                    Ok(DropPrivateResult::DeferredHoldersActive) => continue,
-                    Ok(DropPrivateResult::Dropped | DropPrivateResult::AlreadyGone) => {}
-                    Err(e) => {
-                        pgrx::warning!(
-                            "pg_trickle: deferring diff relation cleanup for build {}: {}",
-                            build.build_id,
-                            e
-                        );
-                        continue;
-                    }
-                }
-            }
-            if transition_shadow_build_state(
-                build.build_id,
-                build.generation,
-                ShadowBuildState::RetiredPendingDrop,
-                ShadowBuildState::Completed,
-                None,
-                None,
-            )? {
-                reaped += 1;
-            }
-        } else if cleanup_pre_cutover_build(&build, "SHADOW_WORKER_CRASHED")? {
+        if reap_single_shadow_build_in_subtxn(build_id) {
             reaped += 1;
         }
     }
