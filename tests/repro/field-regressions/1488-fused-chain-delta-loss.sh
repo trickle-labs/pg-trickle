@@ -7,7 +7,8 @@
 # differential refreshes must succeed without FULL fallback.
 # Seen with 0.108.3 and parallel_refresh_mode = on: g grew by 1 000-2 000.
 #   IMAGE=... ./1488-fused-chain-delta-loss.sh [on|off]      (~5-6 min)
-cd "$(dirname "$0")" && source ./common.sh
+cd "$(dirname "$0")"
+source ./common.sh
 
 mode="${1:-on}"
 if [[ "$mode" != "on" && "$mode" != "off" ]]; then

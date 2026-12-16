@@ -97,7 +97,7 @@ Automation:
 
 ## Adding Future Field Regressions
 
-1. Name scripts `<issue>-<short-slug>.sh` in `tests/repro/field-regressions/` and begin with `cd "$(dirname "$0")" && source ./common.sh`.
+1. Name scripts `<issue>-<short-slug>.sh` in `tests/repro/field-regressions/`; start with `cd "$(dirname "$0")"` followed by `source ./common.sh` on a separate line so Bash applies the harness's error handling to the rest of the script.
 2. Bypass `/docker-entrypoint-initdb.d` expectations via `start_pg` (which creates the extension explicitly, polls `pg_isready`, waits for the `pg_trickle scheduler` background worker, and traps `SIGINT`/`SIGTERM`).
 3. Verify prerequisites and preconditions explicitly (`wait_for_sql`, background session lock/snapshot checks, error files on background workers) and return `INCONCLUSIVE` if the test window wasn't established.
 4. Use `bidir_except_all` for full exact correctness checks and assert no unexpected `FULL`/`REINITIALIZE` fallback concealed missing differential deltas.

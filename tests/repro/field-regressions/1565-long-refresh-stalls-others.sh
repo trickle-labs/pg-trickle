@@ -9,7 +9,8 @@
 # Fixed by #1572: main at 3732349 fails (0 refreshes of st, gap ~114 s), 0241d8e passes.
 #   IMAGE=... [ADAPTIVE_WORKERS=off|on] ./1565-long-refresh-stalls-others.sh [N]  (~5 min)
 #   PG_EXTRA="-c pg_trickle.load_shed_threshold=0" ... to pass extra -c settings
-cd "$(dirname "$0")" && source ./common.sh
+cd "$(dirname "$0")"
+source ./common.sh
 
 n="${1:-4000000}"
 adaptive="${ADAPTIVE_WORKERS:-off}"
@@ -216,6 +217,7 @@ d_sa=$(bidir_except_all "SELECT id, k, v, pad FROM r.sa" "SELECT id, k, v, pad F
 d_ga=$(bidir_except_all "SELECT k, s, n FROM r.ga" "SELECT k, sum(v) AS s, count(*) AS n FROM r.a GROUP BY k")
 d_st=$(bidir_except_all "SELECT id, batch_id, v, committed_at FROM r.st" "SELECT id, batch_id, v, committed_at FROM r.t")
 
+# shellcheck disable=SC2329 # Called indirectly by common.sh during error collection.
 case_diagnostics() {
   local out_dir="$1"
   {

@@ -13,7 +13,8 @@
 #           across multiple ticks until commit/rollback, then converges cleanly with exact EXCEPT ALL.
 #
 #   IMAGE=... ./1486-frontier-holdback.sh      (~5-6 min)
-cd "$(dirname "$0")" && source ./common.sh
+cd "$(dirname "$0")"
+source ./common.sh
 
 hold="${HOLD:-90}"
 limit="${ARRIVAL_LIMIT_SECS:-30}"
@@ -256,6 +257,7 @@ IFS='|' read -r diff_count full_count failed_count <<< "$(q "
   FROM pgtrickle.pgt_refresh_history
   WHERE pgt_id = $s_id AND refresh_id > $init_refresh_id")" || result ERROR "failed to query refresh history"
 
+# shellcheck disable=SC2329 # Called indirectly by common.sh during error collection.
 case_diagnostics() {
   local out_dir="$1"
   {

@@ -18,7 +18,8 @@
 #                        CREATE TEMP TABLE __pgt_bound_* or use unscoped record_send copies.
 #
 #   IMAGE=... [G_AGG=sum|max] [V_TYPE=numeric|int] ./1552-bounded-source-copy.sh [N]  (N default 3 000 000, ~7 min)
-cd "$(dirname "$0")" && source ./common.sh
+cd "$(dirname "$0")"
+source ./common.sh
 
 n="${1:-3000000}"
 agg="${G_AGG:-sum}"

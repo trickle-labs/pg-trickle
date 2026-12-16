@@ -318,7 +318,8 @@ class CommonHarnessTimeoutAndCleanupTests(unittest.TestCase):
             script = suite / "sig-case.sh"
             script.write_text(
                 "#!/usr/bin/env bash\n"
-                'cd "$(dirname "$0")" && source ./common.sh\n'
+                'cd "$(dirname "$0")"\n'
+                "source ./common.sh\n"
                 "start_pg\n"
                 "echo READY\n"
                 "sleep_interruptible 30\n",
