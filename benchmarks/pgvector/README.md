@@ -196,6 +196,28 @@ without competing workloads, and retain all attempts. Record and compare setup,
 durability, image, server, workload and dependency identities; this single-case tool
 does not orchestrate the full matrix or prove paired comparability by itself.
 
+To run the complete paired supplement on a hosted runner, dispatch
+`e2e-benchmarks.yml` with the job selector
+`exploratory-subscription-pair|<HARNESS_SHA>|<BASELINE_SHA>|<CANDIDATE_SHA>`.
+The harness SHA must be the dispatched workflow revision. The serial runner builds
+both source packages with the same recorded toolchain, creates a package-matched
+image for each package and pgvector version, and invokes the single-case CLI for
+each pair. It runs 48 workload configurations on each of pgvector 0.8.7 and 1.0.0:
+30 forced-explicit 384D cases across three row counts, both statistics settings
+and five subscription counts; ten trigger-free analyzed 384D/768D cases at
+100K rows; one additional trigger-free analyzed 384D case at 100K rows with ten
+subscriptions and one shared pivot (paired with the existing ten-pivot case); two
+trigger-free 10-subscription mutation cases; and five trigger-free analyzed 1536D
+controls at 100K rows. Each side records three warmups and 20 measured rounds. Pair
+order alternates which side runs first; the 60 configurations with at least two
+predicates also run a separate batch-path diagnostic for each side.
+The status manifest lists all 96 pairs before execution, records each side's order,
+package/image identities and summaries, and retains completed and failed attempts.
+That is 192 timing runs plus 120 diagnostic runs, or 312 selected E2E test runs.
+This remains exploratory evidence, not release qualification. The workflow is
+serial and has a six-hour job limit, so an interrupted run remains incomplete and
+must not be interpreted as a full matrix.
+
 The [v0.109.0 candidate measurements](results/2026-11-09-candidate-subscription-arm64/README.md)
 compare the forced-trigger and bounded paths through 100,000 rows and 100
 subscriptions, with representative nested plans and explicit limitations.

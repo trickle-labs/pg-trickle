@@ -29,7 +29,7 @@ on:
   workflow_dispatch:
     inputs:
       job:
-        description: 'Standard benchmark job, exploratory-rag-pair / exploratory-rag-matrix, or exploratory-centroid-pair with pinned revisions'
+        description: 'Standard benchmark job, exploratory-rag-pair / exploratory-rag-matrix, or exploratory-centroid-pair / exploratory-subscription-pair with pinned revisions'
         required: false
         default: 'all'
 
@@ -176,6 +176,119 @@ jobs:
           overwrite: false
           path: ${{ runner.temp }}/centroid-hosted-evidence/
 
+  exploratory-subscription-pair:
+    name: Exploratory paired subscription matrix (not release qualification)
+    if: github.event_name == 'workflow_dispatch' && startsWith(inputs.job, 'exploratory-subscription-pair|')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Prepare retained evidence directory
+        run: mkdir -p "$GITHUB_WORKSPACE/hosted-evidence"
+
+      - name: Check out pinned harness
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          path: harness
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Validate immutable revisions
+        env:
+          JOB_SPEC: ${{ inputs.job }}
+          WORKFLOW_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          pattern='^exploratory-subscription-pair\|([0-9a-f]{40})\|([0-9a-f]{40})\|([0-9a-f]{40})$'
+          [[ "$JOB_SPEC" =~ $pattern ]]
+          harness="${BASH_REMATCH[1]}"
+          baseline="${BASH_REMATCH[2]}"
+          candidate="${BASH_REMATCH[3]}"
+          [[ "$harness" == "$WORKFLOW_SHA" && "$baseline" != "$candidate" ]]
+          printf 'SUBSCRIPTION_HARNESS_SHA=%s\nSUBSCRIPTION_BASELINE_SHA=%s\nSUBSCRIPTION_CANDIDATE_SHA=%s\n' \
+            "$harness" "$baseline" "$candidate" >> "$GITHUB_ENV"
+          printf 'harness=%s\nbaseline=%s\ncandidate=%s\n' \
+            "$harness" "$baseline" "$candidate" > "$GITHUB_WORKSPACE/hosted-evidence/revisions.txt"
+
+      - name: Check out pinned baseline source
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SUBSCRIPTION_BASELINE_SHA }}
+          path: baseline
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Check out pinned candidate source
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SUBSCRIPTION_CANDIDATE_SHA }}
+          path: candidate
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Prepare runner disk
+        run: bash harness/scripts/ci_prepare_disk.sh
+
+      - name: Set up build tools
+        uses: ./harness/.github/actions/setup-pgrx
+        with:
+          cache: 'false'
+
+      - name: Run complete paired subscription matrix
+        working-directory: harness
+        env:
+          HARNESS_SHA: ${{ env.SUBSCRIPTION_HARNESS_SHA }}
+          BASELINE_SHA: ${{ env.SUBSCRIPTION_BASELINE_SHA }}
+          CANDIDATE_SHA: ${{ env.SUBSCRIPTION_CANDIDATE_SHA }}
+        run: |
+          set -euo pipefail
+          python3 scripts/run_subscription_supplement_pair.py \
+            --harness-commit "$HARNESS_SHA" \
+            --baseline-source "$GITHUB_WORKSPACE/baseline" --baseline-commit "$BASELINE_SHA" \
+            --candidate-source "$GITHUB_WORKSPACE/candidate" --candidate-commit "$CANDIDATE_SHA" \
+            --pg-config "$(command -v pg_config)" \
+            --output "$GITHUB_WORKSPACE/harness/target/subscription-supplement-pair" \
+            2>&1 | tee "$GITHUB_WORKSPACE/hosted-evidence/runner.log"
+
+      - name: Collect first-attempt evidence
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          set -euo pipefail
+          dest="$GITHUB_WORKSPACE/hosted-evidence"
+          mkdir -p "$dest"
+          printf 'run_id=%s\nrun_attempt=%s\njob_status=%s\nharness=%s\nbaseline=%s\ncandidate=%s\n' \
+            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$JOB_STATUS" \
+            "${SUBSCRIPTION_HARNESS_SHA:-unknown}" "${SUBSCRIPTION_BASELINE_SHA:-unknown}" \
+            "${SUBSCRIPTION_CANDIDATE_SHA:-unknown}" > "$dest/job.txt"
+          attempt="$GITHUB_WORKSPACE/harness/target/subscription-supplement-pair"
+          if [[ -d "$attempt" ]]; then
+            mkdir -p "$dest/pair"
+            rsync -a --exclude='cargo-home/' --exclude='target/' "$attempt/" "$dest/pair/"
+            for side in baseline candidate; do
+              package="$attempt/$side-build/target/release/pg_trickle-pg18"
+              if [[ -d "$package" ]]; then
+                destination="$dest/pair/$side-build/target/release"
+                mkdir -p "$destination"
+                cp -a "$package" "$destination/"
+              fi
+            done
+          fi
+
+      - name: Upload first-attempt evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: subscription-pair-${{ github.run_id }}-${{ github.run_attempt }}
+          path: hosted-evidence/
+          retention-days: 90
+          if-no-files-found: error
+          overwrite: false
+
   invalid-manual-job:
     name: Reject invalid manual benchmark selection
     if: >
@@ -185,7 +298,8 @@ jobs:
       inputs.job != 'pgvector' && inputs.job != 'centroid-drift' &&
       !startsWith(inputs.job, 'exploratory-rag-pair|') &&
       !startsWith(inputs.job, 'exploratory-rag-matrix|') &&
-      !startsWith(inputs.job, 'exploratory-centroid-pair|')
+      !startsWith(inputs.job, 'exploratory-centroid-pair|') &&
+      !startsWith(inputs.job, 'exploratory-subscription-pair|')
     runs-on: ubuntu-latest
     steps:
       - name: Reject selection

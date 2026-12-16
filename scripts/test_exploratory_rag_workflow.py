@@ -97,8 +97,15 @@ class ExploratoryRagWorkflowTests(unittest.TestCase):
         self.assertIn("plan-exploratory-rag", blocks)
         self.assertIn("exploratory-pair", blocks)
         self.assertIn("verify-exploratory-rag", blocks)
+        self.assertIn("exploratory-subscription-pair", blocks)
+        subscription_condition = re.search(
+            r"(?ms)^    if: (.*?)(?=^    [a-z-]+:)", blocks["exploratory-subscription-pair"]
+        )
+        self.assertIsNotNone(subscription_condition)
+        self.assertIn("startsWith(inputs.job, 'exploratory-subscription-pair|')", subscription_condition.group(1))
         for name, block in blocks.items():
-            if name in ("plan-exploratory-rag", "exploratory-pair", "verify-exploratory-rag", "invalid-manual-job"):
+            if name in ("plan-exploratory-rag", "exploratory-pair", "verify-exploratory-rag",
+                        "exploratory-subscription-pair", "invalid-manual-job"):
                 continue
             with self.subTest(job=name):
                 condition = re.search(r"(?ms)^    if: (.*?)(?=^    [a-z-]+:)", block)
@@ -118,6 +125,7 @@ class ExploratoryRagWorkflowTests(unittest.TestCase):
         self.assertIn("!startsWith(inputs.job, 'exploratory-rag-pair|')", invalid)
         self.assertIn("!startsWith(inputs.job, 'exploratory-rag-matrix|')", invalid)
         self.assertIn("!startsWith(inputs.job, 'exploratory-centroid-pair|')", invalid)
+        self.assertIn("!startsWith(inputs.job, 'exploratory-subscription-pair|')", invalid)
         self.assertIn("exit 1", invalid)
         for value in ("", "unknown", "exploratory-rag-pair", "exploratory-rag-pairX",
                       "exploratory-rag-matrix", "exploratory-rag-matrixX"):
