@@ -2356,3 +2356,112 @@ async fn test_scheduler_backfills_cost_model_and_scans_buffer_guard_while_locked
         .expect("waiter_task did not finish")
         .expect("waiter_task panicked");
 }
+
+#[tokio::test]
+async fn test_backpressure_alert_preserves_consecutive_cycle_contract() {
+    let db = E2eDb::new_on_postgres_db().await.with_extension().await;
+
+    db.alter_system_set_and_wait("pg_trickle.scheduler_interval_ms", "1000", "1000")
+        .await;
+    db.alter_system_set_and_wait("pg_trickle.buffer_alert_threshold", "1000", "1000")
+        .await;
+    db.alter_system_set_and_wait("pg_trickle.backpressure_consecutive_limit", "4", "4")
+        .await;
+    db.alter_system_set_and_wait("pg_trickle.cdc_mode", "'trigger'", "trigger")
+        .await;
+    assert!(
+        db.wait_for_scheduler(Duration::from_secs(90)).await,
+        "pg_trickle scheduler did not appear within 90 s"
+    );
+
+    db.execute("CREATE TABLE bp_src (id int PRIMARY KEY)").await;
+    db.create_st("bp_st", "SELECT id FROM bp_src", "1h", "DIFFERENTIAL")
+        .await;
+
+    let mut listener = sqlx::postgres::PgListener::connect(db.connection_string())
+        .await
+        .expect("connect alert listener");
+    listener
+        .listen("pg_trickle_alert")
+        .await
+        .expect("listen on pg_trickle_alert");
+
+    // 1) Transient pressure (< 4 cycles): triggers buffer_growth_warning on
+    //    the first scheduler tick, then clearing the buffer via manual refresh
+    //    resets the consecutive-cycle counter without firing backpressure.
+    db.execute("INSERT INTO bp_src SELECT generate_series(1, 1050)")
+        .await;
+
+    let first_warn_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut saw_warning = false;
+    while tokio::time::Instant::now() < first_warn_deadline {
+        if let Ok(Ok(notif)) = tokio::time::timeout(Duration::from_secs(2), listener.recv()).await {
+            let payload: serde_json::Value =
+                serde_json::from_str(notif.payload()).expect("alert payload must be valid JSON");
+            if payload["event"] == "change_buffer_backpressure" {
+                panic!("unexpected early backpressure alert during transient burst: {payload}");
+            }
+            if payload["event"] == "buffer_growth_warning" {
+                saw_warning = true;
+                break;
+            }
+        }
+    }
+    assert!(
+        saw_warning,
+        "expected buffer_growth_warning on first 1s scheduler tick"
+    );
+
+    db.execute("SELECT pgtrickle.refresh_stream_table('bp_st')")
+        .await;
+
+    // Drain notifications across two clean 1s scheduler ticks so any in-flight
+    // warning drains cleanly and the consecutive counter resets to 0.
+    let quiet_until = tokio::time::Instant::now() + Duration::from_millis(1_800);
+    while tokio::time::Instant::now() < quiet_until {
+        if let Ok(Ok(notif)) =
+            tokio::time::timeout(Duration::from_millis(400), listener.recv()).await
+        {
+            let payload: serde_json::Value =
+                serde_json::from_str(notif.payload()).expect("alert payload must be valid JSON");
+            assert_ne!(
+                payload["event"], "change_buffer_backpressure",
+                "transient pressure cleared before limit must not emit backpressure alert: {payload}"
+            );
+        }
+    }
+
+    // 2) Persistent pressure (>= 4 consecutive 1s scheduler cycles): under the
+    //    1s scheduler contract, 4 cycles must fire change_buffer_backpressure in
+    //    under 8s (whereas a 5s scan interval would take >= 15s).
+    db.execute("INSERT INTO bp_src SELECT generate_series(1051, 2100)")
+        .await;
+
+    let persistent_deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+    let mut saw_backpressure = None;
+    while tokio::time::Instant::now() < persistent_deadline {
+        if let Ok(Ok(notif)) =
+            tokio::time::timeout(Duration::from_millis(500), listener.recv()).await
+        {
+            let payload: serde_json::Value =
+                serde_json::from_str(notif.payload()).expect("alert payload must be valid JSON");
+            if payload["event"] == "change_buffer_backpressure" {
+                saw_backpressure = Some(payload);
+                break;
+            }
+        }
+    }
+
+    let alert = saw_backpressure.expect(
+        "expected change_buffer_backpressure alert within 8s (4 x 1s consecutive scheduler cycles)",
+    );
+    assert_eq!(alert["threshold"], 1000);
+    assert!(
+        alert["consecutive_cycles"].as_i64().unwrap_or(0) >= 4,
+        "expected >= 4 consecutive cycles in payload: {alert}"
+    );
+    assert!(
+        alert["pending_rows"].as_i64().unwrap_or(0) >= 1050,
+        "expected >= 1050 pending rows in payload: {alert}"
+    );
+}

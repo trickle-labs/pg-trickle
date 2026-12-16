@@ -83,6 +83,11 @@ async fn test_refresh_source_commit_timestamp_tracks_base_and_stream_dependencie
             "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'commit_leaf'",
         )
         .await;
+    let root_id: i64 = db
+        .query_scalar(
+            "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'commit_root'",
+        )
+        .await;
     let mut measured_blocks = Vec::new();
     for (start, end, fresh_id) in [(10, 10009, 10010), (10011, 60010, 60011)] {
         db.execute(&format!(
@@ -105,13 +110,21 @@ async fn test_refresh_source_commit_timestamp_tracks_base_and_stream_dependencie
             .query_scalar("SELECT pg_current_wal_insert_lsn()::text")
             .await;
 
-        // Explain the same timestamp aggregate and consumer bounds used by the helper.
-        let explain: serde_json::Value = db.query_scalar(&format!("EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON)
-            SELECT min(COALESCE(source_commit_at, CASE WHEN current_setting('track_commit_timestamp', true) = 'on' THEN pg_xact_commit_timestamp(source_xid) END))
-            FROM pgtrickle_changes.\"{leaf_buffer}\" WHERE lsn > COALESCE(
-                (SELECT (frontier->'sources'->'pgt_{leaf_id}'->>'lsn')::pg_lsn FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'commit_root'), '0/0'::pg_lsn)
-              AND lsn <= '{upper_lsn}'::pg_lsn
-              AND (source_commit_at IS NOT NULL OR (source_xid IS NOT NULL AND current_setting('track_commit_timestamp', true) = 'on'))")).await;
+        // Explain the exact production grouped commit-timestamp SQL builder for commit_root.
+        let explain_sql = pg_trickle::build_source_commit_at_sql(
+            &[(
+                format!("pgtrickle_changes.\"{leaf_buffer}\""),
+                format!("pgt_{leaf_id}"),
+            )],
+            root_id,
+            Some(&upper_lsn),
+        )
+        .expect("build_source_commit_at_sql must return query");
+        let explain: serde_json::Value = db
+            .query_scalar(&format!(
+                "EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) {explain_sql}"
+            ))
+            .await;
         let plan = &explain[0]["Plan"];
         let rendered = plan.to_string();
         assert!(
@@ -157,6 +170,95 @@ async fn test_refresh_source_commit_timestamp_tracks_base_and_stream_dependencie
     let (action, empty_timestamp): (String, Option<String>) = sqlx::query_as("SELECT h.action::text, h.source_commit_at::text FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'commit_root' AND h.status = 'COMPLETED' ORDER BY refresh_id DESC LIMIT 1").fetch_one(&db.pool).await.unwrap();
     assert_eq!(action, "NO_DATA");
     assert_eq!(empty_timestamp, None);
+
+    // Exercise both repeated-XID deduplication (5,000 rows in one transaction) and
+    // a high-cardinality distinct-XID window (200 separate transactions) with the
+    // production query builder.
+    let track_ts: String = db.query_scalar("SHOW track_commit_timestamp").await;
+    let base_oid: i64 = db
+        .query_scalar("SELECT 'commit_a'::regclass::oid::bigint")
+        .await;
+    db.execute("INSERT INTO commit_b SELECT generate_series(70001, 75000)")
+        .await;
+    db.execute("SELECT pgtrickle.refresh_stream_table('commit_leaf')")
+        .await;
+    for id in 80001..=80200 {
+        db.execute(&format!("INSERT INTO commit_a VALUES ({id})"))
+            .await;
+    }
+    if track_ts != "on" {
+        db.execute(&format!(
+            "UPDATE pgtrickle_changes.\"{leaf_buffer}\" SET source_commit_at = '2023-01-01 00:00:00+00' WHERE source_commit_at IS NULL AND lsn > COALESCE((SELECT (frontier->'sources'->'pgt_{leaf_id}'->>'lsn')::pg_lsn FROM pgtrickle.pgt_stream_tables WHERE pgt_id = {root_id}), '0/0'::pg_lsn)"
+        ))
+        .await;
+        db.execute(&format!(
+            "UPDATE pgtrickle_changes.\"{base_buffer}\" SET source_commit_at = '2023-02-01 00:00:00+00' WHERE source_commit_at IS NULL AND lsn > COALESCE((SELECT (frontier->'sources'->'{base_oid}'->>'lsn')::pg_lsn FROM pgtrickle.pgt_stream_tables WHERE pgt_id = {root_id}), '0/0'::pg_lsn)"
+        ))
+        .await;
+    }
+    db.execute(&format!("ANALYZE pgtrickle_changes.\"{leaf_buffer}\""))
+        .await;
+    db.execute(&format!("ANALYZE pgtrickle_changes.\"{base_buffer}\""))
+        .await;
+    let multi_upper_lsn: String = db
+        .query_scalar("SELECT pg_current_wal_insert_lsn()::text")
+        .await;
+    let multi_sql = pg_trickle::build_source_commit_at_sql(
+        &[
+            (
+                format!("pgtrickle_changes.\"{base_buffer}\""),
+                base_oid.to_string(),
+            ),
+            (
+                format!("pgtrickle_changes.\"{leaf_buffer}\""),
+                format!("pgt_{leaf_id}"),
+            ),
+        ],
+        root_id,
+        Some(&multi_upper_lsn),
+    )
+    .expect("build_source_commit_at_sql multi-source query");
+    let multi_explain: serde_json::Value = db
+        .query_scalar(&format!(
+            "EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) {multi_sql}"
+        ))
+        .await;
+    let multi_plan = &multi_explain[0]["Plan"];
+    let multi_rendered = multi_plan.to_string();
+    assert!(
+        multi_rendered.contains("Index Cond"),
+        "repeated/high-cardinality window must still use LSN index: {multi_rendered}"
+    );
+    fn scan_rows_rel(node: &serde_json::Value, relation: &str) -> Option<f64> {
+        if node["Relation Name"].as_str() == Some(relation) {
+            return node["Actual Rows"].as_f64();
+        }
+        node["Plans"]
+            .as_array()?
+            .iter()
+            .find_map(|child| scan_rows_rel(child, relation))
+    }
+    assert_eq!(
+        scan_rows_rel(multi_plan, &leaf_buffer),
+        Some(5000.0),
+        "repeated-XID window should scan only the 5,000 pending stream rows: {multi_rendered}"
+    );
+    assert_eq!(
+        scan_rows_rel(multi_plan, &base_buffer),
+        Some(200.0),
+        "high-cardinality XID window should scan only the 200 distinct-XID base rows: {multi_rendered}"
+    );
+    let expected_multi_ts: Option<String> = db
+        .query_scalar(&format!("SELECT ({multi_sql})::text"))
+        .await;
+    assert!(
+        expected_multi_ts.is_some(),
+        "grouped commit-timestamp SQL must resolve non-null timestamp"
+    );
+    db.execute("SELECT pgtrickle.refresh_stream_table('commit_root')")
+        .await;
+    let actual_multi_ts: Option<String> = db.query_scalar("SELECT h.source_commit_at::text FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'commit_root' AND h.status = 'COMPLETED' ORDER BY refresh_id DESC LIMIT 1").await;
+    assert_eq!(actual_multi_ts, expected_multi_ts);
     db.execute("SELECT pgtrickle.refresh_stream_table('commit_slow')")
         .await;
     db.assert_st_matches_query(

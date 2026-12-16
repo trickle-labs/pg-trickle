@@ -922,21 +922,21 @@ async fn test_holdback_partitioned_continuous_batch_writes_default_scheduler() {
         .expect("create 16-client writer pool");
 
     let stop = Arc::new(AtomicBool::new(false));
-    let committed_batches = Arc::new(AtomicI64::new(0));
+    let inserted_rows = Arc::new(AtomicI64::new(0));
     let mut handles = Vec::with_capacity(16);
 
     for worker_id in 0..16_i64 {
         let pool = writers.clone();
         let stop_flag = stop.clone();
-        let batch_counter = committed_batches.clone();
+        let row_counter = inserted_rows.clone();
         handles.push(tokio::spawn(async move {
             let mut batch_seq = 0_i64;
             let mut conn = pool.acquire().await.expect("acquire writer connection");
             while !stop_flag.load(Ordering::Relaxed) {
-                // Keep batches small enough to sustain high write pressure while
-                // completing cleanly well under slow CI runners.
-                let start_key = (batch_seq % 40) * 50 + worker_id * 10_000;
-                sqlx::query(
+                // Generate strictly non-repeating keys per worker and batch so
+                // ON CONFLICT DO NOTHING never turns writes into no-ops.
+                let start_key = batch_seq * 100 + worker_id * 1_000_000_000;
+                let res = sqlx::query(
                     "INSERT INTO usage_log
                         (request_id, event_day, occurred_at, scope_path, meter, value)
                      SELECT
@@ -954,8 +954,13 @@ async fn test_holdback_partitioned_continuous_batch_writes_default_scheduler() {
                 .execute(&mut *conn)
                 .await
                 .expect("batched insert into partitioned usage_log");
+                let affected = i64::try_from(res.rows_affected()).expect("rows_affected fits i64");
+                assert_eq!(
+                    affected, 100,
+                    "non-repeating batch key collided unexpectedly"
+                );
                 batch_seq += 1;
-                batch_counter.fetch_add(1, Ordering::Relaxed);
+                row_counter.fetch_add(affected, Ordering::Relaxed);
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         }));
@@ -974,9 +979,11 @@ async fn test_holdback_partitioned_continuous_batch_writes_default_scheduler() {
     );
 
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
-    let mut completed_during_writes = 0_i64;
+    let mut completed_differential = 0_i64;
+    let mut st_events_during_writes = 0_i64;
+    let mut rows_after_refresh = 0_i64;
     while std::time::Instant::now() < deadline {
-        completed_during_writes = db
+        completed_differential = db
             .query_scalar(
                 "SELECT count(*)
                  FROM pgtrickle.pgt_refresh_history
@@ -985,25 +992,42 @@ async fn test_holdback_partitioned_continuous_batch_writes_default_scheduler() {
                      WHERE pgt_name = 'usage_hourly'
                  )
                    AND initiated_by LIKE 'SCHEDULER%'
-                   AND status = 'COMPLETED'",
+                   AND action = 'DIFFERENTIAL'
+                   AND status = 'COMPLETED'
+                   AND NOT was_full_fallback
+                   AND COALESCE(delta_row_count, 0) > 0",
             )
             .await;
-        if completed_during_writes >= 1 && committed_batches.load(Ordering::Relaxed) >= 64 {
-            break;
+        st_events_during_writes = db
+            .query_scalar("SELECT COALESCE(sum(events)::bigint, 0) FROM usage_hourly")
+            .await;
+        let current_inserted = inserted_rows.load(Ordering::Relaxed);
+        if completed_differential >= 1 && st_events_during_writes > 0 && current_inserted >= 6_400 {
+            if rows_after_refresh == 0 {
+                rows_after_refresh = current_inserted;
+            } else if current_inserted >= rows_after_refresh + 1_600 {
+                // Positive source mutations kept committing after the scheduled
+                // DIFFERENTIAL refresh completed while writers remained active.
+                break;
+            }
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
 
+    let writes_continued_after_refresh =
+        rows_after_refresh > 0 && inserted_rows.load(Ordering::Relaxed) > rows_after_refresh;
     stop.store(true, Ordering::Relaxed);
     for handle in handles {
         handle.await.expect("writer task must complete cleanly");
     }
     writers.close().await;
 
+    let final_inserted_rows = inserted_rows.load(Ordering::Relaxed);
     assert!(
-        completed_during_writes >= 1,
-        "expected at least one completed scheduled refresh during continuous 16-client partitioned writes (committed_batches={})",
-        committed_batches.load(Ordering::Relaxed)
+        completed_differential >= 1
+            && st_events_during_writes > 0
+            && writes_continued_after_refresh,
+        "expected completed non-fallback DIFFERENTIAL scheduled refresh to advance usage_hourly while positive source inserts continued (completed_differential={completed_differential}, st_events_during_writes={st_events_during_writes}, rows_after_refresh={rows_after_refresh}, final_inserted_rows={final_inserted_rows})"
     );
 
     let settled = db
