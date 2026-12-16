@@ -12,7 +12,7 @@ use crate::refresh::shadow_eligibility::{
 use crate::refresh::shadow_lifecycle::{
     FrozenSourceEntry, ShadowBuildState, ShadowTriggerKind, acquire_retention_locks_ordered,
     acquire_shadow_build_owner_lock, release_shadow_build_owner_lock, shadow_build_owner_lock_key,
-    transition_shadow_build_state, verify_and_drop_private_relation,
+    transition_shadow_build_state,
 };
 use crate::shmem::{self, ShadowHandoffState};
 use crate::version::{Frontier, lsn_to_u64};
@@ -262,6 +262,13 @@ pub(crate) fn prepare_shadow_build(
     is_in_tx_block: bool,
     reserved_build_id: Option<i64>,
 ) -> Result<Result<ShadowBuildContext, ShadowEligibility>, PgTrickleError> {
+    if crate::config::shadow_full_execution_contained() {
+        return Err(PgTrickleError::ShadowBuildAborted {
+            code: "SHADOW_FULL_CONTAINED".to_string(),
+            detail: "shadow FULL execution is disabled in v0.109.0 release packages (#1519)"
+                .to_string(),
+        });
+    }
     let started_at = Instant::now();
     shadow_transaction(AssertUnwindSafe(
         || -> Result<Result<ShadowBuildContext, ShadowEligibility>, PgTrickleError> {
@@ -429,6 +436,13 @@ pub(crate) fn execute_snapshot_fencing_and_bulk_build(
     ctx: &mut ShadowBuildContext,
     st: &StreamTableMeta,
 ) -> Result<(), PgTrickleError> {
+    if crate::config::shadow_full_execution_contained() {
+        return Err(PgTrickleError::ShadowBuildAborted {
+            code: "SHADOW_FULL_CONTAINED".to_string(),
+            detail: "shadow FULL execution is disabled in v0.109.0 release packages (#1519)"
+                .to_string(),
+        });
+    }
     // Txn 0b: Transition PREPARING -> SNAPSHOT_FENCING and look up db_name.
     let (db_name, database_oid) = shadow_transaction(AssertUnwindSafe(
         || -> Result<(String, u32), PgTrickleError> {
@@ -1047,12 +1061,26 @@ pub(crate) fn abort_shadow_build_cleanly(
             pgrx::warning!("pg_trickle: deferring cleanup after rollback: {}", e);
             return Err(e);
         }
-        let _ = verify_and_drop_private_relation(
+        let shadow_tag = format!(
+            "pg_trickle:shadow:{}:{}:{}",
+            ctx.build_id,
+            ctx.generation,
+            ctx.shadow_relid.to_u32()
+        );
+        if let Err(e) = super::shadow_lifecycle::verify_and_drop_private_relation_tagged(
             &ctx.pgt_schema,
             &ctx.shadow_table_name,
             ctx.shadow_relid,
             false,
-        );
+            Some(&shadow_tag),
+        ) {
+            pgrx::warning!(
+                "pg_trickle: deferring shadow relation cleanup for build {}: {}",
+                ctx.build_id,
+                e
+            );
+            return Err(e);
+        }
 
         let _ = Spi::run_with_args(
             "UPDATE pgtrickle.pgt_stream_tables
@@ -1122,6 +1150,12 @@ type HelperBuildSetup = (
 pub extern "C-unwind" fn pg_trickle_shadow_helper_main(_arg: pg_sys::Datum) {
     crate::scheduler::dispatch::install_postgres_sigterm_handler();
     BackgroundWorker::attach_signal_handlers(pgrx::bgworkers::SignalWakeFlags::SIGHUP);
+    if crate::config::shadow_full_execution_contained() {
+        pgrx::warning!(
+            "pg_trickle shadow helper: Shadow FULL execution is contained in v0.109.0 (#1519); exiting"
+        );
+        return;
+    }
 
     let extra = BackgroundWorker::get_extra();
     let Some((db_name, build_id, generation)) = parse_helper_extra(extra) else {

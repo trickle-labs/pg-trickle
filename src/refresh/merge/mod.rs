@@ -69,7 +69,8 @@ fn is_independent_union_all(tree: &dvm::parser::OpTree) -> bool {
 }
 
 pub fn execute_full_refresh(st: &StreamTableMeta) -> Result<(i64, i64), PgTrickleError> {
-    if crate::refresh::should_defer_full_fallback_to_shadow()
+    if !crate::config::shadow_full_execution_contained()
+        && crate::refresh::should_defer_full_fallback_to_shadow()
         && crate::refresh::current_graph_refresh_id().is_none()
         && !st.needs_reinit
     {
@@ -111,7 +112,14 @@ pub fn execute_full_refresh(st: &StreamTableMeta) -> Result<(i64, i64), PgTrickl
 pub(crate) fn execute_full_refresh_target(
     st: &StreamTableMeta,
 ) -> Result<(i64, i64), PgTrickleError> {
-    if crate::config::pg_trickle_full_refresh_strategy()
+    if crate::config::shadow_full_execution_contained() {
+        crate::refresh::shadow_eligibility::check_shadow_containment_for_full_refresh(
+            st,
+            &st.pgt_schema,
+            &st.pgt_name,
+            false,
+        )?;
+    } else if crate::config::pg_trickle_full_refresh_strategy()
         == crate::config::FullRefreshStrategy::ShadowRequired
         && st.is_populated
         && !st.needs_reinit

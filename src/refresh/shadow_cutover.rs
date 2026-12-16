@@ -318,6 +318,13 @@ pub(crate) fn execute_shadow_cutover_and_retire(
     ctx: &mut ShadowBuildContext,
     tick_watermark: Option<&str>,
 ) -> Result<(), PgTrickleError> {
+    if crate::config::shadow_full_execution_contained() {
+        return Err(PgTrickleError::ShadowBuildAborted {
+            code: "SHADOW_FULL_CONTAINED".to_string(),
+            detail: "shadow FULL cutover is disabled in v0.109.0 release packages (#1519)"
+                .to_string(),
+        });
+    }
     let lock_wait_ms = crate::config::pg_trickle_shadow_cutover_lock_wait_ms();
     let deadline_ms =
         u64::try_from(crate::config::pg_trickle_shadow_cutover_deadline_ms()).unwrap_or(10_000);
@@ -707,16 +714,17 @@ fn execute_single_cutover_attempt(
             });
         }
 
-        crate::cdc::set_sync_commit_for_buffer(&format!("changes_pgt_{}", ctx.pgt_id))?;
-        crate::cdc::validate_st_change_buffer(ctx.pgt_id, &change_schema)?;
-        let q_buffer = format!(
-            "{}.{}",
-            q_change_schema,
-            quote_identifier(&format!("changes_pgt_{}", ctx.pgt_id))
-        );
-        // nosemgrep: rust.spi.run.dynamic-format — q_buffer is built from catalog names escaped with quote_identifier.
-        Spi::run(&format!("LOCK TABLE {q_buffer} IN ROW EXCLUSIVE MODE"))
-            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        let q_buffer = crate::cdc::lock_and_validate_st_change_buffer(ctx.pgt_id, &change_schema)
+            .map_err(|e| PgTrickleError::ShadowBuildAborted {
+            code: "SHADOW_PUBLICATION_SUPPRESSED".into(),
+            detail: e.to_string(),
+        })?;
+        // nosemgrep: rust.spi.query.dynamic-format — internal diff schema/name escaped via quote_identifier.
+        let expected_diff_rows = Spi::get_one::<i64>(&format!(
+            "SELECT count(*)::bigint FROM {q_change_schema}.{q_diff}"
+        ))
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+        .unwrap_or(0);
 
         let columns = Spi::connect(|client| {
             let rows = client.select(
@@ -759,8 +767,7 @@ fn execute_single_cutover_attempt(
             )
         };
         let copy_start = Instant::now();
-        // nosemgrep: rust.spi.run.dynamic-format — every interpolated relation and column name is quote_identifier-escaped or catalog-generated.
-        Spi::run(&format!(
+        let insert_pub_sql = format!(
             "WITH published AS MATERIALIZED ( \
                      SELECT pg_catalog.pg_current_wal_insert_lsn() AS l_pub \
                  ) \
@@ -769,10 +776,22 @@ fn execute_single_cutover_attempt(
                  SELECT published.l_pub, d.action, NULL::xid, \
                     pg_catalog.clock_timestamp(), d.__pgt_row_id{staged_cols} \
                    FROM {q_change_schema}.{q_diff} d CROSS JOIN published"
-        ))
-        .map_err(|e| {
-            PgTrickleError::SpiError(format!("publish shadow diff to downstream buffer: {e}"))
+        );
+        let inserted_rows = Spi::connect_mut(|client| {
+            // nosemgrep: rust.spi.connect_mut.dynamic-format — every interpolated relation and column name is quote_identifier-escaped or catalog-generated.
+            let res = client.update(&insert_pub_sql, None, &[]).map_err(|e| {
+                PgTrickleError::SpiError(format!("publish shadow diff to downstream buffer: {e}"))
+            })?;
+            Ok::<i64, PgTrickleError>(res.len() as i64)
         })?;
+        if inserted_rows != expected_diff_rows {
+            return Err(PgTrickleError::ShadowBuildAborted {
+                code: "SHADOW_PUBLICATION_SUPPRESSED".into(),
+                detail: format!(
+                    "downstream change buffer {q_buffer} published {inserted_rows} of {expected_diff_rows} staged diff rows"
+                ),
+            });
+        }
         publication = copy_start.elapsed();
 
         crate::refresh::shadow_lifecycle::verify_and_drop_private_relation(
