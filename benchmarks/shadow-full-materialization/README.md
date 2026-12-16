@@ -6,6 +6,68 @@
 - Extension build-input SHA-256: `e187e455246c70ad5ec45e2ed0415ef9ccb77784ec66224e96b194a36ac101f7`
 Extension build-input SHA-256: `e187e455246c70ad5ec45e2ed0415ef9ccb77784ec66224e96b194a36ac101f7`
 
+## Current mixed-window follow-up
+
+- Tested source base: `146aea2eb0e17415ba8f6bf85659b007fd15c13f`
+- PG18 E2E image: `pg_trickle_e2e:direct-append-mixed-metrics`
+- Image ID: `sha256:0fec3740c12f814fad7df85bf7a9794d223a9ffae01601bbd2cbd28bf0641202`
+- Extension build-input SHA-256: `fb03f746de8dd23cb28071425115d6670b47d061a08607749f55ddbab511c521`
+- Test target: `e2e_shadow_full_tests::test_shadow_full_direct_append_partitioned_sparse_mixed_worker`, two matched repetitions, one worker active at a time.
+
+The image and focused regressions can be reproduced with:
+
+```sh
+docker build --platform linux/amd64 --no-cache \
+  -t pg_trickle_e2e:direct-append-mixed-metrics \
+  -f tests/Dockerfile.e2e \
+  --build-arg BUILDER_IMAGE=pg_trickle_builder:pg18 .
+PGS_E2E_IMAGE=pg_trickle_e2e:direct-append-mixed-metrics \
+  scripts/run_e2e_tests.sh --test e2e_shadow_full_tests \
+  test_shadow_full_direct_append_partitioned_sparse_mixed_worker \
+  --retries 0 --no-fail-fast --no-capture
+PGS_E2E_IMAGE=pg_trickle_e2e:direct-append-mixed-metrics \
+  scripts/run_e2e_tests.sh --test e2e_shadow_full_tests \
+  test_shadow_full_direct_append_failure_rolls_back_before_frontier_advance \
+  --retries 0 --no-fail-fast --no-capture
+PGS_E2E_IMAGE=pg_trickle_e2e:direct-append-mixed-metrics \
+  scripts/run_e2e_tests.sh --test e2e_shadow_full_tests \
+  test_shadow_full_direct_append_rejects_1612_source_and_index_topology \
+  --retries 0 --no-fail-fast --no-capture
+```
+
+This follow-up adds the default-off `pg_trickle.shadow_direct_append_mixed_experimental` flag. It requires `pg_trickle.shadow_direct_append_experimental=on` and is disabled when the separate sparse-catchup experiment is enabled. Both direct-append GUCs remain off by default.
+
+Eligibility remains limited to a CTE-free, row-preserving tree of keyed scans, pass-through projections, subqueries, and `UNION ALL`. Filters, expressions, joins, aggregates, and other shapes use general DVM. Within the complete writer-fenced staged window, the classifier groups by source OID and exact `__pgt_row_id`; only singleton `I` histories use direct append. Repeated identities and every other action stay in DVM. For a primary-key update, the new-key `I` can append while the old-key `D` stays in DVM. Branch-tagged UNION ALL row IDs preserve source-branch identity. Existing-shadow conflicts are checked before mutation. Both subsets execute in the same transaction, followed by one frontier advancement. Ineligible shapes fall back before mutation.
+
+The worker logs the actual path split after the partitioned route is fully selected. In the 100,000-image one-delete window it recorded 99,999 direct insert events and one DVM event. In the moderate mix it recorded 98,990 direct events and 1,010 DVM events: 98,980 standalone inserts plus ten new-key inserts; 500 signed value-update images, 500 deletes, and ten old-key deletes remain in DVM.
+
+### Matched worker results
+
+Each mode was measured twice with identical inputs and alternating mode order. The two keyed sources each had 41,000 starting rows and approximately 1 KB `text` payloads. Each measured round contained 100,000 CDC images. The fixture ran warm with `work_mem=4MB`; it is a bounded worker experiment, not a full-scale qualification.
+
+| Window | Path | Mean complete round | Mean weighted delta | Mean executor temp writes |
+|---|---|---:|---:|---:|
+| 99,999 inserts + 1 delete | General | 2,112.5 ms | 100,000 rows / 117,088,256 B | 328,493,652 B |
+| 99,999 inserts + 1 delete | Whole-window direct requested (fallback) | 1,858 ms | 100,000 rows / 117,088,256 B | 328,497,748 B |
+| 99,999 inserts + 1 delete | Partitioned | 1,746 ms | 1 row / 16,384 B | 4,276,224 B |
+| 98,980 inserts + 250 updates + 500 deletes + 10 key updates | General | 2,497 ms | 100,000 rows / 117,088,256 B | 547,381,028 B |
+| Same moderate mix | Whole-window direct requested (fallback) | 2,484.5 ms | 100,000 rows / 117,088,256 B | 547,385,124 B |
+| Same moderate mix | Partitioned | 1,981.5 ms | 1,010 rows / 1,220,608 B | 17,160,839 B |
+
+Partitioning cut complete-round time by 17.3% for the one-delete case and 20.6% for the moderate mix versus general DVM. Measured executor temp writes fell by 98.7% and 96.9%. CDC staging still wrote about 117.5 MB per round. Partition classification took a mean 511 ms and 594.5 ms, reading 420,503,552 B and 422,051,840 B of temporary relations and writing about 6.0 MB and 6.6 MB. This classification work remains material. Delta materialization fell to 8 ms / 1 row and 20 ms / 1,010 rows. Direct shadow application took 816.5 ms and 935 ms; in the moderate case it was slower than general application, while avoiding most wide-delta work.
+
+Database LSN deltas are database-wide, not worker-isolated. Their two-run means were 231,152,248 / 244,193,292 / 196,916,240 B (general / whole fallback / partitioned) for the one-delete window and 166,256,616 / 188,769,640 / 244,386,132 B for the moderate mix. The moderate-mix partitioned observation is higher; these measurements do not establish a WAL reduction.
+
+Both repetitions passed the exact row-ID and column oracle, and cross-path `EXCEPT ALL` comparisons returned zero differences. The extension was installed from the image above; its build-input hash binds the runtime source used by the experiment. Both experimental GUCs were confirmed off by default.
+
+### Security, #1612 topology, and remaining limits
+
+On the same image, a non-superuser stream owner test injected an error after direct INSERT and before frontier advancement. It passed by verifying exact shadow rollback, unchanged frontier, cleared CDC pin, successful retry, no duplicate row IDs, and equality with the defining query. The #1612 topology test observed 61 source columns, 52 payload columns, two keyed sources with freshness indexes, and five ready shadow indexes: the engine-owned `row_probe_v1(__pgt_row_id)` index plus four cloned reporting indexes. Computed projections and the extra ready indexes make that topology ineligible; the worker correctly used general DVM. This confirms the eligibility check matches the engine-owned shadow schema but does not make #1612 eligible for direct append.
+
+An independent read-only review confirmed the event counts match the source-OID/row-ID predicates, including both halves of primary-key changes. Result oracles and cross-path multiset comparisons cover identities, values, and multiplicities. The review found no correctness blocker for the restricted query shapes.
+
+These are warm-cache bounded fixtures. They do not establish the approximately 11K rows/s full-scale target, exercise cold storage or large TOAST values, or justify another 25M qualification. The partitioned path avoids most wide-delta work, but classification still scans and writes temporary relations. The actual #1612 projection/index topology remains on fallback. Qualification-only and production limits/defaults are unchanged; Phase 3.5 and publication semantics were not modified. #1711 remains draft, and #1561/#1612 remain open and unqualified.
+
 This is a bounded worker experiment, not Shadow FULL qualification. It passed the focused E2E target once (285.4 seconds; 28 sibling tests filtered). The test used one active test container, no more than 200,000 existing rows before a measured round, and at most 100,000 CDC changes per case. It did not change container resource limits, production defaults, or qualification limits.
 
 ## Execution path
@@ -42,7 +104,7 @@ Two matched 96,000-action windows mixed inserts, value updates, deletes, and key
 
 A separate seeded-conflict case inserted a stale shadow row with the exact incoming row ID. The conflict probe rejected direct append before mutation; general DVM corrected the row, and the exact oracle passed.
 
-An independent read-only review found no correctness or security blocker in the direct path's AST gate, branch identities, complete staged window, conflict check, or transaction ordering. The direct branch still lacks an E2E case using a non-superuser stream owner and an injected failure after INSERT to exercise its owner grants and rollback explicitly. The index-name check is a performance gate and assumes the engine-owned shadow schema; a tampered same-name index could select a slower path, while exact conflict checks still govern correctness.
+At the time of the original `648e4bc` run, the direct branch still lacked a non-superuser rollback test and the #1612 index check had not been validated. The current follow-up above records those installed-extension results. The index-name check is a performance gate and assumes the engine-owned shadow schema; a tampered same-name index could select a slower path, while exact conflict checks still govern correctness.
 
 ## I/O limits and interpretation
 
@@ -50,7 +112,7 @@ An independent read-only review found no correctness or security blocker in the 
 
 The payload width was held at 1,028 bytes and runs were warm. The fixture varied existing shadow size (100K and 200K), CDC cardinality (100K insert-only and 96K mixed), secondary-index footprint, and worker delta work memory (4 MB and 64 MB). It did not exercise cold storage or a larger payload/TOAST representation. The measured rates are not evidence of the approximately 11K rows/s full-scale target: the direct route only applies to wholly insert-only, keyed, row-preserving windows with no user index on the target.
 
-The current sparse weight-split and raw-delta insert path still starts after general DVM output has been generated; it does not eliminate the dominant materialization work. Keep it default-off and treat it as a separate bounded prototype. The new direct-append path is the stronger candidate for wholly insert-only windows. Mixed-window per-identity classification remains unimplemented; it needs a correctness proof for each branch's identity histories, key/filter transitions, repeats, and existing-shadow conflicts before dispatch can split a window.
+The sparse weight-split and raw-delta insert path still starts after general DVM output has been generated; it does not eliminate the dominant materialization work. Keep it default-off and treat it as a separate bounded prototype. At the original `648e4bc` run, mixed-window per-identity classification was unimplemented. The current restricted implementation and its query-shape contract are recorded above; arbitrary query plans still use the general-purpose path.
 
 ## Reproduction
 
