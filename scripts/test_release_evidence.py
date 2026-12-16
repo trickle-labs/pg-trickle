@@ -402,6 +402,90 @@ class ReleaseEvidenceTests(unittest.TestCase):
             self.assertTrue(all(case["status"] == "missing" for case in record["observed_cases"]))
             self.assertIn(diagnostic, log_path.read_text(encoding="utf-8"))
 
+            previous = {
+                path: path.read_bytes()
+                for path in (log_path, result_path, result_path.with_suffix(".installation.json"))
+            }
+            repeated = subprocess.run(completed.args, cwd=root, text=True, capture_output=True, check=False)
+            self.assertNotEqual(repeated.returncode, 0)
+            self.assertIn("suite evidence already exists", repeated.stderr)
+            self.assertEqual({path: path.read_bytes() for path in previous}, previous)
+
+            for kind in ("log", "result", "attestation"):
+                with self.subTest(occupied=kind):
+                    fresh_log = directory / f"{kind}-attempt.log"
+                    fresh_result = directory / f"{kind}-attempt.json"
+                    fresh_attestation = fresh_result.with_suffix(".installation.json")
+                    occupied = {"log": fresh_log, "result": fresh_result, "attestation": fresh_attestation}[kind]
+                    occupied.write_text("previous output\n", encoding="utf-8")
+                    command = list(completed.args)
+                    command[command.index("--log") + 1] = str(fresh_log)
+                    command[command.index("--result") + 1] = str(fresh_result)
+                    collision = subprocess.run(command, cwd=root, text=True, capture_output=True, check=False)
+                    self.assertNotEqual(collision.returncode, 0)
+                    self.assertIn("suite evidence already exists", collision.stderr)
+                    self.assertEqual(occupied.read_text(encoding="utf-8"), "previous output\n")
+                    self.assertTrue(all(path == occupied or not path.exists() for path in (fresh_log, fresh_result, fresh_attestation)))
+
+            for kind in ("log", "result", "attestation"):
+                with self.subTest(dangling=kind):
+                    fresh_log = directory / f"{kind}-dangling.log"
+                    fresh_result = directory / f"{kind}-dangling.json"
+                    fresh_attestation = fresh_result.with_suffix(".installation.json")
+                    occupied = {"log": fresh_log, "result": fresh_result, "attestation": fresh_attestation}[kind]
+                    target = directory / f"{kind}-missing"
+                    occupied.symlink_to(target.name)
+                    command = list(completed.args)
+                    command[command.index("--log") + 1] = str(fresh_log)
+                    command[command.index("--result") + 1] = str(fresh_result)
+                    collision = subprocess.run(command, cwd=root, text=True, capture_output=True, check=False)
+                    self.assertNotEqual(collision.returncode, 0)
+                    self.assertTrue(occupied.is_symlink())
+                    self.assertFalse(target.exists())
+                    self.assertTrue(all(path == occupied or not path.exists() for path in (fresh_log, fresh_result, fresh_attestation)))
+
+            measurement_path = directory / "existing-measurement.json"
+            measurement_path.write_text("previous measurement\n", encoding="utf-8")
+            suite["measurement_file"] = str(measurement_path.relative_to(root))
+            contract_path.write_text(json.dumps(qualification), encoding="utf-8")
+            fresh_log = directory / "fresh.log"
+            fresh_result = directory / "fresh.json"
+            command = list(completed.args)
+            command[command.index("--log") + 1] = str(fresh_log)
+            command[command.index("--result") + 1] = str(fresh_result)
+            collision = subprocess.run(command, cwd=root, text=True, capture_output=True, check=False)
+            self.assertNotEqual(collision.returncode, 0)
+            self.assertIn("suite evidence already exists", collision.stderr)
+            self.assertEqual(measurement_path.read_text(encoding="utf-8"), "previous measurement\n")
+            self.assertFalse(fresh_log.exists())
+            self.assertFalse(fresh_result.with_suffix(".installation.json").exists())
+
+            measurement_path.unlink()
+            measurement_path.symlink_to("missing-measurement.json")
+            dangling = subprocess.run(command, cwd=root, text=True, capture_output=True, check=False)
+            self.assertNotEqual(dangling.returncode, 0)
+            self.assertIn("symbolic link", dangling.stderr)
+            self.assertTrue(measurement_path.is_symlink())
+            self.assertFalse((directory / "missing-measurement.json").exists())
+            self.assertFalse(fresh_log.exists())
+
+            measurement_path.unlink()
+            suite["kind"] = "measurement"
+            suite["runtime"] = False
+            suite["requires_postgresql"] = False
+            suite["required_cases"] = []
+            suite["command_argv"] = [
+                sys.executable, "-c",
+                "import json,os; from pathlib import Path; "
+                "Path(os.environ['PGS_RELEASE_MEASUREMENT_JSON']).write_text(json.dumps({'cases':[{}]}))",
+            ]
+            suite["command"] = " ".join(suite["command_argv"])
+            contract_path.write_text(json.dumps(qualification), encoding="utf-8")
+            clean = subprocess.run(command, cwd=root, text=True, capture_output=True, check=False)
+            self.assertEqual(clean.returncode, 0, clean.stderr)
+            self.assertEqual(json.loads(fresh_result.read_text(encoding="utf-8"))["status"], "passed")
+            self.assertTrue(measurement_path.is_file())
+
     def test_release_asset_staging_retains_and_verifies_evidence(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             workspace = Path(temporary)

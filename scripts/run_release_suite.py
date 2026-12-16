@@ -185,6 +185,8 @@ def main() -> int:
     args = parser.parse_args()
 
     try:
+        if args.log.is_symlink() or args.result.is_symlink():
+            raise ValueError("suite evidence paths must not be symbolic links")
         args.log = args.log.resolve()
         args.result = args.result.resolve()
         if not args.log.is_relative_to(ROOT) or not args.result.is_relative_to(ROOT):
@@ -258,12 +260,28 @@ def main() -> int:
         started_at_utc = datetime.now(timezone.utc).isoformat()
         started_monotonic = time.monotonic()
 
+        attestation_path = args.result.with_suffix(".installation.json")
+        raw_measurement_path = ROOT / suite_measurement_file if suite_measurement_file else None
+        if raw_measurement_path is not None and raw_measurement_path.is_symlink():
+            raise ValueError("suite measurement path must not be a symbolic link")
+        measurement_path = raw_measurement_path.resolve() if raw_measurement_path else None
+        if measurement_path is not None and not measurement_path.is_relative_to(ROOT):
+            raise ValueError("suite measurement must stay inside the workspace")
+        evidence_paths = [args.log, args.result, attestation_path]
+        if measurement_path is not None:
+            evidence_paths.append(measurement_path)
+        if len(evidence_paths) != len(set(evidence_paths)):
+            raise ValueError("suite evidence paths must be distinct")
+        for evidence_path in evidence_paths:
+            if evidence_path.exists() or evidence_path.is_symlink():
+                raise FileExistsError(f"suite evidence already exists: {evidence_path}")
+
         with tempfile.TemporaryDirectory(prefix="pgt-release-suite-") as temp_name:
             temp = Path(temp_name)
             extension_dir = package_directory(artifact, temp)
             candidate_manifest = payload_manifest(extension_dir)
-            attestation_path = args.result.with_suffix(".installation.json")
-            attestation_path.write_text("[]\n", encoding="utf-8")
+            with attestation_path.open("x", encoding="utf-8") as attestation_file:
+                attestation_file.write("[]\n")
             environment = os.environ.copy()
             environment.update(
                 {
@@ -283,15 +301,12 @@ def main() -> int:
             )
             if suite.get("e2e_image"):
                 environment["PGS_E2E_IMAGE"] = suite["e2e_image"]
-            measurement_path = None
-            if suite_measurement_file:
-                measurement_path = (ROOT / suite_measurement_file).resolve()
+            if measurement_path is not None:
                 measurement_path.parent.mkdir(parents=True, exist_ok=True)
-                measurement_path.unlink(missing_ok=True)
                 environment["PGS_RELEASE_MEASUREMENT_JSON"] = str(measurement_path)
 
             output_bytes = bytearray()
-            with args.log.open("wb") as log_file:
+            with args.log.open("xb") as log_file:
                 completed = subprocess.Popen(
                     command,
                     cwd=ROOT,
@@ -470,7 +485,8 @@ def main() -> int:
         if measurement is not None:
             record["measurement"] = measurement
             record["measurement_evidence"] = measurement_evidence
-        args.result.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+        with args.result.open("x", encoding="utf-8") as result_file:
+            result_file.write(json.dumps(record, indent=2) + "\n")
         return 0 if status == "passed" else 1
     except (OSError, KeyError, StopIteration, ValueError, json.JSONDecodeError, tarfile.TarError) as error:
         parser.error(str(error))

@@ -24,6 +24,7 @@ if str(ROOT / "benchmarks/pgvector") not in sys.path:
 
 import release_evidence  # noqa: E402
 import release_qualification_plan as plan_mod  # noqa: E402
+import run_release_centroid_cost as centroid_runner  # noqa: E402
 import run_release_live_rag as live_rag_runner  # noqa: E402
 
 
@@ -341,6 +342,15 @@ def _merge_centroid_cost_measurements(
                 str(case["cache_mode"]),
                 bool(case["concurrent_writer"]),
             )
+            report = case.get("measurement")
+            centroid_runner.validate_measurement(report, *key)
+            if (
+                case.get("rows") != centroid_runner.ROWS
+                or report.get("pgvector") != measurement.get("pgvector_version")
+                or not isinstance(report.get("postgres"), str)
+                or not re.match(rf"^PostgreSQL {re.escape(postgres_version)}(?:\s|$)", report["postgres"])
+            ):
+                raise ValueError(f"centroid-cost-matrix shard {shard_id!r} case metadata mismatch")
             if key in observed_keys or key in cases_by_key:
                 raise ValueError(f"centroid-cost-matrix duplicate case {key!r} in shard {shard_id!r}")
             observed_keys.add(key)

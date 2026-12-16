@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import subprocess
@@ -22,9 +23,23 @@ MODES = (("warm", False), ("cold", False), ("warm", True))
 ROWS = 5000
 SAMPLES = 20
 WARMUP = 3
+GROUP_SHAPES = ("small", "medium", "large", "skewed")
+STRATEGIES = ("differential", "algebraic", "full")
+OBSERVATION_METRICS = (
+    "affected_source_rows", "source_mutation_ms", "refresh_ms", "first_refresh_ms",
+    "catchup_ms", "refresh_execution_after_lock_ms", "refresh_wal_bytes_cluster_wide",
+    "source_sequential_tuples_returned", "source_index_tuples_fetched",
+    "storage_bytes_including_indexes", "auxiliary_state_logical_bytes",
+    "max_absolute_component_error",
+)
+BUFFER_METRICS = ("shared_hit_blocks", "shared_read_blocks", "shared_dirtied_blocks", "shared_written_blocks")
 MARKER = "PGVECTOR_BENCHMARK_JSON="
 DEFAULT_PGVECTOR_VERSION = "1.0.0"
 SUPPORTED_PGVECTOR_VERSIONS = ("0.8.7", "1.0.0")
+
+
+def nonnegative_number(value: object) -> bool:
+    return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value) and value >= 0
 
 
 def expected_pgvector_version() -> str:
@@ -40,6 +55,7 @@ def expected_pgvector_version() -> str:
 def parse_measurement(
     output: str,
     dimensions: int,
+    changed_rows: int,
     cache_mode: str = "warm",
     concurrent_writer: bool = False,
 ) -> dict:
@@ -47,16 +63,60 @@ def parse_measurement(
     if len(records) != 1:
         raise ValueError(f"expected one {MARKER} result, found {len(records)}")
     report = json.loads(records[0])
+    validate_measurement(report, dimensions, changed_rows, cache_mode, concurrent_writer)
+    return report
+
+
+def validate_measurement(
+    report: dict, dimensions: int, changed_rows: int, cache_mode: str, concurrent_writer: bool
+) -> None:
+    if not isinstance(report, dict):
+        raise ValueError("benchmark output must be an object")
     repeated = report.get("centroid_repeated", {})
+    if not isinstance(repeated, dict):
+        raise ValueError("benchmark output has an invalid centroid report")
     if report.get("dimensions") != dimensions or report.get("rows") != ROWS:
         raise ValueError("benchmark output does not match the requested dimensions and row count")
     if repeated.get("measured_rounds") != SAMPLES or repeated.get("warmup_rounds") != WARMUP:
         raise ValueError("benchmark output has the wrong warmup or sample count")
-    if repeated.get("changed_rows_per_round") not in REWRITES:
+    if changed_rows not in REWRITES or repeated.get("changed_rows_per_round") != changed_rows:
         raise ValueError("benchmark output has an unexpected rewrite size")
     observations = repeated.get("observations", [])
-    if len(observations) != 4 * 3 * SAMPLES:
+    if not isinstance(observations, list) or len(observations) != len(GROUP_SHAPES) * len(STRATEGIES) * SAMPLES:
         raise ValueError("benchmark output is missing centroid observations")
+    expected = {(group, strategy, sample) for group in GROUP_SHAPES for strategy in STRATEGIES for sample in range(SAMPLES)}
+    seen = set()
+    for item in observations:
+        if (
+            not isinstance(item, dict)
+            or not isinstance(item.get("group_shape"), str)
+            or not isinstance(item.get("strategy"), str)
+            or type(item.get("sample")) is not int
+            or type(item.get("changed_rows")) is not int
+        ):
+            raise ValueError("centroid observation has invalid sample identity")
+        key = (item.get("group_shape"), item.get("strategy"), item["sample"])
+        if key not in expected or key in seen or item.get("changed_rows") != changed_rows:
+            raise ValueError("centroid observations have duplicate, unexpected, or mismatched sample identity")
+        if not isinstance(item.get("actual_strategy"), str) or not item["actual_strategy"]:
+            raise ValueError("centroid observation is missing its executed strategy")
+        for field in OBSERVATION_METRICS:
+            value = item.get(field)
+            if not nonnegative_number(value):
+                raise ValueError(f"centroid observation has invalid {field}")
+        buffers = item.get("buffer_usage")
+        if not isinstance(buffers, dict) or any(type(buffers.get(field)) is not int or buffers[field] < 0 for field in BUFFER_METRICS):
+            raise ValueError("centroid observation has invalid buffer evidence")
+        if any(field not in item for field in ("fallback_reason", "rebase", "centroid_decision_timings_ms")):
+            raise ValueError("centroid observation is missing decision evidence")
+        if (item["fallback_reason"] is not None and not isinstance(item["fallback_reason"], str)) or any(
+            item[field] is not None and not isinstance(item[field], dict)
+            for field in ("rebase", "centroid_decision_timings_ms")
+        ):
+            raise ValueError("centroid observation has invalid decision evidence")
+        seen.add(key)
+    if seen != expected:
+        raise ValueError("centroid observations do not cover the complete matrix")
     if repeated.get("cache_mode") != cache_mode:
         raise ValueError("benchmark output has the wrong cache mode")
     if repeated.get("concurrent_writer") is not concurrent_writer:
@@ -72,18 +132,17 @@ def parse_measurement(
         if (
             not isinstance(repeated.get("lock_wait_ms"), dict)
             or len(waits) != 4 * 3 * SAMPLES
-            or any(not isinstance(wait, (int, float)) or wait < 0 for wait in waits)
-            or any(not isinstance(duration, (int, float)) or duration < 0 for duration in transactions)
+            or any(not nonnegative_number(wait) for wait in waits)
+            or any(not nonnegative_number(duration) for duration in transactions)
         ):
             raise ValueError("concurrent-writer output is missing lock-wait or transaction evidence")
     if cache_mode == "cold":
         resets = [item.get("cache_reset_ms") for item in observations]
         if (
             not isinstance(repeated.get("cache_reset_ms"), dict)
-            or any(not isinstance(duration, (int, float)) or duration < 0 for duration in resets)
+            or any(not nonnegative_number(duration) for duration in resets)
         ):
             raise ValueError("cold-cache output is missing reset-time evidence")
-    return report
 
 
 class DockerStatsSampler:
@@ -95,7 +154,7 @@ class DockerStatsSampler:
 
     def start(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text("", encoding="utf-8")
+        self.path.touch(exist_ok=False)
         self.thread.start()
 
     def stop(self) -> None:
@@ -143,8 +202,8 @@ def run_case(dimensions: int, changed_rows: int, cache_mode: str, concurrent_wri
     stem = f"centroid-cost-{cache_mode}-{writer_mode}-{dimensions}-batch-{changed_rows}"
     log_path = measurement_path.with_name(f"{stem}.log")
     stats_path = measurement_path.with_name(f"{stem}-docker-stats.jsonl")
-    log_path.unlink(missing_ok=True)
-    stats_path.unlink(missing_ok=True)
+    if log_path.exists() or stats_path.exists():
+        raise FileExistsError(f"{stem} evidence already exists; use a new attempt directory")
     pgvector_version = expected_pgvector_version()
     environment = os.environ.copy()
     environment.update(
@@ -172,24 +231,27 @@ def run_case(dimensions: int, changed_rows: int, cache_mode: str, concurrent_wri
         "-E",
         "test(test_pgvector_filtered_ann_workload)",
     ]
+    if environment.get("PGT_RELEASE_MACHINE_FORMAT") != "1":
+        command.extend(["--retries", "0"])
     sampler = DockerStatsSampler(stats_path)
-    sampler.start()
-    try:
-        completed = subprocess.run(
-            command,
-            cwd=ROOT,
-            env=environment,
-            check=False,
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-        )
-    finally:
-        sampler.stop()
-    log_path.write_text(completed.stdout, encoding="utf-8")
+    with log_path.open("x", encoding="utf-8") as log:
+        try:
+            sampler.start()
+            completed = subprocess.run(
+                command,
+                cwd=ROOT,
+                env=environment,
+                check=False,
+                text=True,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+            )
+        finally:
+            sampler.stop()
+    output = log_path.read_text(encoding="utf-8")
     if completed.returncode != 0:
-        raise RuntimeError(f"{stem} test failed; see {log_path}:\n{completed.stdout[-4000:]}")
-    report = parse_measurement(completed.stdout, dimensions, cache_mode, concurrent_writer)
+        raise RuntimeError(f"{stem} test failed; see {log_path}:\n{output[-4000:]}")
+    report = parse_measurement(output, dimensions, changed_rows, cache_mode, concurrent_writer)
     if report.get("pgvector") != pgvector_version or not report.get("postgres", "").startswith("PostgreSQL 18."):
         raise ValueError(f"{stem} ran against an unsupported database image")
     if sampler.samples == 0:
@@ -258,6 +320,8 @@ def main(argv: list[str] | None = None) -> int:
     measurement_path = Path(os.environ["PGS_RELEASE_MEASUREMENT_JSON"]).resolve()
     if not measurement_path.is_relative_to(ROOT):
         raise ValueError("measurement output must stay inside the repository workspace")
+    if measurement_path.exists():
+        raise FileExistsError("measurement evidence already exists; use a new attempt directory")
     cases: list[dict] = []
     evidence: list[Path] = []
     result = {
@@ -290,12 +354,13 @@ def main(argv: list[str] | None = None) -> int:
                         flush=True,
                     )
                     stem = f"centroid-cost-{cache_mode}-{writer_mode}-{dimensions}-batch-{changed_rows}"
-                    evidence.extend(
-                        [
-                            measurement_path.with_name(f"{stem}.log"),
-                            measurement_path.with_name(f"{stem}-docker-stats.jsonl"),
-                        ]
-                    )
+                    case_evidence = [
+                        measurement_path.with_name(f"{stem}.log"),
+                        measurement_path.with_name(f"{stem}-docker-stats.jsonl"),
+                    ]
+                    if any(path.exists() for path in case_evidence):
+                        raise FileExistsError(f"{stem} evidence already exists; use a new attempt directory")
+                    evidence.extend(case_evidence)
                     case = run_case(dimensions, changed_rows, cache_mode, concurrent_writer, measurement_path)
                     cases.append(case)
                     result["raw_evidence_files"] = sorted(
@@ -308,7 +373,7 @@ def main(argv: list[str] | None = None) -> int:
         result["workload"] = "5,000-row centroid comparison across 384/768/1536 dimensions, four group shapes, warmups, repeated one-row and group-scale rewrites, warm/cold cache, and a controlled writer-lock case"
         write_measurement(measurement_path, result)
         return 0
-    except Exception as error:
+    except (Exception, KeyboardInterrupt) as error:
         result["status"] = "failed"
         result["error"] = f"{type(error).__name__}: {error}"
         result["raw_evidence_files"] = sorted(path.relative_to(ROOT).as_posix() for path in evidence if path.is_file())

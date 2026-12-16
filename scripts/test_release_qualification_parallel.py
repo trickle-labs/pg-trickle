@@ -312,7 +312,43 @@ def _build_synthetic_parallel_workspace(
                                         "changed_rows_per_round": rew,
                                         "cache_mode": cm,
                                         "concurrent_writer": cw,
-                                        "measurement": {"dimensions": dim, "rows": 5000},
+                                        "measurement": {
+                                            "dimensions": dim,
+                                            "rows": 5000,
+                                            "postgres": f"PostgreSQL {pg_version} (test)",
+                                            "pgvector": "1.0.0",
+                                            "centroid_repeated": {
+                                                "measured_rounds": centroid_runner.SAMPLES,
+                                                "warmup_rounds": centroid_runner.WARMUP,
+                                                "changed_rows_per_round": rew,
+                                                "cache_mode": cm,
+                                                "concurrent_writer": cw,
+                                                "lock_wait_ms": {"p50": 1} if cw else None,
+                                                "cache_reset_ms": {"p50": 1} if cm == "cold" else None,
+                                                "observations": [
+                                                    {
+                                                        "group_shape": group,
+                                                        "strategy": strategy,
+                                                        "sample": sample,
+                                                        "changed_rows": rew,
+                                                        "cache_mode": cm,
+                                                        "concurrent_writer": cw,
+                                                        "writer_lock_wait_ms": 1 if cw else None,
+                                                        "writer_transaction_ms": 1 if cw else None,
+                                                        "cache_reset_ms": 1 if cm == "cold" else None,
+                                                        "actual_strategy": "merge",
+                                                        "buffer_usage": {field: 0 for field in centroid_runner.BUFFER_METRICS},
+                                                        "fallback_reason": None,
+                                                        "rebase": None,
+                                                        "centroid_decision_timings_ms": None,
+                                                        **{field: 0 for field in centroid_runner.OBSERVATION_METRICS},
+                                                    }
+                                                    for group in centroid_runner.GROUP_SHAPES
+                                                    for strategy in centroid_runner.STRATEGIES
+                                                    for sample in range(centroid_runner.SAMPLES)
+                                                ],
+                                            },
+                                        },
                                         "resource_samples": 10,
                                         "resource_file": f"qualification-logs/raw/{stem}-docker-stats.jsonl",
                                         "test_log": f"qualification-logs/raw/{stem}.log",
@@ -1319,15 +1355,48 @@ class ParallelEvidenceAssemblyTests(unittest.TestCase):
                 ],
             ):
                 rc = job_runner.main()
+                timing_path = out_dir / "timings/regular--pgvector-0.8.7.json"
+                first_timing = timing_path.read_bytes()
+                repeated_rc = job_runner.main()
+                self.assertEqual(timing_path.read_bytes(), first_timing)
+                timing_path.unlink()
+                timing_path.symlink_to("missing-timing.json")
+                dangling_rc = job_runner.main()
 
             self.assertEqual(rc, 1)
+            self.assertEqual(repeated_rc, 2)
+            self.assertEqual(dangling_rc, 2)
             self.assertEqual(len(invocations), 2)
-            timing = json.loads(
-                (out_dir / "timings/regular--pgvector-0.8.7.json").read_text(encoding="utf-8")
-            )
+            self.assertTrue(timing_path.is_symlink())
+            self.assertFalse((timing_path.parent / "missing-timing.json").exists())
+            timing = json.loads(first_timing)
             self.assertEqual(timing["status"], "failed")
             self.assertEqual([u["suite_id"] for u in timing["units"]], ["pgvector-0.8.7", "pgvector-catalog-upgrade"])
             self.assertEqual([u["status"] for u in timing["units"]], ["failed", "passed"])
+
+    def test_timing_record_does_not_replace_existing_evidence(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "timing.json"
+            path.write_text("previous timing\n", encoding="utf-8")
+            with self.assertRaises(FileExistsError):
+                job_runner.write_timing_record(path, {"status": "passed"})
+            self.assertEqual(path.read_text(encoding="utf-8"), "previous timing\n")
+            self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_failed_timing_serialization_cleans_only_its_temporary_file(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "timing.json"
+            with patch.object(job_runner.json, "dumps", side_effect=TypeError("bad value")):
+                with self.assertRaises(TypeError):
+                    job_runner.write_timing_record(path, {})
+            self.assertEqual(list(path.parent.iterdir()), [])
+
+            temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+            temporary.write_text("previous temporary output\n", encoding="utf-8")
+            with self.assertRaises(FileExistsError):
+                job_runner.write_timing_record(path, {})
+            self.assertEqual(temporary.read_text(encoding="utf-8"), "previous temporary output\n")
+            self.assertFalse(path.exists())
 
 
 if __name__ == "__main__":

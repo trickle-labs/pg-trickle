@@ -51,6 +51,12 @@ reported separately. These are single-runner synthetic measurements; they do
 not establish natural rebase frequency or a general operating envelope, so the
 automatic selector remains experimental and opt-in.
 
+Run each qualification attempt in a fresh, isolated checkout or worktree.
+Changing only the output directory does not relocate every contract-defined
+measurement or raw file, and concurrent runs in one workspace can share paths.
+Retain the whole attempt, including partial output. An abrupt termination can
+leave a measurement marked as running; inspect its retained logs before retrying.
+
 ### Controlled distance-subscription measurements
 
 The opt-in subscription workload accepts comma-separated `PGVECTOR_SUB_ROWS`
@@ -92,6 +98,37 @@ runs. The scheduled job records its image ID and pg_trickle file hashes; these
 identify the development image, not a published release artifact. The harness
 does not yet measure controlled concurrent load, WAL, or CPU, and a run alone
 does not establish a general scaling limit. Larger cases remain opt-in.
+
+For supplemental repeated measurements, `scripts/run_subscription_supplement.py`
+runs one isolated case with at least three warmups and 20 measured rounds. Its
+`spread` layout generates up to 1,000 distinct pivots even at 384 dimensions and
+uses both thresholds for each shared pivot when there are enough subscriptions.
+The optional `--prove-batch` runs a separate instrumented companion and requires
+the expected batch-success log between the matching backend's case markers.
+Zero-subscription and single-predicate cases are controls and cannot prove batching.
+This proof applies to the diagnostic companion, not independently to every timing
+sample. The tool refuses to overwrite an existing evidence directory, verifies the
+package and pgvector image, and records installed-package attestations, raw samples,
+logs, host information and harness hashes. Docker statistics cover the whole
+container run, including setup, oracle and cleanup, and do not isolate refresh CPU.
+Sampling rejects other labeled benchmark containers, but cannot rule out other host
+interference or substitute for a per-process profiler. The listener waits briefly
+for extra events after each round; a finite wait cannot rule out later delivery.
+
+```sh
+python3 scripts/run_subscription_supplement.py \
+  --output artifacts/subscriptions/candidate-384d-shared-attempt1 \
+  --image pg_trickle_e2e_pgvector:candidate-1.0.0 \
+  --package /path/to/verified/pg_trickle-pg18 --commit "$CANDIDATE_SHA" \
+  --pgvector 1.0.0 --rows 10000 --subscriptions 100 --pivots 1 \
+  --dimensions 384 --statistics analyzed --prove-batch
+```
+
+Use a new output directory for every attempt, including failures. Run the same
+hashed harness on equivalent baseline and candidate packages in alternating order,
+without competing workloads, and retain all attempts. Record and compare setup,
+durability, image, server, workload and dependency identities; this single-case tool
+does not orchestrate the full matrix or prove paired comparability by itself.
 
 The [v0.109.0 candidate measurements](results/2026-11-09-candidate-subscription-arm64/README.md)
 compare the forced-trigger and bounded paths through 100,000 rows and 100

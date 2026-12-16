@@ -30,8 +30,15 @@ def utc_now() -> str:
 def write_timing_record(path: Path, record: dict[str, object]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    temporary.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    temporary.replace(path)
+    created = False
+    try:
+        with temporary.open("x", encoding="utf-8") as output:
+            created = True
+            output.write(json.dumps(record, indent=2, sort_keys=True) + "\n")
+        os.link(temporary, path)
+    finally:
+        if created:
+            temporary.unlink(missing_ok=True)
 
 
 def main() -> int:
@@ -66,6 +73,9 @@ def main() -> int:
         (output_dir / "raw").mkdir(parents=True, exist_ok=True)
         (output_dir / "shards").mkdir(parents=True, exist_ok=True)
         (output_dir / "timings").mkdir(parents=True, exist_ok=True)
+        timing_path = output_dir / "timings" / f"{args.lane}--{args.job_id}.json"
+        if timing_path.exists() or timing_path.is_symlink():
+            raise FileExistsError(f"qualification timing evidence already exists: {timing_path}")
 
         job_started_utc = utc_now()
         job_t0 = time.monotonic()
@@ -147,7 +157,6 @@ def main() -> int:
 
         job_completed_utc = utc_now()
         job_duration = round(time.monotonic() - job_t0, 3)
-        timing_path = output_dir / "timings" / f"{args.lane}--{args.job_id}.json"
         write_timing_record(
             timing_path,
             {
