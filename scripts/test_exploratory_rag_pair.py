@@ -106,6 +106,7 @@ class ExploratoryRagPairTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=pair.ROOT / "target") as directory:
             output = Path(directory) / "pair"
             events = []
+            measurements = []
             def build(source, commit, pg_config, target, harness):
                 events.append(("build", commit))
                 target.mkdir()
@@ -119,6 +120,7 @@ class ExploratoryRagPairTests(unittest.TestCase):
                 return "sha256:" + commit[0] * 64
             def measure(package, commit, image, version, rows, dimensions, target, label):
                 events.append(("case", commit))
+                measurements.append((target, label))
             with mock.patch.object(pair, "capture_host"), mock.patch.object(pair, "build_package", side_effect=build), \
                     mock.patch.object(pair.builder, "check_harness"), \
                     mock.patch.object(pair, "provision", side_effect=provision), \
@@ -126,11 +128,54 @@ class ExploratoryRagPairTests(unittest.TestCase):
                     mock.patch.object(pair, "measure", side_effect=measure):
                 pair.run_pair(self.args(output))
             self.assertEqual(events, [("build", "a" * 40), ("image", "a" * 40),
-                ("build", "b" * 40), ("image", "b" * 40), ("case", "a" * 40), ("case", "b" * 40)])
+                ("build", "b" * 40), ("image", "b" * 40), ("case", "a" * 40),
+                ("case", "b" * 40), ("case", "b" * 40), ("case", "a" * 40)])
+            self.assertEqual(len({target for target, _ in measurements}), 4)
+            self.assertEqual(len({label for _, label in measurements}), 4)
             result = json.loads((output / "status.json").read_text())
             self.assertEqual(result["status"], "complete")
             self.assertFalse(result["release_qualification"])
-            self.assertEqual([side["status"] for side in result["sides"]], ["complete", "complete"])
+            self.assertEqual([side["status"] for side in result["sides"]], ["prepared", "prepared"])
+            self.assertEqual([attempt["side"] for attempt in result["attempts"]],
+                             ["baseline", "candidate", "candidate", "baseline"])
+            self.assertEqual([attempt["status"] for attempt in result["attempts"]], ["complete"] * 4)
+
+    def test_attempt_failure_retains_completed_attempts_and_does_not_retry(self):
+        with tempfile.TemporaryDirectory(dir=pair.ROOT / "target") as directory:
+            output = Path(directory) / "pair"
+            measurements = []
+
+            def build(source, commit, pg_config, target, harness):
+                target.mkdir()
+                (target / "status.json").write_text(json.dumps({"harness_commit": harness,
+                    "pg_config_sha256": "hash", "pg_config_version": "18.6", "tool_versions": {"cargo": "v"},
+                    "source_cargo_config": {}}))
+                return target / "package"
+
+            def provision(package, commit, version, target, label):
+                (target / "image.json").write_text(json.dumps({"postgres_base_image_id": "sha256:" + "d" * 64}))
+                return "sha256:" + commit[0] * 64
+
+            def measure(package, commit, image, version, rows, dimensions, target, label):
+                measurements.append((commit, target, label))
+                if len(measurements) == 3:
+                    raise RuntimeError("third measurement failed")
+
+            with mock.patch.object(pair, "capture_host"), mock.patch.object(pair, "build_package", side_effect=build), \
+                    mock.patch.object(pair.builder, "check_harness"), \
+                    mock.patch.object(pair, "provision", side_effect=provision), \
+                    mock.patch.object(pair, "check_runner_idle"), mock.patch.object(pair, "measure", side_effect=measure):
+                with self.assertRaisesRegex(RuntimeError, "third measurement failed"):
+                    pair.run_pair(self.args(output))
+
+            result = json.loads((output / "status.json").read_text())
+            self.assertEqual(result["status"], "failed")
+            self.assertEqual([attempt["status"] for attempt in result["attempts"]],
+                             ["complete", "complete", "failed", "not_run"])
+            self.assertEqual([commit for commit, _, _ in measurements], ["a" * 40, "b" * 40, "b" * 40])
+            self.assertEqual(len({target for _, target, _ in measurements}), 3)
+            self.assertEqual(len({label for _, _, label in measurements}), 3)
+            self.assertIn("third measurement failed", result["attempts"][2]["error"])
 
     def test_first_failure_is_retained_and_candidate_is_not_started(self):
         with tempfile.TemporaryDirectory(dir=pair.ROOT / "target") as directory:
@@ -287,7 +332,9 @@ class ExploratoryRagPairTests(unittest.TestCase):
             self.assertEqual(measurement.call_count, 1)
             result = json.loads((output / "status.json").read_text())
             self.assertEqual(result["status"], "failed")
-            self.assertEqual([side["status"] for side in result["sides"]], ["failed", "prepared"])
+            self.assertEqual([side["status"] for side in result["sides"]], ["prepared", "prepared"])
+            self.assertEqual([attempt["status"] for attempt in result["attempts"]],
+                             ["failed", "not_run", "not_run", "not_run"])
 
     def test_harness_failure_during_failed_case_does_not_mask_case_failure(self):
         with tempfile.TemporaryDirectory(dir=pair.ROOT / "target") as directory:
@@ -308,7 +355,7 @@ class ExploratoryRagPairTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "case failed"):
                     pair.run_pair(self.args(output))
             result = json.loads((output / "status.json").read_text())
-            self.assertIn("changed", result["sides"][0]["post_measurement_harness_error"])
+            self.assertIn("changed", result["attempts"][0]["post_measurement_harness_error"])
 
     def test_case_requires_matching_two_attestations_and_resource_sample(self):
         for mismatch in (False, True):

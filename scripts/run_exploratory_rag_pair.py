@@ -266,6 +266,8 @@ def run_pair(args: argparse.Namespace) -> None:
               "rows": args.rows, "dimensions": args.dimensions,
               "sides": [{"side": "baseline", "commit": args.baseline_commit, "status": "not_run"},
                         {"side": "candidate", "commit": args.candidate_commit, "status": "not_run"}],
+              "attempts": [{"sequence": sequence, "side": side, "status": "not_run"}
+                           for sequence, side in enumerate(("baseline", "candidate", "candidate", "baseline"), 1)],
               "github_run_id": os.environ.get("GITHUB_RUN_ID"),
               "github_run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT"),
               "started_at_utc": datetime.now(timezone.utc).isoformat()}
@@ -275,9 +277,10 @@ def run_pair(args: argparse.Namespace) -> None:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         raise InterruptedError("received SIGTERM")
     signal.signal(signal.SIGTERM, interrupted)
+    active_attempt = None
     try:
         capture_host(output)
-        prepared = []
+        prepared = {}
         for entry, (side, source, commit) in zip(status["sides"],
                 (("baseline", args.baseline_source, args.baseline_commit),
                  ("candidate", args.candidate_source, args.candidate_commit)), strict=True):
@@ -308,35 +311,48 @@ def run_pair(args: argparse.Namespace) -> None:
             entry.update(package=str(package), image_id=image_id)
             entry["status"] = "prepared"
             write_status(output / "status.json", status)
-            prepared.append((entry, package, commit, image_id, side_dir, label))
-        for entry, package, commit, image_id, side_dir, label in prepared:
-            entry["status"] = "running"
+            prepared[side] = (entry, package, commit, image_id)
+        measurements = output / "measurements"
+        measurements.mkdir()
+        for attempt in status["attempts"]:
+            active_attempt = attempt
+            side = attempt["side"]
+            _, package, commit, image_id = prepared[side]
+            attempt_dir = measurements / f"{attempt['sequence']:02d}-{side}"
+            attempt.update(status="running", directory=attempt_dir.relative_to(output).as_posix(),
+                           started_at_utc=datetime.now(timezone.utc).isoformat())
+            write_status(output / "status.json", status)
+            attempt_dir.mkdir()
+            label = f"{os.getpid()}-{time.time_ns()}-{side}-{attempt['sequence']:02d}"
             check_runner_idle()
             builder.check_harness(args.harness_commit, output)
-            entry["started_at_utc"] = datetime.now(timezone.utc).isoformat()
             measure_started = time.monotonic()
             write_status(output / "status.json", status)
             try:
-                measure(package, commit, image_id, args.pgvector, args.rows, args.dimensions, side_dir, label)
+                measure(package, commit, image_id, args.pgvector, args.rows, args.dimensions, attempt_dir, label)
             except BaseException:
                 try:
                     builder.check_harness(args.harness_commit, output)
                 except BaseException as harness_error:
-                    entry["post_measurement_harness_error"] = f"{type(harness_error).__name__}: {harness_error}"
+                    attempt["post_measurement_harness_error"] = f"{type(harness_error).__name__}: {harness_error}"
                 raise
             finally:
-                entry["measurement_elapsed_seconds"] = time.monotonic() - measure_started
+                attempt["measurement_elapsed_seconds"] = time.monotonic() - measure_started
                 write_status(output / "status.json", status)
             builder.check_harness(args.harness_commit, output)
-            entry["status"] = "complete"
-            entry["completed_at_utc"] = datetime.now(timezone.utc).isoformat()
+            attempt["status"] = "complete"
+            attempt["completed_at_utc"] = datetime.now(timezone.utc).isoformat()
             write_status(output / "status.json", status)
+        active_attempt = None
         status["status"] = "complete"
         status["completed_at_utc"] = datetime.now(timezone.utc).isoformat()
         write_status(output / "status.json", status)
     except BaseException as error:
         status.update(status="failed", error=f"{type(error).__name__}: {error}")
         status["completed_at_utc"] = datetime.now(timezone.utc).isoformat()
+        if active_attempt is not None and active_attempt["status"] == "running":
+            active_attempt.update(status="failed", error=f"{type(error).__name__}: {error}",
+                                  completed_at_utc=datetime.now(timezone.utc).isoformat())
         for entry in status["sides"]:
             if entry["status"] == "running":
                 entry["status"] = "failed"

@@ -32,16 +32,18 @@ small corpus, so it does not establish a general numerical operating envelope.
 The manual `e2e-benchmarks.yml` workflow accepts
 `exploratory-rag-pair|HARNESS_SHA|BASELINE_SHA|CANDIDATE_SHA|PGVECTOR|ROWS|DIMENSIONS`
 in its existing `job` input. It builds two clean pinned source checkouts,
-verifies their packages and images, and records one serial baseline/candidate
-pair for one supported version, row count, and dimension. The harness SHA must
-match the dispatched workflow revision. Each attempt uploads separate logs,
-measurements, attestations, and packages when the runner reaches artifact
-collection; cancellation or host loss can prevent upload.
+verifies their packages and images, and records one serial coordinate in
+baseline/candidate/candidate/baseline order for one supported version, row
+count, and dimension. It builds one package per revision and records each of
+the four measurements in a separate directory. The harness SHA must match the
+dispatched workflow revision. Each attempt uploads separate logs, measurements,
+attestations, and packages when the runner reaches artifact collection;
+cancellation or host loss can prevent upload.
 
 This path is an integration probe, not release qualification or the complete
-paired matrix. One ordering and three samples do not establish a performance
-distribution. It checks for running containers, but cannot establish host
-idleness; its hosted end-to-end behavior remains unverified. The locally built
+paired matrix. Each approach now has six correlated samples across the two
+visits to each revision, which is not enough for robust tail estimates. It
+checks for running containers, but cannot establish host idleness. The locally built
 intermediate image uses a unique tag checked before and after the vector build;
 layer ancestry and inherited runtime configuration are also checked. Those
 observations cannot rule out a transient tag change between checks.

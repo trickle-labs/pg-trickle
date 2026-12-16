@@ -29,7 +29,7 @@ on:
   workflow_dispatch:
     inputs:
       job:
-        description: 'Standard benchmark job, or exploratory-rag-pair / exploratory-centroid-pair with pinned revision tuple'
+        description: 'Standard benchmark job, exploratory-rag-pair / exploratory-rag-matrix, or exploratory-centroid-pair with pinned revisions'
         required: false
         default: 'all'
 
@@ -127,7 +127,10 @@ jobs:
           printf 'host=%s\nimage=%s\n' "$host_version" "$image_version" | tee target/centroid-workflow/postgres-version.log
           host_minor="$(printf '%s\n' "$host_version" | sed -n 's/.*PostgreSQL \(18\.[0-9][0-9]*\).*/\1/p')"
           image_minor="$(printf '%s\n' "$image_version" | sed -n 's/.*PostgreSQL \(18\.[0-9][0-9]*\).*/\1/p')"
-          [[ -n "$host_minor" && "$host_minor" == "$image_minor" ]]
+          [[ -n "$host_minor" && "$host_minor" == "$image_minor" ]] || {
+            printf '%s\n' 'Host and image PostgreSQL minor versions differ.' >&2
+            exit 1
+          }
           if pgrep -x postgres > /dev/null; then
             printf '%s\n' 'host PostgreSQL process is running' | tee -a target/centroid-workflow/postgres-version.log
             exit 1
@@ -181,6 +184,7 @@ jobs:
       inputs.job != 'cdc' && inputs.job != 'tpch' && inputs.job != 'overhead' &&
       inputs.job != 'pgvector' && inputs.job != 'centroid-drift' &&
       !startsWith(inputs.job, 'exploratory-rag-pair|') &&
+      !startsWith(inputs.job, 'exploratory-rag-matrix|') &&
       !startsWith(inputs.job, 'exploratory-centroid-pair|')
     runs-on: ubuntu-latest
     steps:
@@ -639,9 +643,45 @@ jobs:
           if-no-files-found: ignore
           path: target/pgbench-v0.87/
 
+  plan-exploratory-rag:
+    if: >
+      github.event_name == 'workflow_dispatch' &&
+      (startsWith(inputs.job, 'exploratory-rag-pair|') || startsWith(inputs.job, 'exploratory-rag-matrix|'))
+    name: Validate exploratory RAG selection
+    runs-on: ubuntu-24.04
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+      harness: ${{ steps.plan.outputs.harness }}
+      baseline: ${{ steps.plan.outputs.baseline }}
+      candidate: ${{ steps.plan.outputs.candidate }}
+      coordinates: ${{ steps.plan.outputs.coordinates }}
+    steps:
+      - name: Check out pinned harness
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          path: harness
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Expand validated coordinates
+        id: plan
+        working-directory: harness
+        env:
+          JOB_SPEC: ${{ inputs.job }}
+          WORKFLOW_SHA: ${{ github.sha }}
+        run: python3 scripts/plan_exploratory_rag_matrix.py "$JOB_SPEC" --workflow-sha "$WORKFLOW_SHA" --github-output "$GITHUB_OUTPUT"
+
   exploratory-pair:
-    if: github.event_name == 'workflow_dispatch' && startsWith(inputs.job, 'exploratory-rag-pair|')
-    name: Exploratory RAG pair (not release qualification)
+    needs: plan-exploratory-rag
+    if: >
+      github.event_name == 'workflow_dispatch' && needs.plan-exploratory-rag.result == 'success' &&
+      (startsWith(inputs.job, 'exploratory-rag-pair|') || startsWith(inputs.job, 'exploratory-rag-matrix|'))
+    name: Exploratory RAG (${{ matrix.pgvector }} / ${{ matrix.rows }} / ${{ matrix.dimensions }}D; not release qualification)
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include: ${{ fromJSON(needs.plan-exploratory-rag.outputs.coordinates || '[{"pgvector":"0.8.7","rows":10000,"dimensions":384}]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     defaults:
@@ -651,19 +691,16 @@ jobs:
       - name: Prepare retained evidence directory
         run: mkdir -p "$GITHUB_WORKSPACE/hosted-evidence"
 
-      - name: Validate requested immutable revisions
+      - name: Set validated revisions and coordinate
         env:
-          JOB_SPEC: ${{ inputs.job }}
+          HARNESS_SHA: ${{ needs.plan-exploratory-rag.outputs.harness }}
+          BASELINE_SHA: ${{ needs.plan-exploratory-rag.outputs.baseline }}
+          CANDIDATE_SHA: ${{ needs.plan-exploratory-rag.outputs.candidate }}
+          VECTOR_VERSION: ${{ matrix.pgvector }}
+          ROWS: ${{ matrix.rows }}
+          DIMENSIONS: ${{ matrix.dimensions }}
         run: |
           set -euo pipefail
-          pattern='^exploratory-rag-pair\|([0-9a-f]{40})\|([0-9a-f]{40})\|([0-9a-f]{40})\|(0\.8\.7|1\.0\.0)\|(10000|100000)\|(384|768|1536)$'
-          [[ "$JOB_SPEC" =~ $pattern ]] || { echo 'Invalid exploratory RAG pair tuple.'; exit 1; }
-          HARNESS_SHA="${BASH_REMATCH[1]}"
-          BASELINE_SHA="${BASH_REMATCH[2]}"
-          CANDIDATE_SHA="${BASH_REMATCH[3]}"
-          VECTOR_VERSION="${BASH_REMATCH[4]}"
-          ROWS="${BASH_REMATCH[5]}"
-          DIMENSIONS="${BASH_REMATCH[6]}"
           [[ "$HARNESS_SHA" == "$GITHUB_SHA" ]] || { echo 'Harness SHA must match the dispatched workflow SHA.'; exit 1; }
           [[ "$BASELINE_SHA" != "$CANDIDATE_SHA" ]] || { echo 'Baseline and candidate must differ.'; exit 1; }
           printf 'EXPLORE_HARNESS_SHA=%s\nEXPLORE_BASELINE_SHA=%s\nEXPLORE_CANDIDATE_SHA=%s\nEXPLORE_VECTOR_VERSION=%s\nEXPLORE_ROWS=%s\nEXPLORE_DIMENSIONS=%s\n' \
@@ -728,7 +765,10 @@ jobs:
           set -euo pipefail
           dest="$GITHUB_WORKSPACE/hosted-evidence"
           mkdir -p "$dest"
-          printf 'run_id=%s\nrun_attempt=%s\njob_status=%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" '${{ job.status }}' > "$dest/job.txt"
+          printf 'run_id=%s\nrun_attempt=%s\njob_status=%s\npgvector=%s\nrows=%s\ndimensions=%s\nharness=%s\nbaseline=%s\ncandidate=%s\n' \
+            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" '${{ job.status }}' "$EXPLORE_VECTOR_VERSION" \
+            "$EXPLORE_ROWS" "$EXPLORE_DIMENSIONS" "$EXPLORE_HARNESS_SHA" "$EXPLORE_BASELINE_SHA" \
+            "$EXPLORE_CANDIDATE_SHA" > "$dest/job.txt"
           attempt="$GITHUB_WORKSPACE/harness/target/exploratory-rag-pair"
           if [[ -d "$attempt" ]]; then
             mkdir -p "$dest/pair"
@@ -746,8 +786,60 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: exploratory-rag-pair-${{ github.run_id }}-${{ github.run_attempt }}
+          name: exploratory-rag-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.pgvector }}-${{ matrix.rows }}-${{ matrix.dimensions }}
           path: hosted-evidence/
           retention-days: 90
           if-no-files-found: error
+          overwrite: false
+
+  verify-exploratory-rag:
+    needs: [plan-exploratory-rag, exploratory-pair]
+    if: >
+      always() && needs.plan-exploratory-rag.result == 'success' &&
+      github.event_name == 'workflow_dispatch' &&
+      (startsWith(inputs.job, 'exploratory-rag-pair|') || startsWith(inputs.job, 'exploratory-rag-matrix|'))
+    name: Verify exploratory RAG evidence
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out pinned harness
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Download coordinate evidence
+        if: always()
+        uses: actions/download-artifact@v7
+        with:
+          pattern: exploratory-rag-${{ github.run_id }}-${{ github.run_attempt }}-*
+          path: target/exploratory-rag-artifacts
+          merge-multiple: false
+      - name: Validate complete matrix
+        if: always()
+        env:
+          MODE: ${{ needs.plan-exploratory-rag.outputs.mode }}
+          HARNESS_SHA: ${{ needs.plan-exploratory-rag.outputs.harness }}
+          BASELINE_SHA: ${{ needs.plan-exploratory-rag.outputs.baseline }}
+          CANDIDATE_SHA: ${{ needs.plan-exploratory-rag.outputs.candidate }}
+          COORDINATES: ${{ needs.plan-exploratory-rag.outputs.coordinates }}
+          SHARD_JOB_RESULT: ${{ needs.exploratory-pair.result }}
+          WORKFLOW_RUN_ID: ${{ github.run_id }}
+          WORKFLOW_RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          mkdir -p target/exploratory-rag-summary
+          python3 scripts/check_exploratory_rag_matrix.py \
+            --artifacts target/exploratory-rag-artifacts \
+            --mode "$MODE" --harness "$HARNESS_SHA" --baseline "$BASELINE_SHA" \
+            --candidate "$CANDIDATE_SHA" --coordinates "$COORDINATES" \
+            --shard-job-result "$SHARD_JOB_RESULT" \
+            --run-id "$WORKFLOW_RUN_ID" --run-attempt "$WORKFLOW_RUN_ATTEMPT" \
+            --output target/exploratory-rag-summary/summary.json
+      - name: Retain matrix validation summary
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: exploratory-rag-summary-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/exploratory-rag-summary/
+          retention-days: 90
+          if-no-files-found: warn
           overwrite: false
