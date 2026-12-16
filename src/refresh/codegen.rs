@@ -990,6 +990,7 @@ pub(crate) fn capture_delta_to_st_buffer(
     let target_table = crate::cdc::lock_and_validate_st_change_buffer(pgt_id, &raw_change_schema)?;
     let source_commit_at = crate::catalog::RefreshRecord::source_commit_at_sql_for_refresh(pgt_id)?;
 
+    // nosemgrep: rust.spi.query.dynamic-format — __pgt_delta_{pgt_id} is an internal temp table keyed by i64 pgt_id.
     let expected = Spi::get_one::<i64>(&format!(
         "SELECT count(*)::bigint FROM __pgt_delta_{pgt_id} WHERE __pgt_action IN ('I', 'D')"
     ))
