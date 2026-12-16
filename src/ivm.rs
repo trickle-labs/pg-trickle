@@ -321,6 +321,13 @@ pub fn setup_ivm_triggers(
     st_relid: pg_sys::Oid,
     lock_mode: IvmLockMode,
 ) -> Result<(), PgTrickleError> {
+    if crate::cdc::is_timescaledb_hypertable_or_chunk(source_oid)? {
+        let source_name = crate::cdc::format_relation_name(source_oid);
+        return Err(crate::cdc::immediate_hypertable_rejection_error(
+            &source_name,
+        ));
+    }
+
     let oid_u32 = source_oid.to_u32();
     let st_oid_u32 = st_relid.to_u32();
     let names = IvmTriggerNames::new(pgt_id, oid_u32);
@@ -891,6 +898,7 @@ fn pgt_ivm_apply_delta(
     ) {
         return Ok(());
     }
+    ensure_active_immediate_not_hypertable(&st, Some(pg_sys::Oid::from(source_oid_u32)))?;
 
     // ── Task 5.2: TopK micro-refresh in IMMEDIATE mode ──────────────
     // Instead of delta computation, recompute the top-K rows and diff
@@ -953,6 +961,28 @@ fn pgt_ivm_apply_delta(
     Ok(())
 }
 
+fn ensure_active_immediate_not_hypertable(
+    st: &crate::catalog::StreamTableMeta,
+    source_oid: Option<pg_sys::Oid>,
+) -> Result<(), PgTrickleError> {
+    let ht_source = if let Some(oid) = source_oid
+        && crate::cdc::is_timescaledb_hypertable_or_chunk(oid)?
+    {
+        Some(crate::cdc::format_relation_name(oid))
+    } else {
+        crate::cdc::first_timescaledb_hypertable_for_st(st.pgt_id)?
+    };
+    if let Some(source_name) = ht_source {
+        return Err(PgTrickleError::InvalidArgument(format!(
+            "IMMEDIATE-mode stream table {}.{} cannot apply this change: source \"{}\" \
+             is now a TimescaleDB hypertable. Switch refresh_mode to 'DIFFERENTIAL', \
+             'FULL', or 'AUTO' using pgtrickle.alter_stream_table('{}.{}', refresh_mode => 'DIFFERENTIAL')",
+            st.pgt_schema, st.pgt_name, source_name, st.pgt_schema, st.pgt_name,
+        )));
+    }
+    Ok(())
+}
+
 /// Compatibility entry point for trigger functions created with ENR mode.
 ///
 /// PostgreSQL does not expose a PL/pgSQL trigger's transition relations to
@@ -989,6 +1019,7 @@ fn pgt_ivm_apply_delta_enr(
     ) {
         return Ok(());
     }
+    ensure_active_immediate_not_hypertable(&st, Some(pg_sys::Oid::from(source_oid_u32)))?;
     let _ = (has_new, has_old);
     let deps = crate::catalog::StDependency::get_for_st(pgt_id)?;
     let source_oids = deps
@@ -1341,6 +1372,7 @@ fn pgt_ivm_handle_truncate(pgt_id: i64) -> Result<(), PgTrickleError> {
     ) {
         return Ok(());
     }
+    ensure_active_immediate_not_hypertable(&st, None)?;
 
     // EC-25/EC-26: Set the internal_refresh flag so DML guard triggers
     // allow the IVM executor to modify the storage table.

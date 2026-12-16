@@ -290,6 +290,161 @@ pub(crate) fn is_timescaledb_hypertable(source_oid: pg_sys::Oid) -> Result<bool,
         .map(|found| found.unwrap_or(false))
 }
 
+/// Check whether `source_oid` is an authentic TimescaleDB hypertable or an
+/// inheritance chunk of one.
+///
+/// Reuses `trusted_hypertable_catalog_source()` so spoofed metadata without an
+/// installed `timescaledb` extension is ignored with zero extra queries.
+pub(crate) fn is_timescaledb_hypertable_or_chunk(
+    source_oid: pg_sys::Oid,
+) -> Result<bool, PgTrickleError> {
+    let Some(catalog) = trusted_hypertable_catalog_source()? else {
+        return Ok(false);
+    };
+    let (join_rel, join_cond) = catalog.trigger_root_lookup_sql();
+    let sql = format!(
+        "WITH RECURSIVE lineage(oid) AS ( \
+             SELECT $1::oid \
+             UNION \
+             SELECT i.inhparent \
+             FROM pg_catalog.pg_inherits i \
+             JOIN lineage l ON i.inhrelid = l.oid \
+         ) \
+         SELECT EXISTS ( \
+             SELECT 1 \
+             FROM lineage l \
+             JOIN pg_catalog.pg_class c ON c.oid = l.oid \
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+             JOIN {join_rel} ON {join_cond} \
+         )"
+    );
+    // nosemgrep: rust.spi.get-one.dynamic-format -- static compile-time literal relation & predicate from TrustedHypertableCatalog.
+    Spi::get_one_with_args::<bool>(&sql, &[source_oid.into()])
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))
+        .map(|found| found.unwrap_or(false))
+}
+
+/// Format a relation OID as `schema.table` (falling back to `OID <n>`).
+pub(crate) fn format_relation_name(source_oid: pg_sys::Oid) -> String {
+    Spi::get_one_with_args::<String>(
+        "SELECT format('%I.%I', n.nspname, c.relname) \
+         FROM pg_catalog.pg_class c \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE c.oid = $1",
+        &[source_oid.into()],
+    )
+    .unwrap_or(None)
+    .unwrap_or_else(|| format!("OID {}", source_oid.to_u32()))
+}
+
+/// Expand any `VIEW` (`relkind = 'v'`) OIDs in `oids` to include all
+/// transitively referenced relation OIDs via `pg_rewrite` and `pg_depend`.
+fn expand_view_base_oids(oids: &[pg_sys::Oid]) -> Result<Vec<pg_sys::Oid>, PgTrickleError> {
+    if oids.is_empty() {
+        return Ok(Vec::new());
+    }
+    Spi::connect(|client| {
+        let rows = client
+            .select(
+                "WITH RECURSIVE rels(relid) AS ( \
+                     SELECT unnest($1::oid[]) \
+                     UNION \
+                     SELECT d.refobjid \
+                     FROM rels r \
+                     JOIN pg_catalog.pg_class vc ON vc.oid = r.relid AND vc.relkind = 'v' \
+                     JOIN pg_catalog.pg_rewrite rw ON rw.ev_class = vc.oid AND rw.ev_type = '1' \
+                     JOIN pg_catalog.pg_depend d \
+                       ON d.classid = 'pg_catalog.pg_rewrite'::regclass \
+                      AND d.objid = rw.oid \
+                      AND d.refclassid = 'pg_catalog.pg_class'::regclass \
+                      AND d.refobjid <> r.relid \
+                 ) \
+                 SELECT DISTINCT relid FROM rels ORDER BY relid",
+                None,
+                &[oids.to_vec().into()],
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            if let Some(oid) = row
+                .get::<pg_sys::Oid>(1)
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+            {
+                out.push(oid);
+            }
+        }
+        Ok(out)
+    })
+}
+
+/// Return the formatted name of the first TimescaleDB hypertable (or chunk)
+/// among `oids` (expanding any un-inlined views via `pg_rewrite`), or `None`.
+pub(crate) fn first_timescaledb_hypertable_source(
+    oids: &[pg_sys::Oid],
+) -> Result<Option<String>, PgTrickleError> {
+    if oids.is_empty() || trusted_hypertable_catalog_source()?.is_none() {
+        return Ok(None);
+    }
+    for oid in expand_view_base_oids(oids)? {
+        if is_timescaledb_hypertable_or_chunk(oid)? {
+            return Ok(Some(format_relation_name(oid)));
+        }
+    }
+    Ok(None)
+}
+
+/// Return the formatted name of the first TimescaleDB hypertable (or chunk)
+/// among `(oid, source_type)` pairs, or `None`.
+pub(crate) fn first_timescaledb_hypertable_for_sources(
+    sources: &[(pg_sys::Oid, String)],
+) -> Result<Option<String>, PgTrickleError> {
+    let oids: Vec<pg_sys::Oid> = sources.iter().map(|(oid, _)| *oid).collect();
+    first_timescaledb_hypertable_source(&oids)
+}
+
+/// Return the formatted name of the first TimescaleDB hypertable (or chunk)
+/// among tracked dependencies of `pgt_id`, or `None`.
+pub(crate) fn first_timescaledb_hypertable_for_st(
+    pgt_id: i64,
+) -> Result<Option<String>, PgTrickleError> {
+    if trusted_hypertable_catalog_source()?.is_none() {
+        return Ok(None);
+    }
+    let oids = Spi::connect(|client| {
+        let rows = client
+            .select(
+                "SELECT DISTINCT source_relid \
+                 FROM pgtrickle.pgt_dependencies \
+                 WHERE pgt_id = $1 \
+                   AND source_type IN ('TABLE', 'VIEW') \
+                 ORDER BY source_relid",
+                None,
+                &[pgt_id.into()],
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            if let Some(oid) = row
+                .get::<pg_sys::Oid>(1)
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+            {
+                out.push(oid);
+            }
+        }
+        Ok::<_, PgTrickleError>(out)
+    })?;
+    first_timescaledb_hypertable_source(&oids)
+}
+
+/// Targeted diagnostic error for rejecting IMMEDIATE refresh mode on a
+/// TimescaleDB hypertable source.
+pub(crate) fn immediate_hypertable_rejection_error(source_name: &str) -> PgTrickleError {
+    PgTrickleError::InvalidArgument(format!(
+        "IMMEDIATE refresh mode is not supported for TimescaleDB hypertable source \"{source_name}\" — \
+         use 'DIFFERENTIAL', 'FULL', or 'AUTO' mode instead"
+    ))
+}
+
 /// Return the OID-free root-membership SQL `(relation, predicate)` when
 /// `source_oid` is an authentic TimescaleDB hypertable, or `None` for ordinary
 /// tables/partitions so ordinary row-level CDC paths incur zero extra queries.
@@ -4920,5 +5075,21 @@ mod tests {
         assert!(should_execute_compaction(true, true));
         assert!(!should_execute_compaction(false, true));
         assert!(!should_execute_compaction(false, false));
+    }
+
+    #[test]
+    fn test_immediate_hypertable_rejection_error_mentions_source_and_alternatives() {
+        let err = immediate_hypertable_rejection_error("tm.ht");
+        let msg = err.to_string();
+        assert!(msg.contains("IMMEDIATE"), "expected IMMEDIATE in {msg}");
+        assert!(
+            msg.contains("TimescaleDB hypertable"),
+            "expected hypertable in {msg}"
+        );
+        assert!(msg.contains("tm.ht"), "expected source name in {msg}");
+        assert!(
+            msg.contains("DIFFERENTIAL") && msg.contains("FULL") && msg.contains("AUTO"),
+            "expected alternative modes in {msg}"
+        );
     }
 }

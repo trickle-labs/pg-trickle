@@ -996,3 +996,777 @@ async fn test_timescaledb_hypertable_wal_admission_blocked_and_conversion_recove
         "ordinary heap control must remain in WAL mode"
     );
 }
+
+#[tokio::test]
+async fn test_spoofed_hypertable_metadata_does_not_block_immediate_mode() {
+    let db = E2eDb::new().await.with_extension().await;
+
+    // Provision spoofed TimescaleDB metadata WITHOUT the timescaledb extension installed.
+    db.execute_seq(&[
+        "CREATE SCHEMA _timescaledb_catalog",
+        "CREATE TABLE _timescaledb_catalog.hypertable (id INT PRIMARY KEY, schema_name TEXT, table_name TEXT)",
+        "CREATE SCHEMA timescaledb_information",
+        "CREATE FUNCTION public.fail_if_spoofed_imm_hypertable_view_queried() RETURNS boolean \
+         LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'spoofed hypertables view queried!'; END $$",
+        "CREATE VIEW timescaledb_information.hypertables AS \
+         SELECT schema_name AS hypertable_schema, table_name AS hypertable_name \
+         FROM _timescaledb_catalog.hypertable \
+         WHERE public.fail_if_spoofed_imm_hypertable_view_queried()",
+        "CREATE TABLE public.spoof_imm_heap (id INT PRIMARY KEY, grp TEXT NOT NULL, val INT NOT NULL)",
+        "CREATE TABLE public.spoof_imm_dim (grp TEXT PRIMARY KEY, label TEXT NOT NULL)",
+        "CREATE TABLE public.spoof_imm_part (id INT NOT NULL, d DATE NOT NULL, val INT NOT NULL, PRIMARY KEY (id, d)) PARTITION BY RANGE (d)",
+        "CREATE TABLE public.spoof_imm_part_p1 PARTITION OF public.spoof_imm_part FOR VALUES FROM ('2026-01-01') TO ('2026-02-01')",
+        "INSERT INTO _timescaledb_catalog.hypertable VALUES \
+            (1, 'public', 'spoof_imm_heap'), \
+            (2, 'public', 'spoof_imm_dim'), \
+            (3, 'public', 'spoof_imm_part')",
+        "INSERT INTO public.spoof_imm_heap VALUES (1, 'a', 10), (2, 'b', 20)",
+        "INSERT INTO public.spoof_imm_dim VALUES ('a', 'alpha'), ('b', 'beta')",
+        "INSERT INTO public.spoof_imm_part VALUES (1, '2026-01-10', 100)",
+        "CREATE VIEW public.spoof_imm_v1 AS SELECT id, grp, val FROM public.spoof_imm_heap",
+        "CREATE VIEW public.spoof_imm_v2 AS SELECT v1.id, d.label, v1.val FROM public.spoof_imm_v1 v1 JOIN public.spoof_imm_dim d USING (grp)",
+    ])
+    .await;
+
+    let q_direct = "SELECT id, grp, val FROM public.spoof_imm_heap";
+    let q_view = "SELECT id, label, val FROM public.spoof_imm_v2";
+    let q_part = "SELECT id, d, val FROM public.spoof_imm_part";
+    let q_downstream =
+        "SELECT label, SUM(val)::bigint AS total FROM public.spoof_imm_st_view GROUP BY label";
+
+    db.create_st("spoof_imm_st_direct", q_direct, "calculated", "IMMEDIATE")
+        .await;
+    db.create_st("spoof_imm_st_view", q_view, "calculated", "IMMEDIATE")
+        .await;
+    db.create_st("spoof_imm_st_part", q_part, "calculated", "IMMEDIATE")
+        .await;
+    db.create_st(
+        "spoof_imm_st_downstream",
+        q_downstream,
+        "calculated",
+        "IMMEDIATE",
+    )
+    .await;
+
+    // Also test target_freshness => 'on_commit' and DIFFERENTIAL -> IMMEDIATE alter.
+    db.execute(
+        "SELECT pgtrickle.create_stream_table('spoof_imm_on_commit', \
+         'SELECT id, val FROM public.spoof_imm_heap', NULL, 'AUTO', true, 'atomic', 'fastest', NULL, false, false, NULL, NULL, NULL, NULL, false, NULL, NULL, 'on_commit')"
+    )
+    .await;
+    db.create_st(
+        "spoof_imm_alter",
+        "SELECT id, val FROM public.spoof_imm_heap",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.alter_st("spoof_imm_alter", "refresh_mode => 'IMMEDIATE'")
+        .await;
+
+    db.execute_seq(&[
+        "INSERT INTO public.spoof_imm_heap VALUES (3, 'a', 30)",
+        "UPDATE public.spoof_imm_heap SET val = 25 WHERE id = 2",
+        "DELETE FROM public.spoof_imm_heap WHERE id = 1",
+        "INSERT INTO public.spoof_imm_part VALUES (2, '2026-01-20', 200)",
+    ])
+    .await;
+
+    db.assert_st_matches_query("spoof_imm_st_direct", q_direct)
+        .await;
+    db.assert_st_matches_query("spoof_imm_st_view", q_view)
+        .await;
+    db.assert_st_matches_query("spoof_imm_st_part", q_part)
+        .await;
+    db.assert_st_matches_query("spoof_imm_st_downstream", q_downstream)
+        .await;
+    db.assert_st_matches_query(
+        "spoof_imm_on_commit",
+        "SELECT id, val FROM public.spoof_imm_heap",
+    )
+    .await;
+    db.assert_st_matches_query(
+        "spoof_imm_alter",
+        "SELECT id, val FROM public.spoof_imm_heap",
+    )
+    .await;
+
+    db.execute("TRUNCATE public.spoof_imm_heap").await;
+    db.assert_st_matches_query("spoof_imm_st_direct", q_direct)
+        .await;
+    db.assert_st_matches_query("spoof_imm_st_view", q_view)
+        .await;
+    db.assert_st_matches_query("spoof_imm_st_downstream", q_downstream)
+        .await;
+}
+
+#[cfg(not(feature = "light-e2e"))]
+#[tokio::test]
+async fn test_immediate_ordinary_heap_and_partition_unaffected_under_scheduler() {
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
+    db.alter_system_set_and_wait("pg_trickle.scheduler_interval_ms", "100", "100")
+        .await;
+    assert!(
+        db.wait_for_scheduler(std::time::Duration::from_secs(30))
+            .await,
+        "scheduler must be running"
+    );
+
+    db.execute_seq(&[
+        "CREATE TABLE public.imm_ok_heap (id INT PRIMARY KEY, grp TEXT NOT NULL, val INT NOT NULL)",
+        "CREATE TABLE public.imm_ok_part (id INT NOT NULL, d DATE NOT NULL, val INT NOT NULL, PRIMARY KEY (id, d)) PARTITION BY RANGE (d)",
+        "CREATE TABLE public.imm_ok_part_p1 PARTITION OF public.imm_ok_part FOR VALUES FROM ('2026-01-01') TO ('2026-02-01')",
+        "CREATE TABLE public.imm_ok_part_p2 PARTITION OF public.imm_ok_part FOR VALUES FROM ('2026-02-01') TO ('2026-03-01')",
+        "INSERT INTO public.imm_ok_heap VALUES (1, 'a', 10), (2, 'b', 20)",
+        "INSERT INTO public.imm_ok_part VALUES (1, '2026-01-10', 100), (2, '2026-02-10', 200)",
+    ])
+    .await;
+
+    let q_heap = "SELECT id, grp, val FROM public.imm_ok_heap";
+    let q_ds = "SELECT grp, SUM(val)::bigint AS total FROM public.imm_ok_heap_st GROUP BY grp";
+    let q_part = "SELECT d, SUM(val)::bigint AS total FROM public.imm_ok_part GROUP BY d";
+
+    db.create_st("imm_ok_heap_st", q_heap, "calculated", "IMMEDIATE")
+        .await;
+    db.create_st("imm_ok_ds_st", q_ds, "calculated", "IMMEDIATE")
+        .await;
+    db.create_st("imm_ok_part_st", q_part, "calculated", "IMMEDIATE")
+        .await;
+
+    // Wait through several scheduler ticks to verify reconcile_active_immediate_topology()
+    // never spuriously suspends or marks ordinary heap / native partition IMMEDIATE STs.
+    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+
+    for st in ["imm_ok_heap_st", "imm_ok_ds_st", "imm_ok_part_st"] {
+        let (status, needs_reinit): (String, bool) = sqlx::query_as(
+            "SELECT status, needs_reinit FROM pgtrickle.pgt_stream_tables WHERE pgt_name = $1",
+        )
+        .bind(st)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(status, "ACTIVE", "{st} must stay ACTIVE under scheduler");
+        assert!(!needs_reinit, "{st} must not mark needs_reinit");
+    }
+
+    db.execute_seq(&[
+        "INSERT INTO public.imm_ok_heap VALUES (3, 'a', 30)",
+        "UPDATE public.imm_ok_heap SET val = 25 WHERE id = 2",
+        "DELETE FROM public.imm_ok_heap WHERE id = 1",
+        "INSERT INTO public.imm_ok_part VALUES (3, '2026-02-20', 50)",
+        "DELETE FROM public.imm_ok_part WHERE id = 1 AND d = '2026-01-10'",
+    ])
+    .await;
+
+    db.assert_st_matches_query("imm_ok_heap_st", q_heap).await;
+    db.assert_st_matches_query("imm_ok_ds_st", q_ds).await;
+    db.assert_st_matches_query("imm_ok_part_st", q_part).await;
+}
+
+#[cfg(not(feature = "light-e2e"))]
+#[ignore = "requires timescale/timescaledb-ha:pg18 and matching-arch extension package in PGT_EXTENSION_DIR"]
+#[tokio::test]
+async fn test_timescaledb_hypertable_immediate_rejected_and_conversion_contained() {
+    use sqlx::postgres::PgPoolOptions;
+    use testcontainers::{
+        GenericImage, ImageExt,
+        core::{IntoContainerPort, WaitFor},
+        runners::AsyncRunner,
+    };
+
+    let package_root = std::env::var_os("PGT_EXTENSION_DIR")
+        .or_else(|| std::env::var_os("PGT_E2E_MUTATION_PACKAGE_DIR"))
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("target/release/pg_trickle-pg18"));
+    let extension_dir = package_root.join("usr/share/postgresql/18/extension");
+    let library_dir = package_root.join("usr/lib/postgresql/18/lib");
+    assert!(
+        extension_dir.is_dir() && library_dir.is_dir(),
+        "set PGT_EXTENSION_DIR to a matching-arch pg_trickle-pg18 package directory (missing {package_root:?})"
+    );
+
+    let image = GenericImage::new("timescale/timescaledb-ha", "pg18")
+        .with_exposed_port(5432_u16.tcp())
+        .with_wait_for(WaitFor::message_on_stderr(
+            "database system is ready to accept connections",
+        ))
+        .with_env_var("POSTGRES_PASSWORD", "postgres")
+        .with_env_var("POSTGRES_DB", "postgres")
+        .with_cmd([
+            "postgres",
+            "-c",
+            "shared_preload_libraries=timescaledb,pg_trickle",
+            "-c",
+            "wal_level=logical",
+            "-c",
+            "max_replication_slots=10",
+            "-c",
+            "max_worker_processes=32",
+            "-c",
+            "track_commit_timestamp=on",
+            "-c",
+            "pg_trickle.scheduler_interval_ms=100",
+            "-c",
+            "pg_trickle.min_schedule_seconds=1",
+        ])
+        .with_copy_to("/usr/share/postgresql/18/extension", extension_dir)
+        .with_copy_to("/usr/lib/postgresql/18/lib", library_dir);
+
+    let container = image
+        .start()
+        .await
+        .expect("start timescale/timescaledb-ha:pg18 container");
+    let port = container.get_host_port_ipv4(5432).await.unwrap();
+    let cs = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
+    let pool = PgPoolOptions::new()
+        .max_connections(5)
+        .connect(&cs)
+        .await
+        .expect("connect to TimescaleDB container");
+
+    for stmt in [
+        "CREATE EXTENSION IF NOT EXISTS timescaledb",
+        "CREATE EXTENSION IF NOT EXISTS pg_trickle",
+        "CREATE SCHEMA tm",
+        "CREATE TABLE tm.ht (id INT NOT NULL, d DATE NOT NULL, v INT NOT NULL, PRIMARY KEY (id, d))",
+        "SELECT create_hypertable('tm.ht', by_range('d', interval '30 days'))",
+        "INSERT INTO tm.ht VALUES (1, '2026-01-10', 10), (2, '2026-02-10', 20)",
+        "CREATE VIEW tm.ht_v1 AS SELECT id, d, v FROM tm.ht",
+        "CREATE VIEW tm.ht_v2 AS SELECT id, d, v FROM tm.ht_v1",
+        // Ordinary heap and declarative partition controls in the same database
+        "CREATE TABLE tm.heap_ctrl (id INT PRIMARY KEY, v INT NOT NULL)",
+        "INSERT INTO tm.heap_ctrl VALUES (1, 100), (2, 200)",
+        "CREATE TABLE tm.part_ctrl (id INT NOT NULL, d DATE NOT NULL, v INT NOT NULL, PRIMARY KEY (id, d)) PARTITION BY RANGE (d)",
+        "CREATE TABLE tm.part_ctrl_p1 PARTITION OF tm.part_ctrl FOR VALUES FROM ('2026-01-01') TO ('2026-02-01')",
+        "INSERT INTO tm.part_ctrl VALUES (1, '2026-01-05', 50)",
+        // Existing IMMEDIATE streams whose heap sources will be converted to hypertables
+        "CREATE TABLE tm.conv_imm_src (id INT NOT NULL, d DATE NOT NULL, v INT NOT NULL, PRIMARY KEY (id, d))",
+        "CREATE TABLE tm.conv_dml_src (id INT NOT NULL, d DATE NOT NULL, v INT NOT NULL, PRIMARY KEY (id, d))",
+        "CREATE TABLE tm.conv_migrate_src (id INT NOT NULL, d DATE NOT NULL, v INT NOT NULL, PRIMARY KEY (id, d))",
+        "INSERT INTO tm.conv_migrate_src VALUES (1, '2026-01-15', 5), (2, '2026-02-15', 15)",
+        "CREATE TABLE tm.conv_paused_src (id INT NOT NULL, d DATE NOT NULL, v INT NOT NULL, PRIMARY KEY (id, d))",
+        "INSERT INTO tm.conv_paused_src VALUES (1, '2026-01-25', 50)",
+    ] {
+        sqlx::query(stmt).execute(&pool).await.unwrap();
+    }
+
+    // 1. Targeted rejection BEFORE partial installation across direct, target_freshness,
+    //    view, nested view, mixed source, TopK, and create_or_replace paths.
+    let rejection_cases = [
+        (
+            "direct IMMEDIATE",
+            "SELECT pgtrickle.create_stream_table('tm.rej_direct', 'SELECT id, d, v FROM tm.ht', NULL, 'IMMEDIATE')",
+        ),
+        (
+            "target_freshness on_commit",
+            "SELECT pgtrickle.create_stream_table('tm.rej_on_commit', 'SELECT id, d, v FROM tm.ht', NULL, 'AUTO', true, 'atomic', 'fastest', NULL, false, false, NULL, NULL, NULL, NULL, false, NULL, NULL, 'on_commit')",
+        ),
+        (
+            "view over hypertable",
+            "SELECT pgtrickle.create_stream_table('tm.rej_view', 'SELECT id, d, v FROM tm.ht_v1', NULL, 'IMMEDIATE')",
+        ),
+        (
+            "nested view over hypertable",
+            "SELECT pgtrickle.create_stream_table('tm.rej_nested_view', 'SELECT id, d, v FROM tm.ht_v2', NULL, 'IMMEDIATE')",
+        ),
+        (
+            "mixed hypertable + heap",
+            "SELECT pgtrickle.create_stream_table('tm.rej_mixed', 'SELECT h.id, h.v, c.v AS cv FROM tm.ht h JOIN tm.heap_ctrl c USING (id)', NULL, 'IMMEDIATE')",
+        ),
+        (
+            "TopK over hypertable",
+            "SELECT pgtrickle.create_stream_table('tm.rej_topk', 'SELECT id, d, v FROM tm.ht ORDER BY id LIMIT 5', NULL, 'IMMEDIATE')",
+        ),
+        (
+            "create_or_replace IMMEDIATE",
+            "SELECT pgtrickle.create_or_replace_stream_table('tm.rej_cor', 'SELECT id, d, v FROM tm.ht', NULL, 'IMMEDIATE')",
+        ),
+    ];
+
+    for (label, sql) in rejection_cases {
+        let err = sqlx::query(sql)
+            .execute(&pool)
+            .await
+            .expect_err(&format!("{label} must be rejected"));
+        let msg = err.to_string();
+        assert!(
+            msg.contains("TimescaleDB hypertable") && msg.contains("IMMEDIATE"),
+            "{label} returned unexpected error: {msg}"
+        );
+    }
+
+    // Verify ZERO partial state, catalog rows, storage tables, or IVM triggers were left behind.
+    let catalog_count: i64 = sqlx::query_scalar("SELECT count(*) FROM pgtrickle.pgt_stream_tables")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        catalog_count, 0,
+        "rejected IMMEDIATE creations must leave zero catalog entries"
+    );
+    let leaked_ivm_trigs: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_trigger WHERE tgname LIKE 'pgt_ivm_%' AND NOT tgisinternal",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        leaked_ivm_trigs, 0,
+        "rejected IMMEDIATE creations must leave zero IVM triggers (including on mixed heap_ctrl)"
+    );
+    let leaked_tables: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = 'tm' AND c.relname LIKE 'rej_%'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        leaked_tables, 0,
+        "rejected IMMEDIATE creations must leave zero storage relations"
+    );
+
+    // 2. Verify DIFFERENTIAL and FULL on hypertable + downstream IMMEDIATE over DIFFERENTIAL ST work unaffected!
+    let q_ht_diff = "SELECT d, SUM(v)::bigint AS total FROM tm.ht GROUP BY d";
+    let q_ht_full = "SELECT id, d, v FROM tm.ht";
+    let q_imm_over_diff = "SELECT d, total FROM tm.diff_ht";
+    for (name, q, sched, mode) in [
+        ("tm.diff_ht", q_ht_diff, Some("1h"), "DIFFERENTIAL"),
+        ("tm.full_ht", q_ht_full, Some("1h"), "FULL"),
+        ("tm.imm_over_diff", q_imm_over_diff, None, "IMMEDIATE"),
+    ] {
+        sqlx::query("SELECT pgtrickle.create_stream_table($1, $2, $3, $4)")
+            .bind(name)
+            .bind(q)
+            .bind(sched)
+            .bind(mode)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    // Reject mode transitions from DIFFERENTIAL / FULL -> IMMEDIATE (alter_stream_table,
+    // target_freshness => 'on_commit', set_stream_table_refresh_policy, create_or_replace).
+    for (label, sql) in [
+        (
+            "alter DIFFERENTIAL -> IMMEDIATE",
+            "SELECT pgtrickle.alter_stream_table('tm.diff_ht', refresh_mode => 'IMMEDIATE')",
+        ),
+        (
+            "alter DIFFERENTIAL -> on_commit",
+            "SELECT pgtrickle.alter_stream_table('tm.diff_ht', target_freshness => 'on_commit')",
+        ),
+        (
+            "alter FULL -> IMMEDIATE",
+            "SELECT pgtrickle.alter_stream_table('tm.full_ht', refresh_mode => 'IMMEDIATE')",
+        ),
+        (
+            "set_stream_table_refresh_policy -> IMMEDIATE",
+            "SELECT pgtrickle.set_stream_table_refresh_policy('tm.diff_ht', 'IMMEDIATE')",
+        ),
+        (
+            "create_or_replace existing DIFFERENTIAL -> IMMEDIATE",
+            "SELECT pgtrickle.create_or_replace_stream_table('tm.diff_ht', 'SELECT d, SUM(v)::bigint AS total FROM tm.ht GROUP BY d', NULL, 'IMMEDIATE')",
+        ),
+    ] {
+        let err = sqlx::query(sql)
+            .execute(&pool)
+            .await
+            .expect_err(&format!("{label} must be rejected"));
+        assert!(
+            err.to_string().contains("TimescaleDB hypertable"),
+            "{label} returned unexpected error: {err}"
+        );
+    }
+
+    // Verify tm.diff_ht remained DIFFERENTIAL & ACTIVE and refreshes + cascades into tm.imm_over_diff.
+    sqlx::query("INSERT INTO tm.ht VALUES (3, '2026-03-10', 30)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("SELECT pgtrickle.refresh_stream_table('tm.diff_ht')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("SELECT pgtrickle.refresh_stream_table('tm.full_ht')")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // Also verify drop_chunks() REINITIALIZE on tm.diff_ht keeps tm.imm_over_diff in sync!
+    sqlx::query("SELECT drop_chunks('tm.ht', older_than => DATE '2026-02-01')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("SELECT pgtrickle.refresh_stream_table('tm.diff_ht')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("SELECT pgtrickle.refresh_stream_table('tm.full_ht')")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    for (st, cols, q) in [
+        ("tm.diff_ht", "d, total", q_ht_diff),
+        ("tm.full_ht", "id, d, v", q_ht_full),
+        ("tm.imm_over_diff", "d, total", q_imm_over_diff),
+    ] {
+        let diff: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT count(*) FROM ( \
+                (SELECT {cols} FROM ({q}) q EXCEPT ALL SELECT {cols} FROM {st}) \
+                UNION ALL \
+                (SELECT {cols} FROM {st} EXCEPT ALL SELECT {cols} FROM ({q}) q) \
+             ) d"
+        )))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(diff, 0, "{st} must match query");
+    }
+
+    // 3. Controls & ALTER QUERY rejection: create IMMEDIATE STs on heap_ctrl and part_ctrl,
+    //    reject ALTER QUERY onto hypertable/view/mixed, and verify controls keep working.
+    let q_ctrl = "SELECT id, v FROM tm.heap_ctrl";
+    let q_part_ctrl = "SELECT id, d, v FROM tm.part_ctrl";
+    sqlx::query("SELECT pgtrickle.create_stream_table('tm.imm_ctrl', $1, NULL, 'IMMEDIATE')")
+        .bind(q_ctrl)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("SELECT pgtrickle.create_stream_table('tm.imm_part_ctrl', $1, NULL, 'IMMEDIATE')")
+        .bind(q_part_ctrl)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    for (label, sql) in [
+        (
+            "alter query direct hypertable",
+            "SELECT pgtrickle.alter_stream_table('tm.imm_ctrl', query => 'SELECT id, v FROM tm.ht')",
+        ),
+        (
+            "alter query view over hypertable",
+            "SELECT pgtrickle.alter_stream_table('tm.imm_ctrl', query => 'SELECT id, v FROM tm.ht_v1')",
+        ),
+        (
+            "alter query mixed hypertable",
+            "SELECT pgtrickle.alter_stream_table('tm.imm_ctrl', query => 'SELECT h.id, c.v FROM tm.ht h JOIN tm.heap_ctrl c USING (id)')",
+        ),
+    ] {
+        let err = sqlx::query(sql)
+            .execute(&pool)
+            .await
+            .expect_err(&format!("{label} must be rejected"));
+        assert!(
+            err.to_string().contains("TimescaleDB hypertable"),
+            "{label} returned unexpected error: {err}"
+        );
+    }
+
+    // 4. Heap-to-hypertable conversion on existing IMMEDIATE streams:
+    //    - Non-empty migrate_data conversion with ACTIVE IMMEDIATE ST is rejected cleanly.
+    //    - Empty conversion while paused scheduler blocks subsequent DML/TRUNCATE until scheduler suspends.
+    //    - Scheduler detects conversion, suspends upstream & downstream IMMEDIATE STs, cleans triggers.
+    //    - Paused IMMEDIATE ST converted with migrate_data cannot resume/repair/reinit while IMMEDIATE.
+    let q_conv_imm = "SELECT id, d, v FROM tm.conv_imm_src";
+    let q_conv_ds = "SELECT d, SUM(v)::bigint AS total FROM tm.conv_imm_st GROUP BY d";
+    let q_conv_dml = "SELECT id, d, v FROM tm.conv_dml_src";
+    let q_conv_migrate = "SELECT id, d, v FROM tm.conv_migrate_src";
+    let q_conv_paused = "SELECT id, d, v FROM tm.conv_paused_src";
+    for (name, q) in [
+        ("tm.conv_imm_st", q_conv_imm),
+        ("tm.conv_imm_ds", q_conv_ds),
+        ("tm.conv_dml_st", q_conv_dml),
+        ("tm.conv_migrate_st", q_conv_migrate),
+        ("tm.conv_paused_st", q_conv_paused),
+    ] {
+        sqlx::query("SELECT pgtrickle.create_stream_table($1, $2, NULL, 'IMMEDIATE')")
+            .bind(name)
+            .bind(q)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    // 4a. Non-empty migrate_data => true conversion fails closed immediately.
+    let migrate_err = sqlx::query(
+        "SELECT create_hypertable('tm.conv_migrate_src', by_range('d', interval '30 days'), migrate_data => true)",
+    )
+    .execute(&pool)
+    .await
+    .expect_err("create_hypertable(migrate_data => true) on active IMMEDIATE ST must be rejected");
+    assert!(
+        migrate_err.to_string().contains("TimescaleDB hypertable"),
+        "unexpected migrate_data rejection error: {migrate_err}"
+    );
+    let migrate_st_count: i64 = sqlx::query_scalar("SELECT count(*) FROM tm.conv_migrate_st")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(migrate_st_count, 2);
+
+    // 4b. Paused IMMEDIATE ST allows create_hypertable(migrate_data => true),
+    //     but resume/repair/reinit fail closed until switched off IMMEDIATE.
+    sqlx::query("SELECT pgtrickle.pause_stream_table('tm.conv_paused_st')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "SELECT create_hypertable('tm.conv_paused_src', by_range('d', interval '30 days'), migrate_data => true)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    for (label, sql) in [
+        (
+            "resume paused converted IMMEDIATE ST",
+            "SELECT pgtrickle.resume_stream_table('tm.conv_paused_st')",
+        ),
+        (
+            "repair paused converted IMMEDIATE ST",
+            "SELECT pgtrickle.repair_stream_table('tm.conv_paused_st')",
+        ),
+    ] {
+        let err = sqlx::query(sql)
+            .execute(&pool)
+            .await
+            .expect_err(&format!("{label} must fail closed"));
+        assert!(
+            err.to_string().contains("TimescaleDB hypertable"),
+            "{label} returned unexpected error: {err}"
+        );
+    }
+
+    // 4c. Empty heap conversion while scheduler is paused: immediate DML & TRUNCATE fail closed.
+    sqlx::query("ALTER SYSTEM SET pg_trickle.enabled = off")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("SELECT pg_reload_conf()")
+        .execute(&pool)
+        .await
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+    sqlx::query("SELECT create_hypertable('tm.conv_dml_src', by_range('d', interval '30 days'))")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let dml_err = sqlx::query("INSERT INTO tm.conv_dml_src VALUES (2, '2026-02-20', 99)")
+        .execute(&pool)
+        .await
+        .expect_err("DML on converted hypertable with active IMMEDIATE ST must fail closed");
+    assert!(
+        dml_err.to_string().contains("TimescaleDB hypertable"),
+        "unexpected DML containment error: {dml_err}"
+    );
+    let trunc_err = sqlx::query("TRUNCATE tm.conv_dml_src")
+        .execute(&pool)
+        .await
+        .expect_err("TRUNCATE on converted hypertable with active IMMEDIATE ST must fail closed");
+    assert!(
+        trunc_err.to_string().contains("TimescaleDB hypertable"),
+        "unexpected TRUNCATE containment error: {trunc_err}"
+    );
+    let dml_st_rows: i64 = sqlx::query_scalar("SELECT count(*) FROM tm.conv_dml_st")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        dml_st_rows, 0,
+        "rolled-back DML/TRUNCATE must not corrupt tm.conv_dml_st"
+    );
+
+    // 4d. Re-enable scheduler and convert tm.conv_imm_src (empty) to a hypertable!
+    sqlx::query("ALTER SYSTEM SET pg_trickle.enabled = on")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("SELECT pg_reload_conf()")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("SELECT create_hypertable('tm.conv_imm_src', by_range('d', interval '30 days'))")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // Scheduler must automatically suspend tm.conv_imm_st, its downstream tm.conv_imm_ds,
+    // and tm.conv_dml_st, and clean up stale IVM triggers on the converted hypertables!
+    let suspend_deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let suspended_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pgtrickle.pgt_stream_tables \
+             WHERE pgt_schema = 'tm' \
+               AND pgt_name IN ('conv_imm_st', 'conv_imm_ds', 'conv_dml_st') \
+               AND status = 'SUSPENDED' AND needs_reinit = TRUE",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let remaining_ivm_trigs: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_trigger \
+             WHERE tgrelid IN ('tm.conv_imm_src'::regclass, 'tm.conv_dml_src'::regclass) \
+               AND tgname LIKE 'pgt_ivm_%' AND NOT tgisinternal",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        if suspended_count == 3 && remaining_ivm_trigs == 0 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < suspend_deadline,
+            "scheduler did not contain converted IMMEDIATE streams in time (suspended={suspended_count}, trigs={remaining_ivm_trigs})"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    }
+
+    // explain_refresh_mode must report the hypertable incompatibility.
+    let explain_reason: Option<String> = sqlx::query_scalar(
+        "SELECT downgrade_reason FROM pgtrickle.explain_refresh_mode('tm.conv_imm_st')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        explain_reason
+            .as_deref()
+            .is_some_and(|r| r.contains("TimescaleDB hypertable")),
+        "unexpected explain_refresh_mode output: {explain_reason:?}"
+    );
+
+    // resume / repair / reinitialize / refresh must all fail closed while refresh_mode stays IMMEDIATE.
+    for (label, sql) in [
+        (
+            "resume_stream_table while IMMEDIATE",
+            "SELECT pgtrickle.resume_stream_table('tm.conv_imm_st')",
+        ),
+        (
+            "repair_stream_table while IMMEDIATE",
+            "SELECT pgtrickle.repair_stream_table('tm.conv_imm_st')",
+        ),
+        (
+            "reinitialize_stream_table while IMMEDIATE",
+            "SELECT pgtrickle.reinitialize_stream_table('tm.conv_imm_st')",
+        ),
+    ] {
+        let err = sqlx::query(sql)
+            .execute(&pool)
+            .await
+            .expect_err(&format!("{label} must fail closed"));
+        assert!(
+            err.to_string().contains("TimescaleDB hypertable"),
+            "{label} returned unexpected error: {err}"
+        );
+    }
+    let refresh_err = sqlx::query("SELECT pgtrickle.refresh_stream_table('tm.conv_imm_st')")
+        .execute(&pool)
+        .await
+        .expect_err("refresh_stream_table on suspended converted IMMEDIATE ST must fail closed");
+    let refresh_msg = refresh_err.to_string();
+    assert!(
+        refresh_msg.contains("TimescaleDB hypertable") || refresh_msg.contains("suspended"),
+        "refresh_stream_table returned unexpected error: {refresh_msg}"
+    );
+
+    // Safe mode & recovery path: switch tm.conv_imm_st to DIFFERENTIAL and activate both
+    // tm.conv_imm_st and its downstream tm.conv_imm_ds.
+    sqlx::query(
+        "SELECT pgtrickle.alter_stream_table('tm.conv_imm_st', refresh_mode => 'DIFFERENTIAL', schedule => '1s', status => 'ACTIVE')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("SELECT pgtrickle.resume_stream_table('tm.conv_imm_ds')")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // Verify row CDC trigger installed on tm.conv_imm_src and mixed DML converges both STs!
+    let has_row_cdc: bool = sqlx::query_scalar(
+        "SELECT EXISTS( \
+             SELECT 1 FROM pg_trigger \
+             WHERE tgrelid = 'tm.conv_imm_src'::regclass \
+               AND tgname LIKE 'pg_trickle_cdc_%' AND (tgtype & 1) = 1 AND NOT tgisinternal \
+         )",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        has_row_cdc,
+        "recovered tm.conv_imm_src must use row-level CDC triggers"
+    );
+
+    for stmt in [
+        "INSERT INTO tm.conv_imm_src VALUES (1, '2026-01-15', 5), (2, '2026-02-15', 15), (3, '2026-04-15', 30)",
+        "UPDATE tm.conv_imm_src SET v = 22 WHERE id = 2 AND d = '2026-02-15'",
+        "DELETE FROM tm.conv_imm_src WHERE id = 1 AND d = '2026-01-15'",
+    ] {
+        sqlx::query(stmt).execute(&pool).await.unwrap();
+    }
+
+    let recover_deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    for (st, cols, q) in [
+        ("tm.conv_imm_st", "id, d, v", q_conv_imm),
+        ("tm.conv_imm_ds", "d, total", q_conv_ds),
+    ] {
+        loop {
+            let diff: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT count(*) FROM ( \
+                    (SELECT {cols} FROM ({q}) q EXCEPT ALL SELECT {cols} FROM {st}) \
+                    UNION ALL \
+                    (SELECT {cols} FROM {st} EXCEPT ALL SELECT {cols} FROM ({q}) q) \
+                 ) d"
+            )))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if diff == 0 {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < recover_deadline,
+                "{st} did not converge after DIFFERENTIAL recovery (diff={diff})"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+    }
+
+    // 5. Ordinary heap & native declarative partition IMMEDIATE controls remain ACTIVE and synced!
+    for stmt in [
+        "INSERT INTO tm.heap_ctrl VALUES (3, 300)",
+        "UPDATE tm.heap_ctrl SET v = 250 WHERE id = 2",
+        "INSERT INTO tm.part_ctrl VALUES (2, '2026-01-25', 75)",
+    ] {
+        sqlx::query(stmt).execute(&pool).await.unwrap();
+    }
+    for (st, cols, q) in [
+        ("tm.imm_ctrl", "id, v", q_ctrl),
+        ("tm.imm_part_ctrl", "id, d, v", q_part_ctrl),
+    ] {
+        let (status, needs_reinit): (String, bool) = sqlx::query_as(
+            "SELECT status, needs_reinit FROM pgtrickle.pgt_stream_tables WHERE pgt_name = $1",
+        )
+        .bind(st.strip_prefix("tm.").unwrap())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(status, "ACTIVE", "{st} control must remain ACTIVE");
+        assert!(!needs_reinit, "{st} control must not require reinit");
+
+        let diff: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT count(*) FROM ( \
+                (SELECT {cols} FROM ({q}) q EXCEPT ALL SELECT {cols} FROM {st}) \
+                UNION ALL \
+                (SELECT {cols} FROM {st} EXCEPT ALL SELECT {cols} FROM ({q}) q) \
+             ) d"
+        )))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(diff, 0, "{st} control must match query synchronously");
+    }
+}

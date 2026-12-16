@@ -584,7 +584,7 @@ pub(super) fn explain_refresh_mode_impl(
         );
     });
 
-    let missing_ivm_source = if configured == "IMMEDIATE" {
+    let (hypertable_ivm_source, missing_ivm_source) = if configured == "IMMEDIATE" {
         let st = StreamTableMeta::get_by_name(&schema, &table_name).unwrap_or_else(|e| {
             pgrx::error!(
                 "{}",
@@ -593,7 +593,16 @@ pub(super) fn explain_refresh_mode_impl(
                 ))
             )
         });
-        StDependency::get_for_st(st.pgt_id)
+        let ht_source =
+            crate::cdc::first_timescaledb_hypertable_for_st(st.pgt_id).unwrap_or_else(|e| {
+                pgrx::error!(
+                    "{}",
+                    crate::error::PgTrickleError::DiagnosticError(format!(
+                        "explain_refresh_mode: failed to inspect hypertable dependencies: {e}"
+                    ))
+                )
+            });
+        let missing = StDependency::get_for_st(st.pgt_id)
             .unwrap_or_else(|e| {
                 pgrx::error!(
                     "{}",
@@ -615,19 +624,21 @@ pub(super) fn explain_refresh_mode_impl(
                         ))
                     ),
                 },
-            )
+            );
+        (ht_source, missing)
     } else {
-        None
+        (None, None)
     };
 
     let downgrade_reason: Option<String> = match (
         configured.as_str(),
         effective_opt.as_deref(),
+        hypertable_ivm_source,
         missing_ivm_source,
     ) {
         // AUTO mode chose FULL — explain why we can't know for certain,
         // but point operators to the refresh history for details.
-        ("AUTO" | "DIFFERENTIAL", Some("FULL"), _) => Some(
+        ("AUTO" | "DIFFERENTIAL", Some("FULL"), _, _) => Some(
             "The most recent refresh used FULL mode. Possible causes: defining query \
              contains a CTE or unsupported operator, adaptive change-ratio threshold \
              was exceeded, or aggregate saturation occurred. \
@@ -635,17 +646,23 @@ pub(super) fn explain_refresh_mode_impl(
                 .to_string(),
         ),
         // DIFFERENTIAL configured but actual was APPEND_ONLY — informational.
-        ("DIFFERENTIAL" | "AUTO", Some("APPEND_ONLY"), _) => Some(
+        ("DIFFERENTIAL" | "AUTO", Some("APPEND_ONLY"), _, _) => Some(
             "The most recent refresh used the APPEND_ONLY INSERT fast-path because \
              no DELETE or UPDATE was detected in the change buffer."
                 .to_string(),
         ),
+        // IMMEDIATE mode over a converted TimescaleDB hypertable.
+        ("IMMEDIATE", _, Some(ht_source), _) => Some(format!(
+            "IMMEDIATE mode is not supported for TimescaleDB hypertable source \"{ht_source}\". \
+             Switch refresh_mode to 'DIFFERENTIAL', 'FULL', or 'AUTO' using \
+             pgtrickle.alter_stream_table('{name}', refresh_mode => 'DIFFERENTIAL')."
+        )),
         // IMMEDIATE mode — effective_mode is always NULL (triggers handle it).
-        ("IMMEDIATE", _, Some(source_oid)) => Some(format!(
+        ("IMMEDIATE", _, None, Some(source_oid)) => Some(format!(
             "IMMEDIATE mode is not maintainable because required IVM triggers are missing or \
              disabled on source OID {source_oid}. Run pgtrickle.repair_stream_table('{name}')."
         )),
-        ("IMMEDIATE", _, None) => Some(
+        ("IMMEDIATE", _, None, None) => Some(
             "IMMEDIATE mode is maintained by in-transaction IVM triggers; \
              the background scheduler does not run refreshes for this table."
                 .to_string(),

@@ -106,6 +106,7 @@ When a defining query joins multiple source tables:
 |-------------|-----------|-------|
 | Regular heap tables | ✅ Yes | Full CDC support |
 | Partitioned tables (declarative) | ✅ Yes | Triggers installed on each partition |
+| TimescaleDB hypertables | ⚠️ Limited (`FULL` / `DIFFERENTIAL` row-CDC) | Auto-selects row triggers; WAL CDC, statement triggers, `IMMEDIATE` mode, and `TRIM`/`RETAIN` are blocked (see [CDC_MODES.md](CDC_MODES.md#tested-timescaledb-scope-and-compatibility-matrix)) |
 | Foreign tables (postgres_fdw) | ✅ Yes | Snapshot-comparison mode |
 | Materialized views | ✅ Yes | Snapshot-comparison mode |
 | Other stream tables | ✅ Yes | DAG chaining supported |

@@ -38,9 +38,9 @@ use super::{
     has_table_source_changes, is_any_source_gated, is_group_due, is_load_shed_exempt,
     is_watermark_misaligned, is_watermark_stuck, iterate_to_fixpoint, load_gated_source_oids,
     load_shed_buffer_guard_ids, load_shed_buffer_guard_sample_due, load_st_by_id, log_gated_skip,
-    log_watermark_skip, mark_same_tx_refreshed, recover_from_crash, refresh_single_st,
-    self_monitoring_auto_apply_tick, sla_tier_adjustment_tick, update_backoff_factor,
-    upstream_change_state,
+    log_watermark_skip, mark_same_tx_refreshed, reconcile_active_immediate_topology,
+    recover_from_crash, refresh_single_st, self_monitoring_auto_apply_tick,
+    sla_tier_adjustment_tick, update_backoff_factor, upstream_change_state,
 };
 use crate::refresh::orchestrator::{
     backfill_cost_model_summary_nonblocking, update_cost_model_percentiles,
@@ -1331,6 +1331,15 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
             let change_schema = config::pg_trickle_change_buffer_schema();
             if let Err(e) = wal_decoder::acknowledge_pending_wal_receipts(&change_schema) {
                 warning!("pg_trickle: WAL receipt acknowledgement failed: {}", e);
+            }
+        }));
+
+        // #1661: Reconcile active IMMEDIATE stream tables against silent source
+        // topology changes (e.g., heap-to-hypertable conversion) before
+        // snapshotting the DAG version for this tick.
+        BackgroundWorker::transaction(AssertUnwindSafe(|| {
+            if let Err(e) = reconcile_active_immediate_topology() {
+                warning!("pg_trickle: IMMEDIATE topology reconciliation error: {}", e);
             }
         }));
 
