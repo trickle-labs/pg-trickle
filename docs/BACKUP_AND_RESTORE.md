@@ -73,25 +73,61 @@ rows retain source-cluster identities and are not trusted after restore. The
 private window-state registry is excluded, and the current release does not
 reconcile the remaining state automatically.
 
-**The one ordering rule:** restore must follow the standard
-PostgreSQL "schema, then data, then constraints/indexes" order.
-`pg_restore --section=pre-data --section=data --section=post-data`
-does this for you. Avoid hand-editing the dump to interleave
-sections.
+**Restore in order:** restore pre-data, data, then post-data. With PostgreSQL
+18.7, custom archives do not expose foreign-key ordering dependencies between
+extension configuration table data items to parallel `pg_restore`. Restore the
+data section with one job; pre-data and post-data can remain parallel. This
+keeps pg_trickle catalog rows in foreign-key order during restore.
 
 ### Recommended workflow
 
-```bash
-# Create the dump (custom or directory format)
-pg_dump --format=custom --file=mydb.dump mydb
+Use a dedicated destination PostgreSQL instance for logical restore. Before
+restoring, remove `pg_trickle` from that instance's effective
+`shared_preload_libraries` setting, preserving any other required libraries,
+and restart PostgreSQL. The restart stops existing workers; without preload,
+the launcher is not registered. Changing the setting requires a restart, and
+terminating a scheduler alone is insufficient because the launcher can start a
+replacement. `pg_trickle.enabled = off` prevents scheduled refreshes but does
+not prevent scheduler startup recovery and maintenance.
 
-# Restore into a fresh database
-createdb mydb_restored
-pg_restore --dbname=mydb_restored --jobs=4 mydb.dump
+After the restart, check the effective setting and confirm there are no
+pg_trickle workers before restoring:
+
+```sql
+SHOW shared_preload_libraries;
+SELECT pg_postmaster_start_time();
+SELECT backend_type, count(*)
+FROM pg_stat_activity
+WHERE backend_type LIKE 'pg_trickle%'
+GROUP BY backend_type;
 ```
 
-Before restore, stop scheduling and avoid application writes. After restore,
-the capture owner is checked against the current database identity:
+The setting must omit `pg_trickle` and the worker query must return no rows.
+Keep the instance isolated from application writes, external refresh jobs, and
+unrelated manual stream-table operations until recovery and validation are complete.
+Use the destination's normal configuration-management and restart procedure;
+configuration precedence can override a change, so verify the effective
+setting after restarting.
+
+Before the dump, save the stream-table definitions and dependency order as
+described in the recreation workflow below. In this example, set
+`SOURCE_HOST`, `SOURCE_PORT`, `DEST_HOST`, and `DEST_PORT` for the two servers;
+use suitable PostgreSQL credentials for each connection.
+
+```bash
+# Dump the source and restore into a fresh database on the quiescent destination
+pg_dump --host="$SOURCE_HOST" --port="$SOURCE_PORT" --format=custom --file=mydb.dump mydb && \
+createdb --host="$DEST_HOST" --port="$DEST_PORT" mydb_restored && \
+pg_restore --host="$DEST_HOST" --port="$DEST_PORT" --exit-on-error --dbname=mydb_restored --jobs=4 --section=pre-data mydb.dump && \
+pg_restore --host="$DEST_HOST" --port="$DEST_PORT" --exit-on-error --dbname=mydb_restored --jobs=1 --section=data mydb.dump && \
+pg_restore --host="$DEST_HOST" --port="$DEST_PORT" --exit-on-error --dbname=mydb_restored --jobs=4 --section=post-data mydb.dump
+```
+
+Stop and investigate if the dump, database creation, or any restore section
+fails; do not continue recovery against a partially restored database.
+
+After all restore sections complete, check the capture owner against the
+current database identity:
 
 ```sql
 -- Inspect durable configuration and reconciliation state
@@ -166,7 +202,9 @@ syntax). Then execute each saved `export_definition()` SQL script verbatim in
 PostgreSQL in the forward dependency order (each exported script already drops
 any existing target via `pgtrickle.drop_stream_table()` if present before
 running `pgtrickle.create_stream_table()` and any `pgtrickle.alter_stream_table()`
-calls). Finally rebuild capture and validate:
+calls). Rebuild capture, refresh recreated tables in dependency order when
+needed (for example, when a saved definition uses `initialize => false`), and
+validate:
 
 ```sql
 SELECT pgtrickle.rebuild_cdc_triggers();
@@ -178,6 +216,12 @@ Only resume application writes and scheduling after recovery reports `SAFE` and
 each recreated stream table matches its defining query. This deliberately
 rebuilds frontiers and CDC state instead of guessing how old OIDs map to new
 relations.
+
+After those checks, restore the destination's intended
+`shared_preload_libraries` configuration and restart PostgreSQL. Verify the
+effective setting and worker health before returning application traffic. A
+`SAFE` recovery report alone does not prove that an uninitialized recreated
+table already contains the query result.
 
 Do not guess from similarly named relations or reuse the source database's
 capture slots and frontiers.

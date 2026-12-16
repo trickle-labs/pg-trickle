@@ -86,10 +86,10 @@ pub(crate) fn has_reconciled_baseline(
         return Ok(false);
     }
     let valid = Spi::get_one_with_args::<bool>(
-        "SELECT COALESCE(contract_generation = $2 AND merge_strategy_used IN \
-         ('explicit_dml_reconciled', 'explicit_dml_exact_join', 'reconciliation_delta'), false) \
+        "SELECT COALESCE((SELECT contract_generation = $2 AND merge_strategy_used IN \
+         ('explicit_dml_reconciled', 'explicit_dml_exact_join', 'reconciliation_delta') \
          FROM pgtrickle.pgt_refresh_history \
-         WHERE pgt_id = $1 AND status = 'COMPLETED' ORDER BY refresh_id DESC LIMIT 1",
+         WHERE pgt_id = $1 AND status = 'COMPLETED' ORDER BY refresh_id DESC LIMIT 1), false)",
         &[pgt_id.into(), contract_generation.into()],
     )
     .map_err(|e| {
