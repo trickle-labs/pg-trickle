@@ -535,7 +535,8 @@ pub static PGS_TEST_CHAOS_FOR_TABLE: GucSetting<Option<std::ffi::CString>> =
 /// slot name. The snapshot phase `snapshot_after_metadata` pauses after
 /// metadata is read and before rows are copied. `before_upstream_lock` pauses
 /// the inline scheduler before checking upstream locks. Control phases run through the
-/// finalization barrier without injecting a failure.
+/// finalization barrier without injecting a failure. Shadow FULL tests may
+/// use `shadow_after_direct_append` to fail after private-shadow INSERT.
 pub static PGS_TEST_CHAOS_PHASE: GucSetting<Option<std::ffi::CString>> =
     GucSetting::<Option<std::ffi::CString>>::new(None);
 
@@ -1357,7 +1358,8 @@ pub fn register_scheduler_gucs() {
           control_early_progress, control_partial_finalization, control_partial_output_capture, \
           before_receipt, before_replay, before_ack, after_slot_advance, \
           before_slot_retirement, after_slot_retirement, slot_retirement_kept, \
-          before_slot_adoption, snapshot_after_metadata, before_upstream_lock; \
+          before_slot_adoption, snapshot_after_metadata, before_upstream_lock, \
+          shadow_after_direct_append (prefix with fail_ to inject a post-INSERT error); \
           before_downstream_capture, bounded_source_probed, bounded_stage_batch, bounded_stage_spill; \
           after_apply and during_finalize inject a failure after their barrier; \
           control phases run the finalization barrier without failure and inject \

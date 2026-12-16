@@ -1522,7 +1522,10 @@ pub(crate) fn shadow_test_barrier(pgt_id: i64, pgt_name: &str, phase: &str) {
             fail_phase
         );
     }
-    if chaos_phase != phase {
+    // Arm the failure before worker start and pause at both sides of the test CDC write.
+    let pause_for_post_append_failure = chaos_phase == "fail_shadow_after_direct_append"
+        && matches!(phase, "shadow_indexing" | "shadow_before_catchup");
+    if chaos_phase != phase && !pause_for_post_append_failure {
         return;
     }
     let lock_phase = match phase {
@@ -1536,6 +1539,7 @@ pub(crate) fn shadow_test_barrier(pgt_id: i64, pgt_name: &str, phase: &str) {
         "shadow_retired_pending_drop" => 108,
         "shadow_staging_diff" => 109,
         "shadow_diff_insert" => 110,
+        "shadow_after_direct_append" => 111,
         _ => return,
     };
     let Ok(lock_id) = i32::try_from(pgt_id) else {

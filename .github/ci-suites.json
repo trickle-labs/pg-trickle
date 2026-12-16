@@ -24865,6 +24865,42 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_shadow_full_tests::test_shadow_full_direct_append_failure_rolls_back_before_frontier_advance": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "Default-off direct append transaction rollback and frontier atomicity",
+      "assertion": "Injected failure after shadow INSERT rolls back rows, trigger effects, and frontiers; retry matches the exact row-ID oracle",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_shadow_full_tests::test_shadow_full_direct_append_partitioned_sparse_mixed_worker": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "Experimental per-identity append partitioning for sparse mixed CDC windows",
+      "assertion": "Repeated matched worker rounds compare general, whole-window fallback, and partitioned paths on 99,999 inserts plus one delete with exact multiset oracles and resource telemetry",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_shadow_full_tests::test_shadow_full_direct_append_rejects_1612_source_and_index_topology": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "Default-off dispatch eligibility against the 61-column #1612 UNION ALL projection and cloned index topology",
+      "assertion": "Engine-owned row-probe identity index and four reporting indexes are verified; computed projections keep the worker on general DVM with an exact row-ID oracle",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_shadow_full_tests::test_shadow_full_fingerprint_drift_and_ddl_topology_abort": {
       "allocation": "full_only",
       "features": "pg18",

@@ -599,6 +599,10 @@ pub static PGS_ENABLE_CENTROID_STATE: GucSetting<bool> = GucSetting::<bool>::new
 /// Default-off, SIGHUP-reloadable Shadow FULL direct apply for proven append-only keyed plans.
 pub static PGS_SHADOW_DIRECT_APPEND_EXPERIMENTAL: GucSetting<bool> = GucSetting::<bool>::new(false);
 
+/// Default-off partitioning of independent insert identities in mixed Shadow FULL windows.
+pub static PGS_SHADOW_DIRECT_APPEND_MIXED_EXPERIMENTAL: GucSetting<bool> =
+    GucSetting::<bool>::new(false);
+
 /// Register all DVM-related GUC variables.
 pub fn register_dvm_gucs() {
     GucRegistry::define_bool_guc(
@@ -606,6 +610,15 @@ pub fn register_dvm_gucs() {
         c"Use the experimental direct Shadow FULL append path for eligible keyed queries.",
         c"When enabled, complete insert-only windows for keyed row-preserving scans and UNION ALL plans may insert generated DVM output directly into the private shadow relation. Default false; changes take effect after configuration reload.",
         &PGS_SHADOW_DIRECT_APPEND_EXPERIMENTAL,
+        GucContext::Sighup,
+        GucFlags::default(),
+    );
+
+    GucRegistry::define_bool_guc(
+        c"pg_trickle.shadow_direct_append_mixed_experimental",
+        c"Partition proven independent inserts from mixed Shadow FULL CDC windows.",
+        c"When enabled with shadow_direct_append_experimental, keyed row-preserving Scan/Project/Subquery/UNION ALL plans may directly apply CDC identities with exactly one insert event while the general DVM path processes every other identity. Default false; changes take effect after configuration reload.",
+        &PGS_SHADOW_DIRECT_APPEND_MIXED_EXPERIMENTAL,
         GucContext::Sighup,
         GucFlags::default(),
     );
@@ -1210,6 +1223,10 @@ pub fn pg_trickle_merge_planner_hints() -> bool {
 
 pub fn pg_trickle_shadow_direct_append_experimental() -> bool {
     PGS_SHADOW_DIRECT_APPEND_EXPERIMENTAL.get()
+}
+
+pub fn pg_trickle_shadow_direct_append_mixed_experimental() -> bool {
+    PGS_SHADOW_DIRECT_APPEND_MIXED_EXPERIMENTAL.get()
 }
 
 /// Returns the work_mem value (in MB) for large-delta MERGE.
