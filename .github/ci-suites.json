@@ -24988,12 +24988,12 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
-    "e2e_shadow_full_tests::test_shadow_full_direct_append_rejects_1612_source_and_index_topology": {
+    "e2e_shadow_full_tests::test_shadow_full_direct_append_matches_1612_source_and_index_topology": {
       "allocation": "full_only",
       "features": "pg18",
       "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
-      "risk_surface": "Default-off dispatch eligibility against the 61-column #1612 UNION ALL projection and cloned index topology",
-      "assertion": "Engine-owned row-probe identity index and four reporting indexes are verified; computed projections keep the worker on general DVM with an exact row-ID oracle",
+      "risk_surface": "Default-off direct append for the actual 61-column #1612 UNION ALL projection and cloned index topology",
+      "assertion": "Two matched worker repetitions cover inserts, one exceptional delete, and mixed updates/deletes/key changes with all four reporting indexes, exact row-ID/value oracles, and frontier advancement",
       "isolation": "isolated",
       "dual_reason": null,
       "cfg_note": null,

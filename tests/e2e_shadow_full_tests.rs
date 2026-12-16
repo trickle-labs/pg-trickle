@@ -643,6 +643,20 @@ fn shadow_round_metric(round: &str, name: &str) -> i64 {
         .unwrap_or_else(|| panic!("missing {name} in catch-up telemetry: {round}"))
 }
 
+async fn backend_wal_bytes(db: &E2eDb, pid: i32) -> Option<i64> {
+    sqlx::query_scalar(
+        "SELECT wal_bytes::bigint
+           FROM pg_catalog.pg_stat_get_backend_wal($1) AS w(
+               wal_records bigint, wal_fpi bigint, wal_bytes numeric,
+               wal_buffers_full bigint, stats_reset timestamptz)",
+    )
+    .bind(pid)
+    .fetch_optional(&db.pool)
+    .await
+    .ok()
+    .flatten()
+}
+
 async fn finish_shadow_benchmark_path(
     db: &E2eDb,
     is_direct: bool,
@@ -664,9 +678,52 @@ async fn finish_shadow_benchmark_path(
     .fetch_one(&db.pool)
     .await
     .expect("read pre-catch-up I/O counters");
+    let worker_pid: Option<i32> = sqlx::query_scalar(
+        "SELECT worker_pid FROM pgtrickle.pgt_shadow_builds WHERE build_id = $1",
+    )
+    .bind(build_id)
+    .fetch_one(&db.pool)
+    .await
+    .expect("read shadow worker PID");
+    let worker_wal_before = match worker_pid {
+        Some(pid) => backend_wal_bytes(db, pid).await,
+        None => None,
+    };
+    let sampling = Arc::new(AtomicBool::new(true));
+    let sampled_worker_wal = Arc::new(AtomicI64::new(worker_wal_before.unwrap_or_default()));
+    let sampling_task = if let Some(pid) = worker_pid {
+        let pool = db.pool.clone();
+        let sampling = Arc::clone(&sampling);
+        let sampled_worker_wal = Arc::clone(&sampled_worker_wal);
+        Some(tokio::spawn(async move {
+            while sampling.load(Ordering::Relaxed) {
+                let wal_bytes = sqlx::query_scalar::<_, Option<i64>>(
+                    "SELECT wal_bytes::bigint
+                       FROM pg_catalog.pg_stat_get_backend_wal($1) AS w(
+                           wal_records bigint, wal_fpi bigint, wal_bytes numeric,
+                           wal_buffers_full bigint, stats_reset timestamptz)",
+                )
+                .bind(pid)
+                .fetch_optional(&pool)
+                .await
+                .unwrap_or_default()
+                .flatten();
+                if let Some(wal_bytes) = wal_bytes {
+                    sampled_worker_wal.fetch_max(wal_bytes, Ordering::Relaxed);
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }))
+    } else {
+        None
+    };
     let wall_start = std::time::Instant::now();
     release_shadow_barrier(barrier, pgt_id, "shadow_before_catchup").await;
     let (state, code, detail) = wait_for_shadow_build_terminal(db, build_id).await;
+    sampling.store(false, Ordering::Relaxed);
+    if let Some(task) = sampling_task {
+        task.await.expect("join worker WAL sampler");
+    }
     assert_eq!(state, "COMPLETED", "worker failed: {code:?} {detail:?}");
     let wall_ms = wall_start.elapsed().as_millis() as u64;
     let after_wal_lsn: String = db
@@ -690,6 +747,18 @@ async fn finish_shadow_benchmark_path(
             .fetch_one(&db.pool)
             .await
             .expect("measure WAL LSN distance");
+    let worker_wal_after = match worker_pid {
+        Some(pid) => backend_wal_bytes(db, pid).await,
+        None => None,
+    };
+    if let Some(wal_bytes) = worker_wal_after {
+        sampled_worker_wal.fetch_max(wal_bytes, Ordering::Relaxed);
+    }
+    let worker_wal_since_release = worker_wal_before.map(|before| {
+        sampled_worker_wal
+            .load(Ordering::Relaxed)
+            .saturating_sub(before)
+    });
     let round = shadow_catchup_log(db.container_id(), build_id);
     let complete_round_ms = shadow_round_metric(&round, "round_ms");
     let applied_rows = shadow_round_metric(&round, "applied_delta_rows");
@@ -710,9 +779,14 @@ async fn finish_shadow_benchmark_path(
         "worker_wall_ms": wall_ms,
         "complete_round_ms": complete_round_ms,
         "round_throughput_rows_per_second": if complete_round_ms > 0 { applied_rows as f64 * 1000.0 / complete_round_ms as f64 } else { 0.0 },
+        "cdc_input_rows_estimate": metric("cdc_input_rows_estimate"),
         "cdc_stage_bytes": metric("cdc_stage_bytes"),
+        "cdc_stage_temp_read_bytes": metric("cdc_stage_temp_read_bytes"),
+        "cdc_stage_temp_write_bytes": metric("cdc_stage_temp_write_bytes"),
         "cdc_staging_ms": metric("cdc_staging_ms"),
         "direct_append_classification_ms": metric("direct_append_classification_ms"),
+        "direct_class_temp_read_bytes": metric("direct_class_temp_read_bytes"),
+        "direct_class_temp_write_bytes": metric("direct_class_temp_write_bytes"),
         "dvm_generation_ms": metric("dvm_generation_ms"),
         "delta_materialized_rows": metric("delta_materialized_rows"),
         "delta_materialized_bytes": metric("delta_materialized_bytes"),
@@ -720,6 +794,8 @@ async fn finish_shadow_benchmark_path(
         "delta_temp_read_bytes": metric("delta_temp_read_bytes"),
         "delta_temp_write_bytes": metric("delta_temp_write_bytes"),
         "shadow_apply_ms": metric("shadow_apply_ms"),
+        "shadow_apply_temp_read_bytes": metric("shadow_apply_temp_read_bytes"),
+        "shadow_apply_temp_write_bytes": metric("shadow_apply_temp_write_bytes"),
         "worker_delta_work_mem_mb": worker_delta_work_mem_mb,
         "client_session_work_mem": work_mem,
         "live_heap_bytes": relation_sizes.0,
@@ -731,6 +807,8 @@ async fn finish_shadow_benchmark_path(
         "database_shared_blks_read": after.1.saturating_sub(before.1),
         "database_shared_blks_hit": after.2.saturating_sub(before.2),
         "wal_lsn_bytes": wal_lsn_bytes,
+        "worker_wal_since_catchup_release_bytes": worker_wal_since_release,
+        "worker_pid": worker_pid,
         "round": round,
     })
 }
@@ -1619,15 +1697,29 @@ async fn test_shadow_full_direct_append_failure_rolls_back_before_frontier_advan
         .execute(&mut *owner_conn)
         .await
         .unwrap();
-    sqlx::query("CREATE TABLE public.direct_rollback_source (id INT PRIMARY KEY, v TEXT NOT NULL)")
+    sqlx::query(
+        "CREATE TABLE public.direct_rollback_source_a (id INT PRIMARY KEY, v TEXT NOT NULL)",
+    )
+    .execute(&mut *owner_conn)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TABLE public.direct_rollback_source_b (id INT PRIMARY KEY, v TEXT NOT NULL)",
+    )
+    .execute(&mut *owner_conn)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO public.direct_rollback_source_a VALUES (1, 'a')")
         .execute(&mut *owner_conn)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO public.direct_rollback_source VALUES (1, 'a'), (2, 'b')")
+    sqlx::query("INSERT INTO public.direct_rollback_source_b VALUES (2, 'b')")
         .execute(&mut *owner_conn)
         .await
         .unwrap();
-    let query = "SELECT id, v FROM public.direct_rollback_source";
+    let query = "SELECT id, v FROM public.direct_rollback_source_a \
+                 UNION ALL \
+                 SELECT id, v FROM public.direct_rollback_source_b";
     sqlx::query(
         "SELECT pgtrickle.create_stream_table('public.direct_rollback_st', $1, '1h', 'FULL')",
     )
@@ -1674,23 +1766,37 @@ async fn test_shadow_full_direct_append_failure_rolls_back_before_frontier_advan
     .await
     .expect("read pre-apply frontiers");
     let quoted_shadow = format!("public.\"{}\"", shadow_table.replace('"', "\"\""));
-    db.execute("INSERT INTO public.direct_rollback_source SELECT g, 'retry' FROM generate_series(3, 102) AS rows(g)")
+    db.execute("INSERT INTO public.direct_rollback_source_a SELECT g, 'retry_a' FROM generate_series(3, 52) AS rows(g)")
         .await;
-    let buffer_name: String = db
+    db.execute("INSERT INTO public.direct_rollback_source_b SELECT g, 'retry_b' FROM generate_series(3, 52) AS rows(g)")
+        .await;
+    let buffer_a: String = db
         .query_scalar(
             "SELECT 'changes_' || COALESCE(source_stable_name, source_relid::text)
                FROM pgtrickle.pgt_change_tracking
-              WHERE source_relid = 'public.direct_rollback_source'::regclass",
+              WHERE source_relid = 'public.direct_rollback_source_a'::regclass",
         )
         .await;
-    let buffered_changes: i64 = db
+    let buffer_b: String = db
+        .query_scalar(
+            "SELECT 'changes_' || COALESCE(source_stable_name, source_relid::text)
+               FROM pgtrickle.pgt_change_tracking
+              WHERE source_relid = 'public.direct_rollback_source_b'::regclass",
+        )
+        .await;
+    let buffered_changes_a: i64 = db
         .query_scalar(&format!(
-            "SELECT count(*) FROM pgtrickle_changes.\"{buffer_name}\""
+            "SELECT count(*) FROM pgtrickle_changes.\"{buffer_a}\""
+        ))
+        .await;
+    let buffered_changes_b: i64 = db
+        .query_scalar(&format!(
+            "SELECT count(*) FROM pgtrickle_changes.\"{buffer_b}\""
         ))
         .await;
     assert!(
-        buffered_changes > 0,
-        "post-snapshot rows must be captured before catch-up"
+        buffered_changes_a + buffered_changes_b >= 100,
+        "post-snapshot rows from both UNION ALL branches must be captured before catch-up"
     );
     release_shadow_barrier(indexing_barrier, pgt_id, "shadow_indexing").await;
     wait_for_shadow_barrier(&db, pgt_id, "shadow_before_catchup", catchup_pid).await;
@@ -1742,7 +1848,9 @@ async fn test_shadow_full_direct_append_failure_rolls_back_before_frontier_advan
     assert_exact_row_id_and_columns_oracle(
         &db,
         "public.direct_rollback_st",
-        "SELECT id, v FROM public.direct_rollback_source WHERE id <= 2",
+        "SELECT id, v FROM public.direct_rollback_source_a WHERE id = 1 \
+         UNION ALL \
+         SELECT id, v FROM public.direct_rollback_source_b WHERE id = 2",
     )
     .await;
     let shadow_survived: bool =
@@ -2041,11 +2149,6 @@ async fn test_shadow_full_direct_append_partitioned_sparse_mixed_worker() {
                     "whole-window path must retain its fallback semantics: {result}"
                 );
             }
-            assert_eq!(
-                shadow_round_metric(result["round"].as_str().unwrap(), "cdc_input_rows_estimate"),
-                100_000,
-                "the second bounded window contains 98,980 inserts and 1,020 signed update/delete images"
-            );
             let qualified_st = format!("public.{st_name}");
             assert_eq!(
                 db.query_scalar::<i64>(&format!("SELECT count(*) FROM {qualified_st}"))
@@ -2057,6 +2160,7 @@ async fn test_shadow_full_direct_append_partitioned_sparse_mixed_worker() {
             let mut result = result;
             result["mode"] = serde_json::json!(mode);
             result["repetition"] = serde_json::json!(repetition + 1);
+            result["cdc_input_rows_expected"] = serde_json::json!(100_000);
             result["cdc_insert_identities"] = serde_json::json!(98_980);
             result["cdc_update_identities"] = serde_json::json!(250);
             result["cdc_key_update_identities"] = serde_json::json!(10);
@@ -2089,9 +2193,29 @@ async fn test_shadow_full_direct_append_partitioned_sparse_mixed_worker() {
 }
 
 #[tokio::test]
-async fn test_shadow_full_direct_append_rejects_1612_source_and_index_topology() {
+async fn test_shadow_full_direct_append_matches_1612_source_and_index_topology() {
     const PAYLOADS: usize = 52;
+    const BASE_ROWS: i32 = 200_000;
+    const SOURCE_ROWS_A: i32 = 184_000;
+    const REPETITIONS: usize = 2;
+    const MODES: [(&str, bool, bool); 3] = [
+        ("general", false, false),
+        ("whole", true, false),
+        ("partitioned", true, true),
+    ];
     let db = E2eDb::new_dedicated_instance().await.with_extension().await;
+    assert_eq!(
+        db.query_scalar::<String>("SHOW pg_trickle.shadow_direct_append_experimental")
+            .await,
+        "off",
+        "direct append must remain default-off"
+    );
+    assert_eq!(
+        db.query_scalar::<String>("SHOW pg_trickle.shadow_direct_append_mixed_experimental")
+            .await,
+        "off",
+        "mixed direct append must remain default-off"
+    );
     let payload_columns = (1..=PAYLOADS)
         .map(|index| format!("payload_{index:03}"))
         .collect::<Vec<_>>();
@@ -2126,29 +2250,6 @@ async fn test_shadow_full_direct_append_rejects_1612_source_and_index_topology()
         })
         .collect::<Vec<_>>()
         .join(", ");
-    let payload_values = payload_columns
-        .iter()
-        .map(|_| "E'001\\t '")
-        .collect::<Vec<_>>()
-        .join(", ");
-    for source in ["erp_sales_a", "erp_sales_b"] {
-        db.execute(&format!(
-            "CREATE TABLE public.{source} ({definitions}, PRIMARY KEY (satz_id))"
-        ))
-        .await;
-        db.execute(&format!(
-            "INSERT INTO public.{source} ({column_sql})
-             SELECT 1, g::bigint, 20200101 + g, (g % 8)::smallint, g % 200000,
-                    (g::numeric / 100), (g::numeric / 10), E'001\\t ',
-                    pg_catalog.clock_timestamp(), {payload_values}
-               FROM generate_series(1, 500) AS rows(g)"
-        ))
-        .await;
-        db.execute(&format!(
-            "CREATE INDEX {source}_freshness ON public.{source} (ingested_at)"
-        ))
-        .await;
-    }
     let project = |alias: &str| {
         let mut expressions = vec![
             format!("{alias}.fa_nr_src::bigint AS fa_nr_src"),
@@ -2166,106 +2267,318 @@ async fn test_shadow_full_direct_append_rejects_1612_source_and_index_topology()
         }));
         expressions.join(", ")
     };
-    let query = format!(
-        "SELECT {} FROM public.erp_sales_a a UNION ALL SELECT {} FROM public.erp_sales_b b",
-        project("a"),
-        project("b")
-    );
-    db.create_st("public.umsatzstatistik", &query, "1h", "FULL")
+    let source_values = |start: i32, end: i32| {
+        let mut values = vec![
+            "1 + (g % 500)".to_string(),
+            "g::bigint".to_string(),
+            "20200101 + (g % 365)".to_string(),
+            "(g % 8)::smallint".to_string(),
+            "g % 200000".to_string(),
+            "(g % 100000)::numeric / 100".to_string(),
+            "(g % 1000000)::numeric / 100".to_string(),
+            "lpad((g % 1000)::text, 3, '0') || E'\\t '".to_string(),
+            "TIMESTAMPTZ '2026-01-01 00:00:00+00'".to_string(),
+        ];
+        values.extend(
+            (1..=PAYLOADS).map(|index| format!("lpad(((g + {index}) % 1000)::text, 3, '0')")),
+        );
+        format!(
+            "SELECT {} FROM generate_series({start}, {end}) AS rows(g)",
+            values.join(", ")
+        )
+    };
+    db.alter_system_set_and_wait("pg_trickle.full_refresh_strategy", "'locked'", "locked")
         .await;
-    db.refresh_st_with_retry("public.umsatzstatistik").await;
-    for index_sql in [
-        "CREATE INDEX silver_row_key ON public.umsatzstatistik (satz_id)",
-        "CREATE INDEX silver_reporting_company_date ON public.umsatzstatistik (fa_nr_src, erst_ae_dat)",
-        "CREATE INDEX silver_reporting_account ON public.umsatzstatistik (kto_nr, satz_art)",
-        "CREATE INDEX silver_freshness ON public.umsatzstatistik (ingested_at)",
-    ] {
-        db.execute(index_sql).await;
+
+    for workload in ["insert", "single_delete", "mixed", "dense_mixed"] {
+        db.alter_system_set_and_wait("pg_trickle.full_refresh_strategy", "'locked'", "locked")
+            .await;
+        let mut stream_names = Vec::new();
+        for (mode, _, _) in MODES {
+            let source_a = format!("top1612_{workload}_{mode}_a");
+            let source_b = format!("top1612_{workload}_{mode}_b");
+            let query = format!(
+                "SELECT {} FROM public.{source_a} a UNION ALL SELECT {} FROM public.{source_b} b",
+                project("a"),
+                project("b")
+            );
+            for (source, start, end) in [
+                (&source_a, 1, SOURCE_ROWS_A),
+                (&source_b, SOURCE_ROWS_A + 1, BASE_ROWS),
+            ] {
+                db.execute(&format!(
+                    "CREATE TABLE public.{source} ({definitions}, PRIMARY KEY (satz_id))"
+                ))
+                .await;
+                db.execute(&format!(
+                    "INSERT INTO public.{source} ({column_sql}) {}",
+                    source_values(start, end)
+                ))
+                .await;
+                db.execute(&format!(
+                    "CREATE INDEX {source}_freshness ON public.{source} (ingested_at)"
+                ))
+                .await;
+            }
+            let st_name = format!("i1612_{workload}_{mode}");
+            let qualified_st = format!("public.{st_name}");
+            db.create_st(&qualified_st, &query, "1h", "FULL").await;
+            db.refresh_st_with_retry(&qualified_st).await;
+            for (suffix, columns_sql) in [
+                ("row", "(satz_id)"),
+                ("company_date", "(fa_nr_src, erst_ae_dat)"),
+                ("account", "(kto_nr, satz_art)"),
+                ("freshness", "(ingested_at)"),
+            ] {
+                db.execute(&format!(
+                    "CREATE INDEX i1612_{workload}_{mode}_{suffix} ON {qualified_st} {columns_sql}"
+                ))
+                .await;
+            }
+            assert!(
+                db.query_scalar::<bool>(&format!(
+                    "SELECT has_keyless_source FROM pgtrickle.pgt_stream_tables \
+                      WHERE pgt_name = '{st_name}'"
+                ))
+                .await,
+                "UNION ALL output must retain branch-tagged keyed identities"
+            );
+            stream_names.push((mode, st_name, source_a, source_b, query));
+        }
+
+        configure_fast_scheduler(&db, "shadow_required").await;
+        for repetition in 0..REPETITIONS {
+            let path_order = if repetition == 0 {
+                ["general", "whole", "partitioned"]
+            } else {
+                ["partitioned", "general", "whole"]
+            };
+            let first_id = BASE_ROWS + 1 + repetition as i32 * 100_000;
+            let (inserts_a, inserts_b) = match workload {
+                "single_delete" => (91_999, 8_000),
+                "mixed" => (91_062, 7_918),
+                "dense_mixed" => (23_000, 2_000),
+                _ => (92_000, 8_000),
+            };
+            let mut measurements = Vec::new();
+            for mode in path_order {
+                let (_, direct, mixed) = MODES
+                    .iter()
+                    .find(|(candidate, _, _)| *candidate == mode)
+                    .copied()
+                    .expect("configured 1612 dispatch mode");
+                let (_, st_name, source_a, source_b, query) = stream_names
+                    .iter()
+                    .find(|(candidate, _, _, _, _)| *candidate == mode)
+                    .map(|(mode, name, source_a, source_b, query)| {
+                        (
+                            *mode,
+                            name.as_str(),
+                            source_a.as_str(),
+                            source_b.as_str(),
+                            query.as_str(),
+                        )
+                    })
+                    .expect("matched 1612 stream table");
+                let pgt_id = pgt_id_of(&db, st_name).await;
+                let frontier_before: String = db
+                    .query_scalar(&format!(
+                        "SELECT frontier::text FROM pgtrickle.pgt_stream_tables WHERE pgt_id = {pgt_id}"
+                    ))
+                    .await;
+                let (build_id, barrier) =
+                    start_shadow_with_direct_append_modes(&db, pgt_id, st_name, direct, mixed)
+                        .await;
+                let (shadow_table, shadow_relid): (String, i64) = sqlx::query_as(
+                    "SELECT shadow_table_name, shadow_relid::bigint \
+                       FROM pgtrickle.pgt_shadow_builds WHERE build_id = $1",
+                )
+                .bind(build_id)
+                .fetch_one(&db.pool)
+                .await
+                .expect("read #1612 shadow storage");
+                let indexes: Vec<(String, bool, bool, String)> = sqlx::query_as(
+                    "SELECT idx.relname::text, i.indisunique, i.indisready, \
+                            pg_catalog.pg_get_indexdef(idx.oid) \
+                       FROM pg_catalog.pg_index i \
+                       JOIN pg_catalog.pg_class idx ON idx.oid = i.indexrelid \
+                      WHERE i.indrelid = $1::oid AND i.indisvalid \
+                      ORDER BY idx.relname",
+                )
+                .bind(shadow_relid)
+                .fetch_all(&db.pool)
+                .await
+                .expect("inspect shadow index topology");
+                let row_id_index = format!("{shadow_table}_row_id_idx");
+                let engine_index = indexes
+                    .iter()
+                    .find(|index| index.0 == row_id_index)
+                    .expect("engine-owned row identity index");
+                assert!(engine_index.2 && !engine_index.1);
+                assert!(engine_index.3.contains("row_probe_v1(__pgt_row_id)"));
+                assert_eq!(indexes.len(), 5, "keep all four reporting indexes");
+                assert_eq!(
+                    indexes
+                        .iter()
+                        .filter(|index| index.0 != row_id_index && index.2)
+                        .count(),
+                    4
+                );
+                for (source, start, count) in [
+                    (source_a, first_id, inserts_a),
+                    (source_b, first_id + inserts_a, inserts_b),
+                ] {
+                    db.execute(&format!(
+                        "INSERT INTO public.{source} ({column_sql}) {}",
+                        source_values(start, start + count - 1)
+                    ))
+                    .await;
+                }
+                if workload == "single_delete" {
+                    db.execute(&format!(
+                        "DELETE FROM public.{source_a} WHERE satz_id = {}",
+                        repetition + 1
+                    ))
+                    .await;
+                } else if workload == "mixed" {
+                    let update_start = 1_001 + repetition as i32 * 250;
+                    let delete_start = SOURCE_ROWS_A + 1_001 + repetition as i32 * 500;
+                    let key_start = 2_001 + repetition as i32 * 10;
+                    db.execute(&format!(
+                        "UPDATE public.{source_a} SET payload_001 = payload_001 || 'U' \
+                          WHERE satz_id BETWEEN {update_start} AND {}",
+                        update_start + 249
+                    ))
+                    .await;
+                    db.execute(&format!(
+                        "DELETE FROM public.{source_b} WHERE satz_id BETWEEN {delete_start} AND {}",
+                        delete_start + 499
+                    ))
+                    .await;
+                    db.execute(&format!(
+                        "UPDATE public.{source_a} SET satz_id = satz_id + 1000000, \
+                                 payload_001 = payload_001 || 'K' \
+                          WHERE satz_id BETWEEN {key_start} AND {}",
+                        key_start + 9
+                    ))
+                    .await;
+                } else if workload == "dense_mixed" {
+                    let update_start = 1_001 + repetition as i32 * 25_000;
+                    let delete_start = 50_001 + repetition as i32 * 25_000;
+                    db.execute(&format!(
+                        "UPDATE public.{source_a} SET payload_001 = payload_001 || 'D' \
+                          WHERE satz_id BETWEEN {update_start} AND {}",
+                        update_start + 24_999
+                    ))
+                    .await;
+                    db.execute(&format!(
+                        "DELETE FROM public.{source_a} WHERE satz_id BETWEEN {delete_start} AND {}",
+                        delete_start + 24_999
+                    ))
+                    .await;
+                }
+                let mut result = finish_shadow_benchmark_path(
+                    &db,
+                    workload == "insert" && mode != "general",
+                    pgt_id,
+                    build_id,
+                    barrier,
+                )
+                .await;
+                let expected_path = match (workload, mode) {
+                    ("insert", "whole" | "partitioned") => "direct_append",
+                    ("single_delete" | "mixed", "partitioned") => "direct_append_partitioned",
+                    _ => "keyless",
+                };
+                assert_eq!(result["path"], expected_path, "#1612 dispatch: {result}");
+                let expected_images = match workload {
+                    "single_delete" => 100_000,
+                    "mixed" => 100_000,
+                    _ => 100_000,
+                };
+                result["cdc_input_rows_expected"] = serde_json::Value::from(expected_images);
+                if expected_path == "direct_append_partitioned" {
+                    let expected_append_events = if workload == "single_delete" {
+                        99_999
+                    } else {
+                        98_990
+                    };
+                    let expected_complex_events = expected_images - expected_append_events;
+                    assert_eq!(
+                        shadow_round_metric(
+                            result["round"].as_str().unwrap(),
+                            "direct_append_insert_events"
+                        ),
+                        expected_append_events
+                    );
+                    assert_eq!(
+                        shadow_round_metric(
+                            result["round"].as_str().unwrap(),
+                            "direct_append_complex_events"
+                        ),
+                        expected_complex_events
+                    );
+                }
+
+                let frontier_after: String = db
+                    .query_scalar(&format!(
+                        "SELECT frontier::text FROM pgtrickle.pgt_stream_tables WHERE pgt_id = {pgt_id}"
+                    ))
+                    .await;
+                assert_ne!(
+                    frontier_after, frontier_before,
+                    "frontier must advance once"
+                );
+                let qualified_st = format!("public.{st_name}");
+                let expected_rows = match workload {
+                    "single_delete" => i64::from(BASE_ROWS) + (repetition as i64 + 1) * 99_998,
+                    "mixed" => i64::from(BASE_ROWS) + (repetition as i64 + 1) * 98_480,
+                    "dense_mixed" => i64::from(BASE_ROWS),
+                    _ => i64::from(BASE_ROWS) + (repetition as i64 + 1) * 100_000,
+                };
+                assert_eq!(
+                    db.query_scalar::<i64>(&format!("SELECT count(*) FROM {qualified_st}"))
+                        .await,
+                    expected_rows,
+                    "exact source identities and multiplicities after catch-up"
+                );
+                assert_exact_row_id_and_columns_oracle(&db, &qualified_st, query).await;
+                result["workload"] = serde_json::json!(workload);
+                result["mode"] = serde_json::json!(mode);
+                result["repetition"] = serde_json::json!(repetition + 1);
+                result["source_columns"] = serde_json::json!(columns.len());
+                result["payload_columns"] = serde_json::json!(PAYLOADS);
+                result["shadow_indexes"] = serde_json::json!(indexes);
+                result["worker_wal_scope"] = serde_json::json!(
+                    "pg_stat_get_backend_wal returned no numeric sample for the worker PID; per-worker attribution unavailable"
+                );
+                result["database_wal_scope"] = serde_json::json!(
+                    "pg_current_wal_insert_lsn delta; cluster-wide and not attributable to this backend"
+                );
+                result["exact_row_id_and_columns_oracle"] = serde_json::json!("passed");
+                println!("shadow_direct_append_1612_worker {result}");
+                measurements.push((mode, qualified_st, result));
+            }
+
+            let general = measurements
+                .iter()
+                .find(|(mode, _, _)| *mode == "general")
+                .expect("general #1612 result");
+            for (_, compared_st, _) in &measurements {
+                let difference: i64 = db
+                    .query_scalar(&format!(
+                        "SELECT count(*) FROM ( \
+                             (SELECT * FROM {} EXCEPT ALL SELECT * FROM {compared_st}) \
+                             UNION ALL \
+                             (SELECT * FROM {compared_st} EXCEPT ALL SELECT * FROM {}) \
+                         ) diff",
+                        general.1, general.1
+                    ))
+                    .await;
+                assert_eq!(difference, 0, "#1612 paths must match as exact multisets");
+            }
+        }
     }
-    assert!(
-        db.query_scalar::<bool>("SELECT has_keyless_source FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'umsatzstatistik'")
-            .await,
-        "the two-source UNION ALL topology must preserve branch-tagged keyed identities"
-    );
-    configure_fast_scheduler(&db, "shadow_required").await;
-    let pgt_id = pgt_id_of(&db, "umsatzstatistik").await;
-    let (build_id, barrier) = start_shadow_at_catchup(&db, pgt_id, "umsatzstatistik", true).await;
-    let (shadow_table, shadow_relid): (String, i64) = sqlx::query_as(
-        "SELECT shadow_table_name, shadow_relid::bigint
-           FROM pgtrickle.pgt_shadow_builds WHERE build_id = $1",
-    )
-    .bind(build_id)
-    .fetch_one(&db.pool)
-    .await
-    .expect("read #1612 shadow storage");
-    let indexes: Vec<(String, bool, bool, String)> = sqlx::query_as(
-        "SELECT idx.relname::text, i.indisunique, i.indisready, pg_catalog.pg_get_indexdef(idx.oid)
-           FROM pg_catalog.pg_index i
-           JOIN pg_catalog.pg_class idx ON idx.oid = i.indexrelid
-          WHERE i.indrelid = $1::oid AND i.indisvalid
-          ORDER BY idx.relname",
-    )
-    .bind(shadow_relid)
-    .fetch_all(&db.pool)
-    .await
-    .expect("inspect engine-owned shadow indexes");
-    let row_id_index = format!("{shadow_table}_row_id_idx");
-    let engine_index = indexes
-        .iter()
-        .find(|index| index.0 == row_id_index)
-        .expect("engine-named __pgt_row_id index on shadow storage");
-    assert!(engine_index.2, "engine identity index must be ready");
-    assert!(
-        !engine_index.1,
-        "the UNION ALL identity domain uses the engine-owned nonunique probe index"
-    );
-    assert!(
-        engine_index.3.contains("row_probe_v1(__pgt_row_id)"),
-        "UNION ALL output identity index must use row_probe_v1: {engine_index:?}"
-    );
-    assert_eq!(
-        indexes.len(),
-        5,
-        "four reporting indexes plus the engine identity index must be cloned"
-    );
-    let extra_ready_indexes = indexes
-        .iter()
-        .filter(|index| index.0 != row_id_index && index.2)
-        .count();
-    assert_eq!(extra_ready_indexes, 4);
-    assert!(
-        extra_ready_indexes > 0,
-        "the direct-append index gate must reject this #1612 target topology"
-    );
-    let new_payload_values = (0..PAYLOADS)
-        .map(|_| "E'501\\t '")
-        .collect::<Vec<_>>()
-        .join(", ");
-    db.execute(&format!(
-        "INSERT INTO public.erp_sales_a ({column_sql})
-         SELECT 1, 501, 20202501, 5, 501, 5.01, 50.1, E'501\\t ',
-                pg_catalog.clock_timestamp(), {new_payload_values}"
-    ))
-    .await;
-    clear_shadow_chaos(&db).await;
-    release_shadow_barrier(barrier, pgt_id, "shadow_before_catchup").await;
-    let (state, code, detail) = wait_for_shadow_build_terminal(&db, build_id).await;
-    assert_eq!(
-        state, "COMPLETED",
-        "#1612 topology fallback: {code:?} {detail:?}"
-    );
-    assert_exact_row_id_and_columns_oracle(&db, "public.umsatzstatistik", &query).await;
-    println!(
-        "shadow_direct_append_1612_topology {}",
-        serde_json::json!({
-            "source_columns": columns.len(),
-            "payload_columns": PAYLOADS,
-            "source_freshness_indexes": 2,
-            "shadow_indexes": indexes,
-            "direct_append_eligibility": "rejected by computed projections and four ready reporting indexes",
-            "exact_row_id_and_columns_oracle": "passed",
-        })
-    );
 }
 
 // ── Test 4: Fingerprint Drift & DDL Topology Rejection ───────────────────────

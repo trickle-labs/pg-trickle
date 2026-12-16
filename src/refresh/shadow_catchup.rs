@@ -1219,22 +1219,37 @@ fn shadow_has_unique_row_id_index(ctx: &ShadowBuildContext) -> Result<bool, PgTr
 }
 
 fn shadow_direct_append_indexes_eligible(ctx: &ShadowBuildContext) -> Result<bool, PgTrickleError> {
-    // Keyless identity domains use the engine-owned row-probe expression index.
+    // Keep the engine identity index contract and allow the ordinary
+    // nonunique B-tree reporting indexes used by #1612. Other index shapes
+    // still fall back until their maintenance cost is measured.
     let row_id_index_name = format!("{}_row_id_idx", ctx.shadow_table_name);
     Spi::get_one_with_args::<bool>(
         "SELECT EXISTS (
              SELECT 1
                FROM pg_catalog.pg_index i
                JOIN pg_catalog.pg_class idx ON idx.oid = i.indexrelid
+               JOIN pg_catalog.pg_am am ON am.oid = idx.relam
+               JOIN pg_catalog.pg_attribute a
+                 ON a.attrelid = i.indrelid AND a.attname = '__pgt_row_id' AND a.attnum > 0
               WHERE i.indrelid = $1 AND idx.relname = $2
-                AND i.indisvalid AND i.indisready
+                AND i.indisvalid AND i.indisready AND i.indpred IS NULL
+                AND am.amname = 'btree'
+                AND ((i.indisunique AND i.indexprs IS NULL
+                      AND i.indnkeyatts = 1 AND i.indkey[0] = a.attnum)
+                  OR (NOT i.indisunique AND i.indexprs IS NOT NULL
+                      AND i.indnkeyatts = 1
+                      AND pg_catalog.pg_get_expr(i.indexprs, i.indrelid)
+                          = 'pgtrickle.row_probe_v1(__pgt_row_id)'))
          )
          AND NOT EXISTS (
              SELECT 1
                FROM pg_catalog.pg_index i
                JOIN pg_catalog.pg_class idx ON idx.oid = i.indexrelid
+               JOIN pg_catalog.pg_am am ON am.oid = idx.relam
               WHERE i.indrelid = $1 AND i.indisvalid AND i.indisready
                 AND idx.relname <> $2
+                AND (i.indisunique OR am.amname <> 'btree'
+                     OR i.indpred IS NOT NULL OR i.indexprs IS NOT NULL)
          )",
         &[ctx.shadow_relid.into(), row_id_index_name.as_str().into()],
     )
@@ -1485,6 +1500,9 @@ fn apply_shadow_catchup_window(
                                             .into(),
                                     ));
                                 }
+                                // The append identity set was checked against the shadow above.
+                                // Partitioning only renames the immutable staged window and moves
+                                // complex identities to another temp relation under the writer fence.
                                 metrics.direct_append_insert_events = append_events;
                                 metrics.direct_append_complex_events = complex_events;
                                 direct_append_delta = Some((full_append_sql, columns));

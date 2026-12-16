@@ -633,7 +633,12 @@ fn is_key_preserving_append_tree(tree: &parser::OpTree) -> bool {
             let Some(key_positions) = child.row_id_key_positions() else {
                 return false;
             };
-            expressions.iter().all(|expr| matches!(expr, parser::Expr::ColumnRef { .. }))
+            (expressions.iter().all(|expr| matches!(expr, parser::Expr::ColumnRef { .. }))
+                || direct_append_project_scan(child).is_some_and(|scan| {
+                    expressions
+                        .iter()
+                        .all(|expr| direct_append_projection_expr_supported(expr, scan))
+                }))
                 && key_positions.iter().all(|position| {
                     let Some(key) = child_columns.get(*position) else {
                         return false;
@@ -651,6 +656,191 @@ fn is_key_preserving_append_tree(tree: &parser::OpTree) -> bool {
         }
         _ => false,
     }
+}
+
+fn direct_append_project_scan(tree: &parser::OpTree) -> Option<&parser::OpTree> {
+    match tree {
+        parser::OpTree::Scan { .. } => Some(tree),
+        _ => None,
+    }
+}
+
+fn direct_append_source_column<'a>(
+    expression: &parser::Expr,
+    scan: &'a parser::OpTree,
+) -> Option<&'a parser::Column> {
+    let parser::OpTree::Scan {
+        alias,
+        table_name,
+        columns,
+        ..
+    } = scan
+    else {
+        return None;
+    };
+    let parser::Expr::ColumnRef {
+        table_alias,
+        column_name,
+    } = expression
+    else {
+        return None;
+    };
+    table_alias
+        .as_deref()
+        .is_none_or(|name| name == alias || name == table_name)
+        .then_some(())?;
+    columns.iter().find(|column| column.name == *column_name)
+}
+
+/// Keep the computed projection surface closed to the #1612 row-local
+/// casts and text normalization. Other expressions continue through DVM.
+fn direct_append_projection_expr_supported(
+    expression: &parser::Expr,
+    scan: &parser::OpTree,
+) -> bool {
+    use parser::Expr;
+
+    match expression {
+        Expr::ColumnRef { .. } => direct_append_source_column(expression, scan).is_some(),
+        Expr::Raw(raw) => {
+            let parser::OpTree::Scan {
+                alias,
+                table_name,
+                columns,
+                ..
+            } = scan
+            else {
+                return false;
+            };
+            columns.iter().any(|column| {
+                if column.type_oid != 23 {
+                    return false;
+                }
+                [alias.as_str(), table_name.as_str()]
+                    .iter()
+                    .any(|qualifier| {
+                        let source = Expr::ColumnRef {
+                            table_alias: Some((*qualifier).to_string()),
+                            column_name: column.name.clone(),
+                        }
+                        .to_sql();
+                        ["pg_catalog.int8", "int8", "bigint"]
+                            .iter()
+                            .any(|type_name| raw == &format!("CAST({source} AS {type_name})"))
+                    })
+            })
+        }
+        Expr::FuncCall { func_name, args } if func_name == "rtrim" && args.len() == 1 => {
+            matches!(
+                &args[0],
+                Expr::FuncCall { func_name, args }
+                    if func_name == "translate"
+                        && args.len() == 3
+                        && direct_append_source_column(&args[0], scan)
+                            .is_some_and(|column| column.type_oid == 25)
+                        && matches!(&args[1], Expr::Literal(value) if value == "'\t\n\r'")
+                        && matches!(&args[2], Expr::Literal(value) if value == "'   '")
+            )
+        }
+        _ => false,
+    }
+}
+
+fn direct_append_projection_expr_sql(
+    expression: &parser::Expr,
+    scan: &parser::OpTree,
+) -> Option<String> {
+    use parser::Expr;
+
+    match expression {
+        Expr::ColumnRef { .. } => {
+            let column = direct_append_source_column(expression, scan)?;
+            Some(format!(
+                "c.{}",
+                diff::quote_ident(&crate::cdc::cb_col_name(&column.name))
+            ))
+        }
+        Expr::Raw(raw) if direct_append_projection_expr_supported(expression, scan) => {
+            let parser::OpTree::Scan {
+                alias,
+                table_name,
+                columns,
+                ..
+            } = scan
+            else {
+                return None;
+            };
+            let column = columns.iter().find(|column| {
+                column.type_oid == 23
+                    && [alias.as_str(), table_name.as_str()]
+                        .iter()
+                        .any(|qualifier| {
+                            let source = Expr::ColumnRef {
+                                table_alias: Some((*qualifier).to_string()),
+                                column_name: column.name.clone(),
+                            }
+                            .to_sql();
+                            ["pg_catalog.int8", "int8", "bigint"]
+                                .iter()
+                                .any(|type_name| raw == &format!("CAST({source} AS {type_name})"))
+                        })
+            })?;
+            Some(format!(
+                "CAST(c.{} AS pg_catalog.int8)",
+                diff::quote_ident(&crate::cdc::cb_col_name(&column.name))
+            ))
+        }
+        Expr::FuncCall { func_name, args }
+            if func_name == "rtrim"
+                && args.len() == 1
+                && direct_append_projection_expr_supported(expression, scan) =>
+        {
+            let Expr::FuncCall { args, .. } = &args[0] else {
+                return None;
+            };
+            let column = direct_append_source_column(&args[0], scan)?;
+            Some(format!(
+                "pg_catalog.rtrim(pg_catalog.translate(c.{}, E'\\t\\n\\r', '   '))",
+                diff::quote_ident(&crate::cdc::cb_col_name(&column.name)),
+            ))
+        }
+        _ => None,
+    }
+}
+
+fn direct_append_has_computed_projection(tree: &parser::OpTree) -> bool {
+    match tree {
+        parser::OpTree::Project {
+            expressions, child, ..
+        } => {
+            expressions
+                .iter()
+                .any(|expression| !matches!(expression, parser::Expr::ColumnRef { .. }))
+                || direct_append_has_computed_projection(child)
+        }
+        parser::OpTree::UnionAll { children } => {
+            children.iter().any(direct_append_has_computed_projection)
+        }
+        parser::OpTree::Subquery { child, .. } => direct_append_has_computed_projection(child),
+        _ => false,
+    }
+}
+
+fn direct_append_builtin_projection_functions_are_safe() -> Result<bool, PgTrickleError> {
+    let safe = pgrx::Spi::get_one::<bool>(
+        "SELECT pg_catalog.to_regtype('bigint') = 'pg_catalog.int8'::pg_catalog.regtype \
+                AND pg_catalog.to_regtype('int8') = 'pg_catalog.int8'::pg_catalog.regtype \
+                AND pg_catalog.to_regprocedure('rtrim(text)') = \
+                    pg_catalog.to_regprocedure('pg_catalog.rtrim(text)') \
+                AND pg_catalog.to_regprocedure('translate(text,text,text)') = \
+                    pg_catalog.to_regprocedure('pg_catalog.translate(text,text,text)') \
+                AND count(*) = 2 AND bool_and(p.provolatile = 'i' AND p.proisstrict) \
+           FROM (VALUES (pg_catalog.to_regprocedure('pg_catalog.rtrim(text)')), \
+                        (pg_catalog.to_regprocedure('pg_catalog.translate(text,text,text)'))) AS f(oid) \
+           JOIN pg_catalog.pg_proc p ON p.oid = f.oid",
+    )
+    .map_err(|error| PgTrickleError::SpiError(error.to_string()))?;
+    Ok(safe.unwrap_or(false))
 }
 
 struct DirectAppendTreeSql {
@@ -701,6 +891,41 @@ fn direct_append_tree_sql(
                 || aliases.iter().collect::<HashSet<_>>().len() != aliases.len()
             {
                 return None;
+            }
+            if let Some(scan) = direct_append_project_scan(child)
+                && expressions
+                    .iter()
+                    .any(|expression| !matches!(expression, parser::Expr::ColumnRef { .. }))
+            {
+                if !expressions
+                    .iter()
+                    .all(|expression| direct_append_projection_expr_supported(expression, scan))
+                {
+                    return None;
+                }
+                let parser::OpTree::Scan { table_oid, .. } = scan else {
+                    return None;
+                };
+                let relation = staged_sources.get(table_oid)?;
+                let projected = expressions
+                    .iter()
+                    .enumerate()
+                    .map(|(index, expression)| {
+                        Some(format!(
+                            "{} AS {}",
+                            direct_append_projection_expr_sql(expression, scan)?,
+                            diff::quote_ident(&format!("__pgt_col_{index}")),
+                        ))
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                return Some(DirectAppendTreeSql {
+                    sql: format!(
+                        "SELECT c.__pgt_row_id, 'I'::text AS __pgt_action, {} \
+                           FROM {relation} AS c WHERE c.action = 'I'",
+                        projected.join(", ")
+                    ),
+                    columns: aliases.clone(),
+                });
             }
             let child = direct_append_tree_sql(child, staged_sources)?;
             let mut projected = Vec::with_capacity(expressions.len());
@@ -807,6 +1032,11 @@ pub(crate) fn generate_direct_append_delta_query(
 ) -> Result<Option<(String, Vec<String>)>, PgTrickleError> {
     let parsed = parse_defining_query_full(defining_query)?;
     if !parsed.cte_registry.entries.is_empty() || !is_key_preserving_append_tree(&parsed.tree) {
+        return Ok(None);
+    }
+    if direct_append_has_computed_projection(&parsed.tree)
+        && !direct_append_builtin_projection_functions_are_safe()?
+    {
         return Ok(None);
     }
     let Some(delta) = direct_append_tree_sql(&parsed.tree, staged_sources) else {
@@ -4530,6 +4760,117 @@ mod tests {
             &["id"],
         );
         assert!(direct_append_tree_sql(&zero_column_scan, &staged_sources).is_none());
+    }
+
+    #[test]
+    fn test_direct_append_accepts_only_row_local_1612_projection_forms() {
+        use crate::dvm::operators::test_helpers::qcolref;
+
+        let mut scan = scan_with_pk(
+            6,
+            "computed_src",
+            "public",
+            "a",
+            &["id", "company", "payload"],
+            &["id"],
+        );
+        if let parser::OpTree::Scan { columns, .. } = &mut scan {
+            columns[2].type_oid = 25;
+        }
+        let projection = project(
+            vec![
+                qcolref("a", "id"),
+                parser::Expr::Raw("CAST(\"a\".\"company\" AS pg_catalog.int8)".into()),
+                parser::Expr::FuncCall {
+                    func_name: "rtrim".into(),
+                    args: vec![parser::Expr::FuncCall {
+                        func_name: "translate".into(),
+                        args: vec![
+                            qcolref("a", "payload"),
+                            parser::Expr::Literal("'\t\n\r'".into()),
+                            parser::Expr::Literal("'   '".into()),
+                        ],
+                    }],
+                },
+            ],
+            vec!["id", "company", "payload"],
+            scan.clone(),
+        );
+        assert!(is_key_preserving_append_tree(&projection));
+        let delta = direct_append_tree_sql(
+            &projection,
+            &HashMap::from([(6, "pg_temp.computed_changes".to_string())]),
+        )
+        .unwrap();
+        assert!(delta.sql.contains("CAST(c.\"company\" AS pg_catalog.int8)"));
+        assert!(delta.sql.contains(
+            "pg_catalog.rtrim(pg_catalog.translate(c.\"payload\", E'\\t\\n\\r', '   '))"
+        ));
+
+        let bigint_projection = project(
+            vec![
+                qcolref("a", "id"),
+                parser::Expr::Raw("CAST(\"a\".\"company\" AS bigint)".into()),
+            ],
+            vec!["id", "company"],
+            scan.clone(),
+        );
+        assert!(is_key_preserving_append_tree(&bigint_projection));
+        assert!(
+            direct_append_tree_sql(
+                &bigint_projection,
+                &HashMap::from([(6, "pg_temp.computed_changes".to_string())]),
+            )
+            .unwrap()
+            .sql
+            .contains("CAST(c.\"company\" AS pg_catalog.int8)")
+        );
+
+        if let parser::OpTree::Scan { columns, .. } = &mut scan {
+            columns[1].type_oid = 25;
+        }
+        let unsafe_cast = project(
+            vec![
+                qcolref("a", "id"),
+                parser::Expr::Raw("CAST(\"a\".\"company\" AS pg_catalog.int8)".into()),
+            ],
+            vec!["id", "company"],
+            scan.clone(),
+        );
+        assert!(!is_key_preserving_append_tree(&unsafe_cast));
+
+        let wrong_normalization = project(
+            vec![
+                qcolref("a", "id"),
+                parser::Expr::FuncCall {
+                    func_name: "rtrim".into(),
+                    args: vec![parser::Expr::FuncCall {
+                        func_name: "translate".into(),
+                        args: vec![
+                            qcolref("a", "payload"),
+                            parser::Expr::Literal("'x'".into()),
+                            parser::Expr::Literal("' '".into()),
+                        ],
+                    }],
+                },
+            ],
+            vec!["id", "payload"],
+            scan.clone(),
+        );
+        assert!(!is_key_preserving_append_tree(&wrong_normalization));
+
+        let unsupported = project(
+            vec![
+                qcolref("a", "id"),
+                parser::Expr::FuncCall {
+                    func_name: "lower".into(),
+                    args: vec![qcolref("a", "payload")],
+                },
+            ],
+            vec!["id", "payload"],
+            scan,
+        );
+        assert!(!is_key_preserving_append_tree(&unsupported));
     }
 
     // ── Cache ops: invalidate / get / is_deduplicated ───────────────
