@@ -732,7 +732,7 @@ jobs:
           attempt="$GITHUB_WORKSPACE/harness/target/exploratory-rag-pair"
           if [[ -d "$attempt" ]]; then
             mkdir -p "$dest/pair"
-            rsync -a --exclude='/baseline/build/target/' --exclude='/candidate/build/target/' "$attempt/" "$dest/pair/"
+            rsync -a --exclude='cargo-home/' --exclude='/baseline/build/target/' --exclude='/candidate/build/target/' "$attempt/" "$dest/pair/"
             for side in baseline candidate; do
               pkg="$attempt/$side/build/target/release/pg_trickle-pg18"
               if [[ -d "$pkg" ]]; then

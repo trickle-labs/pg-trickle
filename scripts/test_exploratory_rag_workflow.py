@@ -1,7 +1,10 @@
 """Contract checks for the manually dispatched exploratory RAG workflow."""
 
 import re
+import os
 import subprocess
+import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -54,6 +57,27 @@ class ExploratoryRagWorkflowTests(unittest.TestCase):
         self.assertIn("overwrite: false", upload)
         self.assertIn("if-no-files-found: error", upload)
         self.assertIn("not release qualification", self.text)
+
+    def test_collection_keeps_logs_and_package_but_omits_cargo_cache(self):
+        collect = self.steps["Collect first-attempt evidence"]
+        script = textwrap.dedent(collect.split("        run: |\n", 1)[1])
+        script = script.replace("'${{ job.status }}'", "failure")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            attempt = root / "harness/target/exploratory-rag-pair"
+            for relative in ("baseline/build/status.json", "baseline/build/build.log",
+                             "baseline/build/cargo-home/registry/cache",
+                             "baseline/build/target/release/pg_trickle-pg18/usr/lib/pg_trickle.so"):
+                path = attempt / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(relative)
+            env = dict(os.environ, GITHUB_WORKSPACE=str(root), GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="1")
+            subprocess.run(["bash", "-c", script], env=env, cwd=root, check=True)
+            evidence = root / "hosted-evidence/pair/baseline/build"
+            self.assertTrue((evidence / "status.json").is_file())
+            self.assertTrue((evidence / "build.log").is_file())
+            self.assertTrue((evidence / "target/release/pg_trickle-pg18/usr/lib/pg_trickle.so").is_file())
+            self.assertFalse((evidence / "cargo-home").exists())
 
     def test_tuple_pattern_accepts_only_complete_supported_values(self):
         validation = self.steps["Validate requested immutable revisions"]

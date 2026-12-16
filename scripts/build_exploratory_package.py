@@ -17,14 +17,59 @@ import candidate_provenance
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def check_source(source: Path, commit: str) -> None:
+def check_source(source: Path, commit: str, *, after_build: bool = False) -> dict[str, str] | None:
     def git(*args: str) -> str:
         return subprocess.run(["git", *args], cwd=source, check=True, text=True,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout.strip()
+    def check_index_flags() -> None:
+        flagged = [item[2:] for item in git("ls-files", "-v", "-z").split("\0")
+                   if item and (len(item) < 3 or item[0] != "H" or item[1] != " ")]
+        if flagged:
+            raise ValueError(f"source index has unsupported flags: {flagged[:10]!r}")
     if git("rev-parse", "HEAD") != commit:
         raise ValueError("source HEAD does not match requested commit")
-    if git("status", "--porcelain", "--untracked-files=all") or git("clean", "-ndx"):
-        raise ValueError("source checkout is not fresh and clean")
+    check_index_flags()
+    status = git("status", "--porcelain", "--untracked-files=all")
+    if status:
+        raise ValueError(f"source checkout is not fresh and clean; status={status!r}")
+    generated = source / "tests/generated/schema.rs"
+    generated_evidence = None
+    if after_build:
+        for path in (source / "tests", source / "tests/generated", generated):
+            if path.is_symlink():
+                raise ValueError(f"generated schema path is a symlink: {path.relative_to(source)}")
+        if generated.exists():
+            if not generated.is_file():
+                raise ValueError("generated schema is not a regular file")
+            ignored = git("clean", "-nffdx", "-e", "/tests/generated/schema.rs")
+            if ignored:
+                raise ValueError(f"source checkout is not fresh and clean; clean={ignored!r}")
+            generator = source / "scripts/gen_test_schema.py"
+            if (source / "scripts").is_symlink() or generator.is_symlink() or not generator.is_file():
+                raise ValueError("generated schema verifier is not a regular source file")
+            entry = git("ls-files", "--stage", "--", "scripts/gen_test_schema.py")
+            if not re.fullmatch(r"100(?:644|755) [0-9a-f]{40,64} 0\tscripts/gen_test_schema\.py", entry):
+                raise ValueError("generated schema verifier is not a regular tracked file")
+            actual = generated.read_bytes()
+            expected = subprocess.run([sys.executable, "scripts/gen_test_schema.py"], cwd=source,
+                                      check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
+            if (any(path.is_symlink() for path in (source / "tests", source / "tests/generated", generated))
+                or not generated.is_file() or generated.read_bytes() != actual):
+                raise ValueError("generated schema changed during verification")
+            if actual != expected:
+                raise ValueError("generated schema does not match the pinned source generator")
+            generated_evidence = {"path": "tests/generated/schema.rs", "sha256": hashlib.sha256(actual).hexdigest()}
+    if git("rev-parse", "HEAD") != commit:
+        raise ValueError("source HEAD changed during verification")
+    check_index_flags()
+    status = git("status", "--porcelain", "--untracked-files=all")
+    if status:
+        raise ValueError(f"source checkout is not fresh and clean; status={status!r}")
+    clean_args = ("clean", "-nffdx", "-e", "/tests/generated/schema.rs") if generated_evidence else ("clean", "-nffdx")
+    ignored = git(*clean_args)
+    if ignored:
+        raise ValueError(f"source checkout is not fresh and clean; clean={ignored!r}")
+    return generated_evidence
 
 
 def check_harness(commit: str, output: Path) -> None:
@@ -117,7 +162,7 @@ def build(source: Path, commit: str, pg_config: Path, output: Path, harness_comm
         save()
         with (output / "build.log").open("x", encoding="utf-8") as log:
             subprocess.run(command, cwd=source, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
-        check_source(source, commit)
+        result["generated_schema"] = check_source(source, commit, after_build=True)
         if cargo_config_hashes(source) != result["source_cargo_config"]:
             raise ValueError("source Cargo config changed during the build")
         check_harness(harness_commit, output)
