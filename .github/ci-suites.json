@@ -3541,6 +3541,18 @@
       "observed_light_s": null,
       "observed_full_s": 5.38
     },
+    "e2e_bgworker_tests::test_scheduler_defers_pending_slot_retirement_and_progresses_while_locked_full_active": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "bgworker scheduler / WAL slot retirement / locked FULL capture ownership",
+      "assertion": "Pending WAL slot retirement and WAL transition admission defer without blocking while a locked FULL refresh holds capture ownership, unrelated streams progress, and deferred retirement completes after unlock",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_bgworker_tests::test_scheduler_idle_catalog_scaling_and_fresh_state": {
       "allocation": "full_only",
       "features": "pg18",

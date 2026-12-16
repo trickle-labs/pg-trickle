@@ -452,21 +452,30 @@ pub fn drop_replication_slot(slot_name: &str) -> Result<(), PgTrickleError> {
     Ok(())
 }
 
-fn locked_capture_owner(skip_locked: bool) -> Result<Option<String>, PgTrickleError> {
-    let sql = if skip_locked {
-        "SELECT (SELECT instance_id::text FROM pgtrickle.pgt_capture_instance
-         WHERE singleton AND state='ACTIVE'
-           AND database_oid=(SELECT oid FROM pg_database WHERE datname=current_database())
-           AND system_identifier=(SELECT system_identifier::text FROM pg_control_system())
-         FOR SHARE SKIP LOCKED)"
+const CAPTURE_OWNER_PROBE_SKIP_LOCKED_SQL: &str =
+    "SELECT (SELECT instance_id::text FROM pgtrickle.pgt_capture_instance
+     WHERE singleton AND state='ACTIVE'
+       AND database_oid=(SELECT oid FROM pg_database WHERE datname=current_database())
+       AND system_identifier=(SELECT system_identifier::text FROM pg_control_system())
+     FOR SHARE SKIP LOCKED)";
+
+const CAPTURE_OWNER_PROBE_BLOCKING_SQL: &str =
+    "SELECT (SELECT instance_id::text FROM pgtrickle.pgt_capture_instance
+     WHERE singleton AND state='ACTIVE'
+       AND database_oid=(SELECT oid FROM pg_database WHERE datname=current_database())
+       AND system_identifier=(SELECT system_identifier::text FROM pg_control_system())
+     FOR SHARE)";
+
+fn capture_owner_probe_sql(skip_locked: bool) -> &'static str {
+    if skip_locked {
+        CAPTURE_OWNER_PROBE_SKIP_LOCKED_SQL
     } else {
-        "SELECT (SELECT instance_id::text FROM pgtrickle.pgt_capture_instance
-         WHERE singleton AND state='ACTIVE'
-           AND database_oid=(SELECT oid FROM pg_database WHERE datname=current_database())
-           AND system_identifier=(SELECT system_identifier::text FROM pg_control_system())
-         FOR SHARE)"
-    };
-    Spi::get_one::<String>(sql)
+        CAPTURE_OWNER_PROBE_BLOCKING_SQL
+    }
+}
+
+fn locked_capture_owner(skip_locked: bool) -> Result<Option<String>, PgTrickleError> {
+    Spi::get_one::<String>(capture_owner_probe_sql(skip_locked))
         .map_err(|e| PgTrickleError::SpiError(format!("WAL retirement capture ownership: {e}")))
 }
 
@@ -489,6 +498,21 @@ pub fn retire_replication_slot(
 
 // Also records a committed cleanup obligation before nontransactional creation.
 fn reserve_slot_cleanup(source_oid: pg_sys::Oid, slot_name: &str) -> Result<(), PgTrickleError> {
+    reserve_slot_cleanup_with_lock(source_oid, slot_name, false).map(|_| ())
+}
+
+fn try_reserve_slot_cleanup(
+    source_oid: pg_sys::Oid,
+    slot_name: &str,
+) -> Result<bool, PgTrickleError> {
+    reserve_slot_cleanup_with_lock(source_oid, slot_name, true)
+}
+
+fn reserve_slot_cleanup_with_lock(
+    source_oid: pg_sys::Oid,
+    slot_name: &str,
+    skip_locked: bool,
+) -> Result<bool, PgTrickleError> {
     assert_valid_identifier(slot_name, "retiring replication slot")?;
     let slot = Spi::get_one_with_args::<bool>(
         "SELECT (SELECT coalesce(plugin='test_decoding' AND database=current_database(),false)
@@ -505,11 +529,14 @@ fn reserve_slot_cleanup(source_oid: pg_sys::Oid, slot_name: &str) -> Result<(), 
         }
         Some(true) => {}
     }
-    let owner = locked_capture_owner(false)?.ok_or_else(|| {
-        PgTrickleError::ReplicationSlotError(format!(
+    let Some(owner) = locked_capture_owner(skip_locked)? else {
+        if skip_locked {
+            return Ok(false);
+        }
+        return Err(PgTrickleError::ReplicationSlotError(format!(
             "slot '{slot_name}' retirement requires active capture ownership"
-        ))
-    })?;
+        )));
+    };
     let local = Spi::get_one_with_args::<bool>(
         "SELECT EXISTS(SELECT 1 FROM pgtrickle.pgt_change_tracking
                        WHERE source_relid=$1 AND source_placement='local')
@@ -540,12 +567,19 @@ fn reserve_slot_cleanup(source_oid: pg_sys::Oid, slot_name: &str) -> Result<(), 
             "slot '{slot_name}' has a pending reservation for another source or capture owner; retire that slot before retrying"
         )));
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Phase 0 only: the scheduler session lock excludes local creation/adoption.
 pub fn drain_retired_replication_slots() -> Result<(), PgTrickleError> {
     use crate::receipt::{RetiredSlotAction, RetiredSlotState};
+    let has_pending =
+        Spi::get_one::<bool>("SELECT EXISTS(SELECT 1 FROM pgtrickle.pgt_wal_slot_retirements)")
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+            .unwrap_or(false);
+    if !has_pending {
+        return Ok(());
+    }
     let Some(owner) = locked_capture_owner(true)? else {
         return Ok(());
     };
@@ -2955,7 +2989,9 @@ pub fn advance_wal_transitions_phase1(change_schema: &str) -> Result<Phase1Resul
                 match check_transition_eligible(dep, requested_mode.as_deref().unwrap_or("auto")) {
                     Ok(true) => {
                         let slot_name = slot_name_for_source(dep.source_relid);
-                        reserve_slot_cleanup(dep.source_relid, &slot_name)?;
+                        if !try_reserve_slot_cleanup(dep.source_relid, &slot_name)? {
+                            continue;
+                        }
                         // Check if slot already exists (SPI read — fine in Phase 1)
                         match get_existing_slot_lsn(&slot_name)? {
                             Some(slot_lsn) => {
@@ -4721,6 +4757,18 @@ mod tests {
         assert_eq!(old.get("customer_id").map(|s| s.as_str()), Some("5"));
         assert_eq!(old.get("order_id").map(|s| s.as_str()), Some("10"));
         assert_eq!(old.len(), 2);
+    }
+
+    #[test]
+    fn test_capture_owner_probe_sql_skip_locked_vs_blocking() {
+        let non_blocking = capture_owner_probe_sql(true);
+        assert!(non_blocking.contains("FOR SHARE SKIP LOCKED"));
+        assert!(non_blocking.contains("pgtrickle.pgt_capture_instance"));
+
+        let blocking = capture_owner_probe_sql(false);
+        assert!(blocking.contains("FOR SHARE)"));
+        assert!(!blocking.contains("SKIP LOCKED"));
+        assert!(blocking.contains("pgtrickle.pgt_capture_instance"));
     }
 
     // ── P2 property / fuzz tests ──────────────────────────────────────────
