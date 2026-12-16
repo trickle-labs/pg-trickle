@@ -37,9 +37,12 @@ that reaches this check, it requires the same container and a postmaster start
 time later than that container's previous successful payload observation. It
 records a failed comparison before rejecting the case. A sample that fails or
 is interrupted before commit has no post-sample attestation; retain its logs
-and do not treat it as attested. The check does not by itself bind an image to
-a source build, verify image identity, or orchestrate the paired matrix.
-Retain its observations with the attempt evidence.
+and do not treat it as attested. Set `PGT_RELEASE_EXPECTED_IMAGE_ID` to the
+full `sha256:` image ID to check and record the running container image at
+each observation. This requires the full container ID and keeps image identity
+consistent across restart observations. The check does not by itself bind an
+image to a source build or orchestrate the paired matrix. Retain its
+observations with the attempt evidence.
 
 The `centroid-cost-matrix` v0.109.0 qualification suite runs the filtered
 workload against the candidate package copied into the PostgreSQL test image.

@@ -62,6 +62,21 @@ def docker_exec(container: str, *args: str) -> str:
     return completed.stdout.strip()
 
 
+def image_observation(container: str, expected: str) -> dict[str, str]:
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", expected):
+        raise ValueError("expected image ID must be an immutable sha256 image ID")
+    completed = subprocess.run(
+        ["docker", "inspect", "--format={{.Image}}", container],
+        check=False, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    if completed.returncode != 0:
+        raise RuntimeError(completed.stderr.strip() or "cannot inspect container image")
+    observed = completed.stdout.strip()
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", observed):
+        raise ValueError("container image ID is not an immutable sha256 image ID")
+    return {"expected": expected, "observed": observed}
+
+
 def server_observation(container: str) -> dict[str, object]:
     row = docker_exec(
         container,
@@ -181,6 +196,7 @@ def restart_check(previous: list, observation: dict[str, object]) -> dict[str, o
         or prior.get("installed_payload_digest") != prior.get("payload_digest")
         or prior.get("candidate_commit") != observation.get("candidate_commit")
         or prior.get("artifact_digest") != observation.get("artifact_digest")
+        or (("image" in prior or "image" in observation) and prior.get("image") != observation.get("image"))
         or ("restart_check" in prior and (not isinstance(prior["restart_check"], dict)
                                           or prior["restart_check"].get("status") != "passed"))):
         return {"status": "failed", "reason": "prior observation does not match verified candidate"}
@@ -233,12 +249,21 @@ def main() -> int:
     parser.add_argument("--require-new-postmaster", action="store_true")
     args = parser.parse_args()
 
+    expected_image = os.environ.get("PGT_RELEASE_EXPECTED_IMAGE_ID")
+    if expected_image is not None and not re.fullmatch(r"[0-9a-f]{64}", args.container):
+        raise ValueError("image identity check requires a full immutable container ID")
     files = payload_files(args.candidate_root.resolve())
     digest = payload_digest(files)
     server = server_observation(args.container)
+    if expected_image is not None and server.get("container_id") != args.container:
+        raise ValueError("server observation returned a different container ID")
     observed = installed_files(args.container, files)
+    image = image_observation(args.container, expected_image) if expected_image is not None else None
+    image_matches = image is None or image["observed"] == image["expected"]
     if observed != files:
         print("ERROR: installed PostgreSQL payload differs from the candidate payload", file=sys.stderr, flush=True)
+    if not image_matches:
+        print("ERROR: running container image differs from the expected image", file=sys.stderr, flush=True)
     restart_valid = append_observation(
         args.output.resolve(),
         {
@@ -253,12 +278,13 @@ def main() -> int:
             "candidate_files": files,
             "installed_files": observed,
             "server": server,
+            **({"image": image} if image is not None else {}),
         },
         require_restart=args.require_new_postmaster,
     )
     if not restart_valid:
         print("ERROR: post-restart observation did not establish a new postmaster", file=sys.stderr, flush=True)
-    return int(observed != files or not restart_valid)
+    return int(observed != files or not restart_valid or not image_matches)
 
 
 if __name__ == "__main__":
