@@ -59,6 +59,13 @@ attempts and unexecuted repetitions remain in the new output directory. Use
 `--help` for inputs. The runner checks for active containers but cannot prove
 host-wide idleness; inspect runner conditions and the retained raw data before
 interpreting results. This is exploratory evidence, not release qualification.
+
+After retaining all six shard directories, run
+`python3 scripts/check_exploratory_centroid_matrix.py <shard1> <shard2> <shard3> <shard4> <shard5> <shard6>`
+to check the complete matrix and its raw evidence. The directories must retain
+their original internal layout, though they can be moved together or separately.
+The check reports independently built package digests; it cannot establish host
+idleness or whether an earlier attempt failed. Keep that history separately.
 On interruption the runner attempts to terminate its process group and remove
 only containers with its unique test-run label. A hard kill, runner loss, or
 Docker cleanup failure can leave incomplete evidence or resources; inspect the
