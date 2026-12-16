@@ -4267,6 +4267,16 @@ fn start_shadow_full_refresh(name: &str) -> i64 {
             name,
             security_context::EntryContext::SecurityDefiner,
         )?;
+        if crate::config::shadow_full_execution_contained() {
+            return Err(PgTrickleError::ShadowBuildAborted {
+                code: "SHADOW_FULL_CONTAINED".to_string(),
+                detail: format!(
+                    "shadow FULL execution is disabled in v0.109.0 release packages (#1519) \
+                     for {}.{}; use pgtrickle.refresh_stream_table(...) with full_refresh_strategy = 'locked'",
+                    st.pgt_schema, st.pgt_name
+                ),
+            });
+        }
         // SAFETY: IsTransactionBlock reads the current PostgreSQL backend's transaction state.
         let in_tx_block = unsafe { pg_sys::IsTransactionBlock() };
         match crate::refresh::shadow_eligibility::check_shadow_eligibility(&st, in_tx_block)? {

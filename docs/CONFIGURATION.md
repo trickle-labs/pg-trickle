@@ -645,15 +645,23 @@ SET pg_trickle.refresh_strategy = 'auto';
 
 ### Concurrent shadow FULL refresh
 
-Operators can start an asynchronous build with
-`SELECT pgtrickle.start_shadow_full_refresh('my_st')`, inspect its lifecycle
-with `SELECT * FROM pgtrickle.shadow_build_status()`, and cancel a pre-cutover
-build with `SELECT pgtrickle.cancel_shadow_refresh('my_st')`. To wait for a
-terminal result, use the top-level procedure
-`CALL pgtrickle.refresh_stream_table_concurrent('my_st')`. It requires
-`READ COMMITTED` isolation and cannot start inside an explicit transaction
-block. The existing synchronous `refresh_stream_table()` API remains usable
-inside explicit transactions.
+> [!NOTE]
+> **v0.109.0 Containment (#1519):** Unqualified Shadow FULL execution
+> (manual, scheduled, automatic strategy selection, and concurrent refresh
+> entrypoints) is explicitly disabled in v0.109.0 shipping packages even when
+> `pg_trickle.full_refresh_strategy` is set to `'shadow_preferred'`,
+> `'shadow_required'`, or `'auto'`. Ordinary `locked` FULL refresh and
+> DIFFERENTIAL refresh remain unaffected, and `pgtrickle.shadow_build_status()`,
+> `pgtrickle.cancel_shadow_refresh()`, and orphan/reaper cleanup remain active
+> for inspecting or recovering any persisted build state.
+
+Operators can inspect any persisted builds with
+`SELECT * FROM pgtrickle.shadow_build_status()`, and cancel a pre-cutover
+build with `SELECT pgtrickle.cancel_shadow_refresh('my_st')`. Explicit
+requests via `SELECT pgtrickle.start_shadow_full_refresh('my_st')` and
+`CALL pgtrickle.refresh_stream_table_concurrent('my_st')` fail explicitly
+(`SHADOW_FULL_CONTAINED`) in v0.109.0 shipping packages; use the synchronous
+`pgtrickle.refresh_stream_table()` API with `pg_trickle.full_refresh_strategy = 'locked'`.
 
 During Phase 3.5, pg_trickle records the direct deferred stream-table consumers
 and stages signed row images for the difference between live and shadow

@@ -1806,9 +1806,7 @@ fn finalize_trimmed_cut(cut: PreparedRetentionCut) -> Result<(), crate::error::P
     })?;
     if let Some(pre) = pre {
         let schema = crate::config::pg_trickle_change_buffer_schema();
-        crate::cdc::set_sync_commit_for_buffer(&format!("changes_pgt_{}", st.pgt_id))?;
-        crate::cdc::validate_st_change_buffer(st.pgt_id, &schema)?;
-        let buffer = crate::sql_builder::qualified(&schema, &format!("changes_pgt_{}", st.pgt_id));
+        let buffer = crate::cdc::lock_and_validate_st_change_buffer(st.pgt_id, &schema)?;
         // nosemgrep: rust.spi.run.dynamic-format — buffer, columns and temporary table are quoted identifiers.
         Spi::run(&format!(
             "INSERT INTO {buffer} (lsn, action, __pgt_row_id, source_xid, source_commit_at, {columns}) \
