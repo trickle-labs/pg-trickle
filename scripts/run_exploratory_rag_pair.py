@@ -26,6 +26,8 @@ VECTOR_IMAGES = {
     "0.8.7": "pgvector/pgvector:0.8.7-pg18@sha256:c29f30688a9ad961691bdf0ec1650717cc132a5814619d80f80463d6e4c42e47",
     "1.0.0": "pgvector/pgvector:1.0.0-pg18-bookworm@sha256:a4ef0e037c156e06c65a59e5633ef42cb70bf7c4008a48b2d36ebad76aa34784",
 }
+INHERITED_IMAGE_CONFIG = ("Entrypoint", "Cmd", "Env", "WorkingDir", "StopSignal", "ExposedPorts", "Volumes",
+                          "Healthcheck", "Labels", "Shell", "OnBuild")
 
 
 def write_status(path: Path, status: dict) -> None:
@@ -89,6 +91,41 @@ def capture_host(output: Path) -> None:
         logged(command, output / filename, cwd=ROOT)
 
 
+def inspect_image(reference: str) -> tuple[str, dict]:
+    def inspect(*args: str) -> dict:
+        completed = subprocess.run(["docker", "image", "inspect", *args, reference], check=True,
+                                   text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        images = json.loads(completed.stdout)
+        if not isinstance(images, list) or len(images) != 1 or not isinstance(images[0], dict):
+            raise ValueError("image inspection returned unexpected metadata")
+        return images[0]
+
+    image = inspect()
+    identity = image.get("Id")
+    if not isinstance(identity, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", identity):
+        raise ValueError("image did not return an immutable image ID")
+    platform = image if image.get("Os") == "linux" and image.get("Architecture") == "amd64" else inspect("--platform", "linux/amd64")
+    if platform.get("Os") != "linux" or platform.get("Architecture") != "amd64":
+        raise ValueError("image is not available for linux/amd64")
+    if not isinstance(platform.get("Config"), dict) or not isinstance(platform.get("RootFS", {}).get("Layers"), list):
+        raise ValueError("image is missing its runtime configuration or rootfs layers")
+    return identity, platform
+
+
+def verify_image_lineage(parent: dict, child: dict, *, user: str | None) -> dict:
+    parent_layers, child_layers = parent["RootFS"]["Layers"], child["RootFS"]["Layers"]
+    if not parent_layers or child_layers[:len(parent_layers)] != parent_layers:
+        raise ValueError("built image rootfs does not extend the selected parent")
+    parent_config, child_config = parent["Config"], child["Config"]
+    for key in INHERITED_IMAGE_CONFIG:
+        if parent_config.get(key) != child_config.get(key):
+            raise ValueError(f"built image changed inherited {key}")
+    if child_config.get("User") != user:
+        raise ValueError("built image has an unexpected runtime user")
+    return {"parent_layers": parent_layers, "child_layers": child_layers,
+            "config": {key: child_config.get(key) for key in (*INHERITED_IMAGE_CONFIG, "User")}}
+
+
 def provision(package: Path, commit: str, version: str, directory: Path, label: str) -> str:
     vector_ref = VECTOR_IMAGES[version]
     if vector_ref not in (ROOT / "tests/build_e2e_pgvector_image.sh").read_text(encoding="utf-8"):
@@ -98,32 +135,40 @@ def provision(package: Path, commit: str, version: str, directory: Path, label: 
     shutil.copytree(package / "usr/share/postgresql/18/extension", context / "candidate/extension")
     base_tag = f"pgt-explore-{label}-base:local"
     vector_tag = f"pgt-explore-{label}-vector:local"
-    logged(["docker", "pull", "postgres:18.6"], directory / "image-postgres-pull.log", cwd=ROOT)
-    postgres_id = subprocess.run(["docker", "image", "inspect", "postgres:18.6", "--format", "{{.Id}}"],
-                                 check=True, text=True, stdout=subprocess.PIPE).stdout.strip()
-    if not re.fullmatch(r"sha256:[0-9a-f]{64}", postgres_id):
-        raise ValueError("PostgreSQL base image did not return an immutable image ID")
+    logged(["docker", "pull", "--platform", "linux/amd64", "postgres:18.6"], directory / "image-postgres-pull.log", cwd=ROOT)
+    postgres_id, postgres_image = inspect_image("postgres:18.6")
+    digests = postgres_image.get("RepoDigests", [])
+    matches = {value for value in digests if isinstance(value, str)
+               and re.fullmatch(r"(?:docker\.io/library/)?postgres@sha256:[0-9a-f]{64}", value)} if isinstance(digests, list) else set()
+    if len(matches) != 1:
+        raise ValueError("PostgreSQL image lacks an unambiguous repository digest")
+    postgres_ref = matches.pop()
+    pinned_id, pinned_image = inspect_image(postgres_ref)
+    if postgres_id != pinned_id or postgres_image["RootFS"]["Layers"] != pinned_image["RootFS"]["Layers"]:
+        raise ValueError("PostgreSQL repository digest does not identify the selected image")
     dockerfile = (ROOT / "tests/Dockerfile.release-e2e").read_text(encoding="utf-8")
     if not dockerfile.startswith("FROM postgres:18.6\n"):
         raise ValueError("release image recipe has an unexpected PostgreSQL base")
     pinned_dockerfile = context / "Dockerfile.exploratory"
     with pinned_dockerfile.open("x", encoding="utf-8") as output:
-        output.write(dockerfile.replace("FROM postgres:18.6\n", f"FROM {postgres_id}\n", 1))
-    logged(["docker", "build", "-t", base_tag, "-f", str(pinned_dockerfile), str(context)],
+        output.write(dockerfile.replace("FROM postgres:18.6\n", f"FROM {postgres_ref}\n", 1))
+    logged(["docker", "build", "--platform", "linux/amd64", "-t", base_tag, "-f", str(pinned_dockerfile), str(context)],
            directory / "image-base.log", cwd=ROOT)
-    base_id = subprocess.run(["docker", "image", "inspect", base_tag, "--format", "{{.Id}}"],
-                             check=True, text=True, stdout=subprocess.PIPE).stdout.strip()
-    if not re.fullmatch(r"sha256:[0-9a-f]{64}", base_id):
-        raise ValueError("base image did not return an immutable image ID")
-    logged(["docker", "build", "--build-arg", f"PGVECTOR_IMAGE={vector_ref}", "--build-arg",
-            f"PGS_E2E_BASE_IMAGE={base_id}", "-t", vector_tag, "-f",
+    base_id, base_image = inspect_image(base_tag)
+    base_lineage = verify_image_lineage(pinned_image, base_image, user=pinned_image["Config"].get("User"))
+    if inspect_image(base_tag)[0] != base_id:
+        raise ValueError("base image tag changed before vector build")
+    logged(["docker", "build", "--platform", "linux/amd64", "--build-arg", f"PGVECTOR_IMAGE={vector_ref}", "--build-arg",
+            f"PGS_E2E_BASE_IMAGE={base_tag}", "-t", vector_tag, "-f",
             str(ROOT / "tests/Dockerfile.e2e-pgvector"), str(ROOT)], directory / "image-vector.log", cwd=ROOT)
-    image_id = subprocess.run(["docker", "image", "inspect", vector_tag, "--format", "{{.Id}}"],
-                              check=True, text=True, stdout=subprocess.PIPE).stdout.strip()
-    if not re.fullmatch(r"sha256:[0-9a-f]{64}", image_id):
-        raise ValueError("vector image did not return an immutable image ID")
+    image_id, vector_image = inspect_image(vector_tag)
+    if inspect_image(base_tag)[0] != base_id:
+        raise ValueError("base image tag changed during vector build")
+    vector_lineage = verify_image_lineage(base_image, vector_image, user="postgres")
     image_record = {"status": "unverified", "base_image_id": base_id, "postgres_base_image_id": postgres_id,
-                    "image_id": image_id,
+                    "postgres_repository_digest": postgres_ref, "base_lineage": base_lineage,
+                    "vector_lineage": vector_lineage, "image_id": image_id,
+                    "lineage_limit": "layer and inherited config checks do not rule out a transient local tag change",
                     "pgvector_source": vector_ref}
     write_status(directory / "image.json", image_record)
     provenance = candidate_provenance.verify_provenance(

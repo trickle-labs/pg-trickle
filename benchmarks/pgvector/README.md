@@ -41,7 +41,10 @@ collection; cancellation or host loss can prevent upload.
 This path is an integration probe, not release qualification or the complete
 paired matrix. One ordering and three samples do not establish a performance
 distribution. It checks for running containers, but cannot establish host
-idleness; its hosted end-to-end behavior remains unverified.
+idleness; its hosted end-to-end behavior remains unverified. The locally built
+intermediate image uses a unique tag checked before and after the vector build;
+layer ancestry and inherited runtime configuration are also checked. Those
+observations cannot rule out a transient tag change between checks.
 
 ### Exact-package centroid cost matrix
 

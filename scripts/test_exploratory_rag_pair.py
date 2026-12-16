@@ -1,6 +1,7 @@
 """Synthetic paired orchestration tests; no builds or containers are run."""
 
 import argparse
+import copy
 import json
 import os
 import signal
@@ -24,6 +25,82 @@ class ExploratoryRagPairTests(unittest.TestCase):
         return argparse.Namespace(output=output, baseline_source=Path("/baseline"), baseline_commit="a" * 40,
             candidate_source=Path("/candidate"), candidate_commit="b" * 40, harness_commit="c" * 40,
             pg_config=Path("/pg_config"), pgvector="0.8.7", rows=10_000, dimensions=768)
+
+    def test_image_lineage_requires_layers_and_runtime_config(self):
+        parent = {"RootFS": {"Layers": ["sha256:one", "sha256:two"]},
+                  "Config": {"Entrypoint": ["entry"], "Cmd": ["postgres"], "Env": ["X=1"], "User": ""}}
+        child = copy.deepcopy(parent)
+        child["RootFS"]["Layers"].append("sha256:three")
+        child["Config"]["User"] = "postgres"
+        result = pair.verify_image_lineage(parent, child, user="postgres")
+        self.assertEqual(result["parent_layers"], parent["RootFS"]["Layers"])
+        for change, message in (("layers", "rootfs"), ("env", "Env"), ("user", "runtime user")):
+            broken = copy.deepcopy(child)
+            if change == "layers":
+                broken["RootFS"]["Layers"][0] = "sha256:wrong"
+            elif change == "env":
+                broken["Config"]["Env"] = ["X=2"]
+            else:
+                broken["Config"]["User"] = "root"
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, message):
+                pair.verify_image_lineage(parent, broken, user="postgres")
+        for field in pair.INHERITED_IMAGE_CONFIG:
+            broken = copy.deepcopy(child)
+            broken["Config"][field] = "unexpected"
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, field):
+                pair.verify_image_lineage(parent, broken, user="postgres")
+
+    def test_inspect_image_checks_amd64_platform_and_metadata(self):
+        identity = "sha256:" + "a" * 64
+        arm = {"Id": identity, "Os": "linux", "Architecture": "arm64"}
+        amd = {"Id": "sha256:" + "b" * 64, "Os": "linux", "Architecture": "amd64",
+               "Config": {}, "RootFS": {"Layers": ["layer"]}}
+        responses = [subprocess.CompletedProcess([], 0, stdout=json.dumps([image])) for image in (arm, amd)]
+        with mock.patch.object(pair.subprocess, "run", side_effect=responses) as inspect:
+            observed, platform = pair.inspect_image("local:tag")
+        self.assertEqual(observed, identity)
+        self.assertEqual(platform, amd)
+        self.assertIn("--platform", inspect.call_args_list[1].args[0])
+        for invalid in ({**arm, "Id": "bad"}, {"Id": identity, "Os": "linux", "Architecture": "amd64"}):
+            with self.subTest(invalid=invalid), \
+                    mock.patch.object(pair.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout=json.dumps([invalid]))):
+                with self.assertRaises(ValueError):
+                    pair.inspect_image("local:tag")
+
+    def test_provision_pins_postgres_and_checks_intermediate_tag(self):
+        for moved in (None, "before", "after"):
+            with self.subTest(moved=moved), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                package = root / "package"
+                (package / "usr/lib/postgresql/18/lib").mkdir(parents=True)
+                (package / "usr/share/postgresql/18/extension").mkdir(parents=True)
+                postgres_ref = "postgres@sha256:" + "a" * 64
+                image = {"RepoDigests": [postgres_ref], "RootFS": {"Layers": ["base"]},
+                         "Config": {"Env": ["A=B"], "User": ""}}
+                base = copy.deepcopy(image)
+                base["RootFS"]["Layers"].append("extension")
+                vector = copy.deepcopy(base)
+                vector["RootFS"]["Layers"].append("vector")
+                vector["Config"]["User"] = "postgres"
+                aid, bid, vid = ("sha256:" + c * 64 for c in "abc")
+                inspections = [(aid, image), (aid, image), (bid, base),
+                               ("sha256:" + "d" * 64 if moved == "before" else bid, base), (vid, vector),
+                               ("sha256:" + "d" * 64 if moved == "after" else bid, base)]
+                with mock.patch.object(pair, "logged") as logged, \
+                        mock.patch.object(pair, "inspect_image", side_effect=inspections), \
+                        mock.patch.object(pair.candidate_provenance, "verify_provenance", return_value={"payload_digest": "e" * 64}), \
+                        mock.patch.object(pair.candidate_provenance, "verify_pgvector_image", return_value={}), \
+                        mock.patch.dict(pair.os.environ, {"GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1"}):
+                    if moved is not None:
+                        with self.assertRaisesRegex(ValueError, "tag changed"):
+                            pair.provision(package, "f" * 40, "0.8.7", root, "case")
+                    else:
+                        self.assertEqual(pair.provision(package, "f" * 40, "0.8.7", root, "case"), vid)
+                        dockerfile = (root / "image-context/Dockerfile.exploratory").read_text()
+                        self.assertTrue(dockerfile.startswith("FROM " + postgres_ref + "\n"))
+                        vector_command = logged.call_args_list[-1].args[0]
+                        self.assertIn("PGS_E2E_BASE_IMAGE=pgt-explore-case-base:local", vector_command)
+                        self.assertNotIn("PGS_E2E_BASE_IMAGE=" + bid, vector_command)
 
     def test_sides_build_and_run_serially_and_report_non_release(self):
         with tempfile.TemporaryDirectory(dir=pair.ROOT / "target") as directory:
