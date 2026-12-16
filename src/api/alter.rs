@@ -3167,11 +3167,21 @@ pub(crate) fn alter_stream_table_impl(
 
                 // ── Update catalog ──────────────────────────────────────
                 Spi::run_with_args(
-                "UPDATE pgtrickle.pgt_stream_tables \
-                 SET refresh_mode = $1, requested_refresh_mode = $2, updated_at = now() WHERE pgt_id = $3",
-                &[new_mode.as_str().into(), mode_str.to_uppercase().into(), st.pgt_id.into()],
-            )
-            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+                    "UPDATE pgtrickle.pgt_stream_tables \
+                 SET refresh_mode = $1, requested_refresh_mode = $2, \
+                     target_freshness_mode = CASE \
+                         WHEN $1 <> 'IMMEDIATE' AND target_freshness_mode = 'ON_COMMIT' THEN NULL \
+                         ELSE target_freshness_mode \
+                     END, \
+                     updated_at = now() \
+                 WHERE pgt_id = $3",
+                    &[
+                        new_mode.as_str().into(),
+                        mode_str.to_uppercase().into(),
+                        st.pgt_id.into(),
+                    ],
+                )
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
 
                 if old_mode != RefreshMode::Immediate && new_mode.is_immediate() {
                     for dep in deps.iter().filter(|dep| dep.source_type == "STREAM_TABLE") {
@@ -3346,6 +3356,16 @@ pub(crate) fn alter_stream_table_impl(
                     ));
                 }
                 let deps = StDependency::get_for_st(st.pgt_id)?;
+                if st.refresh_mode.is_immediate()
+                    && let Some(ht_source) = cdc::first_timescaledb_hypertable_for_st(st.pgt_id)?
+                {
+                    return Err(PgTrickleError::InvalidArgument(format!(
+                        "cannot resume IMMEDIATE stream table {schema}.{table_name}: source \"{ht_source}\" \
+             is a TimescaleDB hypertable; switch refresh_mode to 'DIFFERENTIAL', 'FULL', or 'AUTO' \
+             using pgtrickle.alter_stream_table('{schema}.{table_name}', refresh_mode => 'DIFFERENTIAL') \
+             before resuming"
+                    )));
+                }
                 if any_source_lacks_primary_key(
                     deps.iter()
                         .map(|dep| (dep.source_relid, dep.source_type.as_str())),
@@ -3755,6 +3775,16 @@ pub(crate) fn lock_drop_stream_table_plan(names: &[String]) -> Result<(), PgTric
         let (schema, table_name) = parse_qualified_name(name)?;
         let st = StreamTableMeta::get_by_name(&schema, &table_name)?;
         let deps = StDependency::get_for_st(st.pgt_id)?;
+        if st.refresh_mode.is_immediate()
+            && let Some(ht_source) = cdc::first_timescaledb_hypertable_for_st(st.pgt_id)?
+        {
+            return Err(PgTrickleError::InvalidArgument(format!(
+                "cannot resume IMMEDIATE stream table {schema}.{table_name}: source \"{ht_source}\" \
+             is a TimescaleDB hypertable; switch refresh_mode to 'DIFFERENTIAL', 'FULL', or 'AUTO' \
+             using pgtrickle.alter_stream_table('{schema}.{table_name}', refresh_mode => 'DIFFERENTIAL') \
+             before resuming"
+            )));
+        }
         consumers.push((st.pgt_id, st.pgt_relid));
         observed_edges.push((st.pgt_id, name.clone(), dependency_edge_keys(&deps)));
         for dep in deps {
@@ -3844,6 +3874,16 @@ pub(crate) fn execute_drop_stream_table(qualified_name: &str) -> Result<(), PgTr
     let st = StreamTableMeta::get_by_id(st.pgt_id)?
         .ok_or_else(|| PgTrickleError::NotFound(qualified_name.to_string()))?;
     let deps = StDependency::get_for_st(st.pgt_id)?;
+    if st.refresh_mode.is_immediate()
+        && let Some(ht_source) = cdc::first_timescaledb_hypertable_for_st(st.pgt_id)?
+    {
+        return Err(PgTrickleError::InvalidArgument(format!(
+            "cannot resume IMMEDIATE stream table {schema}.{table_name}: source \"{ht_source}\" \
+             is a TimescaleDB hypertable; switch refresh_mode to 'DIFFERENTIAL', 'FULL', or 'AUTO' \
+             using pgtrickle.alter_stream_table('{schema}.{table_name}', refresh_mode => 'DIFFERENTIAL') \
+             before resuming"
+        )));
+    }
     let mut observed_edges = observed_deps
         .iter()
         .map(|dep| (dep.source_relid.to_u32(), dep.source_type.as_str()))
@@ -4100,6 +4140,16 @@ fn resume_stream_table_impl(name: &str) -> Result<(), PgTrickleError> {
         )));
     }
     let deps = StDependency::get_for_st(st.pgt_id)?;
+    if st.refresh_mode.is_immediate()
+        && let Some(ht_source) = cdc::first_timescaledb_hypertable_for_st(st.pgt_id)?
+    {
+        return Err(PgTrickleError::InvalidArgument(format!(
+            "cannot resume IMMEDIATE stream table {schema}.{table_name}: source \"{ht_source}\" \
+             is a TimescaleDB hypertable; switch refresh_mode to 'DIFFERENTIAL', 'FULL', or 'AUTO' \
+             using pgtrickle.alter_stream_table('{schema}.{table_name}', refresh_mode => 'DIFFERENTIAL') \
+             before resuming"
+        )));
+    }
     let source_oids: Vec<_> = deps
         .iter()
         .filter(|dep| {
@@ -4195,6 +4245,12 @@ fn ensure_immediate_ivm_triggers(
     st: &StreamTableMeta,
     source_oid: pg_sys::Oid,
 ) -> Result<bool, PgTrickleError> {
+    if crate::cdc::is_timescaledb_hypertable_or_chunk(source_oid)? {
+        let source_name = crate::cdc::format_relation_name(source_oid);
+        return Err(crate::cdc::immediate_hypertable_rejection_error(
+            &source_name,
+        ));
+    }
     if crate::ivm::ivm_triggers_ready(source_oid, st.pgt_id)? {
         return Ok(false);
     }
@@ -4263,6 +4319,16 @@ fn repair_stream_table_impl(name: &str, refresh_immediate: bool) -> Result<Strin
     .ok_or_else(|| PgTrickleError::NotFound(format!("{}.{}", schema, table_name)))?;
     let st = StreamTableMeta::get_by_id(st.pgt_id)?
         .ok_or_else(|| PgTrickleError::NotFound(format!("{}.{}", schema, table_name)))?;
+
+    if st.refresh_mode.is_immediate()
+        && let Some(ht_source) = cdc::first_timescaledb_hypertable_for_st(st.pgt_id)?
+    {
+        return Err(PgTrickleError::InvalidArgument(format!(
+            "cannot repair IMMEDIATE stream table {schema}.{table_name}: source \"{ht_source}\" \
+             is a TimescaleDB hypertable; switch refresh_mode to 'DIFFERENTIAL', 'FULL', or 'AUTO' \
+             using pgtrickle.alter_stream_table('{schema}.{table_name}', refresh_mode => 'DIFFERENTIAL')"
+        )));
+    }
 
     // A repair may recreate storage and therefore must never proceed against
     // an unverified downstream publication binding.
@@ -4661,6 +4727,16 @@ fn pause_stream_table_impl(name: &str) -> Result<(), PgTrickleError> {
     }
 
     let deps = StDependency::get_for_st(st.pgt_id)?;
+    if st.refresh_mode.is_immediate()
+        && let Some(ht_source) = cdc::first_timescaledb_hypertable_for_st(st.pgt_id)?
+    {
+        return Err(PgTrickleError::InvalidArgument(format!(
+            "cannot resume IMMEDIATE stream table {schema}.{table_name}: source \"{ht_source}\" \
+             is a TimescaleDB hypertable; switch refresh_mode to 'DIFFERENTIAL', 'FULL', or 'AUTO' \
+             using pgtrickle.alter_stream_table('{schema}.{table_name}', refresh_mode => 'DIFFERENTIAL') \
+             before resuming"
+        )));
+    }
     let source_oids: Vec<_> = deps
         .iter()
         .filter(|dep| {

@@ -1438,6 +1438,16 @@ fn validate_and_parse_query(
     // Extract source dependencies
     let source_relids = normalize_source_relations(extract_source_relations(q)?);
 
+    // #1661: Reject unqualified IMMEDIATE refresh mode on TimescaleDB
+    // hypertable dependencies (including views and mixed source sets) before
+    // any storage table, catalog entry, or trigger installation.
+    if refresh_mode.is_immediate()
+        && let Some(ht_source) =
+            crate::cdc::first_timescaledb_hypertable_for_sources(&source_relids)?
+    {
+        return Err(crate::cdc::immediate_hypertable_rejection_error(&ht_source));
+    }
+
     // DIAG-2: Now that source_relids is available, emit the low-cardinality warning.
     if let Some((alg_names, group_cols, threshold)) = diag2_info {
         let estimated_groups = estimate_group_cardinality(&source_relids, &group_cols);
@@ -1631,6 +1641,16 @@ pub(crate) fn validate_incremental_mode_for_query(
     }
     if mode.is_immediate() {
         crate::dvm::validate_immediate_mode_support(defining_query)?;
+        let mut immediate_oids: Vec<pg_sys::Oid> =
+            source_oids.iter().copied().map(pg_sys::Oid::from).collect();
+        if let Ok(rel_sources) = helpers::extract_source_relations(defining_query) {
+            immediate_oids.extend(rel_sources.into_iter().map(|(oid, _)| oid));
+        }
+        immediate_oids.sort_unstable_by_key(|oid| oid.to_u32());
+        immediate_oids.dedup();
+        if let Some(ht_source) = crate::cdc::first_timescaledb_hypertable_source(&immediate_oids)? {
+            return Err(crate::cdc::immediate_hypertable_rejection_error(&ht_source));
+        }
     }
     let admission =
         crate::dvm::incremental_admission(&result, query_volatility, mode.is_immediate())?;

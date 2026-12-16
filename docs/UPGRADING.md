@@ -144,7 +144,9 @@ For TimescaleDB sources, check for earlier chunk drops or detachments.
 Review [chunk removal recovery](tutorials/PARTITIONED_TABLES.md) before
 resuming writes or rebuilding. A rebuild reflects the remaining source
 rows and can discard previously materialized history. Hypertable WAL CDC
-and IMMEDIATE mode remain unqualified.
+and `IMMEDIATE` mode are rejected (existing `IMMEDIATE` streams on
+hypertables or converted heap sources fail closed and require switching
+`refresh_mode` to `DIFFERENTIAL`, `FULL`, or `AUTO` before resuming).
 
 For trigger CDC, rebuild the capture functions after upgrading and before
 repairing results. This updates capture rules for future writes, including

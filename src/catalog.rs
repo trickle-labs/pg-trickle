@@ -2877,12 +2877,14 @@ pub(crate) fn reconcile_source_descendants(
         }
         if *needs_cdc_rebuild || *wal_on_hypertable {
             let change_schema = crate::config::pg_trickle_change_buffer_schema();
+            let effective_mode = StDependency::effective_cdc_mode_for_source(*source_relid)?;
             let non_trigger_cdc = *wal_on_hypertable
-                || StDependency::effective_cdc_mode_for_source(*source_relid)?
+                || effective_mode
+                    .as_deref()
                     .is_some_and(|mode| mode != "trigger");
             if non_trigger_cdc {
                 crate::wal_decoder::force_source_to_trigger(*source_relid, &change_schema)?;
-            } else {
+            } else if effective_mode.is_some() {
                 crate::cdc::rebuild::rebuild_cdc_trigger(*source_relid, &change_schema)?;
             }
         }
@@ -2891,10 +2893,19 @@ pub(crate) fn reconcile_source_descendants(
     let st = StreamTableMeta::get_by_id(pgt_id)?
         .ok_or_else(|| PgTrickleError::NotFound(format!("stream table {pgt_id}")))?;
     if st.refresh_mode.is_immediate() {
-        let detail = format!(
-            "source chunk topology changed on {}.{}; IMMEDIATE stream suspended for protected recovery via resume_stream_table",
-            st.pgt_schema, st.pgt_name
-        );
+        let ht_source = crate::cdc::first_timescaledb_hypertable_for_st(pgt_id)?;
+        let detail = if let Some(ref source_name) = ht_source {
+            format!(
+                "source \"{}\" on {}.{} became a TimescaleDB hypertable; IMMEDIATE mode is not supported — \
+                 switch refresh_mode to 'DIFFERENTIAL', 'FULL', or 'AUTO' before resuming",
+                source_name, st.pgt_schema, st.pgt_name
+            )
+        } else {
+            format!(
+                "source chunk topology changed on {}.{}; IMMEDIATE stream suspended for protected recovery via resume_stream_table",
+                st.pgt_schema, st.pgt_name
+            )
+        };
         if st.status == StStatus::Active {
             Spi::run_with_args(
                 "UPDATE pgtrickle.pgt_stream_tables \
@@ -2909,6 +2920,58 @@ pub(crate) fn reconcile_source_descendants(
                 &[detail.as_str().into(), pgt_id.into()],
             )
             .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+
+            let downstream_detail = format!(
+                "upstream IMMEDIATE stream table {}.{} suspended ({})",
+                st.pgt_schema, st.pgt_name, detail
+            );
+            let cascaded_ids: Vec<i64> = Spi::connect(|client| {
+                let rows = client
+                    .select(
+                        "WITH RECURSIVE downstream(pgt_id) AS ( \
+                             SELECT d.pgt_id \
+                             FROM pgtrickle.pgt_dependencies d \
+                             JOIN pgtrickle.pgt_stream_tables up ON up.pgt_relid = d.source_relid \
+                             WHERE up.pgt_id = $1 AND d.source_type = 'STREAM_TABLE' \
+                             UNION \
+                             SELECT d.pgt_id \
+                             FROM downstream ds \
+                             JOIN pgtrickle.pgt_stream_tables mid ON mid.pgt_id = ds.pgt_id \
+                             JOIN pgtrickle.pgt_dependencies d ON d.source_relid = mid.pgt_relid \
+                             WHERE d.source_type = 'STREAM_TABLE' \
+                         ) \
+                         UPDATE pgtrickle.pgt_stream_tables st \
+                            SET status = 'SUSPENDED', \
+                                needs_reinit = TRUE, \
+                                refresh_reason = 'PARTITION_TOPOLOGY_CHANGE', \
+                                refresh_reason_detail = $2, \
+                                last_error_message = $2, \
+                                last_error_at = now(), \
+                                updated_at = now() \
+                           FROM downstream d \
+                          WHERE st.pgt_id = d.pgt_id \
+                            AND st.status IN ('ACTIVE', 'INITIALIZING') \
+                         RETURNING st.pgt_id",
+                        None,
+                        &[pgt_id.into(), downstream_detail.as_str().into()],
+                    )
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+                let mut ids = Vec::new();
+                for row in rows {
+                    if let Some(id) = row
+                        .get::<i64>(1)
+                        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                    {
+                        ids.push(id);
+                    }
+                }
+                Ok::<_, PgTrickleError>(ids)
+            })?;
+            crate::shmem::signal_dag_invalidation(pgt_id);
+            for ds_id in cascaded_ids {
+                crate::shmem::signal_dag_invalidation(ds_id);
+            }
+            crate::shmem::bump_cache_generation();
         }
         return Ok(DescendantReconcileOutcome::Suspended(detail));
     }

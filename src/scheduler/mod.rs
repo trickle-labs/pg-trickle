@@ -4910,6 +4910,118 @@ fn compute_freshness_deadline(st: &StreamTableMeta) -> Option<TimestampWithTimeZ
         .unwrap_or(None)
 }
 
+/// Reconcile active `IMMEDIATE` stream tables against silent source topology
+/// changes (such as heap-to-hypertable conversion via `create_hypertable()` or
+/// silent inheritance child detachment) even though `IMMEDIATE` streams do not
+/// run on a scheduled refresh cadence.
+pub(super) fn reconcile_active_immediate_topology() -> Result<(), crate::error::PgTrickleError> {
+    use crate::error::PgTrickleError;
+
+    let active_immediate_ids: Vec<i64> = Spi::connect(|client| {
+        let rows = client.select(
+            "SELECT pgt_id FROM pgtrickle.pgt_stream_tables \
+             WHERE refresh_mode = 'IMMEDIATE' AND status = 'ACTIVE' \
+             ORDER BY pgt_id",
+            None,
+            &[],
+        )?;
+        let mut ids = Vec::new();
+        for row in rows {
+            if let Some(id) = row.get::<i64>(1)? {
+                ids.push(id);
+            }
+        }
+        Ok::<_, pgrx::spi::SpiError>(ids)
+    })
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+
+    let mut any_suspended = false;
+    for pgt_id in active_immediate_ids {
+        let changed = match crate::catalog::partition_snapshot_changed(pgt_id) {
+            Ok(changed) => changed,
+            Err(e) => {
+                warning!(
+                    "pg_trickle: topology check failed for IMMEDIATE stream table pgt_id={}: {}",
+                    pgt_id,
+                    e,
+                );
+                continue;
+            }
+        };
+        if !changed {
+            continue;
+        }
+
+        // Best-effort cleanup of stale IVM triggers on any source that became a
+        // TimescaleDB hypertable, guarded by NOWAIT lock acquisition inside a
+        // subtransaction BEFORE locking pgt_stream_tables FOR UPDATE so we never
+        // invert lock order or block on concurrent writers.
+        if let Ok(deps) = crate::catalog::StDependency::get_for_st(pgt_id) {
+            for dep in deps.iter().filter(|d| d.source_type == "TABLE") {
+                if crate::cdc::is_timescaledb_hypertable_or_chunk(dep.source_relid).unwrap_or(false)
+                {
+                    let subtxn = SubTransaction::begin();
+                    let locked_and_cleaned = pgrx::PgTryBuilder::new(AssertUnwindSafe(|| {
+                        let source_name = Spi::get_one_with_args::<String>(
+                            "SELECT format('%I.%I', n.nspname, c.relname) \
+                             FROM pg_catalog.pg_class c \
+                             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                             WHERE c.oid = $1",
+                            &[dep.source_relid.into()],
+                        )
+                        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+                        if let Some(fqn) = source_name {
+                            // nosemgrep: rust.spi.run.dynamic-format -- schema/table identifiers are quoted via format('%I.%I').
+                            Spi::run(&format!("LOCK TABLE {fqn} IN ACCESS EXCLUSIVE MODE NOWAIT"))
+                                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+                            crate::ivm::cleanup_ivm_triggers(dep.source_relid, pgt_id)?;
+                        }
+                        Ok::<(), PgTrickleError>(())
+                    }))
+                    .catch_others(|error| Err(PgTrickleError::SpiError(format!("{error:?}"))))
+                    .execute();
+                    if locked_and_cleaned.is_ok() {
+                        subtxn.commit();
+                    } else {
+                        subtxn.rollback();
+                    }
+                }
+            }
+        }
+
+        let locked = Spi::get_one_with_args::<i64>(
+            "SELECT pgt_id FROM pgtrickle.pgt_stream_tables \
+             WHERE pgt_id = $1 AND status = 'ACTIVE' FOR UPDATE SKIP LOCKED",
+            &[pgt_id.into()],
+        )
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        if locked.is_none() {
+            continue;
+        }
+
+        match crate::catalog::reconcile_source_descendants(pgt_id) {
+            Ok(crate::catalog::DescendantReconcileOutcome::Suspended(reason)) => {
+                warning!("pg_trickle: {reason}");
+                any_suspended = true;
+            }
+            Ok(_) => {}
+            Err(e) => {
+                warning!(
+                    "pg_trickle: failed to reconcile IMMEDIATE stream table pgt_id={}: {}",
+                    pgt_id,
+                    e,
+                );
+            }
+        }
+    }
+
+    if any_suspended {
+        crate::shmem::signal_dag_rebuild();
+        crate::shmem::bump_cache_generation();
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::dispatch::{

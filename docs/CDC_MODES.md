@@ -319,7 +319,7 @@ sources that require them, while all other trigger sources use `'statement'`:
   `SUSET` context, so a non-superuser role needs
   `GRANT SET ON PARAMETER pg_trickle.cdc_trigger_mode TO <role>`.
 
-#### Tested TimescaleDB scope and remaining limitations
+#### Tested TimescaleDB scope and compatibility matrix
 
 Automatic row-level CDC covers **ordinary hypertable DML only** and does **not**
 constitute complete TimescaleDB lifecycle support:
@@ -329,22 +329,17 @@ constitute complete TimescaleDB lifecycle support:
   (default), `DIFFERENTIAL` stream tables over keyed hypertables (`by_range` /
   `by_hash`) with rowstore and compressed columnstore chunks (`INSERT`,
   `UPDATE`, `DELETE`, multiple consumers, and `pgtrickle.rebuild_cdc_triggers()`).
-- **Chunk removal recovery & remaining limitations**:
-  - `drop_chunks()`, `detach_chunk()`, and internal TimescaleDB retention chunk
-    removals are reconciled via `pg_inherits` descendant snapshots (protected
-    `FULL` reinitialization and detached-chunk trigger guard/cleanup; see
-    [PARTITIONED_TABLES.md](tutorials/PARTITIONED_TABLES.md)); hypertable
-    `TRIM` / `RETAIN` partition retention is deferred to #1663.
-  - WAL-based CDC (`cdc_mode = 'wal'` / `'auto'`) is blocked for
-    TimescaleDB hypertables (tracked in #1660): both `auto` and explicit `wal`
-    requests remain on row-level trigger CDC, expose the blocker via
-    `pgtrickle.check_cdc_health()` and `pgtrickle.wal_source_status()`, and
-    revert existing WAL/transitioning or heap-to-hypertable conversions to
-    row triggers with protected `REINITIALIZE` recovery.
-  - `IMMEDIATE` refresh mode is not qualified for TimescaleDB hypertables
-    (tracked in #1661).
-  - Continuous aggregates, TimescaleDB Toolkit objects, and hypertables as
-    stream-table output storage are not supported.
+
+| Feature / Path | Effective Support | Runtime & Recovery Behavior |
+|---|---|---|
+| `FULL` refresh on hypertables | ✅ Supported | Re-evaluates the defining query under source locks across rowstore and columnstore chunks. |
+| `DIFFERENTIAL` / `AUTO` (row-trigger CDC) | ✅ Supported | `trigger_mode_for_source()` auto-selects row triggers; `drop_chunks()` / `detach_chunk()` / retention removals trigger protected `REINITIALIZE` recovery and detached-chunk trigger cleanup (see [PARTITIONED_TABLES.md](tutorials/PARTITIONED_TABLES.md)). |
+| `DIFFERENTIAL` / `AUTO` (statement-trigger CDC) | ❌ Overridden to row triggers | TimescaleDB rejects transition-table `DELETE` triggers on columnstore hypertables; pg_trickle forces row-level CDC triggers automatically. |
+| `DIFFERENTIAL` / `AUTO` (`cdc_mode = 'wal'` / `'auto'` WAL promotion) | ❌ Blocked (stays on row triggers) | Blocked by #1660: requests stay on row-level trigger CDC, expose the blocker in `pgtrickle.check_cdc_health()` and `pgtrickle.wal_source_status()`, and revert heap-to-hypertable WAL conversions to row triggers with protected `REINITIALIZE`. |
+| `IMMEDIATE` mode / `target_freshness => 'on_commit'` | ❌ Rejected (fail-closed) | Rejected at creation, `ALTER STREAM TABLE`, `repair_stream_table()`, `resume_stream_table()`, and trigger setup — including through views, TopK queries, and mixed sources (#1661). Existing `IMMEDIATE` streams whose heap source is converted to a hypertable fail closed on DML/`TRUNCATE`/refresh and are suspended by the scheduler until switched to `DIFFERENTIAL`, `FULL`, or `AUTO`. |
+| Downstream `IMMEDIATE` ST over a `DIFFERENTIAL` / `FULL` ST on a hypertable | ✅ Supported | The upstream stream table is an ordinary heap table; its refreshes fire the downstream `IMMEDIATE` triggers normally. |
+| Hypertable `TRIM` / `RETAIN` partition retention | ❌ Deferred (#1663) | Not admitted on hypertable sources. |
+| Continuous aggregates, Toolkit objects, hypertable storage output | ❌ Not supported | Not supported as stream-table inputs or output storage. |
 
 Note: `cdc_trigger_mode` is ignored when WAL-based CDC is active.
 
