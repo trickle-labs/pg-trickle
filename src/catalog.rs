@@ -3071,6 +3071,23 @@ impl RefreshRecord {
         pgt_id: i64,
         tick_watermark_lsn: Option<&str>,
     ) -> Result<Option<TimestampWithTimeZone>, PgTrickleError> {
+        Ok(Self::source_commit_at_inner(pgt_id, tick_watermark_lsn, false)?.flatten())
+    }
+
+    /// Non-blocking variant for periodic advisory maintenance: returns `Ok(None)`
+    /// when a source buffer currently holds an `AccessExclusiveLock` so the
+    /// scheduler never stalls behind buffer DDL/maintenance.
+    fn source_commit_at_if_unlocked(
+        pgt_id: i64,
+    ) -> Result<Option<Option<TimestampWithTimeZone>>, PgTrickleError> {
+        Self::source_commit_at_inner(pgt_id, None, true)
+    }
+
+    fn source_commit_at_inner(
+        pgt_id: i64,
+        tick_watermark_lsn: Option<&str>,
+        nonblocking: bool,
+    ) -> Result<Option<Option<TimestampWithTimeZone>>, PgTrickleError> {
         let keys: Vec<(String, String)> = Spi::connect(|client| {
             let rows = client
                 .select(
@@ -3104,16 +3121,21 @@ impl RefreshRecord {
             Ok(keys)
         })?;
         if keys.is_empty() {
-            return Ok(None);
+            return Ok(Some(None));
         }
 
         let schema = crate::config::pg_trickle_change_buffer_schema();
+        let qualified_buffers: Vec<String> = keys
+            .iter()
+            .map(|(key, _)| crate::sql_builder::qualified(&schema, key))
+            .collect();
         let upper_lsn_filter = tick_watermark_lsn
             .map(|lsn| format!(" AND lsn <= '{}'::pg_lsn", lsn.replace('\'', "''")))
             .unwrap_or_default();
         let selects = keys
             .iter()
-            .map(|(key, source_id)| {
+            .zip(qualified_buffers.iter())
+            .map(|((_, source_id), qualified)| {
                 format!(
                     r#"SELECT min(COALESCE(source_commit_at, CASE
                                WHEN current_setting('track_commit_timestamp', true) = 'on'
@@ -3125,18 +3147,46 @@ impl RefreshRecord {
                          AND (source_commit_at IS NOT NULL
                           OR (source_xid IS NOT NULL
                               AND current_setting('track_commit_timestamp', true) = 'on')){upper_lsn_filter}"#,
-                    qualified = crate::sql_builder::qualified(&schema, key),
+                    qualified = qualified,
                     pgt_id = pgt_id,
                     upper_lsn_filter = upper_lsn_filter
                 )
             })
             .collect::<Vec<_>>()
             .join(" UNION ALL ");
-        // nosemgrep: rust.spi.query.dynamic-format — buffer identifiers are catalog-derived and quote_identifier-escaped; numeric values are internal OIDs.
-        Spi::get_one::<TimestampWithTimeZone>(&format!(
-            "SELECT min(source_commit_at) FROM ({selects}) samples"
-        ))
-        .map_err(|e| PgTrickleError::SpiError(e.to_string()))
+        let query_sql = format!("SELECT min(source_commit_at) FROM ({selects}) samples");
+
+        if !nonblocking {
+            // nosemgrep: rust.spi.query.dynamic-format — buffer identifiers are catalog-derived and quote_identifier-escaped; numeric values are internal OIDs.
+            return Spi::get_one::<TimestampWithTimeZone>(&query_sql)
+                .map(Some)
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()));
+        }
+
+        let lock_list = qualified_buffers.join(", ");
+        let subtxn = crate::scheduler::SubTransaction::begin();
+        let probe_result = pgrx::PgTryBuilder::new(std::panic::AssertUnwindSafe(|| {
+            // nosemgrep: rust.spi.run.dynamic-format -- buffer identifiers are catalog-derived and quote_identifier-escaped.
+            Spi::run(&format!(
+                "LOCK TABLE {lock_list} IN ACCESS SHARE MODE NOWAIT"
+            ))
+            .map_err(|_| ())?;
+            // nosemgrep: rust.spi.query.dynamic-format -- buffer identifiers are catalog-derived and quote_identifier-escaped; numeric values are internal OIDs.
+            Spi::get_one::<TimestampWithTimeZone>(&query_sql).map_err(|_| ())
+        }))
+        .catch_others(|_| Err(()))
+        .execute();
+
+        match probe_result {
+            Ok(ts) => {
+                subtxn.commit();
+                Ok(Some(ts))
+            }
+            Err(()) => {
+                subtxn.rollback();
+                Ok(None)
+            }
+        }
     }
 
     /// Return a safely quoted exact source timestamp for generated downstream
@@ -3336,7 +3386,9 @@ impl RefreshRecord {
                 compatible: true,
             })
         };
-        let source_commit = Self::source_commit_at(pgt_id, None)?;
+        let Some(source_commit) = Self::source_commit_at_if_unlocked(pgt_id)? else {
+            return Ok(());
+        };
         let pending_age_ms = source_commit.and_then(|timestamp| {
             Spi::get_one_with_args::<f64>(
                 "SELECT EXTRACT(EPOCH FROM (clock_timestamp() - $1::timestamptz)) * 1000",

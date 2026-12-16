@@ -1433,38 +1433,24 @@ pub fn check_change_buffer_sizes() -> Vec<(u32, i64)> {
         return Vec::new();
     }
 
-    // PERF-1: Build a single UNION ALL query covering all source OIDs.
-    // Each subquery returns (source_oid::bigint, count::bigint).
-    let union_parts: Vec<String> = sources
+    let source_oids: Vec<u32> = sources.iter().map(|&relid| relid as u32).collect();
+    let buffers: Vec<String> = source_oids
         .iter()
-        .map(|&relid| {
-            let oid_u32 = relid as u32;
-            let buf = crate::cdc::buffer_qualified_name_for_oid(
+        .map(|&oid_u32| {
+            crate::cdc::buffer_qualified_name_for_oid(
                 &change_schema,
                 pgrx::pg_sys::Oid::from(oid_u32),
-            );
-            // SAFETY: buf is constructed from a PostgreSQL OID via buffer_qualified_name_for_oid;
-            // it is never user-supplied input.
-            format!("SELECT {oid_u32}::bigint AS oid, count(*)::bigint AS cnt FROM {buf}") // nosemgrep: rust.spi.query.dynamic-format
+            )
         })
         .collect();
-    let batched_sql = union_parts.join(" UNION ALL ");
 
-    Spi::connect(|client| match client.select(&batched_sql, None, &[]) {
-        Ok(result) => result
-            .into_iter()
-            .filter_map(|row| {
-                let oid = row.get::<i64>(1).ok().flatten()? as u32;
-                let cnt = row.get::<i64>(2).ok().flatten().unwrap_or(0);
-                if cnt > threshold {
-                    Some((oid, cnt))
-                } else {
-                    None
-                }
-            })
-            .collect(),
-        Err(_) => Vec::new(),
-    })
+    super::count_unlocked_buffers(&buffers)
+        .into_iter()
+        .filter_map(|(idx, cnt)| {
+            let &oid_u32 = source_oids.get(idx)?;
+            (cnt > threshold).then_some((oid_u32, cnt))
+        })
+        .collect()
 }
 
 // ── A44-9: wal_source_status() per-source WAL CDC diagnostics ────────────
