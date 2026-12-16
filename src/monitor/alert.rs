@@ -532,6 +532,29 @@ pub(crate) fn build_cdc_health_alert(
     }
 }
 
+/// Build the `check_cdc_health()` alert for a source in `WAL` or `TRANSITIONING`
+/// mode, ensuring blocked or unverified sources are never presented as healthy WAL.
+pub(crate) fn build_wal_cdc_health_alert(
+    lag_bytes: i64,
+    threshold_bytes: i64,
+    slot_exists: bool,
+    cdc_mode: CdcMode,
+    blocker: Result<Option<String>, String>,
+) -> Option<String> {
+    let base = build_cdc_health_alert(lag_bytes, threshold_bytes, slot_exists, cdc_mode);
+    let blocker_alert = match blocker {
+        Ok(Some(reason)) => Some(format!("WAL CDC blocked: {reason}")),
+        Ok(None) => None,
+        Err(e) => Some(format!("WAL CDC eligibility check failed: {e}")),
+    };
+    match (base, blocker_alert) {
+        (Some(a), Some(b)) => Some(format!("{a}; {b}")),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
 pub(crate) fn build_slot_lag_health_detail(
     lagging: &[String],
     threshold_bytes: i64,

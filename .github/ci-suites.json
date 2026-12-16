@@ -113,7 +113,9 @@
       "test_pg_dump_restore_recreates_oid_shifted_dag"
     ],
     "e2e_hypertable_tests": [
-      "test_inheritance_scheduler_zero_dml_catches_detach"
+      "test_blocked_wal_source_health_and_fallback_recovery",
+      "test_inheritance_scheduler_zero_dml_catches_detach",
+      "test_spoofed_hypertable_metadata_does_not_block_ordinary_heap_wal_cdc"
     ],
     "e2e_ivm_tests": [
       "test_ivm_alter_differential_to_immediate",
@@ -12409,6 +12411,42 @@
       "isolation": "parallel",
       "dual_reason": null,
       "cfg_note": "bgworker scheduler_interval_ms + dedicated instance",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_hypertable_tests::test_spoofed_hypertable_metadata_does_not_block_ordinary_heap_wal_cdc": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "extension runtime / WAL admission negative control",
+      "assertion": "Preloaded bgworker / logical WAL / spoofed TimescaleDB metadata ignored",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": "bgworker scheduler_interval_ms + logical WAL + dedicated instance",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_hypertable_tests::test_blocked_wal_source_health_and_fallback_recovery": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "extension runtime / WAL eligibility health & fallback",
+      "assertion": "Preloaded bgworker / logical WAL / blocked admission health & fallback recovery",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": "bgworker scheduler_interval_ms + logical WAL + dedicated instance",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_hypertable_tests::test_timescaledb_hypertable_wal_admission_blocked_and_conversion_recovers": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "timescale/timescaledb-ha:pg18 container with mounted pg_trickle package",
+      "risk_surface": "TimescaleDB hypertable WAL admission guard & heap-to-hypertable conversion",
+      "assertion": "Real TimescaleDB hypertable negative WAL admission, heap control, and conversion fallback",
+      "isolation": "dedicated",
+      "dual_reason": null,
+      "cfg_note": "ignored in PR CI; executed against timescale/timescaledb-ha:pg18",
       "observed_light_s": null,
       "observed_full_s": null
     },

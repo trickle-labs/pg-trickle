@@ -1521,14 +1521,14 @@ fn collect_wal_source_status_rows() -> Vec<(
             }
         });
 
-        // Determine blocked_reason for non-WAL sources.
-        let blocked_reason: Option<String> = match dep.cdc_mode {
-            CdcMode::Trigger => {
-                Some("Using trigger-based CDC; WAL CDC not yet activated".to_string())
-            }
-            CdcMode::Transitioning => Some("WAL CDC transition in progress".to_string()),
-            _ => None,
-        };
+        // Determine blocked_reason for non-WAL or blocked WAL sources.
+        let requested = StDependency::effective_requested_mode_for_source(dep.source_relid)
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "auto".to_string());
+        let blocker = wal_decoder::wal_transition_blocker(dep.source_relid, &requested)
+            .map_err(|e| e.to_string());
+        let blocked_reason = resolve_wal_source_blocked_reason(dep.cdc_mode, blocker);
 
         rows.push((
             source_relid,
@@ -1544,6 +1544,24 @@ fn collect_wal_source_status_rows() -> Vec<(
     }
 
     rows
+}
+
+/// Resolve `wal_source_status().blocked_reason` from the active CDC mode and
+/// live eligibility check so blocked WAL/TRANSITIONING sources are never
+/// reported as unblocked.
+pub(crate) fn resolve_wal_source_blocked_reason(
+    cdc_mode: CdcMode,
+    blocker: Result<Option<String>, String>,
+) -> Option<String> {
+    match (cdc_mode, blocker) {
+        (_, Ok(Some(reason))) => Some(reason),
+        (_, Err(e)) => Some(format!("WAL CDC eligibility check failed: {e}")),
+        (CdcMode::Trigger, Ok(None)) => {
+            Some("Using trigger-based CDC; WAL CDC not yet activated".to_string())
+        }
+        (CdcMode::Transitioning, Ok(None)) => Some("WAL CDC transition in progress".to_string()),
+        (CdcMode::Wal, Ok(None)) => None,
+    }
 }
 
 #[cfg(test)]
@@ -1576,5 +1594,24 @@ mod window_state_tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].1, "ERROR");
         assert!(rows[0].2.contains("pgtrickle.repair_stream_table()"));
+    }
+
+    #[test]
+    fn test_wal_source_blocked_reason_surfaces_hypertable_blocker_in_all_modes() {
+        let reason = "TimescaleDB hypertables are not eligible for WAL CDC; using row triggers";
+        for mode in [CdcMode::Trigger, CdcMode::Transitioning, CdcMode::Wal] {
+            let actual = resolve_wal_source_blocked_reason(mode, Ok(Some(reason.to_string())));
+            assert_eq!(actual.as_deref(), Some(reason));
+        }
+        let err_actual =
+            resolve_wal_source_blocked_reason(CdcMode::Wal, Err("catalog error".into()));
+        assert_eq!(
+            err_actual.as_deref(),
+            Some("WAL CDC eligibility check failed: catalog error")
+        );
+        assert_eq!(
+            resolve_wal_source_blocked_reason(CdcMode::Wal, Ok(None)),
+            None
+        );
     }
 }

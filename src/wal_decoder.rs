@@ -83,6 +83,12 @@ pub fn create_publication(source_oid: pg_sys::Oid) -> Result<(), PgTrickleError>
     if wal_capture_is_disabled() {
         return Err(wal_capture_unavailable());
     }
+    if cdc::is_timescaledb_hypertable(source_oid)? {
+        return Err(PgTrickleError::WalTransitionError(format!(
+            "TimescaleDB hypertable OID {} is not eligible for WAL CDC publication creation",
+            source_oid.to_u32()
+        )));
+    }
     let pub_name = publication_name_for_source(source_oid);
 
     // Get the fully-qualified source table name
@@ -99,7 +105,7 @@ pub fn create_publication(source_oid: pg_sys::Oid) -> Result<(), PgTrickleError>
     // Create publication if it doesn't already exist.
     // PostgreSQL doesn't have CREATE PUBLICATION IF NOT EXISTS, so check first.
     let exists = Spi::get_one_with_args::<bool>(
-        "SELECT EXISTS(SELECT 1 FROM pg_publication WHERE pubname = $1)",
+        "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_publication WHERE pubname = $1)",
         &[pub_name.as_str().into()],
     )
     .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
@@ -110,7 +116,7 @@ pub fn create_publication(source_oid: pg_sys::Oid) -> Result<(), PgTrickleError>
         // so child partition changes are published under the parent table's
         // identity, matching trigger-mode CDC behavior.
         let is_partitioned = Spi::get_one_with_args::<String>(
-            "SELECT relkind::text FROM pg_class WHERE oid = $1",
+            "SELECT relkind::text FROM pg_catalog.pg_class WHERE oid = $1",
             &[source_oid.into()],
         )
         .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
@@ -2654,14 +2660,50 @@ fn complete_wal_transition(
     // lock spans the two SPI calls below even if they run in sub-transactions.
     Spi::run_with_args("SELECT pg_advisory_lock($1)", &[lock_key.into()])
         .map_err(|e| PgTrickleError::SpiError(format!("advisory lock for COR-003: {}", e)))?;
-    let source_table = cdc::get_qualified_table_name(source_oid)?;
-    Spi::run(&format!("LOCK TABLE {source_table} IN SHARE MODE")) // nosemgrep: rust.spi.run.dynamic-format — source_table is PostgreSQL format('%I.%I') output from a catalog OID.
-        .map_err(|e| PgTrickleError::CdcCutoverUnproven {
+    let source_table = match cdc::get_qualified_table_name(source_oid) {
+        Ok(name) => name,
+        Err(e) => {
+            let _ = Spi::run_with_args("SELECT pg_advisory_unlock($1)", &[lock_key.into()]);
+            return Err(e);
+        }
+    };
+    if let Err(e) = Spi::run(&format!("LOCK TABLE {source_table} IN SHARE MODE")) {
+        // nosemgrep: rust.spi.run.dynamic-format — source_table is PostgreSQL format('%I.%I') output from a catalog OID.
+        let _ = Spi::run_with_args("SELECT pg_advisory_unlock($1)", &[lock_key.into()]);
+        return Err(PgTrickleError::CdcCutoverUnproven {
             source_oid: oid_u32,
             target: "WAL".to_string(),
             required_lsn: "source lock".to_string(),
             confirmed_lsn: Some(e.to_string()),
-        })?;
+        });
+    }
+
+    // Final cutover recheck under SHARE lock: reject hypertables and any
+    // concurrent DDL that invalidated eligibility before dropping triggers.
+    match recheck_source_eligible_for_wal(source_oid) {
+        Ok(true) => {}
+        Ok(false) => {
+            let _ = Spi::run_with_args("SELECT pg_advisory_unlock($1)", &[lock_key.into()]);
+            warning!(
+                "pg_trickle: final WAL cutover recheck failed for source OID {} \
+                 — aborting cutover back to triggers",
+                oid_u32
+            );
+            abort_wal_transition(source_oid, _pgt_id, change_schema)?;
+            return Ok(());
+        }
+        Err(e) => {
+            let _ = Spi::run_with_args("SELECT pg_advisory_unlock($1)", &[lock_key.into()]);
+            warning!(
+                "pg_trickle: final WAL cutover recheck error for source OID {}: {} \
+                 — aborting cutover back to triggers",
+                oid_u32,
+                e
+            );
+            abort_wal_transition(source_oid, _pgt_id, change_schema)?;
+            return Ok(());
+        }
+    }
 
     // Step 1: Update catalog to WAL mode FIRST.
     // After this point the scheduler knows the source is in WAL mode.  Any
@@ -2740,13 +2782,13 @@ pub fn abort_wal_transition(
 fn ensure_trigger_for_source(
     source_oid: pg_sys::Oid,
     change_schema: &str,
+    force_rebuild: bool,
 ) -> Result<(), PgTrickleError> {
-    if cdc::trigger_exists(source_oid)? {
+    if !force_rebuild && cdc::trigger_exists(source_oid)? {
         return Ok(());
     }
-    cdc::drop_change_trigger(source_oid, change_schema)?;
     let pk_columns = cdc::resolve_pk_columns(source_oid)?;
-    if pk_columns.is_empty() {
+    if pk_columns.is_empty() && !cdc::trigger_exists(source_oid)? {
         return Err(PgTrickleError::CdcStateInvalid {
             pgt_id: 0,
             source_name: format!("OID {}", source_oid.to_u32()),
@@ -2754,7 +2796,8 @@ fn ensure_trigger_for_source(
             reason: "cannot restore trigger without a primary key".to_string(),
         });
     }
-    let columns = cdc::resolve_source_column_defs(source_oid)?;
+    cdc::drop_change_trigger(source_oid, change_schema)?;
+    let columns = cdc::resolve_referenced_column_defs(source_oid)?;
     let source_id = crate::citus::SourceIdentifier::from_oid(source_oid).unwrap_or_else(|_| {
         crate::citus::SourceIdentifier::from_oid_and_stable_name(
             source_oid,
@@ -2768,6 +2811,14 @@ fn ensure_trigger_for_source(
         &columns,
         &source_id.stable_name,
     )?;
+    if !cdc::trigger_exists(source_oid)? {
+        return Err(PgTrickleError::CdcStateInvalid {
+            pgt_id: 0,
+            source_name: format!("OID {}", source_oid.to_u32()),
+            buffer: "CDC trigger".to_string(),
+            reason: "restored CDC triggers are missing or disabled".to_string(),
+        });
+    }
     Ok(())
 }
 
@@ -2801,7 +2852,7 @@ pub fn force_source_to_trigger(
             required_lsn: "source lock".to_string(),
             confirmed_lsn: Some(e.to_string()),
         })?;
-    ensure_trigger_for_source(source_oid, change_schema)?;
+    ensure_trigger_for_source(source_oid, change_schema, previous_mode.is_some())?;
 
     let mut slot_names: Vec<String> = source_deps
         .iter()
@@ -2836,25 +2887,6 @@ pub fn force_source_to_trigger(
             )
             .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
         }
-    }
-
-    if !cdc::trigger_exists(source_oid)? {
-        cdc::drop_change_trigger(source_oid, change_schema)?;
-        let pk_columns = cdc::resolve_pk_columns(source_oid)?;
-        let columns = cdc::resolve_source_column_defs(source_oid)?;
-        let src_id = crate::citus::SourceIdentifier::from_oid(source_oid).unwrap_or_else(|_| {
-            crate::citus::SourceIdentifier::from_oid_and_stable_name(
-                source_oid,
-                source_oid.to_u32().to_string(),
-            )
-        });
-        cdc::create_change_trigger(
-            source_oid,
-            change_schema,
-            &pk_columns,
-            &columns,
-            &src_id.stable_name,
-        )?;
     }
 
     if let Some(prev) = previous_mode {
@@ -3042,6 +3074,39 @@ pub fn advance_wal_transitions_phase1(change_schema: &str) -> Result<Phase1Resul
                 }
             }
             CdcMode::Transitioning => {
+                // Re-verify eligibility before polling WAL so hypertable
+                // conversion or DDL invalidation aborts immediately without
+                // waiting for consecutive WAL poll failures.
+                match recheck_source_eligible_for_wal(dep.source_relid) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        warning!(
+                            "pg_trickle: TRANSITIONING source OID {} is no longer eligible \
+                             for WAL CDC — aborting transition back to triggers",
+                            source_key,
+                        );
+                        reset_wal_error_count(source_key);
+                        pending_aborts.push(PendingAbort {
+                            source_relid: dep.source_relid,
+                            pgt_id: dep.pgt_id,
+                        });
+                        continue;
+                    }
+                    Err(e) => {
+                        warning!(
+                            "pg_trickle: eligibility recheck error for TRANSITIONING source OID {}: {} \
+                             — aborting transition back to triggers",
+                            source_key,
+                            e,
+                        );
+                        reset_wal_error_count(source_key);
+                        pending_aborts.push(PendingAbort {
+                            source_relid: dep.source_relid,
+                            pgt_id: dep.pgt_id,
+                        });
+                        continue;
+                    }
+                }
                 // Poll WAL changes (both trigger and WAL are active).
                 // Use catch_unwind for the same reason as the Wal branch:
                 // a missing/invalid slot causes a PG ERROR → Rust panic.
@@ -3103,6 +3168,39 @@ pub fn advance_wal_transitions_phase1(change_schema: &str) -> Result<Phase1Resul
                 }
             }
             CdcMode::Wal => {
+                // Re-verify eligibility before polling WAL so hypertable
+                // conversion or DDL invalidation triggers immediate fallback
+                // to safe trigger CDC and protected recovery.
+                match recheck_source_eligible_for_wal(dep.source_relid) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        warning!(
+                            "pg_trickle: WAL source OID {} is no longer eligible \
+                             for WAL CDC — falling back to triggers",
+                            source_key,
+                        );
+                        reset_wal_error_count(source_key);
+                        pending_aborts.push(PendingAbort {
+                            source_relid: dep.source_relid,
+                            pgt_id: dep.pgt_id,
+                        });
+                        continue;
+                    }
+                    Err(e) => {
+                        warning!(
+                            "pg_trickle: eligibility recheck error for WAL source OID {}: {} \
+                             — falling back to triggers",
+                            source_key,
+                            e,
+                        );
+                        reset_wal_error_count(source_key);
+                        pending_aborts.push(PendingAbort {
+                            source_relid: dep.source_relid,
+                            pgt_id: dep.pgt_id,
+                        });
+                        continue;
+                    }
+                }
                 // Poll WAL changes (steady-state WAL mode).
                 // Use catch_unwind because a missing/invalid slot causes a
                 // PG ERROR → Rust panic that would bypass the error counter.
@@ -3199,19 +3297,62 @@ fn check_transition_eligible(
     Ok(wal_transition_blocker(dep.source_relid, requested_mode)?.is_none())
 }
 
+/// Pure shape-based WAL CDC eligibility blocker.
+///
+/// Rejects TimescaleDB hypertables (which can have `relkind = 'r'` while writes
+/// occur on chunks), native partitioned parents (`relkind = 'p'`), and
+/// non-ordinary relations.
+pub(crate) fn wal_source_shape_blocker(
+    relkind: Option<&str>,
+    is_hypertable: bool,
+) -> Option<&'static str> {
+    match relkind {
+        Some("r") => {
+            if is_hypertable {
+                Some("TimescaleDB hypertables are not eligible for WAL CDC; using row triggers")
+            } else {
+                None
+            }
+        }
+        Some("p") => {
+            if is_hypertable {
+                Some("TimescaleDB hypertables are not eligible for WAL CDC; using row triggers")
+            } else {
+                Some(
+                    "partitioned parent relations are not yet eligible for WAL CDC; using triggers",
+                )
+            }
+        }
+        _ => Some("WAL CDC requires an ordinary source table"),
+    }
+}
+
 /// Explain why a requested trigger-to-WAL transition cannot start.
 ///
 /// This is intentionally the same prerequisite check used by the scheduler
 /// and the health view; a per-table 'wal' request must not silently remain
 /// on triggers. FULL replica identity is required by the current decoder's
-/// old-row reconstruction, and partitioned parents are not admitted by its
-/// cutover safety recheck.
+/// old-row reconstruction, and partitioned parents and TimescaleDB hypertables
+/// are not admitted by its cutover safety recheck.
 pub(crate) fn wal_transition_blocker(
     source_oid: pg_sys::Oid,
     requested_mode: &str,
 ) -> Result<Option<String>, PgTrickleError> {
     if !matches!(requested_mode, "auto" | "wal") {
         return Ok(None);
+    }
+    let relkind = Spi::get_one_with_args::<String>(
+        "SELECT relkind::text FROM pg_catalog.pg_class WHERE oid = $1",
+        &[source_oid.into()],
+    )
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+    let is_hypertable = if matches!(relkind.as_deref(), Some("r" | "p")) {
+        cdc::is_timescaledb_hypertable(source_oid)?
+    } else {
+        false
+    };
+    if let Some(reason) = wal_source_shape_blocker(relkind.as_deref(), is_hypertable) {
+        return Ok(Some(reason.to_string()));
     }
     match cdc::can_use_logical_replication_for_mode(requested_mode) {
         Ok(true) => {}
@@ -3221,25 +3362,6 @@ pub(crate) fn wal_transition_blocker(
             ));
         }
         Err(e) => return Ok(Some(e.to_string())),
-    }
-    let relkind = Spi::get_one_with_args::<String>(
-        "SELECT relkind::text FROM pg_catalog.pg_class WHERE oid = $1",
-        &[source_oid.into()],
-    )
-    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-    match relkind.as_deref() {
-        Some("r") => {}
-        Some("p") => {
-            return Ok(Some(
-                "partitioned parent relations are not yet eligible for WAL CDC; using triggers"
-                    .to_string(),
-            ));
-        }
-        _ => {
-            return Ok(Some(
-                "WAL CDC requires an ordinary source table".to_string(),
-            ));
-        }
     }
     if cdc::resolve_pk_columns(source_oid)?.is_empty() {
         return Ok(Some("WAL CDC requires a PRIMARY KEY".to_string()));
@@ -3262,7 +3384,7 @@ pub(crate) fn wal_transition_blocker(
 /// Called from the scheduler after slot creation succeeds in a separate
 /// transaction.
 ///
-/// A41-3: Re-checks table eligibility (relkind, existence, PK,
+/// A41-3: Re-checks table eligibility (relkind, non-hypertable, existence, PK,
 /// replica identity FULL) immediately before committing the TRANSITIONING
 /// catalog state update.  If any check fails, the transition is aborted:
 /// the replication slot is dropped, the catalog status is reset to TRIGGER
@@ -3307,14 +3429,16 @@ pub fn finish_wal_transition(
     // A41-3: Eligibility recheck before committing the TRANSITIONING state.
     //
     // Between Phase 1 (eligibility check) and Phase 3 (this function), a
-    // concurrent DDL statement could have changed the table's relkind,
-    // dropped its primary key, or changed its replica identity.  Re-verify
-    // before committing to TRANSITIONING so we never get stuck with an
+    // concurrent DDL statement or hypertable conversion could have changed the
+    // table's relkind, hypertable status, primary key, or replica identity.
+    // Re-verify before committing to TRANSITIONING so we never get stuck with an
     // invalid WAL slot.
     let still_eligible = recheck_source_eligible_for_wal(source_oid);
     if let Ok(false) | Err(_) = still_eligible {
         let reason = match still_eligible {
-            Ok(false) => "eligibility check failed (relkind, PK, or replica identity changed)",
+            Ok(false) => {
+                "eligibility check failed (relkind, hypertable status, PK, or replica identity changed)"
+            }
             Err(ref e) => {
                 let _ = e; // drop borrow
                 "error during eligibility recheck"
@@ -3327,6 +3451,20 @@ pub fn finish_wal_transition(
             source_oid.to_u32(),
             reason,
         );
+        // Ensure valid row triggers if a heap-to-hypertable conversion changed
+        // the required trigger granularity before Phase 3 ran.
+        if cdc::is_timescaledb_hypertable(source_oid).unwrap_or(false)
+            && !cdc::trigger_exists(source_oid).unwrap_or(true)
+        {
+            let change_schema = config::pg_trickle_change_buffer_schema();
+            if let Err(e) = ensure_trigger_for_source(source_oid, &change_schema, true) {
+                log!(
+                    "pg_trickle: could not rebuild hypertable triggers for OID {} during Phase 3 abort: {}",
+                    source_oid.to_u32(),
+                    e,
+                );
+            }
+        }
         // The committed reservation remains available to Phase 0 cleanup.
         // Update catalog to reflect fallback to trigger mode.
         if let Err(e) =
@@ -3384,24 +3522,24 @@ pub fn finish_wal_transition(
 
 /// A41-3: Re-check whether a source table is still eligible for WAL-based CDC.
 ///
-/// Checks table existence (relkind = 'r'), primary key presence, and
-/// replica identity = FULL.  Returns `Ok(true)` when all checks pass,
-/// `Ok(false)` when the table is no longer eligible, and `Err` when a
-/// catalog lookup fails.
+/// Checks table existence (`relkind = 'r'`), non-hypertable status, primary
+/// key presence, and `REPLICA IDENTITY FULL`. Returns `Ok(true)` when all
+/// checks pass, `Ok(false)` when the table is no longer eligible, and `Err`
+/// when a catalog lookup fails.
 ///
 /// This is a pure eligibility check — it does not modify any state.
 pub(crate) fn recheck_source_eligible_for_wal(
     source_oid: pg_sys::Oid,
 ) -> Result<bool, PgTrickleError> {
     // 1. Table must still exist and be a regular table.
-    let relkind: Option<String> = Spi::get_one(&format!(
-        "SELECT relkind::text FROM pg_class WHERE oid = {}",
-        source_oid.to_u32(),
-    ))
+    let relkind: Option<String> = Spi::get_one_with_args(
+        "SELECT relkind::text FROM pg_catalog.pg_class WHERE oid = $1",
+        &[source_oid.into()],
+    )
     .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
 
     match relkind.as_deref() {
-        Some("r") => {} // regular table — OK
+        Some("r") => {} // regular table — check hypertable status next
         Some(k) => {
             log!(
                 "pg_trickle: A41-3: source OID {} relkind is '{}', expected 'r'",
@@ -3419,7 +3557,16 @@ pub(crate) fn recheck_source_eligible_for_wal(
         }
     }
 
-    // 2. Table must have a primary key.
+    // 2. TimescaleDB hypertables are not eligible for WAL CDC (writes go to chunks).
+    if cdc::is_timescaledb_hypertable(source_oid)? {
+        log!(
+            "pg_trickle: A41-3: source OID {} is a TimescaleDB hypertable — ineligible for WAL CDC",
+            source_oid.to_u32(),
+        );
+        return Ok(false);
+    }
+
+    // 3. Table must have a primary key.
     let pk_columns = cdc::resolve_pk_columns(source_oid)?;
     if pk_columns.is_empty() {
         log!(
@@ -3429,7 +3576,7 @@ pub(crate) fn recheck_source_eligible_for_wal(
         return Ok(false);
     }
 
-    // 3. Replica identity must be FULL.
+    // 4. Replica identity must be FULL.
     let identity = cdc::get_replica_identity_mode(source_oid)?;
     if identity != "full" {
         log!(
@@ -4757,6 +4904,24 @@ mod tests {
         assert_eq!(old.get("customer_id").map(|s| s.as_str()), Some("5"));
         assert_eq!(old.get("order_id").map(|s| s.as_str()), Some("10"));
         assert_eq!(old.len(), 2);
+    }
+
+    #[test]
+    fn test_wal_source_shape_blocker_rejects_hypertables_and_partitions() {
+        assert_eq!(wal_source_shape_blocker(Some("r"), false), None);
+        let hypertable_msg = wal_source_shape_blocker(Some("r"), true)
+            .expect("hypertable with relkind='r' must be blocked from WAL CDC");
+        assert!(hypertable_msg.contains("TimescaleDB hypertables are not eligible for WAL CDC"));
+        let part_hypertable_msg = wal_source_shape_blocker(Some("p"), true)
+            .expect("hypertable with relkind='p' must be blocked from WAL CDC");
+        assert!(
+            part_hypertable_msg.contains("TimescaleDB hypertables are not eligible for WAL CDC")
+        );
+        let part_msg = wal_source_shape_blocker(Some("p"), false)
+            .expect("partitioned parent must be blocked from WAL CDC");
+        assert!(part_msg.contains("partitioned parent"));
+        assert!(wal_source_shape_blocker(Some("v"), false).is_some());
+        assert!(wal_source_shape_blocker(None, false).is_some());
     }
 
     #[test]

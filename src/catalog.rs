@@ -2820,21 +2820,36 @@ pub(crate) fn reconcile_source_descendants(
     pgt_id: i64,
 ) -> Result<DescendantReconcileOutcome, PgTrickleError> {
     let deps = StDependency::get_for_st(pgt_id)?;
-    let mut invalidated: Vec<(pg_sys::Oid, Vec<u32>, bool)> = Vec::new();
+    let mut invalidated: Vec<(pg_sys::Oid, Vec<u32>, bool, bool)> = Vec::new();
     let mut chunk_additions_only: Vec<pg_sys::Oid> = Vec::new();
 
     for dep in deps.iter().filter(|d| d.source_type == "TABLE") {
         let snap_val = dep.column_snapshot.as_ref();
+        let wal_on_hypertable = matches!(dep.cdc_mode, CdcMode::Wal | CdcMode::Transitioning)
+            && crate::cdc::is_timescaledb_hypertable(dep.source_relid)?;
         match inspect_source_dependency_topology(dep.source_relid, snap_val)? {
-            DescendantTopologyStatus::Unchanged => {}
+            DescendantTopologyStatus::Unchanged => {
+                if wal_on_hypertable {
+                    invalidated.push((dep.source_relid, Vec::new(), true, true));
+                }
+            }
             DescendantTopologyStatus::ChunkAdditionsOnly => {
-                chunk_additions_only.push(dep.source_relid);
+                if wal_on_hypertable {
+                    invalidated.push((dep.source_relid, Vec::new(), true, true));
+                } else {
+                    chunk_additions_only.push(dep.source_relid);
+                }
             }
             DescendantTopologyStatus::Invalidated {
                 removed_oids,
                 needs_cdc_rebuild,
             } => {
-                invalidated.push((dep.source_relid, removed_oids, needs_cdc_rebuild));
+                invalidated.push((
+                    dep.source_relid,
+                    removed_oids,
+                    needs_cdc_rebuild || wal_on_hypertable,
+                    wal_on_hypertable,
+                ));
             }
         }
     }
@@ -2852,7 +2867,7 @@ pub(crate) fn reconcile_source_descendants(
         return Ok(DescendantReconcileOutcome::NoActionNeeded);
     }
 
-    for (source_relid, removed_oids, needs_cdc_rebuild) in &invalidated {
+    for (source_relid, removed_oids, needs_cdc_rebuild, wal_on_hypertable) in &invalidated {
         if !removed_oids.is_empty() {
             let oids: Vec<pg_sys::Oid> = removed_oids
                 .iter()
@@ -2860,9 +2875,16 @@ pub(crate) fn reconcile_source_descendants(
                 .collect();
             crate::cdc::cleanup_detached_child_triggers(*source_relid, &oids)?;
         }
-        if *needs_cdc_rebuild {
+        if *needs_cdc_rebuild || *wal_on_hypertable {
             let change_schema = crate::config::pg_trickle_change_buffer_schema();
-            crate::cdc::rebuild::rebuild_cdc_trigger(*source_relid, &change_schema)?;
+            let non_trigger_cdc = *wal_on_hypertable
+                || StDependency::effective_cdc_mode_for_source(*source_relid)?
+                    .is_some_and(|mode| mode != "trigger");
+            if non_trigger_cdc {
+                crate::wal_decoder::force_source_to_trigger(*source_relid, &change_schema)?;
+            } else {
+                crate::cdc::rebuild::rebuild_cdc_trigger(*source_relid, &change_schema)?;
+            }
         }
     }
 

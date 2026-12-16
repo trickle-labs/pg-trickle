@@ -1737,8 +1737,15 @@ fn check_cdc_health() -> TableIterator<
                 .unwrap_or(Some(false))
                 .unwrap_or(false);
 
-                let alert =
-                    build_cdc_health_alert(lag, lag_alert_threshold, slot_exists, dep.cdc_mode);
+                let blocker = wal_decoder::wal_transition_blocker(dep.source_relid, "wal")
+                    .map_err(|e| e.to_string());
+                let alert = build_wal_cdc_health_alert(
+                    lag,
+                    lag_alert_threshold,
+                    slot_exists,
+                    dep.cdc_mode,
+                    blocker,
+                );
 
                 rows.push((
                     oid_u32 as i64,
@@ -2838,6 +2845,40 @@ mod tests {
         // `>` not `>=`: equal to threshold must not trigger
         let alert = build_cdc_health_alert(1024, 1024, true, CdcMode::Wal);
         assert!(alert.is_none());
+    }
+
+    #[test]
+    fn test_build_wal_cdc_health_alert_never_healthy_when_blocked() {
+        let blocker = Ok(Some(
+            "TimescaleDB hypertables are not eligible for WAL CDC; using row triggers".to_string(),
+        ));
+        let wal_alert = build_wal_cdc_health_alert(0, 1024, true, CdcMode::Wal, blocker.clone());
+        assert_eq!(
+            wal_alert.as_deref(),
+            Some(
+                "WAL CDC blocked: TimescaleDB hypertables are not eligible for WAL CDC; using row triggers"
+            )
+        );
+        let trans_alert =
+            build_wal_cdc_health_alert(0, 1024, true, CdcMode::Transitioning, blocker);
+        assert_eq!(
+            trans_alert.as_deref(),
+            Some(
+                "WAL CDC blocked: TimescaleDB hypertables are not eligible for WAL CDC; using row triggers"
+            )
+        );
+        let combined = build_wal_cdc_health_alert(
+            128,
+            1024,
+            false,
+            CdcMode::Wal,
+            Err("inspection failed".to_string()),
+        );
+        assert_eq!(
+            combined.as_deref(),
+            Some("replication_slot_missing; WAL CDC eligibility check failed: inspection failed")
+        );
+        assert!(build_wal_cdc_health_alert(0, 1024, true, CdcMode::Wal, Ok(None)).is_none());
     }
 
     // ── build_slot_lag_health_detail (missing branches) ──────────────────────

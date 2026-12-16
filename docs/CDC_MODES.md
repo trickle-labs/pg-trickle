@@ -335,8 +335,12 @@ constitute complete TimescaleDB lifecycle support:
     `FULL` reinitialization and detached-chunk trigger guard/cleanup; see
     [PARTITIONED_TABLES.md](tutorials/PARTITIONED_TABLES.md)); hypertable
     `TRIM` / `RETAIN` partition retention is deferred to #1663.
-  - WAL-based CDC (`cdc_mode = 'wal'` / `'auto'`) is not qualified for
-    TimescaleDB hypertables (tracked in #1660).
+  - WAL-based CDC (`cdc_mode = 'wal'` / `'auto'`) is blocked for
+    TimescaleDB hypertables (tracked in #1660): both `auto` and explicit `wal`
+    requests remain on row-level trigger CDC, expose the blocker via
+    `pgtrickle.check_cdc_health()` and `pgtrickle.wal_source_status()`, and
+    revert existing WAL/transitioning or heap-to-hypertable conversions to
+    row triggers with protected `REINITIALIZE` recovery.
   - `IMMEDIATE` refresh mode is not qualified for TimescaleDB hypertables
     (tracked in #1661).
   - Continuous aggregates, TimescaleDB Toolkit objects, and hypertables as
