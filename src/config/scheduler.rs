@@ -624,6 +624,16 @@ pub enum FullRefreshStrategy {
     Auto,
 }
 
+/// Explicit v0.109.0 release containment gate for Shadow FULL (#1519).
+///
+/// Shipping packages keep Shadow FULL build/catch-up/cutover execution
+/// explicitly disabled regardless of GUC settings (`locked` default or manual
+/// overrides), while leaving persisted build inspection, cancellation, and
+/// reaper/recovery cleanup active.
+pub(crate) const fn shadow_full_execution_contained() -> bool {
+    true
+}
+
 impl FullRefreshStrategy {
     pub const fn as_str(self) -> &'static str {
         match self {

@@ -184,6 +184,103 @@ pub fn decide_runtime_abort_fallback(
     }
 }
 
+/// Pure policy resolver for v0.109.0 Shadow FULL containment (#1519).
+///
+/// Returns `Ok(())` when ordinary locked FULL execution is permitted, or
+/// `Err((code, detail))` when configured availability policy requires refusing
+/// blocking locked FULL rather than running it while Shadow FULL is disabled.
+pub(crate) fn check_containment_decision(
+    strategy: FullRefreshStrategy,
+    fallback: ShadowFullFallback,
+    is_manual: bool,
+    live_bytes: i64,
+    min_bytes: i64,
+    is_populated: bool,
+    needs_reinit: bool,
+) -> Result<(), (&'static str, &'static str)> {
+    if !is_populated || needs_reinit {
+        return Ok(());
+    }
+    match strategy {
+        FullRefreshStrategy::Locked => Ok(()),
+        FullRefreshStrategy::ShadowRequired => Err((
+            "SHADOW_FULL_CONTAINED",
+            "shadow FULL execution is contained/unavailable in v0.109.0 (#1519); \
+             cannot execute blocking FULL refresh while pg_trickle.full_refresh_strategy = 'shadow_required'",
+        )),
+        FullRefreshStrategy::ShadowPreferred => match fallback {
+            ShadowFullFallback::Locked => Ok(()),
+            ShadowFullFallback::Defer => Err((
+                "SHADOW_FULL_CONTAINED",
+                "shadow FULL execution is contained/unavailable in v0.109.0 (#1519); \
+                 deferring FULL refresh while pg_trickle.full_refresh_strategy = 'shadow_preferred' \
+                 and pg_trickle.shadow_full_fallback = 'defer'",
+            )),
+        },
+        FullRefreshStrategy::Auto => match fallback {
+            ShadowFullFallback::Locked => Ok(()),
+            ShadowFullFallback::Defer => {
+                if is_manual || live_bytes >= min_bytes.max(0) {
+                    Err((
+                        "SHADOW_FULL_CONTAINED",
+                        "shadow FULL execution is contained/unavailable in v0.109.0 (#1519); \
+                         deferring FULL refresh while pg_trickle.full_refresh_strategy = 'auto' \
+                         and pg_trickle.shadow_full_fallback = 'defer'",
+                    ))
+                } else {
+                    Ok(())
+                }
+            }
+        },
+    }
+}
+
+/// Enforce v0.109.0 Shadow FULL containment (#1519) before blocking FULL execution.
+pub(crate) fn check_shadow_containment_for_full_refresh(
+    st: &StreamTableMeta,
+    schema: &str,
+    table_name: &str,
+    is_manual: bool,
+) -> Result<(), PgTrickleError> {
+    if !crate::config::shadow_full_execution_contained()
+        || schema != st.pgt_schema
+        || table_name != st.pgt_name
+        || !st.is_populated
+        || st.needs_reinit
+    {
+        return Ok(());
+    }
+    let strategy = crate::config::pg_trickle_full_refresh_strategy();
+    let fallback = crate::config::pg_trickle_shadow_full_fallback();
+    let min_bytes = crate::config::pg_trickle_shadow_full_min_bytes();
+    let live_bytes = if strategy == FullRefreshStrategy::Auto
+        && fallback == ShadowFullFallback::Defer
+        && !is_manual
+    {
+        Spi::get_one_with_args::<i64>(
+            "SELECT pg_catalog.pg_total_relation_size($1)::bigint",
+            &[st.pgt_relid.into()],
+        )
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+        .unwrap_or(0)
+    } else {
+        0
+    };
+    check_containment_decision(
+        strategy,
+        fallback,
+        is_manual,
+        live_bytes,
+        min_bytes,
+        st.is_populated,
+        st.needs_reinit,
+    )
+    .map_err(|(code, detail)| PgTrickleError::ShadowBuildAborted {
+        code: code.to_string(),
+        detail: format!("{detail} (target: {schema}.{table_name})"),
+    })
+}
+
 /// Pure AST check enforcing the narrowed Phase 2 query shape (§5.1):
 /// scans, filters, projections, subqueries, and `UNION ALL` only.
 pub fn is_phase2_shadow_eligible_tree(
@@ -1506,5 +1603,155 @@ mod tests {
             ),
             ShadowAbortFallbackDecision::Error { .. }
         ));
+    }
+
+    #[test]
+    fn test_shadow_containment_decision_matrix() {
+        assert!(crate::config::shadow_full_execution_contained());
+
+        // Locked strategy always permits ordinary FULL refresh.
+        assert!(
+            check_containment_decision(
+                FullRefreshStrategy::Locked,
+                ShadowFullFallback::Defer,
+                false,
+                100_000,
+                0,
+                true,
+                false,
+            )
+            .is_ok()
+        );
+
+        // Unpopulated initial populate & needs_reinit always permit locked FULL.
+        for strategy in [
+            FullRefreshStrategy::ShadowRequired,
+            FullRefreshStrategy::ShadowPreferred,
+            FullRefreshStrategy::Auto,
+        ] {
+            assert!(
+                check_containment_decision(
+                    strategy,
+                    ShadowFullFallback::Defer,
+                    false,
+                    100_000,
+                    0,
+                    false,
+                    false,
+                )
+                .is_ok()
+            );
+            assert!(
+                check_containment_decision(
+                    strategy,
+                    ShadowFullFallback::Defer,
+                    true,
+                    100_000,
+                    0,
+                    true,
+                    true,
+                )
+                .is_ok()
+            );
+        }
+
+        // ShadowRequired always fails closed on populated non-reinit STs.
+        for fallback in [ShadowFullFallback::Defer, ShadowFullFallback::Locked] {
+            for is_manual in [false, true] {
+                let res = check_containment_decision(
+                    FullRefreshStrategy::ShadowRequired,
+                    fallback,
+                    is_manual,
+                    0,
+                    64_000_000,
+                    true,
+                    false,
+                );
+                assert_eq!(res.unwrap_err().0, "SHADOW_FULL_CONTAINED");
+            }
+        }
+
+        // ShadowPreferred respects fallback: Defer fails closed; Locked runs locked FULL.
+        assert_eq!(
+            check_containment_decision(
+                FullRefreshStrategy::ShadowPreferred,
+                ShadowFullFallback::Defer,
+                false,
+                0,
+                64_000_000,
+                true,
+                false,
+            )
+            .unwrap_err()
+            .0,
+            "SHADOW_FULL_CONTAINED"
+        );
+        assert!(
+            check_containment_decision(
+                FullRefreshStrategy::ShadowPreferred,
+                ShadowFullFallback::Locked,
+                true,
+                100_000,
+                0,
+                true,
+                false,
+            )
+            .is_ok()
+        );
+
+        // Auto with Defer fails closed for manual or when live_bytes >= min_bytes,
+        // and allows small scheduled locked FULL below min_bytes.
+        assert!(
+            check_containment_decision(
+                FullRefreshStrategy::Auto,
+                ShadowFullFallback::Defer,
+                false,
+                100,
+                1000,
+                true,
+                false,
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            check_containment_decision(
+                FullRefreshStrategy::Auto,
+                ShadowFullFallback::Defer,
+                false,
+                1000,
+                1000,
+                true,
+                false,
+            )
+            .unwrap_err()
+            .0,
+            "SHADOW_FULL_CONTAINED"
+        );
+        assert_eq!(
+            check_containment_decision(
+                FullRefreshStrategy::Auto,
+                ShadowFullFallback::Defer,
+                true,
+                100,
+                1000,
+                true,
+                false,
+            )
+            .unwrap_err()
+            .0,
+            "SHADOW_FULL_CONTAINED"
+        );
+        assert!(
+            check_containment_decision(
+                FullRefreshStrategy::Auto,
+                ShadowFullFallback::Locked,
+                true,
+                100_000,
+                0,
+                true,
+                false,
+            )
+            .is_ok()
+        );
     }
 }

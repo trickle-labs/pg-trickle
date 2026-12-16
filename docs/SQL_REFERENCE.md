@@ -1900,10 +1900,10 @@ return its `build_id`.
 pgtrickle.start_shadow_full_refresh(name text) → bigint
 ```
 
-The stream table must pass the shadow FULL eligibility checks. This call must
-run outside an explicit transaction block. Use the build ID with
-`pgtrickle.shadow_build_status()` to inspect progress; use
-`pgtrickle.cancel_shadow_refresh(name)` to cancel before cutover.
+> **v0.109.0 Containment (#1519):** Shadow FULL execution is explicitly disabled
+> in v0.109.0 shipping packages. Calling `pgtrickle.start_shadow_full_refresh()`
+> in v0.109.0 raises an explicit containment error (`SHADOW_FULL_CONTAINED`).
+> Use `pgtrickle.refresh_stream_table(name)` instead.
 
 ---
 
@@ -1915,10 +1915,11 @@ Start a shadow FULL refresh and wait for its terminal result.
 CALL pgtrickle.refresh_stream_table_concurrent('my_st');
 ```
 
-This procedure requires `READ COMMITTED` isolation and must run as a top-level
-`CALL`, outside an explicit transaction block. It raises an error if the build
-is aborted or fails. The existing `pgtrickle.refresh_stream_table(name)` stays
-synchronous and remains usable inside an explicit transaction.
+> **v0.109.0 Containment (#1519):** Shadow FULL execution is explicitly disabled
+> in v0.109.0 shipping packages. Calling `pgtrickle.refresh_stream_table_concurrent()`
+> in v0.109.0 raises an explicit containment error (`SHADOW_FULL_CONTAINED`)
+> before starting any shadow build. Use synchronous
+> `pgtrickle.refresh_stream_table(name)` instead.
 
 PostgreSQL 18.7 replans generic and custom SQL `PREPARE` statements and
 PL/pgSQL cached plans after cutover renames the relation and again after the

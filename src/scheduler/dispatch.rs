@@ -104,6 +104,13 @@ pub(crate) fn spawn_manual_shadow_worker(
     pgt_id: i64,
     build_id: i64,
 ) -> Result<(), crate::error::PgTrickleError> {
+    if crate::config::shadow_full_execution_contained() {
+        return Err(crate::error::PgTrickleError::ShadowBuildAborted {
+            code: "SHADOW_FULL_CONTAINED".to_string(),
+            detail: "shadow FULL worker spawning is disabled in v0.109.0 release packages (#1519)"
+                .to_string(),
+        });
+    }
     let extra = format!("{db_name}|{pgt_id}|{build_id}");
     if extra.len() > 128 {
         return Err(crate::error::PgTrickleError::InternalError(
@@ -131,6 +138,12 @@ pub(crate) fn spawn_manual_shadow_worker(
 pub extern "C-unwind" fn pg_trickle_manual_shadow_worker_main(_arg: pg_sys::Datum) {
     install_postgres_sigterm_handler();
     BackgroundWorker::attach_signal_handlers(SignalWakeFlags::SIGHUP);
+    if crate::config::shadow_full_execution_contained() {
+        warning!(
+            "pg_trickle manual shadow worker: Shadow FULL execution is contained in v0.109.0 (#1519); exiting"
+        );
+        return;
+    }
     let extra = BackgroundWorker::get_extra();
     let mut fields = extra.split('|');
     let (Some(db_name), Some(pgt_id), Some(build_id), None) =
@@ -432,6 +445,7 @@ pub extern "C-unwind" fn pg_trickle_refresh_worker_main(_arg: pg_sys::Datum) {
     let _ = super::take_last_attempted_refresh();
     let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
         if job.unit_kind == "singleton"
+            && !config::shadow_full_execution_contained()
             && config::pg_trickle_full_refresh_strategy() != config::FullRefreshStrategy::Locked
         {
             let (out, detail) = execute_worker_singleton_with_shadow_support(&job);
@@ -801,6 +815,15 @@ fn resolve_shadow_defer_or_elective(
 fn execute_worker_singleton_with_shadow_support(
     job: &SchedulerJob,
 ) -> (RefreshOutcome, Option<(String, String)>) {
+    if config::shadow_full_execution_contained() {
+        let out = BackgroundWorker::transaction(AssertUnwindSafe(|| -> RefreshOutcome {
+            if !crate::api::scheduler_control::admit_scheduler_targets(&job.member_pgt_ids) {
+                return RefreshOutcome::RetryableFailure;
+            }
+            execute_worker_singleton(job)
+        }));
+        return (out, None);
+    }
     use crate::refresh::shadow_build::{
         abort_current_transaction_cleanly, abort_shadow_build_cleanly, execute_shadow_indexing,
         execute_snapshot_fencing_and_bulk_build, prepare_shadow_build,

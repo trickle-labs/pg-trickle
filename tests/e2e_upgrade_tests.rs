@@ -3742,16 +3742,29 @@ async fn test_upgrade_v109_catalog_parity_and_dependent_views() {
         assert!(op_exec, "pgtrickle_operator must execute {fn_sig}");
     }
 
-    // Exercise concurrent shadow FULL refresh & status view after upgrade.
-    db.execute("CALL pgtrickle.refresh_stream_table_concurrent('v109_parity_st')")
-        .await;
-    let build_state: String = db
+    // v0.109.0 containment (#1519): shadow FULL execution is explicitly
+    // disabled in shipping packages while the v0.109.0 schema/API surface and
+    // synchronous locked FULL refresh remain operational post-upgrade.
+    let concurrent_err = db
+        .try_execute("CALL pgtrickle.refresh_stream_table_concurrent('v109_parity_st')")
+        .await
+        .expect_err("refresh_stream_table_concurrent must be contained in v0.109.0");
+    assert!(
+        concurrent_err.to_string().contains("v0.109.0"),
+        "expected explicit v0.109.0 containment error, got: {concurrent_err}"
+    );
+    let shadow_rows: i64 = db
         .query_scalar(
-            "SELECT state FROM pgtrickle.shadow_build_status() \
-             WHERE pgt_name = 'v109_parity_st' ORDER BY build_id DESC LIMIT 1",
+            "SELECT count(*) FROM pgtrickle.shadow_build_status() \
+             WHERE pgt_name = 'v109_parity_st'",
         )
         .await;
-    assert_eq!(build_state, "COMPLETED");
+    assert_eq!(
+        shadow_rows, 0,
+        "contained call must not create shadow builds"
+    );
+    db.execute("SELECT pgtrickle.refresh_stream_table('v109_parity_st')")
+        .await;
 
     // 3. Centroid NULL-handling and STRICT/parameter semantics work cleanly post-upgrade:
     //    - STRICT functions (_centroid_initialization_sql) return NULL cleanly without invoking Rust

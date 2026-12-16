@@ -700,16 +700,12 @@ fn resume_or_rollback_shadow_build(pgt_id: i64, schema: &str) -> Result<(), PgTr
     .unwrap_or(false);
     if exists {
         let shadow_relid = get_table_oid(schema, &shadow_name)?;
-        let guard_functions = dml_guard_function_identities(shadow_relid)?;
-        let shadow = format!(
-            "{}.{}",
-            quote_identifier(schema),
-            quote_identifier(&shadow_name)
-        );
-        // nosemgrep: rust.spi.run.dynamic-format — shadow is a validated private identifier.
-        Spi::run(&format!("DROP TABLE {shadow} CASCADE"))
-            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-        cleanup_dml_guard_functions(guard_functions)?;
+        crate::refresh::shadow_lifecycle::verify_and_drop_private_relation(
+            schema,
+            &shadow_name,
+            shadow_relid,
+            false,
+        )?;
     }
     Spi::run_with_args(
         "UPDATE pgtrickle.pgt_stream_tables

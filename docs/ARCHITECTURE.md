@@ -504,13 +504,20 @@ relation. Live data may remain stale during the background build while readers
 stay available. If a pre-cutover build fails, the previous live relation
 remains authoritative.
 
-Operators can start an asynchronous build with
-`pgtrickle.start_shadow_full_refresh(name)`, inspect it with
-`pgtrickle.shadow_build_status()`, cancel it before cutover with
-`pgtrickle.cancel_shadow_refresh(name)`, or block until completion with
-`CALL pgtrickle.refresh_stream_table_concurrent(name)`. The procedure requires
-`READ COMMITTED`; the existing synchronous `refresh_stream_table()` API
-remains available inside explicit transactions.
+> **v0.109.0 Containment (#1519):** In v0.109.0 shipping packages, Shadow FULL
+> build/catch-up/cutover execution is explicitly disabled (`SHADOW_FULL_CONTAINED`)
+> across manual, scheduled, `pg_trickle.full_refresh_strategy` overrides, and
+> explicit concurrent API entrypoints. Inspection (`shadow_build_status()`),
+> cancellation (`cancel_shadow_refresh()`), and crash/upgrade reaper cleanup
+> paths remain active so any persisted `pgt_shadow_builds` state cleans up safely.
+
+Operators can inspect any persisted builds with
+`pgtrickle.shadow_build_status()` and cancel pre-cutover rows with
+`pgtrickle.cancel_shadow_refresh(name)`. Explicit build entrypoints
+`pgtrickle.start_shadow_full_refresh(name)` and
+`CALL pgtrickle.refresh_stream_table_concurrent(name)` fail closed in v0.109.0
+release packages while synchronous `pgtrickle.refresh_stream_table()` and locked
+FULL refresh remain available.
 
 PostgreSQL 18.7 testing found that generic and custom SQL `PREPARE` statements
 and PL/pgSQL cached plans are replanned after the relation rename and again
