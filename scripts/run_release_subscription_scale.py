@@ -192,6 +192,18 @@ def parse_case(
     return report
 
 
+class SubscriptionStatsSampler(DockerStatsSampler):
+    def __init__(self, path: Path):
+        super().__init__(path)
+        self.created = False
+
+    def start(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.touch(exist_ok=False)
+        self.created = True
+        self.thread.start()
+
+
 def run_case(
     dimensions: int,
     rows: int,
@@ -201,12 +213,14 @@ def run_case(
     pivots: int,
     plan_path: Path | None,
     mutation_shape: str = "single_update",
+    created_evidence: list[Path] | None = None,
 ) -> dict:
     pgvector_version = expected_pgvector_version()
     environment = os.environ.copy()
     environment.update(
         {
             "PGT_RELEASE_MACHINE_FORMAT": "1",
+            "PGT_RELEASE_NEXTEST_RETRIES": "0",
             "PGVECTOR_EXPECTED_VERSION": pgvector_version,
             "PGVECTOR_SUB_ROWS": str(rows),
             "PGVECTOR_SUB_COUNTS": str(subscriptions),
@@ -215,6 +229,8 @@ def run_case(
             "PGVECTOR_SUB_STATISTICS": statistics,
             "PGVECTOR_SUB_FORCE_EXPLICIT": "1" if force_explicit else "0",
             "PGVECTOR_SUB_PIVOTS": str(pivots),
+            "PGVECTOR_SUB_PIVOT_LAYOUT": "legacy",
+            "PGVECTOR_SUB_BATCH_PROOF": "0",
             "PGVECTOR_SUB_MUTATION_SHAPE": mutation_shape,
             "PGVECTOR_SUB_BATCH_ROWS": str(BATCH_ROWS),
         }
@@ -222,37 +238,71 @@ def run_case(
     environment.pop("PGVECTOR_SUB_PLAN_LOG", None)
     if plan_path is not None:
         environment["PGVECTOR_SUB_PLAN_LOG"] = str(plan_path)
-    measurement_path = Path(environment["PGS_RELEASE_MEASUREMENT_JSON"]).resolve()
+    supplied_measurement_path = Path(environment["PGS_RELEASE_MEASUREMENT_JSON"])
+    if supplied_measurement_path.is_symlink():
+        raise FileExistsError(f"measurement evidence already exists: {supplied_measurement_path}")
+    measurement_path = supplied_measurement_path.resolve()
     stem = case_evidence_stem(dimensions, rows, subscriptions, statistics, force_explicit, mutation_shape)
     log_path = measurement_path.with_name(f"{stem}.log")
     stats_path = measurement_path.with_name(f"{stem}-docker-stats.jsonl")
-    log_path.unlink(missing_ok=True)
-    stats_path.unlink(missing_ok=True)
-    sampler = DockerStatsSampler(stats_path)
-    sampler.start()
-    try:
-        completed = subprocess.run(
-            TEST_COMMAND,
-            cwd=ROOT,
-            env=environment,
-            check=False,
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-        )
-    finally:
-        sampler.stop()
-    log_path.write_text(completed.stdout, encoding="utf-8")
-    if completed.returncode != 0:
+    paths = [log_path, stats_path]
+    if plan_path is not None:
+        paths.extend((plan_path, plan_path.with_suffix(plan_path.suffix + ".gz")))
+    for path in paths:
+        if path.exists() or path.is_symlink():
+            raise FileExistsError(f"evidence already exists: {path}; use a new attempt directory")
+    sampler = SubscriptionStatsSampler(stats_path)
+    with log_path.open("xb") as log:
+        if created_evidence is not None:
+            created_evidence.append(log_path)
+        try:
+            try:
+                sampler.start()
+            finally:
+                if created_evidence is not None and sampler.created:
+                    created_evidence.append(stats_path)
+        except BaseException:
+            try:
+                sampler.stop()
+            except BaseException:
+                pass
+            raise
+        try:
+            process = subprocess.Popen(
+                TEST_COMMAND, cwd=ROOT, env=environment,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            )
+            try:
+                assert process.stdout is not None
+                while chunk := process.stdout.read1(65536):
+                    log.write(chunk)
+                    log.flush()
+                returncode = process.wait()
+            except BaseException:
+                if process.poll() is None:
+                    try:
+                        process.terminate()
+                        try:
+                            process.wait(timeout=10)
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+                            process.wait(timeout=10)
+                    except (OSError, subprocess.SubprocessError):
+                        pass
+                raise
+        finally:
+            sampler.stop()
+    output = log_path.read_text(encoding="utf-8", errors="replace")
+    if returncode != 0:
         raise RuntimeError(
             f"subscription case {rows}/{statistics}/{subscriptions}/{mutation_shape} "
-            f"failed with exit {completed.returncode}; see {log_path}:\n{completed.stdout[-4000:]}"
+            f"failed with exit {returncode}; see {log_path}:\n{output[-4000:]}"
         )
-    validate_case_execution(completed.stdout)
+    validate_case_execution(output)
     if sampler.samples == 0:
         raise RuntimeError(f"subscription case produced no Docker CPU/memory samples: {stats_path}")
     report = parse_case(
-        completed.stdout,
+        output,
         rows,
         subscriptions,
         statistics == "analyzed",
@@ -267,6 +317,18 @@ def run_case(
     report["resource_file"] = stats_path.relative_to(ROOT).as_posix()
     report["log_file"] = log_path.relative_to(ROOT).as_posix()
     return report
+
+
+def run_case_with_failure_evidence(result: dict, *args, created_evidence: list[Path] | None = None) -> dict:
+    if created_evidence is None:
+        created_evidence = []
+    try:
+        return run_case(*args, created_evidence=created_evidence)
+    except (OSError, RuntimeError, ValueError, KeyboardInterrupt):
+        result["raw_evidence_files"].extend(
+            path.relative_to(ROOT).as_posix() for path in created_evidence if path.is_file()
+        )
+        raise
 
 
 def validate_plan_log(output: str, rows: int, subscriptions: int, statistics: str) -> None:
@@ -317,7 +379,7 @@ def archive_plan_log(path: Path, result: dict) -> str:
     if not path.is_file() or path.stat().st_size == 0:
         raise ValueError(f"subscription plan log was not written: {path.name}")
     compressed_path = path.with_suffix(path.suffix + ".gz")
-    with path.open("rb") as source, gzip.open(compressed_path, "wb") as target:
+    with path.open("rb") as source, gzip.open(compressed_path, "xb") as target:
         shutil.copyfileobj(source, target)
     path.unlink()
     relative_path = compressed_path.relative_to(ROOT).as_posix()
@@ -352,8 +414,12 @@ def host_info() -> dict:
 
 
 def main() -> int:
+    owns_measurement = False
     try:
-        measurement_path = Path(os.environ["PGS_RELEASE_MEASUREMENT_JSON"]).resolve()
+        supplied_measurement_path = Path(os.environ["PGS_RELEASE_MEASUREMENT_JSON"])
+        if supplied_measurement_path.is_symlink():
+            raise FileExistsError(f"measurement evidence already exists: {supplied_measurement_path}")
+        measurement_path = supplied_measurement_path.resolve()
         if not measurement_path.is_relative_to(ROOT):
             raise ValueError("measurement output must stay inside the repository workspace")
         result = {
@@ -381,7 +447,11 @@ def main() -> int:
             "cases": [],
             "raw_evidence_files": [],
         }
-        write_measurement(measurement_path, result)
+        measurement_path.parent.mkdir(parents=True, exist_ok=True)
+        with measurement_path.open("x", encoding="utf-8") as output:
+            owns_measurement = True
+            json.dump(result, output, indent=2, sort_keys=True)
+            output.write("\n")
         postgres_version = None
         for dimensions, row_counts, statistics_values, force_explicit, subscription_counts in CASE_GROUPS:
             for rows in row_counts:
@@ -397,15 +467,19 @@ def main() -> int:
                                 f"{statistics}-{mode}.log"
                             )
                             plan_path = measurement_path.parent / plan_name
-                            plan_path.unlink(missing_ok=True)
+                            for path in (plan_path, plan_path.with_suffix(plan_path.suffix + ".gz")):
+                                if path.exists() or path.is_symlink():
+                                    raise FileExistsError(f"evidence already exists: {path}; use a new attempt directory")
                         mode = "forced explicit control" if force_explicit else "trigger-free"
                         print(
                             f"=== Exact-package subscriptions: {rows} rows, {dimensions} dimensions, "
                             f"{subscriptions} subscriptions, {statistics}, {mode} ===",
                             flush=True,
                         )
+                        case_evidence: list[Path] = []
                         try:
-                            report = run_case(
+                            report = run_case_with_failure_evidence(
+                                result,
                                 dimensions,
                                 rows,
                                 subscriptions,
@@ -413,12 +487,19 @@ def main() -> int:
                                 force_explicit,
                                 pivots,
                                 plan_path,
+                                created_evidence=case_evidence,
                             )
-                        except (OSError, RuntimeError, ValueError):
-                            if plan_path is not None and plan_path.is_file():
+                        except (OSError, RuntimeError, ValueError, KeyboardInterrupt):
+                            if case_evidence and plan_path is not None and plan_path.is_file():
                                 try:
                                     archive_plan_log(plan_path, result)
-                                except (OSError, ValueError) as archive_error:
+                                except (OSError, ValueError, KeyboardInterrupt) as archive_error:
+                                    if plan_path.is_file():
+                                        result["raw_evidence_files"].append(
+                                            plan_path.relative_to(ROOT).as_posix()
+                                        )
+                                    if isinstance(archive_error, KeyboardInterrupt):
+                                        raise
                                     print(
                                         f"WARNING: could not retain partial plan log {plan_path.name}: {archive_error}",
                                         file=sys.stderr,
@@ -437,9 +518,19 @@ def main() -> int:
                             "report": report,
                         }
                         if plan_path is not None:
-                            plan_relative = attach_plan_log(
-                                plan_path, rows, subscriptions, statistics, result
-                            )
+                            try:
+                                plan_relative = attach_plan_log(
+                                    plan_path, rows, subscriptions, statistics, result
+                                )
+                            except (OSError, RuntimeError, ValueError, KeyboardInterrupt):
+                                result["raw_evidence_files"].extend(
+                                    [report["resource_file"], report["log_file"]]
+                                )
+                                if plan_path.is_file():
+                                    result["raw_evidence_files"].append(
+                                        plan_path.relative_to(ROOT).as_posix()
+                                    )
+                                raise
                             case["plan_log"] = plan_relative
                         result["cases"].append(case)
                         result["raw_evidence_files"].extend([report["resource_file"], report["log_file"]])
@@ -452,7 +543,8 @@ def main() -> int:
                 f"{subscriptions} subscriptions, {statistics}, {mutation_shape} ===",
                 flush=True,
             )
-            report = run_case(
+            report = run_case_with_failure_evidence(
+                result,
                 dimensions,
                 rows,
                 subscriptions,
@@ -484,14 +576,16 @@ def main() -> int:
         write_measurement(measurement_path, result)
         print(f"PGT_ACTUAL_POSTGRESQL_VERSION={match.group(1)}", flush=True)
         return 0
-    except (OSError, KeyError, ValueError, RuntimeError, json.JSONDecodeError) as error:
+    except (OSError, KeyError, ValueError, RuntimeError, json.JSONDecodeError, KeyboardInterrupt) as error:
         try:
-            if "measurement_path" in locals() and "result" in locals():
+            if owns_measurement:
                 result["status"] = "failed"
                 result["error"] = f"{type(error).__name__}: {error}"
                 write_measurement(measurement_path, result)
         except OSError:
             pass
+        if isinstance(error, KeyboardInterrupt):
+            raise
         print(f"ERROR: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
         return 1
 

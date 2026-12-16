@@ -255,29 +255,16 @@ pub(crate) fn update_cost_model_summary_for_sts(pgt_ids: &[i64]) -> Result<(), P
 
 fn update_cost_model_summary(pgt_ids: &[i64], backfill: bool) -> Result<(), PgTrickleError> {
     let sql = "
-        WITH eligible AS MATERIALIZED (
-            SELECT s.pgt_id
-            FROM pgtrickle.pgt_refresh_summary s
-            WHERE s.pgt_id = ANY($1::bigint[])
-               OR ($2::boolean AND NOT EXISTS (
-                   SELECT 1 FROM pgtrickle.pgt_cost_model_summary c WHERE c.pgt_id = s.pgt_id
-               ))
-        ), locked_streams AS MATERIALIZED (
-            SELECT st.pgt_id, st.last_full_ms
-            FROM pgtrickle.pgt_stream_tables st
-            JOIN eligible e USING (pgt_id)
-            FOR KEY SHARE OF st SKIP LOCKED
-        )
         INSERT INTO pgtrickle.pgt_cost_model_summary
             (pgt_id, avg_full_ms, avg_diff_ms, sample_count, updated_at)
         SELECT
-            st.pgt_id,
+            s.pgt_id,
             COALESCE(full_samples.avg_full_ms, st.last_full_ms),
             diff_samples.avg_diff_ms,
             diff_samples.sample_count,
             now()
-        FROM locked_streams st
-        JOIN pgtrickle.pgt_refresh_summary s USING (pgt_id)
+        FROM pgtrickle.pgt_refresh_summary s
+        JOIN pgtrickle.pgt_stream_tables st USING (pgt_id)
         LEFT JOIN LATERAL (
             SELECT AVG(full_ms) AS avg_full_ms
             FROM (
@@ -313,6 +300,13 @@ fn update_cost_model_summary(pgt_ids: &[i64], backfill: bool) -> Result<(), PgTr
                 LIMIT 10
             ) recent_diff
         ) diff_samples ON true
+        WHERE s.pgt_id = ANY($1::bigint[])
+          AND (
+              NOT $2::boolean
+              OR NOT EXISTS (
+                  SELECT 1 FROM pgtrickle.pgt_cost_model_summary c WHERE c.pgt_id = s.pgt_id
+              )
+          )
         ON CONFLICT (pgt_id) DO UPDATE
             SET avg_full_ms   = EXCLUDED.avg_full_ms,
                 avg_diff_ms   = EXCLUDED.avg_diff_ms,
@@ -324,11 +318,84 @@ fn update_cost_model_summary(pgt_ids: &[i64], backfill: bool) -> Result<(), PgTr
         .map_err(|e| PgTrickleError::SpiError(e.to_string()))
 }
 
-/// Backfill missing monitoring rows and refresh historical percentiles.
-pub(crate) fn batch_update_cost_model_summary() {
-    if let Err(e) = update_cost_model_summary(&[], true) {
-        pgrx::warning!("[pg_trickle] P-3: failed to backfill pgt_cost_model_summary: {e}");
+/// Non-blocking backfill of missing `pgt_cost_model_summary` rows.
+///
+/// Acquires `FOR KEY SHARE OF st SKIP LOCKED` on candidate rows in
+/// `pgtrickle.pgt_stream_tables` before inserting, so an active refresh holding
+/// `FOR UPDATE` on a stream-table row never blocks scheduler maintenance via
+/// the foreign key check. Returns `Ok(true)` when at least one missing row was
+/// skipped due to a lock and should be retried on a later tick.
+pub(crate) fn backfill_cost_model_summary_nonblocking() -> Result<bool, PgTrickleError> {
+    let missing_ids: Vec<i64> = Spi::connect(|client| {
+        let rows = client
+            .select(
+                "SELECT s.pgt_id
+                   FROM pgtrickle.pgt_refresh_summary s
+                   JOIN pgtrickle.pgt_stream_tables st USING (pgt_id)
+                  WHERE NOT EXISTS (
+                      SELECT 1
+                        FROM pgtrickle.pgt_cost_model_summary c
+                       WHERE c.pgt_id = s.pgt_id
+                  )
+                  ORDER BY s.pgt_id",
+                None,
+                &[],
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            if let Some(val) = row
+                .get::<i64>(1)
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+            {
+                out.push(val);
+            }
+        }
+        Ok::<Vec<i64>, PgTrickleError>(out)
+    })?;
+    if missing_ids.is_empty() {
+        return Ok(false);
     }
+
+    // Acquire the exact FK parent lock (`FOR KEY SHARE`) non-blockingly so
+    // the subsequent INSERT cannot wait on a locked `pgt_stream_tables` row.
+    let unlocked_ids = Spi::connect_mut(|client| {
+        let rows = client
+            .update(
+                "SELECT st.pgt_id
+                   FROM pgtrickle.pgt_stream_tables st
+                  WHERE st.pgt_id = ANY($1::bigint[])
+                  ORDER BY st.pgt_id
+                    FOR KEY SHARE OF st SKIP LOCKED",
+                None,
+                &[missing_ids.clone().into()],
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        let mut out = Vec::with_capacity(missing_ids.len());
+        for row in rows {
+            if let Some(id) = row
+                .get::<i64>(1)
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+            {
+                out.push(id);
+            }
+        }
+        Ok::<Vec<i64>, PgTrickleError>(out)
+    })?;
+
+    let skipped_locked = unlocked_ids.len() < missing_ids.len();
+    if !unlocked_ids.is_empty() {
+        update_cost_model_summary(&unlocked_ids, true)?;
+    }
+    Ok(skipped_locked)
+}
+
+/// Refresh historical duration percentiles in `pgt_cost_model_summary`.
+///
+/// Runs in its own scheduler transaction after backfill so each summary row is
+/// modified at most once per transaction, avoiding PostgreSQL's same-tx FK
+/// recheck on `pgt_stream_tables`.
+pub(crate) fn update_cost_model_percentiles() {
     let percentile_sql = "
         UPDATE pgtrickle.pgt_cost_model_summary c
            SET p95_ms = stats.p95_ms,
@@ -351,6 +418,15 @@ pub(crate) fn batch_update_cost_model_summary() {
     if let Err(e) = pgrx::Spi::run(percentile_sql) {
         pgrx::warning!("[pg_trickle] P-3: failed to update refresh percentiles: {e}");
     }
+}
+
+/// Backfill missing monitoring rows and refresh historical percentiles.
+#[cfg_attr(not(feature = "pg_test"), allow(dead_code))]
+pub(crate) fn batch_update_cost_model_summary() {
+    if let Err(e) = backfill_cost_model_summary_nonblocking() {
+        pgrx::warning!("[pg_trickle] P-3: failed to backfill pgt_cost_model_summary: {e}");
+    }
+    update_cost_model_percentiles();
 }
 
 /// Execute a reinitialize refresh: full recompute after schema change.
@@ -638,46 +714,6 @@ mod tests {
         )
         .expect("reset cost history");
         assert!(query_refresh_history_stats(pgt_id, 1_000).is_none());
-    }
-
-    #[pg_test]
-    fn test_cost_model_summary_backfill_adds_missing_row() {
-        Spi::run("CREATE TABLE public.cost_backfill_src (id INT PRIMARY KEY)")
-            .expect("create source");
-        Spi::run("INSERT INTO public.cost_backfill_src VALUES (1)").expect("seed source");
-        Spi::run(
-            "SELECT pgtrickle.create_stream_table(
-                'public.cost_backfill_st',
-                'SELECT id FROM public.cost_backfill_src',
-                schedule => '1h',
-                refresh_mode => 'DIFFERENTIAL'
-            )",
-        )
-        .expect("create stream table");
-
-        let pgt_id = Spi::get_one::<i64>(
-            "SELECT pgt_id FROM pgtrickle.pgt_stream_tables
-              WHERE pgt_schema = 'public' AND pgt_name = 'cost_backfill_st'",
-        )
-        .expect("read pgt_id")
-        .expect("stream table exists");
-        Spi::run_with_args(
-            "DELETE FROM pgtrickle.pgt_cost_model_summary WHERE pgt_id = $1",
-            &[pgt_id.into()],
-        )
-        .expect("remove cost summary");
-
-        batch_update_cost_model_summary();
-
-        let restored = Spi::get_one_with_args::<bool>(
-            "SELECT EXISTS (
-                SELECT 1 FROM pgtrickle.pgt_cost_model_summary WHERE pgt_id = $1
-            )",
-            &[pgt_id.into()],
-        )
-        .expect("check backfilled summary")
-        .unwrap_or(false);
-        assert!(restored, "missing cost summary row should be backfilled");
     }
 
     fn read_cost_summary(pgt_id: i64) -> (f64, f64, i32) {

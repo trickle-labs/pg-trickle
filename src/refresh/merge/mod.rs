@@ -1657,8 +1657,13 @@ fn execute_differential_refresh_inner(
     if !any_changes && !any_st_changes {
         if crate::refresh::current_graph_sources_locked()
             && st.st_partition_key.is_none()
-            && dvm::query_has_join(&effective_defining_query).unwrap_or(true)
-            && !dvm::query_has_recursive_cte(&effective_defining_query).unwrap_or(false)
+            && with_stream_owner(st, || {
+                Ok(
+                    dvm::query_has_join(&effective_defining_query).unwrap_or(true)
+                        && !dvm::query_has_recursive_cte(&effective_defining_query)
+                            .unwrap_or(false),
+                )
+            })?
             && !has_user_triggers
         {
             crate::api::prepare_distance_snapshot(st);

@@ -158,10 +158,35 @@ if [[ "$use_shared_container" == true && -z "${PGT_FULL_E2E_PORT:-}" ]]; then
 fi
 
 if [[ "${PGT_RELEASE_MACHINE_FORMAT:-0}" == "1" ]]; then
-    NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1 cargo nextest run "$@" \
-        --message-format libtest-json-plus \
-        --no-fail-fast \
-        --retries "${PGT_RELEASE_NEXTEST_RETRIES:-2}"
+    machine_args=(--message-format libtest-json-plus)
+    nextest_args=()
+    test_args=()
+    has_retries=false
+    has_no_fail_fast=false
+    after_separator=false
+    for arg in "$@"; do
+        if [[ "$after_separator" == true ]]; then
+            test_args+=("$arg")
+            continue
+        fi
+        case "$arg" in
+            --) after_separator=true; test_args+=("$arg"); continue ;;
+            --retries|--retries=*) has_retries=true ;;
+            --no-fail-fast|--nff) has_no_fail_fast=true ;;
+            --fail-fast|--ff|--max-fail|--max-fail=*|--message-format|--message-format=*)
+                echo "ERROR: $arg conflicts with machine-format execution" >&2
+                exit 2 ;;
+        esac
+        nextest_args+=("$arg")
+    done
+    if [[ "$has_no_fail_fast" != true ]]; then
+        machine_args+=(--no-fail-fast)
+    fi
+    if [[ "$has_retries" != true ]]; then
+        machine_args+=(--retries "${PGT_RELEASE_NEXTEST_RETRIES:-2}")
+    fi
+    NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1 cargo nextest run "${nextest_args[@]}" \
+        "${machine_args[@]}" ${test_args[@]+"${test_args[@]}"}
 elif [[ "${PGT_DISABLE_NEXTEST:-0}" == "1" ]]; then
     cargo_test_args=(--nocapture)
     if [[ -n "${PGT_RELEASE_ATTESTATION_PATH:-}" ]]; then

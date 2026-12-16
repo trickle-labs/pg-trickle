@@ -45,6 +45,11 @@ async fn test_centroid_accumulator_toast_and_error_recovery() {
         "CREATE TABLE external_state(s float8[])",
         "ALTER TABLE external_state ALTER COLUMN s SET STORAGE EXTERNAL",
         "INSERT INTO external_state SELECT array_fill(0::float8,ARRAY[3074],ARRAY[2])",
+        "CREATE TABLE external_vector(v real[])",
+        "ALTER TABLE external_vector ALTER COLUMN v SET STORAGE EXTERNAL",
+        "INSERT INTO external_vector SELECT array_agg(i::real ORDER BY i) FROM generate_series(1,1536) i",
+        "CREATE AGGREGATE public.delta_bad_seed(real[], smallint) (SFUNC = pgtrickle._centroid_delta_step, STYPE = double precision[], INITCOND = '{0,0,0,5,0,5}')",
+        "CREATE AGGREGATE public.delta_bad_magnitude(real[], smallint) (SFUNC = pgtrickle._centroid_delta_step, STYPE = double precision[], INITCOND = '{1,1,3,1}')",
     ])
     .await;
     let normalized: bool = db.query_scalar(
@@ -54,23 +59,83 @@ async fn test_centroid_accumulator_toast_and_error_recovery() {
          FROM external_state"
     ).await;
     assert!(normalized);
+    let toast_relation: String = db
+        .query_scalar(
+            "SELECT format('%I.%I', n.nspname, t.relname) FROM pg_class c \
+         JOIN pg_class t ON t.oid = c.reltoastrelid \
+         JOIN pg_namespace n ON n.oid = t.relnamespace WHERE c.oid = 'external_vector'::regclass",
+        )
+        .await;
+    let toast_rows: i64 = db
+        .query_scalar(&format!("SELECT count(*) FROM {toast_relation}"))
+        .await;
+    assert!(toast_rows > 0, "vector input must be stored in TOAST");
     let mut tx = db.pool.begin().await.expect("begin");
+    sqlx::query("SAVEPOINT bad_seed")
+        .execute(&mut *tx)
+        .await
+        .expect("savepoint before invalid aggregate state");
+    let err = sqlx::query("SELECT public.delta_bad_seed(ARRAY[1,1]::real[], 1::smallint)")
+        .execute(&mut *tx)
+        .await
+        .expect_err("reject inconsistent aggregate state");
+    assert!(
+        err.to_string().contains("invalid accumulator state"),
+        "{err}"
+    );
+    sqlx::query("ROLLBACK TO SAVEPOINT bad_seed")
+        .execute(&mut *tx)
+        .await
+        .expect("recover from invalid aggregate state");
+    sqlx::query("SAVEPOINT bad_magnitude")
+        .execute(&mut *tx)
+        .await
+        .expect("savepoint before invalid magnitude state");
+    let err = sqlx::query("SELECT public.delta_bad_magnitude(ARRAY[1]::real[], 1::smallint)")
+        .execute(&mut *tx)
+        .await
+        .expect_err("reject an inconsistent nonempty aggregate INITCOND");
+    assert!(
+        err.to_string().contains("invalid accumulator state"),
+        "{err}"
+    );
+    sqlx::query("ROLLBACK TO SAVEPOINT bad_magnitude")
+        .execute(&mut *tx)
+        .await
+        .expect("recover from invalid aggregate INITCOND");
+    let toasted: Vec<f64> = sqlx::query_scalar(
+        "SELECT pgtrickle._centroid_delta(v, 1::smallint) FROM external_vector, generate_series(1,2)",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("aggregate toasted vector across repeated transitions");
+    assert_eq!(toasted.len(), 3074);
+    assert_eq!(
+        (toasted[0], toasted[1], toasted[2], toasted[3073]),
+        (2.0, 2.0, 2.0, 3072.0)
+    );
     sqlx::query("SAVEPOINT before_error")
         .execute(&mut *tx)
         .await
         .expect("savepoint");
     let err = sqlx::query(
-        "SELECT pgtrickle._centroid_delta(CASE WHEN i=5 THEN ARRAY[1,2]::real[] \
-        ELSE array_fill(1::real,ARRAY[1536]) END,1::smallint) FROM generate_series(1,10)i",
+        "SELECT pgtrickle._centroid_delta( \
+            CASE WHEN i=5 THEN (SELECT array_agg(CASE WHEN j=1536 THEN 'NaN'::real ELSE 1::real END ORDER BY j) \
+                                FROM generate_series(1,1536) AS dims(j)) \
+                 ELSE array_fill(1::real,ARRAY[1536]) END, \
+            1::smallint ORDER BY i) FROM generate_series(1,10) AS input(i)",
     )
     .execute(&mut *tx)
     .await
-    .expect_err("reject inconsistent dimensions");
-    assert!(err.to_string().contains("dimension"), "{err}");
+    .expect_err("reject a late non-finite component after earlier component writes");
+    assert!(
+        err.to_string().contains("components must be finite"),
+        "{err}"
+    );
     sqlx::query("ROLLBACK TO before_error")
         .execute(&mut *tx)
         .await
-        .expect("recover");
+        .expect("roll back the late-component failure");
     let valid: bool = sqlx::query_scalar(
         "SELECT cardinality(a)=32002 AND a[1]=9 AND a[2]=9 AND a[3]=9 AND a[32002]=9 \
          FROM (SELECT pgtrickle._centroid_delta(CASE WHEN i<>5 THEN array_fill(1::real,ARRAY[16000]) END,1::smallint) a \

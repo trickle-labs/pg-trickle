@@ -34,6 +34,8 @@ use pgrx::prelude::*;
 pub mod api;
 #[allow(dead_code)]
 mod catalog;
+#[doc(hidden)]
+pub use catalog::build_source_commit_at_sql;
 #[allow(dead_code)]
 mod cdc;
 #[allow(dead_code)]

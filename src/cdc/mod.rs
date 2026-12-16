@@ -1964,8 +1964,8 @@ pub fn compact_change_buffer(
 
     // ponytail: keep shared/keyless histories intact; compact them only with
     // a multiplicity-preserving algorithm that respects every consumer frontier.
-    let (has_immediate_unique_identity, has_single_consumer, has_truncate_barrier) = Spi::connect(
-        |client| {
+    let (has_immediate_unique_identity, has_single_consumer, has_truncate_barrier, has_delete) =
+        Spi::connect(|client| {
             let facts = client
                 .select(
                     &format!(
@@ -1973,10 +1973,16 @@ pub fn compact_change_buffer(
                                         WHERE conrelid = $1 AND contype = 'p' AND NOT condeferrable),
                                 (SELECT count(DISTINCT pgt_id) FROM pgtrickle.pgt_dependencies
                                  WHERE source_relid = $1) = 1,
-                                EXISTS (SELECT 1 FROM \"{schema}\".{buffer}
-                                        WHERE action = 'T'
-                                          AND lsn > '{prev_lsn}'::pg_lsn
-                                          AND lsn <= '{new_lsn}'::pg_lsn)",
+                                COALESCE(b.has_truncate, false),
+                                COALESCE(b.has_delete, false)
+                           FROM (
+                             SELECT bool_or(action = 'T') AS has_truncate,
+                                    bool_or(action = 'D') AS has_delete
+                               FROM \"{schema}\".{buffer}
+                              WHERE action IN ('D', 'T')
+                                AND lsn > '{prev_lsn}'::pg_lsn
+                                AND lsn <= '{new_lsn}'::pg_lsn
+                           ) b",
                         schema = change_schema,
                         buffer = buf_name,
                     ),
@@ -1995,15 +2001,19 @@ pub fn compact_change_buffer(
                 row.get::<bool>(3)
                     .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
                     .unwrap_or(false),
+                row.get::<bool>(4)
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                    .unwrap_or(false),
             ))
-        },
-    )?;
-    let can_compact = crate::cdc_elision::can_compact_history(
-        has_immediate_unique_identity,
-        has_single_consumer,
-        has_truncate_barrier,
-    );
-    if !can_compact {
+        })?;
+    if !should_execute_compaction(
+        crate::cdc_elision::can_compact_history(
+            has_immediate_unique_identity,
+            has_single_consumer,
+            has_truncate_barrier,
+        ),
+        has_delete,
+    ) {
         return Ok(CompactionResult::BelowThreshold);
     }
 
@@ -2102,8 +2112,8 @@ pub fn compact_st_change_buffer(
 
     // The row-id index is the ST equivalent of a source primary key. Keep the
     // same verified one-consumer and no-reset-window gate for both buffers.
-    let (has_immediate_unique_identity, has_single_consumer, has_truncate_barrier) = Spi::connect(
-        |client| {
+    let (has_immediate_unique_identity, has_single_consumer, has_truncate_barrier, has_delete) =
+        Spi::connect(|client| {
             let facts = client
                 .select(
                     &format!(
@@ -2119,10 +2129,16 @@ pub fn compact_st_change_buffer(
                           FROM pgtrickle.pgt_dependencies dep
                           JOIN pgtrickle.pgt_stream_tables st ON st.pgt_relid = dep.source_relid
                           WHERE st.pgt_id = $1) = 1,
-                         EXISTS (SELECT 1 FROM \"{schema}\".changes_pgt_{id}
-                                 WHERE action = 'T'
-                                   AND lsn > '{prev_lsn}'::pg_lsn
-                                   AND lsn <= '{new_lsn}'::pg_lsn)",
+                         COALESCE(b.has_truncate, false),
+                         COALESCE(b.has_delete, false)
+                         FROM (
+                             SELECT bool_or(action = 'T') AS has_truncate,
+                                    bool_or(action = 'D') AS has_delete
+                               FROM \"{schema}\".changes_pgt_{id}
+                              WHERE action IN ('D', 'T')
+                                AND lsn > '{prev_lsn}'::pg_lsn
+                                AND lsn <= '{new_lsn}'::pg_lsn
+                         ) b",
                         schema = change_schema,
                         id = pgt_id,
                     ),
@@ -2141,15 +2157,19 @@ pub fn compact_st_change_buffer(
                 row.get::<bool>(3)
                     .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
                     .unwrap_or(false),
+                row.get::<bool>(4)
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                    .unwrap_or(false),
             ))
-        },
-    )?;
-    let can_compact = crate::cdc_elision::can_compact_history(
-        has_immediate_unique_identity,
-        has_single_consumer,
-        has_truncate_barrier,
-    );
-    if !can_compact {
+        })?;
+    if !should_execute_compaction(
+        crate::cdc_elision::can_compact_history(
+            has_immediate_unique_identity,
+            has_single_consumer,
+            has_truncate_barrier,
+        ),
+        has_delete,
+    ) {
         return Ok(0);
     }
 
@@ -2175,6 +2195,14 @@ pub fn compact_st_change_buffer(
     }
 
     Ok(deleted)
+}
+
+/// Pure predicate: skip expensive window-function compaction when the checked
+/// barrier disallows compaction or when no `D` row exists in an
+/// immediate-unique-identity window (insert-only keys cannot repeat or cancel
+/// without a delete).
+fn should_execute_compaction(barrier_allows: bool, has_delete: bool) -> bool {
+    barrier_allows && has_delete
 }
 
 // Read the buffer layout, including captured columns no longer projected by
@@ -4884,5 +4912,13 @@ mod tests {
         assert_eq!(fences.transition_writer_fences(202, "9/1"), 0x200);
         // Unobserved OIDs still fail closed to 0.
         assert_eq!(fences.transition_writer_fences(999, "3/45"), 0);
+    }
+
+    #[test]
+    fn test_should_execute_compaction_skips_delete_free_windows() {
+        assert!(!should_execute_compaction(true, false));
+        assert!(should_execute_compaction(true, true));
+        assert!(!should_execute_compaction(false, true));
+        assert!(!should_execute_compaction(false, false));
     }
 }

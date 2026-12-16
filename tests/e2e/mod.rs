@@ -233,14 +233,24 @@ fn with_mutation_package(image: ContainerRequest<GenericImage>) -> ContainerRequ
 
 #[cfg(not(feature = "light-e2e"))]
 pub(crate) fn attest_release_installation(container_id: &str) {
+    attest_installation(container_id, false);
+}
+
+#[cfg(not(feature = "light-e2e"))]
+pub(crate) fn attest_installation(container_id: &str, require_restart: bool) {
     let (Some(output), Some(candidate_root)) = (
         std::env::var_os("PGT_RELEASE_ATTESTATION_PATH"),
         std::env::var_os("PGT_EXTENSION_DIR"),
     ) else {
+        assert!(
+            !require_restart,
+            "post-restart attestation requires candidate and output paths"
+        );
         return;
     };
 
-    let completed = std::process::Command::new("python3")
+    let mut command = std::process::Command::new("python3");
+    command
         .args([
             "scripts/release_install_attestation.py",
             "--container",
@@ -249,7 +259,11 @@ pub(crate) fn attest_release_installation(container_id: &str) {
         ])
         .arg(candidate_root)
         .args(["--output"])
-        .arg(output)
+        .arg(output);
+    if require_restart {
+        command.arg("--require-new-postmaster");
+    }
+    let completed = command
         .output()
         .unwrap_or_else(|error| panic!("failed to run release installation attestation: {error}"));
     assert!(

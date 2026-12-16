@@ -1415,3 +1415,1139 @@ async fn test_scheduler_progresses_and_settles_visibility_while_locked_full_acti
         "locked_full_st visibility and freshness measurements must settle via periodic scheduler maintenance"
     );
 }
+
+/// Issue #1602: A manual locked FULL refresh holds a row lock on
+/// `pgtrickle.pgt_capture_instance` via `assert_capture_ready()`. Neither
+/// `drain_retired_replication_slots()` nor `advance_wal_transitions_phase1()`
+/// may block on that owner row: pending slot retirements stay durably queued
+/// and WAL transition admission defers cleanly while unrelated scheduled streams
+/// continue refreshing, and once the FULL transaction commits the deferred
+/// retirement and WAL transition complete.
+#[tokio::test]
+async fn test_scheduler_defers_pending_slot_retirement_and_progresses_while_locked_full_active() {
+    let db = E2eDb::new_on_postgres_db().await.with_extension().await;
+    configure_fast_scheduler(&db).await;
+
+    let wal_level: String = db.query_scalar("SHOW wal_level").await;
+    assert_eq!(
+        wal_level, "logical",
+        "E2E container must have wal_level = logical"
+    );
+    let full_strategy = db.show_setting("pg_trickle.full_refresh_strategy").await;
+    assert_eq!(
+        full_strategy, "locked",
+        "test must exercise the shipping locked FULL strategy"
+    );
+
+    // 1. Create a WAL-backed stream whose slot will be queued for retirement.
+    db.execute("CREATE TABLE public.retire_wal_src (id INT PRIMARY KEY, val INT)")
+        .await;
+    db.execute("ALTER TABLE public.retire_wal_src REPLICA IDENTITY FULL")
+        .await;
+    db.execute("INSERT INTO public.retire_wal_src VALUES (1, 10)")
+        .await;
+    db.execute(
+        "SELECT pgtrickle.create_stream_table(\
+         'retire_wal_st', \
+         $$SELECT id, val FROM public.retire_wal_src$$, \
+         schedule => '24h', \
+         refresh_mode => 'DIFFERENTIAL', \
+         cdc_mode => 'wal')",
+    )
+    .await;
+
+    let retire_src_oid = db.table_oid("public.retire_wal_src").await;
+    let wal_ready = db
+        .wait_for_condition(
+            "retire_wal_src reaches WAL CDC mode",
+            &format!(
+                "SELECT EXISTS ( \
+                     SELECT 1 FROM pgtrickle.pgt_dependencies \
+                     WHERE source_relid = {retire_src_oid}::oid \
+                       AND cdc_mode = 'WAL' \
+                       AND slot_name IS NOT NULL \
+                 )"
+            ),
+            Duration::from_secs(60),
+            Duration::from_millis(100),
+        )
+        .await;
+    assert!(wal_ready, "retire_wal_src did not transition to WAL mode");
+
+    let retired_slot: String = db
+        .query_scalar(&format!(
+            "SELECT slot_name FROM pgtrickle.pgt_dependencies \
+             WHERE source_relid = {retire_src_oid}::oid LIMIT 1"
+        ))
+        .await;
+    let slot_exists_before: bool = db
+        .query_scalar(&format!(
+            "SELECT EXISTS(SELECT 1 FROM pg_replication_slots WHERE slot_name = '{retired_slot}')"
+        ))
+        .await;
+    assert!(
+        slot_exists_before,
+        "replication slot {retired_slot} must exist before retirement"
+    );
+
+    // 2. Create an unrelated scheduled DIFFERENTIAL stream and a slow FULL stream.
+    db.execute("CREATE TABLE public.unrelated_1602_src (id INT PRIMARY KEY, val INT)")
+        .await;
+    db.execute("INSERT INTO public.unrelated_1602_src VALUES (1, 10)")
+        .await;
+    db.execute(
+        "SELECT pgtrickle.create_stream_table(\
+         'unrelated_1602_st', \
+         $$SELECT id, val FROM public.unrelated_1602_src$$, \
+         schedule => '1s', \
+         refresh_mode => 'DIFFERENTIAL')",
+    )
+    .await;
+
+    db.execute(
+        "CREATE FUNCTION public.locked_full_slow_val_1602(v INT) RETURNS INT \
+         LANGUAGE plpgsql VOLATILE STRICT AS $$ \
+         BEGIN \
+             IF v = 10 THEN \
+                 PERFORM pg_advisory_xact_lock_shared(991602); \
+             END IF; \
+             RETURN v; \
+         END $$",
+    )
+    .await;
+    db.execute("CREATE TABLE public.locked_full_1602_src (id INT PRIMARY KEY, val INT)")
+        .await;
+    db.execute("INSERT INTO public.locked_full_1602_src VALUES (1, 10)")
+        .await;
+    db.execute(
+        "SELECT pgtrickle.create_stream_table(\
+         'locked_full_1602_st', \
+         $$SELECT id, public.locked_full_slow_val_1602(val) AS val FROM public.locked_full_1602_src$$, \
+         target_freshness => '1 hour', \
+         refresh_mode => 'FULL')",
+    )
+    .await;
+
+    // 3. Pause the scheduler so the retirement intent and a second WAL-eligible
+    // source stay pending while we start the locked FULL transaction.
+    db.alter_system_set_and_wait("pg_trickle.enabled", "false", "off")
+        .await;
+    let slot_idle = db
+        .wait_for_condition(
+            "replication slot idle while scheduler disabled",
+            &format!(
+                "SELECT EXISTS( \
+                     SELECT 1 FROM pg_replication_slots \
+                     WHERE slot_name = '{retired_slot}' AND NOT active \
+                 )"
+            ),
+            Duration::from_secs(30),
+            Duration::from_millis(50),
+        )
+        .await;
+    assert!(
+        slot_idle,
+        "replication slot {retired_slot} did not become idle"
+    );
+
+    db.execute("SELECT pgtrickle.drop_stream_table('retire_wal_st')")
+        .await;
+    let pending_queued: bool = db
+        .query_scalar(&format!(
+            "SELECT EXISTS( \
+                 SELECT 1 FROM pgtrickle.pgt_wal_slot_retirements \
+                 WHERE slot_name = '{retired_slot}' \
+             ) AND EXISTS( \
+                 SELECT 1 FROM pg_replication_slots \
+                 WHERE slot_name = '{retired_slot}' \
+             )"
+        ))
+        .await;
+    assert!(
+        pending_queued,
+        "dropping retire_wal_st must enqueue a durable retirement intent while preserving the slot"
+    );
+
+    // Also create a WAL-eligible stream that stays in TRIGGER mode until the
+    // scheduler runs Phase 1, verifying Phase 1 defers without blocking on the
+    // locked capture-owner row either.
+    db.execute("CREATE TABLE public.defer_wal_1602_src (id INT PRIMARY KEY, val INT)")
+        .await;
+    db.execute("ALTER TABLE public.defer_wal_1602_src REPLICA IDENTITY FULL")
+        .await;
+    db.execute("INSERT INTO public.defer_wal_1602_src VALUES (1, 10)")
+        .await;
+    db.execute(
+        "SELECT pgtrickle.create_stream_table(\
+         'defer_wal_1602_st', \
+         $$SELECT id, val FROM public.defer_wal_1602_src$$, \
+         schedule => '24h', \
+         refresh_mode => 'DIFFERENTIAL', \
+         cdc_mode => 'wal')",
+    )
+    .await;
+    let defer_src_oid = db.table_oid("public.defer_wal_1602_src").await;
+    let defer_initial_trigger: bool = db
+        .query_scalar(&format!(
+            "SELECT cdc_mode = 'TRIGGER' FROM pgtrickle.pgt_dependencies \
+             WHERE source_relid = {defer_src_oid}::oid LIMIT 1"
+        ))
+        .await;
+    assert!(
+        defer_initial_trigger,
+        "defer_wal_1602_src must start in TRIGGER mode while scheduler is paused"
+    );
+
+    // 4. Start a manual locked FULL refresh and hold it inside materialization
+    // so it retains its row lock on pgtrickle.pgt_capture_instance.
+    db.execute("INSERT INTO public.locked_full_1602_src VALUES (2, 20)")
+        .await;
+
+    let mut locker_tx = db
+        .pool
+        .begin()
+        .await
+        .expect("begin advisory lock holder transaction");
+    sqlx::query("SELECT pg_advisory_xact_lock(991602)")
+        .execute(&mut *locker_tx)
+        .await
+        .expect("acquire exclusive advisory lock");
+
+    let refresh_task = {
+        let pool = db.pool.clone();
+        tokio::spawn(async move {
+            sqlx::query("SELECT pgtrickle.refresh_stream_table('locked_full_1602_st')")
+                .execute(&pool)
+                .await
+        })
+    };
+
+    let locked_full_waiting = db
+        .wait_for_condition(
+            "manual locked FULL 1602 is active inside materialization",
+            "SELECT EXISTS ( \
+                 SELECT 1 FROM pg_stat_activity \
+                 WHERE datname = current_database() \
+                   AND state = 'active' \
+                   AND wait_event_type = 'Lock' \
+                   AND wait_event = 'advisory' \
+                   AND query LIKE '%refresh_stream_table%' \
+                   AND query LIKE '%locked_full_1602_st%' \
+             )",
+            Duration::from_secs(10),
+            Duration::from_millis(50),
+        )
+        .await;
+    assert!(
+        locked_full_waiting,
+        "locked_full_1602_st manual refresh did not reach the advisory gate"
+    );
+    let locked_full_pid: i32 = db
+        .query_scalar(
+            "SELECT pid FROM pg_stat_activity \
+             WHERE datname = current_database() \
+               AND state = 'active' \
+               AND wait_event_type = 'Lock' \
+               AND wait_event = 'advisory' \
+               AND query LIKE '%refresh_stream_table%' \
+               AND query LIKE '%locked_full_1602_st%' \
+             LIMIT 1",
+        )
+        .await;
+
+    // Confirm that locked_full_pid genuinely holds the capture-owner row lock.
+    {
+        let mut probe_tx = db
+            .pool
+            .begin()
+            .await
+            .expect("begin capture owner lock probe tx");
+        let probe_err = sqlx::query(
+            "SELECT singleton FROM pgtrickle.pgt_capture_instance WHERE singleton FOR SHARE NOWAIT",
+        )
+        .execute(&mut *probe_tx)
+        .await
+        .expect_err("pgt_capture_instance singleton row must be locked by the active FULL refresh");
+        let is_lock_not_available = probe_err
+            .as_database_error()
+            .and_then(|e| e.code())
+            .is_some_and(|code| code == "55P03");
+        assert!(
+            is_lock_not_available,
+            "expected SQLSTATE 55P03 lock_not_available on pgt_capture_instance, got: {probe_err}"
+        );
+        probe_tx.rollback().await.expect("rollback probe tx");
+    }
+
+    // 5. Re-enable the scheduler while locked_full_pid holds pgt_capture_instance.
+    // Unrelated scheduled refreshes must progress without blocking on capture
+    // ownership, while the pending retirement remains durably queued.
+    db.alter_system_set_and_wait("pg_trickle.enabled", "true", "on")
+        .await;
+
+    for (id, val) in [(2, 20), (3, 30)] {
+        db.execute(&format!(
+            "INSERT INTO public.unrelated_1602_src VALUES ({id}, {val})"
+        ))
+        .await;
+
+        let progressed = db
+            .wait_for_condition(
+                "unrelated stream refreshed while locked FULL active",
+                &format!(
+                    "SELECT EXISTS (SELECT 1 FROM public.unrelated_1602_st WHERE id = {id}) \
+                     AND EXISTS ( \
+                         SELECT 1 FROM pg_stat_activity \
+                         WHERE pid = {locked_full_pid} AND state = 'active' \
+                     )"
+                ),
+                Duration::from_secs(15),
+                Duration::from_millis(100),
+            )
+            .await;
+        if !progressed {
+            let diag: String = db
+                .query_scalar(
+                    "SELECT jsonb_build_object( \
+                        'unrelated_rows', (SELECT jsonb_agg(to_jsonb(u)) FROM public.unrelated_1602_st u), \
+                        'retirements', (SELECT jsonb_agg(to_jsonb(r)) FROM pgtrickle.pgt_wal_slot_retirements r), \
+                        'activity', (SELECT jsonb_agg(jsonb_build_object( \
+                            'pid', pid, 'backend_type', backend_type, 'state', state, \
+                            'wait_event_type', wait_event_type, 'wait_event', wait_event, \
+                            'blocking', pg_blocking_pids(pid), 'query', left(query, 120) \
+                        )) FROM pg_stat_activity WHERE datname = current_database() OR backend_type LIKE 'pg_trickle%'), \
+                        'blocked_locks', (SELECT jsonb_agg(jsonb_build_object( \
+                            'pid', l.pid, 'locktype', l.locktype, 'mode', l.mode, 'granted', l.granted, \
+                            'relation', l.relation::regclass::text, 'transactionid', l.transactionid::text \
+                        )) FROM pg_locks l WHERE l.pid IN (SELECT pid FROM pg_stat_activity WHERE backend_type = 'pg_trickle scheduler' AND wait_event_type = 'Lock')) \
+                    )::text",
+                )
+                .await;
+            panic!(
+                "unrelated_1602_st must progress while locked FULL holds pgt_capture_instance; id={id}, diag={diag}"
+            );
+        }
+    }
+
+    let scheduler_blocked_by_full: bool = db
+        .query_scalar(&format!(
+            "SELECT EXISTS ( \
+                 SELECT 1 FROM pg_stat_activity \
+                 WHERE datname = current_database() \
+                   AND backend_type = 'pg_trickle scheduler' \
+                   AND {locked_full_pid} = ANY(pg_blocking_pids(pid)) \
+             )"
+        ))
+        .await;
+    assert!(
+        !scheduler_blocked_by_full,
+        "pg_trickle scheduler must not block on locked_full_pid"
+    );
+
+    let still_queued_while_locked: bool = db
+        .query_scalar(&format!(
+            "SELECT EXISTS( \
+                 SELECT 1 FROM pgtrickle.pgt_wal_slot_retirements \
+                 WHERE slot_name = '{retired_slot}' \
+             ) AND EXISTS( \
+                 SELECT 1 FROM pg_replication_slots \
+                 WHERE slot_name = '{retired_slot}' \
+             )"
+        ))
+        .await;
+    assert!(
+        still_queued_while_locked,
+        "pending retirement intent and slot must remain intact while capture owner row is locked"
+    );
+
+    let defer_still_trigger: bool = db
+        .query_scalar(&format!(
+            "SELECT cdc_mode = 'TRIGGER' FROM pgtrickle.pgt_dependencies \
+             WHERE source_relid = {defer_src_oid}::oid LIMIT 1"
+        ))
+        .await;
+    assert!(
+        defer_still_trigger,
+        "defer_wal_1602_src transition must defer cleanly while capture owner row is locked"
+    );
+
+    // 6. Release the locked FULL transaction and verify that both the deferred
+    // slot retirement and the deferred WAL transition complete on subsequent ticks.
+    locker_tx
+        .commit()
+        .await
+        .expect("release advisory lock transaction");
+    let refresh_result = tokio::time::timeout(Duration::from_secs(30), refresh_task)
+        .await
+        .expect("locked FULL refresh did not finish after releasing advisory lock")
+        .expect("locked FULL refresh task panicked");
+    refresh_result.expect("locked FULL refresh failed");
+    assert_eq!(db.count("public.locked_full_1602_st").await, 2);
+
+    let retired_after_unlock = db
+        .wait_for_condition(
+            "deferred slot retirement processed after capture owner lock released",
+            &format!(
+                "SELECT NOT EXISTS( \
+                     SELECT 1 FROM pg_replication_slots \
+                     WHERE slot_name = '{retired_slot}' \
+                 ) AND NOT EXISTS( \
+                     SELECT 1 FROM pgtrickle.pgt_wal_slot_retirements \
+                     WHERE slot_name = '{retired_slot}' \
+                 )"
+            ),
+            Duration::from_secs(30),
+            Duration::from_millis(100),
+        )
+        .await;
+    assert!(
+        retired_after_unlock,
+        "pending slot retirement {retired_slot} must be processed after locked FULL commits"
+    );
+
+    let defer_transitioned = db
+        .wait_for_condition(
+            "deferred WAL transition completed after capture owner lock released",
+            &format!(
+                "SELECT EXISTS( \
+                     SELECT 1 FROM pgtrickle.pgt_dependencies \
+                     WHERE source_relid = {defer_src_oid}::oid \
+                       AND cdc_mode = 'WAL' \
+                 )"
+            ),
+            Duration::from_secs(60),
+            Duration::from_millis(100),
+        )
+        .await;
+    assert!(
+        defer_transitioned,
+        "defer_wal_1602_src must complete WAL transition after locked FULL commits"
+    );
+}
+
+async fn respawn_scheduler_for_test(db: &E2eDb, context: &str) {
+    let sched_pid: Option<i32> = db
+        .query_scalar_opt(
+            "SELECT pid FROM pg_stat_activity \
+             WHERE backend_type = 'pg_trickle scheduler' AND datname = current_database() LIMIT 1",
+        )
+        .await;
+    if let Some(pid) = sched_pid {
+        db.execute(&format!("SELECT pg_terminate_backend({pid})"))
+            .await;
+        let gone = db
+            .wait_for_condition(
+                &format!("scheduler exited ({context})"),
+                &format!("SELECT NOT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid = {pid})"),
+                Duration::from_secs(10),
+                Duration::from_millis(50),
+            )
+            .await;
+        assert!(gone, "scheduler pid {pid} did not terminate ({context})");
+    }
+    assert!(
+        db.wait_for_scheduler(Duration::from_secs(30)).await,
+        "fresh scheduler did not respawn ({context})"
+    );
+}
+
+/// Issue #1605: Periodic cost-model backfill and load-shedding change-buffer
+/// size scans must never block behind a manual locked FULL refresh:
+/// 1. Unrelated scheduled streams continue refreshing during locked FULL (R1).
+/// 2. Cost-model backfill skips a locked `pgt_stream_tables` row (`FOR KEY SHARE
+///    SKIP LOCKED`), backfills unlocked streams immediately, and retries once
+///    the row lock is released — even if the lock holder rolls back (R2).
+/// 3. The change-buffer size scan (`load_shed_buffer_guard_ids`) avoids waiting
+///    on a target relation locked by a FULL (or an individually locked change
+///    buffer) without missing overflow handling (R3).
+/// 4. Locked stream work is not run concurrently and summaries/history remain
+///    accurate (R4), while `pg_trickle.full_refresh_strategy` remains `locked`
+///    by default (R6).
+#[tokio::test]
+async fn test_scheduler_backfills_cost_model_and_scans_buffer_guard_while_locked_full_active() {
+    let db = E2eDb::new_on_postgres_db().await.with_extension().await;
+    configure_fast_scheduler(&db).await;
+
+    let full_strategy = db.show_setting("pg_trickle.full_refresh_strategy").await;
+    assert_eq!(
+        full_strategy, "locked",
+        "test must exercise the shipping locked FULL strategy"
+    );
+
+    // Enable load-shedding with minimum memory budget (16 MiB) so lock-waiter
+    // pressure activates load_shed_buffer_guard_ids() while the locked FULL
+    // holds AccessExclusiveLock on its target stream table.
+    db.alter_system_set_and_wait("pg_trickle.load_shed_threshold", "0.05", "0.05")
+        .await;
+    db.alter_system_set_and_wait("pg_trickle.memory_budget_mb", "16", "16")
+        .await;
+
+    // 1. Unrelated scheduled stream (target_freshness keeps it exempt from load shedding).
+    db.execute("CREATE TABLE public.unrelated_1605_src (id INT PRIMARY KEY, val INT)")
+        .await;
+    db.execute("INSERT INTO public.unrelated_1605_src VALUES (1, 10)")
+        .await;
+    db.execute(
+        "SELECT pgtrickle.create_stream_table(\
+         'unrelated_1605_st', \
+         $$SELECT id, val FROM public.unrelated_1605_src$$, \
+         target_freshness => '1 second', \
+         refresh_mode => 'DIFFERENTIAL')",
+    )
+    .await;
+
+    // 2. Overflow stream without target_freshness: ONLY buffer-guard detection
+    // exempts it from load shedding when its change buffer reaches 16 MiB.
+    db.execute("CREATE TABLE public.overflow_1605_src (id INT PRIMARY KEY, payload TEXT)")
+        .await;
+    db.execute("INSERT INTO public.overflow_1605_src VALUES (1, 'seed')")
+        .await;
+    db.execute(
+        "SELECT pgtrickle.create_stream_table(\
+         'overflow_1605_st', \
+         $$SELECT id, payload FROM public.overflow_1605_src$$, \
+         schedule => '1s', \
+         refresh_mode => 'DIFFERENTIAL')",
+    )
+    .await;
+
+    // 3. Locked FULL stream whose defining query pauses inside materialization
+    // after TRUNCATE has already acquired AccessExclusiveLock on the target.
+    db.execute(
+        "CREATE FUNCTION public.locked_full_slow_val_1605(v INT) RETURNS INT \
+         LANGUAGE plpgsql VOLATILE STRICT AS $$ \
+         BEGIN \
+             IF v = 10 THEN \
+                 PERFORM pg_advisory_xact_lock_shared(991605); \
+             END IF; \
+             RETURN v; \
+         END $$",
+    )
+    .await;
+    db.execute("CREATE TABLE public.locked_full_1605_src (id INT PRIMARY KEY, val INT)")
+        .await;
+    db.execute("INSERT INTO public.locked_full_1605_src VALUES (1, 10)")
+        .await;
+    db.execute(
+        "SELECT pgtrickle.create_stream_table(\
+         'locked_full_1605_st', \
+         $$SELECT id, public.locked_full_slow_val_1605(val) AS val FROM public.locked_full_1605_src$$, \
+         target_freshness => '1 hour', \
+         refresh_mode => 'FULL')",
+    )
+    .await;
+
+    // Seed an initial COMPLETED refresh on each ST so pgt_refresh_summary exists.
+    db.execute("INSERT INTO public.unrelated_1605_src VALUES (2, 20)")
+        .await;
+    db.execute("SELECT pgtrickle.refresh_stream_table('unrelated_1605_st')")
+        .await;
+    db.execute("INSERT INTO public.overflow_1605_src VALUES (2, 'seed2')")
+        .await;
+    db.execute("SELECT pgtrickle.refresh_stream_table('overflow_1605_st')")
+        .await;
+    db.execute("INSERT INTO public.locked_full_1605_src VALUES (2, 20)")
+        .await;
+    db.execute("SELECT pgtrickle.refresh_stream_table('locked_full_1605_st')")
+        .await;
+
+    // Pause the scheduler, clear cost-model summaries, and respawn the scheduler
+    // so its next enabled tick has last_auto_apply_ms = 0 and immediately runs
+    // backfill_cost_model_summary_nonblocking().
+    db.alter_system_set_and_wait("pg_trickle.enabled", "false", "off")
+        .await;
+    db.execute("SELECT pgtrickle.stat_reset_all()").await;
+    let summary_rows_after_reset: i64 = db
+        .query_scalar("SELECT count(*) FROM pgtrickle.pgt_cost_model_summary")
+        .await;
+    assert_eq!(
+        summary_rows_after_reset, 0,
+        "stat_reset_all() must clear pgt_cost_model_summary before test"
+    );
+
+    respawn_scheduler_for_test(&db, "initial backfill").await;
+
+    // Grow overflow_1605_src's change buffer past the 16 MiB guard using
+    // incompressible md5 text, and queue new writes for unrelated_1605_src.
+    db.execute(
+        "INSERT INTO public.overflow_1605_src \
+         SELECT g, repeat(md5(g::text), 20) FROM generate_series(3, 35002) g",
+    )
+    .await;
+    let overflow_buf_bytes: i64 = db
+        .query_scalar(
+            "SELECT buffer_bytes FROM pgtrickle.change_buffer_sizes() \
+             WHERE stream_table = 'public.overflow_1605_st' LIMIT 1",
+        )
+        .await;
+    assert!(
+        overflow_buf_bytes >= 16 * 1024 * 1024,
+        "overflow buffer must exceed 16 MiB guard (got {overflow_buf_bytes} bytes)"
+    );
+    db.execute("INSERT INTO public.unrelated_1605_src VALUES (3, 30)")
+        .await;
+    db.execute("INSERT INTO public.locked_full_1605_src VALUES (3, 30)")
+        .await;
+
+    // 4. Start the manual locked FULL refresh and hold it inside materialization
+    // so it holds both FOR UPDATE on pgt_stream_tables and AccessExclusiveLock
+    // on public.locked_full_1605_st.
+    let mut locker_tx = db
+        .pool
+        .begin()
+        .await
+        .expect("begin advisory lock holder transaction");
+    sqlx::query("SELECT pg_advisory_xact_lock(991605)")
+        .execute(&mut *locker_tx)
+        .await
+        .expect("acquire exclusive advisory lock");
+
+    let refresh_task = {
+        let pool = db.pool.clone();
+        tokio::spawn(async move {
+            sqlx::query("SELECT pgtrickle.refresh_stream_table('locked_full_1605_st')")
+                .execute(&pool)
+                .await
+        })
+    };
+
+    let locked_full_waiting = db
+        .wait_for_condition(
+            "manual locked FULL 1605 active inside materialization",
+            "SELECT EXISTS ( \
+                 SELECT 1 FROM pg_stat_activity \
+                 WHERE datname = current_database() \
+                   AND state = 'active' \
+                   AND wait_event_type = 'Lock' \
+                   AND wait_event = 'advisory' \
+                   AND query LIKE '%refresh_stream_table%' \
+                   AND query LIKE '%locked_full_1605_st%' \
+             )",
+            Duration::from_secs(10),
+            Duration::from_millis(50),
+        )
+        .await;
+    assert!(
+        locked_full_waiting,
+        "locked_full_1605_st manual refresh did not reach the advisory gate"
+    );
+    let locked_full_pid: i32 = db
+        .query_scalar(
+            "SELECT pid FROM pg_stat_activity \
+             WHERE datname = current_database() \
+               AND state = 'active' \
+               AND wait_event_type = 'Lock' \
+               AND wait_event = 'advisory' \
+               AND query LIKE '%refresh_stream_table%' \
+               AND query LIKE '%locked_full_1605_st%' \
+             LIMIT 1",
+        )
+        .await;
+
+    // Confirm both lock surfaces held by locked_full_pid.
+    {
+        let mut probe_tx = db.pool.begin().await.expect("begin lock probe tx");
+        let st_row_err = sqlx::query(
+            "SELECT pgt_id FROM pgtrickle.pgt_stream_tables \
+             WHERE pgt_name = 'locked_full_1605_st' FOR KEY SHARE NOWAIT",
+        )
+        .execute(&mut *probe_tx)
+        .await
+        .expect_err("pgt_stream_tables row must be locked by locked FULL");
+        assert_eq!(
+            st_row_err
+                .as_database_error()
+                .and_then(|e| e.code())
+                .as_deref(),
+            Some("55P03")
+        );
+        probe_tx.rollback().await.expect("rollback st row probe");
+
+        let mut target_probe_tx = db.pool.begin().await.expect("begin target lock probe tx");
+        let target_err =
+            sqlx::query("LOCK TABLE public.locked_full_1605_st IN ACCESS SHARE MODE NOWAIT")
+                .execute(&mut *target_probe_tx)
+                .await
+                .expect_err(
+                    "public.locked_full_1605_st must hold AccessExclusiveLock after TRUNCATE",
+                );
+        assert_eq!(
+            target_err
+                .as_database_error()
+                .and_then(|e| e.code())
+                .as_deref(),
+            Some("55P03")
+        );
+        target_probe_tx
+            .rollback()
+            .await
+            .expect("rollback target probe");
+    }
+
+    // 5. Re-enable scheduler while locked_full_pid holds both locks and load
+    // shedding is active. Verify:
+    // - unrelated_1605_st refreshes and backfills pgt_cost_model_summary (R1, R2)
+    // - overflow_1605_st refreshes via buffer-guard exemption (R3)
+    // - locked_full_1605_st stays absent from pgt_cost_model_summary while locked (R2)
+    // - no concurrent refresh runs on locked_full_1605_st (R4)
+    db.alter_system_set_and_wait("pg_trickle.enabled", "true", "on")
+        .await;
+
+    let progressed_while_locked = db
+        .wait_for_condition(
+            "unrelated and overflow streams progressed and backfilled while locked FULL active",
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM public.unrelated_1605_st WHERE id = 3) \
+                 AND (SELECT count(*) FROM public.overflow_1605_st) = 35002 \
+                 AND EXISTS ( \
+                     SELECT 1 FROM pgtrickle.pgt_cost_model_summary c \
+                     JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+                     WHERE st.pgt_name = 'unrelated_1605_st' \
+                 ) \
+                 AND EXISTS ( \
+                     SELECT 1 FROM pgtrickle.pgt_cost_model_summary c \
+                     JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+                     WHERE st.pgt_name = 'overflow_1605_st' \
+                 ) \
+                 AND EXISTS ( \
+                     SELECT 1 FROM pg_stat_activity \
+                     WHERE pid = {locked_full_pid} AND state = 'active' \
+                 )"
+            ),
+            Duration::from_secs(30),
+            Duration::from_millis(100),
+        )
+        .await;
+    if !progressed_while_locked {
+        let diag: String = db
+            .query_scalar(
+                "SELECT jsonb_build_object( \
+                    'unrelated_count', (SELECT count(*) FROM public.unrelated_1605_st), \
+                    'overflow_count', (SELECT count(*) FROM public.overflow_1605_st), \
+                    'cost_summaries', (SELECT jsonb_agg(to_jsonb(c)) FROM pgtrickle.pgt_cost_model_summary c), \
+                    'activity', (SELECT jsonb_agg(jsonb_build_object( \
+                        'pid', pid, 'backend_type', backend_type, 'state', state, \
+                        'wait_event_type', wait_event_type, 'wait_event', wait_event, \
+                        'blocking', pg_blocking_pids(pid), 'query', left(query, 120) \
+                    )) FROM pg_stat_activity WHERE datname = current_database() OR backend_type LIKE 'pg_trickle%'), \
+                    'blocked_locks', (SELECT jsonb_agg(jsonb_build_object( \
+                        'pid', l.pid, 'locktype', l.locktype, 'mode', l.mode, 'granted', l.granted, \
+                        'relation', l.relation::regclass::text, 'transactionid', l.transactionid::text \
+                    )) FROM pg_locks l WHERE l.pid IN (SELECT pid FROM pg_stat_activity WHERE backend_type = 'pg_trickle scheduler' AND wait_event_type = 'Lock')) \
+                )::text",
+            )
+            .await;
+        panic!(
+            "unrelated_1605_st and overflow_1605_st must progress and backfill while locked FULL is active; diag={diag}"
+        );
+    }
+
+    // Exercise a second differential cycle on unrelated_1605_st while locked FULL continues.
+    db.execute("INSERT INTO public.unrelated_1605_src VALUES (4, 40)")
+        .await;
+    let second_cycle_ok = db
+        .wait_for_condition(
+            "second unrelated refresh during locked FULL",
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM public.unrelated_1605_st WHERE id = 4) \
+                 AND EXISTS ( \
+                     SELECT 1 FROM pg_stat_activity \
+                     WHERE pid = {locked_full_pid} AND state = 'active' \
+                 )"
+            ),
+            Duration::from_secs(15),
+            Duration::from_millis(100),
+        )
+        .await;
+    assert!(
+        second_cycle_ok,
+        "unrelated_1605_st second cycle stalled during locked FULL"
+    );
+
+    let scheduler_blocked_by_full: bool = db
+        .query_scalar(&format!(
+            "SELECT EXISTS ( \
+                 SELECT 1 FROM pg_stat_activity \
+                 WHERE datname = current_database() \
+                   AND backend_type = 'pg_trickle scheduler' \
+                   AND {locked_full_pid} = ANY(pg_blocking_pids(pid)) \
+             )"
+        ))
+        .await;
+    assert!(
+        !scheduler_blocked_by_full,
+        "pg_trickle scheduler must not block on locked_full_pid"
+    );
+
+    let locked_summary_exists_while_locked: bool = db
+        .query_scalar(
+            "SELECT EXISTS ( \
+                 SELECT 1 FROM pgtrickle.pgt_cost_model_summary c \
+                 JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+                 WHERE st.pgt_name = 'locked_full_1605_st' \
+             )",
+        )
+        .await;
+    assert!(
+        !locked_summary_exists_while_locked,
+        "cost-model backfill must skip locked_full_1605_st while its catalog row is locked"
+    );
+
+    let locked_scheduler_rows: i64 = db
+        .query_scalar(
+            "SELECT count(*) FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+             WHERE st.pgt_name = 'locked_full_1605_st' \
+               AND h.initiated_by = 'SCHEDULER'",
+        )
+        .await;
+    assert_eq!(
+        locked_scheduler_rows, 0,
+        "scheduler must not run concurrent refreshes for locked_full_1605_st while manual FULL holds the lock"
+    );
+
+    let locked_queued_jobs: i64 = db
+        .query_scalar(
+            "SELECT count(*) FROM pgtrickle.pgt_scheduler_jobs j \
+             JOIN pgtrickle.pgt_stream_tables st ON st.pgt_id = j.root_pgt_id \
+             WHERE st.pgt_name = 'locked_full_1605_st' \
+               AND j.status IN ('QUEUED', 'RUNNING')",
+        )
+        .await;
+    assert_eq!(
+        locked_queued_jobs, 0,
+        "locked_full_1605_st must not enqueue concurrent worker jobs while manual FULL is active"
+    );
+
+    // 6. Release locked FULL and verify completion and accurate accounting.
+    locker_tx
+        .commit()
+        .await
+        .expect("release advisory lock transaction");
+    let refresh_result = tokio::time::timeout(Duration::from_secs(30), refresh_task)
+        .await
+        .expect("locked FULL refresh did not finish after releasing advisory lock")
+        .expect("locked FULL refresh task panicked");
+    refresh_result.expect("locked FULL refresh failed");
+    assert_eq!(db.count("public.locked_full_1605_st").await, 3);
+
+    let manual_full_recorded: bool = db
+        .query_scalar(
+            "SELECT EXISTS ( \
+                 SELECT 1 FROM pgtrickle.pgt_refresh_history h \
+                 JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+                 WHERE st.pgt_name = 'locked_full_1605_st' \
+                   AND h.action = 'FULL' \
+                   AND h.initiated_by = 'MANUAL' \
+                   AND h.status = 'COMPLETED' \
+                   AND h.rows_inserted = 3 \
+             )",
+        )
+        .await;
+    assert!(
+        manual_full_recorded,
+        "manual locked FULL refresh must record accurate completed history"
+    );
+
+    // 7. Dedicated R2 retry witness (independent of refresh finalize_success):
+    // clear locked_full_1605_st's summary again, respawn the scheduler while
+    // holding FOR UPDATE on its catalog row, confirm the scheduler skips it
+    // without blocking unrelated progress, then ROLLBACK the lock and verify
+    // the scheduler retries backfill automatically.
+    db.alter_system_set_and_wait("pg_trickle.enabled", "false", "off")
+        .await;
+    let locked_pgt_id: i64 = db
+        .query_scalar(
+            "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'locked_full_1605_st'",
+        )
+        .await;
+    db.execute(&format!(
+        "DELETE FROM pgtrickle.pgt_cost_model_summary WHERE pgt_id = {locked_pgt_id}"
+    ))
+    .await;
+
+    respawn_scheduler_for_test(&db, "R2 retry witness").await;
+
+    let mut catalog_lock_tx = db
+        .pool
+        .begin()
+        .await
+        .expect("begin catalog row lock tx for R2");
+    sqlx::query(
+        "SELECT pgt_id FROM pgtrickle.pgt_stream_tables \
+         WHERE pgt_id = $1 FOR UPDATE",
+    )
+    .bind(locked_pgt_id)
+    .execute(&mut *catalog_lock_tx)
+    .await
+    .expect("lock pgt_stream_tables row");
+
+    db.execute("INSERT INTO public.unrelated_1605_src VALUES (5, 50)")
+        .await;
+    db.alter_system_set_and_wait("pg_trickle.enabled", "true", "on")
+        .await;
+
+    let unrelated_tick_ran = db
+        .wait_for_condition(
+            "unrelated_1605_st progressed while catalog_lock_tx held FOR UPDATE",
+            "SELECT EXISTS (SELECT 1 FROM public.unrelated_1605_st WHERE id = 5)",
+            Duration::from_secs(15),
+            Duration::from_millis(100),
+        )
+        .await;
+    assert!(
+        unrelated_tick_ran,
+        "scheduler blocked on FOR UPDATE during R2 retry witness"
+    );
+    let skipped_while_catalog_locked: bool = db
+        .query_scalar(&format!(
+            "SELECT NOT EXISTS ( \
+                 SELECT 1 FROM pgtrickle.pgt_cost_model_summary WHERE pgt_id = {locked_pgt_id} \
+             )"
+        ))
+        .await;
+    assert!(
+        skipped_while_catalog_locked,
+        "locked_full_1605_st must remain un-backfilled while catalog row lock is held"
+    );
+
+    // Roll back the lock (no refresh finalization occurs!) and verify the
+    // scheduler retries backfill on a subsequent tick.
+    catalog_lock_tx
+        .rollback()
+        .await
+        .expect("rollback catalog row lock tx");
+
+    let retried_after_unlock = db
+        .wait_for_condition(
+            "scheduler retried cost-model backfill after FOR UPDATE lock released",
+            &format!(
+                "SELECT EXISTS ( \
+                     SELECT 1 FROM pgtrickle.pgt_cost_model_summary \
+                     WHERE pgt_id = {locked_pgt_id} \
+                       AND p95_ms IS NOT NULL \
+                       AND p99_ms IS NOT NULL \
+                 )"
+            ),
+            Duration::from_secs(15),
+            Duration::from_millis(100),
+        )
+        .await;
+    assert!(
+        retried_after_unlock,
+        "scheduler must retry skipped cost-model backfill after catalog row lock releases"
+    );
+
+    // 8. Also verify load_shed_buffer_guard_ids() never blocks when an individual
+    // change buffer itself holds AccessExclusiveLock while load shedding is active.
+    db.alter_system_set_and_wait("pg_trickle.enabled", "false", "off")
+        .await;
+    respawn_scheduler_for_test(&db, "locked-change-buffer probe").await;
+
+    let locked_cb_fqn: String = db
+        .query_scalar(
+            "SELECT pg_catalog.format('%I.%I', \
+                    COALESCE(current_setting('pg_trickle.change_buffer_schema', true), 'pgtrickle_changes'), \
+                    'changes_' || COALESCE(NULLIF(ct.source_stable_name, ''), ct.source_relid::text)) \
+             FROM pgtrickle.pgt_change_tracking ct \
+             JOIN pgtrickle.pgt_dependencies d USING (source_relid) \
+             JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+             WHERE st.pgt_name = 'locked_full_1605_st' \
+             LIMIT 1",
+        )
+        .await;
+
+    let mut cb_lock_tx = db.pool.begin().await.expect("begin change buffer lock tx");
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "LOCK TABLE {locked_cb_fqn} IN ACCESS EXCLUSIVE MODE"
+    )))
+    .execute(&mut *cb_lock_tx)
+    .await
+    .expect("acquire AccessExclusiveLock on locked_full_1605_src change buffer");
+
+    // Hold a lock-waiter client backend so load_deferred activates immediately.
+    let mut waiter_adv_tx = db
+        .pool
+        .begin()
+        .await
+        .expect("begin advisory lock holder for load_deferred");
+    sqlx::query("SELECT pg_advisory_xact_lock(991606)")
+        .execute(&mut *waiter_adv_tx)
+        .await
+        .expect("acquire advisory lock 991606");
+    let waiter_task = {
+        let pool = db.pool.clone();
+        tokio::spawn(async move {
+            sqlx::query("SELECT pg_advisory_xact_lock(991606)")
+                .execute(&pool)
+                .await
+        })
+    };
+    let waiter_active = db
+        .wait_for_condition(
+            "lock waiter active to trigger load_deferred",
+            "SELECT EXISTS ( \
+                 SELECT 1 FROM pg_stat_activity \
+                 WHERE datname = current_database() \
+                   AND state = 'active' \
+                   AND wait_event_type = 'Lock' \
+                   AND wait_event = 'advisory' \
+                   AND query LIKE '%991606%' \
+             )",
+            Duration::from_secs(10),
+            Duration::from_millis(50),
+        )
+        .await;
+    assert!(waiter_active, "lock waiter 991606 did not enter Lock wait");
+
+    db.execute("INSERT INTO public.unrelated_1605_src VALUES (6, 60)")
+        .await;
+    db.alter_system_set_and_wait("pg_trickle.enabled", "true", "on")
+        .await;
+
+    let progressed_with_locked_cb = db
+        .wait_for_condition(
+            "unrelated_1605_st progressed while a change buffer held AccessExclusiveLock",
+            "SELECT EXISTS (SELECT 1 FROM public.unrelated_1605_st WHERE id = 6)",
+            Duration::from_secs(15),
+            Duration::from_millis(100),
+        )
+        .await;
+    if !progressed_with_locked_cb {
+        let diag: String = db
+            .query_scalar(
+                "SELECT jsonb_build_object( \
+                    'unrelated_rows', (SELECT jsonb_agg(to_jsonb(u)) FROM public.unrelated_1605_st u), \
+                    'activity', (SELECT jsonb_agg(jsonb_build_object( \
+                        'pid', pid, 'backend_type', backend_type, 'state', state, \
+                        'wait_event_type', wait_event_type, 'wait_event', wait_event, \
+                        'blocking', pg_blocking_pids(pid), 'query', left(query, 150) \
+                    )) FROM pg_stat_activity WHERE datname = current_database() OR backend_type LIKE 'pg_trickle%'), \
+                    'blocked_locks', (SELECT jsonb_agg(jsonb_build_object( \
+                        'pid', l.pid, 'locktype', l.locktype, 'mode', l.mode, 'granted', l.granted, \
+                        'relation', l.relation::regclass::text, 'transactionid', l.transactionid::text \
+                    )) FROM pg_locks l WHERE l.pid IN (SELECT pid FROM pg_stat_activity WHERE backend_type = 'pg_trickle scheduler' AND wait_event_type = 'Lock')) \
+                )::text",
+            )
+            .await;
+        panic!(
+            "load_shed_buffer_guard_ids() must not block on an AccessExclusiveLock'd change buffer; diag={diag}"
+        );
+    }
+
+    cb_lock_tx.rollback().await.expect("release cb_lock_tx");
+    waiter_adv_tx.commit().await.expect("release waiter_adv_tx");
+    let _ = tokio::time::timeout(Duration::from_secs(10), waiter_task)
+        .await
+        .expect("waiter_task did not finish")
+        .expect("waiter_task panicked");
+}
+
+#[tokio::test]
+async fn test_backpressure_alert_preserves_consecutive_cycle_contract() {
+    let db = E2eDb::new_on_postgres_db().await.with_extension().await;
+
+    db.alter_system_set_and_wait("pg_trickle.scheduler_interval_ms", "1000", "1000")
+        .await;
+    db.alter_system_set_and_wait("pg_trickle.buffer_alert_threshold", "1000", "1000")
+        .await;
+    db.alter_system_set_and_wait("pg_trickle.backpressure_consecutive_limit", "4", "4")
+        .await;
+    db.alter_system_set_and_wait("pg_trickle.cdc_mode", "'trigger'", "trigger")
+        .await;
+    assert!(
+        db.wait_for_scheduler(Duration::from_secs(90)).await,
+        "pg_trickle scheduler did not appear within 90 s"
+    );
+
+    db.execute("CREATE TABLE bp_src (id int PRIMARY KEY)").await;
+    db.create_st("bp_st", "SELECT id FROM bp_src", "1h", "DIFFERENTIAL")
+        .await;
+
+    let mut listener = sqlx::postgres::PgListener::connect(db.connection_string())
+        .await
+        .expect("connect alert listener");
+    listener
+        .listen("pg_trickle_alert")
+        .await
+        .expect("listen on pg_trickle_alert");
+
+    // 1) Transient pressure (< 4 cycles): triggers buffer_growth_warning on
+    //    the first scheduler tick, then clearing the buffer via manual refresh
+    //    resets the consecutive-cycle counter without firing backpressure.
+    db.execute("INSERT INTO bp_src SELECT generate_series(1, 1050)")
+        .await;
+
+    let first_warn_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut saw_warning = false;
+    while tokio::time::Instant::now() < first_warn_deadline {
+        if let Ok(Ok(notif)) = tokio::time::timeout(Duration::from_secs(2), listener.recv()).await {
+            let payload: serde_json::Value =
+                serde_json::from_str(notif.payload()).expect("alert payload must be valid JSON");
+            if payload["event"] == "change_buffer_backpressure" {
+                panic!("unexpected early backpressure alert during transient burst: {payload}");
+            }
+            if payload["event"] == "buffer_growth_warning" {
+                saw_warning = true;
+                break;
+            }
+        }
+    }
+    assert!(
+        saw_warning,
+        "expected buffer_growth_warning on first 1s scheduler tick"
+    );
+
+    db.execute("SELECT pgtrickle.refresh_stream_table('bp_st')")
+        .await;
+
+    // Drain notifications across two clean 1s scheduler ticks so any in-flight
+    // warning drains cleanly and the consecutive counter resets to 0.
+    let quiet_until = tokio::time::Instant::now() + Duration::from_millis(1_800);
+    while tokio::time::Instant::now() < quiet_until {
+        if let Ok(Ok(notif)) =
+            tokio::time::timeout(Duration::from_millis(400), listener.recv()).await
+        {
+            let payload: serde_json::Value =
+                serde_json::from_str(notif.payload()).expect("alert payload must be valid JSON");
+            assert_ne!(
+                payload["event"], "change_buffer_backpressure",
+                "transient pressure cleared before limit must not emit backpressure alert: {payload}"
+            );
+        }
+    }
+
+    // 2) Persistent pressure (>= 4 consecutive 1s scheduler cycles): under the
+    //    1s scheduler contract, 4 cycles must fire change_buffer_backpressure in
+    //    under 8s (whereas a 5s scan interval would take >= 15s).
+    db.execute("INSERT INTO bp_src SELECT generate_series(1051, 2100)")
+        .await;
+
+    let persistent_deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+    let mut saw_backpressure = None;
+    while tokio::time::Instant::now() < persistent_deadline {
+        if let Ok(Ok(notif)) =
+            tokio::time::timeout(Duration::from_millis(500), listener.recv()).await
+        {
+            let payload: serde_json::Value =
+                serde_json::from_str(notif.payload()).expect("alert payload must be valid JSON");
+            if payload["event"] == "change_buffer_backpressure" {
+                saw_backpressure = Some(payload);
+                break;
+            }
+        }
+    }
+
+    let alert = saw_backpressure.expect(
+        "expected change_buffer_backpressure alert within 8s (4 x 1s consecutive scheduler cycles)",
+    );
+    assert_eq!(alert["threshold"], 1000);
+    assert!(
+        alert["consecutive_cycles"].as_i64().unwrap_or(0) >= 4,
+        "expected >= 4 consecutive cycles in payload: {alert}"
+    );
+    assert!(
+        alert["pending_rows"].as_i64().unwrap_or(0) >= 1050,
+        "expected >= 1050 pending rows in payload: {alert}"
+    );
+}

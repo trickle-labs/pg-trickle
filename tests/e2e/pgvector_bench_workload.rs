@@ -10,6 +10,120 @@ use std::{
 
 const CENTROID_COMPONENT_WITHIN_BOUND: &str = "x.actual IS NOT NULL AND x.expected IS NOT NULL AND abs(x.actual::float8 - x.expected::float8) <= 1e-5 + 1e-6 * abs(x.expected::float8)";
 
+fn attest_measured_cold_sample(
+    enabled: bool,
+    cache_mode: &str,
+    round: usize,
+    warmup_rounds: usize,
+    attest: impl FnOnce(),
+) {
+    if enabled && cache_mode == "cold" && round >= warmup_rounds {
+        attest();
+    }
+}
+
+#[test]
+fn cold_sample_attestation_runs_only_for_opted_in_measured_cold_samples() {
+    let calls = std::cell::Cell::new(0);
+    for (enabled, cache_mode, round) in [
+        (false, "cold", 3),
+        (true, "warm", 3),
+        (true, "cold", 2),
+        (true, "cold", 3),
+    ] {
+        attest_measured_cold_sample(enabled, cache_mode, round, 3, || calls.set(calls.get() + 1));
+    }
+    assert_eq!(calls.get(), 1);
+}
+
+#[cfg(not(feature = "light-e2e"))]
+fn verify_restart_test_image(container_id: &str) {
+    let expected =
+        std::env::var("PGT_EXPECTED_IMAGE_ID").expect("test requires immutable image ID");
+    let inspected = Command::new("docker")
+        .args(["inspect", "--format={{.Image}}", container_id])
+        .output()
+        .expect("inspect dedicated test image");
+    assert!(
+        inspected.status.success(),
+        "could not inspect dedicated test image"
+    );
+    let observed = String::from_utf8(inspected.stdout).expect("Docker image ID is UTF-8");
+    assert_eq!(observed.trim(), expected);
+    println!("CENTROID_RESTART_TEST_IMAGE_ID={expected}");
+}
+
+#[cfg(not(feature = "light-e2e"))]
+fn latest_restart_observation() -> serde_json::Value {
+    let path = std::env::var_os("PGT_RELEASE_ATTESTATION_PATH")
+        .expect("test requires a unique PGT_RELEASE_ATTESTATION_PATH");
+    let bytes = std::fs::read(path).expect("read restart attestation evidence");
+    let observations: Vec<serde_json::Value> =
+        serde_json::from_slice(&bytes).expect("parse restart attestation evidence");
+    assert_eq!(
+        observations.len(),
+        2,
+        "expected startup and restart observations"
+    );
+    observations.last().expect("restart observation").clone()
+}
+
+#[cfg(not(feature = "light-e2e"))]
+#[tokio::test]
+#[ignore = "requires an isolated candidate container and unique attestation path"]
+async fn test_centroid_restart_attestation_accepts_new_postmaster() {
+    let db = E2eDb::new_dedicated().await.with_extension().await;
+    verify_restart_test_image(db.container_id());
+    db.pool.close().await;
+    let restarted = Command::new("docker")
+        .args(["restart", "--time", "5", db.container_id()])
+        .output()
+        .expect("restart dedicated attestation test container");
+    assert!(
+        restarted.status.success(),
+        "container restart failed: {}",
+        String::from_utf8_lossy(&restarted.stderr)
+    );
+    let pool = db.reconnect_after_restart().await;
+    attest_measured_cold_sample(true, "cold", 3, 3, || {
+        super::e2e::attest_installation(db.container_id(), true);
+    });
+    let observation = latest_restart_observation();
+    assert_eq!(observation["restart_check"]["status"], "passed");
+    assert_eq!(observation["server"]["container_id"], db.container_id());
+    assert_eq!(
+        observation["payload_digest"],
+        observation["installed_payload_digest"]
+    );
+    pool.close().await;
+}
+
+#[cfg(not(feature = "light-e2e"))]
+#[tokio::test]
+#[ignore = "requires an isolated candidate container and unique attestation path"]
+async fn test_centroid_restart_attestation_rejects_same_postmaster() {
+    let db = E2eDb::new_dedicated().await.with_extension().await;
+    verify_restart_test_image(db.container_id());
+    let container_id = db.container_id().to_owned();
+    let failure = std::panic::catch_unwind(|| {
+        attest_measured_cold_sample(true, "cold", 3, 3, || {
+            super::e2e::attest_installation(&container_id, true);
+        });
+    });
+    assert!(failure.is_err(), "unchanged postmaster must be rejected");
+    let observation = latest_restart_observation();
+    assert_eq!(observation["restart_check"]["status"], "failed");
+    assert_eq!(observation["server"]["container_id"], db.container_id());
+    assert_eq!(
+        observation["payload_digest"],
+        observation["installed_payload_digest"]
+    );
+    assert_eq!(
+        observation["restart_check"]["previous_start_time"],
+        observation["restart_check"]["current_start_time"]
+    );
+}
+
 struct SubscriptionPlanLog {
     container: String,
     path: PathBuf,
@@ -51,6 +165,28 @@ fn subscription_plan_marker(
     format!(
         "DO $marker$ BEGIN RAISE LOG 'PGVECTOR_SUB_{stage} rows={rows} subscriptions={subscriptions} analyzed={analyzed} round={round}'; END; $marker$"
     )
+}
+
+fn subscription_selective(index: usize, pivots: usize, spread: bool) -> bool {
+    if spread {
+        (index / pivots + index % pivots).is_multiple_of(2)
+    } else {
+        index.is_multiple_of(2)
+    }
+}
+
+#[test]
+fn supplemental_subscription_layout_shares_pivots_across_thresholds() {
+    for pivots in [1, 10, 1000] {
+        assert!(subscription_selective(0, pivots, true));
+        assert!(!subscription_selective(pivots, pivots, true));
+        assert_eq!(
+            (0..1000)
+                .filter(|&index| subscription_selective(index, pivots, true))
+                .count(),
+            500
+        );
+    }
 }
 
 #[test]
@@ -427,6 +563,34 @@ async fn test_pgvector_subscription_scaling_workload() {
         (1..=1000).contains(&pivots),
         "PGVECTOR_SUB_PIVOTS must be between 1 and 1000"
     );
+    let spread = std::env::var("PGVECTOR_SUB_PIVOT_LAYOUT").unwrap_or_else(|_| "legacy".into());
+    assert!(matches!(spread.as_str(), "legacy" | "spread"));
+    let spread = spread == "spread";
+    let runtime_image_id = if spread {
+        let output = Command::new("docker")
+            .args(["inspect", "--format", "{{.Image}}", db.container_id()])
+            .output()
+            .expect("inspect supplemental workload container image");
+        assert!(
+            output.status.success(),
+            "could not inspect workload container image"
+        );
+        Some(
+            String::from_utf8(output.stdout)
+                .expect("image identity is UTF-8")
+                .trim()
+                .to_owned(),
+        )
+    } else {
+        None
+    };
+    let batch_proof = std::env::var("PGVECTOR_SUB_BATCH_PROOF").unwrap_or_else(|_| "0".into());
+    assert!(batch_proof == "0" || batch_proof == "1");
+    let batch_proof = batch_proof == "1";
+    assert!(
+        !batch_proof || plan_log.is_some(),
+        "batch proof requires a dedicated plan log"
+    );
     let statistics = std::env::var("PGVECTOR_SUB_STATISTICS").unwrap_or_else(|_| "analyzed".into());
     let analyze_cases: &[bool] = match statistics.as_str() {
         "analyzed" => &[true],
@@ -456,7 +620,7 @@ async fn test_pgvector_subscription_scaling_workload() {
     if mutation_shape == "small_batch" {
         assert!(batch_rows * 2 <= row_counts.iter().copied().max().unwrap_or(0));
     }
-    assert!(pivots < dimensions);
+    assert!(spread || pivots < dimensions);
     let vector = |position: usize| {
         format!(
             "[{}]",
@@ -529,16 +693,23 @@ async fn test_pgvector_subscription_scaling_workload() {
                         .listen(&channel)
                         .await
                         .expect("listen for measured transitions");
-                    let pivot_axis = 1 + index % pivots;
                     let mut values = vec![0.0; dimensions];
                     values[0] = 1.0;
-                    values[pivot_axis] = 0.1;
+                    if spread {
+                        values[1] = 0.05 + (index % pivots) as f64 / 10000.0;
+                    } else {
+                        values[1 + index % pivots] = 0.1;
+                    }
                     let values = values
                         .into_iter()
                         .map(|value| format!("{value:.4}"))
                         .collect::<Vec<_>>();
                     let pivot = format!("[{}]", values.join(","));
-                    let threshold = if index % 2 == 0 { 0.5 } else { 2.0 };
+                    let threshold = if subscription_selective(index, pivots, spread) {
+                        0.5
+                    } else {
+                        2.0
+                    };
                     db.execute(&format!("SELECT pgtrickle.subscribe_distance('{stream}', '{channel}', 'embedding', '{pivot}', '<->', {threshold})")).await;
                 }
                 let pgt_id: i64 = sqlx::query_scalar(
@@ -582,7 +753,11 @@ async fn test_pgvector_subscription_scaling_workload() {
                                 ))
                                 .await;
                             }
-                            if round == 0 {
+                            if spread && round % 2 == 1 {
+                                db.execute(&format!("INSERT INTO {source} VALUES (2, '{first}')"))
+                                    .await;
+                                2
+                            } else if spread || round == 0 {
                                 db.execute(&format!("DELETE FROM {source} WHERE id=2"))
                                     .await;
                                 2
@@ -634,6 +809,12 @@ async fn test_pgvector_subscription_scaling_workload() {
                                 .await
                                 .expect("configure nested plan capture");
                         }
+                        if batch_proof {
+                            sqlx::query("SET LOCAL log_min_messages = 'debug1'")
+                                .execute(&mut *tx)
+                                .await
+                                .expect("enable batch-path diagnostics");
+                        }
                         sqlx::query(sqlx::AssertSqlSafe(subscription_plan_marker(
                             "START",
                             rows,
@@ -645,6 +826,16 @@ async fn test_pgvector_subscription_scaling_workload() {
                         .await
                         .expect("mark plan capture start");
                     }
+                    let backend_pid: Option<i32> = if batch_proof {
+                        Some(
+                            sqlx::query_scalar("SELECT pg_backend_pid()")
+                                .fetch_one(&mut *tx)
+                                .await
+                                .expect("identify refresh backend"),
+                        )
+                    } else {
+                        None
+                    };
                     let counters = "SELECT pg_stat_get_xact_tuples_returned($1::text::regclass)::bigint, \
                     pg_stat_get_xact_tuples_fetched($1::text::regclass)::bigint, \
                     pg_stat_get_xact_tuples_returned($2::text::regclass)::bigint, \
@@ -771,6 +962,7 @@ async fn test_pgvector_subscription_scaling_workload() {
                     .await
                     .expect("measure refresh WAL bytes");
                     let expected_transition = match mutation_shape.as_str() {
+                        "repeated_updates_delete" if spread => (1, 1),
                         "repeated_updates_delete" if round == 0 => (1, 1),
                         "repeated_updates_delete" if round % 2 == 0 => (1, 0),
                         "repeated_updates_delete" => (0, 1),
@@ -781,16 +973,19 @@ async fn test_pgvector_subscription_scaling_workload() {
                     let mut channels = HashSet::new();
                     let expected_channels = (0..subscriptions)
                         .filter(|index| {
-                            if index % 2 == 0 {
+                            if subscription_selective(*index, pivots, spread) {
                                 true
                             } else {
-                                mutation_shape == "repeated_updates_delete" && round == 0
+                                mutation_shape == "repeated_updates_delete"
+                                    && (spread || round == 0)
                             }
                         })
                         .count();
                     for index in 0..subscriptions {
-                        let expected = if index % 2 == 0 {
+                        let expected = if subscription_selective(index, pivots, spread) {
                             expected_transition
+                        } else if mutation_shape == "repeated_updates_delete" && spread {
+                            if round % 2 == 0 { (0, 1) } else { (1, 0) }
                         } else if mutation_shape == "repeated_updates_delete" && round == 0 {
                             (0, 1)
                         } else {
@@ -817,7 +1012,7 @@ async fn test_pgvector_subscription_scaling_workload() {
                     assert_eq!(channels.len(), expected_channels);
                     let delivery_ms = (expected_channels > 0)
                         .then(|| delivery_start.elapsed().as_secs_f64() * 1000.0);
-                    if expected_channels < subscriptions {
+                    if spread || expected_channels < subscriptions {
                         assert!(
                             tokio::time::timeout(Duration::from_millis(20), listener.recv())
                                 .await
@@ -839,9 +1034,16 @@ async fn test_pgvector_subscription_scaling_workload() {
                             .expect("check every changed batch result")
                         }
                         "repeated_updates_delete" => {
+                            let id2_check = if spread && round % 2 == 1 {
+                                format!(
+                                    "EXISTS (SELECT 1 FROM {stream} s JOIN {source} d USING (id) WHERE s.id=2 AND s.embedding::text = d.embedding::text)"
+                                )
+                            } else {
+                                format!("NOT EXISTS (SELECT 1 FROM {stream} WHERE id=2)")
+                            };
                             sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                                 "SELECT s.embedding::text = d.embedding::text AND \
-                                 NOT EXISTS (SELECT 1 FROM {stream} WHERE id=2) \
+                                 {id2_check} \
                                  FROM {stream} s JOIN {source} d USING (id) WHERE s.id=1"
                             )))
                             .fetch_one(&db.pool)
@@ -873,14 +1075,22 @@ async fn test_pgvector_subscription_scaling_workload() {
                             "an unanalyzed zero-subscription refresh must not scan the stream to estimate merge strategy"
                         );
                     }
-                    samples.push(serde_json::json!({"round":round,"mutation_shape":mutation_shape,"changed_rows":changed_rows,"source_mutation_ms":source_mutation_ms,"source_wal_bytes":source_wal_bytes,"refresh_ms":elapsed_ms,"commit_ms":commit_ms,"refresh_wal_bytes":refresh_wal_bytes,"notification_wait_ms":delivery_ms,"merge_strategy":strategy,
+                    samples.push(serde_json::json!({"round":round,"backend_pid":backend_pid,"mutation_shape":mutation_shape,"changed_rows":changed_rows,"source_mutation_ms":source_mutation_ms,"source_wal_bytes":source_wal_bytes,"refresh_ms":elapsed_ms,"commit_ms":commit_ms,"refresh_wal_bytes":refresh_wal_bytes,"notification_wait_ms":delivery_ms,"merge_strategy":strategy,
                     "stream_sequential_tuples_returned":tuple_delta[0],"stream_index_tuples_fetched":tuple_delta[1],
                     "source_sequential_tuples_returned":tuple_delta[2],"source_index_tuples_fetched":tuple_delta[3],
                     "stream_heap_blks_read":buffer_delta[0],"stream_heap_blks_hit":buffer_delta[1],"stream_idx_blks_read":buffer_delta[2],"stream_idx_blks_hit":buffer_delta[3],
                     "source_heap_blks_read":buffer_delta[4],"source_heap_blks_hit":buffer_delta[5],"source_idx_blks_read":buffer_delta[6],"source_idx_blks_hit":buffer_delta[7],
                     "snapshot_rows":snapshot,"affected_identities":ids,"snapshot_kind":snapshot_kind}));
                 }
-                measurements.push(serde_json::json!({"initial_rows":rows,"subscriptions":subscriptions,"analyzed":analyzed,"mutation_shape":mutation_shape,"estimated_rows":estimated_rows,"last_analyze":last_analyze,"last_autoanalyze":last_autoanalyze,"samples":samples}));
+                let predicates: HashSet<_> = (0..subscriptions)
+                    .map(|index| {
+                        (
+                            index % pivots,
+                            subscription_selective(index, pivots, spread),
+                        )
+                    })
+                    .collect();
+                measurements.push(serde_json::json!({"initial_rows":rows,"subscriptions":subscriptions,"actual_pivots":subscriptions.min(pivots),"actual_predicates":predicates.len(),"analyzed":analyzed,"mutation_shape":mutation_shape,"estimated_rows":estimated_rows,"last_analyze":last_analyze,"last_autoanalyze":last_autoanalyze,"samples":samples}));
             }
         }
     }
@@ -889,7 +1099,7 @@ async fn test_pgvector_subscription_scaling_workload() {
     }
     println!(
         "PGVECTOR_SUBSCRIPTION_BENCHMARK_JSON={}",
-        serde_json::json!({"postgres":versions.0,"pgvector":versions.1,"pg_trickle":versions.2,"dimensions":dimensions,"distinct_pivots":pivots,"selective_threshold":0.5,"broad_threshold":2.0,"force_explicit_with_noop_trigger":force_explicit,"nested_plan_capture":plan_log.is_some(),"measurements":measurements,"notes":"The corpus alternates selective and broad membership. Single-row, small-batch, and repeated-update/delete paths report source mutation, refresh, commit, WAL, tuple, buffer, and post-commit listener measurements separately. Docker CPU/memory samples are retained per case. Broad subscriptions are checked for absent membership events, except that deletes legitimately emit exits. Notification delivery can begin before the listener wait. Tuple counters include repeated visits, not distinct rows. Plan instrumentation adds overhead. No controlled concurrency is recorded."})
+        serde_json::json!({"postgres":versions.0,"pgvector":versions.1,"pg_trickle":versions.2,"runtime_image_id":runtime_image_id,"dimensions":dimensions,"distinct_pivots":pivots,"pivot_layout":if spread { "spread" } else { "legacy" },"batch_proof":batch_proof,"selective_threshold":0.5,"broad_threshold":2.0,"force_explicit_with_noop_trigger":force_explicit,"nested_plan_capture":plan_log.is_some(),"measurements":measurements,"notes":"The corpus alternates selective and broad membership. Single-row, small-batch, and repeated-update/delete paths report source mutation, refresh, commit, WAL, tuple, buffer, and post-commit listener measurements separately. Docker CPU/memory samples are retained per case. Broad subscriptions are checked for absent membership events, except that deletes legitimately emit exits. Notification delivery can begin before the listener wait. Tuple counters include repeated visits, not distinct rows. Plan instrumentation adds overhead. No controlled concurrency is recorded."})
     );
 }
 
@@ -897,6 +1107,19 @@ async fn test_pgvector_subscription_scaling_workload() {
 #[tokio::test]
 #[ignore = "database benchmark; run explicitly with --run-ignored all --no-capture"]
 async fn test_pgvector_filtered_ann_workload() {
+    let post_restart_attestation =
+        std::env::var_os("PGT_CENTROID_POST_RESTART_ATTEST").is_some_and(|value| value == "1");
+    if post_restart_attestation {
+        #[cfg(feature = "light-e2e")]
+        panic!("centroid post-restart attestation requires the full E2E harness");
+        #[cfg(not(feature = "light-e2e"))]
+        for name in ["PGT_RELEASE_ATTESTATION_PATH", "PGT_EXTENSION_DIR"] {
+            assert!(
+                std::env::var_os(name).is_some_and(|value| !value.is_empty()),
+                "{name} is required for centroid post-restart attestation"
+            );
+        }
+    }
     let mut db = E2eDb::new_dedicated().await.with_extension().await;
     let centroid_cache_mode =
         std::env::var("PGVECTOR_CENTROID_CACHE_MODE").unwrap_or_else(|_| "warm".into());
@@ -1709,6 +1932,15 @@ async fn test_pgvector_filtered_ann_workload() {
                         "round {round} {group} unexpected centroid strategy {}: {detail}",
                         history.2
                     );
+                    if round < warmup_rounds {
+                        println!(
+                            "CENTROID_WARMUP_JSON={}",
+                            serde_json::json!({
+                                "round": round, "group_shape": group,
+                                "actual_strategy": &history.2, "detail": &detail
+                            })
+                        );
+                    }
                     suppressed[group_idx] = rebase["rebuild"]
                         == "suppressed_consecutive_change_limit"
                         || fallback == Some("STATE_UNBOUND");
@@ -1802,6 +2034,27 @@ async fn test_pgvector_filtered_ann_workload() {
                     .execute(&mut *conn)
                     .await
                     .expect("commit repeated centroid measurement");
+                // Check the restarted payload after timing and commit. The next
+                // cold sample clears the host cache again before measurement.
+                #[cfg(not(feature = "light-e2e"))]
+                attest_measured_cold_sample(
+                    post_restart_attestation,
+                    &centroid_cache_mode,
+                    round,
+                    warmup_rounds,
+                    || {
+                        super::e2e::attest_installation(db.container_id(), true);
+                        println!(
+                            "CENTROID_POST_RESTART_ATTEST_JSON={}",
+                            serde_json::json!({
+                                "sample": round - warmup_rounds,
+                                "group_shape": group,
+                                "strategy": variant,
+                                "container_id": db.container_id()
+                            })
+                        );
+                    },
+                );
             }
         }
     }

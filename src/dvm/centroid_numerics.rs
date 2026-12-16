@@ -234,13 +234,18 @@ fn accumulate_delta_in_place(
         return Err(invalid("contribution count exceeds exact float64 range"));
     }
     let sign_f = f64::from(sign);
+    let no_operations = state[1] == 0.0;
     let (sums, mags) = state[2..].split_at_mut(dimensions);
     for ((sum, mag), &raw_value) in sums.iter_mut().zip(mags.iter_mut()).zip(values.iter()) {
         let value = f64::from(raw_value);
         if !value.is_finite() {
             return Err(invalid("vector components must be finite"));
         }
-        if !sum.is_finite() || !(*mag >= 0.0 && mag.is_finite()) {
+        if !sum.is_finite()
+            || !(*mag >= 0.0 && mag.is_finite())
+            || (no_operations && (*sum != 0.0 || *mag != 0.0))
+            || sum.abs() > 2.0 * *mag
+        {
             return Err(invalid("invalid accumulator state"));
         }
         let next_sum = *sum + sign_f * value;
@@ -310,6 +315,10 @@ unsafe fn detoasted_array_slice<'a, T: Copy>(
 ) -> Result<&'a [T], &'static str> {
     // SAFETY: Caller guarantees `arr` is a valid detoasted ArrayType pointer.
     unsafe {
+        let varsize = pgrx::varlena::varsize_any(arr.cast::<pg_sys::varlena>());
+        if varsize < std::mem::size_of::<pg_sys::ArrayType>() {
+            return Err(dim_msg);
+        }
         if (*arr).elemtype != expected_elemtype {
             return Err(dim_msg);
         }
@@ -321,7 +330,6 @@ unsafe fn detoasted_array_slice<'a, T: Copy>(
             return Err(dim_msg);
         }
         let ndim_usize = ndim as usize;
-        let varsize = pgrx::varlena::varsize_any(arr.cast::<pg_sys::varlena>());
         let dims_offset = std::mem::size_of::<pg_sys::ArrayType>();
         let dims_bytes = 2 * std::mem::size_of::<i32>() * ndim_usize;
         if varsize < dims_offset + dims_bytes {
@@ -346,8 +354,9 @@ unsafe fn detoasted_array_slice<'a, T: Copy>(
             }
             let bitmap_offset = dims_offset + dims_bytes;
             let bitmap_bytes = nitems.div_ceil(8);
+            let bitmap_end = bitmap_offset.checked_add(bitmap_bytes).ok_or(dim_msg)?;
             let doff = dataoffset as usize;
-            if doff < bitmap_offset + bitmap_bytes {
+            if varsize < bitmap_end || doff < bitmap_end {
                 return Err(dim_msg);
             }
             let bitmap =
@@ -519,34 +528,36 @@ unsafe fn execute_centroid_delta_step(fcinfo: pg_sys::FunctionCallInfo) -> pg_sy
 
         // Fast path: in-place mutation of an uncompressed 1-D non-null float8[]
         // owned by the aggregate transition context.
-        let can_mutate_in_place = in_agg
-            && !state_was_copied
-            && (*state_arr).elemtype == pg_sys::FLOAT8OID
-            && (*state_arr).ndim == 1
-            && (*state_arr).dataoffset == 0;
-        if can_mutate_in_place {
-            let varsize = pgrx::varlena::varsize_any(detoasted_state);
-            let dim_ptr = state_arr
-                .cast::<u8>()
-                .add(std::mem::size_of::<pg_sys::ArrayType>())
-                .cast::<i32>();
-            let cur_len = *dim_ptr;
-            if cur_len >= 0
-                && (cur_len as usize) == target_len
-                && varsize >= ARRAY_1D_HEADER_BYTES + target_len * std::mem::size_of::<f64>()
+        if in_agg && !state_was_copied {
+            let state_varsize = pgrx::varlena::varsize_any(detoasted_state);
+            if state_varsize >= ARRAY_1D_HEADER_BYTES
+                && (*state_arr).elemtype == pg_sys::FLOAT8OID
+                && (*state_arr).ndim == 1
+                && (*state_arr).dataoffset == 0
             {
-                let data_ptr = state_arr
+                let dim_ptr = state_arr
                     .cast::<u8>()
-                    .add(ARRAY_1D_HEADER_BYTES)
-                    .cast::<f64>();
-                if data_ptr.align_offset(std::mem::align_of::<f64>()) == 0 {
-                    let state_mut = std::slice::from_raw_parts_mut(data_ptr, target_len);
-                    let res = accumulate_delta_in_place(state_mut, values_slice, sign);
-                    if vals_was_copied {
-                        pg_sys::pfree(detoasted_vals.cast());
+                    .add(std::mem::size_of::<pg_sys::ArrayType>())
+                    .cast::<i32>();
+                let cur_len = *dim_ptr;
+                if cur_len >= 0
+                    && (cur_len as usize) == target_len
+                    && state_varsize
+                        >= ARRAY_1D_HEADER_BYTES + target_len * std::mem::size_of::<f64>()
+                {
+                    let data_ptr = state_arr
+                        .cast::<u8>()
+                        .add(ARRAY_1D_HEADER_BYTES)
+                        .cast::<f64>();
+                    if data_ptr.align_offset(std::mem::align_of::<f64>()) == 0 {
+                        let state_mut = std::slice::from_raw_parts_mut(data_ptr, target_len);
+                        let res = accumulate_delta_in_place(state_mut, values_slice, sign);
+                        if vals_was_copied {
+                            pg_sys::pfree(detoasted_vals.cast());
+                        }
+                        res.unwrap_or_else(|err| pgrx::error!("{err}"));
+                        return state_datum;
                     }
-                    res.unwrap_or_else(|err| pgrx::error!("{err}"));
-                    return state_datum;
                 }
             }
         }
@@ -1219,5 +1230,21 @@ mod tests {
         assert!(accumulate_delta_in_place(&mut bad_state, &v1, 1).is_err());
         // Rejects mismatched dimension
         assert!(accumulate_delta_in_place(&mut state, &[1.0_f32, 2.0], 1).is_err());
+    }
+
+    #[test]
+    fn test_accumulate_delta_in_place_rejects_inconsistent_state() {
+        for mut state in [
+            vec![0.0, 0.0, 5.0, 5.0],
+            vec![0.0, 0.0, 0.0, 5.0],
+            vec![1.0, 1.0, 3.0, 1.0],
+        ] {
+            assert!(validate_delta_state_slice(&state).is_err());
+            assert!(accumulate_delta_in_place(&mut state, &[1.0], 1).is_err());
+        }
+        let mut state = vec![1.0, 1.0, 2.0, 1.0];
+        assert!(validate_delta_state_slice(&state).is_ok());
+        accumulate_delta_in_place(&mut state, &[1.0], -1).unwrap();
+        assert_eq!(state, vec![0.0, 2.0, 1.0, 2.0]);
     }
 }

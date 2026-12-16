@@ -1,6 +1,17 @@
 mod e2e;
+#[allow(dead_code)]
+#[path = "conformance/reference_clients.rs"]
+mod reference_clients;
 use e2e::E2eDb;
 use std::process::Command;
+
+#[cfg(not(feature = "light-e2e"))]
+async fn assert_no_pg_trickle_workers(db: &E2eDb) {
+    let count: i64 = db
+        .query_scalar("SELECT count(*) FROM pg_stat_activity WHERE backend_type LIKE 'pg_trickle%'")
+        .await;
+    assert_eq!(count, 0, "restore server must not run pg_trickle workers");
+}
 
 fn dump_sql(db: &E2eDb) -> String {
     let output = Command::new(env!("CARGO_BIN_EXE_pg_trickle_dump"))
@@ -92,14 +103,29 @@ async fn test_definition_exporters_preserve_orchestration_mode() {
     }
 }
 
+#[cfg(not(feature = "light-e2e"))]
 #[tokio::test]
 async fn test_pg_dump_restore_recreates_oid_shifted_dag() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
+    let mut db = E2eDb::new_dedicated().await.with_extension().await;
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            let launchers: i64 = db.query_scalar("SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'pg_trickle launcher'").await;
+            if launchers > 0 { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }).await.expect("pre-restart launcher must be running");
 
     db.execute("CREATE TABLE source (id INT PRIMARY KEY, val TEXT)")
         .await;
     db.execute("INSERT INTO source VALUES (1, 'one'), (2, 'two')")
         .await;
+    db.execute_seq(&[
+        "CREATE TABLE dump_join_left (id int NOT NULL, n int NOT NULL)",
+        "CREATE TABLE dump_join_right (id int NOT NULL, label text NOT NULL)",
+        "INSERT INTO dump_join_left VALUES (1, 2), (1, 2)",
+        "INSERT INTO dump_join_right VALUES (1, 'initial')",
+    ])
+    .await;
 
     db.execute(
         "SELECT pgtrickle.create_stream_table(\
@@ -122,6 +148,28 @@ async fn test_pg_dump_restore_recreates_oid_shifted_dag() {
         "DIFFERENTIAL",
     )
     .await;
+    let rowwise_query = "SELECT l.id, g.value, r.label FROM dump_join_left l CROSS JOIN LATERAL generate_series(1, l.n) g(value) JOIN dump_join_right r ON r.id = l.id";
+    db.execute(&format!(
+        "SELECT pgtrickle.create_stream_table(name => 'dump_rowwise_st', query => $${rowwise_query}$$, schedule => '1m', refresh_mode => 'DIFFERENTIAL', initialize => false, orchestration_mode => 'EXTERNAL')"
+    ))
+    .await;
+    let rowwise_root = "public.dump_rowwise_st";
+    let rowwise_digest = reference_clients::graph_digest(&db.pool, rowwise_root).await;
+    reference_clients::refresh_graph(&db.pool, rowwise_root, &rowwise_digest).await;
+    for (label, expected) in [
+        ("warm", "explicit_dml_reconciled"),
+        ("committed", "explicit_dml_exact_join"),
+    ] {
+        sqlx::query("UPDATE dump_join_right SET label = $1")
+            .bind(label)
+            .execute(&db.pool)
+            .await
+            .expect("mutate the rowwise source before dump");
+        reference_clients::refresh_graph_without_full(&db.pool, rowwise_root, &rowwise_digest)
+            .await;
+        let strategy: String = db.query_scalar("SELECT merge_strategy_used FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'dump_rowwise_st' AND h.status = 'COMPLETED' ORDER BY h.refresh_id DESC LIMIT 1").await;
+        assert_eq!(strategy, expected);
+    }
 
     assert_eq!(db.count("public.dump_test_st").await, 2);
     assert_eq!(db.count("public.dump_test_downstream").await, 2);
@@ -130,6 +178,9 @@ async fn test_pg_dump_restore_recreates_oid_shifted_dag() {
         .await;
     let downstream_ddl: String = db
         .query_scalar("SELECT pgtrickle.export_definition('public.dump_test_downstream')")
+        .await;
+    let rowwise_ddl: String = db
+        .query_scalar("SELECT pgtrickle.export_definition('public.dump_rowwise_st')")
         .await;
     let consumer_id: String = db
         .query_scalar(
@@ -204,8 +255,8 @@ async fn test_pg_dump_restore_recreates_oid_shifted_dag() {
     )
     .await;
 
-    // A logical restore must run with the scheduler stopped. Otherwise the
-    // restored catalog can be initialized before pg_restore loads its data.
+    // Avoid scheduled source refreshes while preparing the dump. This does not
+    // establish quiescence for the destination; that is tested after restart.
     e2e::disable_scheduler(&db).await;
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
 
@@ -294,14 +345,14 @@ async fn test_pg_dump_restore_recreates_oid_shifted_dag() {
     .await
     .expect("register derived window state before logical dump");
 
-    let container_id = db.container_id();
+    let container_id = db.container_id().to_owned();
     let source_database: String = db.query_scalar("SELECT current_database()").await;
 
     // 1. pg_dump the database
     let dump_output = Command::new("docker")
         .args([
             "exec",
-            container_id,
+            &container_id,
             "pg_dump",
             "-U",
             "postgres",
@@ -319,12 +370,62 @@ async fn test_pg_dump_restore_recreates_oid_shifted_dag() {
         "pg_dump failed: {:?}",
         String::from_utf8_lossy(&dump_output.stderr)
     );
+    let before_restart: String = db
+        .query_scalar("SELECT pg_postmaster_start_time()::text")
+        .await;
+    db.execute("ALTER SYSTEM RESET shared_preload_libraries")
+        .await;
+    let config = Command::new("docker")
+        .args([
+            "exec",
+            "-u",
+            "postgres",
+            &container_id,
+            "sh",
+            "-c",
+            "printf '\\nshared_preload_libraries = %s\\n' \"''\" >> \"$PGDATA/postgresql.conf\"",
+        ])
+        .output()
+        .expect("configure isolated PostgreSQL without preload");
+    assert!(
+        config.status.success(),
+        "configure failed: {}",
+        String::from_utf8_lossy(&config.stderr)
+    );
+    let restart = Command::new("docker")
+        .args(["restart", &container_id])
+        .output()
+        .expect("restart isolated PostgreSQL without preload");
+    assert!(
+        restart.status.success(),
+        "restart failed: {}",
+        String::from_utf8_lossy(&restart.stderr)
+    );
+    db.pool = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        db.reconnect_after_restart(),
+    )
+    .await
+    .expect("isolated PostgreSQL did not restart within 30 seconds");
+    let after_restart: String = db
+        .query_scalar("SELECT pg_postmaster_start_time()::text")
+        .await;
+    assert_ne!(
+        before_restart, after_restart,
+        "restart must replace the postmaster"
+    );
+    let preload: String = db.query_scalar("SHOW shared_preload_libraries").await;
+    assert_eq!(
+        preload, "",
+        "isolated restore requires no preloaded extensions"
+    );
+    assert_no_pg_trickle_workers(&db).await;
 
     // 2. Drop the original schema to simulate starting fresh
     let create_db_output = Command::new("docker")
         .args([
             "exec",
-            container_id,
+            &container_id,
             "psql",
             "-U",
             "postgres",
@@ -340,7 +441,7 @@ async fn test_pg_dump_restore_recreates_oid_shifted_dag() {
     let filler_output = Command::new("docker")
         .args([
             "exec",
-            container_id,
+            &container_id,
             "psql",
             "-U",
             "postgres",
@@ -357,33 +458,40 @@ async fn test_pg_dump_restore_recreates_oid_shifted_dag() {
     let restore_output = Command::new("docker")
         .args([
             "exec",
-            container_id,
+            &container_id,
             "pg_restore",
             "-U",
             "postgres",
             "-d",
             "restored_db",
             "--section=pre-data",
+            "--exit-on-error",
+            "--jobs=4",
             "/tmp/dump.backup",
         ])
         .output()
         .expect("Failed to execute pg_restore pre-data");
     assert!(
         restore_output.status.success(),
-        "pg_restore pre-data failed"
+        "pg_restore pre-data failed: {}",
+        String::from_utf8_lossy(&restore_output.stderr)
     );
+    assert_no_pg_trickle_workers(&db).await;
 
     // 4. Section 2 Validate Restoring Data
     let restore_data = Command::new("docker")
         .args([
             "exec",
-            container_id,
+            &container_id,
             "pg_restore",
             "-U",
             "postgres",
             "-d",
             "restored_db",
             "--section=data",
+            "--exit-on-error",
+            // PostgreSQL 18.7 archives omit FK ordering edges between extension config data.
+            "--jobs=1",
             "/tmp/dump.backup",
         ])
         .output()
@@ -393,15 +501,39 @@ async fn test_pg_dump_restore_recreates_oid_shifted_dag() {
         "pg_restore data failed: {}",
         String::from_utf8_lossy(&restore_data.stderr)
     );
+    assert_no_pg_trickle_workers(&db).await;
+
+    let restore_post_data = Command::new("docker")
+        .args([
+            "exec",
+            &container_id,
+            "pg_restore",
+            "-U",
+            "postgres",
+            "-d",
+            "restored_db",
+            "--section=post-data",
+            "--exit-on-error",
+            "--jobs=4",
+            "/tmp/dump.backup",
+        ])
+        .output()
+        .expect("execute pg_restore post-data");
+    assert!(
+        restore_post_data.status.success(),
+        "pg_restore post-data failed: {}",
+        String::from_utf8_lossy(&restore_post_data.stderr)
+    );
+    assert_no_pg_trickle_workers(&db).await;
 
     // 5. Connect to restored DB to manually heal metadata buffer
-    let connection_base = db
-        .connection_string()
-        .rsplit_once('/')
-        .expect("E2E connection string must include a database")
-        .0;
-    let restored_conn_str = format!("{connection_base}/restored_db");
-    let restored_pool = sqlx::PgPool::connect(&restored_conn_str).await.unwrap();
+    let restored_options = db
+        .pool
+        .connect_options()
+        .as_ref()
+        .clone()
+        .database("restored_db");
+    let restored_pool = sqlx::PgPool::connect_with(restored_options).await.unwrap();
 
     let (registry_rows, derived_relations_absent, strategy_preserved): (i64, bool, bool) =
         sqlx::query_as(
@@ -422,6 +554,16 @@ async fn test_pg_dump_restore_recreates_oid_shifted_dag() {
         "derived extension-member relations must not restore"
     );
     assert!(strategy_preserved, "durable strategy metadata must restore");
+
+    // Exercise the documented inspection commands before explicit adoption.
+    sqlx::query("SELECT * FROM pgtrickle.pgt_status()")
+        .fetch_all(&restored_pool)
+        .await
+        .expect("inspect restored stream table status without preload");
+    sqlx::query("SELECT pgtrickle.capture_instance_status()")
+        .fetch_one(&restored_pool)
+        .await
+        .expect("inspect restored capture owner without preload");
 
     // v0.92 validates the restored identity and keeps capture quarantined
     // until a superuser explicitly adopts the restored database.
@@ -466,6 +608,17 @@ async fn test_pg_dump_restore_recreates_oid_shifted_dag() {
     assert_ne!(
         stored_delta_relid, restored_delta_relid,
         "logical restore must shift the output-delta payload OID"
+    );
+    let (stored_rowwise_relid, restored_rowwise_relid): (i64, i64) = sqlx::query_as(
+        "SELECT st.pgt_relid::bigint, 'public.dump_rowwise_st'::regclass::oid::bigint \
+           FROM pgtrickle.pgt_stream_tables st WHERE st.pgt_name = 'dump_rowwise_st'",
+    )
+    .fetch_one(&restored_pool)
+    .await
+    .expect("inspect restored rowwise stream-table OID");
+    assert_ne!(
+        stored_rowwise_relid, restored_rowwise_relid,
+        "logical restore must shift the rowwise stream-table OID"
     );
 
     // The legacy bulk restore helper remains disabled. The supported workflow
@@ -578,7 +731,7 @@ async fn test_pg_dump_restore_recreates_oid_shifted_dag() {
 
     sqlx::query(
         "SELECT pgtrickle.bulk_drop_stream_tables(
-             ARRAY['public.dump_test_st', 'public.dump_test_downstream'])",
+             ARRAY['public.dump_test_st', 'public.dump_test_downstream', 'public.dump_rowwise_st'])",
     )
     .execute(&restored_pool)
     .await
@@ -592,10 +745,184 @@ async fn test_pg_dump_restore_recreates_oid_shifted_dag() {
         .execute(&restored_pool)
         .await
         .expect("recreate downstream stream table verbatim");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(rowwise_ddl))
+        .execute(&restored_pool)
+        .await
+        .expect("recreate rowwise stream table against restored source OIDs");
     sqlx::query("SELECT pgtrickle.rebuild_cdc_triggers()")
         .execute(&restored_pool)
         .await
         .expect("rebuild restored CDC triggers");
+
+    sqlx::query(
+        "SELECT * FROM pgtrickle.refresh_graph_strict(\
+             ARRAY['public.dump_test_st'::regclass], \
+             (SELECT graph_digest FROM pgtrickle.graph_contract(\
+                 ARRAY['public.dump_test_st'::regclass])), 'ALLOW')",
+    )
+    .execute(&restored_pool)
+    .await
+    .expect("initialize recreated upstream before resuming");
+    sqlx::query("SELECT pgtrickle.refresh_stream_table('dump_test_downstream')")
+        .execute(&restored_pool)
+        .await
+        .expect("initialize recreated downstream before resuming");
+    let rowwise_digest: Vec<u8> = sqlx::query_scalar(
+        "SELECT graph_digest FROM pgtrickle.graph_contract(ARRAY['public.dump_rowwise_st'::regclass])",
+    )
+    .fetch_one(&restored_pool)
+    .await
+    .expect("read recreated rowwise graph contract");
+    sqlx::query(
+        "SELECT * FROM pgtrickle.refresh_graph_strict(\
+             ARRAY['public.dump_rowwise_st'::regclass], $1::bytea, 'ALLOW')",
+    )
+    .bind(&rowwise_digest)
+    .execute(&restored_pool)
+    .await
+    .expect("initialize recreated rowwise stream table");
+
+    let recovery_report: String = sqlx::query_scalar("SELECT pgtrickle.validate_recovery()")
+        .fetch_one(&restored_pool)
+        .await
+        .expect("validate recreated capture state before resuming");
+    assert!(
+        recovery_report.contains("\"status\":\"SAFE\""),
+        "recreated DAG must validate SAFE before resuming: {recovery_report}"
+    );
+    for table in ["dump_test_st", "dump_test_downstream"] {
+        let matches: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT NOT EXISTS ((SELECT id,val FROM source EXCEPT ALL SELECT id,val FROM {table}) UNION ALL (SELECT id,val FROM {table} EXCEPT ALL SELECT id,val FROM source))"
+        )))
+        .fetch_one(&restored_pool)
+        .await
+        .expect("compare recovered stream table before resuming");
+        assert!(
+            matches,
+            "{table} must match its defining query before resuming"
+        );
+    }
+    let rowwise_compare_sql = format!(
+        "WITH actual AS (SELECT record_send(ROW(id, value, label)) AS image FROM dump_rowwise_st), \
+         expected AS (SELECT record_send(ROW(id, value, label)) AS image FROM ({rowwise_query}) q) \
+         SELECT NOT EXISTS ((SELECT image FROM actual EXCEPT ALL SELECT image FROM expected) \
+         UNION ALL (SELECT image FROM expected EXCEPT ALL SELECT image FROM actual))"
+    );
+    let rowwise_matches: bool =
+        sqlx::query_scalar(sqlx::AssertSqlSafe(rowwise_compare_sql.clone()))
+            .fetch_one(&restored_pool)
+            .await
+            .expect("compare recreated rowwise result with its defining query");
+    assert!(
+        rowwise_matches,
+        "rowwise restore preserves exact duplicate rows"
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM dump_rowwise_st")
+            .fetch_one(&restored_pool)
+            .await
+            .expect("count recreated rowwise rows"),
+        4
+    );
+    for (label, expected) in [
+        ("restore_warm", "explicit_dml_reconciled"),
+        ("restore_ready", "explicit_dml_exact_join"),
+    ] {
+        sqlx::query("UPDATE dump_join_right SET label = $1")
+            .bind(label)
+            .execute(&restored_pool)
+            .await
+            .expect("mutate restored rowwise source");
+        sqlx::query(
+            "SELECT * FROM pgtrickle.refresh_graph_strict(\
+                 ARRAY['public.dump_rowwise_st'::regclass], $1::bytea, 'ERROR')",
+        )
+        .bind(&rowwise_digest)
+        .execute(&restored_pool)
+        .await
+        .expect("refresh restored rowwise join without full fallback");
+        let strategy: String = sqlx::query_scalar(
+            "SELECT merge_strategy_used FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+             WHERE s.pgt_name = 'dump_rowwise_st' AND h.status = 'COMPLETED' \
+             ORDER BY h.refresh_id DESC LIMIT 1",
+        )
+        .fetch_one(&restored_pool)
+        .await
+        .expect("read restored rowwise merge strategy");
+        assert_eq!(strategy, expected);
+        let rowwise_matches: bool =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(rowwise_compare_sql.clone()))
+                .fetch_one(&restored_pool)
+                .await
+                .expect("compare updated rowwise result with its defining query");
+        assert!(rowwise_matches, "restored rowwise rows after {label}");
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM dump_rowwise_st")
+            .fetch_one(&restored_pool)
+            .await
+            .expect("count rows after restored rowwise refresh");
+        assert_eq!(count, 4);
+    }
+    assert_no_pg_trickle_workers(&db).await;
+    restored_pool.close().await;
+    db.pool.close().await;
+    let config = Command::new("docker")
+        .args([
+            "exec", "-u", "postgres", &container_id, "sh", "-c",
+            "printf '\\nshared_preload_libraries = %s\\n' \"'pg_trickle'\" >> \"$PGDATA/postgresql.conf\"",
+        ])
+        .output()
+        .expect("restore preload configuration");
+    assert!(
+        config.status.success(),
+        "restore preload config failed: {}",
+        String::from_utf8_lossy(&config.stderr)
+    );
+    let restart = Command::new("docker")
+        .args(["restart", &container_id])
+        .output()
+        .expect("restart with preload restored");
+    assert!(
+        restart.status.success(),
+        "preload restart failed: {}",
+        String::from_utf8_lossy(&restart.stderr)
+    );
+    db.pool = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        db.reconnect_after_restart(),
+    )
+    .await
+    .expect("preload restart timed out");
+    let resumed_start: String = db
+        .query_scalar("SELECT pg_postmaster_start_time()::text")
+        .await;
+    assert_ne!(
+        after_restart, resumed_start,
+        "resume must restart the postmaster"
+    );
+    let resumed_preload: String = db.query_scalar("SHOW shared_preload_libraries").await;
+    assert_eq!(resumed_preload, "pg_trickle");
+    let restored_options = db
+        .pool
+        .connect_options()
+        .as_ref()
+        .clone()
+        .database("restored_db");
+    let restored_pool = sqlx::PgPool::connect_with(restored_options).await.unwrap();
+
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        loop {
+            let scheduler_count: i64 = db
+                .query_scalar("SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'pg_trickle scheduler' AND datname = 'restored_db'")
+                .await;
+            if scheduler_count > 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("restored scheduler must start after preload is restored");
 
     sqlx::query("INSERT INTO source VALUES (5, 'five')")
         .execute(&restored_pool)
@@ -642,6 +969,7 @@ async fn test_pg_dump_restore_recreates_oid_shifted_dag() {
             .expect("inspect recreated downstream stream rows");
     assert_eq!(upstream_rows, expected_rows);
     assert_eq!(downstream_rows, expected_rows);
+    e2e::attest_release_installation(&container_id);
 }
 
 #[tokio::test]

@@ -2270,52 +2270,183 @@ fn check_interval_elapsed(pgt_id: i64) -> bool {
 }
 
 const LOAD_SHED_BUFFER_GUARD_SAMPLE_MS: u64 = 10_000;
-const LOAD_SHED_BUFFER_GUARD_LOCK_TIMEOUT_SQL: &str =
-    "SELECT pg_catalog.set_config('lock_timeout', '100ms', true)";
 
 fn load_shed_buffer_guard_sample_due(last_sample_ms: u64, now_ms: u64) -> bool {
     last_sample_ms == 0 || now_ms.saturating_sub(last_sample_ms) >= LOAD_SHED_BUFFER_GUARD_SAMPLE_MS
 }
 
-const LOAD_SHED_BUFFER_GUARD_SQL: &str = "
-    WITH candidate_buffers AS MATERIALIZED (
-        SELECT DISTINCT d.pgt_id, cb.oid AS buffer_oid
-        FROM pgtrickle.pgt_dependencies d
-        JOIN pgtrickle.pgt_change_tracking ct ON ct.source_relid = d.source_relid
-        JOIN pg_class cb ON cb.relname = 'changes_' || ct.source_stable_name
-        JOIN pg_namespace n ON n.oid = cb.relnamespace AND n.nspname = $2
-    )
-    SELECT DISTINCT pgt_id
-    FROM candidate_buffers
-    WHERE pg_total_relation_size(buffer_oid) >= $1
-";
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ChangeBufferGuardTarget {
+    cb_oid: i64,
+    qualified_name: String,
+    pgt_ids: Vec<i64>,
+}
+
+fn group_change_buffer_guard_targets(
+    rows: impl IntoIterator<Item = (i64, String, i64)>,
+) -> Vec<ChangeBufferGuardTarget> {
+    let mut by_oid: std::collections::BTreeMap<i64, (String, Vec<i64>)> =
+        std::collections::BTreeMap::new();
+    for (cb_oid, qualified_name, pgt_id) in rows {
+        let entry = by_oid
+            .entry(cb_oid)
+            .or_insert_with(|| (qualified_name, Vec::new()));
+        if !entry.1.contains(&pgt_id) {
+            entry.1.push(pgt_id);
+        }
+    }
+    by_oid
+        .into_iter()
+        .map(
+            |(cb_oid, (qualified_name, pgt_ids))| ChangeBufferGuardTarget {
+                cb_oid,
+                qualified_name,
+                pgt_ids,
+            },
+        )
+        .collect()
+}
+
+fn is_undefined_table_error(sqlstate: Option<&str>, message: &str) -> bool {
+    sqlstate == Some("42P01") || message.contains("does not exist")
+}
+
+fn extract_caught_error_info(error: &pgrx::pg_sys::panic::CaughtError) -> (Option<String>, String) {
+    use pgrx::pg_sys::panic::CaughtError;
+    match error {
+        CaughtError::PostgresError(ereport)
+        | CaughtError::ErrorReport(ereport)
+        | CaughtError::RustPanic { ereport, .. } => {
+            let code = ereport.sql_error_code() as isize as u32;
+            let sqlstate = (code != 0).then(|| crate::error::sqlstate_to_string(code));
+            (sqlstate, ereport.message().to_owned())
+        }
+    }
+}
+
+fn probe_buffer_sizes_nowait(
+    targets: &[ChangeBufferGuardTarget],
+    budget: i64,
+) -> Result<HashSet<i64>, (Option<String>, String)> {
+    let qualified_list = targets
+        .iter()
+        .map(|target| target.qualified_name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let oids_arg: Vec<pg_sys::Oid> = targets
+        .iter()
+        .map(|target| pg_sys::Oid::from(target.cb_oid as u32))
+        .collect();
+
+    let subtxn = SubTransaction::begin();
+    let probe_result: Result<Vec<i64>, (Option<String>, String)> =
+        pgrx::PgTryBuilder::new(AssertUnwindSafe(|| {
+            // Acquire AccessShareLock NOWAIT only on the catalog-matched buffer
+            // relations so pg_total_relation_size() neither scans unrelated
+            // pg_class entries nor waits on an AccessExclusiveLock.
+            // nosemgrep: rust.spi.run.dynamic-format -- identifiers come from pg_catalog.format('%I.%I') on catalog OIDs.
+            Spi::run(&format!(
+                "LOCK TABLE {qualified_list} IN ACCESS SHARE MODE NOWAIT"
+            ))
+            .map_err(|e| (None, e.to_string()))?;
+
+            Spi::connect(|client| {
+                let rows = client
+                    .select(
+                        "SELECT o::bigint \
+                         FROM unnest($2::oid[]) AS o \
+                         WHERE pg_catalog.pg_total_relation_size(o) >= $1",
+                        None,
+                        &[budget.into(), oids_arg.into()],
+                    )
+                    .map_err(|e| (None, e.to_string()))?;
+                Ok(rows
+                    .filter_map(|row| row.get::<i64>(1).ok().flatten())
+                    .collect())
+            })
+        }))
+        .catch_others(|error| Err(extract_caught_error_info(&error)))
+        .execute();
+
+    match probe_result {
+        Ok(over_oids) => {
+            subtxn.commit();
+            let over_set: HashSet<i64> = over_oids.into_iter().collect();
+            let mut guarded_ids = HashSet::new();
+            for target in targets {
+                if over_set.contains(&target.cb_oid) {
+                    guarded_ids.extend(target.pgt_ids.iter().copied());
+                }
+            }
+            Ok(guarded_ids)
+        }
+        Err(err) => {
+            subtxn.rollback();
+            Err(err)
+        }
+    }
+}
 
 /// Stream tables whose source buffer reached the storage guard.
 fn load_shed_buffer_guard_ids() -> Option<HashSet<i64>> {
     let change_schema = config::pg_trickle_change_buffer_schema();
     let budget = config::pg_trickle_memory_budget().change_buffer_bytes as i64;
-    let subtxn = SubTransaction::begin();
-    let result = catch_unwind_at_pg_boundary(|| {
-        Spi::connect(|client| {
-            client
-                .select(LOAD_SHED_BUFFER_GUARD_LOCK_TIMEOUT_SQL, None, &[])
-                .ok()?;
-            let rows = client
-                .select(
-                    LOAD_SHED_BUFFER_GUARD_SQL,
-                    None,
-                    &[budget.into(), change_schema.trim_matches('"').into()],
-                )
-                .ok()?;
-            Some(
-                rows.filter_map(|row| row.get::<i64>(1).ok().flatten())
-                    .collect(),
+    let raw_rows: Vec<(i64, String, i64)> = Spi::connect(|client| {
+        let rows = client
+            .select(
+                "SELECT cb.oid::bigint, \
+                        pg_catalog.format('%I.%I', n.nspname, cb.relname)::text, \
+                        d.pgt_id \
+                 FROM pgtrickle.pgt_dependencies d \
+                 JOIN pgtrickle.pgt_change_tracking ct ON ct.source_relid = d.source_relid \
+                 JOIN pg_catalog.pg_namespace n ON n.nspname = $1 \
+                 JOIN pg_catalog.pg_class cb \
+                   ON cb.relnamespace = n.oid \
+                  AND cb.relname = 'changes_' || COALESCE(NULLIF(ct.source_stable_name, ''), ct.source_relid::text) \
+                  AND cb.relkind IN ('r', 'p') \
+                 ORDER BY cb.oid, d.pgt_id",
+                None,
+                &[change_schema.trim_matches('"').into()],
             )
-        })
-    });
-    // Keep the temporary lock timeout out of the rest of the scheduler tick.
-    subtxn.rollback();
-    result.ok().flatten()
+            .ok()?;
+        Some(
+            rows.filter_map(|row| {
+                Some((
+                    row.get::<i64>(1).ok().flatten()?,
+                    row.get::<String>(2).ok().flatten()?,
+                    row.get::<i64>(3).ok().flatten()?,
+                ))
+            })
+            .collect(),
+        )
+    })?;
+
+    let targets = group_change_buffer_guard_targets(raw_rows);
+    if targets.is_empty() {
+        return Some(HashSet::new());
+    }
+
+    if let Ok(guarded_ids) = probe_buffer_sizes_nowait(&targets, budget) {
+        return Some(guarded_ids);
+    }
+
+    // One or more change buffers were concurrently locked or dropped; probe
+    // each buffer individually so an isolated lock never blocks or hides others.
+    let mut guarded_ids = HashSet::new();
+    for target in targets {
+        match probe_buffer_sizes_nowait(std::slice::from_ref(&target), budget) {
+            Ok(ids) => guarded_ids.extend(ids),
+            Err((sqlstate, message)) => {
+                if !is_undefined_table_error(sqlstate.as_deref(), &message) {
+                    // Lock contention (e.g. AccessExclusiveLock on this buffer):
+                    // treat its stream tables as over-guard so overflow handling
+                    // is never missed without blocking the scheduler.
+                    guarded_ids.extend(target.pgt_ids.iter().copied());
+                }
+            }
+        }
+    }
+    Some(guarded_ids)
 }
 
 /// Work that must bypass application-load deferral.
@@ -4829,22 +4960,41 @@ mod tests {
     }
 
     #[test]
-    fn load_shed_buffer_guard_sizes_only_materialized_candidates() {
-        let materialized = LOAD_SHED_BUFFER_GUARD_SQL
-            .find("candidate_buffers AS MATERIALIZED")
-            .expect("buffer candidates stay materialized");
-        let schema_filter = LOAD_SHED_BUFFER_GUARD_SQL
-            .find("n.nspname = $2")
-            .expect("candidates are limited to the change-buffer schema");
-        let relation_size = LOAD_SHED_BUFFER_GUARD_SQL
-            .find("pg_total_relation_size(buffer_oid)")
-            .expect("candidate buffer sizes are checked");
-        assert!(materialized < schema_filter && schema_filter < relation_size);
+    fn test_group_change_buffer_guard_targets_dedups_and_orders() {
+        let targets = group_change_buffer_guard_targets(vec![
+            (300, "\"pgtrickle_changes\".\"changes_b\"".to_string(), 20),
+            (100, "\"pgtrickle_changes\".\"changes_a\"".to_string(), 10),
+            (100, "\"pgtrickle_changes\".\"changes_a\"".to_string(), 10),
+            (100, "\"pgtrickle_changes\".\"changes_a\"".to_string(), 11),
+        ]);
+        assert_eq!(
+            targets,
+            vec![
+                ChangeBufferGuardTarget {
+                    cb_oid: 100,
+                    qualified_name: "\"pgtrickle_changes\".\"changes_a\"".to_string(),
+                    pgt_ids: vec![10, 11],
+                },
+                ChangeBufferGuardTarget {
+                    cb_oid: 300,
+                    qualified_name: "\"pgtrickle_changes\".\"changes_b\"".to_string(),
+                    pgt_ids: vec![20],
+                },
+            ]
+        );
     }
 
     #[test]
-    fn load_shed_buffer_guard_lock_timeout_is_transaction_local() {
-        assert!(LOAD_SHED_BUFFER_GUARD_LOCK_TIMEOUT_SQL.contains("'lock_timeout', '100ms', true"));
+    fn test_is_undefined_table_error() {
+        assert!(is_undefined_table_error(Some("42P01"), "anything"));
+        assert!(is_undefined_table_error(
+            None,
+            "relation \"pgtrickle_changes.changes_x\" does not exist"
+        ));
+        assert!(!is_undefined_table_error(
+            Some("55P03"),
+            "could not obtain lock on relation"
+        ));
     }
 
     #[test]

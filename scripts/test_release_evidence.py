@@ -1,6 +1,7 @@
 import hashlib
 import io
 import json
+import os
 import subprocess
 import sys
 import tarfile
@@ -28,6 +29,99 @@ CASE = "e2e_example_tests::test_required_case"
 
 
 class ReleaseEvidenceTests(unittest.TestCase):
+    def test_explicit_container_image_identity_is_retained_and_enforced(self) -> None:
+        expected = "sha256:" + "a" * 64
+        other = "sha256:" + "b" * 64
+        container = "c" * 64
+        files = [{"path": "extension", "bytes": 1, "sha256": "x"}]
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "attestations.json"
+            args = ["attest", "--container", container, "--candidate-root", directory, "--output", str(output)]
+            with (
+                patch.dict(os.environ, {"PGT_RELEASE_EXPECTED_IMAGE_ID": expected}),
+                patch.object(sys, "argv", args),
+                patch.object(release_install_attestation, "payload_files", return_value=files),
+                patch.object(release_install_attestation, "server_observation", return_value={"container_id": container}),
+                patch.object(release_install_attestation, "installed_files", return_value=files),
+                patch.object(release_install_attestation.subprocess, "run") as inspect,
+                redirect_stderr(io.StringIO()),
+            ):
+                inspect.return_value = subprocess.CompletedProcess([], 0, expected + "\n", "")
+                self.assertEqual(release_install_attestation.main(), 0)
+                inspect.return_value = subprocess.CompletedProcess([], 0, other + "\n", "")
+                self.assertEqual(release_install_attestation.main(), 1)
+                inspect.return_value = subprocess.CompletedProcess([], 1, "", "inspect failed")
+                with self.assertRaisesRegex(RuntimeError, "inspect failed"):
+                    release_install_attestation.main()
+                inspect.return_value = subprocess.CompletedProcess([], 0, "missing", "")
+                with self.assertRaisesRegex(ValueError, "container image ID"):
+                    release_install_attestation.main()
+            observations = json.loads(output.read_text(encoding="utf-8"))
+            self.assertEqual([item["image"]["observed"] for item in observations], [expected, other])
+            with self.assertRaisesRegex(ValueError, "expected image ID"):
+                release_install_attestation.image_observation("test", "mutable:tag")
+            with patch.dict(os.environ, {"PGT_RELEASE_EXPECTED_IMAGE_ID": expected}), \
+                 patch.object(sys, "argv", ["attest", "--container", "mutable-name", "--candidate-root", directory, "--output", str(output)]):
+                with self.assertRaisesRegex(ValueError, "immutable container ID"):
+                    release_install_attestation.main()
+            with (patch.dict(os.environ, {"PGT_RELEASE_EXPECTED_IMAGE_ID": expected}),
+                  patch.object(sys, "argv", args),
+                  patch.object(release_install_attestation, "payload_files", return_value=files),
+                  patch.object(release_install_attestation, "server_observation", return_value={"container_id": "d" * 64})):
+                with self.assertRaisesRegex(ValueError, "different container ID"):
+                    release_install_attestation.main()
+            with (
+                patch.dict(os.environ, {}, clear=True), patch.object(sys, "argv", args),
+                patch.object(release_install_attestation, "payload_files", return_value=files),
+                patch.object(release_install_attestation, "server_observation", return_value={}),
+                patch.object(release_install_attestation, "installed_files", return_value=files),
+                patch.object(release_install_attestation, "image_observation") as inspect,
+            ):
+                self.assertEqual(release_install_attestation.main(), 0)
+                inspect.assert_not_called()
+            self.assertNotIn("image", json.loads(output.read_text(encoding="utf-8"))[-1])
+
+    def test_restart_attestation_requires_matching_image_in_prior_observation(self) -> None:
+        image = {"expected": "sha256:" + "a" * 64, "observed": "sha256:" + "a" * 64}
+        container = "c" * 64
+        observation = {"payload_digest": "d" * 64, "installed_payload_digest": "d" * 64,
+                       "image": image, "server": {"container_id": container, "postmaster_start_time": "101"}}
+        prior = {**observation, "server": {"container_id": container, "postmaster_start_time": "100"}}
+        self.assertEqual(release_install_attestation.restart_check([prior], observation)["status"], "passed")
+        for previous in ({k: v for k, v in prior.items() if k != "image"},
+                         {**prior, "image": {**image, "observed": "sha256:" + "b" * 64}}):
+            self.assertEqual(release_install_attestation.restart_check([previous], observation)["status"], "failed")
+        no_image = {k: v for k, v in observation.items() if k != "image"}
+        self.assertEqual(release_install_attestation.restart_check([prior], no_image)["status"], "failed")
+
+    def test_combined_image_and_restart_checks_both_fail_closed(self) -> None:
+        image = "sha256:" + "a" * 64
+        wrong = "sha256:" + "b" * 64
+        container = "c" * 64
+        files = [{"path": "extension", "bytes": 1, "sha256": "x"}]
+        for new_time, new_image, expected_status in (("101", image, 0), ("100", image, 1), ("101", wrong, 1)):
+            with self.subTest(time=new_time, image=new_image), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory) / "attestations.json"
+                argv = ["attest", "--container", container, "--candidate-root", directory, "--output", str(output)]
+                before = {"container_id": container, "postmaster_start_time": "100"}
+                after = {"container_id": container, "postmaster_start_time": new_time}
+                with (patch.dict(os.environ, {"PGT_RELEASE_EXPECTED_IMAGE_ID": image}),
+                      patch.object(sys, "argv", argv),
+                      patch.object(release_install_attestation, "payload_files", return_value=files),
+                      patch.object(release_install_attestation, "installed_files", return_value=files),
+                      patch.object(release_install_attestation, "server_observation", side_effect=[before, after]),
+                      patch.object(release_install_attestation.subprocess, "run") as inspect,
+                      redirect_stderr(io.StringIO())):
+                    inspect.return_value = subprocess.CompletedProcess([], 0, image, "")
+                    self.assertEqual(release_install_attestation.main(), 0)
+                    inspect.return_value = subprocess.CompletedProcess([], 0, new_image, "")
+                    with patch.object(sys, "argv", [*argv, "--require-new-postmaster"]):
+                        self.assertEqual(release_install_attestation.main(), expected_status)
+                records = json.loads(output.read_text(encoding="utf-8"))
+                self.assertEqual(len(records), 2)
+                self.assertEqual(records[-1]["image"]["observed"], new_image)
+                self.assertEqual(records[-1]["restart_check"]["status"], "passed" if expected_status == 0 else "failed")
+
     def test_pgvector_raw_measurements_require_complete_status(self) -> None:
         contract = {"postgresql_major": 18}
         for suite_id in ("live-rag-100k", "centroid-cost-matrix", "subscription-scale-100k"):
@@ -75,6 +169,42 @@ class ReleaseEvidenceTests(unittest.TestCase):
             self.assertEqual(observations[0]["installed_files"], expected)
             self.assertEqual(observations[1]["installed_files"], mismatch)
             self.assertIn("payload differs", messages.getvalue())
+
+    def test_post_restart_attestation_requires_new_postmaster_and_retains_failure(self) -> None:
+        files = [{"path": "extension", "bytes": 1, "sha256": "expected"}]
+        container = "a" * 64
+        for current, expected_status in (("100.000001", 1), ("99.0", 1), ("100.000002", 0)):
+            with self.subTest(current=current), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory) / "attestations.json"
+                argv = ["attest", "--container", "test", "--candidate-root", directory, "--output", str(output)]
+                initial = {"container_id": container, "postmaster_start_time": "100.000001"}
+                restarted = {"container_id": container, "postmaster_start_time": current}
+                with (patch.object(sys, "argv", argv),
+                      patch.object(release_install_attestation, "payload_files", return_value=files),
+                      patch.object(release_install_attestation, "installed_files", return_value=files),
+                      patch.object(release_install_attestation, "server_observation", side_effect=[initial, restarted]),
+                      redirect_stderr(io.StringIO())):
+                    self.assertEqual(release_install_attestation.main(), 0)
+                    with patch.object(sys, "argv", [*argv, "--require-new-postmaster"]):
+                        self.assertEqual(release_install_attestation.main(), expected_status)
+                records = json.loads(output.read_text(encoding="utf-8"))
+                self.assertEqual(len(records), 2)
+                self.assertEqual(records[1]["restart_check"]["status"], "passed" if expected_status == 0 else "failed")
+                self.assertEqual(records[1]["restart_check"]["previous_start_time"], "100.000001")
+                self.assertEqual(records[1]["restart_check"]["current_start_time"], current)
+
+    def test_post_restart_attestation_rejects_missing_or_untrusted_prior(self) -> None:
+        container = "b" * 64
+        observation = {"candidate_commit": "c", "artifact_digest": "d", "payload_digest": "d" * 64,
+                       "installed_payload_digest": "d" * 64, "server": {"container_id": container,
+                       "postmaster_start_time": "101"}}
+        prior = {**observation, "server": {"container_id": container, "postmaster_start_time": "100"}}
+        for previous in ([], [{**prior, "server": {**prior["server"], "container_id": "c" * 64}}],
+                         [{**prior, "installed_payload_digest": "different"}],
+                         [{**prior, "restart_check": {"status": "failed"}}],
+                         [{**prior, "server": {**prior["server"], "postmaster_start_time": "NaN"}}]):
+            with self.subTest(previous=previous):
+                self.assertEqual(release_install_attestation.restart_check(previous, observation)["status"], "failed")
 
     def test_installed_files_batches_docker_exec_and_rejects_symlinks_and_mismatches(self) -> None:
         files = [
@@ -344,7 +474,7 @@ class ReleaseEvidenceTests(unittest.TestCase):
         suite = next(item for item in qualification["required_suites"] if item["id"] == "sensitivity-baseline")
         diagnostic = "Docker daemon unavailable for qualification"
         suite["command_argv"] = [
-            "bash", "-c", f"printf '%s\\n' '{diagnostic}'; exit 125",
+            "bash", "-c", f'test "$NEXTEST_RETRIES" = 0 && test "$PGT_RELEASE_NEXTEST_RETRIES" = 0 && printf \'%s\\n\' \'{diagnostic}\'; exit 125',
         ]
         suite["command"] = " ".join(suite["command_argv"])
         candidate_commit = "a" * 40
@@ -401,6 +531,90 @@ class ReleaseEvidenceTests(unittest.TestCase):
             self.assertNotEqual(record["status"], "passed")
             self.assertTrue(all(case["status"] == "missing" for case in record["observed_cases"]))
             self.assertIn(diagnostic, log_path.read_text(encoding="utf-8"))
+
+            previous = {
+                path: path.read_bytes()
+                for path in (log_path, result_path, result_path.with_suffix(".installation.json"))
+            }
+            repeated = subprocess.run(completed.args, cwd=root, text=True, capture_output=True, check=False)
+            self.assertNotEqual(repeated.returncode, 0)
+            self.assertIn("suite evidence already exists", repeated.stderr)
+            self.assertEqual({path: path.read_bytes() for path in previous}, previous)
+
+            for kind in ("log", "result", "attestation"):
+                with self.subTest(occupied=kind):
+                    fresh_log = directory / f"{kind}-attempt.log"
+                    fresh_result = directory / f"{kind}-attempt.json"
+                    fresh_attestation = fresh_result.with_suffix(".installation.json")
+                    occupied = {"log": fresh_log, "result": fresh_result, "attestation": fresh_attestation}[kind]
+                    occupied.write_text("previous output\n", encoding="utf-8")
+                    command = list(completed.args)
+                    command[command.index("--log") + 1] = str(fresh_log)
+                    command[command.index("--result") + 1] = str(fresh_result)
+                    collision = subprocess.run(command, cwd=root, text=True, capture_output=True, check=False)
+                    self.assertNotEqual(collision.returncode, 0)
+                    self.assertIn("suite evidence already exists", collision.stderr)
+                    self.assertEqual(occupied.read_text(encoding="utf-8"), "previous output\n")
+                    self.assertTrue(all(path == occupied or not path.exists() for path in (fresh_log, fresh_result, fresh_attestation)))
+
+            for kind in ("log", "result", "attestation"):
+                with self.subTest(dangling=kind):
+                    fresh_log = directory / f"{kind}-dangling.log"
+                    fresh_result = directory / f"{kind}-dangling.json"
+                    fresh_attestation = fresh_result.with_suffix(".installation.json")
+                    occupied = {"log": fresh_log, "result": fresh_result, "attestation": fresh_attestation}[kind]
+                    target = directory / f"{kind}-missing"
+                    occupied.symlink_to(target.name)
+                    command = list(completed.args)
+                    command[command.index("--log") + 1] = str(fresh_log)
+                    command[command.index("--result") + 1] = str(fresh_result)
+                    collision = subprocess.run(command, cwd=root, text=True, capture_output=True, check=False)
+                    self.assertNotEqual(collision.returncode, 0)
+                    self.assertTrue(occupied.is_symlink())
+                    self.assertFalse(target.exists())
+                    self.assertTrue(all(path == occupied or not path.exists() for path in (fresh_log, fresh_result, fresh_attestation)))
+
+            measurement_path = directory / "existing-measurement.json"
+            measurement_path.write_text("previous measurement\n", encoding="utf-8")
+            suite["measurement_file"] = str(measurement_path.relative_to(root))
+            contract_path.write_text(json.dumps(qualification), encoding="utf-8")
+            fresh_log = directory / "fresh.log"
+            fresh_result = directory / "fresh.json"
+            command = list(completed.args)
+            command[command.index("--log") + 1] = str(fresh_log)
+            command[command.index("--result") + 1] = str(fresh_result)
+            collision = subprocess.run(command, cwd=root, text=True, capture_output=True, check=False)
+            self.assertNotEqual(collision.returncode, 0)
+            self.assertIn("suite evidence already exists", collision.stderr)
+            self.assertEqual(measurement_path.read_text(encoding="utf-8"), "previous measurement\n")
+            self.assertFalse(fresh_log.exists())
+            self.assertFalse(fresh_result.with_suffix(".installation.json").exists())
+
+            measurement_path.unlink()
+            measurement_path.symlink_to("missing-measurement.json")
+            dangling = subprocess.run(command, cwd=root, text=True, capture_output=True, check=False)
+            self.assertNotEqual(dangling.returncode, 0)
+            self.assertIn("symbolic link", dangling.stderr)
+            self.assertTrue(measurement_path.is_symlink())
+            self.assertFalse((directory / "missing-measurement.json").exists())
+            self.assertFalse(fresh_log.exists())
+
+            measurement_path.unlink()
+            suite["kind"] = "measurement"
+            suite["runtime"] = False
+            suite["requires_postgresql"] = False
+            suite["required_cases"] = []
+            suite["command_argv"] = [
+                sys.executable, "-c",
+                "import json,os; from pathlib import Path; "
+                "Path(os.environ['PGS_RELEASE_MEASUREMENT_JSON']).write_text(json.dumps({'cases':[{}]}))",
+            ]
+            suite["command"] = " ".join(suite["command_argv"])
+            contract_path.write_text(json.dumps(qualification), encoding="utf-8")
+            clean = subprocess.run(command, cwd=root, text=True, capture_output=True, check=False)
+            self.assertEqual(clean.returncode, 0, clean.stderr)
+            self.assertEqual(json.loads(fresh_result.read_text(encoding="utf-8"))["status"], "passed")
+            self.assertTrue(measurement_path.is_file())
 
     def test_release_asset_staging_retains_and_verifies_evidence(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

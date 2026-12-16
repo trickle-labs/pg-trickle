@@ -1409,66 +1409,11 @@ fn parallel_job_status(
 /// This version builds a UNION ALL query that fans out across all CDC-enabled
 /// source tables and returns one row per source with its pending-row count.
 pub fn check_change_buffer_sizes() -> Vec<(u32, i64)> {
-    let change_schema = crate::config::pg_trickle_change_buffer_schema();
     let threshold = crate::config::pg_trickle_buffer_alert_threshold();
-    if threshold <= 0 {
-        return Vec::new();
-    }
-
-    let sources: Vec<i64> = Spi::connect(|client| {
-        match client.select(
-            "SELECT DISTINCT source_relid::bigint FROM pgtrickle.pgt_change_tracking",
-            None,
-            &[],
-        ) {
-            Ok(result) => result
-                .into_iter()
-                .filter_map(|row| row.get::<i64>(1).ok().flatten())
-                .collect(),
-            Err(_) => Vec::new(),
-        }
-    });
-
-    if sources.is_empty() {
-        return Vec::new();
-    }
-
-    // PERF-1: Build a single UNION ALL query covering all source OIDs.
-    // Each count stops at threshold + 1, which is enough to detect back-pressure.
-    let limit = threshold.saturating_add(1);
-    let union_parts: Vec<String> = sources
-        .iter()
-        .map(|&relid| {
-            let oid_u32 = relid as u32;
-            let buf = crate::cdc::buffer_qualified_name_for_oid(
-                &change_schema,
-                pgrx::pg_sys::Oid::from(oid_u32),
-            );
-            // SAFETY: buf is constructed from a PostgreSQL OID via buffer_qualified_name_for_oid;
-            // it is never user-supplied input.
-            format!(
-                "SELECT {oid_u32}::bigint AS oid, {} AS cnt", // nosemgrep: rust.spi.query.dynamic-format
-                super::bounded_buffer_count_sql(&buf, limit)
-            )
-        })
-        .collect();
-    let batched_sql = union_parts.join(" UNION ALL ");
-
-    Spi::connect(|client| match client.select(&batched_sql, None, &[]) {
-        Ok(result) => result
-            .into_iter()
-            .filter_map(|row| {
-                let oid = row.get::<i64>(1).ok().flatten()? as u32;
-                let cnt = row.get::<i64>(2).ok().flatten().unwrap_or(0);
-                if cnt > threshold {
-                    Some((oid, cnt))
-                } else {
-                    None
-                }
-            })
-            .collect(),
-        Err(_) => Vec::new(),
-    })
+    super::scan_change_buffers_over_threshold(threshold)
+        .into_iter()
+        .map(|(_, relid, pending)| (relid, pending))
+        .collect()
 }
 
 // ── A44-9: wal_source_status() per-source WAL CDC diagnostics ────────────

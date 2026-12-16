@@ -11,8 +11,308 @@
 //! Prerequisites: `./tests/build_e2e_image.sh`
 
 mod e2e;
+#[allow(dead_code)]
+#[path = "conformance/reference_clients.rs"]
+mod reference_clients;
 
 use e2e::E2eDb;
+
+#[tokio::test]
+async fn test_snapshot_restore_same_frontier_preserves_join_baseline_and_downstream() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute_seq(&[
+        "CREATE TABLE snap_join_left (id int NOT NULL, n int NOT NULL)",
+        "CREATE TABLE snap_join_right (id int NOT NULL, label text NOT NULL)",
+        "INSERT INTO snap_join_left VALUES (1, 2), (1, 2), (2, 2), (2, 2)",
+        "INSERT INTO snap_join_right VALUES (1, 'initial'), (2, 'untouched')",
+        "SELECT pgtrickle.create_stream_table(name => 'snap_join', query => 'SELECT l.id, g.value, r.label FROM snap_join_left l CROSS JOIN LATERAL generate_series(1, l.n) g(value) JOIN snap_join_right r ON r.id = l.id', schedule => '1h', refresh_mode => 'DIFFERENTIAL', initialize => false, orchestration_mode => 'EXTERNAL')",
+        "SELECT pgtrickle.create_stream_table(name => 'snap_join_child', query => 'SELECT id, value, label FROM snap_join', schedule => '1h', refresh_mode => 'DIFFERENTIAL', initialize => false, orchestration_mode => 'EXTERNAL')",
+        "SELECT pgtrickle.create_stream_table(name => 'snap_join_grandchild', query => 'SELECT id, value, label FROM snap_join_child', schedule => '1h', refresh_mode => 'DIFFERENTIAL', initialize => false, orchestration_mode => 'EXTERNAL')",
+    ]).await;
+    let root = "public.snap_join_grandchild";
+    let expected = "SELECT l.id, g.value, r.label FROM snap_join_left l CROSS JOIN LATERAL generate_series(1, l.n) g(value) JOIN snap_join_right r ON r.id = l.id";
+    let digest = reference_clients::graph_digest(&db.pool, root).await;
+    reference_clients::refresh_graph(&db.pool, root, &digest).await;
+    for label in ["warm", "baseline"] {
+        sqlx::query("UPDATE snap_join_right SET label = $1 WHERE id = 1")
+            .bind(label)
+            .execute(&db.pool)
+            .await
+            .expect("update join source");
+        reference_clients::refresh_graph_without_full(&db.pool, root, &digest).await;
+    }
+    let strategy_sql = "SELECT merge_strategy_used FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'snap_join' AND h.status = 'COMPLETED' ORDER BY h.refresh_id DESC LIMIT 1";
+    let strategy: String = db.query_scalar(strategy_sql).await;
+    assert_eq!(strategy, "explicit_dml_exact_join");
+    let frontier_sql =
+        "SELECT frontier::text FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'snap_join'";
+    let old_frontier: String = db.query_scalar(frontier_sql).await;
+    let old_snapshot: String = db
+        .query_scalar("SELECT pgtrickle.snapshot_stream_table('snap_join')")
+        .await;
+    db.execute("UPDATE snap_join_right SET label = 'newer' WHERE id = 1")
+        .await;
+    reference_clients::refresh_graph_without_full(&db.pool, root, &digest).await;
+    let current_frontier: String = db.query_scalar(frontier_sql).await;
+    assert_ne!(
+        current_frontier, old_frontier,
+        "older snapshot needs a distinct frontier"
+    );
+    let old_source_advanced: bool = sqlx::query_scalar("SELECT COALESCE(((frontier->'sources'->('snap_join_right'::regclass::oid::text)->>'lsn')::pg_lsn > (($1::jsonb)->'sources'->('snap_join_right'::regclass::oid::text)->>'lsn')::pg_lsn), false) FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'snap_join'")
+        .bind(&old_frontier).fetch_one(&db.pool).await.expect("compare older source frontier");
+    assert!(
+        old_source_advanced,
+        "snapshot must precede the changed source frontier"
+    );
+    let child_frontier_sql =
+        "SELECT frontier::text FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'snap_join_child'";
+    let child_frontier: String = db.query_scalar(child_frontier_sql).await;
+
+    let mut tx = db.pool.begin().await.expect("begin restore rollback");
+    sqlx::query("SELECT pgtrickle.restore_from_snapshot('snap_join', $1)")
+        .bind(&old_snapshot)
+        .execute(&mut *tx)
+        .await
+        .expect("restore in transaction");
+    let snapshot_rows_match: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "WITH actual AS (SELECT pg_catalog.record_send(ROW(id, value, label, __pgt_row_id)) AS image FROM snap_join), \
+         archived AS (SELECT pg_catalog.record_send(ROW(id, value, label, __pgt_row_id)) AS image FROM {old_snapshot}) \
+         SELECT NOT EXISTS ((SELECT image FROM actual EXCEPT ALL SELECT image FROM archived) \
+         UNION ALL (SELECT image FROM archived EXCEPT ALL SELECT image FROM actual))"
+    )))
+    .fetch_one(&mut *tx)
+    .await
+    .expect("compare restored rows to the older snapshot");
+    assert!(
+        snapshot_rows_match,
+        "older restore must preserve snapshot row images and multiplicity"
+    );
+    let child_needs_reinit: bool = sqlx::query_scalar(
+        "SELECT needs_reinit FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'snap_join_child'",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("read downstream invalidation");
+    assert!(child_needs_reinit);
+    let grandchild_needs_reinit: bool = sqlx::query_scalar(
+        "SELECT needs_reinit FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'snap_join_grandchild'",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("read transitive downstream invalidation");
+    assert!(grandchild_needs_reinit);
+    let restored_label: String =
+        sqlx::query_scalar("SELECT min(label) FROM snap_join WHERE id = 1")
+            .fetch_one(&mut *tx)
+            .await
+            .expect("read restored rows");
+    assert_eq!(restored_label, "baseline");
+    let restored_frontier: String = sqlx::query_scalar(frontier_sql)
+        .fetch_one(&mut *tx)
+        .await
+        .expect("read restored frontier");
+    assert_eq!(restored_frontier, old_frontier);
+    let needs_reinit: bool = sqlx::query_scalar(
+        "SELECT needs_reinit FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'snap_join'",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("read restored reinitialization state");
+    assert!(needs_reinit);
+    tx.rollback().await.expect("roll back restore");
+    let parent_needs_reinit: bool = db
+        .query_scalar(
+            "SELECT needs_reinit FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'snap_join'",
+        )
+        .await;
+    assert!(
+        !parent_needs_reinit,
+        "rollback must restore the parent reinitialization state"
+    );
+    let child_needs_reinit: bool = db.query_scalar("SELECT needs_reinit FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'snap_join_child'").await;
+    assert!(!child_needs_reinit);
+    let grandchild_needs_reinit: bool = db.query_scalar("SELECT needs_reinit FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'snap_join_grandchild'").await;
+    assert!(!grandchild_needs_reinit);
+    let after_rollback: String = db.query_scalar(frontier_sql).await;
+    assert_eq!(after_rollback, current_frontier);
+    let after_child_rollback: String = db.query_scalar(child_frontier_sql).await;
+    assert_eq!(after_child_rollback, child_frontier);
+    for table in ["snap_join", "snap_join_child", "snap_join_grandchild"] {
+        let label: String = db
+            .query_scalar(&format!("SELECT min(label) FROM {table} WHERE id = 1"))
+            .await;
+        assert_eq!(label, "newer", "rollback rows in {table}");
+        db.assert_st_matches_query(table, expected).await;
+    }
+
+    sqlx::query("SELECT pgtrickle.restore_from_snapshot('snap_join', $1)")
+        .bind(&old_snapshot)
+        .execute(&db.pool)
+        .await
+        .expect("commit older restore");
+    let needs_reinit: bool = db
+        .query_scalar(
+            "SELECT needs_reinit FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'snap_join'",
+        )
+        .await;
+    assert!(needs_reinit);
+    for table in ["snap_join_child", "snap_join_grandchild"] {
+        let downstream_needs_reinit: bool = sqlx::query_scalar(
+            "SELECT needs_reinit FROM pgtrickle.pgt_stream_tables WHERE pgt_name = $1",
+        )
+        .bind(table)
+        .fetch_one(&db.pool)
+        .await
+        .expect("read committed downstream invalidation");
+        assert!(downstream_needs_reinit, "{table} must reinitialize");
+    }
+    reference_clients::refresh_graph(&db.pool, root, &digest).await;
+    let action_sql = "SELECT action FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = $1 AND h.status = 'COMPLETED' ORDER BY h.refresh_id DESC LIMIT 1";
+    for table in ["snap_join", "snap_join_child", "snap_join_grandchild"] {
+        let action: String = sqlx::query_scalar(action_sql)
+            .bind(table)
+            .fetch_one(&db.pool)
+            .await
+            .expect("read reinitialization action");
+        assert_eq!(action, "REINITIALIZE", "{table} must reinitialize");
+    }
+    let digest = reference_clients::graph_digest(&db.pool, root).await;
+    db.assert_st_matches_query("snap_join", expected).await;
+    db.assert_st_matches_query("snap_join_child", expected)
+        .await;
+    db.assert_st_matches_query("snap_join_grandchild", expected)
+        .await;
+    for label in ["rewarm", "reestablished"] {
+        sqlx::query("UPDATE snap_join_right SET label = $1 WHERE id = 1")
+            .bind(label)
+            .execute(&db.pool)
+            .await
+            .expect("update after reinitialization");
+        reference_clients::refresh_graph_without_full(&db.pool, root, &digest).await;
+    }
+    let strategy: String = db.query_scalar(strategy_sql).await;
+    assert_eq!(strategy, "explicit_dml_exact_join");
+    let mut frontier: String = db.query_scalar(frontier_sql).await;
+    let mut child_frontier: String = db.query_scalar(child_frontier_sql).await;
+    let snapshot: String = db
+        .query_scalar("SELECT pgtrickle.snapshot_stream_table('snap_join')")
+        .await;
+
+    sqlx::query("SELECT pgtrickle.restore_from_snapshot('snap_join', $1)")
+        .bind(&snapshot)
+        .execute(&db.pool)
+        .await
+        .expect("restore same-frontier snapshot");
+    let snapshot_rows_match: bool = db.query_scalar(&format!(
+        "WITH actual AS (SELECT pg_catalog.record_send(ROW(id, value, label, __pgt_row_id)) AS image FROM snap_join), \
+         archived AS (SELECT pg_catalog.record_send(ROW(id, value, label, __pgt_row_id)) AS image FROM {snapshot}) \
+         SELECT NOT EXISTS ((SELECT image FROM actual EXCEPT ALL SELECT image FROM archived) \
+         UNION ALL (SELECT image FROM archived EXCEPT ALL SELECT image FROM actual))"
+    )).await;
+    assert!(
+        snapshot_rows_match,
+        "same-frontier restore must preserve snapshot row images and multiplicity"
+    );
+    let restored_frontier: String = db.query_scalar(frontier_sql).await;
+    assert_eq!(restored_frontier, frontier);
+    let needs_reinit: bool = db
+        .query_scalar(
+            "SELECT needs_reinit FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'snap_join'",
+        )
+        .await;
+    assert!(
+        !needs_reinit,
+        "protected same-frontier restore should remain replayable"
+    );
+    for table in ["snap_join_child", "snap_join_grandchild"] {
+        let downstream_needs_reinit: bool = sqlx::query_scalar(
+            "SELECT needs_reinit FROM pgtrickle.pgt_stream_tables WHERE pgt_name = $1",
+        )
+        .bind(table)
+        .fetch_one(&db.pool)
+        .await
+        .expect("read same-frontier downstream invalidation");
+        assert!(downstream_needs_reinit, "{table} must reinitialize");
+    }
+    let source_buffer: String = db.query_scalar("SELECT format('%I.%I', current_setting('pg_trickle.change_buffer_schema'), 'changes_' || coalesce(source_stable_name, source_relid::text)) FROM pgtrickle.pgt_change_tracking WHERE source_relid = 'snap_join_right'::regclass").await;
+
+    for label in ["after_restore", "resumed"] {
+        let mut source_tx = db.pool.begin().await.expect("begin source mutation");
+        sqlx::query("UPDATE snap_join_right SET label = $1 WHERE id = 1")
+            .bind(label)
+            .execute(&mut *source_tx)
+            .await
+            .expect("update source after restore");
+        let source_lsn: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT max(lsn)::text FROM {source_buffer}"
+        )))
+        .fetch_one(&mut *source_tx)
+        .await
+        .expect("record source mutation position");
+        source_tx.commit().await.expect("commit source mutation");
+        reference_clients::refresh_graph(&db.pool, root, &digest).await;
+        let strategy: String = db.query_scalar(strategy_sql).await;
+        assert_eq!(strategy, "explicit_dml_exact_join", "cycle {label}");
+        db.assert_st_matches_query("snap_join", expected).await;
+        db.assert_st_matches_query("snap_join_child", expected)
+            .await;
+        db.assert_st_matches_query("snap_join_grandchild", expected)
+            .await;
+        for table in ["snap_join", "snap_join_child", "snap_join_grandchild"] {
+            let binary_equal: bool = db.query_scalar(&format!(
+                "WITH actual AS (SELECT pg_catalog.record_send(ROW(id, value, label)) AS image FROM {table}), \
+                 expected AS (SELECT pg_catalog.record_send(ROW(id, value, label)) AS image FROM ({expected}) q) \
+                 SELECT NOT EXISTS ((SELECT image FROM actual EXCEPT ALL SELECT image FROM expected) \
+                 UNION ALL (SELECT image FROM expected EXCEPT ALL SELECT image FROM actual))"
+            )).await;
+            assert!(binary_equal, "binary row images in {table}, cycle {label}");
+        }
+        for table in ["snap_join_child", "snap_join_grandchild"] {
+            let rows: i64 = db
+                .query_scalar(&format!("SELECT count(*) FROM {table}"))
+                .await;
+            assert_eq!(rows, 8, "duplicate multiplicity in {table}, cycle {label}");
+        }
+        let untouched: Vec<(i32, i32, String)> = sqlx::query_as(
+            "SELECT id, value, label FROM snap_join_child WHERE id = 2 ORDER BY value, label",
+        )
+        .fetch_all(&db.pool)
+        .await
+        .expect("read untouched rows");
+        assert_eq!(
+            untouched,
+            vec![
+                (2, 1, "untouched".to_string()),
+                (2, 1, "untouched".to_string()),
+                (2, 2, "untouched".to_string()),
+                (2, 2, "untouched".to_string())
+            ]
+        );
+        let advanced: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM jsonb_each(($1::jsonb)->'sources')) AND NOT EXISTS (SELECT 1 FROM jsonb_each(($1::jsonb)->'sources') old LEFT JOIN jsonb_each((SELECT frontier->'sources' FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'snap_join')) curr USING (key) WHERE curr.value IS NULL OR (curr.value->>'lsn')::pg_lsn < (old.value->>'lsn')::pg_lsn)")
+            .bind(&frontier).fetch_one(&db.pool).await.expect("compare committed frontier");
+        assert!(advanced, "frontier regressed in cycle {label}");
+        let source_advanced: bool = sqlx::query_scalar("SELECT COALESCE(((frontier->'sources'->('snap_join_right'::regclass::oid::text)->>'lsn')::pg_lsn > (($1::jsonb)->'sources'->('snap_join_right'::regclass::oid::text)->>'lsn')::pg_lsn), false) FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'snap_join'")
+            .bind(&frontier).fetch_one(&db.pool).await.expect("compare mutated source frontier");
+        assert!(
+            source_advanced,
+            "mutated source frontier did not advance in cycle {label}"
+        );
+        let includes_source: bool = sqlx::query_scalar("SELECT COALESCE((frontier->'sources'->('snap_join_right'::regclass::oid::text)->>'lsn')::pg_lsn >= $1::pg_lsn, false) FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'snap_join'")
+            .bind(&source_lsn).fetch_one(&db.pool).await.expect("compare source mutation position");
+        assert!(
+            includes_source,
+            "frontier missed the committed source mutation in cycle {label}"
+        );
+        let child_preserved: bool = sqlx::query_scalar("SELECT COALESCE(((child.frontier->'sources'->('pgt_' || parent.pgt_id::text)->>'lsn')::pg_lsn >= (($1::jsonb)->'sources'->('pgt_' || parent.pgt_id::text)->>'lsn')::pg_lsn), false) FROM pgtrickle.pgt_stream_tables child CROSS JOIN pgtrickle.pgt_stream_tables parent WHERE child.pgt_name = 'snap_join_child' AND parent.pgt_name = 'snap_join'")
+            .bind(&child_frontier).fetch_one(&db.pool).await.expect("compare downstream committed frontier");
+        assert!(
+            child_preserved,
+            "downstream frontier missing or regressed in cycle {label}"
+        );
+        frontier = db.query_scalar(frontier_sql).await;
+        child_frontier = db.query_scalar(child_frontier_sql).await;
+    }
+}
 
 #[tokio::test]
 async fn test_snapshot_restore_after_cdc_cleanup_reinitializes_from_sources() {
@@ -87,6 +387,123 @@ async fn test_snapshot_restore_after_cdc_cleanup_reinitializes_from_sources() {
         !needs_reinit,
         "the successful full refresh should clear reinit state"
     );
+}
+
+#[tokio::test]
+async fn test_snapshot_restore_behind_frontier_with_retained_cdc_reinitializes() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute_seq(&[
+        "CREATE TABLE retained_snap_left (id int NOT NULL, n int NOT NULL)",
+        "CREATE TABLE retained_snap_right (id int NOT NULL, label text NOT NULL)",
+        "INSERT INTO retained_snap_left VALUES (1, 2), (1, 2), (2, 2), (2, 2)",
+        "INSERT INTO retained_snap_right VALUES (1, 'initial'), (2, 'untouched')",
+        "SELECT pgtrickle.create_stream_table(name => 'retained_snap_join', query => 'SELECT l.id, g.value, r.label FROM retained_snap_left l CROSS JOIN LATERAL generate_series(1, l.n) g(value) JOIN retained_snap_right r ON r.id = l.id', schedule => '1h', refresh_mode => 'DIFFERENTIAL', initialize => false, orchestration_mode => 'EXTERNAL')",
+        "SELECT pgtrickle.create_stream_table(name => 'retained_snap_sibling', query => 'SELECT id, label FROM retained_snap_right', schedule => '1h', refresh_mode => 'DIFFERENTIAL', initialize => false, orchestration_mode => 'EXTERNAL')",
+    ])
+    .await;
+    let root = "public.retained_snap_join";
+    let query = "SELECT l.id, g.value, r.label FROM retained_snap_left l CROSS JOIN LATERAL generate_series(1, l.n) g(value) JOIN retained_snap_right r ON r.id = l.id";
+    let digest = reference_clients::graph_digest(&db.pool, root).await;
+    reference_clients::refresh_graph(&db.pool, root, &digest).await;
+    let sibling = "public.retained_snap_sibling";
+    let sibling_digest = reference_clients::graph_digest(&db.pool, sibling).await;
+    reference_clients::refresh_graph(&db.pool, sibling, &sibling_digest).await;
+    for label in ["warm", "exact"] {
+        sqlx::query("UPDATE retained_snap_right SET label = $1 WHERE id = 1")
+            .bind(label)
+            .execute(&db.pool)
+            .await
+            .expect("warm the rowwise join baseline");
+        reference_clients::refresh_graph_without_full(&db.pool, root, &digest).await;
+    }
+    let strategy: String = db.query_scalar("SELECT merge_strategy_used FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'retained_snap_join' AND h.status = 'COMPLETED' ORDER BY h.refresh_id DESC LIMIT 1").await;
+    assert_eq!(strategy, "explicit_dml_exact_join");
+
+    let frontier_sql = "SELECT frontier::text FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'retained_snap_join'";
+    let snapshot_frontier: String = db.query_scalar(frontier_sql).await;
+    let snapshot: String = db
+        .query_scalar("SELECT pgtrickle.snapshot_stream_table('retained_snap_join')")
+        .await;
+    sqlx::query("UPDATE retained_snap_right SET label = 'newer' WHERE id = 1")
+        .execute(&db.pool)
+        .await
+        .expect("advance source beyond snapshot");
+    reference_clients::refresh_graph_without_full(&db.pool, root, &digest).await;
+
+    let source_oid = db.table_oid("retained_snap_right").await;
+    let old_lsn: String = sqlx::query_scalar("SELECT ($1::jsonb->'sources'->$2->>'lsn')::text")
+        .bind(&snapshot_frontier)
+        .bind(source_oid.to_string())
+        .fetch_one(&db.pool)
+        .await
+        .expect("read snapshot source frontier");
+    let source_buffer: String = db
+        .query_scalar(&format!(
+            "SELECT format('%I.%I', current_setting('pg_trickle.change_buffer_schema'), \
+             'changes_' || coalesce(source_stable_name, source_relid::text)) \
+             FROM pgtrickle.pgt_change_tracking WHERE source_relid = {source_oid}"
+        ))
+        .await;
+    let retained_sql = sqlx::AssertSqlSafe(format!(
+        "SELECT count(*) FROM {source_buffer} WHERE lsn > $1::pg_lsn"
+    ));
+    let retained_after_refresh: i64 = sqlx::query_scalar(retained_sql)
+        .bind(&old_lsn)
+        .fetch_one(&db.pool)
+        .await
+        .expect("inspect CDC retained for lagging sibling");
+    assert!(
+        retained_after_refresh > 0,
+        "the sibling's old frontier must retain changes beyond the snapshot"
+    );
+
+    sqlx::query("SELECT pgtrickle.restore_from_snapshot('retained_snap_join', $1)")
+        .bind(&snapshot)
+        .execute(&db.pool)
+        .await
+        .expect("restore the older snapshot");
+    let needs_reinit: bool = db
+        .query_scalar("SELECT needs_reinit FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'retained_snap_join'")
+        .await;
+    assert!(
+        needs_reinit,
+        "a backward source frontier requires reinitialization"
+    );
+    let retained_before_reinit: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT count(*) FROM {source_buffer} WHERE lsn > $1::pg_lsn"
+    )))
+    .bind(&old_lsn)
+    .fetch_one(&db.pool)
+    .await
+    .expect("confirm CDC remains available until reinitialization");
+    assert!(retained_before_reinit > 0);
+
+    reference_clients::refresh_graph(&db.pool, root, &digest).await;
+    let action: String = db.query_scalar("SELECT action FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'retained_snap_join' AND h.status = 'COMPLETED' ORDER BY h.refresh_id DESC LIMIT 1").await;
+    assert_eq!(action, "REINITIALIZE");
+    db.assert_st_matches_query("retained_snap_join", query)
+        .await;
+    let row_count: i64 = db
+        .query_scalar("SELECT count(*) FROM retained_snap_join")
+        .await;
+    assert_eq!(row_count, 8, "reinitialization preserves duplicate rows");
+
+    let digest = reference_clients::graph_digest(&db.pool, root).await;
+    for (label, expected) in [
+        ("rewarm", "explicit_dml_reconciled"),
+        ("resumed", "explicit_dml_exact_join"),
+    ] {
+        sqlx::query("UPDATE retained_snap_right SET label = $1 WHERE id = 1")
+            .bind(label)
+            .execute(&db.pool)
+            .await
+            .expect("mutate after snapshot recovery");
+        reference_clients::refresh_graph_without_full(&db.pool, root, &digest).await;
+        let strategy: String = db.query_scalar("SELECT merge_strategy_used FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'retained_snap_join' AND h.status = 'COMPLETED' ORDER BY h.refresh_id DESC LIMIT 1").await;
+        assert_eq!(strategy, expected);
+        db.assert_st_matches_query("retained_snap_join", query)
+            .await;
+    }
 }
 
 /// IMMEDIATE tables have no deferred history with which to replay a rewind.
