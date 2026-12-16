@@ -2972,6 +2972,51 @@ pub fn store_column_snapshot_for_pgt_id(
 
 // ── Refresh history CRUD ───────────────────────────────────────────────────
 
+/// Build the grouped change-buffer commit-timestamp query for a stream table's
+/// `(qualified_buffer, source_id)` pairs bounded by its stored frontier and an
+/// optional inclusive `tick_watermark_lsn`.
+pub fn build_source_commit_at_sql(
+    sources: &[(String, String)],
+    pgt_id: i64,
+    tick_watermark_lsn: Option<&str>,
+) -> Option<String> {
+    if sources.is_empty() {
+        return None;
+    }
+    let upper_lsn_filter = tick_watermark_lsn
+        .map(|lsn| format!(" AND lsn <= '{}'::pg_lsn", lsn.replace('\'', "''")))
+        .unwrap_or_default();
+    let selects = sources
+        .iter()
+        .map(|(qualified, source_id)| {
+            format!(
+                r#"SELECT LEAST(
+                           min(min_ts),
+                           CASE WHEN current_setting('track_commit_timestamp', true) = 'on'
+                                THEN min(pg_xact_commit_timestamp(xid)) END
+                       ) AS source_commit_at
+                   FROM (
+                       SELECT min(source_commit_at) AS min_ts,
+                              CASE WHEN source_commit_at IS NULL THEN source_xid END AS xid
+                         FROM {qualified} WHERE lsn > COALESCE(
+                           (SELECT (frontier->'sources'->'{source_id}'->>'lsn')::pg_lsn
+                              FROM pgtrickle.pgt_stream_tables WHERE pgt_id = {pgt_id}),
+                           '0/0'::pg_lsn)
+                         AND (source_commit_at IS NOT NULL
+                          OR (source_xid IS NOT NULL
+                              AND current_setting('track_commit_timestamp', true) = 'on'))
+                         {upper_lsn_filter}
+                        GROUP BY 2
+                   ) grouped"#,
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" UNION ALL ");
+    Some(format!(
+        "SELECT min(source_commit_at) FROM ({selects}) samples"
+    ))
+}
+
 impl RefreshRecord {
     /// Settle committed refreshes using PostgreSQL's authoritative commit
     /// timestamp. Rows without both provenance values remain unmeasured.
@@ -3125,44 +3170,18 @@ impl RefreshRecord {
         }
 
         let schema = crate::config::pg_trickle_change_buffer_schema();
-        let qualified_buffers: Vec<String> = keys
-            .iter()
-            .map(|(key, _)| crate::sql_builder::qualified(&schema, key))
+        let sources: Vec<(String, String)> = keys
+            .into_iter()
+            .map(|(key, source_id)| (crate::sql_builder::qualified(&schema, &key), source_id))
             .collect();
-        let upper_lsn_filter = tick_watermark_lsn
-            .map(|lsn| format!(" AND lsn <= '{}'::pg_lsn", lsn.replace('\'', "''")))
-            .unwrap_or_default();
-        let selects = keys
+        let qualified_buffers: Vec<String> = sources
             .iter()
-            .zip(qualified_buffers.iter())
-            .map(|((_, source_id), qualified)| {
-                format!(
-                    r#"SELECT LEAST(
-                               min(min_ts),
-                               CASE WHEN current_setting('track_commit_timestamp', true) = 'on'
-                                    THEN min(pg_xact_commit_timestamp(xid)) END
-                           ) AS source_commit_at
-                       FROM (
-                           SELECT min(source_commit_at) AS min_ts,
-                                  CASE WHEN source_commit_at IS NULL THEN source_xid END AS xid
-                             FROM {qualified} WHERE lsn > COALESCE(
-                               (SELECT (frontier->'sources'->'{source_id}'->>'lsn')::pg_lsn
-                                  FROM pgtrickle.pgt_stream_tables WHERE pgt_id = {pgt_id}),
-                               '0/0'::pg_lsn)
-                             AND (source_commit_at IS NOT NULL
-                              OR (source_xid IS NOT NULL
-                                  AND current_setting('track_commit_timestamp', true) = 'on'))
-                             {upper_lsn_filter}
-                            GROUP BY 2
-                       ) grouped"#,
-                    qualified = qualified,
-                    pgt_id = pgt_id,
-                    upper_lsn_filter = upper_lsn_filter
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(" UNION ALL ");
-        let query_sql = format!("SELECT min(source_commit_at) FROM ({selects}) samples");
+            .map(|(qualified, _)| qualified.clone())
+            .collect();
+        let Some(query_sql) = build_source_commit_at_sql(&sources, pgt_id, tick_watermark_lsn)
+        else {
+            return Ok(Some(None));
+        };
 
         if !nonblocking {
             // nosemgrep: rust.spi.query.dynamic-format — buffer identifiers are catalog-derived and quote_identifier-escaped; numeric values are internal OIDs.

@@ -991,8 +991,9 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
         }));
 
         // SCAL-1 (v0.31.0): Periodic buffer-growth and back-pressure check.
-        // Rate-limited to at most once every max(scheduler_interval_ms, 5s) so
-        // adaptive 200ms worker polls do not repeatedly scan large buffers.
+        // Guard against faster-than-interval adaptive polls (200ms while workers
+        // are active) so backpressure_consecutive_limit still counts once per
+        // scheduler_interval_ms cycle with the original ~3s detection contract.
         let now_for_buffer_alert = current_epoch_ms();
         if buffer_alert_scan_due(
             last_buffer_alert_check_ms,
@@ -1005,32 +1006,18 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
             if threshold > 0 {
                 BackgroundWorker::transaction(AssertUnwindSafe(|| {
                     let over = monitor::check_buffer_alerts_and_sizes();
-                    if limit > 0 {
-                        // Update consecutive-cycle counters for each source.
-                        let now_over: std::collections::HashSet<u32> =
-                            over.iter().map(|(oid, _)| *oid).collect();
-                        // Increment counters for sources over threshold.
-                        for (oid, pending) in &over {
-                            let cnt = backpressure_cycles
-                                .entry(*oid)
-                                .and_modify(|c| *c += 1)
-                                .or_insert(1);
-                            if *cnt >= limit {
-                                monitor::alert_change_buffer_backpressure(
-                                    *oid, *pending, *cnt, threshold,
-                                );
-                                pgrx::info!(
-                                    "[pg_trickle] SCAL-1: back-pressure alert for source OID {} \
-                                     — {} rows over threshold {} for {} consecutive cycles",
-                                    oid,
-                                    pending,
-                                    threshold,
-                                    cnt,
-                                );
-                            }
-                        }
-                        // Reset counters for sources that came back under threshold.
-                        backpressure_cycles.retain(|oid, _| now_over.contains(oid));
+                    for (oid, pending, cnt) in
+                        update_backpressure_cycles(&mut backpressure_cycles, &over, limit)
+                    {
+                        monitor::alert_change_buffer_backpressure(oid, pending, cnt, threshold);
+                        pgrx::info!(
+                            "[pg_trickle] SCAL-1: back-pressure alert for source OID {} \
+                             — {} rows over threshold {} for {} consecutive cycles",
+                            oid,
+                            pending,
+                            threshold,
+                            cnt,
+                        );
                     }
                 }));
             }
@@ -2148,27 +2135,70 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
     }
 }
 
-const BUFFER_ALERT_SCAN_MIN_INTERVAL_MS: u64 = 5_000;
-
 fn buffer_alert_scan_due(last_scan_ms: u64, now_ms: u64, scheduler_interval_ms: u64) -> bool {
-    last_scan_ms == 0
-        || now_ms.saturating_sub(last_scan_ms)
-            >= scheduler_interval_ms.max(BUFFER_ALERT_SCAN_MIN_INTERVAL_MS)
+    last_scan_ms == 0 || now_ms.saturating_sub(last_scan_ms) >= scheduler_interval_ms
+}
+
+fn update_backpressure_cycles(
+    backpressure_cycles: &mut std::collections::HashMap<u32, i32>,
+    over: &[(u32, i64)],
+    limit: i32,
+) -> Vec<(u32, i64, i32)> {
+    if limit <= 0 {
+        backpressure_cycles.clear();
+        return Vec::new();
+    }
+    let now_over: std::collections::HashSet<u32> = over.iter().map(|(oid, _)| *oid).collect();
+    let mut triggered = Vec::new();
+    for &(oid, pending) in over {
+        let cnt = backpressure_cycles
+            .entry(oid)
+            .and_modify(|c| *c += 1)
+            .or_insert(1);
+        if *cnt >= limit {
+            triggered.push((oid, pending, *cnt));
+        }
+    }
+    // Reset counters for sources that came back under threshold.
+    backpressure_cycles.retain(|oid, _| now_over.contains(oid));
+    triggered
 }
 
 // ── Unit tests ─────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
-    use super::buffer_alert_scan_due;
+    use super::{buffer_alert_scan_due, update_backpressure_cycles};
+    use std::collections::HashMap;
 
     #[test]
-    fn test_buffer_alert_scan_due_respects_minimum_cadence() {
+    fn test_buffer_alert_scan_due_preserves_scheduler_interval_cadence() {
         assert!(buffer_alert_scan_due(0, 1, 1_000));
-        assert!(!buffer_alert_scan_due(1_000, 5_999, 1_000));
-        assert!(buffer_alert_scan_due(1_000, 6_000, 1_000));
+        // Adaptive 200ms worker poll before the 1s scheduler tick elapses is skipped.
+        assert!(!buffer_alert_scan_due(1_000, 1_200, 1_000));
+        assert!(!buffer_alert_scan_due(1_000, 1_999, 1_000));
+        // Every full 1s scheduler interval scans to preserve backpressure_consecutive_limit cadence.
+        assert!(buffer_alert_scan_due(1_000, 2_000, 1_000));
+        assert!(buffer_alert_scan_due(1_000, 1_100, 100));
         assert!(!buffer_alert_scan_due(1_000, 9_999, 10_000));
         assert!(buffer_alert_scan_due(1_000, 11_000, 10_000));
+    }
+
+    #[test]
+    fn test_update_backpressure_cycles_persistent_and_transient_pressure() {
+        let mut cycles = HashMap::new();
+        // Transient spike of 2 cycles (< limit 3) must not fire.
+        assert!(update_backpressure_cycles(&mut cycles, &[(42, 200)], 3).is_empty());
+        assert!(update_backpressure_cycles(&mut cycles, &[(42, 210)], 3).is_empty());
+        // Returning below threshold resets the consecutive counter.
+        assert!(update_backpressure_cycles(&mut cycles, &[], 3).is_empty());
+        assert!(update_backpressure_cycles(&mut cycles, &[(42, 220)], 3).is_empty());
+        assert!(update_backpressure_cycles(&mut cycles, &[(42, 230)], 3).is_empty());
+        // Third consecutive cycle fires the backpressure alert.
+        assert_eq!(
+            update_backpressure_cycles(&mut cycles, &[(42, 240)], 3),
+            vec![(42, 240, 3)]
+        );
     }
     // scheduler_loop.rs contains the launcher BGW entry point and the per-DB
     // scheduler main loop.  All functions either register background workers
