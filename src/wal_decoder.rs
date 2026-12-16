@@ -2667,8 +2667,8 @@ fn complete_wal_transition(
             return Err(e);
         }
     };
+    // nosemgrep: rust.spi.run.dynamic-format — source_table is PostgreSQL format('%I.%I') output from a catalog OID.
     if let Err(e) = Spi::run(&format!("LOCK TABLE {source_table} IN SHARE MODE")) {
-        // nosemgrep: rust.spi.run.dynamic-format — source_table is PostgreSQL format('%I.%I') output from a catalog OID.
         let _ = Spi::run_with_args("SELECT pg_advisory_unlock($1)", &[lock_key.into()]);
         return Err(PgTrickleError::CdcCutoverUnproven {
             source_oid: oid_u32,
