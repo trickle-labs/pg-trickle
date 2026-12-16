@@ -474,7 +474,7 @@ class ReleaseEvidenceTests(unittest.TestCase):
         suite = next(item for item in qualification["required_suites"] if item["id"] == "sensitivity-baseline")
         diagnostic = "Docker daemon unavailable for qualification"
         suite["command_argv"] = [
-            "bash", "-c", f"printf '%s\\n' '{diagnostic}'; exit 125",
+            "bash", "-c", f'test "$NEXTEST_RETRIES" = 0 && test "$PGT_RELEASE_NEXTEST_RETRIES" = 0 && printf \'%s\\n\' \'{diagnostic}\'; exit 125',
         ]
         suite["command"] = " ".join(suite["command_argv"])
         candidate_commit = "a" * 40
