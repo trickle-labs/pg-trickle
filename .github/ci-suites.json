@@ -24841,6 +24841,18 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_shadow_full_tests::test_shadow_full_experimental_keyed_union_identity_split_worker": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "Default-off keyed UNION ALL Shadow FULL delta identity split and exact worker catch-up",
+      "assertion": "Matched isolated worker rounds compare exact row-ID and output values against general-purpose DVM and record round, WAL, temporary I/O, and memory measurements",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_shadow_full_tests::test_shadow_full_privacy_and_ownership_enforcement": {
       "allocation": "full_only",
       "features": "pg18",
