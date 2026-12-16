@@ -3137,16 +3137,24 @@ impl RefreshRecord {
             .zip(qualified_buffers.iter())
             .map(|((_, source_id), qualified)| {
                 format!(
-                    r#"SELECT min(COALESCE(source_commit_at, CASE
-                               WHEN current_setting('track_commit_timestamp', true) = 'on'
-                               THEN pg_xact_commit_timestamp(source_xid) END)) AS source_commit_at
-                       FROM {qualified} WHERE lsn > COALESCE(
-                           (SELECT (frontier->'sources'->'{source_id}'->>'lsn')::pg_lsn
-                              FROM pgtrickle.pgt_stream_tables WHERE pgt_id = {pgt_id}),
-                           '0/0'::pg_lsn)
-                         AND (source_commit_at IS NOT NULL
-                          OR (source_xid IS NOT NULL
-                              AND current_setting('track_commit_timestamp', true) = 'on')){upper_lsn_filter}"#,
+                    r#"SELECT LEAST(
+                               min(min_ts),
+                               CASE WHEN current_setting('track_commit_timestamp', true) = 'on'
+                                    THEN min(pg_xact_commit_timestamp(xid)) END
+                           ) AS source_commit_at
+                       FROM (
+                           SELECT min(source_commit_at) AS min_ts,
+                                  CASE WHEN source_commit_at IS NULL THEN source_xid END AS xid
+                             FROM {qualified} WHERE lsn > COALESCE(
+                               (SELECT (frontier->'sources'->'{source_id}'->>'lsn')::pg_lsn
+                                  FROM pgtrickle.pgt_stream_tables WHERE pgt_id = {pgt_id}),
+                               '0/0'::pg_lsn)
+                             AND (source_commit_at IS NOT NULL
+                              OR (source_xid IS NOT NULL
+                                  AND current_setting('track_commit_timestamp', true) = 'on'))
+                             {upper_lsn_filter}
+                            GROUP BY 2
+                       ) grouped"#,
                     qualified = qualified,
                     pgt_id = pgt_id,
                     upper_lsn_filter = upper_lsn_filter

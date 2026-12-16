@@ -853,3 +853,184 @@ async fn test_holdback_reader_that_becomes_writer_preserves_late_commit() {
     db.assert_st_matches_query("ltv_promote_st", "SELECT id FROM ltv_promote_src")
         .await;
 }
+
+/// Regression test for Issue #1689: continuous multi-client batched inserts
+/// into a partitioned source table under the default 1 s scheduler interval and
+/// active load-shedding pressure must still complete scheduled DIFFERENTIAL
+/// refreshes while writes are running and catch up promptly once writers stop.
+#[tokio::test]
+async fn test_holdback_partitioned_continuous_batch_writes_default_scheduler() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicI64, Ordering},
+    };
+
+    let db = E2eDb::new_on_postgres_db().await.with_extension().await;
+
+    // Restore the issue's default 1 s scheduler cadence and 2 s minimum schedule
+    // with active load-shedding pressure (16 writers / max_connections >= 0.10).
+    db.alter_system_set_and_wait("pg_trickle.scheduler_interval_ms", "1000", "1000")
+        .await;
+    db.alter_system_set_and_wait("pg_trickle.min_schedule_seconds", "2", "2")
+        .await;
+    db.alter_system_set_and_wait("pg_trickle.auto_backoff", "on", "on")
+        .await;
+    db.alter_system_set_and_wait("pg_trickle.parallel_refresh_mode", "on", "on")
+        .await;
+    db.alter_system_set_and_wait("pg_trickle.load_shed_threshold", "0.1", "0.1")
+        .await;
+    db.alter_system_set_and_wait("pg_trickle.cdc_mode", "'trigger'", "trigger")
+        .await;
+    assert!(
+        db.wait_for_scheduler(Duration::from_secs(90)).await,
+        "pg_trickle scheduler did not start within 90 s"
+    );
+
+    db.execute(
+        "CREATE TABLE usage_log (
+            request_id text NOT NULL,
+            event_day date NOT NULL,
+            occurred_at timestamptz NOT NULL,
+            scope_path text NOT NULL,
+            meter text NOT NULL,
+            value numeric NOT NULL,
+            PRIMARY KEY (request_id, meter, event_day)
+        ) PARTITION BY RANGE (event_day)",
+    )
+    .await;
+    db.execute(
+        "CREATE TABLE usage_log_p1 PARTITION OF usage_log
+         FOR VALUES FROM ('2020-01-01') TO ('2100-01-01')",
+    )
+    .await;
+
+    let query = "SELECT meter, scope_path,
+                        date_trunc('hour', occurred_at AT TIME ZONE 'UTC') AS hour,
+                        sum(value) AS quantity,
+                        count(*) AS events
+                 FROM usage_log
+                 GROUP BY 1, 2, 3";
+    db.create_st("usage_hourly", query, "2s", "DIFFERENTIAL")
+        .await;
+    db.assert_st_matches_query("usage_hourly", query).await;
+
+    let writers = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(16)
+        .min_connections(16)
+        .connect(db.connection_string())
+        .await
+        .expect("create 16-client writer pool");
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let committed_batches = Arc::new(AtomicI64::new(0));
+    let mut handles = Vec::with_capacity(16);
+
+    for worker_id in 0..16_i64 {
+        let pool = writers.clone();
+        let stop_flag = stop.clone();
+        let batch_counter = committed_batches.clone();
+        handles.push(tokio::spawn(async move {
+            let mut batch_seq = 0_i64;
+            let mut conn = pool.acquire().await.expect("acquire writer connection");
+            while !stop_flag.load(Ordering::Relaxed) {
+                // Keep batches small enough to sustain high write pressure while
+                // completing cleanly well under slow CI runners.
+                let start_key = (batch_seq % 40) * 50 + worker_id * 10_000;
+                sqlx::query(
+                    "INSERT INTO usage_log
+                        (request_id, event_day, occurred_at, scope_path, meter, value)
+                     SELECT
+                        'r' || e,
+                        date '2024-01-01',
+                        timestamptz '2024-01-01 00:00+00' + (e % 12) * interval '1 hour',
+                        'org-1/ws-1',
+                        'm' || (e % 2),
+                        1 + e % 5
+                     FROM generate_series($1::bigint + 1, $1::bigint + 100) e
+                     ORDER BY e, 'm' || (e % 2)
+                     ON CONFLICT (request_id, meter, event_day) DO NOTHING",
+                )
+                .bind(start_key)
+                .execute(&mut *conn)
+                .await
+                .expect("batched insert into partitioned usage_log");
+                batch_seq += 1;
+                batch_counter.fetch_add(1, Ordering::Relaxed);
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }));
+    }
+
+    let overloaded: bool = db
+        .query_scalar(
+            "SELECT count(*)::float8 / current_setting('max_connections')::float8 >= 0.10
+             FROM pg_stat_activity
+             WHERE backend_type = 'client backend'",
+        )
+        .await;
+    assert!(
+        overloaded,
+        "fixture must keep sustained connection pressure at or above 0.10"
+    );
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let mut completed_during_writes = 0_i64;
+    while std::time::Instant::now() < deadline {
+        completed_during_writes = db
+            .query_scalar(
+                "SELECT count(*)
+                 FROM pgtrickle.pgt_refresh_history
+                 WHERE pgt_id = (
+                     SELECT pgt_id FROM pgtrickle.pgt_stream_tables
+                     WHERE pgt_name = 'usage_hourly'
+                 )
+                   AND initiated_by LIKE 'SCHEDULER%'
+                   AND status = 'COMPLETED'",
+            )
+            .await;
+        if completed_during_writes >= 1 && committed_batches.load(Ordering::Relaxed) >= 64 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+
+    stop.store(true, Ordering::Relaxed);
+    for handle in handles {
+        handle.await.expect("writer task must complete cleanly");
+    }
+    writers.close().await;
+
+    assert!(
+        completed_during_writes >= 1,
+        "expected at least one completed scheduled refresh during continuous 16-client partitioned writes (committed_batches={})",
+        committed_batches.load(Ordering::Relaxed)
+    );
+
+    let settled = db
+        .wait_for_condition(
+            "partitioned aggregate catches up promptly after continuous writes stop",
+            "SELECT NOT EXISTS (
+                (SELECT meter, scope_path, hour, quantity, events FROM usage_hourly
+                 EXCEPT ALL
+                 SELECT meter, scope_path,
+                        date_trunc('hour', occurred_at AT TIME ZONE 'UTC') AS hour,
+                        sum(value) AS quantity, count(*) AS events
+                 FROM usage_log GROUP BY 1, 2, 3)
+                UNION ALL
+                (SELECT meter, scope_path,
+                        date_trunc('hour', occurred_at AT TIME ZONE 'UTC') AS hour,
+                        sum(value) AS quantity, count(*) AS events
+                 FROM usage_log GROUP BY 1, 2, 3
+                 EXCEPT ALL
+                 SELECT meter, scope_path, hour, quantity, events FROM usage_hourly)
+            )",
+            Duration::from_secs(20),
+            Duration::from_millis(250),
+        )
+        .await;
+    assert!(
+        settled,
+        "stream table did not catch up promptly after continuous writes stopped"
+    );
+    db.assert_st_matches_query("usage_hourly", query).await;
+}

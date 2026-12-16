@@ -14272,6 +14272,18 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_long_txn_visibility_tests::test_holdback_partitioned_continuous_batch_writes_default_scheduler": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "Writer-frontier holdback / scheduler concurrency",
+      "assertion": "Default 1s scheduler and load-shedding pressure complete DIFFERENTIAL refreshes during continuous partitioned multi-client writes and converge cleanly",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_long_txn_visibility_tests::test_holdback_prepared_transaction": {
       "allocation": "full_only",
       "features": "pg18",

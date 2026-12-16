@@ -36,7 +36,6 @@ pub mod tree;
 
 // Re-export public items so crate::monitor::AlertEvent etc. still work.
 pub use alert::*;
-pub use health::check_change_buffer_sizes;
 
 // ── SQL-exposed monitoring functions ───────────────────────────────────────
 
@@ -1987,18 +1986,17 @@ pub(crate) fn count_unlocked_buffers(buffers: &[String]) -> Vec<(usize, i64)> {
     out
 }
 
-pub fn check_slot_health_and_alert() {
-    // With trigger-based CDC, we check pending change buffer size instead
-    // of replication slot WAL retention. Alert if buffer tables grow too large.
+/// Shared helper: scan unlocked change buffers once and return `(slot_name, source_relid, pending)`
+/// for every tracked source whose buffered row count exceeds `threshold`.
+pub(crate) fn scan_change_buffers_over_threshold(threshold: i64) -> Vec<(String, u32, i64)> {
+    if threshold <= 0 {
+        return Vec::new();
+    }
+
     let change_schema = config::pg_trickle_change_buffer_schema();
-
-    // PERF-001 (v0.70.0): Collect all (trigger_name, buf_qualified_name) pairs
-    // first, then issue a single batched UNION ALL query instead of one SPI call
-    // per source. This eliminates the O(N) SPI fan-out at high source counts.
-
-    // Gracefully handle SPI failures (e.g. if called during transaction
-    // recovery or in a degraded state) — skip rather than panic.
-    let sources: Vec<(String, String)> = Spi::connect(|client| {
+    // PERF-001 (v0.70.0): Collect all (slot_name, source_relid, buf_qualified_name) tuples
+    // first, then issue a single batched UNION ALL query instead of one SPI call per source.
+    let sources: Vec<(String, u32, String)> = Spi::connect(|client| {
         match client.select(
             "SELECT ct.slot_name, ct.source_relid::bigint \
              FROM pgtrickle.pgt_change_tracking ct",
@@ -2009,12 +2007,12 @@ pub fn check_slot_health_and_alert() {
                 let mut out = Vec::new();
                 for row in result {
                     let trigger = row.get::<String>(1).unwrap_or(None).unwrap_or_default();
-                    let relid = row.get::<i64>(2).unwrap_or(None).unwrap_or(0);
+                    let relid = row.get::<i64>(2).unwrap_or(None).unwrap_or(0) as u32;
                     let buf = crate::cdc::buffer_qualified_name_for_oid(
                         &change_schema,
-                        pgrx::pg_sys::Oid::from(relid as u32),
+                        pgrx::pg_sys::Oid::from(relid),
                     );
-                    out.push((trigger, buf));
+                    out.push((trigger, relid, buf));
                 }
                 out
             }
@@ -2022,18 +2020,22 @@ pub fn check_slot_health_and_alert() {
         }
     });
 
-    if !sources.is_empty() {
-        let buffers: Vec<String> = sources.iter().map(|(_, buf)| buf.clone()).collect();
-        let threshold = config::pg_trickle_buffer_alert_threshold();
-        for (idx, pending) in count_unlocked_buffers(&buffers) {
-            if let Some((trigger_name, _)) = sources.get(idx)
-                && pending > threshold
-            {
-                alert_buffer_growth(trigger_name, pending);
-            }
-        }
+    if sources.is_empty() {
+        return Vec::new();
     }
 
+    let buffers: Vec<String> = sources.iter().map(|(_, _, buf)| buf.clone()).collect();
+    count_unlocked_buffers(&buffers)
+        .into_iter()
+        .filter_map(|(idx, pending)| {
+            let (trigger_name, relid, _) = sources.get(idx)?;
+            (pending > threshold).then_some((trigger_name.clone(), *relid, pending))
+        })
+        .collect()
+}
+
+/// Check WAL slot lag and existence without scanning change buffers.
+pub fn check_wal_slot_health_and_alert() {
     let lag_warning_threshold = config::pg_trickle_slot_lag_warning_threshold_bytes();
     for (slot_name, _source_relid, _active, retained_wal_bytes, wal_status) in
         collect_slot_health_rows()
@@ -2047,6 +2049,24 @@ pub fn check_slot_health_and_alert() {
     // slots. If a slot was dropped (e.g., by a DBA), fall back to TRIGGER
     // mode and emit a WARNING so the operator knows.
     check_wal_slot_existence();
+}
+
+/// Check change buffer growth alerts and return `(source_relid, pending)` pairs
+/// exceeding `pg_trickle.buffer_alert_threshold` in one shared scan.
+pub fn check_buffer_alerts_and_sizes() -> Vec<(u32, i64)> {
+    let threshold = config::pg_trickle_buffer_alert_threshold();
+    let over = scan_change_buffers_over_threshold(threshold);
+    for (trigger_name, _, pending) in &over {
+        alert_buffer_growth(trigger_name, *pending);
+    }
+    over.into_iter()
+        .map(|(_, relid, pending)| (relid, pending))
+        .collect()
+}
+
+pub fn check_slot_health_and_alert() {
+    let _ = check_buffer_alerts_and_sizes();
+    check_wal_slot_health_and_alert();
 }
 
 /// EC-34: Verify that WAL-mode dependencies still have their replication
