@@ -20,7 +20,6 @@ PACKAGE_VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"
 QUALIFICATION = ROOT / f"tests/release/v{PACKAGE_VERSION}-qualification.json"
 BASELINE_VERSION: str | None = None
 BASELINE_TAG: str | None = None
-MAX_COMPARISON_ATTEMPTS = 2
 ALLOWED_BENCHES = ("refresh_bench", "diff_operators")
 
 
@@ -64,6 +63,10 @@ def main(argv: list[str] | None = None) -> int:
     raw_dir = measurement.parent / (f"criterion-raw-{args.shard_id}" if args.shard_id else "criterion-raw")
     baseline_snapshot = raw_dir / "baseline"
     target_criterion = ROOT / "target/criterion"
+    # shortcut: abrupt termination leaves the lock; remove it only after confirming the runner stopped.
+    lock_dir = target_criterion.parent / ".criterion-release.lock"
+    lock_acquired = False
+    preserve_lock = False
     env = os.environ.copy()
     env["BENCH_QUICK"] = "1"
     contract = json.loads(QUALIFICATION.read_text(encoding="utf-8"))
@@ -73,28 +76,37 @@ def main(argv: list[str] | None = None) -> int:
     # ponytail: 250 ns ignores code-layout jitter below 0.25 µs; lower with repeatable user-path evidence.
 
     try:
+        lock_dir.parent.mkdir(parents=True, exist_ok=True)
+        lock_dir.mkdir()
+        lock_acquired = True
+        if measurement.exists() or measurement.is_symlink():
+            raise FileExistsError(f"measurement already exists: {measurement}")
+        raw_dir.mkdir(parents=True, exist_ok=False)
         shutil.rmtree(target_criterion, ignore_errors=True)
-        shutil.rmtree(raw_dir, ignore_errors=True)
 
         # Run the candidate before the baseline so both measurements see the
         # same fresh runner conditions.  Measuring the baseline first biases
         # tiny benchmarks toward a slower candidate after the runner warms up.
-        run(
-            [
-                "bash",
-                "scripts/run_benchmarks.sh",
-                *selected_benches,
-                "--",
-            ],
-            cwd=ROOT,
-            env=env,
-        )
+        candidate_snapshot = raw_dir / "candidate"
+        try:
+            run(
+                [
+                    "bash",
+                    "scripts/run_benchmarks.sh",
+                    *selected_benches,
+                    "--",
+                ],
+                cwd=ROOT,
+                env=env,
+            )
+        finally:
+            interrupted = sys.exc_info()[1]
+            if interrupted is not None and not isinstance(interrupted, Exception):
+                preserve_lock = True
+            if target_criterion.is_dir():
+                shutil.copytree(target_criterion, candidate_snapshot, dirs_exist_ok=True)
         if not target_criterion.is_dir():
             raise RuntimeError("candidate Criterion run produced no raw estimates")
-        candidate_snapshots = []
-        candidate_snapshot = raw_dir / "candidate"
-        shutil.copytree(target_criterion, candidate_snapshot, dirs_exist_ok=True)
-        candidate_snapshots.append(candidate_snapshot)
 
         with tempfile.TemporaryDirectory(prefix="pgtrickle-v01060-baseline-") as temp_name:
             worktree = Path(temp_name) / "baseline"
@@ -123,56 +135,36 @@ def main(argv: list[str] | None = None) -> int:
                         destination = target_criterion / baseline.relative_to(source)
                         shutil.copytree(baseline, destination, dirs_exist_ok=True)
             finally:
+                interrupted = sys.exc_info()[1]
+                if interrupted is not None and not isinstance(interrupted, Exception):
+                    preserve_lock = True
+                source = worktree / "target/criterion"
+                if source.is_dir():
+                    shutil.copytree(source, baseline_snapshot, dirs_exist_ok=True)
                 subprocess.run(["git", "worktree", "remove", "--force", str(worktree)], cwd=ROOT, check=False)
 
-        comparison_failed = True
-        for attempt in range(MAX_COMPARISON_ATTEMPTS):
-            if attempt:
-                # ponytail: one retry absorbs transient hosted-run noise; a repeatable regression still fails.
-                for result in target_criterion.rglob("new"):
-                    if result.is_dir():
-                        shutil.rmtree(result)
-                run(
-                    [
-                        "bash",
-                        "scripts/run_benchmarks.sh",
-                        *selected_benches,
-                        "--",
-                        "--baseline",
-                        BASELINE_VERSION,
-                    ],
-                    cwd=ROOT,
-                    env=env,
-                )
-                if not target_criterion.is_dir():
-                    raise RuntimeError("candidate Criterion run produced no raw estimates")
-                snapshot = raw_dir / f"candidate-retry-{attempt}"
-                shutil.copytree(target_criterion, snapshot, dirs_exist_ok=True)
-                candidate_snapshots.append(snapshot)
-            try:
-                run(
-                    [
-                        sys.executable,
-                        "scripts/criterion_regression_check.py",
-                        "--threshold",
-                        str(float(criterion_budget["threshold"]) / 100),
-                        "--minimum-delta-ns",
-                        str(criterion_budget["minimum_absolute_delta_ns"]),
-                        "--baseline",
-                        BASELINE_VERSION,
-                        "--require-pairs",
-                        "--dir",
-                        str(target_criterion),
-                        "--json-output",
-                        str(measurement),
-                    ],
-                    cwd=ROOT,
-                )
-                comparison_failed = False
-                break
-            except subprocess.CalledProcessError:
-                if attempt + 1 < MAX_COMPARISON_ATTEMPTS:
-                    print("Criterion comparison failed; retrying once on the same runner", flush=True)
+        try:
+            run(
+                [
+                    sys.executable,
+                    "scripts/criterion_regression_check.py",
+                    "--threshold",
+                    str(float(criterion_budget["threshold"]) / 100),
+                    "--minimum-delta-ns",
+                    str(criterion_budget["minimum_absolute_delta_ns"]),
+                    "--baseline",
+                    BASELINE_VERSION,
+                    "--require-pairs",
+                    "--dir",
+                    str(target_criterion),
+                    "--json-output",
+                    str(measurement),
+                ],
+                cwd=ROOT,
+            )
+            comparison_failed = False
+        except subprocess.CalledProcessError:
+            comparison_failed = True
 
         archive_name = (
             f"criterion-estimates-{args.shard_id}.tar.gz"
@@ -182,14 +174,27 @@ def main(argv: list[str] | None = None) -> int:
         archive = raw_dir / archive_name
         with tarfile.open(archive, "w:gz") as evidence:
             evidence.add(baseline_snapshot, arcname="baseline")
-            for attempt, snapshot in enumerate(candidate_snapshots):
-                evidence.add(snapshot, arcname="candidate" if attempt == 0 else f"candidate-retry-{attempt}")
+            evidence.add(candidate_snapshot, arcname="candidate")
+        print(f"Criterion raw evidence: {archive}", flush=True)
         shutil.rmtree(baseline_snapshot, ignore_errors=True)
-        for snapshot in candidate_snapshots:
-            shutil.rmtree(snapshot, ignore_errors=True)
+        shutil.rmtree(candidate_snapshot, ignore_errors=True)
 
-        result = json.loads(measurement.read_text(encoding="utf-8"))
-        result["raw_evidence_files"] = [archive.relative_to(ROOT).as_posix()]
+        attachments = [archive.relative_to(ROOT).as_posix()]
+        if measurement.is_file():
+            try:
+                result = json.loads(measurement.read_text(encoding="utf-8"))
+                if not isinstance(result, dict):
+                    raise ValueError("measurement is not an object")
+            except (UnicodeDecodeError, ValueError):
+                invalid_result = raw_dir / "criterion-invalid-result.json"
+                shutil.copyfile(measurement, invalid_result)
+                attachments.append(invalid_result.relative_to(ROOT).as_posix())
+                comparison_failed = True
+                result = {"error": "Criterion comparison produced an invalid measurement"}
+        else:
+            comparison_failed = True
+            result = {"error": "Criterion comparison produced no measurement"}
+        result["raw_evidence_files"] = attachments
         if args.shard_id:
             result["shard_id"] = args.shard_id
             result["benches"] = selected_benches or list(ALLOWED_BENCHES)
@@ -198,6 +203,12 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, subprocess.CalledProcessError, RuntimeError) as error:
         print(f"release Criterion comparison failed: {error}", file=sys.stderr)
         return 1
+    except BaseException:
+        preserve_lock = True
+        raise
+    finally:
+        if lock_acquired and not preserve_lock:
+            lock_dir.rmdir()
 
 
 if __name__ == "__main__":

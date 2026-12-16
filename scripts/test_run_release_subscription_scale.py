@@ -1,7 +1,9 @@
 import gzip
 import json
+import os
 import tempfile
 import unittest
+from unittest import mock
 
 import run_release_subscription_scale as scale
 
@@ -64,6 +66,320 @@ def report(
 
 
 class SubscriptionScaleTests(unittest.TestCase):
+    def test_release_run_pins_legacy_layout_and_disables_batch_proof(self):
+        with tempfile.TemporaryDirectory(dir=scale.ROOT) as directory:
+            env = {"PGS_RELEASE_MEASUREMENT_JSON": str(scale.Path(directory) / "result.json"),
+                   "PGVECTOR_SUB_PIVOT_LAYOUT": "spread", "PGVECTOR_SUB_BATCH_PROOF": "1",
+                   "PGT_RELEASE_NEXTEST_RETRIES": "2"}
+            with mock.patch.dict(os.environ, env), mock.patch.object(scale, "SubscriptionStatsSampler"), \
+                    mock.patch.object(scale.subprocess, "Popen", side_effect=RuntimeError("stop")) as run:
+                with self.assertRaisesRegex(RuntimeError, "stop"):
+                    scale.run_case(384, 1000, 10, "analyzed", False, 1, None)
+            self.assertEqual(run.call_args.kwargs["env"]["PGVECTOR_SUB_PIVOT_LAYOUT"], "legacy")
+            self.assertEqual(run.call_args.kwargs["env"]["PGVECTOR_SUB_BATCH_PROOF"], "0")
+            self.assertEqual(run.call_args.kwargs["env"]["PGT_RELEASE_NEXTEST_RETRIES"], "0")
+
+    def test_existing_case_evidence_stops_before_child(self):
+        with tempfile.TemporaryDirectory(dir=scale.ROOT) as directory:
+            root = scale.Path(directory)
+            measurement = root / "result.json"
+            stem = scale.case_evidence_stem(384, 1000, 10, "analyzed", False, "single_update")
+            plan = root / "plan.log"
+            paths = [root / f"{stem}.log", root / f"{stem}-docker-stats.jsonl", plan,
+                     root / "plan.log.gz"]
+            for path in paths:
+                with self.subTest(path=path):
+                    path.write_text("first attempt", encoding="utf-8")
+                    with mock.patch.dict(os.environ, {"PGS_RELEASE_MEASUREMENT_JSON": str(measurement)}), \
+                            mock.patch.object(scale.subprocess, "Popen") as child:
+                        with self.assertRaises(FileExistsError):
+                            scale.run_case(384, 1000, 10, "analyzed", False, 1, plan)
+                    child.assert_not_called()
+                    self.assertEqual(path.read_text(encoding="utf-8"), "first attempt")
+                    path.unlink()
+
+    def test_existing_measurement_is_not_replaced(self):
+        with tempfile.TemporaryDirectory(dir=scale.ROOT) as directory:
+            path = scale.Path(directory) / "result.json"
+            path.write_text("first attempt", encoding="utf-8")
+            env = {"PGS_RELEASE_MEASUREMENT_JSON": str(path),
+                   "PGT_RELEASE_CANDIDATE_COMMIT": "candidate", "PGT_RELEASE_ARTIFACT_SHA256": "digest"}
+            with mock.patch.dict(os.environ, env), mock.patch.object(scale, "run_case") as case:
+                self.assertEqual(scale.main(), 1)
+            case.assert_not_called()
+            self.assertEqual(path.read_text(encoding="utf-8"), "first attempt")
+
+    def test_symlink_evidence_collisions_are_not_followed(self):
+        for dangling in (False, True):
+            for kind in ("measurement", "log", "stats", "plan", "archive"):
+                with self.subTest(dangling=dangling, kind=kind), tempfile.TemporaryDirectory(dir=scale.ROOT) as directory:
+                    root = scale.Path(directory)
+                    measurement = root / "result.json"
+                    stem = scale.case_evidence_stem(384, 1000, 10, "analyzed", False, "single_update")
+                    plan = root / "plan.log"
+                    paths = {"measurement": measurement, "log": root / f"{stem}.log",
+                             "stats": root / f"{stem}-docker-stats.jsonl", "plan": plan,
+                             "archive": root / "plan.log.gz"}
+                    target = root / "target"
+                    if not dangling:
+                        target.write_text("previous", encoding="utf-8")
+                    paths[kind].symlink_to(target)
+                    env = {"PGS_RELEASE_MEASUREMENT_JSON": str(measurement),
+                           "PGT_RELEASE_CANDIDATE_COMMIT": "candidate", "PGT_RELEASE_ARTIFACT_SHA256": "digest"}
+                    with mock.patch.dict(os.environ, env), mock.patch.object(scale.subprocess, "Popen") as child:
+                        if kind == "measurement":
+                            self.assertEqual(scale.main(), 1)
+                            with self.assertRaises(FileExistsError):
+                                scale.run_case(384, 1000, 10, "analyzed", False, 1, None)
+                        else:
+                            with self.assertRaises(FileExistsError):
+                                scale.run_case(384, 1000, 10, "analyzed", False, 1, plan)
+                    child.assert_not_called()
+                    self.assertTrue(paths[kind].is_symlink())
+                    self.assertEqual(paths[kind].readlink(), target)
+                    if dangling:
+                        self.assertFalse(target.exists())
+                    else:
+                        self.assertEqual(target.read_text(encoding="utf-8"), "previous")
+
+    def test_partial_output_survives_interruption(self):
+        with tempfile.TemporaryDirectory(dir=scale.ROOT) as directory:
+            root = scale.Path(directory)
+            measurement = root / "result.json"
+            stem = scale.case_evidence_stem(384, 1000, 10, "analyzed", False, "single_update")
+            process = mock.Mock()
+            process.stdout.read1.side_effect = [b"partial line", KeyboardInterrupt()]
+            process.poll.return_value = None
+            with mock.patch.dict(os.environ, {"PGS_RELEASE_MEASUREMENT_JSON": str(measurement)}), \
+                    mock.patch.object(scale, "SubscriptionStatsSampler"), \
+                    mock.patch.object(scale.subprocess, "Popen", return_value=process):
+                with self.assertRaises(KeyboardInterrupt):
+                    scale.run_case(384, 1000, 10, "analyzed", False, 1, None)
+            self.assertEqual((root / f"{stem}.log").read_text(encoding="utf-8"), "partial line")
+            process.terminate.assert_called_once()
+            process.wait.assert_called_once_with(timeout=10)
+
+    def test_interruption_kills_child_after_termination_timeout(self):
+        with tempfile.TemporaryDirectory(dir=scale.ROOT) as directory:
+            measurement = scale.Path(directory) / "result.json"
+            process = mock.Mock()
+            process.stdout.read1.side_effect = KeyboardInterrupt()
+            process.poll.return_value = None
+            process.wait.side_effect = [scale.subprocess.TimeoutExpired("workload", 10), 0]
+            with mock.patch.dict(os.environ, {"PGS_RELEASE_MEASUREMENT_JSON": str(measurement)}), \
+                    mock.patch.object(scale, "SubscriptionStatsSampler"), \
+                    mock.patch.object(scale.subprocess, "Popen", return_value=process):
+                with self.assertRaises(KeyboardInterrupt):
+                    scale.run_case(384, 1000, 10, "analyzed", False, 1, None)
+            process.terminate.assert_called_once()
+            process.kill.assert_called_once()
+            self.assertEqual(process.wait.call_args_list, [mock.call(timeout=10), mock.call(timeout=10)])
+
+    def test_failed_cases_attach_only_new_evidence(self):
+        class Sampler:
+            def __init__(self, path):
+                self.path = path
+                self.samples = 1
+                self.created = False
+
+            def start(self):
+                self.path.write_text("stats", encoding="utf-8")
+                self.created = True
+
+            def stop(self):
+                pass
+
+        for extra in (False, True):
+            for collision in (False, True):
+                with self.subTest(extra=extra, collision=collision), tempfile.TemporaryDirectory(dir=scale.ROOT) as directory:
+                    root = scale.Path(directory)
+                    measurement = root / "result.json"
+                    shape = "small_batch" if extra else "single_update"
+                    stem = scale.case_evidence_stem(384, 100_000, 10, "analyzed", False, shape)
+                    log = root / f"{stem}.log"
+                    stats = root / f"{stem}-docker-stats.jsonl"
+                    if collision:
+                        stats.write_text("previous", encoding="utf-8")
+                    process = mock.Mock()
+                    process.stdout.read1.side_effect = [b"first attempt output", b""]
+                    process.wait.return_value = 1
+                    env = {"PGS_RELEASE_MEASUREMENT_JSON": str(measurement),
+                           "PGT_RELEASE_CANDIDATE_COMMIT": "candidate", "PGT_RELEASE_ARTIFACT_SHA256": "digest"}
+                    groups = () if extra else ((384, (100_000,), ("analyzed",), False, (10,)),)
+                    shapes = ("small_batch",) if extra else ()
+                    with mock.patch.dict(os.environ, env), mock.patch.object(scale, "CASE_GROUPS", groups), \
+                            mock.patch.object(scale, "EXTRA_MUTATION_SHAPES", shapes), \
+                            mock.patch.object(scale, "PLAN_CASES", set()), \
+                            mock.patch.object(scale, "SubscriptionStatsSampler", Sampler), \
+                            mock.patch.object(scale.subprocess, "Popen", return_value=process) as child:
+                        self.assertEqual(scale.main(), 1)
+                    result = json.loads(measurement.read_text(encoding="utf-8"))
+                    self.assertEqual(result["status"], "failed")
+                    if collision:
+                        child.assert_not_called()
+                        self.assertEqual(result["raw_evidence_files"], [])
+                        self.assertEqual(stats.read_text(encoding="utf-8"), "previous")
+                    else:
+                        self.assertCountEqual(result["raw_evidence_files"], [
+                            log.relative_to(scale.ROOT).as_posix(), stats.relative_to(scale.ROOT).as_posix()])
+                        self.assertEqual(log.read_bytes(), b"first attempt output")
+                        self.assertEqual(stats.read_text(encoding="utf-8"), "stats")
+
+    def test_plan_failure_retains_completed_case_and_raw_plan(self):
+        for operation, interrupted in (("validate_plan_log", False), ("archive_plan_log", False),
+                                       ("archive_plan_log", True)):
+            with self.subTest(operation=operation, interrupted=interrupted), tempfile.TemporaryDirectory(dir=scale.ROOT) as directory:
+                root = scale.Path(directory)
+                measurement = root / "result.json"
+                log = root / "case.log"
+                stats = root / "stats.jsonl"
+                plan = root / "subscription-scale-384-100000-10-analyzed-trigger-free.log"
+
+                def completed_case(*args, **kwargs):
+                    log.write_text("case output", encoding="utf-8")
+                    stats.write_text("stats", encoding="utf-8")
+                    plan.write_text("raw plan", encoding="utf-8")
+                    return {"postgres": "PostgreSQL 18.6", "log_file": log.relative_to(scale.ROOT).as_posix(),
+                            "resource_file": stats.relative_to(scale.ROOT).as_posix()}
+
+                env = {"PGS_RELEASE_MEASUREMENT_JSON": str(measurement),
+                       "PGT_RELEASE_CANDIDATE_COMMIT": "candidate", "PGT_RELEASE_ARTIFACT_SHA256": "digest"}
+                group = ((384, (100_000,), ("analyzed",), False, (10,)),)
+                case_id = (384, 100_000, 10, "analyzed", False)
+                with mock.patch.dict(os.environ, env), mock.patch.object(scale, "CASE_GROUPS", group), \
+                        mock.patch.object(scale, "PLAN_CASES", {case_id}), \
+                        mock.patch.object(scale, "run_case_with_failure_evidence", side_effect=completed_case), \
+                        mock.patch.object(scale, "validate_plan_log") as validate, \
+                        mock.patch.object(scale, "archive_plan_log") as archive:
+                    (validate if operation == "validate_plan_log" else archive).side_effect = (
+                        KeyboardInterrupt() if interrupted else ValueError("bad plan")
+                    )
+                    if interrupted:
+                        with self.assertRaises(KeyboardInterrupt):
+                            scale.main()
+                    else:
+                        self.assertEqual(scale.main(), 1)
+                result = json.loads(measurement.read_text(encoding="utf-8"))
+                self.assertEqual(result["status"], "failed")
+                self.assertCountEqual(result["raw_evidence_files"], [
+                    path.relative_to(scale.ROOT).as_posix() for path in (log, stats, plan)])
+                self.assertEqual(plan.read_text(encoding="utf-8"), "raw plan")
+
+    def test_plan_collision_is_not_attached(self):
+        with tempfile.TemporaryDirectory(dir=scale.ROOT) as directory:
+            root = scale.Path(directory)
+            measurement = root / "result.json"
+            plan = root / "subscription-scale-384-100000-10-analyzed-trigger-free.log"
+            plan.write_text("previous", encoding="utf-8")
+            env = {"PGS_RELEASE_MEASUREMENT_JSON": str(measurement),
+                   "PGT_RELEASE_CANDIDATE_COMMIT": "candidate", "PGT_RELEASE_ARTIFACT_SHA256": "digest"}
+            group = ((384, (100_000,), ("analyzed",), False, (10,)),)
+            with mock.patch.dict(os.environ, env), mock.patch.object(scale, "CASE_GROUPS", group), \
+                    mock.patch.object(scale, "PLAN_CASES", {(384, 100_000, 10, "analyzed", False)}), \
+                    mock.patch.object(scale, "run_case_with_failure_evidence") as case:
+                self.assertEqual(scale.main(), 1)
+            case.assert_not_called()
+            self.assertEqual(json.loads(measurement.read_text(encoding="utf-8"))["raw_evidence_files"], [])
+            self.assertEqual(plan.read_text(encoding="utf-8"), "previous")
+
+    def test_failed_case_with_archive_failure_attaches_raw_plan(self):
+        class Sampler:
+            def __init__(self, path):
+                self.path = path
+                self.created = False
+
+            def start(self):
+                self.path.write_text("stats", encoding="utf-8")
+                self.created = True
+
+            def stop(self):
+                pass
+
+        with tempfile.TemporaryDirectory(dir=scale.ROOT) as directory:
+            root = scale.Path(directory)
+            measurement = root / "result.json"
+            plan = root / "subscription-scale-384-100000-10-analyzed-trigger-free.log"
+            process = mock.Mock()
+            process.stdout.read1.side_effect = [b"partial case output", b""]
+            process.wait.return_value = 1
+
+            def start_child(*args, **kwargs):
+                plan.write_text("partial plan", encoding="utf-8")
+                return process
+
+            env = {"PGS_RELEASE_MEASUREMENT_JSON": str(measurement),
+                   "PGT_RELEASE_CANDIDATE_COMMIT": "candidate", "PGT_RELEASE_ARTIFACT_SHA256": "digest"}
+            group = ((384, (100_000,), ("analyzed",), False, (10,)),)
+            with mock.patch.dict(os.environ, env), mock.patch.object(scale, "CASE_GROUPS", group), \
+                    mock.patch.object(scale, "PLAN_CASES", {(384, 100_000, 10, "analyzed", False)}), \
+                    mock.patch.object(scale, "SubscriptionStatsSampler", Sampler), \
+                    mock.patch.object(scale.subprocess, "Popen", side_effect=start_child), \
+                    mock.patch.object(scale, "archive_plan_log", side_effect=OSError("archive failed")):
+                self.assertEqual(scale.main(), 1)
+            result = json.loads(measurement.read_text(encoding="utf-8"))
+            self.assertEqual(result["status"], "failed")
+            self.assertIn(plan.relative_to(scale.ROOT).as_posix(), result["raw_evidence_files"])
+            self.assertEqual(len(result["raw_evidence_files"]), 3)
+            self.assertEqual(plan.read_text(encoding="utf-8"), "partial plan")
+
+    def test_interruption_and_sampler_start_failure_record_owned_files(self):
+        for interrupted in (False, True):
+            with self.subTest(interrupted=interrupted), tempfile.TemporaryDirectory(dir=scale.ROOT) as directory:
+                root = scale.Path(directory)
+                measurement = root / "result.json"
+                stem = scale.case_evidence_stem(384, 100_000, 10, "analyzed", False, "single_update")
+                log = root / f"{stem}.log"
+                stats = root / f"{stem}-docker-stats.jsonl"
+                env = {"PGS_RELEASE_MEASUREMENT_JSON": str(measurement),
+                       "PGT_RELEASE_CANDIDATE_COMMIT": "candidate", "PGT_RELEASE_ARTIFACT_SHA256": "digest"}
+                group = ((384, (100_000,), ("analyzed",), False, (10,)),)
+                process = mock.Mock()
+                process.stdout.read1.side_effect = [b"partial", KeyboardInterrupt()]
+                process.poll.return_value = None
+                start_effect = None if interrupted else RuntimeError("thread start failed")
+                with mock.patch.dict(os.environ, env), mock.patch.object(scale, "CASE_GROUPS", group), \
+                        mock.patch.object(scale, "PLAN_CASES", set()), \
+                        mock.patch("threading.Thread.start", side_effect=start_effect), \
+                        mock.patch.object(scale.subprocess, "Popen", return_value=process) as child:
+                    if interrupted:
+                        with self.assertRaises(KeyboardInterrupt):
+                            scale.main()
+                    else:
+                        self.assertEqual(scale.main(), 1)
+                        child.assert_not_called()
+                result = json.loads(measurement.read_text(encoding="utf-8"))
+                self.assertEqual(result["status"], "failed")
+                self.assertCountEqual(result["raw_evidence_files"], [
+                    path.relative_to(scale.ROOT).as_posix() for path in (log, stats)])
+                self.assertEqual(log.read_bytes(), b"partial" if interrupted else b"")
+
+    def test_sampler_start_interruption_stops_sampler_and_preserves_exception(self):
+        with tempfile.TemporaryDirectory(dir=scale.ROOT) as directory:
+            root = scale.Path(directory)
+            measurement = root / "result.json"
+            env = {"PGS_RELEASE_MEASUREMENT_JSON": str(measurement),
+                   "PGT_RELEASE_CANDIDATE_COMMIT": "candidate", "PGT_RELEASE_ARTIFACT_SHA256": "digest"}
+            group = ((384, (100_000,), ("analyzed",), False, (10,)),)
+
+            def interrupted_start(sampler):
+                sampler.path.touch(exist_ok=False)
+                sampler.created = True
+                raise KeyboardInterrupt("original interruption")
+
+            with mock.patch.dict(os.environ, env), mock.patch.object(scale, "CASE_GROUPS", group), \
+                    mock.patch.object(scale, "PLAN_CASES", set()), \
+                    mock.patch.object(scale.SubscriptionStatsSampler, "start", interrupted_start), \
+                    mock.patch.object(scale.SubscriptionStatsSampler, "stop", side_effect=RuntimeError("stop failed")) as stop, \
+                    mock.patch.object(scale.subprocess, "Popen") as child:
+                with self.assertRaisesRegex(KeyboardInterrupt, "original interruption"):
+                    scale.main()
+            stop.assert_called_once()
+            child.assert_not_called()
+            result = json.loads(measurement.read_text(encoding="utf-8"))
+            self.assertEqual(result["status"], "failed")
+            self.assertEqual(len(result["raw_evidence_files"]), 2)
+            self.assertTrue(any(path.endswith("-docker-stats.jsonl") for path in result["raw_evidence_files"]))
+
     def test_selected_case_execution_requires_one_success(self):
         selected = {"type": "test", "name": scale.SELECTED_TEST}
         started = dict(selected, event="started")
@@ -290,6 +606,17 @@ class SubscriptionScaleTests(unittest.TestCase):
             with gzip.open(scale.ROOT / archived, "rt", encoding="utf-8") as compressed:
                 self.assertEqual(compressed.read(), partial)
             self.assertEqual(result["raw_evidence_files"], [archived])
+
+    def test_existing_plan_archive_does_not_replace_either_copy(self):
+        with tempfile.TemporaryDirectory(dir=scale.ROOT) as directory:
+            path = scale.Path(directory) / "partial.log"
+            archive = scale.Path(directory) / "partial.log.gz"
+            path.write_text("partial", encoding="utf-8")
+            archive.write_bytes(b"first attempt")
+            with self.assertRaises(FileExistsError):
+                scale.archive_plan_log(path, {"raw_evidence_files": []})
+            self.assertEqual(path.read_text(encoding="utf-8"), "partial")
+            self.assertEqual(archive.read_bytes(), b"first attempt")
 
 
 if __name__ == "__main__":
