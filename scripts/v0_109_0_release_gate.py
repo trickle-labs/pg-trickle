@@ -103,6 +103,19 @@ RETENTION_CASES = {
     "e2e_partition_tests::test_retention_concurrent_detach_preserves_retained_history",
 }
 
+TIMESCALEDB_CASES = {
+    "e2e_hypertable_tests::test_timescaledb_hypertable_wal_admission_blocked_and_conversion_recovers",
+    "e2e_hypertable_tests::test_timescaledb_hypertable_immediate_rejected_and_conversion_contained",
+    "e2e_timescaledb_tests::test_timescaledb_repro_1656_auto_row_cdc_rebuild_columnstore_and_heap_control",
+    "e2e_timescaledb_tests::test_timescaledb_repro_1657_drop_detach_zero_dml_and_detached_write_isolation",
+    "e2e_timescaledb_tests::test_timescaledb_scheduled_zero_dml_drop_detach_and_concurrency",
+    "e2e_timescaledb_tests::test_timescaledb_chunk_rollover_differential_vs_uncertain_recovery",
+    "e2e_timescaledb_tests::test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades",
+    "e2e_timescaledb_tests::test_timescaledb_trusted_classification_roles_and_negative_controls",
+    "e2e_timescaledb_tests::test_timescaledb_rollback_concurrency_restart_and_extension_order",
+    "e2e_timescaledb_tests::test_timescaledb_chunk_rollover_ingest_refresh_smoke",
+}
+
 
 def check_pgvector_contract(contract: dict) -> None:
     suites = {suite["id"]: suite for suite in contract["required_suites"]}
@@ -376,14 +389,15 @@ def main() -> None:
     prior.REQUIRED_SHARDS = prior.REQUIRED_SHARDS | {"wal-retirement"}
     prior.EXPECTED_SUITES = prior.EXPECTED_SUITES | {
         "wal-retirement", "wal-retirement-upgrade", "pgvector-0.8.7", "pgvector-1.0.0",
-        "pgvector-catalog-upgrade", "live-rag-100k", "subscription-scale-100k",
-        "centroid-cost-matrix", "partition-retention", "retention-upgrade-1084",
-        "field-regressions",
+        "timescaledb-2.32.3", "pgvector-catalog-upgrade", "live-rag-100k",
+        "subscription-scale-100k", "centroid-cost-matrix", "partition-retention",
+        "retention-upgrade-1084", "field-regressions",
     }
     contract = json.loads((prior.ROOT / "tests/release/v0.109.0-qualification.json").read_text())
     check_retirement_contract(contract)
     check_retention_contract(contract)
     check_pgvector_contract(contract)
+    check_timescaledb_contract(contract)
     check_field_regressions_contract(contract)
     workflow_text = (prior.ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
     check_ann_packaging_workflow(workflow_text)
@@ -434,6 +448,34 @@ def check_field_regressions_contract(contract: dict) -> None:
         and "--suite field-regressions" in workflow
         and "needs.qualification-field-regressions.result" in workflow,
         "release qualification must run all required field regressions against the exact release candidate package",
+    )
+
+
+def check_timescaledb_contract(contract: dict) -> None:
+    suites = {suite["id"]: suite for suite in contract["required_suites"]}
+    workflow = (prior.ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    version = "2.32.3"
+    suite = suites.get(f"timescaledb-{version}", {})
+    cases = suite.get("required_cases", [])
+    prior.shared.require(
+        set(cases) == TIMESCALEDB_CASES
+        and len(cases) == len(TIMESCALEDB_CASES)
+        and suite.get("required") is True
+        and suite.get("kind") == "test"
+        and suite.get("command_argv")
+        == ["python3", "scripts/run_release_timescaledb_suite.py", version]
+        and suite.get("e2e_image") == f"pg_trickle_e2e_timescaledb:{version}"
+        and suite.get("runtime") is True
+        and suite.get("upgrade") is False
+        and suite.get("requires_postgresql") is True
+        and suite.get("nextest_retries") == 0,
+        f"timescaledb {version} must run every required safety case against the candidate package",
+    )
+    prior.shared.require(
+        "PGS_E2E_BASE_IMAGE=pg_trickle_release_candidate:local tests/build_e2e_timescaledb_image.sh"
+        in workflow
+        and f'timescaledb_version: "{version}"' in workflow,
+        f"timescaledb {version} image must derive from the candidate package",
     )
 
 

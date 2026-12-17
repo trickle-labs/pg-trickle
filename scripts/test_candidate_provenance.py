@@ -301,6 +301,67 @@ class CandidateProvenanceTests(unittest.TestCase):
                     expected_pgvector_version="0.8.7",
                 )
 
+    def test_verify_timescaledb_image_output_accepts_valid_and_rejects_mismatches(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = write_sample_package(Path(tmp))
+            provenance = candidate_provenance.emit_provenance(
+                package_dir=pkg,
+                candidate_commit=self.COMMIT,
+                features=["pg18"],
+                cargo_profile="release",
+                pg_version_text="PostgreSQL 18.7",
+                build_host="builder",
+                instrumentation="none",
+                run_id="556",
+                run_attempt="1",
+            )
+            files = provenance["files"]
+            stat_lines = "\n".join(f"{entry['bytes']}\tregular file\t/{entry['path']}" for entry in files)
+            sha_lines = "\n".join(f"{entry['sha256']}  /{entry['path']}" for entry in files)
+
+            def render_output(
+                *,
+                pg_ver: str = "PostgreSQL 18.7 (Debian 18.7-1.pgdg12+2)",
+                ts_ver: str = "2.32.3",
+                ts_so: str = "123456\tregular file\t/usr/lib/postgresql/18/lib/timescaledb-2.32.3.so",
+                stat_blk: str = stat_lines,
+                sha_blk: str = sha_lines,
+            ) -> str:
+                return "\n".join([
+                    candidate_provenance._IMAGE_PG_MARKER,
+                    pg_ver,
+                    candidate_provenance._IMAGE_EXT_CONTROL_MARKER,
+                    f"default_version = '{ts_ver}'",
+                    candidate_provenance._IMAGE_EXT_SO_MARKER,
+                    ts_so,
+                    candidate_provenance._IMAGE_STAT_MARKER,
+                    stat_blk,
+                    candidate_provenance._IMAGE_SHA_MARKER,
+                    sha_blk,
+                ])
+
+            ok = candidate_provenance.verify_timescaledb_image_output(
+                output=render_output(),
+                provenance=provenance,
+                expected_timescaledb_version="2.32.3",
+                expected_pg_major=18,
+            )
+            self.assertEqual(ok["timescaledb_version"], "2.32.3")
+            self.assertEqual(ok["verified_files"], len(files))
+
+            with self.assertRaisesRegex(ValueError, "installed timescaledb version mismatch"):
+                candidate_provenance.verify_timescaledb_image_output(
+                    output=render_output(ts_ver="2.31.2"),
+                    provenance=provenance,
+                    expected_timescaledb_version="2.32.3",
+                )
+            with self.assertRaisesRegex(ValueError, "invalid installed timescaledb-2.32.3.so"):
+                candidate_provenance.verify_timescaledb_image_output(
+                    output=render_output(ts_so="123\tsymbolic link\t/usr/lib/postgresql/18/lib/timescaledb-2.32.3.so"),
+                    provenance=provenance,
+                    expected_timescaledb_version="2.32.3",
+                )
+
     def test_build_e2e_image_from_package_rejects_missing_or_stale_provenance(self) -> None:
         import subprocess
 

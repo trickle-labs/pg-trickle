@@ -167,6 +167,9 @@ PGVECTOR_087_SUITES: tuple[str, ...] = (
 PGVECTOR_100_SUITES: tuple[str, ...] = ("pgvector-1.0.0",)
 
 
+TIMESCALEDB_232_SUITES: tuple[str, ...] = ("timescaledb-2.32.3",)
+
+
 def get_suite_shards(suite_id: str) -> list[dict[str, Any]]:
     return [dict(item) for item in SHARDED_SUITES.get(suite_id, [])]
 
@@ -348,6 +351,22 @@ def build_plan(contract: dict[str, Any]) -> dict[str, Any]:
             }
         )
 
+    timescaledb_232_present = [sid for sid in TIMESCALEDB_232_SUITES if sid in suites_by_id]
+    if timescaledb_232_present:
+        assigned_suites.update(timescaledb_232_present)
+        jobs.append(
+            {
+                "lane": "regular",
+                "id": "timescaledb-2.32.3",
+                "artifact_name": "qualification-evidence-regular-timescaledb-2.32.3",
+                "image_mode": "timescaledb",
+                "pgvector_version": "",
+                "timescaledb_version": "2.32.3",
+                "dedicated_perf": False,
+                "units": [{"suite_id": sid, "shard_id": None} for sid in timescaledb_232_present],
+            }
+        )
+
     candidate_e2e_present = [sid for sid in CANDIDATE_E2E_SUITES if sid in suites_by_id]
     if candidate_e2e_present:
         assigned_suites.update(candidate_e2e_present)
@@ -380,6 +399,10 @@ def build_plan(contract: dict[str, Any]) -> dict[str, Any]:
         if "pgvector" in image:
             raise ValueError(
                 f"pgvector suite {suite_id!r} ({image}) must be explicitly allocated to a pgvector job"
+            )
+        if "timescaledb" in image:
+            raise ValueError(
+                f"timescaledb suite {suite_id!r} ({image}) must be explicitly allocated to a timescaledb job"
             )
     if remaining:
         assigned_suites.update(remaining)
@@ -456,6 +479,13 @@ def build_plan(contract: dict[str, Any]) -> dict[str, Any]:
                     raise ValueError(
                         f"suite {unit['suite_id']!r} requires pgvector {version} but job {job['id']!r} "
                         f"builds {job['image_mode']}:{job['pgvector_version']}"
+                    )
+            elif required_image.startswith("pg_trickle_e2e_timescaledb:"):
+                version = required_image.split(":", 1)[1]
+                if job["image_mode"] != "timescaledb" or job.get("timescaledb_version") != version:
+                    raise ValueError(
+                        f"suite {unit['suite_id']!r} requires timescaledb {version} but job {job['id']!r} "
+                        f"builds {job['image_mode']}:{job.get('timescaledb_version', '')}"
                     )
             elif required_image == "pg_trickle_release_candidate:local":
                 if job["image_mode"] not in {"candidate", "pgvector"}:

@@ -647,6 +647,11 @@ jobs:
             artifact_name: qualification-evidence-regular-pgvector-1.0.0
             image_mode: pgvector
             pgvector_version: "1.0.0"
+          - id: timescaledb-2.32.3
+            artifact_name: qualification-evidence-regular-timescaledb-2.32.3
+            image_mode: timescaledb
+            pgvector_version: ""
+            timescaledb_version: "2.32.3"
           - id: contract-candidate-e2e
             artifact_name: qualification-evidence-regular-contract-candidate-e2e
             image_mode: candidate
@@ -692,6 +697,8 @@ jobs:
               PGS_E2E_BASE_IMAGE=pg_trickle_release_candidate:local tests/build_e2e_pgvector_image.sh 0.8.7
             fi
             PGS_E2E_BASE_IMAGE=pg_trickle_release_candidate:local tests/build_e2e_pgvector_image.sh "${{ matrix.pgvector_version }}"
+          elif [[ "${{ matrix.image_mode }}" == "timescaledb" ]]; then
+            PGS_E2E_BASE_IMAGE=pg_trickle_release_candidate:local tests/build_e2e_timescaledb_image.sh "${{ matrix.timescaledb_version }}"
           fi
 
       - name: Run regular qualification group against the exact Linux package

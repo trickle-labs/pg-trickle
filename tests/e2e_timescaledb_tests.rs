@@ -1,0 +1,1141 @@
+//! Focused E2E safety regression tests for TimescaleDB hypertable sources
+//! (#1656, #1657, #1660, #1661, #1664 v0.109.0 release subset).
+//!
+//! These tests require a real PostgreSQL 18 + TimescaleDB E2E image (for
+//! example `PGS_E2E_IMAGE=pg_trickle_e2e_timescaledb:2.32.3`, built via
+//! `./tests/build_e2e_timescaledb_image.sh 2.32.3`). They are marked `#[ignore]`
+//! so default non-TimescaleDB PR and scheduled CI stays independent, and are
+//! executed explicitly with `--run-ignored all --no-tests fail`.
+
+#![cfg(not(feature = "light-e2e"))]
+
+mod e2e;
+
+use e2e::E2eDb;
+
+async fn setup_timescaledb(db: &E2eDb) -> String {
+    db.execute("CREATE EXTENSION IF NOT EXISTS timescaledb CASCADE")
+        .await;
+    let version: String = db
+        .query_scalar("SELECT extversion FROM pg_extension WHERE extname = 'timescaledb'")
+        .await;
+    if let Ok(expected) = std::env::var("TIMESCALEDB_EXPECTED_VERSION") {
+        assert_eq!(
+            version, expected,
+            "unexpected installed timescaledb version"
+        );
+    }
+    version
+}
+
+async fn assert_source_trigger_granularity(db: &E2eDb, table_fqn: &str, expect_row: bool) {
+    let oid = db.table_oid(table_fqn).await;
+    let stable: String = db
+        .query_scalar(&format!(
+            "SELECT source_stable_name FROM pgtrickle.pgt_change_tracking WHERE source_relid = {oid}::oid"
+        ))
+        .await;
+
+    let row_count: i64 = db
+        .query_scalar(&format!(
+            "SELECT COUNT(*) FROM pg_trigger
+             WHERE tgrelid = {oid}::oid
+               AND tgname = 'pg_trickle_cdc_{stable}'
+               AND (tgtype & 1) = 1
+               AND NOT tgisinternal"
+        ))
+        .await;
+    let stmt_count: i64 = db
+        .query_scalar(&format!(
+            "SELECT COUNT(*) FROM pg_trigger
+             WHERE tgrelid = {oid}::oid
+               AND tgname IN (
+                   'pg_trickle_cdc_ins_{stable}',
+                   'pg_trickle_cdc_upd_{stable}',
+                   'pg_trickle_cdc_del_{stable}'
+               )
+               AND (tgtype & 1) = 0
+               AND NOT tgisinternal"
+        ))
+        .await;
+
+    if expect_row {
+        assert_eq!(
+            row_count, 1,
+            "{table_fqn} must use a ROW-level CDC trigger (pg_trickle_cdc_{stable})"
+        );
+        assert_eq!(
+            stmt_count, 0,
+            "{table_fqn} must not install statement-level DML triggers"
+        );
+    } else {
+        assert_eq!(
+            row_count, 0,
+            "{table_fqn} must not install a ROW-level CDC trigger"
+        );
+        assert_eq!(
+            stmt_count, 3,
+            "{table_fqn} must retain statement-level INSERT/UPDATE/DELETE CDC triggers"
+        );
+    }
+}
+
+async fn latest_refresh_action_and_status(db: &E2eDb, st_name: &str) -> (String, String, i64) {
+    sqlx::query_as(
+        "SELECT h.action, h.status, h.rows_inserted + h.rows_deleted
+         FROM pgtrickle.pgt_refresh_history h
+         JOIN pgtrickle.pgt_stream_tables st USING (pgt_id)
+         WHERE st.pgt_schema || '.' || st.pgt_name = $1
+            OR st.pgt_name = $1
+         ORDER BY h.refresh_id DESC
+         LIMIT 1",
+    )
+    .bind(st_name)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap_or_else(|e| panic!("failed to fetch latest refresh history for {st_name}: {e}"))
+}
+
+async fn refresh_history_action_count(db: &E2eDb, st_name: &str, action: &str) -> i64 {
+    sqlx::query_scalar(
+        "SELECT COUNT(*)
+         FROM pgtrickle.pgt_refresh_history h
+         JOIN pgtrickle.pgt_stream_tables st USING (pgt_id)
+         WHERE (st.pgt_schema || '.' || st.pgt_name = $1 OR st.pgt_name = $1)
+           AND h.action = $2
+           AND h.status = 'COMPLETED'",
+    )
+    .bind(st_name)
+    .bind(action)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap()
+}
+
+async fn st_state(db: &E2eDb, st_name: &str) -> (String, bool, String, Option<String>) {
+    sqlx::query_as(
+        "SELECT status, needs_reinit, effective_refresh_mode, frontier::text
+         FROM pgtrickle.pgt_stream_tables
+         WHERE pgt_schema || '.' || pgt_name = $1
+            OR pgt_name = $1",
+    )
+    .bind(st_name)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap_or_else(|e| panic!("failed to query pgt_stream_tables for {st_name}: {e}"))
+}
+
+#[ignore = "requires pg_trickle_e2e_timescaledb image with timescaledb installed"]
+#[tokio::test]
+async fn test_timescaledb_repro_1656_auto_row_cdc_rebuild_columnstore_and_heap_control() {
+    let db = E2eDb::new().await.with_extension().await;
+    let ts_ver = setup_timescaledb(&db).await;
+    if let Ok(expected) = std::env::var("TIMESCALEDB_EXPECTED_VERSION")
+        && !expected.is_empty()
+    {
+        assert_eq!(ts_ver, expected, "expected pinned TimescaleDB {expected}");
+    } else {
+        assert!(!ts_ver.is_empty(), "timescaledb version must be non-empty");
+    }
+
+    // Verify server default is statement mode before creating any stream tables.
+    let default_trig_mode: String = db.show_setting("pg_trickle.cdc_trigger_mode").await;
+    assert_eq!(default_trig_mode, "statement");
+
+    db.execute_seq(&[
+        "CREATE SCHEMA tm",
+        "CREATE TABLE tm.h (id INT NOT NULL, d DATE NOT NULL, a INT NOT NULL, b INT NOT NULL, PRIMARY KEY (id, d))",
+        "SELECT create_hypertable('tm.h', by_range('d', interval '30 days'))",
+        "INSERT INTO tm.h
+         SELECT g, (date '2026-01-01' + ((g % 300) || ' days')::interval)::date, g, g * 10
+         FROM generate_series(1, 600) g",
+        "ALTER TABLE tm.h SET (timescaledb.enable_columnstore, timescaledb.orderby = 'd, id')",
+        "SELECT count(compress_chunk(c)) FROM show_chunks('tm.h', older_than => date '2026-06-01') c",
+        // Ordinary heap & declarative partition controls in the same database.
+        "CREATE TABLE tm.heap_ctrl (id INT PRIMARY KEY, v INT NOT NULL)",
+        "INSERT INTO tm.heap_ctrl VALUES (1, 100), (2, 200)",
+        "CREATE TABLE tm.part_ctrl (id INT NOT NULL, d DATE NOT NULL, v INT NOT NULL, PRIMARY KEY (id, d)) PARTITION BY RANGE (d)",
+        "CREATE TABLE tm.part_ctrl_p1 PARTITION OF tm.part_ctrl FOR VALUES FROM ('2026-01-01') TO ('2026-02-01')",
+        "CREATE TABLE tm.part_ctrl_p2 PARTITION OF tm.part_ctrl FOR VALUES FROM ('2026-02-01') TO ('2026-03-01')",
+        "INSERT INTO tm.part_ctrl VALUES (1, '2026-01-10', 50), (2, '2026-02-10', 60)",
+    ])
+    .await;
+
+    let q_s1 = "SELECT id, d, a FROM tm.h";
+    let q_s2 = "SELECT d, SUM(b)::bigint AS total_b, COUNT(*) AS cnt FROM tm.h GROUP BY d";
+    let q_heap = "SELECT id, v FROM tm.heap_ctrl";
+    let q_part = "SELECT d, SUM(v)::bigint AS total_v FROM tm.part_ctrl GROUP BY d";
+
+    // Repro A/C (#1656): create first and second STs under default `statement`
+    // mode without overriding pg_trickle.cdc_trigger_mode.
+    db.create_st("tm.s1", q_s1, "1h", "DIFFERENTIAL").await;
+    db.create_st("tm.s2", q_s2, "1h", "DIFFERENTIAL").await;
+    db.create_st("tm.heap_st", q_heap, "1h", "DIFFERENTIAL")
+        .await;
+    db.create_st("tm.part_st", q_part, "1h", "DIFFERENTIAL")
+        .await;
+
+    assert_source_trigger_granularity(&db, "tm.h", true).await;
+    assert_source_trigger_granularity(&db, "tm.heap_ctrl", false).await;
+    assert_source_trigger_granularity(&db, "tm.part_ctrl", true).await;
+
+    // Verify both consumers share one CDC tracking/buffer entry on tm.h.
+    let tracking_rows: i64 = db
+        .query_scalar(&format!(
+            "SELECT COUNT(*) FROM pgtrickle.pgt_change_tracking WHERE source_relid = {}::oid",
+            db.table_oid("tm.h").await
+        ))
+        .await;
+    assert_eq!(tracking_rows, 1);
+
+    // Compressed + uncompressed DML on tm.h.
+    db.execute_seq(&[
+        "INSERT INTO tm.h VALUES (5001, date '2026-02-10', 1, 1)",
+        "UPDATE tm.h SET a = -a, b = b + 5 WHERE id IN (10, 590)",
+        "DELETE FROM tm.h WHERE id IN (11, 591)",
+    ])
+    .await;
+
+    let (_, _, _, frontier_before_s1) = st_state(&db, "tm.s1").await;
+    db.refresh_st("tm.s1").await;
+    let (action_s1, status_s1, _) = latest_refresh_action_and_status(&db, "tm.s1").await;
+    assert_eq!(
+        (action_s1.as_str(), status_s1.as_str()),
+        ("DIFFERENTIAL", "COMPLETED")
+    );
+    let (st_status, needs_reinit, eff_mode, frontier_after_s1) = st_state(&db, "tm.s1").await;
+    assert_eq!(st_status, "ACTIVE");
+    assert!(!needs_reinit);
+    assert_eq!(eff_mode, "DIFFERENTIAL");
+    assert_ne!(frontier_before_s1, frontier_after_s1);
+    db.assert_st_matches_query("tm.s1", q_s1).await;
+
+    // Keep pending CDC on both tm.h and tm.heap_ctrl BEFORE rebuild_cdc_triggers(),
+    // then rebuild under server-default `statement` mode (#1656 repro D).
+    db.execute_seq(&[
+        "INSERT INTO tm.h VALUES (5002, date '2026-03-10', 77, 770)",
+        "UPDATE tm.h SET a = a + 1 WHERE id = 12",
+        "INSERT INTO tm.heap_ctrl VALUES (3, 300)",
+        "INSERT INTO tm.part_ctrl VALUES (3, '2026-02-20', 70)",
+        "SET pg_trickle.cdc_trigger_mode = 'statement'",
+        "SELECT pgtrickle.rebuild_cdc_triggers()",
+    ])
+    .await;
+
+    assert_source_trigger_granularity(&db, "tm.h", true).await;
+    assert_source_trigger_granularity(&db, "tm.heap_ctrl", false).await;
+    assert_source_trigger_granularity(&db, "tm.part_ctrl", true).await;
+
+    // Post-rebuild DML across compressed & uncompressed chunks + decompress/recompress.
+    db.execute_seq(&[
+        "SELECT count(decompress_chunk(c, if_compressed => true)) FROM show_chunks('tm.h', older_than => date '2026-03-01') c",
+        "DELETE FROM tm.h WHERE id = 15",
+        "SELECT count(compress_chunk(c, if_not_compressed => true)) FROM show_chunks('tm.h', older_than => date '2026-03-01') c",
+        "INSERT INTO tm.h VALUES (5003, date '2026-01-15', 88, 880)",
+    ])
+    .await;
+
+    for (st, q) in [
+        ("tm.s1", q_s1),
+        ("tm.s2", q_s2),
+        ("tm.heap_st", q_heap),
+        ("tm.part_st", q_part),
+    ] {
+        db.refresh_st(st).await;
+        let (action, status, _) = latest_refresh_action_and_status(&db, st).await;
+        assert_eq!(
+            (action.as_str(), status.as_str()),
+            ("DIFFERENTIAL", "COMPLETED"),
+            "{st} must refresh differentially across rebuild and columnstore DML"
+        );
+        db.assert_st_matches_query(st, q).await;
+    }
+}
+
+#[ignore = "requires pg_trickle_e2e_timescaledb image with timescaledb installed"]
+#[tokio::test]
+async fn test_timescaledb_repro_1657_drop_detach_zero_dml_and_detached_write_isolation() {
+    let db = E2eDb::new().await.with_extension().await;
+    setup_timescaledb(&db).await;
+
+    db.execute_seq(&[
+        "CREATE SCHEMA dc",
+        "CREATE TABLE dc.h (id INT NOT NULL, d DATE NOT NULL, v INT NOT NULL, PRIMARY KEY (id, d))",
+        "SELECT create_hypertable('dc.h', by_range('d', interval '1 month'))",
+        "INSERT INTO dc.h
+         SELECT g, (date '2024-01-01' + make_interval(months => (g - 1) / 200, days => g % 28))::date, 1
+         FROM generate_series(1, 1200) g",
+    ])
+    .await;
+
+    let q_detail = "SELECT id, d, v FROM dc.h";
+    let q_agg = "SELECT date_trunc('month', d::timestamp)::date AS m, count(*)::bigint AS n, sum(v)::bigint AS s FROM dc.h GROUP BY 1";
+    db.create_st("dc.detail_st", q_detail, "1h", "DIFFERENTIAL")
+        .await;
+    db.create_st("dc.agg_st", q_agg, "1h", "DIFFERENTIAL").await;
+    db.assert_st_matches_query("dc.detail_st", q_detail).await;
+    db.assert_st_matches_query("dc.agg_st", q_agg).await;
+
+    // 1. Control DELETE -> DIFFERENTIAL refresh matches.
+    db.execute("DELETE FROM dc.h WHERE d < date '2024-02-01'")
+        .await;
+    for (st, q) in [("dc.detail_st", q_detail), ("dc.agg_st", q_agg)] {
+        db.refresh_st(st).await;
+        let (action, _, _) = latest_refresh_action_and_status(&db, st).await;
+        assert_eq!(action, "DIFFERENTIAL");
+        db.assert_st_matches_query(st, q).await;
+    }
+
+    // 2. drop_chunks() with ZERO intervening DML must NOT return NO_DATA;
+    //    must recover both consumers via protected REINITIALIZE.
+    let reinits_before = refresh_history_action_count(&db, "dc.agg_st", "REINITIALIZE").await;
+    db.execute("SELECT drop_chunks('dc.h', older_than => date '2024-03-01')")
+        .await;
+    for (st, q) in [("dc.detail_st", q_detail), ("dc.agg_st", q_agg)] {
+        db.refresh_st(st).await;
+        let (action, status, _) = latest_refresh_action_and_status(&db, st).await;
+        assert_eq!(
+            (action.as_str(), status.as_str()),
+            ("REINITIALIZE", "COMPLETED"),
+            "{st} must detect zero-DML drop_chunks() instead of returning NO_DATA"
+        );
+        let (st_status, needs_reinit, _, _) = st_state(&db, st).await;
+        assert_eq!(st_status, "ACTIVE");
+        assert!(!needs_reinit);
+        db.assert_st_matches_query(st, q).await;
+    }
+    let reinits_after = refresh_history_action_count(&db, "dc.agg_st", "REINITIALIZE").await;
+    assert_eq!(reinits_after, reinits_before + 1);
+
+    // 3. detach_chunk() with user & decoy triggers + detached-chunk writes
+    //    BEFORE and AFTER refresh cleanup.
+    let chunk_fqn: String = db
+        .query_scalar("SELECT c::text FROM show_chunks('dc.h') c ORDER BY c LIMIT 1")
+        .await;
+    let h_oid = db.table_oid("dc.h").await as i64;
+    let buffer_tbl = db.change_buffer_table(h_oid).await;
+
+    db.execute_seq(&[
+        "CREATE FUNCTION dc.user_noop() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$",
+        &format!(
+            "CREATE TRIGGER user_audit_trig AFTER INSERT ON {chunk_fqn} FOR EACH ROW EXECUTE FUNCTION dc.user_noop()"
+        ),
+        &format!(
+            "CREATE TRIGGER pg_trickle_cdc_decoy AFTER INSERT ON {chunk_fqn} FOR EACH ROW EXECUTE FUNCTION dc.user_noop()"
+        ),
+        &format!("CALL detach_chunk('{chunk_fqn}')"),
+    ])
+    .await;
+
+    // Write directly into the detached chunk BEFORE refresh triggers cleanup:
+    // detach_guard_sql in the row trigger must prevent CDC buffer contamination!
+    let buf_rows_before: i64 = db
+        .query_scalar(&format!(
+            "SELECT COUNT(*) FROM {buffer_tbl} WHERE action IN ('I', 'D')"
+        ))
+        .await;
+    db.execute(&format!(
+        "INSERT INTO {chunk_fqn} VALUES (99001, date '2024-03-15', 777)"
+    ))
+    .await;
+    let buf_rows_after_detached_write: i64 = db
+        .query_scalar(&format!(
+            "SELECT COUNT(*) FROM {buffer_tbl} WHERE action IN ('I', 'D')"
+        ))
+        .await;
+    assert_eq!(
+        buf_rows_after_detached_write, buf_rows_before,
+        "detached chunk write before refresh must not enter change buffer"
+    );
+
+    // Refresh with ZERO DML on parent hypertable dc.h -> REINITIALIZE + trigger cleanup.
+    for (st, q) in [("dc.detail_st", q_detail), ("dc.agg_st", q_agg)] {
+        db.refresh_st(st).await;
+        let (action, status, _) = latest_refresh_action_and_status(&db, st).await;
+        assert_eq!(
+            (action.as_str(), status.as_str()),
+            ("REINITIALIZE", "COMPLETED")
+        );
+        db.assert_st_matches_query(st, q).await;
+    }
+
+    // Verified pg_trickle trigger was dropped from detached chunk; user + decoy triggers remain.
+    let remaining_pgt_trigs: i64 = db
+        .query_scalar(&format!(
+            "SELECT COUNT(*) FROM pg_trigger t
+             JOIN pg_proc p ON p.oid = t.tgfoid
+             JOIN pg_namespace pn ON pn.oid = p.pronamespace
+             WHERE t.tgrelid = '{chunk_fqn}'::regclass
+               AND pn.nspname = 'pgtrickle_changes'"
+        ))
+        .await;
+    assert_eq!(remaining_pgt_trigs, 0);
+
+    let remaining_user_trigs: i64 = db
+        .query_scalar(&format!(
+            "SELECT COUNT(*) FROM pg_trigger
+             WHERE tgrelid = '{chunk_fqn}'::regclass
+               AND tgname IN ('user_audit_trig', 'pg_trickle_cdc_decoy')"
+        ))
+        .await;
+    assert_eq!(remaining_user_trigs, 2);
+
+    // Further writes to the detached chunk AFTER cleanup must also not contaminate dc.h streams.
+    db.execute(&format!(
+        "INSERT INTO {chunk_fqn} VALUES (99002, date '2024-03-16', 888)"
+    ))
+    .await;
+    db.execute("INSERT INTO dc.h VALUES (99003, date '2024-05-15', 5)")
+        .await;
+    for (st, q) in [("dc.detail_st", q_detail), ("dc.agg_st", q_agg)] {
+        db.refresh_st(st).await;
+        let (action, status, _) = latest_refresh_action_and_status(&db, st).await;
+        assert_eq!(
+            (action.as_str(), status.as_str()),
+            ("DIFFERENTIAL", "COMPLETED")
+        );
+        db.assert_st_matches_query(st, q).await;
+    }
+}
+
+#[ignore = "requires pg_trickle_e2e_timescaledb image with timescaledb installed"]
+#[tokio::test]
+async fn test_timescaledb_scheduled_zero_dml_drop_detach_and_concurrency() {
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
+    setup_timescaledb(&db).await;
+    db.alter_system_set_and_wait("pg_trickle.scheduler_interval_ms", "100", "100")
+        .await;
+    db.alter_system_set_and_wait("pg_trickle.min_schedule_seconds", "1", "1")
+        .await;
+    assert!(
+        db.wait_for_scheduler(std::time::Duration::from_secs(30))
+            .await,
+        "scheduler must be running"
+    );
+
+    db.execute_seq(&[
+        "CREATE SCHEMA sd",
+        "CREATE TABLE sd.h (id INT NOT NULL, d DATE NOT NULL, v INT NOT NULL, PRIMARY KEY (id, d))",
+        "SELECT create_hypertable('sd.h', by_range('d', interval '1 month'))",
+        "INSERT INTO sd.h VALUES
+            (1, '2025-01-10', 10),
+            (2, '2025-02-10', 20),
+            (3, '2025-03-10', 30)",
+    ])
+    .await;
+
+    let q_agg = "SELECT date_trunc('month', d::timestamp)::date AS m, SUM(v)::bigint AS total FROM sd.h GROUP BY 1";
+    let q_det = "SELECT id, d, v FROM sd.h";
+    db.create_st("sd.agg_st", q_agg, "1s", "DIFFERENTIAL").await;
+    db.create_st("sd.det_st", q_det, "1s", "DIFFERENTIAL").await;
+    db.assert_st_matches_query("sd.agg_st", q_agg).await;
+    db.assert_st_matches_query("sd.det_st", q_det).await;
+
+    // Scheduled zero-DML drop_chunks() convergence.
+    db.execute("SELECT drop_chunks('sd.h', older_than => date '2025-02-01')")
+        .await;
+    assert!(
+        db.wait_for_condition(
+            "scheduled streams converge after zero-DML drop_chunks",
+            "SELECT (SELECT count(*) FROM sd.agg_st) = 2 AND (SELECT count(*) FROM sd.det_st) = 2",
+            std::time::Duration::from_secs(45),
+            std::time::Duration::from_millis(200),
+        )
+        .await
+    );
+    db.assert_st_matches_query("sd.agg_st", q_agg).await;
+    db.assert_st_matches_query("sd.det_st", q_det).await;
+
+    // Scheduled zero-DML detach_chunk() + detached write isolation + concurrent parent DML.
+    let chunk_fqn: String = db
+        .query_scalar("SELECT c::text FROM show_chunks('sd.h') c ORDER BY c LIMIT 1")
+        .await;
+    db.execute(&format!("CALL detach_chunk('{chunk_fqn}')"))
+        .await;
+    db.execute(&format!(
+        "INSERT INTO {chunk_fqn} VALUES (999, date '2025-02-15', 9999)"
+    ))
+    .await;
+    assert!(
+        db.wait_for_condition(
+            "scheduled streams converge after zero-DML detach_chunk",
+            "SELECT (SELECT count(*) FROM sd.agg_st) = 1 AND (SELECT count(*) FROM sd.det_st) = 1",
+            std::time::Duration::from_secs(45),
+            std::time::Duration::from_millis(200),
+        )
+        .await
+    );
+    db.assert_st_matches_query("sd.agg_st", q_agg).await;
+    db.assert_st_matches_query("sd.det_st", q_det).await;
+
+    // Concurrent writers across existing and new chunks while scheduler refreshes.
+    let pool_clone = db.pool.clone();
+    let writer = tokio::spawn(async move {
+        for i in 100..120 {
+            let month = if i % 2 == 0 {
+                "2025-03-15"
+            } else {
+                "2025-04-15"
+            };
+            sqlx::query("INSERT INTO sd.h VALUES ($1, $2::date, $3)")
+                .bind(i)
+                .bind(month)
+                .bind(i)
+                .execute(&pool_clone)
+                .await
+                .unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+        }
+    });
+    writer.await.unwrap();
+
+    assert!(
+        db.wait_for_condition(
+            "scheduled streams converge after concurrent multi-chunk writes",
+            "SELECT (SELECT count(*) FROM sd.det_st) = 21 \
+                 AND (SELECT COALESCE(SUM(total), 0) FROM sd.agg_st) = 2220",
+            std::time::Duration::from_secs(45),
+            std::time::Duration::from_millis(200),
+        )
+        .await
+    );
+    db.assert_st_matches_query("sd.agg_st", q_agg).await;
+    db.assert_st_matches_query("sd.det_st", q_det).await;
+}
+
+#[ignore = "requires pg_trickle_e2e_timescaledb image with timescaledb installed"]
+#[tokio::test]
+async fn test_timescaledb_chunk_rollover_differential_vs_uncertain_recovery() {
+    let db = E2eDb::new().await.with_extension().await;
+    setup_timescaledb(&db).await;
+
+    db.execute_seq(&[
+        "CREATE SCHEMA cr",
+        "CREATE TABLE cr.h (id INT NOT NULL, d DATE NOT NULL, v INT NOT NULL, PRIMARY KEY (id, d))",
+        "SELECT create_hypertable('cr.h', by_range('d', interval '30 days'))",
+        "INSERT INTO cr.h VALUES (1, '2026-01-10', 10), (2, '2026-02-10', 20)",
+    ])
+    .await;
+
+    let q = "SELECT d, SUM(v)::bigint AS total, COUNT(*) AS n FROM cr.h GROUP BY d";
+    db.create_st("cr.st", q, "1h", "DIFFERENTIAL").await;
+    let initial_reinits = refresh_history_action_count(&db, "cr.st", "REINITIALIZE").await;
+
+    // 1. Ordinary chunk creation via new time intervals AND explicit create_chunk + write in one tx.
+    db.execute("INSERT INTO cr.h VALUES (3, '2026-04-10', 40), (4, '2026-05-10', 50)")
+        .await;
+    db.execute_seq(&[
+        "BEGIN",
+        "SELECT _timescaledb_functions.create_chunk('cr.h'::regclass, jsonb_build_object('d', jsonb_build_array('2027-01-01', '2027-01-31')))",
+        "INSERT INTO cr.h VALUES (5, '2027-01-15', 60)",
+        "COMMIT",
+    ])
+    .await;
+
+    db.refresh_st("cr.st").await;
+    let (action, status, _) = latest_refresh_action_and_status(&db, "cr.st").await;
+    assert_eq!(
+        (action.as_str(), status.as_str()),
+        ("DIFFERENTIAL", "COMPLETED"),
+        "ordinary chunk rollover must stay DIFFERENTIAL without spurious REINITIALIZE"
+    );
+    assert_eq!(
+        refresh_history_action_count(&db, "cr.st", "REINITIALIZE").await,
+        initial_reinits
+    );
+    db.assert_st_matches_query("cr.st", q).await;
+
+    // 2. Simultaneous chunk addition AND chunk drop between refreshes -> conservative REINITIALIZE.
+    db.execute("INSERT INTO cr.h VALUES (6, '2026-07-15', 70)")
+        .await;
+    let dropped_cnt: i64 = db
+        .query_scalar("SELECT COUNT(*) FROM drop_chunks('cr.h', older_than => date '2026-03-01')")
+        .await;
+    assert!(
+        dropped_cnt >= 1,
+        "expected drop_chunks to remove at least one chunk before conservative recovery check"
+    );
+    db.refresh_st("cr.st").await;
+    let (action_mixed, status_mixed, _) = latest_refresh_action_and_status(&db, "cr.st").await;
+    assert_eq!(
+        (action_mixed.as_str(), status_mixed.as_str()),
+        ("REINITIALIZE", "COMPLETED"),
+        "combined chunk addition + removal must recover conservatively"
+    );
+    db.assert_st_matches_query("cr.st", q).await;
+
+    // 3. Uncertain legacy snapshot simulation (e.g. upgraded from v0.108.3 without
+    //    is_hypertable / partition_descendant_oids in column_snapshot) with pending CDC.
+    let h_oid = db.table_oid("cr.h").await as i64;
+    db.execute_seq(&[
+        "INSERT INTO cr.h VALUES (7, '2026-08-15', 80)",
+        &format!(
+            "UPDATE pgtrickle.pgt_dependencies
+             SET column_snapshot = column_snapshot - 'is_hypertable' - 'partition_descendant_oids' - 'partition_descendants'
+             WHERE source_relid = {h_oid}::oid"
+        ),
+        "SELECT pgtrickle.rebuild_cdc_triggers()",
+    ])
+    .await;
+    db.refresh_st("cr.st").await;
+    let (action_uncertain, status_uncertain, _) =
+        latest_refresh_action_and_status(&db, "cr.st").await;
+    assert_eq!(
+        (action_uncertain.as_str(), status_uncertain.as_str()),
+        ("REINITIALIZE", "COMPLETED"),
+        "missing hypertable snapshot metadata must recover conservatively"
+    );
+    db.assert_st_matches_query("cr.st", q).await;
+
+    // Verify subsequent DML returns to DIFFERENTIAL cleanly.
+    db.execute("INSERT INTO cr.h VALUES (8, '2026-09-15', 90)")
+        .await;
+    db.refresh_st("cr.st").await;
+    let (action_after, _, _) = latest_refresh_action_and_status(&db, "cr.st").await;
+    assert_eq!(action_after, "DIFFERENTIAL");
+    db.assert_st_matches_query("cr.st", q).await;
+}
+
+#[ignore = "requires pg_trickle_e2e_timescaledb image with timescaledb installed"]
+#[tokio::test]
+async fn test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades() {
+    let db = E2eDb::new().await.with_extension().await;
+    setup_timescaledb(&db).await;
+
+    db.execute_seq(&[
+        "CREATE SCHEMA mx",
+        // Keyed hypertable with rowstore + compressed chunks
+        "CREATE TABLE mx.events (id INT NOT NULL, d DATE NOT NULL, acct INT NOT NULL, amt INT NOT NULL, PRIMARY KEY (id, d))",
+        "SELECT create_hypertable('mx.events', by_range('d', interval '30 days'))",
+        "INSERT INTO mx.events VALUES
+            (1, '2026-01-10', 10, 100),
+            (2, '2026-01-15', 20, 200),
+            (3, '2026-02-10', 10, 300)",
+        "ALTER TABLE mx.events SET (timescaledb.enable_columnstore, timescaledb.orderby = 'd, id')",
+        "SELECT count(compress_chunk(c)) FROM show_chunks('mx.events', older_than => date '2026-02-01') c",
+        // Ordinary PostgreSQL dimension heap table
+        "CREATE TABLE mx.accounts (acct INT PRIMARY KEY, tier TEXT NOT NULL)",
+        "INSERT INTO mx.accounts VALUES (10, 'gold'), (20, 'silver')",
+        // Keyless hypertable (multiplicity test)
+        "CREATE TABLE mx.keyless_ht (d DATE NOT NULL, tag TEXT NOT NULL, qty INT NOT NULL)",
+        "SELECT create_hypertable('mx.keyless_ht', by_range('d', interval '30 days'))",
+        "INSERT INTO mx.keyless_ht VALUES
+            ('2026-01-10', 'dup', 5),
+            ('2026-01-10', 'dup', 5),
+            ('2026-02-10', 'uniq', 7)",
+        // Rowstore-only keyed hypertable for MERGE (TimescaleDB rejects MERGE UPDATE/DELETE on columnstore hypertables)
+        "CREATE TABLE mx.rowstore_ht (id INT NOT NULL, d DATE NOT NULL, amt INT NOT NULL, PRIMARY KEY (id, d))",
+        "SELECT create_hypertable('mx.rowstore_ht', by_range('d', interval '30 days'))",
+        "INSERT INTO mx.rowstore_ht VALUES (1, '2026-01-10', 10), (2, '2026-02-10', 20)",
+    ])
+    .await;
+
+    let q_join =
+        "SELECT e.id, e.d, a.tier, e.amt FROM mx.events e JOIN mx.accounts a ON a.acct = e.acct";
+    let q_cascade_agg =
+        "SELECT tier, SUM(amt)::bigint AS total_amt, COUNT(*) AS n FROM mx.join_st GROUP BY tier";
+    let q_cascade_imm = "SELECT id, tier, amt FROM mx.join_st";
+    let q_keyless = "SELECT d, tag, qty FROM mx.keyless_ht";
+    let q_rowstore = "SELECT id, d, amt FROM mx.rowstore_ht";
+
+    db.create_st("mx.join_st", q_join, "1h", "DIFFERENTIAL")
+        .await;
+    db.create_st("mx.cascade_agg", q_cascade_agg, "1h", "DIFFERENTIAL")
+        .await;
+    db.create_st("mx.cascade_imm", q_cascade_imm, "calculated", "IMMEDIATE")
+        .await;
+    db.create_st("mx.keyless_st", q_keyless, "1h", "DIFFERENTIAL")
+        .await;
+    db.create_st("mx.rowstore_st", q_rowstore, "1h", "DIFFERENTIAL")
+        .await;
+
+    assert_source_trigger_granularity(&db, "mx.events", true).await;
+    assert_source_trigger_granularity(&db, "mx.accounts", false).await;
+    assert_source_trigger_granularity(&db, "mx.keyless_ht", true).await;
+    assert_source_trigger_granularity(&db, "mx.rowstore_ht", true).await;
+
+    // Storage-only compression/decompression without logical DML must produce NO_DATA.
+    db.execute("SELECT count(compress_chunk(c, if_not_compressed => true)) FROM show_chunks('mx.events') c")
+        .await;
+    db.refresh_st("mx.join_st").await;
+    let (action_noop, _, _) = latest_refresh_action_and_status(&db, "mx.join_st").await;
+    assert_eq!(
+        action_noop, "NO_DATA",
+        "storage-only compression must not emit false logical deltas"
+    );
+
+    // Bulk COPY, UPSERT (columnstore hypertable), MERGE (rowstore hypertable), and mixed heap DML.
+    {
+        let mut conn = db.pool.acquire().await.unwrap();
+        let mut copy = conn
+            .copy_in_raw("COPY mx.events (id, d, acct, amt) FROM STDIN")
+            .await
+            .unwrap();
+        copy.send(b"4\t2026-01-20\t20\t400\n5\t2026-03-10\t10\t500\n".as_slice())
+            .await
+            .unwrap();
+        copy.finish().await.unwrap();
+    }
+    db.execute_seq(&[
+        "INSERT INTO mx.events VALUES (1, '2026-01-10', 10, 150)
+         ON CONFLICT (id, d) DO UPDATE SET amt = EXCLUDED.amt",
+        "MERGE INTO mx.rowstore_ht AS t
+         USING (VALUES (2, date '2026-02-10', 25), (3, date '2026-03-15', 30)) AS s(id, d, amt)
+         ON t.id = s.id AND t.d = s.d
+         WHEN MATCHED THEN UPDATE SET amt = s.amt
+         WHEN NOT MATCHED THEN INSERT (id, d, amt) VALUES (s.id, s.d, s.amt)",
+        "UPDATE mx.accounts SET tier = 'platinum' WHERE acct = 10",
+        // Keyless duplicates: add another identical duplicate, delete one copy, insert in new chunk
+        "INSERT INTO mx.keyless_ht VALUES ('2026-01-10', 'dup', 5), ('2026-03-10', 'dup', 5)",
+        "DELETE FROM mx.keyless_ht WHERE ctid IN (
+            SELECT ctid FROM mx.keyless_ht WHERE d = '2026-01-10' AND tag = 'dup' LIMIT 1
+         )",
+    ])
+    .await;
+
+    for (st, q) in [
+        ("mx.join_st", q_join),
+        ("mx.keyless_st", q_keyless),
+        ("mx.rowstore_st", q_rowstore),
+    ] {
+        db.refresh_st(st).await;
+        let (action, _, _) = latest_refresh_action_and_status(&db, st).await;
+        assert_eq!(action, "DIFFERENTIAL", "{st} must refresh differentially");
+        db.assert_st_matches_query(st, q).await;
+    }
+    db.refresh_st("mx.cascade_agg").await;
+    let (agg_action, _, _) = latest_refresh_action_and_status(&db, "mx.cascade_agg").await;
+    assert_eq!(agg_action, "DIFFERENTIAL");
+    db.assert_st_matches_query("mx.cascade_agg", q_cascade_agg)
+        .await;
+    db.assert_st_matches_query("mx.cascade_imm", q_cascade_imm)
+        .await;
+
+    // TRUNCATE hypertable + post-truncate differential insert.
+    db.execute("TRUNCATE mx.events").await;
+    db.refresh_st("mx.join_st").await;
+    db.refresh_st("mx.cascade_agg").await;
+    db.assert_st_matches_query("mx.join_st", q_join).await;
+    db.assert_st_matches_query("mx.cascade_agg", q_cascade_agg)
+        .await;
+    db.assert_st_matches_query("mx.cascade_imm", q_cascade_imm)
+        .await;
+
+    db.execute("INSERT INTO mx.events VALUES (7, '2026-04-01', 10, 700)")
+        .await;
+    db.refresh_st("mx.join_st").await;
+    let (post_trunc_action, _, _) = latest_refresh_action_and_status(&db, "mx.join_st").await;
+    assert_eq!(post_trunc_action, "DIFFERENTIAL");
+    db.refresh_st("mx.cascade_agg").await;
+    db.assert_st_matches_query("mx.join_st", q_join).await;
+    db.assert_st_matches_query("mx.cascade_agg", q_cascade_agg)
+        .await;
+    db.assert_st_matches_query("mx.cascade_imm", q_cascade_imm)
+        .await;
+}
+
+#[ignore = "requires pg_trickle_e2e_timescaledb image with timescaledb installed"]
+#[tokio::test]
+async fn test_timescaledb_trusted_classification_roles_and_negative_controls() {
+    let db = E2eDb::new().await.with_extension().await;
+    setup_timescaledb(&db).await;
+
+    // 1. Restricted non-superuser role WITHOUT GRANT SET ON PARAMETER pg_trickle.cdc_trigger_mode
+    //    and non-standard search_path creates & refreshes stream tables on an extension-owned
+    //    hypertable, and fails closed cleanly if a non-superuser hypertable owner lacks private
+    //    pgtrickle_changes schema access during chunk trigger cloning.
+    db.execute_seq(&[
+        "CREATE ROLE ts_restricted LOGIN NOINHERIT",
+        "CREATE SCHEMA rs AUTHORIZATION ts_restricted",
+        "CREATE TABLE rs.h (id INT NOT NULL, d DATE NOT NULL, v INT NOT NULL, PRIMARY KEY (id, d))",
+        "SELECT public.create_hypertable('rs.h', public.by_range('d', interval '1 month'))",
+        "INSERT INTO rs.h VALUES (1, '2024-01-10', 10), (2, '2025-06-10', 20)",
+        "GRANT SELECT, INSERT, UPDATE, DELETE ON rs.h TO ts_restricted",
+        "GRANT USAGE ON SCHEMA pgtrickle TO ts_restricted",
+        "GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA pgtrickle TO ts_restricted",
+        "SET ROLE ts_restricted",
+        "SET search_path = pg_temp, rs, public",
+        "SELECT pgtrickle.create_stream_table('rs.st', 'SELECT id, d, v FROM rs.h', '1h', 'DIFFERENTIAL')",
+        "INSERT INTO rs.h VALUES (3, '2025-07-15', 30)",
+        "SELECT pgtrickle.refresh_stream_table('rs.st')",
+        "CREATE TABLE rs.owned_h (id INT NOT NULL, d DATE NOT NULL, v INT NOT NULL, PRIMARY KEY (id, d))",
+        "SELECT public.create_hypertable('rs.owned_h', public.by_range('d', interval '1 month'))",
+        "INSERT INTO rs.owned_h VALUES (1, '2025-06-10', 10)",
+        "RESET search_path",
+        "RESET ROLE",
+    ])
+    .await;
+
+    let owned_err = db
+        .try_execute_with_role(
+            "SET ROLE ts_restricted",
+            "SELECT pgtrickle.create_stream_table('rs.owned_st', 'SELECT id, d, v FROM rs.owned_h', '1h', 'DIFFERENTIAL')",
+            "RESET ROLE",
+        )
+        .await
+        .expect_err("non-superuser hypertable owner without pgtrickle_changes access must fail closed cleanly");
+    assert!(
+        owned_err
+            .to_string()
+            .contains("permission denied for schema pgtrickle_changes"),
+        "unexpected non-superuser hypertable-owner error: {owned_err}"
+    );
+    let owned_cat: i64 = db
+        .query_scalar(
+            "SELECT COUNT(*) FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'owned_st'",
+        )
+        .await;
+    assert_eq!(
+        owned_cat, 0,
+        "failed restricted create must leave zero catalog rows"
+    );
+
+    let q_rs = "SELECT id, d, v FROM rs.h";
+    db.assert_st_matches_query("rs.st", q_rs).await;
+    assert_source_trigger_granularity(&db, "rs.h", true).await;
+
+    // 2. TimescaleDB retention policy job (run_job) removes old chunk -> detected on next refresh.
+    db.execute("SELECT add_retention_policy('rs.h', drop_after => interval '6 months')")
+        .await;
+    let ret_job_id: i32 = db
+        .query_scalar(
+            "SELECT job_id FROM timescaledb_information.jobs
+             WHERE hypertable_schema = 'rs' AND hypertable_name = 'h' AND proc_name = 'policy_retention'",
+        )
+        .await;
+    db.execute(&format!("CALL run_job({ret_job_id})")).await;
+    db.refresh_st("rs.st").await;
+    let (ret_action, ret_status, _) = latest_refresh_action_and_status(&db, "rs.st").await;
+    assert_eq!(
+        (ret_action.as_str(), ret_status.as_str()),
+        ("REINITIALIZE", "COMPLETED")
+    );
+    db.assert_st_matches_query("rs.st", q_rs).await;
+
+    // 3. Negative controls for unsupported v0.109.0 capabilities:
+    //    - Hypertable TRIM/RETAIN partition retention (#1663 deferred)
+    //    - IMMEDIATE mode (#1661)
+    db.create_st(
+        "rs.agg_st",
+        "SELECT d, SUM(v)::bigint AS s FROM rs.h GROUP BY d",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    let trim_err = db
+        .try_execute(
+            "SELECT pgtrickle.set_stream_table_partition_retention('rs.agg_st', 'TRIM', 'd', '2025-01-01')",
+        )
+        .await
+        .expect_err("TRIM partition retention must be rejected on hypertables in v0.109.0");
+    assert!(
+        trim_err.to_string().contains("partitioned table"),
+        "unexpected TRIM rejection error: {trim_err}"
+    );
+    let retain_err = db
+        .try_execute(
+            "SELECT pgtrickle.create_stream_table_with_retention('rs.ret_bad', 'SELECT d, SUM(v)::bigint AS s FROM rs.h GROUP BY d', 'RETAIN', 'd', '2025-01-01', '1h')",
+        )
+        .await
+        .expect_err("RETAIN partition retention must be rejected on hypertables in v0.109.0");
+    assert!(
+        retain_err.to_string().contains("partitioned table"),
+        "unexpected RETAIN rejection error: {retain_err}"
+    );
+    let imm_err = db
+        .try_execute(
+            "SELECT pgtrickle.create_stream_table('rs.imm_bad', 'SELECT id, d, v FROM rs.h', NULL, 'IMMEDIATE')",
+        )
+        .await
+        .expect_err("IMMEDIATE mode must be rejected on hypertables");
+    assert!(
+        imm_err.to_string().contains("TimescaleDB hypertable"),
+        "unexpected IMMEDIATE rejection error: {imm_err}"
+    );
+
+    // 4. Extension absence control in a separate database on the same server where
+    //    `timescaledb` extension is NOT created (spoofed metadata ignored, statement CDC & IMMEDIATE work).
+    let admin_cs = db
+        .connection_string()
+        .rsplit_once('/')
+        .map(|(base, _)| format!("{base}/postgres"))
+        .unwrap();
+    let absent_db_name = format!("ts_absent_{}", std::process::id());
+    let admin_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&admin_cs)
+        .await
+        .unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE DATABASE \"{absent_db_name}\""
+    )))
+    .execute(&admin_pool)
+    .await
+    .unwrap();
+    let absent_cs = db
+        .connection_string()
+        .rsplit_once('/')
+        .map(|(base, _)| format!("{base}/{absent_db_name}"))
+        .unwrap();
+    let absent_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&absent_cs)
+        .await
+        .unwrap();
+
+    for stmt in [
+        "CREATE EXTENSION pg_trickle",
+        "CREATE SCHEMA _timescaledb_catalog",
+        "CREATE TABLE _timescaledb_catalog.hypertable (id INT PRIMARY KEY, schema_name TEXT, table_name TEXT)",
+        "CREATE TABLE public.plain (id INT PRIMARY KEY, v INT NOT NULL)",
+        "INSERT INTO _timescaledb_catalog.hypertable VALUES (1, 'public', 'plain')",
+        "INSERT INTO public.plain VALUES (1, 10)",
+        "SELECT pgtrickle.create_stream_table('public.plain_diff', 'SELECT id, v FROM public.plain', '1h', 'DIFFERENTIAL')",
+        "SELECT pgtrickle.create_stream_table('public.plain_imm', 'SELECT id, v FROM public.plain', NULL, 'IMMEDIATE')",
+        "INSERT INTO public.plain VALUES (2, 20)",
+        "SELECT pgtrickle.refresh_stream_table('public.plain_diff')",
+    ] {
+        sqlx::query(stmt).execute(&absent_pool).await.unwrap();
+    }
+    let stmt_trigs: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pg_trigger
+         WHERE tgrelid = 'public.plain'::regclass
+           AND tgname LIKE 'pg_trickle_cdc_ins_%'
+           AND (tgtype & 1) = 0",
+    )
+    .fetch_one(&absent_pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        stmt_trigs, 1,
+        "DB without timescaledb extension must keep statement CDC despite spoofed metadata"
+    );
+    let imm_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM public.plain_imm")
+        .fetch_one(&absent_pool)
+        .await
+        .unwrap();
+    assert_eq!(imm_cnt, 2);
+
+    absent_pool.close().await;
+    let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DROP DATABASE IF EXISTS \"{absent_db_name}\""
+    )))
+    .execute(&admin_pool)
+    .await;
+    admin_pool.close().await;
+}
+
+#[ignore = "requires pg_trickle_e2e_timescaledb image with timescaledb installed"]
+#[tokio::test]
+async fn test_timescaledb_rollback_concurrency_restart_and_extension_order() {
+    let mut db = E2eDb::new_dedicated().await.with_extension().await;
+    setup_timescaledb(&db).await;
+
+    db.execute_seq(&[
+        "CREATE SCHEMA rb",
+        "CREATE TABLE rb.h (id INT NOT NULL, d DATE NOT NULL, v INT NOT NULL, PRIMARY KEY (id, d))",
+        "SELECT create_hypertable('rb.h', by_range('d', interval '30 days'))",
+        "INSERT INTO rb.h VALUES (1, '2026-01-10', 10), (2, '2026-02-10', 20)",
+        "ALTER TABLE rb.h SET (timescaledb.enable_columnstore, timescaledb.orderby = 'd, id')",
+        "SELECT count(compress_chunk(c)) FROM show_chunks('rb.h', older_than => date '2026-02-01') c",
+    ])
+    .await;
+
+    let q = "SELECT id, d, v FROM rb.h";
+    db.create_st("rb.st", q, "1h", "DIFFERENTIAL").await;
+
+    // 1. Source ROLLBACK and SAVEPOINT rollback across rowstore + compressed chunks.
+    {
+        let mut tx = db.pool.begin().await.unwrap();
+        sqlx::query("INSERT INTO rb.h VALUES (3, '2026-01-15', 30)")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("SAVEPOINT sp1")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO rb.h VALUES (4, '2026-02-15', 40)")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("ROLLBACK TO SAVEPOINT sp1")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.rollback().await.unwrap();
+    }
+    db.refresh_st("rb.st").await;
+    db.assert_st_matches_query("rb.st", q).await;
+
+    // 2. Refresh ROLLBACK preserves committed stream table state, then commit succeeds.
+    db.execute("INSERT INTO rb.h VALUES (5, '2026-01-20', 50), (6, '2026-03-20', 60)")
+        .await;
+    {
+        let mut tx = db.pool.begin().await.unwrap();
+        sqlx::query("SELECT pgtrickle.refresh_stream_table('rb.st')")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.rollback().await.unwrap();
+    }
+    assert_eq!(db.count("rb.st").await, 2);
+
+    // 3. Extension installation order: pg_trickle BEFORE timescaledb in a fresh DB
+    //    (tested before container restart while db.connection_string() port is active).
+    let admin_cs = db
+        .connection_string()
+        .rsplit_once('/')
+        .map(|(base, _)| format!("{base}/postgres"))
+        .unwrap();
+    let order_db_name = format!("ts_order_{}", std::process::id());
+    let admin_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&admin_cs)
+        .await
+        .unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE DATABASE \"{order_db_name}\""
+    )))
+    .execute(&admin_pool)
+    .await
+    .unwrap();
+    let order_cs = db
+        .connection_string()
+        .rsplit_once('/')
+        .map(|(base, _)| format!("{base}/{order_db_name}"))
+        .unwrap();
+    let order_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&order_cs)
+        .await
+        .unwrap();
+
+    for stmt in [
+        "CREATE EXTENSION pg_trickle",
+        "CREATE EXTENSION timescaledb",
+        "CREATE TABLE public.ord_h (id INT NOT NULL, d DATE NOT NULL, v INT NOT NULL, PRIMARY KEY (id, d))",
+        "SELECT create_hypertable('public.ord_h', by_range('d', interval '30 days'))",
+        "INSERT INTO public.ord_h VALUES (1, '2026-01-10', 10)",
+        "SELECT pgtrickle.create_stream_table('public.ord_st', 'SELECT id, d, v FROM public.ord_h', '1h', 'DIFFERENTIAL')",
+        "INSERT INTO public.ord_h VALUES (2, '2026-02-10', 20)",
+        "SELECT pgtrickle.refresh_stream_table('public.ord_st')",
+    ] {
+        sqlx::query(stmt).execute(&order_pool).await.unwrap();
+    }
+    let ord_diff: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM (
+            (SELECT id, d, v FROM public.ord_h EXCEPT ALL SELECT id, d, v FROM public.ord_st)
+            UNION ALL
+            (SELECT id, d, v FROM public.ord_st EXCEPT ALL SELECT id, d, v FROM public.ord_h)
+         ) d",
+    )
+    .fetch_one(&order_pool)
+    .await
+    .unwrap();
+    assert_eq!(ord_diff, 0);
+
+    order_pool.close().await;
+    let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DROP DATABASE IF EXISTS \"{order_db_name}\""
+    )))
+    .execute(&admin_pool)
+    .await;
+    admin_pool.close().await;
+
+    // 4. Pending committed CDC + compressed DML + trigger rebuild + server RESTART continuity.
+    db.execute("SELECT pgtrickle.rebuild_cdc_triggers()").await;
+    let restarted = tokio::process::Command::new("docker")
+        .args(["restart", db.container_id()])
+        .output()
+        .await
+        .expect("restart TimescaleDB container");
+    assert!(
+        restarted.status.success(),
+        "docker restart failed: {}",
+        String::from_utf8_lossy(&restarted.stderr)
+    );
+    db.pool = db.reconnect_after_restart().await;
+    if std::env::var_os("PGT_RELEASE_ATTESTATION_PATH").is_some() {
+        e2e::attest_installation(db.container_id(), true);
+    }
+
+    db.refresh_st("rb.st").await;
+    db.assert_st_matches_query("rb.st", q).await;
+}
+
+#[ignore = "requires pg_trickle_e2e_timescaledb image with timescaledb installed"]
+#[tokio::test]
+async fn test_timescaledb_chunk_rollover_ingest_refresh_smoke() {
+    let db = E2eDb::new().await.with_extension().await;
+    let ts_ver = setup_timescaledb(&db).await;
+
+    db.execute_seq(&[
+        "CREATE SCHEMA sm",
+        "CREATE TABLE sm.metrics (
+            id INT NOT NULL,
+            bucket_day DATE NOT NULL,
+            tenant TEXT NOT NULL,
+            val INT NOT NULL,
+            PRIMARY KEY (id, bucket_day)
+         )",
+        "SELECT create_hypertable('sm.metrics', by_range('bucket_day', interval '7 days'))",
+        "INSERT INTO sm.metrics
+         SELECT g, date '2026-01-01', 't' || (g % 5), g
+         FROM generate_series(1, 500) g",
+    ])
+    .await;
+
+    let q = "SELECT tenant, COUNT(*)::bigint AS rows_cnt, SUM(val)::bigint AS total_val FROM sm.metrics GROUP BY tenant";
+    db.create_st("sm.tenant_agg", q, "1h", "DIFFERENTIAL").await;
+    let initial_reinits = refresh_history_action_count(&db, "sm.tenant_agg", "REINITIALIZE").await;
+
+    let mut batch_ms = Vec::with_capacity(10);
+    for batch in 1..=10_i32 {
+        let start_id = batch * 500 + 1;
+        let end_id = (batch + 1) * 500;
+        let day_offset = batch * 7;
+        db.execute(&format!(
+            "INSERT INTO sm.metrics
+             SELECT g, (date '2026-01-01' + ({day_offset} || ' days')::interval)::date, 't' || (g % 5), g
+             FROM generate_series({start_id}, {end_id}) g"
+        ))
+        .await;
+        // Also touch a row in the prior chunk on every batch.
+        db.execute(&format!(
+            "UPDATE sm.metrics SET val = val + 1 WHERE id = {batch} AND bucket_day = date '2026-01-01'"
+        ))
+        .await;
+
+        let t0 = std::time::Instant::now();
+        db.refresh_st("sm.tenant_agg").await;
+        batch_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+
+        let (action, status, _) = latest_refresh_action_and_status(&db, "sm.tenant_agg").await;
+        assert_eq!(
+            (action.as_str(), status.as_str()),
+            ("DIFFERENTIAL", "COMPLETED"),
+            "chunk rollover batch {batch} must stay DIFFERENTIAL"
+        );
+    }
+
+    let final_reinits = refresh_history_action_count(&db, "sm.tenant_agg", "REINITIALIZE").await;
+    assert_eq!(
+        final_reinits, initial_reinits,
+        "chunk rollover must trigger zero spurious REINITIALIZE refreshes"
+    );
+    let chunk_count: i64 = db
+        .query_scalar("SELECT COUNT(*) FROM show_chunks('sm.metrics')")
+        .await;
+    assert!(
+        chunk_count >= 10,
+        "expected >= 10 chunks across rollover, found {chunk_count}"
+    );
+    db.assert_st_matches_query("sm.tenant_agg", q).await;
+
+    let total_ms: f64 = batch_ms.iter().sum();
+    let max_ms = batch_ms.iter().copied().fold(0.0_f64, f64::max);
+    eprintln!(
+        "TimescaleDB {ts_ver} chunk-rollover smoke: chunks={chunk_count}, batches=10, total_refresh_ms={total_ms:.1}, max_batch_ms={max_ms:.1}"
+    );
+}

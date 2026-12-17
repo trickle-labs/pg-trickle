@@ -2218,10 +2218,12 @@ pub fn validate_partition_layout(
             "retention layout validation requires READ COMMITTED isolation".into(),
         ));
     }
+    // Keep a result row when relkind <> 'p' because pgrx::Spi::get_one_with_args
+    // errors on zero-row results instead of returning Ok(None).
     let name = Spi::get_one_with_args::<String>(
-        "SELECT pg_catalog.format('%I.%I', n.nspname, c.relname) \
+        "SELECT (SELECT pg_catalog.format('%I.%I', n.nspname, c.relname) \
          FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-         WHERE c.oid = $1 AND c.relkind = 'p'",
+         WHERE c.oid = $1 AND c.relkind = 'p')",
         &[source_oid.into()],
     )
     .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
@@ -2247,7 +2249,7 @@ pub fn validate_partition_layout(
         ));
     }
     let valid = Spi::get_one_with_args::<bool>(
-        "SELECT p.partstrat = 'r' AND p.partnatts = 1 AND p.partexprs IS NULL \
+        "SELECT COALESCE((SELECT p.partstrat = 'r' AND p.partnatts = 1 AND p.partexprs IS NULL \
                 AND p.partdefid = 0 AND a.attname::text = $2 AND a.attnotnull \
                 AND a.atttypid = $3::oid AND p.partcollation[0] = 0 \
                 AND op.opcdefault AND op.opcintype = a.atttypid AND am.amname = 'btree' \
@@ -2255,7 +2257,7 @@ pub fn validate_partition_layout(
          JOIN pg_catalog.pg_attribute a ON a.attrelid = p.partrelid AND a.attnum = p.partattrs[0] \
          JOIN pg_catalog.pg_opclass op ON op.oid = p.partclass[0] \
          JOIN pg_catalog.pg_am am ON am.oid = op.opcmethod \
-         WHERE p.partrelid = $1",
+         WHERE p.partrelid = $1), false)",
         &[
             source_oid.into(),
             key.into(),
