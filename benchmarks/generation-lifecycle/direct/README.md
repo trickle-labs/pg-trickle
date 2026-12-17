@@ -1,16 +1,17 @@
 # Direct generation in an isolated installed extension
 
-This experiment continues the [installed adapter and its negative results](../RECOVERY.md). The driver calls the installed manual Shadow FULL worker. PostgreSQL's physical engine table anchors pg-trickle's real trigger-captured dependencies and change buffer. The serving view chooses a partition from the transaction's MVCC pointer. During the experiment the engine is immutable after initialization. Two ordinary downstream differential refreshes consume the parent's real signed output buffer.
+This experiment continues the [installed adapter and its negative results](../RECOVERY.md). The driver calls the installed manual Shadow FULL worker. PostgreSQL's physical engine table anchors pg-trickle's real trigger-captured dependencies and change buffer. The serving view chooses a partition from the transaction's MVCC pointer. During the experiment the engine is immutable after initialization. Two ordinary downstream differential stream tables consume the parent's real signed output buffer.
 
 ## Reproduce
 
-From the repository root with the Docker builder described in [the original experiment](../README.md), build the disposable image. The overlay accepts only a marked archive. The base revision and Dockerfile are fixed. Run the small fixture with assertions enabled before running the wide fixture.
+From the repository root with the Docker builder described in [the original experiment](../README.md), build the disposable image. The overlay accepts only a marked archive. The extension source is pinned. Use the Dockerfile from the measured revision. Run the small fixture with assertions enabled before running the wide fixture.
 
 ```sh
 bash benchmarks/generation-lifecycle/direct/build.sh
 cd benchmarks/generation-lifecycle
 python -m pip install -r requirements.txt
 PYTHONPATH=. python -u direct/run.py small
+PYTHONPATH=. python -u direct/run.py small --duplicate
 PYTHONPATH=. python -u direct/run.py wide
 ```
 

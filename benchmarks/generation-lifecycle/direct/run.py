@@ -8,6 +8,7 @@ import experiment as e
 from recovery_probe import checkpoint, inventory
 
 BUILDS = "pgtrickle.pgt_shadow_builds"
+DUPLICATE = sys.argv[2:] == ["--duplicate"]
 
 
 def setup(c):
@@ -171,6 +172,11 @@ def publish(box, c, epoch, before_cutover=lambda: None):
     with e.connect(box) as w:
         t = e.now()
         e.mutate(w, epoch)
+        if DUPLICATE and epoch == 1:
+            for branch in ("a", "b"):
+                w.execute(
+                    f"UPDATE stable_source_{branch} SET payload_001='duplicate-updated' WHERE satz_id=3"
+                )
         writer_ms = e.ms(t)
     release(c, 103)
     waiting(c, 104)
@@ -263,6 +269,9 @@ def retire(c, g, leaf):
 
 def main():
     e.IMAGE = "pg_trickle_e2e:generation-direct"
+    if DUPLICATE:
+        e.SETUP += "\nINSERT INTO stable_source_b SELECT * FROM stable_source_a WHERE satz_id=3;"
+        e.log(duplicate_fixture=True)
     with e.box_for_run() as box:
         try:
             exercise(box)
@@ -328,6 +337,15 @@ def exercise(box):
         assert e.one(c, f"SELECT pg_relation_size('w{first}')") > 0
         pinned.execute("COMMIT")
     verify(c, first, second)
+    if DUPLICATE:
+        for rel in ("live", "gold_a", "gold_b"):
+            assert (
+                e.one(
+                    c,
+                    f"SELECT count(*) FROM {rel} WHERE satz_id=3 AND payload_001='duplicate-updated'",
+                )
+                == 2
+            )
     drop = retire(c, first, leaf)
     state = e.snapshot(c)
     c = e.interrupt(box, c, drop, True)
@@ -342,6 +360,10 @@ def exercise(box):
 
 
 if __name__ == "__main__":
-    if not __debug__ or sys.argv[1:] not in (["small"], ["wide"]):
+    if not __debug__ or sys.argv[1:] not in (
+        ["small"],
+        ["wide"],
+        ["small", "--duplicate"],
+    ):
         raise RuntimeError("use small or wide with assertions enabled")
     main()
