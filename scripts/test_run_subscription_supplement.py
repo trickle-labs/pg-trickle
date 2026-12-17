@@ -95,10 +95,21 @@ class SupplementalTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "stats.jsonl"
             observations = [{"server": {"container_id": "abcdef1234567890"}}]
-            path.write_text(json.dumps({"container_id": "abcdef123456", "stats": "ok"}) + "\n")
+            sample = {
+                "container_id": "abcdef123456",
+                "sampled_at_utc": "2026-12-17T18:00:00+00:00",
+                "stats": json.dumps({"CPUPerc": "1.25%", "MemUsage": "64MiB / 8GiB"}),
+                "status": "sample",
+            }
+            path.write_text(json.dumps(sample) + "\n")
             supplement.validate_resource_samples(path, observations)
-            for content in ("", json.dumps({"container_id": "foreign", "stats": "ok"}),
-                            path.read_text() + json.dumps({"container_id": "foreign", "stats": "ok"})):
+            for content in (
+                "",
+                json.dumps({**sample, "container_id": "foreign"}),
+                path.read_text() + json.dumps({**sample, "container_id": "foreign"}),
+                json.dumps({**sample, "stats": ""}),
+                json.dumps({**sample, "stats": "{}"}),
+            ):
                 path.write_text(content)
                 with self.assertRaises(ValueError):
                     supplement.validate_resource_samples(path, observations)

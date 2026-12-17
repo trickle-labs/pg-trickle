@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 
 import run_release_subscription_scale as release
-from run_release_centroid_cost import DockerStatsSampler
+from run_release_centroid_cost import DockerStatsSampler, validate_resource_samples
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,26 +52,6 @@ def validate_batch_log(log: str, report: dict) -> None:
 
 def percentile(values: list[float], fraction: float) -> float:
     return sorted(values)[math.ceil(len(values) * fraction) - 1]
-
-
-def validate_resource_samples(path: Path, observations: list[dict]) -> None:
-    if any(not isinstance(entry.get("server"), dict) for entry in observations):
-        raise ValueError("installation attestation is missing server metadata")
-    containers = [entry["server"].get("container_id", "") for entry in observations]
-    if any(not isinstance(container, str) or not container for container in containers):
-        raise ValueError("installation attestation is missing a container identity")
-    sampled = set()
-    for line in path.read_text(encoding="utf-8").splitlines():
-        entry = json.loads(line)
-        if not isinstance(entry, dict):
-            raise ValueError("resource sample is not an object")
-        if entry.get("stats"):
-            container = entry.get("container_id")
-            if not isinstance(container, str) or not re.fullmatch(r"[0-9a-f]{12,64}", container):
-                raise ValueError("resource sample has an invalid container identity")
-            sampled.add(container)
-    if not sampled or any(not any(container.startswith(short) for container in containers) for short in sampled):
-        raise ValueError("resource samples are missing or include another labeled container")
 
 
 def parse_report(output: str, args: argparse.Namespace, diagnostic: bool) -> dict:
@@ -179,6 +159,7 @@ def invoke(args: argparse.Namespace, out: Path, diagnostic: bool) -> dict:
     output = log_path.read_text(encoding="utf-8", errors="replace")
     if completed.returncode != 0:
         raise RuntimeError(f"{kind} run failed with exit {completed.returncode}; retained {log_path}")
+    sampler.raise_if_failed()
     if not sampler.samples:
         raise RuntimeError(f"{kind} run produced no Docker resource samples")
     observations = json.loads((out / f"{kind}-installed.json").read_text(encoding="utf-8"))

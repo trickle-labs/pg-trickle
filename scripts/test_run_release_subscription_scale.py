@@ -234,13 +234,19 @@ class SubscriptionScaleTests(unittest.TestCase):
                 log = root / "case.log"
                 stats = root / "stats.jsonl"
                 plan = root / "subscription-scale-384-100000-10-analyzed-trigger-free.log"
+                control_paths = [root / f"resource-{phase}.json" for phase in ("target", "ready", "finish", "complete")]
 
                 def completed_case(*args, **kwargs):
                     log.write_text("case output", encoding="utf-8")
                     stats.write_text("stats", encoding="utf-8")
                     plan.write_text("raw plan", encoding="utf-8")
+                    for path in control_paths:
+                        path.write_text("{}", encoding="utf-8")
                     return {"postgres": "PostgreSQL 18.6", "log_file": log.relative_to(scale.ROOT).as_posix(),
-                            "resource_file": stats.relative_to(scale.ROOT).as_posix()}
+                            "resource_file": stats.relative_to(scale.ROOT).as_posix(),
+                            "resource_control_files": [
+                                path.relative_to(scale.ROOT).as_posix() for path in control_paths
+                            ]}
 
                 env = {"PGS_RELEASE_MEASUREMENT_JSON": str(measurement),
                        "PGT_RELEASE_CANDIDATE_COMMIT": "candidate", "PGT_RELEASE_ARTIFACT_SHA256": "digest"}
@@ -261,8 +267,11 @@ class SubscriptionScaleTests(unittest.TestCase):
                         self.assertEqual(scale.main(), 1)
                 result = json.loads(measurement.read_text(encoding="utf-8"))
                 self.assertEqual(result["status"], "failed")
-                self.assertCountEqual(result["raw_evidence_files"], [
-                    path.relative_to(scale.ROOT).as_posix() for path in (log, stats, plan)])
+                self.assertCountEqual(
+                    result["raw_evidence_files"],
+                    [path.relative_to(scale.ROOT).as_posix() for path in (log, stats, plan)]
+                    + [path.relative_to(scale.ROOT).as_posix() for path in control_paths],
+                )
                 self.assertEqual(plan.read_text(encoding="utf-8"), "raw plan")
 
     def test_plan_collision_is_not_attached(self):

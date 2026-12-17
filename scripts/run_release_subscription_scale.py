@@ -14,7 +14,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from run_release_centroid_cost import DockerStatsSampler
+from run_release_centroid_cost import DockerStatsSampler, validate_resource_samples
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -194,14 +194,15 @@ def parse_case(
 
 class SubscriptionStatsSampler(DockerStatsSampler):
     def __init__(self, path: Path):
-        super().__init__(path)
-        self.created = False
-
-    def start(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.touch(exist_ok=False)
-        self.created = True
-        self.thread.start()
+        stem = path.name.removesuffix("-docker-stats.jsonl")
+        super().__init__(
+            path,
+            target_path=path.with_name(f"{stem}-resource-target.json"),
+            ready_path=path.with_name(f"{stem}-resource-ready.json"),
+            finish_path=path.with_name(f"{stem}-resource-finish.json"),
+            complete_path=path.with_name(f"{stem}-resource-complete.json"),
+            workload_id=stem,
+        )
 
 
 def run_case(
@@ -245,12 +246,25 @@ def run_case(
     stem = case_evidence_stem(dimensions, rows, subscriptions, statistics, force_explicit, mutation_shape)
     log_path = measurement_path.with_name(f"{stem}.log")
     stats_path = measurement_path.with_name(f"{stem}-docker-stats.jsonl")
-    paths = [log_path, stats_path]
+    control_paths = {
+        phase: measurement_path.with_name(f"{stem}-resource-{phase}.json")
+        for phase in ("target", "ready", "finish", "complete")
+    }
+    paths = [log_path, stats_path, *control_paths.values()]
     if plan_path is not None:
         paths.extend((plan_path, plan_path.with_suffix(plan_path.suffix + ".gz")))
     for path in paths:
         if path.exists() or path.is_symlink():
             raise FileExistsError(f"evidence already exists: {path}; use a new attempt directory")
+    environment.update(
+        {
+            "PGT_RELEASE_RESOURCE_TARGET_FILE": str(control_paths["target"]),
+            "PGT_RELEASE_RESOURCE_READY_FILE": str(control_paths["ready"]),
+            "PGT_RELEASE_RESOURCE_FINISH_FILE": str(control_paths["finish"]),
+            "PGT_RELEASE_RESOURCE_COMPLETE_FILE": str(control_paths["complete"]),
+            "PGT_RELEASE_RESOURCE_WORKLOAD_ID": stem,
+        }
+    )
     sampler = SubscriptionStatsSampler(stats_path)
     with log_path.open("xb") as log:
         if created_evidence is not None:
@@ -292,6 +306,8 @@ def run_case(
                 raise
         finally:
             sampler.stop()
+            if created_evidence is not None:
+                created_evidence.extend(paths[2:6])
     output = log_path.read_text(encoding="utf-8", errors="replace")
     if returncode != 0:
         raise RuntimeError(
@@ -299,8 +315,33 @@ def run_case(
             f"failed with exit {returncode}; see {log_path}:\n{output[-4000:]}"
         )
     validate_case_execution(output)
-    if sampler.samples == 0:
-        raise RuntimeError(f"subscription case produced no Docker CPU/memory samples: {stats_path}")
+    sampler.raise_if_failed()
+    try:
+        target = json.loads(control_paths["target"].read_text(encoding="utf-8"))
+        ready = json.loads(control_paths["ready"].read_text(encoding="utf-8"))
+        complete = json.loads(control_paths["complete"].read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise ValueError(f"subscription resource handshake is incomplete: {error}") from error
+    if not isinstance(target, dict) or not isinstance(ready, dict) or not isinstance(complete, dict):
+        raise ValueError("subscription resource handshake is malformed")
+    if target.get("workload_id") != stem or not isinstance(target.get("container_id"), str):
+        raise ValueError("subscription resource target does not identify this workload")
+    attestation_path = Path(os.environ["PGT_RELEASE_ATTESTATION_PATH"])
+    observations = json.loads(attestation_path.read_text(encoding="utf-8"))
+    resource_samples = validate_resource_samples(
+        stats_path,
+        observations,
+        expected_container_id=target.get("container_id"),
+        expected_workload_id=stem,
+        target_path=control_paths["target"],
+        ready_path=control_paths["ready"],
+        finish_path=control_paths["finish"],
+        complete_path=control_paths["complete"],
+        sampler_started_at_utc=sampler.started_at_utc,
+        sampler_stopped_at_utc=sampler.stopped_at_utc,
+    )
+    if sampler.samples != len(resource_samples):
+        raise ValueError("Docker stats sampler count differs from validated resource observations")
     report = parse_case(
         output,
         rows,
@@ -313,8 +354,15 @@ def run_case(
         mutation_shape=mutation_shape,
         pgvector_version=pgvector_version,
     )
-    report["resource_samples"] = sampler.samples
+    report["resource_samples"] = len(resource_samples)
+    report["resource_cpu_percent_peak"] = max(sample["cpu_percent"] for sample in resource_samples)
+    report["resource_memory_bytes_peak"] = max(sample["memory_bytes"] for sample in resource_samples)
+    report["resource_measurement_started_at_utc"] = ready["sampled_at_utc"]
+    report["resource_measurement_ended_at_utc"] = complete["sampled_at_utc"]
     report["resource_file"] = stats_path.relative_to(ROOT).as_posix()
+    report["resource_control_files"] = [
+        path.relative_to(ROOT).as_posix() for path in control_paths.values()
+    ]
     report["log_file"] = log_path.relative_to(ROOT).as_posix()
     return report
 
@@ -524,7 +572,7 @@ def main() -> int:
                                 )
                             except (OSError, RuntimeError, ValueError, KeyboardInterrupt):
                                 result["raw_evidence_files"].extend(
-                                    [report["resource_file"], report["log_file"]]
+                                    [report["resource_file"], report["log_file"], *report["resource_control_files"]]
                                 )
                                 if plan_path.is_file():
                                     result["raw_evidence_files"].append(
@@ -533,7 +581,9 @@ def main() -> int:
                                 raise
                             case["plan_log"] = plan_relative
                         result["cases"].append(case)
-                        result["raw_evidence_files"].extend([report["resource_file"], report["log_file"]])
+                        result["raw_evidence_files"].extend(
+                            [report["resource_file"], report["log_file"], *report["resource_control_files"]]
+                        )
                         write_measurement(measurement_path, result)
         for mutation_shape in EXTRA_MUTATION_SHAPES:
             dimensions, rows, subscriptions, statistics = 384, 100_000, 10, "analyzed"
@@ -566,7 +616,9 @@ def main() -> int:
                     "report": report,
                 }
             )
-            result["raw_evidence_files"].extend([report["resource_file"], report["log_file"]])
+            result["raw_evidence_files"].extend(
+                [report["resource_file"], report["log_file"], *report["resource_control_files"]]
+            )
             write_measurement(measurement_path, result)
         validate_trigger_free_strategies(result["cases"])
         match = re.match(r"^PostgreSQL (18(?:\.\d+){1,2})", postgres_version or "")
