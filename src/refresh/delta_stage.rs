@@ -562,6 +562,22 @@ impl DeltaStage {
             )
             .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
         }
+        #[cfg(feature = "e2e-unsafe-test-hooks")]
+        let direct = self.centroid_nonce.is_none()
+            && dependency.source_type == "STREAM_TABLE"
+            && st.defining_query == "SELECT satz_id, payload_001 FROM public.segment_live"
+            && source_buffer.contains(".__pgt_segment_reader_")
+            && Spi::get_one::<bool>(
+                "SELECT current_setting('pg_trickle.e2e_direct_segment', true) = 'on'",
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+            .unwrap_or(false)
+            && Spi::get_one_with_args::<bool>(
+                "SELECT count(*)=1 FROM public.test_phase35_segment_manifest WHERE pgt_id=(SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_relid=$1) AND state='PUBLISHED'",
+                &[dependency.source_relid.into()],
+            ).map_err(|e| PgTrickleError::SpiError(e.to_string()))?.unwrap_or(false);
+        #[cfg(not(feature = "e2e-unsafe-test-hooks"))]
+        let direct = false;
         if self.centroid_nonce.is_some() {
             let existing = Spi::get_one_with_args::<pg_sys::Oid>(
                 "SELECT pg_catalog.to_regclass($1)::oid",
@@ -574,18 +590,90 @@ impl DeltaStage {
                 )));
             }
         } else {
-            Spi::run(&format!("DROP TABLE IF EXISTS {qualified_name}")) // nosemgrep: rust.spi.run.dynamic-format — qualified_name is built from quote_ident.
+            #[cfg(feature = "e2e-unsafe-test-hooks")]
+            let kind = Spi::get_one_with_args::<String>(
+                "SELECT (SELECT relkind::text FROM pg_catalog.pg_class WHERE oid=pg_catalog.to_regclass($1))",
+                &[qualified_name.as_str().into()],
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+            #[cfg(feature = "e2e-unsafe-test-hooks")]
+            let kind = if kind.as_deref() == Some("v") {
+                "VIEW"
+            } else {
+                "TABLE"
+            };
+            #[cfg(not(feature = "e2e-unsafe-test-hooks"))]
+            let kind = "TABLE";
+            Spi::run(&format!("DROP {kind} IF EXISTS {qualified_name}")) // nosemgrep: rust.spi.run.dynamic-format — qualified_name is built from quote_ident.
                 .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
         }
         // nosemgrep: rust.spi.run_with_args.dynamic-format — qualified_name and source are quoted identifiers; LSNs are parameters.
-        Spi::run_with_args(
-            &format!(
-                "CREATE TEMP TABLE {qualified_name} ON COMMIT DROP AS \
-                 SELECT * FROM {source} WHERE lsn > $1::pg_lsn AND lsn <= $2::pg_lsn"
-            ),
-            &[prev_lsn.into(), new_lsn.into()],
-        )
-        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        if direct {
+            #[cfg(feature = "e2e-unsafe-test-hooks")]
+            {
+                let upstream = StreamTableMeta::pgt_id_for_relid(dependency.source_relid)
+                    .ok_or_else(|| PgTrickleError::InternalError("missing test upstream".into()))?;
+                let schema = quote_ident(&crate::config::pg_trickle_change_buffer_schema());
+                // nosemgrep: rust.spi.run.dynamic-format — schema is quoted and upstream is numeric.
+                Spi::run(&format!(
+                    "LOCK TABLE {schema}.changes_pgt_{upstream} IN SHARE MODE"
+                ))
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+                // nosemgrep: rust.spi.run.dynamic-format — source is a quoted test reader identifier.
+                Spi::run(&format!("LOCK TABLE {source} IN ACCESS SHARE MODE"))
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+                let (segment, segment_oid) = Spi::get_two_with_args::<String, pg_sys::Oid>(
+                    "SELECT pg_catalog.format('%I.%I', n.nspname, c.relname), c.oid FROM public.test_phase35_segment_manifest m JOIN pg_catalog.pg_class c ON c.oid=m.segment_relid JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE m.pgt_id=$1 AND m.state='PUBLISHED' AND m.parent_relid=pg_catalog.to_regclass($2)::oid AND (SELECT count(*) FROM public.test_phase35_segment_manifest WHERE pgt_id=$1 AND state='PUBLISHED')=1",
+                    &[upstream.into(), format!("{}.changes_pgt_{upstream}", crate::config::pg_trickle_change_buffer_schema()).as_str().into()],
+                ).map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                ;
+                let segment = segment.ok_or_else(|| {
+                    PgTrickleError::InternalError("missing or ambiguous test segment".into())
+                })?;
+                let segment_oid = segment_oid.ok_or_else(|| {
+                    PgTrickleError::InternalError("missing test segment OID".into())
+                })?;
+                // nosemgrep: rust.spi.run.dynamic-format — segment is returned by PostgreSQL format('%I.%I').
+                Spi::run(&format!("LOCK TABLE {segment} IN SHARE MODE"))
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+                Spi::run("LOCK TABLE public.test_phase35_segment_manifest, public.test_phase35_segment_change_ids IN SHARE MODE")
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+                let matches = Spi::get_one_with_args::<bool>(
+                    "SELECT pg_catalog.to_regclass($1)::oid=$2 AND EXISTS (SELECT 1 FROM pg_catalog.pg_rewrite r JOIN pg_catalog.pg_depend d ON d.objid=r.oid WHERE r.ev_class=pg_catalog.to_regclass($3)::oid AND d.refobjid=$2) AND (SELECT count(*) FROM public.test_phase35_segment_manifest WHERE pgt_id=$4 AND state='PUBLISHED')=1 AND EXISTS (SELECT 1 FROM public.test_phase35_segment_manifest WHERE pgt_id=$4 AND state='PUBLISHED' AND segment_relid=$2 AND parent_relid=pg_catalog.to_regclass($5)::oid)",
+                    &[segment.as_str().into(), segment_oid.into(), source_buffer.into(), upstream.into(), format!("{}.changes_pgt_{upstream}", crate::config::pg_trickle_change_buffer_schema()).as_str().into()],
+                ).map_err(|e| PgTrickleError::SpiError(e.to_string()))?.unwrap_or(false);
+                if !matches {
+                    return Err(PgTrickleError::InternalError(
+                        "test segment identity changed while locking".into(),
+                    ));
+                }
+                let prev = crate::lsn::Lsn::parse(prev_lsn)
+                    .map_err(|e| PgTrickleError::InvalidArgument(e.to_string()))?;
+                let new = crate::lsn::Lsn::parse(new_lsn)
+                    .map_err(|e| PgTrickleError::InvalidArgument(e.to_string()))?;
+                let anchor = format!("pg_temp.{}", quote_ident(&format!("{name}_anchor")));
+                // nosemgrep: rust.spi.run.dynamic-format — anchor is a quoted temporary identifier.
+                Spi::run(&format!("DROP TABLE IF EXISTS {anchor}"))
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+                // nosemgrep: rust.spi.run.dynamic-format — anchor is a quoted temporary identifier.
+                Spi::run(&format!(
+                    "CREATE TEMP TABLE {anchor} ON COMMIT DROP AS SELECT 1 AS present"
+                ))
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+                // nosemgrep: rust.spi.run.dynamic-format — identifiers are quoted and LSNs are parsed and formatted.
+                Spi::run(&format!("CREATE TEMP VIEW {qualified_name} WITH (security_barrier = true) AS SELECT * FROM {source} WHERE lsn > '{}'::pg_lsn AND lsn <= '{}'::pg_lsn AND EXISTS (SELECT 1 FROM {anchor})", prev.format(), new.format()))
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+            }
+        } else {
+            Spi::run_with_args(
+                &format!(
+                    "CREATE TEMP TABLE {qualified_name} ON COMMIT DROP AS \
+                     SELECT * FROM {source} WHERE lsn > $1::pg_lsn AND lsn <= $2::pg_lsn"
+                ),
+                &[prev_lsn.into(), new_lsn.into()],
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        }
         let (source_table, hash_columns) =
             crate::refresh::source_visibility_key(dependency.source_relid)?;
         // Admission and ordinary refresh already reject RLS-constrained

@@ -1148,6 +1148,15 @@ async fn refresh_internal_with_segment_reader(
         "pg_temp.{}",
         quote_test_identifier(&format!("__pgt_cdc_{child_id}_{source_oid}"))
     );
+    let direct = use_segment_reader
+        && child == "segment_child_a"
+        && std::env::var_os("PGT_TEST_DIRECT_SEGMENT").is_some();
+    q!("SELECT pg_catalog.pg_stat_force_next_flush()")
+        .execute(&mut **conn)
+        .await
+        .unwrap();
+    let io_before: (i64, i64, i64) = q_as!("SELECT COALESCE(read_bytes,0)::bigint, COALESCE(write_bytes,0)::bigint, COALESCE(extend_bytes,0)::bigint FROM pg_catalog.pg_stat_get_backend_io(pg_catalog.pg_backend_pid()) WHERE object='temp relation' AND context='normal'").fetch_one(&mut **conn).await.unwrap();
+    let temp_before: i64 = q_scalar!("SELECT pg_catalog.pg_stat_get_db_temp_bytes(oid) FROM pg_catalog.pg_database WHERE datname=current_database()").fetch_one(&mut **conn).await.unwrap();
     let refresh_start = Instant::now();
     let mut tx = conn
         .begin()
@@ -1158,11 +1167,34 @@ async fn refresh_internal_with_segment_reader(
         .execute(&mut *tx)
         .await
         .expect("select the test-only segment or ordinary CDC reader for this refresh");
+    q!("SELECT pg_catalog.set_config('pg_trickle.e2e_direct_segment', $1, true)")
+        .bind(if direct { "on" } else { "off" })
+        .execute(&mut *tx)
+        .await
+        .expect("select direct input staging for the supported test query");
     q!("SELECT pgtrickle.refresh_stream_table($1)")
         .bind(child)
         .execute(&mut *tx)
         .await
         .expect("refresh downstream through the test-only segment reader");
+    let refresh_us = refresh_start.elapsed().as_micros() as u64;
+    q!("SELECT pg_catalog.pg_stat_force_next_flush()")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    q!("SELECT pg_catalog.pg_stat_clear_snapshot()")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let io_after: (i64, i64, i64) = q_as!("SELECT COALESCE(read_bytes,0)::bigint, COALESCE(write_bytes,0)::bigint, COALESCE(extend_bytes,0)::bigint FROM pg_catalog.pg_stat_get_backend_io(pg_catalog.pg_backend_pid()) WHERE object='temp relation' AND context='normal'").fetch_one(&mut *tx).await.unwrap();
+    let temp_after: i64 = q_scalar!("SELECT pg_catalog.pg_stat_get_db_temp_bytes(oid) FROM pg_catalog.pg_database WHERE datname=current_database()").fetch_one(&mut *tx).await.unwrap();
+    println!(
+        "DIRECT_READER_IO={{\"child\":\"{child}\",\"direct\":{direct},\"temp_relation_read_bytes\":{},\"temp_relation_write_bytes\":{},\"temp_relation_extend_bytes\":{},\"database_temp_file_bytes\":{}}}",
+        io_after.0 - io_before.0,
+        io_after.1 - io_before.1,
+        io_after.2 - io_before.2,
+        temp_after - temp_before
+    );
     let staged_rows: i64 = q_scalar!(&format!("SELECT count(*)::bigint FROM {stage}"))
         .fetch_one(&mut *tx)
         .await
@@ -1173,14 +1205,93 @@ async fn refresh_internal_with_segment_reader(
             .fetch_one(&mut *tx)
             .await
             .expect("measure the consumer's temporary CDC staging relation");
+    if use_segment_reader {
+        let plan: Vec<String> = q_scalar!(&format!("EXPLAIN (ANALYZE, BUFFERS, SUMMARY) SELECT (SELECT count(*) FROM {stage}) + (SELECT count(*) FROM {stage})"))
+            .fetch_all(&mut *tx).await.expect("measure two full direct reader scans");
+        println!(
+            "READER_TWO_SCANS child={child} direct={direct}: {}",
+            plan.join(" | ")
+        );
+    }
+    if direct {
+        let kind: String = q_scalar!("SELECT relkind::text FROM pg_class WHERE oid=$1::regclass")
+            .bind(&stage)
+            .fetch_one(&mut *tx)
+            .await
+            .expect("inspect direct reader relation kind");
+        assert_eq!(kind, "v");
+        assert_eq!(staged_bytes, 0);
+        let anchor = format!(
+            "pg_temp.{}",
+            quote_test_identifier(&format!("__pgt_cdc_{child_id}_{source_oid}_anchor"))
+        );
+        let anchor_bytes: i64 =
+            q_scalar!("SELECT pg_catalog.pg_total_relation_size($1::regclass)::bigint")
+                .bind(&anchor)
+                .fetch_one(&mut *tx)
+                .await
+                .expect("measure transaction-lifetime anchor");
+        println!("DIRECT_READER_ANCHOR_BYTES={anchor_bytes}");
+        let owner_is_restricted: bool =
+            q_scalar!("SELECT pg_catalog.to_regrole('phase35_direct_owner') IS NOT NULL")
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+        if owner_is_restricted {
+            let restricted: bool = q_scalar!("SELECT pg_catalog.has_table_privilege('phase35_direct_owner',$1,'SELECT') AND NOT pg_catalog.has_table_privilege('phase35_direct_owner', format('pgtrickle_changes.__pgt_segment_reader_%s', (SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_relid=$2::oid)), 'SELECT')")
+                .bind(&stage).bind(source_oid).fetch_one(&mut *tx).await.expect("verify bounded owner grant does not expose the full reader");
+            assert!(restricted);
+            let new_lsn: String = q_scalar!("SELECT frontier->'sources'->('pgt_' || (SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_relid=$1::oid)::text)->>'lsn' FROM pgtrickle.pgt_stream_tables WHERE pgt_id=$2")
+                .bind(source_oid).bind(child_id).fetch_one(&mut *tx).await.expect("read direct consumer upper frontier");
+            let upstream_id: i64 =
+                q_scalar!("SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_relid=$1::oid")
+                    .bind(source_oid)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .unwrap();
+            q!("SAVEPOINT direct_leak_test")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            q!(&format!("INSERT INTO pgtrickle_changes.changes_pgt_{upstream_id} (lsn,action,__pgt_row_id) VALUES ('FFFFFFFF/FFFFFFFF'::pg_lsn,'I',decode('00','hex'))"))
+                .execute(&mut *tx).await.expect("insert a transactional out-of-window sentinel");
+            q!("CREATE OR REPLACE FUNCTION pg_temp.direct_leak_probe(value pg_lsn, cutoff pg_lsn) RETURNS boolean LANGUAGE plpgsql VOLATILE COST 0.000001 AS $$ BEGIN IF value > cutoff THEN RAISE EXCEPTION 'out-of-window row exposed'; END IF; RETURN true; END $$")
+                .execute(&mut *tx).await.expect("create leaky predicate probe");
+            q!("SET LOCAL ROLE phase35_direct_owner")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            q!(&format!(
+                "SELECT count(*) FROM {stage} WHERE pg_temp.direct_leak_probe(lsn, $1::pg_lsn)"
+            ))
+            .bind(&new_lsn)
+            .fetch_one(&mut *tx)
+            .await
+            .expect("security barrier prevents out-of-window predicate evaluation");
+            q!("RESET ROLE").execute(&mut *tx).await.unwrap();
+            q!("ROLLBACK TO SAVEPOINT direct_leak_test")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+        }
+    }
+    let commit_start = Instant::now();
     tx.commit()
         .await
         .expect("commit downstream refresh after reading its staged window");
-    (
-        staged_rows,
-        staged_bytes,
-        refresh_start.elapsed().as_micros() as u64,
-    )
+    let commit_us = commit_start.elapsed().as_micros() as u64;
+    if direct {
+        let removed: bool = q_scalar!("SELECT pg_catalog.to_regclass($1) IS NULL")
+            .bind(&stage)
+            .fetch_one(&mut **conn)
+            .await
+            .expect("check bounded view cleanup after commit");
+        assert!(
+            removed,
+            "direct reader and its owner grant must not outlive the transaction"
+        );
+    }
+    (staged_rows, staged_bytes, refresh_us + commit_us)
 }
 
 #[cfg(feature = "e2e-unsafe-test-hooks")]
@@ -1958,6 +2069,15 @@ async fn test_phase35_signed_segment_reference_recovery_and_followup_cycles() {
     .await;
     db.execute("UPDATE public.stable_source_b SET payload_001=payload_001 || '-phase35-b' WHERE satz_id=17")
         .await;
+    if std::env::var_os("PGT_TEST_DIRECT_SEGMENT").is_some() {
+        db.execute("DELETE FROM public.stable_source_a WHERE satz_id=12")
+            .await;
+        db.execute(&format!(
+            "INSERT INTO public.stable_source_a {}",
+            source_values(99, 99)
+        ))
+        .await;
+    }
     db.create_st(
         "segment_expected",
         &cdc_watch_query(&projected_query()),
@@ -2080,8 +2200,13 @@ async fn test_phase35_signed_segment_reference_recovery_and_followup_cycles() {
         .await
         .expect("acquire actual Phase 3.5 evidence connection");
     assert_eq!(
-        stage.signed_rows, 4,
-        "two changed identities yield exact D/I images"
+        stage.signed_rows,
+        if std::env::var_os("PGT_TEST_DIRECT_SEGMENT").is_some() {
+            6
+        } else {
+            4
+        },
+        "the changed identities yield exact signed images"
     );
     assert!(
         stage.bytes > 0,
@@ -2507,6 +2632,46 @@ async fn test_phase35_signed_segment_reference_recovery_and_followup_cycles() {
         stage.signed_rows,
         "paused consumer remains at its previous frontier after recovery"
     );
+    let ordinary_rows = if std::env::var_os("PGT_TEST_DIRECT_SEGMENT").is_some() {
+        refresh_internal(&mut conn, "segment_live").await;
+        refresh_internal(&mut conn, "segment_expected").await;
+        let rows: i64 = q_scalar!(&format!(
+            "SELECT count(*)::bigint FROM ONLY {}",
+            fixture.segment_buffer
+        ))
+        .fetch_one(&mut *conn)
+        .await
+        .expect("count ordinary CDC overlapping the segment window");
+        assert!(
+            rows > 0,
+            "the direct window must include ordinary CDC as well as the segment"
+        );
+        rows
+    } else {
+        0
+    };
+    if ordinary_rows > 0 {
+        q!("CREATE ROLE phase35_direct_owner NOLOGIN")
+            .execute(&mut *conn)
+            .await
+            .expect("create unprivileged consumer owner");
+        q!("GRANT CREATE ON SCHEMA public TO phase35_direct_owner")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        q!("GRANT USAGE ON SCHEMA pgtrickle TO phase35_direct_owner")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        q!("GRANT SELECT ON public.segment_live TO phase35_direct_owner")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        q!("ALTER TABLE public.segment_child_a OWNER TO phase35_direct_owner")
+            .execute(&mut *conn)
+            .await
+            .expect("assign non-superuser consumer owner");
+    }
     let child_a_previous_lsn: String = q_scalar!(
         "SELECT COALESCE(frontier->'sources'->$1->>'lsn', '0/0')
            FROM pgtrickle.pgt_stream_tables WHERE pgt_name='segment_child_a'"
@@ -2515,8 +2680,76 @@ async fn test_phase35_signed_segment_reference_recovery_and_followup_cycles() {
     .fetch_one(&mut *conn)
     .await
     .expect("read paused-independent consumer's previous segment frontier");
+    if ordinary_rows > 0 {
+        let (child_id, source_oid): (i64, i64) = q_as!("SELECT child.pgt_id, d.source_relid::bigint FROM pgtrickle.pgt_stream_tables child JOIN pgtrickle.pgt_dependencies d USING (pgt_id) WHERE child.pgt_name='segment_child_a' AND d.source_type='STREAM_TABLE'")
+            .fetch_one(&mut *conn).await.expect("resolve rollback test stage");
+        let temp_view = format!(
+            "pg_temp.{}",
+            quote_test_identifier(&format!("__pgt_cdc_{child_id}_{source_oid}"))
+        );
+        let mut tx = conn
+            .begin()
+            .await
+            .expect("begin direct-reader rollback test");
+        q!("SET LOCAL pg_trickle.e2e_signed_segment_reader = 'on'")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        q!("SET LOCAL pg_trickle.e2e_direct_segment = 'on'")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        q!("SELECT pgtrickle.refresh_stream_table('segment_child_a')")
+            .execute(&mut *tx)
+            .await
+            .expect("refresh before rollback");
+        let mut competing = db.pool.acquire().await.expect("connect competing writer");
+        let mut competing_tx = competing.begin().await.expect("begin competing writer");
+        let locked = q!(&format!(
+            "LOCK TABLE {} IN ROW EXCLUSIVE MODE NOWAIT",
+            fixture.segment_buffer
+        ))
+        .execute(&mut *competing_tx)
+        .await;
+        let lock_error =
+            locked.expect_err("the complete CDC window stays fenced until transaction end");
+        assert_eq!(
+            lock_error
+                .as_database_error()
+                .and_then(|error| error.code())
+                .as_deref(),
+            Some("55P03")
+        );
+        competing_tx.rollback().await.unwrap();
+        tx.rollback()
+            .await
+            .expect("roll back direct reader and apply");
+        let after: String = q_scalar!("SELECT COALESCE(frontier->'sources'->$1->>'lsn', '0/0') FROM pgtrickle.pgt_stream_tables WHERE pgt_name='segment_child_a'")
+            .bind(format!("pgt_{}", fixture.segment_pgt_id)).fetch_one(&mut *conn).await.unwrap();
+        assert_eq!(
+            after, child_a_previous_lsn,
+            "rollback preserves consumer frontier"
+        );
+        assert_ne!(
+            child_multiset_difference(&mut conn, "segment_child_a", "segment_live").await,
+            0,
+            "rollback restores consumer rows"
+        );
+        let removed: bool = q_scalar!("SELECT pg_catalog.to_regclass($1) IS NULL")
+            .bind(&temp_view)
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+        assert!(removed, "rollback removes direct view and grant");
+    }
     let (staged_window_rows, consumer_temp_bytes, consumer_refresh_us) =
         refresh_internal_with_segment_reader(&mut conn, "segment_child_a", true).await;
+    if ordinary_rows > 0 {
+        assert!(
+            staged_window_rows > stage.signed_rows,
+            "the bounded window includes ordinary CDC"
+        );
+    }
     let child_a_difference =
         child_multiset_difference(&mut conn, "segment_child_a", "segment_live").await;
     let child_a_frontier: String = q_scalar!(
@@ -2623,7 +2856,7 @@ async fn test_phase35_signed_segment_reference_recovery_and_followup_cycles() {
         .expect("exercise safe append-only reversion on a signed D/I window");
     let (child_b_staged_rows, _, _) =
         refresh_internal_with_segment_reader(&mut conn, "segment_child_b", true).await;
-    assert_eq!(child_b_staged_rows, stage.signed_rows);
+    assert_eq!(child_b_staged_rows, staged_window_rows);
     assert_eq!(
         child_multiset_difference(&mut conn, "segment_child_b", "segment_live").await,
         0
@@ -3522,6 +3755,13 @@ async fn test_phase35_signed_segment_reference_20k_bounded_measurement() {
 
     let (segment_window_rows, segment_delta_stage_bytes, segment_consumer_us) =
         refresh_internal_with_segment_reader(&mut conn, "segment_child_a", true).await;
+    let (same_window_rows, same_window_bytes, same_window_us) =
+        refresh_internal_with_segment_reader(&mut conn, "segment_child_b", true).await;
+    assert_eq!(same_window_rows, segment_stage.signed_rows);
+    assert_eq!(
+        child_multiset_difference(&mut conn, "segment_child_b", "segment_live").await,
+        0
+    );
     let (copy_window_rows, copy_delta_stage_bytes, copy_consumer_us) =
         refresh_internal_with_segment_reader(&mut conn, "copy_child_a", false).await;
     assert_eq!(segment_window_rows, segment_stage.signed_rows);
@@ -3617,10 +3857,12 @@ async fn test_phase35_signed_segment_reference_20k_bounded_measurement() {
         },
         "delta_stage_bytes": {
             "reference": segment_delta_stage_bytes,
+            "same_segment_materialized": same_window_bytes,
             "copy_control": copy_delta_stage_bytes,
         },
         "consumer_refresh_us": {
             "reference": segment_consumer_us,
+            "same_segment_materialized": same_window_us,
             "copy_control": copy_consumer_us,
         },
         "consumer_frontiers": true,
