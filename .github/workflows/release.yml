@@ -690,7 +690,12 @@ jobs:
           tar xzf "$ARCHIVE" -C candidate --strip-components=1
           test -f candidate/extension/pg_trickle.control
           test -f candidate/lib/pg_trickle.so
-          docker build -t pg_trickle_release_candidate:local \
+          POSTGRES_BASE_IMAGE=postgres:18.6
+          if [[ "${{ matrix.image_mode }}" == "timescaledb" ]]; then
+            POSTGRES_BASE_IMAGE=postgres:18.7
+          fi
+          docker build --build-arg "POSTGRES_BASE_IMAGE=${POSTGRES_BASE_IMAGE}" \
+            -t pg_trickle_release_candidate:local \
             -f tests/Dockerfile.release-e2e .
           if [[ "${{ matrix.image_mode }}" == "pgvector" ]]; then
             if [[ "${{ matrix.pgvector_version }}" == "1.0.0" ]]; then

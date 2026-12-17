@@ -376,3 +376,18 @@ class RetirementContractTests(unittest.TestCase):
             next(s for s in broken["required_suites"] if s["id"] == "timescaledb-2.32.3")[field] = value
             with self.assertRaises(SystemExit):
                 gate.check_timescaledb_contract(broken)
+
+    def test_timescaledb_runtime_base_requires_postgresql_18_7(self):
+        workflow = (gate.prior.ROOT / ".github/workflows/release.yml").read_text()
+        dockerfile = (gate.prior.ROOT / "tests/Dockerfile.release-e2e").read_text()
+        gate.check_timescaledb_runtime_base(workflow, dockerfile)
+        bad_workflow = workflow.replace("POSTGRES_BASE_IMAGE=postgres:18.7", "POSTGRES_BASE_IMAGE=postgres:18.6", 1)
+        bad_build = workflow.replace('--build-arg "POSTGRES_BASE_IMAGE=${POSTGRES_BASE_IMAGE}"', "", 1)
+        bad_dockerfile = dockerfile.replace("FROM ${POSTGRES_BASE_IMAGE}", "FROM postgres:18.6", 1)
+        for candidate_workflow, candidate_dockerfile in (
+            (bad_workflow, dockerfile),
+            (bad_build, dockerfile),
+            (workflow, bad_dockerfile),
+        ):
+            with self.assertRaises(SystemExit):
+                gate.check_timescaledb_runtime_base(candidate_workflow, candidate_dockerfile)

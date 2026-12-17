@@ -147,11 +147,12 @@ def provision(package: Path, commit: str, version: str, directory: Path, label: 
     if postgres_id != pinned_id or postgres_image["RootFS"]["Layers"] != pinned_image["RootFS"]["Layers"]:
         raise ValueError("PostgreSQL repository digest does not identify the selected image")
     dockerfile = (ROOT / "tests/Dockerfile.release-e2e").read_text(encoding="utf-8")
-    if not dockerfile.startswith("FROM postgres:18.6\n"):
+    base_image_arg = "ARG POSTGRES_BASE_IMAGE=postgres:18.6\nFROM ${POSTGRES_BASE_IMAGE}\n"
+    if not dockerfile.startswith(base_image_arg):
         raise ValueError("release image recipe has an unexpected PostgreSQL base")
     pinned_dockerfile = context / "Dockerfile.exploratory"
     with pinned_dockerfile.open("x", encoding="utf-8") as output:
-        output.write(dockerfile.replace("FROM postgres:18.6\n", f"FROM {postgres_ref}\n", 1))
+        output.write(dockerfile.replace(base_image_arg, f"FROM {postgres_ref}\n", 1))
     logged(["docker", "build", "--platform", "linux/amd64", "-t", base_tag, "-f", str(pinned_dockerfile), str(context)],
            directory / "image-base.log", cwd=ROOT)
     base_id, base_image = inspect_image(base_tag)
