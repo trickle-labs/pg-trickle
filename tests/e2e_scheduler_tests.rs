@@ -3797,3 +3797,154 @@ async fn test_scheduler_reinitializes_on_inner_nested_view_replace() {
     );
     db.assert_st_matches_query("r_sched.g", query).await;
 }
+
+#[tokio::test]
+async fn test_scheduler_reinitializes_non_superuser_view_without_crash_loop() {
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
+    configure_fast_scheduler(&db).await;
+
+    let start_time_before: String = db
+        .query_scalar("SELECT pg_postmaster_start_time()::text")
+        .await;
+
+    db.execute_seq(&[
+        "CREATE ROLE app_owner NOSUPERUSER NOBYPASSRLS NOLOGIN",
+        "CREATE SCHEMA s AUTHORIZATION app_owner",
+        "GRANT USAGE ON SCHEMA pgtrickle TO app_owner",
+        "GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA pgtrickle TO app_owner",
+    ])
+    .await;
+
+    let has_catalog_select: bool = db
+        .query_scalar(
+            "SELECT has_table_privilege('app_owner', 'pgtrickle.pgt_stream_tables', 'SELECT')",
+        )
+        .await;
+    assert!(
+        !has_catalog_select,
+        "app_owner must not have SELECT on pgtrickle.pgt_stream_tables"
+    );
+
+    let query = "SELECT x.id, x.w FROM (SELECT id, w FROM s.v1) x";
+
+    {
+        let mut conn = db.pool.acquire().await.expect("acquire connection");
+        for stmt in [
+            "SET ROLE app_owner",
+            "CREATE TABLE s.t1 (id int PRIMARY KEY, v int NOT NULL)",
+            "INSERT INTO s.t1 SELECT g, g FROM generate_series(1, 50) g",
+            "CREATE VIEW s.v1 AS SELECT id, v * 1 AS w FROM s.t1",
+            "SELECT pgtrickle.create_stream_table(name => 's.st', \
+             query => 'SELECT x.id, x.w FROM (SELECT id, w FROM s.v1) x', \
+             schedule => '1s', refresh_mode => 'DIFFERENTIAL')",
+            "RESET ROLE",
+        ] {
+            sqlx::query(stmt)
+                .execute(&mut *conn)
+                .await
+                .unwrap_or_else(|e| panic!("statement failed ({stmt}): {e}"));
+        }
+    }
+    db.assert_st_matches_query("s.st", query).await;
+
+    let baseline_reinit: i64 = db
+        .query_scalar(
+            "SELECT COALESCE(MAX(h.refresh_id), 0) FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+             WHERE s.pgt_schema = 's' AND s.pgt_name = 'st'",
+        )
+        .await;
+
+    {
+        let mut conn = db.pool.acquire().await.expect("acquire connection");
+        sqlx::query("SET ROLE app_owner")
+            .execute(&mut *conn)
+            .await
+            .expect("SET ROLE app_owner");
+        sqlx::query("CREATE OR REPLACE VIEW s.v1 AS SELECT id, v * 2 AS w FROM s.t1")
+            .execute(&mut *conn)
+            .await
+            .expect("replace s.v1 as app_owner");
+        sqlx::query("RESET ROLE")
+            .execute(&mut *conn)
+            .await
+            .expect("RESET ROLE");
+    }
+
+    assert!(
+        db.wait_for_condition(
+            "scheduler automatically reinitializes non-superuser s.st after view replace",
+            &format!(
+                "SELECT EXISTS ( \
+                    SELECT 1 FROM pgtrickle.pgt_refresh_history h \
+                    JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+                    WHERE s.pgt_schema = 's' AND s.pgt_name = 'st' \
+                      AND h.refresh_id > {baseline_reinit} \
+                      AND h.action = 'REINITIALIZE' AND h.status = 'COMPLETED' \
+                      AND h.initiated_by = 'SCHEDULER' \
+                      AND NOT s.needs_reinit \
+                )"
+            ),
+            Duration::from_secs(30),
+            Duration::from_millis(100),
+        )
+        .await,
+        "Scheduler must reinitialize non-superuser view stream table without aborting"
+    );
+
+    db.assert_st_matches_query("s.st", query).await;
+
+    let post_reinit_id: i64 = db
+        .query_scalar(
+            "SELECT COALESCE(MAX(h.refresh_id), 0) FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+             WHERE s.pgt_schema = 's' AND s.pgt_name = 'st'",
+        )
+        .await;
+
+    db.execute("INSERT INTO s.t1 VALUES (51, 51)").await;
+    assert!(
+        db.wait_for_condition(
+            "scheduler applies post-reinit insert differentially",
+            &format!(
+                "SELECT EXISTS ( \
+                    SELECT 1 FROM pgtrickle.pgt_refresh_history h \
+                    JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+                    WHERE s.pgt_schema = 's' AND s.pgt_name = 'st' \
+                      AND h.refresh_id > {post_reinit_id} \
+                      AND h.action = 'DIFFERENTIAL' AND h.status = 'COMPLETED' \
+                      AND NOT h.was_full_fallback \
+                )"
+            ),
+            Duration::from_secs(30),
+            Duration::from_millis(100),
+        )
+        .await,
+        "Subsequent write must refresh differentially after scheduled non-superuser reinit"
+    );
+    db.assert_st_matches_query("s.st", query).await;
+
+    let start_time_after: String = db
+        .query_scalar("SELECT pg_postmaster_start_time()::text")
+        .await;
+    assert_eq!(
+        start_time_before, start_time_after,
+        "PostgreSQL postmaster must not restart during non-superuser view reinitialization"
+    );
+
+    let logs_out = std::process::Command::new("docker")
+        .args(["logs", db.container_id()])
+        .output()
+        .expect("inspect dedicated PostgreSQL container logs");
+    let logs = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&logs_out.stdout),
+        String::from_utf8_lossy(&logs_out.stderr)
+    );
+    assert!(
+        !logs.contains("non-unwinding panic")
+            && !logs.contains("terminated by signal 6")
+            && !logs.contains("terminating any other active server processes"),
+        "PostgreSQL logs must show no backend crash loop:\n{logs}"
+    );
+}
