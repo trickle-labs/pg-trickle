@@ -251,8 +251,14 @@ def verify(c, old_g, new_g, child_b=True):
 
 def retire(c, g, leaf):
     assert e.one(c, "SELECT g FROM root") != g
-    c.execute(f"VACUUM (TRUNCATE ON) w{g}")
-    assert e.one(c, f"SELECT pg_relation_size('w{g}')") == 0
+
+    def reclaimed():
+        c.execute(f"VACUUM (TRUNCATE ON) w{g}")
+        return e.one(c, f"SELECT pg_relation_size('w{g}')") == 0
+
+    # VACUUM can defer truncation after a reader exits while another snapshot
+    # or relation lock is still active. Retry the proof before detaching.
+    e.wait(reclaimed)
     c.execute(f"ALTER TABLE generations DETACH PARTITION {leaf} CONCURRENTLY")
 
     def drop(worker):
@@ -354,6 +360,7 @@ def exercise(box):
         drop(c)
     checkpoint(c)
     assert not inventory(c, "after_retirement")
+    e.log(recovered="retirement_before_commit")
     admit(c)
     e.log(passed=True)
     c.close()
