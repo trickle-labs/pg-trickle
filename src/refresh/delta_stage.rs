@@ -457,11 +457,15 @@ impl DeltaStage {
                         reason: "upstream stream table metadata is missing".to_string(),
                     })?;
                 let key = format!("pgt_{upstream_pgt_id}");
+                #[cfg(feature = "e2e-unsafe-test-hooks")]
+                let buffer = Self::e2e_signed_segment_reader(upstream_pgt_id, &change_schema)?;
+                #[cfg(not(feature = "e2e-unsafe-test-hooks"))]
+                let buffer = format!("{change_schema}.changes_pgt_{upstream_pgt_id}");
                 // The persistent buffer is the authoritative history for
                 // both (prev, new] and post-bound inverse reconstruction.
                 // A current-refresh-only delta cannot substitute for it.
                 (
-                    format!("{change_schema}.changes_pgt_{upstream_pgt_id}"),
+                    buffer,
                     frontier_lsn(prev_frontier, &key),
                     frontier_lsn(new_frontier, &key),
                 )
@@ -485,6 +489,49 @@ impl DeltaStage {
         }
 
         Ok(stage)
+    }
+
+    /// Test-only opt-in for a manifest-backed reader over immutable Phase 3.5
+    /// relations. Release builds always read the existing CDC parent directly.
+    #[cfg(feature = "e2e-unsafe-test-hooks")]
+    pub(crate) fn e2e_signed_segment_reader(
+        pgt_id: i64,
+        change_schema: &str,
+    ) -> Result<String, PgTrickleError> {
+        let enabled = Spi::get_one::<bool>(
+            "SELECT COALESCE(current_setting('pg_trickle.e2e_signed_segment_reader', true) = 'on', false)",
+        )
+        .map_err(|error| PgTrickleError::SpiError(error.to_string()))?
+        .unwrap_or(false);
+        let buffer = if enabled {
+            format!("{change_schema}.__pgt_segment_reader_{pgt_id}")
+        } else {
+            format!("{change_schema}.changes_pgt_{pgt_id}")
+        };
+        let exists = Spi::get_one_with_args::<bool>(
+            "SELECT pg_catalog.to_regclass($1) IS NOT NULL",
+            &[buffer.as_str().into()],
+        )
+        .map_err(|error| PgTrickleError::SpiError(error.to_string()))?
+        .unwrap_or(false);
+        if !exists {
+            return Err(PgTrickleError::CdcStateInvalid {
+                pgt_id,
+                source_name: format!("pgt_{pgt_id}"),
+                buffer,
+                reason: "the test-only signed-segment reader relation is missing".into(),
+            });
+        }
+        Ok(buffer)
+    }
+
+    #[cfg(feature = "e2e-unsafe-test-hooks")]
+    pub(crate) fn e2e_signed_segment_reader_quoted(
+        pgt_id: i64,
+        change_schema: &str,
+    ) -> Result<String, PgTrickleError> {
+        let buffer = Self::e2e_signed_segment_reader(pgt_id, change_schema)?;
+        quote_qualified(&buffer)
     }
 
     fn stage_source(

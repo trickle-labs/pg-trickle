@@ -908,8 +908,8 @@ fn execute_manual_full_refresh_target(
     //
     // Capturing the LSNs before the INSERT ensures the frontier reflects
     // at most the data that was visible to the INSERT.
-    let change_schema_for_snapshot =
-        crate::config::pg_trickle_change_buffer_schema().replace('"', "\"\"");
+    let change_schema_snapshot_raw = crate::config::pg_trickle_change_buffer_schema();
+    let change_schema_for_snapshot = change_schema_snapshot_raw.replace('"', "\"\"");
     let mut st_source_lsn_snapshot = Vec::new();
     for dep in dependencies
         .iter()
@@ -932,12 +932,17 @@ fn execute_manual_full_refresh_target(
                 reason: "required stream-table change buffer is missing".to_string(),
             });
         }
+        #[cfg(feature = "e2e-unsafe-test-hooks")]
+        let buffer = crate::refresh::delta_stage::DeltaStage::e2e_signed_segment_reader_quoted(
+            upstream_pgt_id,
+            &change_schema_snapshot_raw,
+        )?;
+        #[cfg(not(feature = "e2e-unsafe-test-hooks"))]
+        let buffer = format!("\"{change_schema_for_snapshot}\".changes_pgt_{upstream_pgt_id}");
         let lsn = Spi::get_one_with_args::<String>(
             &format!(
                 "SELECT LEAST(COALESCE(MAX(lsn), '0/0'::pg_lsn), $1::pg_lsn)::text \
-                 FROM \"{schema}\".changes_pgt_{id}",
-                schema = change_schema_for_snapshot,
-                id = upstream_pgt_id,
+                 FROM {buffer}"
             ),
             &[safe_bound.as_str().into()],
         )
@@ -1398,7 +1403,7 @@ fn upstream_st_source_positions(
     st: &StreamTableMeta,
     safe_bound: &str,
 ) -> Result<Vec<(i64, String)>, PgTrickleError> {
-    let change_schema = crate::config::pg_trickle_change_buffer_schema().replace('"', "\"\"");
+    let change_schema = crate::config::pg_trickle_change_buffer_schema();
     StDependency::get_for_st(st.pgt_id)?
         .into_iter()
         .filter(|dependency| dependency.source_type == "STREAM_TABLE")
@@ -1418,11 +1423,22 @@ fn upstream_st_source_positions(
                     reason: "required stream-table change buffer is missing".to_string(),
                 });
             }
-            // nosemgrep: rust.spi.get_one_with_args.dynamic-format — change_schema is escaped and the table suffix is a catalog-derived integer.
+            // nosemgrep: rust.spi.get_one_with_args.dynamic-format — the catalog-derived table name is parsed and both relation identifiers are quoted below.
+            #[cfg(feature = "e2e-unsafe-test-hooks")]
+            let buffer = crate::refresh::delta_stage::DeltaStage::e2e_signed_segment_reader_quoted(
+                upstream_pgt_id,
+                &change_schema,
+            )?;
+            #[cfg(not(feature = "e2e-unsafe-test-hooks"))]
+            let buffer = format!(
+                "{}.{}",
+                crate::api::helpers::quote_identifier(&change_schema),
+                crate::api::helpers::quote_identifier(&format!("changes_pgt_{upstream_pgt_id}"))
+            );
             let lsn = Spi::get_one_with_args::<String>(
                 &format!(
                     "SELECT LEAST(COALESCE(MAX(lsn), '0/0'::pg_lsn), $1::pg_lsn)::text \
-                     FROM \"{change_schema}\".changes_pgt_{upstream_pgt_id}"
+                     FROM {buffer}"
                 ),
                 &[safe_bound.into()],
             )

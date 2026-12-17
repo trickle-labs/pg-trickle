@@ -20,6 +20,216 @@ use pgrx::prelude::*;
 use std::panic::AssertUnwindSafe;
 use std::time::{Duration, Instant};
 
+/// Test-only entry point for exercising the production Phase 3.5 generator
+/// without entering the Shadow FULL dispatch path guarded by #1721.
+#[cfg(feature = "e2e-unsafe-test-hooks")]
+#[pg_extern(schema = "pgtrickle")]
+fn e2e_stage_shadow_diff(build_id: i64, generation: i64) -> bool {
+    use pgrx::bgworkers::BackgroundWorkerBuilder;
+
+    let is_superuser = Spi::get_one::<bool>(
+        "SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user",
+    )
+    .unwrap_or(Some(false))
+    .unwrap_or(false);
+    if !is_superuser {
+        pgrx::error!("Phase 3.5 test hook requires a superuser");
+    }
+    let database = Spi::get_one::<String>("SELECT current_database()::text")
+        .unwrap_or(None)
+        .unwrap_or_else(|| pgrx::error!("current_database() returned NULL"));
+    let extra = format!("{database}|{build_id}|{generation}");
+    if extra.len() > 128 {
+        pgrx::error!("Phase 3.5 test worker argument exceeds PostgreSQL's 128-byte limit");
+    }
+    // SAFETY: MyProcPid is valid in the calling backend and is used only for
+    // the dynamic worker's startup/shutdown notification.
+    let notify_pid = unsafe { pg_sys::MyProcPid };
+    let worker = BackgroundWorkerBuilder::new("pg_trickle e2e Phase 3.5 stage")
+        .set_function("pg_trickle_e2e_shadow_diff_stage_main")
+        .set_library("pg_trickle")
+        .enable_spi_access()
+        .set_extra(&extra)
+        .set_notify_pid(notify_pid)
+        .set_restart_time(None)
+        .load_dynamic()
+        .unwrap_or_else(|_| pgrx::error!("could not start Phase 3.5 test worker"));
+    worker
+        .wait_for_startup()
+        .unwrap_or_else(|status| pgrx::error!("Phase 3.5 test worker did not start: {status:?}"));
+    worker
+        .wait_for_shutdown()
+        .unwrap_or_else(|status| pgrx::error!("Phase 3.5 test worker stopped with {status:?}"));
+
+    Spi::get_one_with_args::<bool>(
+        "SELECT state = 'CUTOVER' AND diff_relid IS NOT NULL AND diff_table_name IS NOT NULL
+           FROM pgtrickle.pgt_shadow_builds WHERE build_id = $1 AND generation = $2",
+        &[build_id.into(), generation.into()],
+    )
+    .unwrap_or(None)
+    .unwrap_or(false)
+}
+
+/// Run the actual Phase 3.5 staging function from a registered worker so its
+/// transaction and writer-fencing requirements remain intact in this test.
+#[cfg(feature = "e2e-unsafe-test-hooks")]
+#[pg_guard]
+#[unsafe(no_mangle)]
+pub extern "C-unwind" fn pg_trickle_e2e_shadow_diff_stage_main(_arg: pg_sys::Datum) {
+    use crate::refresh::shadow_build::ShadowBuildContext;
+    use crate::refresh::shadow_lifecycle::ShadowTriggerKind;
+    use pgrx::bgworkers::{BackgroundWorker, SignalWakeFlags};
+
+    BackgroundWorker::attach_signal_handlers(SignalWakeFlags::SIGHUP);
+    let mut fields = BackgroundWorker::get_extra().split('|');
+    let (Some(database), Some(build_id), Some(generation), None) =
+        (fields.next(), fields.next(), fields.next(), fields.next())
+    else {
+        pgrx::warning!("malformed Phase 3.5 test worker argument");
+        return;
+    };
+    let (Ok(build_id), Ok(generation)) = (build_id.parse::<i64>(), generation.parse::<i64>())
+    else {
+        pgrx::warning!("invalid Phase 3.5 test worker identifiers");
+        return;
+    };
+    BackgroundWorker::connect_worker_to_spi(Some(database), None);
+
+    let context = BackgroundWorker::transaction(AssertUnwindSafe(|| {
+        load_e2e_shadow_build_context(build_id, generation)
+    }));
+    let result = context.and_then(|mut ctx| execute_shadow_diff_staging(&mut ctx));
+    if let Err(error) = result {
+        pgrx::warning!("Phase 3.5 test stage failed: {error}");
+        BackgroundWorker::transaction(AssertUnwindSafe(|| {
+            let _ = Spi::run_with_args(
+                "UPDATE pgtrickle.pgt_shadow_builds
+                    SET state = 'FAILED', error_code = 'E2E_PHASE35_FAILED',
+                        error_detail = $1, updated_at = now()
+                  WHERE build_id = $2 AND generation = $3 AND state = 'STAGING_DIFF'",
+                &[
+                    error.to_string().as_str().into(),
+                    build_id.into(),
+                    generation.into(),
+                ],
+            );
+        }));
+    }
+
+    fn load_e2e_shadow_build_context(
+        build_id: i64,
+        generation: i64,
+    ) -> Result<ShadowBuildContext, PgTrickleError> {
+        fn decode_hex(value: &str) -> Result<Vec<u8>, PgTrickleError> {
+            if value.len() % 2 != 0 {
+                return Err(PgTrickleError::InternalError(
+                    "invalid test fingerprint hex".into(),
+                ));
+            }
+            (0..value.len())
+                .step_by(2)
+                .map(|index| {
+                    u8::from_str_radix(&value[index..index + 2], 16)
+                        .map_err(|error| PgTrickleError::InternalError(error.to_string()))
+                })
+                .collect()
+        }
+        let json = Spi::get_one_with_args::<String>(
+            "SELECT jsonb_build_object(
+                'pgt_id', pgt_id, 'generation', generation,
+                'owner_lock_key', owner_lock_key, 'live_relid', live_relid::bigint,
+                'shadow_relid', shadow_relid::bigint, 'shadow_table_name', shadow_table_name,
+                'start_contract_gen', start_contract_gen,
+                'storage_fingerprint', encode(storage_fingerprint, 'hex'),
+                'shadow_fingerprint', CASE WHEN shadow_fingerprint IS NULL THEN NULL
+                                           ELSE encode(shadow_fingerprint, 'hex') END,
+                'frozen_sources', frozen_sources,
+                'baseline_frontier', baseline_frontier,
+                'shadow_frontier', shadow_frontier,
+                'trigger_kind', trigger_kind
+             )::text
+             FROM pgtrickle.pgt_shadow_builds
+             WHERE build_id = $1 AND generation = $2 AND state = 'STAGING_DIFF'",
+            &[build_id.into(), generation.into()],
+        )
+        .map_err(|error| PgTrickleError::SpiError(error.to_string()))?
+        .ok_or_else(|| PgTrickleError::InternalError("test shadow build is missing".into()))?;
+        let value: serde_json::Value = serde_json::from_str(&json)
+            .map_err(|error| PgTrickleError::InternalError(error.to_string()))?;
+        let integer = |name: &str| {
+            value
+                .get(name)
+                .and_then(serde_json::Value::as_i64)
+                .ok_or_else(|| PgTrickleError::InternalError(format!("test build lacks {name}")))
+        };
+        let string = |name: &str| {
+            value
+                .get(name)
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| PgTrickleError::InternalError(format!("test build lacks {name}")))
+        };
+        let pgt_id = integer("pgt_id")?;
+        let st = StreamTableMeta::get_by_id(pgt_id)?.ok_or_else(|| {
+            PgTrickleError::InternalError("test stream table metadata is missing".into())
+        })?;
+        let json_value = |name: &str| {
+            value
+                .get(name)
+                .filter(|value| !value.is_null())
+                .cloned()
+                .ok_or_else(|| PgTrickleError::InternalError(format!("test build lacks {name}")))
+        };
+        let frontier = |name: &str| -> Result<crate::version::Frontier, PgTrickleError> {
+            serde_json::from_value(json_value(name)?)
+                .map_err(|error| PgTrickleError::InternalError(error.to_string()))
+        };
+        let frozen_sources = serde_json::from_value(json_value("frozen_sources")?)
+            .map_err(|error| PgTrickleError::InternalError(error.to_string()))?;
+        let trigger_kind = ShadowTriggerKind::parse(&string("trigger_kind")?)
+            .ok_or_else(|| PgTrickleError::InternalError("invalid test trigger kind".into()))?;
+        let shadow_fingerprint = value
+            .get("shadow_fingerprint")
+            .and_then(serde_json::Value::as_str)
+            .map(decode_hex)
+            .transpose()?
+            .unwrap_or_default();
+
+        Ok(ShadowBuildContext {
+            build_id,
+            pgt_id,
+            pgt_schema: st.pgt_schema.clone(),
+            pgt_name: st.pgt_name.clone(),
+            generation,
+            owner_lock_key: integer("owner_lock_key")?,
+            live_relid: pg_sys::Oid::from(integer("live_relid")? as u32),
+            shadow_relid: pg_sys::Oid::from(integer("shadow_relid")? as u32),
+            shadow_table_name: string("shadow_table_name")?,
+            start_contract_gen: integer("start_contract_gen")?,
+            storage_fingerprint: decode_hex(&string("storage_fingerprint")?)?,
+            shadow_fingerprint,
+            frozen_sources,
+            cloned_user_indexes: Vec::new(),
+            baseline_frontier: frontier("baseline_frontier")?,
+            shadow_frontier: frontier("shadow_frontier")?,
+            initial_live_frontier: st.frontier.clone(),
+            trigger_kind,
+            full_reason: crate::refresh::FullRefreshReason::new(
+                crate::refresh::RefreshReasonCode::ForceFullRefresh,
+                "test-only direct Phase 3.5 invocation",
+            ),
+            started_at: Instant::now(),
+            snapshot_queue_ms: 0,
+            snapshot_hold_ms: 0,
+            bulk_build_ms: 0,
+            index_build_ms: 0,
+            catchup_total_ms: 0,
+            rows_inserted_initial: 0,
+            last_catchup_rows: 0,
+        })
+    }
+}
+
 /// Phase 3.5: freeze the current deferred consumers and stage the signed
 /// row-image difference without assigning a publication LSN.
 pub(crate) fn execute_shadow_diff_staging(

@@ -3345,7 +3345,8 @@ pub(super) fn initialize_st(
     // Seed ST-source frontier entries too. Without them, the first
     // scheduled downstream refresh sees an empty frontier, rebuilds FULL,
     // then replays the same upstream buffer DIFFERENTIALLY.
-    let change_schema = crate::config::pg_trickle_change_buffer_schema().replace('"', "\"\"");
+    let change_schema_raw = crate::config::pg_trickle_change_buffer_schema();
+    let change_schema = change_schema_raw.replace('"', "\"\"");
     let mut st_source_lsn_snapshot = Vec::new();
     for dep in dependencies
         .iter()
@@ -3368,12 +3369,17 @@ pub(super) fn initialize_st(
                 reason: "required stream-table change buffer is missing".to_string(),
             });
         }
+        #[cfg(feature = "e2e-unsafe-test-hooks")]
+        let buffer = crate::refresh::delta_stage::DeltaStage::e2e_signed_segment_reader_quoted(
+            upstream_pgt_id,
+            &change_schema_raw,
+        )?;
+        #[cfg(not(feature = "e2e-unsafe-test-hooks"))]
+        let buffer = format!("\"{change_schema}\".changes_pgt_{upstream_pgt_id}");
         let lsn = Spi::get_one_with_args::<String>(
             &format!(
                 "SELECT LEAST(COALESCE(MAX(lsn), '0/0'::pg_lsn), $1::pg_lsn)::text \
-                 FROM \"{schema}\".changes_pgt_{id}",
-                schema = change_schema,
-                id = upstream_pgt_id,
+                 FROM {buffer}"
             ),
             &[safe_bound.as_str().into()],
         )

@@ -76,6 +76,8 @@ ALLOWED_MISSING: set[str] = {
     "parse_duration_seconds",
     # Dedicated ASan E2E hook, compiled only with the non-default test feature.
     "e2e_catch_security_context_error",
+    # Test-only bridge to the real Phase 3.5 generator; never in release builds.
+    "e2e_stage_shadow_diff",
 }
 
 

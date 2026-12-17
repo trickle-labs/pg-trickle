@@ -1620,10 +1620,11 @@ fn execute_differential_refresh_inner(
     // Also check ST (stream table) change buffers for pending changes.
     // Without this, pure ST-on-ST dependencies (catalog_source_oids is
     // empty) would always short-circuit and never run DIFFERENTIAL.
-    let any_st_changes = if !any_changes && !st_source_pgt_ids.is_empty() {
-        st_source_pgt_ids.iter().any(|&pgt_id| {
+    let mut any_st_changes = false;
+    if !any_changes {
+        for &pgt_id in &st_source_pgt_ids {
             if !crate::cdc::has_st_change_buffer(pgt_id, &change_schema) {
-                return false;
+                continue;
             }
             let key = format!("pgt_{pgt_id}");
             let prev_lsn = prev_frontier
@@ -1636,20 +1637,45 @@ fn execute_differential_refresh_inner(
                 .get(&key)
                 .map(|sv| sv.lsn.clone())
                 .unwrap_or_else(|| "0/0".to_string());
-            Spi::get_one::<bool>(&format!(
+            #[cfg(feature = "e2e-unsafe-test-hooks")]
+            let relation = {
+                let schema = crate::config::pg_trickle_change_buffer_schema();
+                let reader = crate::refresh::delta_stage::DeltaStage::e2e_signed_segment_reader(
+                    pgt_id, &schema,
+                )?;
+                let (schema, table) =
+                    reader
+                        .split_once('.')
+                        .ok_or_else(|| PgTrickleError::CdcStateInvalid {
+                            pgt_id: st.pgt_id,
+                            source_name: format!("pgt_id {pgt_id}"),
+                            buffer: reader.clone(),
+                            reason: "stream-table CDC source is not schema-qualified".to_string(),
+                        })?;
+                format!(
+                    "{}.{}",
+                    crate::api::helpers::quote_identifier(schema),
+                    crate::api::helpers::quote_identifier(table)
+                )
+            };
+            #[cfg(not(feature = "e2e-unsafe-test-hooks"))]
+            let relation = format!("\"{change_schema}\".changes_pgt_{pgt_id}");
+            let pending = Spi::get_one::<bool>(&format!(
                 "SELECT EXISTS(\
-                   SELECT 1 FROM \"{change_schema}\".changes_pgt_{pgt_id} \
+                   SELECT 1 FROM {relation} \
                    WHERE lsn > '{prev_lsn}'::pg_lsn \
                    AND lsn <= '{new_lsn}'::pg_lsn \
                    LIMIT 1\
                  )",
             ))
             .unwrap_or(Some(false))
-            .unwrap_or(false)
-        })
-    } else {
-        false
-    };
+            .unwrap_or(false);
+            if pending {
+                any_st_changes = true;
+                break;
+            }
+        }
+    }
 
     let user_triggers_mode = crate::config::pg_trickle_user_triggers_mode();
     let has_user_triggers = crate::cdc::has_user_triggers(st.pgt_relid)?;
@@ -1830,9 +1856,22 @@ fn execute_differential_refresh_inner(
                 .get(&key)
                 .map(|sv| sv.lsn.clone())
                 .unwrap_or_else(|| "0/0".to_string());
+            #[cfg(feature = "e2e-unsafe-test-hooks")]
+            let buffer = match crate::refresh::delta_stage::DeltaStage::e2e_signed_segment_reader_quoted(
+                pgt_id,
+                &change_schema,
+            ) {
+                Ok(buffer) => buffer,
+                Err(error) => {
+                    pgrx::warning!("[pg_trickle] signed-segment append-only probe failed: {error}");
+                    return true;
+                }
+            };
+            #[cfg(not(feature = "e2e-unsafe-test-hooks"))]
+            let buffer = format!("\"{change_schema}\".changes_pgt_{pgt_id}");
             match Spi::get_one::<bool>(&format!(
                 "SELECT EXISTS(\
-                   SELECT 1 FROM \"{change_schema}\".changes_pgt_{pgt_id} \
+                   SELECT 1 FROM {buffer} \
                    WHERE lsn > '{prev_lsn}'::pg_lsn \
                    AND lsn <= '{new_lsn}'::pg_lsn \
                    AND action IN ('D', 'U') \
@@ -1941,9 +1980,22 @@ fn execute_differential_refresh_inner(
                 .get(&key)
                 .map(|sv| sv.lsn.clone())
                 .unwrap_or_else(|| "0/0".to_string());
+            #[cfg(feature = "e2e-unsafe-test-hooks")]
+            let buffer = match crate::refresh::delta_stage::DeltaStage::e2e_signed_segment_reader_quoted(
+                pgt_id,
+                &change_schema,
+            ) {
+                Ok(buffer) => buffer,
+                Err(error) => {
+                    pgrx::warning!("[pg_trickle] signed-segment append-only probe failed: {error}");
+                    return true;
+                }
+            };
+            #[cfg(not(feature = "e2e-unsafe-test-hooks"))]
+            let buffer = format!("\"{change_schema}\".changes_pgt_{pgt_id}");
             match Spi::get_one::<bool>(&format!(
                 "SELECT EXISTS(\
-                   SELECT 1 FROM \"{change_schema}\".changes_pgt_{pgt_id} \
+                   SELECT 1 FROM {buffer} \
                    WHERE lsn > '{prev_lsn}'::pg_lsn \
                    AND lsn <= '{new_lsn}'::pg_lsn \
                    AND action IN ('D', 'U') \

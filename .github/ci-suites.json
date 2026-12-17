@@ -25013,6 +25013,30 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_stable_oid_publication::test_phase35_signed_segment_reference_20k_bounded_measurement": {
+      "allocation": "asan_only",
+      "features": "pg18,e2e-unsafe-test-hooks",
+      "harness": "restartable PostgreSQL 18 E2E image built with e2e-unsafe-test-hooks",
+      "risk_surface": "Bounded source-accurate Phase 3.5 publication and internal CDC reference comparison",
+      "assertion": "Actual Phase 3.5 signed output from matched 20K-row #1612-shaped streams is published by manifest reference or copied into the CDC parent; exact oracles, payload writes, cluster WAL distance, retained DeltaStage bytes, and both consumer frontiers are measured",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": "#[cfg(feature = \"e2e-unsafe-test-hooks\")]",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_stable_oid_publication::test_phase35_signed_segment_reference_recovery_and_followup_cycles": {
+      "allocation": "asan_only",
+      "features": "pg18,e2e-unsafe-test-hooks",
+      "harness": "restartable PostgreSQL 18 E2E image built with e2e-unsafe-test-hooks",
+      "risk_surface": "Actual Phase 3.5 signed images consumed by reference through internal CDC staging",
+      "assertion": "The production Phase 3.5 generator writes one logged image relation; a manifest-backed internal reader synthesizes publication metadata without copying images into the CDC parent, preserving exact output, stale-frontier and stage-OID rejection, late full-consumer initialization, append-only fallback, rollback, restart recovery, consumer retention, reader-safe generation cleanup and five later differential cycles",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": "#[cfg(feature = \"e2e-unsafe-test-hooks\")]",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_stable_oid_publication::test_shadow_signed_segment_20k_topology_bounded_comparison": {
       "allocation": "full_only",
       "features": "pg18",
