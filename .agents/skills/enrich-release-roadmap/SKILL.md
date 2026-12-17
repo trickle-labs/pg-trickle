@@ -7,8 +7,8 @@ description: "Review and improve a pg_trickle release plan using evidence from t
 
 Identify the smallest set of evidence-backed improvements needed to deliver the
 release's existing user promise. Do not invent work to fill categories. This
-skill plans and reviews work; use `implement-roadmap-version` for authorized
-implementation and `write-release-changelog` for user-facing shipped changes.
+skill plans and reviews work; follow `AGENTS.md` for separately authorized
+implementation and use `write-release-changelog` for user-facing shipped changes.
 
 ## 1. Establish scope and authority
 
