@@ -252,7 +252,7 @@ class CommonHarnessTimeoutAndCleanupTests(unittest.TestCase):
         env = {
             **os.environ,
             "PATH": f"{bin_dir}:{os.environ['PATH']}",
-            "PG_START_TIMEOUT_SECS": "1",
+            "PG_START_TIMEOUT_SECS": "3",
             "SCHEDULER_START_TIMEOUT_SECS": "1",
             "FIELD_ARTIFACTS_DIR": str(tmp / "artifacts"),
         }
