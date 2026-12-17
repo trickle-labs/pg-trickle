@@ -2986,6 +2986,39 @@ pub(crate) fn reconcile_source_descendants(
     Ok(DescendantReconcileOutcome::NoActionNeeded)
 }
 
+/// Promote durable `column_snapshot` baselines after a protected FULL
+/// reinitialization so recovered descendant/hypertable topology (including
+/// legacy snapshots lacking `partition_descendant_oids` or `is_hypertable`)
+/// does not trigger repeated reinitializations on subsequent refreshes.
+#[cfg(not(test))]
+pub(crate) fn promote_descendant_snapshots_after_reinit(pgt_id: i64) -> Result<(), PgTrickleError> {
+    for dep in StDependency::get_for_st(pgt_id)? {
+        if dep.source_type != "TABLE" {
+            continue;
+        }
+        let has_partition_oids = dep
+            .column_snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.get("partition_descendant_oids").is_some());
+        if has_partition_oids
+            || !matches!(
+                inspect_source_dependency_topology(dep.source_relid, dep.column_snapshot.as_ref())?,
+                DescendantTopologyStatus::Unchanged
+            )
+        {
+            store_column_snapshot_for_pgt_id(pgt_id, dep.source_relid)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn promote_descendant_snapshots_after_reinit(
+    _pgt_id: i64,
+) -> Result<(), PgTrickleError> {
+    Ok(())
+}
+
 /// Get the stored column snapshot for a dependency pair.
 ///
 /// Returns `None` if no snapshot is stored.

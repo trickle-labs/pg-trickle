@@ -453,16 +453,7 @@ pub fn execute_reinitialize_refresh(st: &StreamTableMeta) -> Result<(i64, i64), 
     // FULL rebuild. Only after the new output is materialized may its durable
     // source ancestry be promoted to the observed committed partition tree.
     // Otherwise every subsequent refresh would repeat the reinitialization.
-    for dep in crate::catalog::StDependency::get_for_st(st.pgt_id)? {
-        if dep.source_type == "TABLE"
-            && dep
-                .column_snapshot
-                .as_ref()
-                .is_some_and(|snapshot| snapshot.get("partition_descendant_oids").is_some())
-        {
-            crate::catalog::store_column_snapshot_for_pgt_id(st.pgt_id, dep.source_relid)?;
-        }
-    }
+    crate::catalog::promote_descendant_snapshots_after_reinit(st.pgt_id)?;
     let _window_plan = crate::window_state::prepare_for_protected_refresh(&updated)?;
     // REL-101-1: rebuild private set-operation state against the reinitialized
     // (possibly rewritten) query in the same transaction. Gated on the cheap

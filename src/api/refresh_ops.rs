@@ -456,16 +456,7 @@ pub(crate) fn execute_manual_refresh(
     let result = if st.topk_limit.is_some() {
         let topk_res = refresh::execute_topk_refresh(st)?;
         if st.needs_reinit {
-            for dep in StDependency::get_for_st(st.pgt_id)? {
-                if dep.source_type == "TABLE"
-                    && dep
-                        .column_snapshot
-                        .as_ref()
-                        .is_some_and(|snapshot| snapshot.get("partition_descendant_oids").is_some())
-                {
-                    crate::catalog::store_column_snapshot_for_pgt_id(st.pgt_id, dep.source_relid)?;
-                }
-            }
+            crate::catalog::promote_descendant_snapshots_after_reinit(st.pgt_id)?;
             let sql = format!(
                 "UPDATE pgtrickle.pgt_stream_tables SET needs_reinit = FALSE WHERE pgt_id = {}",
                 st.pgt_id,
@@ -515,16 +506,7 @@ pub(crate) fn execute_manual_refresh(
         // Manual reinitialization must reconcile partition ancestry just like
         // the scheduled protected FULL path. Otherwise a missed partition DDL
         // notification keeps forcing reinitialization on later refreshes.
-        for dep in StDependency::get_for_st(st.pgt_id)? {
-            if dep.source_type == "TABLE"
-                && dep
-                    .column_snapshot
-                    .as_ref()
-                    .is_some_and(|snapshot| snapshot.get("partition_descendant_oids").is_some())
-            {
-                crate::catalog::store_column_snapshot_for_pgt_id(st.pgt_id, dep.source_relid)?;
-            }
-        }
+        crate::catalog::promote_descendant_snapshots_after_reinit(st.pgt_id)?;
         let _window_plan = crate::window_state::prepare_for_protected_refresh(&updated)?;
 
         // Clear the reinit flag after successful refresh.
