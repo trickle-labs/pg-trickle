@@ -207,6 +207,7 @@ and the Upgrading section below before putting affected results back into use.
 - **Handle changes to TimescaleDB hypertables.** Adding ordinary chunks (time-based portions) preserves incremental progress; removing chunks or uncertain changes requires a protected rebuild. Unsupported WAL requests explain the effective trigger mode, and conversion to a hypertable suspends unsupported immediate refreshes.
 - **Safer refresh mode and permission changes.** Switching FULL to DIFFERENTIAL or AUTO prepares aggregate state. Non-superuser owners no longer need direct access to private pg_trickle tables in corrected refresh and view-rebuild paths, avoiding backend aborts. Replacement preserves grants and guards dependencies.
 - **More dependable administration and monitoring.** Improvements cover declaring and changing stream tables, exporting and restoring definitions, quoted names, top-result queries, nested views, and monitoring metrics.
+- **Wait normally for stream-table DDL during maintenance.** Drop, replacement, and alteration now wait for locks held by autovacuum or `ANALYZE`; the configured `lock_timeout` still applies (#1726).
 
 ### Security
 
