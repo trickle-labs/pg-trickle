@@ -25,18 +25,51 @@ pub fn diff_distinct(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, P
     let child_result = ctx.diff_node(child)?;
 
     let cols = &child_result.columns;
-    let child_input = ctx.positional_cte_input(&child_result.cte_name, cols, "__pgt_dist_input");
-    let col_list = child_input.col_refs.join(", ");
-    let final_col_list =
-        positional_projection_list(&child_input.column_names, &child_input.col_refs, cols);
+    let has_dups = crate::dvm::diff::has_duplicate_column_names(cols);
+    let (child_from, col_refs_owned, col_list, final_col_list, d_cols) = if has_dups {
+        let child_input =
+            ctx.positional_cte_input(&child_result.cte_name, cols, "__pgt_dist_input");
+        let col_list = child_input.col_refs.join(", ");
+        let final_col_list =
+            positional_projection_list(&child_input.column_names, &child_input.col_refs, cols);
+        let d_cols = child_input
+            .col_refs
+            .iter()
+            .map(|c| format!("d.{c}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        (
+            child_input.from_sql,
+            child_input.col_refs,
+            col_list,
+            final_col_list,
+            d_cols,
+        )
+    } else {
+        let col_refs: Vec<String> = cols
+            .iter()
+            .map(|c| crate::dvm::diff::quote_ident(c))
+            .collect();
+        let col_list = col_refs.join(", ");
+        let mut d_cols = String::with_capacity(col_list.len() + cols.len() * 2);
+        for (idx, c) in col_refs.iter().enumerate() {
+            if idx > 0 {
+                d_cols.push_str(", ");
+            }
+            d_cols.push_str("d.");
+            d_cols.push_str(c);
+        }
+        (
+            child_result.cte_name.clone(),
+            col_refs,
+            col_list.clone(),
+            col_list,
+            d_cols,
+        )
+    };
 
     // Hash all columns for the row_id
-    let row_id_expr = build_hash_expr_for_domain("SET_KEY", &child_input.col_refs);
-
-    let st_table = ctx
-        .st_qualified_name
-        .clone()
-        .unwrap_or_else(|| "/* st_table */".to_string());
+    let row_id_expr = build_hash_expr_for_domain("SET_KEY", &col_refs_owned);
 
     // CTE 1: Compute per-row net change (insert_count - delete_count)
     let delta_cte = ctx.next_cte_name("dist_delta");
@@ -46,7 +79,6 @@ pub fn diff_distinct(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, P
          SUM(CASE WHEN __pgt_action = 'I' THEN 1 ELSE -1 END) AS __net_count\n\
          FROM {child_from}\n\
          GROUP BY {col_list}",
-        child_from = child_input.from_sql,
     );
     ctx.add_cte(delta_cte.clone(), delta_sql);
 
@@ -58,6 +90,7 @@ pub fn diff_distinct(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, P
     // for the join — the previous LEFT JOIN could degrade to a full
     // ST scan when the planner misjudged delta cardinality.
     let merge_cte = ctx.next_cte_name("dist_merge");
+    let st_table = ctx.st_qualified_name.as_deref().unwrap_or("/* st_table */");
 
     let merge_sql = format!(
         "SELECT d.__pgt_row_id,\n\
@@ -70,12 +103,6 @@ pub fn diff_distinct(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, P
          WHERE pgtrickle.row_probe_v1(st.__pgt_row_id) = pgtrickle.row_probe_v1(d.__pgt_row_id)\
            AND st.__pgt_row_id = d.__pgt_row_id), 0) + d.__net_count AS new_count\n\
          FROM {delta_cte} d",
-        d_cols = child_input
-            .col_refs
-            .iter()
-            .map(|c| format!("d.{c}"))
-            .collect::<Vec<_>>()
-            .join(", "),
     );
     ctx.add_cte(merge_cte.clone(), merge_sql);
 

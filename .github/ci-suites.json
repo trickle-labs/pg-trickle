@@ -10053,6 +10053,30 @@
       "observed_light_s": 1.0,
       "observed_full_s": null
     },
+    "e2e_drop_tests::test_drop_waits_for_share_update_exclusive_and_succeeds": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "SQL API, catalog metadata, DML guard lifecycle, lock contention",
+      "assertion": "drop_stream_table waits normally on SHARE UPDATE EXCLUSIVE lock and respects lock_timeout",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": 1.5,
+      "observed_full_s": null
+    },
+    "e2e_drop_tests::test_create_or_replace_waits_for_share_update_exclusive_and_succeeds": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "SQL API, catalog metadata, DML guard lifecycle, lock contention",
+      "assertion": "create_or_replace_stream_table waits normally on SHARE UPDATE EXCLUSIVE lock and completes cleanly",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": 1.5,
+      "observed_full_s": null
+    },
     "e2e_drop_tests::test_drop_removes_storage_table": {
       "allocation": "light_only",
       "features": "light-e2e",

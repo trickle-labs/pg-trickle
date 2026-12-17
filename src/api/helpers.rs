@@ -282,12 +282,11 @@ pub(crate) fn dml_guard_function_identities(
     relid: pg_sys::Oid,
 ) -> Result<Option<GuardBinding>, PgTrickleError> {
     // SAFETY: Retain a DDL lock on this exact relation until transaction end.
-    if !unsafe {
-        pg_sys::ConditionalLockRelationOid(relid, pg_sys::ShareUpdateExclusiveLock as i32)
-    } {
-        return Err(PgTrickleError::InternalError(format!(
-            "cannot lock guard storage {relid:?}"
-        )));
+    // Wait normally (respecting lock_timeout and autovacuum yield) rather than
+    // failing with an internal error on transient SHARE UPDATE EXCLUSIVE holds;
+    // shadow_lifecycle callers already acquire AccessExclusiveLock conditionally.
+    unsafe {
+        pg_sys::LockRelationOid(relid, pg_sys::ShareUpdateExclusiveLock as i32);
     }
     let Some(guard) = guard_binding(relid, true)? else {
         pgrx::warning!(

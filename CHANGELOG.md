@@ -2,44 +2,22 @@
 
 What's new in pg_trickle — written for everyone, not just developers.
 
-The changelog format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/).
+Releases are listed newest first. The format is based on
+[Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), and the project
+follows [Semantic Versioning](https://semver.org/) (see
+[docs/RELEASE.md](docs/RELEASE.md)).
 
-For future plans and upcoming features, see [ROADMAP.md](ROADMAP.md).
+- **Upcoming work:** [ROADMAP.md](ROADMAP.md)
+- **Upgrading & rollback:** [docs/UPGRADING.md](docs/UPGRADING.md) · [docs/ROLLBACK_RUNBOOK.md](docs/ROLLBACK_RUNBOOK.md) · [Upgrade E2E Cutoff Policy](#upgrade-e2e-cutoff-policy)
 
----
-
-## Upgrade E2E Cutoff Policy
-
-> **U-2 (v0.80.0)**: This section documents the automated upgrade test coverage
-> policy.  Always read the [Rollback Runbook](docs/ROLLBACK_RUNBOOK.md) before
-> upgrading.
-
-The upgrade E2E test suite validates pg_extension migration SQL for the
-**last two released versions** to the current version.  Specifically:
-
-| Current version | Tested upgrade paths |
-|-----------------|----------------------|
-| v0.79.0 | v0.77.0 → v0.79.0, v0.78.0 → v0.79.0 |
-| v0.80.0 | v0.78.0 → v0.80.0, v0.79.0 → v0.80.0 |
-
-Upgrades from older versions (e.g. v0.77.0 → v0.80.0) are not covered by
-automated testing but may work.  Always back up your database before any
-upgrade — see [docs/ROLLBACK_RUNBOOK.md](docs/ROLLBACK_RUNBOOK.md).
-
-The cutoff exists because:
-1. Testing every historical version pair grows quadratically in CI time.
-2. Multi-version jumps (skipping more than two releases) carry higher risk
-   and should be done as a series of single-version upgrades anyway.
-3. The migration SQL is cumulative — each file is idempotent and builds on
-   the previous version's schema.
-
----
-
-## Table of Contents
+<details>
+<summary><strong>Table of Contents</strong> — jump to any release (0.109.0 down to 0.1.0)</summary>
 
 <!-- TOC start -->
 - [Unreleased](#unreleased)
 - [0.109.0 — Draft](#01090--draft)
+- [0.108.3 — Projected row identity and set-query safety](#01083--projected-row-identity-and-set-query-safety)
+- [0.108.2 — Row identity, LATERAL, and MAINTAIN refresh access](#01082--row-identity-lateral-and-maintain-refresh-access)
 - [0.108.1 — IMMEDIATE cascade consistency and recovery](#01081--immediate-cascade-consistency-and-recovery)
 - [0.108.0 — Incremental graph and consumer recovery qualification](#01080--incremental-graph-and-consumer-recovery-qualification)
 - [0.107.0 — Verified support and operator procedures](#01070--verified-support-and-operator-procedures)
@@ -56,8 +34,8 @@ The cutoff exists because:
 - [0.100.0 — Unified transactional IVM execution](#01000--unified-transactional-ivm-execution)
 - [0.99.0 — Verified capabilities and product truth](#0990--verified-capabilities-and-product-truth)
 - [0.98.1 — Qualified interim baseline](#0981--qualified-interim-baseline)
-- [0.97.0 — Monitoring, Assurance & Packaging](#0970--monitoring-assurance--packaging)
 - [0.98.0 — Risk Containment and Contract Truth](#0980--risk-containment-and-contract-truth)
+- [0.97.0 — Monitoring, Assurance & Packaging](#0970--monitoring-assurance--packaging)
 - [0.96.0 — Defaults, Bounds & Diagnosis](#0960--defaults-bounds--diagnosis)
 - [0.95.0 — Durable Typed Output Deltas](#0950--durable-typed-output-deltas)
 - [0.94.0 — Strict Transactional Graph Refresh](#0940--strict-transactional-graph-refresh)
@@ -179,49 +157,9 @@ The cutoff exists because:
 - [0.1.0 — Initial Release](#010--initial-release)
 <!-- TOC end -->
 
+</details>
+
 ---
-
-## [0.87.11] — Snapshot Security
-
-v0.87.11 gives snapshot tables an explicit ownership and provenance boundary.
-
-- Default snapshots remain private-infrastructure creations but are transferred
-  to the caller; custom target schemas require caller `USAGE` and `CREATE`.
-- Restore requires stream-table ownership and `SELECT` on the snapshot.
-- Drop requires snapshot ownership or superuser; transferring a stream table
-  does not transfer its historical snapshots.
-- Canonical relation identity, column layout, OID, and provenance checks reject
-  renamed, recreated, mismatched, or stale snapshot bindings.
-
-See the [v0.87.11 roadmap](roadmap/v0.87.11.md) for the complete acceptance
-criteria and security release gate.
-
-## Upgrade
-
-Run `ALTER EXTENSION pg_trickle UPDATE` after installing the 0.87.11 files.
-
-## [0.87.12] — Publication Security
-
-v0.87.12 gives downstream publication APIs an explicit caller privilege and
-object-identity boundary.
-
-- Publication creation requires stream-table ownership and database `CREATE`.
-- PostgreSQL assigns the publication to the caller. The API does not lend the
-  extension owner's authority to public DDL.
-- Publication bindings validate live identity, ownership, the stream relation,
-  and the relation set. Stale names, renames, replacements, transfers, and
-  relation-set drift fail closed.
-- Public publication DDL and private catalog bookkeeping commit or roll back
-  together.
-- E2E coverage checks caller privileges, exact publication ownership, denied
-  database `CREATE`, invoker-context execution, and clean failed setup.
-
-See the [v0.87.12 roadmap](roadmap/v0.87.12.md) for the complete acceptance
-criteria and security release gate.
-
-## Upgrade
-
-Run `ALTER EXTENSION pg_trickle UPDATE` after installing the 0.87.12 files.
 
 ## [Unreleased]
 
@@ -255,7 +193,7 @@ This release focuses on keeping live query results accurate and available in bus
 - **Safer pause, restore and cleanup.** Scheduler pause drains admitted work including synchronous IMMEDIATE descendants. Snapshot restore, output-delta consumer recovery, WAL slot retirement, and retention cleanup now coordinate committed progress and protected history; unsafe downstream publication or invalidation fails closed.
 - **Handle source topology changes.** Detect direct DROP of partition children and nested children, reinitialize affected streams and downstream tables, and handle ordinary ATTACH/DETACH automatically. Concurrent DETACH remains fail-closed outside the supported retention path. Data-neutral changes, including empty attach and `REPLICA IDENTITY FULL` under trigger capture, do not unnecessarily suspend streams.
 - **Keep hypertable capture safe.** Ordinary TimescaleDB chunk additions maintain differential progress; removal or uncertain topology requires protected reinitialization. A blocked WAL request reports the effective trigger mode and blocker. Conversion of a tracked heap to a hypertable suspends unsupported IMMEDIATE streams.
-- **Safer mode and ownership changes.** Changing FULL to DIFFERENTIAL or AUTO initializes needed aggregate state. Non-superuser stream owners no longer need direct access to private pg_trickle catalogs for corrected refresh paths; replacement preserves grants and guards dependent objects.
+- **Safer mode and ownership changes.** Changing FULL to DIFFERENTIAL or AUTO initializes needed aggregate state. Non-superuser stream owners no longer need direct access to private pg_trickle catalogs for corrected refresh and view-reinitialization paths (preventing backend aborts); replacement preserves grants and guards dependent objects.
 - **More dependable administration.** Improve declarative stream creation and alteration, definition export and restore, quoted identifiers, Top-K parsing, nested-view dependencies, metrics labels, SLA breach measurements and fragmented scrape handling.
 
 ### Security
@@ -320,9 +258,64 @@ After successful migration, run `SELECT pgtrickle.resume_all();` in each quiesce
 - Detect partition DROP/ATTACH/DETACH, preserve dependency snapshots on upgrade and report WAL blockers (#1418); stage protected retention and preserve sealed history (#1416, #1459, #1507). Hypertable-specific row capture, chunk recovery, WAL/IMMEDIATE rejection and snapshot promotion are covered by #1656, #1657, #1660, #1661, #1664; existing unsupported conversions fail closed.
 - Rebuild CDC triggers to remove commit-serializing notifications (#1454). Preserve grants during replacement, DML guard functions while active, and verify private generation before cleanup (#1644). Bounded history and reaper state protect suspended consumers. Shadow lifecycle/catalog cancellation and retirement cleanup (#1558, #1589) remain active, preserve cancellation reasons, and isolate cleanup failures. The private `pgtrickle.pgt_shadow_builds` catalog, session advisory locking, retention synchronization across GC/compaction/partition detach/`reset_fuse(..., 'skip_changes')`, reaper, `pgtrickle.shadow_build_status()` and `pgtrickle.cancel_shadow_refresh(name)` remain available for persisted-state recovery; execution is contained (#1519, #1643, #1721).
 - Vector evidence includes sparsevec HNSW differential refresh with pgvector 0.8.7/1.0.0, `vector_dims(sparsevec)` on 1.0.0, and real in-place pgvector upgrade fixtures (#1621, #1622). Recorded measurements are workload- and hardware-specific, not a blanket speed claim. Vector maintenance race and centroid/subscription performance improvements are covered by #1671.
-- Improve active-stream metadata and ready-queue lookups, consistency-group construction, append-only probe-indexed row identity (#1688), reported consumer freshness, and durable settings replay. Retain actual regression and bounded formal verification for change ordering, duplicates, multiple consumer cuts, rollback and selected negative controls; these checks do not replace exact candidate package qualification.
+- Improve active-stream metadata and ready-queue lookups, consistency-group construction, append-only probe-indexed row identity (#1688), reported consumer freshness, and durable settings replay. Separate pure AST relation-OID extraction from privileged SPI catalog classification so non-superuser view reinitialization no longer aborts the backend with `SIGABRT` (#1725, #1728). Retain actual regression and bounded formal verification for change ordering, duplicates, multiple consumer cuts, rollback and selected negative controls; these checks do not replace exact candidate package qualification.
 
 </details>
+
+## [0.108.3] — Projected row identity and set-query safety
+
+_Released 2026-10-06._
+
+### Fixed
+
+- **More accurate updates and deletes for projected rows.** When a stream table's query leaves out the source table's primary key, FULL and DIFFERENTIAL refreshes now use the same row identity. Changes are reflected correctly, including when multiple source rows have the same visible values.
+- **Safer refresh for set queries.** The `UNION ALL` fast path is now used only when `UNION ALL` is the complete query, so a `UNION ALL` inside `EXCEPT` or `INTERSECT` no longer takes an unsuitable refresh path.
+
+### Upgrading
+
+Install the v0.108.3 library and extension files, then update the extension from v0.108.2:
+
+```sql
+ALTER EXTENSION pg_trickle UPDATE TO '0.108.3';
+```
+
+The upgrade marks existing stream tables for reinitialization so their stored rows use the corrected identity. Run a protected FULL refresh for each stream table before differential refresh resumes, for example:
+
+```sql
+SELECT pgtrickle.refresh_stream_table('public.my_stream_table');
+```
+
+Queued CDC changes are retained during the upgrade.
+
+## [0.108.2] — Row identity, LATERAL, and MAINTAIN refresh access
+
+_Released 2026-10-04._
+
+### Added
+
+- **Refresh access for maintenance workers.** On PostgreSQL 18, a role with `MAINTAIN` on a specific stream table can request its refresh without owning the table. PostgreSQL's `MAINTAIN` privilege also allows other maintenance operations, so grant it only to trusted roles.
+
+### Fixed
+
+- **More accurate incremental refreshes.** Fixes row identity for PostgreSQL `CHAR(n)` values with trailing spaces, handles composite values safely, and corrects several `LATERAL` query cases, including `WITH ORDINALITY` and partially renamed columns.
+- **More reliable refresh and change capture.** Existing stream tables now resolve `AUTO` refresh mode correctly; harmless source-table changes no longer unexpectedly deactivate a stream table; and IMMEDIATE refresh skips sources that have no CDC buffer.
+- **More dependable checks.** Fixes canary comparisons and avoids confusing user columns with pg_trickle's internal columns.
+
+### Upgrading
+
+Install the v0.108.2 library and extension files, then update the extension from v0.108.1:
+
+```sql
+ALTER EXTENSION pg_trickle UPDATE TO '0.108.2';
+```
+
+This upgrade corrects row identity handling for `CHAR(n)` values. Existing stream tables are marked for reinitialization, so run a protected FULL refresh for each one before differential refresh resumes, for example:
+
+```sql
+SELECT pgtrickle.refresh_stream_table('public.my_stream_table');
+```
+
+The upgrade retains queued CDC changes. A failed FULL refresh leaves that stream table marked for reinitialization. See the [upgrade guide](https://github.com/trickle-labs/pg-trickle/blob/v0.108.2/docs/UPGRADING.md#01081-to-01082) for details.
 
 ## [0.108.1] — IMMEDIATE cascade consistency and recovery
 
@@ -650,20 +643,6 @@ v0.96.0 makes resource choices and operational limits visible and stable.
 
 See the [v0.96 roadmap](roadmap/v0.96.0.md) and [upgrade guide](docs/UPGRADING.md).
 
-## [0.93.0] — Graph Contracts and External Ownership
-
-v0.93.0 adds the contract and ownership foundation for composable graph
-refresh.
-
-- Adds independent capability discovery for graph refresh and output-delta
-  integrations.
-- Adds deterministic stream-table and upstream graph contracts with generation
-  counters, SHA-256 digests, canonical ordering, and fail-closed validation.
-- Adds durable `MANAGED`/`EXTERNAL` ownership, owner-checked mode changes, and
-  scheduler exclusion for externally coordinated tables.
-- Adds the 0.92.0 → 0.93.0 migration, full-install archive, and upgrade runbook.
-- Output deltas remain the v0.95.0 gate.
-
 ## [0.95.0] — Durable Typed Output Deltas
 
 v0.95.0 adds durable, typed output-delta consumers for externally orchestrated
@@ -678,6 +657,20 @@ graph, acquires canonical transaction-scoped member locks, captures one source
 boundary, and refreshes the complete closure synchronously in the caller's
 transaction. Contract mismatches, unsupported graph members, and ownership
 failures abort before member execution.
+
+## [0.93.0] — Graph Contracts and External Ownership
+
+v0.93.0 adds the contract and ownership foundation for composable graph
+refresh.
+
+- Adds independent capability discovery for graph refresh and output-delta
+  integrations.
+- Adds deterministic stream-table and upstream graph contracts with generation
+  counters, SHA-256 digests, canonical ordering, and fail-closed validation.
+- Adds durable `MANAGED`/`EXTERNAL` ownership, owner-checked mode changes, and
+  scheduler exclusion for externally coordinated tables.
+- Adds the 0.92.0 → 0.93.0 migration, full-install archive, and upgrade runbook.
+- Output deltas remain the v0.95.0 gate.
 
 See the [v0.93 roadmap](roadmap/v0.93.0.md) and [upgrade guide](docs/UPGRADING.md).
 
@@ -700,7 +693,7 @@ promotion, and upgrade boundaries.
 See the [v0.92 roadmap](roadmap/v0.92.0.md), [release contract](roadmap/v0.92.0.md-full.md),
 and [upgrade guide](docs/UPGRADING.md).
 
-## Upgrade
+### Upgrade
 
 Install the 0.92.0 shared library and extension files, restart PostgreSQL,
 then run `ALTER EXTENSION pg_trickle UPDATE TO '0.92.0';` inside the documented
@@ -729,7 +722,7 @@ failure-safe.
 See the [v0.91 roadmap](roadmap/v0.91.0.md), [release contract](roadmap/v0.91.0.md-full.md),
 and [upgrade guide](docs/UPGRADING.md).
 
-## Upgrade
+### Upgrade
 
 Install the 0.91.0 shared library and extension files, restart PostgreSQL,
 then run `ALTER EXTENSION pg_trickle UPDATE TO '0.91.0';`.
@@ -754,7 +747,7 @@ source-commit and committed-visibility evidence.
 
 See the [v0.90 roadmap](roadmap/v0.90.0.md) and [upgrade guide](docs/UPGRADING.md).
 
-## Upgrade
+### Upgrade
 
 Install the 0.90.0 shared library and extension files, restart PostgreSQL,
 then run `ALTER EXTENSION pg_trickle UPDATE TO '0.90.0';`.
@@ -833,7 +826,7 @@ v0.87.17 makes the breaking V2 storage upgrade operationally explicit.
 See the [v0.87.17 roadmap](roadmap/v0.87.17.md), [V2 wire-format
 contract](docs/ROW_IDENTITY_V2.md), and [upgrade guide](docs/UPGRADING.md).
 
-## Upgrade
+### Upgrade
 
 Run `ALTER EXTENSION pg_trickle UPDATE` after installing the 0.87.17 files.
 The migration adds the read-only preflight and consumer inventory. It does not
@@ -858,7 +851,7 @@ and matching.
 See the [v0.87.16 roadmap](roadmap/v0.87.16.md), [V2 wire-format
 contract](docs/ROW_IDENTITY_V2.md), and [upgrade guide](docs/UPGRADING.md).
 
-## Upgrade
+### Upgrade
 
 Run `ALTER EXTENSION pg_trickle UPDATE` after installing the 0.87.16 files.
 The migration adds probe-version metadata and marks existing identity state
@@ -881,7 +874,7 @@ for BYTEA storage and matching.
 See the [v0.87.15 roadmap](roadmap/v0.87.15.md) and the [V2 wire-format
 contract](docs/ROW_IDENTITY_V2.md) for the complete scope.
 
-## Upgrade
+### Upgrade
 
 Run `ALTER EXTENSION pg_trickle UPDATE` after installing the 0.87.15 files.
 This migration only installs the V2 encoder and probe functions. Existing V1
@@ -922,11 +915,57 @@ v0.87.13 keeps pg_tide outside pg_trickle's owner-security boundary.
 See the [v0.87.13 roadmap](roadmap/v0.87.13.md) for the complete acceptance
 criteria and security release gate.
 
-## Upgrade
+### Upgrade
 
 Run `ALTER EXTENSION pg_trickle UPDATE` after installing the 0.87.13 files.
 Existing outbox mappings are adopted only when their live pg_tide provenance
 can be proven; otherwise the upgrade aborts without changing the database.
+
+---
+
+## [0.87.12] — Publication Security
+
+v0.87.12 gives downstream publication APIs an explicit caller privilege and
+object-identity boundary.
+
+- Publication creation requires stream-table ownership and database `CREATE`.
+- PostgreSQL assigns the publication to the caller. The API does not lend the
+  extension owner's authority to public DDL.
+- Publication bindings validate live identity, ownership, the stream relation,
+  and the relation set. Stale names, renames, replacements, transfers, and
+  relation-set drift fail closed.
+- Public publication DDL and private catalog bookkeeping commit or roll back
+  together.
+- E2E coverage checks caller privileges, exact publication ownership, denied
+  database `CREATE`, invoker-context execution, and clean failed setup.
+
+See the [v0.87.12 roadmap](roadmap/v0.87.12.md) for the complete acceptance
+criteria and security release gate.
+
+### Upgrade
+
+Run `ALTER EXTENSION pg_trickle UPDATE` after installing the 0.87.12 files.
+
+---
+
+## [0.87.11] — Snapshot Security
+
+v0.87.11 gives snapshot tables an explicit ownership and provenance boundary.
+
+- Default snapshots remain private-infrastructure creations but are transferred
+  to the caller; custom target schemas require caller `USAGE` and `CREATE`.
+- Restore requires stream-table ownership and `SELECT` on the snapshot.
+- Drop requires snapshot ownership or superuser; transferring a stream table
+  does not transfer its historical snapshots.
+- Canonical relation identity, column layout, OID, and provenance checks reject
+  renamed, recreated, mismatched, or stale snapshot bindings.
+
+See the [v0.87.11 roadmap](roadmap/v0.87.11.md) for the complete acceptance
+criteria and security release gate.
+
+### Upgrade
+
+Run `ALTER EXTENSION pg_trickle UPDATE` after installing the 0.87.11 files.
 
 ---
 
@@ -951,7 +990,7 @@ points and makes the policy enforceable in CI.
 See the [v0.87.10 roadmap](roadmap/v0.87.10.md) for the complete acceptance
 criteria and security release gate.
 
-## Upgrade
+### Upgrade
 
 Run `SELECT pgtrickle.lifecycle_preflight();` as a superuser, apply any listed
 grants, then run `ALTER EXTENSION pg_trickle UPDATE`.
@@ -995,7 +1034,7 @@ no direct privileges on pg_trickle's private catalog or the
 See the [v0.87.9 roadmap](roadmap/v0.87.9.md) for the complete acceptance
 criteria and security release gate.
 
-## Upgrade
+### Upgrade
 
 Run `ALTER EXTENSION pg_trickle UPDATE` after installing the v0.87.9 files.
 The upgrade migration only changes the security attributes of the three
@@ -1041,7 +1080,7 @@ point keeps its existing behavior.
   success, nested calls, a Rust panic, and a PostgreSQL `ERROR`. Not yet
   called from any production path — consumed starting in v0.87.8.
 
-## Upgrade
+### Upgrade
 
 Run `ALTER EXTENSION pg_trickle UPDATE` after installing the v0.87.7 files.
 The upgrade migration backfills `defining_search_path` for existing stream
@@ -1086,7 +1125,7 @@ pull-request, nightly, weekly, and release gate.
 
 No extension catalog or SQL API changes were made in this release.
 
-## Upgrade
+### Upgrade
 
 Run ALTER EXTENSION pg_trickle UPDATE after installing the v0.87.6 files. The
 upgrade migration is intentionally empty because this release changes DVM
@@ -1109,7 +1148,7 @@ verifiable.
 
 No extension catalog or SQL API changes were made in this release.
 
-## Upgrade
+### Upgrade
 
 Run ALTER EXTENSION pg_trickle UPDATE after installing the v0.87.5 files. The
 upgrade migration is intentionally empty because this release changes DVM
@@ -1135,7 +1174,7 @@ and compares equivalent mutation histories.
 
 No extension catalog or SQL API changes were made in this release.
 
-## Upgrade
+### Upgrade
 
 Run ALTER EXTENSION pg_trickle UPDATE after installing the v0.87.4 files. The
 upgrade migration is intentionally empty because this release changes the DVM
@@ -1157,7 +1196,7 @@ v0.87.3 makes composition risks explicit in the DVM correctness suite.
 
 No extension catalog or SQL API changes were made in this release.
 
-## Upgrade
+### Upgrade
 
 Run ALTER EXTENSION pg_trickle UPDATE after installing the v0.87.3 files. The
 upgrade migration is intentionally empty because this release changes the DVM
@@ -1179,7 +1218,7 @@ v0.87.2 makes DVM correctness failures durable and replayable.
 
 No extension catalog or SQL API changes were made in this release.
 
-## Upgrade
+### Upgrade
 
 Run ALTER EXTENSION pg_trickle UPDATE after installing the v0.87.2 files. The
 upgrade migration is intentionally empty because this release changes the test
@@ -9042,5 +9081,35 @@ Broad coverage of SQL features:
   not yet supported.
 - Circular stream table dependencies — not yet supported.
 
+---
+
+## Upgrade E2E Cutoff Policy
+
+> **U-2 (v0.80.0)**: This section documents the automated upgrade test coverage
+> policy. Always read the [Rollback Runbook](docs/ROLLBACK_RUNBOOK.md) before
+> upgrading.
+
+The upgrade E2E test suite validates pg_extension migration SQL for the
+**last two released versions** to the current version. Specifically:
+
+| Current version | Tested upgrade paths |
+|-----------------|----------------------|
+| v0.79.0 | v0.77.0 → v0.79.0, v0.78.0 → v0.79.0 |
+| v0.80.0 | v0.78.0 → v0.80.0, v0.79.0 → v0.80.0 |
+
+Upgrades from older versions (e.g. v0.77.0 → v0.80.0) are not covered by
+automated testing but may work. Always back up your database before any
+upgrade — see [docs/ROLLBACK_RUNBOOK.md](docs/ROLLBACK_RUNBOOK.md).
+
+The cutoff exists because:
+1. Testing every historical version pair grows quadratically in CI time.
+2. Multi-version jumps (skipping more than two releases) carry higher risk
+   and should be done as a series of single-version upgrades anyway.
+3. The migration SQL is cumulative — each file is idempotent and builds on
+   the previous version's schema.
+
 [Unreleased]: https://github.com/trickle-labs/pg-trickle/compare/v0.108.3...main
-[0.109.0]: https://github.com/trickle-labs/pg-trickle/compare/v0.108.3...68525c9becd7810ce5ba741fe8921edc31b39817
+[0.109.0]: https://github.com/trickle-labs/pg-trickle/compare/v0.108.3...d3c2833677cc25feb9d7775aa642a13a66fead3b
+[0.108.3]: https://github.com/trickle-labs/pg-trickle/compare/v0.108.2...v0.108.3
+[0.108.2]: https://github.com/trickle-labs/pg-trickle/compare/v0.108.1...v0.108.2
+[0.108.1]: https://github.com/trickle-labs/pg-trickle/compare/v0.108.0...v0.108.1
