@@ -427,6 +427,14 @@ EOF
             --allow-path '$.routines.pgtrickle.would_replace_stream_table_storage(name text, query text)'
         )
     fi
+    if [[ "$TO_VERSION" == "0.109.0" ]] && grep -q '_shadow_max_pin_buffer_bytes' "$UPGRADE_DIR/pg_trickle--0.109.0.sql" 2>/dev/null; then
+        # This internal qualification probe is in the branch-built pgrx package,
+        # but intentionally absent from the published v0.109.0 upgrade archive.
+        PARITY_ALLOW_ARGS+=(
+            --allow-path '$.extension_membership.function pgtrickle._shadow_max_pin_buffer_bytes()'
+            --allow-path '$.routines.pgtrickle._shadow_max_pin_buffer_bytes()'
+        )
+    fi
 
     psql "CREATE DATABASE parity_fresh" >/dev/null
     docker exec "$CONTAINER_ID" psql -X -v ON_ERROR_STOP=1 -U postgres -d parity_fresh \

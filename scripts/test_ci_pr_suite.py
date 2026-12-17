@@ -1283,6 +1283,19 @@ class PathSelectionTests(unittest.TestCase):
         self.assertIn("github.event_name == 'schedule'", upgrade_step)
         self.assertIn("published_upgrade == 'true'", upgrade_step)
 
+        upgrade_script = (ci_pr_suite.ROOT / "scripts/qualify_live_package_upgrade.sh").read_text(encoding="utf-8")
+        self.assertIn(
+            'if [[ "$TO_VERSION" == "0.109.0" ]] && grep -q \'_shadow_max_pin_buffer_bytes\' "$UPGRADE_DIR/pg_trickle--0.109.0.sql"',
+            upgrade_script,
+        )
+        pin_probe = upgrade_script.split(
+            "if [[ \"$TO_VERSION\" == \"0.109.0\" ]] && grep -q '_shadow_max_pin_buffer_bytes'",
+            1,
+        )[1].split("\n    fi", 1)[0]
+        self.assertIn("--allow-path '$.extension_membership.function pgtrickle._shadow_max_pin_buffer_bytes()'", pin_probe)
+        self.assertIn("--allow-path '$.routines.pgtrickle._shadow_max_pin_buffer_bytes()'", pin_probe)
+        self.assertIn('"$UPGRADE_DIR/pg_trickle--0.109.0.sql"', pin_probe)
+
 
 if __name__ == "__main__":
     unittest.main()
