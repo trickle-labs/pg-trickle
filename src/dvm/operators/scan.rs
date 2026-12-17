@@ -12,6 +12,8 @@
 //! For UPDATEs, we split into DELETE (old values) + INSERT (new values).
 //! Row IDs are computed by the shared typed V3 encoder.
 //!
+use std::fmt::Write as _;
+
 use crate::dvm::diff::{DeltaSource, DiffContext, DiffResult, quote_ident};
 use crate::dvm::parser::{Expr, OpTree};
 use crate::error::PgTrickleError;
@@ -439,10 +441,13 @@ fn diff_scan_change_buffer(
         // Rank payloads using PostgreSQL record-image comparison before
         // net-counting, including for keyless base sources.
         let image_rank = "__pgt_payload_rank";
-        let payload_columns = (0..columns.len())
-            .map(|i| format!("v{i}"))
-            .collect::<Vec<_>>()
-            .join(", ");
+        let mut payload_columns = String::with_capacity(columns.len() * 6);
+        for i in 0..columns.len() {
+            if i > 0 {
+                payload_columns.push_str(", ");
+            }
+            let _ = write!(payload_columns, "v{i}");
+        }
         let payload_identity_group = if is_st_source {
             ", payload_identity"
         } else {
@@ -463,6 +468,10 @@ fn diff_scan_change_buffer(
         let decomp_cte = ctx.next_cte_name(&format!("kl_decomp_{alias}"));
         let decomp_sql = format!(
             "\
+SELECT __pgt_decomp.*,
+       dense_rank() OVER (PARTITION BY content_hash{payload_identity_group} \
+           ORDER BY ROW({payload_columns}) USING OPERATOR(pg_catalog.*<)) AS {image_rank}
+FROM (
 -- INSERT events: +1 per content hash
 SELECT {pk_hash_expr} AS content_hash{payload_identity_select},
        1 AS delta_sign{col_refs}
@@ -475,18 +484,12 @@ UNION ALL
 SELECT {pk_hash_expr} AS content_hash{payload_identity_select},
        -1 AS delta_sign{col_refs}
 FROM {change_table} c
-WHERE {lsn_filter} AND c.action = 'D'",
+WHERE {lsn_filter} AND c.action = 'D'
+) AS __pgt_decomp",
             col_refs = comma_prefixed_columns(&col_refs_raw, "       "),
         );
         ctx.add_cte(decomp_cte.clone(), decomp_sql);
 
-        // Compute ranks inside both branches rather than comparing payloads
-        // by SQL equality. Keep the original row identity for downstream DVM.
-        let ranked = format!(
-            "(SELECT *, dense_rank() OVER (PARTITION BY content_hash{payload_identity_group} \
-             ORDER BY ROW({payload_columns}) USING OPERATOR(pg_catalog.*<)) AS {image_rank} \
-             FROM {decomp_cte})"
-        );
         // Final CTE: aggregate net counts and expand with generate_series.
         let cte_name = ctx.next_cte_name(&format!("scan_{alias}"));
         let sql = format!(
@@ -497,7 +500,7 @@ SELECT {output_identity} AS __pgt_row_id,
 FROM (
     SELECT content_hash{payload_identity_group}{max_cols},
            SUM(delta_sign)::INT AS net_count
-    FROM {ranked} AS __pgt_ranked
+    FROM {decomp_cte} AS __pgt_ranked
     GROUP BY content_hash{payload_identity_group}, {image_rank}
     HAVING SUM(delta_sign) > 0
 ) sub
@@ -511,7 +514,7 @@ SELECT {output_identity} AS __pgt_row_id,
 FROM (
     SELECT content_hash{payload_identity_group}{max_cols},
            SUM(delta_sign)::INT AS net_count
-    FROM {ranked} AS __pgt_ranked
+    FROM {decomp_cte} AS __pgt_ranked
     GROUP BY content_hash{payload_identity_group}, {image_rank}
     HAVING SUM(delta_sign) < 0
 ) sub
@@ -1339,6 +1342,8 @@ mod tests {
         assert_sql_contains(&sql, "delta_sign");
         // Should compute net counts
         assert_sql_contains(&sql, "SUM(delta_sign)");
+        assert_sql_contains(&sql, "ORDER BY ROW(v0, v1) USING OPERATOR(pg_catalog.*<)");
+        assert_eq!(sql.matches("dense_rank() OVER").count(), 1);
         // Base-table row IDs already encode their payload, so the fast path
         // needs no second payload hash.
         assert_sql_contains(&sql, "sub.content_hash AS __pgt_row_id");
