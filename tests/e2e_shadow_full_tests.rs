@@ -8,7 +8,7 @@ mod e2e;
 use e2e::E2eDb;
 use sqlx::{AssertSqlSafe, Postgres, pool::PoolConnection};
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
 };
 use std::time::{Duration, Instant};
@@ -3425,6 +3425,523 @@ async fn cutover_fixture() -> (E2eDb, i64) {
     let id = pgt_id_of(&db, "cut_live").await;
     db.execute("INSERT INTO cut_src VALUES (2, 20)").await;
     (db, id)
+}
+
+async fn publication_cost_fixture() -> (E2eDb, i64) {
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
+    db.execute("CREATE TABLE public.pub_src (id BIGINT PRIMARY KEY, payload TEXT NOT NULL)")
+        .await;
+    db.execute(
+        "INSERT INTO public.pub_src SELECT i, repeat('a', 128) FROM generate_series(1, 10000) i",
+    )
+    .await;
+    db.create_st(
+        "pub_live",
+        "SELECT id, payload FROM public.pub_src",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.create_st(
+        "pub_gold",
+        "SELECT id, length(payload)::BIGINT AS payload_len FROM public.pub_live",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    configure_fast_scheduler(&db, "locked").await;
+    let pgt_id = pgt_id_of(&db, "pub_live").await;
+    (db, pgt_id)
+}
+
+fn cutover_log_metric(line: &str, name: &str) -> Option<u64> {
+    line.split_whitespace()
+        .find_map(|part| part.strip_prefix(&format!("{name}=")))
+        .and_then(|value| value.parse().ok())
+}
+
+fn cutover_log_line(container_id: &str, build_id: i64) -> String {
+    let output = std::process::Command::new("docker")
+        .args(["logs", "--tail", "4000", container_id])
+        .output()
+        .expect("read cutover timing log");
+    let logs = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    logs.lines()
+        .find(|line| {
+            line.contains("shadow cutover") && line.contains(&format!("build_id={build_id}"))
+        })
+        .unwrap_or_else(|| panic!("cutover timing log missing for build_id={build_id}\n{logs}"))
+        .to_owned()
+}
+
+async fn run_publication_copy_case(
+    db: &E2eDb,
+    pgt_id: i64,
+    changed_rows: i64,
+    payload_bytes: i32,
+    marker: &str,
+) -> serde_json::Value {
+    if changed_rows > 0 {
+        sqlx::query(
+            "UPDATE public.pub_src AS s
+                SET payload = (
+                    SELECT left(string_agg(md5($2 || s.id::text || g.i::text), '' ORDER BY g.i), $3)
+                      FROM generate_series(1, ($3 + 31) / 32) AS g(i)
+                )
+              WHERE s.id <= $1",
+        )
+        .bind(changed_rows)
+        .bind(marker)
+        .bind(payload_bytes)
+        .execute(&db.pool)
+        .await
+        .expect("prepare changed source rows");
+    }
+    let (build_id, barrier) = start_shadow_until_diff_stage(db, pgt_id, "pub_live").await;
+    let diff_name: String = db
+        .query_scalar(&format!(
+            "SELECT diff_table_name FROM pgtrickle.pgt_shadow_builds WHERE build_id = {build_id}"
+        ))
+        .await;
+    let staged_rows: i64 = db
+        .query_scalar(&format!(
+            "SELECT count(*) FROM pgtrickle_changes.{}",
+            quote_test_identifier(&diff_name)
+        ))
+        .await;
+    assert_eq!(
+        staged_rows,
+        changed_rows * 2,
+        "each changed identity emits D/I"
+    );
+    let staged_bytes: i64 = sqlx::query_scalar(
+        "SELECT pg_catalog.pg_total_relation_size(pg_catalog.format('%I.%I', 'pgtrickle_changes', $1)::regclass)",
+    )
+    .bind(&diff_name)
+    .fetch_one(&db.pool)
+    .await
+    .expect("measure staged signed-image relation");
+    let lsn_before: String = db
+        .query_scalar("SELECT pg_catalog.pg_current_wal_insert_lsn()::text")
+        .await;
+
+    release_shadow_barrier(barrier, pgt_id, "shadow_staging_diff").await;
+    clear_shadow_chaos(db).await;
+    let (state, code, detail) = wait_for_shadow_build_terminal(db, build_id).await;
+    assert_eq!(state, "COMPLETED", "{code:?} {detail:?}");
+    let lsn_delta: i64 = sqlx::query_scalar(
+        "SELECT pg_catalog.pg_wal_lsn_diff(pg_catalog.pg_current_wal_lsn(), $1::pg_lsn)::bigint",
+    )
+    .bind(&lsn_before)
+    .fetch_one(&db.pool)
+    .await
+    .expect("measure cluster-wide publication WAL interval");
+    db.execute("SELECT pgtrickle.refresh_stream_table('pub_gold')")
+        .await;
+    assert_exact_row_id_and_columns_oracle(
+        db,
+        "public.pub_live",
+        "SELECT id, payload FROM public.pub_src",
+    )
+    .await;
+    assert_exact_row_id_and_columns_oracle(
+        db,
+        "public.pub_gold",
+        "SELECT id, length(payload)::BIGINT AS payload_len FROM public.pub_live",
+    )
+    .await;
+
+    let timing = cutover_log_line(db.container_id(), build_id);
+    serde_json::json!({
+        "build_id": build_id,
+        "changed_source_rows": changed_rows,
+        "signed_images": staged_rows,
+        "payload_bytes_per_source_row": payload_bytes,
+        "staged_relation_bytes": staged_bytes,
+        "publication_copy_us": cutover_log_metric(&timing, "publication_us"),
+        "live_lock_acquire_us": cutover_log_metric(&timing, "live_acquire_us"),
+        "exclusive_hold_before_commit_us": cutover_log_metric(&timing, "hold_before_commit_us"),
+        "commit_us": cutover_log_metric(&timing, "commit_us"),
+        "cutover_phase_us": cutover_log_metric(&timing, "phase_us"),
+        "cluster_wal_lsn_delta_bytes": lsn_delta,
+        "exact_parent_and_downstream_oracles": true
+    })
+}
+
+fn quote_test_identifier(identifier: &str) -> String {
+    format!("\"{}\"", identifier.replace('"', "\"\""))
+}
+
+struct CutoverAvailabilityProbe {
+    stop: Arc<AtomicBool>,
+    reader: tokio::task::JoinHandle<()>,
+    writer: tokio::task::JoinHandle<()>,
+    lock_sampler: tokio::task::JoinHandle<()>,
+    latencies_us: Arc<Mutex<Vec<u64>>>,
+    read_count: Arc<AtomicU64>,
+    read_errors: Arc<AtomicU64>,
+    writes: Arc<AtomicU64>,
+    write_errors: Arc<AtomicU64>,
+    write_error_samples: Arc<Mutex<Vec<String>>>,
+    pending_lock_samples: Arc<AtomicU64>,
+    pending_lock_bursts: Arc<AtomicU64>,
+}
+
+fn start_cutover_availability_probe(db: &E2eDb, first_source_id: i64) -> CutoverAvailabilityProbe {
+    let stop = Arc::new(AtomicBool::new(false));
+    let latencies_us = Arc::new(Mutex::new(Vec::new()));
+    let read_count = Arc::new(AtomicU64::new(0));
+    let read_errors = Arc::new(AtomicU64::new(0));
+    let writes = Arc::new(AtomicU64::new(0));
+    let write_errors = Arc::new(AtomicU64::new(0));
+    let write_error_samples = Arc::new(Mutex::new(Vec::new()));
+    let pending_lock_samples = Arc::new(AtomicU64::new(0));
+    let pending_lock_bursts = Arc::new(AtomicU64::new(0));
+
+    let reader = {
+        let pool = db.pool.clone();
+        let stop = Arc::clone(&stop);
+        let latencies = Arc::clone(&latencies_us);
+        let read_count = Arc::clone(&read_count);
+        let read_errors = Arc::clone(&read_errors);
+        tokio::spawn(async move {
+            while !stop.load(Ordering::Relaxed) {
+                let started = Instant::now();
+                match sqlx::query_scalar::<_, i64>("SELECT count(*) FROM public.pub_live")
+                    .fetch_one(&pool)
+                    .await
+                {
+                    Ok(rows) if rows > 0 => {
+                        read_count.fetch_add(1, Ordering::Relaxed);
+                    }
+                    _ => {
+                        read_errors.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                if let Ok(mut samples) = latencies.lock() {
+                    samples.push(started.elapsed().as_micros() as u64);
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+    };
+    let writer = {
+        let pool = db.pool.clone();
+        let stop = Arc::clone(&stop);
+        let writes = Arc::clone(&writes);
+        let write_errors = Arc::clone(&write_errors);
+        let write_error_samples = Arc::clone(&write_error_samples);
+        tokio::spawn(async move {
+            let mut id = first_source_id;
+            while !stop.load(Ordering::Relaxed) {
+                id += 1;
+                match sqlx::query("INSERT INTO public.pub_src VALUES ($1, 'writer')")
+                    .bind(id)
+                    .execute(&pool)
+                    .await
+                {
+                    Ok(_) => {
+                        writes.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Err(error) => {
+                        write_errors.fetch_add(1, Ordering::Relaxed);
+                        if let Ok(mut samples) = write_error_samples.lock()
+                            && samples.len() < 5
+                        {
+                            samples.push(error.to_string());
+                        }
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+    };
+    let lock_sampler = {
+        let pool = db.pool.clone();
+        let stop = Arc::clone(&stop);
+        let pending_lock_samples = Arc::clone(&pending_lock_samples);
+        let pending_lock_bursts = Arc::clone(&pending_lock_bursts);
+        tokio::spawn(async move {
+            let mut was_pending = false;
+            while !stop.load(Ordering::Relaxed) {
+                let pending = sqlx::query_scalar::<_, i64>(
+                    "SELECT count(*) FROM pg_catalog.pg_locks
+                      WHERE locktype = 'relation'
+                        AND relation = 'public.pub_live'::regclass
+                        AND mode = 'AccessExclusiveLock' AND NOT granted",
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap_or_default()
+                    > 0;
+                if pending {
+                    pending_lock_samples.fetch_add(1, Ordering::Relaxed);
+                    if !was_pending {
+                        pending_lock_bursts.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                was_pending = pending;
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+    };
+
+    CutoverAvailabilityProbe {
+        stop,
+        reader,
+        writer,
+        lock_sampler,
+        latencies_us,
+        read_count,
+        read_errors,
+        writes,
+        write_errors,
+        write_error_samples,
+        pending_lock_samples,
+        pending_lock_bursts,
+    }
+}
+
+async fn finish_cutover_availability_probe(probe: CutoverAvailabilityProbe) -> serde_json::Value {
+    probe.stop.store(true, Ordering::Relaxed);
+    probe.reader.await.expect("join cutover reader");
+    probe.writer.await.expect("join cutover source writer");
+    probe.lock_sampler.await.expect("join cutover lock sampler");
+    let write_error_samples = probe
+        .write_error_samples
+        .lock()
+        .map(|samples| samples.clone())
+        .unwrap_or_default();
+    let mut latencies = probe
+        .latencies_us
+        .lock()
+        .map(|samples| samples.clone())
+        .unwrap_or_default();
+    latencies.sort_unstable();
+    let percentile = |p: usize| {
+        latencies
+            .get((latencies.len().saturating_sub(1) * p) / 100)
+            .copied()
+            .unwrap_or_default()
+    };
+    serde_json::json!({
+        "read_queries": probe.read_count.load(Ordering::Relaxed),
+        "reader_errors_or_empty_results": probe.read_errors.load(Ordering::Relaxed),
+        "source_writes": probe.writes.load(Ordering::Relaxed),
+        "source_write_errors": probe.write_errors.load(Ordering::Relaxed),
+        "source_write_error_samples": write_error_samples,
+        "pending_access_exclusive_lock_samples": probe.pending_lock_samples.load(Ordering::Relaxed),
+        "observed_lock_wait_bursts": probe.pending_lock_bursts.load(Ordering::Relaxed),
+        "reader_latency_us": {
+            "p50": percentile(50), "p95": percentile(95), "p99": percentile(99),
+            "max": latencies.last().copied().unwrap_or_default()
+        }
+    })
+}
+
+#[tokio::test]
+async fn test_shadow_publication_copy_cost_by_bounded_signed_image_size() {
+    let (db, pgt_id) = publication_cost_fixture().await;
+    let cases = [
+        (0, 128, "z"),
+        (0, 128, "z"),
+        (1_000, 128, "b"),
+        (1_000, 128, "c"),
+        (1_000, 1_024, "d"),
+        (1_000, 1_024, "e"),
+        (10_000, 1_024, "f"),
+        (10_000, 1_024, "g"),
+    ];
+    let mut results = Vec::with_capacity(cases.len());
+    for (changed_rows, payload_bytes, marker) in cases {
+        results.push(
+            run_publication_copy_case(&db, pgt_id, changed_rows, payload_bytes, marker).await,
+        );
+    }
+    println!(
+        "SHADOW_PUBLICATION_COPY_RESULTS={}",
+        serde_json::Value::Array(results)
+    );
+}
+
+#[tokio::test]
+async fn test_shadow_cutover_reader_availability_and_deadline_under_overlap() {
+    let (db, pgt_id) = publication_cost_fixture().await;
+    let (build_id, barrier) = start_shadow_until_diff_stage(&db, pgt_id, "pub_live").await;
+    let diff_name: String = db
+        .query_scalar(&format!(
+            "SELECT diff_table_name FROM pgtrickle.pgt_shadow_builds WHERE build_id = {build_id}"
+        ))
+        .await;
+    let empty_diff_rows: i64 = db
+        .query_scalar(&format!(
+            "SELECT count(*) FROM pgtrickle_changes.{}",
+            quote_test_identifier(&diff_name)
+        ))
+        .await;
+    assert_eq!(
+        empty_diff_rows, 0,
+        "minimum-payload probe requires an empty signed diff"
+    );
+    let probe = start_cutover_availability_probe(&db, 1_000_000);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while probe.read_count.load(Ordering::Relaxed) < 5
+            || probe.writes.load(Ordering::Relaxed) == 0
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("reader and source writer probes became active before cutover");
+    release_shadow_barrier(barrier, pgt_id, "shadow_staging_diff").await;
+    clear_shadow_chaos(&db).await;
+    let (state, code, detail) = wait_for_shadow_build_terminal(&db, build_id).await;
+    assert_eq!(state, "COMPLETED", "{code:?} {detail:?}");
+    let empty_diff_probe = finish_cutover_availability_probe(probe).await;
+    assert_eq!(empty_diff_probe["reader_errors_or_empty_results"], 0);
+    assert_eq!(empty_diff_probe["source_write_errors"], 0);
+    db.execute("SELECT pgtrickle.refresh_stream_table('pub_live')")
+        .await;
+    db.execute("SELECT pgtrickle.refresh_stream_table('pub_gold')")
+        .await;
+    assert_exact_row_id_and_columns_oracle(
+        &db,
+        "public.pub_live",
+        "SELECT id, payload FROM public.pub_src",
+    )
+    .await;
+    let empty_timing = cutover_log_line(db.container_id(), build_id);
+
+    // A long reader holds AccessShareLock while Phase 4 retries its bounded
+    // AccessExclusive request. New reader statements and source writes remain active.
+    let mut blocker = db
+        .pool
+        .acquire()
+        .await
+        .expect("acquire long-reader connection");
+    sqlx::query("BEGIN")
+        .execute(&mut *blocker)
+        .await
+        .expect("begin long-reader transaction");
+    let blocker_pid: i32 = sqlx::query_scalar("SELECT pg_catalog.pg_backend_pid()")
+        .fetch_one(&mut *blocker)
+        .await
+        .expect("read long-reader pid");
+    let _: i64 = sqlx::query_scalar("SELECT count(*) FROM public.pub_live")
+        .fetch_one(&mut *blocker)
+        .await
+        .expect("acquire and retain AccessShareLock");
+    let lock_held: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM pg_catalog.pg_locks
+          WHERE pid = $1 AND relation = 'public.pub_live'::regclass
+            AND mode = 'AccessShareLock' AND granted)",
+    )
+    .bind(blocker_pid)
+    .fetch_one(&db.pool)
+    .await
+    .expect("verify long-reader lock");
+    assert!(lock_held);
+    assert_eq!(
+        db.show_setting("pg_trickle.shadow_cutover_lock_wait_ms")
+            .await,
+        "25"
+    );
+    assert_eq!(
+        db.show_setting("pg_trickle.shadow_cutover_deadline_ms")
+            .await,
+        "10000"
+    );
+
+    let (blocked_build, blocked_barrier) =
+        start_shadow_until_diff_stage(&db, pgt_id, "pub_live").await;
+    let probe = start_cutover_availability_probe(&db, 2_000_000);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while probe.read_count.load(Ordering::Relaxed) < 5
+            || probe.writes.load(Ordering::Relaxed) == 0
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("reader and source writer probes became active during lock retry");
+    let blocked_readers_before = probe.read_count.load(Ordering::Relaxed);
+    let cutover_start = Instant::now();
+    release_shadow_barrier(blocked_barrier, pgt_id, "shadow_staging_diff").await;
+    clear_shadow_chaos(&db).await;
+    let (blocked_state, blocked_code, blocked_detail) =
+        wait_for_shadow_build_terminal(&db, blocked_build).await;
+    let deadline_elapsed_ms = cutover_start.elapsed().as_millis() as u64;
+    let blocked_probe = finish_cutover_availability_probe(probe).await;
+    sqlx::query("COMMIT")
+        .execute(&mut *blocker)
+        .await
+        .expect("release long-reader transaction");
+    assert_eq!(blocked_state, "FAILED", "{blocked_detail:?}");
+    assert_eq!(blocked_code.as_deref(), Some("SHADOW_CUTOVER_TIMEOUT"));
+    assert!(
+        (8_000..20_000).contains(&deadline_elapsed_ms),
+        "10-second cutover deadline elapsed in {deadline_elapsed_ms} ms"
+    );
+    assert!(blocked_probe["read_queries"].as_u64().unwrap_or_default() >= blocked_readers_before);
+    assert_eq!(blocked_probe["reader_errors_or_empty_results"], 0);
+    assert!(blocked_probe["source_writes"].as_u64().unwrap_or_default() > 0);
+    assert!(
+        blocked_probe["observed_lock_wait_bursts"]
+            .as_u64()
+            .unwrap_or_default()
+            > 0
+    );
+
+    let retry_build: i64 = db
+        .query_scalar("SELECT pgtrickle.start_shadow_full_refresh('pub_live')")
+        .await;
+    let (retry_state, retry_code, retry_detail) =
+        wait_for_shadow_build_terminal(&db, retry_build).await;
+    assert_eq!(retry_state, "COMPLETED", "{retry_code:?} {retry_detail:?}");
+    db.execute("SELECT pgtrickle.refresh_stream_table('pub_live')")
+        .await;
+    db.execute("SELECT pgtrickle.refresh_stream_table('pub_gold')")
+        .await;
+    assert_exact_row_id_and_columns_oracle(
+        &db,
+        "public.pub_live",
+        "SELECT id, payload FROM public.pub_src",
+    )
+    .await;
+    assert_exact_row_id_and_columns_oracle(
+        &db,
+        "public.pub_gold",
+        "SELECT id, length(payload)::BIGINT AS payload_len FROM public.pub_live",
+    )
+    .await;
+    println!(
+        "SHADOW_CUTOVER_AVAILABILITY_RESULT={}",
+        serde_json::json!({
+            "empty_diff_cutover": {
+                "timings": {
+                    "publication_copy_us": cutover_log_metric(&empty_timing, "publication_us"),
+                    "live_lock_acquire_us": cutover_log_metric(&empty_timing, "live_acquire_us"),
+                    "exclusive_hold_before_commit_us": cutover_log_metric(&empty_timing, "hold_before_commit_us"),
+                    "commit_us": cutover_log_metric(&empty_timing, "commit_us"),
+                    "cutover_phase_us": cutover_log_metric(&empty_timing, "phase_us")
+                },
+                "probe": empty_diff_probe
+            },
+            "blocked_cutover": {
+                "state": blocked_state,
+                "error_code": blocked_code,
+                "deadline_elapsed_ms": deadline_elapsed_ms,
+                "reader_queries_completed_before_retry_release": blocked_readers_before,
+                "reader_queries_completed_total": blocked_probe["read_queries"],
+                "probe": blocked_probe
+            },
+            "retry": {"state": retry_state, "exact_parent_and_downstream_oracles": true}
+        })
+    );
 }
 
 async fn assert_cutover_rollback(injection: &str, expected: &str, detail: &str) {

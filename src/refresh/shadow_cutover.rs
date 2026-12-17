@@ -577,7 +577,21 @@ pub(crate) fn execute_shadow_cutover_and_retire(
                 }));
                 break;
             }
-            Ok(Err(e)) => return Err(e),
+            Ok(Err(e)) => {
+                let detail = e.to_string();
+                if is_retryable_lock_or_deadlock(None, &detail) {
+                    if Instant::now() < deadline {
+                        let jitter = ((ctx.build_id as u64).wrapping_mul(11) % 15) + 10;
+                        std::thread::sleep(Duration::from_millis(jitter));
+                        continue;
+                    }
+                    return Err(PgTrickleError::ShadowBuildAborted {
+                        code: "SHADOW_CUTOVER_TIMEOUT".to_string(),
+                        detail,
+                    });
+                }
+                return Err(e);
+            }
             Err(payload) => {
                 abort_current_transaction_cleanly();
                 let (msg, sqlstate) = extract_panic_error(&payload);
