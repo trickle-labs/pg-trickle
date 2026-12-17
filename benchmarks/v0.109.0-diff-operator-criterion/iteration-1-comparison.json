@@ -1,0 +1,333 @@
+{
+  "kind": "criterion",
+  "baseline_version": "0.108.3",
+  "compared_benchmarks": 46,
+  "minimum_absolute_delta_ns": 250.0,
+  "maximum_mean_regression_pct": 1.8404833291226108,
+  "maximum_raw_mean_regression_pct": 1.8404833291226108,
+  "subfloor_regressions": [],
+  "benchmarks": [
+    {
+      "label": "a44_7_join_codegen_depth/depth/12",
+      "baseline_ns": 876028.3387183564,
+      "candidate_ns": 803457.285701584,
+      "delta_ns": -72571.0530167725,
+      "regression_pct": -8.284098791021432
+    },
+    {
+      "label": "a44_7_join_codegen_depth/depth/16",
+      "baseline_ns": 2283361.8161525335,
+      "candidate_ns": 2085441.8067818722,
+      "delta_ns": -197920.00937066134,
+      "regression_pct": -8.667921481850682
+    },
+    {
+      "label": "a44_7_join_codegen_depth/depth/2",
+      "baseline_ns": 10618.260041702762,
+      "candidate_ns": 9011.777240405589,
+      "delta_ns": -1606.4828012971739,
+      "regression_pct": -15.129435472363472
+    },
+    {
+      "label": "a44_7_join_codegen_depth/depth/4",
+      "baseline_ns": 43814.72671078571,
+      "candidate_ns": 40008.90404256401,
+      "delta_ns": -3805.822668221699,
+      "regression_pct": -8.686172330466313
+    },
+    {
+      "label": "a44_7_join_codegen_depth/depth/8",
+      "baseline_ns": 263049.1342329452,
+      "candidate_ns": 237879.04916481872,
+      "delta_ns": -25170.0850681265,
+      "regression_pct": -9.568586926363698
+    },
+    {
+      "label": "a44_7_scan_agg_delta/n_groups/1",
+      "baseline_ns": 6150.203595138633,
+      "candidate_ns": 4741.429918309222,
+      "delta_ns": -1408.7736768294117,
+      "regression_pct": -22.906130748955412
+    },
+    {
+      "label": "a44_7_scan_agg_delta/n_groups/3",
+      "baseline_ns": 7924.202609999761,
+      "candidate_ns": 5779.969102674209,
+      "delta_ns": -2144.2335073255517,
+      "regression_pct": -27.05929685113915
+    },
+    {
+      "label": "a44_7_scan_agg_delta/n_groups/5",
+      "baseline_ns": 9517.470922870405,
+      "candidate_ns": 6627.437111155249,
+      "delta_ns": -2890.033811715156,
+      "regression_pct": -30.365564918831833
+    },
+    {
+      "label": "diff_aggregate/count_star_1group",
+      "baseline_ns": 4456.488516355887,
+      "candidate_ns": 3743.3276394975487,
+      "delta_ns": -713.1608768583387,
+      "regression_pct": -16.002753608383514
+    },
+    {
+      "label": "diff_aggregate/sum_count_avg_2groups",
+      "baseline_ns": 15739.447349487722,
+      "candidate_ns": 13733.170963933922,
+      "delta_ns": -2006.2763855537996,
+      "regression_pct": -12.7468032454081
+    },
+    {
+      "label": "diff_aggregate_scaled/10keys",
+      "baseline_ns": 27065.683537327885,
+      "candidate_ns": 22176.20434611015,
+      "delta_ns": -4889.479191217735,
+      "regression_pct": -18.06523446738142
+    },
+    {
+      "label": "diff_aggregate_scaled/1keys",
+      "baseline_ns": 14105.82987858556,
+      "candidate_ns": 10794.654652414632,
+      "delta_ns": -3311.175226170928,
+      "regression_pct": -23.473806608129532
+    },
+    {
+      "label": "diff_aggregate_scaled/20keys",
+      "baseline_ns": 42190.049636092364,
+      "candidate_ns": 34927.050359741654,
+      "delta_ns": -7262.999276350711,
+      "regression_pct": -17.214957884613213
+    },
+    {
+      "label": "diff_aggregate_scaled/5keys",
+      "baseline_ns": 19962.38865467052,
+      "candidate_ns": 15702.863919051117,
+      "delta_ns": -4259.524735619405,
+      "regression_pct": -21.337750753704622
+    },
+    {
+      "label": "diff_anti_join",
+      "baseline_ns": 11189.61464326843,
+      "candidate_ns": 11165.502933059617,
+      "delta_ns": -24.111710208813747,
+      "regression_pct": -0.21548293643266492
+    },
+    {
+      "label": "diff_distinct",
+      "baseline_ns": 5055.8032281594915,
+      "candidate_ns": 4830.886601861154,
+      "delta_ns": -224.91662629833718,
+      "regression_pct": -4.44868235863316
+    },
+    {
+      "label": "diff_filter",
+      "baseline_ns": 4154.700362122071,
+      "candidate_ns": 3990.09809459602,
+      "delta_ns": -164.60226752605104,
+      "regression_pct": -3.9618324591277676
+    },
+    {
+      "label": "diff_inner_join_3x3col",
+      "baseline_ns": 14315.855314690098,
+      "candidate_ns": 11538.177745904597,
+      "delta_ns": -2777.6775687855006,
+      "regression_pct": -19.40280554480883
+    },
+    {
+      "label": "diff_join_aggregate",
+      "baseline_ns": 22253.652113789998,
+      "candidate_ns": 17083.684427992786,
+      "delta_ns": -5169.967685797212,
+      "regression_pct": -23.231996525161456
+    },
+    {
+      "label": "diff_join_chain/2tables",
+      "baseline_ns": 15728.68102019754,
+      "candidate_ns": 11669.057510865503,
+      "delta_ns": -4059.6235093320374,
+      "regression_pct": -25.810323854358717
+    },
+    {
+      "label": "diff_join_chain/3tables",
+      "baseline_ns": 34151.256445298364,
+      "candidate_ns": 26778.054405753606,
+      "delta_ns": -7373.202039544758,
+      "regression_pct": -21.589841215226603
+    },
+    {
+      "label": "diff_join_chain/5tables",
+      "baseline_ns": 111088.04484786041,
+      "candidate_ns": 91121.25396883264,
+      "delta_ns": -19966.790879027772,
+      "regression_pct": -17.973843095693244
+    },
+    {
+      "label": "diff_left_join_3x2col",
+      "baseline_ns": 13741.060395283892,
+      "candidate_ns": 12899.12994352207,
+      "delta_ns": -841.930451761822,
+      "regression_pct": -6.127114120324972
+    },
+    {
+      "label": "diff_project",
+      "baseline_ns": 6035.281590394153,
+      "candidate_ns": 5743.7619594052885,
+      "delta_ns": -291.51963098886426,
+      "regression_pct": -4.83025732308583
+    },
+    {
+      "label": "diff_scan/10cols",
+      "baseline_ns": 7588.961442789907,
+      "candidate_ns": 6886.125750599324,
+      "delta_ns": -702.8356921905824,
+      "regression_pct": -9.261289538614403
+    },
+    {
+      "label": "diff_scan/20cols",
+      "baseline_ns": 13718.37835925112,
+      "candidate_ns": 12422.776098107446,
+      "delta_ns": -1295.6022611436747,
+      "regression_pct": -9.444281439212332
+    },
+    {
+      "label": "diff_scan/3cols",
+      "baseline_ns": 3432.8312496410676,
+      "candidate_ns": 3400.5486752994307,
+      "delta_ns": -32.28257434163697,
+      "regression_pct": -0.9404066787440324
+    },
+    {
+      "label": "diff_semi_join",
+      "baseline_ns": 11149.54591354273,
+      "candidate_ns": 10951.100803252275,
+      "delta_ns": -198.44511029045498,
+      "regression_pct": -1.7798492586986403
+    },
+    {
+      "label": "diff_topk/10keys",
+      "baseline_ns": 16758.432404208816,
+      "candidate_ns": 10716.659914310387,
+      "delta_ns": -6041.772489898429,
+      "regression_pct": -36.05213389995272
+    },
+    {
+      "label": "diff_topk/1keys",
+      "baseline_ns": 8499.979793327011,
+      "candidate_ns": 5722.9811044253265,
+      "delta_ns": -2776.9986889016845,
+      "regression_pct": -32.67065047709635
+    },
+    {
+      "label": "diff_topk/3keys",
+      "baseline_ns": 10485.624519943718,
+      "candidate_ns": 6898.018174460224,
+      "delta_ns": -3587.606345483494,
+      "regression_pct": -34.21452235543859
+    },
+    {
+      "label": "diff_topk/5keys",
+      "baseline_ns": 12099.445258066731,
+      "candidate_ns": 7911.187274250972,
+      "delta_ns": -4188.257983815759,
+      "regression_pct": -34.6152893333968
+    },
+    {
+      "label": "diff_tpch_q01",
+      "baseline_ns": 43251.2203544238,
+      "candidate_ns": 32330.58313983721,
+      "delta_ns": -10920.63721458659,
+      "regression_pct": -25.249315799871084
+    },
+    {
+      "label": "diff_tpch_q05",
+      "baseline_ns": 183934.85974435825,
+      "candidate_ns": 152718.26499090018,
+      "delta_ns": -31216.594753458077,
+      "regression_pct": -16.97154894773315
+    },
+    {
+      "label": "diff_tpch_q08",
+      "baseline_ns": 437592.9471103245,
+      "candidate_ns": 373935.78466128587,
+      "delta_ns": -63657.162449038646,
+      "regression_pct": -14.547118016732941
+    },
+    {
+      "label": "diff_tpch_q18",
+      "baseline_ns": 70883.6424850241,
+      "candidate_ns": 53874.1550367545,
+      "delta_ns": -17009.487448269603,
+      "regression_pct": -23.99635071217351
+    },
+    {
+      "label": "diff_tpch_q21",
+      "baseline_ns": 137745.4257376414,
+      "candidate_ns": 114372.41711893312,
+      "delta_ns": -23373.008618708278,
+      "regression_pct": -16.968264821530976
+    },
+    {
+      "label": "diff_union_all/10_children",
+      "baseline_ns": 31200.510565302568,
+      "candidate_ns": 31774.7507608581,
+      "delta_ns": 574.2401955555324,
+      "regression_pct": 1.8404833291226108
+    },
+    {
+      "label": "diff_union_all/2_children",
+      "baseline_ns": 6896.143662284148,
+      "candidate_ns": 6982.786678702724,
+      "delta_ns": 86.64301641857583,
+      "regression_pct": 1.2563980778480088
+    },
+    {
+      "label": "diff_union_all/5_children",
+      "baseline_ns": 16166.325363130589,
+      "candidate_ns": 16277.357452635371,
+      "delta_ns": 111.03208950478256,
+      "regression_pct": 0.6868109295758984
+    },
+    {
+      "label": "diff_vector_avg/vector_avg_1group",
+      "baseline_ns": 9163.69230707195,
+      "candidate_ns": 8607.793207925046,
+      "delta_ns": -555.8990991469036,
+      "regression_pct": -6.066322182357609
+    },
+    {
+      "label": "diff_vector_avg/vector_avg_sum_count_mixed",
+      "baseline_ns": 13073.852964100437,
+      "candidate_ns": 11128.35220049679,
+      "delta_ns": -1945.5007636036462,
+      "regression_pct": -14.88085240782352
+    },
+    {
+      "label": "diff_vector_avg/vector_sum_1group",
+      "baseline_ns": 9361.061776959967,
+      "candidate_ns": 8780.588097827336,
+      "delta_ns": -580.4736791326304,
+      "regression_pct": -6.200938450821136
+    },
+    {
+      "label": "diff_window_row_number",
+      "baseline_ns": 7115.639111421968,
+      "candidate_ns": 7078.250203636021,
+      "delta_ns": -37.388907785946685,
+      "regression_pct": -0.5254469373795256
+    },
+    {
+      "label": "differentiate_full/filter_scan",
+      "baseline_ns": 4959.184651063611,
+      "candidate_ns": 4085.3571242675157,
+      "delta_ns": -873.8275267960958,
+      "regression_pct": -17.62038698455568
+    },
+    {
+      "label": "differentiate_full/scan_only",
+      "baseline_ns": 4692.599676598912,
+      "candidate_ns": 4039.152804873791,
+      "delta_ns": -653.4468717251211,
+      "regression_pct": -13.925050435981879
+    }
+  ]
+}
