@@ -6,8 +6,9 @@ argument-hint: "Optional target version and release ref (e.g. 0.109.0 main); spe
 
 # Write Release Changelog
 
-Write for PostgreSQL users, database operators, and application developers who
-want to know what changed, why it matters, and what they need to do. Follow the
+Write for curious non-specialists, PostgreSQL users, database operators, and
+application developers who want to know what changed, why it matters, and what
+they need to do. Follow the
 [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) as the format
 and keep pg_trickle's benefit-led prose, compatibility and upgrade guidance.
 Keep technical detail available without making readers wade through a commit
@@ -116,46 +117,100 @@ and any limitations or upgrade/repair actions.
 
 ## 3. Write for humans
 
-- Start with 2–3 short sentences (aim for 40–80 words) explaining the release's
-  practical benefits. Lead with the most important changes, not roadmap IDs
-  or component names. Prefer the highest-impact 3–6 themes over a feature dump.
-- Use short bullets with a concrete benefit or symptom first, then the
-  conditions where relevant. Prefer active voice and familiar words.
-  Explain acronyms such as CDC (change data capture) when first needed;
-  keep exact SQL, GUC, option, error, and version identifiers in backticks.
-- Group related changes by category and user outcome instead of listing
-  individual commits. Aim for one idea per bullet, 1–2 sentences and about
-  15–45 words. Start with a bold, benefit-led phrase when it aids scanning.
-  Combine overlapping causes and symptoms, not unrelated behaviors. Put
-  long implementation details or test matrices in Detailed changes while
-  keeping eligibility limits, risk and required actions visible. Use these
-  targets as editorial heuristics, not reasons to omit material information.
-- Use the `Security` category for vulnerabilities, and highlight breaking
-  changes in their appropriate category with **Breaking change:**. Explicitly
-  describe deprecations and removals, including replacements and migration
-  steps when known.
-  Make required operator actions prominent in Upgrading, including who is
-  affected, what action to take, and whether upgrading alone repairs
-  previous results. Verify procedures against `docs/UPGRADING.md`,
-  `docs/ROLLBACK_RUNBOOK.md`, installation docs and migration SQL; link to
-  relevant instructions. Never invent repair commands or promise automatic
-  repair, zero downtime, or compatibility without evidence.
-- Keep issue/PR references and implementation-specific detail in a compact
-  Detailed changes section (optionally a collapsible HTML details block).
-  Preserve material facts, conditions, and references from existing entries.
-  Use repository-relative links in the changelog or verified absolute links
+Research like an engineer; write like a technical communicator. Assume the
+first-time reader knows what a database is but not PostgreSQL internals,
+pg_trickle's architecture, or the history of the issue tracker. Use progressive
+disclosure: the same release should work for a curious non-specialist, an
+application developer or database operator, and a PostgreSQL expert.
+
+### Layer 1 — The release at a glance
+
+- Start with 2–3 short sentences (aim for 40–80 words). Explain the practical
+  outcomes and why they matter, in order of user impact: what people can now
+  do, what works better, or which risks have been addressed. Give enough context
+  for someone unfamiliar with the project to understand the benefit.
+- For a broad release, use 3–6 plain-language highlights only if the opening
+  paragraph alone is not enough for a quick scan. Do not repeat the full
+  category list. A small patch can use just a short introduction.
+- Keep the overview free from unexplained acronyms, internal component names,
+  issue/roadmap IDs, SQL syntax, and release-qualification jargon. Prefer a
+  concrete scenario to an abstract claim (e.g. "when several reports depend on
+  one another" instead of "fused graph maintenance").
+- If readers must take action or existing results may be incorrect, add a
+  prominent warning immediately after the introduction, referring to Upgrading.
+  Flag material compatibility or safety restrictions in the visible notes;
+  never leave them exclusively behind a details disclosure.
+
+### Layer 2 — What changed and what to do
+
+- Keep the canonical Added, Changed, Deprecated, Removed, Fixed and Security
+  categories. Write for application developers and database operators, not
+  just contributors. Start each bullet with a specific, benefit- or
+  symptom-led phrase, followed by what changed, who is affected, and any
+  relevant conditions. Use active voice and familiar words. Explain the
+  purpose of a feature before naming its implementation.
+- Give each bullet one user-facing idea in 1–2 sentences (aim for 15–45
+  words). Group closely related fixes by outcome, not by commit, internal
+  subsystem or roadmap work item. Split a long bullet when it covers
+  distinct user outcomes; move mechanisms and exhaustive cases to Detailed
+  changes. Treat these length targets as editorial heuristics, never reasons
+  to drop a material limitation or action.
+- Use plain equivalents wherever precision permits, for example "records of
+  source changes" rather than "persistent CDC window", "rebuild from source
+  data" rather than "protected FULL reinitialization" (retain the precise mode
+  when required for action), and "refuses unsafe work" rather than "fails
+  closed". Explain acronyms in context on first use, not just by spelling out
+  their letters: CDC records database changes for refresh; do not assume the
+  expansion "change data capture" alone explains why it matters. Keep exact
+  SQL, settings, options, error and version identifiers in backticks where
+  they help someone identify a case or act.
+- Avoid vague headlines such as "Hardening", "Qualification", "Contract truth"
+  or "Operational excellence". Describe an observable benefit without
+  generalizing a narrow fix into a blanket correctness, performance, uptime
+  or compatibility promise. Distinguish candidate recommendations from
+  qualified support.
+- Use Security for vulnerabilities and highlight breaking changes with
+  **Breaking change:** in their appropriate category. Explicitly describe
+  deprecations and removals, including replacements and migration steps when
+  known. Keep affected versions, supported configurations, opt-in/experimental
+  status, exclusions, defaults, and risk-bearing limitations visible.
+- Upgrading is actionable, not a summary of implementation changes. State the
+  supported predecessor, whether an upgrade alone repairs existing results,
+  any backup/rollback constraints, and the required actions in execution
+  order. For a complex upgrade, separate the common procedure from
+  affected-user checks and repairs with clear labels. Do not hide required
+  commands, safety conditions or affected-case lists behind a disclosure.
+  Verify them against `docs/UPGRADING.md`, `docs/ROLLBACK_RUNBOOK.md`,
+  installation docs and migration SQL; link to the relevant instructions.
+  Never invent commands or promise automatic repair, zero downtime or
+  compatibility without evidence.
+
+### Layer 3 — Technical depth on demand
+
+- Put exact mechanisms, algorithms, SQL edge cases, exhaustive compatibility
+  details, issue/PR references and test/benchmark conditions in a clearly
+  grouped Detailed changes section (prefer a collapsible HTML details block
+  for large releases). Preserve the technical substance of existing verified
+  entries when moving it; avoid duplicating the main bullets verbatim.
+- Keep the detail useful to experts: include meaningful exact identifiers,
+  searchable terminology and links, and distinguish implemented behavior,
+  test evidence, measured results and qualification. Do not imply more than
+  the evidence supports.
+- Use repository-relative links in the changelog or verified absolute links
   that also work when extracted into GitHub release notes.
 
 Illustrative rewrites (not claims about a particular release):
 
-| Technical input | Human-readable output |
-| --- | --- |
-| Restore planner GUCs at owner-context delta apply boundary. | **Less work refreshing dependent tables.** Restore planner settings after applying changes so eligible downstream refreshes can use indexes. |
-| Fix silent downstream divergence when refresh jobs miss older buffered changes. Existing divergent tables require rebuild in dependency order. | **Prevent missed updates in dependent tables.** Affected refreshes now process changes left over from earlier jobs. Upgrading alone does not repair existing incorrect results. |
-| Phase 1 adds internal catalog and reaper; opt-in public API still unimplemented. | Describe verified cleanup behavior in Changed if it affects operators; omit the planned API from Added. |
+| Technical input | Visible release note | Technical detail to retain |
+| --- | --- | --- |
+| Restore planner GUCs at owner-context delta apply boundary. | **Less work refreshing dependent tables.** Eligible refreshes can use database indexes instead of doing unnecessary work. | Restore planner settings after applying changes; identify the eligible indexed probes. |
+| Fix silent downstream divergence when jobs miss older buffered changes. Existing divergent tables require ordered rebuild. | **Prevent missed updates in connected stream tables.** Parallel refreshes now process changes left over from earlier jobs. Upgrading alone does not repair existing incorrect results. | Describe persistent change-buffer bounds, affected worker path and issue reference; retain verified ordered repair in Upgrading. |
+| Metric-aware ANN index helpers and durable external maintenance requests. | **Keep AI search results up to date.** Applications using pgvector can more easily maintain search indexes as their data changes. | Approximate nearest-neighbor (ANN) helpers, distance metrics, durable external request semantics and actual limits. |
+| Phase 1 adds an internal catalog and reaper; opt-in public API still unimplemented. | Describe verified cleanup behavior in Changed if it affects operators; omit the planned API from Added. | Explain persisted-state recovery and explicitly unavailable execution if relevant. |
 
-Pair the second example with the verified ordered repair procedure in Upgrading.
 Never infer a numerical speedup merely from the availability of an index.
+Check that moving detail has not obscured who is affected or what action is
+required.
 
 ## 4. Format and apply (Keep a Changelog 1.1.0)
 
@@ -181,14 +236,17 @@ State whether the project follows Semantic Versioning only after verifying its
 versioning policy; do not infer it from three-part version numbers. If the
 policy is unclear, report that uncertainty rather than claiming compliance.
 
-Retain a brief benefit-led release introduction and optional `Upgrading` and
-`Detailed changes` subsections as pg_trickle-specific extensions. They do not
+Retain a brief benefit-led release introduction (and optional short highlights
+and prominent action warning when warranted), plus `Upgrading` and
+`Detailed changes` subsections when relevant as pg_trickle-specific extensions. They do not
 replace the canonical categories. For example (placeholders only):
 
 ```markdown
 ## [X.Y.Z] - YYYY-MM-DD
 
-<Short paragraph explaining the release's benefits>
+<Plain-language paragraph explaining the release's benefits>
+
+<Optional short highlights for a broad release and prominent action warning if needed>
 
 ### Added
 
@@ -294,9 +352,27 @@ Before returning or delivering a draft, check that:
   details.
 - Compatibility boundaries, defaults, opt-in flags, limitations, and
   qualification status are accurate. Verify links and references.
-- Review a first-time reader's path: can they tell what changed and who needs
-  to act in under a minute? Check the summary and main bullets against the
-  editorial targets; explain necessary longer bullets in the handoff.
+- Review the three reading paths independently, hiding Detailed changes for
+  the first two:
+  - In about 30 seconds, can a non-specialist explain the main benefit and why
+    it matters without looking up jargon?
+  - In a few minutes, can a developer or operator identify whether they are
+    affected, what behavior changed, the supported configurations, and
+    precisely what actions are required before trusting or resuming results?
+  - Can a technical reader locate the exact behavioral boundaries, supporting
+    evidence, relevant identifiers and issue/PR references on demand?
+  Rewrite if any answer is no. Read the introduction and bold bullet headings
+  in isolation: they should communicate concrete user outcomes, not an
+  internal work inventory. Scan the visible prose for unexplained acronyms and
+  implementation jargon; retain exact terms needed for action, but move
+  incidental ones deeper. Check the editorial targets and explain necessary
+  longer bullets in the handoff.
+- Compare the technical and operational facts before/after an editorial
+  rewrite: no material facts, compatibility limits, references, caveats or
+  required action should disappear or become weaker. When updating wording
+  only, preserve the existing candidate scope and qualification status;
+  explicitly identify a prose-only review as such, not a new release
+  qualification.
 - Canonical category headings are used consistently, empty headings omitted,
   deprecations and removals explicit, dates verified, comparison links grounded,
   and the versioning policy accurately described. No invented dates or tags.
