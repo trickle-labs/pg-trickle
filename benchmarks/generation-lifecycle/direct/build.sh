@@ -15,6 +15,7 @@ touch "$context/.direct-generation-context"
 python3 "$repo/benchmarks/generation-lifecycle/direct/overlay.py" "$context" "$@"
 image=pg_trickle_e2e:generation-direct
 if [[ ${1:-} == lifecycle ]]; then image=pg_trickle_e2e:generation-lifecycle; fi
+if [[ ${1:-} == graph ]]; then image=pg_trickle_e2e:generation-graph; fi
 printf 'Isolated build context %s\n' "$context"
 docker build --platform linux/amd64 --tag "$image" \
-    --file tests/Dockerfile.e2e "$context"
+    --build-arg BUILDER_IMAGE="${GENERATION_BUILDER_IMAGE:-pg_trickle_builder:pg18}" --file tests/Dockerfile.e2e "$context"

@@ -133,7 +133,12 @@ replace(
 """.rstrip(),
 )
 
-if sys.argv[2:] == ["lifecycle"]:
+if sys.argv[2:] in (["lifecycle"], ["graph"]):
     import differential_overlay
 
     differential_overlay.apply(root, replace)
+
+if sys.argv[2:] == ["graph"]:
+    import graph_overlay
+
+    graph_overlay.apply(root, replace)
