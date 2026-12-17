@@ -347,6 +347,14 @@ Use the relevant recipe from the [justfile](justfile):
 
 ## Agent skills
 
+Keep project-wide skills under `.agents/skills/<skill-name>/SKILL.md` for
+shared agent discovery. Do not duplicate a skill in `.github/skills/`.
+
+### Release changelog
+
+Use the [write-release-changelog skill](.agents/skills/write-release-changelog/SKILL.md)
+to prepare or revise upcoming release notes in plain language.
+
 ### Issue tracker
 
 Issues and specs live in GitHub Issues; use `gh` or an equivalent permitted

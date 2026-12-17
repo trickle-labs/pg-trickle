@@ -1400,7 +1400,7 @@ Repository-wide inspection (`git ls-files` and references across `Cargo.toml`, `
 |---|---|---|---|
 | Root / package instructions | `AGENTS.md`, `dbt-pgtrickle/AGENTS.md`, `docs/agents/*.md` | None (`!**/*.md`, `.dockerignore` excludes `docs/`) | Non-runtime Markdown |
 | OpenWiki knowledge base & MCP | `openwiki/**`, `.openwikiignore`, `.agents/skills/openwiki/**`, `.codex/config.toml` | Local Codex stdio MCP only | Non-runtime (existing exclusions) |
-| Repository & agent skills | `.github/skills/*/SKILL.md`, `.github/skills/*/REVIEW_CHECKLIST.md`, `.agents/skills/*/SKILL.md` | None (`.github/` ignored by `.dockerignore`; `build.rs` watches only `sql/archive` and `scripts/gen_test_schema.py`) | Non-runtime skill instructions (`SKILL.md` schema-checked) |
+| Repository & agent skills | `.agents/skills/*/SKILL.md`, `.agents/skills/*/REVIEW_CHECKLIST.md` (formerly `.github/skills/`) | None (shipping Dockerfile copies only build inputs; `build.rs` watches only `sql/archive` and `scripts/gen_test_schema.py`) | Non-runtime skill instructions (`SKILL.md` schema-checked) |
 | Skill license files | `.agents/skills/*/LICENSE` | None | Non-runtime plain text (`LICENSE`, non-executable, no `#!`) |
 | Declarative Codex agents | `.codex/agents/*.toml` | None | Non-runtime declarative TOML (strict key allowlist, `name == stem`) |
 | Unclassified / executable agent files | e.g. `.agents/skills/*/scripts/*`, `.agents/**/tool.py`, `.codex/hooks/**`, `.codex/shared.toml`, `.codex/agents/nested/*.toml` | Potentially executable or shared config | **Fail-closed runtime** (not excluded) |
@@ -1433,7 +1433,7 @@ Reproducing the exact 13-file [PR #1586](https://github.com/trickle-labs/pg-tric
 
 - Validates `.codex/agents/*.toml` via `tomllib`: requires non-empty `name == <stem>`, `description`, and `developer_instructions`, enforces an allowlist of declarative keys (`name`, `description`, `developer_instructions`, `model`, `model_reasoning_effort`), and rejects executable/hook/MCP keys (`command`, `args`, `hooks`, `mcp_servers`, `env`, `shell`, `exec`, `tools`).
 - Validates `.codex/config.toml` via `tomllib` and `.agents/skills/**` JSON/YAML metadata files.
-- Validates `.agents/skills/*/SKILL.md` and `.github/skills/*/SKILL.md` YAML frontmatter (`name == <skill_dir>`, non-empty `description`, non-empty instructions body) and `.agents/skills/*/LICENSE` (non-empty UTF-8 plain text).
+- Validates `.agents/skills/*/SKILL.md` and legacy `.github/skills/*/SKILL.md` YAML frontmatter (`name == <skill_dir>`, non-empty `description`, non-empty instructions body) and `.agents/skills/*/LICENSE` (non-empty UTF-8 plain text).
 - Rejects symlinks, NUL bytes, executable permission bits (`0o111`), and `#!` shebangs on all reviewed agent metadata files.
 
 ### 4. Baseline measurements, superseded cancellations, and hosted status
@@ -1453,7 +1453,7 @@ Collected via `gh api` and `scripts/ci_run_metrics.py` on Dec 6, 2026:
 
 ### 5. Draft-first/local-preflight workflow, merge requirements, and remaining limitations
 
-- **Draft-first / local-preflight workflow**: Documented in `AGENTS.md` and `.github/skills/create-pull-request/SKILL.md`. Iterative work uses draft PRs plus local preflight (`just fmt`, `just lint`, `python3 -m unittest discover -s scripts -p 'test_*.py'`, `just test-unit`, and applicable integration/light-E2E tiers) before marking ready (`gh pr ready`), preserving full current-SHA merge validation, first-attempt failure visibility, independent PR scoping, urgent-fix readiness, superseded-run cancellation, and evidence retention.
+- **Draft-first / local-preflight workflow**: Documented in `AGENTS.md` and `.agents/skills/create-pull-request/SKILL.md`. Iterative work uses draft PRs plus local preflight (`just fmt`, `just lint`, `python3 -m unittest discover -s scripts -p 'test_*.py'`, `just test-unit`, and applicable integration/light-E2E tiers) before marking ready (`gh pr ready`), preserving full current-SHA merge validation, first-attempt failure visibility, independent PR scoping, urgent-fix readiness, superseded-run cancellation, and evidence retention.
 - **Repository merge requirements**: Read-only REST inspection of `rulesets/13289237` (`Protect main`, `enforcement: active`) and `branches/main/protection` (`404`) confirmed linear history and PR requirement remain active with zero required status checks and zero required approvals; no repository settings were modified.
 - **Remaining limitations**:
   1. Because the `#1593` implementation PR itself modifies `.github/ci-paths.yml` and `.github/workflows/*.yml`, its hosted run exercises the fail-closed policy/harness gate rather than a metadata-only PR; live hosted metadata-only after-measurements (~4–5 min target driven by ~4.2m `release-qualification-contract` + ~20s `pgvector` select/verdict + ~50s `secret-scan`) must be observed after `#1593` lands on `main` (e.g. re-running PR `#1586`).
