@@ -184,8 +184,9 @@ fn push_index_str(out: &mut String, mut index: usize) {
             break;
         }
     }
-    // SAFETY: `buf[pos..]` contains only ASCII digits.
-    out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[pos..]) });
+    for &b in &buf[pos..] {
+        out.push(b as char);
+    }
 }
 
 /// Build a NULL-safe affected-group filter without shadowing source columns.
