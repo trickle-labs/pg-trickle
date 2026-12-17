@@ -1122,12 +1122,12 @@ fn execute_single_cutover_attempt(
     }
 
     // Metadata-only ownership transfer & rename swap.
-    let rename_swap_start = Instant::now();
     let owner_name = crate::refresh::stream_owner_name(&st)?;
     let q_owner = quote_identifier(&owner_name);
     let current_user = Spi::get_one::<String>("SELECT current_user::text")
         .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
         .unwrap_or_default();
+    let rename_swap_start = Instant::now();
     if owner_name != current_user {
         // nosemgrep: rust.spi.run.dynamic-format — identifiers are escaped via quote_identifier.
         Spi::run(&format!(
