@@ -25001,6 +25001,30 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_stable_oid_publication::test_shadow_signed_segment_small_atomic_reference_and_recovery": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom restartable PostgreSQL 18 E2E container",
+      "risk_surface": "Test-only immutable signed-segment publication, MVCC recovery and CDC consumer retention",
+      "assertion": "A logged CDC-shaped signed-image segment is published atomically, rolls back and recovers, is consumed by two independent downstream streams, stays retained for a paused frontier, and is reclaimed by generation after both consumers advance",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_stable_oid_publication::test_shadow_signed_segment_20k_topology_bounded_comparison": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom restartable PostgreSQL 18 E2E container, one active benchmark test",
+      "risk_surface": "Bounded metadata-only signed-segment publication against the #1612 20K-row topology",
+      "assertion": "Two matched publication windows compare copy and relation-reference paths with 61 columns, all reporting indexes, actual downstream refreshes, exact multiset oracles, WAL, and retained bytes without invoking Shadow FULL APIs",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_shadow_full_tests::test_shadow_full_direct_append_failure_rolls_back_before_frontier_advance": {
       "allocation": "full_only",
       "features": "pg18",

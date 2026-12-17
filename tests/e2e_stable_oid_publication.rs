@@ -364,6 +364,1265 @@ async fn relation_size(conn: &mut PoolConnection<Postgres>, relation: &str) -> i
         .expect("measure relation and index storage")
 }
 
+async fn payload_storage(conn: &mut PoolConnection<Postgres>, relation: &str) -> i64 {
+    q_scalar!(
+        "SELECT pg_catalog.pg_relation_size(c.oid)::bigint
+              + CASE WHEN c.reltoastrelid=0 THEN 0
+                     ELSE pg_catalog.pg_relation_size(c.reltoastrelid)::bigint END
+           FROM pg_catalog.pg_class c WHERE c.oid=$1::regclass"
+    )
+    .bind(relation)
+    .fetch_one(&mut **conn)
+    .await
+    .expect("measure heap and TOAST storage")
+}
+
+struct SegmentFixture {
+    segment_pgt_id: i64,
+    copy_pgt_id: i64,
+    segment_buffer: String,
+    copy_buffer: String,
+}
+
+#[derive(Debug, Default)]
+struct PublicationMetrics {
+    total_us: u64,
+    // Locks the live stream and its output CDC relation; not upstream sources.
+    lock_us: u64,
+    preimage_check_us: u64,
+    payload_copy_us: u64,
+    live_dml_us: u64,
+    catalog_manifest_us: u64,
+    frontier_us: u64,
+    commit_us: u64,
+}
+
+impl PublicationMetrics {
+    fn json(&self) -> serde_json::Value {
+        let measured = self.lock_us
+            + self.preimage_check_us
+            + self.payload_copy_us
+            + self.live_dml_us
+            + self.catalog_manifest_us
+            + self.frontier_us
+            + self.commit_us;
+        serde_json::json!({
+            "publication_us": self.total_us,
+            "publication_lock_us": self.lock_us,
+            "preimage_check_us": self.preimage_check_us,
+            "payload_copy_us": self.payload_copy_us,
+            "live_dml_us": self.live_dml_us,
+            "catalog_manifest_us": self.catalog_manifest_us,
+            "frontier_update_us": self.frontier_us,
+            "commit_us": self.commit_us,
+            "transaction_setup_unattributed_us": self.total_us.saturating_sub(measured),
+        })
+    }
+}
+
+async fn create_segment_fixture(db: &E2eDb, base_rows: i32) -> SegmentFixture {
+    let source_defs = source_definitions();
+    let query = projected_query();
+    let watch_query = cdc_watch_query(&query);
+
+    db.execute(&format!(
+        "CREATE TABLE public.stable_source_a ({source_defs})"
+    ))
+    .await;
+    db.execute(&format!(
+        "CREATE TABLE public.stable_source_b ({source_defs})"
+    ))
+    .await;
+    db.execute(&format!(
+        "INSERT INTO public.stable_source_a {}",
+        source_values(1, base_rows / 2)
+    ))
+    .await;
+    db.execute(&format!(
+        "INSERT INTO public.stable_source_b {}",
+        source_values(base_rows / 2 + 1, base_rows)
+    ))
+    .await;
+
+    db.create_st("segment_live", &watch_query, "1h", "FULL")
+        .await;
+    db.create_st("copy_live", &watch_query, "1h", "FULL").await;
+    for (name, parent) in [
+        ("segment_child_a", "segment_live"),
+        ("segment_child_b", "segment_live"),
+        ("copy_child_a", "copy_live"),
+        ("copy_child_b", "copy_live"),
+    ] {
+        db.create_st(
+            name,
+            &format!("SELECT satz_id, payload_001 FROM public.{parent}"),
+            "1h",
+            "DIFFERENTIAL",
+        )
+        .await;
+    }
+
+    let mut conn = db.pool.acquire().await.expect("acquire segment fixture");
+    for table in ["segment_live", "copy_live"] {
+        create_reporting_indexes(&mut conn, table).await;
+    }
+    let segment_pgt_id =
+        q_scalar!("SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name='segment_live'")
+            .fetch_one(&mut *conn)
+            .await
+            .expect("read segment stream ID");
+    let copy_pgt_id =
+        q_scalar!("SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name='copy_live'")
+            .fetch_one(&mut *conn)
+            .await
+            .expect("read copy stream ID");
+    let segment_buffer = format!("pgtrickle_changes.changes_pgt_{segment_pgt_id}");
+    let copy_buffer = format!("pgtrickle_changes.changes_pgt_{copy_pgt_id}");
+    q!("CREATE TABLE public.test_signed_segment_manifest (
+            pgt_id bigint NOT NULL,
+            generation bigint NOT NULL,
+            batch_token bigint NOT NULL,
+            segment_relid oid NOT NULL,
+            parent_relid oid NOT NULL,
+            publish_lsn pg_lsn NOT NULL,
+            row_count bigint NOT NULL,
+            state text NOT NULL DEFAULT 'PUBLISHED'
+              CHECK (state IN ('PUBLISHED','RECLAIMED')),
+            PRIMARY KEY (pgt_id, generation),
+            UNIQUE (pgt_id, batch_token))")
+    .execute(&mut *conn)
+    .await
+    .expect("create logged test publication manifest");
+
+    SegmentFixture {
+        segment_pgt_id,
+        copy_pgt_id,
+        segment_buffer,
+        copy_buffer,
+    }
+}
+
+async fn stage_signed_segment(
+    conn: &mut PoolConnection<Postgres>,
+    pgt_id: i64,
+    generation: i64,
+    live_table: &str,
+    expected_table: &str,
+) -> (String, String, i64, i64) {
+    let segment = format!("pgtrickle_changes.__pgt_shadow_diff_{pgt_id}_{generation}");
+    let signed = signed_image_query(
+        &format!("public.{live_table}"),
+        &format!("public.{expected_table}"),
+    );
+    let columns = output_columns().join(", ");
+    q!(&format!(
+        "CREATE TABLE {segment} (LIKE pgtrickle_changes.changes_pgt_{pgt_id} INCLUDING ALL)"
+    ))
+    .execute(&mut **conn)
+    .await
+    .expect("create logged, CDC-shaped Phase 3.5 segment relation");
+    let persistence: String = q_scalar!(
+        "SELECT c.relpersistence::text FROM pg_catalog.pg_class c WHERE c.oid=$1::regclass"
+    )
+    .bind(&segment)
+    .fetch_one(&mut **conn)
+    .await
+    .expect("inspect segment persistence");
+    assert_eq!(persistence, "p", "signed segment must be WAL-logged");
+    let relid: i64 = q_scalar!("SELECT $1::regclass::oid::bigint")
+        .bind(&segment)
+        .fetch_one(&mut **conn)
+        .await
+        .expect("read segment relation OID");
+    let publish_lsn: String = q_scalar!("SELECT pg_catalog.pg_current_wal_insert_lsn()::text")
+        .fetch_one(&mut **conn)
+        .await
+        .expect("capture bounded segment LSN");
+    let insert_columns =
+        format!("lsn, action, source_xid, source_commit_at, __pgt_row_id, {columns}");
+    let select_columns = output_columns()
+        .iter()
+        .map(|column| format!("d.{column}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    q!(&format!(
+        "INSERT INTO {segment} ({insert_columns})
+         SELECT $1::pg_lsn, d.action, NULL::xid, pg_catalog.clock_timestamp(),
+                d.__pgt_row_id, {select_columns}
+           FROM ({signed}) d"
+    ))
+    .bind(&publish_lsn)
+    .execute(&mut **conn)
+    .await
+    .expect("materialize the signed diff once as the durable segment");
+    let count: i64 = q_scalar!(&format!("SELECT count(*)::bigint FROM ONLY {segment}"))
+        .fetch_one(&mut **conn)
+        .await
+        .expect("count staged signed images");
+    let bytes = relation_size(conn, &segment).await;
+    q!(&format!(
+        "COMMENT ON TABLE {segment} IS 'pg_trickle:test-segment:{pgt_id}:{generation}:{}'",
+        relid as u32
+    ))
+    .execute(&mut **conn)
+    .await
+    .expect("tag generation-owned segment");
+    (segment, publish_lsn, count, bytes)
+}
+
+fn segment_preimage_mismatch_sql(live: &str, segment: &str) -> String {
+    format!(
+        "SELECT count(*)::bigint FROM ONLY {segment} d WHERE d.action='D' AND
+         (SELECT count(*) FROM ONLY {live} l
+           WHERE pgtrickle.row_probe_v1(l.__pgt_row_id) = pgtrickle.row_probe_v1(d.__pgt_row_id)
+             AND l.__pgt_row_id=d.__pgt_row_id
+             AND {} = {}) <> 1",
+        output_image("l"),
+        output_image("d")
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn publish_segment(
+    conn: &mut PoolConnection<Postgres>,
+    pgt_id: i64,
+    buffer: &str,
+    live_table: &str,
+    segment: &str,
+    generation: i64,
+    frontier: &str,
+    fail_at: Option<&str>,
+) -> Result<PublicationMetrics, sqlx::Error> {
+    let total_start = Instant::now();
+    let mut tx = conn.begin().await?;
+    q!("SET LOCAL pg_trickle.internal_refresh = 'true'")
+        .execute(&mut *tx)
+        .await?;
+    let lock_start = Instant::now();
+    q!(&format!(
+        "LOCK TABLE public.{live_table} IN SHARE ROW EXCLUSIVE MODE"
+    ))
+    .execute(&mut *tx)
+    .await?;
+    q!(&format!("LOCK TABLE {buffer} IN SHARE ROW EXCLUSIVE MODE"))
+        .execute(&mut *tx)
+        .await?;
+    let lock_us = lock_start.elapsed().as_micros() as u64;
+    let validation_start = Instant::now();
+    let mismatches: i64 = q_scalar!(&segment_preimage_mismatch_sql(
+        &format!("public.{live_table}"),
+        segment
+    ))
+    .fetch_one(&mut *tx)
+    .await?;
+    if mismatches != 0 {
+        tx.rollback().await?;
+        return Err(sqlx::Error::Protocol(format!(
+            "segment preimage mismatch count was {mismatches}"
+        )));
+    }
+    let preimage_check_us = validation_start.elapsed().as_micros() as u64;
+    let dml_start = Instant::now();
+    q!(&format!(
+        "DELETE FROM public.{live_table} l USING ONLY {segment} d
+          WHERE d.action='D'
+            AND pgtrickle.row_probe_v1(l.__pgt_row_id) = pgtrickle.row_probe_v1(d.__pgt_row_id)
+            AND l.__pgt_row_id=d.__pgt_row_id"
+    ))
+    .execute(&mut *tx)
+    .await?;
+    let columns = output_columns().join(", ");
+    q!(&format!(
+        "INSERT INTO public.{live_table} (__pgt_row_id, {columns})
+         SELECT __pgt_row_id, {columns} FROM ONLY {segment} WHERE action='I'"
+    ))
+    .execute(&mut *tx)
+    .await?;
+    let live_dml_us = dml_start.elapsed().as_micros() as u64;
+    let catalog_start = Instant::now();
+    q!(&format!("ALTER TABLE {segment} INHERIT {buffer}"))
+        .execute(&mut *tx)
+        .await?;
+    if fail_at == Some("before_manifest") {
+        let error = q!("SELECT 1 / 0")
+            .execute(&mut *tx)
+            .await
+            .expect_err("injected pre-manifest error");
+        tx.rollback().await?;
+        return Err(error);
+    }
+    let lsn: String = q_scalar!(&format!("SELECT min(lsn)::text FROM ONLY {segment}"))
+        .fetch_one(&mut *tx)
+        .await?;
+    let row_count: i64 = q_scalar!(&format!("SELECT count(*)::bigint FROM ONLY {segment}"))
+        .fetch_one(&mut *tx)
+        .await?;
+    q!("INSERT INTO public.test_signed_segment_manifest
+        (pgt_id, generation, batch_token, segment_relid, parent_relid, publish_lsn, row_count)
+        VALUES ($1, $2,
+          COALESCE((SELECT max(batch_token) FROM public.test_signed_segment_manifest WHERE pgt_id=$1),0)+1,
+          $3::regclass::oid, $4::regclass::oid, $5::pg_lsn, $6)")
+    .bind(pgt_id)
+    .bind(generation)
+    .bind(segment)
+    .bind(buffer)
+    .bind(&lsn)
+    .bind(row_count)
+    .execute(&mut *tx)
+    .await?;
+    let catalog_manifest_us = catalog_start.elapsed().as_micros() as u64;
+    if fail_at == Some("after_manifest") {
+        let error = q!("SELECT 1 / 0")
+            .execute(&mut *tx)
+            .await
+            .expect_err("injected post-manifest error");
+        tx.rollback().await?;
+        return Err(error);
+    }
+    let frontier_start = Instant::now();
+    q!("UPDATE pgtrickle.pgt_stream_tables
+           SET frontier=$1::jsonb, last_refresh_at=now(), data_timestamp=now(),
+               effective_refresh_mode='FULL'
+         WHERE pgt_id=$2")
+    .bind(frontier)
+    .bind(pgt_id)
+    .execute(&mut *tx)
+    .await?;
+    let frontier_us = frontier_start.elapsed().as_micros() as u64;
+    let commit_start = Instant::now();
+    tx.commit().await?;
+    Ok(PublicationMetrics {
+        total_us: total_start.elapsed().as_micros() as u64,
+        lock_us,
+        preimage_check_us,
+        live_dml_us,
+        catalog_manifest_us,
+        frontier_us,
+        commit_us: commit_start.elapsed().as_micros() as u64,
+        ..PublicationMetrics::default()
+    })
+}
+
+async fn publish_copy_control(
+    conn: &mut PoolConnection<Postgres>,
+    pgt_id: i64,
+    buffer: &str,
+    live_table: &str,
+    segment: &str,
+    frontier: &str,
+) -> Result<PublicationMetrics, sqlx::Error> {
+    let total_start = Instant::now();
+    let mut tx = conn.begin().await?;
+    q!("SET LOCAL pg_trickle.internal_refresh = 'true'")
+        .execute(&mut *tx)
+        .await?;
+    let lock_start = Instant::now();
+    q!(&format!(
+        "LOCK TABLE public.{live_table} IN SHARE ROW EXCLUSIVE MODE"
+    ))
+    .execute(&mut *tx)
+    .await?;
+    q!(&format!("LOCK TABLE {buffer} IN SHARE ROW EXCLUSIVE MODE"))
+        .execute(&mut *tx)
+        .await?;
+    let lock_us = lock_start.elapsed().as_micros() as u64;
+    let validation_start = Instant::now();
+    let mismatches: i64 = q_scalar!(&segment_preimage_mismatch_sql(
+        &format!("public.{live_table}"),
+        segment
+    ))
+    .fetch_one(&mut *tx)
+    .await?;
+    if mismatches != 0 {
+        tx.rollback().await?;
+        return Err(sqlx::Error::Protocol(format!(
+            "copy control preimage mismatch count was {mismatches}"
+        )));
+    }
+    let preimage_check_us = validation_start.elapsed().as_micros() as u64;
+    let copy_start = Instant::now();
+    let cols = output_columns().join(", ");
+    q!(&format!(
+        "INSERT INTO {buffer}(lsn, action, source_xid, source_commit_at, __pgt_row_id, {cols})
+         SELECT lsn, action, source_xid, source_commit_at, __pgt_row_id, {cols}
+           FROM ONLY {segment}"
+    ))
+    .execute(&mut *tx)
+    .await?;
+    let payload_copy_us = copy_start.elapsed().as_micros() as u64;
+    let dml_start = Instant::now();
+    q!(&format!(
+        "DELETE FROM public.{live_table} l USING ONLY {segment} d
+          WHERE d.action='D'
+            AND pgtrickle.row_probe_v1(l.__pgt_row_id) = pgtrickle.row_probe_v1(d.__pgt_row_id)
+            AND l.__pgt_row_id=d.__pgt_row_id"
+    ))
+    .execute(&mut *tx)
+    .await?;
+    let cols = output_columns().join(", ");
+    q!(&format!(
+        "INSERT INTO public.{live_table} (__pgt_row_id, {cols})
+         SELECT __pgt_row_id, {cols} FROM ONLY {segment} WHERE action='I'"
+    ))
+    .execute(&mut *tx)
+    .await?;
+    let live_dml_us = dml_start.elapsed().as_micros() as u64;
+    let frontier_start = Instant::now();
+    q!("UPDATE pgtrickle.pgt_stream_tables
+           SET frontier=$1::jsonb, last_refresh_at=now(), data_timestamp=now(),
+               effective_refresh_mode='FULL'
+         WHERE pgt_id=$2")
+    .bind(frontier)
+    .bind(pgt_id)
+    .execute(&mut *tx)
+    .await?;
+    let frontier_us = frontier_start.elapsed().as_micros() as u64;
+    let commit_start = Instant::now();
+    tx.commit().await?;
+    Ok(PublicationMetrics {
+        total_us: total_start.elapsed().as_micros() as u64,
+        lock_us,
+        preimage_check_us,
+        payload_copy_us,
+        live_dml_us,
+        frontier_us,
+        commit_us: commit_start.elapsed().as_micros() as u64,
+        ..PublicationMetrics::default()
+    })
+}
+
+async fn wal_lsn(conn: &mut PoolConnection<Postgres>) -> String {
+    q_scalar!("SELECT pg_catalog.pg_current_wal_insert_lsn()::text")
+        .fetch_one(&mut **conn)
+        .await
+        .expect("read WAL endpoint")
+}
+
+async fn child_multiset_difference(
+    conn: &mut PoolConnection<Postgres>,
+    child: &str,
+    parent: &str,
+) -> i64 {
+    let child_image = "pg_catalog.record_send(ROW(c.satz_id,c.payload_001))";
+    let parent_image = "pg_catalog.record_send(ROW(p.satz_id,p.payload_001))";
+    q_scalar!(&format!(
+        "SELECT count(*)::bigint FROM (
+          (SELECT {child_image} FROM public.{child} c
+           EXCEPT ALL SELECT {parent_image} FROM public.{parent} p)
+          UNION ALL
+          (SELECT {parent_image} FROM public.{parent} p
+           EXCEPT ALL SELECT {child_image} FROM public.{child} c)
+        ) d"
+    ))
+    .fetch_one(&mut **conn)
+    .await
+    .expect("compare downstream binary multiset")
+}
+
+async fn signed_segment_difference(
+    conn: &mut PoolConnection<Postgres>,
+    segment: &str,
+    live: &str,
+    expected: &str,
+) -> i64 {
+    let query = signed_image_query(&format!("public.{live}"), &format!("public.{expected}"));
+    let columns = output_columns().join(", ");
+    let segment_image = format!("pg_catalog.record_send(ROW(action, __pgt_row_id, {columns}))");
+    let expected_image = format!("pg_catalog.record_send(ROW(action, __pgt_row_id, {columns}))");
+    q_scalar!(&format!(
+        "WITH expected AS ({query}), actual AS (
+           SELECT action, __pgt_row_id, {columns} FROM ONLY {segment}
+         ) SELECT count(*)::bigint FROM (
+           (SELECT {expected_image} FROM expected EXCEPT ALL SELECT {segment_image} FROM actual)
+           UNION ALL
+           (SELECT {segment_image} FROM actual EXCEPT ALL SELECT {expected_image} FROM expected)
+         ) exact_difference"
+    ))
+    .fetch_one(&mut **conn)
+    .await
+    .expect("compare binary signed-image multisets")
+}
+
+async fn signed_segment_binary_images(
+    conn: &mut PoolConnection<Postgres>,
+    segment: &str,
+) -> Vec<Vec<u8>> {
+    let columns = output_columns().join(", ");
+    let mut images: Vec<Vec<u8>> = q_scalar!(&format!(
+        "SELECT pg_catalog.record_send(ROW(action, __pgt_row_id, {columns}))
+           FROM ONLY {segment}"
+    ))
+    .fetch_all(&mut **conn)
+    .await
+    .expect("read exact binary signed-image multiset");
+    images.sort();
+    images
+}
+
+async fn consumer_has_reached_segment(
+    conn: &mut PoolConnection<Postgres>,
+    child: &str,
+    pgt_id: i64,
+    lsn: &str,
+) -> bool {
+    let frontier_key = format!("pgt_{pgt_id}");
+    q_scalar!(
+        "SELECT COALESCE(
+        (frontier->'sources'->$1->>'lsn')::pg_lsn >= $2::pg_lsn, false)
+        FROM pgtrickle.pgt_stream_tables WHERE pgt_name=$3"
+    )
+    .bind(frontier_key)
+    .bind(lsn)
+    .bind(child)
+    .fetch_one(&mut **conn)
+    .await
+    .expect("read downstream source frontier")
+}
+
+async fn reap_segment_if_consumed(
+    conn: &mut PoolConnection<Postgres>,
+    pgt_id: i64,
+    buffer: &str,
+    generation: i64,
+) -> bool {
+    let row: Option<(i64, String)> = q_as!(
+        "SELECT segment_relid::bigint, publish_lsn::text FROM public.test_signed_segment_manifest
+         WHERE pgt_id=$1 AND generation=$2 AND state='PUBLISHED'"
+    )
+    .bind(pgt_id)
+    .bind(generation)
+    .fetch_optional(&mut **conn)
+    .await
+    .expect("read segment manifest");
+    let Some((relid, lsn)) = row else {
+        return false;
+    };
+    let frontier_key = format!("pgt_{pgt_id}");
+    let lagging: bool = q_scalar!(
+        "SELECT EXISTS (
+           SELECT 1 FROM pgtrickle.pgt_dependencies d
+           JOIN pgtrickle.pgt_stream_tables child ON child.pgt_id=d.pgt_id
+          WHERE d.source_relid=(SELECT pgt_relid FROM pgtrickle.pgt_stream_tables WHERE pgt_id=$1)
+            AND d.source_type='STREAM_TABLE' AND child.refresh_mode <> 'IMMEDIATE'
+            AND COALESCE((child.frontier->'sources'->$2->>'lsn')::pg_lsn,'0/0'::pg_lsn) < $3::pg_lsn
+        )"
+    )
+    .bind(pgt_id)
+    .bind(frontier_key)
+    .bind(&lsn)
+    .fetch_one(&mut **conn)
+    .await
+    .expect("check all downstream frontiers before generation cleanup");
+    if lagging {
+        return false;
+    }
+    let segment = format!("pgtrickle_changes.__pgt_shadow_diff_{pgt_id}_{generation}");
+    let observed: Option<(i64, Option<String>)> = q_as!(
+        "SELECT c.oid::bigint, pg_catalog.obj_description(c.oid,'pg_class')
+           FROM pg_catalog.pg_class c WHERE c.oid=$1::oid"
+    )
+    .bind(relid)
+    .fetch_optional(&mut **conn)
+    .await
+    .expect("verify generation-owned segment");
+    let Some((observed_oid, comment)) = observed else {
+        return false;
+    };
+    assert_eq!(observed_oid, relid);
+    assert_eq!(
+        comment.as_deref(),
+        Some(format!("pg_trickle:test-segment:{pgt_id}:{generation}:{relid}").as_str()),
+        "reaper must refuse a relation from another generation"
+    );
+    let mut tx = conn.begin().await.expect("begin generation cleanup");
+    q!(&format!("ALTER TABLE {segment} NO INHERIT {buffer}"))
+        .execute(&mut *tx)
+        .await
+        .expect("detach fully consumed segment");
+    q!(
+        "UPDATE public.test_signed_segment_manifest SET state='RECLAIMED'
+         WHERE pgt_id=$1 AND generation=$2 AND segment_relid=$3::oid AND state='PUBLISHED'"
+    )
+    .bind(pgt_id)
+    .bind(generation)
+    .bind(relid)
+    .execute(&mut *tx)
+    .await
+    .expect("mark consumed manifest generation reclaimed");
+    q!(&format!("DROP TABLE {segment}"))
+        .execute(&mut *tx)
+        .await
+        .expect("drop generation-owned relation");
+    tx.commit().await.expect("commit segment cleanup");
+    true
+}
+
+#[tokio::test]
+async fn test_shadow_signed_segment_small_atomic_reference_and_recovery() {
+    let mut db = E2eDb::new_dedicated().await.with_extension().await;
+    let fixture = create_segment_fixture(&db, 32).await;
+    db.execute("SELECT pgtrickle.pause_stream_table('segment_child_b')")
+        .await;
+    db.execute("UPDATE public.stable_source_a SET payload_001=payload_001 || '-segment-small-a' WHERE satz_id=1")
+        .await;
+    db.execute("UPDATE public.stable_source_b SET payload_001=payload_001 || '-segment-small-b' WHERE satz_id=17")
+        .await;
+    db.create_st(
+        "segment_expected",
+        &cdc_watch_query(&projected_query()),
+        "1h",
+        "FULL",
+    )
+    .await;
+    let mut conn = db.pool.acquire().await.expect("acquire small fixture");
+    let frontier_before: String =
+        q_scalar!("SELECT frontier::text FROM pgtrickle.pgt_stream_tables WHERE pgt_id=$1")
+            .bind(fixture.segment_pgt_id)
+            .fetch_one(&mut *conn)
+            .await
+            .expect("read original frontier");
+    let frontier_after: String = q_scalar!(
+        "SELECT frontier::text FROM pgtrickle.pgt_stream_tables WHERE pgt_name='segment_expected'"
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .expect("read complete candidate frontier");
+    let generation = 1;
+    let (segment, segment_lsn, signed_count, segment_bytes) = stage_signed_segment(
+        &mut conn,
+        fixture.segment_pgt_id,
+        generation,
+        "segment_live",
+        "segment_expected",
+    )
+    .await;
+    let segment_payload_bytes = payload_storage(&mut conn, &segment).await;
+    assert_eq!(signed_count, 4, "each update must publish a D/I pair");
+    assert_eq!(
+        signed_segment_difference(&mut conn, &segment, "segment_live", "segment_expected").await,
+        0,
+        "durable Phase 3.5 relation must contain the exact signed binary multiset"
+    );
+    assert_eq!(
+        multiset_difference(&mut conn, "segment_live", "segment_expected").await,
+        4,
+        "pre-publication live state must still be the old state"
+    );
+    let parent_rows_before: i64 = q_scalar!(&format!(
+        "SELECT count(*)::bigint FROM ONLY {}",
+        fixture.segment_buffer
+    ))
+    .fetch_one(&mut *conn)
+    .await
+    .expect("read physical CDC parent rows before publication");
+    let buffer_rows_before: i64 = q_scalar!(&format!(
+        "SELECT count(*)::bigint FROM {}",
+        fixture.segment_buffer
+    ))
+    .fetch_one(&mut *conn)
+    .await
+    .expect("read CDC rows before publication");
+
+    for fail_at in ["before_manifest", "after_manifest"] {
+        let error = publish_segment(
+            &mut conn,
+            fixture.segment_pgt_id,
+            &fixture.segment_buffer,
+            "segment_live",
+            &segment,
+            generation,
+            &frontier_after,
+            Some(fail_at),
+        )
+        .await
+        .expect_err("injected publication failure must abort");
+        assert!(error.to_string().contains("division by zero"), "{error}");
+        assert_eq!(
+            multiset_difference(&mut conn, "segment_live", "copy_live").await,
+            0,
+            "failed publication must preserve the previously committed live rows"
+        );
+        let observed_frontier: String =
+            q_scalar!("SELECT frontier::text FROM pgtrickle.pgt_stream_tables WHERE pgt_id=$1")
+                .bind(fixture.segment_pgt_id)
+                .fetch_one(&mut *conn)
+                .await
+                .expect("read frontier after abort");
+        assert_eq!(observed_frontier, frontier_before);
+        let manifest_count: i64 = q_scalar!(
+            "SELECT count(*)::bigint FROM public.test_signed_segment_manifest WHERE pgt_id=$1"
+        )
+        .bind(fixture.segment_pgt_id)
+        .fetch_one(&mut *conn)
+        .await
+        .expect("inspect aborted manifest");
+        assert_eq!(
+            manifest_count, 0,
+            "aborted manifest must not become visible"
+        );
+        let attached: bool = q_scalar!(
+            "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_inherits
+              WHERE inhrelid=$1::regclass AND inhparent=$2::regclass)"
+        )
+        .bind(&segment)
+        .bind(&fixture.segment_buffer)
+        .fetch_one(&mut *conn)
+        .await
+        .expect("inspect inheritance after abort");
+        assert!(
+            !attached,
+            "aborted publication must detach the staged relation"
+        );
+        let staged_rows_after_abort: i64 =
+            q_scalar!(&format!("SELECT count(*)::bigint FROM ONLY {segment}"))
+                .fetch_one(&mut *conn)
+                .await
+                .expect("verify staged rows survived rollback");
+        assert_eq!(
+            staged_rows_after_abort, signed_count,
+            "failed publication must leave the durable staged generation available for retry"
+        );
+    }
+
+    let publication = publish_segment(
+        &mut conn,
+        fixture.segment_pgt_id,
+        &fixture.segment_buffer,
+        "segment_live",
+        &segment,
+        generation,
+        &frontier_after,
+        None,
+    )
+    .await
+    .expect("retry publication using the same durable generation");
+    assert_eq!(
+        multiset_difference(&mut conn, "segment_live", "segment_expected").await,
+        0,
+        "successful retry must publish exact live contents once"
+    );
+    let published_batch: (i64, i64, i64, String) = q_as!(
+        "SELECT batch_token, row_count, segment_relid::bigint, state
+           FROM public.test_signed_segment_manifest WHERE pgt_id=$1 AND generation=$2"
+    )
+    .bind(fixture.segment_pgt_id)
+    .bind(generation)
+    .fetch_one(&mut *conn)
+    .await
+    .expect("read committed segment manifest");
+    assert_eq!(
+        published_batch.0, 1,
+        "retry publishes exactly one contiguous token"
+    );
+    assert_eq!(published_batch.1, signed_count);
+    assert_eq!(published_batch.3, "PUBLISHED");
+    let committed_frontier: String =
+        q_scalar!("SELECT frontier::text FROM pgtrickle.pgt_stream_tables WHERE pgt_id=$1")
+            .bind(fixture.segment_pgt_id)
+            .fetch_one(&mut *conn)
+            .await
+            .expect("read committed frontier");
+    assert_eq!(committed_frontier, frontier_after);
+    let only_parent_rows: i64 = q_scalar!(&format!(
+        "SELECT count(*)::bigint FROM ONLY {}",
+        fixture.segment_buffer
+    ))
+    .fetch_one(&mut *conn)
+    .await
+    .expect("count physically stored parent-buffer rows");
+    assert_eq!(
+        only_parent_rows, parent_rows_before,
+        "publication must not copy images into the parent heap"
+    );
+    let inherited_rows: i64 = q_scalar!(&format!(
+        "SELECT count(*)::bigint FROM {}",
+        fixture.segment_buffer
+    ))
+    .fetch_one(&mut *conn)
+    .await
+    .expect("read inherited segment rows through the actual CDC source relation");
+    assert_eq!(
+        inherited_rows,
+        buffer_rows_before + signed_count,
+        "a normal CDC parent scan must expose the segment to downstream ST refresh"
+    );
+    let segment_images_before_restart = signed_segment_binary_images(&mut conn, &segment).await;
+    let segment_window_rows: i64 = q_scalar!(&format!(
+        "SELECT count(*)::bigint FROM {} WHERE lsn=$1::pg_lsn",
+        fixture.segment_buffer
+    ))
+    .bind(&segment_lsn)
+    .fetch_one(&mut *conn)
+    .await
+    .expect("read segment rows by published LSN");
+    assert_eq!(segment_window_rows, signed_count);
+
+    let stable_relation_oid: i64 = q_scalar!("SELECT 'public.segment_live'::regclass::oid::bigint")
+        .fetch_one(&mut *conn)
+        .await
+        .expect("read stable live relation OID");
+    drop(conn);
+    db.pool.close().await;
+    let kill = tokio::process::Command::new("docker")
+        .args(["kill", "--signal", "KILL", db.container_id()])
+        .output()
+        .await
+        .expect("crash the dedicated PostgreSQL container");
+    assert!(
+        kill.status.success(),
+        "container kill failed: {}",
+        String::from_utf8_lossy(&kill.stderr)
+    );
+    let start = tokio::process::Command::new("docker")
+        .args(["start", db.container_id()])
+        .output()
+        .await
+        .expect("restart PostgreSQL for WAL recovery");
+    assert!(
+        start.status.success(),
+        "container start failed: {}",
+        String::from_utf8_lossy(&start.stderr)
+    );
+    db.pool = db.reconnect_after_restart().await;
+
+    let mut conn = db
+        .pool
+        .acquire()
+        .await
+        .expect("reconnect after crash recovery");
+    let recovered_relation_oid: i64 =
+        q_scalar!("SELECT 'public.segment_live'::regclass::oid::bigint")
+            .fetch_one(&mut *conn)
+            .await
+            .expect("read recovered live OID");
+    assert_eq!(
+        recovered_relation_oid, stable_relation_oid,
+        "committed segment publication must preserve live OID"
+    );
+    assert_eq!(
+        multiset_difference(&mut conn, "segment_live", "segment_expected").await,
+        0,
+        "committed publication must survive crash recovery exactly"
+    );
+    assert_eq!(
+        signed_segment_binary_images(&mut conn, &segment).await,
+        segment_images_before_restart,
+        "the exact signed-image multiset must survive restart unchanged"
+    );
+    assert_eq!(
+        payload_storage(&mut conn, &segment).await,
+        segment_payload_bytes,
+        "restart recovery must not rewrite segment heap or TOAST tuples"
+    );
+    assert!(
+        !consumer_has_reached_segment(
+            &mut conn,
+            "segment_child_b",
+            fixture.segment_pgt_id,
+            &segment_lsn
+        )
+        .await,
+        "paused consumer must retain its independent old frontier"
+    );
+    db.refresh_st_with_retry("segment_child_a").await;
+    let mut conn = db
+        .pool
+        .acquire()
+        .await
+        .expect("reacquire after consumer refresh");
+    assert_eq!(
+        child_multiset_difference(&mut conn, "segment_child_a", "segment_live").await,
+        0,
+        "active downstream stream must consume the inherited segment exactly"
+    );
+    assert!(
+        consumer_has_reached_segment(
+            &mut conn,
+            "segment_child_a",
+            fixture.segment_pgt_id,
+            &segment_lsn
+        )
+        .await
+    );
+    assert_eq!(
+        child_multiset_difference(&mut conn, "segment_child_b", "segment_live").await,
+        4,
+        "paused consumer remains at the previous committed contents"
+    );
+    let retained_segment_rows: i64 =
+        q_scalar!(&format!("SELECT count(*)::bigint FROM ONLY {segment}"))
+            .fetch_one(&mut *conn)
+            .await
+            .expect("verify retained segment storage");
+    assert_eq!(
+        retained_segment_rows, signed_count,
+        "one lagging consumer must retain the whole immutable generation"
+    );
+    assert_eq!(
+        signed_segment_binary_images(&mut conn, &segment).await,
+        segment_images_before_restart,
+        "consumer reads must preserve the immutable signed-image payload"
+    );
+    assert_eq!(
+        payload_storage(&mut conn, &segment).await,
+        segment_payload_bytes,
+        "publication and consumer reads must not rewrite segment heap or TOAST tuples"
+    );
+    assert!(
+        !reap_segment_if_consumed(
+            &mut conn,
+            fixture.segment_pgt_id,
+            &fixture.segment_buffer,
+            generation,
+        )
+        .await,
+        "generation cleanup must wait for every downstream frontier"
+    );
+    let retained_total_bytes = relation_size(&mut conn, &segment).await;
+
+    db.execute("SELECT pgtrickle.resume_stream_table('segment_child_b')")
+        .await;
+    db.refresh_st_with_retry("segment_child_b").await;
+    let mut conn = db
+        .pool
+        .acquire()
+        .await
+        .expect("reacquire after second consumer");
+    assert_eq!(
+        child_multiset_difference(&mut conn, "segment_child_b", "segment_live").await,
+        0,
+        "second downstream stream must independently consume the same segment"
+    );
+    assert!(
+        consumer_has_reached_segment(
+            &mut conn,
+            "segment_child_b",
+            fixture.segment_pgt_id,
+            &segment_lsn
+        )
+        .await
+    );
+    assert!(
+        reap_segment_if_consumed(
+            &mut conn,
+            fixture.segment_pgt_id,
+            &fixture.segment_buffer,
+            generation,
+        )
+        .await,
+        "generation-aware cleanup may reclaim only after both frontiers advance"
+    );
+    let reclaimed: String = q_scalar!(
+        "SELECT state FROM public.test_signed_segment_manifest WHERE pgt_id=$1 AND generation=$2"
+    )
+    .bind(fixture.segment_pgt_id)
+    .bind(generation)
+    .fetch_one(&mut *conn)
+    .await
+    .expect("read retained manifest tombstone");
+    assert_eq!(reclaimed, "RECLAIMED");
+    let reclaimed_relation_exists: bool = q_scalar!(
+        "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_class WHERE oid=pg_catalog.to_regclass($1))"
+    )
+    .bind(&segment)
+    .fetch_one(&mut *conn)
+    .await
+    .expect("inspect reclaimed relation");
+    assert!(
+        !reclaimed_relation_exists,
+        "reaper removes the generation-owned table after all consumers pass it"
+    );
+
+    db.execute("UPDATE public.stable_source_a SET payload_001=payload_001 || '-after-segment-reap' WHERE satz_id=2")
+        .await;
+    db.refresh_st_with_retry("segment_live").await;
+    db.refresh_st_with_retry("segment_child_a").await;
+    db.refresh_st_with_retry("segment_child_b").await;
+    let mut conn = db
+        .pool
+        .acquire()
+        .await
+        .expect("reacquire after later differential refresh");
+    assert_eq!(
+        child_multiset_difference(&mut conn, "segment_child_a", "segment_live").await,
+        0
+    );
+    assert_eq!(
+        child_multiset_difference(&mut conn, "segment_child_b", "segment_live").await,
+        0
+    );
+    let effective_mode: String = q_scalar!(
+        "SELECT effective_refresh_mode FROM pgtrickle.pgt_stream_tables WHERE pgt_name='segment_child_a'"
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .expect("inspect follow-up refresh mode");
+    assert_eq!(effective_mode, "DIFFERENTIAL");
+    println!(
+        "SIGNED_SEGMENT_SMALL_PROOF={{\"base_rows\":32,\"signed_images\":{signed_count},\"segment_total_bytes_initial\":{segment_bytes},\"segment_payload_heap_toast_bytes\":{segment_payload_bytes},\"segment_total_bytes_after_consumer_read\":{retained_total_bytes},\"publication_us\":{},\"restart_recovered\":true,\"rollback_before_and_after_manifest\":true,\"two_independent_consumers\":true,\"paused_consumer_retained_segment\":true,\"later_differential_refresh_exact\":true}}",
+        publication.total_us
+    );
+}
+
+#[tokio::test]
+async fn test_shadow_signed_segment_20k_topology_bounded_comparison() {
+    let db = E2eDb::new_dedicated().await.with_extension().await;
+    let fixture = create_segment_fixture(&db, BASE_ROWS).await;
+    let query = cdc_watch_query(&projected_query());
+    let mut observations = Vec::new();
+    for repetition in 0..2 {
+        if repetition > 0 {
+            db.drop_st("segment_expected").await;
+        }
+        let first_id = repetition * 100 + 1;
+        let last_id = first_id + 99;
+        for (source, low, high) in [
+            ("stable_source_a", first_id, last_id),
+            (
+                "stable_source_b",
+                BASE_ROWS / 2 + first_id,
+                BASE_ROWS / 2 + last_id,
+            ),
+        ] {
+            q!(&format!(
+                "UPDATE public.{source} SET payload_001=payload_001 || $1 WHERE satz_id BETWEEN $2 AND $3"
+            ))
+            .bind(format!("-segment-r{repetition}"))
+            .bind(low)
+            .bind(high)
+            .execute(&db.pool)
+            .await
+            .expect("prepare matched 20K-topology source changes");
+        }
+        db.create_st("segment_expected", &query, "1h", "FULL").await;
+        let mut conn = db.pool.acquire().await.expect("acquire benchmark fixture");
+        let frontier: String = q_scalar!(
+            "SELECT frontier::text FROM pgtrickle.pgt_stream_tables WHERE pgt_name='segment_expected'"
+        )
+        .fetch_one(&mut *conn)
+        .await
+        .expect("read complete candidate source boundary");
+        let generation = i64::from(repetition + 1);
+        let (segment, lsn, image_count, segment_bytes) = stage_signed_segment(
+            &mut conn,
+            fixture.segment_pgt_id,
+            generation,
+            "segment_live",
+            "segment_expected",
+        )
+        .await;
+        assert_eq!(image_count, 400, "200 updated keys yield 400 signed images");
+        assert_eq!(
+            signed_segment_difference(&mut conn, &segment, "segment_live", "segment_expected")
+                .await,
+            0
+        );
+        assert_eq!(
+            signed_segment_difference(&mut conn, &segment, "copy_live", "segment_expected").await,
+            0,
+            "matched live relations must produce the same exact signed segment"
+        );
+        let copy_parent_rows_before: i64 = q_scalar!(&format!(
+            "SELECT count(*)::bigint FROM ONLY {}",
+            fixture.copy_buffer
+        ))
+        .fetch_one(&mut *conn)
+        .await
+        .expect("measure copy-path buffer rows before publication");
+        let segment_parent_rows_before: i64 = q_scalar!(&format!(
+            "SELECT count(*)::bigint FROM ONLY {}",
+            fixture.segment_buffer
+        ))
+        .fetch_one(&mut *conn)
+        .await
+        .expect("measure segment parent rows before publication");
+        let segment_payload_size_before = payload_storage(&mut conn, &segment).await;
+        let copy_buffer_size_before = relation_size(&mut conn, &fixture.copy_buffer).await;
+
+        let mut pair = Vec::new();
+        for path in if repetition == 0 {
+            ["copy", "segment"]
+        } else {
+            ["segment", "copy"]
+        } {
+            let before_lsn = wal_lsn(&mut conn).await;
+            let metrics = if path == "copy" {
+                publish_copy_control(
+                    &mut conn,
+                    fixture.copy_pgt_id,
+                    &fixture.copy_buffer,
+                    "copy_live",
+                    &segment,
+                    &frontier,
+                )
+                .await
+                .expect("publish matched copy control")
+            } else {
+                publish_segment(
+                    &mut conn,
+                    fixture.segment_pgt_id,
+                    &fixture.segment_buffer,
+                    "segment_live",
+                    &segment,
+                    generation,
+                    &frontier,
+                    None,
+                )
+                .await
+                .expect("publish signed segment by reference")
+            };
+            let after_lsn = wal_lsn(&mut conn).await;
+            let wal_bytes: i64 =
+                q_scalar!("SELECT pg_catalog.pg_wal_lsn_diff($1::pg_lsn,$2::pg_lsn)::bigint")
+                    .bind(&after_lsn)
+                    .bind(&before_lsn)
+                    .fetch_one(&mut *conn)
+                    .await
+                    .expect("measure isolated-container WAL distance");
+            let mut result = metrics.json();
+            result["path"] = serde_json::json!(path);
+            result["cluster_lsn_delta_bytes"] = serde_json::json!(wal_bytes);
+            pair.push(result);
+        }
+        assert_eq!(
+            multiset_difference(&mut conn, "segment_live", "segment_expected").await,
+            0,
+            "segment path live relation must match the defining-query oracle"
+        );
+        assert_eq!(
+            multiset_difference(&mut conn, "copy_live", "segment_expected").await,
+            0,
+            "copy path live relation must match the defining-query oracle"
+        );
+        let copy_parent_rows_after: i64 = q_scalar!(&format!(
+            "SELECT count(*)::bigint FROM ONLY {}",
+            fixture.copy_buffer
+        ))
+        .fetch_one(&mut *conn)
+        .await
+        .expect("measure copied parent rows");
+        let segment_parent_rows_after: i64 = q_scalar!(&format!(
+            "SELECT count(*)::bigint FROM ONLY {}",
+            fixture.segment_buffer
+        ))
+        .fetch_one(&mut *conn)
+        .await
+        .expect("measure segment parent rows after publication");
+        assert_eq!(
+            copy_parent_rows_after - copy_parent_rows_before,
+            image_count
+        );
+        assert_eq!(
+            segment_parent_rows_after, segment_parent_rows_before,
+            "reference publication must insert no full images into the buffer heap"
+        );
+        let segment_total_after_publication = relation_size(&mut conn, &segment).await;
+        let segment_payload_after_publication = payload_storage(&mut conn, &segment).await;
+        assert_eq!(
+            segment_payload_after_publication, segment_payload_size_before,
+            "inheritance and manifest publication must not rewrite heap or TOAST tuples"
+        );
+        let copy_buffer_growth =
+            relation_size(&mut conn, &fixture.copy_buffer).await - copy_buffer_size_before;
+
+        let mut read_costs = Vec::new();
+        let consumer_order = if repetition == 0 {
+            [
+                "segment_child_a",
+                "segment_child_b",
+                "copy_child_a",
+                "copy_child_b",
+            ]
+        } else {
+            [
+                "copy_child_a",
+                "copy_child_b",
+                "segment_child_a",
+                "segment_child_b",
+            ]
+        };
+        for child in consumer_order {
+            let started = Instant::now();
+            db.refresh_st_with_retry(child).await;
+            read_costs.push(serde_json::json!({
+                "consumer": child,
+                "refresh_us": started.elapsed().as_micros() as u64,
+            }));
+        }
+        let mut conn = db
+            .pool
+            .acquire()
+            .await
+            .expect("acquire after consumer reads");
+        for (child, parent) in [
+            ("segment_child_a", "segment_live"),
+            ("segment_child_b", "segment_live"),
+            ("copy_child_a", "copy_live"),
+            ("copy_child_b", "copy_live"),
+        ] {
+            assert_eq!(
+                child_multiset_difference(&mut conn, child, parent).await,
+                0,
+                "{child} must read the exact published rows"
+            );
+        }
+        assert!(
+            consumer_has_reached_segment(
+                &mut conn,
+                "segment_child_a",
+                fixture.segment_pgt_id,
+                &lsn,
+            )
+            .await
+        );
+        let retained_rows: i64 = q_scalar!(&format!("SELECT count(*)::bigint FROM ONLY {segment}"))
+            .fetch_one(&mut *conn)
+            .await
+            .expect("measure retained segment images");
+        assert_eq!(
+            retained_rows, image_count,
+            "segment stays immutable until reaped"
+        );
+        let retained_bytes = relation_size(&mut conn, &segment).await;
+        let retained_payload_bytes = payload_storage(&mut conn, &segment).await;
+        assert_eq!(retained_payload_bytes, segment_payload_size_before);
+        assert!(
+            reap_segment_if_consumed(
+                &mut conn,
+                fixture.segment_pgt_id,
+                &fixture.segment_buffer,
+                generation,
+            )
+            .await
+        );
+        observations.push(serde_json::json!({
+            "repetition": repetition + 1,
+            "base_rows_per_stream": BASE_ROWS,
+            "changed_rows": 200,
+            "signed_images": image_count,
+            "phase35_segment_bytes": segment_bytes,
+            "segment_payload_heap_toast_bytes_before": segment_payload_size_before,
+            "segment_payload_heap_toast_bytes_after_publication": segment_payload_after_publication,
+            "segment_total_bytes_after_publication": segment_total_after_publication,
+            "segment_bytes_retained_until_both_frontiers": retained_bytes,
+            "segment_payload_heap_toast_bytes_retained": retained_payload_bytes,
+            "copy_buffer_relation_growth_bytes": copy_buffer_growth,
+            "publication": pair,
+            "consumer_refreshes": read_costs,
+            "segment_parent_payload_inserts": segment_parent_rows_after - segment_parent_rows_before,
+            "copy_parent_payload_inserts": copy_parent_rows_after - copy_parent_rows_before,
+            "exact_live_and_child_oracles": true,
+            "generation_reclaimed_after_frontiers": true,
+            "wal_scope": "isolated container cluster LSN delta; not backend-attributed"
+        }));
+        drop(conn);
+    }
+    println!(
+        "SIGNED_SEGMENT_20K_COMPARISON={}",
+        serde_json::Value::Array(observations)
+    );
+}
+
 #[tokio::test]
 async fn test_stable_oid_publication_bounded_mvcc_and_resource_prototype() {
     let db = E2eDb::new_dedicated_instance().await.with_extension().await;
