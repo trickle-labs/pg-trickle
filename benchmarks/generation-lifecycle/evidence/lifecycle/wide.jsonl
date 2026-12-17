@@ -1,0 +1,51 @@
+{"container": "pgtrickle-generation-20000-fc03928d47b0"}
+{"pg": "PostgreSQL 18.7 (Debian 18.7-1.pgdg12+2) on x86_64-pc-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit", "extension": "0.109.0", "n": 20000, "preload": "pg_trickle", "durability": "logged"}
+{"buffer": "pgtrickle_changes.changes_pgt_1", "frontier": ["{\"sources\": {\"17634\": {\"lsn\": \"0/1DD9670\", \"snapshot_ts\": \"1797539732Z\"}, \"17702\": {\"lsn\": \"0/1DD9670\", \"snapshot_ts\": \"1797539732Z\"}}, \"data_timestamp\": \"1797539732Z\"}", 1], "child": ["{\"sources\": {\"pgt_1\": {\"lsn\": \"0/0\", \"snapshot_ts\": \"1797539732Z\"}}, \"data_timestamp\": \"1797539732Z\"}", 2]}
+{"anchor": [17777, 17777, 16384, 1]}
+{"inventory": "before_admission", "owned_bytes": 443531264, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 443692735, "wal_dir": 620756992}
+{"generation": 1, "writer_ms": 0.005, "cutover_writer_lock_ms": 2.698, "total_ms": 31071.527, "index_ms": 230.095, "pointer_us": 1260, "wal_bytes": 864523680, "db_bytes": 897939135, "leaf_bytes": 217341952, "stages": [7, 10257, 13, 5875, null]}
+{"cycle": 1, "generation": 1, "differential_ms": 3088.812, "wal_bytes": 198832704, "signed": {"D": 3, "I": 3}, "db_bytes": 902559423, "frontier": "{\"sources\": {\"17634\": {\"lsn\": \"0/5CF2DEE0\", \"snapshot_ts\": \"1797539825Z\"}, \"17702\": {\"lsn\": \"0/5CF728A8\", \"snapshot_ts\": \"1797539825Z\"}}, \"data_timestamp\": \"1797539825Z\"}", "source_heads": {"17634": "0/5CF2DEE0", "17702": "0/5CF728A8"}}
+{"child": "gold_a", "cycle": 1, "ms": 2070.875, "wal_bytes": 204071736}
+{"child": "gold_b", "cycle": 1, "ms": 54.817, "wal_bytes": 184576}
+{"differential_prepared": {"n": 4630, "p95": 1.521, "p99": 4.186, "maximum": 17.047, "at_least_50ms": 0}}
+{"inventory": "differential_rollback", "owned_bytes": 902971392, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 903132863, "wal_dir": 1073741824}
+{"cycle": 2, "recovered": "cancel"}
+{"cycle": 2, "generation": 1, "differential_ms": 107.677, "wal_bytes": 1173520, "signed": {"D": 3, "I": 3}, "db_bytes": 903542463, "frontier": "{\"sources\": {\"17634\": {\"lsn\": \"0/86535608\", \"snapshot_ts\": \"1797539841Z\"}, \"17702\": {\"lsn\": \"0/8653E600\", \"snapshot_ts\": \"1797539841Z\"}}, \"data_timestamp\": \"1797539841Z\"}", "source_heads": {"17634": "0/86535608", "17702": "0/8653E600"}}
+{"child": "gold_a", "cycle": 2, "ms": 138.074, "wal_bytes": 334784}
+{"child": "gold_b", "cycle": 2, "ms": 52.824, "wal_bytes": 176424}
+{"cycle": 3, "generation": 1, "differential_ms": 125.479, "wal_bytes": 699136, "signed": {"D": 3, "I": 3}, "db_bytes": 904077839, "frontier": "{\"sources\": {\"17634\": {\"lsn\": \"0/8681A8A0\", \"snapshot_ts\": \"1797539851Z\"}, \"17702\": {\"lsn\": \"0/868223D0\", \"snapshot_ts\": \"1797539851Z\"}}, \"data_timestamp\": \"1797539851Z\"}", "source_heads": {"17634": "0/8681A8A0", "17702": "0/868223D0"}}
+{"child": "gold_a", "cycle": 3, "ms": 316.83, "wal_bytes": 193712}
+{"child": "gold_b", "cycle": 3, "ms": 212.872, "wal_bytes": 161752}
+{"cycle": 4, "generation": 1, "differential_ms": 430.187, "wal_bytes": 723864, "signed": {"D": 3, "I": 3}, "db_bytes": 904315407, "frontier": "{\"sources\": {\"17634\": {\"lsn\": \"0/89FB7100\", \"snapshot_ts\": \"1797539866Z\"}, \"17702\": {\"lsn\": \"0/89FBE288\", \"snapshot_ts\": \"1797539866Z\"}}, \"data_timestamp\": \"1797539866Z\"}", "source_heads": {"17634": "0/89FB7100", "17702": "0/89FBE288"}}
+{"child": "gold_a", "cycle": 4, "ms": 235.19, "wal_bytes": 184072}
+{"child": "gold_b", "cycle": 4, "ms": 132.682, "wal_bytes": 160792}
+{"inventory": "before_admission", "owned_bytes": 904380416, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 904380943, "wal_dir": 1006632960}
+{"inventory": "after_recovery", "owned_bytes": 905232384, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 905393855, "wal_dir": 738197504}
+{"recovered": "full_before_commit"}
+{"cycle": 5, "generation": 1, "differential_ms": 265.811, "wal_bytes": 1406808, "signed": {"D": 3, "I": 3}, "db_bytes": 913110719, "frontier": "{\"sources\": {\"17634\": {\"lsn\": \"0/9AF2C5C0\", \"snapshot_ts\": \"1797539913Z\"}, \"17702\": {\"lsn\": \"0/9AF35F90\", \"snapshot_ts\": \"1797539913Z\"}}, \"data_timestamp\": \"1797539913Z\"}", "source_heads": {"17634": "0/9AF2C5C0", "17702": "0/9AF35F90"}}
+{"child": "gold_a", "cycle": 5, "ms": 54.053, "wal_bytes": 315832}
+{"inventory": "before_admission", "owned_bytes": 905650176, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 913159871, "wal_dir": 721420288}
+{"generation": 3, "writer_ms": 79.032, "cutover_writer_lock_ms": 2.475, "total_ms": 26566.054, "index_ms": 229.501, "pointer_us": 1131, "wal_bytes": 280401664, "db_bytes": 1131607743, "leaf_bytes": 217374720, "stages": [7, 10451, 68, 8075, null]}
+{"prepared": {"n": 7283, "p95": 1.185, "p99": 3.64, "maximum": 23.73, "at_least_50ms": 0}}
+{"cycle": 6, "generation": 3, "differential_ms": 100.375, "wal_bytes": 699504, "signed": {"D": 3, "I": 3}, "db_bytes": 1124590095, "frontier": "{\"sources\": {\"17634\": {\"lsn\": \"0/ABCB2AF8\", \"snapshot_ts\": \"1797539965Z\"}, \"17702\": {\"lsn\": \"0/ABCB9C70\", \"snapshot_ts\": \"1797539965Z\"}}, \"data_timestamp\": \"1797539965Z\"}", "source_heads": {"17634": "0/ABCB2AF8", "17702": "0/ABCB9C70"}}
+{"child": "gold_a", "cycle": 6, "ms": 47.86, "wal_bytes": 168704}
+{"child": "gold_b", "cycle": 6, "ms": 56.319, "wal_bytes": 206888}
+{"inventory": "differential_rollback", "owned_bytes": 1124843520, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 1125004991, "wal_dir": 637534208}
+{"cycle": 7, "recovered": "restart"}
+{"cycle": 7, "generation": 3, "differential_ms": 313.197, "wal_bytes": 1377688, "signed": {"D": 3, "I": 3}, "db_bytes": 1125209791, "frontier": "{\"sources\": {\"17634\": {\"lsn\": \"0/ABEACAE8\", \"snapshot_ts\": \"1797539977Z\"}, \"17702\": {\"lsn\": \"0/ABEB3F50\", \"snapshot_ts\": \"1797539977Z\"}}, \"data_timestamp\": \"1797539977Z\"}", "source_heads": {"17634": "0/ABEACAE8", "17702": "0/ABEB3F50"}}
+{"child": "gold_a", "cycle": 7, "ms": 58.356, "wal_bytes": 495296}
+{"child": "gold_b", "cycle": 7, "ms": 48.957, "wal_bytes": 212888}
+{"cycle": 8, "generation": 3, "differential_ms": 101.445, "wal_bytes": 698400, "signed": {"D": 3, "I": 3}, "db_bytes": 1125496511, "frontier": "{\"sources\": {\"17634\": {\"lsn\": \"0/AC1F4848\", \"snapshot_ts\": \"1797539987Z\"}, \"17702\": {\"lsn\": \"0/AC1FB9B8\", \"snapshot_ts\": \"1797539987Z\"}}, \"data_timestamp\": \"1797539987Z\"}", "source_heads": {"17634": "0/AC1F4848", "17702": "0/AC1FB9B8"}}
+{"child": "gold_a", "cycle": 8, "ms": 45.295, "wal_bytes": 183512}
+{"child": "gold_b", "cycle": 8, "ms": 40.102, "wal_bytes": 153048}
+{"cycle": 9, "generation": 3, "differential_ms": 97.698, "wal_bytes": 656440, "signed": {"D": 3, "I": 3}, "db_bytes": 1125791423, "frontier": "{\"sources\": {\"17634\": {\"lsn\": \"0/AC3158E0\", \"snapshot_ts\": \"1797539996Z\"}, \"17702\": {\"lsn\": \"0/AC31E928\", \"snapshot_ts\": \"1797539996Z\"}}, \"data_timestamp\": \"1797539996Z\"}", "source_heads": {"17634": "0/AC3158E0", "17702": "0/AC31E928"}}
+{"child": "gold_a", "cycle": 9, "ms": 47.274, "wal_bytes": 182824}
+{"child": "gold_b", "cycle": 9, "ms": 43.227, "wal_bytes": 152672}
+{"cycle": 10, "generation": 3, "differential_ms": 91.742, "wal_bytes": 641608, "signed": {"D": 3, "I": 3}, "db_bytes": 1126078143, "frontier": "{\"sources\": {\"17634\": {\"lsn\": \"0/AC4258E0\", \"snapshot_ts\": \"1797540005Z\"}, \"17702\": {\"lsn\": \"0/AC42CA68\", \"snapshot_ts\": \"1797540005Z\"}}, \"data_timestamp\": \"1797540005Z\"}", "source_heads": {"17634": "0/AC4258E0", "17702": "0/AC42CA68"}}
+{"child": "gold_a", "cycle": 10, "ms": 44.657, "wal_bytes": 183592}
+{"child": "gold_b", "cycle": 10, "ms": 42.292, "wal_bytes": 152696}
+{"witness_wait_and_detach_ms": 14.105}
+{"inventory": "retired", "owned_bytes": 908361728, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 908523199, "wal_dir": 620756992}
+{"recovered": "detached_retirement"}
+{"inventory": "before_admission", "owned_bytes": 908361728, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 908523199, "wal_dir": 620756992}
+{"passed": true}
