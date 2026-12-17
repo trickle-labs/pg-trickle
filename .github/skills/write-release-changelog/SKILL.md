@@ -1,6 +1,6 @@
 ---
 name: write-release-changelog
-description: "Write or revise the upcoming pg_trickle release changelog in plain, human-readable Markdown. Use when drafting release notes, summarising what's new since the last release, preparing CHANGELOG.md for a release, or simplifying technical changelog entries without losing upgrade, compatibility, or correctness information."
+description: "Write or revise the upcoming pg_trickle release changelog in plain, human-readable Markdown based on Keep a Changelog 1.1.0. Use when drafting release notes, summarising what's new since the last release, preparing CHANGELOG.md for a release, or simplifying technical changelog entries without losing upgrade, compatibility, or correctness information."
 argument-hint: "Optional target version and release ref (e.g. 0.109.0 main); specify draft-only or finalise if needed."
 ---
 
@@ -8,8 +8,10 @@ argument-hint: "Optional target version and release ref (e.g. 0.109.0 main); spe
 
 Write for PostgreSQL users, database operators, and application developers who
 want to know what changed, why it matters, and what they need to do. Follow the
-existing plain-language style in `CHANGELOG.md`; keep technical detail
-available without making readers wade through a commit log.
+[Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/) as the format
+and keep pg_trickle's benefit-led prose, compatibility and upgrade guidance.
+Keep technical detail available without making readers wade through a commit
+log.
 
 ## 1. Establish the release scope
 
@@ -81,10 +83,14 @@ and any limitations or upgrade/repair actions.
   conditions where relevant. Prefer active voice and familiar words.
   Explain acronyms such as CDC (change data capture) when first needed;
   keep exact SQL, GUC, option, error, and version identifiers in backticks.
-- Group related changes by outcome instead of listing individual commits.
+- Group related changes by category and user outcome instead of listing
+  individual commits.
   Prefer a small number of meaningful bullets; don't omit an essential
   exception just to shorten a bullet.
-- Use an explicit Security or Breaking changes section when applicable.
+- Use the `Security` category for vulnerabilities, and highlight breaking
+  changes in their appropriate category with **Breaking change:**. Explicitly
+  describe deprecations and removals, including replacements and migration
+  steps when known.
   Make required operator actions prominent in Upgrading, including who is
   affected, what action to take, and whether upgrading alone repairs
   previous results. Verify procedures against `docs/UPGRADING.md`,
@@ -104,30 +110,62 @@ Illustrative rewrite (not a claim about a particular release):
   after applying changes so eligible downstream refreshes can use indexes.
   See the detailed changes for the affected configuration."
 
-## 4. Format and apply
+## 4. Format and apply (Keep a Changelog 1.1.0)
 
-Use the existing heading conventions and omit empty sections. For example:
+Use the six canonical change categories in this order, omitting empty ones:
+
+- `Added`: new capabilities, APIs or options.
+- `Changed`: changes to existing behavior, defaults, compatibility or performance.
+- `Deprecated`: functionality scheduled for removal; specify the replacement
+  and timeline if known.
+- `Removed`: functionality no longer available, including migration impact.
+- `Fixed`: corrected behavior, bugs and regressions.
+- `Security`: resolved vulnerabilities and relevant security advisories.
+
+Keep one entry per version, latest first, with linkable headings, and keep
+`## [Unreleased]` above new versioned releases (do not move historical
+sections as part of an upcoming-release edit). Use a verified release date in
+ISO `YYYY-MM-DD` format for finalised releases. For an unpublished version,
+keep the notes under Unreleased or use an explicitly undated draft heading
+until the intended release date is confirmed; never invent a date.
+
+Add a link to Keep a Changelog 1.1.0 in the introductory preamble if absent.
+State whether the project follows Semantic Versioning only after verifying its
+versioning policy; do not infer it from three-part version numbers. If the
+policy is unclear, report that uncertainty rather than claiming compliance.
+
+Retain a brief benefit-led release introduction and optional `Upgrading` and
+`Detailed changes` subsections as pg_trickle-specific extensions. They do not
+replace the canonical categories. For example (placeholders only):
 
 ```markdown
-## [X.Y.Z] — Short, benefit-led title
+## [X.Y.Z] - YYYY-MM-DD
 
-<One short paragraph>
+<Short paragraph explaining the release's benefits>
 
-### What gets better
+### Added
 
-- **<Benefit>.** <What changes and when it matters.>
+- **<Benefit>.** <New capability and when it matters.>
+
+### Changed
+
+- <Changed behavior, performance, or default and its impact>
+
+### Deprecated
+
+- <Deprecated feature, recommended replacement, removal plan if known>
+
+### Removed
+
+- **Breaking change:** <Removed feature, affected users and migration>
+
+### Fixed
+
+- <Resolved symptom, affected conditions and user impact>
 
 ### Security
 
 - <Impact, affected versions or conditions, references>
-
-### Breaking changes
-
-- <Who is affected and what must change>
-
-### Stronger checks behind the scenes
-
-- <Specific verified coverage, not a blanket guarantee>
 
 ### Upgrading
 
@@ -148,11 +186,33 @@ Use the existing heading conventions and omit empty sections. For example:
   already the repository's release-preparation convention. Do not move
   entries for a different release into the target.
 - If explicitly asked to finalise a specified release, create or update
-  exactly one `## [X.Y.Z] — Title` section and move only the confirmed
-  release's Unreleased entries into it. Retain `## [Unreleased]` and all
-  future entries; preserve the existing upgrade-policy preamble and prior
-  published sections. Update the matching table-of-contents entry/anchor
-  between the TOC markers if a heading changes or is added.
+  exactly one `## [X.Y.Z] - YYYY-MM-DD` section using the confirmed release
+  date and move only that release's Unreleased entries into it. If the date
+  is unconfirmed, keep the draft and report the missing decision. Retain
+  `## [Unreleased]` and all future entries; preserve the existing upgrade-policy
+  preamble (except the optional format attribution) and prior published
+  sections. Update the matching table-of-contents entry/anchor between the TOC
+  markers if a heading changes or is added. Do not reorder or reformat older
+  published entries just to retroactively conform to the standard.
+- Maintain Markdown reference definitions for `[Unreleased]` and the target
+  version at the end of the file (reuse existing ones rather than duplicate
+  them). Use verified GitHub comparison URLs, for example (replace placeholders):
+
+  ```markdown
+  [Unreleased]: https://github.com/trickle-labs/pg-trickle/compare/<latest-published-tag>...<release-branch>
+  [X.Y.Z]: https://github.com/trickle-labs/pg-trickle/compare/<previous-tag>...<version-tag>
+  ```
+
+  For Unreleased, compare the last published release on the intended lineage
+  against the actual branch carrying upcoming changes.
+  For a not-yet-created release tag, link to the verified candidate SHA in a
+  draft; after the tag exists, update the reference to the verified tag and
+  advance the Unreleased baseline to that tag. Never create a tag for a link.
+  Note any deferred tag/link verification in the handoff. For the first
+  release, use its release or tag URL rather than inventing a baseline.
+- Treat comparison links as complementary to the existing TOC anchors, not
+  replacements. Include any link essential to understanding an entry directly
+  inside the version section so extracted GitHub release notes still work.
 - For draft-only or review requests, return the proposed Markdown instead of
   editing. Do not rewrite published release history unless explicitly asked.
 - Release automation in `.github/workflows/release.yml` extracts the version
@@ -173,8 +233,12 @@ Before returning or delivering a draft, check that:
   details.
 - Compatibility boundaries, defaults, opt-in flags, limitations, and
   qualification status are accurate. Verify links and references.
-- Only the intended section and corresponding TOC entry changed; historical
-  content and unrelated Unreleased entries remain intact. Inspect
+- Canonical category headings are used consistently, empty headings omitted,
+  deprecations and removals explicit, dates verified, comparison links grounded,
+  and the versioning policy accurately described. No invented dates or tags.
+- Only the intended section, format attribution (if needed), related comparison
+  references and corresponding TOC entry changed; historical content and
+  unrelated Unreleased entries remain intact. Inspect
   `git diff --check` and `git diff -- CHANGELOG.md` (or equivalent).
 - Reconcile the selected candidate again if its revision changed during work.
 
