@@ -91,7 +91,7 @@ class CentroidCostMeasurementTests(unittest.TestCase):
                         "PGT_EXTENSION_DIR": "/tmp/package",
                         "PGT_RELEASE_MACHINE_FORMAT": machine_format,
                     },
-                ), patch.object(runner, "DockerStatsSampler", return_value=sampler), patch.object(
+                ), patch.object(runner, "DockerStatsSampler", return_value=sampler) as sampler_type, patch.object(
                     runner.subprocess,
                     "run",
                     side_effect=lambda *args, **kwargs: (kwargs["stdout"].write(output), SimpleNamespace(returncode=0))[1],
@@ -106,6 +106,8 @@ class CentroidCostMeasurementTests(unittest.TestCase):
                     self.assertEqual(command[command.index("--retries") + 1], "0")
                 self.assertEqual(environment["PGT_RELEASE_NEXTEST_RETRIES"], "0")
                 self.assertEqual(environment["PGVECTOR_EXPECTED_VERSION"], "1.0.0")
+                self.assertEqual(environment["PGT_E2E_RUN_ID"], sampler_type.call_args.kwargs["run_id"])
+                self.assertTrue(environment["PGT_E2E_RUN_ID"].startswith("centroid-cost-"))
 
     def test_expected_pgvector_version_allowlist(self):
         with patch.dict(os.environ, {}, clear=False):
@@ -323,8 +325,12 @@ class DockerStatsSamplerTests(unittest.TestCase):
                 runner.parse_docker_stats(invalid)
 
     def test_labelled_sampler_still_collects_centroid_container_stats(self):
+        run_id = "centroid-cost-test-run"
+        commands = []
+
         def run(command, **kwargs):
             if command[1] == "ps":
+                commands.append(command)
                 return runner.subprocess.CompletedProcess(command, 0, f"{self.container_id}\n", "")
             return self.docker_result()
 
@@ -332,7 +338,7 @@ class DockerStatsSamplerTests(unittest.TestCase):
             runner.subprocess, "run", side_effect=run
         ), patch.object(runner, "RESOURCE_SAMPLE_INTERVAL_SECONDS", 0.01):
             path = Path(directory) / "stats.jsonl"
-            sampler = runner.DockerStatsSampler(path)
+            sampler = runner.DockerStatsSampler(path, run_id=run_id)
             sampler.start()
             self.wait_for(lambda: sampler.samples > 0, "labelled sampler did not collect a valid sample")
             sampler.stop()
@@ -341,6 +347,7 @@ class DockerStatsSamplerTests(unittest.TestCase):
             parsed = runner.validate_resource_samples(path, observations)
             self.assertEqual(len(parsed), sampler.samples)
             self.assertEqual(parsed[0]["container_id"], self.container_id)
+            self.assertIn(f"label=com.pgtrickle.run-id={run_id}", commands[0])
 
     def test_eof_before_first_sample_recovers_and_stops_after_final_sample(self):
         responses = [self.docker_result(1, "", "EOF"), self.docker_result()]

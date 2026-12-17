@@ -15,6 +15,7 @@ import os
 import re
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 
 import run_release_subscription_scale as release
@@ -144,12 +145,14 @@ def invoke(args: argparse.Namespace, out: Path, diagnostic: bool) -> dict:
         "PGVECTOR_SUB_BATCH_ROWS": "10",
         "PGVECTOR_SUB_BATCH_PROOF": "1" if diagnostic else "0",
     })
-    for name in ("PGT_FULL_E2E_PORT", "PGT_LIGHT_E2E_PORT", "PGT_E2E_MUTATION_PACKAGE_DIR", "PGT_E2E_RUN_ID"):
+    for name in ("PGT_FULL_E2E_PORT", "PGT_LIGHT_E2E_PORT", "PGT_E2E_MUTATION_PACKAGE_DIR"):
         env.pop(name, None)
+    run_id = f"subscription-supplement-{uuid.uuid4().hex}"
+    env["PGT_E2E_RUN_ID"] = run_id
     env.pop("PGVECTOR_SUB_PLAN_LOG", None)
     if diagnostic:
         env["PGVECTOR_SUB_PLAN_LOG"] = str(plan_path)
-    sampler = DockerStatsSampler(stats_path)
+    sampler = DockerStatsSampler(stats_path, run_id=run_id)
     sampler.start()
     try:
         with log_path.open("x", encoding="utf-8") as log:

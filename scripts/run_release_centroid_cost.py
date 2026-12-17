@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -347,6 +348,7 @@ class DockerStatsSampler:
         finish_path: Path | None = None,
         complete_path: Path | None = None,
         workload_id: str | None = None,
+        run_id: str | None = None,
     ):
         self.path = path
         self.target_path = target_path
@@ -354,6 +356,7 @@ class DockerStatsSampler:
         self.finish_path = finish_path
         self.complete_path = complete_path
         self.workload_id = workload_id
+        self.run_id = run_id
         self.stopped = threading.Event()
         self.thread = threading.Thread(target=self._sample, daemon=True)
         self.samples = 0
@@ -561,8 +564,12 @@ class DockerStatsSampler:
         attempt = 0
         while not self.stopped.is_set():
             try:
+                command = ["docker", "ps", "--filter", "label=com.pgtrickle.repo=pg-stream"]
+                if self.run_id is not None:
+                    command.extend(["--filter", f"label=com.pgtrickle.run-id={self.run_id}"])
+                command.extend(["--format", "{{.ID}}"])
                 listed = subprocess.run(
-                    ["docker", "ps", "--filter", "label=com.pgtrickle.repo=pg-stream", "--format", "{{.ID}}"],
+                    command,
                     check=False,
                     text=True,
                     stdout=subprocess.PIPE,
@@ -641,6 +648,8 @@ def run_case(dimensions: int, changed_rows: int, cache_mode: str, concurrent_wri
             "PGT_RELEASE_NEXTEST_RETRIES": "0",
         }
     )
+    run_id = f"centroid-cost-{uuid.uuid4().hex}"
+    environment["PGT_E2E_RUN_ID"] = run_id
     command = [
         "bash",
         "scripts/run_e2e_tests.sh",
@@ -654,7 +663,7 @@ def run_case(dimensions: int, changed_rows: int, cache_mode: str, concurrent_wri
     ]
     if environment.get("PGT_RELEASE_MACHINE_FORMAT") != "1":
         command.extend(["--retries", "0"])
-    sampler = DockerStatsSampler(stats_path)
+    sampler = DockerStatsSampler(stats_path, run_id=run_id)
     with log_path.open("x", encoding="utf-8") as log:
         try:
             sampler.start()
