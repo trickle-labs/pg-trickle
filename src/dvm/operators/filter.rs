@@ -73,11 +73,19 @@ pub fn diff_filter(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, PgT
 
     let cte_name = ctx.next_cte_name("filter");
 
-    let child_input = ctx.positional_cte_input(
-        &child_result.cte_name,
-        &child_result.columns,
-        "__pgt_filter_input",
-    );
+    let has_dups = crate::dvm::diff::has_duplicate_column_names(&child_result.columns);
+    let child_input = has_dups.then(|| {
+        ctx.positional_cte_input(
+            &child_result.cte_name,
+            &child_result.columns,
+            "__pgt_filter_input",
+        )
+    });
+    let resolve_cols = child_input
+        .as_ref()
+        .map_or(child_result.columns.as_slice(), |input| {
+            input.column_names.as_slice()
+        });
 
     // Resolve predicate column references against the child CTE's actual
     // column names.  When the child is a join delta CTE, columns are
@@ -85,13 +93,36 @@ pub fn diff_filter(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, PgT
     // `join__customer__c_custkey`).  The predicate may contain bare
     // column references like `c_custkey` that must be mapped to the
     // matching disambiguated name.
-    let predicate_sql = resolve_predicate_for_child(predicate, &child_input.column_names);
+    let predicate_sql = resolve_predicate_for_child(predicate, resolve_cols);
 
-    let cols_sql = positional_projection_list(
-        &child_input.column_names,
-        &child_input.col_refs,
-        &child_result.columns,
-    );
+    let cols_sql = if let Some(input) = &child_input {
+        positional_projection_list(&input.column_names, &input.col_refs, &child_result.columns)
+    } else {
+        let mut out = String::with_capacity(
+            child_result
+                .columns
+                .iter()
+                .map(|c| c.len() + 4)
+                .sum::<usize>(),
+        );
+        for (idx, col) in child_result.columns.iter().enumerate() {
+            if idx > 0 {
+                out.push_str(", ");
+            }
+            crate::dvm::diff::push_quoted_ident(&mut out, col);
+        }
+        out
+    };
+    let child_from = child_input
+        .as_ref()
+        .map_or(child_result.cte_name.as_str(), |input| {
+            input.from_sql.as_str()
+        });
+    let child_qual = child_input
+        .as_ref()
+        .map_or(child_result.cte_name.as_str(), |input| {
+            input.qualifier.as_str()
+        });
 
     // ── HAVING-aware filter ───────────────────────────────────────────
     //
@@ -166,8 +197,8 @@ pub fn diff_filter(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, PgT
                      AND st.__pgt_row_id = {child_qual}.__pgt_row_id\n\
                )",
             cols = cols_sql,
-            child_from = child_input.from_sql,
-            child_qual = child_input.qualifier,
+            child_from = child_from,
+            child_qual = child_qual,
             admission = admission,
             retraction = retraction,
             st_table = st_table,
@@ -178,7 +209,7 @@ pub fn diff_filter(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, PgT
              FROM {child_from}\n\
              WHERE \"__pgt_action\" = 'D' OR ({predicate})",
             cols = cols_sql,
-            child_from = child_input.from_sql,
+            child_from = child_from,
             predicate = predicate_sql,
         )
     } else {
@@ -187,7 +218,7 @@ pub fn diff_filter(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, PgT
              FROM {child_from}\n\
              WHERE {predicate}",
             cols = cols_sql,
-            child_from = child_input.from_sql,
+            child_from = child_from,
             predicate = predicate_sql,
         )
     };

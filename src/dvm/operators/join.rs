@@ -994,68 +994,36 @@ pub fn diff_inner_join(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult,
     let left_prefix = left.alias();
     let right_prefix = right.alias();
 
-    let mut output_cols = Vec::new();
+    let mut output_cols = Vec::with_capacity(left_cols.len() + right_cols.len());
+    let mut all_cols_part1 = String::with_capacity((left_cols.len() + right_cols.len()) * 32);
+    let mut all_cols_part2 = String::with_capacity((left_cols.len() + right_cols.len()) * 32);
+    let mut all_cols_correction = String::with_capacity((left_cols.len() + right_cols.len()) * 32);
+
+    let push_aliased_col = |buf: &mut String, alias: &str, src: &str, dst: &str| {
+        if !buf.is_empty() {
+            buf.push_str(", ");
+        }
+        buf.push_str(alias);
+        buf.push('.');
+        crate::dvm::diff::push_quoted_ident(buf, src);
+        buf.push_str(" AS ");
+        crate::dvm::diff::push_quoted_ident(buf, dst);
+    };
+
     for c in left_cols {
-        output_cols.push(snapshot_join_column_name(left_prefix, c));
+        let joined_name = snapshot_join_column_name(left_prefix, c);
+        push_aliased_col(&mut all_cols_part1, "dl", c, &joined_name);
+        push_aliased_col(&mut all_cols_part2, "l", c, &joined_name);
+        push_aliased_col(&mut all_cols_correction, "dl", c, &joined_name);
+        output_cols.push(joined_name);
     }
     for c in right_cols {
-        output_cols.push(snapshot_join_column_name(right_prefix, c));
+        let joined_name = snapshot_join_column_name(right_prefix, c);
+        push_aliased_col(&mut all_cols_part1, "r", c, &joined_name);
+        push_aliased_col(&mut all_cols_part2, "dr", c, &joined_name);
+        push_aliased_col(&mut all_cols_correction, "dr", c, &joined_name);
+        output_cols.push(joined_name);
     }
-
-    let left_col_refs: Vec<String> = left_cols
-        .iter()
-        .map(|c| {
-            format!(
-                "dl.{} AS {}",
-                quote_ident(c),
-                quote_ident(&snapshot_join_column_name(left_prefix, c))
-            )
-        })
-        .collect();
-    let right_col_refs: Vec<String> = right_cols
-        .iter()
-        .map(|c| {
-            format!(
-                "r.{} AS {}",
-                quote_ident(c),
-                quote_ident(&snapshot_join_column_name(right_prefix, c))
-            )
-        })
-        .collect();
-    let left_col_refs2: Vec<String> = left_cols
-        .iter()
-        .map(|c| {
-            format!(
-                "l.{} AS {}",
-                quote_ident(c),
-                quote_ident(&snapshot_join_column_name(left_prefix, c))
-            )
-        })
-        .collect();
-    let right_col_refs2: Vec<String> = right_cols
-        .iter()
-        .map(|c| {
-            format!(
-                "dr.{} AS {}",
-                quote_ident(c),
-                quote_ident(&snapshot_join_column_name(right_prefix, c))
-            )
-        })
-        .collect();
-
-    let all_cols_part1 = [left_col_refs.as_slice(), right_col_refs.as_slice()]
-        .concat()
-        .join(", ");
-    let all_cols_part2 = [left_col_refs2.as_slice(), right_col_refs2.as_slice()]
-        .concat()
-        .join(", ");
-
-    // Part 3 correction term columns: left data from delta_left (dl), right
-    // data from delta_right (dr). Reuses left_col_refs (which reference dl.)
-    // and right_col_refs2 (which reference dr.).
-    let all_cols_correction = [left_col_refs.as_slice(), right_col_refs2.as_slice()]
-        .concat()
-        .join(", ");
 
     // Row ID: hash of both sides' PK / non-nullable key columns.
     //
@@ -1083,11 +1051,11 @@ pub fn diff_inner_join(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult,
 
     // Part 1: delta_left ⋈ base_right → hash(left_pks_from_dl, right_pks_from_r)
     let mut hash1_args = left_key_exprs_dl.clone();
-    hash1_args.extend(right_key_exprs_r.clone());
+    hash1_args.extend(right_key_exprs_r);
     let hash_part1 = crate::hash::build_composite_hash_expr(&hash1_args);
 
     // Part 2: base_left ⋈ delta_right → hash(left_pks_from_l, right_pks_from_dr)
-    let mut hash2_args = left_key_exprs_l.clone();
+    let mut hash2_args = left_key_exprs_l;
     hash2_args.extend(right_key_exprs_dr.clone());
     let hash_part2 = crate::hash::build_composite_hash_expr(&hash2_args);
 

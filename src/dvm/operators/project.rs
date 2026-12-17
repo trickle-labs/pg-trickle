@@ -189,9 +189,9 @@ pub fn diff_project(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, Pg
     let unwrapped = unwrap_transparent(child);
     let resolution_child = unwrap_transparent(differential_child);
     let positional_columns = positional_project_columns(expressions, child_cols);
-    let child_input = positional_columns.is_none().then(|| {
-        ctx.positional_cte_input(&child_result.cte_name, child_cols, "__pgt_project_input")
-    });
+    let child_input = (positional_columns.is_none()
+        && crate::dvm::diff::has_duplicate_column_names(child_cols))
+    .then(|| ctx.positional_cte_input(&child_result.cte_name, child_cols, "__pgt_project_input"));
     let resolve_cols = child_input
         .as_ref()
         .map_or(child_cols.as_slice(), |input| input.column_names.as_slice());
@@ -223,6 +223,7 @@ pub fn diff_project(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, Pg
             }
         })
         .collect();
+    let proj_cols_str = proj_cols.join(", ");
 
     // For join children, recompute __pgt_row_id from the projected columns.
     // The full refresh uses hash of all output columns for join queries,
@@ -325,8 +326,7 @@ pub fn diff_project(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, Pg
             None => {
                 // Match the FULL refresh fallback, including output column names.
                 format!(
-                    "pgtrickle.encode_row_id_v3('SYNTHETIC', ROW((SELECT row_to_json(__pgt_project_row)::text FROM (SELECT {}) AS __pgt_project_row))) AS __pgt_row_id",
-                    proj_cols.join(", ")
+                    "pgtrickle.encode_row_id_v3('SYNTHETIC', ROW((SELECT row_to_json(__pgt_project_row)::text FROM (SELECT {proj_cols_str}) AS __pgt_project_row))) AS __pgt_row_id",
                 )
             }
         }
@@ -336,8 +336,8 @@ pub fn diff_project(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, Pg
     // the child result includes them (EXCEPT/INTERSECT operators). Without
     // this, the MERGE step cannot update the per-branch multiplicity counts
     // and rows become permanently stale.
-    let has_count_l = child_result.columns.contains(&"__pgt_count_l".to_string());
-    let has_count_r = child_result.columns.contains(&"__pgt_count_r".to_string());
+    let has_count_l = child_result.columns.iter().any(|c| c == "__pgt_count_l");
+    let has_count_r = child_result.columns.iter().any(|c| c == "__pgt_count_r");
 
     // SF-7: Forward aggregate auxiliary columns (__pgt_count, __pgt_aux_*)
     // when the child result includes them (Aggregate operator). Without
@@ -382,31 +382,27 @@ pub fn diff_project(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, Pg
     // PERF-2: Pre-size the final SQL buffer: row_id + action + all projected
     // columns + extra columns + FROM clause. Eliminates the intermediate
     // String allocation that `format!` would otherwise create.
-    let proj_cols_str = proj_cols.join(", ");
     let child_cte = &child_result.cte_name;
-    let from_source = positional_columns.as_ref().map_or_else(
-        || {
-            child_input
-                .as_ref()
-                .map_or_else(|| child_cte.clone(), |input| input.from_sql.clone())
-        },
-        |columns| {
-            let mut aliases = vec!["__pgt_row_id".to_string(), "__pgt_action".to_string()];
-            if ctx.cte_has_key_changed_before_columns(child_cte) {
-                aliases.push("__pgt_key_changed".to_string());
-            }
-            aliases.extend(columns.iter().cloned());
-            aliases.extend(child_cols.iter().skip(columns.len()).cloned());
-            format!(
-                "{child_cte} AS __pgt_project_input({})",
-                aliases
-                    .iter()
-                    .map(|alias| quote_ident(alias))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
-        },
-    );
+    let from_source: std::borrow::Cow<'_, str> = if let Some(columns) = &positional_columns {
+        let mut aliases = vec!["__pgt_row_id".to_string(), "__pgt_action".to_string()];
+        if ctx.cte_has_key_changed_before_columns(child_cte) {
+            aliases.push("__pgt_key_changed".to_string());
+        }
+        aliases.extend(columns.iter().cloned());
+        aliases.extend(child_cols.iter().skip(columns.len()).cloned());
+        std::borrow::Cow::Owned(format!(
+            "{child_cte} AS __pgt_project_input({})",
+            aliases
+                .iter()
+                .map(|alias| quote_ident(alias))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))
+    } else if let Some(input) = &child_input {
+        std::borrow::Cow::Borrowed(input.from_sql.as_str())
+    } else {
+        std::borrow::Cow::Borrowed(child_cte.as_str())
+    };
     let sql_cap = row_id_select.len()
         + 20 // ", __pgt_action, "
         + proj_cols_str.len()
