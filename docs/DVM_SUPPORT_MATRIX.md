@@ -306,7 +306,7 @@ restrictions on what the defining query can do:
 | Recursive CTE | ✅ Yes | Semi-naive/DRed when eligible; otherwise recursive-result recomputation |
 | Cross-database references | ❌ Blocked | SPI cannot span databases in one transaction |
 | Long-running aggregate (cost > threshold) | ❌ Blocked | May exceed `lock_timeout` |
-| TimescaleDB hypertable sources (direct, via view, or mixed) | ❌ Blocked | Fails closed before partial installation; use `DIFFERENTIAL`, `FULL`, or `AUTO` instead. Existing `IMMEDIATE` streams are suspended on heap-to-hypertable conversion until switched to a non-IMMEDIATE mode. |
+| TimescaleDB hypertable sources (direct, via view, or mixed) | ❌ Blocked | IMMEDIATE uses statement-level IVM triggers with transition tables and has no qualified safe path for hypertables. Admission fails closed before partial installation; use `DIFFERENTIAL`, `FULL`, or `AUTO`. Existing streams are suspended after heap-to-hypertable conversion; switch mode before resuming. See [CDC_MODES.md](CDC_MODES.md#tested-timescaledb-scope-and-compatibility-matrix). |
 
 IMMEDIATE mode takes a transaction-scoped advisory lock keyed by the stream
 table OID. Simple single-table scans with optional filters/projections try to

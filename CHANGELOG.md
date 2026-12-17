@@ -331,6 +331,13 @@ operations.
 - **Opt-in partition retention.** Eligible partitioned sources can use `TRIM`
   to remove expired groups or `RETAIN` to preserve them after detaching old
   partitions. Existing stream tables remain unchanged until a policy is set.
+- **Limited TimescaleDB source compatibility.** v0.109.0 demonstrates
+  hypertable sources on PostgreSQL 18.7 with TimescaleDB 2.32.3. It selects row
+  CDC per hypertable source and detects chunk removal for protected recovery;
+  WAL CDC, `IMMEDIATE`, and hypertable `TRIM` / `RETAIN` remain unavailable.
+  TimescaleDB is optional and does not qualify hypertable output storage or
+  other version pairs. See the
+  [compatibility and recovery contract](docs/CDC_MODES.md#tested-timescaledb-scope-and-compatibility-matrix).
 - **Less unnecessary work.** Eligible refreshes skip empty stages, focus on
   affected rows, and reuse work already done during the refresh. These changes
   reduce avoidable processing in the workloads they cover.

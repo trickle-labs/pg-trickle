@@ -4007,11 +4007,12 @@ The `'IMMEDIATE'` refresh mode supports nearly all SQL constructs supported by `
 **Not supported in IMMEDIATE mode:**
 
 - TimescaleDB hypertable sources (directly, through views, or in mixed source
-  sets) and `target_freshness => 'on_commit'` over hypertables are rejected —
-  use `'DIFFERENTIAL'`, `'FULL'`, or `'AUTO'` mode instead. Existing
-  `IMMEDIATE` streams whose heap source is converted to a hypertable fail
-  closed on DML/`TRUNCATE`/refresh and are suspended until switched to a
-  non-IMMEDIATE mode via `pgtrickle.alter_stream_table(..., refresh_mode => 'DIFFERENTIAL')`.
+  sets) and `target_freshness => 'on_commit'` over hypertables are rejected.
+  `IMMEDIATE` relies on statement-level IVM triggers with transition tables,
+  including a `DELETE` transition-table trigger rejected by the demonstrated
+  TimescaleDB version. Streams whose heap source is converted to a hypertable fail
+  closed on DML/`TRUNCATE`/refresh and are suspended until switched to
+  `DIFFERENTIAL`, `FULL`, or `AUTO`; the mode change performs a full refresh.
 - All supported SQL query constructs (`JOIN`, aggregates, window functions,
   `LATERAL`, CTEs, `WITH RECURSIVE`, TopK) work in `'IMMEDIATE'` mode over
   ordinary PostgreSQL tables and upstream stream tables.

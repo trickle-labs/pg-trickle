@@ -140,13 +140,42 @@ streams that underwent that upgrade and may have refreshed afterward.
 Compare their results and downstream consumers with the source before use.
 Rebuilding capture triggers alone did not repair the reproduced discrepancy.
 
-For TimescaleDB sources, check for earlier chunk drops or detachments.
-Review [chunk removal recovery](tutorials/PARTITIONED_TABLES.md) before
-resuming writes or rebuilding. A rebuild reflects the remaining source
-rows and can discard previously materialized history. Hypertable WAL CDC
-and `IMMEDIATE` mode are rejected (existing `IMMEDIATE` streams on
-hypertables or converted heap sources fail closed and require switching
-`refresh_mode` to `DIFFERENTIAL`, `FULL`, or `AUTO` before resuming).
+For TimescaleDB sources, PostgreSQL 18.7 with TimescaleDB 2.32.3 is the only
+version pair demonstrated for v0.109.0; other pairs are unqualified. TimescaleDB
+is optional and applies only to source hypertables, not stream-table output
+storage. Follow the normal upgrade sequence above, including the PostgreSQL
+restart after installing the new pg_trickle files. No separate TimescaleDB
+restart is required for chunk checks: manual refreshes and scheduler cycles
+reconcile hypertable topology. A restart or trigger rebuild cannot reconstruct
+missed chunk history or missing CDC images.
+
+Before resuming affected streams, review whether chunks were dropped or
+detached before the upgrade and whether a source was using WAL CDC. Read the
+[chunk removal recovery procedure](tutorials/PARTITIONED_TABLES.md). If old
+materialized results may be stale, or capture continuity cannot be proved,
+reinitialize the affected stream tables and downstream consumers in dependency
+order:
+
+```sql
+SELECT pgtrickle.reinitialize_stream_table('public.my_stream_table');
+SELECT pgtrickle.refresh_stream_table('public.my_stream_table');
+```
+
+The protected reinitialization rebuilds from rows that remain in the source; it
+can remove previously materialized rows for dropped chunks. Restore source
+data from an archive or backup first if those historical rows must remain.
+When a heap is converted to a hypertable while using WAL, pg_trickle returns
+capture to row triggers and records protected `REINITIALIZE` if continuity is
+uncertain; `check_cdc_health()` and `wal_source_status()` show the effective
+trigger mode and WAL blocker. Existing `IMMEDIATE` streams fail closed and are
+suspended on conversion. Switch them to a supported mode before resuming; the
+mode change runs a full refresh and activates the stream:
+
+```sql
+SELECT pgtrickle.alter_stream_table(
+    'public.my_stream_table',
+    refresh_mode => 'DIFFERENTIAL', schedule => '1m', status => 'ACTIVE');
+```
 
 For trigger CDC, rebuild the capture functions after upgrading and before
 repairing results. This updates capture rules for future writes, including

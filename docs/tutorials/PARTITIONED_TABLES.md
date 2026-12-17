@@ -503,6 +503,11 @@ SELECT pgtrickle.create_stream_table(
 
 ## TimescaleDB Hypertables (Chunk Drop / Detach Recovery)
 
+The `TRIM`, `RETAIN`, and automatic delete-with-source behavior above applies
+to eligible declarative PostgreSQL partitions. It does not apply to TimescaleDB
+chunks; hypertable chunk removal is handled by topology detection and protected
+reinitialization, not by a retention policy that preserves sealed history.
+
 TimescaleDB hypertables organize chunks via PostgreSQL inheritance
 (`pg_inherits`) and internal catalog operations rather than declarative
 `pg_partitioned_table` partitions:
@@ -525,12 +530,18 @@ TimescaleDB hypertables organize chunks via PostgreSQL inheritance
   - During reconciliation, verified `pg_trickle` triggers on detached chunks
     are dropped under `ACCESS EXCLUSIVE` locks after re-checking `pg_inherits`
     and trigger identity.
+- **Uncertain topology or capture**: A topology inspection error is retried as
+  an error, not treated as `NO_DATA`, so the stream is not marked current from
+  an incomplete check. When capture continuity cannot be proved, the affected
+  stream requires protected reinitialization; an `IMMEDIATE` stream is
+  suspended because it cannot run that recovery path. Keep it suspended until
+  the topology is readable and a supported refresh mode can rebuild it.
 - **Ordinary chunk additions**: Creating new chunks during `INSERT` updates
   tracked descendants without forcing spurious reinitializations; compressed
   chunks retain their `pg_inherits` OIDs.
-- **Deferred / separately tracked scope**: Hypertable `TRIM`/`RETAIN` partition
-  retention and automatic delete-with-source are deferred to `#1663`. WAL CDC
-  (`#1660`) and `IMMEDIATE` admission (`#1661`) safeguards are tracked separately.
+- **Unsupported in v0.109.0**: Hypertable `TRIM`/`RETAIN` and automatic
+  delete-with-source are deferred to `#1663`. WAL CDC (`#1660`) and `IMMEDIATE`
+  (`#1661`) are rejected for hypertable dependencies; see the [mode matrix](../CDC_MODES.md#tested-timescaledb-scope-and-compatibility-matrix).
 
 ## Known Caveats
 
