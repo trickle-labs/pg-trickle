@@ -1008,6 +1008,25 @@ class PathSelectionTests(unittest.TestCase):
             [".agents/skills/aase-deliver/LICENSE"],
             [".codex/agents/pg_trickle_architect.toml"],
             [".github/skills/create-pull-request/SKILL.md"],
+            [".agents/skills/create-pull-request/SKILL.md"],
+            # Treat all old/new paths of the skill migration as reviewed
+            # non-runtime Markdown, including the supplementary checklist.
+            [
+                ".github/skills/create-pull-request/SKILL.md",
+                ".agents/skills/create-pull-request/SKILL.md",
+                ".github/skills/enrich-release-roadmap/SKILL.md",
+                ".agents/skills/enrich-release-roadmap/SKILL.md",
+                ".github/skills/grill-me/SKILL.md",
+                ".agents/skills/grill-me/SKILL.md",
+                ".github/skills/implement-roadmap-version/SKILL.md",
+                ".agents/skills/implement-roadmap-version/SKILL.md",
+                ".github/skills/improve-documentation/SKILL.md",
+                ".agents/skills/improve-documentation/SKILL.md",
+                ".github/skills/improve-documentation/REVIEW_CHECKLIST.md",
+                ".agents/skills/improve-documentation/REVIEW_CHECKLIST.md",
+                ".github/skills/write-release-changelog/SKILL.md",
+                ".agents/skills/write-release-changelog/SKILL.md",
+            ],
             [
                 ".agents/skills/openwiki/SKILL.md",
                 ".agents/skills/openwiki/.openwiki-install.json",

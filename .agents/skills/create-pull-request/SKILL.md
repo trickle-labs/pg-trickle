@@ -85,7 +85,7 @@ Keep the title under 72 characters.
 
 ### Step 3 — Write the PR Description
 
-Use [the canonical PR template](../../pull_request_template.md) as the source
+Use [the canonical PR template](../../../.github/pull_request_template.md) as the source
 of truth; preserve its headings and checklist order rather than maintaining a
 second copy here.
 
