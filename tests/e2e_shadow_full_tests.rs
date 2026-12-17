@@ -3565,6 +3565,8 @@ async fn run_publication_copy_case(
         "publication_copy_us": cutover_log_metric(&timing, "publication_us"),
         "live_lock_acquire_us": cutover_log_metric(&timing, "live_acquire_us"),
         "exclusive_hold_before_commit_us": cutover_log_metric(&timing, "hold_before_commit_us"),
+        "rename_swap_us": cutover_log_metric(&timing, "rename_swap_us"),
+        "catalog_publish_us": cutover_log_metric(&timing, "catalog_publish_us"),
         "commit_us": cutover_log_metric(&timing, "commit_us"),
         "cutover_phase_us": cutover_log_metric(&timing, "phase_us"),
         "cluster_wal_lsn_delta_bytes": lsn_delta,
@@ -3926,6 +3928,8 @@ async fn test_shadow_cutover_reader_availability_and_deadline_under_overlap() {
                     "publication_copy_us": cutover_log_metric(&empty_timing, "publication_us"),
                     "live_lock_acquire_us": cutover_log_metric(&empty_timing, "live_acquire_us"),
                     "exclusive_hold_before_commit_us": cutover_log_metric(&empty_timing, "hold_before_commit_us"),
+                    "rename_swap_us": cutover_log_metric(&empty_timing, "rename_swap_us"),
+                    "catalog_publish_us": cutover_log_metric(&empty_timing, "catalog_publish_us"),
                     "commit_us": cutover_log_metric(&empty_timing, "commit_us"),
                     "cutover_phase_us": cutover_log_metric(&empty_timing, "phase_us")
                 },

@@ -553,11 +553,13 @@ pub(crate) fn execute_shadow_cutover_and_retire(
             Ok(Ok(timing)) => {
                 let commit = timing.before_commit.elapsed();
                 pgrx::log!(
-                    "pg_trickle: shadow cutover build_id={} publication_us={} live_acquire_us={} hold_before_commit_us={} commit_us={} phase_us={}",
+                    "pg_trickle: shadow cutover build_id={} publication_us={} live_acquire_us={} hold_before_commit_us={} rename_swap_us={} catalog_publish_us={} commit_us={} phase_us={}",
                     ctx.build_id,
                     timing.publication.as_micros(),
                     timing.live_acquire.as_micros(),
                     timing.hold.as_micros(),
+                    timing.rename_swap.as_micros(),
+                    timing.catalog_publish.as_micros(),
                     commit.as_micros(),
                     queue_start.elapsed().as_micros()
                 );
@@ -684,6 +686,8 @@ struct CutoverTiming {
     publication: Duration,
     live_acquire: Duration,
     hold: Duration,
+    rename_swap: Duration,
+    catalog_publish: Duration,
     before_commit: Instant,
 }
 
@@ -1118,6 +1122,7 @@ fn execute_single_cutover_attempt(
     }
 
     // Metadata-only ownership transfer & rename swap.
+    let rename_swap_start = Instant::now();
     let owner_name = crate::refresh::stream_owner_name(&st)?;
     let q_owner = quote_identifier(&owner_name);
     let current_user = Spi::get_one::<String>("SELECT current_user::text")
@@ -1187,8 +1192,10 @@ fn execute_single_cutover_attempt(
         ))
         .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
     }
+    let rename_swap = rename_swap_start.elapsed();
 
     // Update pgt_stream_tables (keeping _bump_contract_generation() intact).
+    let catalog_publish_start = Instant::now();
     let frontier_json = ctx
         .shadow_frontier
         .to_json()
@@ -1363,6 +1370,7 @@ fn execute_single_cutover_attempt(
             detail: "failed to CAS pgt_shadow_builds -> RETIRED_PENDING_DROP".to_string(),
         });
     }
+    let catalog_publish = catalog_publish_start.elapsed();
 
     crate::shmem::record_refresh_mode(false);
     crate::shmem::bump_cache_generation();
@@ -1372,6 +1380,8 @@ fn execute_single_cutover_attempt(
         publication,
         live_acquire,
         hold: hold_start.elapsed(),
+        rename_swap,
+        catalog_publish,
         before_commit: Instant::now(),
     })
 }
