@@ -23624,6 +23624,18 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_scheduler_tests::test_scheduler_reinitializes_non_superuser_view_without_crash_loop": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "bgworker scheduler / owner-context view reinit / #1725",
+      "assertion": "Scheduler automatically reinitializes non-superuser view stream table without catalog SELECT, matches exact results, and exhibits no backend crash loop",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_scheduler_tests::test_scheduler_clock_auto_cron_expires_without_writes": {
       "allocation": "full_only",
       "features": "pg18",
@@ -30290,6 +30302,18 @@
       "harness": "stock PG 18.6 with packaged extension",
       "risk_surface": "SQL API, catalog metadata, manual DVM refresh, partition/view/error semantics",
       "assertion": "Manual refresh / extension SQL assertions without bgworker dependency",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_view_tests::test_view_inline_non_superuser_reinit_without_catalog_select": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "SQL API, owner-context view reinit, view dependency tracking (#1725)",
+      "assertion": "Non-superuser and superuser manual reinit succeed without catalog SELECT, preserving permissions, view dependencies, and exact results",
       "isolation": "parallel",
       "dual_reason": null,
       "cfg_note": null,

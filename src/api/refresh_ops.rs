@@ -619,7 +619,7 @@ pub fn reinit_rewrite_if_needed(st: &StreamTableMeta) -> Result<StreamTableMeta,
         None => return Ok(st.clone()),
     };
 
-    let (new_defining, view_oids) = refresh::with_stream_owner(st, || {
+    let (new_defining, candidate_oids) = refresh::with_stream_owner(st, || {
         let rw = run_query_rewrite_pipeline(&original)?;
         let new_defining = if st.topk_limit.is_some() {
             crate::dvm::detect_topk_pattern(&rw.query)?
@@ -628,10 +628,18 @@ pub fn reinit_rewrite_if_needed(st: &StreamTableMeta) -> Result<StreamTableMeta,
         } else {
             rw.query
         };
-        let view_oids =
-            collect_transitive_view_oids(&[], &[original.as_str(), new_defining.as_str()])?;
-        Ok((new_defining, view_oids))
+        // Resolve query relation OIDs under the stream owner's search_path and
+        // permissions without executing pgtrickle catalog SPI lookups inside
+        // the owner context or C query-tree walker.
+        let mut candidate_oids = Vec::new();
+        for query in [original.as_str(), new_defining.as_str()] {
+            if let Ok(oids) = extract_source_relation_oids(query) {
+                candidate_oids.extend(oids);
+            }
+        }
+        Ok((new_defining, candidate_oids))
     })?;
+    let view_oids = collect_transitive_view_oids_from_oids(&[], &candidate_oids)?;
     let query_hash = crate::catalog::compute_defining_query_hash(&new_defining);
     let plan_is_current = st
         .window_strategy

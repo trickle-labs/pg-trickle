@@ -2081,10 +2081,11 @@ fn cron_is_due_at(cron_expr: &str, last_refresh_epoch: Option<i64>, now: jiff::T
 /// Extract source relation OIDs from a defining query using PostgreSQL's parser/analyzer.
 ///
 /// Uses `pg_sys::raw_parser()` + `pg_sys::parse_analyze_fixedparams()` to get
-/// fully resolved table OIDs from the query's range table entries.
-pub(crate) fn extract_source_relations(
+/// fully resolved table/view OIDs from the query's range table entries without
+/// executing any SPI catalog queries.
+pub(crate) fn extract_source_relation_oids(
     query: &str,
-) -> Result<Vec<(pg_sys::Oid, String)>, PgTrickleError> {
+) -> Result<Vec<pg_sys::Oid>, PgTrickleError> {
     use pgrx::PgList;
     use std::ffi::CString;
 
@@ -2123,25 +2124,39 @@ pub(crate) fn extract_source_relations(
         // The top-level rtable may NOT contain base tables referenced
         // inside CTEs — those live in the CTE's own sub-Query rtable.
         // Similarly, subqueries in FROM (RTE_SUBQUERY) have their own
-        // rtables. We walk the full tree recursively.
-        let mut relations = Vec::new();
+        // rtables. We walk the full tree recursively without SPI calls.
+        let mut oids = Vec::new();
         let mut seen_oids = std::collections::HashSet::new();
 
-        collect_relation_oids(query_node, &mut relations, &mut seen_oids);
+        collect_relation_oids(query_node, &mut oids, &mut seen_oids);
 
-        if relations.is_empty() {
+        if oids.is_empty() {
             return Err(PgTrickleError::QueryParseError(
                 "Defining query references no tables".into(),
             ));
         }
 
-        Ok(relations)
+        Ok(oids)
     }
 }
 
-/// Context for [`relation_oid_walker`] — collects `(Oid, source_type)` pairs.
+/// Extract source relation OIDs and classify them from a defining query.
+///
+/// Catalog classification runs after the C query-tree walk completes so no SPI
+/// queries execute inside [`relation_oid_walker`].
+pub(crate) fn extract_source_relations(
+    query: &str,
+) -> Result<Vec<(pg_sys::Oid, String)>, PgTrickleError> {
+    let oids = extract_source_relation_oids(query)?;
+    Ok(oids
+        .into_iter()
+        .map(|oid| (oid, classify_source_relation(oid)))
+        .collect())
+}
+
+/// Context for [`relation_oid_walker`] — collects deduplicated relation OIDs.
 pub(super) struct RelationCollectorCtx {
-    relations: *mut Vec<(pg_sys::Oid, String)>,
+    oids: *mut Vec<pg_sys::Oid>,
     seen_oids: *mut std::collections::HashSet<pg_sys::Oid>,
 }
 
@@ -2162,7 +2177,7 @@ pub(super) struct RelationCollectorCtx {
 /// Caller must ensure `query_node` points to a valid analyzed `Query`.
 unsafe fn collect_relation_oids(
     query_node: *mut pg_sys::Query,
-    relations: &mut Vec<(pg_sys::Oid, String)>,
+    oids: &mut Vec<pg_sys::Oid>,
     seen_oids: &mut std::collections::HashSet<pg_sys::Oid>,
 ) {
     if query_node.is_null() {
@@ -2170,12 +2185,12 @@ unsafe fn collect_relation_oids(
     }
 
     let mut ctx = RelationCollectorCtx {
-        relations: relations as *mut _,
+        oids: oids as *mut _,
         seen_oids: seen_oids as *mut _,
     };
 
-    // SAFETY: query_node is a valid analyzed Query; the walker callback
-    // only reads RTE fields and calls classify_source_relation (SPI).
+    // SAFETY: query_node is a valid analyzed Query; the walker callback only
+    // reads RTE fields and collects OIDs in memory without SPI calls or PG errors.
     // QTW_EXAMINE_RTES_BEFORE = 16: the walker calls our callback for
     // each RangeTblEntry *before* recursing into subqueries / CTEs.
     unsafe {
@@ -2216,9 +2231,8 @@ unsafe extern "C-unwind" fn relation_oid_walker(
             let ctx = unsafe { &mut *(context as *mut RelationCollectorCtx) };
             let seen = unsafe { &mut *ctx.seen_oids };
             if seen.insert(rte.relid) {
-                let source_type = classify_source_relation(rte.relid);
-                let rels = unsafe { &mut *ctx.relations };
-                rels.push((rte.relid, source_type));
+                let oids = unsafe { &mut *ctx.oids };
+                oids.push(rte.relid);
             }
         }
         return false; // continue walking
@@ -2584,10 +2598,13 @@ pub(crate) fn expand_view_dependencies(
 }
 
 /// Collect all `VIEW` OIDs referenced directly or transitively by `base_sources`
-/// and `queries`, expanding nested views via `pg_rewrite` and `pg_depend`.
-pub(crate) fn collect_transitive_view_oids(
+/// and `candidate_oids`, expanding nested views via `pg_rewrite` and `pg_depend`.
+///
+/// Must run in a privileged security context where `pgtrickle.pgt_stream_tables`
+/// can be read by [`classify_source_relation`].
+pub(crate) fn collect_transitive_view_oids_from_oids(
     base_sources: &[(pg_sys::Oid, String)],
-    queries: &[&str],
+    candidate_oids: &[pg_sys::Oid],
 ) -> Result<Vec<pg_sys::Oid>, PgTrickleError> {
     let mut seed_set = std::collections::BTreeSet::new();
     for (oid, source_type) in base_sources {
@@ -2595,13 +2612,12 @@ pub(crate) fn collect_transitive_view_oids(
             seed_set.insert(oid.to_u32());
         }
     }
-    for query in queries {
-        if let Ok(sources) = extract_source_relations(query) {
-            for (oid, source_type) in sources {
-                if source_type == "VIEW" {
-                    seed_set.insert(oid.to_u32());
-                }
-            }
+    for &oid in candidate_oids {
+        if seed_set.contains(&oid.to_u32()) {
+            continue;
+        }
+        if classify_source_relation(oid) == "VIEW" {
+            seed_set.insert(oid.to_u32());
         }
     }
     if seed_set.is_empty() {
@@ -2609,6 +2625,21 @@ pub(crate) fn collect_transitive_view_oids(
     }
     let seeds: Vec<pg_sys::Oid> = seed_set.into_iter().map(pg_sys::Oid::from).collect();
     expand_view_dependencies(&seeds)
+}
+
+/// Collect all `VIEW` OIDs referenced directly or transitively by `base_sources`
+/// and `queries`, expanding nested views via `pg_rewrite` and `pg_depend`.
+pub(crate) fn collect_transitive_view_oids(
+    base_sources: &[(pg_sys::Oid, String)],
+    queries: &[&str],
+) -> Result<Vec<pg_sys::Oid>, PgTrickleError> {
+    let mut candidate_oids = Vec::new();
+    for query in queries {
+        if let Ok(oids) = extract_source_relation_oids(query) {
+            candidate_oids.extend(oids);
+        }
+    }
+    collect_transitive_view_oids_from_oids(base_sources, &candidate_oids)
 }
 
 /// Insert `VIEW` soft-dependency rows for every transitive view OID not already

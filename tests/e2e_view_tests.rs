@@ -1302,3 +1302,177 @@ async fn test_view_inline_sublink_nested_view_replaced() {
     db.refresh_st("vi_sub_st").await;
     db.assert_st_matches_query("vi_sub_st", query).await;
 }
+
+#[tokio::test]
+async fn test_view_inline_non_superuser_reinit_without_catalog_select() {
+    let db = E2eDb::new().await.with_extension().await;
+    let database_oid: i64 = db
+        .query_scalar("SELECT oid::bigint FROM pg_database WHERE datname = current_database()")
+        .await;
+    let owner_role = format!("vi_reinit_owner_{database_oid}");
+    let schema = format!("vi_reinit_s_{database_oid}");
+
+    db.execute_seq(&[
+        &format!("CREATE ROLE {owner_role} NOSUPERUSER NOBYPASSRLS NOLOGIN"),
+        &format!("CREATE SCHEMA {schema} AUTHORIZATION {owner_role}"),
+        &format!("GRANT USAGE ON SCHEMA pgtrickle TO {owner_role}"),
+        &format!("GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA pgtrickle TO {owner_role}"),
+    ])
+    .await;
+
+    let has_catalog_select: bool = db
+        .query_scalar(&format!(
+            "SELECT has_table_privilege('{owner_role}', 'pgtrickle.pgt_stream_tables', 'SELECT')"
+        ))
+        .await;
+    assert!(
+        !has_catalog_select,
+        "Non-superuser owner must not have SELECT on pgtrickle.pgt_stream_tables"
+    );
+
+    let query = format!("SELECT x.id, x.w FROM (SELECT id, w FROM {schema}.v1) x");
+    let st_name = format!("{schema}.st");
+
+    {
+        let mut conn = db.pool.acquire().await.expect("acquire connection");
+        for stmt in [
+            format!("SET ROLE {owner_role}"),
+            format!("CREATE TABLE {schema}.t1 (id int PRIMARY KEY, v int NOT NULL)"),
+            format!("INSERT INTO {schema}.t1 SELECT g, g FROM generate_series(1, 50) g"),
+            format!("CREATE VIEW {schema}.v_inner AS SELECT id, v * 1 AS w FROM {schema}.t1"),
+            format!("CREATE VIEW {schema}.v1 AS SELECT id, w FROM {schema}.v_inner"),
+            format!(
+                "SELECT pgtrickle.create_stream_table(name => '{st_name}', \
+                 query => '{query}', schedule => '1h', refresh_mode => 'DIFFERENTIAL')"
+            ),
+            format!(
+                "CREATE OR REPLACE VIEW {schema}.v_inner AS SELECT id, v * 2 AS w FROM {schema}.t1"
+            ),
+            "RESET ROLE".to_string(),
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(stmt.clone()))
+                .execute(&mut *conn)
+                .await
+                .unwrap_or_else(|e| panic!("statement failed ({stmt}): {e}"));
+        }
+    }
+
+    let needs_reinit_before: bool = db
+        .query_scalar(&format!(
+            "SELECT needs_reinit FROM pgtrickle.pgt_stream_tables \
+             WHERE pgt_schema = '{schema}' AND pgt_name = 'st'"
+        ))
+        .await;
+    assert!(
+        needs_reinit_before,
+        "Replacing inner view must set needs_reinit = true"
+    );
+
+    // Reinitialize while executing refresh_stream_table as the non-superuser owner.
+    {
+        let mut conn = db.pool.acquire().await.expect("acquire connection");
+        sqlx::query(sqlx::AssertSqlSafe(format!("SET ROLE {owner_role}")))
+            .execute(&mut *conn)
+            .await
+            .expect("SET ROLE owner");
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT pgtrickle.refresh_stream_table('{st_name}')"
+        )))
+        .execute(&mut *conn)
+        .await
+        .expect("owner-invoked reinitialize refresh must succeed without catalog SELECT");
+        sqlx::query("RESET ROLE")
+            .execute(&mut *conn)
+            .await
+            .expect("RESET ROLE");
+    }
+
+    let needs_reinit_after: bool = db
+        .query_scalar(&format!(
+            "SELECT needs_reinit FROM pgtrickle.pgt_stream_tables \
+             WHERE pgt_schema = '{schema}' AND pgt_name = 'st'"
+        ))
+        .await;
+    assert!(
+        !needs_reinit_after,
+        "needs_reinit must clear after owner reinitialization"
+    );
+    db.assert_st_matches_query(&st_name, &query).await;
+
+    // Also test superuser-invoked refresh_stream_table() on a non-superuser-owned
+    // stream table after another view replacement (explicit #1725 reproduction case).
+    {
+        let mut conn = db.pool.acquire().await.expect("acquire connection");
+        sqlx::query(sqlx::AssertSqlSafe(format!("SET ROLE {owner_role}")))
+            .execute(&mut *conn)
+            .await
+            .expect("SET ROLE owner");
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "CREATE OR REPLACE VIEW {schema}.v_inner AS SELECT id, v * 3 AS w FROM {schema}.t1"
+        )))
+        .execute(&mut *conn)
+        .await
+        .expect("replace inner view");
+        sqlx::query("RESET ROLE")
+            .execute(&mut *conn)
+            .await
+            .expect("RESET ROLE");
+    }
+    db.refresh_st(&st_name).await;
+    db.assert_st_matches_query(&st_name, &query).await;
+
+    let view_deps: Vec<String> = sqlx::query_scalar(
+        "SELECT d.source_relid::regclass::text \
+         FROM pgtrickle.pgt_dependencies d \
+         JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+         WHERE s.pgt_schema = $1 AND s.pgt_name = 'st' AND d.source_type = 'VIEW' \
+         ORDER BY 1",
+    )
+    .bind(&schema)
+    .fetch_all(&db.pool)
+    .await
+    .expect("query view deps");
+    assert_eq!(
+        view_deps,
+        vec![format!("{schema}.v1"), format!("{schema}.v_inner")],
+        "View dependencies must remain tracked after non-superuser reinitialization"
+    );
+
+    let baseline: i64 = db
+        .query_scalar(&format!(
+            "SELECT COALESCE(MAX(h.refresh_id), 0) FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables t USING (pgt_id) \
+             WHERE t.pgt_schema = '{schema}' AND t.pgt_name = 'st'"
+        ))
+        .await;
+    db.execute(&format!("INSERT INTO {schema}.t1 VALUES (51, 51)"))
+        .await;
+    db.refresh_st(&st_name).await;
+    db.assert_st_matches_query(&st_name, &query).await;
+
+    let diff_ran: bool = db
+        .query_scalar(&format!(
+            "SELECT EXISTS ( \
+                SELECT 1 FROM pgtrickle.pgt_refresh_history h \
+                JOIN pgtrickle.pgt_stream_tables t USING (pgt_id) \
+                WHERE t.pgt_schema = '{schema}' AND t.pgt_name = 'st' \
+                  AND h.refresh_id > {baseline} AND h.status = 'COMPLETED' \
+                  AND h.action = 'DIFFERENTIAL' AND NOT h.was_full_fallback \
+            )"
+        ))
+        .await;
+    assert!(
+        diff_ran,
+        "Subsequent insert must refresh differentially after reinit"
+    );
+
+    let still_no_catalog_select: bool = db
+        .query_scalar(&format!(
+            "SELECT has_table_privilege('{owner_role}', 'pgtrickle.pgt_stream_tables', 'SELECT')"
+        ))
+        .await;
+    assert!(
+        !still_no_catalog_select,
+        "Fix must not broaden user permissions on pgtrickle.pgt_stream_tables"
+    );
+}
