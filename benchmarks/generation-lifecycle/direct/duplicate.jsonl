@@ -1,0 +1,21 @@
+{"duplicate_fixture": true}
+{"container": "pgtrickle-generation-100-b623ad6c783d"}
+{"pg": "PostgreSQL 18.7 (Debian 18.7-1.pgdg12+2) on x86_64-pc-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit", "extension": "0.109.0", "n": 100, "preload": "pg_trickle", "durability": "logged"}
+{"buffer": "pgtrickle_changes.changes_pgt_1", "frontier": ["{\"sources\": {\"17634\": {\"lsn\": \"0/1DD56B0\", \"snapshot_ts\": \"1797537591Z\"}, \"17652\": {\"lsn\": \"0/1DD56B0\", \"snapshot_ts\": \"1797537591Z\"}}, \"data_timestamp\": \"1797537591Z\"}", 1], "child": ["{\"sources\": {\"pgt_1\": {\"lsn\": \"0/0\", \"snapshot_ts\": \"1797537591Z\"}}, \"data_timestamp\": \"1797537591Z\"}", 2]}
+{"inventory": "before_admission", "owned_bytes": 11657216, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 11818687, "wal_dir": 33554432}
+{"inventory": "after_recovery", "owned_bytes": 11673600, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 11835071, "wal_dir": 33554432}
+{"recovered": "bulk_before_commit"}
+{"inventory": "before_admission", "owned_bytes": 11673600, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 11835071, "wal_dir": 33554432}
+{"inventory": "after_recovery", "owned_bytes": 11706368, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 11867839, "wal_dir": 33554432}
+{"recovered": "index_build"}
+{"inventory": "before_admission", "owned_bytes": 11706368, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 11867839, "wal_dir": 33554432}
+{"inventory": "after_recovery", "owned_bytes": 11796480, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 11957951, "wal_dir": 33554432}
+{"recovered": "publication_before_commit"}
+{"inventory": "before_admission", "owned_bytes": 11796480, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 11957951, "wal_dir": 33554432}
+{"generation": 4, "writer_ms": 60.399, "cutover_writer_lock_ms": 2.594, "total_ms": 895.483, "index_ms": 20.035, "pointer_us": 1190, "wal_bytes": 1012440, "db_bytes": 12236479, "leaf_bytes": 147456, "stages": [7, 150, 59, 8, null]}
+{"prepared": {"n": 271, "p95": 1.141, "p99": 2.724, "maximum": 9.947, "at_least_50ms": 0}}
+{"inventory": "before_admission", "owned_bytes": 12115968, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 12277439, "wal_dir": 33554432}
+{"generation": 5, "writer_ms": 57.291, "cutover_writer_lock_ms": 2.986, "total_ms": 785.053, "index_ms": 11.655, "pointer_us": 1279, "wal_bytes": 668520, "db_bytes": 12523199, "leaf_bytes": 147456, "stages": [7, 144, 64, 11, null]}
+{"inventory": "after_retirement", "owned_bytes": 12238848, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 12400319, "wal_dir": 33554432}
+{"inventory": "before_admission", "owned_bytes": 12238848, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 12400319, "wal_dir": 33554432}
+{"passed": true}
