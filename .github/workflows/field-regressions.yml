@@ -264,7 +264,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: field-regression-diagnostics-${{ matrix.case_id }}
-          path: target/field-regressions/${{ matrix.case_id }}/
+          path: target/field-regressions/
           retention-days: 30
           if-no-files-found: warn
 

@@ -562,17 +562,22 @@ async fn test_soak_stability() {
         .await
         .expect("Failed to reserve PostgreSQL backend for RSS measurements");
 
-    // Measure growth after warming the same backend through every refresh
-    // operator. The source set stays bounded during the measurement window,
-    // avoiding expected RSS high-water growth from ever-larger join results.
-    apply_dml_batch(&db, 1, batch, 0).await;
-    for st in &active_sts {
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SELECT pgtrickle.refresh_stream_table('{st}')"
-        )))
-        .execute(&mut *rss_conn)
-        .await
-        .unwrap_or_else(|e| panic!("Failed to warm backend refresh for {st}: {e}"));
+    // Warm every source and stream table through multiple non-empty
+    // differential refreshes so Postgres LocalBufferContext (up to
+    // temp_buffers) and catalog/plan caches settle before baseline capture.
+    for warmup_round in 0..15u64 {
+        let warmup_cycle = 9_000_000_000_000_000_000u64 + warmup_round;
+        for source_idx in 1..=n_sources {
+            apply_dml_batch(&db, source_idx, batch, warmup_cycle).await;
+        }
+        for st in &active_sts {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "SELECT pgtrickle.refresh_stream_table('{st}')"
+            )))
+            .execute(&mut *rss_conn)
+            .await
+            .unwrap_or_else(|e| panic!("Failed to warm backend refresh for {st}: {e}"));
+        }
     }
 
     let initial_rss = get_rss_sample(&mut rss_conn)
