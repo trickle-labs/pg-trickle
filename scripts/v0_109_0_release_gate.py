@@ -484,6 +484,7 @@ def check_timescaledb_contract(contract: dict) -> None:
 def check_timescaledb_runtime_base(workflow: str, dockerfile: str) -> None:
     prior.shared.require(
         'if [[ "${{ matrix.image_mode }}" == "timescaledb" ]]; then\n            POSTGRES_BASE_IMAGE=postgres:18.7\n          fi' in workflow
+        and '--build-arg "POSTGRES_BASE_IMAGE=${POSTGRES_BASE_IMAGE}"' in workflow
         and "ARG POSTGRES_BASE_IMAGE=postgres:18.6\nFROM ${POSTGRES_BASE_IMAGE}" in dockerfile,
         "TimescaleDB qualification must use a PostgreSQL 18.7 candidate image",
     )
