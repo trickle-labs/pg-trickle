@@ -1003,6 +1003,37 @@
       "workload": "candidate package with pgvector 1.0.0: 2,000-call centroid drift at 3/384/768/1536 dimensions, corpus, index plans, notifications and maintenance; real 0.8.7 to 1.0.0 binary/catalog upgrade with existing streams, indexes, subscription and centroid state"
     },
     {
+      "id": "timescaledb-2.32.3",
+      "kind": "test",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": false,
+      "requires_postgresql": true,
+      "suite_version": "0.109.0",
+      "command": "python3 scripts/run_release_timescaledb_suite.py 2.32.3",
+      "command_argv": [
+        "python3",
+        "scripts/run_release_timescaledb_suite.py",
+        "2.32.3"
+      ],
+      "e2e_image": "pg_trickle_e2e_timescaledb:2.32.3",
+      "nextest_retries": 0,
+      "required_cases": [
+        "e2e_hypertable_tests::test_timescaledb_hypertable_wal_admission_blocked_and_conversion_recovers",
+        "e2e_hypertable_tests::test_timescaledb_hypertable_immediate_rejected_and_conversion_contained",
+        "e2e_timescaledb_tests::test_timescaledb_repro_1656_auto_row_cdc_rebuild_columnstore_and_heap_control",
+        "e2e_timescaledb_tests::test_timescaledb_repro_1657_drop_detach_zero_dml_and_detached_write_isolation",
+        "e2e_timescaledb_tests::test_timescaledb_scheduled_zero_dml_drop_detach_and_concurrency",
+        "e2e_timescaledb_tests::test_timescaledb_chunk_rollover_differential_vs_uncertain_recovery",
+        "e2e_timescaledb_tests::test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades",
+        "e2e_timescaledb_tests::test_timescaledb_trusted_classification_roles_and_negative_controls",
+        "e2e_timescaledb_tests::test_timescaledb_rollback_concurrency_restart_and_extension_order",
+        "e2e_timescaledb_tests::test_timescaledb_chunk_rollover_ingest_refresh_smoke"
+      ],
+      "workload": "candidate package with TimescaleDB 2.32.3 on PostgreSQL 18.7: trusted row CDC, chunk drop/detach zero-DML recovery, detached-write isolation, WAL/IMMEDIATE admission & conversion containment, rowstore/columnstore DML, mixed joins, rollback, restart, and negative controls"
+    },
+    {
       "id": "pgvector-catalog-upgrade",
       "kind": "test",
       "artifact_id": "linux-amd64",

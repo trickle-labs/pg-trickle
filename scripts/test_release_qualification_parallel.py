@@ -516,8 +516,8 @@ class ParallelQualificationPlanTests(unittest.TestCase):
 
     def test_plan_covers_all_v0109_suites_exactly_once(self) -> None:
         plan = plan_mod.build_plan(self.contract)
-        self.assertEqual(plan["required_suite_count"], 39)
-        self.assertEqual(len(plan["jobs"]), 16)
+        self.assertEqual(plan["required_suite_count"], 40)
+        self.assertEqual(len(plan["jobs"]), 17)
         self.assertEqual(
             plan["sharded_suites"],
             ["centroid-cost-matrix", "criterion-regression", "live-rag-100k"],
@@ -557,6 +557,7 @@ class ParallelQualificationPlanTests(unittest.TestCase):
         for extra_id, extra_fields, expected_msg in (
             ("new-perf-bench", {"kind": "measurement"}, "dedicated runner"),
             ("new-pgvector-suite", {"kind": "test", "e2e_image": "pg_trickle_e2e_pgvector:1.0.0"}, "pgvector job"),
+            ("new-timescaledb-suite", {"kind": "test", "e2e_image": "pg_trickle_e2e_timescaledb:2.32.3"}, "timescaledb job"),
         ):
             with self.subTest(extra=extra_id):
                 extended = copy.deepcopy(self.contract)
@@ -918,12 +919,12 @@ class ParallelEvidenceAssemblyTests(unittest.TestCase):
 
             # Verify timing summary & step summary output.
             timing_summary = json.loads((output_dir / "TIMING-SUMMARY.json").read_text(encoding="utf-8"))
-            self.assertEqual(timing_summary["artifact_timings"]["jobs_reported"], 16)
+            self.assertEqual(timing_summary["artifact_timings"]["jobs_reported"], 17)
             self.assertIsNotNone(timing_summary["github_actions"])
             self.assertIn("Packaged Release Qualification Timing Summary", step_summary.read_text(encoding="utf-8"))
             self.assertIn("Critical path (excl. queueing)", step_summary.read_text(encoding="utf-8"))
 
-            # All 39 contract suite results exist in qualification-logs/results/.
+            # All 40 contract suite results exist in qualification-logs/results/.
             result_ids = {
                 path.stem
                 for path in (output_dir / "results").glob("*.json")

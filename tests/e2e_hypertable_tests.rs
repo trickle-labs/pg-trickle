@@ -633,9 +633,12 @@ async fn test_blocked_wal_source_health_and_fallback_recovery() {
 }
 
 #[cfg(not(feature = "light-e2e"))]
-#[ignore = "requires timescale/timescaledb-ha:pg18 and matching-arch extension package in PGT_EXTENSION_DIR"]
-#[tokio::test]
-async fn test_timescaledb_hypertable_wal_admission_blocked_and_conversion_recovers() {
+async fn start_timescaledb_container(
+    extra_gucs: &[&str],
+) -> (
+    testcontainers::ContainerAsync<testcontainers::GenericImage>,
+    sqlx::PgPool,
+) {
     use sqlx::postgres::PgPoolOptions;
     use testcontainers::{
         GenericImage, ImageExt,
@@ -643,57 +646,99 @@ async fn test_timescaledb_hypertable_wal_admission_blocked_and_conversion_recove
         runners::AsyncRunner,
     };
 
-    let package_root = std::env::var_os("PGT_EXTENSION_DIR")
-        .or_else(|| std::env::var_os("PGT_E2E_MUTATION_PACKAGE_DIR"))
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from("target/release/pg_trickle-pg18"));
-    let extension_dir = package_root.join("usr/share/postgresql/18/extension");
-    let library_dir = package_root.join("usr/lib/postgresql/18/lib");
-    assert!(
-        extension_dir.is_dir() && library_dir.is_dir(),
-        "set PGT_EXTENSION_DIR to a matching-arch pg_trickle-pg18 package directory (missing {package_root:?})"
-    );
+    let (img_name, img_tag, copy_pkg) = match std::env::var("PGS_E2E_IMAGE") {
+        Ok(val) if !val.is_empty() => {
+            if let Some((name, tag)) = val.split_once(':') {
+                (name.to_string(), tag.to_string(), false)
+            } else {
+                (val, "latest".to_string(), false)
+            }
+        }
+        _ => (
+            "timescale/timescaledb-ha".to_string(),
+            "pg18".to_string(),
+            true,
+        ),
+    };
 
-    let image = GenericImage::new("timescale/timescaledb-ha", "pg18")
+    let mut cmd = vec![
+        "postgres".to_string(),
+        "-c".to_string(),
+        "shared_preload_libraries=timescaledb,pg_trickle".to_string(),
+        "-c".to_string(),
+        "wal_level=logical".to_string(),
+        "-c".to_string(),
+        "max_replication_slots=10".to_string(),
+        "-c".to_string(),
+        "max_worker_processes=32".to_string(),
+        "-c".to_string(),
+        "track_commit_timestamp=on".to_string(),
+        "-c".to_string(),
+        "pg_trickle.scheduler_interval_ms=100".to_string(),
+        "-c".to_string(),
+        "pg_trickle.min_schedule_seconds=1".to_string(),
+        "-c".to_string(),
+        "timescaledb.telemetry_level=off".to_string(),
+    ];
+    for guc in extra_gucs {
+        cmd.push("-c".to_string());
+        cmd.push((*guc).to_string());
+    }
+
+    let mut image = GenericImage::new(img_name, img_tag)
         .with_exposed_port(5432_u16.tcp())
         .with_wait_for(WaitFor::message_on_stderr(
             "database system is ready to accept connections",
         ))
         .with_env_var("POSTGRES_PASSWORD", "postgres")
         .with_env_var("POSTGRES_DB", "postgres")
-        .with_cmd([
-            "postgres",
-            "-c",
-            "shared_preload_libraries=timescaledb,pg_trickle",
-            "-c",
-            "wal_level=logical",
-            "-c",
-            "max_replication_slots=10",
-            "-c",
-            "max_worker_processes=32",
-            "-c",
-            "track_commit_timestamp=on",
-            "-c",
-            "pg_trickle.scheduler_interval_ms=100",
-            "-c",
-            "pg_trickle.min_schedule_seconds=1",
-            "-c",
-            "pg_trickle.cdc_mode=auto",
-        ])
-        .with_copy_to("/usr/share/postgresql/18/extension", extension_dir)
-        .with_copy_to("/usr/lib/postgresql/18/lib", library_dir);
+        .with_cmd(cmd);
+
+    if copy_pkg {
+        let package_root = std::env::var_os("PGT_EXTENSION_DIR")
+            .or_else(|| std::env::var_os("PGT_E2E_MUTATION_PACKAGE_DIR"))
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from("target/release/pg_trickle-pg18"));
+        let extension_dir = package_root.join("usr/share/postgresql/18/extension");
+        let library_dir = package_root.join("usr/lib/postgresql/18/lib");
+        assert!(
+            extension_dir.is_dir() && library_dir.is_dir(),
+            "set PGT_EXTENSION_DIR to a matching-arch pg_trickle-pg18 package directory (missing {package_root:?})"
+        );
+        image = image
+            .with_copy_to("/usr/share/postgresql/18/extension", extension_dir)
+            .with_copy_to("/usr/lib/postgresql/18/lib", library_dir);
+    }
 
     let container = image
         .start()
         .await
-        .expect("start timescale/timescaledb-ha:pg18 container");
+        .expect("start TimescaleDB E2E container");
     let port = container.get_host_port_ipv4(5432).await.unwrap();
     let cs = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
-    let pool = PgPoolOptions::new()
-        .max_connections(5)
-        .connect(&cs)
-        .await
-        .expect("connect to TimescaleDB container");
+    let mut pool = None;
+    for attempt in 0..30 {
+        match PgPoolOptions::new().max_connections(5).connect(&cs).await {
+            Ok(p) => {
+                pool = Some(p);
+                break;
+            }
+            Err(_) if attempt < 29 => {
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            }
+            Err(e) => panic!("connect to TimescaleDB container: {e}"),
+        }
+    }
+    let pool = pool.expect("TimescaleDB pool");
+    e2e::attest_release_installation(container.id());
+    (container, pool)
+}
+
+#[cfg(not(feature = "light-e2e"))]
+#[ignore = "requires timescale/timescaledb-ha:pg18 and matching-arch extension package in PGT_EXTENSION_DIR"]
+#[tokio::test]
+async fn test_timescaledb_hypertable_wal_admission_blocked_and_conversion_recovers() {
+    let (_container, pool) = start_timescaledb_container(&["pg_trickle.cdc_mode=auto"]).await;
 
     for stmt in [
         "CREATE EXTENSION IF NOT EXISTS timescaledb",
@@ -1167,62 +1212,7 @@ async fn test_immediate_ordinary_heap_and_partition_unaffected_under_scheduler()
 #[ignore = "requires timescale/timescaledb-ha:pg18 and matching-arch extension package in PGT_EXTENSION_DIR"]
 #[tokio::test]
 async fn test_timescaledb_hypertable_immediate_rejected_and_conversion_contained() {
-    use sqlx::postgres::PgPoolOptions;
-    use testcontainers::{
-        GenericImage, ImageExt,
-        core::{IntoContainerPort, WaitFor},
-        runners::AsyncRunner,
-    };
-
-    let package_root = std::env::var_os("PGT_EXTENSION_DIR")
-        .or_else(|| std::env::var_os("PGT_E2E_MUTATION_PACKAGE_DIR"))
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from("target/release/pg_trickle-pg18"));
-    let extension_dir = package_root.join("usr/share/postgresql/18/extension");
-    let library_dir = package_root.join("usr/lib/postgresql/18/lib");
-    assert!(
-        extension_dir.is_dir() && library_dir.is_dir(),
-        "set PGT_EXTENSION_DIR to a matching-arch pg_trickle-pg18 package directory (missing {package_root:?})"
-    );
-
-    let image = GenericImage::new("timescale/timescaledb-ha", "pg18")
-        .with_exposed_port(5432_u16.tcp())
-        .with_wait_for(WaitFor::message_on_stderr(
-            "database system is ready to accept connections",
-        ))
-        .with_env_var("POSTGRES_PASSWORD", "postgres")
-        .with_env_var("POSTGRES_DB", "postgres")
-        .with_cmd([
-            "postgres",
-            "-c",
-            "shared_preload_libraries=timescaledb,pg_trickle",
-            "-c",
-            "wal_level=logical",
-            "-c",
-            "max_replication_slots=10",
-            "-c",
-            "max_worker_processes=32",
-            "-c",
-            "track_commit_timestamp=on",
-            "-c",
-            "pg_trickle.scheduler_interval_ms=100",
-            "-c",
-            "pg_trickle.min_schedule_seconds=1",
-        ])
-        .with_copy_to("/usr/share/postgresql/18/extension", extension_dir)
-        .with_copy_to("/usr/lib/postgresql/18/lib", library_dir);
-
-    let container = image
-        .start()
-        .await
-        .expect("start timescale/timescaledb-ha:pg18 container");
-    let port = container.get_host_port_ipv4(5432).await.unwrap();
-    let cs = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
-    let pool = PgPoolOptions::new()
-        .max_connections(5)
-        .connect(&cs)
-        .await
-        .expect("connect to TimescaleDB container");
+    let (_container, pool) = start_timescaledb_container(&[]).await;
 
     for stmt in [
         "CREATE EXTENSION IF NOT EXISTS timescaledb",

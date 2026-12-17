@@ -8,14 +8,20 @@ import sys
 from pathlib import Path
 
 
-def verify_ci_invocation(report_dir: Path, before: set[Path], expected: list[str], label: str) -> None:
+def verify_ci_invocation(
+    report_dir: Path,
+    before: set[Path],
+    expected: list[str],
+    label: str,
+    suite_name: str = "pgvector",
+) -> None:
     """Require every declared case to pass exactly once in this invocation."""
     reports = set((report_dir / "invocations").glob("*.meta.json")) - before
     if len(reports) != 1:
         raise ValueError(f"expected one new immutable report, found {len(reports)}")
     report = json.loads(reports.pop().read_text(encoding="utf-8"))
     if report.get("label") != label or report.get("status") != "ok" or report.get("exit_code") != 0:
-        raise ValueError("functional pgvector invocation did not produce a successful report")
+        raise ValueError(f"functional {suite_name} invocation did not produce a successful report")
     observed = report.get("observed_cases", [])
     by_id = {}
     for case in observed:
@@ -27,7 +33,7 @@ def verify_ci_invocation(report_dir: Path, before: set[Path], expected: list[str
         or by_id[identity][0].get("attempts") != ["passed"]
     ]
     if bad:
-        raise ValueError(f"required pgvector cases missing, skipped, failed or retried: {bad}")
+        raise ValueError(f"required {suite_name} cases missing, skipped, failed or retried: {bad}")
 
 
 def main() -> int:

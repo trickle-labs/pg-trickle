@@ -361,3 +361,18 @@ class RetirementContractTests(unittest.TestCase):
             next(s for s in broken["required_suites"] if s["id"] == "field-regressions")[field] = value
             with self.assertRaises(SystemExit):
                 gate.check_field_regressions_contract(broken)
+
+    def test_timescaledb_contract_requires_pinned_image_and_all_safety_cases(self):
+        contract = json.loads((gate.prior.ROOT / "tests/release/v0.109.0-qualification.json").read_text())
+        gate.check_timescaledb_contract(contract)
+        for field, value in [
+            ("required", False),
+            ("e2e_image", "pg_trickle_e2e:latest"),
+            ("command_argv", ["true"]),
+            ("required_cases", []),
+            ("nextest_retries", 1),
+        ]:
+            broken = copy.deepcopy(contract)
+            next(s for s in broken["required_suites"] if s["id"] == "timescaledb-2.32.3")[field] = value
+            with self.assertRaises(SystemExit):
+                gate.check_timescaledb_contract(broken)

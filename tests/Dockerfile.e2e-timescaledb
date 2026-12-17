@@ -1,0 +1,20 @@
+# Layer a pinned upstream TimescaleDB extension onto an already-built
+# pg_trickle test or release-candidate image without modifying pg_trickle's
+# installed files or default non-TimescaleDB images.
+ARG TIMESCALEDB_IMAGE=timescale/timescaledb-ha:pg18.7-ts2.32.3@sha256:ebb821389902d579c8c9ed87d2b2e1b7c40e252acca45f4a3391a825ff81a0bd
+ARG PGS_E2E_BASE_IMAGE=pg_trickle_e2e:latest
+FROM ${TIMESCALEDB_IMAGE} AS timescaledb
+FROM ${PGS_E2E_BASE_IMAGE}
+USER root
+COPY --from=timescaledb /usr/share/postgresql/18/extension/timescaledb* /usr/share/postgresql/18/extension/
+COPY --from=timescaledb /usr/lib/postgresql/18/lib/timescaledb* /usr/lib/postgresql/18/lib/
+RUN sed -i "s/^shared_preload_libraries = 'pg_trickle'/shared_preload_libraries = 'timescaledb,pg_trickle'/" \
+      /usr/share/postgresql/postgresql.conf.sample && \
+    grep -Fqx "shared_preload_libraries = 'timescaledb,pg_trickle'" \
+      /usr/share/postgresql/postgresql.conf.sample && \
+    printf '%s\n' \
+      "timescaledb.telemetry_level = 'off'" \
+      "max_locks_per_transaction = 128" \
+      >> /usr/share/postgresql/postgresql.conf.sample && \
+    ldd /usr/lib/postgresql/18/lib/timescaledb.so
+USER postgres
