@@ -77,7 +77,7 @@ async fn assert_invariant(
              FROM information_schema.columns \
              WHERE (table_schema || '.' || table_name = 'public.{st_name}' \
                 OR table_name = '{st_name}') \
-               AND column_name NOT IN ('__pgt_row_id', '__pgt_count')"
+               AND NOT starts_with(column_name, '__pgt_')"
         ))
         .await;
 
