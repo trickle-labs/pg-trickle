@@ -138,8 +138,11 @@ def mutate(c, num):
 
 def box_for_run():
     os.environ["TESTCONTAINERS_RYUK_DISABLED"] = "true"
+    name = f"pgtrickle-generation-{N}-{secrets.token_hex(6)}"
+    log(container=name)
     box = (
         DockerContainer(IMAGE)
+        .with_name(name)
         .with_env("POSTGRES_PASSWORD", PASSWORD)
         .with_command("postgres -c pg_trickle.change_buffer_durability=logged")
     )
@@ -424,6 +427,9 @@ def faults(box, c):
         assert before == snapshot(c)
         storage(c, f"index-{'restart' if kill else 'cancel'}")
     mutate(c, 0)
+    # Durable independent snapshots survive the publication crash.
+    c.execute(f"CREATE TABLE saved_input AS TABLE {source_buffer(c)}")
+    c.execute(f"CREATE TABLE saved_output AS TABLE {buffer}")
     for kill in (False, True):
         assert reserve(c, 1) == "ok"
         indexes(c, 1)
@@ -440,6 +446,8 @@ def faults(box, c):
             )
             == 1
         )
+        equal(c, f"SELECT * FROM {source_buffer(c)}", "SELECT * FROM saved_input")
+        equal(c, f"SELECT * FROM {buffer}", "SELECT * FROM saved_output")
         equal(c, f"SELECT {fields} FROM engine", "SELECT * FROM live")
         equal(c, f"SELECT {fields} FROM l0", "SELECT * FROM live")
         for child in ("gold_a", "gold_b"):
