@@ -1,0 +1,89 @@
+{"container": "pgtrickle-generation-100-8184c3338a01"}
+{"pg": "PostgreSQL 18.7 (Debian 18.7-1.pgdg12+2) on x86_64-pc-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit", "n": 20, "locked": "locked"}
+{"inventory": "graph_admission", "owned_bytes": 11468800, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 11630271, "wal_dir": 33554432}
+{"full": "ga", "generation": 1, "ms": 550.536, "wal_bytes": 815312, "db_bytes": 11835071}
+{"inventory": "graph_admission", "owned_bytes": 11673600, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 11835071, "wal_dir": 33554432}
+{"full": "gb", "generation": 1, "ms": 539.192, "wal_bytes": 438568, "db_bytes": 12031679}
+{"diff": "ga.engine", "ms": 109.184, "wal_bytes": 230648}
+{"diff": "gb.engine", "ms": 50.31, "wal_bytes": 145768}
+{"diff": "public.joined", "ms": 46.764, "wal_bytes": 106304}
+{"diff": "public.unique_payloads", "ms": 30.953, "wal_bytes": 75704}
+{"diff": "ga.engine", "ms": 47.248, "wal_bytes": 143216}
+{"diff": "public.grouped", "ms": 332.991, "wal_bytes": 185864}
+{"diff": "public.grouped", "ms": 43.353, "wal_bytes": 41320}
+{"inventory": "graph_admission", "owned_bytes": 12558336, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 12744383, "wal_dir": 33554432}
+{"full": "ga", "generation": 2, "ms": 729.972, "wal_bytes": 547176, "db_bytes": 12908223}
+{"retained_generation": 1, "next_generation": 2}
+{"inventory": "graph_admission", "owned_bytes": 12754944, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 12940991, "wal_dir": 33554432}
+{"full": "gb", "generation": 2, "ms": 687.175, "wal_bytes": 521352, "db_bytes": 13088447}
+{"diff": "public.joined", "ms": 43.733, "wal_bytes": 116480}
+{"diff": "public.grouped", "ms": 30.815, "wal_bytes": 42672}
+{"diff": "public.unique_payloads", "ms": 29.967, "wal_bytes": 66976}
+{"diff": "public.combined", "ms": 43.807, "wal_bytes": 129760}
+{"diff": "ga.engine", "ms": 46.881, "wal_bytes": 169120}
+2026-12-17 21:09:53.577 UTC [60] LOG:  checkpoint complete: wrote 282 buffers (1.7%), wrote 4 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.009 s, sync=0.022 s, total=0.037 s; sync files=148, longest=0.003 s, average=0.001 s; distance=1631 kB, estimate=1631 kB; lsn=0/1E136A8, redo lsn=0/1E13650
+2026-12-17 21:09:53.578 UTC [60] LOG:  checkpoint starting: immediate force wait
+2026-12-17 21:09:53.580 UTC [60] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.003 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=1467 kB; lsn=0/1E13778, redo lsn=0/1E13720
+2026-12-17 21:09:53.646 UTC [69] LOG:  manual shadow FULL worker started (db='postgres', pgt_id=1, build_id=1)
+2026-12-17 21:09:54.135 UTC [69] LOG:  pg_trickle: shadow cutover build_id=1 publication_us=0 live_acquire_us=0 hold_before_commit_us=9644 commit_us=621 phase_us=36129
+2026-12-17 21:09:54.152 UTC [60] LOG:  checkpoint starting: immediate force wait
+2026-12-17 21:09:54.167 UTC [60] LOG:  checkpoint complete: wrote 163 buffers (1.0%), wrote 3 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.003 s, sync=0.009 s, total=0.015 s; sync files=89, longest=0.003 s, average=0.001 s; distance=857 kB, estimate=1406 kB; lsn=0/1EE9D48, redo lsn=0/1EE9CF0
+2026-12-17 21:09:54.168 UTC [60] LOG:  checkpoint starting: immediate force wait
+2026-12-17 21:09:54.170 UTC [60] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.003 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=1266 kB; lsn=0/1EE9E18, redo lsn=0/1EE9DC0
+2026-12-17 21:09:54.220 UTC [72] LOG:  manual shadow FULL worker started (db='postgres', pgt_id=2, build_id=2)
+2026-12-17 21:09:54.715 UTC [72] LOG:  pg_trickle: shadow cutover build_id=2 publication_us=0 live_acquire_us=0 hold_before_commit_us=9432 commit_us=651 phase_us=38622
+2026-12-17 21:09:54.735 UTC [67] ERROR:  invalid argument: generation anchor cannot be used as an upstream read; use its source view
+2026-12-17 21:09:54.735 UTC [67] HINT:  See docs/SQL_REFERENCE.md for valid parameter values and syntax.
+2026-12-17 21:09:54.735 UTC [67] STATEMENT:  SELECT pgtrickle.create_stream_table('public.invalid_graph',$1,'1h','DIFFERENTIAL')
+2026-12-17 21:09:54.743 UTC [67] ERROR:  invalid argument: unsupported generation graph query: requires a supported DIFFERENTIAL tree
+2026-12-17 21:09:54.743 UTC [67] HINT:  See docs/SQL_REFERENCE.md for valid parameter values and syntax.
+2026-12-17 21:09:54.743 UTC [67] STATEMENT:  SELECT pgtrickle.create_stream_table('public.invalid_graph',$1,'1h','DIFFERENTIAL')
+2026-12-17 21:09:54.747 UTC [67] ERROR:  unsupported operator for DIFFERENTIAL mode: LIMIT is not supported in defining queries without ORDER BY. Use ORDER BY + LIMIT for TopK stream tables, or omit LIMIT to materialize the full result set.
+2026-12-17 21:09:54.747 UTC [67] DETAIL:  pg_trickle_reason_code=UNSUPPORTED_OPERATOR
+	DIFFERENTIAL mode supports SELECT, WHERE, simple JOINs (INNER/LEFT/RIGHT), GROUP BY, HAVING, ORDER BY, and LIMIT. CTEs (WITH …), FULL OUTER JOINs, window functions without a writable equivalent, and certain aggregate forms are not supported.
+2026-12-17 21:09:54.747 UTC [67] HINT:  Use refresh_mode = 'FULL' or refresh_mode = 'AUTO' to handle queries that contain unsupported constructs. AUTO will try DIFFERENTIAL first and fall back to FULL when needed.
+2026-12-17 21:09:54.747 UTC [67] STATEMENT:  SELECT pgtrickle.create_stream_table('public.invalid_graph',$1,'1h','DIFFERENTIAL')
+2026-12-17 21:09:54.797 UTC [67] LOG:  pg_trickle: pre-warmed delta+MERGE cache for public.joined
+2026-12-17 21:09:54.797 UTC [67] STATEMENT:  SELECT pgtrickle.create_stream_table($1,$2,'1h',$3,cdc_mode=>'TRIGGER')
+2026-12-17 21:09:54.841 UTC [67] LOG:  pg_trickle: pre-warmed delta+MERGE cache for public.grouped
+2026-12-17 21:09:54.841 UTC [67] STATEMENT:  SELECT pgtrickle.create_stream_table($1,$2,'1h',$3,cdc_mode=>'TRIGGER')
+2026-12-17 21:09:54.870 UTC [67] LOG:  pg_trickle: pre-warmed delta+MERGE cache for public.unique_payloads
+2026-12-17 21:09:54.870 UTC [67] STATEMENT:  SELECT pgtrickle.create_stream_table($1,$2,'1h',$3,cdc_mode=>'TRIGGER')
+2026-12-17 21:09:54.901 UTC [67] LOG:  pg_trickle: pre-warmed delta+MERGE cache for public.combined
+2026-12-17 21:09:54.901 UTC [67] STATEMENT:  SELECT pgtrickle.create_stream_table($1,$2,'1h',$3,cdc_mode=>'TRIGGER')
+2026-12-17 21:09:54.910 UTC [67] LOG:  pg_trickle: pause_scheduler: node 'public.joined' (pgt_id=3) marked as paused
+2026-12-17 21:09:54.910 UTC [67] STATEMENT:  SELECT pgtrickle.pause_scheduler(ARRAY[$1])
+2026-12-17 21:09:54.912 UTC [67] LOG:  pg_trickle: pause_scheduler: node 'public.grouped' (pgt_id=4) marked as paused
+2026-12-17 21:09:54.912 UTC [67] STATEMENT:  SELECT pgtrickle.pause_scheduler(ARRAY[$1])
+2026-12-17 21:09:54.914 UTC [67] LOG:  pg_trickle: pause_scheduler: node 'public.unique_payloads' (pgt_id=5) marked as paused
+2026-12-17 21:09:54.914 UTC [67] STATEMENT:  SELECT pgtrickle.pause_scheduler(ARRAY[$1])
+2026-12-17 21:09:54.915 UTC [67] LOG:  pg_trickle: pause_scheduler: node 'public.combined' (pgt_id=6) marked as paused
+2026-12-17 21:09:54.915 UTC [67] STATEMENT:  SELECT pgtrickle.pause_scheduler(ARRAY[$1])
+2026-12-17 21:09:55.148 UTC [67] ERROR:  PGT_TEST_FAILPOINT_REACHED table=public.joined phase=after_apply backend_pid=67 observed_rows=6
+2026-12-17 21:09:55.148 UTC [67] STATEMENT:  SELECT pgtrickle.refresh_stream_table($1)
+2026-12-17 21:09:55.790 UTC [60] LOG:  checkpoint starting: immediate force wait
+2026-12-17 21:09:55.822 UTC [60] LOG:  checkpoint complete: wrote 257 buffers (1.6%), wrote 3 SLRU buffers; 0 WAL file(s) added, 0 removed, 1 recycled; write=0.005 s, sync=0.022 s, total=0.032 s; sync files=165, longest=0.004 s, average=0.001 s; distance=1766 kB, estimate=1766 kB; lsn=0/20A3800, redo lsn=0/20A37A8
+2026-12-17 21:09:55.823 UTC [60] LOG:  checkpoint starting: immediate force wait
+2026-12-17 21:09:55.826 UTC [60] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.004 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=1589 kB; lsn=0/20A38D0, redo lsn=0/20A3878
+2026-12-17 21:09:55.874 UTC [77] LOG:  manual shadow FULL worker started (db='postgres', pgt_id=1, build_id=3)
+2026-12-17 21:09:56.561 UTC [77] LOG:  pg_trickle: shadow cutover build_id=3 publication_us=704 live_acquire_us=0 hold_before_commit_us=8589 commit_us=1398 phase_us=48294
+2026-12-17 21:09:56.588 UTC [60] LOG:  checkpoint starting: immediate force wait
+2026-12-17 21:09:56.610 UTC [60] LOG:  checkpoint complete: wrote 124 buffers (0.8%), wrote 2 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.005 s, sync=0.013 s, total=0.022 s; sync files=97, longest=0.003 s, average=0.001 s; distance=589 kB, estimate=1489 kB; lsn=0/2136FA8, redo lsn=0/2136F50
+2026-12-17 21:09:56.611 UTC [60] LOG:  checkpoint starting: immediate force wait
+2026-12-17 21:09:56.614 UTC [60] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.003 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=1340 kB; lsn=0/2137078, redo lsn=0/2137020
+2026-12-17 21:09:56.663 UTC [80] LOG:  manual shadow FULL worker started (db='postgres', pgt_id=2, build_id=4)
+2026-12-17 21:09:57.308 UTC [80] LOG:  pg_trickle: shadow cutover build_id=4 publication_us=723 live_acquire_us=0 hold_before_commit_us=8032 commit_us=1235 phase_us=44206
+2026-12-17 21:09:57.341 UTC [67] ERROR:  permission denied: stream owner lacks SELECT on the generation read view
+2026-12-17 21:09:57.341 UTC [67] HINT:  Only the owner of the stream table's storage table (or a superuser) can drop or alter the stream table.
+2026-12-17 21:09:57.341 UTC [67] STATEMENT:  SELECT pgtrickle.refresh_stream_table($1)
+
+Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+  File "/private/tmp/pgtrickle-installed-generation/benchmarks/generation-lifecycle/direct/graph.py", line 410, in main
+    exercise(box, c)
+  File "/private/tmp/pgtrickle-installed-generation/benchmarks/generation-lifecycle/direct/graph.py", line 382, in exercise
+    e.equal(c, CHILDREN["joined"], output(c, "joined"))
+  File "/private/tmp/pgtrickle-installed-generation/benchmarks/generation-lifecycle/experiment.py", line 319, in equal
+    assert one(
+           ^^^^
+AssertionError: ('SELECT l.id,l.grp,l.amount AS left_amount,r.amount AS right_amount FROM ga.source l JOIN g', 'SELECT id,grp,left_amount,right_amount FROM public.joined')
