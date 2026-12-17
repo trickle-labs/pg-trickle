@@ -12,18 +12,28 @@ implementation and use `write-release-changelog` for user-facing shipped changes
 
 ## 1. Establish scope and authority
 
-Read the trusted target-base `AGENTS.md` and `ROADMAP.md`. Identify the exact
-target version, review revision (commit SHA), and release status. Use the
-requested version or, if omitted, the current release identified by the
-roadmap and release evidence. Ask a focused question if the target is ambiguous.
+Read the trusted target-base `AGENTS.md` and the selected review revision's
+`ROADMAP.md`. Identify the exact target version, trusted base SHA, reviewed
+commit SHA, and release status. For a local review record any uncommitted
+changes; distinguish them from the reviewed commit. Use the requested version
+or, if omitted, the current release identified by the roadmap and release
+evidence. Ask a focused question if the target is ambiguous.
 
 - Follow the target's actual links from `ROADMAP.md`, including
   `roadmap/v<VERSION>.md`, `roadmap/v<VERSION>.md-full.md`, and linked topic
   plans where they exist. Some releases link directly to release notes.
   Do not assume every version has a detailed plan or a separate effort table.
+  If a link or heading is stale, locate the intended current section or
+  existing plan via the version and index, record the broken reference, and
+  continue. Do not treat a missing document as missing implementation.
 - Read `plans/README.md` and `plans/INDEX.md` to locate existing topic plans,
   gap analyses, and status records where relevant. Do not manufacture a
   version-specific plan just because one is missing.
+- Find the owning release tracker and linked issues, if present, using
+  `docs/agents/issue-tracker.md`. Read their latest decisions and relevant
+  comments, linked PRs, blocked-by relationships, and existing acceptance
+  criteria. Reconcile the live work queue against the roadmap and the trusted
+  base; a tracker is not authority to silently override accepted commitments.
 - Extract the user promise, accepted work, non-goals, dependent milestones,
   explicit deferrals, stability/compatibility commitments, and exit gates.
   Flag disagreements between sources, using the trusted base and recorded
@@ -35,16 +45,19 @@ roadmap and release evidence. Ask a focused question if the target is ambiguous.
   appropriate future target, not new scope for the published release).
 
 A status of "preparing release", a versioned changelog heading, or an
-implementation checklist does not prove that a release has shipped. Never
-infer a release date, resume a deferred milestone, move optional work into a
-required milestone, weaken a gate, or widen a scope freeze without an explicit
-owner decision. Preserve the current release constraints and the v1.0
+implementation checklist does not prove that a release has shipped. Use only
+verified publication dates or explicitly approved target dates. Do not resume a
+deferred milestone, move optional work into a required milestone, weaken a gate,
+or widen a scope freeze without an explicit owner decision. Preserve the current release constraints and the v1.0
 stability contract, including its explicit non-goals and deferrals.
 
 ## 2. Reconcile evidence
 
 Use proportionate, targeted inspection of the following sources at the
-selected revision. Record unavailable sources and their effect on confidence.
+selected revision. Issues/PRs and CI are live records: record when inspected,
+reconcile later changes against the reviewed SHA, and do not use later merged
+work as evidence for an earlier candidate. Record unavailable or truncated
+sources and their effect on confidence.
 
 - Read the current `CHANGELOG.md` Unreleased and relevant version sections.
   Verify publication using release/tag evidence and the appropriate lineage;
@@ -59,8 +72,16 @@ selected revision. Record unavailable sources and their effect on confidence.
   work. For qualification, distinguish static inspection, test definitions,
   actual test execution, and results tied to the relevant source/package or
   release candidate. A green unrelated job or historical result cannot
-  satisfy a current gate. Label missing/stale evidence as unverified; do
-  not treat it as a confirmed defect or a pass.
+  satisfy a current gate. Use explicit verdicts: passed only when applicable
+  evidence satisfies the condition (executed results for runtime gates;
+  publication or contract evidence for documentary gates); failed when
+  evidence demonstrates a violation; pending when required checks are still
+  running; unverified when evidence is missing, incomplete, or stale; deferred
+  when explicitly postponed; not applicable only when the governing contract
+  excludes it. Record the reason and evidence for each. A required gate that
+  is pending, deferred, or unverified remains unsatisfied, not waived or a
+  confirmed defect. Do not equate a closed issue or a merged fix with a passing
+  gate.
 - Identify the specific user/operational impact, affected contract, and
   reproducible evidence for each gap. Cite paths and sections/lines at the
   reviewed ref, issue/PR URLs, or dated run/artifact links. Identify
@@ -96,9 +117,10 @@ duplicating coding rules in a planning skill.
 Classify findings according to their relation to accepted scope:
 
 - **Release blocker:** a demonstrated defect or unmet required gate in the
-  target's accepted scope. Distinguish an observed failure from a required
-  gate whose evidence is missing or deferred. Do not assign blocker status
-  to out-of-scope improvements or explicit non-goals.
+  target's accepted scope. Distinguish an observed failure from missing
+  required evidence. For a deferred milestone, identify its outstanding
+  prerequisites as deferred readiness gaps, not active release work. Do not
+  assign blocker status to out-of-scope improvements or explicit non-goals.
 - **In-scope improvement candidate:** evidence-backed work that supports the
   release theme but is not an established blocker. Keep it a proposal until
   accepted; for a release under scope freeze, recommend it only if it fits
@@ -125,9 +147,9 @@ hour estimates or declare the release ready from a planning review.
 Default to a concise, read-only report:
 
 1. Target version, reviewed ref/SHA, status, user promise, and scope limits.
-2. Existing work and relevant gate status (verified, failed, unverified,
-   or deferred, with evidence). Cover every required gate for a readiness
-   review; report missing evidence explicitly.
+2. Existing work and relevant gate verdicts, with reasons and evidence.
+   Cover every required gate for a readiness review; report missing evidence,
+   authorized deferrals, and unresolved scope decisions explicitly.
 3. Prioritized blockers, in-scope candidates, and deferred items, with
    acceptance criteria and existing owners; note conflicts and decisions
    needed. State when no new work is justified.
@@ -146,10 +168,12 @@ For authorized changes, follow the current `AGENTS.md` delivery rules:
   only when needed and within the requested scope. Keep companion links and
   `plans/INDEX.md` consistent where applicable.
 - Make minimal edits; preserve accepted IDs, scope, status, dates, exit
-  gates, non-goals, deferrals, and historical records. Seek an owner decision
-  for changes to these commitments rather than silently accepting proposals.
-  Do not update `CHANGELOG.md`, version numbers, or publication status as a
-  side effect. Do not implement the proposals in this skill.
+  gates, non-goals, deferrals, and historical records. Keep proposed items
+  clearly separate from accepted release commitments; authorization to edit
+  a document does not by itself authorize changing scope or priorities. Seek
+  an owner decision for such changes. Do not update `CHANGELOG.md`, version
+  numbers, or publication status as a side effect. Do not implement the proposals
+  in this skill.
 - Check for duplicate work, validate affected links, and review the diff
   against the original commitments. Run applicable static/metadata and
   contract checks; report any unavailable checks honestly.
