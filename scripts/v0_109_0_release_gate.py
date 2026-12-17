@@ -454,6 +454,7 @@ def check_field_regressions_contract(contract: dict) -> None:
 def check_timescaledb_contract(contract: dict) -> None:
     suites = {suite["id"]: suite for suite in contract["required_suites"]}
     workflow = (prior.ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    dockerfile = (prior.ROOT / "tests/Dockerfile.release-e2e").read_text(encoding="utf-8")
     version = "2.32.3"
     suite = suites.get(f"timescaledb-{version}", {})
     cases = suite.get("required_cases", [])
@@ -476,6 +477,15 @@ def check_timescaledb_contract(contract: dict) -> None:
         in workflow
         and f'timescaledb_version: "{version}"' in workflow,
         f"timescaledb {version} image must derive from the candidate package",
+    )
+    check_timescaledb_runtime_base(workflow, dockerfile)
+
+
+def check_timescaledb_runtime_base(workflow: str, dockerfile: str) -> None:
+    prior.shared.require(
+        'if [[ "${{ matrix.image_mode }}" == "timescaledb" ]]; then\n            POSTGRES_BASE_IMAGE=postgres:18.7\n          fi' in workflow
+        and "ARG POSTGRES_BASE_IMAGE=postgres:18.6\nFROM ${POSTGRES_BASE_IMAGE}" in dockerfile,
+        "TimescaleDB qualification must use a PostgreSQL 18.7 candidate image",
     )
 
 
