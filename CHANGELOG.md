@@ -2,6 +2,8 @@
 
 What's new in pg_trickle — written for everyone, not just developers.
 
+The changelog format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/).
+
 For future plans and upcoming features, see [ROADMAP.md](ROADMAP.md).
 
 ---
@@ -37,7 +39,7 @@ The cutoff exists because:
 
 <!-- TOC start -->
 - [Unreleased](#unreleased)
-- [0.109.0 — More dependable live data](#01090--more-dependable-live-data)
+- [0.109.0 — Draft](#01090--draft)
 - [0.108.1 — IMMEDIATE cascade consistency and recovery](#01081--immediate-cascade-consistency-and-recovery)
 - [0.108.0 — Incremental graph and consumer recovery qualification](#01080--incremental-graph-and-consumer-recovery-qualification)
 - [0.107.0 — Verified support and operator procedures](#01070--verified-support-and-operator-procedures)
@@ -223,284 +225,102 @@ Run `ALTER EXTENSION pg_trickle UPDATE` after installing the 0.87.12 files.
 
 ## [Unreleased]
 
+## [0.109.0] — Draft
+
+This release focuses on keeping live query results accurate and available in busy PostgreSQL databases. It corrects missed changes and difficult aggregate and join calculations, makes refresh and recovery more dependable, and reduces unnecessary work. It also adds partition-retention and vector-search capabilities, with a narrowly scoped TimescaleDB source integration.
+
 ### Added
 
-- Qualify **pgvector 1.0.0** as the recommended deployment version on
-  PostgreSQL 18 with version-attributed `0.8.7` vs `1.0.0` filtered ANN,
-  live RAG (10k/100k), centroid drift, distance-subscription, asynchronous I/O,
-  and ANN maintenance evidence (#1621); preserve pgvector `0.8.7` minimum
-  compatibility and add `sparsevec` HNSW + `vector_dims(sparsevec)`
-  differential E2E coverage.
-- Add durable shadow-build lifecycle catalog (`pgtrickle.pgt_shadow_builds`),
-  worker ownership session advisory locking, unified per-source CDC retention
-  synchronization across GC, compaction, partition detach, and
-  `reset_fuse(..., 'skip_changes')`, background crash reaper and retirement
-  cleanup, `pgtrickle.cancel_shadow_refresh(name)`, and section 6.5 shadow
-  build operational GUCs (Phase 1 of #1519 / #1558, part of #1486).
+- **Live vector search and retrieval-augmented generation.** Metric-aware approximate nearest-neighbor (ANN) index helpers, distance subscriptions, and durable external index-maintenance requests help keep pgvector corpora current. Algebraic centroid maintenance remains experimental and opt-in; existing L2 helpers retain their behavior.
+- **Partition retention.** Eligible declaratively partitioned sources can opt into `TRIM` (remove expired groups) or `RETAIN` (preserve them). Existing stream tables are not automatically enrolled in explicit retention policies. Eligible groups must use the non-null RANGE key or its aligned hourly bucket. Source-driven removal without a cutoff is also available; see [partition retention](https://github.com/trickle-labs/pg-trickle/blob/68525c9becd7810ce5ba741fe8921edc31b39817/docs/tutorials/PARTITIONED_TABLES.md#retention-policies).
+- **Limited TimescaleDB source support.** The demonstrated pair is PostgreSQL 18.7 with TimescaleDB 2.32.3. `FULL`, `DIFFERENTIAL` and `AUTO` can use authentic hypertable sources, with row-level change data capture (CDC) selected per source even when the global default is statement-level.
+  - WAL capture, direct hypertable `IMMEDIATE`/`on_commit` and hypertable `TRIM`/`RETAIN` are not supported. Other version pairs, continuous aggregates, Toolkit objects and hypertable output storage are not qualified. See the [source compatibility matrix](https://github.com/trickle-labs/pg-trickle/blob/68525c9becd7810ce5ba741fe8921edc31b39817/docs/CDC_MODES.md#tested-timescaledb-scope-and-compatibility-matrix).
 
-### Fixes
+### Changed
 
-- Bound SPI result memory during differential reconstruction of polling
-  snapshots and future changes by reading rows in batches (#1678).
-- Preserve the recorded reason for a shadow FULL refresh cancellation when
-  cleanup is completed by the crash reaper (#1589).
-- Keep idle/background backends and pg_trickle refresh workers out of
-  application load shedding, and prune expired terminal scheduler jobs in
-  bounded batches during runtime (#1574).
-- Restore differential refresh performance for bounded historical sources by
-  staging inverse views only when generated maintenance SQL reads them, and by
-  limiting signed-bag reconstruction to affected row identities (#1552).
-- Restore apply-phase planner settings after owner-context delta application so
-  downstream ST-to-ST CDC publication (`changes_pgt_<id>`) uses indexed target
-  probes instead of inheriting `enable_nestloop = off` (#1486).
-- Stop an `ERROR` raised during a sequential scheduled refresh
-  (`pg_trickle.parallel_refresh_mode = 'off'`), such as a `lock_timeout` while
-  a FULL refresh waits for a long-running reader, from aborting the scheduler
-  process and triggering cluster crash recovery (#1544). Re-raised PostgreSQL
-  errors and Rust panics are now caught inside the scheduler's FFI exception
-  boundary so the refresh fails cleanly, rolls back its subtransaction, and
-  retries like any other failed scheduled refresh.
+- **pgvector recommendation.** Candidate documentation recommends pgvector 1.0.0 on PostgreSQL 18, retaining 0.8.7 as the minimum. Comparative measurements cover filtered ANN, live RAG, centroid drift, subscriptions and asynchronous I/O; this recommendation remains subject to the exact-package release gates. [Measurement conditions and caveats](https://github.com/trickle-labs/pg-trickle/blob/68525c9becd7810ce5ba741fe8921edc31b39817/benchmarks/pgvector/results/2026-12-12-pgvector-1.0.0-qualification-amd64/README.md).
+- **Less work on partition removal.** Eligible newly initialized or protectedly reinitialized partition-aligned DIFFERENTIAL streams can automatically delete affected groups without an explicit policy. Other streams use protected reinitialization; setting the policy to `OFF` disables this optimization.
+- **Less refresh overhead.** Skip unused stages, restrict historical reconstruction to affected rows, read polling snapshots and later changes in batches, and reuse intermediate work. Restore apply-specific planner settings so eligible downstream capture can use indexes. Optimize eligible vector calculations and scheduler lookups.
+- **Fewer application commit stalls.** Newly generated trigger capture functions no longer send `pgtrickle_wake` notifications. The scheduler already polls change buffers; rebuild existing trigger functions after upgrading to remove the obsolete notifications.
+- **Shadow FULL remains unavailable.** The durable build catalog, status/cancellation APIs and crash cleanup protect persisted lifecycle state. Shadow execution is disabled even with `shadow_preferred`, `shadow_required` and `auto`; direct start/concurrent requests fail with `SHADOW_FULL_CONTAINED`. Ordinary locked FULL and DIFFERENTIAL refresh remain available; use `pg_trickle.full_refresh_strategy = 'locked'`.
 
-- Prevent silent downstream data loss in parallel fused-worker chains by
-  consuming the complete persistent ST change-buffer window, including backlog
-  from earlier upstream refreshes, and using that same history for bounded
-  source reconstruction (#1488). The unsafe temporary CDC bypass is removed;
-  worker grouping and immutable tick bounds are preserved. Previously affected
-  downstream tables must be verified and, if divergent, reinitialized in
-  dependency order; upgrading alone does not repair their materialized state.
+### Fixed
 
-- Keep successful stream-table resumes from being undone by late refresh-worker
-  failures or the dispatcher's failure safety net, using per-member recovery
-  generation fences (#1438).
-
-- Detect `DROP TABLE` on partition children (including nested children)
-  without a preceding DETACH, reinitialize affected parent stream tables and
-  downstream materializations, and preserve the ability to detect drops when
-  upgrading existing dependencies (#1418).
-- Reinitialize automatically on ordinary ATTACH/DETACH while retaining
-  fail-closed suspension for two-phase `DETACH ... CONCURRENTLY` (#1418).
-- Explain blocked per-table WAL CDC requests in the health view and server
-  diagnostics, including missing REPLICA IDENTITY FULL and unsupported
-  partitioned-source cutover (#1418).
-
-- Prevent sustained application load from indefinitely deferring scheduled
-  refreshes. Due work resumes at the capped polling backoff while writers are
-  still active, in both parallel and sequential scheduling modes (#1412).
-- Keep scheduled refreshes progressing under concurrent writes when PostgreSQL
-  reports an active transaction without a start time. Missing age diagnostics
-  no longer block refreshes; uncommitted changes remain protected (#1412).
-- Recursive `UNION` reachability now removes rows after deletions in
-  recursive sources, preserves alternate paths, and handles cycle-closing
-  inserts in IMMEDIATE mode without type or duplicate-upsert errors (#1411).
-  Mixed DELETE/UPDATE batches recompute the fixed point and apply its delta;
-  insert-only batches remain incremental. Existing divergent stream tables
-  should be fully refreshed or rebuilt once after installing the fix.
-- The recursive depth guard now applies only to `UNION ALL` propagation.
-  `UNION` retains PostgreSQL set semantics, including finite cyclic and
-  deep graphs. Definitions producing infinitely many distinct tuples still
-  require a termination predicate or PostgreSQL `statement_timeout`.
-- Keep stream tables active after `REPLICA IDENTITY FULL` or an empty partition
-  attach when auto CDC is still using triggers.
-- Switching a FULL stream table to DIFFERENTIAL or AUTO now initializes the
-  auxiliary aggregate state required by incremental refreshes.
-
-## [0.109.0] — More dependable live data
-
-pg_trickle keeps saved query results up to date as the underlying data changes.
-Version 0.109.0 improves how that works in busy databases, with more accurate
-calculations, more reliable change tracking, and safer pause and recovery
-operations.
-
-### What gets better
-
-- **More accurate reports and calculations.** Fixes cover totals, averages,
-  counts, and statistical calculations in several tricky cases, including
-  filtered data, converted values, and special numeric values such as infinity.
-- **More faithful change tracking.**
-  Changing `12.0` to `12.00` can matter to a query even though the numbers are
-  equal. Fixes preserve that distinction, along with updates that set
-  a value to `NULL` (missing), move a row to a different key, or affect duplicate
-  rows.
-- **More reliable results during simultaneous updates.** Fixes prevent
-  affected refreshes from skipping changes when changes are recorded and
-  committed in different orders. Queries that combine tables also
-  avoid certain temporary calculation errors during updates.
-- **Safer maintenance and recovery.** Pausing the scheduler now waits for work
-  already in progress, including dependent tables. Restore and cleanup fixes
-  keep saved results, pending changes, and recorded progress aligned.
-- **Opt-in partition retention.** Eligible partitioned sources can use `TRIM`
-  to remove expired groups or `RETAIN` to preserve them after detaching old
-  partitions. Existing stream tables remain unchanged until a policy is set.
-- **Limited TimescaleDB source compatibility.** v0.109.0 demonstrates
-  hypertable sources on PostgreSQL 18.7 with TimescaleDB 2.32.3. It selects row
-  CDC per hypertable source and detects chunk removal for protected recovery;
-  WAL CDC, `IMMEDIATE`, and hypertable `TRIM` / `RETAIN` remain unavailable.
-  TimescaleDB is optional and does not qualify hypertable output storage or
-  other version pairs. See the
-  [compatibility and recovery contract](docs/CDC_MODES.md#tested-timescaledb-scope-and-compatibility-matrix).
-- **Less unnecessary work.** Eligible refreshes skip empty stages, focus on
-  affected rows, and reuse work already done during the refresh. These changes
-  reduce avoidable processing in the workloads they cover.
-
-- **Live vector search support.** Maintain pgvector corpora with metric-aware
-  ANN index helpers, distance subscriptions, and durable external maintenance
-  requests. Algebraic centroid maintenance remains experimental and opt-in.
-  Existing L2 helper behavior is preserved.
+- **Correct calculations.** Preserve totals, averages, counts and statistical aggregates for filtered and casted values, composite NULLs, and `Infinity`, `-Infinity` or `NaN`. Support affected aggregate-over-join subqueries and correct `HAVING`, recursive and set-operation behavior.
+- **More faithful changes.** Keep trigger-captured numeric representation changes such as `12.0` to `12.00`, explicit NULL updates, moving keys and duplicate multiplicities. Correct affected `UNION ALL` identities and storage type alignment, including views, subqueries and constrained numeric columns.
+- **Prevent lost downstream changes.** Fused parallel refresh workers now consume the complete persistent change-buffer window, including backlog from earlier upstream refreshes. Concurrent commit ordering, FULL baselines, keyless source reconstruction and WAL receipt ordering also receive fixes. Upgrading does not repair already-divergent results.
+- **Reliable recursion.** Recursive `UNION` handles deletions, alternate paths and cycle-closing IMMEDIATE inserts correctly; mixed DELETE/UPDATE batches recompute the fixed point and apply its delta. Only `UNION ALL` propagation uses the recursive depth guard. Infinite distinct-tuple queries still need a termination condition or PostgreSQL `statement_timeout`.
+- **Refresh progress under load.** Scheduled refreshes resume at capped polling intervals even while writers remain active; missing transaction-age diagnostics no longer block progress. Isolate long locked FULL refreshes from unrelated scheduling work, exclude internal workers and idle backends from load shedding, and prune old terminal jobs in bounded batches.
+- **Recover safely from failures.** Sequential scheduled-refresh errors (including lock timeout) roll back the failed work instead of crashing the scheduler and triggering cluster recovery. Parallel workers classify permanent SQL errors and suspend affected streams appropriately; late failures cannot undo a successful resume.
+- **Safer pause, restore and cleanup.** Scheduler pause drains admitted work including synchronous IMMEDIATE descendants. Snapshot restore, output-delta consumer recovery, WAL slot retirement, and retention cleanup now coordinate committed progress and protected history; unsafe downstream publication or invalidation fails closed.
+- **Handle source topology changes.** Detect direct DROP of partition children and nested children, reinitialize affected streams and downstream tables, and handle ordinary ATTACH/DETACH automatically. Concurrent DETACH remains fail-closed outside the supported retention path. Data-neutral changes, including empty attach and `REPLICA IDENTITY FULL` under trigger capture, do not unnecessarily suspend streams.
+- **Keep hypertable capture safe.** Ordinary TimescaleDB chunk additions maintain differential progress; removal or uncertain topology requires protected reinitialization. A blocked WAL request reports the effective trigger mode and blocker. Conversion of a tracked heap to a hypertable suspends unsupported IMMEDIATE streams.
+- **Safer mode and ownership changes.** Changing FULL to DIFFERENTIAL or AUTO initializes needed aggregate state. Non-superuser stream owners no longer need direct access to private pg_trickle catalogs for corrected refresh paths; replacement preserves grants and guards dependent objects.
+- **More dependable administration.** Improve declarative stream creation and alteration, definition export and restore, quoted identifiers, Top-K parsing, nested-view dependencies, metrics labels, SLA breach measurements and fragmented scrape handling.
 
 ### Security
 
-- Update `serde_json` to at least 1.0.157 to fix RawValue validation and
-  stack-overflow vulnerabilities (RUSTSEC-2026-0649 and RUSTSEC-2026-0650;
-  #1609 and #1610). No SQL API or schema changes are required.
-
-### Stronger checks behind the scenes
-
-This release expands tests for overlapping transactions, duplicate rows,
-changing keys, rollbacks, and multiple consumers reading changes at different
-speeds. It also adds formal checks for specific change-tracking rules and tests
-that deliberately break selected rules to confirm that the checks detect them.
-The formal checks focus on defined rules, while database tests exercise the
-covered behavior in PostgreSQL.
+- Update `serde_json` to at least 1.0.157 to address RawValue validation and stack-overflow vulnerabilities ([RUSTSEC-2026-0649](https://rustsec.org/advisories/RUSTSEC-2026-0649.html), [RUSTSEC-2026-0650](https://rustsec.org/advisories/RUSTSEC-2026-0650.html); #1609, #1610). No SQL or schema change is required for this dependency fix.
+- Harden storage replacement, bounded-source access and private DML-guard cleanup: check authorization and verified object generation, and reject rewrite rules on downstream change buffers instead of silently losing published changes.
 
 ### Upgrading
 
-Follow the upgrade guide to pause writes and drain refreshes. Install the
-new extension files, restart PostgreSQL and update each database that uses
-pg_trickle.
+The supported published-package upgrade path documented for this candidate is from `0.108.3`. Back up first and read the [upgrade guide](https://github.com/trickle-labs/pg-trickle/blob/68525c9becd7810ce5ba741fe8921edc31b39817/docs/UPGRADING.md#01083-to-01090) and [rollback runbook](https://github.com/trickle-labs/pg-trickle/blob/68525c9becd7810ce5ba741fe8921edc31b39817/docs/ROLLBACK_RUNBOOK.md). A rollback after refresh on the new version is unsafe without restoring the backup.
+
+Pause source writes, application calls, external refresh work and delivery. On preloaded installations, run `SELECT pgtrickle.quiesce(60);` in each affected database and proceed only if it returns true. Install the new library and SQL files, restart PostgreSQL and update each database:
 
 ```sql
 ALTER EXTENSION pg_trickle UPDATE TO '0.109.0';
 ```
 
-**Some existing results need attention.** Installing the fixes does not
-automatically repair every result produced by an earlier version.
+After successful migration, run `SELECT pgtrickle.resume_all();` in each quiesced database and verify capture is active. Keep writes and delivery paused during verification and repair. If the migration rolls back, restore the matching historical library and extension files, restart and verify both versions before resuming.
 
-- Inspect and re-register legacy distance subscriptions; their saved thresholds
-  may be incorrect and the upgrade retains them inactive.
-- If you use trigger-based change capture, rebuild the existing capture
-  triggers so they recognize the corrected update rules.
-- Check results after nested trigger writes, incomplete capture, keyless
-  schema changes, or TimescaleDB chunk removal. Check `UNION ALL` row
-  counts after casts and type changes. Repair affected streams and their
-  downstream consumers in dependency order.
-- Review tables with complex aggregates, counts of composite values containing
-  NULL fields, or filtered averages and statistical calculations. Affected
-  tables may need their saved results and calculation state rebuilt.
-- If you upgrade from an older release, follow that release's migration steps
-  too, including any required row-identity rebuild.
+**Important: an upgrade cannot recreate missing historical changes.** Before trusting existing results:
 
-The [upgrade guide](https://github.com/trickle-labs/pg-trickle/blob/main/docs/UPGRADING.md#01083-to-01090)
-provides the commands and explains which tables need action. Use it to
-identify the tables that need rebuilding.
+- **Trigger-based CDC:** run `SELECT pgtrickle.rebuild_cdc_triggers();` to install corrected capture functions and remove obsolete NOTIFY calls. This preserves queued CDC rows but cannot repair missed historical changes.
+- **Previously affected results:** check nested writes, incomplete capture, keyless schema changes, fused-worker backlogs, recursive queries and `UNION ALL` with casts or views. Review complex/casted aggregates, composite counts and filtered AVG/statistics/covariance. Check downstream consumers as well. An earlier `0.108.1` to `0.108.2` upgrade involving `char(n)` keys could leave mixed identity versions; verify those results too.
+- **SUM/AVG:** existing DIFFERENTIAL streams with SUM or AVG are marked for protected FULL reinitialization. Allow that rebuild before differential refresh resumes; the new library alone is not sufficient to correct stored values.
+- **Repair ordinary streams in dependency order.** Preserve history or establish a trusted recovery source before rebuilding. For each affected stream, beginning with sources and proceeding downstream:
+
+  ```sql
+  SELECT pgtrickle.reinitialize_stream_table('public.my_stream_table');
+  SELECT pgtrickle.refresh_stream_table('public.my_stream_table');
+  ```
+
+  Allow the protected FULL rebuild to finish. At a stable write boundary compare public columns against the defining query in both directions using `EXCEPT ALL`, check representations where equality conceals differences, and verify the next differential refresh. Reconcile external consumers before restoring delivery.
+- **TimescaleDB or partition removals:** check old drops/detaches and WAL-to-trigger conversions. Reinitialization rebuilds from remaining source rows, so restore necessary historical data first. On conversion, unsupported hypertable IMMEDIATE streams suspend; switch to `DIFFERENTIAL`, `FULL`, or `AUTO` with an appropriate schedule before resuming, following the [upgrade guide](https://github.com/trickle-labs/pg-trickle/blob/68525c9becd7810ce5ba741fe8921edc31b39817/docs/UPGRADING.md#01083-to-01090).
+- **Vector subscriptions:** review and re-register legacy distance subscriptions; incorrect saved thresholds mean the migration retains them inactive. Existing L2 helpers and indexes are retained, and experimental centroid state is disabled by default.
+- **Other upgrades:** follow the version-specific migration guidance for older releases, including protected row-identity rebuilds and external-consumer fencing. Do not treat historical development-only `0.110.x` notes as supported upgrade paths from `0.109.0`.
 
 ### Detailed changes
 
 <details>
-<summary>Technical fixes, supported cases, and recovery conditions</summary>
+<summary>Correctness, compatibility, performance and recovery references</summary>
 
-- Preserve proven merged keys in chained inner `USING` joins, including
-  differential updates and deletes (#1199).
-- Retain the required first and last change records during eligible buffer
-  compaction. Broaden regression coverage for interleaved row histories,
-  protected consumer positions, key changes, and rollback (#1221, #1326).
-- Rebind output-delta stream and payload relation OIDs after logical restore,
-  invalidating existing consumers before rebinding so the contract guard remains
-  enabled afterward.
-- Verify the production WAL transaction-boundary scan against complete receipt
-  framing, including XID/slot/order and per-transaction LSN bounds, while keeping
-  persisted formats and lazy error behavior unchanged (#1222).
-- Make scheduler pause wait for admitted inline and worker transactions,
-  including synchronous IMMEDIATE descendants, and reject dispatch selected
-  before a pause but admitted afterward. Dedicated repeatable-read jobs now
-  set isolation before their first work snapshot (#1219).
-- Rediscover committed stream-table definitions when another scheduler rebuilt
-  its dependency graph before the creating transaction committed. Refresh the
-  parallel dispatch graph after catalog rebuilds, including rebuilds that keep
-  the same shared version.
-- Retire local WAL slots only after consumer removal or trigger fallback commits.
-  Caller rollback preserves the original slot; durable cleanup reservations also
-  cover interrupted creation and restart after physical removal. This requires
-  the `0.108.3` to `0.109.0` catalog upgrade (#1222).
-- Reject initial population under REPEATABLE READ or SERIALIZABLE rather than
-  publish a newer capture frontier over rows from an older snapshot. Retry
-  under READ COMMITTED, or defer initial population until the first refresh
-  (#1219, #1222).
-- Prevent recursive WAL receipt payloads during continued source activity.
-  Complete source transactions remain durable before acknowledgement; only
-  validated source-free table transactions can advance without another receipt
-  (#1222).
-- Keep archival snapshot rows and frontiers from the same committed refresh.
-  Restoring an older archive retains differential catch-up only when its
-  required history is protected; otherwise the next refresh reinitializes.
-  Cleanup now honors an in-progress restore before deleting consumed history
-  (#1219).
-- Preserve finite SUM/AVG contributions when built-in numeric/float NaN or
-  infinity inputs are changed or removed, including private-state updates while
-  the displayed value stays infinite (#1217). Recovery uses captured deltas
-  without adding a live-source rescan or FULL fallback.
-- Use the maintained total-row count for an unprojected HAVING COUNT(*), rather
-  than emitting an aggregate call in the differential WHERE clause.
-- Use checked framing for single-field boolean/integer/UUID identities and
-  verified tuple-capacity arithmetic, preserving valid V2/V3 identity bytes
-  while rejecting malformed boolean payloads (#1224).
-- Reject output-delta resnapshot acknowledgement when the typed payload
-  relation no longer matches its registered column layout (#1184). Deleted
-  payload rows remain recoverable through a resnapshot.
-- Evaluate computed projections over affected old/old and new/new inner-join
-  endpoints for admitted keyed trigger sources, avoiding intermediate
-  divide-by-zero errors when both committed endpoints are valid (#1211, #1223).
-  Manual refresh fences source writes until transaction end and requires
-  READ COMMITTED isolation. The restricted route covers single built-in
-  boolean/integer/UUID equality keys, including single-key USING; other join
-  routes retain their existing behavior.
-- Preserve numeric scale-only UPDATEs for narrow and shared CDC consumers in
-  both row and statement trigger modes (#1210, #1221). Changed-column masks use
-  binary images for admitted fixed-size built-in types and conservatively retain
-  variable-length and unknown types. Existing installations must rebuild CDC
-  triggers with the new library and fully refresh results already made stale
-  by omitted updates.
-- Keep concrete differential windows out of the reusable MERGE cache, including
-  decision tracing and per-leaf snapshot overrides, so later refreshes cannot
-  reuse earlier LSN cuts (#1221).
-- Retain deferred-key payload replacements even when their INSERT precedes the
-  old DELETE. Keyed delta reduction compares complete binary row images, so
-  numeric representation changes survive and json payloads need no equality
-  operator (#1180, #1221).
-- Preserve inputs to casted and other complex aggregates during differential
-  refresh (#1263). After upgrading, reinitialize existing affected stream
-  tables before refreshing them to repair stale results and expand older
-  selective change buffers.
-- Count non-NULL composite values containing NULL fields correctly during
-  differential refresh, including filtered counts (#1203). Existing affected
-  stream tables need a FULL refresh to correct previously stored undercounts.
-- Compare WAL acknowledgements in the same order as persisted receipts,
-  avoiding unnecessary trigger fallback and full reinitialization when
-  concurrent transactions emit changes out of LSN order.
-- Keep aggregate `FILTER` predicates ahead of argument evaluation during
-  differential refresh and auxiliary-state initialization (#1204). After
-  upgrading, rebuild the auxiliary state of existing filtered
-  AVG/statistical/covariance stream tables whose initialization ignored their
-  filters.
-- Recompute affected old and new inner-join endpoint bags for non-equality
-  predicates, preventing errors from transient cross-snapshot row pairs while
-  preserving exact duplicate counts and the algebraic path for simple
-  equijoins (#1211).
-- Preserve explicit NULL values in WAL-captured updates while retaining the old
-  row for differential refresh (#1172).
-- Prevent manual DIFFERENTIAL refreshes from skipping trigger-captured changes
-  when source transactions commit out of LSN order (#1158).
-- Require an explicit rebuild of dependent stream tables when WAL capture falls back to triggers, preserving committed changes still pending in WAL or unapplied receipts (#1159).
-- Reduce differential-refresh work by pruning empty graph CDC stages, filtering nested join snapshots to affected keys, and avoiding reconciliation scratch tables when stored results already match the defining query.
-- Avoid JIT compilation during small graph-delta applies when planner hints are enabled; restore the caller's JIT setting before returning.
-- Reuse the owner-resolved defining-query tree for DISTINCT bounds, apply strategy and join reconciliation within each differential refresh.
-- Validate CDC control columns using the already resolved buffer relation OID, avoiding repeated catalog joins while preserving schema and durability checks.
-- Reuse graph-join reconciliation as the exact apply delta for eligible large immutable joins, and retain differential maintenance for reconciled pointwise inner joins. Preserve duplicate LATERAL inputs, aggregate count state, and foreign-key UPDATE behavior.
-- Analyze bounded graph stages and materialized deltas instead of unrelated persistent change buffers.
-- Reconstruct nested joins from keyless stream-table changes using the pre-change snapshot, preserving exact downstream deletions during graph refresh.
-- Preserve empty exact output batches when explicit differential DML writes no rows.
-- Preserve duplicate multiplicity in keyless snapshots and scope delta lookups by source relation when UNION branches reuse aliases.
-- Keep differential SUM and AVG correct when changes include `Infinity`, `-Infinity`, or `NaN`, rescanning only affected groups (#1209).
-- Keep differential STDDEV/VAR correct after non-finite values are removed, rescanning affected groups and rebuilding their sum and sum-of-squares state (#1206).
+**Query correctness and identities**
+
+- Preserve proven merged keys in chained inner `USING` joins (#1199), and evaluate old/old and new/new endpoints for admitted keyed trigger-source projections to avoid transient divide-by-zero errors (#1211, #1223). The narrow manual path requires READ COMMITTED and fences source writes until transaction end; it covers single built-in boolean/integer/UUID equality keys, including single-key USING. For non-equality joins, recompute affected old/new endpoint bags with correct multiplicity.
+- Preserve finite SUM/AVG contributions after NaN or infinity changes, including private-state work with unchanged displayed values, using captured deltas rather than a live-source rescan (#1217). Recompute affected special-value SUM/AVG or variance groups and their state (#1209, #1206); respect FILTER before argument evaluation (#1204), complex/casted aggregate inputs (#1263), and non-NULL composites with NULL fields (#1203). Maintain the row count for unprojected `HAVING COUNT(*)`.
+- Reconstruct nested keyless joins using pre-change snapshots; preserve duplicate LATERAL inputs, aggregate count state, foreign-key updates and duplicate keyless snapshots; scope delta lookups by source relation. Align set-operation columns by position (#1576), no-op casts and `UNION ALL` identity across FULL/DIFF (#1638, #1647), and delta output types/typmods with storage (#1640). Preserve recursive `UNION ALL` deletion provenance (#1446) and recursive `UNION` semantics (#1411); support differential aggregate-over-join subqueries (#1693).
+- Preserve scale-only UPDATEs for narrow and shared CDC in both row and statement trigger modes, with binary-image or conservative changed-column masks. Preserve complete row images in keyed delta reduction, including deferred keys when INSERT precedes DELETE, scale-only changes and JSON values lacking equality (#1180, #1210, #1221). Checked boolean/integer/UUID framing and tuple-capacity arithmetic retain valid V2/V3 bytes while rejecting malformed input (#1224).
+
+**CDC, snapshot and downstream correctness**
+
+- Retain first/last required records during compaction; exercise interleaved histories, protected cuts, source incarnation, key changes and rollback (#1221, #1326). Preserve complete signed windows and keyless images (#1642, #1648), explicit NULL WAL updates (#1172), and late-committed trigger changes (#1158). Prevent stale cached concrete windows/LSN bounds (#1221). Maintain exact empty output batches.
+- Verify WAL transaction-boundary scans and complete receipt framing without changing stored formats or lazy error behavior. Commit-ordered acknowledgements avoid spurious fallback; source transactions are durable before acknowledgement and only validated source-free table transactions can advance without another receipt (#1222). Retire local WAL slots only after consumer removal/fallback commits, with durable interrupted-operation cleanup. Explicitly rebuild consumers when fallback cannot preserve pending WAL/receipt history (#1159).
+- Reject initial population in REPEATABLE READ/SERIALIZABLE rather than mix a newer frontier with older rows; use READ COMMITTED or defer population (#1219, #1222). Keep archive rows and frontiers from the same committed refresh; restore with differential catch-up only if required history is protected, otherwise reinitialize. Coordinate cleanup with in-flight restore (#1219).
+- Rebind output-delta stream/payload relation OIDs after logical restore and invalidate existing consumers first; reject acknowledgement for a mismatched typed payload layout (#1184) and revoke stale resnapshot tokens (#1425). Payload deletion remains recoverable by resnapshot.
+- Fused-worker chains retain persistent CDC history and immutable tick bounds; remove temporary bypass (#1488). Keep same-job chain deltas and skip unscheduled members (#1637); protect downstream publication and reject rewrite rules (#1494, #1649), preserve partition-key deltas and TRUNCATE (#1506, #1508), and preserve representation-sensitive output changes (#1510).
+- Bound SPI memory with 32-row batched cursor reads for polling/future-change reconstruction (#1678/#1686). Avoid work on unused inverse views and unaffected identities (#1552); restore owner-context planner GUCs before downstream indexed probes so `changes_pgt_<id>` does not inherit `enable_nestloop = off` (#1486). Retain scoped join stage reuse, bounded stage analysis, owner-resolved query reuse, CDC relation-OID validation, empty-stage pruning, JIT restoration, and exact reconciliation for eligible immutable joins.
+
+**Operations, safety and compatibility**
+
+- Drain admitted inline/worker transactions during pause; reject dispatch selected before pause but admitted afterward, and set dedicated repeatable-read isolation before the first work snapshot (#1219). Rediscover committed definitions after catalog rebuilds even when the graph version does not change.
+- Keep inactive/background workers out of load shedding and prune old terminal jobs (#1574); cap scheduler starvation/backpressure under continuous writes (#1412, #1689); fence late errors after resume (#1438); catch sequential errors/panics at the FFI boundary (#1544). Keep visibility settlement, retirement/WAL probes and cost-model backfills from blocking unrelated scheduling during a locked FULL (#1602, #1603, #1605).
+- Detect partition DROP/ATTACH/DETACH, preserve dependency snapshots on upgrade and report WAL blockers (#1418); stage protected retention and preserve sealed history (#1416, #1459, #1507). Hypertable-specific row capture, chunk recovery, WAL/IMMEDIATE rejection and snapshot promotion are covered by #1656, #1657, #1660, #1661, #1664; existing unsupported conversions fail closed.
+- Rebuild CDC triggers to remove commit-serializing notifications (#1454). Preserve grants during replacement, DML guard functions while active, and verify private generation before cleanup (#1644). Bounded history and reaper state protect suspended consumers. Shadow lifecycle/catalog cancellation and retirement cleanup (#1558, #1589) remain active, preserve cancellation reasons, and isolate cleanup failures. The private `pgtrickle.pgt_shadow_builds` catalog, session advisory locking, retention synchronization across GC/compaction/partition detach/`reset_fuse(..., 'skip_changes')`, reaper, `pgtrickle.shadow_build_status()` and `pgtrickle.cancel_shadow_refresh(name)` remain available for persisted-state recovery; execution is contained (#1519, #1643, #1721).
+- Vector evidence includes sparsevec HNSW differential refresh with pgvector 0.8.7/1.0.0, `vector_dims(sparsevec)` on 1.0.0, and real in-place pgvector upgrade fixtures (#1621, #1622). Recorded measurements are workload- and hardware-specific, not a blanket speed claim. Vector maintenance race and centroid/subscription performance improvements are covered by #1671.
+- Improve active-stream metadata and ready-queue lookups, consistency-group construction, append-only probe-indexed row identity (#1688), reported consumer freshness, and durable settings replay. Retain actual regression and bounded formal verification for change ordering, duplicates, multiple consumer cuts, rollback and selected negative controls; these checks do not replace exact candidate package qualification.
 
 </details>
 
@@ -9221,3 +9041,6 @@ Broad coverage of SQL features:
 - Window functions inside expressions (e.g. `CASE WHEN ROW_NUMBER() ...`) —
   not yet supported.
 - Circular stream table dependencies — not yet supported.
+
+[Unreleased]: https://github.com/trickle-labs/pg-trickle/compare/v0.108.3...main
+[0.109.0]: https://github.com/trickle-labs/pg-trickle/compare/v0.108.3...68525c9becd7810ce5ba741fe8921edc31b39817
