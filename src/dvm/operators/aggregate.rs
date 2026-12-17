@@ -25,6 +25,37 @@ fn qualified_column(prefix: &str, name: &str) -> String {
     result
 }
 
+fn push_prefixed_ident(out: &mut String, prefix: &str, name: &str) {
+    out.push('"');
+    for part in [prefix, name] {
+        if part.contains('"') {
+            for ch in part.chars() {
+                if ch == '"' {
+                    out.push('"');
+                }
+                out.push(ch);
+            }
+        } else {
+            out.push_str(part);
+        }
+    }
+    out.push('"');
+}
+
+fn prefixed_quote_ident(prefix: &str, name: &str) -> String {
+    let mut out = String::with_capacity(prefix.len() + name.len() + 2);
+    push_prefixed_ident(&mut out, prefix, name);
+    out
+}
+
+fn format_as_prefixed(expr: &str, prefix: &str, name: &str) -> String {
+    let mut out = String::with_capacity(expr.len() + 4 + prefix.len() + name.len() + 2);
+    out.push_str(expr);
+    out.push_str(" AS ");
+    push_prefixed_ident(&mut out, prefix, name);
+    out
+}
+
 /// Resolve a column reference expression against child CTE column names.
 ///
 /// For a qualified `ColumnRef("c", "region")`, checks if `c__region`
@@ -142,6 +173,21 @@ fn hashable_group_match(left: &[String], right: &[String]) -> String {
     out
 }
 
+fn push_index_str(out: &mut String, mut index: usize) {
+    let mut buf = [0u8; 20];
+    let mut pos = buf.len();
+    loop {
+        pos -= 1;
+        buf[pos] = b'0' + (index % 10) as u8;
+        index /= 10;
+        if index == 0 {
+            break;
+        }
+    }
+    // SAFETY: `buf[pos..]` contains only ASCII digits.
+    out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[pos..]) });
+}
+
 /// Build a NULL-safe affected-group filter without shadowing source columns.
 ///
 /// The delta columns are renamed inside the subquery, while the source side
@@ -152,8 +198,6 @@ fn build_group_filter_from_joined(
     group_count: usize,
     delta_filter: Option<&str>,
 ) -> String {
-    use std::fmt::Write as _;
-
     let mut delta_cols = String::with_capacity(group_count * 18);
     let mut delta_keys = String::with_capacity(group_count * 28);
     for index in 0..group_count {
@@ -161,8 +205,13 @@ fn build_group_filter_from_joined(
             delta_cols.push_str(", ");
             delta_keys.push_str(", ");
         }
-        let _ = write!(delta_cols, "\"__pgt_group_{index}\"");
-        let _ = write!(delta_keys, "__pgt_d2.\"__pgt_group_{index}\"");
+        delta_cols.push_str("\"__pgt_group_");
+        push_index_str(&mut delta_cols, index);
+        delta_cols.push('"');
+
+        delta_keys.push_str("__pgt_d2.\"__pgt_group_");
+        push_index_str(&mut delta_keys, index);
+        delta_keys.push('"');
     }
 
     let extra_filter_len = delta_filter.map_or(0, |f| f.len() + 7);
@@ -1720,7 +1769,7 @@ fn build_rescan_cte(
     let can_rescan_sum_nonnull = source_from.is_some();
 
     // Build SELECT list: group columns + rescan aggregate calls
-    let mut selects = Vec::new();
+    let mut selects = Vec::with_capacity(group_by.len() + rescan_aggs.len() + 2);
     for (expr, output) in group_by.iter().zip(group_output.iter()) {
         let expr_sql = expr.to_sql();
         let qt_output = quote_ident(output);
@@ -2481,6 +2530,16 @@ pub fn diff_aggregate(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
     // only applicable for ChangeBuffer delta sources. For TransitionTable
     // (IMMEDIATE mode), we always use the standard path which correctly
     // reads from the trigger transition temp tables via diff_scan.
+    let agg_flags: Vec<(bool, bool)> = aggregates
+        .iter()
+        .map(|agg| {
+            (
+                needs_special_value_rescan(agg, child),
+                agg.uses_incremental_nonfinite_state(child),
+            )
+        })
+        .collect();
+
     let use_p5 = matches!(ctx.delta_source(), DeltaSource::ChangeBuffer)
         && is_direct_agg_eligible(child, group_by, aggregates, ctx);
     let (delta_cte, group_output, child_diff_result) = if use_p5 {
@@ -2490,14 +2549,21 @@ pub fn diff_aggregate(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
     } else {
         // ── Standard path: differentiate child first ───────────────────
         let child_result = ctx.diff_node_in_intermediate(child)?;
-        let child_input = ctx.positional_cte_input(
-            &child_result.cte_name,
-            &child_result.columns,
-            "__pgt_agg_input",
-        );
+        let child_input =
+            crate::dvm::diff::has_duplicate_column_names(&child_result.columns).then(|| {
+                ctx.positional_cte_input(
+                    &child_result.cte_name,
+                    &child_result.columns,
+                    "__pgt_agg_input",
+                )
+            });
 
         // Resolve group-by expressions against child CTE's column names.
-        let child_cols = &child_input.column_names;
+        let child_cols = child_input
+            .as_ref()
+            .map_or(child_result.columns.as_slice(), |input| {
+                input.column_names.as_slice()
+            });
         let group_resolved: Vec<String> = group_by
             .iter()
             .map(|e| resolve_group_col(e, child_cols))
@@ -2511,7 +2577,7 @@ pub fn diff_aggregate(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
         };
 
         let delta_cte = ctx.next_cte_name("agg_delta");
-        let mut delta_selects = Vec::new();
+        let mut delta_selects = Vec::with_capacity(group_output.len() + aggregates.len() * 4 + 2);
 
         // Always alias group keys to their output column names. This preserves
         // compound expression names and identifiers that themselves contain '('.
@@ -2528,14 +2594,12 @@ pub fn diff_aggregate(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
             .push("SUM(CASE WHEN __pgt_action = 'D' THEN 1 ELSE 0 END) AS __del_count".to_string());
 
         // Per-aggregate tracking
-        for agg in aggregates {
+        for (agg, &(needs_special, uses_nonfinite)) in aggregates.iter().zip(&agg_flags) {
             let (ins_expr, del_expr) = agg_delta_exprs(agg, child_cols);
-            let alias_i = format!("__ins_{}", agg.alias);
-            let alias_d = format!("__del_{}", agg.alias);
-            delta_selects.push(format!("{ins_expr} AS {}", quote_ident(&alias_i)));
-            delta_selects.push(format!("{del_expr} AS {}", quote_ident(&alias_d)));
+            delta_selects.push(format_as_prefixed(&ins_expr, "__ins_", &agg.alias));
+            delta_selects.push(format_as_prefixed(&del_expr, "__del_", &agg.alias));
 
-            if needs_special_value_rescan(agg, child) {
+            if needs_special {
                 let argument = agg
                     .argument
                     .as_ref()
@@ -2545,14 +2609,14 @@ pub fn diff_aggregate(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
                     .filter
                     .as_ref()
                     .map(|expr| resolve_expr_for_child(expr, child_cols));
-                delta_selects.push(format!(
-                    "{} AS {}",
-                    special_value_delta_expr("__pgt_action", &argument, filter.as_deref()),
-                    quote_ident(&format!("__special_{}", agg.alias)),
+                delta_selects.push(format_as_prefixed(
+                    &special_value_delta_expr("__pgt_action", &argument, filter.as_deref()),
+                    "__special_",
+                    &agg.alias,
                 ));
             }
 
-            if agg.uses_incremental_nonfinite_state(child) {
+            if uses_nonfinite {
                 let argument = agg
                     .argument
                     .as_ref()
@@ -2564,33 +2628,23 @@ pub fn diff_aggregate(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
                     .map(|expr| resolve_expr_for_child(expr, child_cols));
                 let (inserts, deletes) =
                     special_state_delta_exprs("__pgt_action", &argument, filter.as_deref());
-                delta_selects.push(format!(
-                    "{inserts} AS {}",
-                    quote_ident(&format!("__ins_special_{}", agg.alias)),
-                ));
-                delta_selects.push(format!(
-                    "{deletes} AS {}",
-                    quote_ident(&format!("__del_special_{}", agg.alias)),
-                ));
+                delta_selects.push(format_as_prefixed(&inserts, "__ins_special_", &agg.alias));
+                delta_selects.push(format_as_prefixed(&deletes, "__del_special_", &agg.alias));
             }
 
             // AVG/STDDEV/VAR algebraic path: also track non-NULL counts for
             // the argument so the merge can update __pgt_aux_count_{alias}.
             if is_algebraic_via_aux(agg) {
                 let (ins_cnt, del_cnt) = agg_avg_count_delta_exprs(agg, child_cols);
-                let cnt_alias_i = format!("__ins_count_{}", agg.alias);
-                let cnt_alias_d = format!("__del_count_{}", agg.alias);
-                delta_selects.push(format!("{ins_cnt} AS {}", quote_ident(&cnt_alias_i)));
-                delta_selects.push(format!("{del_cnt} AS {}", quote_ident(&cnt_alias_d)));
+                delta_selects.push(format_as_prefixed(&ins_cnt, "__ins_count_", &agg.alias));
+                delta_selects.push(format_as_prefixed(&del_cnt, "__del_count_", &agg.alias));
             }
 
             // STDDEV/VAR: also track SUM(arg²) for sum-of-squares auxiliary.
             if agg.function.needs_sum_of_squares() && !agg.is_distinct {
                 let (ins_sum2, del_sum2) = agg_sum2_delta_exprs(agg, child_cols);
-                let sum2_alias_i = format!("__ins_sum2_{}", agg.alias);
-                let sum2_alias_d = format!("__del_sum2_{}", agg.alias);
-                delta_selects.push(format!("{ins_sum2} AS {}", quote_ident(&sum2_alias_i)));
-                delta_selects.push(format!("{del_sum2} AS {}", quote_ident(&sum2_alias_d)));
+                delta_selects.push(format_as_prefixed(&ins_sum2, "__ins_sum2_", &agg.alias));
+                delta_selects.push(format_as_prefixed(&del_sum2, "__del_sum2_", &agg.alias));
             }
 
             // P3-2: CORR/COVAR/REGR_* — track cross-product auxiliary deltas.
@@ -2614,15 +2668,15 @@ pub fn diff_aggregate(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
             // without a full-group rescan.
             if matches!(agg.function, AggFunc::Sum) && !agg.is_distinct {
                 let (ins_nonnull, del_nonnull) = agg_nonnull_delta_exprs(agg, child_cols);
-                let nonnull_alias_i = format!("__ins_nonnull_{}", agg.alias);
-                let nonnull_alias_d = format!("__del_nonnull_{}", agg.alias);
-                delta_selects.push(format!(
-                    "{ins_nonnull} AS {}",
-                    quote_ident(&nonnull_alias_i)
+                delta_selects.push(format_as_prefixed(
+                    &ins_nonnull,
+                    "__ins_nonnull_",
+                    &agg.alias,
                 ));
-                delta_selects.push(format!(
-                    "{del_nonnull} AS {}",
-                    quote_ident(&nonnull_alias_d)
+                delta_selects.push(format_as_prefixed(
+                    &del_nonnull,
+                    "__del_nonnull_",
+                    &agg.alias,
                 ));
             }
         }
@@ -2630,7 +2684,11 @@ pub fn diff_aggregate(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
         let delta_sql = format!(
             "SELECT {selects}\nFROM {child_cte}{group_by}",
             selects = delta_selects.join(",\n       "),
-            child_cte = child_input.from_sql,
+            child_cte = child_input
+                .as_ref()
+                .map_or(child_result.cte_name.as_str(), |input| input
+                    .from_sql
+                    .as_str()),
             group_by = group_by_clause,
         );
         ctx.add_cte(delta_cte.clone(), delta_sql);
@@ -2699,16 +2757,16 @@ pub fn diff_aggregate(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
             || agg.function.is_group_rescan()
             || matches!(agg.function, AggFunc::Min | AggFunc::Max)
     });
-    let special_value_filter = if use_having_rescan || has_other_rescan_aggregate {
-        None
-    } else {
-        special_aggregate_delta_filter(aggregates, child)
-    };
+    let any_special_rescan = agg_flags.iter().any(|&(needs_special, _)| needs_special);
+    let special_value_filter =
+        if use_having_rescan || has_other_rescan_aggregate || !any_special_rescan {
+            None
+        } else {
+            special_aggregate_delta_filter(aggregates, child)
+        };
     let rescan_config = RescanConfig {
         force_all_aggs: use_having_rescan,
-        include_special_aggs: aggregates
-            .iter()
-            .any(|agg| needs_special_value_rescan(agg, child)),
+        include_special_aggs: any_special_rescan,
         special_value_filter: special_value_filter.as_deref(),
     };
     let rescan_cte = build_rescan_cte(
@@ -2731,13 +2789,15 @@ pub fn diff_aggregate(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
     // the aggregate's group_output names don't match the ST column names.
     // Use the alias map to translate group/agg column names back to the
     // actual ST column names for `st.{col}` references.
-    let st_col_name = |col: &str| -> String {
-        if let Some(ref map) = ctx.st_column_alias_map {
-            map.get(col).cloned().unwrap_or_else(|| col.to_string())
-        } else {
-            col.to_string()
-        }
-    };
+    fn st_col_name<'a>(
+        alias_map: Option<&'a std::collections::HashMap<String, String>>,
+        col: &'a str,
+    ) -> &'a str {
+        alias_map
+            .and_then(|map| map.get(col))
+            .map_or(col, String::as_str)
+    }
+    let alias_map = ctx.st_column_alias_map.as_ref();
 
     // Row ID from group-by columns (using output names)
     let group_hash_exprs: Vec<String> = group_columns
@@ -2750,7 +2810,7 @@ pub fn diff_aggregate(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
         build_hash_expr_for_domain("GROUP_KEY", &group_hash_exprs)
     };
 
-    let mut merge_selects = Vec::new();
+    let mut merge_selects = Vec::with_capacity(group_columns.len() + aggregates.len() * 5 + 4);
     // Use the existing row ID from the target when the group already exists
     // (LEFT JOIN hit), otherwise compute a hash from the group-by columns.
     // This ensures the DVM-generated row IDs are compatible with however the
@@ -2790,15 +2850,15 @@ pub fn diff_aggregate(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
     merge_selects.push("COALESCE(st.__pgt_count, 0) AS old_count".to_string());
 
     // Per-aggregate new values + old values for G-S1 change detection
-    for agg in aggregates {
+    for (agg, &(has_special_value_delta, uses_nonfinite)) in aggregates.iter().zip(&agg_flags) {
         // SUM and AVG use rescan values only when deltas contain special
         // numeric values; ordinary changes keep the algebraic path.
         let agg_has_nonnull_aux = matches!(agg.function, AggFunc::Sum) && !agg.is_distinct;
         let sum_nonnull_from_row_count = use_p5 && direct_sum_uses_row_count(agg, child);
         let agg_has_rescan = rescan_config.includes(agg, child);
-        let has_special_value_delta = needs_special_value_rescan(agg, child);
-        let special_state = if agg.uses_incremental_nonfinite_state(child) {
-            let state_col = quote_ident(&format!("__pgt_aux_special_{}", st_col_name(&agg.alias)));
+        let special_state = if uses_nonfinite {
+            let state_col =
+                prefixed_quote_ident("__pgt_aux_special_", st_col_name(alias_map, &agg.alias));
             let inserts = quote_ident(&format!("__ins_special_{}", agg.alias));
             let deletes = quote_ident(&format!("__del_special_{}", agg.alias));
             let use_state = format!(
@@ -2811,14 +2871,12 @@ pub fn diff_aggregate(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
                 &format!("d.{inserts}"),
                 &format!("d.{deletes}"),
             );
-            let state = initialize_having_group(
-                use_having_rescan,
-                &format!(
+            let state = initialize_having_group(use_having_rescan, merged_state, || {
+                format!(
                     "COALESCE(r.{}, 'null'::jsonb)",
                     quote_ident(&format!("__pgt_rescan_special_{}", agg.alias))
-                ),
-                &merged_state,
-            );
+                )
+            });
             let value = crate::dvm::operators::nonfinite::value_sql(&format!("({state})"));
             merge_selects.push(format!(
                 "{state} AS {}",
@@ -2839,7 +2897,7 @@ pub fn diff_aggregate(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
             use_having_rescan,
             agg_has_nonnull_aux,
             sum_nonnull_from_row_count,
-            &st_col_name(&agg.alias),
+            st_col_name(alias_map, &agg.alias),
         );
         let new_val_expr = if let Some((_, value, use_state)) = &special_state {
             let value = format!("({value})::numeric");
@@ -2847,15 +2905,17 @@ pub fn diff_aggregate(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
                 AggFunc::Sum => {
                     let new_nonnull = sum_nonnull_count_expr(
                         &agg.alias,
-                        &st_col_name(&agg.alias),
+                        st_col_name(alias_map, &agg.alias),
                         use_having_rescan,
                         sum_nonnull_from_row_count,
                     );
                     crate::aggregate_lifecycle::aggregate_value_sql(true, &new_nonnull, &value)
                 }
                 AggFunc::Avg => {
-                    let aux_count =
-                        quote_ident(&format!("__pgt_aux_count_{}", st_col_name(&agg.alias)));
+                    let aux_count = prefixed_quote_ident(
+                        "__pgt_aux_count_",
+                        st_col_name(alias_map, &agg.alias),
+                    );
                     let inserts = quote_ident(&format!("__ins_count_{}", agg.alias));
                     let deletes = quote_ident(&format!("__del_count_{}", agg.alias));
                     format!(
@@ -2865,92 +2925,95 @@ pub fn diff_aggregate(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
                 }
                 _ => algebraic_value.clone(),
             };
-            let special_value = initialize_having_group(
-                use_having_rescan,
-                &format!("r.{}", quote_ident(&agg.alias)),
-                &special_value,
-            );
+            let special_value = initialize_having_group(use_having_rescan, special_value, || {
+                format!("r.{}", quote_ident(&agg.alias))
+            });
             format!("CASE WHEN {use_state} THEN {special_value} ELSE {algebraic_value} END")
         } else {
             algebraic_value
         };
-        merge_selects.push(format!(
-            "{new_val_expr} AS {}",
-            quote_ident(&format!("new_{}", agg.alias)),
-        ));
+        merge_selects.push(format_as_prefixed(&new_val_expr, "new_", &agg.alias));
         // Keep old value alongside so the final CTE can skip unchanged U rows.
         // st.{alias} is NULL for brand-new groups (LEFT JOIN miss), which is
         // correct: IS DISTINCT FROM will see old=NULL vs new=<value> → changed.
         merge_selects.push(format!(
             "st.{} AS {}",
-            quote_ident(&st_col_name(&agg.alias)),
-            quote_ident(&format!("old_{}", agg.alias)),
+            quote_ident(st_col_name(alias_map, &agg.alias)),
+            prefixed_quote_ident("old_", &agg.alias),
         ));
 
         // AVG algebraic path: include auxiliary column updates in the merge CTE.
         // These flow through to the final CTE and ultimately to the MERGE SET.
         if is_algebraic_via_aux(agg) {
-            let st_alias = st_col_name(&agg.alias);
-            let aux_sum = quote_ident(&format!("__pgt_aux_sum_{st_alias}"));
-            let aux_cnt = quote_ident(&format!("__pgt_aux_count_{st_alias}"));
-            let ins_sum = quote_ident(&format!("__ins_{}", agg.alias));
-            let del_sum = quote_ident(&format!("__del_{}", agg.alias));
-            let ins_cnt = quote_ident(&format!("__ins_count_{}", agg.alias));
-            let del_cnt = quote_ident(&format!("__del_count_{}", agg.alias));
+            let st_alias = st_col_name(alias_map, &agg.alias);
+            let aux_sum = prefixed_quote_ident("__pgt_aux_sum_", st_alias);
+            let aux_cnt = prefixed_quote_ident("__pgt_aux_count_", st_alias);
+            let ins_sum = prefixed_quote_ident("__ins_", &agg.alias);
+            let del_sum = prefixed_quote_ident("__del_", &agg.alias);
+            let ins_cnt = prefixed_quote_ident("__ins_count_", &agg.alias);
+            let del_cnt = prefixed_quote_ident("__del_count_", &agg.alias);
 
             let aux_sum_value = initialize_having_group(
                 use_having_rescan && matches!(agg.function, AggFunc::Avg),
-                &format!(
-                    "COALESCE(r.{}, 0)",
-                    quote_ident(&format!("__pgt_rescan_sum_{}", agg.alias))
-                ),
-                &format!(
+                format!(
                     "COALESCE(st.{aux_sum}, 0) + COALESCE(d.{ins_sum}, 0) - COALESCE(d.{del_sum}, 0)"
                 ),
+                || {
+                    format!(
+                        "COALESCE(r.{}, 0)",
+                        prefixed_quote_ident("__pgt_rescan_sum_", &agg.alias)
+                    )
+                },
             );
             let aux_sum_value = if let Some((_, value, use_state)) = &special_state {
                 let special_value = initialize_having_group(
                     use_having_rescan,
-                    &format!(
-                        "COALESCE(r.{}, 0)",
-                        quote_ident(&format!("__pgt_rescan_sum_{}", agg.alias))
-                    ),
-                    &format!("({value})::numeric"),
+                    format!("({value})::numeric"),
+                    || {
+                        format!(
+                            "COALESCE(r.{}, 0)",
+                            prefixed_quote_ident("__pgt_rescan_sum_", &agg.alias)
+                        )
+                    },
                 );
                 format!("CASE WHEN {use_state} THEN {special_value} ELSE {aux_sum_value} END")
-            } else if needs_special_value_rescan(agg, child) && agg_has_rescan {
+            } else if has_special_value_delta && agg_has_rescan {
                 format!(
                     "CASE WHEN COALESCE(d.{}, 0) > 0 THEN COALESCE(r.{}, 0) ELSE {aux_sum_value} END",
-                    quote_ident(&format!("__special_{}", agg.alias)),
-                    quote_ident(&format!("__pgt_aux_sum_{}", agg.alias)),
+                    prefixed_quote_ident("__special_", &agg.alias),
+                    prefixed_quote_ident("__pgt_aux_sum_", &agg.alias),
                 )
             } else {
                 aux_sum_value
             };
             let aux_count_value = initialize_having_group(
                 use_having_rescan && matches!(agg.function, AggFunc::Avg),
-                &format!(
-                    "COALESCE(r.{}, 0)",
-                    quote_ident(&format!("__pgt_rescan_count_{}", agg.alias))
-                ),
-                &format!(
+                format!(
                     "COALESCE(st.{aux_cnt}, 0) + COALESCE(d.{ins_cnt}, 0) - COALESCE(d.{del_cnt}, 0)"
                 ),
+                || {
+                    format!(
+                        "COALESCE(r.{}, 0)",
+                        prefixed_quote_ident("__pgt_rescan_count_", &agg.alias)
+                    )
+                },
             );
-            merge_selects.push(format!(
-                "{aux_sum_value} AS {}",
-                quote_ident(&format!("new___pgt_aux_sum_{}", agg.alias)),
+            merge_selects.push(format_as_prefixed(
+                &aux_sum_value,
+                "new___pgt_aux_sum_",
+                &agg.alias,
             ));
-            merge_selects.push(format!(
-                "{aux_count_value} AS {}",
-                quote_ident(&format!("new___pgt_aux_count_{}", agg.alias)),
+            merge_selects.push(format_as_prefixed(
+                &aux_count_value,
+                "new___pgt_aux_count_",
+                &agg.alias,
             ));
         }
 
         // STDDEV/VAR: also update the sum-of-squares auxiliary column.
         if agg.function.needs_sum_of_squares() && !agg.is_distinct {
-            let st_alias = st_col_name(&agg.alias);
-            let aux_sum2 = quote_ident(&format!("__pgt_aux_sum2_{st_alias}"));
+            let st_alias = st_col_name(alias_map, &agg.alias);
+            let aux_sum2 = prefixed_quote_ident("__pgt_aux_sum2_", st_alias);
             let ins_sum2 = quote_ident(&format!("__ins_sum2_{}", agg.alias));
             let del_sum2 = quote_ident(&format!("__del_sum2_{}", agg.alias));
 
@@ -2974,7 +3037,7 @@ pub fn diff_aggregate(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
 
         // P3-2: CORR/COVAR/REGR_* — update cross-product auxiliary columns.
         if agg.function.needs_cross_products() && !agg.is_distinct {
-            let st_alias = st_col_name(&agg.alias);
+            let st_alias = st_col_name(alias_map, &agg.alias);
             for suffix in &["sumx", "sumy", "sumxy", "sumx2", "sumy2"] {
                 let aux = quote_ident(&format!("__pgt_aux_{suffix}_{st_alias}"));
                 let ins = quote_ident(&format!("__ins_{suffix}_{}", agg.alias));
@@ -2988,10 +3051,10 @@ pub fn diff_aggregate(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
 
         // Update the SUM nonnull-count auxiliary column.
         if agg_has_nonnull_aux {
-            let st_alias = st_col_name(&agg.alias);
+            let st_alias = st_col_name(alias_map, &agg.alias);
             let new_nonnull = sum_nonnull_count_expr(
                 &agg.alias,
-                &st_alias,
+                st_alias,
                 use_having_rescan,
                 sum_nonnull_from_row_count,
             );
@@ -3032,37 +3095,35 @@ END AS __pgt_meta_action"#
     };
     merge_selects.push(action_case);
 
+    let storage_name_for = |index: usize, column: &str| -> String {
+        if column.starts_with("__pgt_group_")
+            && let Some(mapped) = alias_map.and_then(|map| map.get(&format!("__pgt_group_{index}")))
+        {
+            return mapped.clone();
+        }
+        st_col_name(alias_map, column).to_string()
+    };
+
     // The indexed identity lookup is valid only when the FULL refresh used
     // exactly the same ordered GROUP_KEY encoding as this delta. Unusual
     // projections, type fallbacks, or legacy row-identity paths can store a
     // different identity: preserve the original key-based join for those.
-    let stored_group_keys: Vec<String> = group_columns
-        .iter()
-        .enumerate()
-        .map(|(index, column)| {
-            let internal = format!("__pgt_group_{index}");
-            let storage_name = if column.starts_with("__pgt_group_") {
-                ctx.st_column_alias_map
-                    .as_ref()
-                    .and_then(|map| map.get(&internal))
-                    .cloned()
-                    .unwrap_or_else(|| st_col_name(column))
-            } else {
-                st_col_name(column)
-            };
-            qualified_column("sub", &storage_name)
-        })
-        .collect();
     // FULL encoding does not parenthesize composite ROW elements; delta
     // encoding does. The parentheses do not change values or types, but
     // these SQL strings must be compared in FULL's exact canonical form.
     // An unknown FULL identity (e.g. execution-harness state or legacy
     // targets) must not assume that a GROUP_KEY probe will find the row.
-    let can_probe_row_identity = ctx
-        .st_full_row_identity_expr
-        .as_ref()
-        .is_some_and(|full_expr| {
-            full_expr == &crate::hash::build_row_identity_expr("GROUP_KEY", &stored_group_keys)
+    let probe_group_keys = (!group_columns.is_empty())
+        .then_some(ctx.st_full_row_identity_expr.as_ref())
+        .flatten()
+        .and_then(|full_expr| {
+            let stored_group_keys: Vec<String> = group_columns
+                .iter()
+                .enumerate()
+                .map(|(index, column)| qualified_column("sub", &storage_name_for(index, column)))
+                .collect();
+            (*full_expr == crate::hash::build_row_identity_expr("GROUP_KEY", &stored_group_keys))
+                .then_some(stored_group_keys)
         });
 
     // PostgreSQL 18 cannot use a B-tree/hash join for a composite
@@ -3073,7 +3134,7 @@ END AS __pgt_meta_action"#
     let mut join_cond = if group_columns.is_empty() {
         // Scalar aggregates have a single persistent row.
         "TRUE".to_string()
-    } else if can_probe_row_identity {
+    } else if probe_group_keys.is_some() {
         format!(
             "pgtrickle.row_probe_v1(st.__pgt_row_id) = pgtrickle.row_probe_v1({row_id_expr}) \
              AND st.__pgt_row_id = {row_id_expr}"
@@ -3083,9 +3144,9 @@ END AS __pgt_meta_action"#
         // fallback is necessary for correctness, even though it is slower.
         group_columns
             .iter()
-            .zip(&stored_group_keys)
-            .map(|(column, stored)| {
-                let storage_ref = stored.replacen("sub.", "st.", 1);
+            .enumerate()
+            .map(|(index, column)| {
+                let storage_ref = qualified_column("st", &storage_name_for(index, column));
                 format!(
                     "{storage_ref} IS NOT DISTINCT FROM d.{}",
                     quote_ident(column)
@@ -3095,7 +3156,7 @@ END AS __pgt_meta_action"#
             .join(" AND ")
     };
     if crate::refresh::is_retention_catchup()
-        && can_probe_row_identity
+        && let Some(stored_group_keys) = probe_group_keys.as_ref()
         && let Some(key) = ctx.retention_partition_key.as_deref()
         && let Some(index) = stored_group_keys
             .iter()
@@ -3110,20 +3171,30 @@ END AS __pgt_meta_action"#
 
     // Optional LEFT JOIN to the rescan CTE for group-rescan aggregates
     let rescan_join = if let Some(ref rc) = rescan_cte {
-        let rescan_join_cond = if group_columns.is_empty() {
-            "TRUE".to_string()
+        if group_columns.is_empty() {
+            format!("\nLEFT JOIN {rc} r ON TRUE")
         } else {
-            let rescan_keys: Vec<String> = group_columns
-                .iter()
-                .map(|c| format!("r.{}", quote_ident(c)))
-                .collect();
-            let delta_keys: Vec<String> = group_columns
-                .iter()
-                .map(|c| format!("d.{}", quote_ident(c)))
-                .collect();
-            hashable_group_match(&rescan_keys, &delta_keys)
-        };
-        format!("\nLEFT JOIN {rc} r ON {rescan_join_cond}")
+            let total_name_len: usize = group_columns.iter().map(|c| c.len() + 6).sum();
+            let mut left_keys = String::with_capacity(total_name_len);
+            let mut right_keys = String::with_capacity(total_name_len);
+            for (index, column) in group_columns.iter().enumerate() {
+                if index > 0 {
+                    left_keys.push_str(", ");
+                    right_keys.push_str(", ");
+                }
+                left_keys.push_str("r.");
+                push_quoted_ident(&mut left_keys, column);
+                right_keys.push_str("d.");
+                push_quoted_ident(&mut right_keys, column);
+            }
+            let mut join_sql =
+                String::with_capacity(140 + rc.len() + (left_keys.len() + right_keys.len()) * 2);
+            join_sql.push_str("\nLEFT JOIN ");
+            join_sql.push_str(rc);
+            join_sql.push_str(" r ON ");
+            push_hashable_group_match(&mut join_sql, &left_keys, &right_keys);
+            join_sql
+        }
     } else {
         String::new()
     };
@@ -3138,7 +3209,7 @@ END AS __pgt_meta_action"#
     } else {
         format!("{delta_cte} AS d({delta_group_aliases})")
     };
-    let storage_join = if crate::refresh::is_retention_catchup() && can_probe_row_identity {
+    let storage_join = if crate::refresh::is_retention_catchup() && probe_group_keys.is_some() {
         format!(
             "LEFT JOIN LATERAL (SELECT st.* FROM {st_table} st WHERE {join_cond} OFFSET 0) st ON TRUE"
         )
@@ -3166,10 +3237,10 @@ END AS __pgt_meta_action"#
     let final_cte = ctx.next_cte_name("agg_final");
 
     // Build output column list
-    let mut output_cols = Vec::new();
+    let mut output_cols = Vec::with_capacity(group_output.len() + aggregates.len() * 3 + 1);
     output_cols.extend(group_output.iter().cloned());
     output_cols.push("__pgt_count".to_string());
-    for agg in aggregates {
+    for (agg, &(_, uses_nonfinite)) in aggregates.iter().zip(&agg_flags) {
         output_cols.push(agg.alias.clone());
         // AVG/STDDEV/VAR auxiliary columns flow through to the MERGE
         if is_algebraic_via_aux(agg) {
@@ -3190,7 +3261,7 @@ END AS __pgt_meta_action"#
         if matches!(agg.function, AggFunc::Sum) && !agg.is_distinct {
             output_cols.push(format!("__pgt_aux_nonnull_{}", agg.alias));
         }
-        if agg.uses_incremental_nonfinite_state(child) {
+        if uses_nonfinite {
             output_cols.push(format!("__pgt_aux_special_{}", agg.alias));
         }
     }
@@ -3211,10 +3282,10 @@ END AS __pgt_meta_action"#
     // Build CASE expressions: D → old values, I/U → new values
     let count_case = "CASE WHEN m.__pgt_meta_action = 'D' THEN m.old_count ELSE m.new_count END";
 
-    let mut agg_cases: Vec<String> = Vec::new();
+    let mut agg_cases: Vec<String> = Vec::with_capacity(aggregates.len() * 3);
     for agg in aggregates {
-        let new_col = quote_ident(&format!("new_{}", agg.alias));
-        let old_col = quote_ident(&format!("old_{}", agg.alias));
+        let new_col = prefixed_quote_ident("new_", &agg.alias);
+        let old_col = prefixed_quote_ident("old_", &agg.alias);
         // For scalar aggregates, SUM/AVG (and similar nullable aggs) must return
         // NULL — not 0 — when new_count drops to 0, matching PostgreSQL's
         // `SELECT SUM(x) FROM empty_table` → NULL semantics.  COUNT(*) and
@@ -3244,10 +3315,10 @@ END AS __pgt_meta_action"#
 
         // AVG auxiliary columns: propagate the algebraically computed values
         if is_algebraic_via_aux(agg) {
-            let new_aux_sum = quote_ident(&format!("new___pgt_aux_sum_{}", agg.alias));
-            let new_aux_cnt = quote_ident(&format!("new___pgt_aux_count_{}", agg.alias));
-            let aux_sum_alias = quote_ident(&format!("__pgt_aux_sum_{}", agg.alias));
-            let aux_cnt_alias = quote_ident(&format!("__pgt_aux_count_{}", agg.alias));
+            let new_aux_sum = prefixed_quote_ident("new___pgt_aux_sum_", &agg.alias);
+            let new_aux_cnt = prefixed_quote_ident("new___pgt_aux_count_", &agg.alias);
+            let aux_sum_alias = prefixed_quote_ident("__pgt_aux_sum_", &agg.alias);
+            let aux_cnt_alias = prefixed_quote_ident("__pgt_aux_count_", &agg.alias);
 
             // D events: emit 0 (the group is being deleted)
             // I/U events: emit the algebraically computed new values
@@ -3724,11 +3795,18 @@ fn agg_covar_delta_exprs(
 }
 
 // A group omitted by HAVING has no stored accumulators; initialize all of them from the rescan.
-fn initialize_having_group(having_rescan: bool, rescanned: &str, algebraic: &str) -> String {
+fn initialize_having_group(
+    having_rescan: bool,
+    algebraic: String,
+    rescanned: impl FnOnce() -> String,
+) -> String {
     if having_rescan {
-        format!("CASE WHEN st.__pgt_count IS NULL THEN {rescanned} ELSE {algebraic} END")
+        format!(
+            "CASE WHEN st.__pgt_count IS NULL THEN {} ELSE {algebraic} END",
+            rescanned()
+        )
     } else {
-        algebraic.to_string()
+        algebraic
     }
 }
 
@@ -3741,21 +3819,23 @@ fn sum_nonnull_count_expr(
     if uses_row_count {
         return initialize_having_group(
             having_rescan,
-            "COALESCE(r.\"__pgt_count\", 0)",
-            "COALESCE(st.\"__pgt_count\", 0) + COALESCE(d.\"__ins_count\", 0) - COALESCE(d.\"__del_count\", 0)",
+            "COALESCE(st.\"__pgt_count\", 0) + COALESCE(d.\"__ins_count\", 0) - COALESCE(d.\"__del_count\", 0)".to_string(),
+            || "COALESCE(r.\"__pgt_count\", 0)".to_string(),
         );
     }
 
-    let aux = quote_ident(&format!("__pgt_aux_nonnull_{st_col}"));
-    let ins = quote_ident(&format!("__ins_nonnull_{alias}"));
-    let del = quote_ident(&format!("__del_nonnull_{alias}"));
+    let aux = prefixed_quote_ident("__pgt_aux_nonnull_", st_col);
+    let ins = prefixed_quote_ident("__ins_nonnull_", alias);
+    let del = prefixed_quote_ident("__del_nonnull_", alias);
     initialize_having_group(
         having_rescan,
-        &format!(
-            "COALESCE(r.{}, 0)",
-            quote_ident(&format!("__pgt_nonnull_{alias}"))
-        ),
-        &format!("COALESCE(st.{aux}, 0) + COALESCE(d.{ins}, 0) - COALESCE(d.{del}, 0)"),
+        format!("COALESCE(st.{aux}, 0) + COALESCE(d.{ins}, 0) - COALESCE(d.{del}, 0)"),
+        || {
+            format!(
+                "COALESCE(r.{}, 0)",
+                prefixed_quote_ident("__pgt_nonnull_", alias)
+            )
+        },
     )
 }
 
@@ -3793,8 +3873,8 @@ fn agg_merge_expr_mapped(
 
     match &agg.function {
         AggFunc::CountStar | AggFunc::Count => {
-            let ins = quote_ident(&format!("__ins_{alias}"));
-            let del = quote_ident(&format!("__del_{alias}"));
+            let ins = prefixed_quote_ident("__ins_", alias);
+            let del = prefixed_quote_ident("__del_", alias);
             if having_rescan {
                 // For groups not yet in the ST (below HAVING threshold), use the
                 // full rescan count so the stored value is correct from the start.
@@ -3808,17 +3888,17 @@ fn agg_merge_expr_mapped(
             }
         }
         AggFunc::Sum => {
-            let ins = quote_ident(&format!("__ins_{alias}"));
-            let del = quote_ident(&format!("__del_{alias}"));
+            let ins = prefixed_quote_ident("__ins_", alias);
+            let del = prefixed_quote_ident("__del_", alias);
             if has_nonnull_aux {
                 let algebraic =
                     format!("COALESCE(st.{qt}, 0) + COALESCE(d.{ins}, 0) - COALESCE(d.{del}, 0)");
                 let value =
-                    initialize_having_group(having_rescan, &format!("r.{r_qt}"), &algebraic);
+                    initialize_having_group(having_rescan, algebraic, || format!("r.{r_qt}"));
                 let value = if has_rescan && has_special_value_delta {
                     format!(
                         "CASE WHEN COALESCE(d.{}, 0) > 0 THEN r.{r_qt} ELSE {value} END",
-                        quote_ident(&format!("__special_{alias}")),
+                        prefixed_quote_ident("__special_", alias),
                     )
                 } else {
                     value
@@ -3859,12 +3939,12 @@ fn agg_merge_expr_mapped(
         // in the final CTE.  This merge expression computes the new AVG
         // value directly from the algebraically-maintained auxiliaries.
         AggFunc::Avg => {
-            let ins_sum = quote_ident(&format!("__ins_{alias}"));
-            let del_sum = quote_ident(&format!("__del_{alias}"));
-            let ins_cnt = quote_ident(&format!("__ins_count_{alias}"));
-            let del_cnt = quote_ident(&format!("__del_count_{alias}"));
-            let aux_sum_col = quote_ident(&format!("__pgt_aux_sum_{st_col}"));
-            let aux_count_col = quote_ident(&format!("__pgt_aux_count_{st_col}"));
+            let ins_sum = prefixed_quote_ident("__ins_", alias);
+            let del_sum = prefixed_quote_ident("__del_", alias);
+            let ins_cnt = prefixed_quote_ident("__ins_count_", alias);
+            let del_cnt = prefixed_quote_ident("__del_count_", alias);
+            let aux_sum_col = prefixed_quote_ident("__pgt_aux_sum_", st_col);
+            let aux_count_col = prefixed_quote_ident("__pgt_aux_count_", st_col);
 
             // Compute new AVG = new_sum / NULLIF(new_count, 0)
             // new_sum = old_aux_sum + ins_sum - del_sum
@@ -3873,11 +3953,11 @@ fn agg_merge_expr_mapped(
                 "(COALESCE(st.{aux_sum_col}, 0) + COALESCE(d.{ins_sum}, 0) - COALESCE(d.{del_sum}, 0)) \
                  / NULLIF(COALESCE(st.{aux_count_col}, 0) + COALESCE(d.{ins_cnt}, 0) - COALESCE(d.{del_cnt}, 0), 0)",
             );
-            let value = initialize_having_group(having_rescan, &format!("r.{r_qt}"), &algebraic);
+            let value = initialize_having_group(having_rescan, algebraic, || format!("r.{r_qt}"));
             if has_rescan && has_special_value_delta {
                 format!(
                     "CASE WHEN COALESCE(d.{}, 0) > 0 THEN r.{r_qt} ELSE {value} END",
-                    quote_ident(&format!("__special_{alias}")),
+                    prefixed_quote_ident("__special_", alias),
                 )
             } else {
                 value
@@ -4119,8 +4199,8 @@ fn agg_merge_expr_mapped(
         //
         // Without rescan CTE (legacy fallback): return NULL sentinel.
         _ if agg.function.is_group_rescan() => {
-            let ins = quote_ident(&format!("__ins_{alias}"));
-            let del = quote_ident(&format!("__del_{alias}"));
+            let ins = prefixed_quote_ident("__ins_", alias);
+            let del = prefixed_quote_ident("__del_", alias);
             if has_rescan {
                 format!(
                     "CASE WHEN COALESCE(d.{ins}, 0) > 0 OR COALESCE(d.{del}, 0) > 0 \
