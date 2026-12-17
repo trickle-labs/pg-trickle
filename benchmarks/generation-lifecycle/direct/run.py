@@ -156,7 +156,7 @@ def faults(box, c):
     return c
 
 
-def publish(box, c, epoch, before_cutover=lambda: None):
+def publish(box, c, epoch, before_cutover=lambda: None, mutate=e.mutate):
     before = e.wal(c)
     start_time = e.now()
     engine = c.execute(
@@ -171,7 +171,7 @@ def publish(box, c, epoch, before_cutover=lambda: None):
     # This mutation commits while the build still owns the imported snapshot.
     with e.connect(box) as w:
         t = e.now()
-        e.mutate(w, epoch)
+        mutate(w, epoch)
         if DUPLICATE and epoch == 1:
             for branch in ("a", "b"):
                 w.execute(

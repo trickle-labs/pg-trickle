@@ -12,7 +12,9 @@ for file in pg_tide.control pg_tide--{0.46.0,0.53.0,0.54.0}.sql; do
     git show "$revision:tests/$file" > "$context/tests/$file"
 done
 touch "$context/.direct-generation-context"
-python3 "$repo/benchmarks/generation-lifecycle/direct/overlay.py" "$context"
+python3 "$repo/benchmarks/generation-lifecycle/direct/overlay.py" "$context" "$@"
+image=pg_trickle_e2e:generation-direct
+if [[ ${1:-} == lifecycle ]]; then image=pg_trickle_e2e:generation-lifecycle; fi
 printf 'Isolated build context %s\n' "$context"
-docker build --platform linux/amd64 --tag pg_trickle_e2e:generation-direct \
+docker build --platform linux/amd64 --tag "$image" \
     --file tests/Dockerfile.e2e "$context"

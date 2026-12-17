@@ -132,3 +132,8 @@ replace(
           LIMIT 1",
 """.rstrip(),
 )
+
+if sys.argv[2:] == ["lifecycle"]:
+    import differential_overlay
+
+    differential_overlay.apply(root, replace)
