@@ -1,6 +1,6 @@
 # Storage Backends
 
-> **Status per backend** — Heap: **Stable** · Unlogged: **Stable** · columnar/Hydra: **Beta** · DuckDB: **Experimental** · TimescaleDB: **Beta** · pgvector: **Stable**
+> **Status per output backend** — Heap: **Stable** · Unlogged: **Stable** · columnar/Hydra: **Beta** · DuckDB: **Experimental** · pgvector: **Stable**
 
 ---
 
@@ -110,3 +110,12 @@ See [docs/CONFIGURATION.md](CONFIGURATION.md) for the full GUC reference.
 
 All extensions must be installed in the same database as pg_trickle before
 creating stream tables with that backend.
+
+## Optional source extension: TimescaleDB
+
+TimescaleDB is optional and is used only when a hypertable is a source. It is
+not a stream-table storage backend: hypertable output storage is unqualified,
+and stream tables use the configured PostgreSQL output backend. The v0.109.0
+source contract is conditional on PostgreSQL 18.7 with TimescaleDB 2.32.3;
+other version pairs are unqualified. See the [CDC mode and compatibility
+details](CDC_MODES.md#tested-timescaledb-scope-and-compatibility-matrix).
