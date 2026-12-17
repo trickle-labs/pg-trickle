@@ -25,10 +25,36 @@ that a feature shipped.
   the upcoming version from the package version, roadmap, changelog, and
   published releases; do not assume the latest changelog heading is published.
   The extension control file may contain a version placeholder.
-- Identify the last published, non-prerelease version preceding the target
-  on its release lineage. Check the release/tag and its ancestry, not just
-  dates or lexical tag order. Use the actual release branch/candidate, not
-  necessarily `main`. Record the baseline tag and candidate SHA.
+- For a stable release, identify the last published stable version on the
+  candidate's intended release lineage. Verify the tag, its commit and ancestry
+  with Git or a GitHub comparison. On a maintenance/backport branch use the
+  previous published version in that line, not the latest global release.
+  Check the upgrade guide and release policy for the intended predecessor.
+  Do not treat a roadmap label, changelog heading, or lexical tag order as
+  proof of publication. Record the baseline tag/SHA and candidate SHA.
+- If the intended predecessor is on a diverged release branch, record the
+  merge base and both sides' unique commits. Compare the endpoint trees
+  (`git diff "$baseline" "$candidate"`, not triple-dot), inspect patch-equivalent
+  backports (`git log --left-right --cherry-mark "$baseline...$candidate"`),
+  and reconcile already-published changes by actual behavior and merged PRs.
+  An older ancestor alone is not a reliable public-release baseline. Check
+  predecessor-only fixes for regressions or intentionally different behavior.
+  Use a diverged predecessor only when the intended upgrade path and material
+  semantic overlap are verified; otherwise provide a provisional draft-only
+  inventory marked with the missing evidence and ask before editing or
+  finalising. Never present unverified differences as new features.
+- For a prerelease, default to cumulative notes since the last stable release;
+  if the user requests incremental prerelease notes, use the previous
+  published prerelease in that same release train, and label that scope.
+  Make the prerelease status clear; never describe it as generally available.
+- For the first release (after verifying there are no preceding published
+  releases on the lineage), inspect the candidate tree and all reachable
+  history instead of requiring a baseline tag; report the scope as initial
+  release and do not manufacture a predecessor. A missing or inaccessible
+  tag is not proof of a first release.
+- Pin the actual release branch/candidate commit, not necessarily `main`.
+  Review only work present in that candidate, not the current state of PRs
+  that may have merged later.
 - Inspect the committed range, excluding unrelated local changes. Use Git
   and GitHub or equivalent read tools. For example, after resolving the
   baseline and candidate refs:
@@ -36,16 +62,21 @@ that a feature shipped.
   ```bash
   git status --short
   git rev-parse "$candidate"
+  git merge-base "$baseline" "$candidate"
   git merge-base --is-ancestor "$baseline" "$candidate"
+  git log --left-right --cherry-mark --oneline "$baseline...$candidate"
   git log --format='%h %s' "$baseline..$candidate"
   git diff --stat "$baseline" "$candidate"
   git diff "$baseline" "$candidate" -- sql/ src/config/ src/api/
   ```
 
-- If history is shallow or the release/tag cannot be verified, retrieve the
-  missing history or use a permitted GitHub comparison. If still ambiguous,
-  report what is missing and ask for the release boundary before editing.
-  Do not silently choose an arbitrary previous tag or include open PRs.
+- If history is shallow, retrieve the missing history or use a permitted
+  GitHub comparison. A GitHub triple-dot comparison can establish ancestry
+  and identify candidate changes but is not an endpoint diff for diverged tags.
+  If scope is still ambiguous, report the missing evidence and ask before
+  editing. For draft-only work, deliver the verified subset with explicit
+  provisional status and unresolved items; do not silently choose an arbitrary
+  previous tag or include open PRs.
 
 ## 2. Gather and reconcile evidence
 
@@ -57,13 +88,21 @@ and any limitations or upgrade/repair actions.
   without changelog entries. Read the matching docs, migration SQL
   (`sql/pg_trickle--<from>--<to>.sql`), tests, and release evidence when a
   claim needs confirmation.
-- Reconcile existing Unreleased bullets AND an existing target version
-  section against this inventory. A prepared version heading can precede
-  publication. Deduplicate overlapping fixes, exclude reverted/superseded
-  work, and don't repeat already shipped changes.
+- Reconcile the existing Unreleased bullets **and** all entries of an existing
+  target version section against this inventory. A prepared version heading
+  can precede publication. For each existing entry, decide whether it belongs
+  to the baseline, the candidate or future work; record uncertain items in the
+  handoff. Deduplicate overlapping fixes, exclude reverted/superseded work,
+  and don't repeat already shipped changes. If a target version already has
+  draft notes, consolidate confirmed in-scope entries there and remove only
+  their matching Unreleased copies (including in a proposed draft-only diff).
+  Do not retain the same fix in two sections.
 - Keep planned, deferred, open-PR, and unverified features out of claims
-  about what the release delivers. Keep unrelated/future Unreleased entries
-  intact. Surface unresolved scope or evidence in the handoff.
+  about what the release delivers. For a partially completed feature, describe
+  only the usable and verified behavior; explicitly label opt-in, experimental,
+  internal-only or restricted scope. If nothing is usable, omit it from Added.
+  Keep unrelated/future Unreleased entries intact. Surface unresolved scope or
+  evidence in the handoff.
 - Prioritise correctness, data loss, security, availability, compatibility,
   configuration/default changes, new capabilities, and meaningful
   performance improvements. Include documentation/packaging changes that
@@ -77,16 +116,20 @@ and any limitations or upgrade/repair actions.
 
 ## 3. Write for humans
 
-- Start with one short paragraph explaining the release's practical benefit.
-  Lead with the most important changes, not roadmap IDs or component names.
+- Start with 2–3 short sentences (aim for 40–80 words) explaining the release's
+  practical benefits. Lead with the most important changes, not roadmap IDs
+  or component names. Prefer the highest-impact 3–6 themes over a feature dump.
 - Use short bullets with a concrete benefit or symptom first, then the
   conditions where relevant. Prefer active voice and familiar words.
   Explain acronyms such as CDC (change data capture) when first needed;
   keep exact SQL, GUC, option, error, and version identifiers in backticks.
 - Group related changes by category and user outcome instead of listing
-  individual commits.
-  Prefer a small number of meaningful bullets; don't omit an essential
-  exception just to shorten a bullet.
+  individual commits. Aim for one idea per bullet, 1–2 sentences and about
+  15–45 words. Start with a bold, benefit-led phrase when it aids scanning.
+  Combine overlapping causes and symptoms, not unrelated behaviors. Put
+  long implementation details or test matrices in Detailed changes while
+  keeping eligibility limits, risk and required actions visible. Use these
+  targets as editorial heuristics, not reasons to omit material information.
 - Use the `Security` category for vulnerabilities, and highlight breaking
   changes in their appropriate category with **Breaking change:**. Explicitly
   describe deprecations and removals, including replacements and migration
@@ -103,12 +146,16 @@ and any limitations or upgrade/repair actions.
   Use repository-relative links in the changelog or verified absolute links
   that also work when extracted into GitHub release notes.
 
-Illustrative rewrite (not a claim about a particular release):
+Illustrative rewrites (not claims about a particular release):
 
-- Before: "Restore planner GUCs at owner-context delta apply boundary."
-- After: "**Faster updates to dependent tables.** Restore planner settings
-  after applying changes so eligible downstream refreshes can use indexes.
-  See the detailed changes for the affected configuration."
+| Technical input | Human-readable output |
+| --- | --- |
+| Restore planner GUCs at owner-context delta apply boundary. | **Less work refreshing dependent tables.** Restore planner settings after applying changes so eligible downstream refreshes can use indexes. |
+| Fix silent downstream divergence when refresh jobs miss older buffered changes. Existing divergent tables require rebuild in dependency order. | **Prevent missed updates in dependent tables.** Affected refreshes now process changes left over from earlier jobs. Upgrading alone does not repair existing incorrect results. |
+| Phase 1 adds internal catalog and reaper; opt-in public API still unimplemented. | Describe verified cleanup behavior in Changed if it affects operators; omit the planned API from Added. |
+
+Pair the second example with the verified ordered repair procedure in Upgrading.
+Never infer a numerical speedup merely from the availability of an index.
 
 ## 4. Format and apply (Keep a Changelog 1.1.0)
 
@@ -183,8 +230,10 @@ replace the canonical categories. For example (placeholders only):
 
 - By default, produce a draft in `CHANGELOG.md` under `## [Unreleased]`,
   or revise an existing *unpublished* target version section if that is
-  already the repository's release-preparation convention. Do not move
-  entries for a different release into the target.
+  already the repository's release-preparation convention. When such a target
+  section exists, reconcile it with Unreleased as described in Step 2; retain
+  an undated heading until finalisation. Do not move entries for a different
+  release into the target.
 - If explicitly asked to finalise a specified release, create or update
   exactly one `## [X.Y.Z] - YYYY-MM-DD` section using the confirmed release
   date and move only that release's Unreleased entries into it. If the date
@@ -204,7 +253,9 @@ replace the canonical categories. For example (placeholders only):
   ```
 
   For Unreleased, compare the last published release on the intended lineage
-  against the actual branch carrying upcoming changes.
+  against the actual branch carrying upcoming changes. When the predecessor
+  diverged, label the three-dot comparison as branch history (not an endpoint
+  diff); reconcile endpoint evidence separately in the handoff.
   For a not-yet-created release tag, link to the verified candidate SHA in a
   draft; after the tag exists, update the reference to the verified tag and
   advance the Unreleased baseline to that tag. Never create a tag for a link.
@@ -215,10 +266,20 @@ replace the canonical categories. For example (placeholders only):
   inside the version section so extracted GitHub release notes still work.
 - For draft-only or review requests, return the proposed Markdown instead of
   editing. Do not rewrite published release history unless explicitly asked.
-- Release automation in `.github/workflows/release.yml` extracts the version
-  section from `CHANGELOG.md` up to the next `## [` heading. Keep subsections
-  at level three and verify the exact target section is extracted correctly.
-  Do not put important upgrade instructions outside that section.
+- Release automation in `.github/workflows/release.yml` uses the exact-version
+  extractor in `scripts/extract_release_notes.py`. Keep subsections at level
+  three. For a versioned draft (including prereleases), run:
+
+  ```bash
+  python3 scripts/extract_release_notes.py --changelog CHANGELOG.md --version "$version"
+  ```
+
+  Check that the printed notes include the target's complete content and all
+  essential upgrade instructions, not an adjacent version or prerelease.
+  For a draft-only response, run against a scratch copy if possible. A missing,
+  duplicate or empty target heading is a release-note extraction failure;
+  do not fabricate content or work around it. Keep Unreleased-only drafts
+  unversioned until a target section is intended.
 - Do not bump versions, mark roadmap items released, create tags, or publish
   a release. Follow `AGENTS.md` for any authorised repository delivery.
 
@@ -233,6 +294,9 @@ Before returning or delivering a draft, check that:
   details.
 - Compatibility boundaries, defaults, opt-in flags, limitations, and
   qualification status are accurate. Verify links and references.
+- Review a first-time reader's path: can they tell what changed and who needs
+  to act in under a minute? Check the summary and main bullets against the
+  editorial targets; explain necessary longer bullets in the handoff.
 - Canonical category headings are used consistently, empty headings omitted,
   deprecations and removals explicit, dates verified, comparison links grounded,
   and the versioning policy accurately described. No invented dates or tags.
@@ -241,6 +305,10 @@ Before returning or delivering a draft, check that:
   unrelated Unreleased entries remain intact. Inspect
   `git diff --check` and `git diff -- CHANGELOG.md` (or equivalent).
 - Reconcile the selected candidate again if its revision changed during work.
+- In the handoff, include the checked evidence for each major theme, any
+  unresolved entries, and how the extraction/readability checks were exercised.
+  For draft-only, clearly distinguish the proposed version section from entries
+  that should remain under Unreleased.
 
 Report the version, baseline and candidate SHAs, change summary, where the
 draft lives, verification performed, and any missing evidence or release

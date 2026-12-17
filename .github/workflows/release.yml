@@ -1111,17 +1111,9 @@ jobs:
         id: changelog
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          # Extract text between this version's header and the next version header
-          NOTES=$(awk -v ver="$VERSION" '
-            /^## \[/ { if (found) exit; if (index($0, ver)) { found=1; next } }
-            found { print }
-          ' CHANGELOG.md)
-          # Write to step output (multi-line safe)
-          {
-            echo "notes<<EOF"
-            echo "$NOTES"
-            echo "EOF"
-          } >> "$GITHUB_OUTPUT"
+          python3 scripts/extract_release_notes.py \
+            --changelog CHANGELOG.md --version "$VERSION" \
+            --github-output "$GITHUB_OUTPUT"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3.0.5
