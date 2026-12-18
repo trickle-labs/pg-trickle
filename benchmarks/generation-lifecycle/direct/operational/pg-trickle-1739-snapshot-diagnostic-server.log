@@ -1,0 +1,91 @@
+The files belonging to this database system will be owned by user "postgres".
+This user must also own the server process.
+
+The database cluster will be initialized with locale "en_US.utf8".
+The default database encoding has accordingly been set to "UTF8".
+The default text search configuration will be set to "english".
+
+Data page checksums are enabled.
+
+fixing permissions on existing directory /var/lib/postgresql/18/docker ... ok
+creating subdirectories ... ok
+selecting dynamic shared memory implementation ... posix
+selecting default "max_connections" ... 100
+selecting default "shared_buffers" ... 128MB
+selecting default time zone ... Etc/UTC
+creating configuration files ... ok
+running bootstrap script ... ok
+2026-12-18 06:32:13.878 UTC [29] LOG:  pg_trickle: initialized (shared_preload_libraries)
+performing post-bootstrap initialization ... ok
+syncing data to disk ... ok
+
+initdb: warning: enabling "trust" authentication for local connections
+initdb: hint: You can change this by editing pg_hba.conf or using the option -A, or --auth-local and --auth-host, the next time you run initdb.
+
+Success. You can now start the database server using:
+
+    pg_ctl -D /var/lib/postgresql/18/docker -l logfile start
+
+waiting for server to start....2026-12-18 06:32:14.645 UTC [37] LOG:  pg_trickle: initialized (shared_preload_libraries)
+2026-12-18 06:32:14.682 UTC [37] LOG:  starting PostgreSQL 18.7 (Debian 18.7-1.pgdg12+2) on x86_64-pc-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit
+2026-12-18 06:32:14.683 UTC [37] LOG:  listening on Unix socket "/var/run/postgresql/.s.PGSQL.5432"
+2026-12-18 06:32:14.692 UTC [43] LOG:  database system was shut down at 2026-12-18 06:32:14 UTC
+2026-12-18 06:32:14.706 UTC [37] LOG:  database system is ready to accept connections
+ done
+server started
+
+/usr/local/bin/docker-entrypoint.sh: running /docker-entrypoint-initdb.d/00-create-pg-trickle.sql
+CREATE EXTENSION
+
+
+2026-12-18 06:32:15.435 UTC [37] LOG:  received fast shutdown request
+2026-12-18 06:32:15.437 UTC [37] LOG:  aborting any active transactions
+waiting for server to shut down....2026-12-18 06:32:15.443 UTC [37] LOG:  background worker "logical replication launcher" (PID 47) exited with exit code 1
+2026-12-18 06:32:15.522 UTC [41] LOG:  shutting down
+2026-12-18 06:32:15.523 UTC [41] LOG:  checkpoint starting: shutdown immediate
+2026-12-18 06:32:15.635 UTC [41] LOG:  checkpoint complete: wrote 473 buffers (2.9%), wrote 4 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.012 s, sync=0.095 s, total=0.112 s; sync files=312, longest=0.005 s, average=0.001 s; distance=4688 kB, estimate=4688 kB; lsn=0/1CCF310, redo lsn=0/1CCF310
+2026-12-18 06:32:15.652 UTC [37] LOG:  database system is shut down
+ done
+server stopped
+
+PostgreSQL init process complete; ready for start up.
+
+2026-12-18 06:32:15.828 UTC [1] LOG:  pg_trickle: initialized (shared_preload_libraries)
+2026-12-18 06:32:15.863 UTC [1] LOG:  starting PostgreSQL 18.7 (Debian 18.7-1.pgdg12+2) on x86_64-pc-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit
+2026-12-18 06:32:15.866 UTC [1] LOG:  listening on IPv4 address "0.0.0.0", port 5432
+2026-12-18 06:32:15.866 UTC [1] LOG:  listening on IPv6 address "::", port 5432
+2026-12-18 06:32:15.867 UTC [1] LOG:  listening on Unix socket "/var/run/postgresql/.s.PGSQL.5432"
+2026-12-18 06:32:15.876 UTC [63] LOG:  database system was shut down at 2026-12-18 06:32:15 UTC
+2026-12-18 06:32:15.901 UTC [1] LOG:  database system is ready to accept connections
+2026-12-18 06:32:16.128 UTC [1] LOG:  received SIGHUP, reloading configuration files
+2026-12-18 06:32:16.129 UTC [1] LOG:  parameter "max_worker_processes" cannot be changed without restarting the server
+2026-12-18 06:32:16.129 UTC [1] LOG:  parameter "pg_trickle.enabled" changed to "off"
+2026-12-18 06:32:16.129 UTC [1] LOG:  configuration file "/var/lib/postgresql/18/docker/postgresql.conf" contains errors; unaffected changes were applied
+2026-12-18 06:32:16.459 UTC [69] LOG:  pg_trickle: pre-warmed delta+MERGE cache for ga.engine
+2026-12-18 06:32:16.459 UTC [69] STATEMENT:  SELECT pgtrickle.create_stream_table($1,$2,'1s',$3,cdc_mode=>'TRIGGER')
+2026-12-18 06:32:16.466 UTC [69] LOG:  pg_trickle: pause_scheduler: node 'ga.engine' (pgt_id=1) marked as paused
+2026-12-18 06:32:16.466 UTC [69] STATEMENT:  SELECT pgtrickle.pause_scheduler($1::text[])
+2026-12-18 06:32:16.497 UTC [69] WARNING:  [pg_trickle] SELECT_STAR: The defining query uses SELECT *, so source schema changes can require reinitialization. HINT: List output columns explicitly for a more stable stream-table schema.
+2026-12-18 06:32:16.524 UTC [69] LOG:  pg_trickle: pre-warmed delta+MERGE cache for public.ordinary
+2026-12-18 06:32:16.524 UTC [69] STATEMENT:  SELECT pgtrickle.create_stream_table($1,$2,'1s',$3,cdc_mode=>'TRIGGER')
+2026-12-18 06:32:23.295 UTC [83] LOG:  skipping vacuum of "stable_source_a" --- lock not available
+2026-12-18 06:32:29.154 UTC [61] LOG:  checkpoints are occurring too frequently (14 seconds apart)
+2026-12-18 06:32:29.154 UTC [61] HINT:  Consider increasing the configuration parameter "max_wal_size".
+2026-12-18 06:32:29.155 UTC [61] LOG:  checkpoint starting: wal
+2026-12-18 06:32:31.379 UTC [69] LOG:  pg_trickle: resume_scheduler: node 'ga.engine' (pgt_id=1) removed from paused set
+2026-12-18 06:32:31.379 UTC [69] STATEMENT:  SELECT pgtrickle.resume_scheduler($1::text[])
+2026-12-18 06:32:31.383 UTC [1] LOG:  received SIGHUP, reloading configuration files
+2026-12-18 06:32:31.384 UTC [1] LOG:  parameter "max_worker_processes" cannot be changed without restarting the server
+2026-12-18 06:32:31.384 UTC [1] LOG:  parameter "pg_trickle.enabled" changed to "on"
+2026-12-18 06:32:31.384 UTC [1] LOG:  configuration file "/var/lib/postgresql/18/docker/postgresql.conf" contains errors; unaffected changes were applied
+2026-12-18 06:32:31.723 UTC [98] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 06:32:32.529 UTC [101] LOG:  skipping vacuum of "stable_source_b" --- lock not available
+2026-12-18 06:32:32.928 UTC [102] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 06:32:34.167 UTC [103] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 06:32:35.398 UTC [104] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 06:32:35.660 UTC [106] LOG:  skipping vacuum of "stable_source_b" --- lock not available
+2026-12-18 06:32:36.663 UTC [107] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 06:32:36.988 UTC [1] LOG:  received SIGHUP, reloading configuration files
+2026-12-18 06:32:36.989 UTC [1] LOG:  parameter "max_worker_processes" cannot be changed without restarting the server
+2026-12-18 06:32:36.989 UTC [1] LOG:  parameter "pg_trickle.enabled" changed to "off"
+2026-12-18 06:32:36.989 UTC [1] LOG:  configuration file "/var/lib/postgresql/18/docker/postgresql.conf" contains errors; unaffected changes were applied

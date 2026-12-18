@@ -1,0 +1,4 @@
+{"container": "pgtrickle-generation-20000-cdbca50fdc33"}
+{"stage": "wide_setup", "rows": 20000, "columns": 61, "db_bytes": 443881151, "wal_bytes": 654041808}
+{"receipt": "ga", "ticket": 1, "build": 9, "job": 60, "generation": 9}
+{"stage": "first_scheduled_full", "receipt": [9, 60, 9], "complete_ms": 80570.195, "db_bytes": 664876735, "wal_insert_position": 1486928792, "indexes": [["CREATE INDEX __pgt_shadow_1_9_fa_nr_src_erst_ae_dat_idx ON ga.__pgt_shadow_1_9 USING btree (fa_nr_src, erst_ae_dat)"], ["CREATE INDEX __pgt_shadow_1_9_ingested_at_idx ON ga.__pgt_shadow_1_9 USING btree (ingested_at)"], ["CREATE INDEX __pgt_shadow_1_9_kto_nr_satz_art_idx ON ga.__pgt_shadow_1_9 USING btree (kto_nr, satz_art)"], ["CREATE INDEX __pgt_shadow_1_9_row_probe_v1_idx ON ga.__pgt_shadow_1_9 USING btree (pgtrickle.row_probe_v1(__pgt_row_id))"], ["CREATE INDEX __pgt_shadow_1_9_satz_id_idx ON ga.__pgt_shadow_1_9 USING btree (satz_id)"]]}

@@ -1,0 +1,255 @@
+The files belonging to this database system will be owned by user "postgres".
+This user must also own the server process.
+
+The database cluster will be initialized with locale "en_US.utf8".
+The default database encoding has accordingly been set to "UTF8".
+The default text search configuration will be set to "english".
+
+Data page checksums are enabled.
+
+fixing permissions on existing directory /var/lib/postgresql/18/docker ... ok
+creating subdirectories ... ok
+selecting dynamic shared memory implementation ... posix
+selecting default "max_connections" ... 100
+selecting default "shared_buffers" ... 128MB
+selecting default time zone ... Etc/UTC
+creating configuration files ... ok
+running bootstrap script ... ok
+2026-12-18 06:59:44.262 UTC [29] LOG:  pg_trickle: initialized (shared_preload_libraries)
+performing post-bootstrap initialization ... ok
+syncing data to disk ... ok
+
+
+Success. You can now start the database server using:
+
+    pg_ctl -D /var/lib/postgresql/18/docker -l logfile start
+
+initdb: warning: enabling "trust" authentication for local connections
+initdb: hint: You can change this by editing pg_hba.conf or using the option -A, or --auth-local and --auth-host, the next time you run initdb.
+waiting for server to start....2026-12-18 06:59:47.722 UTC [37] LOG:  pg_trickle: initialized (shared_preload_libraries)
+2026-12-18 06:59:47.799 UTC [37] LOG:  starting PostgreSQL 18.7 (Debian 18.7-1.pgdg12+2) on x86_64-pc-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit
+2026-12-18 06:59:47.803 UTC [37] LOG:  listening on Unix socket "/var/run/postgresql/.s.PGSQL.5432"
+2026-12-18 06:59:47.860 UTC [43] LOG:  database system was shut down at 2026-12-18 06:59:45 UTC
+2026-12-18 06:59:47.923 UTC [37] LOG:  database system is ready to accept connections
+ done
+server started
+
+/usr/local/bin/docker-entrypoint.sh: running /docker-entrypoint-initdb.d/00-create-pg-trickle.sql
+CREATE EXTENSION
+
+
+2026-12-18 06:59:49.492 UTC [37] LOG:  received fast shutdown request
+waiting for server to shut down....2026-12-18 06:59:49.496 UTC [37] LOG:  aborting any active transactions
+2026-12-18 06:59:49.521 UTC [37] LOG:  background worker "logical replication launcher" (PID 47) exited with exit code 1
+2026-12-18 06:59:49.757 UTC [41] LOG:  shutting down
+2026-12-18 06:59:49.775 UTC [41] LOG:  checkpoint starting: shutdown immediate
+..2026-12-18 06:59:52.254 UTC [41] LOG:  checkpoint complete: wrote 433 buffers (2.6%), wrote 4 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.124 s, sync=2.344 s, total=2.494 s; sync files=303, longest=0.095 s, average=0.008 s; distance=4358 kB, estimate=4358 kB; lsn=0/1C7CA98, redo lsn=0/1C7CA98
+2026-12-18 06:59:52.302 UTC [37] LOG:  database system is shut down
+ done
+server stopped
+
+PostgreSQL init process complete; ready for start up.
+
+2026-12-18 06:59:52.554 UTC [1] LOG:  pg_trickle: initialized (shared_preload_libraries)
+2026-12-18 06:59:52.646 UTC [1] LOG:  starting PostgreSQL 18.7 (Debian 18.7-1.pgdg12+2) on x86_64-pc-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit
+2026-12-18 06:59:52.654 UTC [1] LOG:  listening on IPv4 address "0.0.0.0", port 5432
+2026-12-18 06:59:52.654 UTC [1] LOG:  listening on IPv6 address "::", port 5432
+2026-12-18 06:59:52.770 UTC [1] LOG:  listening on Unix socket "/var/run/postgresql/.s.PGSQL.5432"
+2026-12-18 06:59:52.828 UTC [63] LOG:  database system was shut down at 2026-12-18 06:59:52 UTC
+2026-12-18 06:59:52.871 UTC [64] FATAL:  the database system is starting up
+2026-12-18 06:59:52.959 UTC [1] LOG:  database system is ready to accept connections
+2026-12-18 06:59:53.528 UTC [1] LOG:  received SIGHUP, reloading configuration files
+2026-12-18 06:59:53.531 UTC [1] LOG:  parameter "max_worker_processes" cannot be changed without restarting the server
+2026-12-18 06:59:53.531 UTC [1] LOG:  parameter "pg_trickle.enabled" changed to "off"
+2026-12-18 06:59:53.531 UTC [1] LOG:  configuration file "/var/lib/postgresql/18/docker/postgresql.conf" contains errors; unaffected changes were applied
+2026-12-18 06:59:54.311 UTC [70] LOG:  pg_trickle: pre-warmed delta+MERGE cache for ga.engine
+2026-12-18 06:59:54.311 UTC [70] STATEMENT:  SELECT pgtrickle.create_stream_table($1,$2,'1s',$3,cdc_mode=>'TRIGGER')
+2026-12-18 06:59:54.338 UTC [70] LOG:  pg_trickle: pause_scheduler: node 'ga.engine' (pgt_id=1) marked as paused
+2026-12-18 06:59:54.338 UTC [70] STATEMENT:  SELECT pgtrickle.pause_scheduler($1::text[])
+2026-12-18 06:59:54.475 UTC [70] WARNING:  [pg_trickle] SELECT_STAR: The defining query uses SELECT *, so source schema changes can require reinitialization. HINT: List output columns explicitly for a more stable stream-table schema.
+2026-12-18 06:59:54.602 UTC [70] LOG:  pg_trickle: pre-warmed delta+MERGE cache for public.ordinary
+2026-12-18 06:59:54.602 UTC [70] STATEMENT:  SELECT pgtrickle.create_stream_table($1,$2,'1s',$3,cdc_mode=>'TRIGGER')
+2026-12-18 07:00:06.512 UTC [96] LOG:  skipping vacuum of "stable_source_a" --- lock not available
+2026-12-18 07:00:12.372 UTC [61] LOG:  checkpoints are occurring too frequently (20 seconds apart)
+2026-12-18 07:00:12.372 UTC [61] HINT:  Consider increasing the configuration parameter "max_wal_size".
+2026-12-18 07:00:12.391 UTC [61] LOG:  checkpoint starting: wal
+2026-12-18 07:00:14.955 UTC [117] LOG:  skipping vacuum of "stable_source_b" --- lock not available
+2026-12-18 07:00:15.148 UTC [70] LOG:  process 70 still waiting for ShareUpdateExclusiveLock on relation 17798 of database 5 after 1.634 ms
+2026-12-18 07:00:15.148 UTC [70] DETAIL:  Process holding the lock: 94. Wait queue: 70.
+2026-12-18 07:00:15.148 UTC [70] STATEMENT:  VACUUM (ANALYZE)
+2026-12-18 07:00:15.148 UTC [94] ERROR:  canceling autovacuum task
+2026-12-18 07:00:15.148 UTC [94] CONTEXT:  automatic vacuum of table "postgres.pgtrickle_changes.changes_caa86fd912fee5a4"
+2026-12-18 07:00:15.149 UTC [70] LOG:  process 70 acquired ShareUpdateExclusiveLock on relation 17798 of database 5 after 2.732 ms
+2026-12-18 07:00:15.149 UTC [70] STATEMENT:  VACUUM (ANALYZE)
+2026-12-18 07:00:15.150 UTC [70] LOG:  process 70 still waiting for ShareUpdateExclusiveLock on relation 17807 of database 5 after 1.066 ms
+2026-12-18 07:00:15.150 UTC [70] DETAIL:  Process holding the lock: 100. Wait queue: 70.
+2026-12-18 07:00:15.150 UTC [70] STATEMENT:  VACUUM (ANALYZE)
+2026-12-18 07:00:15.151 UTC [100] ERROR:  canceling autovacuum task
+2026-12-18 07:00:15.151 UTC [100] CONTEXT:  while scanning block 6454 of relation "pg_toast.pg_toast_17798"
+	automatic vacuum of table "postgres.pg_toast.pg_toast_17798"
+2026-12-18 07:00:15.151 UTC [70] LOG:  process 70 acquired ShareUpdateExclusiveLock on relation 17807 of database 5 after 2.217 ms
+2026-12-18 07:00:15.151 UTC [70] STATEMENT:  VACUUM (ANALYZE)
+2026-12-18 07:00:16.057 UTC [119] LOG:  skipping analyze of "changes_caa86fd912fee5a4" --- lock not available
+2026-12-18 07:00:17.163 UTC [121] LOG:  skipping analyze of "changes_caa86fd912fee5a4" --- lock not available
+2026-12-18 07:00:19.303 UTC [70] LOG:  process 70 still waiting for ShareUpdateExclusiveLock on relation 17820 of database 5 after 1.178 ms
+2026-12-18 07:00:19.303 UTC [70] DETAIL:  Process holding the lock: 115. Wait queue: 70.
+2026-12-18 07:00:19.303 UTC [70] STATEMENT:  VACUUM (ANALYZE)
+2026-12-18 07:00:19.304 UTC [115] ERROR:  canceling autovacuum task
+2026-12-18 07:00:19.304 UTC [115] CONTEXT:  automatic vacuum of table "postgres.pgtrickle_changes.changes_f6997e853f1420a8"
+2026-12-18 07:00:19.304 UTC [70] LOG:  process 70 acquired ShareUpdateExclusiveLock on relation 17820 of database 5 after 2.307 ms
+2026-12-18 07:00:19.304 UTC [70] STATEMENT:  VACUUM (ANALYZE)
+2026-12-18 07:00:19.321 UTC [70] LOG:  process 70 still waiting for ShareUpdateExclusiveLock on relation 17829 of database 5 after 1.410 ms
+2026-12-18 07:00:19.321 UTC [70] DETAIL:  Process holding the lock: 121. Wait queue: 70.
+2026-12-18 07:00:19.321 UTC [70] STATEMENT:  VACUUM (ANALYZE)
+2026-12-18 07:00:19.321 UTC [121] ERROR:  canceling autovacuum task
+2026-12-18 07:00:19.321 UTC [121] CONTEXT:  while scanning block 2246 of relation "pg_toast.pg_toast_17820"
+	automatic vacuum of table "postgres.pg_toast.pg_toast_17820"
+2026-12-18 07:00:19.322 UTC [70] LOG:  process 70 acquired ShareUpdateExclusiveLock on relation 17829 of database 5 after 2.586 ms
+2026-12-18 07:00:19.322 UTC [70] STATEMENT:  VACUUM (ANALYZE)
+2026-12-18 07:00:19.478 UTC [125] LOG:  skipping analyze of "changes_f6997e853f1420a8" --- lock not available
+2026-12-18 07:00:19.478 UTC [125] LOG:  skipping vacuum of "pg_toast_17820" --- lock not available
+2026-12-18 07:00:21.149 UTC [127] LOG:  skipping analyze of "changes_f6997e853f1420a8" --- lock not available
+2026-12-18 07:00:29.372 UTC [70] LOG:  pg_trickle: resume_scheduler: node 'ga.engine' (pgt_id=1) removed from paused set
+2026-12-18 07:00:29.372 UTC [70] STATEMENT:  SELECT pgtrickle.resume_scheduler($1::text[])
+2026-12-18 07:00:29.375 UTC [1] LOG:  received SIGHUP, reloading configuration files
+2026-12-18 07:00:29.376 UTC [1] LOG:  parameter "max_worker_processes" cannot be changed without restarting the server
+2026-12-18 07:00:29.376 UTC [1] LOG:  parameter "pg_trickle.enabled" changed to "on"
+2026-12-18 07:00:29.376 UTC [1] LOG:  configuration file "/var/lib/postgresql/18/docker/postgresql.conf" contains errors; unaffected changes were applied
+2026-12-18 07:00:29.611 UTC [145] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:00:30.844 UTC [149] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:00:32.075 UTC [152] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 33ms)
+2026-12-18 07:00:33.289 UTC [156] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 28ms)
+2026-12-18 07:00:34.523 UTC [159] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:00:35.751 UTC [162] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 33ms)
+2026-12-18 07:00:36.972 UTC [165] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:00:38.188 UTC [169] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 28ms)
+2026-12-18 07:00:38.583 UTC [61] LOG:  checkpoint complete: wrote 79 buffers (0.5%), wrote 5 SLRU buffers; 0 WAL file(s) added, 0 removed, 33 recycled; write=25.838 s, sync=0.308 s, total=26.210 s; sync files=288, longest=0.063 s, average=0.002 s; distance=532013 kB, estimate=532013 kB; lsn=0/40766F78, redo lsn=0/22407FC0
+2026-12-18 07:00:39.459 UTC [172] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 28ms)
+2026-12-18 07:00:40.218 UTC [61] LOG:  checkpoints are occurring too frequently (28 seconds apart)
+2026-12-18 07:00:40.218 UTC [61] HINT:  Consider increasing the configuration parameter "max_wal_size".
+2026-12-18 07:00:40.218 UTC [61] LOG:  checkpoint starting: wal
+2026-12-18 07:00:40.660 UTC [176] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:00:41.857 UTC [179] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:00:43.055 UTC [182] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:00:44.254 UTC [185] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:00:45.458 UTC [189] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:00:46.676 UTC [192] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:00:47.644 UTC [144] LOG:  pg_trickle: shadow cutover build_id=1 publication_us=0 live_acquire_us=0 hold_before_commit_us=8639 commit_us=736 phase_us=25796
+2026-12-18 07:00:47.868 UTC [196] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:00:48.062 UTC [70] LOG:  pg_trickle: pre-warmed delta+MERGE cache for public.silver
+2026-12-18 07:00:48.062 UTC [70] STATEMENT:  SELECT pgtrickle.create_stream_table($1,$2,'1s',$3,cdc_mode=>'TRIGGER')
+2026-12-18 07:00:48.136 UTC [70] LOG:  pg_trickle: pre-warmed delta+MERGE cache for public.gold
+2026-12-18 07:00:48.136 UTC [70] STATEMENT:  SELECT pgtrickle.create_stream_table($1,$2,'1s',$3,cdc_mode=>'TRIGGER')
+2026-12-18 07:00:49.124 UTC [200] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:00:50.373 UTC [204] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:00:50.909 UTC [199] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 2026ms)
+2026-12-18 07:00:50.911 UTC [199] WARNING:  pg_trickle: refresh of ga.engine took 2026ms (203% of 1000ms schedule). The scheduler may not be able to keep up with the configured interval.
+2026-12-18 07:00:51.249 UTC [207] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 62ms)
+2026-12-18 07:00:51.250 UTC [206] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 63ms)
+2026-12-18 07:00:51.574 UTC [209] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:00:51.643 UTC [210] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 37ms)
+2026-12-18 07:00:52.783 UTC [214] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:00:52.816 UTC [213] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 40ms)
+2026-12-18 07:00:53.055 UTC [216] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 61ms)
+2026-12-18 07:00:53.059 UTC [215] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 65ms)
+2026-12-18 07:00:53.991 UTC [217] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:00:54.029 UTC [218] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 38ms)
+2026-12-18 07:00:54.266 UTC [220] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 62ms)
+2026-12-18 07:00:54.267 UTC [219] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 62ms)
+2026-12-18 07:00:55.185 UTC [221] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:00:55.223 UTC [222] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 37ms)
+2026-12-18 07:00:55.478 UTC [224] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 73ms)
+2026-12-18 07:00:55.481 UTC [223] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 67ms)
+2026-12-18 07:00:56.314 UTC [225] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:00:56.567 UTC [226] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 37ms)
+2026-12-18 07:00:56.914 UTC [228] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:00:56.915 UTC [227] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:00:57.485 UTC [229] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 33ms)
+2026-12-18 07:00:57.677 UTC [70] LOG:  pg_trickle: pause_scheduler: node 'public.gold' (pgt_id=4) marked as paused
+2026-12-18 07:00:57.677 UTC [70] STATEMENT:  SELECT pgtrickle.pause_scheduler($1::text[])
+2026-12-18 07:00:57.773 UTC [230] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 38ms)
+2026-12-18 07:00:58.811 UTC [237] LOG:  pg_trickle: refreshed public.ordinary (DIFFERENTIAL, +1 -0 rows, 154ms)
+2026-12-18 07:00:59.985 UTC [242] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 67ms)
+2026-12-18 07:01:00.691 UTC [61] LOG:  checkpoint complete: wrote 460 buffers (2.8%), wrote 6 SLRU buffers; 0 WAL file(s) added, 0 removed, 33 recycled; write=20.242 s, sync=0.190 s, total=20.473 s; sync files=197, longest=0.029 s, average=0.001 s; distance=540639 kB, estimate=540639 kB; lsn=0/6175CE78, redo lsn=0/433FFEA8
+2026-12-18 07:01:01.203 UTC [243] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:01:01.968 UTC [61] LOG:  checkpoints are occurring too frequently (21 seconds apart)
+2026-12-18 07:01:01.968 UTC [61] HINT:  Consider increasing the configuration parameter "max_wal_size".
+2026-12-18 07:01:01.968 UTC [61] LOG:  checkpoint starting: wal
+2026-12-18 07:01:02.449 UTC [246] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 33ms)
+2026-12-18 07:01:03.753 UTC [253] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:01:04.967 UTC [266] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:01:06.226 UTC [279] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:01:07.461 UTC [294] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:01:08.805 UTC [309] LOG:  pg_trickle: refreshed public.ordinary (DIFFERENTIAL, +1 -0 rows, 143ms)
+2026-12-18 07:01:09.825 UTC [238] LOG:  process 238 still waiting for ExclusiveLock on advisory lock [5,7701,103,2] after 1.853 ms
+2026-12-18 07:01:09.825 UTC [238] DETAIL:  Process holding the lock: 70. Wait queue: 238.
+2026-12-18 07:01:09.825 UTC [238] CONTEXT:  SQL statement "SELECT pg_catalog.pg_advisory_xact_lock(7701,103)"
+2026-12-18 07:01:10.031 UTC [324] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 70ms)
+2026-12-18 07:01:11.300 UTC [337] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:01:11.574 UTC [238] LOG:  process 238 acquired ExclusiveLock on advisory lock [5,7701,103,2] after 1751.113 ms
+2026-12-18 07:01:11.574 UTC [238] CONTEXT:  SQL statement "SELECT pg_catalog.pg_advisory_xact_lock(7701,103)"
+2026-12-18 07:01:12.432 UTC [350] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:01:13.732 UTC [363] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 34ms)
+2026-12-18 07:01:14.992 UTC [376] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 33ms)
+2026-12-18 07:01:16.272 UTC [389] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 33ms)
+2026-12-18 07:01:17.560 UTC [402] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 35ms)
+2026-12-18 07:01:18.981 UTC [415] LOG:  pg_trickle: refreshed public.ordinary (DIFFERENTIAL, +1 -0 rows, 159ms)
+2026-12-18 07:01:20.131 UTC [428] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 68ms)
+2026-12-18 07:01:21.348 UTC [441] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:01:22.572 UTC [454] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:01:23.827 UTC [467] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 34ms)
+2026-12-18 07:01:25.060 UTC [480] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 34ms)
+2026-12-18 07:01:26.303 UTC [493] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 34ms)
+2026-12-18 07:01:27.569 UTC [506] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 34ms)
+2026-12-18 07:01:29.195 UTC [519] LOG:  pg_trickle: refreshed public.ordinary (DIFFERENTIAL, +1 -0 rows, 175ms)
+2026-12-18 07:01:30.396 UTC [532] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 74ms)
+2026-12-18 07:01:31.614 UTC [545] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 36ms)
+2026-12-18 07:01:32.985 UTC [560] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 42ms)
+2026-12-18 07:01:34.231 UTC [573] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 46ms)
+2026-12-18 07:01:35.476 UTC [586] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 33ms)
+2026-12-18 07:01:36.728 UTC [599] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:01:38.178 UTC [612] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 191ms)
+2026-12-18 07:01:39.441 UTC [625] LOG:  pg_trickle: refreshed public.ordinary (DIFFERENTIAL, +1 -0 rows, 162ms)
+2026-12-18 07:01:40.861 UTC [638] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 73ms)
+2026-12-18 07:01:42.091 UTC [651] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 40ms)
+2026-12-18 07:01:43.355 UTC [664] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 36ms)
+2026-12-18 07:01:44.617 UTC [677] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 35ms)
+2026-12-18 07:01:45.832 UTC [690] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:01:47.128 UTC [703] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 37ms)
+2026-12-18 07:01:48.482 UTC [716] LOG:  pg_trickle: refreshed public.ordinary (DIFFERENTIAL, +1 -0 rows, 157ms)
+2026-12-18 07:01:49.651 UTC [729] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 71ms)
+2026-12-18 07:01:50.892 UTC [742] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 47ms)
+2026-12-18 07:01:52.276 UTC [755] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 44ms)
+2026-12-18 07:01:53.493 UTC [768] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 35ms)
+2026-12-18 07:01:54.809 UTC [781] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 36ms)
+2026-12-18 07:01:56.078 UTC [794] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 35ms)
+2026-12-18 07:01:57.374 UTC [807] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 40ms)
+2026-12-18 07:01:58.664 UTC [820] LOG:  pg_trickle: refreshed public.ordinary (DIFFERENTIAL, +1 -0 rows, 170ms)
+2026-12-18 07:01:59.932 UTC [833] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 77ms)
+2026-12-18 07:02:01.214 UTC [846] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 36ms)
+2026-12-18 07:02:02.534 UTC [859] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 38ms)
+2026-12-18 07:02:03.782 UTC [872] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 38ms)
+2026-12-18 07:02:05.085 UTC [894] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 37ms)
+2026-12-18 07:02:06.340 UTC [907] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 37ms)
+2026-12-18 07:02:07.640 UTC [920] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 34ms)
+2026-12-18 07:02:08.983 UTC [933] LOG:  pg_trickle: refreshed public.ordinary (DIFFERENTIAL, +1 -0 rows, 151ms)
+2026-12-18 07:02:10.155 UTC [948] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 77ms)
+2026-12-18 07:02:11.829 UTC [61] LOG:  checkpoint complete: wrote 1891 buffers (11.5%), wrote 7 SLRU buffers; 0 WAL file(s) added, 0 removed, 33 recycled; write=69.497 s, sync=0.028 s, total=69.852 s; sync files=131, longest=0.005 s, average=0.001 s; distance=540666 kB, estimate=540666 kB; lsn=0/7F64ECC0, redo lsn=0/643FE8C8
+2026-12-18 07:02:11.858 UTC [961] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 61ms)
+2026-12-18 07:02:12.936 UTC [974] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 36ms)
+2026-12-18 07:02:14.218 UTC [987] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 34ms)
+2026-12-18 07:02:15.500 UTC [1002] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 35ms)
+2026-12-18 07:02:16.366 UTC [61] LOG:  checkpoint starting: wal
+2026-12-18 07:02:16.838 UTC [1015] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 34ms)
+2026-12-18 07:02:18.002 UTC [1026] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 71ms)
+2026-12-18 07:02:19.382 UTC [1039] LOG:  pg_trickle: refreshed public.ordinary (DIFFERENTIAL, +1 -0 rows, 158ms)
+2026-12-18 07:02:20.588 UTC [1054] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 68ms)
+2026-12-18 07:02:21.820 UTC [1067] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:02:23.124 UTC [1080] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 34ms)
+2026-12-18 07:02:24.406 UTC [1093] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:02:25.631 UTC [1106] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:02:26.906 UTC [1119] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:02:28.383 UTC [1132] LOG:  pg_trickle: refreshed public.ordinary (DIFFERENTIAL, +1 -0 rows, 156ms)
+2026-12-18 07:02:29.704 UTC [1145] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 127ms)
+2026-12-18 07:02:30.971 UTC [1160] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:02:31.191 UTC [238] LOG:  pg_trickle: shadow cutover build_id=2 publication_us=3868101 live_acquire_us=0 hold_before_commit_us=11810 commit_us=14234 phase_us=3933523

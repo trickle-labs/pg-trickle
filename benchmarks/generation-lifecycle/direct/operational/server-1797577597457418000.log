@@ -1,0 +1,1064 @@
+The files belonging to this database system will be owned by user "postgres".
+This user must also own the server process.
+
+The database cluster will be initialized with locale "en_US.utf8".
+The default database encoding has accordingly been set to "UTF8".
+The default text search configuration will be set to "english".
+
+Data page checksums are enabled.
+
+fixing permissions on existing directory /var/lib/postgresql/18/docker ... ok
+creating subdirectories ... ok
+selecting dynamic shared memory implementation ... posix
+selecting default "max_connections" ... 100
+selecting default "shared_buffers" ... 128MB
+selecting default time zone ... Etc/UTC
+creating configuration files ... ok
+running bootstrap script ... ok
+2026-12-18 07:06:38.514 UTC [29] LOG:  pg_trickle: initialized (shared_preload_libraries)
+performing post-bootstrap initialization ... ok
+syncing data to disk ... ok
+
+initdb: warning: enabling "trust" authentication for local connections
+initdb: hint: You can change this by editing pg_hba.conf or using the option -A, or --auth-local and --auth-host, the next time you run initdb.
+
+Success. You can now start the database server using:
+
+    pg_ctl -D /var/lib/postgresql/18/docker -l logfile start
+
+waiting for server to start....2026-12-18 07:06:39.333 UTC [37] LOG:  pg_trickle: initialized (shared_preload_libraries)
+2026-12-18 07:06:39.372 UTC [37] LOG:  starting PostgreSQL 18.7 (Debian 18.7-1.pgdg12+2) on x86_64-pc-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit
+2026-12-18 07:06:39.373 UTC [37] LOG:  listening on Unix socket "/var/run/postgresql/.s.PGSQL.5432"
+2026-12-18 07:06:39.383 UTC [43] LOG:  database system was shut down at 2026-12-18 07:06:39 UTC
+2026-12-18 07:06:39.397 UTC [37] LOG:  database system is ready to accept connections
+ done
+server started
+
+/usr/local/bin/docker-entrypoint.sh: running /docker-entrypoint-initdb.d/00-create-pg-trickle.sql
+CREATE EXTENSION
+
+
+2026-12-18 07:06:40.151 UTC [37] LOG:  received fast shutdown request
+waiting for server to shut down....2026-12-18 07:06:40.153 UTC [37] LOG:  aborting any active transactions
+2026-12-18 07:06:40.162 UTC [37] LOG:  background worker "logical replication launcher" (PID 47) exited with exit code 1
+2026-12-18 07:06:40.244 UTC [41] LOG:  shutting down
+2026-12-18 07:06:40.245 UTC [41] LOG:  checkpoint starting: shutdown immediate
+2026-12-18 07:06:40.355 UTC [41] LOG:  checkpoint complete: wrote 473 buffers (2.9%), wrote 4 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.011 s, sync=0.093 s, total=0.110 s; sync files=312, longest=0.004 s, average=0.001 s; distance=4693 kB, estimate=4693 kB; lsn=0/1CD0518, redo lsn=0/1CD0518
+2026-12-18 07:06:40.373 UTC [37] LOG:  database system is shut down
+ done
+server stopped
+
+PostgreSQL init process complete; ready for start up.
+
+2026-12-18 07:06:40.529 UTC [1] LOG:  pg_trickle: initialized (shared_preload_libraries)
+2026-12-18 07:06:40.567 UTC [1] LOG:  starting PostgreSQL 18.7 (Debian 18.7-1.pgdg12+2) on x86_64-pc-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit
+2026-12-18 07:06:40.570 UTC [1] LOG:  listening on IPv4 address "0.0.0.0", port 5432
+2026-12-18 07:06:40.570 UTC [1] LOG:  listening on IPv6 address "::", port 5432
+2026-12-18 07:06:40.571 UTC [1] LOG:  listening on Unix socket "/var/run/postgresql/.s.PGSQL.5432"
+2026-12-18 07:06:40.580 UTC [63] LOG:  database system was shut down at 2026-12-18 07:06:40 UTC
+2026-12-18 07:06:40.605 UTC [1] LOG:  database system is ready to accept connections
+2026-12-18 07:06:40.702 UTC [1] LOG:  received SIGHUP, reloading configuration files
+2026-12-18 07:06:40.703 UTC [1] LOG:  parameter "max_worker_processes" cannot be changed without restarting the server
+2026-12-18 07:06:40.703 UTC [1] LOG:  parameter "pg_trickle.enabled" changed to "off"
+2026-12-18 07:06:40.703 UTC [1] LOG:  configuration file "/var/lib/postgresql/18/docker/postgresql.conf" contains errors; unaffected changes were applied
+2026-12-18 07:06:41.027 UTC [68] LOG:  pg_trickle: pre-warmed delta+MERGE cache for ga.engine
+2026-12-18 07:06:41.027 UTC [68] STATEMENT:  SELECT pgtrickle.create_stream_table($1,$2,'1s',$3,cdc_mode=>'TRIGGER')
+2026-12-18 07:06:41.034 UTC [68] LOG:  pg_trickle: pause_scheduler: node 'ga.engine' (pgt_id=1) marked as paused
+2026-12-18 07:06:41.034 UTC [68] STATEMENT:  SELECT pgtrickle.pause_scheduler($1::text[])
+2026-12-18 07:06:41.073 UTC [68] WARNING:  [pg_trickle] SELECT_STAR: The defining query uses SELECT *, so source schema changes can require reinitialization. HINT: List output columns explicitly for a more stable stream-table schema.
+2026-12-18 07:06:41.103 UTC [68] LOG:  pg_trickle: pre-warmed delta+MERGE cache for public.ordinary
+2026-12-18 07:06:41.103 UTC [68] STATEMENT:  SELECT pgtrickle.create_stream_table($1,$2,'1s',$3,cdc_mode=>'TRIGGER')
+2026-12-18 07:06:48.036 UTC [83] LOG:  skipping vacuum of "stable_source_a" --- lock not available
+2026-12-18 07:06:54.445 UTC [61] LOG:  checkpoints are occurring too frequently (14 seconds apart)
+2026-12-18 07:06:54.445 UTC [61] HINT:  Consider increasing the configuration parameter "max_wal_size".
+2026-12-18 07:06:54.460 UTC [61] LOG:  checkpoint starting: wal
+2026-12-18 07:06:56.461 UTC [97] LOG:  skipping vacuum of "stable_source_b" --- lock not available
+2026-12-18 07:06:56.994 UTC [68] LOG:  process 68 still waiting for ShareUpdateExclusiveLock on relation 17798 of database 5 after 1.681 ms
+2026-12-18 07:06:56.994 UTC [68] DETAIL:  Process holding the lock: 81. Wait queue: 68.
+2026-12-18 07:06:56.994 UTC [68] STATEMENT:  VACUUM (ANALYZE)
+2026-12-18 07:06:56.994 UTC [81] ERROR:  canceling autovacuum task
+2026-12-18 07:06:56.994 UTC [81] CONTEXT:  automatic vacuum of table "postgres.pgtrickle_changes.changes_caa86fd912fee5a4"
+2026-12-18 07:06:56.995 UTC [68] LOG:  process 68 acquired ShareUpdateExclusiveLock on relation 17798 of database 5 after 2.884 ms
+2026-12-18 07:06:56.995 UTC [68] STATEMENT:  VACUUM (ANALYZE)
+2026-12-18 07:06:56.997 UTC [68] LOG:  process 68 still waiting for ShareUpdateExclusiveLock on relation 17807 of database 5 after 1.102 ms
+2026-12-18 07:06:56.997 UTC [68] DETAIL:  Process holding the lock: 87. Wait queue: 68.
+2026-12-18 07:06:56.997 UTC [68] STATEMENT:  VACUUM (ANALYZE)
+2026-12-18 07:06:56.997 UTC [87] ERROR:  canceling autovacuum task
+2026-12-18 07:06:56.997 UTC [87] CONTEXT:  while scanning block 7358 of relation "pg_toast.pg_toast_17798"
+	automatic vacuum of table "postgres.pg_toast.pg_toast_17798"
+2026-12-18 07:06:56.998 UTC [68] LOG:  process 68 acquired ShareUpdateExclusiveLock on relation 17807 of database 5 after 2.346 ms
+2026-12-18 07:06:56.998 UTC [68] STATEMENT:  VACUUM (ANALYZE)
+2026-12-18 07:06:57.566 UTC [99] LOG:  skipping analyze of "changes_caa86fd912fee5a4" --- lock not available
+2026-12-18 07:06:58.661 UTC [101] LOG:  skipping analyze of "changes_caa86fd912fee5a4" --- lock not available
+2026-12-18 07:07:01.217 UTC [68] LOG:  process 68 still waiting for ShareUpdateExclusiveLock on relation 17820 of database 5 after 1.254 ms
+2026-12-18 07:07:01.217 UTC [68] DETAIL:  Process holding the lock: 95. Wait queue: 68.
+2026-12-18 07:07:01.217 UTC [68] STATEMENT:  VACUUM (ANALYZE)
+2026-12-18 07:07:01.217 UTC [95] ERROR:  canceling autovacuum task
+2026-12-18 07:07:01.217 UTC [95] CONTEXT:  automatic vacuum of table "postgres.pgtrickle_changes.changes_f6997e853f1420a8"
+2026-12-18 07:07:01.218 UTC [68] LOG:  process 68 acquired ShareUpdateExclusiveLock on relation 17820 of database 5 after 2.425 ms
+2026-12-18 07:07:01.218 UTC [68] STATEMENT:  VACUUM (ANALYZE)
+2026-12-18 07:07:01.234 UTC [68] LOG:  process 68 still waiting for ShareUpdateExclusiveLock on relation 17829 of database 5 after 1.430 ms
+2026-12-18 07:07:01.234 UTC [68] DETAIL:  Process holding the lock: 101. Wait queue: 68.
+2026-12-18 07:07:01.234 UTC [68] STATEMENT:  VACUUM (ANALYZE)
+2026-12-18 07:07:01.235 UTC [101] ERROR:  canceling autovacuum task
+2026-12-18 07:07:01.235 UTC [101] CONTEXT:  while scanning block 2869 of relation "pg_toast.pg_toast_17820"
+	automatic vacuum of table "postgres.pg_toast.pg_toast_17820"
+2026-12-18 07:07:01.236 UTC [68] LOG:  process 68 acquired ShareUpdateExclusiveLock on relation 17829 of database 5 after 2.678 ms
+2026-12-18 07:07:01.236 UTC [68] STATEMENT:  VACUUM (ANALYZE)
+2026-12-18 07:07:02.009 UTC [107] LOG:  skipping analyze of "changes_f6997e853f1420a8" --- lock not available
+2026-12-18 07:07:03.105 UTC [109] LOG:  skipping analyze of "changes_f6997e853f1420a8" --- lock not available
+2026-12-18 07:07:11.449 UTC [68] LOG:  pg_trickle: resume_scheduler: node 'ga.engine' (pgt_id=1) removed from paused set
+2026-12-18 07:07:11.449 UTC [68] STATEMENT:  SELECT pgtrickle.resume_scheduler($1::text[])
+2026-12-18 07:07:11.454 UTC [1] LOG:  received SIGHUP, reloading configuration files
+2026-12-18 07:07:11.455 UTC [1] LOG:  parameter "max_worker_processes" cannot be changed without restarting the server
+2026-12-18 07:07:11.455 UTC [1] LOG:  parameter "pg_trickle.enabled" changed to "on"
+2026-12-18 07:07:11.455 UTC [1] LOG:  configuration file "/var/lib/postgresql/18/docker/postgresql.conf" contains errors; unaffected changes were applied
+2026-12-18 07:07:11.760 UTC [127] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:07:12.992 UTC [131] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:07:14.202 UTC [134] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:07:15.418 UTC [137] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:07:16.644 UTC [141] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:07:17.861 UTC [144] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:07:19.102 UTC [148] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:07:20.320 UTC [151] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:07:21.093 UTC [61] LOG:  checkpoint complete: wrote 128 buffers (0.8%), wrote 5 SLRU buffers; 0 WAL file(s) added, 0 removed, 33 recycled; write=26.137 s, sync=0.448 s, total=26.647 s; sync files=283, longest=0.109 s, average=0.002 s; distance=531677 kB, estimate=531677 kB; lsn=0/407CA740, redo lsn=0/22407CF0
+2026-12-18 07:07:21.667 UTC [164] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:07:22.860 UTC [168] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:07:24.070 UTC [180] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 33ms)
+2026-12-18 07:07:25.270 UTC [183] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:07:26.466 UTC [198] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:07:27.666 UTC [201] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:07:28.866 UTC [215] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:07:29.865 UTC [126] LOG:  pg_trickle: shadow cutover build_id=1 publication_us=0 live_acquire_us=0 hold_before_commit_us=8392 commit_us=682 phase_us=24159
+2026-12-18 07:07:30.003 UTC [61] LOG:  checkpoint starting: wal
+2026-12-18 07:07:30.059 UTC [219] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:07:30.282 UTC [68] LOG:  pg_trickle: pre-warmed delta+MERGE cache for public.silver
+2026-12-18 07:07:30.282 UTC [68] STATEMENT:  SELECT pgtrickle.create_stream_table($1,$2,'1s',$3,cdc_mode=>'TRIGGER')
+2026-12-18 07:07:30.357 UTC [68] LOG:  pg_trickle: pre-warmed delta+MERGE cache for public.gold
+2026-12-18 07:07:30.357 UTC [68] STATEMENT:  SELECT pgtrickle.create_stream_table($1,$2,'1s',$3,cdc_mode=>'TRIGGER')
+2026-12-18 07:07:31.308 UTC [233] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 28ms)
+2026-12-18 07:07:32.556 UTC [236] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:07:33.108 UTC [230] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 2032ms)
+2026-12-18 07:07:33.109 UTC [230] WARNING:  pg_trickle: refresh of ga.engine took 2032ms (203% of 1000ms schedule). The scheduler may not be able to keep up with the configured interval.
+2026-12-18 07:07:33.448 UTC [246] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 64ms)
+2026-12-18 07:07:33.448 UTC [245] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 63ms)
+2026-12-18 07:07:33.797 UTC [253] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 28ms)
+2026-12-18 07:07:33.866 UTC [254] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 38ms)
+2026-12-18 07:07:34.981 UTC [257] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:07:35.247 UTC [258] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 38ms)
+2026-12-18 07:07:35.669 UTC [261] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 66ms)
+2026-12-18 07:07:35.670 UTC [260] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 64ms)
+2026-12-18 07:07:36.128 UTC [274] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:07:36.522 UTC [275] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 38ms)
+2026-12-18 07:07:36.954 UTC [276] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 61ms)
+2026-12-18 07:07:36.955 UTC [277] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 63ms)
+2026-12-18 07:07:36.959 UTC [277] LOG:  process 277 still waiting for AccessExclusiveLock on object 0 of class 1262 of database 0 after 1.825 ms
+2026-12-18 07:07:36.959 UTC [277] DETAIL:  Process holding the lock: 277. Wait queue: .
+2026-12-18 07:07:36.959 UTC [277] LOG:  process 277 acquired AccessExclusiveLock on object 0 of class 1262 of database 0 after 2.073 ms
+2026-12-18 07:07:37.289 UTC [278] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:07:37.801 UTC [279] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 38ms)
+2026-12-18 07:07:38.250 UTC [280] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 72ms)
+2026-12-18 07:07:38.253 UTC [281] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 74ms)
+2026-12-18 07:07:38.596 UTC [293] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:07:39.006 UTC [294] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 38ms)
+2026-12-18 07:07:39.795 UTC [295] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:07:40.100 UTC [68] LOG:  pg_trickle: pause_scheduler: node 'public.gold' (pgt_id=4) marked as paused
+2026-12-18 07:07:40.100 UTC [68] STATEMENT:  SELECT pgtrickle.pause_scheduler($1::text[])
+2026-12-18 07:07:41.080 UTC [310] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:07:42.291 UTC [311] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:07:43.533 UTC [323] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:07:43.674 UTC [61] LOG:  checkpoint complete: wrote 198 buffers (1.2%), wrote 6 SLRU buffers; 0 WAL file(s) added, 0 removed, 33 recycled; write=13.369 s, sync=0.246 s, total=13.671 s; sync files=184, longest=0.038 s, average=0.002 s; distance=537602 kB, estimate=537602 kB; lsn=0/61483160, redo lsn=0/43108878
+2026-12-18 07:07:44.786 UTC [326] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:07:44.975 UTC [61] LOG:  checkpoints are occurring too frequently (14 seconds apart)
+2026-12-18 07:07:44.975 UTC [61] HINT:  Consider increasing the configuration parameter "max_wal_size".
+2026-12-18 07:07:44.975 UTC [61] LOG:  checkpoint starting: wal
+2026-12-18 07:07:46.023 UTC [340] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 33ms)
+2026-12-18 07:07:47.254 UTC [341] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:07:48.478 UTC [356] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:07:49.714 UTC [359] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:07:50.953 UTC [373] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 33ms)
+2026-12-18 07:07:52.288 UTC [377] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 33ms)
+2026-12-18 07:07:53.459 UTC [391] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 33ms)
+2026-12-18 07:07:54.768 UTC [394] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:07:55.926 UTC [409] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:07:57.079 UTC [412] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 33ms)
+2026-12-18 07:07:58.238 UTC [426] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:07:59.473 UTC [429] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:08:00.698 UTC [444] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:08:02.249 UTC [454] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:08:03.522 UTC [462] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:08:04.798 UTC [475] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:08:06.073 UTC [480] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:08:06.894 UTC [297] LOG:  pg_trickle: shadow cutover build_id=2 publication_us=1927 live_acquire_us=0 hold_before_commit_us=8656 commit_us=1408 phase_us=40454
+2026-12-18 07:08:06.914 UTC [68] LOG:  pg_trickle: resume_scheduler: node 'public.gold' (pgt_id=4) removed from paused set
+2026-12-18 07:08:06.914 UTC [68] STATEMENT:  SELECT pgtrickle.resume_scheduler($1::text[])
+2026-12-18 07:08:07.262 UTC [493] LOG:  pg_trickle: refreshed public.silver (DIFFERENTIAL, +4 -0 rows, 172ms)
+2026-12-18 07:08:07.269 UTC [492] LOG:  pg_trickle: refreshed public.gold (DIFFERENTIAL, +1 -0 rows, 180ms)
+2026-12-18 07:08:07.276 UTC [492] LOG:  process 492 still waiting for AccessExclusiveLock on object 0 of class 1262 of database 0 after 1.782 ms
+2026-12-18 07:08:07.276 UTC [492] DETAIL:  Process holding the lock: 493. Wait queue: 492.
+2026-12-18 07:08:07.380 UTC [492] WARNING:  pg_trickle refresh worker: job 63 panicked (PG ERROR): canceling statement due to lock timeout
+2026-12-18 07:08:07.389 UTC [492] LOG:  process 492 still waiting for AccessExclusiveLock on object 0 of class 1262 of database 0 after 1.157 ms
+2026-12-18 07:08:07.389 UTC [492] DETAIL:  Process holding the lock: 493. Wait queue: 492.
+2026-12-18 07:08:07.392 UTC [492] LOG:  process 492 acquired AccessExclusiveLock on object 0 of class 1262 of database 0 after 4.799 ms
+2026-12-18 07:08:07.411 UTC [69] WARNING:  pg_trickle: parallel dispatch — job 63 failed (retryable), backoff 750ms
+2026-12-18 07:08:07.605 UTC [497] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:08:08.182 UTC [498] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 87ms)
+2026-12-18 07:08:08.592 UTC [502] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 72ms)
+2026-12-18 07:08:08.698 UTC [501] LOG:  pg_trickle: refreshed public.gold (DIFFERENTIAL, +1 -0 rows, 176ms)
+2026-12-18 07:08:08.916 UTC [503] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 33ms)
+2026-12-18 07:08:09.344 UTC [504] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 39ms)
+2026-12-18 07:08:09.721 UTC [515] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 61ms)
+2026-12-18 07:08:09.801 UTC [518] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 64ms)
+2026-12-18 07:08:10.053 UTC [519] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 33ms)
+2026-12-18 07:08:10.588 UTC [520] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 40ms)
+2026-12-18 07:08:10.999 UTC [521] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 63ms)
+2026-12-18 07:08:11.000 UTC [522] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 63ms)
+2026-12-18 07:08:11.323 UTC [523] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:08:11.870 UTC [524] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 55ms)
+2026-12-18 07:08:12.294 UTC [536] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 59ms)
+2026-12-18 07:08:12.294 UTC [537] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 59ms)
+2026-12-18 07:08:12.623 UTC [538] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:08:13.021 UTC [539] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 36ms)
+2026-12-18 07:08:13.809 UTC [542] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:08:14.322 UTC [543] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 36ms)
+2026-12-18 07:08:14.753 UTC [556] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 59ms)
+2026-12-18 07:08:14.753 UTC [555] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 58ms)
+2026-12-18 07:08:15.077 UTC [557] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:08:15.599 UTC [558] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 38ms)
+2026-12-18 07:08:16.037 UTC [559] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 61ms)
+2026-12-18 07:08:16.037 UTC [560] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 62ms)
+2026-12-18 07:08:16.358 UTC [562] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:08:16.893 UTC [574] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 39ms)
+2026-12-18 07:08:17.316 UTC [576] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 61ms)
+2026-12-18 07:08:17.317 UTC [577] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 62ms)
+2026-12-18 07:08:17.653 UTC [578] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:08:18.191 UTC [579] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 39ms)
+2026-12-18 07:08:18.619 UTC [581] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:08:18.621 UTC [582] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 62ms)
+2026-12-18 07:08:18.946 UTC [583] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:08:19.342 UTC [594] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 37ms)
+2026-12-18 07:08:20.134 UTC [598] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:08:20.631 UTC [599] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 35ms)
+2026-12-18 07:08:21.056 UTC [601] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 63ms)
+2026-12-18 07:08:21.056 UTC [600] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 63ms)
+2026-12-18 07:08:21.387 UTC [602] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:08:21.897 UTC [614] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 34ms)
+2026-12-18 07:08:22.330 UTC [615] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 62ms)
+2026-12-18 07:08:22.330 UTC [616] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 63ms)
+2026-12-18 07:08:22.667 UTC [617] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:08:23.070 UTC [620] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 36ms)
+2026-12-18 07:08:23.877 UTC [629] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:08:24.251 UTC [633] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 35ms)
+2026-12-18 07:08:24.679 UTC [634] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 61ms)
+2026-12-18 07:08:24.681 UTC [635] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 64ms)
+2026-12-18 07:08:25.008 UTC [636] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:08:25.528 UTC [637] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 37ms)
+2026-12-18 07:08:25.953 UTC [639] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 62ms)
+2026-12-18 07:08:25.954 UTC [638] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 62ms)
+2026-12-18 07:08:26.282 UTC [651] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:08:26.794 UTC [654] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 36ms)
+2026-12-18 07:08:27.220 UTC [656] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 61ms)
+2026-12-18 07:08:27.226 UTC [655] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 63ms)
+2026-12-18 07:08:27.547 UTC [657] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:08:28.066 UTC [658] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 36ms)
+2026-12-18 07:08:28.502 UTC [662] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 64ms)
+2026-12-18 07:08:28.507 UTC [661] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 62ms)
+2026-12-18 07:08:28.830 UTC [673] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:08:29.347 UTC [677] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 35ms)
+2026-12-18 07:08:29.775 UTC [678] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 63ms)
+2026-12-18 07:08:29.775 UTC [679] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 64ms)
+2026-12-18 07:08:30.134 UTC [680] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:08:30.543 UTC [683] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 36ms)
+2026-12-18 07:08:31.320 UTC [696] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:08:31.806 UTC [698] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 35ms)
+2026-12-18 07:08:32.233 UTC [699] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 58ms)
+2026-12-18 07:08:32.235 UTC [700] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:08:32.574 UTC [703] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:08:33.079 UTC [704] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 38ms)
+2026-12-18 07:08:33.517 UTC [717] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 62ms)
+2026-12-18 07:08:33.518 UTC [718] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 62ms)
+2026-12-18 07:08:33.845 UTC [720] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:08:34.354 UTC [721] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 37ms)
+2026-12-18 07:08:34.779 UTC [724] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 58ms)
+2026-12-18 07:08:34.782 UTC [725] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:08:35.116 UTC [726] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:08:35.636 UTC [728] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 37ms)
+2026-12-18 07:08:36.062 UTC [741] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 62ms)
+2026-12-18 07:08:36.064 UTC [742] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 63ms)
+2026-12-18 07:08:36.395 UTC [743] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:08:36.908 UTC [746] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 35ms)
+2026-12-18 07:08:37.331 UTC [747] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:08:37.331 UTC [748] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 63ms)
+2026-12-18 07:08:37.664 UTC [749] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:08:38.189 UTC [752] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 39ms)
+2026-12-18 07:08:38.607 UTC [764] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 59ms)
+2026-12-18 07:08:38.608 UTC [763] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:08:38.947 UTC [767] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:08:39.454 UTC [768] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 36ms)
+2026-12-18 07:08:39.884 UTC [772] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 61ms)
+2026-12-18 07:08:39.885 UTC [771] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 61ms)
+2026-12-18 07:08:40.219 UTC [773] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:08:40.737 UTC [784] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 37ms)
+2026-12-18 07:08:41.159 UTC [789] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 58ms)
+2026-12-18 07:08:41.160 UTC [788] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 59ms)
+2026-12-18 07:08:41.489 UTC [790] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:08:42.017 UTC [793] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 40ms)
+2026-12-18 07:08:42.439 UTC [794] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 61ms)
+2026-12-18 07:08:42.441 UTC [795] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 62ms)
+2026-12-18 07:08:42.775 UTC [796] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:08:43.294 UTC [810] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 37ms)
+2026-12-18 07:08:43.723 UTC [811] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 63ms)
+2026-12-18 07:08:43.724 UTC [812] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 64ms)
+2026-12-18 07:08:44.055 UTC [815] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:08:44.570 UTC [816] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 37ms)
+2026-12-18 07:08:45.000 UTC [818] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 63ms)
+2026-12-18 07:08:45.000 UTC [817] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 63ms)
+2026-12-18 07:08:45.370 UTC [828] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:08:45.757 UTC [832] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 37ms)
+2026-12-18 07:08:46.559 UTC [835] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:08:46.939 UTC [836] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 39ms)
+2026-12-18 07:08:47.363 UTC [839] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 62ms)
+2026-12-18 07:08:47.367 UTC [840] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 63ms)
+2026-12-18 07:08:47.716 UTC [841] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:08:48.210 UTC [853] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 37ms)
+2026-12-18 07:08:48.634 UTC [856] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 61ms)
+2026-12-18 07:08:48.634 UTC [857] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 61ms)
+2026-12-18 07:08:48.972 UTC [858] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:08:49.485 UTC [861] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 37ms)
+2026-12-18 07:08:49.914 UTC [862] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 62ms)
+2026-12-18 07:08:49.919 UTC [863] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 64ms)
+2026-12-18 07:08:49.923 UTC [863] LOG:  process 863 still waiting for AccessExclusiveLock on object 0 of class 1262 of database 0 after 1.628 ms
+2026-12-18 07:08:49.923 UTC [863] DETAIL:  Process holding the lock: 862. Wait queue: 863.
+2026-12-18 07:08:49.947 UTC [863] LOG:  process 863 acquired AccessExclusiveLock on object 0 of class 1262 of database 0 after 25.558 ms
+2026-12-18 07:08:50.263 UTC [874] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 33ms)
+2026-12-18 07:08:50.743 UTC [878] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 36ms)
+2026-12-18 07:08:51.172 UTC [879] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:08:51.173 UTC [880] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:08:51.504 UTC [883] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:08:52.019 UTC [884] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 38ms)
+2026-12-18 07:08:52.452 UTC [886] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 62ms)
+2026-12-18 07:08:52.454 UTC [887] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 64ms)
+2026-12-18 07:08:52.780 UTC [899] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:08:53.295 UTC [901] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 36ms)
+2026-12-18 07:08:53.722 UTC [904] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 61ms)
+2026-12-18 07:08:53.723 UTC [905] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:08:54.056 UTC [906] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:08:54.575 UTC [909] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 36ms)
+2026-12-18 07:08:55.006 UTC [916] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 59ms)
+2026-12-18 07:08:55.009 UTC [917] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 61ms)
+2026-12-18 07:08:55.016 UTC [917] LOG:  process 917 still waiting for AccessExclusiveLock on object 0 of class 1262 of database 0 after 2.540 ms
+2026-12-18 07:08:55.016 UTC [917] DETAIL:  Process holding the lock: 916. Wait queue: 917.
+2026-12-18 07:08:55.060 UTC [917] LOG:  process 917 acquired AccessExclusiveLock on object 0 of class 1262 of database 0 after 46.523 ms
+2026-12-18 07:08:55.517 UTC [924] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 33ms)
+2026-12-18 07:08:55.917 UTC [926] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 39ms)
+2026-12-18 07:08:56.266 UTC [928] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:08:56.272 UTC [927] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 64ms)
+2026-12-18 07:08:56.714 UTC [931] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:08:57.085 UTC [932] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 38ms)
+2026-12-18 07:08:57.521 UTC [943] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 64ms)
+2026-12-18 07:08:57.522 UTC [944] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 64ms)
+2026-12-18 07:08:57.851 UTC [948] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:08:58.369 UTC [949] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 39ms)
+2026-12-18 07:08:58.792 UTC [953] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:08:58.792 UTC [952] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:08:59.123 UTC [954] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:08:59.643 UTC [955] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 37ms)
+2026-12-18 07:09:00.065 UTC [968] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 59ms)
+2026-12-18 07:09:00.066 UTC [969] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:09:00.397 UTC [970] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:09:00.922 UTC [973] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 36ms)
+2026-12-18 07:09:01.340 UTC [975] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 58ms)
+2026-12-18 07:09:01.340 UTC [974] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 59ms)
+2026-12-18 07:09:01.671 UTC [976] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:09:02.221 UTC [987] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 40ms)
+2026-12-18 07:09:02.626 UTC [991] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 61ms)
+2026-12-18 07:09:02.627 UTC [992] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 63ms)
+2026-12-18 07:09:02.961 UTC [995] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:09:03.481 UTC [996] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 35ms)
+2026-12-18 07:09:03.908 UTC [998] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 62ms)
+2026-12-18 07:09:03.909 UTC [997] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 62ms)
+2026-12-18 07:09:04.238 UTC [1001] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:09:04.765 UTC [1012] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 37ms)
+2026-12-18 07:09:05.186 UTC [1017] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 59ms)
+2026-12-18 07:09:05.187 UTC [1016] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 59ms)
+2026-12-18 07:09:05.520 UTC [1018] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:09:06.042 UTC [1019] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 37ms)
+2026-12-18 07:09:06.476 UTC [1023] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 64ms)
+2026-12-18 07:09:06.477 UTC [1022] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 64ms)
+2026-12-18 07:09:06.807 UTC [1024] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:09:07.383 UTC [1037] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 37ms)
+2026-12-18 07:09:07.760 UTC [1040] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:09:07.760 UTC [1039] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:09:08.092 UTC [1041] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:09:08.606 UTC [1044] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 37ms)
+2026-12-18 07:09:09.041 UTC [1045] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 63ms)
+2026-12-18 07:09:09.047 UTC [1046] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 67ms)
+2026-12-18 07:09:09.386 UTC [1057] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 35ms)
+2026-12-18 07:09:09.781 UTC [1060] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 37ms)
+2026-12-18 07:09:10.578 UTC [1062] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:09:10.973 UTC [1064] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 38ms)
+2026-12-18 07:09:11.392 UTC [1066] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 63ms)
+2026-12-18 07:09:11.397 UTC [1067] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 67ms)
+2026-12-18 07:09:11.791 UTC [1078] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 33ms)
+2026-12-18 07:09:12.198 UTC [1081] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 38ms)
+2026-12-18 07:09:12.543 UTC [1083] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 62ms)
+2026-12-18 07:09:12.581 UTC [1084] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 65ms)
+2026-12-18 07:09:13.001 UTC [1086] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:09:13.389 UTC [1087] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 39ms)
+2026-12-18 07:09:13.818 UTC [1090] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 63ms)
+2026-12-18 07:09:13.818 UTC [1091] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 63ms)
+2026-12-18 07:09:14.157 UTC [1102] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:09:14.570 UTC [1104] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 39ms)
+2026-12-18 07:09:15.380 UTC [1107] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:09:15.756 UTC [1109] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 37ms)
+2026-12-18 07:09:16.191 UTC [1112] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 62ms)
+2026-12-18 07:09:16.191 UTC [1111] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 62ms)
+2026-12-18 07:09:16.520 UTC [1123] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:09:17.038 UTC [1127] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 35ms)
+2026-12-18 07:09:17.461 UTC [1128] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:09:17.462 UTC [1129] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:09:17.803 UTC [1130] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:09:18.319 UTC [1133] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 36ms)
+2026-12-18 07:09:18.749 UTC [1134] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 59ms)
+2026-12-18 07:09:18.752 UTC [1135] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:09:19.084 UTC [1149] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:09:19.609 UTC [1150] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 35ms)
+2026-12-18 07:09:20.034 UTC [1153] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 59ms)
+2026-12-18 07:09:20.035 UTC [1152] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:09:20.368 UTC [1155] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:09:20.889 UTC [1156] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 36ms)
+2026-12-18 07:09:21.323 UTC [1169] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:09:21.323 UTC [1170] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:09:21.651 UTC [1172] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:09:22.173 UTC [1174] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 37ms)
+2026-12-18 07:09:22.599 UTC [1177] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 59ms)
+2026-12-18 07:09:22.603 UTC [1176] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 61ms)
+2026-12-18 07:09:22.929 UTC [1178] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:09:23.455 UTC [1181] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 37ms)
+2026-12-18 07:09:23.882 UTC [1194] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:09:23.884 UTC [1193] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:09:24.215 UTC [1197] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:09:24.740 UTC [1198] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 36ms)
+2026-12-18 07:09:25.168 UTC [1200] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:09:25.169 UTC [1201] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 62ms)
+2026-12-18 07:09:25.504 UTC [1203] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:09:26.035 UTC [1214] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 39ms)
+2026-12-18 07:09:26.463 UTC [1218] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 61ms)
+2026-12-18 07:09:26.465 UTC [1219] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 64ms)
+2026-12-18 07:09:26.798 UTC [1220] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:09:27.198 UTC [1221] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 40ms)
+2026-12-18 07:09:28.009 UTC [1224] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:09:28.388 UTC [1236] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 36ms)
+2026-12-18 07:09:28.831 UTC [1239] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 63ms)
+2026-12-18 07:09:28.832 UTC [1240] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 64ms)
+2026-12-18 07:09:29.174 UTC [1241] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:09:29.578 UTC [1244] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 37ms)
+2026-12-18 07:09:30.383 UTC [1246] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:09:30.765 UTC [1258] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 39ms)
+2026-12-18 07:09:31.193 UTC [1260] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 63ms)
+2026-12-18 07:09:31.193 UTC [1261] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 64ms)
+2026-12-18 07:09:31.528 UTC [1264] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:09:32.050 UTC [1265] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 38ms)
+2026-12-18 07:09:32.486 UTC [1268] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 62ms)
+2026-12-18 07:09:32.488 UTC [1267] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 66ms)
+2026-12-18 07:09:32.823 UTC [1270] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:09:33.232 UTC [1281] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 39ms)
+2026-12-18 07:09:34.029 UTC [1285] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:09:34.408 UTC [1286] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 37ms)
+2026-12-18 07:09:34.839 UTC [1289] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 58ms)
+2026-12-18 07:09:34.841 UTC [1290] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:09:35.175 UTC [1291] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:09:35.693 UTC [1304] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 37ms)
+2026-12-18 07:09:36.115 UTC [1307] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 59ms)
+2026-12-18 07:09:36.115 UTC [1306] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:09:36.460 UTC [1308] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:09:36.876 UTC [1311] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 38ms)
+2026-12-18 07:09:37.671 UTC [1312] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:09:38.046 UTC [1326] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 36ms)
+2026-12-18 07:09:38.477 UTC [1327] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 59ms)
+2026-12-18 07:09:38.478 UTC [1328] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:09:38.811 UTC [1330] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:09:39.332 UTC [1332] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 36ms)
+2026-12-18 07:09:39.761 UTC [1333] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:09:39.763 UTC [1334] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:09:40.097 UTC [1343] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:09:40.616 UTC [1349] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 35ms)
+2026-12-18 07:09:41.044 UTC [1352] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:09:41.045 UTC [1351] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 61ms)
+2026-12-18 07:09:41.383 UTC [1354] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:09:41.812 UTC [1355] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 37ms)
+2026-12-18 07:09:42.236 UTC [1358] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 59ms)
+2026-12-18 07:09:42.239 UTC [1359] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:09:42.577 UTC [1370] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:09:43.099 UTC [1373] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 38ms)
+2026-12-18 07:09:43.527 UTC [1376] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 59ms)
+2026-12-18 07:09:43.528 UTC [1375] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 59ms)
+2026-12-18 07:09:43.862 UTC [1377] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:09:44.383 UTC [1380] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 35ms)
+2026-12-18 07:09:44.814 UTC [1381] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:09:44.817 UTC [1382] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 61ms)
+2026-12-18 07:09:45.149 UTC [1395] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:09:45.669 UTC [1397] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 37ms)
+2026-12-18 07:09:46.093 UTC [1398] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 61ms)
+2026-12-18 07:09:46.093 UTC [1399] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 61ms)
+2026-12-18 07:09:46.435 UTC [1402] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:09:46.953 UTC [1403] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 35ms)
+2026-12-18 07:09:47.387 UTC [1416] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 59ms)
+2026-12-18 07:09:47.388 UTC [1417] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 59ms)
+2026-12-18 07:09:47.729 UTC [1419] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:09:48.130 UTC [1420] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 35ms)
+2026-12-18 07:09:48.925 UTC [1423] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:09:49.317 UTC [1424] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 36ms)
+2026-12-18 07:09:49.735 UTC [1438] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 58ms)
+2026-12-18 07:09:49.736 UTC [1437] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 58ms)
+2026-12-18 07:09:50.067 UTC [1440] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:09:50.589 UTC [1443] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 36ms)
+2026-12-18 07:09:51.012 UTC [1444] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:09:51.014 UTC [1445] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 62ms)
+2026-12-18 07:09:51.348 UTC [1446] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:09:51.888 UTC [1449] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 37ms)
+2026-12-18 07:09:52.305 UTC [1460] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:09:52.306 UTC [1461] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 62ms)
+2026-12-18 07:09:52.638 UTC [1464] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:09:53.169 UTC [1465] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 36ms)
+2026-12-18 07:09:53.600 UTC [1468] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 61ms)
+2026-12-18 07:09:53.601 UTC [1467] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:09:53.933 UTC [1470] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:09:54.460 UTC [1481] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 36ms)
+2026-12-18 07:09:54.879 UTC [1485] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 59ms)
+2026-12-18 07:09:54.879 UTC [1486] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 59ms)
+2026-12-18 07:09:55.226 UTC [1487] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:09:55.702 UTC [1489] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 35ms)
+2026-12-18 07:09:56.130 UTC [1491] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 58ms)
+2026-12-18 07:09:56.130 UTC [1492] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 59ms)
+2026-12-18 07:09:56.487 UTC [1493] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:09:56.893 UTC [1506] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 38ms)
+2026-12-18 07:09:57.695 UTC [1508] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:09:58.072 UTC [1511] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 36ms)
+2026-12-18 07:09:58.501 UTC [1512] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 58ms)
+2026-12-18 07:09:58.502 UTC [1513] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 59ms)
+2026-12-18 07:09:58.872 UTC [1515] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 34ms)
+2026-12-18 07:09:59.267 UTC [1527] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 39ms)
+2026-12-18 07:09:59.694 UTC [1530] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 63ms)
+2026-12-18 07:09:59.695 UTC [1529] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 64ms)
+2026-12-18 07:10:00.025 UTC [1533] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:10:00.432 UTC [1534] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 37ms)
+2026-12-18 07:10:01.238 UTC [1537] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 34ms)
+2026-12-18 07:10:01.612 UTC [1548] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 35ms)
+2026-12-18 07:10:02.049 UTC [1552] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 61ms)
+2026-12-18 07:10:02.050 UTC [1551] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:10:02.382 UTC [1554] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 28ms)
+2026-12-18 07:10:02.783 UTC [1555] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 35ms)
+2026-12-18 07:10:03.597 UTC [1558] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:10:03.983 UTC [1569] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 38ms)
+2026-12-18 07:10:04.409 UTC [1573] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 58ms)
+2026-12-18 07:10:04.410 UTC [1574] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 59ms)
+2026-12-18 07:10:04.751 UTC [1575] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:10:05.145 UTC [1576] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 35ms)
+2026-12-18 07:10:05.963 UTC [1579] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:10:06.335 UTC [1591] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 36ms)
+2026-12-18 07:10:06.773 UTC [1594] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 62ms)
+2026-12-18 07:10:06.776 UTC [1595] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 64ms)
+2026-12-18 07:10:07.123 UTC [1596] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 34ms)
+2026-12-18 07:10:07.512 UTC [1599] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 36ms)
+2026-12-18 07:10:08.324 UTC [1600] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 33ms)
+2026-12-18 07:10:08.695 UTC [1613] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 37ms)
+2026-12-18 07:10:09.131 UTC [1615] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 59ms)
+2026-12-18 07:10:09.132 UTC [1616] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 61ms)
+2026-12-18 07:10:09.465 UTC [1619] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:10:09.874 UTC [1620] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 36ms)
+2026-12-18 07:10:10.679 UTC [1623] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:10:11.057 UTC [1635] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 37ms)
+2026-12-18 07:10:11.485 UTC [1638] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:10:11.485 UTC [1639] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:10:11.824 UTC [1640] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:10:12.316 UTC [1641] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 38ms)
+2026-12-18 07:10:12.743 UTC [1644] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:10:12.743 UTC [1645] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 61ms)
+2026-12-18 07:10:13.106 UTC [1646] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:10:13.511 UTC [1658] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 37ms)
+2026-12-18 07:10:14.314 UTC [1661] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:10:14.698 UTC [1664] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 37ms)
+2026-12-18 07:10:15.135 UTC [1665] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:10:15.137 UTC [1666] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 62ms)
+2026-12-18 07:10:15.491 UTC [1675] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 33ms)
+2026-12-18 07:10:15.905 UTC [1681] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 38ms)
+2026-12-18 07:10:16.273 UTC [1682] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 63ms)
+2026-12-18 07:10:16.366 UTC [1683] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 67ms)
+2026-12-18 07:10:16.619 UTC [1684] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:10:17.149 UTC [1687] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 37ms)
+2026-12-18 07:10:17.588 UTC [1689] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 63ms)
+2026-12-18 07:10:17.588 UTC [1688] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 63ms)
+2026-12-18 07:10:17.939 UTC [1702] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:10:18.341 UTC [1704] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 36ms)
+2026-12-18 07:10:18.741 UTC [1705] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 69ms)
+2026-12-18 07:10:18.777 UTC [1706] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 70ms)
+2026-12-18 07:10:19.099 UTC [1709] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 34ms)
+2026-12-18 07:10:19.531 UTC [1710] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 41ms)
+2026-12-18 07:10:19.886 UTC [1712] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 65ms)
+2026-12-18 07:10:19.981 UTC [1714] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 72ms)
+2026-12-18 07:10:20.244 UTC [1726] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:10:20.780 UTC [1728] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 42ms)
+2026-12-18 07:10:21.209 UTC [1731] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 64ms)
+2026-12-18 07:10:21.214 UTC [1732] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 66ms)
+2026-12-18 07:10:21.553 UTC [1733] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:10:21.954 UTC [1734] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 36ms)
+2026-12-18 07:10:22.757 UTC [1748] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:10:23.142 UTC [1751] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 38ms)
+2026-12-18 07:10:23.571 UTC [1752] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 59ms)
+2026-12-18 07:10:23.573 UTC [1753] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 61ms)
+2026-12-18 07:10:23.909 UTC [1754] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:10:24.318 UTC [1757] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 35ms)
+2026-12-18 07:10:25.132 UTC [1769] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:10:25.503 UTC [1772] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 36ms)
+2026-12-18 07:10:25.933 UTC [1773] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:10:25.935 UTC [1774] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 61ms)
+2026-12-18 07:10:26.269 UTC [1777] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:10:26.674 UTC [1778] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 36ms)
+2026-12-18 07:10:27.502 UTC [1792] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:10:27.881 UTC [1793] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 37ms)
+2026-12-18 07:10:28.310 UTC [1795] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 58ms)
+2026-12-18 07:10:28.311 UTC [1796] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:10:28.648 UTC [1798] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:10:29.055 UTC [1799] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 36ms)
+2026-12-18 07:10:29.862 UTC [1819] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:10:30.252 UTC [1821] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 35ms)
+2026-12-18 07:10:30.678 UTC [1824] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 59ms)
+2026-12-18 07:10:30.680 UTC [1825] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 61ms)
+2026-12-18 07:10:31.031 UTC [1826] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:10:31.437 UTC [1827] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 37ms)
+2026-12-18 07:10:32.243 UTC [1841] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:10:32.631 UTC [1844] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 37ms)
+2026-12-18 07:10:33.056 UTC [1845] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 59ms)
+2026-12-18 07:10:33.058 UTC [1846] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 61ms)
+2026-12-18 07:10:33.393 UTC [1847] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:10:33.804 UTC [1850] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 38ms)
+2026-12-18 07:10:34.622 UTC [1863] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:10:35.001 UTC [1865] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 35ms)
+2026-12-18 07:10:35.445 UTC [1866] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 62ms)
+2026-12-18 07:10:35.448 UTC [1867] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 64ms)
+2026-12-18 07:10:35.781 UTC [1870] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:10:36.194 UTC [1871] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 39ms)
+2026-12-18 07:10:37.010 UTC [1884] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:10:37.388 UTC [1885] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 37ms)
+2026-12-18 07:10:37.829 UTC [1887] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 63ms)
+2026-12-18 07:10:37.832 UTC [1886] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 66ms)
+2026-12-18 07:10:38.173 UTC [1890] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:10:38.582 UTC [1891] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 38ms)
+2026-12-18 07:10:39.397 UTC [1905] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:10:39.771 UTC [1906] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 35ms)
+2026-12-18 07:10:40.210 UTC [1909] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:10:40.211 UTC [1910] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 61ms)
+2026-12-18 07:10:40.550 UTC [1911] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 28ms)
+2026-12-18 07:10:40.963 UTC [1912] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 35ms)
+2026-12-18 07:10:41.779 UTC [1926] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 28ms)
+2026-12-18 07:10:42.159 UTC [1929] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 35ms)
+2026-12-18 07:10:42.601 UTC [1931] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 59ms)
+2026-12-18 07:10:42.605 UTC [1930] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 62ms)
+2026-12-18 07:10:42.953 UTC [1932] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 34ms)
+2026-12-18 07:10:43.361 UTC [1935] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 41ms)
+2026-12-18 07:10:44.166 UTC [1949] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:10:44.545 UTC [1950] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 35ms)
+2026-12-18 07:10:44.991 UTC [1952] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 62ms)
+2026-12-18 07:10:44.992 UTC [1951] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 63ms)
+2026-12-18 07:10:45.333 UTC [1955] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:10:45.819 UTC [1956] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 39ms)
+2026-12-18 07:10:46.265 UTC [1971] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 66ms)
+2026-12-18 07:10:46.265 UTC [1970] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 65ms)
+2026-12-18 07:10:46.604 UTC [1972] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:10:47.005 UTC [1973] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 36ms)
+2026-12-18 07:10:47.819 UTC [1976] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:10:48.215 UTC [1977] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 37ms)
+2026-12-18 07:10:48.635 UTC [1991] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:10:48.637 UTC [1992] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 63ms)
+2026-12-18 07:10:48.987 UTC [1993] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:10:49.324 UTC [1996] LOG:  generation-test retirement lock witness-exclusive ga.w1
+2026-12-18 07:10:49.325 UTC [1996] LOG:  generation-test retirement lock parent-exclusive ga.generations
+2026-12-18 07:10:49.332 UTC [1996] LOG:  generation-test retirement failure state=Some("55P03") message=could not obtain lock on relation "ga.generations"
+2026-12-18 07:10:49.348 UTC [69] WARNING:  pg_trickle: parallel dispatch — job 529 failed (retryable), backoff 750ms
+2026-12-18 07:10:50.116 UTC [1997] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:10:50.297 UTC [2000] LOG:  generation-test retirement lock witness-exclusive ga.w1
+2026-12-18 07:10:50.298 UTC [2000] LOG:  generation-test retirement lock parent-exclusive ga.generations
+2026-12-18 07:10:50.304 UTC [2000] LOG:  generation-test retirement failure state=Some("55P03") message=could not obtain lock on relation "ga.generations"
+2026-12-18 07:10:50.323 UTC [69] WARNING:  pg_trickle: parallel dispatch — job 531 failed (retryable), backoff 2500ms
+2026-12-18 07:10:51.327 UTC [2013] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:10:52.471 UTC [2017] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:10:52.997 UTC [2028] LOG:  generation-test retirement lock witness-exclusive ga.w1
+2026-12-18 07:10:52.998 UTC [2028] LOG:  generation-test retirement lock parent-exclusive ga.generations
+2026-12-18 07:10:53.005 UTC [2028] LOG:  generation-test retirement failure state=Some("55P03") message=could not obtain lock on relation "ga.generations"
+2026-12-18 07:10:53.054 UTC [69] WARNING:  pg_trickle: parallel dispatch — job 534 failed (retryable), backoff 3000ms
+2026-12-18 07:10:53.703 UTC [2032] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:10:54.850 UTC [2035] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:10:55.985 UTC [2049] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:10:56.279 UTC [2050] LOG:  generation-test retirement lock witness-exclusive ga.w1
+2026-12-18 07:10:56.279 UTC [2050] LOG:  generation-test retirement lock parent-exclusive ga.generations
+2026-12-18 07:10:56.286 UTC [2050] LOG:  generation-test retirement failure state=Some("55P03") message=could not obtain lock on relation "ga.generations"
+2026-12-18 07:10:56.341 UTC [69] WARNING:  pg_trickle: parallel dispatch — job 538 failed (retryable), backoff 10000ms
+2026-12-18 07:10:57.219 UTC [2053] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:10:58.451 UTC [2068] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:10:59.582 UTC [2071] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:11:00.718 UTC [2084] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:11:01.836 UTC [2087] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:11:02.952 UTC [2101] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 28ms)
+2026-12-18 07:11:04.079 UTC [2104] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 28ms)
+2026-12-18 07:11:05.204 UTC [2118] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:11:06.321 UTC [2121] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:11:06.504 UTC [2123] LOG:  generation-test retirement lock witness-exclusive ga.w1
+2026-12-18 07:11:06.505 UTC [2123] LOG:  generation-test retirement lock parent-exclusive ga.generations
+2026-12-18 07:11:06.505 UTC [2123] LOG:  generation-test retirement lock leaf-exclusive "ga"."__pgt_shadow_1_1"
+2026-12-18 07:11:06.810 UTC [2123] LOG:  pg_trickle: refreshed ga.engine (DIFFERENTIAL, +4 -0 rows, 218ms)
+2026-12-18 07:11:07.133 UTC [2136] LOG:  pg_trickle: refreshed public.silver (DIFFERENTIAL, +4 -0 rows, 146ms)
+2026-12-18 07:11:07.143 UTC [2135] LOG:  pg_trickle: refreshed public.gold (DIFFERENTIAL, +1 -0 rows, 155ms)
+2026-12-18 07:11:07.473 UTC [2139] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 28ms)
+2026-12-18 07:11:07.867 UTC [2141] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 69ms)
+2026-12-18 07:11:08.270 UTC [2142] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 59ms)
+2026-12-18 07:11:08.273 UTC [2143] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 62ms)
+2026-12-18 07:11:08.615 UTC [2145] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:11:09.110 UTC [2147] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:11:09.550 UTC [2160] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 61ms)
+2026-12-18 07:11:09.550 UTC [2159] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 61ms)
+2026-12-18 07:11:09.888 UTC [2163] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:11:10.421 UTC [2164] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:11:10.819 UTC [2167] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 62ms)
+2026-12-18 07:11:10.820 UTC [2168] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 64ms)
+2026-12-18 07:11:11.150 UTC [2169] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:11:11.645 UTC [2177] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 33ms)
+2026-12-18 07:11:12.079 UTC [2185] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 62ms)
+2026-12-18 07:11:12.081 UTC [2186] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 64ms)
+2026-12-18 07:11:12.430 UTC [2187] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:11:12.821 UTC [2189] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:11:13.669 UTC [2191] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 33ms)
+2026-12-18 07:11:14.107 UTC [2204] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:11:14.464 UTC [2207] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 59ms)
+2026-12-18 07:11:14.464 UTC [2206] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 59ms)
+2026-12-18 07:11:14.800 UTC [2209] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:11:15.288 UTC [2211] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 28ms)
+2026-12-18 07:11:15.942 UTC [2214] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:11:16.535 UTC [2225] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:11:16.949 UTC [2229] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 56ms)
+2026-12-18 07:11:16.949 UTC [2230] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 56ms)
+2026-12-18 07:11:17.272 UTC [2231] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:11:17.905 UTC [2233] LOG:  pg_trickle: refreshed ga.engine (DIFFERENTIAL, +4 -0 rows, 195ms)
+2026-12-18 07:11:18.212 UTC [2236] LOG:  pg_trickle: refreshed public.silver (DIFFERENTIAL, +4 -0 rows, 138ms)
+2026-12-18 07:11:18.218 UTC [2235] LOG:  pg_trickle: refreshed public.gold (DIFFERENTIAL, +1 -0 rows, 145ms)
+2026-12-18 07:11:18.449 UTC [2237] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 27ms)
+2026-12-18 07:11:19.035 UTC [2251] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 62ms)
+2026-12-18 07:11:19.445 UTC [2252] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 55ms)
+2026-12-18 07:11:19.446 UTC [2253] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 57ms)
+2026-12-18 07:11:19.780 UTC [2255] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 27ms)
+2026-12-18 07:11:20.218 UTC [2257] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 26ms)
+2026-12-18 07:11:21.005 UTC [2260] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:11:21.448 UTC [2272] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 25ms)
+2026-12-18 07:11:21.687 UTC [2273] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 62ms)
+2026-12-18 07:11:21.688 UTC [2274] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 64ms)
+2026-12-18 07:11:22.232 UTC [2277] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 27ms)
+2026-12-18 07:11:22.707 UTC [2279] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 26ms)
+2026-12-18 07:11:22.929 UTC [2281] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 57ms)
+2026-12-18 07:11:22.932 UTC [2280] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 57ms)
+2026-12-18 07:11:23.368 UTC [2283] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 28ms)
+2026-12-18 07:11:23.943 UTC [2296] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 26ms)
+2026-12-18 07:11:24.160 UTC [2298] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 56ms)
+2026-12-18 07:11:24.160 UTC [2299] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 56ms)
+2026-12-18 07:11:24.482 UTC [2300] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 27ms)
+2026-12-18 07:11:25.152 UTC [2303] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 28ms)
+2026-12-18 07:11:25.375 UTC [2305] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 56ms)
+2026-12-18 07:11:25.376 UTC [2304] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 58ms)
+2026-12-18 07:11:25.814 UTC [2315] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:11:26.421 UTC [2320] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:11:26.638 UTC [2321] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 58ms)
+2026-12-18 07:11:26.639 UTC [2322] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:11:26.974 UTC [2324] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 28ms)
+2026-12-18 07:11:27.770 UTC [2326] LOG:  pg_trickle: refreshed ga.engine (DIFFERENTIAL, +4 -0 rows, 208ms)
+2026-12-18 07:11:28.088 UTC [2329] LOG:  pg_trickle: refreshed public.silver (DIFFERENTIAL, +4 -0 rows, 145ms)
+2026-12-18 07:11:28.096 UTC [2328] LOG:  pg_trickle: refreshed public.gold (DIFFERENTIAL, +1 -0 rows, 154ms)
+2026-12-18 07:11:28.312 UTC [2341] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:11:28.855 UTC [2343] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 69ms)
+2026-12-18 07:11:29.254 UTC [2346] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 56ms)
+2026-12-18 07:11:29.255 UTC [2347] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 57ms)
+2026-12-18 07:11:29.576 UTC [2348] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 27ms)
+2026-12-18 07:11:30.072 UTC [2350] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 27ms)
+2026-12-18 07:11:30.713 UTC [2363] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 27ms)
+2026-12-18 07:11:31.281 UTC [2366] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 27ms)
+2026-12-18 07:11:31.512 UTC [2367] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 59ms)
+2026-12-18 07:11:31.512 UTC [2368] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 59ms)
+2026-12-18 07:11:31.941 UTC [2370] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 27ms)
+2026-12-18 07:11:32.503 UTC [2372] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 25ms)
+2026-12-18 07:11:32.739 UTC [2373] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 59ms)
+2026-12-18 07:11:32.740 UTC [2374] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 58ms)
+2026-12-18 07:11:33.158 UTC [2387] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 27ms)
+2026-12-18 07:11:33.745 UTC [2389] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 27ms)
+2026-12-18 07:11:33.968 UTC [2392] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 57ms)
+2026-12-18 07:11:33.969 UTC [2391] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 57ms)
+2026-12-18 07:11:34.099 UTC [61] LOG:  checkpoint complete: wrote 76 buffers (0.5%), wrote 6 SLRU buffers; 0 WAL file(s) added, 0 removed, 33 recycled; write=229.072 s, sync=0.021 s, total=229.124 s; sync files=158, longest=0.002 s, average=0.001 s; distance=541015 kB, estimate=541015 kB; lsn=0/7772FBF8, redo lsn=0/6415E4C8
+2026-12-18 07:11:34.277 UTC [2393] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 27ms)
+2026-12-18 07:11:34.984 UTC [2396] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 26ms)
+2026-12-18 07:11:35.220 UTC [2398] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 58ms)
+2026-12-18 07:11:35.223 UTC [2397] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 61ms)
+2026-12-18 07:11:35.528 UTC [2411] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 27ms)
+2026-12-18 07:11:36.192 UTC [2413] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 26ms)
+2026-12-18 07:11:36.426 UTC [2415] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 62ms)
+2026-12-18 07:11:36.429 UTC [2414] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 64ms)
+2026-12-18 07:11:36.759 UTC [2417] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:11:37.163 UTC [68] LOG:  process 68 still waiting for AccessShareLock on relation 16407 of database 5 after 1.310 ms
+2026-12-18 07:11:37.163 UTC [68] DETAIL:  Process holding the lock: 2409. Wait queue: 68.
+2026-12-18 07:11:37.163 UTC [68] STATEMENT:  SELECT count(*) FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING(pgt_id)
+	        WHERE s.pgt_schema='ga' AND s.pgt_name='engine' AND h.action='DIFFERENTIAL' AND h.status='COMPLETED'
+2026-12-18 07:11:37.167 UTC [2409] ERROR:  canceling autovacuum task
+2026-12-18 07:11:37.167 UTC [2409] CONTEXT:  while truncating relation "pgtrickle.pgt_stream_tables" to 13 blocks
+	automatic vacuum of table "postgres.pgtrickle.pgt_stream_tables"
+2026-12-18 07:11:37.168 UTC [68] LOG:  process 68 acquired AccessShareLock on relation 16407 of database 5 after 5.982 ms
+2026-12-18 07:11:37.168 UTC [68] STATEMENT:  SELECT count(*) FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING(pgt_id)
+	        WHERE s.pgt_schema='ga' AND s.pgt_name='engine' AND h.action='DIFFERENTIAL' AND h.status='COMPLETED'
+2026-12-18 07:11:37.649 UTC [2419] LOG:  pg_trickle: refreshed ga.engine (DIFFERENTIAL, +4 -0 rows, 204ms)
+2026-12-18 07:11:37.968 UTC [2433] LOG:  pg_trickle: refreshed public.silver (DIFFERENTIAL, +4 -0 rows, 145ms)
+2026-12-18 07:11:37.970 UTC [2432] LOG:  pg_trickle: refreshed public.gold (DIFFERENTIAL, +1 -0 rows, 148ms)
+2026-12-18 07:11:38.184 UTC [2435] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 27ms)
+2026-12-18 07:11:38.761 UTC [2437] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 61ms)
+2026-12-18 07:11:39.177 UTC [2439] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 59ms)
+2026-12-18 07:11:39.177 UTC [2440] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:11:39.489 UTC [2441] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 27ms)
+2026-12-18 07:11:39.921 UTC [2443] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 27ms)
+2026-12-18 07:11:40.691 UTC [2457] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 27ms)
+2026-12-18 07:11:41.143 UTC [2459] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 25ms)
+2026-12-18 07:11:41.373 UTC [2461] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 56ms)
+2026-12-18 07:11:41.373 UTC [2460] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 56ms)
+2026-12-18 07:11:41.844 UTC [2463] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:11:42.415 UTC [2475] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 28ms)
+2026-12-18 07:11:42.639 UTC [2479] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 56ms)
+2026-12-18 07:11:42.640 UTC [2478] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 58ms)
+2026-12-18 07:11:42.981 UTC [2480] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:11:43.575 UTC [2483] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 27ms)
+2026-12-18 07:11:43.796 UTC [2484] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 57ms)
+2026-12-18 07:11:43.829 UTC [2485] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:11:44.137 UTC [2486] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 28ms)
+2026-12-18 07:11:44.789 UTC [2499] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 28ms)
+2026-12-18 07:11:45.007 UTC [2501] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 57ms)
+2026-12-18 07:11:45.007 UTC [2502] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 57ms)
+2026-12-18 07:11:45.341 UTC [2504] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:11:46.008 UTC [2506] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 28ms)
+2026-12-18 07:11:46.230 UTC [2509] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 59ms)
+2026-12-18 07:11:46.230 UTC [2508] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 59ms)
+2026-12-18 07:11:46.555 UTC [2510] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:11:47.243 UTC [2522] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 61ms)
+2026-12-18 07:11:47.651 UTC [2524] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 58ms)
+2026-12-18 07:11:47.653 UTC [2525] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 59ms)
+2026-12-18 07:11:47.984 UTC [2527] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:11:48.624 UTC [2529] LOG:  pg_trickle: refreshed ga.engine (DIFFERENTIAL, +4 -0 rows, 195ms)
+2026-12-18 07:11:48.933 UTC [2532] LOG:  pg_trickle: refreshed public.silver (DIFFERENTIAL, +4 -0 rows, 140ms)
+2026-12-18 07:11:48.938 UTC [2531] LOG:  pg_trickle: refreshed public.gold (DIFFERENTIAL, +1 -0 rows, 145ms)
+2026-12-18 07:11:49.183 UTC [2533] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:11:49.696 UTC [2546] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 65ms)
+2026-12-18 07:11:50.094 UTC [2549] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 57ms)
+2026-12-18 07:11:50.094 UTC [2548] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 56ms)
+2026-12-18 07:11:50.414 UTC [2551] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 26ms)
+2026-12-18 07:11:50.891 UTC [2552] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 26ms)
+2026-12-18 07:11:51.548 UTC [2555] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:11:52.120 UTC [2568] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 28ms)
+2026-12-18 07:11:52.337 UTC [2569] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 57ms)
+2026-12-18 07:11:52.339 UTC [2570] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 57ms)
+2026-12-18 07:11:52.658 UTC [2572] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 27ms)
+2026-12-18 07:11:53.332 UTC [2574] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 25ms)
+2026-12-18 07:11:53.555 UTC [2576] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 55ms)
+2026-12-18 07:11:53.555 UTC [2577] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 56ms)
+2026-12-18 07:11:53.559 UTC [2577] LOG:  process 2577 still waiting for AccessExclusiveLock on object 0 of class 1262 of database 0 after 1.845 ms
+2026-12-18 07:11:53.559 UTC [2577] DETAIL:  Process holding the lock: 2576. Wait queue: 2577.
+2026-12-18 07:11:53.559 UTC [2577] LOG:  process 2577 acquired AccessExclusiveLock on object 0 of class 1262 of database 0 after 2.036 ms
+2026-12-18 07:11:53.899 UTC [2578] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:11:54.511 UTC [2592] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 28ms)
+2026-12-18 07:11:54.726 UTC [2593] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 56ms)
+2026-12-18 07:11:54.726 UTC [2594] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 57ms)
+2026-12-18 07:11:55.058 UTC [2596] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 27ms)
+2026-12-18 07:11:55.780 UTC [2598] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 28ms)
+2026-12-18 07:11:55.996 UTC [2599] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 57ms)
+2026-12-18 07:11:55.997 UTC [2600] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 57ms)
+2026-12-18 07:11:56.323 UTC [2602] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:11:57.043 UTC [2615] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:11:57.258 UTC [2617] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 58ms)
+2026-12-18 07:11:57.258 UTC [2618] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 58ms)
+2026-12-18 07:11:57.593 UTC [2620] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:11:58.718 UTC [2626] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:11:59.899 UTC [2640] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 28ms)
+2026-12-18 07:12:01.108 UTC [2644] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:12:02.293 UTC [2658] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 28ms)
+2026-12-18 07:12:03.477 UTC [2667] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:12:04.671 UTC [2676] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:12:05.860 UTC [2687] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:12:06.231 UTC [61] LOG:  checkpoint starting: wal
+2026-12-18 07:12:07.055 UTC [2693] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:12:08.248 UTC [2705] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:12:09.447 UTC [2711] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:12:10.651 UTC [2724] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:12:11.840 UTC [2729] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:12:13.042 UTC [2742] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:12:14.248 UTC [2746] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:12:15.446 UTC [2759] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:12:16.622 UTC [2764] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 28ms)
+2026-12-18 07:12:17.828 UTC [2776] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:12:19.007 UTC [2781] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:12:20.205 UTC [2794] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:12:21.401 UTC [2798] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:12:22.581 UTC [2811] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:12:23.378 UTC [2623] LOG:  pg_trickle: shadow cutover build_id=3 publication_us=1254 live_acquire_us=0 hold_before_commit_us=8580 commit_us=1232 phase_us=35983
+2026-12-18 07:12:23.678 UTC [2816] LOG:  pg_trickle: refreshed public.silver (DIFFERENTIAL, +2 -0 rows, 141ms)
+2026-12-18 07:12:23.683 UTC [2815] LOG:  pg_trickle: refreshed public.gold (DIFFERENTIAL, +1 -0 rows, 147ms)
+2026-12-18 07:12:23.909 UTC [2818] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 28ms)
+2026-12-18 07:12:24.826 UTC [69] WARNING:  pg_trickle: parallel dispatch — job 729 failed (retryable), backoff 750ms
+2026-12-18 07:12:25.126 UTC [2833] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:12:25.741 UTC [2836] LOG:  generation-test retirement lock witness-exclusive ga.w2
+2026-12-18 07:12:25.742 UTC [2836] LOG:  generation-test retirement lock parent-exclusive ga.generations
+2026-12-18 07:12:25.742 UTC [2836] LOG:  generation-test retirement lock leaf-exclusive "ga"."__pgt_shadow_1_2"
+2026-12-18 07:12:26.413 UTC [2839] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:12:27.606 UTC [2853] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:12:28.793 UTC [2856] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:12:29.974 UTC [2871] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:12:31.171 UTC [2874] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 28ms)
+2026-12-18 07:12:32.357 UTC [2888] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:12:33.535 UTC [2892] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 28ms)
+2026-12-18 07:12:34.732 UTC [2906] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 34ms)
+2026-12-18 07:12:35.993 UTC [2836] LOG:  process 2836 still waiting for ExclusiveLock on advisory lock [5,7701,103,2] after 1.959 ms
+2026-12-18 07:12:35.993 UTC [2836] DETAIL:  Process holding the lock: 68. Wait queue: 2836.
+2026-12-18 07:12:35.993 UTC [2836] CONTEXT:  SQL statement "SELECT pg_catalog.pg_advisory_xact_lock(7701,103)"
+2026-12-18 07:12:36.036 UTC [68] FATAL:  terminating connection due to unexpected postmaster exit
+2026-12-18 07:12:36.036 UTC [296] FATAL:  terminating connection due to unexpected postmaster exit
+
+PostgreSQL Database directory appears to contain a database; Skipping initialization
+
+2026-12-18 07:12:36.519 UTC [1] LOG:  pg_trickle: initialized (shared_preload_libraries)
+2026-12-18 07:12:36.561 UTC [1] LOG:  starting PostgreSQL 18.7 (Debian 18.7-1.pgdg12+2) on x86_64-pc-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit
+2026-12-18 07:12:36.563 UTC [1] LOG:  listening on IPv4 address "0.0.0.0", port 5432
+2026-12-18 07:12:36.563 UTC [1] LOG:  listening on IPv6 address "::", port 5432
+2026-12-18 07:12:36.565 UTC [1] LOG:  listening on Unix socket "/var/run/postgresql/.s.PGSQL.5432"
+2026-12-18 07:12:36.574 UTC [28] LOG:  database system was interrupted; last known up at 2026-12-18 07:11:34 UTC
+2026-12-18 07:12:36.627 UTC [28] LOG:  database system was not properly shut down; automatic recovery in progress
+2026-12-18 07:12:36.631 UTC [28] LOG:  redo starts at 0/6415E4C8
+2026-12-18 07:12:36.814 UTC [29] FATAL:  the database system is not yet accepting connections
+2026-12-18 07:12:36.814 UTC [29] DETAIL:  Consistent recovery state has not been yet reached.
+2026-12-18 07:12:37.087 UTC [30] FATAL:  the database system is not yet accepting connections
+2026-12-18 07:12:37.087 UTC [30] DETAIL:  Consistent recovery state has not been yet reached.
+2026-12-18 07:12:37.357 UTC [31] FATAL:  the database system is not yet accepting connections
+2026-12-18 07:12:37.357 UTC [31] DETAIL:  Consistent recovery state has not been yet reached.
+2026-12-18 07:12:37.625 UTC [32] FATAL:  the database system is not yet accepting connections
+2026-12-18 07:12:37.625 UTC [32] DETAIL:  Consistent recovery state has not been yet reached.
+2026-12-18 07:12:37.894 UTC [33] FATAL:  the database system is not yet accepting connections
+2026-12-18 07:12:37.894 UTC [33] DETAIL:  Consistent recovery state has not been yet reached.
+2026-12-18 07:12:38.159 UTC [34] FATAL:  the database system is not yet accepting connections
+2026-12-18 07:12:38.159 UTC [34] DETAIL:  Consistent recovery state has not been yet reached.
+2026-12-18 07:12:38.431 UTC [35] FATAL:  the database system is not yet accepting connections
+2026-12-18 07:12:38.431 UTC [35] DETAIL:  Consistent recovery state has not been yet reached.
+2026-12-18 07:12:38.699 UTC [36] FATAL:  the database system is not yet accepting connections
+2026-12-18 07:12:38.699 UTC [36] DETAIL:  Consistent recovery state has not been yet reached.
+2026-12-18 07:12:38.967 UTC [37] FATAL:  the database system is not yet accepting connections
+2026-12-18 07:12:38.967 UTC [37] DETAIL:  Consistent recovery state has not been yet reached.
+2026-12-18 07:12:39.237 UTC [38] FATAL:  the database system is not yet accepting connections
+2026-12-18 07:12:39.237 UTC [38] DETAIL:  Consistent recovery state has not been yet reached.
+2026-12-18 07:12:39.508 UTC [39] FATAL:  the database system is not yet accepting connections
+2026-12-18 07:12:39.508 UTC [39] DETAIL:  Consistent recovery state has not been yet reached.
+2026-12-18 07:12:39.780 UTC [40] FATAL:  the database system is not yet accepting connections
+2026-12-18 07:12:39.780 UTC [40] DETAIL:  Consistent recovery state has not been yet reached.
+2026-12-18 07:12:39.793 UTC [28] LOG:  unexpected pageaddr 0/63C00000 in WAL segment 0000000100000000000000A2, LSN 0/A2C00000, offset 12582912
+2026-12-18 07:12:39.793 UTC [28] LOG:  redo done at 0/A2BFFBA0 system usage: CPU: user: 2.52 s, system: 0.63 s, elapsed: 3.16 s
+2026-12-18 07:12:39.801 UTC [26] LOG:  checkpoint starting: end-of-recovery immediate wait
+2026-12-18 07:12:40.050 UTC [41] FATAL:  the database system is not yet accepting connections
+2026-12-18 07:12:40.050 UTC [41] DETAIL:  Consistent recovery state has not been yet reached.
+2026-12-18 07:12:40.250 UTC [26] LOG:  checkpoint complete: wrote 16281 buffers (99.4%), wrote 36 SLRU buffers; 0 WAL file(s) added, 0 removed, 62 recycled; write=0.083 s, sync=0.320 s, total=0.448 s; sync files=187, longest=0.040 s, average=0.002 s; distance=1026694 kB, estimate=1026694 kB; lsn=0/A2C00048, redo lsn=0/A2C00048
+2026-12-18 07:12:40.259 UTC [1] LOG:  database system is ready to accept connections
+2026-12-18 07:12:40.405 UTC [1] LOG:  received SIGHUP, reloading configuration files
+2026-12-18 07:12:40.406 UTC [1] LOG:  parameter "max_worker_processes" cannot be changed without restarting the server
+2026-12-18 07:12:40.406 UTC [1] LOG:  parameter "pg_trickle.enabled" changed to "on"
+2026-12-18 07:12:40.406 UTC [1] LOG:  configuration file "/var/lib/postgresql/18/docker/postgresql.conf" contains errors; unaffected changes were applied
+2026-12-18 07:12:40.473 UTC [47] LOG:  pg_trickle: crash recovery — reaped 1 abandoned shadow build(s)
+2026-12-18 07:12:40.864 UTC [48] LOG:  generation-test retirement lock witness-exclusive ga.w4
+2026-12-18 07:12:40.903 UTC [49] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 33ms)
+2026-12-18 07:12:42.072 UTC [52] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 27ms)
+2026-12-18 07:12:43.271 UTC [54] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:12:44.459 UTC [56] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 28ms)
+2026-12-18 07:12:45.660 UTC [58] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 27ms)
+2026-12-18 07:12:46.842 UTC [61] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 28ms)
+2026-12-18 07:12:48.039 UTC [63] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:12:49.245 UTC [65] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:12:50.446 UTC [67] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:12:51.641 UTC [69] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:12:52.862 UTC [72] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:12:54.061 UTC [74] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:12:55.274 UTC [76] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:12:56.475 UTC [78] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:12:57.690 UTC [80] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:12:58.877 UTC [83] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 28ms)
+2026-12-18 07:13:00.076 UTC [85] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:13:01.270 UTC [87] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:13:02.466 UTC [89] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 28ms)
+2026-12-18 07:13:03.652 UTC [91] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-18 07:13:04.835 UTC [94] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 27ms)
+2026-12-18 07:13:05.687 UTC [48] LOG:  pg_trickle: shadow cutover build_id=37 publication_us=1285 live_acquire_us=0 hold_before_commit_us=7352 commit_us=1104 phase_us=33130
+2026-12-18 07:13:05.690 UTC [48] LOG:  process 48 still waiting for ExclusiveLock on advisory lock [5,7701,108,2] after 1.794 ms
+2026-12-18 07:13:05.690 UTC [48] DETAIL:  Process holding the lock: 46. Wait queue: 48.
+2026-12-18 07:13:05.690 UTC [48] CONTEXT:  SQL statement "SELECT pg_advisory_xact_lock(7701,108)"
+2026-12-18 07:13:05.728 UTC [26] LOG:  checkpoint starting: immediate force wait
+2026-12-18 07:13:05.869 UTC [26] LOG:  checkpoint complete: wrote 102 buffers (0.6%), wrote 5 SLRU buffers; 0 WAL file(s) added, 0 removed, 20 recycled; write=0.003 s, sync=0.111 s, total=0.142 s; sync files=129, longest=0.059 s, average=0.001 s; distance=319198 kB, estimate=955945 kB; lsn=0/B63BB580, redo lsn=0/B63B79D8
+2026-12-18 07:13:05.870 UTC [26] LOG:  checkpoint starting: immediate force wait
+2026-12-18 07:13:05.876 UTC [26] LOG:  checkpoint complete: wrote 17 buffers (0.1%), wrote 3 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.002 s, sync=0.002 s, total=0.006 s; sync files=14, longest=0.002 s, average=0.001 s; distance=66 kB, estimate=860357 kB; lsn=0/B63C8410, redo lsn=0/B63C83B8
+2026-12-18 07:13:05.915 UTC [46] FATAL:  terminating connection due to unexpected postmaster exit
+
+PostgreSQL Database directory appears to contain a database; Skipping initialization
+
+2026-12-18 07:13:06.339 UTC [1] LOG:  pg_trickle: initialized (shared_preload_libraries)
+2026-12-18 07:13:06.375 UTC [1] LOG:  starting PostgreSQL 18.7 (Debian 18.7-1.pgdg12+2) on x86_64-pc-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit
+2026-12-18 07:13:06.377 UTC [1] LOG:  listening on IPv4 address "0.0.0.0", port 5432
+2026-12-18 07:13:06.378 UTC [1] LOG:  listening on IPv6 address "::", port 5432
+2026-12-18 07:13:06.379 UTC [1] LOG:  listening on Unix socket "/var/run/postgresql/.s.PGSQL.5432"
+2026-12-18 07:13:06.388 UTC [19] LOG:  database system was interrupted; last known up at 2026-12-18 07:13:05 UTC
+2026-12-18 07:13:06.396 UTC [20] FATAL:  the database system is starting up
+2026-12-18 07:13:06.455 UTC [19] LOG:  database system was not properly shut down; automatic recovery in progress
+2026-12-18 07:13:06.458 UTC [19] LOG:  redo starts at 0/B63C83B8
+2026-12-18 07:13:06.459 UTC [19] LOG:  invalid record length at 0/B63C8488: expected at least 24, got 0
+2026-12-18 07:13:06.459 UTC [19] LOG:  redo done at 0/B63C8410 system usage: CPU: user: 0.00 s, system: 0.00 s, elapsed: 0.00 s
+2026-12-18 07:13:06.463 UTC [17] LOG:  checkpoint starting: end-of-recovery immediate wait
+2026-12-18 07:13:06.473 UTC [17] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 3 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.004 s, sync=0.001 s, total=0.010 s; sync files=2, longest=0.001 s, average=0.001 s; distance=0 kB, estimate=0 kB; lsn=0/B63C8488, redo lsn=0/B63C8488
+2026-12-18 07:13:06.479 UTC [1] LOG:  database system is ready to accept connections
+2026-12-18 07:13:06.741 UTC [1] LOG:  received SIGHUP, reloading configuration files
+2026-12-18 07:13:06.743 UTC [1] LOG:  parameter "max_worker_processes" cannot be changed without restarting the server
+2026-12-18 07:13:06.743 UTC [1] LOG:  parameter "pg_trickle.enabled" changed to "on"
+2026-12-18 07:13:06.743 UTC [1] LOG:  configuration file "/var/lib/postgresql/18/docker/postgresql.conf" contains errors; unaffected changes were applied
+2026-12-18 07:13:06.982 UTC [27] LOG:  generation-test retirement lock witness-nudge ga.w3
+2026-12-18 07:13:06.987 UTC [27] LOG:  generation retirement re-armed vacuum on ga.w3
+2026-12-18 07:13:07.015 UTC [28] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-18 07:13:07.076 UTC [27] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 65ms)
+2026-12-18 07:13:07.443 UTC [29] LOG:  pg_trickle: refreshed public.silver (DIFFERENTIAL, +2 -0 rows, 154ms)
+2026-12-18 07:13:07.455 UTC [30] LOG:  pg_trickle: refreshed public.gold (DIFFERENTIAL, +1 -0 rows, 166ms)
+2026-12-18 07:13:08.198 UTC [32] LOG:  generation-test retirement lock witness-exclusive ga.w3
+2026-12-18 07:13:08.199 UTC [32] LOG:  generation-test retirement lock parent-exclusive ga.generations
+2026-12-18 07:13:08.199 UTC [32] LOG:  generation-test retirement lock leaf-exclusive "ga"."__pgt_shadow_1_3"
+2026-12-18 07:13:08.233 UTC [33] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 28ms)
+2026-12-18 07:13:08.258 UTC [17] LOG:  checkpoint starting: immediate force wait
+2026-12-18 07:13:08.291 UTC [17] LOG:  checkpoint complete: wrote 278 buffers (1.7%), wrote 4 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.014 s, sync=0.008 s, total=0.033 s; sync files=81, longest=0.004 s, average=0.001 s; distance=1985 kB, estimate=1985 kB; lsn=0/B65BC1D8, redo lsn=0/B65B8A28
+2026-12-18 07:13:08.293 UTC [17] LOG:  checkpoint starting: immediate force wait
+2026-12-18 07:13:08.299 UTC [17] LOG:  checkpoint complete: wrote 9 buffers (0.1%), wrote 2 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.002 s, total=0.005 s; sync files=10, longest=0.001 s, average=0.001 s; distance=48 kB, estimate=1791 kB; lsn=0/B65C4CB8, redo lsn=0/B65C4C58
+2026-12-18 07:13:08.311 UTC [32] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 24ms)
+2026-12-18 07:13:08.559 UTC [35] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 58ms)
+2026-12-18 07:13:08.560 UTC [34] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 58ms)
+2026-12-18 07:13:09.343 UTC [37] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 27ms)
+2026-12-18 07:13:09.584 UTC [38] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 29ms)
+2026-12-18 07:13:09.947 UTC [39] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 56ms)
+2026-12-18 07:13:09.950 UTC [40] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 57ms)
+2026-12-18 07:13:10.518 UTC [42] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 27ms)
+2026-12-18 07:13:10.750 UTC [43] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 26ms)
+2026-12-18 07:13:11.127 UTC [46] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 57ms)
+2026-12-18 07:13:11.129 UTC [45] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 57ms)
+2026-12-18 07:13:11.678 UTC [47] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 27ms)
+2026-12-18 07:13:11.918 UTC [48] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 28ms)
+2026-12-18 07:13:12.298 UTC [50] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 58ms)
+2026-12-18 07:13:12.301 UTC [51] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 58ms)
+2026-12-18 07:13:12.847 UTC [52] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-18 07:13:13.080 UTC [54] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 28ms)
+2026-12-18 07:13:13.429 UTC [55] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 58ms)
+2026-12-18 07:13:13.515 UTC [56] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 60ms)
+2026-12-18 07:13:13.964 UTC [57] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 27ms)
+2026-12-18 07:13:14.305 UTC [59] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 26ms)
+2026-12-18 07:13:15.163 UTC [61] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 27ms)
+2026-12-18 07:13:15.502 UTC [62] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 25ms)
+2026-12-18 07:13:15.729 UTC [63] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 57ms)
+2026-12-18 07:13:15.730 UTC [64] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 58ms)
+2026-12-18 07:13:16.291 UTC [66] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 27ms)
+2026-12-18 07:13:16.739 UTC [67] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 27ms)
+2026-12-18 07:13:16.970 UTC [68] LOG:  pg_trickle: refreshed public.gold (NO_DATA, +0 -0 rows, 59ms)
+2026-12-18 07:13:16.970 UTC [69] LOG:  pg_trickle: refreshed public.silver (NO_DATA, +0 -0 rows, 61ms)
