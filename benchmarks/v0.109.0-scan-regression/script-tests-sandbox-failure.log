@@ -1,0 +1,209 @@
+....ANN supervisor: request listing failed; retrying after poll interval
+...................................................................................................................{
+  "changed": [],
+  "left_only": [
+    "$.routines.pgtrickle.shadow_build_status()"
+  ],
+  "right_only": []
+}
+{
+  "changed": [],
+  "left_only": [],
+  "right_only": []
+}
+   Running unittests src/lib.rs (target/debug/deps/pg_trickle-123)
+running 4 tests
+test mod_a::t1 ... ok
+test mod_a::t2 ... log line before outcome
+ok
+test mod_a::t3 ... ignored, requires feature
+test mod_a::t4_panic - should panic ... ok
+test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.12s
+...........................................................E...............FF.F...FF........................................
+Benchmark regression check (threshold: 10%, minimum absolute increase: 50.0 ns)
+Compared 1 benchmark(s) from /var/folders/vq/593qxcm57l90w1dlpywl_7nw0000gn/T/tmpf48mddsz/criterion
+
+Below materiality floor (reported, not gated):
+  frontier_json/serialize_1    base=  121.9 ns  new=  138.1 ns  ▲ +13.3%
+
+OK: all 1 benchmark(s) within threshold (10%) or below the 50.0 ns floor
+pg_trickle_e2e_pgvector:0.8.7 image ID: image-id
+pg_trickle_e2e_pgvector:1.0.0 image ID: image-id
+pgvector 0.8.7 -> 1.0.0 upgrade witness passed
+.pg_trickle_e2e_pgvector:0.8.7 image ID: 
+pg_trickle_e2e_pgvector:1.0.0 image ID: 
+
+..................s...............=== Qualification suite: pgvector-0.8.7 (started 2026-12-18T10:14:42.002435+00:00) ===
+=== Qualification suite: pgvector-0.8.7 -> failed in 0.0s (completed 2026-12-18T10:14:42.002534+00:00) ===
+=== Qualification suite: pgvector-catalog-upgrade (started 2026-12-18T10:14:42.002571+00:00) ===
+=== Qualification suite: pgvector-catalog-upgrade -> passed in 0.0s (completed 2026-12-18T10:14:42.002623+00:00) ===
+ERROR: qualification timing evidence already exists: /private/tmp/pg-trickle-v0109-scan/target/pgt-job-runner-dshenxww/qualification-logs/timings/regular--pgvector-0.8.7.json
+ERROR: qualification timing evidence already exists: /private/tmp/pg-trickle-v0109-scan/target/pgt-job-runner-dshenxww/qualification-logs/timings/regular--pgvector-0.8.7.json
+........=== Exact-package centroid cost: 384 dimensions, 1 changed rows, warm cache, serial writer ===
+=== Exact-package centroid cost: 384 dimensions, 1 changed rows, cold cache, serial writer ===
+=== Exact-package centroid cost: 384 dimensions, 1 changed rows, warm cache, concurrent writer ===
+=== Exact-package centroid cost: 384 dimensions, 2500 changed rows, warm cache, serial writer ===
+=== Exact-package centroid cost: 384 dimensions, 2500 changed rows, cold cache, serial writer ===
+=== Exact-package centroid cost: 384 dimensions, 2500 changed rows, warm cache, concurrent writer ===
+.Criterion raw evidence: /var/folders/vq/593qxcm57l90w1dlpywl_7nw0000gn/T/tmpjd1eha8z/qualification-logs/raw/criterion-raw-criterion-refresh-bench/criterion-estimates-criterion-refresh-bench.tar.gz
+.=== Exact-package live RAG: 100000 rows, 768 dimensions ===
+{"candidate_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "cases": [{"batch_latency_seconds": {"application": {"p50": 1.0}, "differential": {"p50": 0.8}, "periodic_full": {"p50": 5.0}}, "candidate_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "cycles": 3, "dimensions": 768, "initial_corpora_exact": {"application": true, "differential": true, "periodic_full": true}, "metadata": {"pg_trickle": "0.109.0", "pgvector": "1.0.0", "postgres": "18.6"}, "package_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "rows": 100000, "samples": [{"corpora_exact": {"application": true, "differential": true, "periodic_full": true}, "retrieval": {"application": {"forced_plan_used_ann_index": false, "metrics": {"forced_recall_at_k": 0.85, "hybrid_recall_at_10": 1.0, "hybrid_underfill": 0, "recall_at_k": 0.9}, "planner_used_ann_index": false}, "differential": {"forced_plan_used_ann_index": true, "metrics": {"forced_recall_at_k": 0.85, "hybrid_recall_at_10": 1.0, "hybrid_underfill": 0, "recall_at_k": 0.9}, "planner_used_ann_index": true}, "periodic_full": {"forced_plan_used_ann_index": false, "metrics": {"forced_recall_at_k": 0.85, "hybrid_recall_at_10": 1.0, "hybrid_underfill": 0, "recall_at_k": 0.9}, "planner_used_ann_index": false}}}]}], "dimensions": [768], "package_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "raw_evidence_files": ["tmpywly24nc/raw/live-rag-100k-768-checkpoint.json", "tmpywly24nc/raw/live-rag-100k-768-docker-stats.jsonl"], "rows": [100000], "selected_cases": [[100000, 768]], "shard_id": "live-rag-100k-768", "status": "complete", "workload": "10,000/100,000-document mixed update/insert/delete corpus, 384/768/1536 dimensions"}
+usage: runner [-h] [--rows {10000,100000} [{10000,100000} ...]]
+              [--dimensions {384,768,1536} [{384,768,1536} ...]]
+              [--case CASES] [--shard-id SHARD_ID]
+runner: error: argument --case: invalid rows 1000000; choose from (10000, 100000)
+usage: runner [-h] [--rows {10000,100000} [{10000,100000} ...]]
+              [--dimensions {384,768,1536} [{384,768,1536} ...]]
+              [--case CASES] [--shard-id SHARD_ID]
+runner: error: duplicate --case entries are not allowed
+usage: runner [-h] [--rows {10000,100000} [{10000,100000} ...]]
+              [--dimensions {384,768,1536} [{384,768,1536} ...]]
+              [--case CASES] [--shard-id SHARD_ID]
+runner: error: --case/--shard-id cannot be combined with --rows/--dimensions
+......{"command": ["cargo", "nextest", "run", "--profile", "ci", "--retries", "0", "--test", "catalog_tests", "--test", "extension_tests", "--test", "monitoring_tests", "--test", "smoke_tests", "--test", "resilience_tests", "--test", "scenario_tests", "--test", "workflow_tests", "--test", "property_tests"], "exit_code": 1, "seconds": 0.0}
+{"command": ["bash", "scripts/run_dvm_integration_tests.sh", "pg18"], "exit_code": 0, "seconds": 0.0}
+.............=== Exact-package centroid cost: 384 dimensions, 1 changed rows, warm cache, serial writer ===
+.=== Exact-package centroid cost: 384 dimensions, 1 changed rows, warm cache, serial writer ===
+.......PGT_ACTUAL_POSTGRESQL_VERSION=18.0
+Centroid cost case 384D / 1 changed rows passed; 1 resource samples retained at tmp6_c1o9sb/centroid-cost-warm-serial-384-batch-1-docker-stats.jsonl
+PGT_ACTUAL_POSTGRESQL_VERSION=18.0
+Centroid cost case 384D / 1 changed rows passed; 1 resource samples retained at tmpy7qr60xs/centroid-cost-warm-serial-384-batch-1-docker-stats.jsonl
+..........Criterion raw evidence: /var/folders/vq/593qxcm57l90w1dlpywl_7nw0000gn/T/tmpn8yo51tc/results/criterion-raw/criterion-estimates.tar.gz
+.release Criterion comparison failed: [Errno 17] File exists: '/var/folders/vq/593qxcm57l90w1dlpywl_7nw0000gn/T/tmp77s5an4n/target/.criterion-release.lock'
+release Criterion comparison failed: stop first runner
+.release Criterion comparison failed: copy failed
+.Criterion raw evidence: /var/folders/vq/593qxcm57l90w1dlpywl_7nw0000gn/T/tmp047pkvfq/results/criterion-raw/criterion-estimates.tar.gz
+release Criterion comparison failed: measurement already exists: /var/folders/vq/593qxcm57l90w1dlpywl_7nw0000gn/T/tmp047pkvfq/results/criterion.json
+release Criterion comparison failed: measurement already exists: /var/folders/vq/593qxcm57l90w1dlpywl_7nw0000gn/T/tmp047pkvfq/results/criterion.json
+..Criterion raw evidence: /var/folders/vq/593qxcm57l90w1dlpywl_7nw0000gn/T/tmp1_ovgri6/results/criterion-raw/criterion-estimates.tar.gz
+Criterion raw evidence: /var/folders/vq/593qxcm57l90w1dlpywl_7nw0000gn/T/tmpowzi63gc/results/criterion-raw/criterion-estimates.tar.gz
+Criterion raw evidence: /var/folders/vq/593qxcm57l90w1dlpywl_7nw0000gn/T/tmplzf03xe2/results/criterion-raw/criterion-estimates.tar.gz
+.Criterion raw evidence: /var/folders/vq/593qxcm57l90w1dlpywl_7nw0000gn/T/tmp76wft_k5/results/criterion-raw/criterion-estimates.tar.gz
+..release Criterion comparison failed: Command ['bash', 'scripts/run_benchmarks.sh', '--'] returned non-zero exit status 1.
+release Criterion comparison failed: Command ['bash', '/var/folders/vq/593qxcm57l90w1dlpywl_7nw0000gn/T/tmplcbjp88k/scripts/run_benchmarks.sh', '--', '--save-baseline', '0.108.3'] returned non-zero exit status 1.
+.release Criterion comparison failed: measurement already exists: /var/folders/vq/593qxcm57l90w1dlpywl_7nw0000gn/T/tmpgh6tlcz0/results/criterion.json
+.release Criterion comparison failed: [Errno 17] File exists: '/var/folders/vq/593qxcm57l90w1dlpywl_7nw0000gn/T/tmpzxmtc9pb/target/.criterion-release.lock'
+..ERROR: FileExistsError: [Errno 17] File exists: '/private/tmp/pg-trickle-v0109-scan/tmpcej6duoe/result.json'
+..=== Exact-package subscriptions: 100000 rows, 384 dimensions, 10 subscriptions, analyzed, trigger-free ===
+WARNING: could not retain partial plan log subscription-scale-384-100000-10-analyzed-trigger-free.log: archive failed
+ERROR: RuntimeError: subscription case 100000/analyzed/10/single_update failed with exit 1; see /private/tmp/pg-trickle-v0109-scan/tmpnajqy2sc/subscription-scale-384-100000-10-analyzed-trigger-free-single_update.log:
+partial case output
+.=== Exact-package subscriptions: 100000 rows, 384 dimensions, 10 subscriptions, analyzed, trigger-free ===
+ERROR: RuntimeError: subscription case 100000/analyzed/10/single_update failed with exit 1; see /private/tmp/pg-trickle-v0109-scan/tmp8vh9xdwi/subscription-scale-384-100000-10-analyzed-trigger-free-single_update.log:
+first attempt output
+=== Exact-package subscriptions: 100000 rows, 384 dimensions, 10 subscriptions, analyzed, trigger-free ===
+ERROR: FileExistsError: evidence already exists: /private/tmp/pg-trickle-v0109-scan/tmpfqbg94fr/subscription-scale-384-100000-10-analyzed-trigger-free-single_update-docker-stats.jsonl; use a new attempt directory
+=== Exact-package subscriptions: 100000 rows, 384 dimensions, 10 subscriptions, analyzed, small_batch ===
+ERROR: RuntimeError: subscription case 100000/analyzed/10/small_batch failed with exit 1; see /private/tmp/pg-trickle-v0109-scan/tmp5ecem4gg/subscription-scale-384-100000-10-analyzed-trigger-free-small_batch.log:
+first attempt output
+=== Exact-package subscriptions: 100000 rows, 384 dimensions, 10 subscriptions, analyzed, small_batch ===
+ERROR: FileExistsError: evidence already exists: /private/tmp/pg-trickle-v0109-scan/tmpm741wqfu/subscription-scale-384-100000-10-analyzed-trigger-free-small_batch-docker-stats.jsonl; use a new attempt directory
+.=== Exact-package subscriptions: 100000 rows, 384 dimensions, 10 subscriptions, analyzed, trigger-free ===
+ERROR: RuntimeError: thread start failed
+=== Exact-package subscriptions: 100000 rows, 384 dimensions, 10 subscriptions, analyzed, trigger-free ===
+.............ERROR: FileExistsError: evidence already exists: /private/tmp/pg-trickle-v0109-scan/tmppkjkea6t/subscription-scale-384-100000-10-analyzed-trigger-free.log; use a new attempt directory
+.=== Exact-package subscriptions: 100000 rows, 384 dimensions, 10 subscriptions, analyzed, trigger-free ===
+ERROR: ValueError: bad plan
+=== Exact-package subscriptions: 100000 rows, 384 dimensions, 10 subscriptions, analyzed, trigger-free ===
+ERROR: ValueError: bad plan
+=== Exact-package subscriptions: 100000 rows, 384 dimensions, 10 subscriptions, analyzed, trigger-free ===
+...=== Exact-package subscriptions: 100000 rows, 384 dimensions, 10 subscriptions, analyzed, trigger-free ===
+..ERROR: FileExistsError: measurement evidence already exists: /private/tmp/pg-trickle-v0109-scan/tmpfjbvtmzz/result.json
+ERROR: FileExistsError: measurement evidence already exists: /private/tmp/pg-trickle-v0109-scan/tmp42_37a00/result.json
+.......ERROR: RuntimeError: failed sample
+...................................................
+======================================================================
+ERROR: test_real_interruption_stops_descendant_ignoring_term (test_exploratory_rag_pair.ExploratoryRagPairTests.test_real_interruption_stops_descendant_ignoring_term)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/pg-trickle-v0109-scan/scripts/test_exploratory_rag_pair.py", line 301, in test_real_interruption_stops_descendant_ignoring_term
+    state = subprocess.run(["ps", "-o", "stat=", "-p", ready.read_text()],
+            ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                           text=True, stdout=subprocess.PIPE, check=False).stdout.strip()
+                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/lib/python3.15/subprocess.py", line 699, in run
+    with Popen(*popenargs, **kwargs) as process:
+         ~~~~~^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/lib/python3.15/subprocess.py", line 1243, in __init__
+    self._execute_child(args, executable, preexec_fn, close_fds,
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                        pass_fds, cwd, env,
+                        ^^^^^^^^^^^^^^^^^^^
+    ...<5 lines>...
+                        gid, gids, uid, umask,
+                        ^^^^^^^^^^^^^^^^^^^^^^
+                        start_new_session, process_group)
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/lib/python3.15/subprocess.py", line 2186, in _execute_child
+    raise child_exception_type(errno_num, err_msg, err_filename)
+PermissionError: [Errno 1] Operation not permitted: 'ps'
+
+======================================================================
+FAIL: test_keep_on_failure_retains_failed_container_and_collects_diagnostics (test_field_regressions.CommonHarnessTimeoutAndCleanupTests.test_keep_on_failure_retains_failed_container_and_collects_diagnostics)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/pg-trickle-v0109-scan/scripts/test_field_regressions.py", line 293, in test_keep_on_failure_retains_failed_container_and_collects_diagnostics
+    self.assertEqual(res.returncode, 1)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^
+AssertionError: 3 != 1
+
+======================================================================
+FAIL: test_sigterm_cleans_up_container (test_field_regressions.CommonHarnessTimeoutAndCleanupTests.test_sigterm_cleans_up_container)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/pg-trickle-v0109-scan/scripts/test_field_regressions.py", line 342, in test_sigterm_cleans_up_container
+    self.assertEqual(ready_line, "READY")
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 'ERROR sig-case (pg_trickle ?, pg_trickle_[47 chars].sh)' != 'READY'
+- ERROR sig-case (pg_trickle ?, pg_trickle_e2e:latest): command failed (line 382 of common.sh)
++ READY
+
+
+======================================================================
+FAIL: test_startup_and_scheduler_failures_propagate_error_3_and_clean_up (test_field_regressions.CommonHarnessTimeoutAndCleanupTests.test_startup_and_scheduler_failures_propagate_error_3_and_clean_up) (mode='sched_timeout')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/pg-trickle-v0109-scan/scripts/test_field_regressions.py", line 276, in test_startup_and_scheduler_failures_propagate_error_3_and_clean_up
+    self.assertIn(expected_msg, res.stdout)
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 'pg_trickle scheduler did not start' not found in 'ERROR mock-case (pg_trickle ?, pg_trickle_e2e:latest): command failed (line 382 of common.sh)\n'
+
+======================================================================
+FAIL: test_case_and_variant_selection (test_field_regressions.RunAllPrecedenceAndSelectionTests.test_case_and_variant_selection)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/pg-trickle-v0109-scan/scripts/test_field_regressions.py", line 153, in test_case_and_variant_selection
+    self.assertEqual(res_core.returncode, 0, res_core.stderr)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 3 != 0 : /var/folders/vq/593qxcm57l90w1dlpywl_7nw0000gn/T/tmpx1bxoy26/field-regressions/run_all.sh: line 131: /dev/fd/63: Operation not permitted
+/var/folders/vq/593qxcm57l90w1dlpywl_7nw0000gn/T/tmpx1bxoy26/field-regressions/run_all.sh: line 134: /dev/fd/63: Operation not permitted
+/var/folders/vq/593qxcm57l90w1dlpywl_7nw0000gn/T/tmpx1bxoy26/field-regressions/run_all.sh: line 134: /dev/fd/63: Operation not permitted
+/var/folders/vq/593qxcm57l90w1dlpywl_7nw0000gn/T/tmpx1bxoy26/field-regressions/run_all.sh: line 134: /dev/fd/63: Operation not permitted
+
+
+======================================================================
+FAIL: test_fail_is_never_hidden_by_inconclusive_or_error (test_field_regressions.RunAllPrecedenceAndSelectionTests.test_fail_is_never_hidden_by_inconclusive_or_error)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/pg-trickle-v0109-scan/scripts/test_field_regressions.py", line 136, in test_fail_is_never_hidden_by_inconclusive_or_error
+    self.assertEqual(res.returncode, expected_rc, res.stdout + res.stderr)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 3 != 1 : ERROR 1488-on (pg_trickle ?, pg_trickle_e2e:latest): script produced no result line (exit 1)
+ERROR 1552-sum (pg_trickle ?, pg_trickle_e2e:latest): script produced no result line (exit 1)
+ERROR 1552-max (pg_trickle ?, pg_trickle_e2e:latest): script produced no result line (exit 1)
+ERROR 1565-adaptive-off (pg_trickle ?, pg_trickle_e2e:latest): script produced no result line (exit 1)
+ERROR 1565-adaptive-on (pg_trickle ?, pg_trickle_e2e:latest): script produced no result line (exit 1)
+ERROR 1486-holdback (pg_trickle ?, pg_trickle_e2e:latest): script produced no result line (exit 1)
+SUMMARY overall=ERROR exit=3 artifacts=/var/folders/vq/593qxcm57l90w1dlpywl_7nw0000gn/T/tmpi_e9y4cv/artifacts
+/var/folders/vq/593qxcm57l90w1dlpywl_7nw0000gn/T/tmpi_e9y4cv/field-regressions/run_all.sh: line 131: /dev/fd/63: Operation not permitted
+/var/folders/vq/593qxcm57l90w1dlpywl_7nw0000gn/T/tmpi_e9y4cv/field-regressions/run_all.sh: line 134: /dev/fd/63: Operation not permitted
+/var/folders/vq/593qxcm57l90w1dlpywl_7nw0000gn/T/tmpi_e9y4cv/field-regressions/run_all.sh: line 134: /dev/fd/63: Operation not permitted
+/var/folders/vq/593qxcm57l90w1dlpywl_7nw0000gn/T/tmpi_e9y4cv/field-regressions/run_all.sh: line 134: /dev/fd/63: Operation not permitted
+/var/folders/vq/593qxcm57l90w1dlpywl_7nw0000gn/T/tmpi_e9y4cv/field-regressions/run_all.sh: line 134: /dev/fd/63: Operation not permitted
+/var/folders/vq/593qxcm57l90w1dlpywl_7nw0000gn/T/tmpi_e9y4cv/field-regressions/run_all.sh: line 134: /dev/fd/63: Operation not permitted
+
+
+----------------------------------------------------------------------
+Ran 418 tests in 53.199s
+
+FAILED (failures=5, errors=1, skipped=1)

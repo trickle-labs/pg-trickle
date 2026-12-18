@@ -271,32 +271,6 @@ fn diff_scan_change_buffer(
     // For D-rows, c.__pgt_row_id is already the old identity.
     let old_pk_hash_expr = "c.__pgt_row_id".to_string();
 
-    // A44-10 (D+I schema): Flat column references — no new_/old_ prefix.
-    // D-rows carry old values in c."col"; I-rows carry new values.
-    // The ST-source (is_st_source) distinction is gone — both base and ST
-    // change buffers use the same flat schema.
-    // Use cb_col_name() to map reserved names (e.g. user column "action" → "__usr_action").
-    let col_refs: Vec<String> = columns
-        .iter()
-        .map(|c| format!("c.{}", quote_ident(&crate::cdc::cb_col_name(&c.name))))
-        .collect();
-    let typed_col_refs_str = col_refs.join(",\n       ");
-
-    // Output column references: both DELETE and INSERT use flat c."col".
-    // The alias is the original column name for downstream CTE compatibility.
-    let col_ref_aliased: Vec<String> = columns
-        .iter()
-        .map(|c| {
-            format!(
-                "c.{} AS {}",
-                quote_ident(&crate::cdc::cb_col_name(&c.name)),
-                quote_ident(&c.name),
-            )
-        })
-        .collect();
-    let old_col_refs: Vec<String> = col_ref_aliased.clone();
-    let new_col_refs: Vec<String> = col_ref_aliased;
-
     // Restrict the signed bag before computing any endpoints. Neither a
     // statement trigger nor nextval() necessarily follows mutation order.
     let mut lsn_filter = format!(
@@ -359,31 +333,6 @@ fn diff_scan_change_buffer(
     } else {
         None
     };
-
-    if !is_keyless && ctx.source_has_deferred_key(table_oid) {
-        // Deferred uniqueness permits I(new) before D(old) for one key.
-        let cte_name = ctx.next_cte_name(&format!("scan_{alias}"));
-        let predicate = ctx.scan_pushed_predicate().map_or(String::new(), |p| {
-            format!(" AND ({})", rewrite_predicate_for_scan(p, ""))
-        });
-        let sql = format!(
-            "SELECT c.__pgt_row_id, c.action::text AS __pgt_action, \
-             {payload}, TRUE AS __pgt_key_changed FROM {change_table} c \
-             WHERE {lsn_filter} AND c.action IN ('I','D'){predicate}",
-            payload = new_col_refs.join(", "),
-        );
-        ctx.add_cte(cte_name.clone(), sql);
-        ctx.scan_delta_ctes_mut()
-            .insert((table_oid, alias.to_string()), cte_name.clone());
-        ctx.set_scan_delta_cte_for_source(table_oid, cte_name.clone());
-        return Ok(DiffResult {
-            cte_name,
-            columns: col_names,
-            schema: crate::dvm::schema::RelationSchema::from_parser_columns(columns),
-            is_deduplicated: false,
-            has_key_changed: true,
-        });
-    }
 
     // ── EC-06: Keyless net-counting path ─────────────────────────────
     //
@@ -534,6 +483,57 @@ CROSS JOIN generate_series(1, -sub.net_count) gs",
             schema: crate::dvm::schema::RelationSchema::from_parser_columns(columns),
             is_deduplicated: false,
             has_key_changed: false,
+        });
+    }
+
+    // A44-10 (D+I schema): Flat column references — no new_/old_ prefix.
+    // D-rows carry old values in c."col"; I-rows carry new values.
+    // The ST-source (is_st_source) distinction is gone — both base and ST
+    // change buffers use the same flat schema.
+    // Use cb_col_name() to map reserved names (e.g. user column "action" → "__usr_action").
+    let col_refs: Vec<String> = columns
+        .iter()
+        .map(|c| format!("c.{}", quote_ident(&crate::cdc::cb_col_name(&c.name))))
+        .collect();
+    let typed_col_refs_str = col_refs.join(",\n       ");
+
+    // Output column references: both DELETE and INSERT use flat c."col".
+    // The alias is the original column name for downstream CTE compatibility.
+    let col_ref_aliased: Vec<String> = columns
+        .iter()
+        .map(|c| {
+            format!(
+                "c.{} AS {}",
+                quote_ident(&crate::cdc::cb_col_name(&c.name)),
+                quote_ident(&c.name),
+            )
+        })
+        .collect();
+    let old_col_refs: Vec<String> = col_ref_aliased.clone();
+    let new_col_refs: Vec<String> = col_ref_aliased;
+
+    if ctx.source_has_deferred_key(table_oid) {
+        // Deferred uniqueness permits I(new) before D(old) for one key.
+        let cte_name = ctx.next_cte_name(&format!("scan_{alias}"));
+        let predicate = ctx.scan_pushed_predicate().map_or(String::new(), |p| {
+            format!(" AND ({})", rewrite_predicate_for_scan(p, ""))
+        });
+        let sql = format!(
+            "SELECT c.__pgt_row_id, c.action::text AS __pgt_action, \
+             {payload}, TRUE AS __pgt_key_changed FROM {change_table} c \
+             WHERE {lsn_filter} AND c.action IN ('I','D'){predicate}",
+            payload = new_col_refs.join(", "),
+        );
+        ctx.add_cte(cte_name.clone(), sql);
+        ctx.scan_delta_ctes_mut()
+            .insert((table_oid, alias.to_string()), cte_name.clone());
+        ctx.set_scan_delta_cte_for_source(table_oid, cte_name.clone());
+        return Ok(DiffResult {
+            cte_name,
+            columns: col_names,
+            schema: crate::dvm::schema::RelationSchema::from_parser_columns(columns),
+            is_deduplicated: false,
+            has_key_changed: true,
         });
     }
 

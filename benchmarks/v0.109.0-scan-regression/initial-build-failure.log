@@ -1,0 +1,21 @@
+BENCH_QUICK=1: using sample-size=100, measurement-time=5s, warm-up-time=1s
+Building libpg_stub.dylib ...
+Compiling benchmarks ...
+   Compiling pg_trickle v0.109.0 (/private/tmp/pg-trickle-v0109-scan)
+error: failed to run custom build command for `pg_trickle v0.109.0 (/private/tmp/pg-trickle-v0109-scan)`
+
+Caused by:
+  process didn't exit successfully: `/Users/grove/projects/pg-trickle4/target/release/build/pg_trickle/50f1ce5924ee6f89/out/build_script_build` (exit status: 101)
+  --- stdout
+  cargo:rerun-if-changed=sql/archive
+  cargo:rerun-if-changed=scripts/gen_test_schema.py
+
+  --- stderr
+  Traceback (most recent call last):
+    File "/private/tmp/pg-trickle-v0109-scan/scripts/gen_test_schema.py", line 104, in <module>
+      def _extract_create_table(sql_text: str, table_name: str) -> str | None:
+  TypeError: unsupported operand type(s) for |: 'type' and 'NoneType'
+
+  thread 'main' (8450670) panicked at build.rs:37:9:
+  gen_test_schema.py exited with non-zero status; tests/generated/schema.rs may be stale
+  note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
