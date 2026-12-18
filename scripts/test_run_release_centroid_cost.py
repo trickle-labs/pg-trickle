@@ -79,7 +79,7 @@ class CentroidCostMeasurementTests(unittest.TestCase):
         report = json.loads(self.measurement().partition(runner.MARKER)[2])
         report.update({"pgvector": "1.0.0", "postgres": "PostgreSQL 18.0"})
         output = runner.MARKER + json.dumps(report)
-        sampler = SimpleNamespace(samples=1, start=lambda: None, stop=lambda: None)
+        sampler = SimpleNamespace(samples=1, start=lambda: None, stop=lambda: None, raise_if_failed=lambda: None)
 
         for machine_format in ("0", "1"):
             with self.subTest(machine_format=machine_format), tempfile.TemporaryDirectory(dir=runner.ROOT) as directory:
@@ -91,7 +91,7 @@ class CentroidCostMeasurementTests(unittest.TestCase):
                         "PGT_EXTENSION_DIR": "/tmp/package",
                         "PGT_RELEASE_MACHINE_FORMAT": machine_format,
                     },
-                ), patch.object(runner, "DockerStatsSampler", return_value=sampler), patch.object(
+                ), patch.object(runner, "DockerStatsSampler", return_value=sampler) as sampler_type, patch.object(
                     runner.subprocess,
                     "run",
                     side_effect=lambda *args, **kwargs: (kwargs["stdout"].write(output), SimpleNamespace(returncode=0))[1],
@@ -106,6 +106,8 @@ class CentroidCostMeasurementTests(unittest.TestCase):
                     self.assertEqual(command[command.index("--retries") + 1], "0")
                 self.assertEqual(environment["PGT_RELEASE_NEXTEST_RETRIES"], "0")
                 self.assertEqual(environment["PGVECTOR_EXPECTED_VERSION"], "1.0.0")
+                self.assertEqual(environment["PGT_E2E_RUN_ID"], sampler_type.call_args.kwargs["run_id"])
+                self.assertTrue(environment["PGT_E2E_RUN_ID"].startswith("centroid-cost-"))
 
     def test_expected_pgvector_version_allowlist(self):
         with patch.dict(os.environ, {}, clear=False):
@@ -182,7 +184,7 @@ class CentroidCostMeasurementTests(unittest.TestCase):
                 runner.validate_measurement(report, 384, 1, mode, writer)
 
     def test_run_case_preserves_existing_and_partial_logs(self):
-        sampler = SimpleNamespace(samples=1, start=lambda: None, stop=lambda: None)
+        sampler = SimpleNamespace(samples=1, start=lambda: None, stop=lambda: None, raise_if_failed=lambda: None)
         with tempfile.TemporaryDirectory(dir=runner.ROOT) as directory:
             measurement = Path(directory) / "measurement.json"
             log = measurement.with_name("centroid-cost-warm-serial-384-batch-1.log")
@@ -262,6 +264,252 @@ class CentroidCostMeasurementTests(unittest.TestCase):
             self.assertEqual(report["status"], "failed")
             self.assertIn("KeyboardInterrupt", report["error"])
             self.assertEqual(len(report["raw_evidence_files"]), 1)
+
+
+class DockerStatsSamplerTests(unittest.TestCase):
+    container_id = "a" * 64
+    workload_id = "subscription-scale-384-1000-0-unanalyzed-explicit-single_update"
+    stats = json.dumps({"Container": "candidate", "CPUPerc": "6.67%", "MemUsage": "55.46MiB / 7.748GiB"})
+
+    def wait_for(self, predicate, message):
+        deadline = runner.time.monotonic() + 3
+        while runner.time.monotonic() < deadline:
+            if predicate():
+                return
+            runner.time.sleep(0.01)
+        self.fail(message)
+
+    def new_sampler(self, directory):
+        root = Path(directory)
+        stats_path = root / "stats.jsonl"
+        paths = {name: root / f"{name}.json" for name in ("target", "ready", "finish", "complete")}
+        sampler = runner.DockerStatsSampler(
+            stats_path,
+            target_path=paths["target"],
+            ready_path=paths["ready"],
+            finish_path=paths["finish"],
+            complete_path=paths["complete"],
+            workload_id=self.workload_id,
+        )
+        return sampler, stats_path, paths
+
+    def write_request(self, path):
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(
+            json.dumps({"container_id": self.container_id, "workload_id": self.workload_id}),
+            encoding="utf-8",
+        )
+        temporary.replace(path)
+
+    @classmethod
+    def docker_result(cls, returncode=0, stdout=None, stderr=""):
+        return runner.subprocess.CompletedProcess(
+            ["docker", "stats"], returncode, cls.stats if stdout is None else stdout, stderr
+        )
+
+    @staticmethod
+    def records(path):
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+    def test_docker_output_requires_finite_cpu_and_memory(self):
+        self.assertEqual(
+            runner.parse_docker_stats(self.stats),
+            (6.67, int(55.46 * 1_048_576)),
+        )
+        self.assertEqual(
+            runner.parse_docker_stats(json.dumps({"CPUPerc": "0.5%", "MemUsage": "2.5MB / 8GB"})),
+            (0.5, 2_500_000),
+        )
+        for invalid in ("", "not json", "{}", json.dumps({"CPUPerc": "nan%", "MemUsage": "1MiB / 2GiB"})):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                runner.parse_docker_stats(invalid)
+
+    def test_labelled_sampler_still_collects_centroid_container_stats(self):
+        run_id = "centroid-cost-test-run"
+        commands = []
+
+        def run(command, **kwargs):
+            if command[1] == "ps":
+                commands.append(command)
+                return runner.subprocess.CompletedProcess(command, 0, f"{self.container_id}\n", "")
+            return self.docker_result()
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            runner.subprocess, "run", side_effect=run
+        ), patch.object(runner, "RESOURCE_SAMPLE_INTERVAL_SECONDS", 0.01):
+            path = Path(directory) / "stats.jsonl"
+            sampler = runner.DockerStatsSampler(path, run_id=run_id)
+            sampler.start()
+            self.wait_for(lambda: sampler.samples > 0, "labelled sampler did not collect a valid sample")
+            sampler.stop()
+            sampler.raise_if_failed()
+            observations = [{"server": {"container_id": self.container_id}}]
+            parsed = runner.validate_resource_samples(path, observations)
+            self.assertEqual(len(parsed), sampler.samples)
+            self.assertEqual(parsed[0]["container_id"], self.container_id)
+            self.assertIn(f"label=com.pgtrickle.run-id={run_id}", commands[0])
+
+    def test_eof_before_first_sample_recovers_and_stops_after_final_sample(self):
+        responses = [self.docker_result(1, "", "EOF"), self.docker_result()]
+
+        def run(*args, **kwargs):
+            return responses.pop(0) if responses else self.docker_result()
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            runner.subprocess, "run", side_effect=run
+        ), patch.object(runner, "RESOURCE_SAMPLE_INTERVAL_SECONDS", 0.01):
+            sampler, stats_path, paths = self.new_sampler(directory)
+            sampler.start()
+            self.write_request(paths["target"])
+            self.wait_for(paths["ready"].exists, "sampler did not recover and acknowledge readiness")
+            self.wait_for(
+                lambda: any(
+                    item.get("phase") == "sample" and item.get("status") == "sample"
+                    for item in self.records(stats_path)
+                ),
+                "sampler did not collect during the workload window",
+            )
+            self.write_request(paths["finish"])
+            self.wait_for(paths["complete"].exists, "sampler did not collect its final observation")
+            sampler.stop()
+            sampler.raise_if_failed()
+            records = self.records(stats_path)
+            self.assertEqual(records[0]["error"], "EOF")
+            self.assertEqual(records[0]["phase"], "startup")
+            self.assertEqual(sampler.samples, sum(item.get("status") == "sample" for item in records))
+            self.assertFalse(sampler.thread.is_alive())
+            parsed = runner.validate_resource_samples(
+                stats_path,
+                [{"server": {"container_id": self.container_id}}],
+                expected_container_id=self.container_id,
+                expected_workload_id=self.workload_id,
+                target_path=paths["target"],
+                ready_path=paths["ready"],
+                finish_path=paths["finish"],
+                complete_path=paths["complete"],
+                sampler_started_at_utc=sampler.started_at_utc,
+                sampler_stopped_at_utc=sampler.stopped_at_utc,
+            )
+            self.assertGreaterEqual(len(parsed), 3)
+
+    def test_in_window_eof_is_recorded_and_recovers(self):
+        responses = [self.docker_result(), self.docker_result(1, "", "EOF"), self.docker_result()]
+
+        def run(*args, **kwargs):
+            return responses.pop(0) if responses else self.docker_result()
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            runner.subprocess, "run", side_effect=run
+        ), patch.object(runner, "RESOURCE_SAMPLE_INTERVAL_SECONDS", 0.01):
+            sampler, stats_path, paths = self.new_sampler(directory)
+            sampler.start()
+            self.write_request(paths["target"])
+            self.wait_for(paths["ready"].exists, "sampler did not become ready")
+            self.wait_for(
+                lambda: any(item.get("error") == "EOF" for item in self.records(stats_path)),
+                "transient in-window EOF was not recorded",
+            )
+            self.wait_for(
+                lambda: sum(item.get("status") == "sample" for item in self.records(stats_path)) >= 2,
+                "sampler did not recover from in-window EOF",
+            )
+            self.write_request(paths["finish"])
+            self.wait_for(paths["complete"].exists, "sampler did not complete after recovery")
+            sampler.stop()
+            sampler.raise_if_failed()
+            self.assertEqual(sum(item.get("error") == "EOF" for item in self.records(stats_path)), 1)
+
+    def test_repeated_in_window_eof_fails_closed_after_bounded_recovery(self):
+        responses = [self.docker_result(), *[self.docker_result(1, "", "EOF") for _ in range(3)]]
+
+        def run(*args, **kwargs):
+            return responses.pop(0)
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            runner.subprocess, "run", side_effect=run
+        ), patch.object(runner, "RESOURCE_SAMPLE_INTERVAL_SECONDS", 0.01):
+            sampler, stats_path, paths = self.new_sampler(directory)
+            sampler.start()
+            self.write_request(paths["target"])
+            self.wait_for(paths["ready"].exists, "sampler did not become ready")
+            self.wait_for(paths["complete"].exists, "sampler did not fail closed after repeated EOF")
+            sampler.stop()
+            records = self.records(stats_path)
+            self.assertEqual(sum(item.get("error") == "EOF" for item in records), 3)
+            self.assertIn("3 consecutive times", sampler.failure)
+            self.assertEqual(json.loads(paths["complete"].read_text(encoding="utf-8"))["status"], "failed")
+
+    def test_malformed_empty_timeout_and_exited_target_fail_closed(self):
+        cases = (
+            ([self.docker_result(stdout=""), self.docker_result(stdout="{}"), self.docker_result(1, "", "No such container")], "missing a valid"),
+            ([FileNotFoundError("docker unavailable") for _ in range(3)], "could not run docker stats"),
+            ([self.docker_result(1, "", "EOF")] * 3, "EOF"),
+            ([runner.subprocess.TimeoutExpired("docker stats", 2, stderr=b"EOF")] * 3, "timed out after 2s"),
+        )
+        for responses, expected_error in cases:
+            with self.subTest(expected_error=expected_error), tempfile.TemporaryDirectory() as directory, patch.object(
+                runner.subprocess, "run", side_effect=responses
+            ) as docker, patch.object(runner, "RESOURCE_SAMPLE_INTERVAL_SECONDS", 0.01):
+                sampler, stats_path, paths = self.new_sampler(directory)
+                sampler.start()
+                self.write_request(paths["target"])
+                self.wait_for(paths["ready"].exists, "sampler did not acknowledge startup failure")
+                sampler.stop()
+                self.assertIn("3 consecutive", sampler.failure)
+                self.assertIn(expected_error, " ".join(item.get("error", "") for item in self.records(stats_path)))
+                self.assertTrue(all(call.args[0][-1] == self.container_id for call in docker.call_args_list))
+                self.assertFalse(any(item.get("status") == "sample" for item in self.records(stats_path)))
+                self.assertEqual(json.loads(paths["ready"].read_text(encoding="utf-8"))["status"], "failed")
+
+    def test_resource_validation_rejects_missing_incomplete_stale_and_unrelated_evidence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            raw = json.dumps({"Container": "candidate", "CPUPerc": "1.0%", "MemUsage": "1MiB / 2GiB"})
+            ready_at = "2026-12-17T18:00:00+00:00"
+            complete_at = "2026-12-17T18:00:02+00:00"
+            controls = {name: root / f"{name}.json" for name in ("target", "ready", "finish", "complete")}
+            identity = {"container_id": self.container_id, "workload_id": self.workload_id}
+            controls["target"].write_text(json.dumps(identity), encoding="utf-8")
+            controls["finish"].write_text(json.dumps(identity), encoding="utf-8")
+            controls["ready"].write_text(json.dumps({**identity, "status": "ready", "sampled_at_utc": ready_at}), encoding="utf-8")
+            controls["complete"].write_text(json.dumps({**identity, "status": "complete", "sampled_at_utc": complete_at}), encoding="utf-8")
+            path = root / "stats.jsonl"
+            records = [
+                {**identity, "attempt": 1, "phase": "ready", "status": "sample", "sampled_at_utc": ready_at, "stats": raw},
+                {**identity, "attempt": 2, "phase": "complete", "status": "sample", "sampled_at_utc": complete_at, "stats": raw},
+            ]
+            observations = [{"server": {"container_id": self.container_id}}]
+            args = dict(
+                expected_container_id=self.container_id,
+                expected_workload_id=self.workload_id,
+                target_path=controls["target"],
+                ready_path=controls["ready"],
+                finish_path=controls["finish"],
+                complete_path=controls["complete"],
+                sampler_started_at_utc="2026-12-17T17:59:59+00:00",
+                sampler_stopped_at_utc="2026-12-17T18:00:03+00:00",
+            )
+            path.write_text("\n".join(json.dumps(item) for item in records) + "\n", encoding="utf-8")
+            self.assertEqual(len(runner.validate_resource_samples(path, observations, **args)), 2)
+            with self.assertRaises(FileNotFoundError):
+                runner.validate_resource_samples(root / "missing.jsonl", observations, **args)
+            for mutation in ("incomplete", "missing-attempt", "missing-status", "stale", "unrelated", "malformed"):
+                changed = json.loads(json.dumps(records))
+                if mutation == "incomplete":
+                    changed.pop()
+                elif mutation == "missing-attempt":
+                    changed[1]["attempt"] = 3
+                elif mutation == "missing-status":
+                    changed[1].pop("status")
+                elif mutation == "stale":
+                    changed[0]["sampled_at_utc"] = "2000-01-01T00:00:00+00:00"
+                elif mutation == "unrelated":
+                    changed[1]["container_id"] = "b" * 64
+                else:
+                    changed[1]["stats"] = "{}"
+                path.write_text("\n".join(json.dumps(item) for item in changed) + "\n", encoding="utf-8")
+                with self.subTest(mutation=mutation), self.assertRaises(ValueError):
+                    runner.validate_resource_samples(path, observations, **args)
 
 
 if __name__ == "__main__":

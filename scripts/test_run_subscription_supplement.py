@@ -42,6 +42,37 @@ def output(value):
 
 
 class SupplementalTests(unittest.TestCase):
+    def test_invocation_scopes_resource_sampling_to_its_e2e_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            package = root / "package"
+            package.mkdir()
+            commit = "a" * 40
+            digest = "b" * 64
+            (package / "candidate-provenance.json").write_text(json.dumps({"payload_digest": digest}))
+            out = root / "attempt"
+            out.mkdir()
+            (out / "latency-installed.json").write_text(json.dumps([{
+                "candidate_commit": commit,
+                "payload_digest": digest,
+                "installed_payload_digest": digest,
+            }]))
+            sampler = mock.Mock(samples=1)
+            invocation = args()
+            invocation.image = "test:image"
+            invocation.platform = "linux/amd64"
+            invocation.package = package
+            invocation.commit = commit
+            with mock.patch.object(supplement, "DockerStatsSampler", return_value=sampler) as sampler_type, \
+                    mock.patch.object(supplement.subprocess, "run", return_value=mock.Mock(returncode=0)) as run, \
+                    mock.patch.object(supplement, "validate_resource_samples"), \
+                    mock.patch.object(supplement, "parse_report", return_value=report()):
+                supplement.invoke(invocation, out, False)
+
+            run_id = run.call_args.kwargs["env"]["PGT_E2E_RUN_ID"]
+            self.assertEqual(run_id, sampler_type.call_args.kwargs["run_id"])
+            self.assertTrue(run_id.startswith("subscription-supplement-"))
+
     def test_reports_require_exact_samples_and_layout(self):
         data = report()
         self.assertEqual(supplement.parse_report(output(data), args(), False), data)
@@ -95,10 +126,21 @@ class SupplementalTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "stats.jsonl"
             observations = [{"server": {"container_id": "abcdef1234567890"}}]
-            path.write_text(json.dumps({"container_id": "abcdef123456", "stats": "ok"}) + "\n")
+            sample = {
+                "container_id": "abcdef123456",
+                "sampled_at_utc": "2026-12-17T18:00:00+00:00",
+                "stats": json.dumps({"CPUPerc": "1.25%", "MemUsage": "64MiB / 8GiB"}),
+                "status": "sample",
+            }
+            path.write_text(json.dumps(sample) + "\n")
             supplement.validate_resource_samples(path, observations)
-            for content in ("", json.dumps({"container_id": "foreign", "stats": "ok"}),
-                            path.read_text() + json.dumps({"container_id": "foreign", "stats": "ok"})):
+            for content in (
+                "",
+                json.dumps({**sample, "container_id": "foreign"}),
+                path.read_text() + json.dumps({**sample, "container_id": "foreign"}),
+                json.dumps({**sample, "stats": ""}),
+                json.dumps({**sample, "stats": "{}"}),
+            ):
                 path.write_text(content)
                 with self.assertRaises(ValueError):
                     supplement.validate_resource_samples(path, observations)

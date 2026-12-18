@@ -3,12 +3,15 @@
 use super::e2e::E2eDb;
 use std::{
     collections::HashSet,
+    fs::OpenOptions,
+    io::Write,
     path::PathBuf,
     process::Command,
     time::{Duration, Instant},
 };
 
 const CENTROID_COMPONENT_WITHIN_BOUND: &str = "x.actual IS NOT NULL AND x.expected IS NOT NULL AND abs(x.actual::float8 - x.expected::float8) <= 1e-5 + 1e-6 * abs(x.expected::float8)";
+const RELEASE_RESOURCE_ACK_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn attest_measured_cold_sample(
     enabled: bool,
@@ -503,17 +506,147 @@ fn exact_baseline_requires_source_sequential_scan() {
     ));
 }
 
+struct ReleaseResourceSamplerControl {
+    target: PathBuf,
+    ready: PathBuf,
+    finish: PathBuf,
+    complete: PathBuf,
+    workload_id: String,
+}
+
+fn release_resource_sampler_control() -> Option<ReleaseResourceSamplerControl> {
+    let names = [
+        "PGT_RELEASE_RESOURCE_TARGET_FILE",
+        "PGT_RELEASE_RESOURCE_READY_FILE",
+        "PGT_RELEASE_RESOURCE_FINISH_FILE",
+        "PGT_RELEASE_RESOURCE_COMPLETE_FILE",
+    ];
+    let paths: Vec<_> = names.iter().copied().map(std::env::var_os).collect();
+    if paths.iter().all(Option::is_none) {
+        return None;
+    }
+    assert!(
+        paths.iter().all(Option::is_some),
+        "resource sampler control paths must be configured together"
+    );
+    Some(ReleaseResourceSamplerControl {
+        target: paths[0].clone().expect("resource target path").into(),
+        ready: paths[1].clone().expect("resource readiness path").into(),
+        finish: paths[2].clone().expect("resource finish path").into(),
+        complete: paths[3].clone().expect("resource completion path").into(),
+        workload_id: std::env::var("PGT_RELEASE_RESOURCE_WORKLOAD_ID")
+            .expect("resource sampler workload identity"),
+    })
+}
+
+fn write_resource_control(path: &std::path::Path, request: &serde_json::Value) {
+    let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .expect("create temporary resource sampler request");
+    serde_json::to_writer(&mut file, request).expect("write resource sampler request");
+    file.write_all(b"\n")
+        .expect("finish resource sampler request");
+    file.flush().expect("flush resource sampler request");
+    drop(file);
+    std::fs::rename(temporary, path).expect("publish resource sampler request");
+}
+
+async fn wait_for_resource_ack(
+    path: &std::path::Path,
+    expected_status: &str,
+    container_id: &str,
+    workload_id: &str,
+    timeout: Duration,
+) -> Result<(), String> {
+    tokio::time::timeout(timeout, async {
+        loop {
+            match std::fs::read_to_string(path) {
+                Ok(contents) => {
+                    let ack: serde_json::Value = serde_json::from_str(&contents)
+                        .map_err(|error| format!("invalid resource sampler acknowledgement: {error}"))?;
+                    if ack["status"] == "failed" {
+                        return Err(format!("resource sampler failed: {contents}"));
+                    }
+                    if ack["status"] == expected_status {
+                        if ack["container_id"] != container_id || ack["workload_id"] != workload_id {
+                            return Err("resource sampler acknowledgement does not match the workload container".into());
+                        }
+                        return Ok(());
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(format!("could not read resource sampler acknowledgement: {error}")),
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .map_err(|_| format!("timed out waiting for resource sampler {expected_status} acknowledgement"))?
+}
+
+async fn start_release_resource_sampling(container_id: &str) {
+    let Some(control) = release_resource_sampler_control() else {
+        return;
+    };
+    let target =
+        serde_json::json!({"container_id": container_id, "workload_id": control.workload_id});
+    write_resource_control(&control.target, &target);
+    wait_for_resource_ack(
+        &control.ready,
+        "ready",
+        container_id,
+        &control.workload_id,
+        RELEASE_RESOURCE_ACK_TIMEOUT,
+    )
+    .await
+    .expect("resource sampler must be ready before subscription workload setup");
+}
+
+async fn finish_release_resource_sampling(container_id: &str) {
+    let Some(control) = release_resource_sampler_control() else {
+        return;
+    };
+    let finish =
+        serde_json::json!({"container_id": container_id, "workload_id": control.workload_id});
+    write_resource_control(&control.finish, &finish);
+    wait_for_resource_ack(
+        &control.complete,
+        "complete",
+        container_id,
+        &control.workload_id,
+        RELEASE_RESOURCE_ACK_TIMEOUT,
+    )
+    .await
+    .expect("resource sampler must finish before the subscription container is released");
+}
+
+#[tokio::test]
+async fn test_resource_sampler_ack_timeout_fails_closed() {
+    let path = std::env::temp_dir().join(format!(
+        "pg-trickle-resource-ack-{}-timeout.json",
+        std::process::id()
+    ));
+    let result = wait_for_resource_ack(
+        &path,
+        "ready",
+        &"a".repeat(64),
+        "subscription-scale-timeout",
+        Duration::from_millis(10),
+    )
+    .await;
+    assert!(result.unwrap_err().contains("timed out"));
+}
+
 /// Measure one-row membership transitions across corpus and subscription counts.
 #[tokio::test]
 #[ignore = "database benchmark; run explicitly with --run-ignored all --no-capture"]
 async fn test_pgvector_subscription_scaling_workload() {
-    let db = if std::env::var_os("PGVECTOR_SUB_PLAN_LOG").is_some() {
-        E2eDb::new_dedicated_instance().await
-    } else {
-        E2eDb::new().await
-    }
-    .with_extension()
-    .await;
+    // Resource evidence must bind to a container ID; shared-database handles hide it.
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
+    start_release_resource_sampling(db.container_id()).await;
     db.execute("CREATE EXTENSION vector").await;
     let versions: (String, String, String) = sqlx::query_as(
         "SELECT version(), (SELECT extversion FROM pg_extension WHERE extname='vector'), \
@@ -1101,6 +1234,7 @@ async fn test_pgvector_subscription_scaling_workload() {
         "PGVECTOR_SUBSCRIPTION_BENCHMARK_JSON={}",
         serde_json::json!({"postgres":versions.0,"pgvector":versions.1,"pg_trickle":versions.2,"runtime_image_id":runtime_image_id,"dimensions":dimensions,"distinct_pivots":pivots,"pivot_layout":if spread { "spread" } else { "legacy" },"batch_proof":batch_proof,"selective_threshold":0.5,"broad_threshold":2.0,"force_explicit_with_noop_trigger":force_explicit,"nested_plan_capture":plan_log.is_some(),"measurements":measurements,"notes":"The corpus alternates selective and broad membership. Single-row, small-batch, and repeated-update/delete paths report source mutation, refresh, commit, WAL, tuple, buffer, and post-commit listener measurements separately. Docker CPU/memory samples are retained per case. Broad subscriptions are checked for absent membership events, except that deletes legitimately emit exits. Notification delivery can begin before the listener wait. Tuple counters include repeated visits, not distinct rows. Plan instrumentation adds overhead. No controlled concurrency is recorded."})
     );
+    finish_release_resource_sampling(db.container_id()).await;
 }
 
 /// Writes one JSON report to stdout; no timing or recall thresholds are imposed.

@@ -15,10 +15,11 @@ import os
 import re
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 
 import run_release_subscription_scale as release
-from run_release_centroid_cost import DockerStatsSampler
+from run_release_centroid_cost import DockerStatsSampler, validate_resource_samples
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,26 +53,6 @@ def validate_batch_log(log: str, report: dict) -> None:
 
 def percentile(values: list[float], fraction: float) -> float:
     return sorted(values)[math.ceil(len(values) * fraction) - 1]
-
-
-def validate_resource_samples(path: Path, observations: list[dict]) -> None:
-    if any(not isinstance(entry.get("server"), dict) for entry in observations):
-        raise ValueError("installation attestation is missing server metadata")
-    containers = [entry["server"].get("container_id", "") for entry in observations]
-    if any(not isinstance(container, str) or not container for container in containers):
-        raise ValueError("installation attestation is missing a container identity")
-    sampled = set()
-    for line in path.read_text(encoding="utf-8").splitlines():
-        entry = json.loads(line)
-        if not isinstance(entry, dict):
-            raise ValueError("resource sample is not an object")
-        if entry.get("stats"):
-            container = entry.get("container_id")
-            if not isinstance(container, str) or not re.fullmatch(r"[0-9a-f]{12,64}", container):
-                raise ValueError("resource sample has an invalid container identity")
-            sampled.add(container)
-    if not sampled or any(not any(container.startswith(short) for container in containers) for short in sampled):
-        raise ValueError("resource samples are missing or include another labeled container")
 
 
 def parse_report(output: str, args: argparse.Namespace, diagnostic: bool) -> dict:
@@ -164,12 +145,14 @@ def invoke(args: argparse.Namespace, out: Path, diagnostic: bool) -> dict:
         "PGVECTOR_SUB_BATCH_ROWS": "10",
         "PGVECTOR_SUB_BATCH_PROOF": "1" if diagnostic else "0",
     })
-    for name in ("PGT_FULL_E2E_PORT", "PGT_LIGHT_E2E_PORT", "PGT_E2E_MUTATION_PACKAGE_DIR", "PGT_E2E_RUN_ID"):
+    for name in ("PGT_FULL_E2E_PORT", "PGT_LIGHT_E2E_PORT", "PGT_E2E_MUTATION_PACKAGE_DIR"):
         env.pop(name, None)
+    run_id = f"subscription-supplement-{uuid.uuid4().hex}"
+    env["PGT_E2E_RUN_ID"] = run_id
     env.pop("PGVECTOR_SUB_PLAN_LOG", None)
     if diagnostic:
         env["PGVECTOR_SUB_PLAN_LOG"] = str(plan_path)
-    sampler = DockerStatsSampler(stats_path)
+    sampler = DockerStatsSampler(stats_path, run_id=run_id)
     sampler.start()
     try:
         with log_path.open("x", encoding="utf-8") as log:
@@ -179,6 +162,7 @@ def invoke(args: argparse.Namespace, out: Path, diagnostic: bool) -> dict:
     output = log_path.read_text(encoding="utf-8", errors="replace")
     if completed.returncode != 0:
         raise RuntimeError(f"{kind} run failed with exit {completed.returncode}; retained {log_path}")
+    sampler.raise_if_failed()
     if not sampler.samples:
         raise RuntimeError(f"{kind} run produced no Docker resource samples")
     observations = json.loads((out / f"{kind}-installed.json").read_text(encoding="utf-8"))
