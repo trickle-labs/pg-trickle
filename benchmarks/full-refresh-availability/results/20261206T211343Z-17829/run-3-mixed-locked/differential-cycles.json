@@ -1,0 +1,222 @@
+{
+  "differential_cycles": {
+    "silver": 6,
+    "gold": 5
+  },
+  "cycle_history": [
+    {
+      "pgt_name": "umsatzstatistik",
+      "action": "DIFFERENTIAL",
+      "status": "COMPLETED",
+      "start_time": "2026-12-07T04:21:53.190139+00:00",
+      "duration_ms": 762.789
+    },
+    {
+      "pgt_name": "umsatz_kunde_monat",
+      "action": "NO_DATA",
+      "status": "COMPLETED",
+      "start_time": "2026-12-07T04:21:53.992757+00:00",
+      "duration_ms": 26.032
+    },
+    {
+      "pgt_name": "umsatzstatistik",
+      "action": "DIFFERENTIAL",
+      "status": "COMPLETED",
+      "start_time": "2026-12-07T04:21:54.411761+00:00",
+      "duration_ms": 805.339
+    },
+    {
+      "pgt_name": "umsatz_kunde_monat",
+      "action": "DIFFERENTIAL",
+      "status": "COMPLETED",
+      "start_time": "2026-12-07T04:21:55.24628+00:00",
+      "duration_ms": 1021.265
+    },
+    {
+      "pgt_name": "umsatzstatistik",
+      "action": "NO_DATA",
+      "status": "COMPLETED",
+      "start_time": "2026-12-07T04:21:56.606896+00:00",
+      "duration_ms": 13.912
+    },
+    {
+      "pgt_name": "umsatz_kunde_monat",
+      "action": "DIFFERENTIAL",
+      "status": "COMPLETED",
+      "start_time": "2026-12-07T04:21:56.642713+00:00",
+      "duration_ms": 1024.639
+    },
+    {
+      "pgt_name": "umsatzstatistik",
+      "action": "NO_DATA",
+      "status": "COMPLETED",
+      "start_time": "2026-12-07T04:21:58.010324+00:00",
+      "duration_ms": 13.491
+    },
+    {
+      "pgt_name": "umsatz_kunde_monat",
+      "action": "NO_DATA",
+      "status": "COMPLETED",
+      "start_time": "2026-12-07T04:21:58.048611+00:00",
+      "duration_ms": 41.769
+    },
+    {
+      "pgt_name": "umsatzstatistik",
+      "action": "NO_DATA",
+      "status": "COMPLETED",
+      "start_time": "2026-12-07T04:21:59.111598+00:00",
+      "duration_ms": 13.83
+    },
+    {
+      "pgt_name": "umsatz_kunde_monat",
+      "action": "NO_DATA",
+      "status": "COMPLETED",
+      "start_time": "2026-12-07T04:21:59.149515+00:00",
+      "duration_ms": 42.409
+    },
+    {
+      "pgt_name": "umsatzstatistik",
+      "action": "NO_DATA",
+      "status": "COMPLETED",
+      "start_time": "2026-12-07T04:22:00.200543+00:00",
+      "duration_ms": 12.625
+    },
+    {
+      "pgt_name": "umsatz_kunde_monat",
+      "action": "NO_DATA",
+      "status": "COMPLETED",
+      "start_time": "2026-12-07T04:22:00.232518+00:00",
+      "duration_ms": 42.967
+    },
+    {
+      "pgt_name": "umsatzstatistik",
+      "action": "NO_DATA",
+      "status": "COMPLETED",
+      "start_time": "2026-12-07T04:22:01.289983+00:00",
+      "duration_ms": 13.508
+    },
+    {
+      "pgt_name": "umsatz_kunde_monat",
+      "action": "NO_DATA",
+      "status": "COMPLETED",
+      "start_time": "2026-12-07T04:22:01.326295+00:00",
+      "duration_ms": 51.927
+    },
+    {
+      "pgt_name": "umsatzstatistik",
+      "action": "DIFFERENTIAL",
+      "status": "COMPLETED",
+      "start_time": "2026-12-07T04:22:02.434805+00:00",
+      "duration_ms": 717.472
+    },
+    {
+      "pgt_name": "umsatz_kunde_monat",
+      "action": "NO_DATA",
+      "status": "COMPLETED",
+      "start_time": "2026-12-07T04:22:03.172879+00:00",
+      "duration_ms": 21.31
+    },
+    {
+      "pgt_name": "umsatzstatistik",
+      "action": "NO_DATA",
+      "status": "COMPLETED",
+      "start_time": "2026-12-07T04:22:03.615207+00:00",
+      "duration_ms": 13.453
+    },
+    {
+      "pgt_name": "umsatz_kunde_monat",
+      "action": "DIFFERENTIAL",
+      "status": "COMPLETED",
+      "start_time": "2026-12-07T04:22:03.65168+00:00",
+      "duration_ms": 1026.713
+    },
+    {
+      "pgt_name": "umsatzstatistik",
+      "action": "NO_DATA",
+      "status": "COMPLETED",
+      "start_time": "2026-12-07T04:22:05.009462+00:00",
+      "duration_ms": 13.134
+    },
+    {
+      "pgt_name": "umsatz_kunde_monat",
+      "action": "NO_DATA",
+      "status": "COMPLETED",
+      "start_time": "2026-12-07T04:22:05.044581+00:00",
+      "duration_ms": 39.924
+    },
+    {
+      "pgt_name": "umsatzstatistik",
+      "action": "NO_DATA",
+      "status": "COMPLETED",
+      "start_time": "2026-12-07T04:22:06.239197+00:00",
+      "duration_ms": 12.893
+    },
+    {
+      "pgt_name": "umsatz_kunde_monat",
+      "action": "NO_DATA",
+      "status": "COMPLETED",
+      "start_time": "2026-12-07T04:22:06.275227+00:00",
+      "duration_ms": 41.417
+    },
+    {
+      "pgt_name": "umsatzstatistik",
+      "action": "NO_DATA",
+      "status": "COMPLETED",
+      "start_time": "2026-12-07T04:22:07.366738+00:00",
+      "duration_ms": 14.334
+    },
+    {
+      "pgt_name": "umsatz_kunde_monat",
+      "action": "NO_DATA",
+      "status": "COMPLETED",
+      "start_time": "2026-12-07T04:22:07.404544+00:00",
+      "duration_ms": 44.529
+    },
+    {
+      "pgt_name": "umsatzstatistik",
+      "action": "DIFFERENTIAL",
+      "status": "COMPLETED",
+      "start_time": "2026-12-07T04:22:08.469591+00:00",
+      "duration_ms": 550.235
+    },
+    {
+      "pgt_name": "umsatz_kunde_monat",
+      "action": "NO_DATA",
+      "status": "COMPLETED",
+      "start_time": "2026-12-07T04:22:09.040466+00:00",
+      "duration_ms": 20.546
+    },
+    {
+      "pgt_name": "umsatzstatistik",
+      "action": "DIFFERENTIAL",
+      "status": "COMPLETED",
+      "start_time": "2026-12-07T04:22:09.64978+00:00",
+      "duration_ms": 1010.978
+    },
+    {
+      "pgt_name": "umsatz_kunde_monat",
+      "action": "DIFFERENTIAL",
+      "status": "COMPLETED",
+      "start_time": "2026-12-07T04:22:10.682217+00:00",
+      "duration_ms": 807.029
+    },
+    {
+      "pgt_name": "umsatzstatistik",
+      "action": "DIFFERENTIAL",
+      "status": "COMPLETED",
+      "start_time": "2026-12-07T04:22:11.832019+00:00",
+      "duration_ms": 713.503
+    },
+    {
+      "pgt_name": "umsatz_kunde_monat",
+      "action": "DIFFERENTIAL",
+      "status": "COMPLETED",
+      "start_time": "2026-12-07T04:22:12.569795+00:00",
+      "duration_ms": 2579.219
+    }
+  ],
+  "bounded_temp_copy_calls_before": 0,
+  "bounded_temp_copy_calls_after": 0,
+  "bounded_temp_copy_call_delta": 0,
+  "passed": true
+}

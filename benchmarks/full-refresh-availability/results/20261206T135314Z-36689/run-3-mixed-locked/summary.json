@@ -1,0 +1,945 @@
+{
+  "run_id": 3,
+  "mode": "mixed",
+  "strategy": "locked",
+  "rows": 100000,
+  "seed": 1662,
+  "started_at": "2026-12-06T13:57:48.876650+00:00",
+  "outcome": "FAIL",
+  "topology": {
+    "silver": 49725440,
+    "gold": 46039040,
+    "source_a": 30687232,
+    "source_b": 2736128,
+    "gold_consumers": 1,
+    "gold_consumer_names": [
+      "gold_3.umsatz_kunde_monat"
+    ],
+    "wal_bytes_start": 1496613145,
+    "strategy": "locked",
+    "pg_version": "18.7 (Debian 18.7-1.pgdg12+2)",
+    "initial_rows": 100000,
+    "source_a_rows": 92000,
+    "source_b_rows": 8000
+  },
+  "workload_config": {
+    "cdc_trigger_mode": "statement",
+    "source_writer_clients": 2,
+    "source_writer_target_tps": 0.1,
+    "other_writer_clients": 1,
+    "other_writer_target_tps": 1.0,
+    "silver_reader_clients": 4,
+    "gold_reader_clients": 2,
+    "batch_min_rows": 1000,
+    "batch_max_rows": 1000,
+    "startup_warmup_seconds": 10,
+    "differential_cycle_writer_target_tps": 0.5
+  },
+  "headroom": {
+    "available_bytes_before_refresh": 342724018176,
+    "required_2_5x_bytes": 124313600,
+    "sufficient": true
+  },
+  "writer_startup": {
+    "initial_rows": 100000,
+    "largest_committed_source_id": 101000
+  },
+  "refresh_plan_evidence": {
+    "auto_explain_plan_records": 9,
+    "phase_plan_records": {
+      "bulk_build": 0,
+      "catch_up": 0,
+      "downstream_diff_staging": 0,
+      "differential_refresh": 0,
+      "silver_differential_refresh": 0,
+      "gold_differential_refresh": 0,
+      "locked_full_refresh": 6
+    },
+    "actual_analyze_buffer_plan_records": {
+      "bulk_build": 0,
+      "catch_up": 0,
+      "downstream_diff_staging": 0,
+      "differential_refresh": 0,
+      "silver_differential_refresh": 0,
+      "gold_differential_refresh": 0,
+      "locked_full_refresh": 6
+    },
+    "row_id_index_plan_records": {
+      "bulk_build": 0,
+      "catch_up": 0,
+      "downstream_diff_staging": 0,
+      "differential_refresh": 0,
+      "silver_differential_refresh": 0,
+      "gold_differential_refresh": 0,
+      "locked_full_refresh": 0
+    },
+    "plan_examples": {
+      "bulk_build": null,
+      "catch_up": null,
+      "downstream_diff_staging": null,
+      "differential_refresh": null,
+      "silver_differential_refresh": null,
+      "gold_differential_refresh": null,
+      "locked_full_refresh": {
+        "query": "SELECT pgt_id, pgt_relid, pgt_name, pgt_schema, defining_query, original_query, schedule, refresh_mode, status, is_populated, data_timestamp, consecutive_errors, needs_reinit, frontier, auto_threshold, last_full_ms, functions_used, topk_limit, topk_order_by, topk_offset, diamond_consistency, diamond_schedule_policy, has_keyless_source, function_hashes, requested_cdc_mode, is_append_only, scc_id, last_fixpoint_iterations, pooler_compatibility_mode, COALESCE(refresh_tier, 'hot') AS refresh_tier, C",
+        "execution_time_ms": 10.929,
+        "indexes": [
+          "idx_pgt_name"
+        ],
+        "actual": true,
+        "buffers": true
+      }
+    },
+    "phase_evidence_method": "auto_explain JSON Query Text matched to shadow, CDC, diff, and aggregate statements; raw server log retained",
+    "shadow_relation_mentions": 0,
+    "shadow_diff_relation_mentions": 0,
+    "bounded_source_temp_mentions": 0,
+    "actual_buffer_plan_markers": 94,
+    "raw_log_file": "../postgres-server.log.gz",
+    "note": "auto_explain is configured with nested statements, ANALYZE, BUFFERS, and JSON; inspect the raw log for per-phase plans."
+  },
+  "refresh": {
+    "state": "COMPLETED",
+    "started_epoch_us": 1796565490560848,
+    "refresh_call_ms": 8649,
+    "commit_ms": 31,
+    "elapsed_ms": 8680,
+    "output": [
+      "NOTICE:  schema \"pg_temp\" does not exist, skipping",
+      "INFO:  Stream table silver_3.umsatzstatistik refreshed (FULL)",
+      ""
+    ],
+    "finished_epoch_us": 1796565499307072
+  },
+  "oracle_immediate": {
+    "frontier": {
+      "sources": {
+        "19266": {
+          "lsn": "0/5AEE19D0",
+          "snapshot_ts": "1796565499Z"
+        },
+        "19334": {
+          "lsn": "0/5AEE19D0",
+          "snapshot_ts": "1796565499Z"
+        }
+      },
+      "data_timestamp": "1796565499Z"
+    },
+    "source_snapshot_method": "materialized independent source tables from current rows unchanged after the exact committed frontier plus the first post-frontier CDC image per primary key when its action is delete",
+    "silver": {
+      "different_rows": 0,
+      "user_column_different_rows": 0,
+      "row_identity_different_rows": 0,
+      "output_and_identity_different_rows": 0,
+      "internal_state_different_rows_by_column": {},
+      "raw_internal_state_different_rows_by_column": {},
+      "internal_state_samples_by_column": {},
+      "internal_state_normalization": "special-state finite subtotal strings cast to numeric; nan/pos/neg counts remain exact",
+      "columns_compared": [
+        "fa_nr_src",
+        "satz_id",
+        "erst_ae_dat",
+        "satz_art",
+        "kto_nr",
+        "stat_menge",
+        "ges_wert",
+        "konto_roh",
+        "ingested_at",
+        "payload_001",
+        "payload_002",
+        "payload_003",
+        "payload_004",
+        "payload_005",
+        "payload_006",
+        "payload_007",
+        "payload_008",
+        "payload_009",
+        "payload_010",
+        "payload_011",
+        "payload_012",
+        "payload_013",
+        "payload_014",
+        "payload_015",
+        "payload_016",
+        "payload_017",
+        "payload_018",
+        "payload_019",
+        "payload_020",
+        "payload_021",
+        "payload_022",
+        "payload_023",
+        "payload_024",
+        "payload_025",
+        "payload_026",
+        "payload_027",
+        "payload_028",
+        "payload_029",
+        "payload_030",
+        "payload_031",
+        "payload_032",
+        "payload_033",
+        "payload_034",
+        "payload_035",
+        "payload_036",
+        "payload_037",
+        "payload_038",
+        "payload_039",
+        "payload_040",
+        "payload_041",
+        "payload_042",
+        "payload_043",
+        "payload_044",
+        "payload_045",
+        "payload_046",
+        "payload_047",
+        "payload_048",
+        "payload_049",
+        "payload_050",
+        "payload_051",
+        "payload_052",
+        "__pgt_row_id"
+      ],
+      "live_only_internal_columns": [],
+      "reference_only_internal_columns": [],
+      "passed": true
+    },
+    "gold": {
+      "different_rows": 2004,
+      "user_column_different_rows": 0,
+      "row_identity_different_rows": 0,
+      "output_and_identity_different_rows": 0,
+      "internal_state_different_rows_by_column": {
+        "__pgt_aux_nonnull_menge": 0,
+        "__pgt_aux_nonnull_wert": 0,
+        "__pgt_aux_special_menge": 2004,
+        "__pgt_aux_special_wert": 2004,
+        "__pgt_count": 0
+      },
+      "raw_internal_state_different_rows_by_column": {
+        "__pgt_aux_special_menge": 2004,
+        "__pgt_aux_special_wert": 2004
+      },
+      "internal_state_samples_by_column": {
+        "__pgt_aux_special_menge": [
+          {
+            "row_id": "\\x0303000000040401800000000000000104018000000000031512020180040301800001f4ff",
+            "fa_nr_src": 1,
+            "jahrmonat": 202002,
+            "satz_art": 4,
+            "kto_nr": 500,
+            "actual_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 10.00}",
+            "reference_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 20.00}",
+            "actual_finite": 10.0,
+            "reference_finite": 20.0
+          },
+          {
+            "row_id": "\\x0303000000040401800000000000000104018000000000031513020180000301800003e8ff",
+            "fa_nr_src": 1,
+            "jahrmonat": 202003,
+            "satz_art": 0,
+            "kto_nr": 1000,
+            "actual_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 20.00}",
+            "reference_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 40.00}",
+            "actual_finite": 20.0,
+            "reference_finite": 40.0
+          },
+          {
+            "row_id": "\\x030300000004040180000000000000020401800000000003151102018001030180000001ff",
+            "fa_nr_src": 2,
+            "jahrmonat": 202001,
+            "satz_art": 1,
+            "kto_nr": 1,
+            "actual_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 0.02}",
+            "reference_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 0.04}",
+            "actual_finite": 0.02,
+            "reference_finite": 0.04
+          },
+          {
+            "row_id": "\\x0303000000040401800000000000000204018000000000031512020180050301800001f5ff",
+            "fa_nr_src": 2,
+            "jahrmonat": 202002,
+            "satz_art": 5,
+            "kto_nr": 501,
+            "actual_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 10.02}",
+            "reference_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 20.04}",
+            "actual_finite": 10.02,
+            "reference_finite": 20.04
+          },
+          {
+            "row_id": "\\x030300000004040180000000000000030401800000000003151102018002030180000002ff",
+            "fa_nr_src": 3,
+            "jahrmonat": 202001,
+            "satz_art": 2,
+            "kto_nr": 2,
+            "actual_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 0.04}",
+            "reference_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 0.08}",
+            "actual_finite": 0.04,
+            "reference_finite": 0.08
+          }
+        ],
+        "__pgt_aux_special_wert": [
+          {
+            "row_id": "\\x0303000000040401800000000000000104018000000000031512020180040301800001f4ff",
+            "fa_nr_src": 1,
+            "jahrmonat": 202002,
+            "satz_art": 4,
+            "kto_nr": 500,
+            "actual_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": -10.00}",
+            "reference_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": -20.00}",
+            "actual_finite": -10.0,
+            "reference_finite": -20.0
+          },
+          {
+            "row_id": "\\x0303000000040401800000000000000104018000000000031513020180000301800003e8ff",
+            "fa_nr_src": 1,
+            "jahrmonat": 202003,
+            "satz_art": 0,
+            "kto_nr": 1000,
+            "actual_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 20.00}",
+            "reference_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 40.00}",
+            "actual_finite": 20.0,
+            "reference_finite": 40.0
+          },
+          {
+            "row_id": "\\x030300000004040180000000000000020401800000000003151102018001030180000001ff",
+            "fa_nr_src": 2,
+            "jahrmonat": 202001,
+            "satz_art": 1,
+            "kto_nr": 1,
+            "actual_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 0.02}",
+            "reference_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 0.04}",
+            "actual_finite": 0.02,
+            "reference_finite": 0.04
+          },
+          {
+            "row_id": "\\x0303000000040401800000000000000204018000000000031512020180050301800001f5ff",
+            "fa_nr_src": 2,
+            "jahrmonat": 202002,
+            "satz_art": 5,
+            "kto_nr": 501,
+            "actual_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 10.02}",
+            "reference_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 20.04}",
+            "actual_finite": 10.02,
+            "reference_finite": 20.04
+          },
+          {
+            "row_id": "\\x030300000004040180000000000000030401800000000003151102018002030180000002ff",
+            "fa_nr_src": 3,
+            "jahrmonat": 202001,
+            "satz_art": 2,
+            "kto_nr": 2,
+            "actual_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 0.04}",
+            "reference_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 0.08}",
+            "actual_finite": 0.04,
+            "reference_finite": 0.08
+          }
+        ]
+      },
+      "internal_state_normalization": "special-state finite subtotal strings cast to numeric; nan/pos/neg counts remain exact",
+      "columns_compared": [
+        "fa_nr_src",
+        "jahrmonat",
+        "satz_art",
+        "kto_nr",
+        "menge",
+        "wert",
+        "saetze",
+        "__pgt_row_id",
+        "__pgt_aux_nonnull_menge",
+        "__pgt_aux_nonnull_wert",
+        "__pgt_aux_special_menge",
+        "__pgt_aux_special_wert",
+        "__pgt_count"
+      ],
+      "live_only_internal_columns": [],
+      "reference_only_internal_columns": [],
+      "passed": false
+    },
+    "passed": false
+  },
+  "differential_cycles": {
+    "differential_cycles": {
+      "silver": 5,
+      "gold": 5
+    },
+    "cycle_history": [
+      {
+        "pgt_name": "umsatzstatistik",
+        "action": "DIFFERENTIAL",
+        "status": "COMPLETED",
+        "start_time": "2026-12-06T13:59:48.298298+00:00",
+        "duration_ms": 6500.919
+      },
+      {
+        "pgt_name": "umsatz_kunde_monat",
+        "action": "DIFFERENTIAL",
+        "status": "COMPLETED",
+        "start_time": "2026-12-06T13:59:54.818944+00:00",
+        "duration_ms": 5437.477
+      },
+      {
+        "pgt_name": "umsatzstatistik",
+        "action": "DIFFERENTIAL",
+        "status": "COMPLETED",
+        "start_time": "2026-12-06T14:00:00.575682+00:00",
+        "duration_ms": 2338.986
+      },
+      {
+        "pgt_name": "umsatz_kunde_monat",
+        "action": "DIFFERENTIAL",
+        "status": "COMPLETED",
+        "start_time": "2026-12-06T14:00:02.942017+00:00",
+        "duration_ms": 7398.326
+      },
+      {
+        "pgt_name": "umsatzstatistik",
+        "action": "DIFFERENTIAL",
+        "status": "COMPLETED",
+        "start_time": "2026-12-06T14:00:10.657818+00:00",
+        "duration_ms": 1482.432
+      },
+      {
+        "pgt_name": "umsatz_kunde_monat",
+        "action": "DIFFERENTIAL",
+        "status": "COMPLETED",
+        "start_time": "2026-12-06T14:00:12.168279+00:00",
+        "duration_ms": 5956.411
+      },
+      {
+        "pgt_name": "umsatzstatistik",
+        "action": "DIFFERENTIAL",
+        "status": "COMPLETED",
+        "start_time": "2026-12-06T14:00:18.450688+00:00",
+        "duration_ms": 1579.516
+      },
+      {
+        "pgt_name": "umsatz_kunde_monat",
+        "action": "DIFFERENTIAL",
+        "status": "COMPLETED",
+        "start_time": "2026-12-06T14:00:20.057861+00:00",
+        "duration_ms": 5525.647
+      },
+      {
+        "pgt_name": "umsatzstatistik",
+        "action": "DIFFERENTIAL",
+        "status": "COMPLETED",
+        "start_time": "2026-12-06T14:00:25.915325+00:00",
+        "duration_ms": 1495.659
+      },
+      {
+        "pgt_name": "umsatz_kunde_monat",
+        "action": "DIFFERENTIAL",
+        "status": "COMPLETED",
+        "start_time": "2026-12-06T14:00:27.435068+00:00",
+        "duration_ms": 5664.42
+      }
+    ],
+    "bounded_temp_copy_calls_before": 0,
+    "bounded_temp_copy_calls_after": 0,
+    "bounded_temp_copy_call_delta": 0,
+    "passed": true
+  },
+  "differential_plan_evidence": {
+    "auto_explain_plan_records": 55,
+    "phase_plan_records": {
+      "bulk_build": 0,
+      "catch_up": 0,
+      "downstream_diff_staging": 0,
+      "differential_refresh": 0,
+      "silver_differential_refresh": 0,
+      "gold_differential_refresh": 0,
+      "locked_full_refresh": 0
+    },
+    "actual_analyze_buffer_plan_records": {
+      "bulk_build": 0,
+      "catch_up": 0,
+      "downstream_diff_staging": 0,
+      "differential_refresh": 0,
+      "silver_differential_refresh": 0,
+      "gold_differential_refresh": 0,
+      "locked_full_refresh": 0
+    },
+    "row_id_index_plan_records": {
+      "bulk_build": 0,
+      "catch_up": 0,
+      "downstream_diff_staging": 0,
+      "differential_refresh": 0,
+      "silver_differential_refresh": 0,
+      "gold_differential_refresh": 0,
+      "locked_full_refresh": 0
+    },
+    "plan_examples": {
+      "bulk_build": null,
+      "catch_up": null,
+      "downstream_diff_staging": null,
+      "differential_refresh": null,
+      "silver_differential_refresh": null,
+      "gold_differential_refresh": null,
+      "locked_full_refresh": null
+    },
+    "phase_evidence_method": "auto_explain JSON Query Text matched to shadow, CDC, diff, and aggregate statements; raw server log retained",
+    "shadow_relation_mentions": 0,
+    "shadow_diff_relation_mentions": 0,
+    "bounded_source_temp_mentions": 112,
+    "actual_buffer_plan_markers": 1722,
+    "raw_log_file": "../postgres-server.log.gz",
+    "note": "auto_explain is configured with nested statements, ANALYZE, BUFFERS, and JSON; inspect the raw log for per-phase plans."
+  },
+  "oracle_after_five_cycles": {
+    "frontier": {
+      "sources": {
+        "19266": {
+          "lsn": "0/787E9A10",
+          "snapshot_ts": "1796565633Z"
+        },
+        "19334": {
+          "lsn": "0/78987A97",
+          "snapshot_ts": "1796565633Z"
+        }
+      },
+      "data_timestamp": "1796565633Z"
+    },
+    "source_snapshot_method": "materialized independent source tables from current rows unchanged after the exact committed frontier plus the first post-frontier CDC image per primary key when its action is delete",
+    "silver": {
+      "different_rows": 0,
+      "user_column_different_rows": 0,
+      "row_identity_different_rows": 0,
+      "output_and_identity_different_rows": 0,
+      "internal_state_different_rows_by_column": {},
+      "raw_internal_state_different_rows_by_column": {},
+      "internal_state_samples_by_column": {},
+      "internal_state_normalization": "special-state finite subtotal strings cast to numeric; nan/pos/neg counts remain exact",
+      "columns_compared": [
+        "fa_nr_src",
+        "satz_id",
+        "erst_ae_dat",
+        "satz_art",
+        "kto_nr",
+        "stat_menge",
+        "ges_wert",
+        "konto_roh",
+        "ingested_at",
+        "payload_001",
+        "payload_002",
+        "payload_003",
+        "payload_004",
+        "payload_005",
+        "payload_006",
+        "payload_007",
+        "payload_008",
+        "payload_009",
+        "payload_010",
+        "payload_011",
+        "payload_012",
+        "payload_013",
+        "payload_014",
+        "payload_015",
+        "payload_016",
+        "payload_017",
+        "payload_018",
+        "payload_019",
+        "payload_020",
+        "payload_021",
+        "payload_022",
+        "payload_023",
+        "payload_024",
+        "payload_025",
+        "payload_026",
+        "payload_027",
+        "payload_028",
+        "payload_029",
+        "payload_030",
+        "payload_031",
+        "payload_032",
+        "payload_033",
+        "payload_034",
+        "payload_035",
+        "payload_036",
+        "payload_037",
+        "payload_038",
+        "payload_039",
+        "payload_040",
+        "payload_041",
+        "payload_042",
+        "payload_043",
+        "payload_044",
+        "payload_045",
+        "payload_046",
+        "payload_047",
+        "payload_048",
+        "payload_049",
+        "payload_050",
+        "payload_051",
+        "payload_052",
+        "__pgt_row_id"
+      ],
+      "live_only_internal_columns": [],
+      "reference_only_internal_columns": [],
+      "passed": true
+    },
+    "gold": {
+      "different_rows": 2008,
+      "user_column_different_rows": 0,
+      "row_identity_different_rows": 0,
+      "output_and_identity_different_rows": 0,
+      "internal_state_different_rows_by_column": {
+        "__pgt_aux_nonnull_menge": 0,
+        "__pgt_aux_nonnull_wert": 0,
+        "__pgt_aux_special_menge": 2008,
+        "__pgt_aux_special_wert": 2008,
+        "__pgt_count": 0
+      },
+      "raw_internal_state_different_rows_by_column": {
+        "__pgt_aux_special_menge": 2008,
+        "__pgt_aux_special_wert": 2008
+      },
+      "internal_state_samples_by_column": {
+        "__pgt_aux_special_menge": [
+          {
+            "row_id": "\\x0303000000040401800000000000000104018000000000031512020180040301800001f4ff",
+            "fa_nr_src": 1,
+            "jahrmonat": 202002,
+            "satz_art": 4,
+            "kto_nr": 500,
+            "actual_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 10.00}",
+            "reference_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 290.00}",
+            "actual_finite": 10.0,
+            "reference_finite": 290.0
+          },
+          {
+            "row_id": "\\x0303000000040401800000000000000104018000000000031513020180000301800003e8ff",
+            "fa_nr_src": 1,
+            "jahrmonat": 202003,
+            "satz_art": 0,
+            "kto_nr": 1000,
+            "actual_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 20.00}",
+            "reference_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 580.00}",
+            "actual_finite": 20.0,
+            "reference_finite": 580.0
+          },
+          {
+            "row_id": "\\x030300000004040180000000000000020401800000000003151102018001030180000001ff",
+            "fa_nr_src": 2,
+            "jahrmonat": 202001,
+            "satz_art": 1,
+            "kto_nr": 1,
+            "actual_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 0.02}",
+            "reference_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 0.58}",
+            "actual_finite": 0.02,
+            "reference_finite": 0.58
+          },
+          {
+            "row_id": "\\x0303000000040401800000000000000204018000000000031512020180050301800001f5ff",
+            "fa_nr_src": 2,
+            "jahrmonat": 202002,
+            "satz_art": 5,
+            "kto_nr": 501,
+            "actual_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 10.02}",
+            "reference_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 290.58}",
+            "actual_finite": 10.02,
+            "reference_finite": 290.58
+          },
+          {
+            "row_id": "\\x030300000004040180000000000000030401800000000003151102018002030180000002ff",
+            "fa_nr_src": 3,
+            "jahrmonat": 202001,
+            "satz_art": 2,
+            "kto_nr": 2,
+            "actual_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 0.04}",
+            "reference_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 1.16}",
+            "actual_finite": 0.04,
+            "reference_finite": 1.16
+          }
+        ],
+        "__pgt_aux_special_wert": [
+          {
+            "row_id": "\\x0303000000040401800000000000000104018000000000031512020180040301800001f4ff",
+            "fa_nr_src": 1,
+            "jahrmonat": 202002,
+            "satz_art": 4,
+            "kto_nr": 500,
+            "actual_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": -10.00}",
+            "reference_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": -290.00}",
+            "actual_finite": -10.0,
+            "reference_finite": -290.0
+          },
+          {
+            "row_id": "\\x0303000000040401800000000000000104018000000000031513020180000301800003e8ff",
+            "fa_nr_src": 1,
+            "jahrmonat": 202003,
+            "satz_art": 0,
+            "kto_nr": 1000,
+            "actual_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 20.00}",
+            "reference_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 580.00}",
+            "actual_finite": 20.0,
+            "reference_finite": 580.0
+          },
+          {
+            "row_id": "\\x030300000004040180000000000000020401800000000003151102018001030180000001ff",
+            "fa_nr_src": 2,
+            "jahrmonat": 202001,
+            "satz_art": 1,
+            "kto_nr": 1,
+            "actual_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 0.02}",
+            "reference_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 0.58}",
+            "actual_finite": 0.02,
+            "reference_finite": 0.58
+          },
+          {
+            "row_id": "\\x0303000000040401800000000000000204018000000000031512020180050301800001f5ff",
+            "fa_nr_src": 2,
+            "jahrmonat": 202002,
+            "satz_art": 5,
+            "kto_nr": 501,
+            "actual_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 10.02}",
+            "reference_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 290.58}",
+            "actual_finite": 10.02,
+            "reference_finite": 290.58
+          },
+          {
+            "row_id": "\\x030300000004040180000000000000030401800000000003151102018002030180000002ff",
+            "fa_nr_src": 3,
+            "jahrmonat": 202001,
+            "satz_art": 2,
+            "kto_nr": 2,
+            "actual_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 0.04}",
+            "reference_state": "{\"nan\": 0, \"neg\": 0, \"pos\": 0, \"finite\": 1.16}",
+            "actual_finite": 0.04,
+            "reference_finite": 1.16
+          }
+        ]
+      },
+      "internal_state_normalization": "special-state finite subtotal strings cast to numeric; nan/pos/neg counts remain exact",
+      "columns_compared": [
+        "fa_nr_src",
+        "jahrmonat",
+        "satz_art",
+        "kto_nr",
+        "menge",
+        "wert",
+        "saetze",
+        "__pgt_row_id",
+        "__pgt_aux_nonnull_menge",
+        "__pgt_aux_nonnull_wert",
+        "__pgt_aux_special_menge",
+        "__pgt_aux_special_wert",
+        "__pgt_count"
+      ],
+      "live_only_internal_columns": [],
+      "reference_only_internal_columns": [],
+      "passed": false
+    },
+    "passed": false
+  },
+  "latencies_ms": {
+    "writer": {
+      "samples": 4,
+      "p50_ms": 278.23249999999996,
+      "p95_ms": 1953.3760499999996,
+      "p99_ms": 2171.95521,
+      "max_ms": 2226.6000000000004,
+      "measurement_method": "PostgreSQL per-statement DML durations; transaction totals sum DML and logged commit"
+    },
+    "reader_silver": {
+      "samples": 23124,
+      "p50_ms": 1.989,
+      "p95_ms": 2.49,
+      "p99_ms": 3.2137700000000002,
+      "max_ms": 7429.96,
+      "measurement_method": "pgbench per-transaction log"
+    },
+    "reader_gold": {
+      "samples": 19978,
+      "p50_ms": 1.848,
+      "p95_ms": 2.548,
+      "p99_ms": 3.7973799999999973,
+      "max_ms": 47.715,
+      "measurement_method": "pgbench per-transaction log"
+    },
+    "other_writer": {
+      "samples": 21,
+      "p50_ms": 1.01,
+      "p95_ms": 1.797,
+      "p99_ms": 42.50740000000004,
+      "max_ms": 52.685,
+      "measurement_method": "PostgreSQL per-statement DML durations; transaction totals sum DML and logged commit"
+    }
+  },
+  "application_disruption": {
+    "writer": {
+      "baseline_p50_ms": 147.82000000000002,
+      "transactions_during_refresh": 3,
+      "excess_latency_ms": 2339.605
+    },
+    "reader_silver": {
+      "baseline_p50_ms": 1.9865,
+      "transactions_during_refresh": 2451,
+      "excess_latency_ms": 30197.959
+    },
+    "reader_gold": {
+      "baseline_p50_ms": 2.002,
+      "transactions_during_refresh": 9764,
+      "excess_latency_ms": 1149.0900000000004
+    },
+    "other_writer": {
+      "baseline_p50_ms": 0.964,
+      "transactions_during_refresh": 10,
+      "excess_latency_ms": 1.506
+    }
+  },
+  "lock_metrics": {
+    "method": "sampled pg_locks intervals; resolution uses the median observed sample interval (ms)",
+    "observed_sample_interval_ms": 80.0095,
+    "source_writer_wait_ms": {
+      "samples": 9,
+      "p50_ms": 260.02750000000003,
+      "p95_ms": 362.7289,
+      "p99_ms": 373.82778,
+      "max_ms": 376.6025
+    },
+    "silver_reader_wait_ms": {
+      "samples": 100,
+      "p50_ms": 196.6045,
+      "p95_ms": 380.04150000000004,
+      "p99_ms": 405.1935,
+      "max_ms": 405.1935
+    },
+    "gold_reader_wait_ms": {
+      "samples": 0,
+      "p50_ms": null,
+      "p95_ms": null,
+      "p99_ms": null,
+      "max_ms": null
+    },
+    "source_share_lock_hold_ms": {
+      "samples": 56,
+      "p50_ms": 168.465,
+      "p95_ms": 380.04150000000004,
+      "p99_ms": 405.1935,
+      "max_ms": 405.1935
+    },
+    "silver_access_exclusive_lock_hold_ms": {
+      "samples": 25,
+      "p50_ms": 196.6045,
+      "p95_ms": 379.3537,
+      "p99_ms": 399.15701999999993,
+      "max_ms": 405.1935
+    }
+  },
+  "resource_metrics": {
+    "samples": 18,
+    "peaks": {
+      "database_bytes": 162666175.0,
+      "wal_bytes": 1581009910.0,
+      "wal_files_bytes": 1593835520.0,
+      "pinned_buffer_bytes": 0.0,
+      "pinned_buffer_rows": 0.0,
+      "pin_relation_bytes": 0.0
+    },
+    "retention_pin_growth": {
+      "buffer_bytes_over_first_sample": 0.0,
+      "buffer_rows_over_first_sample": 0.0
+    },
+    "wal_generated_bytes": 84392025.0,
+    "peak_database_plus_wal_bytes": 1749784255,
+    "silver_staleness_ms": {
+      "samples": 18,
+      "p50_ms": 0.0,
+      "p95_ms": 293214.14359999995,
+      "p99_ms": 295404.67111999996,
+      "max_ms": 295952.30299999996
+    },
+    "gold_refresh_age_ms": {
+      "samples": 18,
+      "p50_ms": 13580.8285,
+      "p95_ms": 24510.35175,
+      "p99_ms": 24566.74075,
+      "max_ms": 24580.838
+    },
+    "unrelated_stream_progress": {
+      "completed_refreshes_during_sampling": 1,
+      "last_refresh_observed_at": "2026-12-06 13:58:07.861175+00"
+    }
+  },
+  "workload_coverage": {
+    "source_writer_transactions": 4,
+    "silver_reader_transactions": 23124,
+    "gold_reader_transactions": 19978,
+    "unrelated_stream_refreshes": 1,
+    "passed": true
+  },
+  "plan_evidence": {
+    "auto_explain_plan_records": 125,
+    "phase_plan_records": {
+      "bulk_build": 0,
+      "catch_up": 0,
+      "downstream_diff_staging": 0,
+      "differential_refresh": 6,
+      "silver_differential_refresh": 4,
+      "gold_differential_refresh": 6,
+      "locked_full_refresh": 6
+    },
+    "actual_analyze_buffer_plan_records": {
+      "bulk_build": 0,
+      "catch_up": 0,
+      "downstream_diff_staging": 0,
+      "differential_refresh": 6,
+      "silver_differential_refresh": 4,
+      "gold_differential_refresh": 6,
+      "locked_full_refresh": 6
+    },
+    "row_id_index_plan_records": {
+      "bulk_build": 0,
+      "catch_up": 0,
+      "downstream_diff_staging": 0,
+      "differential_refresh": 0,
+      "silver_differential_refresh": 0,
+      "gold_differential_refresh": 0,
+      "locked_full_refresh": 0
+    },
+    "plan_examples": {
+      "bulk_build": null,
+      "catch_up": null,
+      "downstream_diff_staging": null,
+      "differential_refresh": {
+        "query": "SELECT pgtrickle.create_stream_table(name => 'oracle_3.umsatzstatistik', query => $$ SELECT /* ffavail:silver-union */ a.fa_nr_src::bigint AS fa_nr_src,\n       a.satz_id,\n       a.erst_ae_dat::bigint AS erst_ae_dat,\n       a.satz_art,\n       a.kto_nr,\n       a.stat_menge,\n       a.ges_wert,\n       rtrim(translate(a.konto_roh, E'\\t\\n\\r', '   ')) AS konto_roh,\n       a.ingested_at,\n       rtrim(translate(a.payload_001, E'\\t\\n\\r', '   ')) AS payload_001,\n       rtrim(translate(a.payload_002, E'\\t\\n",
+        "execution_time_ms": 2307.75,
+        "indexes": [],
+        "actual": true,
+        "buffers": true
+      },
+      "silver_differential_refresh": {
+        "query": "SELECT pgtrickle.create_stream_table(name => 'oracle_3.umsatzstatistik', query => $$ SELECT /* ffavail:silver-union */ a.fa_nr_src::bigint AS fa_nr_src,\n       a.satz_id,\n       a.erst_ae_dat::bigint AS erst_ae_dat,\n       a.satz_art,\n       a.kto_nr,\n       a.stat_menge,\n       a.ges_wert,\n       rtrim(translate(a.konto_roh, E'\\t\\n\\r', '   ')) AS konto_roh,\n       a.ingested_at,\n       rtrim(translate(a.payload_001, E'\\t\\n\\r', '   ')) AS payload_001,\n       rtrim(translate(a.payload_002, E'\\t\\n",
+        "execution_time_ms": 2307.75,
+        "indexes": [],
+        "actual": true,
+        "buffers": true
+      },
+      "gold_differential_refresh": {
+        "query": "SELECT pgtrickle.create_stream_table(name => 'oracle_3.umsatzstatistik', query => $$ SELECT /* ffavail:silver-union */ a.fa_nr_src::bigint AS fa_nr_src,\n       a.satz_id,\n       a.erst_ae_dat::bigint AS erst_ae_dat,\n       a.satz_art,\n       a.kto_nr,\n       a.stat_menge,\n       a.ges_wert,\n       rtrim(translate(a.konto_roh, E'\\t\\n\\r', '   ')) AS konto_roh,\n       a.ingested_at,\n       rtrim(translate(a.payload_001, E'\\t\\n\\r', '   ')) AS payload_001,\n       rtrim(translate(a.payload_002, E'\\t\\n",
+        "execution_time_ms": 2307.75,
+        "indexes": [],
+        "actual": true,
+        "buffers": true
+      },
+      "locked_full_refresh": {
+        "query": "SELECT pgt_id, pgt_relid, pgt_name, pgt_schema, defining_query, original_query, schedule, refresh_mode, status, is_populated, data_timestamp, consecutive_errors, needs_reinit, frontier, auto_threshold, last_full_ms, functions_used, topk_limit, topk_order_by, topk_offset, diamond_consistency, diamond_schedule_policy, has_keyless_source, function_hashes, requested_cdc_mode, is_append_only, scc_id, last_fixpoint_iterations, pooler_compatibility_mode, COALESCE(refresh_tier, 'hot') AS refresh_tier, C",
+        "execution_time_ms": 10.929,
+        "indexes": [
+          "idx_pgt_name"
+        ],
+        "actual": true,
+        "buffers": true
+      }
+    },
+    "phase_evidence_method": "auto_explain JSON Query Text matched to shadow, CDC, diff, and aggregate statements; raw server log retained",
+    "shadow_relation_mentions": 0,
+    "shadow_diff_relation_mentions": 0,
+    "bounded_source_temp_mentions": 148,
+    "actual_buffer_plan_markers": 2724,
+    "raw_log_file": "../postgres-server.log.gz",
+    "note": "auto_explain is configured with nested statements, ANALYZE, BUFFERS, and JSON; inspect the raw log for per-phase plans."
+  },
+  "finished_at": "2026-12-06T14:01:05.142527+00:00",
+  "artifact_path": "benchmarks/full-refresh-availability/results/20261206T135314Z-36689/run-3-mixed-locked"
+}

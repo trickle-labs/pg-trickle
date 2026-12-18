@@ -1,0 +1,19 @@
+{
+  "frontier": {
+    "sources": {
+      "19261": {
+        "lsn": "0/5AF038D0",
+        "snapshot_ts": "1796564037Z"
+      },
+      "19329": {
+        "lsn": "0/5AF038D0",
+        "snapshot_ts": "1796564037Z"
+      }
+    },
+    "data_timestamp": "1796564037Z"
+  },
+  "source_a_oid": "19261",
+  "source_b_oid": "19329",
+  "source_a_stable_name": "419b02d6f0c79919",
+  "source_b_stable_name": "7d485b0b6b699218"
+}
