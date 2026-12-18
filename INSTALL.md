@@ -300,6 +300,10 @@ DROP TABLE test_source;
 
 ## Upgrading
 
+For v0.109.0, direct in-place upgrades require v0.106.1 or later. Earlier
+versions require a verified intermediate procedure or backup, export and
+recreation; see [Upgrading](docs/UPGRADING.md).
+
 To upgrade pg_trickle to a newer version without losing data:
 
 > For comprehensive upgrade instructions, version-specific notes,

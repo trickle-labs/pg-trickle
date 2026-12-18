@@ -682,15 +682,13 @@ check-upgrade from to:
     scripts/check_upgrade_completeness.sh {{from}} {{to}}
 
 # Validate all upgrade scripts cover their new SQL objects (no Docker needed)
-# Only validates scripts from v0.40.0 onward (the supported upgrade window).
-# Pre-v0.40.0 scripts remain in sql/ for PostgreSQL chain compatibility but
-# are not actively re-validated (they are stable historical scripts).
+# Validate the supported window declared by the upgrade support manifest.
 # Migrations targeting versions newer than Cargo.toml remain for later releases.
 [group: "upgrade"]
 check-upgrade-all:
     #!/usr/bin/env bash
     set -euo pipefail
-    SUPPORT_CUTOFF="0.40.0"
+    SUPPORT_CUTOFF=$(python3 -c 'import json; print(json.load(open("docs/upgrade-support-manifest.json"))["source_version_lower_bound"])')
     version_ge() { printf '%s\n%s' "$2" "$1" | sort -V -C; }
     version_le() { printf '%s\n%s' "$1" "$2" | sort -V -C; }
     current_version=$(grep '^version' Cargo.toml | head -1 | sed 's/.*"\(.*\)"/\1/')
@@ -735,12 +733,12 @@ check-upgrade-all:
 
 # Build the upgrade Docker image for testing FROM→TO migrations
 [group: "upgrade"]
-build-upgrade-image from="0.40.0" to="0.109.0": build-e2e-image
+build-upgrade-image from="0.106.1" to="0.109.0": build-e2e-image
     ./tests/build_e2e_upgrade_image.sh {{from}} {{to}}
 
 # Run upgrade E2E tests (builds base + upgrade Docker images first)
 [group: "upgrade"]
-test-upgrade from="0.7.0" to="0.109.0": (build-upgrade-image from to)
+test-upgrade from="0.106.1" to="0.109.0": (build-upgrade-image from to)
     PGS_E2E_IMAGE=pg_trickle_upgrade_e2e:latest \
     PGS_UPGRADE_FROM={{from}} PGS_UPGRADE_TO={{to}} \
         ./scripts/run_e2e_tests.sh --test e2e_upgrade_tests --run-ignored all --no-capture
@@ -753,6 +751,8 @@ test-upgrade-all: build-e2e-image
     set -euo pipefail
     current_version=$(grep '^version' Cargo.toml | head -1 | sed 's/.*"\(.*\)"/\1/')
     version_le() { printf '%s\n%s' "$1" "$2" | sort -V -C; }
+    SUPPORT_CUTOFF=$(python3 -c 'import json; print(json.load(open("docs/upgrade-support-manifest.json"))["source_version_lower_bound"])')
+    version_ge() { printf '%s\n%s' "$2" "$1" | sort -V -C; }
     pairs=()
     for f in sql/pg_trickle--*--*.sql; do
         base=$(basename "$f" .sql)
@@ -762,7 +762,7 @@ test-upgrade-all: build-e2e-image
         if ! version_le "$to" "$current_version"; then
             continue
         fi
-        pairs+=("$from $to")
+        if version_ge "$from" "$SUPPORT_CUTOFF"; then pairs+=("$from $to"); fi
     done
     # Verify the chain reaches the current Cargo.toml version
     last_to=$(printf '%s\n' "${pairs[@]}" | awk '{print $2}' | sort -V | tail -1)
@@ -771,8 +771,8 @@ test-upgrade-all: build-e2e-image
         echo "       Did you forget to create sql/pg_trickle--${last_to}--${current_version}.sql?"
         exit 1
     fi
-    # Also test the full chain from oldest archive to current version
-    oldest=$(ls sql/archive/pg_trickle--*.sql | sed 's/.*--\(.*\)\.sql/\1/' | sort -V | head -1)
+    # Exercise the oldest supported source to current.
+    oldest=$(python3 -c 'import json; print(json.load(open("docs/upgrade-support-manifest.json"))["source_version_lower_bound"])')
     if [[ "$oldest" != "$current_version" ]]; then
         pairs+=("$oldest $current_version")
     fi

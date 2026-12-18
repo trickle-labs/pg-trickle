@@ -17,7 +17,7 @@ REQUIRED_FILES = (
     "sql/pg_trickle--0.92.0--0.93.0.sql",
     "sql/archive/pg_trickle--0.93.0.sql",
     "docs/UPGRADING.md",
-    "docs/upgrade-support-manifest.json",
+    "tests/release/archive/v0.93-upgrade-support-manifest.json",
 )
 
 REQUIRED_SOURCE_MARKERS = {
@@ -86,7 +86,7 @@ def main() -> int:
             if marker not in source:
                 errors.append(f"{relative} missing exact v0.93 marker: {marker}")
 
-    manifest_path = ROOT / "docs/upgrade-support-manifest.json"
+    manifest_path = ROOT / "tests/release/archive/v0.93-upgrade-support-manifest.json"
     if manifest_path.is_file():
         try:
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))

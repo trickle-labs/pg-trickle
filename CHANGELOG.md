@@ -188,6 +188,7 @@ and the Upgrading section below before putting affected results back into use.
 
 ### Changed
 
+- **Older upgrades need migration planning.** v0.106.1 is the minimum supported direct upgrade source for v0.109.0, including the pg-mdm path. Earlier releases need a verified intermediate procedure or backup, export and recreation; see the [upgrade guide](https://github.com/trickle-labs/pg-trickle/blob/main/docs/UPGRADING.md).
 - **New pgvector recommendation.** The draft documentation recommends pgvector 1.0.0 on PostgreSQL 18; 0.8.7 remains the minimum. The recommendation depends on final checks against the exact release packages. See the [measurement conditions and caveats](https://github.com/trickle-labs/pg-trickle/blob/68525c9becd7810ce5ba741fe8921edc31b39817/benchmarks/pgvector/results/2026-12-12-pgvector-1.0.0-qualification-amd64/README.md).
 - **Less work when old partitions are removed.** Eligible newly initialized or safely rebuilt partition-aligned `DIFFERENTIAL` streams can remove just the affected groups without an explicit retention policy. Other streams rebuild from source data; `OFF` disables this optimization.
 - **Less unnecessary work during refreshes.** Jobs skip unused steps, reconstruct only relevant history, use batches, and reuse intermediate results. Eligible dependent tables can use indexes; some vector calculations and scheduler lookups also do less work.
@@ -9116,24 +9117,11 @@ Broad coverage of SQL features:
 > policy. Always read the [Rollback Runbook](docs/ROLLBACK_RUNBOOK.md) before
 > upgrading.
 
-The upgrade E2E test suite validates pg_extension migration SQL for the
-**last two released versions** to the current version. Specifically:
-
-| Current version | Tested upgrade paths |
-|-----------------|----------------------|
-| v0.79.0 | v0.77.0 → v0.79.0, v0.78.0 → v0.79.0 |
-| v0.80.0 | v0.78.0 → v0.80.0, v0.79.0 → v0.80.0 |
-
-Upgrades from older versions (e.g. v0.77.0 → v0.80.0) are not covered by
-automated testing but may work. Always back up your database before any
-upgrade — see [docs/ROLLBACK_RUNBOOK.md](docs/ROLLBACK_RUNBOOK.md).
-
-The cutoff exists because:
-1. Testing every historical version pair grows quadratically in CI time.
-2. Multi-version jumps (skipping more than two releases) carry higher risk
-   and should be done as a series of single-version upgrades anyway.
-3. The migration SQL is cumulative — each file is idempotent and builds on
-   the previous version's schema.
+For v0.109.0 the minimum supported direct upgrade source is v0.106.1.
+The active matrix and mandatory published-package controls are described in the
+[upgrade support manifest](docs/upgrade-support-manifest.json) and
+[upgrade guide](docs/UPGRADING.md). Historical migration files and release
+notes do not imply support for direct upgrades from older versions.
 
 [Unreleased]: https://github.com/trickle-labs/pg-trickle/compare/v0.108.3...main
 [0.109.0]: https://github.com/trickle-labs/pg-trickle/compare/v0.108.3...d3c2833677cc25feb9d7775aa642a13a66fead3b
