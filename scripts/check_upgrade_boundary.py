@@ -18,6 +18,12 @@ def version(value):
 def check(directory):
     policy = json.loads((ROOT / "docs/upgrade-support-manifest.json").read_text())
     cutoff = version(policy["source_version_lower_bound"])
+    sources = policy["supported_source_versions"]
+    release = json.loads((ROOT / "tests/release/v0.109.0-qualification.json").read_text())
+    if (not sources or len(sources) != len(set(sources))
+            or any(version(source) < cutoff for source in sources)
+            or not set(release["source_versions"]).issubset(sources)):
+        raise ValueError("support manifest conflicts with the release qualification sources")
     edges = []
     for path in directory.glob("pg_trickle--*--*.sql"):
         match = EDGE.fullmatch(path.name)
