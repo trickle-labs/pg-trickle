@@ -17,7 +17,7 @@ REQUIRED_FILES = (
     "roadmap/v0.92.0.md-full.md",
     "sql/pg_trickle--0.91.0--0.92.0.sql",
     "sql/archive/pg_trickle--0.92.0.sql",
-    "docs/upgrade-support-manifest.json",
+    "tests/release/archive/v0.92-upgrade-support-manifest.json",
     "docs/UPGRADING.md",
 )
 
@@ -91,7 +91,7 @@ def main() -> int:
             if marker not in source:
                 errors.append(f"{relative} missing exact v0.92 marker: {marker}")
 
-    manifest_path = ROOT / "docs/upgrade-support-manifest.json"
+    manifest_path = ROOT / "tests/release/archive/v0.92-upgrade-support-manifest.json"
     if manifest_path.is_file():
         try:
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))

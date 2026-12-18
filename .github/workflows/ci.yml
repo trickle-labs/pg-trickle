@@ -186,10 +186,13 @@ jobs:
           python3 scripts/gen_test_schema.py > tests/generated/schema.rs
           python3 scripts/gen_test_schema.py --check
 
+      - name: Validate upgrade boundary contract
+        run: python3 scripts/check_upgrade_boundary.py
+
       - name: Validate upgrade script completeness
         if: ${{ !inputs.compare_pr_allocations }}
         run: |
-          SUPPORT_CUTOFF="0.40.0"
+          SUPPORT_CUTOFF=$(python3 -c 'import json; print(json.load(open("docs/upgrade-support-manifest.json"))["source_version_lower_bound"])')
           version_ge() { printf '%s\n%s' "$2" "$1" | sort -V -C; }
           version_le() { printf '%s\n%s' "$1" "$2" | sort -V -C; }
           current_version=$(grep '^version' Cargo.toml | head -1 | sed 's/.*"\(.*\)"/\1/')
@@ -1573,7 +1576,7 @@ jobs:
   # files plus the full oldest→current chain, then fans out to a matrix.
 
   # ── Upgrade E2E slice (nightly + manual only) ──────────────────────────
-  # Moved off PR CI in v0.47.0 (upgrade support policy: v0.40.0+ cutoff).
+  # Supported upgrade pairs are selected from the support manifest.
   # The completeness check now runs in release-qualification-contract on every PR.
   # Full upgrade E2E tests run on schedule/manual dispatch only.
   upgrade-e2e-pr-slice:
@@ -1704,11 +1707,7 @@ jobs:
       - uses: actions/checkout@v7
       - id: pairs
         run: |
-          # v0.47.0 upgrade support policy: only test upgrades from v0.40.0+.
-          # Scripts for older versions remain in sql/ for PostgreSQL chain
-          # compatibility but are no longer E2E tested. The archive
-          # oldest→current chain is omitted for the same reason.
-          SUPPORT_CUTOFF="0.40.0"
+          SUPPORT_CUTOFF=$(python3 -c 'import json; print(json.load(open("docs/upgrade-support-manifest.json"))["source_version_lower_bound"])')
           # Returns 0 if version $1 >= $2 (sort -V for correctness).
           version_ge() { printf '%s\n%s' "$2" "$1" | sort -V -C; }
           # Returns 0 if version $1 <= $2.
@@ -1775,6 +1774,24 @@ jobs:
 
       - name: Build upgrade E2E Docker image
         run: ./tests/build_e2e_upgrade_image.sh ${{ matrix.from }} ${{ matrix.to }}
+
+      - name: Test unsupported upgrade overlay
+        if: matrix.from == '0.106.1' && matrix.to == '0.107.0'
+        run: bash tests/test_upgrade_boundary.sh
+
+      - name: Prepare verified historical package for published-binary tests
+        if: matrix.from == '0.108.3' && matrix.to == '0.109.0'
+        run: |
+          history="$RUNNER_TEMP/upgrade-history"
+          candidate="$RUNNER_TEMP/upgrade-candidate"
+          bash scripts/run_release_pgvector_upgrade.sh "$history"
+          mkdir -p "$candidate/usr/share/postgresql/18/extension" "$candidate/usr/lib/postgresql/18/lib"
+          cid=$(docker create pg_trickle_upgrade_e2e:latest)
+          docker cp "$cid:/usr/share/postgresql/18/extension/." "$candidate/usr/share/postgresql/18/extension/"
+          docker cp "$cid:/usr/lib/postgresql/18/lib/pg_trickle.so" "$candidate/usr/lib/postgresql/18/lib/"
+          docker rm "$cid"
+          echo "PGS_UPGRADE_HISTORICAL_DIR=$history/package" >> "$GITHUB_ENV"
+          echo "PGT_EXTENSION_DIR=$candidate" >> "$GITHUB_ENV"
 
       - name: Run upgrade E2E tests
         env:

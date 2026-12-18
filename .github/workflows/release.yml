@@ -222,6 +222,7 @@ jobs:
           # Keep later Rust exports out of this release's installed SQL surface.
           cp "$ARCHIVE_SQL" "$PKG_SQL"
           cmp -s "$ARCHIVE_SQL" "$PKG_SQL"
+          python3 scripts/check_upgrade_boundary.py "$(dirname "$PKG_SQL")"
 
       - name: Create archive (tar.gz)
         if: matrix.archive_ext == 'tar.gz'

@@ -2,10 +2,50 @@
 
 This guide covers upgrading pg_trickle from one version to another.
 
-The v0.109.0 candidate's supported published-package path is directly from
-v0.108.3; see [0.108.3 to 0.109.0](#01083-to-01090) below. The v0.110.x
-sections are unreleased development notes and do not describe an upgrade from
-v0.109.0.
+The minimum supported direct in-place upgrade source for v0.109.0 is
+**v0.106.1**. The v0.106.1 pg-mdm integration path remains supported;
+v0.108.3 is the primary previous published release. Follow the applicable
+[upgrade procedure](#01083-to-01090) and the pg-mdm instructions for your
+configuration. Published-package support applies only to published releases
+and qualified configurations. The v0.108.4 archived catalog is a test fixture,
+not a claim that a package was published. Fresh v0.109.0 installation is supported.
+
+Direct in-place upgrades from versions earlier than v0.106.1 are unsupported.
+Historical SQL and released artifacts remain available for reference; their
+presence does not establish a supported upgrade route. Use an intermediate
+published-version upgrade only where its complete procedure has been verified
+for your installation; no such historical chain is assumed here.
+
+### Migrating from earlier releases
+
+Plan a maintenance window and test the migration and rollback on a separate
+restored copy first. Take and verify a restorable database backup, including
+source data, stream definitions, configuration, ownership, grants, dependent
+objects and consumer state. Record stream queries, schedules, refresh modes,
+dependency order and integration settings before any changes. Preserve the
+old binaries and extension files for rollback.
+
+If no verified intermediate procedure applies, export source data and the
+recorded definitions and configuration, then install v0.109.0 in a separate
+clean database or cluster. Restore source data and recreate stream tables and
+their dependent objects in dependency order. Reinitialize from the restored
+sources, reapply ownership and privileges, and compare stream results and
+consumer state with the originals. Keep writes and delivery paused until the
+cutover is verified, or arrange an independently verified method of capturing
+and applying every intervening source change. Reinitialization does not carry
+forward pending CDC, old change buffers, consumer cursors or missed history;
+consumers may require a new baseline or resnapshot. Verify capture, refresh,
+data and downstream delivery before resuming traffic.
+
+Keep the original installation and verified backup until cutover is accepted.
+A rollback after new writes requires reconciliation or restoration from a
+suitable backup; simply restoring an old library does not undo new data. Do
+not drop the extension in the original database as a migration shortcut:
+removing it can remove its objects and dependent objects and cannot recover
+lost CDC or stream state. See the [rollback runbook](ROLLBACK_RUNBOOK.md).
+The older version-specific sections below describe historical releases and do
+not override the v0.109.0 support boundary. The v0.110.x sections are
+unreleased development notes.
 
 ## Trigger CDC notification removal (issue #1454)
 
@@ -513,7 +553,7 @@ required WAL history is missing. Stable reason codes (`CDC_TRIGGER_MISSING`,
 `CDC_SLOT_MISSING`, `CDC_WAL_UNAVAILABLE`, `CDC_BUFFER_MISSING`,
 `CDC_BUFFER_CORRUPT`, `CDC_CLONE_DETECTED`, and
 `RECOVERY_FRONTIER_UNPROVEN`) identify the required action in the catalog and
-health reports. See the [v1.0 upgrade support manifest](upgrade-support-manifest.json)
+health reports. See the [upgrade support manifest](upgrade-support-manifest.json)
 for the bounded PostgreSQL 18 source-version matrix.
 
 ## 0.90.0 to 0.91.0

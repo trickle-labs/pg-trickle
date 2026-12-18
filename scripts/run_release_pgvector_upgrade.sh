@@ -2,14 +2,16 @@
 # Exercise the published binary and catalog across an actual restart.
 set -euo pipefail
 
-history_dir="$(mktemp -d)"
-trap 'rm -rf "$history_dir"' EXIT
+history_dir="${1:-$(mktemp -d)}"
+mkdir -p "$history_dir"
+if [[ $# -eq 0 ]]; then trap 'rm -rf "$history_dir"' EXIT; fi
 curl --fail --location --retry 3 \
     "https://github.com/trickle-labs/pg-trickle/releases/download/v0.108.3/pg_trickle-0.108.3-pg18-linux-amd64.tar.gz" \
     --output "$history_dir/history.tar.gz"
 echo "e36202e84687953a0ad58e78a27f8a52c13983cc5512abcd1abc6020425e256f  $history_dir/history.tar.gz" | shasum -a 256 -c -
 mkdir "$history_dir/package"
 tar xzf "$history_dir/history.tar.gz" -C "$history_dir/package" --strip-components=1
+if [[ $# -gt 0 ]]; then exit 0; fi
 export PGS_UPGRADE_HISTORICAL_DIR="$history_dir/package"
 export PGS_UPGRADE_IMAGE="pg_trickle_upgrade_e2e:pgvector-$$"
 
