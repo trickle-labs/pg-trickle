@@ -1,0 +1,51 @@
+{"container": "pgtrickle-generation-100-f0c0acc13b66"}
+{"pg": "PostgreSQL 18.7 (Debian 18.7-1.pgdg12+2) on x86_64-pc-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit", "extension": "0.109.0", "n": 100, "preload": "pg_trickle", "durability": "logged"}
+{"buffer": "pgtrickle_changes.changes_pgt_1", "frontier": ["{\"sources\": {\"17634\": {\"lsn\": \"0/1DB97F8\", \"snapshot_ts\": \"1797539713Z\"}, \"17651\": {\"lsn\": \"0/1DB97F8\", \"snapshot_ts\": \"1797539713Z\"}}, \"data_timestamp\": \"1797539713Z\"}", 1], "child": ["{\"sources\": {\"pgt_1\": {\"lsn\": \"0/0\", \"snapshot_ts\": \"1797539713Z\"}}, \"data_timestamp\": \"1797539713Z\"}", 2]}
+{"anchor": [17675, 17675, 16384, 1]}
+{"inventory": "before_admission", "owned_bytes": 11460608, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 11622079, "wal_dir": 33554432}
+{"generation": 1, "writer_ms": 0.005, "cutover_writer_lock_ms": 7.568, "total_ms": 738.239, "index_ms": 10.754, "pointer_us": 1089, "wal_bytes": 1085384, "db_bytes": 11974335, "leaf_bytes": 147456, "stages": [7, 96, 11, 11, null]}
+{"cycle": 1, "generation": 1, "differential_ms": 67.446, "wal_bytes": 214752, "signed": {"D": 5, "I": 5}, "db_bytes": 12392127, "frontier": "{\"sources\": {\"17634\": {\"lsn\": \"0/1FB6C10\", \"snapshot_ts\": \"1797539714Z\"}, \"17651\": {\"lsn\": \"0/1FB6F50\", \"snapshot_ts\": \"1797539714Z\"}}, \"data_timestamp\": \"1797539714Z\"}", "source_heads": {"17634": "0/1FB6C10", "17651": "0/1FB6F50"}}
+{"child": "gold_a", "cycle": 1, "ms": 28.531, "wal_bytes": 84920}
+{"child": "gold_b", "cycle": 1, "ms": 25.92, "wal_bytes": 89920}
+{"differential_prepared": {"n": 64, "p95": 2.378, "p99": 15.417, "maximum": 15.417, "at_least_50ms": 0}}
+{"inventory": "differential_rollback", "owned_bytes": 12394496, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 12555967, "wal_dir": 33554432}
+{"cycle": 2, "recovered": "cancel"}
+{"cycle": 2, "generation": 1, "differential_ms": 52.076, "wal_bytes": 367304, "signed": {"D": 5, "I": 5}, "db_bytes": 12605119, "frontier": "{\"sources\": {\"17634\": {\"lsn\": \"0/201F6A0\", \"snapshot_ts\": \"1797539715Z\"}, \"17651\": {\"lsn\": \"0/201F968\", \"snapshot_ts\": \"1797539715Z\"}}, \"data_timestamp\": \"1797539715Z\"}", "source_heads": {"17634": "0/201F6A0", "17651": "0/201F968"}}
+{"child": "gold_a", "cycle": 2, "ms": 26.281, "wal_bytes": 102936}
+{"child": "gold_b", "cycle": 2, "ms": 25.678, "wal_bytes": 102216}
+{"cycle": 3, "generation": 1, "differential_ms": 43.386, "wal_bytes": 182616, "signed": {"D": 5, "I": 5}, "db_bytes": 12687039, "frontier": "{\"sources\": {\"17634\": {\"lsn\": \"0/20D40A8\", \"snapshot_ts\": \"1797539715Z\"}, \"17651\": {\"lsn\": \"0/20D4370\", \"snapshot_ts\": \"1797539715Z\"}}, \"data_timestamp\": \"1797539715Z\"}", "source_heads": {"17634": "0/20D40A8", "17651": "0/20D4370"}}
+{"child": "gold_a", "cycle": 3, "ms": 26.085, "wal_bytes": 75408}
+{"child": "gold_b", "cycle": 3, "ms": 30.81, "wal_bytes": 72432}
+{"cycle": 4, "generation": 1, "differential_ms": 49.592, "wal_bytes": 184016, "signed": {"D": 5, "I": 5}, "db_bytes": 12768959, "frontier": "{\"sources\": {\"17634\": {\"lsn\": \"0/2125AC8\", \"snapshot_ts\": \"1797539715Z\"}, \"17651\": {\"lsn\": \"0/2125D90\", \"snapshot_ts\": \"1797539715Z\"}}, \"data_timestamp\": \"1797539715Z\"}", "source_heads": {"17634": "0/2125AC8", "17651": "0/2125D90"}}
+{"child": "gold_a", "cycle": 4, "ms": 26.534, "wal_bytes": 74400}
+{"child": "gold_b", "cycle": 4, "ms": 24.709, "wal_bytes": 81064}
+{"inventory": "before_admission", "owned_bytes": 12640256, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 12801727, "wal_dir": 33554432}
+{"inventory": "after_recovery", "owned_bytes": 12697600, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 12859071, "wal_dir": 33554432}
+{"recovered": "full_before_commit"}
+{"cycle": 5, "generation": 1, "differential_ms": 205.49, "wal_bytes": 308296, "signed": {"D": 5, "I": 5}, "db_bytes": 12998335, "frontier": "{\"sources\": {\"17634\": {\"lsn\": \"0/2238128\", \"snapshot_ts\": \"1797539717Z\"}, \"17651\": {\"lsn\": \"0/22383F0\", \"snapshot_ts\": \"1797539717Z\"}}, \"data_timestamp\": \"1797539717Z\"}", "source_heads": {"17634": "0/2238128", "17651": "0/22383F0"}}
+{"child": "gold_a", "cycle": 5, "ms": 41.126, "wal_bytes": 102344}
+{"inventory": "before_admission", "owned_bytes": 12787712, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 13022911, "wal_dir": 33554432}
+{"generation": 3, "writer_ms": 57.854, "cutover_writer_lock_ms": 2.588, "total_ms": 859.07, "index_ms": 15.996, "pointer_us": 1149, "wal_bytes": 706176, "db_bytes": 13244095, "leaf_bytes": 147456, "stages": [7, 141, 56, 12, null]}
+{"prepared": {"n": 257, "p95": 0.99, "p99": 2.491, "maximum": 15.073, "at_least_50ms": 0}}
+{"cycle": 6, "generation": 3, "differential_ms": 58.884, "wal_bytes": 196848, "signed": {"D": 5, "I": 5}, "db_bytes": 13260479, "frontier": "{\"sources\": {\"17634\": {\"lsn\": \"0/236B8F8\", \"snapshot_ts\": \"1797539718Z\"}, \"17651\": {\"lsn\": \"0/236BBC0\", \"snapshot_ts\": \"1797539718Z\"}}, \"data_timestamp\": \"1797539718Z\"}", "source_heads": {"17634": "0/236B8F8", "17651": "0/236BBC0"}}
+{"child": "gold_a", "cycle": 6, "ms": 29.434, "wal_bytes": 74704}
+{"child": "gold_b", "cycle": 6, "ms": 31.108, "wal_bytes": 96152}
+{"inventory": "differential_rollback", "owned_bytes": 13156352, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 13317823, "wal_dir": 33554432}
+{"cycle": 7, "recovered": "restart"}
+{"cycle": 7, "generation": 3, "differential_ms": 293.953, "wal_bytes": 424960, "signed": {"D": 5, "I": 5}, "db_bytes": 13350591, "frontier": "{\"sources\": {\"17634\": {\"lsn\": \"0/23C6EF8\", \"snapshot_ts\": \"1797539720Z\"}, \"17651\": {\"lsn\": \"0/23C71C0\", \"snapshot_ts\": \"1797539720Z\"}}, \"data_timestamp\": \"1797539720Z\"}", "source_heads": {"17634": "0/23C6EF8", "17651": "0/23C71C0"}}
+{"child": "gold_a", "cycle": 7, "ms": 41.983, "wal_bytes": 143560}
+{"child": "gold_b", "cycle": 7, "ms": 35.295, "wal_bytes": 118144}
+{"cycle": 8, "generation": 3, "differential_ms": 58.247, "wal_bytes": 201352, "signed": {"D": 5, "I": 5}, "db_bytes": 13432511, "frontier": "{\"sources\": {\"17634\": {\"lsn\": \"0/2497510\", \"snapshot_ts\": \"1797539720Z\"}, \"17651\": {\"lsn\": \"0/24977D8\", \"snapshot_ts\": \"1797539720Z\"}}, \"data_timestamp\": \"1797539720Z\"}", "source_heads": {"17634": "0/2497510", "17651": "0/24977D8"}}
+{"child": "gold_a", "cycle": 8, "ms": 31.961, "wal_bytes": 85608}
+{"child": "gold_b", "cycle": 8, "ms": 28.767, "wal_bytes": 85504}
+{"cycle": 9, "generation": 3, "differential_ms": 50.64, "wal_bytes": 174864, "signed": {"D": 5, "I": 5}, "db_bytes": 13539007, "frontier": "{\"sources\": {\"17634\": {\"lsn\": \"0/24F3398\", \"snapshot_ts\": \"1797539720Z\"}, \"17651\": {\"lsn\": \"0/24F3660\", \"snapshot_ts\": \"1797539720Z\"}}, \"data_timestamp\": \"1797539720Z\"}", "source_heads": {"17634": "0/24F3398", "17651": "0/24F3660"}}
+{"child": "gold_a", "cycle": 9, "ms": 29.82, "wal_bytes": 74704}
+{"child": "gold_b", "cycle": 9, "ms": 26.12, "wal_bytes": 72528}
+{"cycle": 10, "generation": 3, "differential_ms": 50.501, "wal_bytes": 174336, "signed": {"D": 5, "I": 5}, "db_bytes": 13620927, "frontier": "{\"sources\": {\"17634\": {\"lsn\": \"0/2542C90\", \"snapshot_ts\": \"1797539720Z\"}, \"17651\": {\"lsn\": \"0/2542F58\", \"snapshot_ts\": \"1797539720Z\"}}, \"data_timestamp\": \"1797539720Z\"}", "source_heads": {"17634": "0/2542C90", "17651": "0/2542F58"}}
+{"child": "gold_a", "cycle": 10, "ms": 27.878, "wal_bytes": 75016}
+{"child": "gold_b", "cycle": 10, "ms": 27.311, "wal_bytes": 74056}
+{"witness_wait_and_detach_ms": 14.152}
+{"inventory": "retired", "owned_bytes": 13312000, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 13473471, "wal_dir": 33554432}
+{"recovered": "detached_retirement"}
+{"inventory": "before_admission", "owned_bytes": 13312000, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 13473471, "wal_dir": 33554432}
+{"passed": true}

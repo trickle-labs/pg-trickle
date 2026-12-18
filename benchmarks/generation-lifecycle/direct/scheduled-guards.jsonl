@@ -1,0 +1,7 @@
+{"run": "sequential"}
+{"container": "pgtrickle-generation-100-78855c71861a"}
+{"pg": "PostgreSQL 18.7 (Debian 18.7-1.pgdg12+2) on x86_64-pc-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit", "n": 20, "locked": "locked"}
+{"passed": true, "sequential_managed_rejected": true, "unrelated_progress": true}
+{"run": "stock"}
+{"container": "pgtrickle-generation-100-beb499296ed3"}
+{"passed": true, "shipping_locked_full": true, "shipping_shadow_rejected": true}

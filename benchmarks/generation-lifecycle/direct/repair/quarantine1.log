@@ -1,0 +1,7 @@
+{"volume": "pgtrickle-1739-quarantine-f1c949b1f9924fad901d08dca3c42585"}
+{"container": "pgtrickle-generation-20000-404b6333ced3"}
+{"quiet_ms": 6717.585}
+{"inventory": "allocation_preflight", "owned_bytes": 20987904, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 21149375, "wal_dir": 33554432}
+{"inventory": "allocation_uncommitted", "owned_bytes": 21159936, "unaccounted": [["base/5/35896", 8192, null], ["base/5/35900", 8192, null], ["base/5/35901", 8192, null], ["base/5/35902", 8192, null], ["base/5/35903", 8192, null], ["base/5/35904", 8192, null]], "zero_unmapped_count": 2, "db_bytes": 21370559, "wal_dir": 33554432}
+{"inventory": "allocation_after_restart", "owned_bytes": 21094400, "unaccounted": [["base/5/35896", 8192, null], ["base/5/35900", 8192, null], ["base/5/35901", 8192, null], ["base/5/35902", 8192, null], ["base/5/35903", 8192, null], ["base/5/35904", 8192, null]], "zero_unmapped_count": 2, "db_bytes": 21305023, "wal_dir": 33554432}
+{"inventory": "allocation_after_refusal", "owned_bytes": 21094400, "unaccounted": [["base/5/35896", 8192, null], ["base/5/35900", 8192, null], ["base/5/35901", 8192, null], ["base/5/35902", 8192, null], ["base/5/35903", 8192, null], ["base/5/35904", 8192, null]], "zero_unmapped_count": 2, "db_bytes": 21305023, "wal_dir": 33554432}

@@ -1,0 +1,77 @@
+{"container": "pgtrickle-generation-100-ea5542e6291a"}
+{"pg": "PostgreSQL 18.7 (Debian 18.7-1.pgdg12+2) on x86_64-pc-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit", "n": 20, "locked": "locked"}
+{"inventory": "graph_admission", "owned_bytes": 11468800, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 11630271, "wal_dir": 33554432}
+initdb: hint: You can change this by editing pg_hba.conf or using the option -A, or --auth-local and --auth-host, the next time you run initdb.
+
+Success. You can now start the database server using:
+
+    pg_ctl -D /var/lib/postgresql/18/docker -l logfile start
+
+waiting for server to start....2026-12-17 21:08:45.267 UTC [37] LOG:  pg_trickle: initialized (shared_preload_libraries)
+2026-12-17 21:08:45.310 UTC [37] LOG:  starting PostgreSQL 18.7 (Debian 18.7-1.pgdg12+2) on x86_64-pc-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit
+2026-12-17 21:08:45.312 UTC [37] LOG:  listening on Unix socket "/var/run/postgresql/.s.PGSQL.5432"
+2026-12-17 21:08:45.328 UTC [43] LOG:  database system was shut down at 2026-12-17 21:08:44 UTC
+2026-12-17 21:08:45.341 UTC [37] LOG:  database system is ready to accept connections
+ done
+server started
+
+/usr/local/bin/docker-entrypoint.sh: running /docker-entrypoint-initdb.d/00-create-pg-trickle.sql
+CREATE EXTENSION
+
+
+2026-12-17 21:08:46.113 UTC [37] LOG:  received fast shutdown request
+2026-12-17 21:08:46.114 UTC [37] LOG:  aborting any active transactions
+waiting for server to shut down....2026-12-17 21:08:46.121 UTC [37] LOG:  background worker "logical replication launcher" (PID 47) exited with exit code 1
+2026-12-17 21:08:46.209 UTC [41] LOG:  shutting down
+2026-12-17 21:08:46.211 UTC [41] LOG:  checkpoint starting: shutdown immediate
+2026-12-17 21:08:46.315 UTC [41] LOG:  checkpoint complete: wrote 433 buffers (2.6%), wrote 4 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.011 s, sync=0.087 s, total=0.104 s; sync files=303, longest=0.005 s, average=0.001 s; distance=4354 kB, estimate=4354 kB; lsn=0/1C7BA00, redo lsn=0/1C7BA00
+2026-12-17 21:08:46.332 UTC [37] LOG:  database system is shut down
+ done
+server stopped
+
+PostgreSQL init process complete; ready for start up.
+
+2026-12-17 21:08:46.504 UTC [1] LOG:  pg_trickle: initialized (shared_preload_libraries)
+2026-12-17 21:08:46.545 UTC [1] LOG:  starting PostgreSQL 18.7 (Debian 18.7-1.pgdg12+2) on x86_64-pc-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit
+2026-12-17 21:08:46.548 UTC [1] LOG:  listening on IPv4 address "0.0.0.0", port 5432
+2026-12-17 21:08:46.548 UTC [1] LOG:  listening on IPv6 address "::", port 5432
+2026-12-17 21:08:46.550 UTC [1] LOG:  listening on Unix socket "/var/run/postgresql/.s.PGSQL.5432"
+2026-12-17 21:08:46.561 UTC [62] LOG:  database system was shut down at 2026-12-17 21:08:46 UTC
+2026-12-17 21:08:46.562 UTC [63] FATAL:  the database system is starting up
+2026-12-17 21:08:46.587 UTC [1] LOG:  database system is ready to accept connections
+2026-12-17 21:08:47.205 UTC [69] LOG:  pg_trickle: pre-warmed delta+MERGE cache for ga.engine
+2026-12-17 21:08:47.205 UTC [69] STATEMENT:  SELECT pgtrickle.create_stream_table($1,$2,'1h',$3,cdc_mode=>'TRIGGER')
+2026-12-17 21:08:47.211 UTC [69] LOG:  pg_trickle: pause_scheduler: node 'ga.engine' (pgt_id=1) marked as paused
+2026-12-17 21:08:47.211 UTC [69] STATEMENT:  SELECT pgtrickle.pause_scheduler(ARRAY[$1])
+2026-12-17 21:08:47.292 UTC [69] LOG:  pg_trickle: pre-warmed delta+MERGE cache for gb.engine
+2026-12-17 21:08:47.292 UTC [69] STATEMENT:  SELECT pgtrickle.create_stream_table($1,$2,'1h',$3,cdc_mode=>'TRIGGER')
+2026-12-17 21:08:47.294 UTC [69] LOG:  pg_trickle: pause_scheduler: node 'gb.engine' (pgt_id=2) marked as paused
+2026-12-17 21:08:47.294 UTC [69] STATEMENT:  SELECT pgtrickle.pause_scheduler(ARRAY[$1])
+2026-12-17 21:08:47.311 UTC [60] LOG:  checkpoint starting: immediate force wait
+2026-12-17 21:08:47.354 UTC [60] LOG:  checkpoint complete: wrote 282 buffers (1.7%), wrote 4 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.010 s, sync=0.027 s, total=0.043 s; sync files=148, longest=0.004 s, average=0.001 s; distance=1644 kB, estimate=1644 kB; lsn=0/1E16D30, redo lsn=0/1E16CD8
+2026-12-17 21:08:47.355 UTC [60] LOG:  checkpoint starting: immediate force wait
+2026-12-17 21:08:47.359 UTC [60] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.005 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=1480 kB; lsn=0/1E16E00, redo lsn=0/1E16DA8
+2026-12-17 21:08:47.429 UTC [70] LOG:  manual shadow FULL worker started (db='postgres', pgt_id=1, build_id=1)
+2026-12-17 21:08:47.464 UTC [70] WARNING:  manual shadow FULL build 1 for pgt_id=1 failed during preparation: refresh skipped: pgt_id=1 catalog row locked by another session
+2026-12-17 21:08:58.151 UTC [69] ERROR:  internal error: manual shadow worker did not create build 1 within 10 seconds
+2026-12-17 21:08:58.151 UTC [69] HINT:  This is a bug in pg_trickle. Please report it at https://github.com/trickle-labs/pg-trickle/issues with the full error message and PostgreSQL log output.
+2026-12-17 21:08:58.151 UTC [69] STATEMENT:  SELECT pgtrickle.start_shadow_full_refresh('ga.engine')
+
+Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+  File "/private/tmp/pgtrickle-installed-generation/benchmarks/generation-lifecycle/direct/graph.py", line 397, in main
+    exercise(box, c)
+  File "/private/tmp/pgtrickle-installed-generation/benchmarks/generation-lifecycle/direct/graph.py", line 324, in exercise
+    first = {s: publish(box, c, s) for s in SCHEMAS}
+                ^^^^^^^^^^^^^^^^^^
+  File "<string>", line 4, in discovery
+  File "/private/tmp/pgtrickle-installed-generation/benchmarks/generation-lifecycle/direct/graph.py", line 140, in publish
+    build = e.one(c, f"SELECT pgtrickle.start_shadow_full_refresh('{schema}.engine')")
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/private/tmp/pgtrickle-installed-generation/benchmarks/generation-lifecycle/experiment.py", line 55, in one
+    return c.execute(sql).fetchone()[0]
+           ^^^^^^^^^^^^^^
+  File "/private/tmp/shadow-publication.6AEc5y/env/lib/python3.12/site-packages/psycopg/connection.py", line 316, in execute
+    raise ex.with_traceback(None)
+psycopg.errors.InternalError_: internal error: manual shadow worker did not create build 1 within 10 seconds
+HINT:  This is a bug in pg_trickle. Please report it at https://github.com/trickle-labs/pg-trickle/issues with the full error message and PostgreSQL log output.
