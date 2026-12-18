@@ -9136,7 +9136,7 @@ The cutoff exists because:
    the previous version's schema.
 
 [Unreleased]: https://github.com/trickle-labs/pg-trickle/compare/v0.108.3...main
-[0.109.0]: https://github.com/trickle-labs/pg-trickle/compare/v0.108.3...d3c2833677cc25feb9d7775aa642a13a66fead3b
+[0.109.0]: https://github.com/trickle-labs/pg-trickle/compare/v0.108.3...b899c39fb56580b713a4ff871161ce5152adb92f
 [0.108.3]: https://github.com/trickle-labs/pg-trickle/compare/v0.108.2...v0.108.3
 [0.108.2]: https://github.com/trickle-labs/pg-trickle/compare/v0.108.1...v0.108.2
 [0.108.1]: https://github.com/trickle-labs/pg-trickle/compare/v0.108.0...v0.108.1
