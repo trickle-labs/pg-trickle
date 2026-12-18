@@ -18,20 +18,22 @@ def files(c):
 def main():
     from recovery_probe import inventory
 
+    from resources import measured, restart
+
     run = uuid.uuid4().hex
     volume = "pgtrickle-1739-quarantine-" + run
     e.log(volume=volume)
-    server = Path(f"operational/allocation-{run}.log")
-    container = w.container().with_volume_mapping(volume, "/var/lib/postgresql", "rw")
-    with Path(f"operational/allocation-{run}.jsonl").open("x") as out, container as box:
-        c = e.connect(box)
+    with (
+        Path(f"repair/allocation-{run}.jsonl").open("x") as out,
+        measured("quarantine", volume=volume, restarts=True) as (box, c, _),
+    ):
 
         def log(**item):
             out.write(json.dumps(item, default=str) + "\n")
             out.flush()
 
         try:
-            w.setup(c)
+            w.setup(c, 200)
             w.quiet(c)
             assert not inventory(c, "allocation_preflight")
             s.enqueue(c, "ga", 1)
@@ -69,6 +71,15 @@ def main():
             builds = c.execute(
                 "SELECT build_id,generation,state FROM pgtrickle.pgt_shadow_builds ORDER BY build_id"
             ).fetchall()
+            intent = c.execute(
+                "SELECT request,anchor,root,charge,build FROM ga.intent"
+            ).fetchall()
+            assert (
+                len(intent) == 1
+                and intent[0][0] == 1
+                and intent[0][2:4] == (0, 768 * 1024**2)
+            )
+            log(stage="durable_intent", intent=intent, volume=volume)
             uncommitted = inventory(c, "allocation_uncommitted")
             log(
                 stage="allocation_uncommitted",
@@ -84,8 +95,7 @@ def main():
             assert e.one(c, "SELECT g FROM ga.root") == initial["root"]
             assert s.receipt(c, "ga", 1) == initial["receipt"]
             # Make restart inspection stable before allowing another scheduled job.
-            s.enable(c, False, reload=False)
-            c = e.restart(box, c)
+            c = restart(box, c)
             assert e.one(c, "SHOW pg_trickle.enabled") == "off"
             unknown = inventory(c, "allocation_after_restart")
             assert e.one(c, "SELECT g FROM ga.root") == initial["root"]
@@ -137,6 +147,12 @@ def main():
                     == before_slots
                 )
                 assert inventory(c, "allocation_after_refusal") == unknown
+                assert (
+                    c.execute(
+                        "SELECT request,anchor,root,charge,build FROM ga.intent"
+                    ).fetchall()
+                    == intent
+                )
                 log(
                     stage="quarantine_refused",
                     before=before,
@@ -151,7 +167,7 @@ def main():
             finally:
                 s.enable(c, False)
         finally:
-            server.write_bytes(box.get_wrapped_container().logs())
+            e.log(volume=volume, manifest=out.name)
             c.close()
 
 

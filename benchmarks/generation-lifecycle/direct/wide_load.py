@@ -39,11 +39,27 @@ def verify(c, heads, label):
             heads=heads,
             frontiers={n: e.checkpoint(c, n) for n in ("engine", "silver", "gold")},
             db=e.size(c),
+            storage=c.execute(
+                """SELECT g,charge,pg_table_size(leaf),pg_indexes_size(leaf),pg_total_relation_size(marker) FROM ga.slots ORDER BY g"""
+            ).fetchall(),
+            changes=e.one(
+                c,
+                "SELECT sum(pg_total_relation_size(oid))::bigint FROM pg_class WHERE relnamespace='pgtrickle_changes'::regnamespace AND relkind='r'",
+            ),
+            temp_written=e.one(
+                c,
+                "SELECT temp_bytes FROM pg_stat_database WHERE datname=current_database()",
+            ),
         )
 
 
 def observe(box, stop):
     with e.connect(box) as c:
+        buffers = c.execute("""SELECT source_relid::text,
+            format('pgtrickle_changes.%I','changes_'||coalesce(source_stable_name,source_relid::text))
+            FROM pgtrickle.pgt_change_tracking
+            WHERE source_relid IN ('stable_source_a'::regclass,'stable_source_b'::regclass)""").fetchall()
+        assert len(buffers) == 2
         next_sample = 0
         while not stop.wait(0.02):
             if e.now() > next_sample:
@@ -52,8 +68,21 @@ def observe(box, stop):
                  (SELECT array_agg(worker_pid) FROM pgtrickle.pgt_scheduler_jobs WHERE status='RUNNING'),
                  (SELECT state FROM pgtrickle.pgt_shadow_builds ORDER BY build_id DESC LIMIT 1),
                  (SELECT sum(pg_total_relation_size(oid))::bigint FROM pg_class WHERE relnamespace='pgtrickle_changes'::regnamespace AND relkind='r'),
-                 (SELECT count(*) FROM pg_stat_activity WHERE backend_type='autovacuum worker')""").fetchone()
-                e.log(t=e.now(), sample=data)
+                 (SELECT count(*) FROM pg_stat_activity WHERE backend_type='autovacuum worker'),
+                 (SELECT pin_frontier->'sources' FROM pgtrickle.pgt_shadow_builds ORDER BY build_id DESC LIMIT 1),
+                 (SELECT coalesce(sum(charge),0)::bigint FROM ga.slots),
+                 (SELECT coalesce(sum(charge),0)::bigint FROM ga.intent),
+                 (SELECT sum(pg_total_relation_size(leaf))::bigint FROM ga.slots)""").fetchone()
+                pins = data[7] or {}
+                pinned = {}
+                for oid, table in buffers:
+                    floor = pins.get(oid, {}).get("lsn")
+                    pinned[oid] = c.execute(
+                        f"""SELECT count(*),count(*) FILTER(WHERE lsn> %s::pg_lsn),pg_total_relation_size('{table}')
+                        FROM {table}""",
+                        (floor,),
+                    ).fetchone()
+                e.log(t=e.now(), sample=data, buffers=pinned)
                 assert data[0] < 3 * 1024**3 and sum(data[:3]) < 7.5 * 1024**3
                 next_sample = e.now() + 0.5
             rows = c.execute("""SELECT l.pid,l.relation::regclass::text,l.mode,l.locktype,
@@ -72,7 +101,14 @@ def readers(box, stop, query):
         c.execute("SET statement_timeout='3s'")
         while not stop.wait(0.03):
             t = e.now()
-            c.execute(query).fetchall()
+            relation = (
+                "ga.generations"
+                if "ga.source" in query
+                else query.split(" FROM ")[1].split()[0]
+            )
+            with c.transaction():
+                c.execute(f"LOCK TABLE {relation} IN ACCESS SHARE MODE NOWAIT")
+                c.execute(query).fetchall()
             samples.append(e.ms(t))
     assert samples
     samples.sort()
@@ -85,6 +121,33 @@ def readers(box, stop, query):
     )
 
 
+def probe_sources(box, stop):
+    # Cover gaps between the matched batches without changing their CDC window.
+    with e.connect(box) as c:
+        durations = []
+        c.execute("SET lock_timeout='100ms'")
+        e.log(probe=c.info.backend_pid)
+        while not stop.wait(0.02):
+            start = e.now()
+            with c.transaction():
+                c.execute(
+                    "LOCK TABLE stable_source_a,stable_source_b IN ROW EXCLUSIVE MODE"
+                )
+            durations.append(e.ms(start))
+            if durations[-1] >= 5:
+                e.log(probe=c.info.backend_pid, t=start, roundtrip_ms=durations[-1])
+        durations.sort()
+        n = len(durations)
+        assert n
+        e.log(
+            probe=c.info.backend_pid,
+            attempts=n,
+            p50=durations[n // 2],
+            p99=durations[int(n * 0.99)],
+            max_ms=durations[-1],
+        )
+
+
 def other(box, stop):
     with e.connect(box) as c:
         while not stop.is_set():
@@ -95,6 +158,12 @@ def other(box, stop):
             stop.wait(max(0, 10 - (e.now() - start)))
 
 
+def writer_lock(c, table):
+    start = e.now()
+    c.execute(f"LOCK TABLE {table} IN ROW EXCLUSIVE MODE NOWAIT")
+    e.log(t=start, nowait_ms=e.ms(start), writer=c.info.backend_pid, relation=table)
+
+
 def writer(box, branch, offset):
     with e.connect(box) as c:
         table = "stable_source_" + branch
@@ -102,6 +171,7 @@ def writer(box, branch, offset):
             start = e.now()
             lo = offset + 1000 * i
             with c.transaction():
+                writer_lock(c, table)
                 c.execute(
                     f"UPDATE {table} SET ges_wert=ges_wert+1 WHERE satz_id>{lo} AND satz_id<={lo + 998}"
                 )
@@ -123,7 +193,11 @@ def campaign(box, c, heads, initial):
         old.execute("BEGIN ISOLATION LEVEL REPEATABLE READ")
         prior = e.one(old, "SELECT ges_wert FROM ga.source WHERE satz_id=1")
         stop = Event()
-        tasks = [pool.submit(observe, box, stop), pool.submit(other, box, stop)]
+        tasks = [
+            pool.submit(probe_sources, box, stop),
+            pool.submit(observe, box, stop),
+            pool.submit(other, box, stop),
+        ]
         for query in (
             "SELECT * FROM ga.source WHERE satz_id=1",
             "SELECT count(*) FROM silver WHERE satz_id BETWEEN 1 AND 200",
@@ -155,6 +229,7 @@ def campaign(box, c, heads, initial):
             e.log(gate=e.ms(start), heads=heads, builds=w.builds(c))
             s.direct.release(c, 103)
             receipt = w.complete(c, 2)
+            assert w.builds(c)[-1][8:10] == (1, 11988), w.builds(c)
             e.log(
                 full_ms=e.ms(start),
                 wal=e.wal(c) - wal,

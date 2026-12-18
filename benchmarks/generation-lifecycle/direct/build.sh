@@ -14,7 +14,7 @@ done
 touch "$context/.direct-generation-context"
 direct="$repo/benchmarks/generation-lifecycle/direct"
 if [[ ${1:-} == wide ]]; then
-    python3 "$direct/overlay.py" "$context" scheduled
+    python3 "$direct/overlay.py" "$context" wide
     patch "$context/src/refresh/scheduled_generation.rs" < "$direct/scheduled_wide.patch"
 else
     python3 "$direct/overlay.py" "$context" "$@"
@@ -23,7 +23,7 @@ image=pg_trickle_e2e:generation-direct
 if [[ ${1:-} == lifecycle ]]; then image=pg_trickle_e2e:generation-lifecycle; fi
 if [[ ${1:-} == graph ]]; then image=pg_trickle_e2e:generation-graph; fi
 if [[ ${1:-} == scheduled ]]; then image=pg_trickle_e2e:generation-scheduled; fi
-if [[ ${1:-} == wide ]]; then image=pg_trickle_e2e:generation-scheduled-reader-1739; fi
+if [[ ${1:-} == wide ]]; then image=pg_trickle_e2e:generation-repair-1739; fi
 printf 'Isolated build context %s\n' "$context"
 docker build --platform linux/amd64 --tag "$image" \
     --build-arg BUILDER_IMAGE="${GENERATION_BUILDER_IMAGE:-pg_trickle_builder:pg18}" --file tests/Dockerfile.e2e "$context"

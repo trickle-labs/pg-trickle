@@ -12,6 +12,9 @@ def replace(file, before, after):
     path.write_text(code.replace(before, after))
 
 
+wide = sys.argv[2:] == ["wide"]
+if wide:
+    sys.argv[2] = "scheduled"
 root = Path(sys.argv[1]).resolve()
 if (root / ".git").exists() or not (root / ".direct-generation-context").is_file():
     raise RuntimeError("requires a marked, disposable git archive")
@@ -54,8 +57,16 @@ path = root / "src" / file
 code = path.read_text()
 start = code.index("        // Build ColumnDefs + parsed_tree")
 end = code.index("        let qualified_shadow", start)
+native = code[start:end]
 code = (
     code[:start]
+    + (
+        "        if crate::refresh::scheduled_generation::shadow_control()? {\n"
+        + native
+        + "        } else {\n"
+        if wide
+        else ""
+    )
     + """        // The driver builds indexes CONCURRENTLY on the committed, registered heap.
         let indexes = Spi::get_one_with_args::<i64>(
             "SELECT count(*) FROM pg_catalog.pg_index WHERE indrelid=$1 AND indisvalid",
@@ -66,9 +77,12 @@ code = (
         }
 
 """
+    + ("        }\n" if wide else "")
     + code[end:]
 )
-path.write_text(code.replace("{ColumnDef, quote_identifier}", "quote_identifier"))
+path.write_text(
+    code if wide else code.replace("{ColumnDef, quote_identifier}", "quote_identifier")
+)
 
 replace(
     file,
@@ -147,3 +161,63 @@ if sys.argv[2:] == ["scheduled"]:
     import scheduled_overlay
 
     scheduled_overlay.apply(root, replace)
+
+
+if wide:
+    replace(
+        "refresh/shadow_build.rs",
+        "crate::refresh::scheduled_generation::check_capacity(&st)?;",
+        "crate::refresh::scheduled_generation::claim(&st, build_id)?;",
+    )
+    file = "refresh/shadow_catchup.rs"
+    replace(
+        file,
+        "    // 1. Fail closed on TRUNCATE barrier",
+        """    let started = Instant::now();
+    // 1. Fail closed on TRUNCATE barrier""",
+    )
+    replace(
+        file,
+        "    let mut delta_stage = DeltaStage::prepare",
+        """    let checked = started.elapsed().as_micros();
+    let mut delta_stage = DeltaStage::prepare""",
+    )
+    replace(
+        file,
+        "    let delta_result = dvm::generate_delta_query_staged(",
+        """    // The mixed window probes the same staged row ids thousands of times.
+    for entry in &ctx.frozen_sources {
+        let name = DeltaStage::table_name(st.pgt_id, entry.source_oid);
+        Spi::run(&format!("CREATE INDEX ON pg_temp.{name} (__pgt_row_id)"))
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        Spi::run(&format!("ANALYZE pg_temp.{name} (__pgt_row_id)"))
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+    }
+    let staged = started.elapsed().as_micros();
+    let delta_result = dvm::generate_delta_query_staged(""",
+    )
+    replace(
+        file,
+        "    let delta_rows = crate::refresh::with_stream_owner(st, || {",
+        """    let generated = started.elapsed().as_micros();
+    let delta_rows = crate::refresh::with_stream_owner(st, || {""",
+    )
+    replace(
+        file,
+        "    // 6. Apply materialized",
+        """    let materialized = started.elapsed().as_micros();
+    // 6. Apply materialized""",
+    )
+    replace(
+        file,
+        "    // 7. Verify no post-bound",
+        """    let merged = started.elapsed().as_micros();
+    // 7. Verify no post-bound""",
+    )
+    replace(
+        file,
+        "    Ok(applied)",
+        """    pgrx::log!("generation-test window build={} delta={} applied={} cumulative_us={checked},{staged},{generated},{materialized},{merged},{}",
+        ctx.build_id, delta_rows, applied, started.elapsed().as_micros());
+    Ok(applied)""",
+    )

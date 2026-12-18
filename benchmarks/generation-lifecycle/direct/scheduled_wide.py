@@ -19,9 +19,15 @@ def timeout(_signum, _frame):
     raise TimeoutError("wide scheduler attempt exceeded 1200 seconds")
 
 
-def setup(c):
+def setup(c, rows=20000):
+    assert rows in (200, 20000)
+    source = SETUP.replace(
+        "generate_series(1, 10000)", f"generate_series(1, {rows // 2})"
+    ).replace(
+        "generate_series(10001, 20000)", f"generate_series(10001, {10000 + rows // 2})"
+    )
     s.enable(c, False)
-    statements = [sql.strip() for sql in SETUP.split(";") if sql.strip()]
+    statements = [sql.strip() for sql in source.split(";") if sql.strip()]
     for sql in statements:
         if sql.startswith("CREATE TABLE"):
             c.execute(sql)
@@ -61,6 +67,10 @@ def setup(c):
         published_generation bigint UNIQUE,
         CHECK ((build_id IS NULL AND job_id IS NULL AND published_generation IS NULL)
           OR (build_id IS NOT NULL AND job_id IS NOT NULL AND published_generation IS NOT NULL)));
+      CREATE TABLE ga.intent(singleton boolean PRIMARY KEY CHECK(singleton),
+        request bigint NOT NULL REFERENCES ga.requests(id), anchor oid NOT NULL,
+        root int NOT NULL REFERENCES ga.slots(g), charge bigint NOT NULL CHECK(charge>0),
+        build bigint NOT NULL UNIQUE);
       CREATE TABLE ga.binding AS SELECT c.oid AS view_oid,p.oid AS selector_oid,c.relowner AS owner_oid,
         md5(w.ev_action::text) AS rule,md5(pg_get_functiondef(p.oid)) AS body
         FROM pg_class c JOIN pg_rewrite w ON w.ev_class=c.oid CROSS JOIN pg_proc p
@@ -79,15 +89,16 @@ def setup(c):
             c,
             "SELECT (SELECT count(*) FROM stable_source_a)+(SELECT count(*) FROM stable_source_b)",
         )
-        == 20000
+        == rows
     )
 
 
-def container():
+def container(path="direct", plans=False):
+    assert path in ("direct", "shadow")
     assert shutil.disk_usage(".").free > 7.5 * 1024**3
     signal.signal(signal.SIGALRM, timeout)
     signal.alarm(1200)
-    e.IMAGE = "pg_trickle_e2e:generation-scheduled-reader-1739"
+    e.IMAGE = "pg_trickle_e2e:generation-repair-1739"
     return (
         e.box_for_run()
         .with_kwargs(mem_limit="3g", nano_cpus=4_000_000_000)
@@ -97,7 +108,15 @@ def container():
             "-c pg_trickle.parallel_refresh_mode=on -c pg_trickle.max_parallel_workers=2 "
             "-c pg_trickle.shadow_max_concurrent_builds=2 -c autovacuum_naptime=1s "
             "-c autovacuum_max_workers=4 -c max_worker_processes=16 "
-            "-c log_lock_waits=on -c deadlock_timeout=1ms -c temp_file_limit=1GB"
+            "-c log_lock_waits=on -c deadlock_timeout=1ms -c temp_file_limit=1GB "
+            f"-c bench.path={path} "
+            + (
+                "-c shared_preload_libraries=pg_trickle,auto_explain -c auto_explain.log_min_duration=10ms "
+                "-c auto_explain.log_analyze=on -c auto_explain.log_buffers=on -c auto_explain.log_wal=on "
+                "-c auto_explain.log_nested_statements=on -c auto_explain.log_format=json"
+                if plans
+                else ""
+            )
         )
     )
 
@@ -151,46 +170,40 @@ SILVER = "SELECT satz_id,ges_wert,payload_001 FROM ga.source"
 
 
 def main():
-    from pathlib import Path
+    from resources import measured
 
     assert mode in ([], ["insert"], ["focused"])
-    out = Path("operational") / f"server-{time.time_ns()}.log"
-    with out.open("xb") as server, container() as box:
-        c = e.connect(box)
-        try:
-            assert e.one(c, "SHOW pg_trickle.full_refresh_strategy") == "locked"
-            initial = e.wal(c)
-            setup(c)
-            c.execute("VACUUM (ANALYZE)")
-            quiet(c)
-            import lifecycle as life
+    with measured("operational", plans=True) as (box, c, _):
+        assert e.one(c, "SHOW pg_trickle.full_refresh_strategy") == "locked"
+        initial = e.wal(c)
+        setup(c)
+        c.execute("VACUUM (ANALYZE)")
+        quiet(c)
+        import lifecycle as life
 
-            heads = life.source_heads(c)
-            s.enqueue(c, "ga", 1)
-            s.set_paused(c, False, "ga.engine")
-            start = e.now()
-            s.enable(c, True)
-            complete(c, 1)
-            e.log(
-                bootstrap_ms=e.ms(start),
-                builds=builds(c),
-                heads=heads,
-                frontier=e.checkpoint(c, "engine"),
-                db=e.size(c),
-            )
-            for name, query in [("silver", SILVER), ("gold", GOLD)]:
-                s.create_scheduled(c, "public." + name, query, "DIFFERENTIAL")
-                e.log(name=name, frontier=e.checkpoint(c, name))
-            if mode == ["insert"]:
-                from wide_pressure import pressure as campaign
-            elif mode == ["focused"]:
-                from wide_cycles import focused as campaign
-            else:
-                from wide_load import campaign
-            campaign(box, c, heads, initial)
-        finally:
-            server.write(box.get_wrapped_container().logs())
-            c.close()
+        heads = life.source_heads(c)
+        s.enqueue(c, "ga", 1)
+        s.set_paused(c, False, "ga.engine")
+        start = e.now()
+        s.enable(c, True)
+        complete(c, 1)
+        e.log(
+            bootstrap_ms=e.ms(start),
+            builds=builds(c),
+            heads=heads,
+            frontier=e.checkpoint(c, "engine"),
+            db=e.size(c),
+        )
+        for name, query in [("silver", SILVER), ("gold", GOLD)]:
+            s.create_scheduled(c, "public." + name, query, "DIFFERENTIAL")
+            e.log(name=name, frontier=e.checkpoint(c, name))
+        if mode == ["insert"]:
+            from wide_pressure import pressure as campaign
+        elif mode == ["focused"]:
+            from wide_cycles import focused as campaign
+        else:
+            from wide_load import campaign
+        campaign(box, c, heads, initial)
 
 
 if __name__ == "__main__":

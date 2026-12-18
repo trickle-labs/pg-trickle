@@ -1,0 +1,10 @@
+{"volume": "pgtrickle-1739-quarantine-9ac7a4f3e4414621a6a5732e7941d70c"}
+{"directory": "repair/quarantine-1797579851217452000"}
+{"container": "pgtrickle-generation-20000-5d78fe1f1378"}
+{"image": "sha256:d5b187198927d1398102322de4509009ddfd9523abaa41ce2441c9b9420245e1", "pg": "18.7 (Debian 18.7-1.pgdg12+2)", "workers": "2", "locked": "locked"}
+{"quiet_ms": 7661.678}
+{"inventory": "allocation_preflight", "owned_bytes": 21004288, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 21165759, "wal_dir": 33554432}
+{"inventory": "allocation_uncommitted", "owned_bytes": 21143552, "unaccounted": [["base/5/35896", 8192, null], ["base/5/35900", 8192, null], ["base/5/35901", 8192, null], ["base/5/35902", 8192, null], ["base/5/35903", 8192, null], ["base/5/35904", 8192, null]], "zero_unmapped_count": 2, "db_bytes": 21354175, "wal_dir": 33554432}
+{"inventory": "allocation_after_restart", "owned_bytes": 21078016, "unaccounted": [["base/5/35896", 8192, null], ["base/5/35900", 8192, null], ["base/5/35901", 8192, null], ["base/5/35902", 8192, null], ["base/5/35903", 8192, null], ["base/5/35904", 8192, null]], "zero_unmapped_count": 2, "db_bytes": 21288639, "wal_dir": 33554432}
+{"inventory": "allocation_after_refusal", "owned_bytes": 21094400, "unaccounted": [["base/5/35896", 8192, null], ["base/5/35900", 8192, null], ["base/5/35901", 8192, null], ["base/5/35902", 8192, null], ["base/5/35903", 8192, null], ["base/5/35904", 8192, null]], "zero_unmapped_count": 2, "db_bytes": 21305023, "wal_dir": 33554432}
+{"volume": "pgtrickle-1739-quarantine-9ac7a4f3e4414621a6a5732e7941d70c", "manifest": "repair/allocation-9ac7a4f3e4414621a6a5732e7941d70c.jsonl"}
