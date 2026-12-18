@@ -1,0 +1,15 @@
+BENCH_QUICK=1: using sample-size=100, measurement-time=5s, warm-up-time=1s
+Compiling benchmarks ...
+   Compiling pg_trickle v0.109.0 (/private/tmp/pg-trickle-v0109-scan)
+    Finished `bench` profile [optimized] target(s) in 3m 36s
+
+Running: diff_operators-b575a33f68c2b3f7 (with libpg_stub.dylib)
+Gnuplot not found, using plotters backend
+Benchmarking diff_scan/3cols
+Benchmarking diff_scan/3cols: Warming up for 1.0000 s
+Benchmarking diff_scan/3cols: Collecting 200 samples in estimated 10.017 s (3.6M iterations)
+Benchmarking diff_scan/3cols: Analyzing
+diff_scan/3cols         time:   [2.6806 µs 2.6899 µs 2.6998 µs]
+                        change: [-19.806% -19.479% -19.146%] (p = 0.00 < 0.05)
+                        Performance has improved.
+
