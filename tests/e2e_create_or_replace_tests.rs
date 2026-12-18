@@ -104,13 +104,24 @@ async fn create_or_replace(
 
 // The generated development catalog contains the v0.110.2 preflight API,
 // but the archived v0.109.0 shipping catalog intentionally excludes it.
-// Match the release runner's declared build kind or (for manual package
-// runs without a declared kind) the actual archived install SQL, not the
-// observed API presence. Missing development APIs and leaked shipping APIs
-// must both fail.
+// Check the archived install SQL for release and undeclared manual packages,
+// independently of the observed API presence. Missing development APIs and
+// leaked shipping APIs must both fail.
 async fn expect_storage_preflight(db: &E2eDb) -> bool {
     let archive_layout = match std::env::var("PGT_RELEASE_BUILD_KIND") {
-        Ok(kind) => kind == "exact-release",
+        Ok(kind) if kind == "exact-release" && env!("CARGO_PKG_VERSION") == "0.109.0" => {
+            let dir = std::env::var_os("PGT_EXTENSION_DIR")
+                .expect("exact-release requires the candidate package directory");
+            let sql = std::path::PathBuf::from(dir)
+                .join("usr/share/postgresql/18/extension/pg_trickle--0.109.0.sql");
+            let bytes = std::fs::read(sql).expect("read exact-release install SQL");
+            assert!(
+                bytes.as_slice() == include_bytes!("../sql/archive/pg_trickle--0.109.0.sql"),
+                "exact-release install SQL must match the v0.109.0 archive"
+            );
+            true
+        }
+        Ok(_) => false,
         Err(std::env::VarError::NotPresent) => {
             std::env::var_os("PGT_EXTENSION_DIR").is_some_and(|dir| {
                 let sql = std::path::PathBuf::from(dir)
