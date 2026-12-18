@@ -1,0 +1,78 @@
+--- scheduled.rs
++++ scheduled.rs
+@@ -8,8 +8,8 @@
+ use std::cell::Cell;
+ use std::panic::AssertUnwindSafe;
+
+-const RESERVE: i64 = 16 * 1024 * 1024;
+-const CAP: i64 = 64 * 1024 * 1024;
++const RESERVE: i64 = 768 * 1024 * 1024;
++const CAP: i64 = 3 * 1024 * 1024 * 1024;
+
+ thread_local! {
+     static JOB: Cell<Option<(i64, i64, i64)>> = const { Cell::new(None) };
+@@ -110,8 +110,10 @@
+         }))
+     })) {
+         Ok(result) => result?,
+-        Err(_) => {
++        Err(payload) => {
+             shadow_build::abort_current_transaction_cleanly();
++            let (message, sqlstate) = shadow_build::extract_panic_error(&payload);
++            pgrx::log!("generation-test retirement failure state={sqlstate:?} message={message}");
+             return Err(defer(
+                 "generation retirement deferred by relation lock or SQL error",
+             ));
+@@ -235,15 +237,16 @@
+     let leaf_name = crate::sql_builder::qualified(schema, leaf_name);
+     // Index files become catalog-owned before bulk writes, outside either
+     // source fence. Ordinary incremental index maintenance covers the build.
+-    for index in [
+-        "pgtrickle.row_probe_v1(__pgt_row_id)",
+-        "id",
+-        "grp",
+-        "amount",
+-        "payload",
+-    ] {
++    let indexes = if schema == "ga" {
++        ["pgtrickle.row_probe_v1(__pgt_row_id)", "satz_id", "fa_nr_src, erst_ae_dat", "kto_nr, satz_art", "ingested_at"]
++    } else {
++        ["pgtrickle.row_probe_v1(__pgt_row_id)", "id", "grp", "amount", "payload"]
++    };
++    for index in indexes {
+         Spi::run(&format!("CREATE INDEX ON {leaf_name} ({index})")).map_err(spi_error)?;
+     }
++    // Test barrier leaves allocation uncommitted while a crash is injected.
++    Spi::run("SELECT pg_advisory_xact_lock(7701,109)").map_err(spi_error)?;
+     Spi::run(&format!(
+         "ALTER TABLE {leaf_name} ADD COLUMN g int DEFAULT {generation} NOT NULL, ADD CHECK (g={generation});
+          CREATE TABLE {schema}.w{generation} (pin int) WITH (
+@@ -401,6 +404,7 @@
+             .map_err(spi_error)?
+                 == Some(0)
+             {
++                pgrx::log!("generation-test retirement lock witness-nudge {witness}");
+                 Spi::run(&format!(
+                     "LOCK TABLE {witness} IN SHARE ROW EXCLUSIVE MODE NOWAIT"
+                 ))
+@@ -421,6 +425,7 @@
+             }
+             continue;
+         }
++        pgrx::log!("generation-test retirement lock witness-exclusive {witness}");
+         Spi::run(&format!(
+             "LOCK TABLE {witness} IN ACCESS EXCLUSIVE MODE NOWAIT"
+         ))
+@@ -436,10 +441,12 @@
+                 return Err(defer("retirement leaf missing"));
+             };
+             let qualified = crate::sql_builder::qualified(schema, &name);
++            pgrx::log!("generation-test retirement lock parent-exclusive {schema}.generations");
+             Spi::run(&format!(
+                 "LOCK TABLE ONLY {schema}.generations IN ACCESS EXCLUSIVE MODE NOWAIT"
+             ))
+             .map_err(spi_error)?;
++            pgrx::log!("generation-test retirement lock leaf-exclusive {qualified}");
+             Spi::run(&format!(
+                 "LOCK TABLE ONLY {qualified} IN ACCESS EXCLUSIVE MODE NOWAIT"
+             ))
