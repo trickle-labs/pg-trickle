@@ -102,6 +102,52 @@ async fn create_or_replace(
         .expect("create or replace stream table");
 }
 
+// The generated development catalog contains the v0.110.2 preflight API,
+// but the archived v0.109.0 shipping catalog intentionally excludes it.
+// Check the archived install SQL for release and undeclared manual packages,
+// independently of the observed API presence. Missing development APIs and
+// leaked shipping APIs must both fail.
+async fn expect_storage_preflight(db: &E2eDb) -> bool {
+    let archive_layout = match std::env::var("PGT_RELEASE_BUILD_KIND") {
+        Ok(kind) if kind == "exact-release" && env!("CARGO_PKG_VERSION") == "0.109.0" => {
+            let dir = std::env::var_os("PGT_EXTENSION_DIR")
+                .expect("exact-release requires the candidate package directory");
+            let sql = std::path::PathBuf::from(dir)
+                .join("usr/share/postgresql/18/extension/pg_trickle--0.109.0.sql");
+            let bytes = std::fs::read(sql).expect("read exact-release install SQL");
+            assert!(
+                bytes.as_slice() == include_bytes!("../sql/archive/pg_trickle--0.109.0.sql"),
+                "exact-release install SQL must match the v0.109.0 archive"
+            );
+            true
+        }
+        Ok(_) => false,
+        Err(std::env::VarError::NotPresent) => {
+            std::env::var_os("PGT_EXTENSION_DIR").is_some_and(|dir| {
+                let sql = std::path::PathBuf::from(dir)
+                    .join("usr/share/postgresql/18/extension/pg_trickle--0.109.0.sql");
+                std::fs::read(sql).is_ok_and(|bytes| {
+                    bytes.as_slice() == include_bytes!("../sql/archive/pg_trickle--0.109.0.sql")
+                })
+            })
+        }
+        Err(err) => panic!("invalid PGT_RELEASE_BUILD_KIND: {err}"),
+    };
+    let exact_v109_release = env!("CARGO_PKG_VERSION") == "0.109.0" && archive_layout;
+    let present: bool = db
+        .query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_proc p \
+             JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+             WHERE n.nspname = 'pgtrickle' AND p.proname = 'would_replace_stream_table_storage')",
+        )
+        .await;
+    assert_eq!(
+        present, !exact_v109_release,
+        "storage preflight API must match the declared package layout"
+    );
+    present
+}
+
 async fn would_replace_storage(db: &E2eDb, name: &str, query: &str) -> bool {
     sqlx::query_scalar("SELECT pgtrickle.would_replace_stream_table_storage($1, $2)")
         .bind(name)
@@ -472,6 +518,7 @@ async fn test_cor_whitespace_noop() {
 #[tokio::test]
 async fn test_cor_topk_definition_changes_replace_storage() {
     let db = E2eDb::new().await.with_extension().await;
+    let has_preflight = expect_storage_preflight(&db).await;
     db.execute("CREATE TABLE ranked (id INT PRIMARY KEY, score INT NOT NULL)")
         .await;
     db.execute("INSERT INTO ranked VALUES (1, 8), (2, 6), (3, 6)")
@@ -500,7 +547,9 @@ async fn test_cor_topk_definition_changes_replace_storage() {
         ("ORDER BY id LIMIT 1", &[1][..], Some(1)),
     ] {
         let query = format!("SELECT id FROM ranked {ranking}");
-        assert!(would_replace_storage(&db, name, &query).await, "{query}");
+        if has_preflight {
+            assert!(would_replace_storage(&db, name, &query).await, "{query}");
+        }
         assert_eq!(storage_oid, db.table_oid(name).await);
 
         create_or_replace(&db, name, &query, "1h", "FULL").await;
@@ -524,13 +573,17 @@ async fn test_cor_topk_definition_changes_replace_storage() {
         .unwrap();
         assert_eq!(limit, expected_limit, "{query}");
 
-        assert!(!would_replace_storage(&db, name, &query).await, "{query}");
+        if has_preflight {
+            assert!(!would_replace_storage(&db, name, &query).await, "{query}");
+        }
         create_or_replace(&db, name, &query, "1h", "FULL").await;
         assert_eq!(storage_oid, db.table_oid(name).await);
     }
 
     let formatted = "select (id)\nFROM ranked ORDER BY id /* same limit */ LIMIT 1";
-    assert!(!would_replace_storage(&db, name, formatted).await);
+    if has_preflight {
+        assert!(!would_replace_storage(&db, name, formatted).await);
+    }
     create_or_replace(&db, name, formatted, "1h", "FULL").await;
     assert_eq!(storage_oid, db.table_oid(name).await);
 }
@@ -538,6 +591,7 @@ async fn test_cor_topk_definition_changes_replace_storage() {
 #[tokio::test]
 async fn test_cor_literal_whitespace_changes_replace_storage() {
     let db = E2eDb::new().await.with_extension().await;
+    let has_preflight = expect_storage_preflight(&db).await;
     db.execute("CREATE TABLE literal_source (id INT PRIMARY KEY)")
         .await;
     db.execute("INSERT INTO literal_source VALUES (1)").await;
@@ -552,10 +606,12 @@ async fn test_cor_literal_whitespace_changes_replace_storage() {
         let replacement = format!("SELECT id, {changed}::text AS label FROM literal_source");
         create_or_replace(&db, name, &initial, "1h", "FULL").await;
         let storage_oid = db.table_oid(name).await;
-        assert!(
-            would_replace_storage(&db, name, &replacement).await,
-            "{replacement}"
-        );
+        if has_preflight {
+            assert!(
+                would_replace_storage(&db, name, &replacement).await,
+                "{replacement}"
+            );
+        }
         assert_eq!(storage_oid, db.table_oid(name).await);
 
         create_or_replace(&db, name, &replacement, "1h", "FULL").await;
@@ -567,7 +623,9 @@ async fn test_cor_literal_whitespace_changes_replace_storage() {
         assert_eq!(label, "a  b");
 
         let formatted = format!("select id,\n  {changed}::text AS label\nFROM literal_source;");
-        assert!(!would_replace_storage(&db, name, &formatted).await);
+        if has_preflight {
+            assert!(!would_replace_storage(&db, name, &formatted).await);
+        }
         create_or_replace(&db, name, &formatted, "1h", "FULL").await;
         assert_eq!(replaced_oid, db.table_oid(name).await);
     }
@@ -940,6 +998,7 @@ async fn test_cor_invalid_query_fails() {
 #[tokio::test]
 async fn test_cor_published_aggregate_preflight_and_guarded_replace() {
     let db = E2eDb::new().await.with_extension().await;
+    let has_preflight = expect_storage_preflight(&db).await;
     db.execute(
         "CREATE TABLE pub1463_events (id BIGINT PRIMARY KEY, grp TEXT NOT NULL, value NUMERIC NOT NULL)",
     )
@@ -972,38 +1031,40 @@ async fn test_cor_published_aggregate_preflight_and_guarded_replace() {
         )
         .await;
 
-    let same: bool = db
-        .query_scalar(&format!(
-            "SELECT pgtrickle.would_replace_stream_table_storage('pub1463_totals', $q${original}$q$)"
-        ))
-        .await;
-    assert!(!same, "identical definition must be a no-op");
-    let cosmetic: bool = db
-        .query_scalar(
-            "SELECT pgtrickle.would_replace_stream_table_storage('public.pub1463_totals', $q$SELECT  grp,  sum(value) AS total, count(*) AS n FROM pub1463_events  GROUP BY grp$q$)",
-        )
-        .await;
-    assert!(
-        !cosmetic,
-        "whitespace-only changes must not replace storage"
-    );
+    if has_preflight {
+        let same: bool = db
+            .query_scalar(&format!(
+                "SELECT pgtrickle.would_replace_stream_table_storage('pub1463_totals', $q${original}$q$)"
+            ))
+            .await;
+        assert!(!same, "identical definition must be a no-op");
+        let cosmetic: bool = db
+            .query_scalar(
+                "SELECT pgtrickle.would_replace_stream_table_storage('public.pub1463_totals', $q$SELECT  grp,  sum(value) AS total, count(*) AS n FROM pub1463_events  GROUP BY grp$q$)",
+            )
+            .await;
+        assert!(
+            !cosmetic,
+            "whitespace-only changes must not replace storage"
+        );
 
-    let new_aggregate: bool = db
-        .query_scalar(&format!(
-            "SELECT pgtrickle.would_replace_stream_table_storage('pub1463_totals', $q${with_peak}$q$)"
-        ))
-        .await;
-    assert!(new_aggregate, "the extra aggregate requires new storage");
+        let new_aggregate: bool = db
+            .query_scalar(&format!(
+                "SELECT pgtrickle.would_replace_stream_table_storage('pub1463_totals', $q${with_peak}$q$)"
+            ))
+            .await;
+        assert!(new_aggregate, "the extra aggregate requires new storage");
 
-    let semantic: bool = db
-        .query_scalar(
-            "SELECT pgtrickle.would_replace_stream_table_storage('pub1463_totals', $q$SELECT grp, sum(value) AS total, count(*) AS n FROM pub1463_events WHERE value > 10 GROUP BY grp$q$)",
-        )
-        .await;
-    assert!(
-        semantic,
-        "semantic changes with unchanged columns also rebuild"
-    );
+        let semantic: bool = db
+            .query_scalar(
+                "SELECT pgtrickle.would_replace_stream_table_storage('pub1463_totals', $q$SELECT grp, sum(value) AS total, count(*) AS n FROM pub1463_events WHERE value > 10 GROUP BY grp$q$)",
+            )
+            .await;
+        assert!(
+            semantic,
+            "semantic changes with unchanged columns also rebuild"
+        );
+    }
 
     assert_eq!(storage_oid_before, db.table_oid("pub1463_totals").await);
     let updated_after: String = db
@@ -1050,12 +1111,14 @@ async fn test_cor_published_aggregate_preflight_and_guarded_replace() {
         .await;
     assert_eq!(peak, "100");
 
-    let now_noop: bool = db
-        .query_scalar(&format!(
-            "SELECT pgtrickle.would_replace_stream_table_storage('pub1463_totals', $q${with_peak}$q$)"
-        ))
-        .await;
-    assert!(!now_noop);
+    if has_preflight {
+        let now_noop: bool = db
+            .query_scalar(&format!(
+                "SELECT pgtrickle.would_replace_stream_table_storage('pub1463_totals', $q${with_peak}$q$)"
+            ))
+            .await;
+        assert!(!now_noop);
+    }
     db.execute("SELECT pgtrickle.stream_table_to_publication('pub1463_totals')")
         .await;
     let rebound: bool = db
@@ -1073,6 +1136,10 @@ async fn test_cor_published_aggregate_preflight_and_guarded_replace() {
 #[tokio::test]
 async fn test_cor_storage_preflight_missing_and_invalid_queries() {
     let db = E2eDb::new().await.with_extension().await;
+    if !expect_storage_preflight(&db).await {
+        // The release contract is the absence of this future API.
+        return;
+    }
     let missing: bool = db
         .query_scalar(
             "SELECT pgtrickle.would_replace_stream_table_storage('pub1463_missing', 'SELECT 1')",
@@ -1112,6 +1179,10 @@ async fn test_cor_storage_preflight_missing_and_invalid_queries() {
 #[tokio::test]
 async fn test_cor_storage_preflight_rejects_non_owner() {
     let db = E2eDb::new().await.with_extension().await;
+    if !expect_storage_preflight(&db).await {
+        // The release contract is the absence of this future API.
+        return;
+    }
     db.execute("CREATE TABLE pub1463_source (id INT PRIMARY KEY)")
         .await;
     create_or_replace(
