@@ -1,0 +1,16 @@
+name: Recover PGXN v0.109.0
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  recover:
+    if: github.repository == 'trickle-labs/pg-trickle' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/pgxn.yml
+    secrets:
+      PGXN_USERNAME: ${{ secrets.PGXN_USERNAME }}
+      PGXN_PASSWORD: ${{ secrets.PGXN_PASSWORD }}
