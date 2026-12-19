@@ -1,7 +1,7 @@
 /// build.rs — pre-build script for pg_trickle.
 ///
 /// Runs scripts/gen_test_schema.py to regenerate tests/generated/schema.rs
-/// from the latest sql/archive/pg_trickle--<version>.sql.  This ensures the
+/// from the package version’s sql/archive/pg_trickle--<version>.sql.  This ensures the
 /// test harness schema stays in sync with the archive SQL without manual edits.
 ///
 /// The generated file is .gitignore'd; `cargo build` must run before
@@ -14,6 +14,7 @@ fn main() {
     let manifest_path = Path::new(&manifest_dir);
 
     // Re-run this build script if the archive SQL or the generator changes.
+    println!("cargo:rerun-if-changed=Cargo.toml");
     println!("cargo:rerun-if-changed=sql/archive");
     println!("cargo:rerun-if-changed=scripts/gen_test_schema.py");
 

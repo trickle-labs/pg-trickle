@@ -435,6 +435,10 @@ def extract_sql_functions(src_dir: Path) -> list[dict]:
             if m_name:
                 sql_name_override = m_name.group(1)
 
+            # The SQL-drop event trigger has a separate CREATE FUNCTION in src/lib.rs.
+            if re.search(r"\bsql\s*=\s*false\b", attrs) and sql_name_override != "_on_sql_drop":
+                continue
+
             # Collect doc comments before the #[pg_extern]
             doc_lines = []
             back = idx - 1

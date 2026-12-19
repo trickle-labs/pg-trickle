@@ -86,6 +86,8 @@ def extract_pg_extern_names(src_dir: Path) -> list[tuple[str, str]]:
         text = rs_file.read_text(encoding="utf-8", errors="replace")
         for m in PG_EXTERN_RE.finditer(text):
             attr_text = m.group(0)
+            if re.search(r"\bsql\s*=\s*false\b", attr_text):
+                continue
             name_m = NAME_OVERRIDE_RE.search(attr_text)
             if name_m:
                 sql_name = name_m.group(1)

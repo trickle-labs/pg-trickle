@@ -8,6 +8,8 @@ import re
 import subprocess
 from pathlib import Path
 
+from live_rag_attestation import PACKAGE_VERSION
+
 
 SQL = Path(__file__).with_name("live_rag_recall.sql")
 HYBRID_SQL = Path(__file__).with_name("live_rag_hybrid_query.sql")
@@ -110,7 +112,7 @@ def main() -> None:
         output = subprocess.run(command, input=sql, text=True, stdout=subprocess.PIPE, check=True).stdout
         report = parse_output(output, args.corpus)
         metrics = report["metrics"]
-        if metrics["pg_trickle"] != "0.109.0" or metrics["pgvector"] != args.expected_pgvector or not re.match(r"^18(?:\.|$)", metrics["postgres"]):
+        if metrics["pg_trickle"] != PACKAGE_VERSION or metrics["pgvector"] != args.expected_pgvector or not re.match(r"^18(?:\.|$)", metrics["postgres"]):
             raise ValueError("installed extension or PostgreSQL version differs from the requested candidate")
         report.update({"corpus": args.corpus, "dimensions": args.dimensions,
                        "candidate_commit": args.candidate_commit, "package_sha256": args.package_sha256,

@@ -22,6 +22,31 @@ class UpgradeSliceCommandTests(unittest.TestCase):
                            cwd=root, env=env, check=True, capture_output=True, text=True)
             self.assertIn("-t\npg_trickle_upgrade_e2e:isolated-test\n", build_args.read_text())
 
+    def test_published_upgrade_runners_select_the_cargo_target(self):
+        # A stale target silently skips the selected Rust case. Exercise the
+        # actual shell dispatch without downloading or installing any package.
+        scripts = Path(__file__).resolve().parent
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "scripts").mkdir()
+            (root / "tests").mkdir()
+            for command in ("curl", "shasum", "tar"):
+                (root / command).symlink_to("/usr/bin/true")
+            builder = root / "tests/build_e2e_upgrade_image.sh"
+            builder.write_text('#!/bin/sh\necho "$1 $2" > built\n')
+            builder.chmod(0o755)
+            (root / "scripts/run_e2e_tests.sh").write_text('echo "$PGS_UPGRADE_FROM $PGS_UPGRADE_TO" > tested\n')
+            env = {**os.environ, "PATH": directory + os.pathsep + os.environ["PATH"]}
+            for version in ("0.109.0", "0.110.0"):
+                (root / "Cargo.toml").write_text(f'[package]\nversion = "{version}"\n')
+                for runner, source in (("identity", "0.108.1"), ("pgvector", "0.108.3")):
+                    with self.subTest(version=version, runner=runner):
+                        subprocess.run(["bash", scripts / f"run_release_{runner}_upgrade.sh"],
+                                       cwd=root, env=env, check=True)
+                        for record in ("built", "tested"):
+                            self.assertEqual((root / record).read_text().strip(), f"{source} {version}")
+                            (root / record).unlink()
+
     def test_nextest_outcomes_are_preserved(self):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text()
         step = workflow.split("      - name: Run upgrade E2E slice\n", 1)[1]

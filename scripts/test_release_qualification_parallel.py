@@ -745,7 +745,7 @@ class ShardedRunnerTests(unittest.TestCase):
                 else:
                     measurement.write_text(json.dumps({"kind": "criterion", "compared_benchmarks": 1}), encoding="utf-8")
 
-            with patch.object(criterion_runner, "ROOT", root), patch.object(
+            with patch.object(criterion_runner, "PACKAGE_VERSION", "0.109.0"), patch.object(criterion_runner, "ROOT", root), patch.object(
                 criterion_runner, "run", side_effect=fake_run
             ), patch.object(criterion_runner.subprocess, "run"), patch.dict(
                 os.environ, {"PGS_RELEASE_MEASUREMENT_JSON": str(measurement)}

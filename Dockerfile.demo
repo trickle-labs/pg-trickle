@@ -15,6 +15,7 @@ RUN apt-get update && apt-get install -y \
     && curl https://www.postgresql.org/media/keys/ACCC4CF8.asc | gpg --dearmor -o /etc/apt/trusted.gpg.d/postgresql.gpg \
     && echo "deb [signed-by=/etc/apt/trusted.gpg.d/postgresql.gpg] http://apt.postgresql.org/pub/repos/apt trixie-pgdg main" > /etc/apt/sources.list.d/pgdg.list \
     && apt-get update && apt-get install -y \
+    python3 \
     postgresql-server-dev-18 \
     pkg-config \
     libssl-dev \
@@ -31,7 +32,8 @@ RUN cargo install cargo-pgrx && \
     export PGRX_HOME=/pgrx && \
     export PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config && \
     cargo pgrx init --pg18 /usr/lib/postgresql/18/bin/pg_config && \
-    cargo pgrx package
+    cargo pgrx package && \
+    python3 scripts/stage_package_sql.py target/release/pg_trickle-pg18
 
 # Final stage: PostgreSQL with built extension
 # OPS-10-03: Pinned to exact SHA256 digest for reproducibility.

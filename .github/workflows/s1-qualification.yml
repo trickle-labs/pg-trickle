@@ -188,8 +188,8 @@ jobs:
           if [ "$S1_QUALIFICATION_MODE" = paired ]; then
             cmp scripts/gen_test_schema.py _s1/control/scripts/gen_test_schema.py
             cmp .cargo/config.toml _s1/control/.cargo/config.toml
-            python3 -c 'import tomllib; from pathlib import Path; a=tomllib.loads(Path("Cargo.toml").read_text())["package"]["version"]; b=tomllib.loads(Path("_s1/control/Cargo.toml").read_text())["package"]["version"]; assert a == b == "0.109.0", (a,b)'
-            control_pin=0.109.0
+            python3 -c 'import tomllib; from pathlib import Path; a=tomllib.loads(Path("Cargo.toml").read_text())["package"]["version"]; b=tomllib.loads(Path("_s1/control/Cargo.toml").read_text())["package"]["version"]; assert a == b == "0.110.0", (a,b)'
+            control_pin=0.110.0
           fi
           python3 benchmarks/s1/s1_build_cache.py run-measured-build \
             --phase control \

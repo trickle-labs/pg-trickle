@@ -10,14 +10,14 @@ VECTOR_UPGRADE=false
 RETENTION_UPGRADE=false
 SYNTHETIC_BASELINE=false
 POSTGRES_IMAGE=postgres:18.6
-if [[ "$FROM_VERSION" == "0.108.3" && "$TO_VERSION" == "0.109.0" ]]; then
+if [[ "$FROM_VERSION" == "0.108.3" && ( "$TO_VERSION" == "0.109.0" || "$TO_VERSION" == "0.110.0" ) ]]; then
     VECTOR_UPGRADE=true
     POSTGRES_IMAGE='pgvector/pgvector:0.8.7-pg18@sha256:c29f30688a9ad961691bdf0ec1650717cc132a5814619d80f80463d6e4c42e47'
 fi
-if [[ ( "$FROM_VERSION" == "0.108.3" || "$FROM_VERSION" == "0.108.4" ) && "$TO_VERSION" == "0.109.0" ]]; then
+if [[ ( "$FROM_VERSION" == "0.108.3" || "$FROM_VERSION" == "0.108.4" ) && ( "$TO_VERSION" == "0.109.0" || "$TO_VERSION" == "0.110.0" ) ]]; then
     RETENTION_UPGRADE=true
 fi
-if [[ "$FROM_VERSION" == "0.106.1" && ( "$TO_VERSION" == "0.108.3" || "$TO_VERSION" == "0.109.0" ) ]]; then
+if [[ "$FROM_VERSION" == "0.106.1" && ( "$TO_VERSION" == "0.108.3" || "$TO_VERSION" == "0.109.0" || "$TO_VERSION" == "0.110.0" ) ]]; then
     IDENTITY_MIGRATION=true
 fi
 CANDIDATE_DIR="${PGT_EXTENSION_DIR:?candidate package directory is required}"
@@ -36,7 +36,7 @@ trap cleanup EXIT INT TERM
 
 if [[ -n "${PGS_PREVIOUS_RELEASE_ARCHIVE:-}" ]]; then
     cp "$PGS_PREVIOUS_RELEASE_ARCHIVE" "$WORK_DIR/$ARCHIVE_NAME"
-elif [[ "$FROM_VERSION" == "0.108.4" && "$TO_VERSION" == "0.109.0" ]]; then
+elif [[ "$FROM_VERSION" == "0.108.4" && ( "$TO_VERSION" == "0.109.0" || "$TO_VERSION" == "0.110.0" ) ]]; then
     # v0.108.4 was never published. Use the last published binary to seed
     # its archived catalog before switching to the candidate at restart.
     mkdir -p "$WORK_DIR/previous/lib" "$WORK_DIR/previous/extension"
@@ -58,6 +58,16 @@ else
     curl --fail --location --retry 3 \
         "https://github.com/trickle-labs/pg-trickle/releases/download/v${FROM_VERSION}/${ARCHIVE_NAME}" \
         --output "$WORK_DIR/$ARCHIVE_NAME"
+    # Pin published Linux amd64 inputs used by the development CI matrix.
+    case "$FROM_VERSION" in
+        0.106.1) expected=e6976e4e6477b5241008f5ec3b48edb395b600aea4fe78c1944e69e12046d2bf ;;
+        0.108.3) expected=e36202e84687953a0ad58e78a27f8a52c13983cc5512abcd1abc6020425e256f ;;
+        0.109.0) expected=5b73988f52223d1d17b6e6f0fe54522bf95c5ae4d7e8d49c5c497071d5d1c090 ;;
+        *) expected="" ;;
+    esac
+    if [[ -n "$expected" ]]; then
+        echo "$expected  $WORK_DIR/$ARCHIVE_NAME" | shasum -a 256 -c -
+    fi
 fi
 if [[ "$SYNTHETIC_BASELINE" != true ]]; then
     mkdir "$WORK_DIR/previous"
@@ -209,7 +219,7 @@ if [[ "$FROM_VERSION" == "0.108.3" && ( "$TO_VERSION" == "0.109.0" || "$TO_VERSI
 fi
 
 WAL_SLOT=""
-if [[ "$FROM_VERSION" == "0.108.3" && "$TO_VERSION" == "0.109.0" ]]; then
+if [[ "$FROM_VERSION" == "0.108.3" && ( "$TO_VERSION" == "0.109.0" || "$TO_VERSION" == "0.110.0" ) ]]; then
     psql "ALTER SYSTEM SET pg_trickle.scheduler_interval_ms='1000'" >/dev/null
     psql 'SELECT pg_reload_conf()' >/dev/null
     psql "CREATE TABLE public.retirement_upgrade_source(id int PRIMARY KEY,value text);
@@ -317,6 +327,11 @@ BATCHES_BEFORE="$(psql "SELECT md5(COALESCE(string_agg(row_to_json(b)::text, '|'
 PAYLOAD_BEFORE="$(psql "SELECT md5(COALESCE(string_agg(row_to_json(p)::text, '|' \
     ORDER BY batch_token, ordinal), '')) FROM ${DELTA_RELATION} p")"
 if [[ "$SYNTHETIC_BASELINE" != true ]]; then
+    # Older scheduler ticks can wait on the capture-row lock held by quiesce.
+    if [[ "$FROM_VERSION" == "0.106.1" || "$FROM_VERSION" == "0.108.3" ]]; then
+        DRAINED="$(psql 'SELECT pgtrickle.drain(30)')"
+        [[ "$DRAINED" == "t" ]] || { echo "historical scheduler did not drain" >&2; exit 1; }
+    fi
     QUIESCED="$(psql 'SELECT pgtrickle.quiesce(30)')"
     [[ "$QUIESCED" == "t" ]] || { echo "upgrade quiesce failed" >&2; exit 1; }
 fi
@@ -335,8 +350,11 @@ if [[ ! -f "$UPGRADE_DIR/pg_trickle--${FROM_VERSION}--${TO_VERSION}.sql" \
     if [[ "$IDENTITY_MIGRATION" == true ]]; then
         test -f "$UPGRADE_DIR/pg_trickle--0.108.1--0.108.3.sql"
     fi
-    if [[ "$TO_VERSION" == "0.109.0" ]]; then
+    if [[ "$TO_VERSION" == "0.109.0" || "$TO_VERSION" == "0.110.0" ]]; then
         test -f "$UPGRADE_DIR/pg_trickle--0.108.3--0.109.0.sql"
+    fi
+    if [[ "$TO_VERSION" == "0.110.0" ]]; then
+        test -f "$UPGRADE_DIR/pg_trickle--0.109.0--0.110.0.sql"
     fi
 fi
 docker cp "$CANDIDATE_DIR/usr/lib/postgresql/18/lib/." "$CONTAINER_ID:/usr/lib/postgresql/18/lib/"
@@ -357,8 +375,7 @@ for attempt in $(seq 1 60); do
 done
 
 # Verify the *installed* upgrade graph, not only a direct SQL filename.
-# For example, 0.108.3 -> 0.110.1 legitimately traverses
-# 0.108.3 -> 0.109.0 -> 0.110.0 -> 0.110.1. A missing edge must
+# For example, 0.108.3 -> 0.110.0 traverses 0.109.0. A missing edge must
 # remain a hard failure before ALTER EXTENSION can touch durable state.
 UPDATE_PATH="$(psql "SELECT path FROM pg_extension_update_paths('pg_trickle')
     WHERE source = '${FROM_VERSION}' AND target = '${TO_VERSION}'")"
@@ -410,8 +427,10 @@ exec docker exec "$CONTAINER_ID" psql -U postgres "\$@"
 EOF
     chmod +x "$WORK_DIR/docker-psql"
 
-    PARITY_ALLOW_ARGS=(--allow-table-ordinal-drift)
+    PARITY_ALLOW_ARGS=()
     if ! printf '%s\n%s\n' "0.109.0" "$FROM_VERSION" | sort -V -C; then
+        # Older upgrades append columns. The v0.109.0 baseline requires exact parity.
+        PARITY_ALLOW_ARGS+=(--allow-table-ordinal-drift)
         # Migrations crossing < 0.109.0 -> >= 0.109.0 add these CHECK constraints
         # NOT VALID to preserve existing rows; only is_validated may differ.
         PARITY_ALLOW_ARGS+=(
@@ -419,15 +438,6 @@ EOF
             --allow-path '$.constraints.pgtrickle.pgt_distance_subscriptions.pgt_distance_subscriptions_threshold_check.is_validated'
         )
     fi
-    if [[ "$TO_VERSION" == "0.109.0" ]] && grep -q 'would_replace_stream_table_storage' "$UPGRADE_DIR/pg_trickle--0.109.0.sql" 2>/dev/null; then
-        # Raw pgrx dev/CI packages export this v0.110.2 preflight helper prior to
-        # release packaging swapping in sql/archive/pg_trickle--0.109.0.sql.
-        PARITY_ALLOW_ARGS+=(
-            --allow-path '$.extension_membership.function pgtrickle.would_replace_stream_table_storage(text,text)'
-            --allow-path '$.routines.pgtrickle.would_replace_stream_table_storage(name text, query text)'
-        )
-    fi
-
     psql "CREATE DATABASE parity_fresh" >/dev/null
     docker exec "$CONTAINER_ID" psql -X -v ON_ERROR_STOP=1 -U postgres -d parity_fresh \
         -Atc "CREATE EXTENSION pg_trickle VERSION '${TO_VERSION}' CASCADE" >/dev/null

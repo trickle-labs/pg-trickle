@@ -12,6 +12,14 @@ PACKAGE_FEATURES="${PGT_PACKAGE_FEATURES:-pg18}"
 LIGHT_E2E_LABEL_TEST="com.pgtrickle.test=true"
 LIGHT_E2E_LABEL_SUITE="com.pgtrickle.suite=light-e2e"
 
+stage_package_sql() {
+    # Instrumented test packages have extra SQL hooks outside the shipping policy.
+    case ",${PACKAGE_FEATURES}," in
+        *,phase0-test-hooks,*|*,e2e-unsafe-test-hooks,*) return ;;
+    esac
+    python3 "${PROJECT_DIR}/scripts/stage_package_sql.py" "$1"
+}
+
 is_valid_light_e2e_package_dir() {
     local dir="$1"
 
@@ -285,6 +293,7 @@ package_extension_in_builder() {
     fi
     pg_version_text="$(cat "${LIGHT_E2E_PACKAGE_DIR}/.pg_config_version")"
     rm -f "${LIGHT_E2E_PACKAGE_DIR}/.pg_config_version"
+    stage_package_sql "${LIGHT_E2E_PACKAGE_DIR}"
     python3 "${PROJECT_DIR}/scripts/candidate_provenance.py" emit \
         --package-dir "${LIGHT_E2E_PACKAGE_DIR}" \
         --repo-root "${PROJECT_DIR}" \
@@ -310,6 +319,7 @@ package_extension() {
     echo "Packaging extension with pg_config: $pg_config_path"
     rm -rf "${PROJECT_DIR}/target/release/pg_trickle-pg18"
     cargo pgrx package --features "${PACKAGE_FEATURES}" --pg-config "$pg_config_path"
+    stage_package_sql "${PROJECT_DIR}/target/release/pg_trickle-pg18"
     python3 "${PROJECT_DIR}/scripts/candidate_provenance.py" emit \
         --package-dir "${PROJECT_DIR}/target/release/pg_trickle-pg18" \
         --repo-root "${PROJECT_DIR}" \

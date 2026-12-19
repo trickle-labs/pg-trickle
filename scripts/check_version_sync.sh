@@ -237,6 +237,20 @@ for dfile in Dockerfile.ghcr; do
     fi
 done
 
+# Image builders pin the PG React admission check and upgrade test defaults.
+if grep -Fxq "ARG S1_PG_TRICKLE_PIN=$VERSION" benchmarks/s1/Dockerfile &&
+   grep -Fxq "ARG TO_VERSION=$VERSION" tests/Dockerfile.e2e-upgrade; then
+    check_pass "S1 candidate and upgrade image defaults = $VERSION"
+else
+    check_fail "S1 candidate or upgrade image default differs from $VERSION"
+fi
+
+if [[ "$(python3 -c 'import json; print(json.load(open("scripts/sql_api_policy.json"))["generated_from"])')" == "$ARCHIVE_SQL" ]]; then
+    check_pass "SQL API policy targets $ARCHIVE_SQL"
+else
+    check_fail "SQL API policy must target $ARCHIVE_SQL"
+fi
+
 # 12. Triggering Git tag must match v<Cargo version> when present
 if [[ -n "$EXPECTED_TAG" ]]; then
     case "$EXPECTED_TAG" in

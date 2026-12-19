@@ -1,0 +1,3 @@
+-- pg_trickle 0.109.0 -> 0.110.0 upgrade migration
+--
+-- This development baseline contains no SQL schema changes.

@@ -15,7 +15,7 @@ follows [Semantic Versioning](https://semver.org/) (see
 
 <!-- TOC start -->
 - [Unreleased](#unreleased)
-- [0.109.0 — Draft](#01090--draft)
+- [0.109.0 — More dependable live data](#01090--more-dependable-live-data)
 - [0.108.3 — Projected row identity and set-query safety](#01083--projected-row-identity-and-set-query-safety)
 - [0.108.2 — Row identity, LATERAL, and MAINTAIN refresh access](#01082--row-identity-lateral-and-maintain-refresh-access)
 - [0.108.1 — IMMEDIATE cascade consistency and recovery](#01081--immediate-cascade-consistency-and-recovery)
@@ -163,7 +163,7 @@ follows [Semantic Versioning](https://semver.org/) (see
 
 ## [Unreleased]
 
-## [0.109.0] — Draft
+## [0.109.0] — More dependable live data
 
 This release helps keep live query results in PostgreSQL accurate and available,
 even when applications are constantly writing new data. It fixes missed
@@ -9123,8 +9123,8 @@ The active matrix and mandatory published-package controls are described in the
 [upgrade guide](docs/UPGRADING.md). Historical migration files and release
 notes do not imply support for direct upgrades from older versions.
 
-[Unreleased]: https://github.com/trickle-labs/pg-trickle/compare/v0.108.3...main
-[0.109.0]: https://github.com/trickle-labs/pg-trickle/compare/v0.108.3...b899c39fb56580b713a4ff871161ce5152adb92f
+[Unreleased]: https://github.com/trickle-labs/pg-trickle/compare/v0.109.0...main
+[0.109.0]: https://github.com/trickle-labs/pg-trickle/compare/v0.108.3...v0.109.0
 [0.108.3]: https://github.com/trickle-labs/pg-trickle/compare/v0.108.2...v0.108.3
 [0.108.2]: https://github.com/trickle-labs/pg-trickle/compare/v0.108.1...v0.108.2
 [0.108.1]: https://github.com/trickle-labs/pg-trickle/compare/v0.108.0...v0.108.1
