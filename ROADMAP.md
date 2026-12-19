@@ -7,17 +7,19 @@ for details.
 ## Current work
 
 pg_trickle keeps PostgreSQL query results fresh through incremental view
-maintenance. The v0.109.0 release candidate consolidates CDC and differential
-refresh correctness fixes, pgvector corpus maintenance, and opt-in partition
-retention, and qualifies recovery against the published v0.108.3 package. See
-the [release notes](CHANGELOG.md#01090--more-dependable-live-data).
+maintenance. v0.109.0 shipped CDC and differential refresh correctness fixes,
+pgvector corpus maintenance, and opt-in partition retention. v0.110.0 focuses
+on core-engine performance, reliability and engineering efficiency; see its
+[plan](plans/PLAN_0_110_0.md).
 
 | Version | Focus | Status |
 |---------|-------|--------|
 | [v0.106.0](roadmap/v0.106.0.md) | Verify package support, pending-data upgrades, platform tiers, and database resource budgets with executed evidence. | Released |
 | [v0.107.0](roadmap/v0.107.0.md) | Back support claims and operator procedures with runtime tests. | Released |
 | [v0.108.0](roadmap/v0.108.0.md) | Qualify incremental graph and consumer recovery. | Released |
-| [v0.109.0](CHANGELOG.md#01090--more-dependable-live-data) | Harden CDC and differential refresh correctness; qualify pgvector corpus maintenance, opt-in partition retention, and the published-package upgrade path. | Preparing release |
+| [v0.109.0](CHANGELOG.md#01090--more-dependable-live-data) | Harden CDC and differential refresh correctness; qualify pgvector corpus maintenance, opt-in partition retention, and the published-package upgrade path. | Released |
+
+| [v0.110.0](plans/PLAN_0_110_0.md) | Focused core-engine performance, reliability and engineering efficiency. | Planned |
 
 ## Release constraints
 
