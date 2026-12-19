@@ -10,9 +10,9 @@ All runs used the same test binary and PostgreSQL 18.7 E2E image shape on Linux 
 |---|---|---|---|
 | v0.109.0 | installed release package | `sha256:5c25d00d109bd978d9c786abe59bf9b59ee65b54e1d8c039cae414bd76d6dd13` | `aaaaa52b79fed10a84eb0fbd35025e6e85458ce8377e78ce517d0f80351d662f` |
 | Immediate base | `8eee31c6c6e689d089891cc28158054236902314` | `sha256:4959aa39e7a78ea68111b77ba06e8cb76f87b581cf9b98557357a33aefad43b5` | `aeff90f82456c2269c3c28aec9458cb7748dcb7fe1ee5e9844a785f2d556a85a` |
-| Candidate | task branch based on `8eee31c6c6e689d089891cc28158054236902314` | `sha256:90bfcf32dec22c586e541ba36e82f86df883180675006b4adcc4b0c0469b696a` | `43c647af9680523f63d28f2d263df5afd9c2d16b724ebeec393f58b31c134545` |
+| Candidate | task source commit `7a66407` | `sha256:90bfcf32dec22c586e541ba36e82f86df883180675006b4adcc4b0c0469b696a` | `43c647af9680523f63d28f2d263df5afd9c2d16b724ebeec393f58b31c134545` |
 
-The v0.109.0 run used the pre-existing installed package tag `pg_trickle_e2e:v0109-9c21-amd64-release-package`. The immediate-base and candidate images were built from their respective source trees, then pinned as `pg_trickle_e2e:baseline-1677` and `pg_trickle_e2e:candidate-1677` so later builds could not change the benchmark input.
+The v0.109.0 run used the pre-existing installed package tag `pg_trickle_e2e:v0109-9c21-amd64-release-package`. The immediate-base and candidate images were built from their respective source trees, then pinned as `pg_trickle_e2e:baseline-1677` and `pg_trickle_e2e:candidate-1677` so later builds could not change the benchmark input. After these runs, the task branch was rebased from `8eee31c6c6e689d089891cc28158054236902314` onto `4fb72bbae66b53b644dd42414787bce531d194ed`. The rebase changed no `src/cdc/polling.rs` or E2E test content (verified with `git diff --quiet`); the pinned candidate package therefore contains the exact production source tested on the rebased task branch.
 
 ## Configuration and commands
 
