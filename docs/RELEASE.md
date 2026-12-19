@@ -202,6 +202,26 @@ completion triggers the GHCR and PGXN workflows, which check out the exact tag
 commit. A failed, skipped, or cancelled qualification therefore cannot
 promote any official release channel.
 
+#### PGXN source delivery and recovery
+
+PGXN uses `scripts/package_pgxn.py` from the workflow revision. The archive
+contains the tagged source, Cargo lockfile, build inputs, the release's
+install catalog, applicable migrations and the PGXN Makefile. The installer
+uses the same versioned SQL as the platform packages. A plain `git archive`
+omits required build inputs and may include future migrations.
+
+For the failed v0.109.0 upload only, after publication authorization, run
+`gh workflow run pgxn-recovery.yml --ref main`. This input-free dispatch
+checks the original successful Release attempt, the tagged commit and the
+reviewed ZIP digest. It cannot rebuild the GitHub release or push images.
+Record the source SHA, workflow SHA and ZIP SHA-256 separately in #1668.
+
+Both paths run the archive and boundary checks before upload. A matching
+public archive needs no upload. If a digest differs, stop and investigate.
+After publication verify the distribution page, download the public ZIP,
+compare its SHA-256 and smoke-test `pgxn install ./pg_trickle-<version>.zip`
+against PostgreSQL 18.
+
 ### 7. Make the GHCR package public (first release only)
 
 When a package is pushed to GHCR for the first time it is **private** by
@@ -478,7 +498,7 @@ that object.
 | Build failure | Compilation error in release profile | Fix on `main`, re-tag (Option B) |
 | Docker push failed | Missing permissions | Verify `packages: write` is in the workflow and `GITHUB_TOKEN` has GHCR access, then re-run (Option A) |
 | Smoke test failed | Extension doesn't load in PostgreSQL | Fix the issue, re-tag (Option B) |
-| PGXN upload failed | Missing `PGXN_USERNAME` / `PGXN_PASSWORD` secrets, or `META.json` version not updated | Add the secrets in repository settings; verify `META.json` version matches the tag; re-run the `pgxn.yml` workflow from the Actions tab |
+| PGXN upload failed | Missing `PGXN_USERNAME` / `PGXN_PASSWORD` secrets, or `META.json` version not updated | Add the secrets in repository settings; check the tag, archive and publication status before attempting recovery. Follow the v0.109.0 procedure above for that release |
 | `just check-upgrade-all` reports missing functions/views | Upgrade script is incomplete — new objects from prior releases not carried forward | See "Upgrade script completeness check failed" above for recovery steps |
 | Rate limited | GitHub API or GHCR throttling | Wait a few minutes, then re-run (Option A) |
 

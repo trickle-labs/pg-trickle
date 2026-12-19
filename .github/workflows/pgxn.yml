@@ -4,74 +4,97 @@ on:
   workflow_run:
     workflows: ["Release"]
     types: [completed]
+  workflow_call:
+    secrets:
+      PGXN_USERNAME:
+        required: true
+      PGXN_PASSWORD:
+        required: true
+
+permissions:
+  contents: read
+  actions: read
 
 jobs:
   pgxn:
     name: Publish to PGXN
     if: >-
-      github.event.workflow_run.conclusion == 'success' &&
-      startsWith(github.event.workflow_run.head_branch, 'v')
+      github.repository == 'trickle-labs/pg-trickle' &&
+      ((github.event_name == 'workflow_run' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.path == '.github/workflows/release.yml' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        startsWith(github.event.workflow_run.head_branch, 'v')) ||
+       (github.event_name == 'workflow_dispatch' &&
+        github.workflow_ref == 'trickle-labs/pg-trickle/.github/workflows/pgxn-recovery.yml@refs/heads/main'))
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency:
+      group: pgxn-${{ github.event.workflow_run.head_branch || 'v0.109.0' }}
+      cancel-in-progress: false
+    env:
+      RELEASE_TAG: ${{ github.event.workflow_run.head_branch || 'v0.109.0' }}
+      QUALIFIED_SHA: ${{ github.event_name == 'workflow_dispatch' && '572b18dbba6aa612919a00d7d442278c1ed88d8c' || github.event.workflow_run.head_sha }}
     steps:
-      - name: Checkout repository
+      - name: Confirm the original successful Release attempt
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/50481214464/attempts/1" |
+            jq -e '.workflow_id == 237646172 and .path == ".github/workflows/release.yml" and
+              .event == "push" and .conclusion == "success" and
+              .head_repository.full_name == env.GITHUB_REPOSITORY and
+              .head_branch == env.RELEASE_TAG and .head_sha == env.QUALIFIED_SHA'
+
+      - name: Check out packaging tools at the workflow revision
         uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: ${{ github.sha }}
+          persist-credentials: false
 
-      - name: Setup Python
-        uses: actions/setup-python@v7
+      - name: Check out the published tag separately
+        uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          path: qualified
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.11'
 
-      - name: Check version references are in sync
+      - name: Build and verify the qualified PGXN archive
+        working-directory: qualified
         env:
-          RELEASE_TAG: ${{ github.event.workflow_run.head_branch }}
-        run: ./scripts/check_version_sync.sh --expected-tag "$RELEASE_TAG"
-
-      - name: Package and upload to PGXN
+          RECOVERY_SHA256: ba93f30eee5424f45d88410c18314b8c47d22c05b90781249b4c12bd371be753
         run: |
           set -euo pipefail
-
-          VERSION=$(jq -r '.version' META.json)
-          if [ -z "$VERSION" ] || [ "$VERSION" = "null" ]; then
-            echo "Error: Could not read version from META.json"
-            exit 1
+          test "$(git rev-parse HEAD)" = "$QUALIFIED_SHA"
+          archive=$(python3 ../scripts/package_pgxn.py "$RELEASE_TAG" "$QUALIFIED_SHA")
+          python3 scripts/verify_pgxn_archive.py "$archive"
+          ./scripts/check_version_sync.sh --expected-tag "$RELEASE_TAG" --archive "$archive"
+          unzip -q "$archive" -d "$RUNNER_TEMP/pgxn"
+          python3 scripts/check_upgrade_boundary.py "$RUNNER_TEMP/pgxn/${archive%.zip}/sql"
+          digest=$(sha256sum "$archive" | cut -d' ' -f1)
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            test "$digest" = "$RECOVERY_SHA256"
           fi
+          {
+            echo "PGXN $RELEASE_TAG"
+            echo "- Qualified source $QUALIFIED_SHA"
+            echo "- Packaging revision $GITHUB_SHA"
+            echo "- Archive SHA-256 $digest"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "DIGEST=$digest" >> "$GITHUB_ENV"
 
-          ARCHIVE="pg_trickle-${VERSION}.zip"
-          echo "Creating PGXN archive: $ARCHIVE"
-          git archive --format zip --prefix="pg_trickle-${VERSION}/" -o "$ARCHIVE" HEAD
-
-          echo "Verifying archive contents..."
-          python3 scripts/verify_pgxn_archive.py "$ARCHIVE"
-          ./scripts/check_version_sync.sh --archive "$ARCHIVE"
-
-          if [ -z "${PGXN_USERNAME:-}" ] || [ -z "${PGXN_PASSWORD:-}" ]; then
-            echo "Error: missing PGXN credentials."
-            exit 1
-          fi
-
-          echo "Uploading to PGXN as '${PGXN_USERNAME}'..."
-          HTTP_STATUS=$(curl --silent --show-error \
-            --output /tmp/pgxn_response.txt --write-out "%{http_code}" \
-            -F "archive=@${ARCHIVE};type=application/zip" \
-            -u "${PGXN_USERNAME}:${PGXN_PASSWORD}" \
-            "https://manager.pgxn.org/upload")
-
-          echo "PGXN responded with HTTP $HTTP_STATUS"
-          cat /tmp/pgxn_response.txt
-
-          if [ "$HTTP_STATUS" -ge 200 ] && [ "$HTTP_STATUS" -lt 400 ]; then
-            echo "Successfully uploaded pg_trickle-$VERSION to PGXN!"
-          elif [ "$HTTP_STATUS" = "409" ] && grep -q "already exists" /tmp/pgxn_response.txt; then
-            echo "pg_trickle-$VERSION already exists on PGXN — nothing to do."
-          else
-            echo "Error: PGXN upload failed with HTTP $HTTP_STATUS"
-            if [ "$HTTP_STATUS" = "401" ]; then
-              echo "Hint: HTTP 401 means authentication failed."
-            fi
-            exit 1
-          fi
+      - name: Publish once and verify the public distribution
+        working-directory: qualified
         env:
           PGXN_USERNAME: ${{ secrets.PGXN_USERNAME }}
           PGXN_PASSWORD: ${{ secrets.PGXN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          bash ../scripts/publish_pgxn.sh "$RELEASE_TAG" "$DIGEST" | tee -a "$GITHUB_STEP_SUMMARY"
