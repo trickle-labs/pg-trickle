@@ -131,10 +131,9 @@ jobs:
           rm -rf target/release/pg_trickle-pg18
           cargo pgrx package --pg-config "${PG_CONFIG_PATH}"
           python3 scripts/stage_package_sql.py target/release/pg_trickle-pg18
-          VERSION=$(python3 -c 'import tomllib; from pathlib import Path; print(tomllib.loads(Path("Cargo.toml").read_text())["package"]["version"])')
-          PKG_SQL=$(find target/release/pg_trickle-pg18 -name "pg_trickle--${VERSION}.sql" | head -1)
-          test -n "$PKG_SQL"
-          python3 scripts/check_upgrade_boundary.py "$(dirname "$PKG_SQL")"
+          PKG_CONTROL=$(find target/release/pg_trickle-pg18 -name pg_trickle.control -print -quit)
+          test -n "$PKG_CONTROL"
+          python3 scripts/check_upgrade_boundary.py "$(dirname "$PKG_CONTROL")"
 
       - name: Extract version
         id: version
