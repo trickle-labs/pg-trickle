@@ -308,7 +308,8 @@ class AllocationTests(unittest.TestCase):
         self.assertIn("scripts/check_upgrade_completeness.sh", contract_job)
         self.assertIn("Exercise OpenTelemetry Collector OTLP/HTTP contract", contract_job)
         evidence_job = workflow.split("  release-evidence-runtime:\n")[1].split("  light-e2e-tests:\n")[0]
-        self.assertIn("bash scripts/qualify_live_package_upgrade.sh 0.108.3", evidence_job)
+        for source in ("0.106.1", "0.108.3", "0.109.0"):
+            self.assertIn(f'bash scripts/qualify_live_package_upgrade.sh {source} "$candidate"', evidence_job)
         for wf_name in ("pgvector-conformance.yml", "live-rag-fixture.yml", "security.yml"):
             wf_text = (ci_pr_suite.ROOT / ".github/workflows" / wf_name).read_text()
             self.assertIn("cancel-in-progress: true", wf_text)

@@ -277,8 +277,10 @@ Complete these steps immediately after a release tag has been pushed and both th
 - [ ] **Create `sql/pg_trickle--<released>--<next>.sql`** — empty upgrade script stub for the next migration hop
 - [ ] **Copy `sql/archive/pg_trickle--<released>.sql` → `sql/archive/pg_trickle--<next>.sql`** — placeholder archive baseline for the next version
 - [ ] **Update `justfile`** — advance `build-upgrade-image` and `test-upgrade` `to` defaults to `<next>`; update the `build-hub` Docker image tag
-- [ ] **Update `tests/e2e_upgrade_tests.rs`** — advance all `unwrap_or("<released>".into())` fallback strings to `<next>`
-- [ ] **Update version numbers in `README.md`** — search for occurrences of the released version (e.g. `0.17.0`) and advance them to `<next>`: CNPG image reference (`ghcr.io/trickle-labs/pg_trickle-ext:<version>`), dbt `revision` tag, and any other hardcoded version strings. A quick check: `grep -n '<released>' README.md`
+- [ ] Keep upgrade test defaults tied to `CARGO_PKG_VERSION` and advance the upgrade image defaults.
+- [ ] Keep installation examples, GHCR tags and dbt pins on the latest published version. Advance development build defaults separately.
+- [ ] Keep unpublished migrations beyond the current target in `sql/deferred/`. pgrx packages active files from the top-level `sql/` directory.
+- [ ] Run `just package` to check generated signatures and migration bytes before staging the reviewed install catalog. Compare fresh and upgraded catalogs with the installed package. Keep test-only hooks out of shipping builds.
 - [ ] **Run `just check-version-sync`** — must exit 0 before opening the PR
 - [ ] **Open a PR** against `main` with the commit title `chore: start v<next> development cycle`
 
@@ -297,7 +299,7 @@ Use this checklist at the start of each new release milestone to ensure the repo
 | `sql/archive/pg_trickle--<next>.sql` | placeholder file exists (copy of `<prev>`) | archive SQL exists |
 | `.github/workflows/ci.yml` | upgrade matrix and chain end at `<next>` | CI matrix up to date |
 | `justfile` | `build-upgrade-image` and `test-upgrade` `to` defaults = `<next>` | justfile defaults |
-| `tests/e2e_upgrade_tests.rs` | all `unwrap_or` fallbacks = `"<next>"` | e2e fallback strings |
+| `tests/e2e_upgrade_tests.rs` | default to `CARGO_PKG_VERSION` | E2E fallback strings |
 
 Quick-verify with:
 

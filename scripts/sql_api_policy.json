@@ -1,6 +1,6 @@
 {
   "policy_version": 2,
-  "generated_from": "sql/archive/pg_trickle--0.109.0.sql",
+  "generated_from": "sql/archive/pg_trickle--0.110.0.sql",
   "functions": {
     "pgtrickle._bounded_stage_scan(bigint, oid, pg_lsn, smallint)": {
       "schema": "pgtrickle",

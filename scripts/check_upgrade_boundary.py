@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the v0.109.0 upgrade graph and, optionally, its packaged guard."""
+"""Check the active upgrade graph and its packaged rejection guard."""
 
 import json
 import re
@@ -24,9 +24,12 @@ def check(directory):
             or any(version(source) < cutoff for source in sources)
             or not set(release["source_versions"]).issubset(sources)):
         raise ValueError("support manifest conflicts with the release qualification sources")
+    current = version(json.loads((ROOT / "META.json").read_text())["version"])
     edges = []
     for path in directory.glob("pg_trickle--*--*.sql"):
         match = EDGE.fullmatch(path.name)
+        if match and version(match[2]) > current:
+            raise ValueError(f"future migration in the active package: {path.name} (use sql/deferred/)")
         if match and version(match[1]) < cutoff <= version(match[2]):
             edges.append(path.name)
     if edges != [NAME]:

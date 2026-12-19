@@ -25,7 +25,7 @@ Add to your `packages.yml`:
 ```yaml
 packages:
   - git: "https://github.com/trickle-labs/pg-trickle.git"
-    revision: v0.15.0
+    revision: v0.109.0
     subdirectory: "dbt-pgtrickle"
 ```
 

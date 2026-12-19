@@ -49,14 +49,14 @@ functional but requires users to specify a git URL and revision:
 ```yaml
 packages:
   - git: "https://github.com/trickle-labs/pg-trickle.git"
-    revision: v0.15.0
+    revision: v0.109.0
     subdirectory: "dbt-pgtrickle"
 ```
 
 ## Submission Checklist
 
 - [x] `dbt_project.yml` has `name`, `version`, `config-version`, `require-dbt-version`
-- [x] `dbt_project.yml` version synced with pg_trickle release (0.15.0)
+- [ ] Sync the standalone package tag with `dbt_project.yml` before Hub submission. The monorepo Git revision follows the published extension.
 - [x] `README.md` documents both git and Hub installation methods
 - [x] Macros are in `macros/` directory
 - [x] Tests are in `tests/` directory

@@ -68,11 +68,20 @@ class ExploratoryRagTests(unittest.TestCase):
         database.assert_not_called()
 
     def test_database_version_must_match_the_verified_image(self):
+        version = runner.batches.attestation.PACKAGE_VERSION
         observation = {**self.observation, "pgvector_version": "0.8.7",
-                       "package_provenance": {"extension_version": "0.109.0"}}
-        metadata = {"occupied": False, "pg_trickle": "0.109.0", "pgvector": "1.0.0", "postgres": "18.6"}
+                       "package_provenance": {"extension_version": version}}
+        metadata = {"occupied": False, "pg_trickle": version, "pgvector": "1.0.0", "postgres": "18.6"}
         with mock.patch.object(runner.batches, "database_metadata", return_value=metadata):
             with self.assertRaisesRegex(ValueError, "versions do not match"):
+                runner.batches._run(self.args, runner.batches.CheckpointWriter(None), observation)
+
+    def test_stale_extension_is_rejected_even_when_attestation_matches_database(self):
+        observation = {**self.observation, "pgvector_version": "0.8.7",
+                       "package_provenance": {"extension_version": "0.0.0"}}
+        metadata = {"occupied": False, "pg_trickle": "0.0.0", "pgvector": "0.8.7", "postgres": "18.6"}
+        with mock.patch.object(runner.batches, "database_metadata", return_value=metadata):
+            with self.assertRaisesRegex(ValueError, "expected pg_trickle"):
                 runner.batches._run(self.args, runner.batches.CheckpointWriter(None), observation)
 
 

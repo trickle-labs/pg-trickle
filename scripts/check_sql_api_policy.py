@@ -210,12 +210,16 @@ def collapse_whitespace(value: str) -> str:
     return re.sub(r"\s+", " ", value).strip()
 
 
-def default_archive_sql_path() -> Path:
+def cargo_version() -> str:
     cargo_text = CARGO_TOML.read_text(encoding="utf-8")
     match = re.search(r'^version\s*=\s*"([^"]+)"', cargo_text, re.MULTILINE)
     if not match:
         raise ApiPolicyError(f"could not read version from {CARGO_TOML}")
-    version = match.group(1)
+    return match.group(1)
+
+
+def default_archive_sql_path() -> Path:
+    version = cargo_version()
     archive_path = REPO_ROOT / "sql" / "archive" / f"pg_trickle--{version}.sql"
     if archive_path.is_file():
         return archive_path

@@ -12,6 +12,11 @@ from scripts import run_release_criterion as criterion
 
 
 class ReleaseCriterionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        version = patch.object(criterion, "PACKAGE_VERSION", "0.109.0")
+        version.start()
+        self.addCleanup(version.stop)
+
     def test_concurrent_shard_cannot_enter_until_first_runner_exits(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

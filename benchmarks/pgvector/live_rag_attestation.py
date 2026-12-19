@@ -5,8 +5,11 @@ import json
 import re
 import subprocess
 import tarfile
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
+
+# Use the checkout's synchronized package metadata, never the observed database version.
+PACKAGE_VERSION = json.loads((Path(__file__).resolve().parents[2] / "META.json").read_text(encoding="utf-8"))["version"]
 
 IDENTITY_SQL = "SELECT pg_catalog.json_build_object('system_identifier', (pg_catalog.pg_control_system()).system_identifier::text, 'postmaster_start_epoch', extract(epoch FROM pg_catalog.pg_postmaster_start_time())::text)::text"
 
@@ -44,7 +47,7 @@ def archive_payload(archive, expected_sha256, expected_commit):
                 if path in files:
                     raise ValueError("duplicate candidate payload entry")
                 files[path] = hashlib.sha256(package.extractfile(member).read()).hexdigest()
-    if len(roots) != 1 or "/usr/lib/postgresql/18/lib/pg_trickle.so" not in files or "/usr/share/postgresql/18/extension/pg_trickle.control" not in files or "/usr/share/postgresql/18/extension/pg_trickle--0.109.0.sql" not in files:
+    if len(roots) != 1 or "/usr/lib/postgresql/18/lib/pg_trickle.so" not in files or "/usr/share/postgresql/18/extension/pg_trickle.control" not in files or f"/usr/share/postgresql/18/extension/pg_trickle--{PACKAGE_VERSION}.sql" not in files:
         raise ValueError("candidate archive has an incomplete payload")
     if not isinstance(manifest, dict) or manifest.get("candidate_commit") != expected_commit or manifest.get("build_kind") != "exact-release" or manifest.get("feature_scope") != "default-release":
         raise ValueError("candidate manifest does not identify the requested exact release")
