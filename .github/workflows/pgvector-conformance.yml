@@ -23,6 +23,9 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
+      candidate_commit: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+      base_commit: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || '' }}
+      pr_draft: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft || 'false' }}
       pgvector_shared: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.pgvector_shared == 'true' || (github.event_name == 'pull_request' && (github.event.pull_request.changed_files == null || github.event.pull_request.changed_files < 1 || github.event.pull_request.changed_files > 2500)) }}
       pgvector_direct: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.pgvector_direct == 'true' }}
     steps:
@@ -255,11 +258,30 @@ jobs:
       - installed-extension
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7
-      - name: Require selected pgvector conformance to succeed
+      - name: Require selected pgvector conformance and head/base freshness to succeed
         env:
           CI_NEEDS: ${{ toJSON(needs) }}
           CI_DRAFT: ${{ github.event.pull_request.draft || 'false' }}
           CI_EVENT_NAME: ${{ github.event_name }}
-        run: python3 scripts/check_ci_results.py --workflow pgvector
+          CI_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CI_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${CI_EVENT_NAME}" = "pull_request" ]; then
+            current_base="$(git ls-remote origin "refs/heads/${GITHUB_BASE_REF}" | awk 'NR==1 {print $1}')"
+            test -n "$current_base"
+            export CI_CURRENT_BASE_SHA="$current_base"
+            if [ "${CI_DRAFT}" != "true" ]; then
+              compare_json="$(curl -fsSL --retry 3 --retry-all-errors \
+                -H "Authorization: Bearer ${GH_TOKEN}" \
+                -H "Accept: application/vnd.github+json" \
+                "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/compare/${current_base}...${CI_HEAD_SHA}")"
+              CI_BASE_COMPARE_STATUS="$(printf '%s' "$compare_json" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("status", ""))')"
+              export CI_BASE_COMPARE_STATUS
+            fi
+          fi
+          python3 scripts/check_ci_results.py --workflow pgvector

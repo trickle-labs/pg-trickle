@@ -26,13 +26,6 @@ on:
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
-    paths-ignore:
-      - '**/AGENTS.md'
-      - 'openwiki/**'
-      - '.openwikiignore'
-      - '.agents/skills/openwiki/**'
-      - '.codex/config.toml'
-      - 'docs/agents/openwiki.md'
   schedule:
     - cron: '0 3 * * *'  # Daily 03:00 UTC — full matrix
   workflow_dispatch:
@@ -85,6 +78,8 @@ jobs:
       pull-requests: read
     outputs:
       candidate_commit: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+      base_commit: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || '' }}
+      pr_draft: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft || 'false' }}
       runtime: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.runtime == 'true' || steps.paths.outputs.harness == 'true' || (github.event_name == 'pull_request' && (github.event.pull_request.changed_files == null || github.event.pull_request.changed_files < 1 || github.event.pull_request.changed_files > 2500)) }}
       benchmarks: ${{ steps.paths.outputs.benchmarks }}
       shipping: ${{ steps.paths.outputs.shipping }}
@@ -741,6 +736,8 @@ jobs:
           python3 scripts/candidate_provenance.py verify \
             --package-dir target/release/pg_trickle-pg18 \
             --expected-commit "$PGT_RELEASE_CANDIDATE_COMMIT" \
+            --expected-run-id "$GITHUB_RUN_ID" \
+            --expected-run-attempt "$GITHUB_RUN_ATTEMPT" \
             --expected-platform linux/amd64 \
             --expected-pg-major 18 \
             --max-glibc 2.36 \
@@ -817,6 +814,8 @@ jobs:
           python3 scripts/candidate_provenance.py verify \
             --package-dir target/phase0-package \
             --expected-commit "$PGT_RELEASE_CANDIDATE_COMMIT" \
+            --expected-run-id "$GITHUB_RUN_ID" \
+            --expected-run-attempt "$GITHUB_RUN_ATTEMPT" \
             --expected-platform linux/amd64 \
             --expected-pg-major 18 \
             --max-glibc 2.36 \
@@ -829,6 +828,8 @@ jobs:
       - name: Assemble E2E Docker image from verified Phase 0 package
         env:
           BUILDX_CACHE_SCOPE: pgtrickle-e2e
+          PGT_EXPECTED_RUN_ID: ${{ github.run_id }}
+          PGT_EXPECTED_RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           ./tests/build_e2e_image.sh \
             --from-package target/phase0-package \
@@ -919,6 +920,21 @@ jobs:
           name: light-e2e-package
           path: target/release/pg_trickle-pg18
 
+      - name: Verify downloaded candidate package provenance
+        run: |
+          python3 scripts/candidate_provenance.py verify \
+            --package-dir target/release/pg_trickle-pg18 \
+            --expected-commit "$PGT_RELEASE_CANDIDATE_COMMIT" \
+            --expected-run-id "$GITHUB_RUN_ID" \
+            --expected-run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --expected-platform linux/amd64 \
+            --expected-pg-major 18 \
+            --max-glibc 2.36 \
+            --expected-profile release \
+            --expected-instrumentation none \
+            --require-feature pg18 \
+            --forbid-feature e2e-unsafe-test-hooks
+
       # Consolidated from legacy-aggregate-upgrade to eliminate a queued runner
       # boundary for a ~25s check while keeping exact-candidate provenance.
       - name: Qualify published-source aggregate upgrade
@@ -1003,6 +1019,23 @@ jobs:
           name: light-e2e-package
           path: target/release/pg_trickle-pg18
 
+      - name: Verify downloaded candidate package provenance
+        env:
+          PGT_RELEASE_CANDIDATE_COMMIT: ${{ needs.release-qualification-contract.outputs.candidate_commit }}
+        run: |
+          python3 scripts/candidate_provenance.py verify \
+            --package-dir target/release/pg_trickle-pg18 \
+            --expected-commit "$PGT_RELEASE_CANDIDATE_COMMIT" \
+            --expected-run-id "$GITHUB_RUN_ID" \
+            --expected-run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --expected-platform linux/amd64 \
+            --expected-pg-major 18 \
+            --max-glibc 2.36 \
+            --expected-profile release \
+            --expected-instrumentation none \
+            --require-feature pg18 \
+            --forbid-feature e2e-unsafe-test-hooks
+
       - name: Pull postgres:18.6 image
         run: docker pull postgres:18.6
 
@@ -1010,6 +1043,9 @@ jobs:
         id: run-light
         env:
           PGT_RELEASE_CANDIDATE_COMMIT: ${{ needs.release-qualification-contract.outputs.candidate_commit }}
+          PGT_REQUIRE_PROVENANCE: "1"
+          PGT_EXPECTED_RUN_ID: ${{ github.run_id }}
+          PGT_EXPECTED_RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           bash ./scripts/run_light_e2e_tests.sh \
             --shard-index ${{ matrix.shard_index }} \
@@ -1094,6 +1130,21 @@ jobs:
           name: light-e2e-package
           path: target/release/pg_trickle-pg18
 
+      - name: Verify downloaded candidate package provenance
+        run: |
+          python3 scripts/candidate_provenance.py verify \
+            --package-dir target/release/pg_trickle-pg18 \
+            --expected-commit "$PGT_RELEASE_CANDIDATE_COMMIT" \
+            --expected-run-id "$GITHUB_RUN_ID" \
+            --expected-run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --expected-platform linux/amd64 \
+            --expected-pg-major 18 \
+            --max-glibc 2.36 \
+            --expected-profile release \
+            --expected-instrumentation none \
+            --require-feature pg18 \
+            --forbid-feature e2e-unsafe-test-hooks
+
       - name: Download proof record
         uses: actions/download-artifact@v8
         with:
@@ -1136,6 +1187,9 @@ jobs:
       - name: Run packaged light LSN E2E
         env:
           PGT_TEST_REPORT_LABEL: lsn-light
+          PGT_REQUIRE_PROVENANCE: "1"
+          PGT_EXPECTED_RUN_ID: ${{ github.run_id }}
+          PGT_EXPECTED_RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           bash ./scripts/run_light_e2e_tests.sh --test e2e_lsn_contract_tests
 
@@ -2709,6 +2763,8 @@ jobs:
         env:
           BUILDX_CACHE_SCOPE: pgtrickle-e2e
           PGT_RELEASE_CANDIDATE_COMMIT: ${{ needs.release-qualification-contract.outputs.candidate_commit }}
+          PGT_EXPECTED_RUN_ID: ${{ github.run_id }}
+          PGT_EXPECTED_RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           ./tests/build_e2e_image.sh \
             --from-package target/release/pg_trickle-pg18 \
@@ -2802,10 +2858,30 @@ jobs:
       - intersect-semantic-mutants
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7
-      - name: Require every selected suite to succeed
+      - name: Require every selected suite and head/base freshness to succeed
         env:
           CI_NEEDS: ${{ toJSON(needs) }}
-          CI_DRAFT: ${{ github.event.pull_request.draft }}
-        run: python3 scripts/check_ci_results.py
+          CI_DRAFT: ${{ github.event.pull_request.draft || 'false' }}
+          CI_EVENT_NAME: ${{ github.event_name }}
+          CI_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CI_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${CI_EVENT_NAME}" = "pull_request" ]; then
+            current_base="$(git ls-remote origin "refs/heads/${GITHUB_BASE_REF}" | awk 'NR==1 {print $1}')"
+            test -n "$current_base"
+            export CI_CURRENT_BASE_SHA="$current_base"
+            if [ "${CI_DRAFT}" != "true" ]; then
+              compare_json="$(curl -fsSL --retry 3 --retry-all-errors \
+                -H "Authorization: Bearer ${GH_TOKEN}" \
+                -H "Accept: application/vnd.github+json" \
+                "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/compare/${current_base}...${CI_HEAD_SHA}")"
+              CI_BASE_COMPARE_STATUS="$(printf '%s' "$compare_json" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("status", ""))')"
+              export CI_BASE_COMPARE_STATUS
+            fi
+          fi
+          python3 scripts/check_ci_results.py

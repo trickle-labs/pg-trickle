@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import json
+import os
 import struct
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -429,6 +431,62 @@ class CandidateProvenanceTests(unittest.TestCase):
             )
             self.assertNotEqual(res_wrong_run.returncode, 0)
             self.assertIn("stale candidate provenance run_id", res_wrong_run.stderr)
+
+    def test_run_light_e2e_rejects_substituted_package_run_id_or_missing_manifest(self) -> None:
+        light_script = Path(__file__).resolve().parent / "run_light_e2e_tests.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = write_sample_package(Path(tmp))
+            base_env = {
+                **os.environ,
+                "DOCKER_PLATFORM": "linux/amd64",
+                "PGT_EXTENSION_DIR": str(pkg),
+                "PGT_REQUIRE_PROVENANCE": "1",
+                "PGT_RELEASE_CANDIDATE_COMMIT": self.COMMIT,
+            }
+            missing = subprocess.run(
+                ["bash", str(light_script), "--list"],
+                env=base_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn("missing candidate provenance", missing.stderr)
+
+            candidate_provenance.emit_provenance(
+                package_dir=pkg,
+                candidate_commit=self.COMMIT,
+                features=["pg18"],
+                cargo_profile="release",
+                pg_version_text="PostgreSQL 18.6",
+                build_host="builder",
+                instrumentation="none",
+                run_id="9001",
+                run_attempt="1",
+            )
+            wrong_run = subprocess.run(
+                ["bash", str(light_script), "--list"],
+                env={
+                    **base_env,
+                    "PGT_EXPECTED_RUN_ID": "9002",
+                    "PGT_EXPECTED_RUN_ATTEMPT": "1",
+                },
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(wrong_run.returncode, 0)
+            self.assertIn("stale candidate provenance run_id", wrong_run.stderr)
+
+            valid = subprocess.run(
+                ["bash", str(light_script), "--list"],
+                env={
+                    **base_env,
+                    "PGT_EXPECTED_RUN_ID": "9001",
+                    "PGT_EXPECTED_RUN_ATTEMPT": "1",
+                },
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(valid.returncode, 0, valid.stderr)
 
     def test_negative_control_rejects_stale_commit_and_missing_manifest(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

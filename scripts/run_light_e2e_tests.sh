@@ -484,6 +484,12 @@ if [[ -f "${PGT_EXTENSION_DIR}/candidate-provenance.json" || "${PGT_REQUIRE_PROV
     if [[ -n "${PGT_RELEASE_CANDIDATE_COMMIT:-}" ]]; then
         verify_cmd+=(--expected-commit "${PGT_RELEASE_CANDIDATE_COMMIT}")
     fi
+    if [[ -n "${PGT_EXPECTED_RUN_ID:-}" ]]; then
+        verify_cmd+=(--expected-run-id "${PGT_EXPECTED_RUN_ID}")
+    fi
+    if [[ -n "${PGT_EXPECTED_RUN_ATTEMPT:-}" ]]; then
+        verify_cmd+=(--expected-run-attempt "${PGT_EXPECTED_RUN_ATTEMPT}")
+    fi
     "${verify_cmd[@]}"
 fi
 
