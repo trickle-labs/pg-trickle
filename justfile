@@ -987,57 +987,24 @@ check-meta-version:
     fi
     exit $FAILED
 
-# Package the extension into a zip archive and upload it to PGXN
+# Manual PGXN publication from a clean, qualified release checkout
 [group: "release"]
 pgxn-publish:
     #!/usr/bin/env bash
     set -euo pipefail
-    
-    VERSION=$(jq -r '.version' META.json)
-    if [ -z "$VERSION" ] || [ "$VERSION" = "null" ]; then
-        echo "Error: Could not read version from META.json"
-        exit 1
-    fi
-    
-    ARCHIVE="pg_trickle-${VERSION}.zip"
-    echo "Creating PGXN archive: $ARCHIVE"
-    git archive --format zip --prefix="pg_trickle-${VERSION}/" -o "$ARCHIVE" HEAD
-    
-    echo "Verifying archive contents..."
-    python3 scripts/verify_pgxn_archive.py "$ARCHIVE"
-    
-    if [ -z "${PGXN_USERNAME:-}" ] || [ -z "${PGXN_PASSWORD:-}" ]; then
-        echo "Error: missing PGXN credentials."
-        echo "Set PGXN_USERNAME and PGXN_PASSWORD environment variables."
-        exit 1
-    fi
-    
-    echo "Uploading to PGXN as '${PGXN_USERNAME}'..."
-    HTTP_STATUS=$(curl --silent --show-error \
-        --output /tmp/pgxn_response.txt --write-out "%{http_code}" \
-        -F "archive=@${ARCHIVE};type=application/zip" \
-        -u "${PGXN_USERNAME}:${PGXN_PASSWORD}" \
-        "https://manager.pgxn.org/upload")
-    
-    echo "PGXN responded with HTTP $HTTP_STATUS"
-    
-    # PGXN Manager returns 200 on success or 3xx redirect-after-POST.
-    if [ "$HTTP_STATUS" -ge 200 ] && [ "$HTTP_STATUS" -lt 400 ]; then
-        echo "Successfully uploaded pg_trickle-$VERSION to PGXN!"
-    elif [ "$HTTP_STATUS" = "409" ] && grep -q "already exists" /tmp/pgxn_response.txt; then
-        echo "pg_trickle-$VERSION already exists on PGXN — nothing to do."
-    else
-        echo "Error: PGXN upload failed with HTTP $HTTP_STATUS"
-        echo "Response body:"
-        cat /tmp/pgxn_response.txt
-        echo ""
-        if [ "$HTTP_STATUS" = "401" ]; then
-            echo "Hint: HTTP 401 means authentication failed."
-            echo "Verify PGXN_USERNAME and PGXN_PASSWORD secrets are correct."
-            echo "Register at https://manager.pgxn.org/account/register if needed."
-        fi
-        exit 1
-    fi
+    repo=trickle-labs/pg-trickle
+    git diff --quiet HEAD
+    tag="v$(jq -er '.version' META.json)"
+    sha=$(git rev-parse HEAD)
+    test "$(gh api "repos/$repo/commits/$tag" --jq .sha)" = "$sha"
+    gh run list --repo "$repo" --workflow release.yml --event push --commit "$sha" \
+        --status success --json headBranch,headSha | \
+        jq -e --arg tag "$tag" --arg sha "$sha" 'any(.[]; .headBranch == $tag and .headSha == $sha)'
+    archive=$(python3 scripts/package_pgxn.py "$tag" "$sha")
+    python3 scripts/verify_pgxn_archive.py "$archive"
+    ./scripts/check_version_sync.sh --expected-tag "$tag" --archive "$archive"
+    python3 scripts/check_upgrade_boundary.py
+    bash scripts/publish_pgxn.sh "$tag" "$(shasum -a 256 "$archive" | cut -d' ' -f1)"
 
 # ── Docker ────────────────────────────────────────────────────────────────
 
