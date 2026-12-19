@@ -46,7 +46,7 @@ use std::sync::{
 #[cfg(not(feature = "light-e2e"))]
 use testcontainers::{
     ContainerAsync, ContainerRequest, GenericImage, ImageExt,
-    core::{IntoContainerPort, Mount, WaitFor},
+    core::{IntoContainerPort, Mount, WaitFor, error::TestcontainersError},
     runners::AsyncRunner,
 };
 
@@ -319,6 +319,22 @@ async fn start_e2e_image(
     match std::env::var("PGS_E2E_PLATFORM") {
         Ok(platform) if !platform.is_empty() => image.with_platform(platform).start().await,
         _ => image.start().await,
+    }
+}
+
+#[cfg(not(feature = "light-e2e"))]
+async fn mapped_postgres_port(container: &ContainerAsync<GenericImage>) -> u16 {
+    // Docker can publish the IPv4 mapping after it reports a successful start or restart.
+    let mut remaining = 30;
+    loop {
+        match container.get_host_port_ipv4(5432_u16.tcp()).await {
+            Ok(port) => return port,
+            Err(TestcontainersError::PortNotExposed { .. }) if remaining > 0 => {
+                remaining -= 1;
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
+            Err(error) => panic!("Failed to get mapped PostgreSQL port: {error}"),
+        }
     }
 }
 
@@ -683,26 +699,7 @@ async fn shared_container() -> &'static SharedContainer {
                 }
             }
 
-            // Retry getting the mapped port — Docker's port-mapping metadata is
-            // occasionally not yet published immediately after the "ready"
-            // log line, causing a transient `PortNotExposed` error.  Use up to
-            // 30 attempts with a fixed 1-second gap (≤ 30 s total) so that
-            // even heavily-loaded Docker daemons (e.g. macOS Docker Desktop)
-            // have time to register the port before we give up.
-            let port = {
-                let mut attempt = 0u32;
-                loop {
-                    match container.get_host_port_ipv4(5432).await {
-                        Ok(p) => break p,
-                        Err(e) if attempt < 30 => {
-                            attempt += 1;
-                            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                            let _ = e; // suppress unused-variable warning
-                        }
-                        Err(e) => panic!("Failed to get mapped port after retries: {e}"),
-                    }
-                }
-            };
+            let port = mapped_postgres_port(&container).await;
             let admin_connection_string = connection_string(port, "postgres");
 
             // Pre-seed a template database with the extension installed once.
@@ -980,10 +977,7 @@ impl E2eDb {
         let ContainerLease::Dedicated { _container } = &self._container else {
             panic!("reconnect_after_restart requires a dedicated container");
         };
-        let port = _container
-            .get_host_port_ipv4(5432_u16.tcp())
-            .await
-            .expect("Failed to get remapped PostgreSQL port after restart");
+        let port = mapped_postgres_port(_container).await;
         let db_name = self
             .connection_string
             .rsplit_once('/')
@@ -1038,10 +1032,7 @@ impl E2eDb {
                      Did you run ./tests/build_e2e_image.sh first?",
         );
 
-        let port = container
-            .get_host_port_ipv4(5432)
-            .await
-            .expect("Failed to get mapped port");
+        let port = mapped_postgres_port(&container).await;
 
         let connection_string = format!(
             "postgres://postgres:postgres@127.0.0.1:{}/{}",
@@ -1098,10 +1089,7 @@ impl E2eDb {
              Did you run ./tests/build_e2e_image.sh first?",
         );
 
-        let port = container
-            .get_host_port_ipv4(5432)
-            .await
-            .expect("Failed to get mapped port");
+        let port = mapped_postgres_port(&container).await;
 
         let connection_string = format!(
             "postgres://postgres:postgres@127.0.0.1:{}/{}",
