@@ -9369,6 +9369,18 @@
       "observed_light_s": null,
       "observed_full_s": 5.081
     },
+    "e2e_differential_bound_tests::polling_multiset_preserves_duplicate_and_null_deltas": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "Polling CDC multiset semantics",
+      "assertion": "Duplicate multiplicities and NULL rows produce exact differential results",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_differential_bound_tests::polling_rescan_uses_the_captured_matview_image": {
       "allocation": "full_only",
       "features": "pg18",
@@ -9380,6 +9392,42 @@
       "cfg_note": null,
       "observed_light_s": null,
       "observed_full_s": 10.372
+    },
+    "e2e_differential_bound_tests::polling_snapshot_and_cdc_roll_back_with_failed_differential_refresh": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "Polling snapshot and CDC transaction atomicity",
+      "assertion": "Failed differential refresh rolls back both captured snapshot and CDC changes",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_differential_bound_tests::polling_snapshot_noop_performance_witness": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "Polling snapshot rewrite and WAL regression witness",
+      "assertion": "Unchanged 25,000-row polls preserve the durable snapshot and report proof cost",
+      "isolation": "dedicated_instance",
+      "dual_reason": null,
+      "cfg_note": "#[cfg(not(feature = \"light-e2e\"))]",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_differential_bound_tests::polling_snapshot_proof_preserves_numeric_scale_and_replaces_unsupported_types": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "Polling representation equivalence and conservative fallback",
+      "assertion": "Numeric scale changes update the captured image; unsupported composite types replace conservatively",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
     },
     "e2e_differential_bound_tests::test_bound_deferred_primary_key_replacement_preserves_old_image": {
       "allocation": "full_only",

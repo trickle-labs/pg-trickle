@@ -190,7 +190,14 @@ pub fn poll_foreign_table_changes(
            SELECT {src_col_list} FROM {poll_table}\
          ) __pgt_del"
     );
-    Spi::run(&deleted_sql).map_err(|e| PgTrickleError::SpiError(e.to_string()))?; // nosemgrep: semgrep.rust.spi.run.dynamic-format — identifiers are catalog-derived and quoted.
+    let deleted_rows = Spi::connect_mut(|client| {
+        let result = client.update(&deleted_sql, None, &[]).map_err(|e| {
+            PgTrickleError::SpiError(format!(
+                "Failed to insert polling delete changes for source OID {oid_u32}: {e}"
+            ))
+        })?;
+        Ok::<usize, PgTrickleError>(result.len())
+    })?; // nosemgrep: semgrep.rust.spi.run.dynamic-format — identifiers are catalog-derived and quoted.
 
     // ── Inserted rows: in current foreign table but not in snapshot ──
     // These appear as 'I' (insert) rows in the change buffer.
@@ -203,7 +210,54 @@ pub fn poll_foreign_table_changes(
            SELECT {src_col_list} FROM {snapshot_table}\
          ) __pgt_ins"
     );
-    Spi::run(&inserted_sql).map_err(|e| PgTrickleError::SpiError(e.to_string()))?; // nosemgrep: semgrep.rust.spi.run.dynamic-format — identifiers are catalog-derived and quoted.
+    let inserted_rows = Spi::connect_mut(|client| {
+        let result = client.update(&inserted_sql, None, &[]).map_err(|e| {
+            PgTrickleError::SpiError(format!(
+                "Failed to insert polling insert changes for source OID {oid_u32}: {e}"
+            ))
+        })?;
+        Ok::<usize, PgTrickleError>(result.len())
+    })?; // nosemgrep: semgrep.rust.spi.run.dynamic-format — identifiers are catalog-derived and quoted.
+
+    if deleted_rows == 0 && inserted_rows == 0 {
+        // SQL equality folds some observable representations (notably numeric scale).
+        // Stable built-in senders are safe because both images are encoded in one statement.
+        let representation_safe = Spi::get_one_with_args::<bool>(
+            "SELECT NOT EXISTS (
+                SELECT 1
+                FROM pg_catalog.pg_attribute a
+                JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
+                JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
+                LEFT JOIN pg_catalog.pg_proc send ON send.oid = t.typsend
+                WHERE a.attrelid = $1 AND a.attnum > 0 AND NOT a.attisdropped
+                  AND (n.nspname <> 'pg_catalog' OR t.typtype <> 'b'
+                       OR t.typelem <> 0 OR t.typsend = 0
+                       OR send.provolatile IS NULL
+                       OR send.provolatile NOT IN ('i', 's'))
+            )",
+            &[source_oid.into()],
+        )
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+        .unwrap_or(false);
+
+        if representation_safe {
+            let image_diff_sql = format!(
+                "SELECT NOT EXISTS (
+                   SELECT pg_catalog.record_send(ROW({src_col_list})) FROM {snapshot_table}
+                   EXCEPT ALL
+                   SELECT pg_catalog.record_send(ROW({src_col_list})) FROM {poll_table}
+                 )"
+            );
+            // Both SQL differences above are empty, so the two images have equal row counts;
+            // one exact binary-image EXCEPT ALL therefore proves multiset equivalence.
+            let same_image = Spi::get_one::<bool>(&image_diff_sql)
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                .unwrap_or(false);
+            if same_image {
+                return Ok(());
+            }
+        }
+    }
 
     // ── Refresh snapshot — replace contents with current foreign table ──
     // snapshot_table: extension-controlled name; source_table: PostgreSQL regclass::text (safe).
