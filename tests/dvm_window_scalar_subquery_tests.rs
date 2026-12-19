@@ -227,6 +227,29 @@ fn build_multi_window_tree() -> OpTree {
     }
 }
 
+fn force_generated_window_hash_collisions(sql: &str) -> String {
+    const HASH_CALL: &str = "pg_catalog.hash_record_extended(ROW(";
+    const HASH_END: &str = "), 0::bigint)";
+
+    // shortcut: generated hash ROWs here contain direct columns only; upgrade if key expressions become supported.
+    let mut rest = sql;
+    let mut result = String::with_capacity(sql.len());
+    let mut replacements = 0;
+    while let Some(start) = rest.find(HASH_CALL) {
+        result.push_str(&rest[..start]);
+        let call_start = start + HASH_CALL.len();
+        let row_end = rest[call_start..]
+            .find(HASH_END)
+            .expect("generated window hash call has closing delimiter");
+        result.push_str("0::bigint");
+        rest = &rest[call_start + row_end + HASH_END.len()..];
+        replacements += 1;
+    }
+    result.push_str(rest);
+    assert!(replacements >= 2, "expected both sides of hash comparisons");
+    result
+}
+
 fn build_scalar_subquery_tree() -> OpTree {
     let outer = scan_with_pk(
         1,
@@ -311,12 +334,6 @@ IMMUTABLE
 AS $$
     SELECT hashtextextended(COALESCE(array_to_string(vals, '|', '<NULL>'), ''), 0)::BIGINT
 $$;
-
-CREATE OR REPLACE FUNCTION pgtrickle.test_constant_hash_record_extended(value RECORD, seed BIGINT)
-RETURNS BIGINT
-LANGUAGE SQL
-IMMUTABLE
-AS $$ SELECT 0::BIGINT $$;
 
 CREATE TABLE public.orders (
     id INT PRIMARY KEY,
@@ -564,21 +581,19 @@ async fn test_diff_window_exact_partition_and_identity_checks_survive_forced_has
         .differentiate(&build_int_partition_window_tree())
         .expect("integer-partition window differentiation should succeed");
     assert!(sql.contains("pg_catalog.hash_record_extended"), "{sql}");
-    let collision_sql = sql.replace(
-        "pg_catalog.hash_record_extended",
-        "pgtrickle.test_constant_hash_record_extended",
-    );
+    let collision_sql = force_generated_window_hash_collisions(&sql);
 
     db.execute(
         "INSERT INTO public.window_int_orders VALUES \
-         (1, 1, 10), (2, 1, 20), (3, 2, 15)",
+         (1, 1, 10), (2, 1, 20), (3, 2, 15), (4, 3, 50)",
     )
     .await;
     db.execute(
         "INSERT INTO public.window_int_st VALUES \
          (pgtrickle.encode_row_id_v3('WINDOW_KEY', ROW(1)), 1, 1, 10, 1), \
          (pgtrickle.encode_row_id_v3('WINDOW_KEY', ROW(2)), 2, 1, 20, 2), \
-         (pgtrickle.encode_row_id_v3('WINDOW_KEY', ROW(3)), 3, 2, 15, 1)",
+         (pgtrickle.encode_row_id_v3('WINDOW_KEY', ROW(3)), 3, 2, 15, 1), \
+         (pgtrickle.encode_row_id_v3('WINDOW_KEY', ROW(4)), 4, 3, 50, 1)",
     )
     .await;
     db.execute(
@@ -589,7 +604,15 @@ async fn test_diff_window_exact_partition_and_identity_checks_survive_forced_has
     )
     .await;
 
-    let rows: Vec<(String, i32, Option<i32>, i32, i64)> =
+    let ordinary_rows: Vec<(String, i32, Option<i32>, i32, i64)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT __pgt_action, id, grp, amount, rn FROM ({sql}) d \
+             ORDER BY __pgt_action, id, amount"
+        )))
+        .fetch_all(&db.pool)
+        .await
+        .expect("execute generated window delta SQL");
+    let collision_rows: Vec<(String, i32, Option<i32>, i32, i64)> =
         sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT __pgt_action, id, grp, amount, rn FROM ({collision_sql}) d \
              ORDER BY __pgt_action, id, amount"
@@ -597,14 +620,21 @@ async fn test_diff_window_exact_partition_and_identity_checks_survive_forced_has
         .fetch_all(&db.pool)
         .await
         .expect("forced hash collisions must be rejected by exact keys");
+    let expected = vec![
+        ("D".to_string(), 1, Some(1), 10, 1),
+        ("D".to_string(), 2, Some(1), 20, 2),
+        ("D".to_string(), 3, Some(2), 15, 1),
+        ("I".to_string(), 1, Some(1), 10, 1),
+        ("I".to_string(), 2, Some(2), 5, 1),
+        ("I".to_string(), 3, Some(2), 15, 2),
+    ];
     assert_eq!(
-        rows,
-        vec![
-            ("D".to_string(), 2, Some(1), 20, 2),
-            ("D".to_string(), 3, Some(2), 15, 1),
-            ("I".to_string(), 2, Some(2), 5, 1),
-            ("I".to_string(), 3, Some(2), 15, 2),
-        ]
+        ordinary_rows, expected,
+        "unexpected window delta from the unmodified hash function"
+    );
+    assert_eq!(
+        collision_rows, expected,
+        "forced collisions must preserve exact partition and stable-key matches"
     );
 }
 
