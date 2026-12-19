@@ -1686,3 +1686,82 @@ The updated [pgvector-conformance.yml](.github/workflows/pgvector-conformance.ym
 
   - Combined `build/assembly` step median across `Package` + `0.8.1` + `0.8.7` dropped from `636.0s` (`10.60m`) to **`316.0s` (`5.27m`, `-50.3%`)**.
   - **PR #1599 failure/cancellation accounting & end-to-end PR gate**: Initial draft runs (`47769669924` / `47769669902`) and merge-commit run [`47824342495`](https://github.com/trickle-labs/pg-trickle/actions/runs/47824342495) (superseded by rebase) were cancelled cleanly. Companion `CI` run `47769675634` (`41.10m` wall, `143.27m` runner) hit one unrelated atomicity timeout; after rebasing onto `main`, PR `CI` surfaced pre-existing scheduler races in `e2e_v078_tests::test_dvm2_correlated_aggregate_cte_rewrite` ([`47836101141`](https://github.com/trickle-labs/pg-trickle/actions/runs/47836101141), fixed in `78ccaf1c` -> `e8fd8fc0`) and `e2e_v108_conformance_tests::test_v108_snapshot_restore_reinitializes_downstream_and_invalidates_consumer` ([`47847183788`](https://github.com/trickle-labs/pg-trickle/actions/runs/47847183788), fixed in `d06cb19d` -> `b0e86fd8`), after which PR #1599 passed 26/26 non-skipped checks in [`47854928576`](https://github.com/trickle-labs/pg-trickle/actions/runs/47854928576) (`Sensitive E2E gate (1/2)` `31m24s`, `(2/2)` `29m34s`) + [`47854928147`](https://github.com/trickle-labs/pg-trickle/actions/runs/47854928147) (`10.35m` wall, `15.93m` runner). Sample limitation: `n=6` pre-merge PR runs (`< 10` target until nightly/post-merge runs on `main` accumulate).
+
+---
+
+## Issue #1707: Enforced Autonomous Merge Qualification & Base Freshness
+
+### 1. Live Repository Governance Inventory (2026-12-19)
+
+Direct GitHub REST and GraphQL inspection on `2026-12-19` recorded:
+- **Repository (`trickle-labs/pg-trickle`, public Organization repository)**:
+  - `default_branch`: `main`
+  - `allow_merge_commit`: `true`, `allow_squash_merge`: `true`, `allow_rebase_merge`: `true`
+  - `allow_auto_merge`: `false`, `delete_branch_on_merge`: `true`
+- **Classic branch protection (`/branches/main/protection`)**: `404 Branch not protected` (unset).
+- **Active repository ruleset `13289237` (`Protect main`)**:
+  - `target`: `branch`, `enforcement`: `active`, `conditions.ref_name.include`: `["~DEFAULT_BRANCH"]`
+  - Active rules: `deletion`, `non_fast_forward`, `pull_request` (`required_approving_review_count: 0`, `dismiss_stale_reviews_on_push: false`, `require_code_owner_review: false`, `require_last_push_approval: false`, `required_review_thread_resolution: false`, `require_extra_approval_for_unattributed_changes: true`, `allowed_merge_methods: ["merge", "squash", "rebase"]`), `required_linear_history`
+  - `bypass_actors`: `[]` (`current_user_can_bypass: "never"`)
+  - Missing enforcement prior to activation: **no `required_status_checks` rule** and **no `merge_queue` rule** (`mergeQueue: null` in GraphQL).
+- **Merge queue availability**: Supported on public organization repositories on GitHub, though not enabled.
+
+### 2. Base-Freshness Mechanism Selection
+
+| Mechanism | Evaluation |
+|---|---|
+| **Strict up-to-date branch protection** (`required_status_checks` with `strict_required_status_checks_policy: true`) | **Selected.** Mechanically requires `PR correctness` and `pgvector compatibility verdict` to pass on the PR head SHA *and* requires the PR head to be up to date with `main` at merge time. Preserves existing linear `squash`/`rebase` merges (`gh pr merge --squash --match-head-commit`), avoids `merge_group` payload incompatibility (`github.event.pull_request.*` is absent on `merge_group`), and avoids serializing fast docs-only PRs behind runtime PRs. |
+| **GitHub Merge Queue** (`merge_queue` + `merge_group`) | Not selected. Would require disabling direct PR merges, enabling auto-merge/enqueue flows, rewriting `.github/workflows/ci.yml` and `.github/workflows/pgvector-conformance.yml` for `merge_group` events (where `github.event.pull_request` is null), and paying an extra `merge_group` qualification cycle per PR. |
+
+### 3. Reliable Terminal Verdicts & Fail-Closed Freshness Controls
+
+1. **Unconditional `pull_request` triggers for required verdicts**:
+   - Removed `pull_request.paths-ignore` from [ci.yml](.github/workflows/ci.yml) so `AGENTS.md`-only, `openwiki/**`-only, `.openwikiignore`-only, `.agents/skills/openwiki/**`-only, `.codex/config.toml`-only, and `docs/agents/openwiki.md`-only PRs trigger `CI` and emit `PR correctness` alongside `pgvector compatibility verdict` ([pgvector-conformance.yml](.github/workflows/pgvector-conformance.yml)).
+   - Risk-based path classification remains in [.github/ci-paths.yml](.github/ci-paths.yml), keeping `runtime=false` and `pgvector_shared=false` so docs/agent-metadata PRs skip Rust compilation, Docker builds, and E2E suites while still running static contracts and pinned proofs.
+2. **Fail-closed head, base, and draft/ready verification (`scripts/check_ci_results.py`)**:
+   - `release-qualification-contract` (`ci.yml`) and `select` (`pgvector-conformance.yml`) export `candidate_commit`, `base_commit`, and `pr_draft`.
+   - `pr-correctness` and `pgvector-verdict` resolve the live target base SHA (`git ls-remote origin "refs/heads/${GITHUB_BASE_REF}"`) and, when ready (`!draft`), check GitHub's `compare/${current_base}...${head}` status.
+   - `scripts/check_ci_results.py` fails closed when:
+     - Any selected job is `failure`, `cancelled`, `skipped`, or `missing` (or any non-selected dependency is `failure` or `cancelled`).
+     - `candidate_commit` is missing, malformed, or mismatches `CI_HEAD_SHA`.
+     - `base_commit` is missing, malformed, or mismatches `CI_BASE_SHA`.
+     - `pr_draft == "true"` is evaluated under a ready/merge context (`CI_DRAFT=false`), even for non-runtime PRs with no skipped jobs.
+     - On ready PRs (`!draft`), `base_commit` mismatches live `CI_CURRENT_BASE_SHA` (target base moved mid-run) or `CI_BASE_COMPARE_STATUS` is not `"ahead"` or `"identical"` (head is behind/diverged from `main`).
+3. **Run-scoped candidate package binding**:
+   - [ci.yml](.github/workflows/ci.yml) (`light-e2e-package`, `phase0-sensitive-qualification`, `release-evidence-runtime`, `light-e2e-tests`, `lsn-candidate-runtime`, `e2e-sensitive-gate`) and [scripts/run_light_e2e_tests.sh](scripts/run_light_e2e_tests.sh) bind packaged artifacts to exact `(candidate_commit, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT)` with `PGT_REQUIRE_PROVENANCE=1`, rejecting missing or substituted packages from other runs.
+4. **Executable regression controls (`scripts/test_ci_pr_suite.py`, `scripts/test_candidate_provenance.py`)**:
+   - Cover passing/failed/missing/skipped/cancelled jobs, stale head SHA, stale event/live base SHA, behind/diverged heads, draft-only qualification presented as complete, substituted package `run_id`s, docs-only/AGENTS-only/OpenWiki-only PRs, policy-only PRs, and concurrent-base-change two-PR race simulations.
+
+### 4. Owner-Authorized Ruleset Activation & Emergency Recovery Procedure
+
+> **Activation gate**: Updating live Ruleset `13289237` requires explicit repository-owner authorization and must be executed only after the workflow/script PR is merged and verified on `main`.
+
+**Approved ruleset update (`PUT /repos/trickle-labs/pg-trickle/rulesets/13289237`)**:
+Retain all existing rules (`deletion`, `non_fast_forward`, `pull_request`, `required_linear_history`) and append:
+```json
+{
+  "type": "required_status_checks",
+  "parameters": {
+    "strict_required_status_checks_policy": true,
+    "do_not_enforce_on_create": false,
+    "required_status_checks": [
+      { "context": "PR correctness", "integration_id": 15368 },
+      { "context": "pgvector compatibility verdict", "integration_id": 15368 }
+    ]
+  }
+}
+```
+(`integration_id: 15368` is GitHub Actions.)
+
+**Post-activation verification**:
+1. Inspect `gh api repos/trickle-labs/pg-trickle/rulesets/13289237` and verify `required_status_checks` lists `PR correctness` and `pgvector compatibility verdict` with `strict_required_status_checks_policy: true` and `bypass_actors: []`.
+2. Positive check: confirm a ready, up-to-date PR with both required checks `success` is mergeable (`mergeable_state == "clean"`).
+3. Negative checks (without admin bypass):
+   - Confirm a PR with missing, pending, or failed `PR correctness` or `pgvector compatibility verdict` is blocked (`mergeable_state == "blocked"`).
+   - Concurrent-base check: given two PRs passing against initial base `M0`, merge PR 1 (`M0 -> M1`) and confirm PR 2 becomes `mergeable_state == "behind"` and cannot merge until updated onto `M1` and re-qualified.
+
+**Emergency recovery procedure**:
+If a GitHub Actions outage or runner incident prevents `PR correctness` or `pgvector compatibility verdict` from running during an urgent production fix:
+1. Do **not** add silent permanent bypass actors or disable `required_linear_history`/`pull_request` rules.
+2. Repository owner records an incident note on the emergency issue/PR, explicitly documents why local equivalent qualification passed for the exact `(head_sha, base_sha)` pair, and temporarily switches Ruleset `13289237` `enforcement` to `"evaluate"` (or removes the affected check via `PUT /repos/trickle-labs/pg-trickle/rulesets/13289237`) only for the duration of the emergency merge.
+3. Immediately restore `enforcement: "active"` with `strict_required_status_checks_policy: true` and both required checks (`PR correctness`, `pgvector compatibility verdict`), verify via `gh api`, and trigger full CI on `main` once runners recover.

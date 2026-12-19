@@ -111,8 +111,11 @@ Use a draft-first, local-preflight workflow for iterative autonomous delivery:
   `integration-tests` when runtime/harness paths change) without queuing
   ready-only E2E, `pgvector`, `S1`, `shipping`, or `windows` jobs. Check actual
   workflow triggers as well as path classification: for example,
-  [ci.yml](.github/workflows/ci.yml) ignores AGENTS.md-only and certain
-  OpenWiki-only diffs. An absent or skipped workflow is not passing evidence.
+  [ci.yml](.github/workflows/ci.yml) triggers on all PRs (keeping
+  `push.paths-ignore` for `AGENTS.md`-only and certain OpenWiki-only diffs),
+  whereas [lint.yml](.github/workflows/lint.yml) and
+  [docs-drift.yml](.github/workflows/docs-drift.yml) use positive `paths:`
+  filters. An absent or skipped workflow is not passing evidence.
   For required checks that will not run automatically, obtain permitted
   equivalent current-candidate evidence or record the blocker and seek an
   owner decision; do not add unrelated files just to trigger CI.

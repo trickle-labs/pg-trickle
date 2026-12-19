@@ -782,6 +782,240 @@ class VerdictTests(unittest.TestCase):
         needs["intersect-semantic-mutants"] = {"result": "success", "outputs": {}}
         self.assertEqual(check_ci_results.check(needs, draft=False), [])
 
+    def _fresh_ci_needs(
+        self,
+        *,
+        runtime=True,
+        draft=False,
+        head_sha="a" * 40,
+        base_sha="b" * 40,
+    ):
+        needs = self.needs(runtime=runtime)
+        needs["release-qualification-contract"]["outputs"].update({
+            "candidate_commit": head_sha,
+            "base_commit": base_sha,
+            "pr_draft": str(draft).lower(),
+        })
+        if runtime and not draft:
+            for name in (
+                "light-e2e-package", "light-e2e-tests",
+                "release-evidence-runtime", "lsn-candidate-runtime",
+                "e2e-sensitive-gate", "phase0-sensitive-qualification",
+            ):
+                needs[name]["result"] = "success"
+        return needs
+
+    def test_stale_head_sha_base_sha_and_draft_misrepresentation_fail_closed(self):
+        head = "1" * 40
+        base = "2" * 40
+        other = "3" * 40
+        for runtime in (True, False):
+            ready = self._fresh_ci_needs(runtime=runtime, draft=False, head_sha=head, base_sha=base)
+            for compare_status in ("ahead", "identical"):
+                self.assertEqual(
+                    check_ci_results.check(
+                        ready,
+                        draft=False,
+                        expected_head_sha=head,
+                        expected_base_sha=base,
+                        current_base_sha=base,
+                        base_compare_status=compare_status,
+                        require_freshness=True,
+                    ),
+                    [],
+                )
+
+            stale_head = copy.deepcopy(ready)
+            stale_head["release-qualification-contract"]["outputs"]["candidate_commit"] = other
+            self.assertTrue(any(
+                "stale candidate_commit" in err
+                for err in check_ci_results.check(
+                    stale_head,
+                    draft=False,
+                    expected_head_sha=head,
+                    expected_base_sha=base,
+                    current_base_sha=base,
+                    base_compare_status="ahead",
+                    require_freshness=True,
+                )
+            ))
+
+            stale_event_base = copy.deepcopy(ready)
+            stale_event_base["release-qualification-contract"]["outputs"]["base_commit"] = other
+            self.assertTrue(any(
+                "stale base_commit" in err
+                for err in check_ci_results.check(
+                    stale_event_base,
+                    draft=False,
+                    expected_head_sha=head,
+                    expected_base_sha=base,
+                    current_base_sha=base,
+                    base_compare_status="ahead",
+                    require_freshness=True,
+                )
+            ))
+
+            self.assertTrue(any(
+                "current base" in err
+                for err in check_ci_results.check(
+                    ready,
+                    draft=False,
+                    expected_head_sha=head,
+                    expected_base_sha=base,
+                    current_base_sha=other,
+                    base_compare_status="ahead",
+                    require_freshness=True,
+                )
+            ))
+
+            for bad_status in ("behind", "diverged", ""):
+                self.assertTrue(any(
+                    "behind/diverged" in err
+                    for err in check_ci_results.check(
+                        ready,
+                        draft=False,
+                        expected_head_sha=head,
+                        expected_base_sha=base,
+                        current_base_sha=base,
+                        base_compare_status=bad_status,
+                        require_freshness=True,
+                    )
+                ))
+
+            draft_only = self._fresh_ci_needs(runtime=runtime, draft=True, head_sha=head, base_sha=base)
+            self.assertEqual(
+                check_ci_results.check(
+                    draft_only,
+                    draft=True,
+                    expected_head_sha=head,
+                    expected_base_sha=base,
+                    require_freshness=True,
+                ),
+                [],
+            )
+            self.assertIn(
+                "release-qualification-contract: draft-only qualification cannot satisfy ready/merge verdict",
+                check_ci_results.check(
+                    draft_only,
+                    draft=False,
+                    expected_head_sha=head,
+                    expected_base_sha=base,
+                    current_base_sha=base,
+                    base_compare_status="ahead",
+                    require_freshness=True,
+                ),
+            )
+
+        # Missing env inputs must fail closed when freshness is required.
+        missing_inputs = self._fresh_ci_needs(runtime=False, draft=False, head_sha=head, base_sha=base)
+        errors = check_ci_results.check(missing_inputs, draft=False, require_freshness=True)
+        self.assertIn("release-qualification-contract: missing expected head SHA", errors)
+        self.assertIn("release-qualification-contract: missing expected base SHA", errors)
+        self.assertIn("release-qualification-contract: missing current target base SHA", errors)
+        self.assertIn("release-qualification-contract: missing base-vs-head comparison status", errors)
+
+    def test_concurrent_base_change_blocks_second_independently_passing_pr_until_rebased(self):
+        base_m0 = "0" * 40
+        base_m1 = "1" * 40
+        head_a = "a" * 40
+        head_b = "b" * 40
+        head_b_rebased = "c" * 40
+
+        pr_a_ci = self._fresh_ci_needs(runtime=True, draft=False, head_sha=head_a, base_sha=base_m0)
+        pr_b_ci = self._fresh_ci_needs(runtime=False, draft=False, head_sha=head_b, base_sha=base_m0)
+        pr_a_pgv = PgvectorVerdictTests()._fresh_pgv_needs(shared=True, draft=False, head_sha=head_a, base_sha=base_m0)
+        pr_b_pgv = PgvectorVerdictTests()._fresh_pgv_needs(shared=False, draft=False, head_sha=head_b, base_sha=base_m0)
+
+        # Initially both PR A and PR B qualify independently against M0.
+        for fn, needs, head in (
+            (check_ci_results.check, pr_a_ci, head_a),
+            (check_ci_results.check, pr_b_ci, head_b),
+            (check_ci_results.check_pgvector, pr_a_pgv, head_a),
+            (check_ci_results.check_pgvector, pr_b_pgv, head_b),
+        ):
+            self.assertEqual(
+                fn(
+                    needs,
+                    draft=False,
+                    expected_head_sha=head,
+                    expected_base_sha=base_m0,
+                    current_base_sha=base_m0,
+                    base_compare_status="ahead",
+                    require_freshness=True,
+                ),
+                [],
+            )
+
+        # PR A merges, advancing main to M1. PR B's M0 qualification must fail closed.
+        for fn, needs in ((check_ci_results.check, pr_b_ci), (check_ci_results.check_pgvector, pr_b_pgv)):
+            errors = fn(
+                needs,
+                draft=False,
+                expected_head_sha=head_b,
+                expected_base_sha=base_m0,
+                current_base_sha=base_m1,
+                base_compare_status="diverged",
+                require_freshness=True,
+            )
+            self.assertTrue(any("current base" in err for err in errors), errors)
+            self.assertTrue(any("behind/diverged" in err for err in errors), errors)
+
+        # PR B rebases onto M1 and re-runs CI -> both verdicts pass against M1.
+        pr_b_rebased_ci = self._fresh_ci_needs(runtime=False, draft=False, head_sha=head_b_rebased, base_sha=base_m1)
+        pr_b_rebased_pgv = PgvectorVerdictTests()._fresh_pgv_needs(shared=False, draft=False, head_sha=head_b_rebased, base_sha=base_m1)
+        for fn, needs in ((check_ci_results.check, pr_b_rebased_ci), (check_ci_results.check_pgvector, pr_b_rebased_pgv)):
+            self.assertEqual(
+                fn(
+                    needs,
+                    draft=False,
+                    expected_head_sha=head_b_rebased,
+                    expected_base_sha=base_m1,
+                    current_base_sha=base_m1,
+                    base_compare_status="ahead",
+                    require_freshness=True,
+                ),
+                [],
+            )
+
+    def test_check_ci_results_cli_end_to_end_freshness_and_verdict(self):
+        head = "4" * 40
+        base = "5" * 40
+        stale = "6" * 40
+        ci_needs = self._fresh_ci_needs(runtime=False, draft=False, head_sha=head, base_sha=base)
+        pgv_needs = PgvectorVerdictTests()._fresh_pgv_needs(shared=False, draft=False, head_sha=head, base_sha=base)
+
+        for workflow, needs, extra_args in (
+            ("ci", ci_needs, []),
+            ("pgvector", pgv_needs, ["--workflow", "pgvector"]),
+        ):
+            base_env = {
+                **os.environ,
+                "CI_NEEDS": json.dumps(needs),
+                "CI_DRAFT": "false",
+                "CI_EVENT_NAME": "pull_request",
+                "CI_HEAD_SHA": head,
+                "CI_BASE_SHA": base,
+                "CI_CURRENT_BASE_SHA": base,
+                "CI_BASE_COMPARE_STATUS": "ahead",
+            }
+            ok = subprocess.run(
+                ["python3", str(ci_pr_suite.ROOT / "scripts/check_ci_results.py"), *extra_args],
+                env=base_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+
+            stale_base = subprocess.run(
+                ["python3", str(ci_pr_suite.ROOT / "scripts/check_ci_results.py"), *extra_args],
+                env={**base_env, "CI_CURRENT_BASE_SHA": stale, "CI_BASE_COMPARE_STATUS": "diverged"},
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(stale_base.returncode, 1)
+            self.assertIn("current base", stale_base.stdout)
+            self.assertIn("behind/diverged", stale_base.stdout)
+
 
 class PgvectorVerdictTests(unittest.TestCase):
     def needs(self, *, shared=False, direct=False, package="skipped", installed="skipped", select="success"):
@@ -841,6 +1075,104 @@ class PgvectorVerdictTests(unittest.TestCase):
         for status in ("failure", "cancelled", "skipped"):
             needs = self.needs(select=status)
             self.assertIn(f"select: {status}", check_ci_results.check_pgvector(needs, draft=False))
+
+    def _fresh_pgv_needs(
+        self,
+        *,
+        shared=False,
+        direct=False,
+        draft=False,
+        head_sha="a" * 40,
+        base_sha="b" * 40,
+    ):
+        selected = (shared or direct) and not draft
+        return {
+            "select": {
+                "result": "success",
+                "outputs": {
+                    "candidate_commit": head_sha,
+                    "base_commit": base_sha,
+                    "pr_draft": str(draft).lower(),
+                    "pgvector_shared": str(shared).lower(),
+                    "pgvector_direct": str(direct).lower(),
+                },
+            },
+            "package-extension": {"result": "success" if selected else "skipped", "outputs": {}},
+            "installed-extension": {"result": "success" if selected else "skipped", "outputs": {}},
+        }
+
+    def test_pgvector_freshness_stale_head_stale_base_and_draft_fail_closed(self):
+        head = "7" * 40
+        base = "8" * 40
+        other = "9" * 40
+        ready = self._fresh_pgv_needs(shared=True, draft=False, head_sha=head, base_sha=base)
+        self.assertEqual(
+            check_ci_results.check_pgvector(
+                ready,
+                draft=False,
+                expected_head_sha=head,
+                expected_base_sha=base,
+                current_base_sha=base,
+                base_compare_status="ahead",
+                require_freshness=True,
+            ),
+            [],
+        )
+
+        stale_head = copy.deepcopy(ready)
+        stale_head["select"]["outputs"]["candidate_commit"] = other
+        self.assertTrue(any(
+            "stale candidate_commit" in err
+            for err in check_ci_results.check_pgvector(
+                stale_head,
+                draft=False,
+                expected_head_sha=head,
+                expected_base_sha=base,
+                current_base_sha=base,
+                base_compare_status="ahead",
+                require_freshness=True,
+            )
+        ))
+
+        self.assertTrue(any(
+            "current base" in err
+            for err in check_ci_results.check_pgvector(
+                ready,
+                draft=False,
+                expected_head_sha=head,
+                expected_base_sha=base,
+                current_base_sha=other,
+                base_compare_status="behind",
+                require_freshness=True,
+            )
+        ))
+
+        draft_only = self._fresh_pgv_needs(shared=False, draft=True, head_sha=head, base_sha=base)
+        self.assertIn(
+            "select: draft-only qualification cannot satisfy ready/merge verdict",
+            check_ci_results.check_pgvector(
+                draft_only,
+                draft=False,
+                expected_head_sha=head,
+                expected_base_sha=base,
+                current_base_sha=base,
+                base_compare_status="ahead",
+                require_freshness=True,
+            ),
+        )
+
+        scheduled = self._fresh_pgv_needs(shared=True, draft=False, head_sha=head, base_sha=base)
+        del scheduled["select"]["outputs"]["base_commit"]
+        del scheduled["select"]["outputs"]["pr_draft"]
+        self.assertEqual(
+            check_ci_results.check_pgvector(
+                scheduled,
+                draft=False,
+                event_name="schedule",
+                expected_head_sha=head,
+            ),
+            [],
+        )
 
 
 def _load_ci_paths(root: Path = ci_pr_suite.ROOT) -> dict[str, list[str]]:
@@ -1039,14 +1371,52 @@ class PathSelectionTests(unittest.TestCase):
                 result = self.evaluate(files)
                 self.assertFalse(any(result.values()), result)
 
-        # Neither ci.yml nor secret-scan.yml blanket-ignores AASE skills or .codex/agents/*.toml,
-        # so release-qualification-contract (with check_agent_metadata.py + Verus) and Gitleaks still run.
-        ci_ignores = _load_paths_ignore(ci_pr_suite.ROOT / ".github/workflows/ci.yml")
+        # Neither ci.yml nor pgvector-conformance.yml excludes any PR path at workflow level,
+        # ensuring AGENTS.md-only and OpenWiki-only PRs still emit required verdicts.
+        for wf_name in ("ci.yml", "pgvector-conformance.yml"):
+            wf_lines = (ci_pr_suite.ROOT / ".github/workflows" / wf_name).read_text(encoding="utf-8").splitlines()
+            on_start = wf_lines.index("on:")
+            pr_block: list[str] = []
+            in_pr = False
+            for line in wf_lines[on_start + 1 :]:
+                if line and not line.startswith(" "):
+                    break
+                if line == "  pull_request:":
+                    in_pr = True
+                    continue
+                if in_pr:
+                    if line.startswith("  ") and not line.startswith("    ") and line.strip():
+                        break
+                    pr_block.append(line)
+            self.assertTrue(pr_block, f"{wf_name} missing on.pull_request")
+            for forbidden in ("paths:", "paths-ignore:"):
+                self.assertFalse(
+                    any(item.strip() == forbidden for item in pr_block),
+                    f"{wf_name} on.pull_request must not define {forbidden}",
+                )
+
+        # secret-scan.yml does not blanket-ignore AASE skills or .codex/agents/*.toml.
         secret_ignores = _load_paths_ignore(ci_pr_suite.ROOT / ".github/workflows/secret-scan.yml")
-        self.assertTrue(any(not _matches_some_with_excludes(ci_ignores, [p]) for p in self.PR_1586_COHORT))
         self.assertTrue(any(not _matches_some_with_excludes(secret_ignores, [p]) for p in self.PR_1586_COHORT))
         ci_text = (ci_pr_suite.ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         self.assertIn("python3 scripts/check_agent_metadata.py", ci_text)
+        for job_marker in (
+            "  light-e2e-package:\n",
+            "  phase0-sensitive-qualification:\n",
+            "  release-evidence-runtime:\n",
+            "  light-e2e-tests:\n",
+            "  lsn-candidate-runtime:\n",
+            "  e2e-sensitive-gate:\n",
+        ):
+            self.assertIn(job_marker, ci_text)
+        for needle in (
+            'PGT_REQUIRE_PROVENANCE: "1"',
+            "PGT_EXPECTED_RUN_ID: ${{ github.run_id }}",
+            "PGT_EXPECTED_RUN_ATTEMPT: ${{ github.run_attempt }}",
+            '--expected-run-id "$GITHUB_RUN_ID"',
+            '--expected-run-attempt "$GITHUB_RUN_ATTEMPT"',
+        ):
+            self.assertIn(needle, ci_text)
 
     def test_mixed_agent_metadata_and_runtime_selects_full_gates(self):
         mixed_dvm = self.evaluate(self.PR_1586_COHORT + ["src/dvm/operators/join.rs"])
