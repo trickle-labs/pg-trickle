@@ -5235,4 +5235,3 @@ GRANT EXECUTE ON FUNCTION pgtrickle._bounded_stage_scan(bigint, oid, pg_lsn, sma
 
 SELECT pgtrickle._signal_launcher_rescan();
 /* </end connected objects> */
-
