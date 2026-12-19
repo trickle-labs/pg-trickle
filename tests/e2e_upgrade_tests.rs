@@ -542,13 +542,30 @@ fn upgrade_image_available() -> bool {
     matches!(std::env::var("PGS_UPGRADE_FROM"), Ok(v) if !v.is_empty())
 }
 
+#[cfg(not(feature = "light-e2e"))]
+async fn quiesce_historical(db: &E2eDb) {
+    // Drain first so a historical scheduler tick cannot block on quiesce's capture-row lock.
+    assert!(
+        db.query_scalar::<bool>("SELECT pgtrickle.drain(60)").await,
+        "historical scheduler did not drain"
+    );
+    assert!(
+        db.query_scalar::<bool>("SELECT pgtrickle.quiesce(60)")
+            .await,
+        "historical upgrade did not quiesce"
+    );
+    let state: String = db
+        .query_scalar("SELECT state FROM pgtrickle.pgt_capture_instance WHERE singleton")
+        .await;
+    assert_eq!(state, "QUIESCED");
+}
+
 // A restart is required because PostgreSQL keeps loaded extension libraries
 // in each backend until it exits.
 #[cfg(not(feature = "light-e2e"))]
 async fn switch_upgrade_files(db: &mut E2eDb, library: &str, sql_dir: &str, quiesce: bool) {
     if quiesce {
-        let drained: bool = db.query_scalar("SELECT pgtrickle.quiesce(60)").await;
-        assert!(drained, "historical upgrade did not quiesce");
+        quiesce_historical(db).await;
     }
     db.pool.close().await;
     let container = db.container_id().to_owned();
@@ -606,8 +623,7 @@ async fn install_candidate(db: &mut E2eDb, quiesce: bool) {
         quiesce,
         "candidate transition must drain historical refreshes"
     );
-    let drained: bool = db.query_scalar("SELECT pgtrickle.quiesce(60)").await;
-    assert!(drained, "candidate transition did not quiesce");
+    quiesce_historical(db).await;
     let previous: i64 = db
         .query_scalar("SELECT COALESCE(max(refresh_id), 0) FROM pgtrickle.pgt_refresh_history")
         .await;
@@ -1224,11 +1240,19 @@ async fn test_upgrade_v1083_rowwise_keyless_join_reconciles_legacy_baseline() {
     }
 
     let mut db = E2eDb::new_dedicated().await;
-    // The E2E image seeds this database with the current extension at initdb.
-    db.execute("DROP EXTENSION pg_trickle CASCADE").await;
+    // The upgrade image disables the regular E2E image's initdb install.
+    db.execute("DROP EXTENSION IF EXISTS pg_trickle CASCADE")
+        .await;
     install_historical(&mut db, false).await;
     db.execute("CREATE EXTENSION pg_trickle VERSION '0.108.3' CASCADE")
         .await;
+    let installed: bool = db
+        .query_scalar("SELECT extversion = '0.108.3' AND pgtrickle.version() = extversion FROM pg_extension WHERE extname = 'pg_trickle'")
+        .await;
+    assert!(
+        installed,
+        "expected the published v0.108.3 binary and catalog"
+    );
     db.execute_seq(&[
         "CREATE TABLE upgrade_rowwise_left (id INT NOT NULL, value INT NOT NULL)",
         "CREATE TABLE upgrade_rowwise_right (id INT NOT NULL, label TEXT NOT NULL)",
