@@ -40,6 +40,10 @@ runtime:
 
 # These scripts and CI definitions affect compiled tests or candidate identity.
 harness:
+  - 'scripts/stage_package_sql.py'
+  - 'scripts/check_sql_api_policy.py'
+  - 'scripts/check_upgrade_boundary.py'
+  - 'scripts/sql_api_policy.json'
   - 'scripts/pg_stub.c'
   - 'scripts/gen_test_schema.py'
   - 'scripts/run_*'
@@ -204,6 +208,10 @@ pgvector_shared:
   - '!Dockerfile.ghcr'
 
 pgvector_direct:
+  - 'scripts/stage_package_sql.py'
+  - 'scripts/check_sql_api_policy.py'
+  - 'scripts/check_upgrade_boundary.py'
+  - 'scripts/sql_api_policy.json'
   - 'benchmarks/pgvector/**'
   - '!benchmarks/pgvector/results/**'
   - 'tests/e2e_pgvector*.rs'
@@ -278,6 +286,10 @@ shipping_upgrade_shared:
   - '!Dockerfile.demo'
 
 shipping_upgrade_direct:
+  - 'scripts/stage_package_sql.py'
+  - 'scripts/check_sql_api_policy.py'
+  - 'scripts/check_upgrade_boundary.py'
+  - 'scripts/sql_api_policy.json'
   - 'Dockerfile.ghcr'
   - '.dockerignore'
   - 'docker/pg_trickle-defaults.conf'
@@ -329,7 +341,12 @@ published_upgrade_shared:
   - '!.dockerignore'
 
 published_upgrade_direct:
+  - 'scripts/stage_package_sql.py'
+  - 'scripts/check_sql_api_policy.py'
+  - 'scripts/check_upgrade_boundary.py'
+  - 'scripts/sql_api_policy.json'
   - 'scripts/qualify_live_package_upgrade.sh'
+  - 'scripts/run_light_e2e_tests.sh'
   - 'scripts/release_install_attestation.py'
   - 'scripts/candidate_provenance.py'
   - 'scripts/gen_test_schema.py'

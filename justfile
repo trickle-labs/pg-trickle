@@ -932,6 +932,8 @@ run:
 package:
     rm -rf target/release/pg_trickle-pg{{pg}}
     cargo pgrx package --features pg{{pg}}
+    python3 scripts/stage_package_sql.py target/release/pg_trickle-pg{{pg}}
+    ./scripts/check_version_sync.sh --package-dir target/release/pg_trickle-pg{{pg}}
 
 # ── Release ───────────────────────────────────────────────────────────────
 

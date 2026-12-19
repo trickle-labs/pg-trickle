@@ -16,16 +16,13 @@
 #   ./tests/build_e2e_image.sh
 #
 # Usage:
-#   ./tests/build_e2e_upgrade_image.sh                  # defaults: 0.6.0 → 0.7.0
-#   ./tests/build_e2e_upgrade_image.sh 0.6.0 0.7.0     # explicit versions
-#   ./tests/build_e2e_upgrade_image.sh 0.6.0 0.7.0 --no-cache
+#   ./tests/build_e2e_upgrade_image.sh                  # defaults: 0.106.1 → Cargo version
+#   ./tests/build_e2e_upgrade_image.sh 0.109.0 0.110.0     # explicit versions
+#   ./tests/build_e2e_upgrade_image.sh 0.109.0 0.110.0 --no-cache
 # =============================================================================
 set -euo pipefail
 
-FROM_VERSION="${1:-0.6.0}"
-TO_VERSION="${2:-0.7.0}"
-shift 2 2>/dev/null || true
-EXTRA_ARGS="${*:-}"
+FROM_VERSION="${1:-0.106.1}"
 
 # ── Native-platform note ──────────────────────────────────────────────────────
 # Do NOT pass --platform to docker build.  On Docker Desktop 4.60+ with the
@@ -39,6 +36,10 @@ IMAGE="${PGS_UPGRADE_IMAGE:-pg_trickle_upgrade_e2e:latest}"
 BASE_IMAGE="${PGS_E2E_BASE_IMAGE:-pg_trickle_e2e:latest}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+TO_VERSION="${2:-$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$PROJECT_ROOT/Cargo.toml" | head -1)}"
+shift 2 2>/dev/null || true
+EXTRA_ARGS="${*:-}"
 
 # Verify prerequisites
 if ! docker image inspect "${BASE_IMAGE}" &>/dev/null; then

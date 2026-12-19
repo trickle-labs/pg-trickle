@@ -32,38 +32,25 @@ FROM ${BASE_IMAGE}
 # write to /usr/share/postgresql/18/extension/.
 USER root
 
-ARG FROM_VERSION=0.6.0
-ARG TO_VERSION=0.7.0
+ARG FROM_VERSION=0.106.1
+ARG TO_VERSION=0.110.0
 
 LABEL org.opencontainers.image.title="pg_trickle upgrade E2E test image"
 LABEL org.opencontainers.image.description="PostgreSQL 18.6 with pg_trickle for upgrade path testing (${FROM_VERSION} → ${TO_VERSION})"
 
-# Copy ALL archived install SQL files. This overwrites pgrx-generated
-# install scripts (which contain functions from the *current* source) with
-# the historical snapshots that match each version's actual function set.
-# Without this, CREATE EXTENSION VERSION '0.3.0' would get 0.4.0 functions.
-#
-# The archive COPY also overwrites the *current* release's SQL (e.g.
-# pg_trickle--0.11.0.sql) with a stale snapshot. That snapshot may be missing
-# columns or function signatures added after the archive was cut, causing
-# "unboxing ... argument failed" errors at runtime. We must always preserve
-# the pgrx-generated SQL for the current default_version — regardless of
-# whether TO_VERSION matches the current release or is a historic version.
-#
-# Strategy: read default_version from the control file, save that file before
-# the COPY, restore it after.
-RUN current_ver=$(sed -n "s/^default_version = '\\(.*\\)'$/\\1/p" \
-        /usr/share/postgresql/18/extension/pg_trickle.control) && \
-    cp "/usr/share/postgresql/18/extension/pg_trickle--${current_ver}.sql" \
-       /tmp/pg_trickle--current-release.sql
-COPY sql/archive/pg_trickle--*.sql \
-     /usr/share/postgresql/18/extension/
-# Restore the authoritative pgrx-generated SQL for the current release.
-RUN current_ver=$(sed -n "s/^default_version = '\\(.*\\)'$/\\1/p" \
-        /usr/share/postgresql/18/extension/pg_trickle.control) && \
-    cp /tmp/pg_trickle--current-release.sql \
-       "/usr/share/postgresql/18/extension/pg_trickle--${current_ver}.sql" && \
-    rm /tmp/pg_trickle--current-release.sql
+# Add historical catalogs only. Keep the exact package under test for fresh
+# installs and never expose deferred versions through CREATE EXTENSION.
+COPY sql/archive/pg_trickle--*.sql /tmp/archives/
+RUN set -eu; dir=/usr/share/postgresql/18/extension; \
+    current=$(sed -n "s/^default_version = '\(.*\)'$/\1/p" "$dir/pg_trickle.control"); \
+    test -s "$dir/pg_trickle--$current.sql"; \
+    for file in /tmp/archives/*.sql; do \
+        version=${file##*--}; version=${version%.sql}; \
+        if [ "$version" != "$current" ] && printf '%s\n%s\n' "$version" "$current" | sort -V -C; then \
+            cp "$file" "$dir/"; \
+        fi; \
+    done; \
+    rm -r /tmp/archives
 
 # Copy ALL upgrade scripts so PostgreSQL can automatically chain through
 # intermediate versions (e.g. 0.1.3→0.2.0→0.2.1→0.2.2 via BFS path-finding).

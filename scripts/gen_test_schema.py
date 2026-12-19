@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-gen_test_schema.py — Extract catalog DDL from the latest archive SQL and
+gen_test_schema.py — Extract catalog DDL from the package version’s archive SQL and
 emit a Rust raw-string-literal file for tests/generated/schema.rs.
 
 The generated file is included in tests/common/mod.rs via include!().
@@ -76,20 +76,12 @@ END; $$;"""
 # ---------------------------------------------------------------------------
 
 def _find_archive_sql() -> Path:
-    """Return the path to the latest pg_trickle archive SQL file."""
-    archive_dir = REPO_ROOT / "sql" / "archive"
-    version_re = re.compile(r"pg_trickle--(\d+)\.(\d+)\.(\d+)\.sql$")
-    candidates: list[tuple[tuple[int, int, int], Path]] = []
-    for f in archive_dir.glob("pg_trickle--*.sql"):
-        m = version_re.match(f.name)
-        if m:
-            v = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
-            candidates.append((v, f))
-    if not candidates:
-        print("ERROR: no archive SQL found in sql/archive/", file=sys.stderr)
-        sys.exit(1)
-    candidates.sort(key=lambda x: x[0])
-    return candidates[-1][1]
+    """Draft catalogs may be newer than the package under test."""
+    manifest = (REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8")
+    match = re.search(r'^version\s*=\s*"(\d+\.\d+\.\d+)"', manifest, re.MULTILINE)
+    if not match:
+        sys.exit("ERROR: cannot read package version from Cargo.toml")
+    return REPO_ROOT / "sql" / "archive" / f"pg_trickle--{match[1]}.sql"
 
 
 def _strip_comments(sql: str) -> str:

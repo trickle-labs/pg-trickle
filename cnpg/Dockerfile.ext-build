@@ -24,6 +24,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libssl-dev \
         libclang-dev \
         clang \
+        python3 \
         postgresql-server-dev-18 \
         ca-certificates \
         git \
@@ -60,8 +61,12 @@ RUN mkdir -p src/bin src/dvm/operators benches && \
 COPY src/ src/
 COPY verification/ verification/
 COPY pg_trickle.control ./
+COPY sql/pg_trickle--*--*.sql sql/
+COPY sql/archive/pg_trickle--*.sql sql/archive/
+COPY scripts/stage_package_sql.py scripts/check_sql_api_policy.py scripts/check_upgrade_boundary.py scripts/sql_api_policy.json scripts/
 
-RUN cargo pgrx package --pg-config /usr/bin/pg_config
+RUN cargo pgrx package --pg-config /usr/bin/pg_config && \
+    python3 scripts/stage_package_sql.py target/release/pg_trickle-pg18
 
 # Verify artifacts
 RUN echo "=== Package artifacts ===" && \
@@ -81,7 +86,6 @@ COPY --from=builder \
     /build/target/release/pg_trickle-pg18/usr/share/postgresql/18/extension/ \
     /share/extension/
 
-COPY sql/pg_trickle--*--*.sql /share/extension/
 
 # OCI image labels
 LABEL org.opencontainers.image.title="pg_trickle-ext" \

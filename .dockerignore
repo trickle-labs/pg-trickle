@@ -19,6 +19,10 @@ tests/*
 scripts/
 !scripts/
 !scripts/gen_test_schema.py
+!scripts/stage_package_sql.py
+!scripts/check_sql_api_policy.py
+!scripts/check_upgrade_boundary.py
+!scripts/sql_api_policy.json
 
 # Misc large/noisy files
 *.log

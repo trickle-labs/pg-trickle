@@ -1,18 +1,19 @@
 {
   "manifest_version": 1,
-  "purpose": "v0.109.0 direct upgrade support boundary",
+  "purpose": "v0.110.0 development upgrade support boundary",
   "postgresql_majors": [
     18
   ],
   "source_version_lower_bound": "0.106.1",
-  "latest_released_source_version": "0.108.3",
+  "latest_released_source_version": "0.109.0",
   "supported_source_versions": [
     "0.106.1",
     "0.107.0",
     "0.108.0",
     "0.108.1",
     "0.108.2",
-    "0.108.3"
+    "0.108.3",
+    "0.109.0"
   ],
   "pair_policy": "Supported published sources are subject to their existing upgrade qualification. The 0.108.4 archived catalog is a separate qualification control, not a published package claim.",
   "future_release_policy": "Add published source releases only after their applicable upgrade qualification passes."

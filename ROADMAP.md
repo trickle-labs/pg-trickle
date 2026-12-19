@@ -6,29 +6,35 @@ for details.
 
 ## Current work
 
-pg_trickle keeps PostgreSQL query results fresh through incremental view
-maintenance. v0.109.0 shipped CDC and differential refresh correctness fixes,
-pgvector corpus maintenance, and opt-in partition retention. v0.110.0 focuses
-on core-engine performance, reliability and engineering efficiency; see its
-[plan](plans/PLAN_0_110_0.md).
+[v0.110.0](plans/PLAN_0_110_0.md) is in development. The focus is
+core-engine performance, reliability and engineering efficiency. The first
+targets are merge qualification, durable polling snapshots and window
+partition matching.
+
+[v0.109.0](https://github.com/trickle-labs/pg-trickle/releases/tag/v0.109.0)
+is the latest published release. See the [release record](https://github.com/trickle-labs/pg-trickle/issues/1668)
+for qualification and distribution evidence.
+
+<details>
+<summary>Completed releases through v0.109.0</summary>
 
 | Version | Focus | Status |
 |---------|-------|--------|
 | [v0.106.0](roadmap/v0.106.0.md) | Verify package support, pending-data upgrades, platform tiers, and database resource budgets with executed evidence. | Released |
 | [v0.107.0](roadmap/v0.107.0.md) | Back support claims and operator procedures with runtime tests. | Released |
 | [v0.108.0](roadmap/v0.108.0.md) | Qualify incremental graph and consumer recovery. | Released |
-| [v0.109.0](CHANGELOG.md#01090--more-dependable-live-data) | Harden CDC and differential refresh correctness; qualify pgvector corpus maintenance, opt-in partition retention, and the published-package upgrade path. | Released |
+| [v0.109.0](CHANGELOG.md#01090--more-dependable-live-data) | Improve CDC and differential refresh correctness. Qualify pgvector corpus maintenance, opt-in partition retention and published-package upgrades. | Released |
 
-| [v0.110.0](plans/PLAN_0_110_0.md) | Focused core-engine performance, reliability and engineering efficiency. | Planned |
+</details>
 
 ## Release constraints
 
 - Preserve committed changes and transaction durability.
 - Use differential refresh wherever supported. Keep whole-query `FULL` as a visible fallback of last resort.
-- The release includes the scoped pgvector work in #1394 and opt-in partition
-  retention from #1416. Add no other SQL families, public contract versions,
-  capture backends, integrations, or autonomous controller actions in this
-  phase.
+- Keep `pg_trickle.full_refresh_strategy = 'locked'` and Shadow FULL execution
+  contained. Preserve the SQL surface and v0.106.1 upgrade floor.
+- Keep TimescaleDB support limited to the qualified configuration. Broader
+  integration and Shadow FULL development continue independently.
 
 ## v1.0 status
 

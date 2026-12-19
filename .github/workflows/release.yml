@@ -219,7 +219,7 @@ jobs:
           PKG_DIR=$(find target/release -maxdepth 1 -name 'pg_trickle-pg*' -type d | head -1)
           PKG_SQL=$(find "${PKG_DIR}" -name "pg_trickle--${VERSION}.sql" | head -1)
           test -f "$ARCHIVE_SQL" && test -n "$PKG_SQL"
-          # Keep later Rust exports out of this release's installed SQL surface.
+          python3 scripts/stage_package_sql.py --check-only "$PKG_DIR"
           cp "$ARCHIVE_SQL" "$PKG_SQL"
           cmp -s "$ARCHIVE_SQL" "$PKG_SQL"
           python3 scripts/check_upgrade_boundary.py "$(dirname "$PKG_SQL")"

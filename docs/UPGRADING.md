@@ -78,6 +78,20 @@ WHERE n.nspname = 'pgtrickle_changes'
 
 An empty result means the old notifying function bodies are gone.
 
+## 0.109.0 to 0.110.0 (development only)
+
+The initial v0.110.0 migration changes only the extension version. Fresh and
+upgraded installations retain the v0.109.0 catalog, grants and function
+signatures. The minimum supported source remains v0.106.1, including when a
+package overlays an older installation. FULL continues to use the locked
+strategy and Shadow FULL remains contained. Use v0.109.0 for production.
+
+<details>
+<summary>Deferred migration drafts outside the v0.110.0 package</summary>
+
+The following notes describe unpublished work in `sql/deferred/`. These
+versions are unavailable for installation or upgrade in the current package.
+
 ## 0.110.1 to 0.110.2
 
 Install the v0.110.2 library and extension migration files, then run:
@@ -128,6 +142,8 @@ SELECT pgtrickle.refresh_stream_table('public.my_stream_table');
 The CDC health view now explains why an explicit WAL request stays in
 trigger mode. The current WAL decoder requires a regular table with a
 primary key and `REPLICA IDENTITY FULL`.
+
+</details>
 
 ## 0.108.3 to 0.109.0
 
