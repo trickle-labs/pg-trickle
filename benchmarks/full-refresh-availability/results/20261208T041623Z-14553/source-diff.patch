@@ -1,0 +1,697 @@
+diff --git a/src/api/recovery.rs b/src/api/recovery.rs
+index 3104e96a..6f4cfa84 100644
+--- a/src/api/recovery.rs
++++ b/src/api/recovery.rs
+@@ -196,7 +196,7 @@ fn quarantine_instance(
+     .map_err(|e| PgTrickleError::SpiError(e.to_string()))
+ }
+ 
+-fn ensure_capture_instance() -> Result<CaptureGate, PgTrickleError> {
++fn ensure_capture_instance(update_heartbeat: bool) -> Result<CaptureGate, PgTrickleError> {
+     let database_oid = current_database_oid()?;
+     let system_identifier = current_system_identifier()?;
+     let existing = load_instance_state()?;
+@@ -236,28 +236,34 @@ fn ensure_capture_instance() -> Result<CaptureGate, PgTrickleError> {
+         return Ok(CaptureGate::Quiesced);
+     }
+ 
+-    Spi::run(
+-        "WITH available AS (
+-             SELECT singleton
+-               FROM pgtrickle.pgt_capture_instance
+-              WHERE singleton
+-              FOR UPDATE SKIP LOCKED
+-         )
+-         UPDATE pgtrickle.pgt_capture_instance AS instance
+-            SET last_seen_at = now()
+-           FROM available
+-          WHERE instance.singleton = available.singleton",
+-    )
+-    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
++    if update_heartbeat {
++        Spi::run(
++            "WITH available AS (
++                 SELECT singleton
++                   FROM pgtrickle.pgt_capture_instance
++                  WHERE singleton
++                  FOR UPDATE SKIP LOCKED
++             )
++             UPDATE pgtrickle.pgt_capture_instance AS instance
++                SET last_seen_at = now()
++               FROM available
++              WHERE instance.singleton = available.singleton",
++        )
++        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
++    }
+     Ok(CaptureGate::Ready)
+ }
+ 
+ pub(crate) fn capture_gate_allows_work() -> Result<bool, PgTrickleError> {
+-    Ok(matches!(ensure_capture_instance()?, CaptureGate::Ready))
++    // Scheduler checks must not wait behind a user transaction holding the heartbeat row.
++    Ok(matches!(
++        ensure_capture_instance(false)?,
++        CaptureGate::Ready
++    ))
+ }
+ 
+ pub(crate) fn assert_capture_ready() -> Result<(), PgTrickleError> {
+-    match ensure_capture_instance()? {
++    match ensure_capture_instance(true)? {
+         CaptureGate::Ready => Ok(()),
+         CaptureGate::Quiesced => Err(PgTrickleError::InvalidArgument(
+             "pg_trickle capture is quiesced; run pgtrickle.resume_all() after the upgrade".into(),
+@@ -312,7 +318,7 @@ fn overall_status(checks: &[serde_json::Value]) -> &'static str {
+ }
+ 
+ fn validate_recovery_impl() -> Result<serde_json::Value, PgTrickleError> {
+-    let gate = ensure_capture_instance()?;
++    let gate = ensure_capture_instance(true)?;
+     let mut checks = Vec::new();
+ 
+     if gate == CaptureGate::Quarantined {
+@@ -859,7 +865,7 @@ pub fn quiesce(timeout_s: default!(i32, 60)) -> bool {
+ /// Resume all capture and refresh dispatch after a completed upgrade.
+ #[pg_extern(schema = "pgtrickle")]
+ pub fn resume_all() -> bool {
+-    let gate = match ensure_capture_instance() {
++    let gate = match ensure_capture_instance(true) {
+         Ok(gate) => gate,
+         Err(error) => super::raise_error_with_context(error),
+     };
+@@ -974,7 +980,7 @@ pub fn recover_capture_instance() -> String {
+ 
+ fn preflight_upgrade_impl() -> Result<serde_json::Value, PgTrickleError> {
+     let mut checks = Vec::new();
+-    let instance = ensure_capture_instance()?;
++    let instance = ensure_capture_instance(true)?;
+     checks.push(check(
+         "capture_instance",
+         if instance == CaptureGate::Quarantined {
+diff --git a/src/catalog.rs b/src/catalog.rs
+index fb9d60d1..3f1b6a95 100644
+--- a/src/catalog.rs
++++ b/src/catalog.rs
+@@ -3436,11 +3436,8 @@ impl RefreshRecord {
+         was_full_fallback: bool,
+         tick_watermark_lsn: Option<&str>,
+     ) -> Result<i64, PgTrickleError> {
+-        Self::settle_visibility_timestamps()?;
+-        // Settlement runs before the new row is inserted, so refresh the
+-        // bounded summary now to include any rows that became visible since
+-        // the last refresh.
+-        let _ = Self::update_freshness_state(pgt_id);
++        // Keep global history settlement in the scheduler's short maintenance
++        // transaction; a long FULL refresh would otherwise hold these row locks.
+         let source_commit_at = Self::source_commit_at(pgt_id, tick_watermark_lsn)?;
+         let refresh_id = Spi::get_one_with_args::<i64>(
+             "INSERT INTO pgtrickle.pgt_refresh_history \
+diff --git a/src/config/dvm.rs b/src/config/dvm.rs
+index 699588ba..0a4c340f 100644
+--- a/src/config/dvm.rs
++++ b/src/config/dvm.rs
+@@ -366,8 +366,8 @@ pub static PGS_DVM_DECISION_TRACE: GucSetting<bool> = GucSetting::<bool>::new(fa
+ 
+ /// P5-1: `work_mem` override (in MB) for delta SQL execution.
+ ///
+-/// When non-zero, `SET LOCAL work_mem = '<N>MB'` is applied inside
+-/// `execute_delta_sql` before running the generated delta SQL. This
++/// When non-zero, `SET LOCAL work_mem = '<N>MB'` is applied before running
++/// generated delta SQL, including shadow catch-up. This
+ /// allows tuning delta execution memory independently of the session
+ /// `work_mem` without a server restart.
+ ///
+@@ -376,8 +376,8 @@ pub static PGS_DELTA_WORK_MEM: GucSetting<i32> = GucSetting::<i32>::new(0);
+ 
+ /// P5-2: Disable nested-loop joins during delta SQL execution.
+ ///
+-/// When enabled, `SET LOCAL enable_nestloop = off` is applied inside
+-/// `execute_delta_sql` before running the generated delta SQL. Useful
++/// When disabled, `SET LOCAL enable_nestloop = off` is applied before running
++/// generated delta SQL, including shadow catch-up. Useful
+ /// diagnostic for planner regressions on large right-side joins before
+ /// planner statistics are reliable.
+ pub static PGS_DELTA_ENABLE_NESTLOOP: GucSetting<bool> = GucSetting::<bool>::new(true);
+@@ -926,9 +926,9 @@ pub fn register_dvm_gucs() {
+     GucRegistry::define_int_guc(
+         c"pg_trickle.delta_work_mem",
+         c"work_mem (MB) for delta SQL execution (0 = inherit session work_mem).",
+-        c"When non-zero, SET LOCAL work_mem is applied before running the \
+-           delta SQL. Allows tuning delta execution memory independently \
+-           of session work_mem without a server restart.",
++        c"When non-zero, SET LOCAL work_mem is applied before running generated \
++           delta SQL, including shadow catch-up. Allows tuning delta execution \
++           memory independently of session work_mem without a server restart.",
+         &PGS_DELTA_WORK_MEM,
+         0,    // min (0 = disabled)
+         8192, // max (8 GB)
+@@ -941,8 +941,8 @@ pub fn register_dvm_gucs() {
+         c"pg_trickle.delta_enable_nestloop",
+         c"Allow nested-loop joins during delta SQL execution (default on).",
+         c"When false, SET LOCAL enable_nestloop = off is applied before running \
+-           the delta SQL. Useful for diagnosing planner regressions on large \
+-           right-side joins.",
++           generated delta SQL, including shadow catch-up. Useful for diagnosing \
++           planner regressions on large right-side joins.",
+         &PGS_DELTA_ENABLE_NESTLOOP,
+         GucContext::Suset,
+         GucFlags::default(),
+diff --git a/src/dvm/parser/types.rs b/src/dvm/parser/types.rs
+index f7a73de1..254117f5 100644
+--- a/src/dvm/parser/types.rs
++++ b/src/dvm/parser/types.rs
+@@ -624,6 +624,14 @@ impl AggExpr {
+         if self.is_distinct || !matches!(self.function, AggFunc::Sum | AggFunc::Avg) {
+             return false;
+         }
++        // The analyzed argument type survives expressions and subquery/project wrappers.
++        if let Some(argument) = self
++            .analyzed_argument
++            .as_ref()
++            .filter(|argument| argument.type_oid != 0)
++        {
++            return matches!(argument.type_oid, 700 | 701 | 1700);
++        }
+         let mut source = child;
+         while let OpTree::Filter { child, .. } = source {
+             source = child;
+@@ -886,6 +894,55 @@ mod classify_agg_strategy_tests {
+     }
+ }
+ 
++#[cfg(test)]
++mod incremental_nonfinite_state_tests {
++    use super::*;
++
++    fn aggregate(type_oid: u32) -> AggExpr {
++        AggExpr {
++            analyzed_argument: Some(AnalyzedAggregateArgument {
++                location: 0,
++                type_oid,
++                typmod: -1,
++                type_schema: "pg_catalog".into(),
++                type_name: "numeric".into(),
++            }),
++            function: AggFunc::Sum,
++            argument: Some(Expr::Raw("value + 0".into())),
++            alias: "total".into(),
++            is_distinct: false,
++            second_arg: None,
++            filter: None,
++            order_within_group: None,
++            statistical_support: None,
++        }
++    }
++
++    fn wrapped_source() -> OpTree {
++        OpTree::Subquery {
++            alias: "input".into(),
++            column_aliases: Vec::new(),
++            child: Box::new(OpTree::Scan {
++                table_oid: 1,
++                table_name: "source".into(),
++                schema: "public".into(),
++                columns: Vec::new(),
++                pk_columns: Vec::new(),
++                alias: "s".into(),
++            }),
++        }
++    }
++
++    #[test]
++    fn test_sum_special_state_uses_analyzed_argument_type_through_subquery() {
++        let child = wrapped_source();
++        assert!(aggregate(700).uses_incremental_nonfinite_state(&child));
++        assert!(aggregate(701).uses_incremental_nonfinite_state(&child));
++        assert!(aggregate(1700).uses_incremental_nonfinite_state(&child));
++        assert!(!aggregate(23).uses_incremental_nonfinite_state(&child));
++    }
++}
++
+ #[cfg(test)]
+ mod is_all_algebraic_agg_tests {
+     use super::*;
+diff --git a/src/monitor/health.rs b/src/monitor/health.rs
+index da0c6a77..e0995bd7 100644
+--- a/src/monitor/health.rs
++++ b/src/monitor/health.rs
+@@ -1434,7 +1434,8 @@ pub fn check_change_buffer_sizes() -> Vec<(u32, i64)> {
+     }
+ 
+     // PERF-1: Build a single UNION ALL query covering all source OIDs.
+-    // Each subquery returns (source_oid::bigint, count::bigint).
++    // Each count stops at threshold + 1, which is enough to detect back-pressure.
++    let limit = threshold.saturating_add(1);
+     let union_parts: Vec<String> = sources
+         .iter()
+         .map(|&relid| {
+@@ -1445,7 +1446,10 @@ pub fn check_change_buffer_sizes() -> Vec<(u32, i64)> {
+             );
+             // SAFETY: buf is constructed from a PostgreSQL OID via buffer_qualified_name_for_oid;
+             // it is never user-supplied input.
+-            format!("SELECT {oid_u32}::bigint AS oid, count(*)::bigint AS cnt FROM {buf}") // nosemgrep: rust.spi.query.dynamic-format
++            format!(
++                "SELECT {oid_u32}::bigint AS oid, {} AS cnt", // nosemgrep: rust.spi.query.dynamic-format
++                super::bounded_buffer_count_sql(&buf, limit)
++            )
+         })
+         .collect();
+     let batched_sql = union_parts.join(" UNION ALL ");
+diff --git a/src/monitor/mod.rs b/src/monitor/mod.rs
+index 39f50d01..c6d0d646 100644
+--- a/src/monitor/mod.rs
++++ b/src/monitor/mod.rs
+@@ -38,6 +38,10 @@ pub mod tree;
+ pub use alert::*;
+ pub use health::check_change_buffer_sizes;
+ 
++fn bounded_buffer_count_sql(buffer: &str, limit: i64) -> String {
++    format!("(SELECT count(*)::bigint FROM (SELECT 1 FROM {buffer} LIMIT {limit}) AS bounded)")
++}
++
+ // ── SQL-exposed monitoring functions ───────────────────────────────────────
+ 
+ /// Return per-ST refresh statistics aggregated from the refresh history table.
+@@ -1984,12 +1988,15 @@ pub fn check_slot_health_and_alert() {
+         // Build a single UNION ALL query covering all tracked buffers.
+         // SAFETY: buf names are derived from PostgreSQL OIDs (numeric) and the
+         // schema name comes from a server-controlled GUC — neither is user input.
++        // Only the threshold decision is needed here, so stop after threshold + 1 rows.
++        let limit = config::pg_trickle_buffer_alert_threshold().saturating_add(1);
+         let union_parts: Vec<String> = sources
+             .iter()
+             .enumerate()
+             .map(|(i, (_, buf))| {
+                 format!(
+-                    "SELECT {i}::int AS idx, count(*)::bigint AS cnt FROM {buf}" // nosemgrep: rust.spi.query.dynamic-format
++                    "SELECT {i}::int AS idx, {} AS cnt", // nosemgrep: rust.spi.query.dynamic-format
++                    bounded_buffer_count_sql(buf, limit)
+                 )
+             })
+             .collect();
+@@ -2407,6 +2414,14 @@ mod tests {
+     use super::tree::render_dependency_tree;
+     use super::*;
+ 
++    #[test]
++    fn test_bounded_buffer_count_stops_at_limit() {
++        assert_eq!(
++            bounded_buffer_count_sql("\"pgtrickle_changes\".\"changes_123\"", 1001),
++            "(SELECT count(*)::bigint FROM (SELECT 1 FROM \"pgtrickle_changes\".\"changes_123\" LIMIT 1001) AS bounded)"
++        );
++    }
++
+     #[test]
+     fn test_alert_event_as_str() {
+         assert_eq!(AlertEvent::StaleData.as_str(), "stale_data");
+diff --git a/src/refresh/codegen.rs b/src/refresh/codegen.rs
+index 63d37b02..c553b0c9 100644
+--- a/src/refresh/codegen.rs
++++ b/src/refresh/codegen.rs
+@@ -670,6 +670,29 @@ pub(crate) const PLANNER_HINT_NESTLOOP_THRESHOLD: i64 = 100;
+ /// Minimum delta rows before raising `work_mem` for hash joins.
+ pub(crate) const PLANNER_HINT_WORKMEM_THRESHOLD: i64 = 10_000;
+ 
++/// Apply explicit delta-execution settings shared by live and shadow refreshes.
++pub(crate) fn apply_delta_execution_settings(tuning: &crate::catalog::RefreshRuntimeTuning) {
++    let delta_wm = tuning.delta_work_mem_mb;
++    if delta_wm > 0 {
++        let work_mem_sql = format!("SET LOCAL work_mem = '{delta_wm}MB'");
++        if let Err(e) = Spi::run(&work_mem_sql) {
++            pgrx::warning!(
++                "[pg_trickle] P5-1: failed to SET LOCAL work_mem = '{delta_wm}MB': {}. \
++                 Falling back to session work_mem.",
++                e
++            );
++        }
++    }
++    if !crate::config::pg_trickle_delta_enable_nestloop()
++        && let Err(e) = Spi::run("SET LOCAL enable_nestloop = off")
++    {
++        pgrx::debug1!(
++            "[pg_trickle] P5-2: failed to SET LOCAL enable_nestloop: {}",
++            e
++        );
++    }
++}
++
+ /// Minimum Scan-node count before deep-join planner hints activate.
+ /// At 5+ tables the delta SQL generates cascading L₀ snapshot CTEs
+ /// whose intermediate hash joins can spill multi-GB temp files under
+diff --git a/src/refresh/merge/mod.rs b/src/refresh/merge/mod.rs
+index 37aa37b4..fab63c5f 100644
+--- a/src/refresh/merge/mod.rs
++++ b/src/refresh/merge/mod.rs
+@@ -3221,27 +3221,7 @@ fn execute_differential_refresh_inner(
+     let apply_planner = MaterializedApplyPlanner::capture()?;
+ 
+     // ── P5-1 / P5-2: Delta-specific planner hints from GUCs ────────
+-    {
+-        let delta_wm = tuning.delta_work_mem_mb;
+-        if delta_wm > 0 {
+-            let work_mem_sql = format!("SET LOCAL work_mem = '{delta_wm}MB'");
+-            if let Err(e) = Spi::run(&work_mem_sql) {
+-                pgrx::warning!(
+-                    "[pg_trickle] P5-1: failed to SET LOCAL work_mem = '{delta_wm}MB': {}. \
+-                     Falling back to session work_mem.",
+-                    e
+-                );
+-            }
+-        }
+-        if !crate::config::pg_trickle_delta_enable_nestloop()
+-            && let Err(e) = Spi::run("SET LOCAL enable_nestloop = off")
+-        {
+-            pgrx::debug1!(
+-                "[pg_trickle] P5-2: failed to SET LOCAL enable_nestloop = off: {}",
+-                e
+-            );
+-        }
+-    }
++    crate::refresh::apply_delta_execution_settings(tuning);
+ 
+     // ── D-1: Conditional planner hints based on delta size ───────────
+     // Large deltas benefit from hash joins over nested loops. Apply
+diff --git a/src/refresh/orchestrator.rs b/src/refresh/orchestrator.rs
+index d1847f1f..4e852467 100644
+--- a/src/refresh/orchestrator.rs
++++ b/src/refresh/orchestrator.rs
+@@ -255,16 +255,29 @@ pub(crate) fn update_cost_model_summary_for_sts(pgt_ids: &[i64]) -> Result<(), P
+ 
+ fn update_cost_model_summary(pgt_ids: &[i64], backfill: bool) -> Result<(), PgTrickleError> {
+     let sql = "
++        WITH eligible AS MATERIALIZED (
++            SELECT s.pgt_id
++            FROM pgtrickle.pgt_refresh_summary s
++            WHERE s.pgt_id = ANY($1::bigint[])
++               OR ($2::boolean AND NOT EXISTS (
++                   SELECT 1 FROM pgtrickle.pgt_cost_model_summary c WHERE c.pgt_id = s.pgt_id
++               ))
++        ), locked_streams AS MATERIALIZED (
++            SELECT st.pgt_id, st.last_full_ms
++            FROM pgtrickle.pgt_stream_tables st
++            JOIN eligible e USING (pgt_id)
++            FOR KEY SHARE OF st SKIP LOCKED
++        )
+         INSERT INTO pgtrickle.pgt_cost_model_summary
+             (pgt_id, avg_full_ms, avg_diff_ms, sample_count, updated_at)
+         SELECT
+-            s.pgt_id,
++            st.pgt_id,
+             COALESCE(full_samples.avg_full_ms, st.last_full_ms),
+             diff_samples.avg_diff_ms,
+             diff_samples.sample_count,
+             now()
+-        FROM pgtrickle.pgt_refresh_summary s
+-        JOIN pgtrickle.pgt_stream_tables st USING (pgt_id)
++        FROM locked_streams st
++        JOIN pgtrickle.pgt_refresh_summary s USING (pgt_id)
+         LEFT JOIN LATERAL (
+             SELECT AVG(full_ms) AS avg_full_ms
+             FROM (
+@@ -300,10 +313,6 @@ fn update_cost_model_summary(pgt_ids: &[i64], backfill: bool) -> Result<(), PgTr
+                 LIMIT 10
+             ) recent_diff
+         ) diff_samples ON true
+-        WHERE s.pgt_id = ANY($1::bigint[])
+-           OR ($2::boolean AND NOT EXISTS (
+-               SELECT 1 FROM pgtrickle.pgt_cost_model_summary c WHERE c.pgt_id = s.pgt_id
+-           ))
+         ON CONFLICT (pgt_id) DO UPDATE
+             SET avg_full_ms   = EXCLUDED.avg_full_ms,
+                 avg_diff_ms   = EXCLUDED.avg_diff_ms,
+@@ -631,6 +640,46 @@ mod tests {
+         assert!(query_refresh_history_stats(pgt_id, 1_000).is_none());
+     }
+ 
++    #[pg_test]
++    fn test_cost_model_summary_backfill_adds_missing_row() {
++        Spi::run("CREATE TABLE public.cost_backfill_src (id INT PRIMARY KEY)")
++            .expect("create source");
++        Spi::run("INSERT INTO public.cost_backfill_src VALUES (1)").expect("seed source");
++        Spi::run(
++            "SELECT pgtrickle.create_stream_table(
++                'public.cost_backfill_st',
++                'SELECT id FROM public.cost_backfill_src',
++                schedule => '1h',
++                refresh_mode => 'DIFFERENTIAL'
++            )",
++        )
++        .expect("create stream table");
++
++        let pgt_id = Spi::get_one::<i64>(
++            "SELECT pgt_id FROM pgtrickle.pgt_stream_tables
++              WHERE pgt_schema = 'public' AND pgt_name = 'cost_backfill_st'",
++        )
++        .expect("read pgt_id")
++        .expect("stream table exists");
++        Spi::run_with_args(
++            "DELETE FROM pgtrickle.pgt_cost_model_summary WHERE pgt_id = $1",
++            &[pgt_id.into()],
++        )
++        .expect("remove cost summary");
++
++        batch_update_cost_model_summary();
++
++        let restored = Spi::get_one_with_args::<bool>(
++            "SELECT EXISTS (
++                SELECT 1 FROM pgtrickle.pgt_cost_model_summary WHERE pgt_id = $1
++            )",
++            &[pgt_id.into()],
++        )
++        .expect("check backfilled summary")
++        .unwrap_or(false);
++        assert!(restored, "missing cost summary row should be backfilled");
++    }
++
+     fn read_cost_summary(pgt_id: i64) -> (f64, f64, i32) {
+         Spi::connect(|client| {
+             let row = client
+diff --git a/src/refresh/shadow_catchup.rs b/src/refresh/shadow_catchup.rs
+index 7c412679..6883358e 100644
+--- a/src/refresh/shadow_catchup.rs
++++ b/src/refresh/shadow_catchup.rs
+@@ -534,6 +534,13 @@ fn apply_shadow_catchup_window(
+ 
+     // 3. Stage bounded CDC window (lazy bounded-source views; skips full inverse copy unless needed).
+     let mut delta_stage = DeltaStage::prepare(st, &dependencies, prev_frontier, new_frontier)?;
++    // Fresh CDC temp tables lack statistics; catch-up DVM can otherwise choose quadratic joins.
++    for table in delta_stage.source_tables().values() {
++        // nosemgrep: rust.spi.run.dynamic-format — source_tables contains only quoted pg_temp relation names created above.
++        Spi::run(&format!("ANALYZE {table}"))
++            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
++    }
++    crate::refresh::apply_delta_execution_settings(&st.runtime_tuning());
+ 
+     // 4. Generate concrete DVM delta SQL without touching live MERGE_TEMPLATE_CACHE.
+     let delta_result = dvm::generate_delta_query_staged(
+diff --git a/src/scheduler/mod.rs b/src/scheduler/mod.rs
+index e1a22a40..a4304fb5 100644
+--- a/src/scheduler/mod.rs
++++ b/src/scheduler/mod.rs
+@@ -1988,6 +1988,19 @@ fn load_shed_buffer_guard_sample_due(last_sample_ms: u64, now_ms: u64) -> bool {
+     last_sample_ms == 0 || now_ms.saturating_sub(last_sample_ms) >= LOAD_SHED_BUFFER_GUARD_SAMPLE_MS
+ }
+ 
++const LOAD_SHED_BUFFER_GUARD_SQL: &str = "
++    WITH candidate_buffers AS MATERIALIZED (
++        SELECT DISTINCT d.pgt_id, cb.oid AS buffer_oid
++        FROM pgtrickle.pgt_dependencies d
++        JOIN pgtrickle.pgt_change_tracking ct ON ct.source_relid = d.source_relid
++        JOIN pg_class cb ON cb.relname = 'changes_' || ct.source_stable_name
++        JOIN pg_namespace n ON n.oid = cb.relnamespace AND n.nspname = $2
++    )
++    SELECT DISTINCT pgt_id
++    FROM candidate_buffers
++    WHERE pg_total_relation_size(buffer_oid) >= $1
++";
++
+ /// Stream tables whose source buffer reached the storage guard.
+ fn load_shed_buffer_guard_ids() -> Option<HashSet<i64>> {
+     let change_schema = config::pg_trickle_change_buffer_schema();
+@@ -1995,12 +2008,7 @@ fn load_shed_buffer_guard_ids() -> Option<HashSet<i64>> {
+     Spi::connect(|client| {
+         let rows = client
+             .select(
+-                "SELECT DISTINCT d.pgt_id \
+-                 FROM pgtrickle.pgt_dependencies d \
+-                 JOIN pgtrickle.pgt_change_tracking ct ON ct.source_relid = d.source_relid \
+-                 JOIN pg_class cb ON cb.relname = 'changes_' || ct.source_stable_name \
+-                 JOIN pg_namespace n ON n.oid = cb.relnamespace AND n.nspname = $2 \
+-                 WHERE pg_total_relation_size(cb.oid) >= $1",
++                LOAD_SHED_BUFFER_GUARD_SQL,
+                 None,
+                 &[budget.into(), change_schema.trim_matches('"').into()],
+             )
+@@ -4487,6 +4495,20 @@ mod tests {
+         assert!(load_shed_buffer_guard_sample_due(1, 10_001));
+     }
+ 
++    #[test]
++    fn load_shed_buffer_guard_sizes_only_materialized_candidates() {
++        let materialized = LOAD_SHED_BUFFER_GUARD_SQL
++            .find("candidate_buffers AS MATERIALIZED")
++            .expect("buffer candidates stay materialized");
++        let schema_filter = LOAD_SHED_BUFFER_GUARD_SQL
++            .find("n.nspname = $2")
++            .expect("candidates are limited to the change-buffer schema");
++        let relation_size = LOAD_SHED_BUFFER_GUARD_SQL
++            .find("pg_total_relation_size(buffer_oid)")
++            .expect("candidate buffer sizes are checked");
++        assert!(materialized < schema_filter && schema_filter < relation_size);
++    }
++
+     #[test]
+     fn test_refresh_outcome_debug_and_equality() {
+         assert_eq!(RefreshOutcome::Success, RefreshOutcome::Success);
+diff --git a/src/wal_decoder.rs b/src/wal_decoder.rs
+index 8f058653..5626593b 100644
+--- a/src/wal_decoder.rs
++++ b/src/wal_decoder.rs
+@@ -452,14 +452,19 @@ pub fn drop_replication_slot(slot_name: &str) -> Result<(), PgTrickleError> {
+     Ok(())
+ }
+ 
+-fn locked_capture_owner() -> Result<Option<String>, PgTrickleError> {
+-    Spi::get_one::<String>(
++fn locked_capture_owner(skip_locked: bool) -> Result<Option<String>, PgTrickleError> {
++    let lock_clause = if skip_locked {
++        "FOR SHARE SKIP LOCKED"
++    } else {
++        "FOR SHARE"
++    };
++    Spi::get_one::<String>(&format!(
+         "SELECT (SELECT instance_id::text FROM pgtrickle.pgt_capture_instance
+          WHERE singleton AND state='ACTIVE'
+            AND database_oid=(SELECT oid FROM pg_database WHERE datname=current_database())
+            AND system_identifier=(SELECT system_identifier::text FROM pg_control_system())
+-         FOR SHARE)",
+-    )
++         {lock_clause})"
++    ))
+     .map_err(|e| PgTrickleError::SpiError(format!("WAL retirement capture ownership: {e}")))
+ }
+ 
+@@ -498,7 +503,7 @@ fn reserve_slot_cleanup(source_oid: pg_sys::Oid, slot_name: &str) -> Result<(),
+         }
+         Some(true) => {}
+     }
+-    let owner = locked_capture_owner()?.ok_or_else(|| {
++    let owner = locked_capture_owner(false)?.ok_or_else(|| {
+         PgTrickleError::ReplicationSlotError(format!(
+             "slot '{slot_name}' retirement requires active capture ownership"
+         ))
+@@ -539,7 +544,7 @@ fn reserve_slot_cleanup(source_oid: pg_sys::Oid, slot_name: &str) -> Result<(),
+ /// Phase 0 only: the scheduler session lock excludes local creation/adoption.
+ pub fn drain_retired_replication_slots() -> Result<(), PgTrickleError> {
+     use crate::receipt::{RetiredSlotAction, RetiredSlotState};
+-    let Some(owner) = locked_capture_owner()? else {
++    let Some(owner) = locked_capture_owner(true)? else {
+         return Ok(());
+     };
+     let pending = Spi::connect(|client| {
+@@ -3235,7 +3240,7 @@ pub fn finish_wal_transition(
+         return Err(wal_capture_unavailable());
+     }
+     test_wal_receipt_barrier(source_oid, "before_slot_adoption", Some(slot_name))?;
+-    let owner = locked_capture_owner()?.ok_or_else(|| {
++    let owner = locked_capture_owner(false)?.ok_or_else(|| {
+         PgTrickleError::WalTransitionError(format!(
+             "slot '{slot_name}' adoption requires active capture ownership"
+         ))
+diff --git a/tests/e2e_bgworker_tests.rs b/tests/e2e_bgworker_tests.rs
+index b18e6c66..8a25dc66 100644
+--- a/tests/e2e_bgworker_tests.rs
++++ b/tests/e2e_bgworker_tests.rs
+@@ -368,6 +368,92 @@ async fn test_auto_refresh_differential_mode() {
+         .await;
+ }
+ 
++/// A locked FULL refresh must not stop an unrelated scheduled stream.
++#[tokio::test]
++async fn test_scheduler_progresses_while_capture_heartbeat_is_locked() {
++    let db = E2eDb::new_on_postgres_db().await.with_extension().await;
++    configure_fast_scheduler(&db).await;
++
++    db.execute(
++        "CREATE FUNCTION public.capture_lock_slow_value(v INT) RETURNS INT \
++         LANGUAGE plpgsql VOLATILE STRICT AS $$ \
++         BEGIN PERFORM pg_sleep(0.05); RETURN v; END $$",
++    )
++    .await;
++    db.execute("CREATE TABLE public.capture_lock_full_src (id INT PRIMARY KEY, val INT)")
++        .await;
++    db.execute(
++        "INSERT INTO public.capture_lock_full_src \
++         SELECT g, g * 10 FROM generate_series(1, 200) g",
++    )
++    .await;
++    db.create_st(
++        "slow_capture_lock_full_st",
++        "SELECT id, capture_lock_slow_value(val) AS val \
++         FROM public.capture_lock_full_src",
++        "1h",
++        "FULL",
++    )
++    .await;
++
++    db.execute("CREATE TABLE public.capture_lock_src (id INT PRIMARY KEY, val INT)")
++        .await;
++    db.execute("INSERT INTO public.capture_lock_src VALUES (1, 10)")
++        .await;
++    db.create_st(
++        "capture_lock_st",
++        "SELECT id, val FROM public.capture_lock_src",
++        "1s",
++        "DIFFERENTIAL",
++    )
++    .await;
++
++    let refresh = {
++        let pool = db.pool.clone();
++        tokio::spawn(async move {
++            sqlx::query("SELECT pgtrickle.refresh_stream_table('slow_capture_lock_full_st')")
++                .execute(&pool)
++                .await
++        })
++    };
++    let full_refresh_active = db
++        .wait_for_condition(
++            "manual locked FULL refresh is active",
++            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
++             WHERE state = 'active' AND query LIKE '%refresh_stream_table%' \
++             AND query LIKE '%slow_capture_lock_full_st%')",
++            Duration::from_secs(10),
++            Duration::from_millis(50),
++        )
++        .await;
++
++    db.execute("INSERT INTO public.capture_lock_src VALUES (2, 20)")
++        .await;
++    let progressed_while_locked = db
++        .wait_for_condition(
++            "unrelated scheduled refresh completed during FULL",
++            "SELECT EXISTS (SELECT 1 FROM public.capture_lock_st WHERE id = 2) \
++             AND EXISTS (SELECT 1 FROM pg_stat_activity \
++                 WHERE state = 'active' AND query LIKE '%refresh_stream_table%' \
++                 AND query LIKE '%slow_capture_lock_full_st%')",
++            Duration::from_secs(15),
++            Duration::from_millis(100),
++        )
++        .await;
++    let refresh_result = tokio::time::timeout(Duration::from_secs(30), refresh)
++        .await
++        .expect("locked FULL refresh did not finish")
++        .expect("locked FULL refresh task failed");
++    refresh_result.expect("locked FULL refresh failed");
++
++    assert!(
++        full_refresh_active && progressed_while_locked,
++        "unrelated scheduled stream must refresh while the locked FULL is still active"
++    );
++    assert_eq!(db.count("public.capture_lock_st").await, 2);
++    assert_eq!(db.count("public.slow_capture_lock_full_st").await, 200);
++}
++
+ /// Verify that the scheduler writes refresh history records for
+ /// successful auto-refreshes (unlike manual refresh which does not).
+ #[tokio::test]

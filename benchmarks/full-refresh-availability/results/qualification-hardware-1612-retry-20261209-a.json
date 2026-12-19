@@ -1,0 +1,30 @@
+{
+  "captured_at": "2026-12-09T14:12:04.396004+00:00",
+  "data_mount": {
+    "free_bytes_before": 248084684800,
+    "total_bytes": 994662584320
+  },
+  "docker": {
+    "cpu_count": 10,
+    "image": "pg_trickle_e2e:1612-pin-preflight-20261209-amd64",
+    "memory_total_bytes": 8319438848,
+    "server_version": "29.10.1"
+  },
+  "host": {
+    "logical_cpus": 10,
+    "logical_cpus_sysctl": "10",
+    "machine": "arm64",
+    "memory_bytes": "34359738368",
+    "physical_cpus": "10",
+    "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+    "processor": "arm"
+  },
+  "omitted_fields": [
+    "hostname",
+    "container_inspect"
+  ],
+  "source_artifact": {
+    "path": "benchmarks/full-refresh-availability/results/1612-retry-20261209-a-attempt-1-insert-shadow/hardware.json",
+    "sha256": "d18e57f101752fc482a0421a2c0b5e1f9e1ba69e62687fe1075e124ed0e6623e"
+  }
+}

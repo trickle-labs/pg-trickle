@@ -1,0 +1,122 @@
+{
+  "run_id": "20261207T200855Z-15728",
+  "started_at": "2026-12-07T20:08:55.403413+00:00",
+  "finished_at": "2026-12-07T20:38:13.374629+00:00",
+  "rows": 25000000,
+  "mode": "both",
+  "seed": 1561,
+  "commit_sha": "3bcd530f4d9dbe1a0fb37cab5a676f5f750098ce",
+  "pg_version": "18.7 (Debian 18.7-1.pgdg12+2)",
+  "initial_ingested_at": "2026-12-07 20:08:55.403413+00:00",
+  "default_full_refresh_strategy": "locked",
+  "image": "pg_trickle_e2e:latest",
+  "image_id": "sha256:2877616d9708a49feab9905617dd5b405b2c7efcfac96f83653120d822d92eb9",
+  "source_diff_sha256": "ca21544be496535d8f8162bae2e03ef37273105a3e5b4cf88cd0e507555e939b",
+  "runner_sha256": "12755a530600138687a741e6785181fbca1450e13af3ff0a21cd11e855f372c0",
+  "hardware_specs": {
+    "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+    "machine": "arm64",
+    "processor": "arm",
+    "logical_cpus": 10,
+    "physical_cpus": "10",
+    "memory_bytes": "34359738368",
+    "data_mount_total_bytes": 994662584320,
+    "docker_server_version": "29.10.1",
+    "docker_ncpu": 10,
+    "docker_mem_total": 8319438848
+  },
+  "silver_bytes": 11714961408,
+  "silver_size_matches_11gb_within_15pct": true,
+  "available_disk_bytes_before": 278330695680,
+  "headroom_2_5x_sufficient_each_run": true,
+  "headroom_2_5x_bytes": 29287403520,
+  "evidence_complete": false,
+  "qualification_status": "INCOMPLETE",
+  "availability": {
+    "locked": {
+      "attempts": 1,
+      "completed": 0,
+      "passed_correctness_and_cycles": 0,
+      "completion_rate_pct": 0.0,
+      "pass_rate_pct": 0.0,
+      "outcomes_in_denominator": [
+        "ABORTED"
+      ]
+    },
+    "shadow": {
+      "attempts": 0,
+      "completed": 0,
+      "passed_correctness_and_cycles": 0,
+      "completion_rate_pct": null,
+      "pass_rate_pct": null,
+      "outcomes_in_denominator": []
+    }
+  },
+  "runs": [
+    {
+      "run_id": 1,
+      "mode": "insert",
+      "strategy": "locked",
+      "rows": 25000000,
+      "seed": 1561,
+      "started_at": "2026-12-07T20:09:00.963331+00:00",
+      "outcome": "ABORTED",
+      "topology": {
+        "silver": 11714961408,
+        "silver_pgt_id": 1,
+        "gold": 408698880,
+        "gold_pgt_id": 2,
+        "silver_refresh_mode": "DIFFERENTIAL",
+        "source_a": 7656267776,
+        "source_b": 665853952,
+        "gold_consumers": 1,
+        "gold_consumer_names": [
+          "gold_1.umsatz_kunde_monat"
+        ],
+        "wal_bytes_start": 43508454532,
+        "strategy": "locked",
+        "pg_version": "18.7 (Debian 18.7-1.pgdg12+2)",
+        "initial_rows": 25000000,
+        "source_a_rows": 23000000,
+        "source_b_rows": 2000000
+      },
+      "workload_config": {
+        "silver_configured_refresh_mode": "DIFFERENTIAL",
+        "locked_full_request": "pgtrickle.reinitialize_stream_table and manual refresh in one transaction while workload is active",
+        "cdc_trigger_mode": "statement",
+        "source_writer_clients": 2,
+        "source_writer_target_tps": 5.0,
+        "other_writer_clients": 1,
+        "other_writer_target_tps": 1.0,
+        "unrelated_stream_schedule_seconds": 1,
+        "silver_reader_clients": 4,
+        "gold_reader_clients": 2,
+        "batch_min_rows": 1000,
+        "batch_max_rows": 1000,
+        "startup_warmup_seconds": 10,
+        "differential_cycle_writer_target_tps": 0.5,
+        "resource_sampler_interval_seconds": 10,
+        "resource_sampler_parallel_workers": 0,
+        "resource_sampling_method": "relation sizes and pg_stat_all_tables.n_live_tup; writer progress from pg_stat_activity; silver freshness from data_timestamp",
+        "lock_sampler_interval_seconds": 0.1
+      },
+      "headroom": {
+        "available_bytes_before_refresh": 249240920064,
+        "required_2_5x_bytes": 29287403520,
+        "sufficient": true
+      },
+      "writer_startup": {
+        "initial_rows": 25000000,
+        "largest_committed_source_id": 25053000
+      },
+      "error": "qualification run interrupted by operator",
+      "refresh": {
+        "state": "ABORTED",
+        "error": "qualification run interrupted by operator"
+      },
+      "finished_at": "2026-12-07T20:38:10.601172+00:00",
+      "artifact_path": "benchmarks/full-refresh-availability/results/20261207T200855Z-15728/run-1-insert-locked"
+    }
+  ],
+  "artifact_path": "benchmarks/full-refresh-availability/results/20261207T200855Z-15728"
+}
