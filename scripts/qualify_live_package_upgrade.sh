@@ -327,6 +327,11 @@ BATCHES_BEFORE="$(psql "SELECT md5(COALESCE(string_agg(row_to_json(b)::text, '|'
 PAYLOAD_BEFORE="$(psql "SELECT md5(COALESCE(string_agg(row_to_json(p)::text, '|' \
     ORDER BY batch_token, ordinal), '')) FROM ${DELTA_RELATION} p")"
 if [[ "$SYNTHETIC_BASELINE" != true ]]; then
+    # Older scheduler ticks can wait on the capture-row lock held by quiesce.
+    if [[ "$FROM_VERSION" == "0.106.1" || "$FROM_VERSION" == "0.108.3" ]]; then
+        DRAINED="$(psql 'SELECT pgtrickle.drain(30)')"
+        [[ "$DRAINED" == "t" ]] || { echo "historical scheduler did not drain" >&2; exit 1; }
+    fi
     QUIESCED="$(psql 'SELECT pgtrickle.quiesce(30)')"
     [[ "$QUIESCED" == "t" ]] || { echo "upgrade quiesce failed" >&2; exit 1; }
 fi
