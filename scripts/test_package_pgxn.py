@@ -23,15 +23,17 @@ def git(command, **kwargs):
     if command[1] == "rev-parse":
         return SHA
     if command[1] == "ls-tree":
-        return "\n".join([
-            "src/lib.rs", "benches/refresh_bench.rs", SUPPORTED, f"sql/{NAME}",
+        paths = [
+            "src/lib.rs", SUPPORTED, f"sql/{NAME}",
             f"sql/archive/migrations/{NAME}", "sql/pg_trickle--0.109.0--0.110.0.sql",
             "sql/archive/pg_trickle--0.110.0.sql",
-        ])
+        ]
+        return "\n".join(paths)
     path = command[2].removeprefix(SHA + ":")
     return {
         "META.json": b'{"name":"pg_trickle","version":"0.109.0","provides":{"pg_trickle":{"version":"0.109.0"}}}',
         "docs/upgrade-support-manifest.json": b'{"supported_source_versions":["0.106.1"]}',
+        "Cargo.toml": b"[package]\nname = \"pg_trickle\"\n\n[[bench]]\nname = \"refresh_bench\"\nharness = false\n\n[[bench]]\nname = \"pgvector_bench\"\n",
     }.get(path, path.encode())
 
 
@@ -50,8 +52,13 @@ class PgxnTests(unittest.TestCase):
                     f"{ROOT}/{SUPPORTED}", f"{ROOT}/sql/{NAME}",
                     f"{ROOT}/sql/archive/pg_trickle--0.109.0.sql",
                 ])
-                for name in ["Makefile", "Cargo.lock", "benches/refresh_bench.rs", "scripts/gen_test_schema.py"]:
+                for name in ["Makefile", "Cargo.lock", "scripts/gen_test_schema.py"]:
                     self.assertTrue(archive.read(f"{ROOT}/{name}"))
+                manifest = archive.read(f"{ROOT}/Cargo.toml").decode()
+                self.assertIn("autobenches = false", manifest)
+                self.assertNotIn("[[bench]]", manifest)
+                self.assertFalse(any(name.startswith(f"{ROOT}/benches/") for name in archive.namelist()))
+                self.assertFalse(any(name.startswith(f"{ROOT}/benchmarks/") for name in archive.namelist()))
 
     def test_missing_supported_path(self):
         def missing(command, **kwargs):

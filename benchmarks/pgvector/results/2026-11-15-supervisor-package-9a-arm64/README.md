@@ -1,7 +1,7 @@
 # Packaged supervisor during concurrent refresh
 
 On 2026-11-15 the opt-in supervisor test passed with pgvector
-[0.8.1](supervisor-081.log) and [0.8.7](supervisor-087.log), PostgreSQL 18.6,
+[0.8.1](../../../EVIDENCE_ARCHIVE.md) and [0.8.7](../../../EVIDENCE_ARCHIVE.md), PostgreSQL 18.6,
 and Linux ARM64 Docker on an Apple M1 Pro. The test source and v0.109.0
 package came from integrated commit `9a0e39a121001b1729ec9ab082499bd8e432cfdd`.
 The archive was artifact `13734025185` from
@@ -21,14 +21,14 @@ artificially held snapshot; they do not establish capacity or least-privilege
 behavior under sustained load.
 
 The package was copied into each test container before startup. The
-[0.8.1](attest-081.json.gz) and [0.8.7](attest-087.json.gz) observations
+[0.8.1](../../../EVIDENCE_ARCHIVE.md) and [0.8.7](../../../EVIDENCE_ARCHIVE.md) observations
 each match all 157 candidate files and payload digest
 `1fed301b8ff98ccf9922e91bf48a4579552a84da4ebd6d473e202e1ca0d279f0`
 at initialization. This does not inspect mapped library bytes. Main advanced
 after this candidate, so it is not qualification of the updated base.
 
 The first build used system Python 3.9 and failed before running tests because
-the build script requires newer type syntax; its [log](build-python39-failure.log)
+the build script requires newer type syntax; its [log](../../../EVIDENCE_ARCHIVE.md)
 is retained. The successful runs used Python 3.12 and a freshly built test
 binary. Base image IDs were
 `sha256:cdff3048cba997d65c23596692fed5133696895473cdd2f53bb6b284f4787e95`

@@ -14,12 +14,12 @@ the completed stream exactly matches its source. The sequence lasted at least
 30 seconds per index; it is a controlled, paced workload on a small corpus.
 
 On PostgreSQL 18.6 / Linux ARM64 Docker on an Apple M1 Pro, the
-[pgvector 0.8.1 run](pgvector-081.log) took 35.20 seconds for HNSW and
-35.09 seconds for IVFFlat. The [0.8.7 run](pgvector-087.log) took 35.13
+[pgvector 0.8.1 run](../../../EVIDENCE_ARCHIVE.md) took 35.20 seconds for HNSW and
+35.09 seconds for IVFFlat. The [0.8.7 run](../../../EVIDENCE_ARCHIVE.md) took 35.13
 and 33.84 seconds, respectively. Images were
 `sha256:cdff3048cba997d65c23596692fed5133696895473cdd2f53bb6b284f4787e95`
 and `sha256:f1a28666a96308630d613d012b3889628ab8f295d7e2f0a436c000011ba31332`.
-The [0.8.1](attestation-081.json.gz) and [0.8.7](attestation-087.json.gz)
+The [0.8.1](../../../EVIDENCE_ARCHIVE.md) and [0.8.7](../../../EVIDENCE_ARCHIVE.md)
 observations each matched all 157 candidate PostgreSQL payload files, with
 payload digest `0cf46931a74ff096067c1000fddcf70d78362b2f4a25b9f9f3a7aaad39f84001`.
 The worker SQL came from the same extracted archive. The attestation metadata

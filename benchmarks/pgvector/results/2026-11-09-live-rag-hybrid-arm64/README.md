@@ -7,10 +7,10 @@ Docker on an Apple M1 Pro, with development images, not the final candidate
 artifact. They verify functional behavior, not performance or large-scale
 retrieval quality.
 
-- [pgvector 0.8.1](pgvector-081.log) and [0.8.7](pgvector-087.log): the three
+- [pgvector 0.8.1](../../../EVIDENCE_ARCHIVE.md) and [0.8.7](../../../EVIDENCE_ARCHIVE.md): the three
   live RAG tests, including a restricted reader, an empty unauthorized tenant,
   and a 384-dimensional vector.
-- pgvector 0.8.7 at [768](dim-768.log) and [1536](dim-1536.log) dimensions:
+- pgvector 0.8.7 at [768](../../../EVIDENCE_ARCHIVE.md) and [1536](../../../EVIDENCE_ARCHIVE.md) dimensions:
   the wide-vector setup and measurement test.
 
 The development image IDs were

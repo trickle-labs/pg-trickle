@@ -48,7 +48,7 @@ candidate package with pgvector 0.8.7. Its staged scan estimated and returned
 5,000 rows in one loop under a hash join. The refresh again recorded
 `STATE_REJECTED` / `ChangeLimit` and a bound group-rescan rebase. This is
 candidate-bound structural evidence, not a paired timing measurement; the
-historical image remains uncertified. The [candidate evidence bundle](candidate-4049-evidence.tar.gz)
+historical image remains uncertified. The [candidate evidence bundle](../../../EVIDENCE_ARCHIVE.md)
 has SHA-256 `12d8d27388ddd2787ad5c2f87033118a084d3168faf32f504000fb0632c52df7`.
 It contains the SQL, raw plan logs, package provenance and the separate
 2,000-refresh drift logs and installation observations. All five selected
@@ -59,7 +59,7 @@ output. Its manifest and installation observations alone cannot independently
 reverify source and image binding; the package came from
 [hosted run 49345335493](https://github.com/trickle-labs/pg-trickle/actions/runs/49345335493).
 
-The [raw evidence bundle](evidence.tar.gz) has SHA-256
+The [raw evidence bundle](../../../EVIDENCE_ARCHIVE.md) has SHA-256
 `9c5b08998db5fc5619c8b832892394be651e8df78cfa6d6a0296ba40acc2a06d`.
 It contains the logs, reports, resource samples, plan traces and per-file
 hashes from:

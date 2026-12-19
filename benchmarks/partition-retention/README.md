@@ -1,5 +1,12 @@
 # Partition retention benchmark
 
+Raw JSON results and plans are stored in the [verified evidence archive](../EVIDENCE_ARCHIVE.md).
+The measurement summaries below remain in this README, and relative `results/*.json`
+paths refer to the archived snapshot from revision
+`8eee31c6c6e689d089891cc28158054236902314`.
+The eight JSON inputs used by `scripts/test_partition_retention_benchmark.py`
+remain as plan-analysis fixtures; all other generated result JSON is externalized.
+
 For the full partition regression suite, build a test-only image with the same
 feature enabled in both the extension and test binary:
 
@@ -143,7 +150,7 @@ do not compare a smoke run or proxy plan as a production measurement.
 One run per size on 2026-11-17 used PostgreSQL 18.6 on arm64 in Docker
 29.9.2, with 10 visible CPUs and approximately 7.75 GiB container memory.
 The test image included the E2E test hooks. The full JSON results and plans
-are in [results](results/). Times below are milliseconds; refresh is the
+are in the external [benchmark evidence archive](../EVIDENCE_ARCHIVE.md). Times below are milliseconds; refresh is the
 measured SQL call, while the recorded reinitialization durations were 3,402
 and 9,154 ms respectively.
 

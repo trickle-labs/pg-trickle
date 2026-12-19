@@ -10,6 +10,27 @@ from zipfile import ZipFile, ZipInfo
 from check_upgrade_boundary import EDGE, NAME, version
 
 
+def pgxn_manifest(data: bytes) -> bytes:
+    output = []
+    in_bench = False
+    removed = 0
+    for line in data.decode().splitlines():
+        # PGXN builds the extension, so omit Cargo's benchmark targets and sources.
+        if line == "[[bench]]":
+            in_bench = True
+            removed += 1
+            continue
+        if line.startswith("["):
+            in_bench = False
+        if not in_bench:
+            output.append(line)
+            if line == "[package]":
+                output.append("autobenches = false")
+    if not removed:
+        raise ValueError("Cargo.toml has no benchmark targets to exclude")
+    return ("\n".join(output) + "\n").encode()
+
+
 def build(tag: str, commit: str) -> Path:
     if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
         raise ValueError("expected a release version tag")
@@ -26,14 +47,14 @@ def build(tag: str, commit: str) -> Path:
     ):
         raise ValueError("PGXN metadata does not match the release")
 
-    # git archive normally drops the locked dependencies, benches and build script inputs.
+    # Read selected tree blobs directly because export-ignore omits build inputs.
     files = {
         ".cargo/config.toml", "Cargo.toml", "Cargo.lock", "build.rs", "pg_trickle.control",
         "META.json", "README.md", "INSTALL.md", "LICENSE", "CHANGELOG.md",
         "scripts/gen_test_schema.py", f"sql/archive/pg_trickle--{current}.sql", f"sql/{NAME}",
     }
     paths = subprocess.check_output(
-        ["git", "ls-tree", "-r", "--name-only", commit, "src", "benches", "verification", "sql"], text=True
+        ["git", "ls-tree", "-r", "--name-only", commit, "src", "verification", "sql"], text=True
     )
     reachable = {current}
     edges = []
@@ -58,6 +79,8 @@ def build(tag: str, commit: str) -> Path:
         for path in sorted(files | {"Makefile"}):
             if path == "Makefile":
                 data = Path(__file__).with_name("pgxn.mk").read_bytes()
+            elif path == "Cargo.toml":
+                data = pgxn_manifest(blob(path))
             else:
                 data = blob(path)
             # Fixed timestamps and stored bytes make the reviewed checksum portable.

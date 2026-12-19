@@ -75,7 +75,7 @@ numbers are smoke observations, not scaling or capacity claims.
 
 [Hosted benchmark run 42588168262](https://github.com/trickle-labs/pg-trickle/actions/runs/42588168262)
 repeated the instrumented explicit-merge controls on Linux amd64, with five
-one-row updates per case. Its [raw measurements](hosted-amd64.json) show the
+one-row updates per case. Its [raw measurements](../../../EVIDENCE_ARCHIVE.md) show the
 same sequential tuple returns as the local control for every corresponding
 case and round. The run's 384-dimensional artifact also contains the full
 nested-plan log, host details, and package-file hashes (90-day retention).

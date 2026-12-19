@@ -35,7 +35,7 @@ These are single unpaired runs without warmup or controlled concurrency; the
 differences cannot be attributed solely to the selector. They do not measure
 switching, rebase cost, or a cold-start policy, and do not establish a general
 threshold. Earlier intermittent smoke failures remain unexplained. Raw reports:
-[baseline](baseline.json) and [candidate](candidate.json).
+[baseline](../../../EVIDENCE_ARCHIVE.md) and [candidate](../../../EVIDENCE_ARCHIVE.md).
 
 As an additional smoke check, the candidate image passed ten sequential fresh
 container runs each at 100 and 1,000 initial rows, 384 dimensions, one ANN

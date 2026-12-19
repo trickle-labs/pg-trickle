@@ -8,7 +8,7 @@ commit `7e7b51c2a7f31cdf24d06408cd815e4b6b147a77`, artifact `14161540423`,
 SHA-256 `90d121bfa63fb30197ce535a78be93367b0f8e72dad2ae52d06b0b9a9e94591b`.
 The image ID was
 `sha256:f1a28666a96308630d613d012b3889628ab8f295d7e2f0a436c000011ba31332`.
-Both [forced](attest-forced.json.gz) and [bounded](attest-bounded.json.gz)
+Both [forced](../../../EVIDENCE_ARCHIVE.md) and [bounded](../../../EVIDENCE_ARCHIVE.md)
 installation observations matched all 157 candidate and installed files and
 payload digests at startup. This is not the final integrated package.
 
@@ -34,15 +34,15 @@ Mean refresh milliseconds over two calls:
 For 1,000 subscriptions, the first forced refresh returned 30,000 sequential
 stream tuples without ANALYZE and 20,000 with ANALYZE; the forced zero controls
 returned 10,000 and zero. These are repeated tuple visits, not distinct rows,
-and omit work through other paths. A retained [forced predicate plan](forced-predicate-plan.json)
-reads compacted old/new temporary rows; a retained [bounded predicate plan](bounded-predicate-plan.json)
-uses an identity-index probe. [Forced](forced-stream-plans.json) and
-[bounded](bounded-stream-plans.json) stream-plan excerpts are also retained.
+and omit work through other paths. A retained [forced predicate plan](../../../EVIDENCE_ARCHIVE.md)
+reads compacted old/new temporary rows; a retained [bounded predicate plan](../../../EVIDENCE_ARCHIVE.md)
+uses an identity-index probe. [Forced](../../../EVIDENCE_ARCHIVE.md) and
+[bounded](../../../EVIDENCE_ARCHIVE.md) stream-plan excerpts are also retained.
 
-The complete [forced](forced.json) and [bounded](bounded.json) measurements
+The complete [forced](../../../EVIDENCE_ARCHIVE.md) and [bounded](../../../EVIDENCE_ARCHIVE.md) measurements
 include individual refresh, commit and post-commit listener-wait times,
-strategies and tuple counters; the [forced test log](forced-test.log.gz) and
-[bounded test log](bounded-test.log.gz) retain their output. Container log
+strategies and tuple counters; the [forced test log](../../../EVIDENCE_ARCHIVE.md) and
+[bounded test log](../../../EVIDENCE_ARCHIVE.md) retain their output. Container log
 retention truncated older nested plans during these high-volume cases: the
 captured tails retain only one start marker each, so they cannot represent every
 case. Their local SHA-256 values are

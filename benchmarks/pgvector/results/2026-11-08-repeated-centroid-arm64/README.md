@@ -46,7 +46,7 @@ frequently rewritten groups. Auxiliary bytes, WAL, source tuple counters and
 plans are included for the separate initial instrumented sample in each report,
 not for every repeated observation.
 
-The [384](384.json), [768](768.json), and [1536](1536.json) reports include all
+The [384](../../../EVIDENCE_ARCHIVE.md), [768](../../../EVIDENCE_ARCHIVE.md), and [1536](../../../EVIDENCE_ARCHIVE.md) reports include all
 rounds, their execution order, strategies and observations. More diverse group
 sizes, rewrite rates and controlled repetitions are needed before choosing or
 calibrating an automatic strategy-selection policy.

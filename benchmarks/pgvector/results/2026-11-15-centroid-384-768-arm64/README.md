@@ -22,10 +22,10 @@ numerical, recovery, or workload envelope.
 
 | Dimensions | pgvector | Test log | Installation record |
 | ---: | --- | --- | --- |
-| 384 | 0.8.1 | [log](drift-384-081.log) | [record](attest-384-081.json.gz) |
-| 384 | 0.8.7 | [log](drift-384-087.log) | [record](attest-384-087.json.gz) |
-| 768 | 0.8.1 | [log](drift-768-081.log) | [record](attest-768-081.json.gz) |
-| 768 | 0.8.7 | [log](drift-768-087.log) | [record](attest-768-087.json.gz) |
+| 384 | 0.8.1 | [log](../../../EVIDENCE_ARCHIVE.md) | [record](../../../EVIDENCE_ARCHIVE.md) |
+| 384 | 0.8.7 | [log](../../../EVIDENCE_ARCHIVE.md) | [record](../../../EVIDENCE_ARCHIVE.md) |
+| 768 | 0.8.1 | [log](../../../EVIDENCE_ARCHIVE.md) | [record](../../../EVIDENCE_ARCHIVE.md) |
+| 768 | 0.8.7 | [log](../../../EVIDENCE_ARCHIVE.md) | [record](../../../EVIDENCE_ARCHIVE.md) |
 
 All four cases passed. Each reported 1,962 latest-history algebraic
 observations and zero unbound refreshes. The maximum absolute component

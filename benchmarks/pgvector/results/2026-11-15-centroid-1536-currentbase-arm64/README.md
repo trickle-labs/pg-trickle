@@ -1,7 +1,7 @@
 # Current-main package centroid checks
 
 On 2026-11-15, the seeded 1,536-dimensional churn test passed 2,000 refresh
-calls on pgvector [0.8.1](drift-081.log) and [0.8.7](drift-087.log), using
+calls on pgvector [0.8.1](../../../EVIDENCE_ARCHIVE.md) and [0.8.7](../../../EVIDENCE_ARCHIVE.md), using
 test source `786ba8b95be807a91b65f4999c03764241acd446`. The package was
 the v0.109.0 Linux ARM64 artifact `14161540423` from
 [qualification run 43710039862](https://github.com/trickle-labs/pg-trickle/actions/runs/43710039862),
@@ -22,14 +22,14 @@ these samples are not performance or capacity measurements.
 
 The crash-recovery test with same-snapshot diagnostics from source
 `a585375b06c9cbb093150766f81bc50d7a7f2139` also passed once on
-[0.8.1](crash-081.log) and [0.8.7](crash-087.log). The added failure message
+[0.8.1](../../../EVIDENCE_ARCHIVE.md) and [0.8.7](../../../EVIDENCE_ARCHIVE.md). The added failure message
 records actual and native values, binary equality, frontiers, materialized
 transaction, strategy and refresh reason. Passing runs validate the test
 query but do not explain the earlier hosted combined-assertion failure.
 
-Installation records for the [0.8.1 churn](attest-081.json.gz),
-[0.8.7 churn](attest-087.json.gz), [0.8.1 crash](attest-crash-081.json.gz),
-and [0.8.7 crash](attest-crash-087.json.gz) tests each match all 157 candidate
+Installation records for the [0.8.1 churn](../../../EVIDENCE_ARCHIVE.md),
+[0.8.7 churn](../../../EVIDENCE_ARCHIVE.md), [0.8.1 crash](../../../EVIDENCE_ARCHIVE.md),
+and [0.8.7 crash](../../../EVIDENCE_ARCHIVE.md) tests each match all 157 candidate
 files and payload digest
 `ce7bf0734e7caf17b941a6c49507393670bf63960ef602c02cf217e0965d8913` at
 container initialization. The checks do not inspect mapped library bytes.

@@ -31,8 +31,8 @@ PGS_E2E_PLATFORM=linux/arm64 PGS_E2E_IMAGE=pg_trickle_e2e_pgvector:$VERSION \
 
 The host also supplied its Docker socket through `DOCKER_HOST` and used a
 Python 3 installation compatible with the schema generator. Logs:
-[main 0.8.1](pgvector-0.8.1.log), [main 0.8.7](pgvector-0.8.7.log),
-[recipes 0.8.1](recipes-0.8.1.log), and [recipes 0.8.7](recipes-0.8.7.log).
+[main 0.8.1](../../../EVIDENCE_ARCHIVE.md), [main 0.8.7](../../../EVIDENCE_ARCHIVE.md),
+[recipes 0.8.1](../../../EVIDENCE_ARCHIVE.md), and [recipes 0.8.7](../../../EVIDENCE_ARCHIVE.md).
 These tests do not resolve the intermittent benchmark failures in the
 [rewrite report](../2026-11-08-rewrite-centroid-arm64/README.md), qualify a
 centroid cost threshold, or replace the repository's full test and upgrade tiers.

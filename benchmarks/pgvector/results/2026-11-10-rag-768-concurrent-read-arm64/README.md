@@ -9,8 +9,8 @@ memory on an Apple M1 Pro. The image was
 The earlier v0.109.0 archive, candidate
 `1e291536bf0380b37a509b730155ca3d3a0ccea4`, had SHA-256
 `2cd9d52c1d9d744557e2f16a7faf1cb5c44213fdc72c72beebed37122b34f73b`.
-The [report](results.json.gz) records successful before-and-after attestation
-of 157 installed files and database identity. The [log](run.log.gz) includes
+The [report](../../../EVIDENCE_ARCHIVE.md) records successful before-and-after attestation
+of 157 installed files and database identity. The [log](../../../EVIDENCE_ARCHIVE.md) includes
 the initial full-refresh fallback and measured differential refreshes.
 
 All three corpora matched the defining query after initialization and each

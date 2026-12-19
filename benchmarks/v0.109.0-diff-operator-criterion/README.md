@@ -82,9 +82,10 @@ Across the final Criterion samples, 95% mean confidence intervals were
 3,331.448–3,352.631 ns (baseline scan), 3,404.860–3,431.713 ns (candidate
 scan), 15,965.679–16,051.803 ns (baseline UNION), and
 15,603.657–15,731.121 ns (candidate UNION). Criterion sample distributions,
-estimates, and outliers for all 46 comparisons are retained in
-[`final-criterion-estimates.tar.gz`](final-criterion-estimates.tar.gz); the
-full comparison is [`final-comparison.json`](final-comparison.json).
+estimates, and outliers for all 46 comparisons are retained in the
+[verified benchmark evidence archive](../EVIDENCE_ARCHIVE.md) under
+`benchmarks/v0.109.0-diff-operator-criterion/final-criterion-estimates.tar.gz`;
+the full comparison is [`final-comparison.json`](final-comparison.json).
 
 SHA-256 values for the retained comparisons and raw distributions:
 

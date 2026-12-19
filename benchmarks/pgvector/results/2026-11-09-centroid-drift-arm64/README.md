@@ -8,7 +8,7 @@ positive and negative components. After every call the test compares every
 group and component with a fresh native pgvector `avg`, using the bound
 `1e-5 + 1e-6 * abs(native_component)` and checking group counts and NULLs.
 
-The complete checkpoint report is in [drift.json](drift.json). The maximum
+The complete checkpoint report is in [drift.json](../../../EVIDENCE_ARCHIVE.md). The maximum
 observed component error was zero at the output's float32 precision. The
 latest completed history entry reported the algebraic strategy at 1,962 of
 the 2,000 observations; this is not a count of distinct refreshes because a
@@ -26,7 +26,7 @@ artifact.
 The same seeded 2,000-call test also passed in [hosted run
 42589900529](https://github.com/trickle-labs/pg-trickle/actions/runs/42589900529)
 on Linux amd64 at commit `365acea5f93f245ce3656a818fde38e2a8f57b57`.
-Its [checkpoint report](hosted-amd64.json) likewise recorded zero component
+Its [checkpoint report](../../../EVIDENCE_ARCHIVE.md) likewise recorded zero component
 error at output precision and 1,962 algebraic history observations. Host
 details and package-file hashes are included alongside it. This independently
 built development image is not the final release artifact.

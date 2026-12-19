@@ -7,18 +7,18 @@ The [retained workflow artifact](https://github.com/trickle-labs/pg-trickle/acti
 contains the complete suite results, logs, and raw Criterion estimates.
 
 - The recovery suite's selector omitted four required scheduler tests. The
-  [log](recovery.log.gz) shows the 13 selected cases passed, but the four
+  [log](../../../EVIDENCE_ARCHIVE.md) shows the 13 selected cases passed, but the four
   omitted cases were not observed; release evidence correctly rejected it.
 - The WAL-retirement suite used the light harness, whose shared-container
   fixture lacks the restart method needed to compile the test binary. The
-  [compiler output](wal-retirement.log.gz) is retained. Restart cases require
+  [compiler output](../../../EVIDENCE_ARCHIVE.md) is retained. Restart cases require
   an isolated full E2E container rather than restarting a shared light fixture.
 - The Criterion comparison against published v0.108.3 reported 42 gated
   regressions initially and 41 on the candidate retry; 40 names appeared in
   both lists. The retry compared 113 benchmarks with a 10% relative threshold
   and 250 ns absolute floor. These include SQL-generation microbenchmarks;
   they are not end-to-end query latency measurements. The
-  [full comparison log](criterion.log.gz) and [summary](criterion.json) are
+  [full comparison log](../../../EVIDENCE_ARCHIVE.md) and [summary](../../../EVIDENCE_ARCHIVE.md) are
   retained. The raw estimates archive in the workflow artifact has SHA-256
   `ff9fe3ea6679160ef2eae6bbcc6082a68f22e099073f38c28c35ac8b6fbae410`.
   The performance regressions remain unexplained and are not waived.

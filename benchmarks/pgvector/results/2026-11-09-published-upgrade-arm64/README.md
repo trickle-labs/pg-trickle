@@ -12,21 +12,21 @@ its embedded metadata identifies commit
 
 The first attempt reached the upgraded vector checks but failed because the
 verification query did not qualify an ambiguous `status` column. Its
-[failure log](initial-failure.log) is retained. The rerun used the corrected
+[failure log](../../../EVIDENCE_ARCHIVE.md) is retained. The rerun used the corrected
 verification script at commit `37b74276fd37d8fc8796c9634f3a8dcfc97d7845`
-and passed; see [rehearsal.log](rehearsal.log). It checked the existing L2
+and passed; see [rehearsal.log](../../../EVIDENCE_ARCHIVE.md). It checked the existing L2
 index and stream, inactive legacy subscriptions, default-off centroid state,
 pending committed changes, durable output consumer data, and WAL-slot
-retirement rollback and committed cleanup. The [installation attestation](install-attestation.json)
+retirement rollback and committed cleanup. The [installation attestation](../../../EVIDENCE_ARCHIVE.md)
 records matching candidate and installed payload digests for 157 files. Its
 candidate-commit and archive-identity fields are null: the archive SHA and
 embedded metadata above were verified separately, not bound into that record.
 
 The same candidate archive was also installed into fresh PostgreSQL 18.6
 containers for the 11 declared pgvector cases with each of pgvector 0.8.1 and
-0.8.7. Both runs passed all 11 cases: [0.8.1 log](fresh-081.log) and
-[0.8.7 log](fresh-087.log). Each run's compressed installation attestations
-([0.8.1](fresh-081-attestations.json.gz), [0.8.7](fresh-087-attestations.json.gz))
+0.8.7. Both runs passed all 11 cases: [0.8.1 log](../../../EVIDENCE_ARCHIVE.md) and
+[0.8.7 log](../../../EVIDENCE_ARCHIVE.md). Each run's compressed installation attestations
+([0.8.1](../../../EVIDENCE_ARCHIVE.md), [0.8.7](../../../EVIDENCE_ARCHIVE.md))
 contain 11 observations whose candidate and installed payload digests match.
 These local direct-suite runs are not a full machine-enforced release report.
 

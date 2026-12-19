@@ -1,8 +1,8 @@
 # Restricted supervisor during concurrent refresh
 
 On 2026-11-15, test source `bf385baad8e6382e923af30a74116f87c53c6ccc`
-passed with pgvector [0.8.1](supervisor-081.log) and
-[0.8.7](supervisor-087.log) on PostgreSQL 18.6, Linux ARM64 Docker on an
+passed with pgvector [0.8.1](../../../EVIDENCE_ARCHIVE.md) and
+[0.8.7](../../../EVIDENCE_ARCHIVE.md) on PostgreSQL 18.6, Linux ARM64 Docker on an
 Apple M1 Pro. The v0.109.0 package was from integrated commit
 `9a0e39a121001b1729ec9ab082499bd8e432cfdd`, artifact `13734025185` of
 [qualification run 42734523338](https://github.com/trickle-labs/pg-trickle/actions/runs/42734523338),
@@ -23,7 +23,7 @@ an artificially held snapshot, not a capacity or production-latency claim.
 They do not test a restricted reader, sustained failure, or a large corpus.
 
 The package was copied into each container before startup. The
-[0.8.1](attest-081.json.gz) and [0.8.7](attest-087.json.gz) records each
+[0.8.1](../../../EVIDENCE_ARCHIVE.md) and [0.8.7](../../../EVIDENCE_ARCHIVE.md) records each
 match all 157 installed files to the candidate, with payload digest
 `1fed301b8ff98ccf9922e91bf48a4579552a84da4ebd6d473e202e1ca0d279f0`.
 The observations do not inspect mapped library bytes. Main advanced after

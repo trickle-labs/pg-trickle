@@ -1,5 +1,8 @@
 # pgvector 0.8.7 vs 1.0.0 Performance & Operational Qualification
 
+Raw JSON and run logs are preserved in the [verified evidence archive](../../../EVIDENCE_ARCHIVE.md);
+the concise provenance record remains beside this report.
+
 **Verdict: Recommend pgvector 1.0.0 as the default deployment version for `pg_trickle` on PostgreSQL 18.**
 Backward compatibility with pgvector **0.8.7** (the minimum supported version) is preserved without runtime version restrictions. Experimental vector aggregates and centroid state retain their documented experimental, opt-in status.
 

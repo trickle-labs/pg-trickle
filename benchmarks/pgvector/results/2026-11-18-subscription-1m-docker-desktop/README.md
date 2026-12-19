@@ -22,8 +22,8 @@ pivots. The 384D forced-explicit controls added a no-op row trigger to compare 0
 and 1 subscription. The test asserted differential refresh, propagated the
 changed row, and checked expected notifications. Times include plan
 instrumentation. Raw samples and exact plan-log checksums are in
-[measurements.json](measurements.json) and
-[measurements-768.json](measurements-768.json); complete nested plan logs are
+[measurements.json](../../../EVIDENCE_ARCHIVE.md) and
+[measurements-768.json](../../../EVIDENCE_ARCHIVE.md); complete nested plan logs are
 compressed under [plans/](plans/).
 
 | Trigger path | Subscriptions | Refresh ms (rounds 1, 2) | Commit ms (rounds 1, 2) | Snapshot | Stream sequential tuples returned (rounds 1, 2) |
