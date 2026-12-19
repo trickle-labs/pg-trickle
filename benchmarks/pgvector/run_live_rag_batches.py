@@ -267,9 +267,9 @@ def _run(args: argparse.Namespace, checkpoint: CheckpointWriter, exploratory_obs
     metadata = database_metadata()
     if metadata["occupied"]:
         raise ValueError("live_rag or embedding_demo schema already exists; use an empty disposable database")
-    if metadata["pg_trickle"] != "0.109.0" or metadata["pgvector"] not in ("0.8.7", "1.0.0") or not re.match(r"^18(?:\.|$)", metadata["postgres"]):
+    if metadata["pg_trickle"] != attestation.PACKAGE_VERSION or metadata["pgvector"] not in ("0.8.7", "1.0.0") or not re.match(r"^18(?:\.|$)", metadata["postgres"]):
         raise ValueError(
-            "expected pg_trickle 0.109.0, PostgreSQL 18 and pgvector 0.8.7 or 1.0.0; "
+            f"expected pg_trickle {attestation.PACKAGE_VERSION}, PostgreSQL 18 and pgvector 0.8.7 or 1.0.0; "
             f"got pg_trickle={metadata['pg_trickle']!r}, pgvector={metadata['pgvector']!r}, "
             f"PostgreSQL={metadata['postgres']!r}"
         )
