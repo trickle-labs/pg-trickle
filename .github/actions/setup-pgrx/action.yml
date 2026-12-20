@@ -14,6 +14,9 @@ inputs:
   pg-install-mode:
     description: PostgreSQL provisioning mode for pgrx (`system` or `download`)
     default: system
+  pg-without-icu:
+    description: Build downloaded PostgreSQL without ICU when runner development libraries are unavailable
+    default: 'false'
   cache:
     description: Restore and save build caches (disable for cold-cache comparisons)
     default: 'true'
@@ -110,11 +113,11 @@ runs:
       uses: actions/cache@v5
       with:
         path: ~/.pgrx
-        key: pgrx-home-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS || 'unknown' }}-pg${{ inputs.pg-version }}-${{ inputs.pg-install-mode }}-pgrx0.18.0
+        key: pgrx-home-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS || 'unknown' }}-pg${{ inputs.pg-version }}-${{ inputs.pg-install-mode }}-${{ inputs.pg-without-icu == 'true' && 'without-icu' || 'with-icu' }}-pgrx0.18.0
         # Fallback to any runner image version (survives ubuntu-latest image updates)
         restore-keys: |
-          pgrx-home-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS || 'unknown' }}-pg${{ inputs.pg-version }}-${{ inputs.pg-install-mode }}-
-          pgrx-home-${{ runner.os }}-${{ runner.arch }}-pg${{ inputs.pg-version }}-${{ inputs.pg-install-mode }}-
+          pgrx-home-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS || 'unknown' }}-pg${{ inputs.pg-version }}-${{ inputs.pg-install-mode }}-${{ inputs.pg-without-icu == 'true' && 'without-icu' || 'with-icu' }}-
+          pgrx-home-${{ runner.os }}-${{ runner.arch }}-pg${{ inputs.pg-version }}-${{ inputs.pg-install-mode }}-${{ inputs.pg-without-icu == 'true' && 'without-icu' || 'with-icu' }}-
 
     # ── PostgreSQL headers (Linux) ────────────────────────────────────────
     - name: Install PostgreSQL ${{ inputs.pg-version }} (Linux)
@@ -192,7 +195,12 @@ runs:
       run: |
         if [ "${{ runner.os }}" = "Windows" ] || [ "${{ inputs.pg-install-mode }}" = "download" ]; then
           # Windows and download mode use a pgrx-managed PostgreSQL install.
-          cargo pgrx init --pg${{ inputs.pg-version }} download
+          if [ "${{ inputs.pg-without-icu }}" = "true" ]; then
+            # Intel macOS lacks ICU dev files; this pgrx build is only for package compilation, not runtime qualification.
+            cargo pgrx init --pg${{ inputs.pg-version }} download --configure-flag=--without-icu
+          else
+            cargo pgrx init --pg${{ inputs.pg-version }} download
+          fi
         else
           PG_CONFIG_PATH="$(which pg_config 2>/dev/null || echo pg_config)"
           echo "Using pg_config at: ${PG_CONFIG_PATH}"

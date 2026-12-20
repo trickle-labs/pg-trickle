@@ -208,6 +208,7 @@ jobs:
         uses: ./.github/actions/setup-pgrx
         with:
           pg-install-mode: ${{ matrix.artifact_suffix == 'macos-amd64' && 'download' || 'system' }}
+          pg-without-icu: ${{ matrix.artifact_suffix == 'macos-amd64' && 'true' || 'false' }}
 
       - name: Extract version from tag
         id: version

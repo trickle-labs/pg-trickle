@@ -184,6 +184,13 @@ def check_workflow_and_preserved_policy(contract: dict, workflow: str, ghcr_work
             "macOS AMD64 package build is missing")
     require("pg-install-mode: ${{ matrix.artifact_suffix == 'macos-amd64' && 'download' || 'system' }}" in matrix,
             "macOS AMD64 package setup must use pgrx-managed PostgreSQL")
+    require("pg-without-icu: ${{ matrix.artifact_suffix == 'macos-amd64' && 'true' || 'false' }}" in matrix,
+            "only the macOS AMD64 package build may use no-ICU pgrx headers")
+    setup_action = (ROOT / ".github/actions/setup-pgrx/action.yml").read_text(encoding="utf-8")
+    require("cargo pgrx init --pg${{ inputs.pg-version }} download --configure-flag=--without-icu" in setup_action,
+            "pgrx must apply the no-ICU flag only to its temporary build environment")
+    require(setup_action.count("inputs.pg-without-icu == 'true' && 'without-icu' || 'with-icu'") == 3,
+            "pgrx cache keys and restore prefixes must separate ICU build profiles")
     require("artifact_suffix: macos-arm64" in matrix and "os: macos-15" in matrix,
             "macOS ARM64 package build is missing")
     s1 = (ROOT / ".github/workflows/s1-qualification.yml").read_text(encoding="utf-8")

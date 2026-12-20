@@ -654,6 +654,13 @@ class ParallelQualificationPlanTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "macOS AMD64 package setup"):
             gate_110.check_workflow_and_preserved_policy(contract, slow_intel_setup, ghcr_workflow)
+        icu_enabled_setup = self.workflow.replace(
+            "pg-without-icu: ${{ matrix.artifact_suffix == 'macos-amd64' && 'true' || 'false' }}",
+            "pg-without-icu: 'false'",
+            1,
+        )
+        with self.assertRaisesRegex(ValueError, "only the macOS AMD64 package build"):
+            gate_110.check_workflow_and_preserved_policy(contract, icu_enabled_setup, ghcr_workflow)
         skipped_for_manual_publication = self.workflow.replace(
             "  publish-docker-arch:\n",
             "  publish-docker-arch:\n"
