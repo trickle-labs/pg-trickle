@@ -85,14 +85,15 @@ def check_focused_suites(contract: dict) -> None:
     }, "PGXN preflight must verify archive, build, install, supported upgrades and unsupported-source containment")
     pgxn_runner = (ROOT / "scripts/run_pgxn_preflight.py").read_text(encoding="utf-8")
     require("tests/build_e2e_upgrade_image.sh" in pgxn_runner
-            and "tests/test_upgrade_boundary.sh" in pgxn_runner,
-            "PGXN preflight must run the candidate-bound supported/unsupported upgrade matrix")
+            and "tests/test_upgrade_boundary.sh" in pgxn_runner
+            and '"make", "install"' in pgxn_runner
+            and 'pg_trickle--0.109.0--{VERSION}.sql' in pgxn_runner
+            and "stage_candidate_for_smoke(installed" in pgxn_runner,
+            "PGXN preflight must install release migrations and stage the candidate for package and upgrade smoke tests")
     window = suites["window-partition-matching"]
     require(window.get("command_argv") == [
-        "bash", "scripts/run_e2e_tests.sh", "--test", "e2e_window_tests", "--test",
-        "dvm_window_scalar_subquery_tests", "-E",
-        "test(/^(bench_window_partition_matching_1676|test_diff_window_exact_partition_and_identity_checks_survive_forced_hash_collisions|test_window_differential_1676_collated_partition_falls_back_safely|test_window_differential_1676_duplicate_rows_ties_and_aggregate_child|test_window_differential_1676_nullable_composite_moves_identity_and_downstream|test_window_differential_multiple_partitions_changed)$/)",
-        "--run-ignored", "all", "--retries", "0", "--no-fail-fast", "--no-capture", "-j", "1",
+        "bash", "-c",
+        "bash scripts/run_e2e_tests.sh --test e2e_window_tests -E 'test(/^(bench_window_partition_matching_1676|test_window_differential_1676_collated_partition_falls_back_safely|test_window_differential_1676_duplicate_rows_ties_and_aggregate_child|test_window_differential_1676_nullable_composite_moves_identity_and_downstream|test_window_differential_multiple_partitions_changed)$/)' --run-ignored all --retries 0 --no-fail-fast --no-capture -j 1 && bash scripts/run_dvm_integration_tests.sh pg18 dvm_window_scalar_subquery_tests -E 'test(/^test_diff_window_exact_partition_and_identity_checks_survive_forced_hash_collisions$/)' --run-ignored all --retries 0 --no-fail-fast --no-capture -j 1",
     ], "window matching must run the complete serial matrix and its exact collision/correctness controls")
     polling = suites["polling-snapshot-witness"]
     require(polling.get("kind") == "measurement" and polling.get("command_argv") == [
@@ -141,6 +142,9 @@ def check_upgrade_and_baseline(contract: dict) -> None:
             "the published v0.108.3 upgrade path is required")
     require(current["retention-upgrade-1084"].get("command_argv", [])[-2:] == ["0.108.4", VERSION],
             "the v0.108.4 archived-catalog control is required")
+    require(current["row-identity-upgrade"].get("command_argv") == [
+        "bash", "scripts/run_release_identity_upgrade.sh",
+    ], "row identity upgrade must verify and install its historical package inputs")
     require(current["upgrade-chain"].get("command_argv") == [
         "scripts/check_upgrade_completeness.sh", "0.109.0", VERSION,
     ], "supported intermediate migration completeness is required")

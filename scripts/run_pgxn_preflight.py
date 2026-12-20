@@ -46,6 +46,20 @@ def run(command: list[str], *, env: dict[str, str] | None = None, cwd: Path = RO
     subprocess.run(command, cwd=cwd, env=env, check=True)
 
 
+def stage_candidate_for_smoke(candidate: Path, context: Path) -> None:
+    extension = candidate / "usr/share/postgresql/18/extension"
+    library = candidate / "usr/lib/postgresql/18/lib"
+    if not (extension / "pg_trickle.control").is_file():
+        raise ValueError("source-package install did not produce the extension control file")
+    if not list(library.glob("pg_trickle.*")):
+        raise ValueError("source-package install did not produce the extension library")
+    if not (extension / f"pg_trickle--0.109.0--{VERSION}.sql").is_file():
+        raise ValueError("source-package install did not produce the published-version upgrade migration")
+    package = context / "candidate"
+    shutil.copytree(library, package / "lib")
+    shutil.copytree(extension, package / "extension")
+
+
 def run_upgrade_boundary(image: str, commit: str, env: dict[str, str]) -> str:
     upgrade_image = f"pg_trickle_upgrade_e2e:release-boundary-{commit[:12]}"
     build_env = env.copy()
@@ -88,19 +102,9 @@ def main() -> int:
 
             pg_config = Path(subprocess.check_output(["cargo", "pgrx", "info", "path", "pg18"], text=True).strip()) / "bin/pg_config"
             run(["make", "all", f"PG_CONFIG={pg_config}"], cwd=source)
-            built_package = source / "target/pgxn/pg_trickle-pg18"
-            installed = work / "candidate/usr/share/postgresql/18/extension"
-            library = work / "candidate/usr/lib/postgresql/18/lib"
-            if not (built_package / "extension/pg_trickle.control").is_file():
-                raise ValueError("source-package build did not produce the extension control file")
-            if not list((built_package / "lib").glob("pg_trickle.*")):
-                raise ValueError("source-package build did not produce the extension library")
-            installed.mkdir(parents=True)
-            library.mkdir(parents=True)
-            shutil.copytree(built_package / "extension", installed, dirs_exist_ok=True)
-            shutil.copytree(built_package / "lib", library, dirs_exist_ok=True)
-            (work / "context/candidate").parent.mkdir(parents=True)
-            shutil.copytree(work / "candidate", work / "context/candidate")
+            installed = work / "candidate"
+            run(["make", "install", f"PG_CONFIG={pg_config}", f"DESTDIR={installed}"], cwd=source)
+            stage_candidate_for_smoke(installed, work / "context")
 
             image = f"pg_trickle_e2e:pgxn-preflight-{commit[:12]}"
             run(["docker", "build", "--platform=linux/amd64", "-t", image,
@@ -110,7 +114,7 @@ def main() -> int:
             run(["bash", "scripts/run_e2e_tests.sh", "--test", "e2e_smoke_tests", "--retries", "0"], env=e2e_env)
             upgrade_image = run_upgrade_boundary(image, commit, e2e_env)
             upgrade_env = os.environ.copy()
-            upgrade_env["PGT_EXTENSION_DIR"] = str(work / "candidate")
+            upgrade_env["PGT_EXTENSION_DIR"] = str(installed)
             run(["bash", "scripts/qualify_live_package_upgrade.sh", "0.109.0", VERSION], env=upgrade_env)
             image_id = subprocess.check_output(["docker", "image", "inspect", image, "--format", "{{.Id}}"], text=True).strip()
             upgrade_image_id = subprocess.check_output(

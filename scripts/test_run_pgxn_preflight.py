@@ -1,7 +1,9 @@
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import call, patch
 
-from scripts.run_pgxn_preflight import VERSION, run_upgrade_boundary, validate_pgxn_members
+from scripts.run_pgxn_preflight import VERSION, run_upgrade_boundary, stage_candidate_for_smoke, validate_pgxn_members
 
 
 class PgxnPreflightTests(unittest.TestCase):
@@ -32,6 +34,37 @@ class PgxnPreflightTests(unittest.TestCase):
     def test_benchmark_content_is_excluded(self):
         with self.assertRaisesRegex(ValueError, "benchmark"):
             validate_pgxn_members(self.names() + [f"pg_trickle-{VERSION}/benchmarks/raw.json"], VERSION)
+
+    def test_stage_candidate_for_smoke_preserves_upgrade_migration_and_docker_layout(self):
+        with TemporaryDirectory() as temporary:
+            candidate = Path(temporary) / "candidate"
+            extension = candidate / "usr/share/postgresql/18/extension"
+            library = candidate / "usr/lib/postgresql/18/lib"
+            extension.mkdir(parents=True)
+            library.mkdir(parents=True)
+            (extension / "pg_trickle.control").write_text("control")
+            (extension / f"pg_trickle--0.109.0--{VERSION}.sql").write_text("migration")
+            (library / "pg_trickle.so").write_text("library")
+            context = Path(temporary) / "context"
+
+            stage_candidate_for_smoke(candidate, context)
+
+            self.assertTrue((context / "candidate/extension/pg_trickle.control").is_file())
+            self.assertTrue((context / f"candidate/extension/pg_trickle--0.109.0--{VERSION}.sql").is_file())
+            self.assertTrue((context / "candidate/lib/pg_trickle.so").is_file())
+
+    def test_stage_candidate_for_smoke_requires_published_upgrade_migration(self):
+        with TemporaryDirectory() as temporary:
+            candidate = Path(temporary) / "candidate"
+            extension = candidate / "usr/share/postgresql/18/extension"
+            library = candidate / "usr/lib/postgresql/18/lib"
+            extension.mkdir(parents=True)
+            library.mkdir(parents=True)
+            (extension / "pg_trickle.control").write_text("control")
+            (library / "pg_trickle.so").write_text("library")
+
+            with self.assertRaisesRegex(ValueError, "upgrade migration"):
+                stage_candidate_for_smoke(candidate, Path(temporary) / "context")
 
     @patch("scripts.run_pgxn_preflight.run")
     def test_upgrade_boundary_uses_candidate_and_overlay_image(self, run):

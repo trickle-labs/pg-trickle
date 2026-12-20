@@ -151,6 +151,12 @@ run_test_suite() {
     if command -v cargo-nextest >/dev/null 2>&1; then
         echo "Running with cargo-nextest (with $(basename "$STUB_LIB"))"
         export "$PRELOAD_VAR"="$STUB_LIB"
+        if [[ "${PGT_RELEASE_MACHINE_FORMAT:-0}" == "1" ]]; then
+            NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1 \
+                cargo nextest run --test "$test_name" --features "$FEATURES" \
+                    --message-format libtest-json-plus "${@:2}"
+            return $?
+        fi
         if [[ -n "${PGT_TEST_REPORT_DIR:-}" && "${PGT_TEST_REPORT_EXCLUDE:-0}" != "1" ]]; then
             python3 "$SCRIPT_DIR/ci_test_reports.py" exec-nextest \
                 --dir "$PGT_TEST_REPORT_DIR" \
