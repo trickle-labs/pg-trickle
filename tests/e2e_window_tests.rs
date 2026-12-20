@@ -34,7 +34,9 @@ async fn measure_window_partition_match(
         "UPDATE wm1676_source SET val = -val WHERE id <= {changed_partitions}"
     ))
     .await;
-    let before_lsn: String = db.query_scalar("SELECT pg_current_wal_lsn()::text").await;
+    let before_lsn: String = db
+        .query_scalar("SELECT pg_current_wal_insert_lsn()::text")
+        .await;
     let before_temp_bytes: i64 = db
         .query_scalar("SELECT temp_bytes FROM pg_stat_database WHERE datname = current_database()")
         .await;
@@ -73,12 +75,13 @@ async fn measure_window_partition_match(
         .fetch_one(&mut *tx)
         .await
         .expect("read refresh mode and delta row counts");
-    let wal_bytes: i64 =
-        sqlx::query_scalar("SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), $1::pg_lsn)::bigint")
-            .bind(before_lsn)
-            .fetch_one(&mut *tx)
-            .await
-            .expect("measure refresh WAL");
+    let wal_bytes: i64 = sqlx::query_scalar(
+        "SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), $1::pg_lsn)::bigint",
+    )
+    .bind(before_lsn)
+    .fetch_one(&mut *tx)
+    .await
+    .expect("measure refresh WAL");
     tx.commit().await.expect("commit profiled refresh");
     let temp_bytes: i64 = sqlx::query_scalar(
         "SELECT temp_bytes FROM pg_stat_database WHERE datname = current_database()",
@@ -216,6 +219,10 @@ async fn bench_window_partition_matching_1676() {
         }
     }
     let evidence = serde_json::json!({
+        "e2e_image": std::env::var("PGS_E2E_IMAGE").expect("set installed image tag"),
+        "image_digest": std::env::var("PGT_WINDOW_MATCH_IMAGE_ID").expect("set Docker image digest"),
+        "package_source_commit": std::env::var("PGT_WINDOW_MATCH_PACKAGE_COMMIT").expect("set package source commit"),
+        "installed_extension_sha256": std::env::var("PGT_WINDOW_MATCH_SO_SHA256").expect("set installed extension hash"),
         "server_version": db.query_scalar::<String>("SELECT version()").await,
         "extension_version": db.query_scalar::<String>("SELECT extversion FROM pg_extension WHERE extname = 'pg_trickle'").await,
         "postgres_settings": sqlx::query_as::<_, (String, String, String, String, String, String)>(
