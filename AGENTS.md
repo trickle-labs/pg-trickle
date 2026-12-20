@@ -214,6 +214,10 @@ configured required status check as permission to skip a project requirement.
 Prefer mechanically enforced status checks and merge protections over
 instruction-only gates; track enforcement gaps separately, and do not change
 rulesets or protections without explicit owner authorization.
+The `Protect main` ruleset now requires `PR correctness` and
+`pgvector compatibility verdict` with strict up-to-date branches, so a PR
+whose base moved must be updated and requalified before it can merge. See
+[docs/CI_COVERAGE.md](docs/CI_COVERAGE.md) (Issue #1707).
 
 ### Definition of done
 
