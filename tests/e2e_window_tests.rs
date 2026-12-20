@@ -235,9 +235,11 @@ async fn bench_window_partition_matching_1676() {
     }
     let evidence = serde_json::json!({
         "e2e_image": std::env::var("PGS_E2E_IMAGE").expect("set installed image tag"),
-        "image_digest": std::env::var("PGT_WINDOW_MATCH_IMAGE_ID").expect("set Docker image digest"),
-        "package_source_commit": std::env::var("PGT_WINDOW_MATCH_PACKAGE_COMMIT").expect("set package source commit"),
-        "installed_extension_sha256": std::env::var("PGT_WINDOW_MATCH_SO_SHA256").expect("set installed extension hash"),
+        "image_digest": std::env::var("PGT_WINDOW_MATCH_IMAGE_ID").ok(),
+        "package_source_commit": std::env::var("PGT_WINDOW_MATCH_PACKAGE_COMMIT")
+            .or_else(|_| std::env::var("PGT_RELEASE_CANDIDATE_COMMIT")).unwrap_or_default(),
+        "installed_extension_sha256": std::env::var("PGT_WINDOW_MATCH_SO_SHA256").ok(),
+        "candidate_archive_sha256": std::env::var("PGT_RELEASE_ARTIFACT_SHA256").ok(),
         "server_version": db.query_scalar::<String>("SELECT version()").await,
         "extension_version": db.query_scalar::<String>("SELECT extversion FROM pg_extension WHERE extname = 'pg_trickle'").await,
         "postgres_settings": sqlx::query_as::<_, (String, String, String, String, String, String)>(
@@ -249,7 +251,8 @@ async fn bench_window_partition_matching_1676() {
         "matrix": configurations,
     });
     let path = std::env::var("PGT_WINDOW_MATCH_EVIDENCE")
-        .expect("set PGT_WINDOW_MATCH_EVIDENCE to preserve matrix evidence");
+        .or_else(|_| std::env::var("PGS_RELEASE_MEASUREMENT_JSON"))
+        .expect("set a release measurement path to preserve matrix evidence");
     std::fs::write(&path, serde_json::to_vec_pretty(&evidence).unwrap())
         .expect("write window partition matching evidence");
     println!("WINDOW_PARTITION_MATCH_EVIDENCE={path}");

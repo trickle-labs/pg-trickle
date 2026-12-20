@@ -130,6 +130,19 @@ jobs:
         if: github.ref_name == 'v0.109.0'
         run: python3 scripts/v0_109_0_release_gate.py
 
+      - name: v0.110.0 core-engine and release contract gate
+        if: github.ref_name == 'v0.110.0' || inputs.qualification_only == true
+        env:
+          QUALIFICATION_ONLY: ${{ inputs.qualification_only }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [[ "$QUALIFICATION_ONLY" == "true" ]]; then
+            VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
+          fi
+          if [[ "$VERSION" == "0.110.0" ]]; then
+            python3 scripts/v0_110_0_release_gate.py
+          fi
+
       - name: v0.108.3 projected identity repair release gate
         if: github.ref_name == 'v0.108.3'
         run: python3 scripts/v0_108_3_release_gate.py
@@ -174,6 +187,9 @@ jobs:
           - os: macos-15
             artifact_suffix: macos-arm64
             archive_ext: tar.gz
+          - os: macos-15-intel
+            artifact_suffix: macos-amd64
+            archive_ext: tar.gz
           - os: windows-2022
             artifact_suffix: windows-amd64
             archive_ext: zip
@@ -183,6 +199,10 @@ jobs:
       - name: Verify macOS ARM64 runner
         if: matrix.artifact_suffix == 'macos-arm64'
         run: test "$(uname -m)" = arm64
+
+      - name: Verify macOS AMD64 runner
+        if: matrix.artifact_suffix == 'macos-amd64'
+        run: test "$(uname -m)" = x86_64
 
       - name: Setup pgrx environment
         uses: ./.github/actions/setup-pgrx
@@ -632,6 +652,21 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - id: polling-snapshot-witness
+            artifact_name: qualification-evidence-regular-polling-snapshot-witness
+            image_mode: candidate
+            pgvector_version: ""
+            release_version: "0.110.0"
+          - id: window-partition-matching
+            artifact_name: qualification-evidence-regular-window-partition-matching
+            image_mode: candidate
+            pgvector_version: ""
+            release_version: "0.110.0"
+          - id: pgxn-source-preflight
+            artifact_name: qualification-evidence-regular-pgxn-source-preflight
+            image_mode: none
+            pgvector_version: ""
+            release_version: "0.110.0"
           - id: criterion-diff-operators
             artifact_name: qualification-evidence-regular-criterion-diff-operators
             image_mode: none
@@ -683,7 +718,7 @@ jobs:
           path: dist/release-linux-amd64
 
       - name: Build candidate PostgreSQL image for live workloads
-        if: matrix.image_mode != 'none'
+        if: matrix.image_mode != 'none' && (matrix.release_version != '0.110.0' || github.ref_name == 'v0.110.0' || inputs.qualification_only == true)
         run: |
           ARCHIVE="$(find dist/release-linux-amd64 -maxdepth 1 -name '*.tar.gz' -print -quit)"
           test -n "$ARCHIVE"
@@ -709,6 +744,7 @@ jobs:
 
       - name: Run regular qualification group against the exact Linux package
         id: qualify-regular
+        if: matrix.release_version != '0.110.0' || github.ref_name == 'v0.110.0' || inputs.qualification_only == true
         env:
           QUALIFICATION_ONLY: ${{ inputs.qualification_only }}
         run: |
@@ -731,7 +767,7 @@ jobs:
           exit 0
 
       - name: Retain regular qualification group logs
-        if: always()
+        if: always() && (matrix.release_version != '0.110.0' || github.ref_name == 'v0.110.0' || inputs.qualification_only == true)
         uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact_name }}
@@ -741,7 +777,7 @@ jobs:
           overwrite: true
 
       - name: Require regular qualification group to pass
-        if: always()
+        if: always() && (matrix.release_version != '0.110.0' || github.ref_name == 'v0.110.0' || inputs.qualification_only == true)
         run: |
           if [[ "${{ steps.qualify-regular.outputs.failed }}" != "0" ]]; then
             echo "Regular package qualification group ${{ matrix.id }} failed."
@@ -785,9 +821,20 @@ jobs:
       - name: Require every declared instrumented case to pass
         id: unsafe-asan-cases
         if: always()
-        run: >
-          python3 scripts/v0_109_0_release_gate.py
-          --unsafe-asan-log qualification-logs/unsafe-asan/workloads.log
+        env:
+          QUALIFICATION_ONLY: ${{ inputs.qualification_only }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [[ "$QUALIFICATION_ONLY" == "true" ]]; then
+            VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
+          fi
+          GATE_SCRIPT="scripts/v${VERSION//./_}_release_gate.py"
+          if [[ "$VERSION" == "0.110.0" ]]; then
+            GATE_SCRIPT=scripts/v0_110_0_release_gate.py
+          elif [[ "$VERSION" == "0.109.0" ]]; then
+            GATE_SCRIPT=scripts/v0_109_0_release_gate.py
+          fi
+          python3 "$GATE_SCRIPT" --unsafe-asan-log qualification-logs/unsafe-asan/workloads.log
 
       - name: Record ASan qualification timing
         if: always()
@@ -1032,10 +1079,19 @@ jobs:
         id: verify-asan
         if: always()
         continue-on-error: true
+        env:
+          QUALIFICATION_ONLY: ${{ inputs.qualification_only }}
         run: |
           test -f qualification-logs/unsafe-asan/workloads.log
-          python3 scripts/v0_109_0_release_gate.py \
-            --unsafe-asan-log qualification-logs/unsafe-asan/workloads.log
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [[ "$QUALIFICATION_ONLY" == "true" ]]; then
+            VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
+          fi
+          GATE_SCRIPT=scripts/v0_109_0_release_gate.py
+          if [[ "$VERSION" == "0.110.0" ]]; then
+            GATE_SCRIPT=scripts/v0_110_0_release_gate.py
+          fi
+          python3 "$GATE_SCRIPT" --unsafe-asan-log qualification-logs/unsafe-asan/workloads.log
 
       - name: Retain qualification logs
         if: always()
@@ -1135,8 +1191,8 @@ jobs:
   # .so artifact — no Rust recompilation. For CNPG Image Volume Extensions.
   # amd64 and arm64 run in parallel, then a manifest is merged.
   publish-docker-arch:
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.qualification_only != true }}
-    name: Docker image (${{ matrix.arch }})
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.qualification_only == true }}
+    name: Docker image build (${{ matrix.arch }})
     needs: [build-release, test-release, qualification-heavy, qualification-regular, qualification-unsafe-asan, qualification-field-regressions, qualification]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
@@ -1169,6 +1225,7 @@ jobs:
           ls -la artifact/lib/ artifact/extension/
 
       - name: Log in to GHCR
+        if: inputs.qualification_only != true
         uses: docker/login-action@v4
         with:
           registry: ${{ env.REGISTRY }}
@@ -1180,14 +1237,22 @@ jobs:
 
       - name: Extract version from tag
         id: version
-        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+        env:
+          QUALIFICATION_ONLY: ${{ inputs.qualification_only }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [[ "$QUALIFICATION_ONLY" == "true" ]]; then
+            VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
-      - name: Build and push ${{ matrix.arch }} image
+      - name: Build ${{ matrix.arch }} image
         uses: docker/build-push-action@v7
         with:
           context: dist/
           file: cnpg/Dockerfile.ext
-          push: true
+          push: ${{ inputs.qualification_only != true }}
+          load: ${{ inputs.qualification_only == true }}
           platforms: ${{ matrix.arch }}
           build-args: |
             REPO_URL=${{ github.server_url }}/${{ github.repository }}
@@ -1199,6 +1264,22 @@ jobs:
             org.opencontainers.image.licenses=Apache-2.0
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Verify non-published CNPG image payload
+        if: inputs.qualification_only == true
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          IMAGE="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${VERSION}-${{ matrix.platform_tag }}"
+          ID="$(docker create "$IMAGE")"
+          trap 'docker rm -f "$ID" >/dev/null 2>&1 || true' EXIT
+          mkdir -p /tmp/ext-verify
+          docker cp "$ID:/lib/pg_trickle.so" /tmp/ext-verify/pg_trickle.so
+          docker cp "$ID:/share/extension/" /tmp/ext-verify/extension/
+          test -s /tmp/ext-verify/pg_trickle.so
+          test -f "/tmp/ext-verify/extension/pg_trickle.control"
+          test -f "/tmp/ext-verify/extension/pg_trickle--${VERSION}.sql"
+          echo "Verified ${IMAGE} from release-${{ matrix.artifact_suffix }} without pushing."
 
   # ── Merge per-arch extension images into a single multi-arch manifest ──
   publish-docker:
@@ -1281,13 +1362,17 @@ jobs:
                 exit 1
               fi
             done
-            for stage in "$GITHUB_RELEASE" "$CNPG_IMAGES" "$CNPG_MANIFEST"; do
+            if [[ "$CNPG_IMAGES" != "success" ]]; then
+              echo "CNPG amd64/arm64 build-only qualification ended as $CNPG_IMAGES."
+              exit 1
+            fi
+            for stage in "$GITHUB_RELEASE" "$CNPG_MANIFEST"; do
               if [[ "$stage" != "skipped" ]]; then
                 echo "Publication stage ended as $stage during qualification-only run."
                 exit 1
               fi
             done
-            echo "Candidate qualification passed; publication jobs were skipped."
+            echo "Candidate qualification and non-published CNPG image builds passed."
             exit 0
           fi
           for stage in "$BUILD" "$SMOKE" "$QUALIFICATION_HEAVY" "$QUALIFICATION_REGULAR" "$QUALIFICATION_ASAN" "$QUALIFICATION_FIELD" "$QUALIFICATION" "$GITHUB_RELEASE" "$CNPG_IMAGES" "$CNPG_MANIFEST"; do

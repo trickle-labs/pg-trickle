@@ -163,6 +163,13 @@ follows [Semantic Versioning](https://semver.org/) (see
 
 ## [Unreleased]
 
+### v0.110.0 release candidate notes
+
+- **Unchanged polling sources write less.** In the installed-extension Linux/amd64 PostgreSQL 18.7 comparison, a 25,000-row, roughly 272-byte-per-row unchanged source polled twice inserted 50,000 snapshot rows on v0.109.0 and generated about 19.5 MB of snapshot INSERT WAL plus 5.7 KB of truncate WAL. The implementation candidate retained the snapshot filenode and inserted or truncated zero rows; its measured total WAL was about 159 KB. The 231.1 ms to 202.4 ms median average-refresh comparison (12.4%) is against the immediate development base, not v0.109.0. These are workload-specific measurements, not a general refresh-speed guarantee. [Polling evidence](benchmarks/polling-snapshot/README.md).
+- **Multiple changed window partitions match more efficiently.** In installed-extension PostgreSQL 18.7 measurements over 100,000 stored rows, 16/128/512 changed partitions reduced median refresh time by 69–98% across the indexed and unindexed runs. At one changed partition, the unindexed run increased from 62.5 ms to 68.4 ms; the indexed run fell from 72.3 ms to 59.7 ms. These are measured workload-specific results. [Window matching evidence](benchmarks/window-partition-matching-1676/README.md).
+- **Merge qualification checks the integrated candidate.** Required verdicts now bind to current head and base revisions, so stale, missing, skipped or failed evidence blocks merge qualification.
+- **Release source checkouts and archives are smaller.** Bulky benchmark and qualification evidence lives in versioned, checksummed external archives and is retrieved with fail-closed integrity checks. Historical evidence remains available and verifiable.
+
 ## [0.109.0] — More dependable live data
 
 This release helps keep live query results in PostgreSQL accurate and available,

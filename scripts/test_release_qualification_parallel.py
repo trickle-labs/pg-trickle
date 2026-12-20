@@ -583,6 +583,13 @@ class ParallelQualificationPlanTests(unittest.TestCase):
         plan_mod.validate_workflow_dag(self.contract, self.workflow)
         gate.check_parallel_qualification_dag(self.contract, self.workflow)
 
+        unconditional_versioned_jobs = self.workflow.replace(
+            "matrix.release_version != '0.110.0' || github.ref_name == 'v0.110.0' || inputs.qualification_only == true",
+            "true",
+        )
+        with self.assertRaisesRegex(ValueError, "does not gate version-specific matrix entries"):
+            plan_mod.validate_workflow_dag(self.contract, unconditional_versioned_jobs)
+
         # Serializing regular on heavy must fail closed.
         serialized = self.workflow.replace(
             "  qualification-regular:\n"

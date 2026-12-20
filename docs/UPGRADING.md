@@ -2,13 +2,15 @@
 
 This guide covers upgrading pg_trickle from one version to another.
 
-The minimum supported direct in-place upgrade source for v0.109.0 is
+The minimum supported direct in-place upgrade source for v0.110.0 is
 **v0.106.1**. The v0.106.1 pg-mdm integration path remains supported;
-v0.108.3 is the primary previous published release. Follow the applicable
-[upgrade procedure](#01083-to-01090) and the pg-mdm instructions for your
+v0.109.0 is the primary previous published release. Follow the applicable
+[upgrade procedure](#01090-to-01100-release-preparation) and the pg-mdm instructions for your
 configuration. Published-package support applies only to published releases
 and qualified configurations. The v0.108.4 archived catalog is a test fixture,
-not a claim that a package was published. Fresh v0.109.0 installation is supported.
+not a claim that a package was published. Fresh v0.110.0 installation and
+upgrades from published v0.109.0, v0.108.3 and supported v0.106.1 are release
+qualification requirements; use v0.109.0 until v0.110.0 is published.
 
 Direct in-place upgrades from versions earlier than v0.106.1 are unsupported.
 Historical SQL and released artifacts remain available for reference; their
@@ -44,8 +46,8 @@ not drop the extension in the original database as a migration shortcut:
 removing it can remove its objects and dependent objects and cannot recover
 lost CDC or stream state. See the [rollback runbook](ROLLBACK_RUNBOOK.md).
 The older version-specific sections below describe historical releases and do
-not override the v0.109.0 support boundary. The v0.110.x sections are
-unreleased development notes.
+not override the v0.110.0 support boundary. The v0.110.x sections are release
+preparation notes until v0.110.0 is published.
 
 ## Trigger CDC notification removal (issue #1454)
 
@@ -78,13 +80,15 @@ WHERE n.nspname = 'pgtrickle_changes'
 
 An empty result means the old notifying function bodies are gone.
 
-## 0.109.0 to 0.110.0 (development only)
+## 0.109.0 to 0.110.0 (release preparation)
 
-The initial v0.110.0 migration changes only the extension version. Fresh and
-upgraded installations retain the v0.109.0 catalog, grants and function
+The v0.110.0 catalog retains the v0.109.0 SQL surface, grants and function
 signatures. The minimum supported source remains v0.106.1, including when a
 package overlays an older installation. FULL continues to use the locked
-strategy and Shadow FULL remains contained. Use v0.109.0 for production.
+strategy and Shadow FULL remains contained. Published-version installation
+examples continue to use v0.109.0 until v0.110.0 publication. Follow this
+section only after installing an authorized v0.110.0 package; see the release
+tracker for its current publication status and qualification evidence.
 
 <details>
 <summary>Deferred migration drafts outside the v0.110.0 package</summary>

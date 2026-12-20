@@ -6,10 +6,13 @@ for details.
 
 ## Current work
 
-[v0.110.0](plans/PLAN_0_110_0.md) is in development. The focus is
-core-engine performance, reliability and engineering efficiency. The first
-targets are merge qualification, durable polling snapshots and window
-partition matching.
+[v0.110.0](plans/PLAN_0_110_0.md) is frozen for release qualification under
+[tracker #1755](https://github.com/trickle-labs/pg-trickle/issues/1755). Its
+four completed workstreams cover polling snapshot write amplification,
+differential window partition matching, integrated-candidate merge
+qualification and durable external qualification evidence. Deferred scheduler,
+broader pgvector, Shadow FULL, expanded TimescaleDB, companion integration and
+PostgreSQL 19 work are outside this release.
 
 [v0.109.0](https://github.com/trickle-labs/pg-trickle/releases/tag/v0.109.0)
 is the latest published release. See the [release record](https://github.com/trickle-labs/pg-trickle/issues/1668)
