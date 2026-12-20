@@ -15,8 +15,97 @@
 //!    otherwise replace every affected partition.
 
 use crate::dvm::diff::{DiffContext, DiffResult, col_list, prefixed_col_list, quote_ident};
-use crate::dvm::parser::{AggFunc, OpTree, WindowExpr};
+use crate::dvm::parser::{AggFunc, Expr, OpTree, WindowExpr};
+use crate::dvm::schema::RelationSchema;
 use crate::error::PgTrickleError;
+
+fn hash_safe_type(type_oid: u32) -> bool {
+    matches!(type_oid, 16 | 20 | 21 | 23 | 26 | 700 | 701 | 1700 | 2950)
+}
+
+fn simple_source_column_type_oid(
+    node: &OpTree,
+    name: &str,
+    table_alias: Option<&str>,
+) -> Option<u32> {
+    match node {
+        OpTree::Scan { alias, columns, .. }
+            if table_alias.is_none_or(|table_alias| table_alias == alias) =>
+        {
+            columns
+                .iter()
+                .find(|column| column.name == name)
+                .map(|column| column.type_oid)
+        }
+        OpTree::Filter { child, .. } | OpTree::Subquery { child, .. } => {
+            simple_source_column_type_oid(child, name, table_alias)
+        }
+        _ => None,
+    }
+}
+
+fn inferred_output_type_oid(child: &OpTree, output_name: &str) -> Option<u32> {
+    let OpTree::Aggregate {
+        group_by, child, ..
+    } = child
+    else {
+        return None;
+    };
+    let Expr::ColumnRef {
+        table_alias,
+        column_name,
+    } = group_by
+        .iter()
+        .find(|expr| expr.output_name() == output_name)?
+    else {
+        return None;
+    };
+    simple_source_column_type_oid(child, column_name, table_alias.as_deref())
+}
+
+fn hash_safe_columns(schema: &RelationSchema, child: &OpTree, columns: &[String]) -> bool {
+    // shortcut: prefilter known non-collatable built-ins only; verify hash/equality consistency before adding types.
+    !columns.is_empty()
+        && columns.iter().all(|name| {
+            let type_oid = schema
+                .0
+                .iter()
+                .find(|column| column.name == *name)
+                .map(|column| column.type_oid)
+                .filter(|type_oid| *type_oid != 0)
+                .or_else(|| inferred_output_type_oid(child, name));
+            type_oid.is_some_and(hash_safe_type)
+        })
+}
+
+fn key_match_condition(left: &str, right: &str, columns: &[String], hash_safe: bool) -> String {
+    let exact = columns
+        .iter()
+        .map(|column| {
+            let qc = quote_ident(column);
+            format!("{left}.{qc} IS NOT DISTINCT FROM {right}.{qc}")
+        })
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    if hash_safe {
+        let left_row = columns
+            .iter()
+            .map(|column| format!("{left}.{}", quote_ident(column)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let right_row = columns
+            .iter()
+            .map(|column| format!("{right}.{}", quote_ident(column)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            "pg_catalog.hash_record_extended(ROW({left_row}), 0::bigint) = \
+             pg_catalog.hash_record_extended(ROW({right_row}), 0::bigint) AND {exact}"
+        )
+    } else {
+        exact
+    }
+}
 
 /// Build a mapping from aggregate SQL expressions (uppercased) to their
 /// output aliases.
@@ -216,14 +305,12 @@ pub fn diff_window(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, PgT
     let partition_join_st_cp = if partition_cols.is_empty() {
         "TRUE".to_string()
     } else {
-        partition_cols
-            .iter()
-            .map(|c| {
-                let qc = quote_ident(c);
-                format!("st.{qc} IS NOT DISTINCT FROM cp.{qc}")
-            })
-            .collect::<Vec<_>>()
-            .join(" AND ")
+        key_match_condition(
+            "st",
+            "cp",
+            &partition_cols,
+            hash_safe_columns(&child_result.schema, child, &partition_cols),
+        )
     };
 
     // ── CTE 2: Old ST rows for changed partitions (DELETE actions) ─────
@@ -290,14 +377,12 @@ pub fn diff_window(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, PgT
     let partition_join_delta_cp = if partition_cols.is_empty() {
         "TRUE".to_string()
     } else {
-        partition_cols
-            .iter()
-            .map(|c| {
-                let qc = quote_ident(c);
-                format!("d.{qc} IS NOT DISTINCT FROM cp.{qc}")
-            })
-            .collect::<Vec<_>>()
-            .join(" AND ")
+        key_match_condition(
+            "d",
+            "cp",
+            &partition_cols,
+            hash_safe_columns(&child_result.schema, child, &partition_cols),
+        )
     };
 
     let current_input_sql = {
@@ -331,13 +416,12 @@ pub fn diff_window(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, PgT
             .clone()
             .filter(|keys| !keys.is_empty() && keys.iter().all(|key| pt_aliases.contains(key)));
         let key_match_cond = child_key_cols.as_ref().map(|keys| {
-            keys.iter()
-                .map(|c| {
-                    let qc = quote_ident(c);
-                    format!("d2.{qc} IS NOT DISTINCT FROM o.{qc}")
-                })
-                .collect::<Vec<_>>()
-                .join(" AND ")
+            key_match_condition(
+                "d2",
+                "o",
+                keys,
+                hash_safe_columns(&child_result.schema, child, keys),
+            )
         });
 
         // Fallback: match surviving old rows against explicit child DELETEs
@@ -347,14 +431,12 @@ pub fn diff_window(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, PgT
         let delete_match_cond = if pt_aliases.is_empty() {
             "TRUE".to_string()
         } else {
-            pt_aliases
-                .iter()
-                .map(|c| {
-                    let qc = quote_ident(c);
-                    format!("d2.{qc} IS NOT DISTINCT FROM o.{qc}")
-                })
-                .collect::<Vec<_>>()
-                .join(" AND ")
+            key_match_condition(
+                "d2",
+                "o",
+                &pt_aliases,
+                hash_safe_columns(&child_result.schema, child, &pt_aliases),
+            )
         };
 
         if let Some(key_cond) = key_match_cond {
@@ -886,5 +968,125 @@ mod tests {
         assert_sql_contains(&sql, "DISTINCT");
         assert_sql_contains(&sql, "DELETE");
         assert_sql_contains(&sql, "INSERT");
+    }
+
+    #[test]
+    fn test_diff_window_hash_prefilters_exact_partition_and_survivor_keys() {
+        let mut ctx = test_ctx_with_st("public", "st");
+        let child = scan_with_pk(
+            1,
+            "orders",
+            "public",
+            "o",
+            &["id", "grp", "segment", "val"],
+            &["id"],
+        );
+        let tree = window(
+            vec![window_expr(
+                "ROW_NUMBER",
+                vec![],
+                vec![colref("grp"), colref("segment")],
+                vec![sort_asc(colref("val"))],
+                "rn",
+            )],
+            vec![colref("grp"), colref("segment")],
+            ["id", "grp", "segment", "val"]
+                .iter()
+                .map(|column| (colref(column), (*column).to_string()))
+                .collect(),
+            child,
+        );
+
+        let result = diff_window(&mut ctx, &tree).unwrap();
+        let sql = ctx.build_with_query(&result.cte_name);
+        assert_sql_contains(
+            &sql,
+            "pg_catalog.hash_record_extended(ROW(st.\"grp\", st.\"segment\"), 0::bigint) = \
+             pg_catalog.hash_record_extended(ROW(cp.\"grp\", cp.\"segment\"), 0::bigint)",
+        );
+        assert_sql_contains(&sql, "st.\"grp\" IS NOT DISTINCT FROM cp.\"grp\"");
+        assert_sql_contains(&sql, "st.\"segment\" IS NOT DISTINCT FROM cp.\"segment\"");
+        assert_sql_contains(
+            &sql,
+            "pg_catalog.hash_record_extended(ROW(d2.\"id\"), 0::bigint) = \
+             pg_catalog.hash_record_extended(ROW(o.\"id\"), 0::bigint)",
+        );
+        assert_sql_contains(&sql, "d2.\"id\" IS NOT DISTINCT FROM o.\"id\"");
+    }
+
+    #[test]
+    fn test_diff_window_infers_hash_safe_aggregate_group_key() {
+        let mut ctx = test_ctx_with_st("public", "st");
+        let child = aggregate(
+            vec![colref("grp")],
+            vec![count_star("n")],
+            scan_with_pk(1, "orders", "public", "o", &["id", "grp"], &["id"]),
+        );
+        let tree = window(
+            vec![window_expr(
+                "ROW_NUMBER",
+                vec![],
+                vec![colref("grp")],
+                vec![sort_asc(colref("n"))],
+                "rn",
+            )],
+            vec![colref("grp")],
+            vec![
+                (colref("grp"), "grp".to_string()),
+                (colref("n"), "n".to_string()),
+            ],
+            child,
+        );
+
+        let result = diff_window(&mut ctx, &tree).unwrap();
+        let sql = ctx.build_with_query(&result.cte_name);
+        assert_sql_contains(
+            &sql,
+            "pg_catalog.hash_record_extended(ROW(st.\"grp\"), 0::bigint) = \
+             pg_catalog.hash_record_extended(ROW(cp.\"grp\"), 0::bigint)",
+        );
+        assert_sql_contains(&sql, "st.\"grp\" IS NOT DISTINCT FROM cp.\"grp\"");
+    }
+
+    #[test]
+    fn test_diff_window_collatable_partition_uses_exact_matching_only() {
+        let mut ctx = test_ctx_with_st("public", "st");
+        let mut child = scan_with_pk(
+            1,
+            "orders",
+            "public",
+            "o",
+            &["id", "region", "val"],
+            &["id"],
+        );
+        if let OpTree::Scan { columns, .. } = &mut child {
+            columns
+                .iter_mut()
+                .find(|column| column.name == "region")
+                .expect("region column")
+                .type_oid = 25;
+        }
+        let tree = window(
+            vec![window_expr(
+                "ROW_NUMBER",
+                vec![],
+                vec![colref("region")],
+                vec![sort_asc(colref("val"))],
+                "rn",
+            )],
+            vec![colref("region")],
+            vec![
+                (colref("id"), "id".to_string()),
+                (colref("region"), "region".to_string()),
+                (colref("val"), "val".to_string()),
+            ],
+            child,
+        );
+
+        let result = diff_window(&mut ctx, &tree).unwrap();
+        let sql = ctx.build_with_query(&result.cte_name);
+        assert_sql_contains(&sql, "st.\"region\" IS NOT DISTINCT FROM cp.\"region\"");
+        assert!(!sql.contains("hash_record_extended(ROW(st.\"region\")"));
+        assert_sql_contains(&sql, "pg_catalog.hash_record_extended(ROW(d2.\"id\")");
     }
 }

@@ -60,11 +60,23 @@ fn scan_with_pk(
 }
 
 fn make_window_ctx(st_name: &str) -> DiffContext {
+    make_window_ctx_for_source(st_name, 1)
+}
+
+fn make_window_ctx_for_source(st_name: &str, source_oid: u32) -> DiffContext {
     let mut prev_frontier = Frontier::new();
-    prev_frontier.set_source(1, "0/0".to_string(), "2025-01-01T00:00:00Z".to_string());
+    prev_frontier.set_source(
+        source_oid,
+        "0/0".to_string(),
+        "2025-01-01T00:00:00Z".to_string(),
+    );
 
     let mut frontier = Frontier::new();
-    frontier.set_source(1, "0/10".to_string(), "2025-01-01T00:00:10Z".to_string());
+    frontier.set_source(
+        source_oid,
+        "0/10".to_string(),
+        "2025-01-01T00:00:10Z".to_string(),
+    );
 
     DiffContext::new_standalone(prev_frontier, frontier).with_pgt_name("public", st_name)
 }
@@ -116,6 +128,33 @@ fn build_row_number_window_tree() -> OpTree {
         pass_through: vec![
             (colref("id"), "id".to_string()),
             (colref("region"), "region".to_string()),
+            (colref("amount"), "amount".to_string()),
+        ],
+        child: Box::new(child),
+    }
+}
+
+fn build_int_partition_window_tree() -> OpTree {
+    let child = scan_with_pk(
+        3,
+        "window_int_orders",
+        "window_int_orders",
+        vec![int_col("id"), int_col("grp"), int_col("amount")],
+        &["id"],
+    );
+    OpTree::Window {
+        window_exprs: vec![WindowExpr {
+            func_name: "ROW_NUMBER".to_string(),
+            args: vec![],
+            partition_by: vec![colref("grp")],
+            order_by: vec![sort_asc("amount")],
+            frame_clause: None,
+            alias: "rn".to_string(),
+        }],
+        partition_by: vec![colref("grp")],
+        pass_through: vec![
+            (colref("id"), "id".to_string()),
+            (colref("grp"), "grp".to_string()),
             (colref("amount"), "amount".to_string()),
         ],
         child: Box::new(child),
@@ -186,6 +225,29 @@ fn build_multi_window_tree() -> OpTree {
         ],
         child: Box::new(child),
     }
+}
+
+fn force_generated_window_hash_collisions(sql: &str) -> String {
+    const HASH_CALL: &str = "pg_catalog.hash_record_extended(ROW(";
+    const HASH_END: &str = "), 0::bigint)";
+
+    // shortcut: generated hash ROWs here contain direct columns only; upgrade if key expressions become supported.
+    let mut rest = sql;
+    let mut result = String::with_capacity(sql.len());
+    let mut replacements = 0;
+    while let Some(start) = rest.find(HASH_CALL) {
+        result.push_str(&rest[..start]);
+        let call_start = start + HASH_CALL.len();
+        let row_end = rest[call_start..]
+            .find(HASH_END)
+            .expect("generated window hash call has closing delimiter");
+        result.push_str("0::bigint");
+        rest = &rest[call_start + row_end + HASH_END.len()..];
+        replacements += 1;
+    }
+    result.push_str(rest);
+    assert!(replacements >= 2, "expected both sides of hash comparisons");
+    result
 }
 
 fn build_scalar_subquery_tree() -> OpTree {
@@ -320,6 +382,20 @@ CREATE TABLE public.window_multi_st (
     running_total BIGINT NOT NULL
 );
 
+CREATE TABLE public.window_int_orders (
+    id INT PRIMARY KEY,
+    grp INT,
+    amount INT NOT NULL
+);
+
+CREATE TABLE public.window_int_st (
+    __pgt_row_id BYTEA PRIMARY KEY,
+    id INT NOT NULL,
+    grp INT,
+    amount INT NOT NULL,
+    rn BIGINT NOT NULL
+);
+
 CREATE TABLE pgtrickle_changes.changes_1 (
     change_id BIGSERIAL PRIMARY KEY,
     lsn PG_LSN NOT NULL,
@@ -327,6 +403,16 @@ CREATE TABLE pgtrickle_changes.changes_1 (
     __pgt_row_id BYTEA NOT NULL,
     id INT,
     region TEXT,
+    amount INT
+);
+
+CREATE TABLE pgtrickle_changes.changes_3 (
+    change_id BIGSERIAL PRIMARY KEY,
+    lsn PG_LSN NOT NULL,
+    action CHAR(1) NOT NULL,
+    __pgt_row_id BYTEA NOT NULL,
+    id INT,
+    grp INT,
     amount INT
 );
 "#,
@@ -485,6 +571,70 @@ async fn test_diff_window_executes_partition_local_row_number_recompute() {
             ("I".to_string(), 2, "east".to_string(), 20, 3),
             ("I".to_string(), 4, "east".to_string(), 15, 2),
         ]
+    );
+}
+
+#[tokio::test]
+async fn test_diff_window_exact_partition_and_identity_checks_survive_forced_hash_collisions() {
+    let db = setup_window_db().await;
+    let sql = make_window_ctx_for_source("window_int_st", 3)
+        .differentiate(&build_int_partition_window_tree())
+        .expect("integer-partition window differentiation should succeed");
+    assert!(sql.contains("pg_catalog.hash_record_extended"), "{sql}");
+    let collision_sql = force_generated_window_hash_collisions(&sql);
+
+    db.execute(
+        "INSERT INTO public.window_int_orders VALUES \
+         (1, 1, 10), (2, 1, 20), (3, 2, 15), (4, 3, 50)",
+    )
+    .await;
+    db.execute(
+        "INSERT INTO public.window_int_st VALUES \
+         (pgtrickle.encode_row_id_v3('WINDOW_KEY', ROW(1)), 1, 1, 10, 1), \
+         (pgtrickle.encode_row_id_v3('WINDOW_KEY', ROW(2)), 2, 1, 20, 2), \
+         (pgtrickle.encode_row_id_v3('WINDOW_KEY', ROW(3)), 3, 2, 15, 1), \
+         (pgtrickle.encode_row_id_v3('WINDOW_KEY', ROW(4)), 4, 3, 50, 1)",
+    )
+    .await;
+    db.execute(
+        "INSERT INTO pgtrickle_changes.changes_3 \
+         (lsn, action, __pgt_row_id, id, grp, amount) VALUES \
+         ('0/1', 'D', pgtrickle.test_int_to_row_id(2), 2, 1, 20), \
+         ('0/1', 'I', pgtrickle.test_int_to_row_id(2), 2, 2, 5)",
+    )
+    .await;
+
+    let ordinary_rows: Vec<(String, i32, Option<i32>, i32, i64)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT __pgt_action, id, grp, amount, rn FROM ({sql}) d \
+             ORDER BY __pgt_action, id, amount"
+        )))
+        .fetch_all(&db.pool)
+        .await
+        .expect("execute generated window delta SQL");
+    let collision_rows: Vec<(String, i32, Option<i32>, i32, i64)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT __pgt_action, id, grp, amount, rn FROM ({collision_sql}) d \
+             ORDER BY __pgt_action, id, amount"
+        )))
+        .fetch_all(&db.pool)
+        .await
+        .expect("forced hash collisions must be rejected by exact keys");
+    let expected = vec![
+        ("D".to_string(), 1, Some(1), 10, 1),
+        ("D".to_string(), 2, Some(1), 20, 2),
+        ("D".to_string(), 3, Some(2), 15, 1),
+        ("I".to_string(), 1, Some(1), 10, 1),
+        ("I".to_string(), 2, Some(2), 5, 1),
+        ("I".to_string(), 3, Some(2), 15, 2),
+    ];
+    assert_eq!(
+        ordinary_rows, expected,
+        "unexpected window delta from the unmodified hash function"
+    );
+    assert_eq!(
+        collision_rows, expected,
+        "forced collisions must preserve exact partition and stable-key matches"
     );
 }
 

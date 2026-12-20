@@ -1881,6 +1881,18 @@
       "observed_light_s": null,
       "observed_full_s": 0.39
     },
+    "dvm_window_scalar_subquery_tests::test_diff_window_exact_partition_and_identity_checks_survive_forced_hash_collisions": {
+      "allocation": "dvm_component",
+      "features": "pg18 (pg_stub)",
+      "harness": "testcontainers stock PG 18.6 (dvm component)",
+      "risk_surface": "Window partition hash prefilter, exact equality and stable row identity",
+      "assertion": "Forced constant hash collisions preserve exact partition and survivor matching",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_aggregate_coverage_tests::test_agg_array_agg_differential": {
       "allocation": "light_only",
       "features": "light-e2e",
@@ -31902,6 +31914,54 @@
       "dual_reason": null,
       "cfg_note": null,
       "observed_light_s": 0.374,
+      "observed_full_s": null
+    },
+    "e2e_window_tests::bench_window_partition_matching_1676": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "e2e-nightly",
+      "risk_surface": "100k-row differential window partition matching performance matrix",
+      "assertion": "Plans, matching work, correctness and latency for 1/16/128/512 partitions with and without index",
+      "isolation": "scheduled",
+      "dual_reason": null,
+      "cfg_note": "#[ignore]",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_window_tests::test_window_differential_1676_collated_partition_falls_back_safely": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "Exact collation-aware partition matching for unsupported hash types",
+      "assertion": "Collatable key uses exact differential matching and two-way EXCEPT ALL oracle",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_window_tests::test_window_differential_1676_duplicate_rows_ties_and_aggregate_child": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "Duplicate multiplicity, ranking ties and aggregate-child partition matching",
+      "assertion": "Differential refresh with no FULL fallback matches native query via two-way EXCEPT ALL",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_window_tests::test_window_differential_1676_nullable_composite_moves_identity_and_downstream": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "NULL-safe composite partition moves, row identity and signed downstream CDC",
+      "assertion": "Differential INSERT/DELETE/UPDATE results match native query and retain unaffected identity",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
       "observed_full_s": null
     },
     "extension_tests::test_all_catalog_objects_exist": {
