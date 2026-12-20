@@ -8,11 +8,11 @@ candidate `1e291536bf0380b37a509b730155ca3d3a0ccea4`, archive SHA-256
 The test and release-contract source were committed at
 `c8da6f62433986a0bdc31190a5a63370943049bf`.
 
-The [pgvector 0.8.1](pgvector-081.log) and [0.8.7](pgvector-087.log) runs
+The [pgvector 0.8.1](../../../EVIDENCE_ARCHIVE.md) and [0.8.7](../../../EVIDENCE_ARCHIVE.md) runs
 used PostgreSQL 18.6 on Linux ARM64 Docker on an Apple M1 Pro. Their images
 were `sha256:cdff3048cba997d65c23596692fed5133696895473cdd2f53bb6b284f4787e95`
 and `sha256:f1a28666a96308630d613d012b3889628ab8f295d7e2f0a436c000011ba31332`.
-The [0.8.1](attestation-081.json.gz) and [0.8.7](attestation-087.json.gz)
+The [0.8.1](../../../EVIDENCE_ARCHIVE.md) and [0.8.7](../../../EVIDENCE_ARCHIVE.md)
 observations each matched all 157 candidate PostgreSQL payload files. The
 one-request worker SQL was executed from the extracted candidate archive.
 

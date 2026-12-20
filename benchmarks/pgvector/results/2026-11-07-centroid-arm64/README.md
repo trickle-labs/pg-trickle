@@ -42,7 +42,7 @@ run, cluster-wide WAL during refresh ranged from 40.8–43.2 kB for group rescan
 and 156.1–157.5 kB for algebraic refreshes; it excludes the source update and
 may include unrelated activity.
 
-The [384](384.json), [768](768.json), and [1536](1536.json) reports contain
+The [384](../../../EVIDENCE_ARCHIVE.md), [768](../../../EVIDENCE_ARCHIVE.md), and [1536](../../../EVIDENCE_ARCHIVE.md) reports contain
 the raw plans, settings, latencies, WAL and size observations. `EXPLAIN` does
 not necessarily expose nested SPI plans, so these results do not prove how
 many source rows the refresh read. The workload does not measure concurrent

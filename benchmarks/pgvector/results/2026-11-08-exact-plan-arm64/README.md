@@ -11,6 +11,6 @@ The run used 1,000 deterministic 384-dimensional vectors, two retrieval samples
 per index method, five one-row centroid rounds and no controlled host load.
 It asserted that the HNSW and IVFFlat plans used the requested ANN index and
 that each exact baseline scanned the corpus sequentially without that index.
-The full observations and plans are in [report.json](report.json). Two samples
+The full observations and plans are in [report.json](../../../EVIDENCE_ARCHIVE.md). Two samples
 are insufficient for performance or recall conclusions; this run validates
 the measurement path only.

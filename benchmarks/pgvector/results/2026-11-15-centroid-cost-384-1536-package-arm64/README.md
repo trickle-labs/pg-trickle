@@ -6,7 +6,7 @@ Both tests installed the v0.109.0 archive from
 [qualification run 43710039862](https://github.com/trickle-labs/pg-trickle/actions/runs/43710039862),
 commit `7e7b51c2a7f31cdf24d06408cd815e4b6b147a77`, artifact `14161540423`,
 SHA-256 `90d121bfa63fb30197ce535a78be93367b0f8e72dad2ae52d06b0b9a9e94591b`.
-The [384](attest-384.json.gz) and [1,536](attest-1536.json.gz) installation
+The [384](../../../EVIDENCE_ARCHIVE.md) and [1,536](../../../EVIDENCE_ARCHIVE.md) installation
 observations each matched 157 candidate and installed files and payload
 digests at startup. The image ID was
 `sha256:f1a28666a96308630d613d012b3889628ab8f295d7e2f0a436c000011ba31332`.
@@ -31,10 +31,10 @@ recorded [768-dimensional sample](../2026-11-15-centroid-cost-768-package-arm64/
 | 1,536 | 45 | 14.08 ms | 23.50 ms | 74.63 ms |
 | 1,536 | 2,250 | 45.49 ms | 22.53 ms | 72.86 ms |
 
-Each median contains ten observations. [384](384.json) and [1,536](1536.json)
+Each median contains ten observations. [384](../../../EVIDENCE_ARCHIVE.md) and [1,536](../../../EVIDENCE_ARCHIVE.md)
 retain individual samples, initial instrumented plans, tuple counts, WAL and
-logical state-byte estimates; [384](run-384.log.gz) and
-[1,536](run-1536.log.gz) logs retain the test output. Refresh-call timings
+logical state-byte estimates; [384](../../../EVIDENCE_ARCHIVE.md) and
+[1,536](../../../EVIDENCE_ARCHIVE.md) logs retain the test output. Refresh-call timings
 exclude source mutation and validation. The 768 run preceded the 384 and
 1,536 runs, which ran sequentially. There was no explicit warmup or controlled
 concurrent load; PostgreSQL reported skipped autovacuum attempts during the

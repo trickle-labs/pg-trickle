@@ -9,17 +9,17 @@ the tested linux-amd64 archive as SHA-256
 
 Three suites failed:
 
-* [Recovery](recovery.json) executed 13 of 17 selected cases; its
-  [command log](recovery.log) shows the selector omitted the four scheduler
+* [Recovery](../../../EVIDENCE_ARCHIVE.md) executed 13 of 17 selected cases; its
+  [command log](../../../EVIDENCE_ARCHIVE.md) shows the selector omitted the four scheduler
   cases. The selector is corrected in the later package branch, with a
   [local packaged 17-case run](../2026-11-09-qualification-suite-fixes-amd64/README.md).
-* [WAL retirement](wal-retirement.json) selected eight cases but executed
+* [WAL retirement](../../../EVIDENCE_ARCHIVE.md) selected eight cases but executed
   none because the light harness could not compile their required helpers;
-  see the [log](wal-retirement.log). The later branch switches to the full
+  see the [log](../../../EVIDENCE_ARCHIVE.md). The later branch switches to the full
   isolated E2E harness; all eight passed in the same local evidence above.
-* [Criterion](criterion-regression.json) compared against v0.108.3. Its
-  [complete log](criterion-regression.log) reports 46 gated regressions on
-  the first attempt and 25 on retry. The retry [machine-readable results](criterion.json)
+* [Criterion](../../../EVIDENCE_ARCHIVE.md) compared against v0.108.3. Its
+  [complete log](../../../EVIDENCE_ARCHIVE.md) reports 46 gated regressions on
+  the first attempt and 25 on retry. The retry [machine-readable results](../../../EVIDENCE_ARCHIVE.md)
   include 113 paired cases; `diff_aggregate/count_star_1group` was 21.7%
   slower, approximately 1,166 ns, and the largest reported relative
   regression was 76.1%. These exceed the 10% and 250 ns gate thresholds.

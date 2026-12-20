@@ -21,8 +21,8 @@ with 200 samples and ten seconds. Each had one second of warmup.
 | `diff_scan/10cols` | 7.9057, 7.8046 µs | 7.7002, 7.6652 µs |
 | `diff_scan/20cols` | 13.792, 13.814 µs | 13.486, 13.460 µs |
 
-[Aggregate and wide-scan output](aggregate-and-wide.log) and
-[narrow-scan output](narrow.log) retain the measurements. Criterion's printed
+[Aggregate and wide-scan output](../../../EVIDENCE_ARCHIVE.md) and
+[narrow-scan output](../../../EVIDENCE_ARCHIVE.md) retain the measurements. Criterion's printed
 change percentages compare each run with the immediately preceding run; use
 the ordered central estimates above for this comparison. The wider scan saved
 about 0.31–0.35 µs; the other cases had smaller gains. These local results do

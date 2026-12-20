@@ -14,10 +14,10 @@ stream matched its source. The supervisor ran as `postgres` for this test;
 least-privilege coverage is in separate tests.
 
 On PostgreSQL 18.6 / Linux ARM64 Docker on an Apple M1 Pro, the
-[pgvector 0.8.1 run](pgvector-081.log) took 35.14 seconds for HNSW and
-34.97 seconds for IVFFlat. The [0.8.7 run](pgvector-087.log) took 34.90
-and 34.22 seconds. The [0.8.1](attestation-081.json.gz) and
-[0.8.7](attestation-087.json.gz) observations each matched all 157 candidate
+[pgvector 0.8.1 run](../../../EVIDENCE_ARCHIVE.md) took 35.14 seconds for HNSW and
+34.97 seconds for IVFFlat. The [0.8.7 run](../../../EVIDENCE_ARCHIVE.md) took 34.90
+and 34.22 seconds. The [0.8.1](../../../EVIDENCE_ARCHIVE.md) and
+[0.8.7](../../../EVIDENCE_ARCHIVE.md) observations each matched all 157 candidate
 PostgreSQL payload files, with digest
 `0cf46931a74ff096067c1000fddcf70d78362b2f4a25b9f9f3a7aaad39f84001`.
 Both scripts came from the same extracted archive. The attestation metadata

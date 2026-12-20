@@ -6,9 +6,9 @@ table lock for 35 seconds while one harness reader repeatedly queried the
 table. At 32 seconds it counted reader backends and readers whose statement
 had run for over 30 seconds, then checked again after the lock was released.
 
-The previous harness [failed the negative control](old-reader-negative.log):
+The previous harness [failed the negative control](../../../EVIDENCE_ARCHIVE.md):
 two reader backends existed while the lock was held, one over 30 seconds old.
-The corrected harness [passed](timeout-check.log): one reader was active,
+The corrected harness [passed](../../../EVIDENCE_ARCHIVE.md): one reader was active,
 none was overdue, one server statement timeout was recorded, and no reader
 backend remained after release. Both checks used the same test and database;
 only the imported reader helper changed.

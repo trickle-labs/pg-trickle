@@ -14,7 +14,7 @@ rows and the final stream matched its defining SQL. Payloads were under the
 PostgreSQL notification size limit, and channels were checked for duplicates.
 
 Both tests passed with PostgreSQL 18.6, pg_trickle 0.109.0 and pgvector
-[0.8.1](pgvector-081.log) and [0.8.7](pgvector-087.log) on Linux ARM64 Docker
+[0.8.1](../../../EVIDENCE_ARCHIVE.md) and [0.8.7](../../../EVIDENCE_ARCHIVE.md) on Linux ARM64 Docker
 on an Apple M1 Pro. Each log includes post-commit listener-drain times, which
 begin after the commit or refresh call returns and can include already-buffered
 notifications. The two version runs overlapped, and each case has one sample;
@@ -26,8 +26,8 @@ commit `1e291536bf0380b37a509b730155ca3d3a0ccea4`, archive SHA-256
 Its 157-file normalized PostgreSQL payload digest was
 `0cf46931a74ff096067c1000fddcf70d78362b2f4a25b9f9f3a7aaad39f84001`.
 Both test-container observations per version matched that payload and recorded
-the candidate commit and archive digest: [0.8.1](pgvector-081-attestations.json.gz),
-[0.8.7](pgvector-087-attestations.json.gz). The candidate-derived image IDs were
+the candidate commit and archive digest: [0.8.1](../../../EVIDENCE_ARCHIVE.md),
+[0.8.7](../../../EVIDENCE_ARCHIVE.md). The candidate-derived image IDs were
 `sha256:cdff3048cba997d65c23596692fed5133696895473cdd2f53bb6b284f4787e95`
 and `sha256:f1a28666a96308630d613d012b3889628ab8f295d7e2f0a436c000011ba31332`,
 respectively. The tests were added after that archive was built.

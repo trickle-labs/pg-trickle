@@ -8,8 +8,8 @@ Linux ARM64 Docker with 1 GiB shared memory on an Apple M1 Pro. The image was
 The earlier v0.109.0 package was candidate
 `1e291536bf0380b37a509b730155ca3d3a0ccea4`, archive SHA-256
 `2cd9d52c1d9d744557e2f16a7faf1cb5c44213fdc72c72beebed37122b34f73b`.
-The [report](results.json.gz) records matching archive, 157 installed files
-and database identity before and after the run. The [log](run.log.gz) includes
+The [report](../../../EVIDENCE_ARCHIVE.md) records matching archive, 157 installed files
+and database identity before and after the run. The [log](../../../EVIDENCE_ARCHIVE.md) includes
 the initialization fallback and differential refresh details.
 
 The reader helper set a 29-second PostgreSQL statement timeout before its

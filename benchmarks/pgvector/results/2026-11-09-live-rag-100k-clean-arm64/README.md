@@ -5,7 +5,7 @@ pgvector 0.8.7 and the v0.109.0 Linux ARM64 archive at commit
 `1e291536bf0380b37a509b730155ca3d3a0ccea4`, SHA-256
 `2cd9d52c1d9d744557e2f16a7faf1cb5c44213fdc72c72beebed37122b34f73b`.
 The benchmark source was `117e8296c2bba7ce42d1b311817e28564f41e73f`.
-The [installation observation](installation.json.gz) matched all 157 archive
+The [installation observation](../../../EVIDENCE_ARCHIVE.md) matched all 157 archive
 payload files. The runner itself records package identity as operator-declared;
 the separate installation observation is the evidence for the installed files.
 
@@ -39,9 +39,9 @@ general performance ranking.
 Vector and hybrid recall were 1.0 with no underfill in these samples. Normal
 planner runs selected no ANN index for any approach; forced eligibility used
 the differential ANN index but not the other two. These results therefore do
-not qualify ANN retrieval quality. The [complete report](results.json.gz)
+not qualify ANN retrieval quality. The [complete report](../../../EVIDENCE_ARCHIVE.md)
 contains plans, individual measurements, relation sizes and cluster-wide WAL
-movement; the [log](run.log) records refresh notices. The run lacks controlled
+movement; the [log](../../../EVIDENCE_ARCHIVE.md) records refresh notices. The run lacks controlled
 concurrent writes, delay distributions, recovery scenarios and a final-candidate
 package. It is not a release sign-off or a general latency claim.
 

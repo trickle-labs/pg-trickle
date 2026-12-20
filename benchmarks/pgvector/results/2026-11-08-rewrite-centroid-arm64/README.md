@@ -46,7 +46,7 @@ measure concurrent writers or source-write overhead. The separate initial
 single-row sample includes source tuple counters, WAL, state-size estimates,
 and plans; those are not per-round measurements of the 200-row rewrite.
 
-The [384](384.json), [768](768.json), and [1536](1536.json) reports preserve all
+The [384](../../../EVIDENCE_ARCHIVE.md), [768](../../../EVIDENCE_ARCHIVE.md), and [1536](../../../EVIDENCE_ARCHIVE.md) reports preserve all
 observations and execution order. Larger batches can trigger the numerical
 rebase guard and are deliberately rejected as algebraic samples by this
 benchmark; repeated-rebase behavior is covered separately by an E2E regression.

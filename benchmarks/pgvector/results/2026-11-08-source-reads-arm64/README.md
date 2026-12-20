@@ -47,7 +47,7 @@ groups and 18.7 to 74.0 kB across two large groups, excluding relation and TOAST
 overhead. Algebraic refresh WAL ranged from 155.8 to 222.8 kB, versus 41.3 to
 61.8 kB for group rescans. WAL is cluster-wide and excludes the source mutation.
 
-The [384](384.json), [768](768.json), and [1536](1536.json) reports contain raw
+The [384](../../../EVIDENCE_ARCHIVE.md), [768](../../../EVIDENCE_ARCHIVE.md), and [1536](../../../EVIDENCE_ARCHIVE.md) reports contain raw
 observations and plans. These runs do not measure repeated-refresh distributions,
 concurrent writers, source-write overhead, or rebase frequency; fixed execution
 order, EXPLAIN and the shared host can bias the timings. An independently

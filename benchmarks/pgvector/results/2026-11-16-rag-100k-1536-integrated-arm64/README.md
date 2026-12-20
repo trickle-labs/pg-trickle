@@ -18,7 +18,7 @@ installed four-file payload was checked before and after the run and had SHA-256
 - The Docker image ID was `sha256:1009256a0345ef4aa05fdd396be2a53e20a7cc5659920a1423ca4821046a25cb`.
 
 The full machine-readable results and setup/refresh log are in
-[`results.json`](results.json) and [`run.log`](run.log). The JSON records the
+[`results.json`](../../../EVIDENCE_ARCHIVE.md) and [`run.log`](../../../EVIDENCE_ARCHIVE.md). The JSON records the
 candidate archive and installed payload attestations. The container remained
 healthy without restart or OOM. Intermittent Docker memory samples ranged from
 about 0.7 to 4.3 GiB; sampling was not continuous.

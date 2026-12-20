@@ -9,7 +9,7 @@ them. After the configured two-failure limit, another index's request
 completed while the failed request stayed failed, even with its deadline
 advanced. A committed source change and refreshed corpus remained equal.
 
-The [0.8.1](pgvector-081.log) and [0.8.7](pgvector-087.log) runs passed;
+The [0.8.1](../../../EVIDENCE_ARCHIVE.md) and [0.8.7](../../../EVIDENCE_ARCHIVE.md) runs passed;
 the logged lock-timeout errors are intentional. The containers used the
 earlier v0.109.0 candidate `1e291536bf0380b37a509b730155ca3d3a0ccea4` and
 the supervisor and worker from its extracted archive, as in the

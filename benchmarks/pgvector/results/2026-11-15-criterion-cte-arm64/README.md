@@ -22,7 +22,7 @@ and `7ac254261fe3bc87a07ab2065cfb3409dc636180b5cc07acc85fa1f4752f7001`.
 The `pgt-cte-sized-aggregate-*` and `pgt-cte-sized-scan-*` logs retain the
 final comparisons. Earlier `pgt-cte-control-*`, `pgt-cte-experiment-*`, and
 `pgt-cte-scan-*` logs record a variant that reserved 63 bytes for every name.
-The [control profile](profile-control.txt.gz) contains sampled source lines.
+The [control profile](../../../EVIDENCE_ARCHIVE.md) contains sampled source lines.
 The standalone [probe](isolated-probe.rs) checks representative encoding
 cases and isolates the allocation cost; it is not a replacement for the
 end-to-end benchmark.
