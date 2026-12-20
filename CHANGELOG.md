@@ -9163,6 +9163,7 @@ The active matrix and mandatory published-package controls are described in the
 notes do not imply support for direct upgrades from older versions.
 
 [Unreleased]: https://github.com/trickle-labs/pg-trickle/compare/v0.109.0...main
+[0.110.0]: https://github.com/trickle-labs/pg-trickle/compare/v0.109.0...706409d43ffc62b5e144bbbaf5966a18331624ee
 [0.109.0]: https://github.com/trickle-labs/pg-trickle/compare/v0.108.3...v0.109.0
 [0.108.3]: https://github.com/trickle-labs/pg-trickle/compare/v0.108.2...v0.108.3
 [0.108.2]: https://github.com/trickle-labs/pg-trickle/compare/v0.108.1...v0.108.2
