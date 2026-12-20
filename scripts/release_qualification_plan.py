@@ -157,6 +157,12 @@ CANDIDATE_E2E_SUITES: tuple[str, ...] = (
     "partition-retention",
 )
 
+DEDICATED_MEASUREMENT_SUITES: tuple[str, ...] = (
+    "polling-snapshot-witness",
+    "window-partition-matching",
+    "pgxn-source-preflight",
+)
+
 
 PGVECTOR_087_SUITES: tuple[str, ...] = (
     "pgvector-0.8.7",
@@ -287,6 +293,25 @@ def build_plan(contract: dict[str, Any]) -> dict[str, Any]:
                 "pgvector_version": "1.0.0",
                 "dedicated_perf": True,
                 "units": [{"suite_id": suite_id, "shard_id": shard_id}],
+            }
+        )
+
+    # Focused installed-package and source-package measurements run alone so
+    # their timings are not polluted by another qualification workload.
+    for suite_id in DEDICATED_MEASUREMENT_SUITES:
+        if suite_id not in suites_by_id:
+            continue
+        suite = suites_by_id[suite_id]
+        assigned_suites.add(suite_id)
+        jobs.append(
+            {
+                "lane": "regular",
+                "id": suite_id,
+                "artifact_name": f"qualification-evidence-regular-{suite_id}",
+                "image_mode": "candidate" if suite.get("e2e_image") else "none",
+                "pgvector_version": "",
+                "dedicated_perf": True,
+                "units": [{"suite_id": suite_id, "shard_id": None}],
             }
         )
 
@@ -588,6 +613,19 @@ def validate_workflow_dag(contract: dict[str, Any], workflow: str) -> None:
         if "fail-fast: false" not in block:
             raise ValueError(f"{job_name} must set strategy.fail-fast: false")
         entries = _parse_matrix_include(block, job_name)
+        versioned_entries = [entry for entry in entries if entry.get("release_version")]
+        if any(entry["release_version"] != "0.110.0" for entry in versioned_entries):
+            raise ValueError(f"{job_name} has an unsupported release-version matrix entry")
+        if versioned_entries and (
+            "matrix.release_version != '0.110.0'" not in block
+            or "inputs.qualification_only == true" not in block
+            or "github.ref_name == 'v0.110.0'" not in block
+        ):
+            raise ValueError(f"{job_name} does not gate version-specific matrix entries")
+        entries = [
+            entry for entry in entries
+            if not entry.get("release_version") or entry["release_version"] == contract["release_version"]
+        ]
         expected_jobs = [job for job in plan["jobs"] if job["lane"] == lane]
         if len(entries) != len(expected_jobs):
             raise ValueError(

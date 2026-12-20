@@ -1,0 +1,58 @@
+import unittest
+from unittest.mock import call, patch
+
+from scripts.run_pgxn_preflight import VERSION, run_upgrade_boundary, validate_pgxn_members
+
+
+class PgxnPreflightTests(unittest.TestCase):
+    def names(self):
+        root = f"pg_trickle-{VERSION}/"
+        return [
+            f"{root}Cargo.toml",
+            f"{root}Cargo.lock",
+            f"{root}Makefile",
+            f"{root}pg_trickle.control",
+            f"{root}META.json",
+            f"{root}sql/archive/pg_trickle--{VERSION}.sql",
+            f"{root}sql/pg_trickle--0.109.0--{VERSION}.sql",
+        ]
+
+    def test_valid_release_inputs(self):
+        validate_pgxn_members(self.names(), VERSION)
+
+    def test_missing_build_input_fails_closed(self):
+        with self.assertRaisesRegex(ValueError, "required build/install inputs"):
+            validate_pgxn_members([name for name in self.names() if not name.endswith("Cargo.lock")], VERSION)
+
+    def test_future_migration_fails_closed(self):
+        names = self.names() + [f"pg_trickle-{VERSION}/sql/pg_trickle--{VERSION}--0.110.1.sql"]
+        with self.assertRaisesRegex(ValueError, "future migration"):
+            validate_pgxn_members(names, VERSION)
+
+    def test_benchmark_content_is_excluded(self):
+        with self.assertRaisesRegex(ValueError, "benchmark"):
+            validate_pgxn_members(self.names() + [f"pg_trickle-{VERSION}/benchmarks/raw.json"], VERSION)
+
+    @patch("scripts.run_pgxn_preflight.run")
+    def test_upgrade_boundary_uses_candidate_and_overlay_image(self, run):
+        env = {"PATH": "/usr/bin"}
+        image = run_upgrade_boundary("candidate-image", "a" * 40, env)
+        self.assertEqual(image, "pg_trickle_upgrade_e2e:release-boundary-aaaaaaaaaaaa")
+        self.assertEqual(run.call_args_list, [
+            call(
+                ["bash", "tests/build_e2e_upgrade_image.sh", "0.106.1", VERSION],
+                env={
+                    "PATH": "/usr/bin",
+                    "PGS_E2E_BASE_IMAGE": "candidate-image",
+                    "PGS_UPGRADE_IMAGE": image,
+                },
+            ),
+            call(
+                ["bash", "tests/test_upgrade_boundary.sh"],
+                env={"PATH": "/usr/bin", "PGS_E2E_IMAGE": image},
+            ),
+        ])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1576,6 +1576,79 @@ async fn polling_snapshot_noop_performance_witness() {
             .expect("read result after fully changed poll"),
         (200_001, 25_000)
     );
+
+    if let Ok(path) = std::env::var("PGS_RELEASE_MEASUREMENT_JSON") {
+        let evidence = serde_json::json!({
+            "schema_version": 1,
+            "candidate_commit": std::env::var("PGT_RELEASE_CANDIDATE_COMMIT").ok(),
+            "candidate_archive_sha256": std::env::var("PGT_RELEASE_ARTIFACT_SHA256").ok(),
+            "server_version": db.query_scalar::<String>("SELECT version()").await,
+            "extension_version": db.query_scalar::<String>("SELECT extversion FROM pg_extension WHERE extname = 'pg_trickle'").await,
+            "cases": [
+                {
+                    "id": "wide-unchanged",
+                    "source_rows": metrics.0,
+                    "source_capture_ms": metrics.1,
+                    "delta_rows": metrics.6,
+                    "delta_wal_bytes": metrics.7,
+                    "delta_scan_ms": metrics.8,
+                    "snapshot_insert_rows": metrics.2,
+                    "snapshot_insert_wal_bytes": metrics.3,
+                    "snapshot_truncate_calls": metrics.4,
+                    "snapshot_truncate_wal_bytes": metrics.5,
+                    "representation_support_ms": metrics.12,
+                    "exact_image_ms": metrics.11,
+                    "total_wal_bytes": metrics.13,
+                    "refresh_ms": [first_ms, second_ms],
+                    "snapshot_before": snapshot_before,
+                    "snapshot_after": snapshot_after,
+                },
+                {
+                    "id": "small-unchanged",
+                    "source_rows": small_metrics.0,
+                    "source_capture_ms": small_metrics.1,
+                    "snapshot_insert_rows": small_metrics.2,
+                    "snapshot_insert_wal_bytes": small_metrics.3,
+                    "snapshot_truncate_calls": small_metrics.4,
+                    "snapshot_truncate_wal_bytes": small_metrics.5,
+                    "refresh_ms": small_poll_ms,
+                    "snapshot_before": small_before,
+                    "snapshot_after": small_after,
+                },
+                {
+                    "id": "one-row-changed",
+                    "source_rows": mostly_metrics.0,
+                    "source_capture_ms": mostly_metrics.1,
+                    "delta_rows": mostly_metrics.6,
+                    "delta_scan_ms": mostly_metrics.8,
+                    "snapshot_insert_rows": mostly_metrics.2,
+                    "snapshot_insert_wal_bytes": mostly_metrics.3,
+                    "snapshot_truncate_calls": mostly_metrics.4,
+                    "refresh_ms": mostly_ms,
+                    "snapshot_before": large_before,
+                    "snapshot_after": large_after,
+                },
+                {
+                    "id": "all-rows-changed",
+                    "source_rows": changed_metrics.0,
+                    "source_capture_ms": changed_metrics.1,
+                    "delta_rows": changed_metrics.6,
+                    "delta_scan_ms": changed_metrics.8,
+                    "snapshot_insert_rows": changed_metrics.2,
+                    "snapshot_insert_wal_bytes": changed_metrics.3,
+                    "snapshot_truncate_calls": changed_metrics.4,
+                    "refresh_ms": changed_ms,
+                    "snapshot_before": large_after,
+                    "snapshot_after": changed_snapshot,
+                },
+            ],
+        });
+        std::fs::write(
+            path,
+            serde_json::to_vec_pretty(&evidence).expect("serialize polling evidence"),
+        )
+        .expect("write polling snapshot measurement evidence");
+    }
 }
 
 #[tokio::test]

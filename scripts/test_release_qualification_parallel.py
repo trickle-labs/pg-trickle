@@ -26,6 +26,7 @@ import run_release_live_rag as live_rag_runner
 import run_release_qualification_job as job_runner
 import stage_release_assets as stager
 import v0_109_0_release_gate as gate
+import v0_110_0_release_gate as gate_110
 
 
 CANDIDATE_COMMIT = "a" * 40
@@ -583,6 +584,13 @@ class ParallelQualificationPlanTests(unittest.TestCase):
         plan_mod.validate_workflow_dag(self.contract, self.workflow)
         gate.check_parallel_qualification_dag(self.contract, self.workflow)
 
+        unconditional_versioned_jobs = self.workflow.replace(
+            "matrix.release_version != '0.110.0' || github.ref_name == 'v0.110.0' || inputs.qualification_only == true",
+            "true",
+        )
+        with self.assertRaisesRegex(ValueError, "does not gate version-specific matrix entries"):
+            plan_mod.validate_workflow_dag(self.contract, unconditional_versioned_jobs)
+
         # Serializing regular on heavy must fail closed.
         serialized = self.workflow.replace(
             "  qualification-regular:\n"
@@ -632,6 +640,31 @@ class ParallelQualificationPlanTests(unittest.TestCase):
         broken_s1 = self.workflow.replace("qualification_mode: release", "qualification_mode: pr")
         with self.assertRaisesRegex(ValueError, "s1-release"):
             plan_mod.validate_workflow_dag(self.contract, broken_s1)
+
+    def test_v0110_cnpg_arch_build_runs_for_qualification_and_publication_dispatch(self) -> None:
+        contract = json.loads(
+            (ROOT / "tests/release/v0.110.0-qualification.json").read_text(encoding="utf-8")
+        )
+        ghcr_workflow = (ROOT / ".github/workflows/ghcr.yml").read_text(encoding="utf-8")
+        gate_110.check_workflow_and_preserved_policy(contract, self.workflow, ghcr_workflow)
+        skipped_for_manual_publication = self.workflow.replace(
+            "  publish-docker-arch:\n",
+            "  publish-docker-arch:\n"
+            "    if: ${{ github.event_name != 'workflow_dispatch' || inputs.qualification_only == true }}\n",
+            1,
+        )
+        with self.assertRaisesRegex(ValueError, "CNPG arch jobs must build"):
+            gate_110.check_workflow_and_preserved_policy(contract, skipped_for_manual_publication, ghcr_workflow)
+        release_named_branch_allowed = self.workflow.replace(
+            ' || "$GITHUB_REF_NAME" == v*', "", 1
+        )
+        with self.assertRaisesRegex(ValueError, "release-named branches"):
+            gate_110.check_workflow_and_preserved_policy(contract, release_named_branch_allowed, ghcr_workflow)
+        ghcr_workflow_run_publish = ghcr_workflow.replace(
+            "      github.event.workflow_run.event == 'push' &&\n", "", 1
+        )
+        with self.assertRaisesRegex(ValueError, "GHCR job preflight"):
+            gate_110.check_workflow_and_preserved_policy(contract, self.workflow, ghcr_workflow_run_publish)
 
 
 class ShardedRunnerTests(unittest.TestCase):

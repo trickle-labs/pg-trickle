@@ -11,7 +11,7 @@ import urllib.error
 from pathlib import Path
 from unittest.mock import patch
 
-import fetch_evidence_archive as fetch
+from scripts import fetch_evidence_archive as fetch
 
 
 class Response(io.BytesIO):

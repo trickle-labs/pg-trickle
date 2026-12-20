@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""Build, install, and upgrade smoke-test the candidate from its PGXN source archive."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from zipfile import ZipFile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+VERSION = "0.110.0"
+
+
+def validate_pgxn_members(names: list[str], version: str) -> None:
+    root = f"pg_trickle-{version}/"
+    required = {
+        f"{root}Cargo.toml",
+        f"{root}Cargo.lock",
+        f"{root}Makefile",
+        f"{root}pg_trickle.control",
+        f"{root}META.json",
+        f"{root}sql/archive/pg_trickle--{version}.sql",
+    }
+    missing = sorted(required - set(names))
+    if missing:
+        raise ValueError(f"PGXN archive is missing required build/install inputs: {missing}")
+    if any(name.startswith((f"{root}benchmarks/", f"{root}tests/")) for name in names):
+        raise ValueError("PGXN archive contains benchmark, qualification, or test content")
+    target = tuple(map(int, version.split(".")))
+    for name in names:
+        match = re.fullmatch(rf"{re.escape(root)}sql/pg_trickle--(\d+\.\d+\.\d+)--(\d+\.\d+\.\d+)\.sql", name)
+        if match and tuple(map(int, match[2].split("."))) > target:
+            raise ValueError(f"PGXN archive contains a future migration: {name}")
+
+
+def run(command: list[str], *, env: dict[str, str] | None = None, cwd: Path = ROOT) -> None:
+    print("$ " + " ".join(command), flush=True)
+    subprocess.run(command, cwd=cwd, env=env, check=True)
+
+
+def run_upgrade_boundary(image: str, commit: str, env: dict[str, str]) -> str:
+    upgrade_image = f"pg_trickle_upgrade_e2e:release-boundary-{commit[:12]}"
+    build_env = env.copy()
+    build_env.update({"PGS_E2E_BASE_IMAGE": image, "PGS_UPGRADE_IMAGE": upgrade_image})
+    run(["bash", "tests/build_e2e_upgrade_image.sh", "0.106.1", VERSION], env=build_env)
+    boundary_env = env.copy()
+    boundary_env["PGS_E2E_IMAGE"] = upgrade_image
+    run(["bash", "tests/test_upgrade_boundary.sh"], env=boundary_env)
+    return upgrade_image
+
+
+def main() -> int:
+    commit = os.environ.get("PGT_RELEASE_CANDIDATE_COMMIT", "")
+    measurement_value = os.environ.get("PGS_RELEASE_MEASUREMENT_JSON", "")
+    if not measurement_value:
+        print("ERROR: release runner did not provide a measurement output path", file=sys.stderr)
+        return 2
+    measurement = Path(measurement_value)
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        print("ERROR: release runner did not provide a full candidate commit", file=sys.stderr)
+        return 2
+    if not measurement.is_absolute():
+        measurement = ROOT / measurement
+    archive = ROOT / f"pg_trickle-{VERSION}.zip"
+    if archive.exists() or archive.is_symlink():
+        print(f"ERROR: refusing to overwrite {archive}", file=sys.stderr)
+        return 2
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="pgt-pgxn-preflight-") as temporary:
+            work = Path(temporary)
+            run([sys.executable, "scripts/package_pgxn.py", f"v{VERSION}", commit])
+            run([sys.executable, "scripts/verify_pgxn_archive.py", str(archive)])
+            run(["./scripts/check_version_sync.sh", "--expected-tag", f"v{VERSION}", "--archive", str(archive)])
+            with ZipFile(archive) as package:
+                validate_pgxn_members(package.namelist(), VERSION)
+                package.extractall(work / "source")
+            source = work / "source" / f"pg_trickle-{VERSION}"
+            run([sys.executable, "scripts/check_upgrade_boundary.py", str(source / "sql")])
+
+            pg_config = Path(subprocess.check_output(["cargo", "pgrx", "info", "path", "pg18"], text=True).strip()) / "bin/pg_config"
+            run(["make", "all", f"PG_CONFIG={pg_config}"], cwd=source)
+            built_package = source / "target/pgxn/pg_trickle-pg18"
+            installed = work / "candidate/usr/share/postgresql/18/extension"
+            library = work / "candidate/usr/lib/postgresql/18/lib"
+            if not (built_package / "extension/pg_trickle.control").is_file():
+                raise ValueError("source-package build did not produce the extension control file")
+            if not list((built_package / "lib").glob("pg_trickle.*")):
+                raise ValueError("source-package build did not produce the extension library")
+            installed.mkdir(parents=True)
+            library.mkdir(parents=True)
+            shutil.copytree(built_package / "extension", installed, dirs_exist_ok=True)
+            shutil.copytree(built_package / "lib", library, dirs_exist_ok=True)
+            (work / "context/candidate").parent.mkdir(parents=True)
+            shutil.copytree(work / "candidate", work / "context/candidate")
+
+            image = f"pg_trickle_e2e:pgxn-preflight-{commit[:12]}"
+            run(["docker", "build", "--platform=linux/amd64", "-t", image,
+                 "-f", str(ROOT / "tests/Dockerfile.release-e2e"), str(work / "context")])
+            e2e_env = os.environ.copy()
+            e2e_env.update({"PGS_E2E_IMAGE": image, "PGS_E2E_PLATFORM": "linux/amd64"})
+            run(["bash", "scripts/run_e2e_tests.sh", "--test", "e2e_smoke_tests", "--retries", "0"], env=e2e_env)
+            upgrade_image = run_upgrade_boundary(image, commit, e2e_env)
+            upgrade_env = os.environ.copy()
+            upgrade_env["PGT_EXTENSION_DIR"] = str(work / "candidate")
+            run(["bash", "scripts/qualify_live_package_upgrade.sh", "0.109.0", VERSION], env=upgrade_env)
+            image_id = subprocess.check_output(["docker", "image", "inspect", image, "--format", "{{.Id}}"], text=True).strip()
+            upgrade_image_id = subprocess.check_output(
+                ["docker", "image", "inspect", upgrade_image, "--format", "{{.Id}}"], text=True
+            ).strip()
+            package_bytes = archive.read_bytes()
+            measurement.write_text(json.dumps({
+                "schema_version": 1,
+                "candidate_commit": commit,
+                "pgxn_archive": {
+                    "path": archive.name,
+                    "bytes": len(package_bytes),
+                    "sha256": hashlib.sha256(package_bytes).hexdigest(),
+                },
+                "source_build": "passed",
+                "fresh_install_smoke": "passed",
+                "published_v0_109_0_upgrade": "passed",
+                "supported_upgrade_matrix": "passed",
+                "unsupported_source_and_overlay_containment": "passed",
+                "e2e_image_id": image_id,
+                "upgrade_boundary_image_id": upgrade_image_id,
+                "cases": [
+                    {"id": "archive-build-and-verification", "status": "passed"},
+                    {"id": "source-build", "status": "passed"},
+                    {"id": "fresh-install-smoke", "status": "passed"},
+                    {"id": "published-v0.109.0-upgrade", "status": "passed"},
+                    {"id": "supported-upgrade-matrix", "status": "passed"},
+                    {"id": "unsupported-source-and-overlay-containment", "status": "passed"},
+                ],
+            }, indent=2) + "\n", encoding="utf-8")
+        return 0
+    except (OSError, ValueError, subprocess.CalledProcessError, json.JSONDecodeError) as error:
+        print(f"ERROR: PGXN source-package preflight failed: {error}", file=sys.stderr)
+        return 1
+    finally:
+        archive.unlink(missing_ok=True)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

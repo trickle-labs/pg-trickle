@@ -8,7 +8,7 @@ Releases are automated via GitHub Actions. Pushing a version tag (`v*`)
 triggers the [Release workflow](https://github.com/trickle-labs/pg-trickle/blob/main/.github/workflows/release.yml), which:
 
 1. Runs version-sync and release qualification checks for the exact tag.
-2. Builds extension packages for Linux (amd64 and arm64), macOS (arm64), and Windows (amd64).
+2. Builds extension packages for Linux (amd64 and arm64), macOS (amd64 and arm64), and Windows (amd64).
 3. Smoke-tests and qualifies the packaged Linux amd64 candidate against PostgreSQL 18 (including heavy vector/RAG suites, ASan unsafe-boundary suites, and the standalone field regression suite).
 4. Creates the GitHub Release and publishes the CNPG extension image only after qualification succeeds.
 
@@ -22,10 +22,51 @@ Beginning with `v0.109.0`, `release.yml` runs `qualification-field-regressions` 
 
 The release evidence binds each archive digest to the candidate commit. The
 Linux amd64 archive receives the packaged live-runtime suites; Linux arm64,
-macOS arm64, and Windows amd64 are reported as build-only unless their own
-runtime suites are added and executed. v0.105.3 also reruns both DVM
+macOS amd64 and arm64, and Windows amd64 are reported as build-only unless
+their own runtime suites are added and executed. v0.105.3 also reruns both DVM
 regressions against the published v0.105.2 Linux package and requires those
 negative controls to fail before it qualifies the new package.
+
+### v0.110.0 qualification-only procedure
+
+The authoritative v0.110.0 acceptance contract is
+[`tests/release/v0.110.0-qualification.json`](../tests/release/v0.110.0-qualification.json),
+validated by [`scripts/v0_110_0_release_gate.py`](../scripts/v0_110_0_release_gate.py).
+It retains the v0.109.0 correctness suites, resource limits and performance
+budgets, adds the installed polling and window witnesses, and keeps published
+v0.109.0, v0.108.3 and v0.106.1 upgrade coverage. It does not change the
+v0.106.1 supported upgrade floor or existing PostgreSQL, pgvector or
+TimescaleDB claims.
+
+After the release-preparation PR is merged, freeze the exact main revision and
+record it in release tracker [#1755](https://github.com/trickle-labs/pg-trickle/issues/1755).
+Run the Release workflow on that revision with `qualification_only=true`.
+The run builds and verifies Linux amd64/arm64 and macOS amd64/arm64 packages,
+plus the best-effort Windows amd64 package, then executes the versioned
+qualification plan against the exact Linux package. Qualification-only mode
+requires a non-release branch ref (use `main` after merge), builds and inspects
+the CNPG amd64/arm64 images without registry login or push, and skips release
+and multi-architecture manifest publication. The separate GHCR publisher also
+requires a successful Release workflow run from a pushed release tag, so this
+manual qualification run cannot start downstream image publication.
+
+The required polling and window witnesses use installed Linux/amd64 packages
+on PostgreSQL 18.7 and retain their raw measurements. Polling evidence reports
+source reads, comparison work, snapshot writes, WAL, filenode and refresh
+latency. Window evidence covers 100,000 stored rows, 1/16/128/512 changed
+partitions with and without an index, plans, buffers, matching work and
+latencies. Historical benchmark evidence is retrieved from the versioned
+external archives and checked against pinned sizes and SHA-256 values. The
+PGXN preflight builds and verifies a source archive, builds from the extracted
+archive, smoke-tests fresh install and the published v0.109.0 upgrade, and checks
+supported upgrades plus plain and overlaid v0.106.0 rejection on the candidate
+package; it does not upload the archive.
+
+Record every gate, package digest and candidate provenance result in tracker
+#1755. A skipped, missing, failed or stale required result is not a pass.
+Only the completed current-candidate contract can produce a release GO; tag,
+GitHub release, container image and PGXN publication remain a separate
+maintainer-authorized action.
 
 The separate [GHCR image workflow](https://github.com/trickle-labs/pg-trickle/blob/main/.github/workflows/ghcr.yml)
 and [PGXN workflow](https://github.com/trickle-labs/pg-trickle/blob/main/.github/workflows/pgxn.yml)

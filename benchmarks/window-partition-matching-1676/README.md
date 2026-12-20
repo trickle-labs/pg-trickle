@@ -30,6 +30,14 @@ scripts/run_e2e_tests.sh --test e2e_window_tests bench_window_partition_matching
   --run-ignored all --retries 0 --no-fail-fast --no-capture -j 1
 ```
 
+The release-wide performance baseline is the published v0.109.0 package at
+`572b18dbba6aa612919a00d7d442278c1ed88d8c`. This focused before/after matrix
+uses the immediate pre-#1676 package at `3287bfed4234b948c6c32ed30e8bd1576af5d944`;
+its `src/dvm/` code is unchanged from v0.109.0 and it also contains the
+separately measured polling optimization. This keeps the window comparison
+focused on the changed DVM path while retaining the published release as the
+cross-release reference.
+
 The baseline package came from `3287bfed4234b948c6c32ed30e8bd1576af5d944`
 (image manifest `sha256:079b95d1d00d136d0fb60aaa84f53276009296e9b693606a1c20d91379c56cc6`,
 installed library SHA-256
