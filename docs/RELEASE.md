@@ -44,9 +44,11 @@ Run the Release workflow on that revision with `qualification_only=true`.
 The run builds and verifies Linux amd64/arm64 and macOS amd64/arm64 packages,
 plus the best-effort Windows amd64 package, then executes the versioned
 qualification plan against the exact Linux package. Qualification-only mode
-rejects tag refs, builds and inspects the CNPG amd64/arm64 images without
-registry login or push, and skips release and multi-architecture manifest
-publication.
+requires a non-release branch ref (use `main` after merge), builds and inspects
+the CNPG amd64/arm64 images without registry login or push, and skips release
+and multi-architecture manifest publication. The separate GHCR publisher also
+requires a successful Release workflow run from a pushed release tag, so this
+manual qualification run cannot start downstream image publication.
 
 The required polling and window witnesses use installed Linux/amd64 packages
 on PostgreSQL 18.7 and retain their raw measurements. Polling evidence reports

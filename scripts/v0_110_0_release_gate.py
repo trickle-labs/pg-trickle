@@ -148,7 +148,7 @@ def check_upgrade_and_baseline(contract: dict) -> None:
     require("0.106.0" not in contract["source_versions"], "unsupported v0.106.0 became an upgrade source")
 
 
-def check_workflow_and_preserved_policy(contract: dict, workflow: str) -> None:
+def check_workflow_and_preserved_policy(contract: dict, workflow: str, ghcr_workflow: str | None = None) -> None:
     require("v0.110.0 core-engine and release contract gate" in workflow
             and "python3 scripts/v0_110_0_release_gate.py" in workflow,
             "v0.110.0 release gate is not wired into release preflight")
@@ -159,14 +159,21 @@ def check_workflow_and_preserved_policy(contract: dict, workflow: str) -> None:
         require("inputs.qualification_only != true" in block,
                 f"qualification-only workflow can reach publication job {job}")
     docker_arch = release_qualification_plan._job_block(workflow, "publish-docker-arch")
-    require("inputs.qualification_only == true" in docker_arch
+    require(not re.search(r"(?m)^    if:", docker_arch)
             and "push: ${{ inputs.qualification_only != true }}" in docker_arch
             and "load: ${{ inputs.qualification_only == true }}" in docker_arch
             and "if: inputs.qualification_only != true" in docker_arch
             and "Verify non-published CNPG image payload" in docker_arch,
-            "qualification-only must locally build and verify both CNPG images without registry login or push")
-    require("if [[ \"$QUALIFICATION_ONLY\" == \"true\" && \"$GITHUB_REF_TYPE\" == \"tag\" ]]" in workflow,
-            "qualification-only mode must reject release tag refs")
+            "CNPG arch jobs must build for manual publication and qualification, and only push for publication")
+    require('"$GITHUB_REF_TYPE" != "branch" || "$GITHUB_REF_NAME" == v*' in workflow,
+            "qualification-only mode must reject tag refs and release-named branches")
+    ghcr_workflow = ghcr_workflow or (ROOT / ".github/workflows/ghcr.yml").read_text(encoding="utf-8")
+    for job in ("preflight", "merge"):
+        block = release_qualification_plan._job_block(ghcr_workflow, job)
+        require("github.event.workflow_run.event == 'push'" in block
+                and "github.event.workflow_run.path == '.github/workflows/release.yml'" in block
+                and "github.event.workflow_run.head_repository.full_name == github.repository" in block,
+                f"GHCR job {job} must only publish after a successful release-tag push from this repository")
     require('"$CNPG_IMAGES" != "success"' in workflow
             and 'for stage in "$GITHUB_RELEASE" "$CNPG_MANIFEST"' in workflow,
             "qualification-only must require both CNPG image builds while keeping publication skipped")

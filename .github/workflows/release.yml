@@ -48,8 +48,8 @@ jobs:
         env:
           QUALIFICATION_ONLY: ${{ inputs.qualification_only }}
         run: |
-          if [[ "$QUALIFICATION_ONLY" == "true" && "$GITHUB_REF_TYPE" == "tag" ]]; then
-            echo "Qualification-only runs must use a branch ref, not a tag."
+          if [[ "$QUALIFICATION_ONLY" == "true" && ( "$GITHUB_REF_TYPE" != "branch" || "$GITHUB_REF_NAME" == v* ) ]]; then
+            echo "Qualification-only runs must use a non-release branch ref."
             exit 1
           fi
           EXPECTED_TAG="$GITHUB_REF_NAME"
@@ -1191,7 +1191,6 @@ jobs:
   # .so artifact — no Rust recompilation. For CNPG Image Volume Extensions.
   # amd64 and arm64 run in parallel, then a manifest is merged.
   publish-docker-arch:
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.qualification_only == true }}
     name: Docker image build (${{ matrix.arch }})
     needs: [build-release, test-release, qualification-heavy, qualification-regular, qualification-unsafe-asan, qualification-field-regressions, qualification]
     runs-on: ${{ matrix.runner }}
