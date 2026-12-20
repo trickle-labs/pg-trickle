@@ -1736,6 +1736,8 @@ Direct GitHub REST and GraphQL inspection on `2026-12-19` recorded:
 
 > **Activation gate**: Updating live Ruleset `13289237` requires explicit repository-owner authorization and must be executed only after the workflow/script PR is merged and verified on `main`.
 
+**Activation record (2026-12-20)**: With explicit owner authorization, ruleset `13289237` was updated through the REST API (no bypass actors, `bypass_actors: []`). Rules are now `deletion`, `non_fast_forward`, `pull_request`, `required_linear_history` and `required_status_checks` (`strict_required_status_checks_policy: true`; `PR correctness` and `pgvector compatibility verdict`, `integration_id: 15368`). Allowed merge methods are unchanged. The pre-change ruleset is the rollback reference: removing the `required_status_checks` rule restores it.
+
 **Approved ruleset update (`PUT /repos/trickle-labs/pg-trickle/rulesets/13289237`)**:
 Retain all existing rules (`deletion`, `non_fast_forward`, `pull_request`, `required_linear_history`) and append:
 ```json
