@@ -647,6 +647,13 @@ class ParallelQualificationPlanTests(unittest.TestCase):
         )
         ghcr_workflow = (ROOT / ".github/workflows/ghcr.yml").read_text(encoding="utf-8")
         gate_110.check_workflow_and_preserved_policy(contract, self.workflow, ghcr_workflow)
+        slow_intel_setup = self.workflow.replace(
+            "pg-install-mode: ${{ matrix.artifact_suffix == 'macos-amd64' && 'download' || 'system' }}",
+            "pg-install-mode: system",
+            1,
+        )
+        with self.assertRaisesRegex(ValueError, "macOS AMD64 package setup"):
+            gate_110.check_workflow_and_preserved_policy(contract, slow_intel_setup, ghcr_workflow)
         skipped_for_manual_publication = self.workflow.replace(
             "  publish-docker-arch:\n",
             "  publish-docker-arch:\n"
