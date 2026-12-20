@@ -641,26 +641,22 @@ class ParallelQualificationPlanTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "s1-release"):
             plan_mod.validate_workflow_dag(self.contract, broken_s1)
 
-    def test_v0110_cnpg_arch_build_runs_for_qualification_and_publication_dispatch(self) -> None:
+    def test_v0110_apple_silicon_only_and_cnpg_arch_build_runs_for_qualification(self) -> None:
         contract = json.loads(
             (ROOT / "tests/release/v0.110.0-qualification.json").read_text(encoding="utf-8")
         )
         ghcr_workflow = (ROOT / ".github/workflows/ghcr.yml").read_text(encoding="utf-8")
         gate_110.check_workflow_and_preserved_policy(contract, self.workflow, ghcr_workflow)
-        slow_intel_setup = self.workflow.replace(
-            "pg-install-mode: ${{ matrix.artifact_suffix == 'macos-amd64' && 'download' || 'system' }}",
-            "pg-install-mode: system",
+        intel_macos_added = self.workflow.replace(
+            "          - os: windows-2022\n",
+            "          - os: macos-15-intel\n"
+            "            artifact_suffix: macos-amd64\n"
+            "            archive_ext: tar.gz\n"
+            "          - os: windows-2022\n",
             1,
         )
-        with self.assertRaisesRegex(ValueError, "macOS AMD64 package setup"):
-            gate_110.check_workflow_and_preserved_policy(contract, slow_intel_setup, ghcr_workflow)
-        icu_enabled_setup = self.workflow.replace(
-            "pg-without-icu: ${{ matrix.artifact_suffix == 'macos-amd64' && 'true' || 'false' }}",
-            "pg-without-icu: 'false'",
-            1,
-        )
-        with self.assertRaisesRegex(ValueError, "only the macOS AMD64 package build"):
-            gate_110.check_workflow_and_preserved_policy(contract, icu_enabled_setup, ghcr_workflow)
+        with self.assertRaisesRegex(ValueError, "macOS release matrix must exclude Intel artifacts"):
+            gate_110.check_workflow_and_preserved_policy(contract, intel_macos_added, ghcr_workflow)
         skipped_for_manual_publication = self.workflow.replace(
             "  publish-docker-arch:\n",
             "  publish-docker-arch:\n"

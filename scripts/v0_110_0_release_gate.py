@@ -49,7 +49,6 @@ NEW_SUITES = set(FOCUSED_SUITES) | {
 EXPECTED_ARTIFACTS = {
     "linux-amd64": "runtime-qualified",
     "linux-arm64": "build-only",
-    "macos-amd64": "build-only",
     "macos-arm64": "build-only",
     "windows-amd64": "best-effort",
 }
@@ -180,17 +179,16 @@ def check_workflow_and_preserved_policy(contract: dict, workflow: str, ghcr_work
     require("publish_pgxn.sh" not in workflow,
             "qualification-only release workflow must not publish a PGXN package")
     matrix = release_qualification_plan._job_block(workflow, "build-release")
-    require("artifact_suffix: macos-amd64" in matrix and "os: macos-15-intel" in matrix,
-            "macOS AMD64 package build is missing")
-    require("pg-install-mode: ${{ matrix.artifact_suffix == 'macos-amd64' && 'download' || 'system' }}" in matrix,
-            "macOS AMD64 package setup must use pgrx-managed PostgreSQL")
-    require("pg-without-icu: ${{ matrix.artifact_suffix == 'macos-amd64' && 'true' || 'false' }}" in matrix,
-            "only the macOS AMD64 package build may use no-ICU pgrx headers")
+    artifact_ids = {artifact["id"] for artifact in contract.get("artifacts", [])}
+    require(artifact_ids == set(EXPECTED_ARTIFACTS),
+            "v0.110.0 artifact contract must match the supported release package matrix")
+    require("artifact_suffix: macos-amd64" not in matrix and "os: macos-15-intel" not in matrix,
+            "v0.110.0 macOS release matrix must exclude Intel artifacts")
+    require("pg-without-icu" not in workflow,
+            "release workflow must not retain a special no-ICU package profile")
     setup_action = (ROOT / ".github/actions/setup-pgrx/action.yml").read_text(encoding="utf-8")
-    require("cargo pgrx init --pg${{ inputs.pg-version }} download --configure-flag=--without-icu" in setup_action,
-            "pgrx must apply the no-ICU flag only to its temporary build environment")
-    require(setup_action.count("inputs.pg-without-icu == 'true' && 'without-icu' || 'with-icu'") == 3,
-            "pgrx cache keys and restore prefixes must separate ICU build profiles")
+    require("pg-without-icu" not in setup_action and "--without-icu" not in setup_action,
+            "pgrx setup must use the standard ICU-enabled PostgreSQL configuration")
     require("artifact_suffix: macos-arm64" in matrix and "os: macos-15" in matrix,
             "macOS ARM64 package build is missing")
     s1 = (ROOT / ".github/workflows/s1-qualification.yml").read_text(encoding="utf-8")

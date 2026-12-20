@@ -6,7 +6,7 @@
 |---|---|
 | **Local development / quick evaluation** | [Docker sandbox](playground/) — `docker compose up -d` in `playground/` gets you a running pg_trickle instance in ~60 seconds with no build step. |
 | **Self-hosted Linux server** | [Pre-built release](#installing-from-a-pre-built-release) — download the `.tar.gz`, copy two directories, `CREATE EXTENSION`. |
-| **macOS development** | [Build from source](#building-from-source) using `cargo pgrx install`, or use the Docker sandbox above. |
+| **macOS Apple Silicon development** | [Build from source](#building-from-source) using `cargo pgrx install`, or use the Docker sandbox above. |
 | **Kubernetes / CNPG** | [CloudNativePG](docs/integrations/cloudnativepg.md) — use the `Dockerfile.ghcr` image or the CNPG extension manifest. |
 | **Managed PostgreSQL** | Check your provider's extension list. If pg_trickle is not available, the Docker or Kubernetes path is your best option. |
 
@@ -35,6 +35,10 @@ Download the archive for your platform from the
 | Linux x86_64 | `pg_trickle-<ver>-pg18-linux-amd64.tar.gz` |
 | macOS Apple Silicon | `pg_trickle-<ver>-pg18-macos-arm64.tar.gz` |
 | Windows x64 | `pg_trickle-<ver>-pg18-windows-amd64.zip` |
+
+Starting with v0.110.0, official macOS release packages are limited to Apple
+Silicon (ARM64). Intel Mac source builds are not blocked by the project, but
+they are outside the official support and release qualification contract.
 
 Optionally verify the checksum against `SHA256SUMS.txt` from the same release:
 
