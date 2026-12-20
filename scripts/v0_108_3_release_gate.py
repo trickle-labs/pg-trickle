@@ -202,7 +202,7 @@ def check_support_contract() -> None:
         "-c",
         f"PGS_E2E_BASE_IMAGE=pg_trickle_release_candidate:local tests/build_e2e_upgrade_image.sh 0.108.1 {VERSION} && PGS_E2E_IMAGE=pg_trickle_upgrade_e2e:latest PGS_UPGRADE_FROM=0.108.1 PGS_UPGRADE_TO={VERSION} scripts/run_e2e_tests.sh --test e2e_upgrade_tests test_upgrade_v1082_rebuilds_bpchar_identity_before_differential --run-ignored all --no-capture",
     ]
-    if VERSION == "0.109.0":
+    if VERSION in {"0.109.0", "0.110.0"}:
         identity_upgrade_command = ["bash", "scripts/run_release_identity_upgrade.sh"]
         identity_runner = (ROOT / "scripts/run_release_identity_upgrade.sh").read_text(encoding="utf-8")
         shared.require(

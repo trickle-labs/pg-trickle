@@ -12,12 +12,14 @@ import re
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 from run_release_centroid_cost import DockerStatsSampler, validate_resource_samples
 
 
 ROOT = Path(__file__).resolve().parents[1]
+PACKAGE_VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
 ROW_COUNTS = (1_000, 10_000, 100_000)
 DIMENSIONS = (384, 768)
 SUBSCRIPTIONS = (0, 1, 10, 100, 1000)
@@ -128,7 +130,7 @@ def parse_case(
         raise ValueError("subscription benchmark result must be a JSON object")
     postgres = report.get("postgres", "")
     if (
-        report.get("pg_trickle") != "0.109.0"
+        report.get("pg_trickle") != PACKAGE_VERSION
         or report.get("pgvector") != expected_pgvector
         or not isinstance(postgres, str)
         or not re.match(r"^PostgreSQL 18(?:\.|\s)", postgres)

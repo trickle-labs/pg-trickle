@@ -79,31 +79,59 @@ fn hash_safe_columns(schema: &RelationSchema, child: &OpTree, columns: &[String]
 }
 
 fn key_match_condition(left: &str, right: &str, columns: &[String], hash_safe: bool) -> String {
-    let exact = columns
-        .iter()
-        .map(|column| {
-            let qc = quote_ident(column);
-            format!("{left}.{qc} IS NOT DISTINCT FROM {right}.{qc}")
-        })
-        .collect::<Vec<_>>()
-        .join(" AND ");
-    if hash_safe {
-        let left_row = columns
+    let mut exact = String::with_capacity(
+        columns
             .iter()
-            .map(|column| format!("{left}.{}", quote_ident(column)))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let right_row = columns
+            .map(|column| left.len() + right.len() + column.len() * 2 + 33)
+            .sum(),
+    );
+    let row_capacity = |alias: &str| {
+        columns
             .iter()
-            .map(|column| format!("{right}.{}", quote_ident(column)))
-            .collect::<Vec<_>>()
-            .join(", ");
-        format!(
-            "pg_catalog.hash_record_extended(ROW({left_row}), 0::bigint) = \
-             pg_catalog.hash_record_extended(ROW({right_row}), 0::bigint) AND {exact}"
-        )
-    } else {
-        exact
+            .map(|column| alias.len() + column.len() + 3)
+            .sum::<usize>()
+            + columns.len().saturating_sub(1) * 2
+    };
+    let mut left_row = hash_safe.then(|| String::with_capacity(row_capacity(left)));
+    let mut right_row = hash_safe.then(|| String::with_capacity(row_capacity(right)));
+    for (index, column) in columns.iter().enumerate() {
+        if index > 0 {
+            exact.push_str(" AND ");
+            if let (Some(left_row), Some(right_row)) = (&mut left_row, &mut right_row) {
+                left_row.push_str(", ");
+                right_row.push_str(", ");
+            }
+        }
+        let quoted = quote_ident(column);
+        exact.push_str(left);
+        exact.push('.');
+        exact.push_str(&quoted);
+        exact.push_str(" IS NOT DISTINCT FROM ");
+        exact.push_str(right);
+        exact.push('.');
+        exact.push_str(&quoted);
+        if let (Some(left_row), Some(right_row)) = (&mut left_row, &mut right_row) {
+            left_row.push_str(left);
+            left_row.push('.');
+            left_row.push_str(&quoted);
+            right_row.push_str(right);
+            right_row.push('.');
+            right_row.push_str(&quoted);
+        }
+    }
+    match (left_row, right_row) {
+        (Some(left_row), Some(right_row)) => {
+            let mut condition =
+                String::with_capacity(left_row.len() + right_row.len() + exact.len() + 86);
+            condition.push_str("pg_catalog.hash_record_extended(ROW(");
+            condition.push_str(&left_row);
+            condition.push_str("), 0::bigint) = pg_catalog.hash_record_extended(ROW(");
+            condition.push_str(&right_row);
+            condition.push_str("), 0::bigint) AND ");
+            condition.push_str(&exact);
+            condition
+        }
+        _ => exact,
     }
 }
 
@@ -302,15 +330,11 @@ pub fn diff_window(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, PgT
     }
 
     // ── join condition: st partition cols = cp partition cols ───────────
+    let partition_hash_safe = hash_safe_columns(&child_result.schema, child, &partition_cols);
     let partition_join_st_cp = if partition_cols.is_empty() {
         "TRUE".to_string()
     } else {
-        key_match_condition(
-            "st",
-            "cp",
-            &partition_cols,
-            hash_safe_columns(&child_result.schema, child, &partition_cols),
-        )
+        key_match_condition("st", "cp", &partition_cols, partition_hash_safe)
     };
 
     // ── CTE 2: Old ST rows for changed partitions (DELETE actions) ─────
@@ -377,12 +401,7 @@ pub fn diff_window(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, PgT
     let partition_join_delta_cp = if partition_cols.is_empty() {
         "TRUE".to_string()
     } else {
-        key_match_condition(
-            "d",
-            "cp",
-            &partition_cols,
-            hash_safe_columns(&child_result.schema, child, &partition_cols),
-        )
+        key_match_condition("d", "cp", &partition_cols, partition_hash_safe)
     };
 
     let current_input_sql = {
@@ -415,12 +434,13 @@ pub fn diff_window(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, PgT
         let child_key_cols = stable_identity
             .clone()
             .filter(|keys| !keys.is_empty() && keys.iter().all(|key| pt_aliases.contains(key)));
+        let pass_through_hash_safe = hash_safe_columns(&child_result.schema, child, &pt_aliases);
         let key_match_cond = child_key_cols.as_ref().map(|keys| {
             key_match_condition(
                 "d2",
                 "o",
                 keys,
-                hash_safe_columns(&child_result.schema, child, keys),
+                pass_through_hash_safe || hash_safe_columns(&child_result.schema, child, keys),
             )
         });
 
@@ -431,12 +451,7 @@ pub fn diff_window(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, PgT
         let delete_match_cond = if pt_aliases.is_empty() {
             "TRUE".to_string()
         } else {
-            key_match_condition(
-                "d2",
-                "o",
-                &pt_aliases,
-                hash_safe_columns(&child_result.schema, child, &pt_aliases),
-            )
+            key_match_condition("d2", "o", &pt_aliases, pass_through_hash_safe)
         };
 
         if let Some(key_cond) = key_match_cond {

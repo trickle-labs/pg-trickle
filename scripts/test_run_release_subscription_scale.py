@@ -19,7 +19,7 @@ def report(
     pgvector: str = "1.0.0",
 ) -> dict:
     return {
-        "pg_trickle": "0.109.0",
+        "pg_trickle": scale.PACKAGE_VERSION,
         "pgvector": pgvector,
         "postgres": "PostgreSQL 18.6 on x86_64-pc-linux-gnu",
         "dimensions": dimensions,
@@ -432,6 +432,13 @@ class SubscriptionScaleTests(unittest.TestCase):
         data = report(100_000, 10, True)
         output = scale.REPORT_MARKER + json.dumps(data)
         self.assertEqual(scale.parse_case(output, 100_000, 10, True), data)
+
+    def test_parse_case_rejects_a_different_extension_version(self):
+        data = report(100_000, 10, True)
+        data["pg_trickle"] = "0.109.0"
+        output = scale.REPORT_MARKER + json.dumps(data)
+        with self.assertRaisesRegex(ValueError, "unexpected package"):
+            scale.parse_case(output, 100_000, 10, True)
 
     def test_parse_case_accepts_trigger_free_768_dimension_measurement(self):
         data = report(100_000, 1_000, True, dimensions=768, pivots=10, force_explicit=False)
