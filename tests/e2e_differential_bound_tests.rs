@@ -14,7 +14,7 @@ use e2e::E2eDb;
 use sqlx::{
     AssertSqlSafe, Connection, PgPool, Postgres, pool::PoolConnection, postgres::PgPoolOptions,
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const INPUT_BOUNDARY: i32 = 1;
 const BOUNDED_SOURCE_PROBED: i32 = 7;
@@ -24,6 +24,24 @@ const BOUNDED_STAGE_BATCH: i32 = 8;
 const BOUNDED_STAGE_SPILL: i32 = 9;
 type RefreshObservations = Option<(i64, i64, i64, i64)>;
 type PinnedRefreshTask = tokio::task::JoinHandle<(PoolConnection<Postgres>, RefreshObservations)>;
+type PollingSnapshotMetrics = (
+    i64,
+    f64,
+    i64,
+    i64,
+    i64,
+    i64,
+    i64,
+    i64,
+    f64,
+    i64,
+    i64,
+    f64,
+    f64,
+    i64,
+    i64,
+    i64,
+);
 
 async fn refresh_on_connection(
     connection: &mut PoolConnection<Postgres>,
@@ -147,6 +165,40 @@ async fn refresh_on_connection(
 async fn refresh_with_optional_barrier(pool: &PgPool, st: &'static str, barrier: bool) {
     let mut connection = pool.acquire().await.expect("acquire refresh connection");
     refresh_on_connection(&mut connection, st, barrier, None).await;
+}
+
+async fn polling_snapshot_metrics(db: &E2eDb, snapshot_table: &str) -> PollingSnapshotMetrics {
+    let (schema, relation) = snapshot_table
+        .split_once('.')
+        .unwrap_or(("", snapshot_table));
+    let schema = schema.trim_matches('"');
+    let relation = relation.trim_matches('"');
+    sqlx::query_as(
+        r#"SELECT
+            COALESCE(sum(rows) FILTER (WHERE query ILIKE 'INSERT INTO pg_temp.%__pgt_poll_%'), 0)::bigint,
+            COALESCE(sum(total_exec_time) FILTER (WHERE query ILIKE 'INSERT INTO pg_temp.%__pgt_poll_%'), 0)::float8,
+            COALESCE(sum(rows) FILTER (WHERE query ILIKE 'INSERT INTO "' || $1 || '".' || $2 || ' %' OR query ILIKE 'INSERT INTO "' || $1 || '"."' || $2 || '" %' OR query ILIKE 'INSERT INTO ' || $1 || '.' || $2 || ' %' OR query ILIKE 'INSERT INTO ' || $1 || '."' || $2 || '" %'), 0)::bigint,
+            COALESCE(sum(wal_bytes) FILTER (WHERE query ILIKE 'INSERT INTO "' || $1 || '".' || $2 || ' %' OR query ILIKE 'INSERT INTO "' || $1 || '"."' || $2 || '" %' OR query ILIKE 'INSERT INTO ' || $1 || '.' || $2 || ' %' OR query ILIKE 'INSERT INTO ' || $1 || '."' || $2 || '" %'), 0)::bigint,
+            COALESCE(sum(calls) FILTER (WHERE query ILIKE 'TRUNCATE "' || $1 || '".' || $2 OR query ILIKE 'TRUNCATE "' || $1 || '"."' || $2 || '"' OR query ILIKE 'TRUNCATE ' || $1 || '.' || $2 OR query ILIKE 'TRUNCATE ' || $1 || '."' || $2 || '"'), 0)::bigint,
+            COALESCE(sum(wal_bytes) FILTER (WHERE query ILIKE 'TRUNCATE "' || $1 || '".' || $2 OR query ILIKE 'TRUNCATE "' || $1 || '"."' || $2 || '"' OR query ILIKE 'TRUNCATE ' || $1 || '.' || $2 OR query ILIKE 'TRUNCATE ' || $1 || '."' || $2 || '"'), 0)::bigint,
+            COALESCE(sum(rows) FILTER (WHERE query ILIKE 'INSERT INTO %changes_%' AND query ILIKE '%EXCEPT ALL%'), 0)::bigint,
+            COALESCE(sum(wal_bytes) FILTER (WHERE query ILIKE 'INSERT INTO %changes_%' AND query ILIKE '%EXCEPT ALL%'), 0)::bigint,
+            COALESCE(sum(total_exec_time) FILTER (WHERE query ILIKE 'INSERT INTO %changes_%' AND query ILIKE '%EXCEPT ALL%'), 0)::float8,
+            COALESCE(sum(temp_blks_read) FILTER (WHERE query ILIKE 'INSERT INTO %changes_%' AND query ILIKE '%EXCEPT ALL%'), 0)::bigint,
+            COALESCE(sum(temp_blks_written) FILTER (WHERE query ILIKE 'INSERT INTO %changes_%' AND query ILIKE '%EXCEPT ALL%'), 0)::bigint,
+            COALESCE(sum(total_exec_time) FILTER (WHERE query ILIKE 'SELECT NOT EXISTS (%record_send%' AND query ILIKE '%' || $2 || '%'), 0)::float8,
+            COALESCE(sum(total_exec_time) FILTER (WHERE query ILIKE '%typsend%' AND query ILIKE '%provolatile%'), 0)::float8,
+            COALESCE(sum(wal_bytes), 0)::bigint,
+            COALESCE(sum(temp_blks_read), 0)::bigint,
+            COALESCE(sum(temp_blks_written), 0)::bigint
+         FROM pg_stat_statements
+         WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())"#,
+    )
+    .bind(schema)
+    .bind(relation)
+    .fetch_one(&db.pool)
+    .await
+    .expect("collect polling performance counters")
 }
 
 async fn pgt_id(db: &E2eDb, st: &'static str) -> i32 {
@@ -1157,6 +1209,630 @@ async fn polling_rescan_uses_the_captured_matview_image() {
     refresh_normally(&db, "bound_poll_st").await;
     db.assert_st_matches_query("bound_poll_st", query).await;
     assert_no_full_fallback(&db, "bound_poll_st").await;
+}
+
+#[cfg(not(feature = "light-e2e"))]
+#[tokio::test]
+async fn polling_snapshot_noop_performance_witness() {
+    let mut db = E2eDb::new_dedicated().await.with_extension().await;
+    db.execute("ALTER SYSTEM SET shared_preload_libraries = 'pg_trickle', 'pg_stat_statements'")
+        .await;
+    db.execute("ALTER SYSTEM SET pg_stat_statements.track = 'all'")
+        .await;
+    let restart = tokio::process::Command::new("docker")
+        .args(["restart", db.container_id()])
+        .output()
+        .await
+        .expect("restart PostgreSQL with pg_stat_statements");
+    assert!(
+        restart.status.success(),
+        "docker restart failed: {}",
+        String::from_utf8_lossy(&restart.stderr)
+    );
+    db.pool = db.reconnect_after_restart().await;
+    db.execute("CREATE EXTENSION pg_stat_statements").await;
+    db.execute("CREATE TABLE mv_in(id int PRIMARY KEY, v int NOT NULL, payload text)")
+        .await;
+    db.execute(
+        "INSERT INTO mv_in SELECT i, i, repeat(md5(i::text), 8) FROM generate_series(1, 25000) i",
+    )
+    .await;
+    db.execute("CREATE MATERIALIZED VIEW mv AS SELECT * FROM mv_in")
+        .await;
+    db.execute("CREATE UNIQUE INDEX ON mv(id)").await;
+    db.try_execute_with_config(
+        &["SET pg_trickle.matview_polling = on"],
+        "SELECT pgtrickle.create_stream_table(\
+            'mv_st', 'SELECT max(v) AS mx, count(*) AS n FROM public.mv', '1h', 'DIFFERENTIAL')",
+    )
+    .await
+    .expect("create differential stream table over the materialized view");
+
+    let snapshot_table: String = db
+        .query_scalar(
+            "SELECT format('%I.%I', current_setting('pg_trickle.change_buffer_schema'), \
+                            'snapshot_' || source_stable_name) \
+             FROM pgtrickle.pgt_change_tracking WHERE source_relid = 'public.mv'::regclass",
+        )
+        .await;
+    let snapshot_before: (i64, i64) = sqlx::query_as(
+        "SELECT pg_relation_filenode($1::regclass)::bigint, pg_relation_size($1::regclass)::bigint",
+    )
+    .bind(&snapshot_table)
+    .fetch_one(&db.pool)
+    .await
+    .expect("inspect durable polling snapshot before no-op polls");
+    db.execute("SELECT pg_stat_statements_reset()").await;
+
+    let first_started = Instant::now();
+    db.try_execute_with_config(
+        &["SET pg_trickle.matview_polling = on"],
+        "SELECT pgtrickle.refresh_stream_table('mv_st')",
+    )
+    .await
+    .expect("first unchanged refresh");
+    let first_ms = first_started.elapsed().as_secs_f64() * 1000.0;
+    let second_started = Instant::now();
+    db.try_execute_with_config(
+        &["SET pg_trickle.matview_polling = on"],
+        "SELECT pgtrickle.refresh_stream_table('mv_st')",
+    )
+    .await
+    .expect("second unchanged refresh");
+    let second_ms = second_started.elapsed().as_secs_f64() * 1000.0;
+
+    let snapshot_after: (i64, i64) = sqlx::query_as(
+        "SELECT pg_relation_filenode($1::regclass)::bigint, pg_relation_size($1::regclass)::bigint",
+    )
+    .bind(&snapshot_table)
+    .fetch_one(&db.pool)
+    .await
+    .expect("inspect durable polling snapshot after no-op polls");
+    let metrics = polling_snapshot_metrics(&db, &snapshot_table).await;
+    let refresh_history: String = db
+        .query_scalar(
+            "SELECT COALESCE(string_agg(h.action::text || ':' || h.status::text, ',' ORDER BY h.refresh_id), '') \
+             FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+             WHERE st.pgt_name = 'mv_st' AND h.initiated_by = 'MANUAL'",
+        )
+        .await;
+    let result: (i32, i64) = sqlx::query_as("SELECT mx, n FROM mv_st")
+        .fetch_one(&db.pool)
+        .await
+        .expect("read unchanged stream table result");
+
+    eprintln!(
+        "polling-snapshot-1677 rows=25000 width=~272B polls=2 \
+         source_rows={} source_ms={:.2} delta_rows={} delta_wal_bytes={} delta_ms={:.2} delta_temp_read={} delta_temp_written={} \
+         snapshot_insert_rows={} snapshot_insert_wal_bytes={} truncate_calls={} truncate_wal_bytes={} \
+         representation_support_ms={:.2} exact_image_ms={:.2} proof_ms={:.2} total_wal_bytes={} total_temp_read={} total_temp_written={} \
+         refresh_ms=[{:.2},{:.2}] snapshot_before={:?} snapshot_after={:?} history={} result={:?}",
+        metrics.0,
+        metrics.1,
+        metrics.6,
+        metrics.7,
+        metrics.8,
+        metrics.9,
+        metrics.10,
+        metrics.2,
+        metrics.3,
+        metrics.4,
+        metrics.5,
+        metrics.12,
+        metrics.11,
+        metrics.11 + metrics.12,
+        metrics.13,
+        metrics.14,
+        metrics.15,
+        first_ms,
+        second_ms,
+        snapshot_before,
+        snapshot_after,
+        refresh_history,
+        result,
+    );
+    assert_eq!(metrics.0, 50_000, "each poll must read the source once");
+    let expect_skip = std::env::var("PGT_EXPECT_POLLING_SNAPSHOT_SKIP")
+        .map(|value| value != "0")
+        .unwrap_or(true);
+    if expect_skip {
+        assert_eq!(
+            metrics.2, 0,
+            "unchanged polls must not reinsert snapshot rows"
+        );
+        assert_eq!(
+            metrics.4, 0,
+            "unchanged polls must not truncate the snapshot"
+        );
+        assert_eq!(
+            snapshot_after, snapshot_before,
+            "snapshot heap must stay intact"
+        );
+    } else {
+        assert_eq!(metrics.2, 50_000);
+        assert_eq!(metrics.4, 2);
+        assert_ne!(snapshot_after.0, snapshot_before.0);
+    }
+    assert_eq!(metrics.6, 0, "unchanged polls must emit no CDC rows");
+    assert!(refresh_history.contains("NO_DATA:COMPLETED"));
+    assert_eq!(result, (25_000, 25_000));
+
+    db.execute("CREATE TABLE mv_small_in(id int PRIMARY KEY, v int NOT NULL)")
+        .await;
+    db.execute("INSERT INTO mv_small_in SELECT i, i FROM generate_series(1, 100) i")
+        .await;
+    db.execute("CREATE MATERIALIZED VIEW mv_small AS SELECT * FROM mv_small_in")
+        .await;
+    db.execute("CREATE UNIQUE INDEX ON mv_small(id)").await;
+    db.try_execute_with_config(
+        &["SET pg_trickle.matview_polling = on"],
+        "SELECT pgtrickle.create_stream_table(\
+            'mv_small_st', 'SELECT * FROM public.mv_small', '1h', 'DIFFERENTIAL')",
+    )
+    .await
+    .expect("create small narrow polling stream table");
+    let small_snapshot: String = db
+        .query_scalar(
+            "SELECT format('%I.%I', current_setting('pg_trickle.change_buffer_schema'), \
+                            'snapshot_' || source_stable_name) \
+             FROM pgtrickle.pgt_change_tracking WHERE source_relid = 'public.mv_small'::regclass",
+        )
+        .await;
+    let small_before: (i64, i64) = sqlx::query_as(
+        "SELECT pg_relation_filenode($1::regclass)::bigint, pg_relation_size($1::regclass)::bigint",
+    )
+    .bind(&small_snapshot)
+    .fetch_one(&db.pool)
+    .await
+    .expect("inspect small snapshot before unchanged polls");
+    db.execute("SELECT pg_stat_statements_reset()").await;
+    let mut small_poll_ms = Vec::new();
+    for _ in 0..2 {
+        let started = Instant::now();
+        db.try_execute_with_config(
+            &["SET pg_trickle.matview_polling = on"],
+            "SELECT pgtrickle.refresh_stream_table('mv_small_st')",
+        )
+        .await
+        .expect("refresh unchanged small polling stream table");
+        small_poll_ms.push(started.elapsed().as_secs_f64() * 1000.0);
+    }
+    let small_after: (i64, i64) = sqlx::query_as(
+        "SELECT pg_relation_filenode($1::regclass)::bigint, pg_relation_size($1::regclass)::bigint",
+    )
+    .bind(&small_snapshot)
+    .fetch_one(&db.pool)
+    .await
+    .expect("inspect small snapshot after unchanged polls");
+    let small_metrics = polling_snapshot_metrics(&db, &small_snapshot).await;
+    eprintln!(
+        "polling-snapshot-1677 case=small-narrow rows=100 width=~8B polls=2 source_rows={} source_ms={:.2} delta_rows={} delta_wal_bytes={} delta_ms={:.2} snapshot_insert_rows={} snapshot_insert_wal_bytes={} truncate_calls={} truncate_wal_bytes={} proof_ms={:.2} total_wal_bytes={} temp_read={} temp_written={} refresh_ms={:?} snapshot_before={:?} snapshot_after={:?}",
+        small_metrics.0,
+        small_metrics.1,
+        small_metrics.6,
+        small_metrics.7,
+        small_metrics.8,
+        small_metrics.2,
+        small_metrics.3,
+        small_metrics.4,
+        small_metrics.5,
+        small_metrics.11 + small_metrics.12,
+        small_metrics.13,
+        small_metrics.14,
+        small_metrics.15,
+        small_poll_ms,
+        small_before,
+        small_after,
+    );
+    assert_eq!(small_metrics.0, 200);
+    assert_eq!(small_metrics.2, if expect_skip { 0 } else { 200 });
+    assert_eq!(small_metrics.4, if expect_skip { 0 } else { 2 });
+    assert_eq!(small_after == small_before, expect_skip);
+
+    let large_before: (i64, i64) = sqlx::query_as(
+        "SELECT pg_relation_filenode($1::regclass)::bigint, pg_relation_size($1::regclass)::bigint",
+    )
+    .bind(&snapshot_table)
+    .fetch_one(&db.pool)
+    .await
+    .expect("inspect large snapshot before mostly unchanged poll");
+    db.execute("UPDATE mv_in SET v = v + 100000 WHERE id = 1")
+        .await;
+    db.execute("REFRESH MATERIALIZED VIEW CONCURRENTLY mv")
+        .await;
+    db.execute("SELECT pg_stat_statements_reset()").await;
+    let mostly_started = Instant::now();
+    db.try_execute_with_config(
+        &[
+            "SET pg_trickle.matview_polling = on",
+            "SET pg_trickle.differential_max_change_ratio = 1",
+        ],
+        "SELECT pgtrickle.refresh_stream_table('mv_st')",
+    )
+    .await
+    .expect("refresh mostly unchanged polling stream table");
+    let mostly_ms = mostly_started.elapsed().as_secs_f64() * 1000.0;
+    let mostly_metrics = polling_snapshot_metrics(&db, &snapshot_table).await;
+    let large_after: (i64, i64) = sqlx::query_as(
+        "SELECT pg_relation_filenode($1::regclass)::bigint, pg_relation_size($1::regclass)::bigint",
+    )
+    .bind(&snapshot_table)
+    .fetch_one(&db.pool)
+    .await
+    .expect("inspect large snapshot after mostly unchanged poll");
+    eprintln!(
+        "polling-snapshot-1677 case=mostly-changed rows=25000 width=~272B changed_source_rows=1 source_rows={} source_ms={:.2} delta_rows={} delta_wal_bytes={} delta_ms={:.2} snapshot_insert_rows={} snapshot_insert_wal_bytes={} truncate_calls={} truncate_wal_bytes={} proof_ms={:.2} total_wal_bytes={} temp_read={} temp_written={} refresh_ms={:.2} snapshot_before={:?} snapshot_after={:?}",
+        mostly_metrics.0,
+        mostly_metrics.1,
+        mostly_metrics.6,
+        mostly_metrics.7,
+        mostly_metrics.8,
+        mostly_metrics.2,
+        mostly_metrics.3,
+        mostly_metrics.4,
+        mostly_metrics.5,
+        mostly_metrics.11 + mostly_metrics.12,
+        mostly_metrics.13,
+        mostly_metrics.14,
+        mostly_metrics.15,
+        mostly_ms,
+        large_before,
+        large_after,
+    );
+    assert_eq!(mostly_metrics.0, 25_000);
+    assert_eq!(mostly_metrics.6, 2);
+    assert_eq!(mostly_metrics.2, 25_000);
+    assert_eq!(mostly_metrics.4, 1);
+    assert_eq!(mostly_metrics.11 + mostly_metrics.12, 0.0);
+    assert_ne!(large_after, large_before);
+    let first_change_action: String = db
+        .query_scalar(
+            "SELECT action::text FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+             WHERE st.pgt_name = 'mv_st' AND h.initiated_by = 'MANUAL' \
+             ORDER BY refresh_id DESC LIMIT 1",
+        )
+        .await;
+    assert_eq!(first_change_action, "DIFFERENTIAL");
+    db.try_execute_with_config(
+        &[
+            "SET pg_trickle.matview_polling = on",
+            "SET pg_trickle.differential_max_change_ratio = 1",
+        ],
+        "SELECT pgtrickle.refresh_stream_table('mv_st')",
+    )
+    .await
+    .expect("repeat refresh after a single captured mutation");
+    let after_change_action: String = db
+        .query_scalar(
+            "SELECT action::text FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+             WHERE st.pgt_name = 'mv_st' AND h.initiated_by = 'MANUAL' \
+             ORDER BY refresh_id DESC LIMIT 1",
+        )
+        .await;
+    assert_eq!(after_change_action, "NO_DATA");
+    assert_eq!(
+        sqlx::query_as::<_, (i32, i64)>("SELECT mx, n FROM mv_st")
+            .fetch_one(&db.pool)
+            .await
+            .expect("read result after one captured mutation"),
+        (100_001, 25_000)
+    );
+
+    db.execute("UPDATE mv_in SET v = v + 100000").await;
+    db.execute("REFRESH MATERIALIZED VIEW CONCURRENTLY mv")
+        .await;
+    db.execute("SELECT pg_stat_statements_reset()").await;
+    let changed_started = Instant::now();
+    db.try_execute_with_config(
+        &[
+            "SET pg_trickle.matview_polling = on",
+            "SET pg_trickle.differential_max_change_ratio = 1",
+        ],
+        "SELECT pgtrickle.refresh_stream_table('mv_st')",
+    )
+    .await
+    .expect("refresh fully changed polling stream table");
+    let changed_ms = changed_started.elapsed().as_secs_f64() * 1000.0;
+    let changed_metrics = polling_snapshot_metrics(&db, &snapshot_table).await;
+    let changed_snapshot: (i64, i64) = sqlx::query_as(
+        "SELECT pg_relation_filenode($1::regclass)::bigint, pg_relation_size($1::regclass)::bigint",
+    )
+    .bind(&snapshot_table)
+    .fetch_one(&db.pool)
+    .await
+    .expect("inspect large snapshot after changed poll");
+    eprintln!(
+        "polling-snapshot-1677 case=changed rows=25000 width=~272B changed_source_rows=25000 source_rows={} source_ms={:.2} delta_rows={} delta_wal_bytes={} delta_ms={:.2} snapshot_insert_rows={} snapshot_insert_wal_bytes={} truncate_calls={} truncate_wal_bytes={} proof_ms={:.2} total_wal_bytes={} temp_read={} temp_written={} refresh_ms={:.2} snapshot_before={:?} snapshot_after={:?}",
+        changed_metrics.0,
+        changed_metrics.1,
+        changed_metrics.6,
+        changed_metrics.7,
+        changed_metrics.8,
+        changed_metrics.2,
+        changed_metrics.3,
+        changed_metrics.4,
+        changed_metrics.5,
+        changed_metrics.11 + changed_metrics.12,
+        changed_metrics.13,
+        changed_metrics.14,
+        changed_metrics.15,
+        changed_ms,
+        large_after,
+        changed_snapshot,
+    );
+    assert_eq!(changed_metrics.0, 25_000);
+    assert_eq!(changed_metrics.6, 50_000);
+    assert_eq!(changed_metrics.2, 25_000);
+    assert_eq!(changed_metrics.4, 1);
+    assert_eq!(changed_metrics.11 + changed_metrics.12, 0.0);
+    assert_ne!(changed_snapshot.0, large_after.0);
+    assert_eq!(
+        sqlx::query_as::<_, (i32, i64)>("SELECT mx, n FROM mv_st")
+            .fetch_one(&db.pool)
+            .await
+            .expect("read result after fully changed poll"),
+        (200_001, 25_000)
+    );
+}
+
+#[tokio::test]
+async fn polling_snapshot_proof_preserves_numeric_scale_and_replaces_unsupported_types() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE poll_repr_src(id int PRIMARY KEY, amount numeric)")
+        .await;
+    db.execute("INSERT INTO poll_repr_src VALUES (1, 1.0)")
+        .await;
+    db.execute("CREATE MATERIALIZED VIEW poll_repr_mv AS SELECT * FROM poll_repr_src")
+        .await;
+    db.execute("CREATE UNIQUE INDEX ON poll_repr_mv(id)").await;
+    db.try_execute_with_config(
+        &["SET pg_trickle.matview_polling = on"],
+        "SELECT pgtrickle.create_stream_table(\
+            'poll_repr_st', 'SELECT count(*) AS n FROM poll_repr_mv', '1h', 'DIFFERENTIAL')",
+    )
+    .await
+    .expect("create stream table over numeric materialized view");
+    let numeric_snapshot: String = db
+        .query_scalar(
+            "SELECT format('%I.%I', current_setting('pg_trickle.change_buffer_schema'), \
+                            'snapshot_' || source_stable_name) \
+             FROM pgtrickle.pgt_change_tracking WHERE source_relid = 'poll_repr_mv'::regclass",
+        )
+        .await;
+    let numeric_filenode_before: i64 =
+        sqlx::query_scalar("SELECT pg_relation_filenode($1::regclass)::bigint")
+            .bind(&numeric_snapshot)
+            .fetch_one(&db.pool)
+            .await
+            .expect("inspect numeric snapshot before scale change");
+    db.execute("UPDATE poll_repr_src SET amount = 1.00 WHERE id = 1")
+        .await;
+    db.execute("REFRESH MATERIALIZED VIEW poll_repr_mv").await;
+    db.try_execute_with_config(
+        &["SET pg_trickle.matview_polling = on"],
+        "SELECT pgtrickle.refresh_stream_table('poll_repr_st')",
+    )
+    .await
+    .expect("poll changed numeric representation");
+    let numeric_filenode_after: i64 =
+        sqlx::query_scalar("SELECT pg_relation_filenode($1::regclass)::bigint")
+            .bind(&numeric_snapshot)
+            .fetch_one(&db.pool)
+            .await
+            .expect("inspect numeric snapshot after scale change");
+    let captured_scale: String = sqlx::query_scalar(AssertSqlSafe(format!(
+        "SELECT amount::text FROM {numeric_snapshot} WHERE id = 1"
+    )))
+    .fetch_one(&db.pool)
+    .await
+    .expect("read current numeric representation from durable snapshot");
+    assert_ne!(
+        numeric_filenode_after, numeric_filenode_before,
+        "numeric scale changes are not representation-equivalent"
+    );
+    assert_eq!(captured_scale, "1.00");
+
+    db.execute("CREATE TYPE poll_unsupported_value AS (amount numeric, label text)")
+        .await;
+    db.execute(
+        "CREATE TABLE poll_unsupported_src(id int PRIMARY KEY, value poll_unsupported_value)",
+    )
+    .await;
+    db.execute(
+        "INSERT INTO poll_unsupported_src VALUES (1, ROW(1.0, 'a')::poll_unsupported_value)",
+    )
+    .await;
+    db.execute(
+        "CREATE MATERIALIZED VIEW poll_unsupported_mv AS SELECT * FROM poll_unsupported_src",
+    )
+    .await;
+    db.execute("CREATE UNIQUE INDEX ON poll_unsupported_mv(id)")
+        .await;
+    db.try_execute_with_config(
+        &["SET pg_trickle.matview_polling = on"],
+        "SELECT pgtrickle.create_stream_table(\
+            'poll_unsupported_st', 'SELECT count(*) AS n FROM poll_unsupported_mv', \
+            '1h', 'DIFFERENTIAL')",
+    )
+    .await
+    .expect("create stream table over composite materialized view");
+    let unsupported_snapshot: String = db
+        .query_scalar(
+            "SELECT format('%I.%I', current_setting('pg_trickle.change_buffer_schema'), \
+                            'snapshot_' || source_stable_name) \
+             FROM pgtrickle.pgt_change_tracking WHERE source_relid = 'poll_unsupported_mv'::regclass",
+        )
+        .await;
+    let unsupported_before: i64 =
+        sqlx::query_scalar("SELECT pg_relation_filenode($1::regclass)::bigint")
+            .bind(&unsupported_snapshot)
+            .fetch_one(&db.pool)
+            .await
+            .expect("inspect unsupported snapshot before no-op poll");
+    db.try_execute_with_config(
+        &["SET pg_trickle.matview_polling = on"],
+        "SELECT pgtrickle.refresh_stream_table('poll_unsupported_st')",
+    )
+    .await
+    .expect("poll unsupported comparison type conservatively");
+    let unsupported_after: i64 =
+        sqlx::query_scalar("SELECT pg_relation_filenode($1::regclass)::bigint")
+            .bind(&unsupported_snapshot)
+            .fetch_one(&db.pool)
+            .await
+            .expect("inspect unsupported snapshot after no-op poll");
+    assert_ne!(
+        unsupported_after, unsupported_before,
+        "types outside the safe binary-send set must retain replacement behavior"
+    );
+}
+
+#[tokio::test]
+async fn polling_snapshot_and_cdc_roll_back_with_failed_differential_refresh() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE poll_rollback_src(id int PRIMARY KEY, divisor int NOT NULL)")
+        .await;
+    db.execute("INSERT INTO poll_rollback_src SELECT i, 10 FROM generate_series(1, 10) i")
+        .await;
+    db.execute("CREATE MATERIALIZED VIEW poll_rollback_mv AS SELECT * FROM poll_rollback_src")
+        .await;
+    db.execute("CREATE UNIQUE INDEX ON poll_rollback_mv(id)")
+        .await;
+    db.try_execute_with_config(
+        &["SET pg_trickle.matview_polling = on"],
+        "SELECT pgtrickle.create_stream_table(\
+            'poll_rollback_st', 'SELECT id, 100 / divisor AS quotient FROM poll_rollback_mv', \
+            '1h', 'DIFFERENTIAL')",
+    )
+    .await
+    .expect("create stream table for polling rollback test");
+    let (snapshot_table, change_table): (String, String) = sqlx::query_as(
+        "SELECT format('%I.%I', current_setting('pg_trickle.change_buffer_schema'), 'snapshot_' || source_stable_name), \
+                format('%I.%I', current_setting('pg_trickle.change_buffer_schema'), 'changes_' || source_stable_name) \
+         FROM pgtrickle.pgt_change_tracking WHERE source_relid = 'poll_rollback_mv'::regclass",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("read polling snapshot and buffer relations");
+    let snapshot_before: i64 =
+        sqlx::query_scalar("SELECT pg_relation_filenode($1::regclass)::bigint")
+            .bind(&snapshot_table)
+            .fetch_one(&db.pool)
+            .await
+            .expect("read snapshot filenode before failure");
+    let cdc_before: i64 = sqlx::query_scalar(AssertSqlSafe(format!(
+        "SELECT count(*)::bigint FROM {change_table}"
+    )))
+    .fetch_one(&db.pool)
+    .await
+    .expect("read change buffer before failure");
+
+    db.execute("UPDATE poll_rollback_src SET divisor = 0 WHERE id = 1")
+        .await;
+    db.execute("REFRESH MATERIALIZED VIEW poll_rollback_mv")
+        .await;
+    let failed = db
+        .try_execute_with_config(
+            &[
+                "SET pg_trickle.matview_polling = on",
+                "SET pg_trickle.differential_max_change_ratio = 1",
+            ],
+            "SELECT pgtrickle.refresh_stream_table('poll_rollback_st')",
+        )
+        .await;
+    assert!(
+        failed.is_err(),
+        "division by zero must fail differential refresh"
+    );
+    let snapshot_after_failure: i64 =
+        sqlx::query_scalar("SELECT pg_relation_filenode($1::regclass)::bigint")
+            .bind(&snapshot_table)
+            .fetch_one(&db.pool)
+            .await
+            .expect("read snapshot filenode after refresh rollback");
+    let cdc_after_failure: i64 = sqlx::query_scalar(AssertSqlSafe(format!(
+        "SELECT count(*)::bigint FROM {change_table}"
+    )))
+    .fetch_one(&db.pool)
+    .await
+    .expect("read change buffer after refresh rollback");
+    assert_eq!(snapshot_after_failure, snapshot_before);
+    assert_eq!(
+        cdc_after_failure, cdc_before,
+        "polling CDC must roll back with the refresh"
+    );
+
+    db.execute("UPDATE poll_rollback_src SET divisor = 20 WHERE id = 1")
+        .await;
+    db.execute("REFRESH MATERIALIZED VIEW poll_rollback_mv")
+        .await;
+    db.try_execute_with_config(
+        &[
+            "SET pg_trickle.matview_polling = on",
+            "SET pg_trickle.differential_max_change_ratio = 1",
+        ],
+        "SELECT pgtrickle.refresh_stream_table('poll_rollback_st')",
+    )
+    .await
+    .expect("retry mutation after rollback");
+    db.assert_st_matches_query(
+        "poll_rollback_st",
+        "SELECT id, 100 / divisor AS quotient FROM poll_rollback_mv",
+    )
+    .await;
+    let (rows, quotient): (i64, i32) = sqlx::query_as(
+        "SELECT count(*)::bigint, COALESCE(max(quotient) FILTER (WHERE id = 1), 0)::int \
+         FROM poll_rollback_st",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("read result after retrying the rolled back mutation");
+    assert_eq!((rows, quotient), (10, 5));
+}
+
+#[tokio::test]
+async fn polling_multiset_preserves_duplicate_and_null_deltas() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE poll_multiset_src(id int PRIMARY KEY, val int)")
+        .await;
+    db.execute("INSERT INTO poll_multiset_src VALUES (1, NULL), (2, NULL), (3, 5), (4, 5)")
+        .await;
+    db.execute("CREATE MATERIALIZED VIEW poll_multiset_mv AS SELECT val FROM poll_multiset_src")
+        .await;
+    let query = "SELECT val, count(*) AS n FROM poll_multiset_mv GROUP BY val";
+    db.try_execute_with_config(
+        &["SET pg_trickle.matview_polling = on"],
+        &format!(
+            "SELECT pgtrickle.create_stream_table('poll_multiset_st', $${query}$$, '1h', 'DIFFERENTIAL')"
+        ),
+    )
+    .await
+    .expect("create stream table over duplicate and NULL source rows");
+
+    db.execute("DELETE FROM poll_multiset_src WHERE id = 1")
+        .await;
+    db.execute("UPDATE poll_multiset_src SET val = 7 WHERE id = 4")
+        .await;
+    db.execute("INSERT INTO poll_multiset_src VALUES (5, 5)")
+        .await;
+    db.execute("REFRESH MATERIALIZED VIEW poll_multiset_mv")
+        .await;
+    db.try_execute_with_config(
+        &["SET pg_trickle.matview_polling = on"],
+        "SELECT pgtrickle.refresh_stream_table('poll_multiset_st')",
+    )
+    .await
+    .expect("apply duplicate and NULL polling deltas");
+    db.assert_st_matches_query("poll_multiset_st", query).await;
+    let rows: Vec<(Option<i32>, i64)> =
+        sqlx::query_as("SELECT val, n FROM poll_multiset_st ORDER BY val NULLS FIRST")
+            .fetch_all(&db.pool)
+            .await
+            .expect("read exact duplicate and NULL multiset result");
+    assert_eq!(rows, vec![(None, 1), (Some(5), 2), (Some(7), 1)]);
 }
 
 #[tokio::test]

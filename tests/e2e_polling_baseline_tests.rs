@@ -6,7 +6,7 @@ use e2e::E2eDb;
 
 #[tokio::test]
 async fn test_polling_full_baseline_does_not_replay_materialized_changes() {
-    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
+    let mut db = E2eDb::new_dedicated().await.with_extension().await;
     db.alter_system_set_and_wait("pg_trickle.enabled", "false", "off")
         .await;
     let db_name: String = db.query_scalar("SELECT current_database()").await;
@@ -97,6 +97,18 @@ async fn test_polling_full_baseline_does_not_replay_materialized_changes() {
             .await,
         2
     );
+
+    let restart = tokio::process::Command::new("docker")
+        .args(["restart", db.container_id()])
+        .output()
+        .await
+        .expect("restart PostgreSQL with a pending polling change");
+    assert!(
+        restart.status.success(),
+        "docker restart failed: {}",
+        String::from_utf8_lossy(&restart.stderr)
+    );
+    db.pool = db.reconnect_after_restart().await;
 
     let prior_refresh: i64 = db
         .query_scalar("SELECT coalesce(max(refresh_id), 0) FROM pgtrickle.pgt_refresh_history")
