@@ -182,6 +182,8 @@ def check_workflow_and_preserved_policy(contract: dict, workflow: str, ghcr_work
     matrix = release_qualification_plan._job_block(workflow, "build-release")
     require("artifact_suffix: macos-amd64" in matrix and "os: macos-15-intel" in matrix,
             "macOS AMD64 package build is missing")
+    require("pg-install-mode: ${{ matrix.artifact_suffix == 'macos-amd64' && 'download' || 'system' }}" in matrix,
+            "macOS AMD64 package setup must use pgrx-managed PostgreSQL")
     require("artifact_suffix: macos-arm64" in matrix and "os: macos-15" in matrix,
             "macOS ARM64 package build is missing")
     s1 = (ROOT / ".github/workflows/s1-qualification.yml").read_text(encoding="utf-8")

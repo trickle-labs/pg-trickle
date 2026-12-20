@@ -206,6 +206,8 @@ jobs:
 
       - name: Setup pgrx environment
         uses: ./.github/actions/setup-pgrx
+        with:
+          pg-install-mode: ${{ matrix.artifact_suffix == 'macos-amd64' && 'download' || 'system' }}
 
       - name: Extract version from tag
         id: version
