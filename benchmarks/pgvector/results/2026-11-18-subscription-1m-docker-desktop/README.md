@@ -24,7 +24,7 @@ changed row, and checked expected notifications. Times include plan
 instrumentation. Raw samples and exact plan-log checksums are in
 [measurements.json](../../../EVIDENCE_ARCHIVE.md) and
 [measurements-768.json](../../../EVIDENCE_ARCHIVE.md); complete nested plan logs are
-compressed under [plans/](plans/).
+compressed in the [durable evidence archive](../../../EVIDENCE_ARCHIVE.md).
 
 | Trigger path | Subscriptions | Refresh ms (rounds 1, 2) | Commit ms (rounds 1, 2) | Snapshot | Stream sequential tuples returned (rounds 1, 2) |
 | --- | ---: | ---: | ---: | --- | ---: |
