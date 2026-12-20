@@ -187,9 +187,6 @@ jobs:
           - os: macos-15
             artifact_suffix: macos-arm64
             archive_ext: tar.gz
-          - os: macos-15-intel
-            artifact_suffix: macos-amd64
-            archive_ext: tar.gz
           - os: windows-2022
             artifact_suffix: windows-amd64
             archive_ext: zip
@@ -200,14 +197,8 @@ jobs:
         if: matrix.artifact_suffix == 'macos-arm64'
         run: test "$(uname -m)" = arm64
 
-      - name: Verify macOS AMD64 runner
-        if: matrix.artifact_suffix == 'macos-amd64'
-        run: test "$(uname -m)" = x86_64
-
       - name: Setup pgrx environment
         uses: ./.github/actions/setup-pgrx
-        with:
-          pg-install-mode: ${{ matrix.artifact_suffix == 'macos-amd64' && 'download' || 'system' }}
 
       - name: Extract version from tag
         id: version

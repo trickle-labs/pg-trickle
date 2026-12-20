@@ -8,7 +8,7 @@ Releases are automated via GitHub Actions. Pushing a version tag (`v*`)
 triggers the [Release workflow](https://github.com/trickle-labs/pg-trickle/blob/main/.github/workflows/release.yml), which:
 
 1. Runs version-sync and release qualification checks for the exact tag.
-2. Builds extension packages for Linux (amd64 and arm64), macOS (amd64 and arm64), and Windows (amd64).
+2. Builds extension packages for Linux (amd64 and arm64), macOS Apple Silicon (arm64), and Windows (amd64).
 3. Smoke-tests and qualifies the packaged Linux amd64 candidate against PostgreSQL 18 (including heavy vector/RAG suites, ASan unsafe-boundary suites, and the standalone field regression suite).
 4. Creates the GitHub Release and publishes the CNPG extension image only after qualification succeeds.
 
@@ -22,7 +22,7 @@ Beginning with `v0.109.0`, `release.yml` runs `qualification-field-regressions` 
 
 The release evidence binds each archive digest to the candidate commit. The
 Linux amd64 archive receives the packaged live-runtime suites; Linux arm64,
-macOS amd64 and arm64, and Windows amd64 are reported as build-only unless
+macOS Apple Silicon (arm64), and Windows amd64 are reported as build-only unless
 their own runtime suites are added and executed. v0.105.3 also reruns both DVM
 regressions against the published v0.105.2 Linux package and requires those
 negative controls to fail before it qualifies the new package.
@@ -38,11 +38,16 @@ v0.109.0, v0.108.3 and v0.106.1 upgrade coverage. It does not change the
 v0.106.1 supported upgrade floor or existing PostgreSQL, pgvector or
 TimescaleDB claims.
 
+Starting with v0.110.0, official macOS packages are limited to Apple Silicon
+(ARM64); Intel macOS archives are not built or included in release qualification.
+This applies to prebuilt release support. Source builds are not blocked by
+architecture, but Intel Mac builds are outside the official support contract.
+
 After the release-preparation PR is merged, freeze the exact main revision and
 record it in release tracker [#1755](https://github.com/trickle-labs/pg-trickle/issues/1755).
 Run the Release workflow on that revision with `qualification_only=true`.
-The run builds and verifies Linux amd64/arm64 and macOS amd64/arm64 packages,
-plus the best-effort Windows amd64 package, then executes the versioned
+The run builds and verifies Linux amd64/arm64 and macOS Apple Silicon (arm64)
+packages, plus the best-effort Windows amd64 package, then executes the versioned
 qualification plan against the exact Linux package. Qualification-only mode
 requires a non-release branch ref (use `main` after merge), builds and inspects
 the CNPG amd64/arm64 images without registry login or push, and skips release
@@ -286,7 +291,7 @@ After that first change:
 Once both workflows complete:
 
 - [ ] Check the [GitHub Releases](https://github.com/trickle-labs/pg-trickle/releases) page for the new release
-- [ ] Verify all four platform archives are attached: Linux amd64/arm64 and macOS arm64 (`.tar.gz`), plus Windows amd64 (`.zip`)
+- [ ] Verify the four supported platform archives are attached: Linux amd64/arm64 and macOS Apple Silicon (`.tar.gz`), plus Windows amd64 (`.zip`)
 - [ ] Verify `SHA256SUMS.txt` is present
 - [ ] Verify `RELEASE-EVIDENCE.json` reports the test tier for each artifact
 - [ ] Verify the extension image is available at `ghcr.io/trickle-labs/pg_trickle-ext:<version>`

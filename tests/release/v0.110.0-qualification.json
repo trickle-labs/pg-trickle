@@ -1372,14 +1372,6 @@
       "version": "0.110.0"
     },
     {
-      "id": "macos-amd64",
-      "platform": "macos-amd64",
-      "support_tier": "build-only",
-      "required": true,
-      "postgresql_major": 18,
-      "version": "0.110.0"
-    },
-    {
       "id": "windows-amd64",
       "platform": "windows-amd64",
       "support_tier": "best-effort",

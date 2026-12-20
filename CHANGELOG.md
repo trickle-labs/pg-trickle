@@ -11,10 +11,11 @@ follows [Semantic Versioning](https://semver.org/) (see
 - **Upgrading & rollback:** [docs/UPGRADING.md](docs/UPGRADING.md) · [docs/ROLLBACK_RUNBOOK.md](docs/ROLLBACK_RUNBOOK.md) · [Upgrade E2E Cutoff Policy](#upgrade-e2e-cutoff-policy)
 
 <details>
-<summary><strong>Table of Contents</strong> — jump to any release (0.109.0 down to 0.1.0)</summary>
+<summary><strong>Table of Contents</strong> — jump to any release (0.110.0 down to 0.1.0)</summary>
 
 <!-- TOC start -->
 - [Unreleased](#unreleased)
+- [0.110.0 — Lower-cost refreshes and stronger release assurance](#01100--lower-cost-refreshes-and-stronger-release-assurance)
 - [0.109.0 — More dependable live data](#01090--more-dependable-live-data)
 - [0.108.3 — Projected row identity and set-query safety](#01083--projected-row-identity-and-set-query-safety)
 - [0.108.2 — Row identity, LATERAL, and MAINTAIN refresh access](#01082--row-identity-lateral-and-maintain-refresh-access)
@@ -163,27 +164,28 @@ follows [Semantic Versioning](https://semver.org/) (see
 
 ## [Unreleased]
 
-### v0.110.0 release candidate notes
+## [0.110.0] — Lower-cost refreshes and stronger release assurance
 
-v0.110.0 is in release preparation and has not completed qualification or publication. Continue using published v0.109.0 packages for now. The proposed release reduces writes when a source has not changed, speeds refreshes when many window-function groups change, and makes release checks and historical evidence more dependable while keeping routine source downloads smaller.
+v0.110.0 reduces unnecessary writes when a source has not changed and speeds refreshes when many window-function groups change. It also makes release checks and historical evidence more dependable while keeping routine source downloads smaller.
 
 ### Changed
 
-- **Unchanged source polls write less.** When a poll proves that the source image is unchanged, pg_trickle keeps its durable snapshot in place, avoiding unnecessary snapshot writes and write-ahead-log traffic. Changed images and comparisons the extension cannot safely make retain the conservative path.
+- **Unchanged source polls write less.** When a poll proves that the source image is unchanged, pg_trickle keeps its durable snapshot in place, avoiding unnecessary snapshot writes and write-ahead-log traffic. Changed images and values the extension cannot safely compare retain the conservative path.
 - **Refreshes with many changed window groups are faster.** On the measured 100,000-row workload, refreshes with 16, 128, or 512 changed groups were 69–98% faster, with and without an index. The single-group run without an index was 5.9 ms slower.
 - **Merge checks require current evidence for both revisions.** Required GitHub verdicts now bind to the proposed changes and the current base revision, so stale, missing, skipped, failed, or cancelled evidence cannot qualify a merge.
 - **Routine source downloads carry less benchmark data.** Versioned external archives preserve the bulky benchmark and qualification records with size, checksum, and provenance checks; source packages retain the build and installation inputs they need.
+- **Official macOS packages target Apple Silicon.** The ARM64 archive is the only macOS release package. Intel Mac source builds are not blocked, but they are outside the official support and release qualification contract.
 
 ### Upgrading
 
-The release candidate retains v0.106.1 as the minimum supported direct upgrade source; its upgrade matrix is still awaiting release qualification. Use v0.109.0 until v0.110.0 is published. See [the upgrade guide](docs/UPGRADING.md) and [release process](docs/RELEASE.md) for the current release-preparation boundaries.
+The minimum supported direct upgrade source remains v0.106.1. See [the upgrade guide](docs/UPGRADING.md) for supported source versions and procedures.
 
 ### Detailed changes
 
 <details>
 <summary>Measured workloads, implementation references, and release boundaries</summary>
 
-- **Polling snapshots — [#1677](https://github.com/trickle-labs/pg-trickle/issues/1677), [PR #1750](https://github.com/trickle-labs/pg-trickle/pull/1750).** Installed Linux/amd64 packages on PostgreSQL 18.7 were compared on a 25,000-row source with roughly 272 bytes per row, polled twice without changes. v0.109.0 inserted 50,000 persistent snapshot rows and generated 19,470,122 bytes of snapshot INSERT WAL plus 5,718 bytes of truncate WAL. The implementation candidate kept the same snapshot filenode and inserted or truncated zero rows; total database WAL fell from about 39.10 MB to 159 KB. Its 202.4 ms median average refresh time versus 231.1 ms is a comparison with the immediate development base, not v0.109.0. Each poll still reads the source and runs both bag-difference scans; the equivalence proof took 69.6–76.6 ms for two polls. [Full polling measurements](benchmarks/polling-snapshot/README.md). These are merged-workstream results; the final release candidate still requires its version-specific witnesses.
+- **Polling snapshots — [#1677](https://github.com/trickle-labs/pg-trickle/issues/1677), [PR #1750](https://github.com/trickle-labs/pg-trickle/pull/1750).** Installed Linux/amd64 packages on PostgreSQL 18.7 were compared on a 25,000-row source with roughly 272 bytes per row, polled twice without changes. v0.109.0 inserted 50,000 persistent snapshot rows and generated 19,470,122 bytes of snapshot INSERT WAL plus 5,718 bytes of truncate WAL. The implementation candidate kept the same snapshot filenode and inserted or truncated zero rows; total database WAL fell from about 39.10 MB to 159 KB. Its 202.4 ms median average refresh time versus 231.1 ms is a comparison with the immediate development base, not v0.109.0. Each poll still reads the source and runs both bag-difference scans; the equivalence proof took 69.6–76.6 ms for two polls. [Full polling measurements](benchmarks/polling-snapshot/README.md). These results are for the specified installed-extension workload, not a universal refresh speedup.
 - **Window partition matching — [#1676](https://github.com/trickle-labs/pg-trickle/issues/1676), [PR #1752](https://github.com/trickle-labs/pg-trickle/pull/1752).** The installed-extension matrix used PostgreSQL 18.7 on Linux/amd64, 100,000 stored rows, one warm-up and three measured refreshes per cell. Each run asserted differential execution, no new full-refresh fallback, and exact two-way `EXCEPT ALL` results. The baseline was the immediate pre-#1676 package; it contains the polling optimization but its differential view maintenance code is unchanged from v0.109.0, so these rows isolate the window change rather than compare the entire release with v0.109.0.
 
   | Changed groups | Without index, baseline → candidate | With index, baseline → candidate |
@@ -196,7 +198,7 @@ The release candidate retains v0.106.1 as the minimum supported direct upgrade s
   Hashes select candidate partition matches, followed by exact NULL-safe equality checks; the stored-row by changed-key amplification was removed in eligible plans. Full plans, materialization times, WAL, temporary I/O, and package provenance are in the [window matching evidence](benchmarks/window-partition-matching-1676/README.md).
 - **Merge qualification — [#1707](https://github.com/trickle-labs/pg-trickle/issues/1707), [PR #1749](https://github.com/trickle-labs/pg-trickle/pull/1749), [ruleset activation PR #1753](https://github.com/trickle-labs/pg-trickle/pull/1753).** The live `Protect main` ruleset requires `PR correctness` and `pgvector compatibility verdict` on a strictly current branch. Neither verdict can be supplied by an administrator bypass. Documentation-only and policy-only changes use the same required terminal verdict contract.
 - **External evidence — [#1617](https://github.com/trickle-labs/pg-trickle/issues/1617), [PR #1751](https://github.com/trickle-labs/pg-trickle/pull/1751).** Versioned public archives retain historical benchmark and qualification files; their manifest records original paths, sizes, digests, and provenance. Retrieval checks the archive identity, complete file inventory, per-file hashes, and safe extraction paths, and fails closed on missing, corrupt, substituted, or incomplete data. The required CI evidence fixtures and ordinary build/install inputs remain available in Git and source distributions.
-- The release contract retains the v0.106.1 upgrade floor, published v0.109.0 as the immediate performance baseline, `pg_trickle.full_refresh_strategy = 'locked'`, and contained Shadow FULL execution. It adds no deferred SQL API and makes no broader PostgreSQL, pgvector, or TimescaleDB support claim. Full release qualification remains pending.
+- The release contract retains the v0.106.1 upgrade floor, published v0.109.0 as the immediate performance baseline, `pg_trickle.full_refresh_strategy = 'locked'`, and contained Shadow FULL execution. It adds no deferred SQL API and makes no broader PostgreSQL, pgvector, or TimescaleDB support claim.
 
 </details>
 
@@ -9161,6 +9163,7 @@ The active matrix and mandatory published-package controls are described in the
 notes do not imply support for direct upgrades from older versions.
 
 [Unreleased]: https://github.com/trickle-labs/pg-trickle/compare/v0.109.0...main
+[0.110.0]: https://github.com/trickle-labs/pg-trickle/compare/v0.109.0...706409d43ffc62b5e144bbbaf5966a18331624ee
 [0.109.0]: https://github.com/trickle-labs/pg-trickle/compare/v0.108.3...v0.109.0
 [0.108.3]: https://github.com/trickle-labs/pg-trickle/compare/v0.108.2...v0.108.3
 [0.108.2]: https://github.com/trickle-labs/pg-trickle/compare/v0.108.1...v0.108.2
