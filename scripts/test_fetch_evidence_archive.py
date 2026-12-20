@@ -74,6 +74,16 @@ def manifest_for(data, *, archive_id="archive-a", source_revision="a" * 40):
     }
 
 
+def nested_archive_bytes(member_name, content):
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+        info = tarfile.TarInfo(member_name)
+        info.size = len(content)
+        info.mode = 0o644
+        tar.addfile(info, io.BytesIO(content))
+    return buffer.getvalue()
+
+
 class FetchEvidenceArchiveTests(unittest.TestCase):
     def fetch(self, data, manifest, directory):
         with patch.object(fetch.urllib.request, "urlopen", return_value=Response(data)):
@@ -142,6 +152,29 @@ class FetchEvidenceArchiveTests(unittest.TestCase):
     def test_unsafe_tar_paths_are_rejected(self):
         with self.assertRaisesRegex(fetch.EvidenceArchiveError, "unsafe archive path"):
             fetch._safe_member_path("../outside")
+
+    def test_nested_archive_is_safely_extracted(self):
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory) / "runs.tar.gz"
+            archive.write_bytes(nested_archive_bytes("control-300/summary.json", b"verified"))
+            root = fetch.extract_safe_archive(archive, Path(directory) / "runs")
+            self.assertEqual((root / "control-300/summary.json").read_bytes(), b"verified")
+
+    def test_nested_archive_traversal_fails_closed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory) / "runs.tar.gz"
+            archive.write_bytes(nested_archive_bytes("../outside.txt", b"escape"))
+            destination = Path(directory) / "runs"
+            with self.assertRaisesRegex(fetch.EvidenceArchiveError, "unsafe archive path"):
+                fetch.extract_safe_archive(archive, destination)
+            self.assertFalse((Path(directory) / "outside.txt").exists())
+            self.assertFalse(destination.exists())
+
+    def test_s1_workflow_uses_safe_extractor_for_nested_archive(self):
+        repo = Path(__file__).resolve().parents[1]
+        workflow = (repo / ".github/workflows/s1-qualification.yml").read_text(encoding="utf-8")
+        self.assertIn('--extract-archive "$evidence/runs.tar.gz"', workflow)
+        self.assertNotIn('tar -xzf "$evidence/runs.tar.gz"', workflow)
 
     def test_out_of_archive_provenance_must_exist_in_repository(self):
         with tempfile.TemporaryDirectory() as directory:

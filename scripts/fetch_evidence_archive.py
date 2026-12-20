@@ -188,6 +188,19 @@ def _verify_checksum_manifests(root: Path) -> None:
                     raise EvidenceArchiveError(f"checksum mismatch: {target.relative_to(root)}")
 
 
+def _write_members(tar: tarfile.TarFile, members: dict[str, tarfile.TarInfo], destination: Path) -> None:
+    destination.mkdir()
+    for name, member in members.items():
+        target = destination.joinpath(*PurePosixPath(name).parts)
+        if member.isdir():
+            target.mkdir(parents=True, exist_ok=True)
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with tar.extractfile(member) as source, target.open("xb") as output:
+            shutil.copyfileobj(source, output)
+        os.chmod(target, member.mode & 0o777)
+
+
 def _extract(archive: Path, record: dict, destination: Path) -> None:
     tar, members = _archive_members(archive)
     try:
@@ -219,20 +232,33 @@ def _extract(archive: Path, record: dict, destination: Path) -> None:
             if missing:
                 raise EvidenceArchiveError(f"S1 archive is missing required files: {', '.join(missing)}")
 
-        destination.mkdir()
-        for name, member in members.items():
-            target = destination.joinpath(*PurePosixPath(name).parts)
-            if member.isdir():
-                target.mkdir(parents=True, exist_ok=True)
-                continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with tar.extractfile(member) as source, target.open("xb") as output:
-                shutil.copyfileobj(source, output)
-            os.chmod(target, member.mode & 0o777)
+        _write_members(tar, members, destination)
         _verify_provenance(destination, record)
         _verify_checksum_manifests(destination)
     finally:
         tar.close()
+
+
+def extract_safe_archive(archive: Path, destination: Path) -> Path:
+    destination = destination.resolve()
+    if destination.exists():
+        raise EvidenceArchiveError(f"destination already exists: {destination}")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with tempfile.TemporaryDirectory(prefix=f".{destination.name}.", dir=destination.parent) as temporary:
+            temporary = Path(temporary)
+            tar, members = _archive_members(archive)
+            try:
+                extracted = temporary / "extracted"
+                _write_members(tar, members, extracted)
+            finally:
+                tar.close()
+            os.replace(extracted, destination)
+    except EvidenceArchiveError:
+        raise
+    except (OSError, tarfile.TarError) as error:
+        raise EvidenceArchiveError(f"could not safely extract tar.gz archive: {error}") from error
+    return destination
 
 
 def fetch_and_extract(manifest: dict, archive_id: str, destination: Path) -> Path:
@@ -258,17 +284,27 @@ def fetch_and_extract(manifest: dict, archive_id: str, destination: Path) -> Pat
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--manifest", type=Path, required=True)
-    parser.add_argument("--archive-id", required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--manifest", type=Path)
+    mode.add_argument("--extract-archive", type=Path)
+    parser.add_argument("--archive-id")
     parser.add_argument("--destination", type=Path, required=True)
     args = parser.parse_args()
     try:
-        manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
-        path = fetch_and_extract(manifest, args.archive_id, args.destination)
+        if args.extract_archive is not None:
+            if args.archive_id is not None:
+                parser.error("--archive-id is only valid with --manifest")
+            path = extract_safe_archive(args.extract_archive, args.destination)
+        else:
+            if args.archive_id is None:
+                parser.error("--archive-id is required with --manifest")
+            manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
+            path = fetch_and_extract(manifest, args.archive_id, args.destination)
     except (OSError, json.JSONDecodeError, EvidenceArchiveError) as error:
         print(f"evidence retrieval failed: {error}", file=sys.stderr)
         return 1
-    print(f"verified evidence archive {args.archive_id} at {path}")
+    print(f"verified evidence archive {args.archive_id} at {path}" if args.manifest
+          else f"safely extracted archive at {path}")
     return 0
 
 

@@ -354,8 +354,9 @@ jobs:
           printf '{"status":"HISTORICAL_ONLY_NOT_CURRENT_SOURCE_QUALIFIED","archive_head":"%s","current_head":"%s","approved_docker_cpus_required":4}\n' \
             "$archived_head" "$current_head" > _s1/evidence/historical-scope.json
           local_run_dir="$RUNNER_TEMP/s1-local-arm64-1191"
-          mkdir -p "$local_run_dir"
-          tar -xzf "$evidence/runs.tar.gz" -C "$local_run_dir"
+          python3 scripts/fetch_evidence_archive.py \
+            --extract-archive "$evidence/runs.tar.gz" \
+            --destination "$local_run_dir"
           python3 benchmarks/s1/check_frozen_harness.py
           python3 benchmarks/s1/test_check_result.py
           python3 benchmarks/s1/test_compare_paired.py
