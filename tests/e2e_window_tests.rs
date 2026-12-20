@@ -133,6 +133,27 @@ fn window_partition_match_logs(db: &E2eDb, st_name: &str) -> String {
         .to_string()
 }
 
+fn window_partition_match_profile_lines(db: &E2eDb, st_name: &str) -> Vec<String> {
+    let logs = std::process::Command::new("docker")
+        .args(["logs", db.container_id()])
+        .output()
+        .expect("read benchmark PostgreSQL profile logs");
+    assert!(logs.status.success(), "docker logs failed");
+    format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&logs.stdout),
+        String::from_utf8_lossy(&logs.stderr)
+    )
+    .lines()
+    .filter(|line| {
+        line.contains("[PGS_PROFILE]")
+            && line.contains("materialize=")
+            && line.contains(&format!("for public.{st_name}"))
+    })
+    .map(str::to_owned)
+    .collect()
+}
+
 /// Reproduces issue #1676 and records the 100k-row partition matching matrix.
 #[tokio::test]
 #[ignore = "explicit 100k-row installed-extension performance matrix"]
@@ -167,6 +188,7 @@ async fn bench_window_partition_matching_1676() {
                     "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'wm1676_st'",
                 )
                 .await;
+            let profile_line_start = window_partition_match_profile_lines(&db, "wm1676_st").len();
             let _ = measure_window_partition_match(&db, "wm1676_st", pgt_id, changed_partitions, 0)
                 .await;
             let mut samples = Vec::new();
@@ -189,29 +211,22 @@ async fn bench_window_partition_matching_1676() {
             )
             .await;
             let plan = window_partition_match_logs(&db, "wm1676_st");
-            let profile_lines = std::process::Command::new("docker")
-                .args(["logs", db.container_id()])
-                .output()
-                .expect("read benchmark profile logs");
-            let profile_lines = format!(
-                "{}\n{}",
-                String::from_utf8_lossy(&profile_lines.stdout),
-                String::from_utf8_lossy(&profile_lines.stderr)
-            )
-            .lines()
-            .filter(|line| {
-                line.contains("[PGS_PROFILE]")
-                    && line.contains("materialize=")
-                    && line.contains("for public.wm1676_st")
-            })
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
+            let profile_lines = window_partition_match_profile_lines(&db, "wm1676_st")
+                .into_iter()
+                .skip(profile_line_start)
+                .collect::<Vec<_>>();
+            let materialization_profile_note = if profile_lines.is_empty() {
+                "No separate materialization profile was emitted for this configuration; total refresh latency is recorded in each sample."
+            } else {
+                "Per-refresh materialization profile lines are scoped to this configuration."
+            };
             configurations.push(serde_json::json!({
                 "changed_partitions": changed_partitions,
                 "partition_index": partition_index,
                 "samples": samples,
                 "last_actual_nested_plan": plan,
                 "materialization_profile_lines": profile_lines,
+                "materialization_profile_note": materialization_profile_note,
                 "correctness": "two-way EXCEPT ALL passed",
             }));
             db.drop_st("wm1676_st").await;
