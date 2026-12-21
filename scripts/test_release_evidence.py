@@ -22,7 +22,7 @@ from scripts.release_evidence import (
     validate_pgvector_measurement,
 )
 from scripts.stage_release_assets import stage_release_assets
-from scripts.run_release_suite import attempt_records, machine_case_attempts
+from scripts.run_release_suite import attempt_records, machine_case_attempts, measurement_case_attempts
 
 
 CASE = "e2e_example_tests::test_required_case"
@@ -417,6 +417,118 @@ class ReleaseEvidenceTests(unittest.TestCase):
                 {"sha256": "artifact", "payload_manifest": result["candidate_payload"]},
                 {},
             )
+
+    def test_pgxn_source_build_attestation_is_bound_to_source_payload(self) -> None:
+        release_files = [
+            {"path": "usr/lib/postgresql/18/lib/pg_trickle.so", "bytes": 3, "sha256": "a" * 64},
+            {"path": "usr/share/postgresql/18/extension/pg_trickle.control", "bytes": 7, "sha256": "b" * 64},
+        ]
+        source_files = [
+            {"path": release_files[0]["path"], "bytes": 4, "sha256": "c" * 64},
+            release_files[1],
+        ]
+        source_payload = {"files": source_files, "sha256": canonical_digest(source_files)}
+        measurement = {
+            "candidate_commit": "a" * 40,
+            "source_build": "passed",
+            "pgxn_archive": {"bytes": 10, "sha256": "d" * 64},
+            "source_install_payload": source_payload,
+            "cases": [
+                {"id": case, "status": "passed"}
+                for case in (
+                    "archive-build-and-verification",
+                    "source-build",
+                    "fresh-install-smoke",
+                    "published-v0.109.0-upgrade",
+                    "supported-upgrade-matrix",
+                    "unsupported-source-and-overlay-containment",
+                )
+            ],
+        }
+        result = {
+            "suite_id": "pgxn-source-preflight",
+            "candidate_commit": "a" * 40,
+            "artifact_id": "linux-amd64",
+            "artifact_digest": "artifact",
+            "platform": "linux-amd64",
+            "postgresql_version": "18.6",
+            "build_kind": "exact-release",
+            "feature_scope": "default-release",
+            "candidate_payload": {"files": release_files, "sha256": canonical_digest(release_files)},
+            "measurement": measurement,
+            "server_configuration": [{}],
+            "installation_observations": [{
+                "candidate_commit": "a" * 40,
+                "artifact_id": "linux-amd64",
+                "artifact_digest": "artifact",
+                "platform": "linux-amd64",
+                "build_kind": "exact-release",
+                "feature_scope": "default-release",
+                "payload_digest": source_payload["sha256"],
+                "installed_payload_digest": source_payload["sha256"],
+                "candidate_files": source_files,
+                "installed_files": source_files,
+                "server": {
+                    "container_id": "e" * 64,
+                    "postmaster_start_epoch": 20,
+                    "minimum_postmaster_start_epoch": 10,
+                    "fresh_postmaster": True,
+                    "server_version": "18.6",
+                    "settings": {},
+                },
+            }],
+        }
+        validate_installation(
+            result,
+            {"runtime": True, "runtime_payload_source": "pgxn-source-build"},
+            {"sha256": "artifact", "payload_manifest": result["candidate_payload"]},
+            {},
+        )
+
+        measurement["source_install_payload"] = {
+            "files": [source_files[0], {**release_files[1], "sha256": "f" * 64}],
+            "sha256": canonical_digest([source_files[0], {**release_files[1], "sha256": "f" * 64}]),
+        }
+        with self.assertRaisesRegex(ValueError, "SQL payload differs"):
+            validate_installation(
+                result,
+                {"runtime": True, "runtime_payload_source": "pgxn-source-build"},
+                {"sha256": "artifact", "payload_manifest": result["candidate_payload"]},
+                {},
+            )
+
+    def test_measurement_cases_bind_pgxn_acceptance_without_machine_test_ids(self) -> None:
+        required = ["archive-build", "source-build", "fresh-install"]
+        measurement = {"cases": [{"id": identity, "status": "passed"} for identity in required]}
+        cases = measurement_case_attempts(measurement, required)
+        result = {
+            "suite_id": "pgxn-source-preflight",
+            "measurement": measurement,
+            "attempts": [{"attempt": 1, "status": "passed", "cases": cases[0]}],
+            "observed_cases": cases[0],
+        }
+        nested_test_log = '{"type":"test","event":"ok","name":"e2e_smoke_tests$test_create_extension"}'
+        validate_case_log(
+            result,
+            {"required_cases": required, "required_case_source": "measurement"},
+            nested_test_log,
+        )
+
+        incomplete = measurement_case_attempts({"cases": measurement["cases"][:-1]}, required)
+        self.assertEqual(incomplete[0][-1], {"id": "fresh-install", "status": "missing"})
+        duplicated = measurement_case_attempts(
+            {"cases": [*measurement["cases"], measurement["cases"][0]]}, required
+        )
+        self.assertEqual(duplicated[0][0], duplicated[0][-1])
+        for invalid_cases in (
+            duplicated[0],
+            [*cases[0], {"id": "unexpected", "status": "passed"}],
+        ):
+            with self.assertRaisesRegex(ValueError, "missing or unexpected observed cases"):
+                validate_case_evidence(
+                    {"suite_id": "pgxn-source-preflight", "selected_cases": required, "observed_cases": invalid_cases},
+                    {"required_cases": required},
+                )
 
     def test_archive_payload_manifest_is_reproducible(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

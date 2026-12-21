@@ -49,6 +49,86 @@ def payload_digest(files: list[dict[str, int | str]]) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
+def source_build_payload_manifest(
+    release_payload: object, measurement: object, candidate_commit: str
+) -> dict[str, object]:
+    if not isinstance(release_payload, dict) or not isinstance(release_payload.get("files"), list):
+        raise ValueError("release artifact payload manifest is missing")
+    if not isinstance(measurement, dict) or measurement.get("candidate_commit") != candidate_commit:
+        raise ValueError("source-build evidence is not bound to the release candidate")
+    archive = measurement.get("pgxn_archive")
+    if (
+        measurement.get("source_build") != "passed"
+        or not isinstance(archive, dict)
+        or not isinstance(archive.get("bytes"), int)
+        or isinstance(archive["bytes"], bool)
+        or archive["bytes"] <= 0
+        or not isinstance(archive.get("sha256"), str)
+        or not re.fullmatch(r"[0-9a-f]{64}", archive["sha256"])
+    ):
+        raise ValueError("PGXN source-build provenance is incomplete")
+    expected_cases = {
+        "archive-build-and-verification",
+        "source-build",
+        "fresh-install-smoke",
+        "published-v0.109.0-upgrade",
+        "supported-upgrade-matrix",
+        "unsupported-source-and-overlay-containment",
+    }
+    cases = measurement.get("cases")
+    case_statuses = {
+        item["id"]: item.get("status")
+        for item in cases
+        if isinstance(item, dict) and isinstance(item.get("id"), str)
+    } if isinstance(cases, list) else {}
+    if not isinstance(cases, list) or len(case_statuses) != len(cases) or case_statuses != {
+        case: "passed" for case in expected_cases
+    }:
+        raise ValueError("PGXN source-build qualification cases are incomplete")
+
+    source_payload = measurement.get("source_install_payload")
+    if not isinstance(source_payload, dict) or not isinstance(source_payload.get("files"), list):
+        raise ValueError("PGXN source-install payload manifest is missing")
+    release_files = release_payload["files"]
+    source_files = source_payload["files"]
+    if source_payload.get("sha256") != payload_digest(source_files):
+        raise ValueError("PGXN source-install payload digest is invalid")
+
+    def by_path(files: list[object]) -> dict[str, object]:
+        output: dict[str, object] = {}
+        for item in files:
+            if (
+                not isinstance(item, dict)
+                or not isinstance(item.get("path"), str)
+                or not isinstance(item.get("bytes"), int)
+                or isinstance(item["bytes"], bool)
+                or item["bytes"] < 0
+                or not isinstance(item.get("sha256"), str)
+                or not re.fullmatch(r"[0-9a-f]{64}", item["sha256"])
+                or item["path"] in output
+            ):
+                raise ValueError("PGXN source-install payload contains an invalid file entry")
+            output[item["path"]] = item
+        return output
+
+    release_by_path = by_path(release_files)
+    source_by_path = by_path(source_files)
+    library = "usr/lib/postgresql/18/lib/pg_trickle.so"
+    if (
+        source_files != sorted(source_files, key=lambda item: item["path"])
+        or set(release_by_path) != set(source_by_path)
+        or library not in release_by_path
+    ):
+        raise ValueError("PGXN source-install payload file set differs from the release artifact")
+    if any(
+        release_by_path[path] != source_by_path[path]
+        for path in release_by_path
+        if path != library
+    ):
+        raise ValueError("PGXN source-install SQL payload differs from the release artifact")
+    return source_payload
+
+
 def docker_exec(container: str, *args: str) -> str:
     completed = subprocess.run(
         ["docker", "exec", container, *args],

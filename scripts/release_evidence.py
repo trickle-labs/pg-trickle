@@ -15,9 +15,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 if __package__:
-    from .run_release_suite import machine_case_attempts
+    from .run_release_suite import machine_case_attempts, measurement_case_attempts
+    from .release_install_attestation import source_build_payload_manifest
 else:
-    from run_release_suite import machine_case_attempts
+    from run_release_suite import machine_case_attempts, measurement_case_attempts
+    from release_install_attestation import source_build_payload_manifest
 
 
 RESULT_STATES = {"passed", "failed", "skipped", "unavailable", "stale", "historical"}
@@ -190,7 +192,13 @@ def validate_case_log(result: dict[str, object], spec: dict[str, object], output
     required = spec.get("required_cases", [])
     if not required:
         return
-    observed_attempts = machine_case_attempts(output, required)
+    case_source = spec.get("required_case_source", "machine")
+    if case_source == "measurement":
+        observed_attempts = measurement_case_attempts(result.get("measurement"), required)
+    elif case_source == "machine":
+        observed_attempts = machine_case_attempts(output, required)
+    else:
+        raise ValueError(f"suite {result.get('suite_id')!r} has an unsupported required case source")
     if not observed_attempts or [item.get("cases") for item in result["attempts"]] != observed_attempts:
         raise ValueError(f"suite {result.get('suite_id')!r} case attempts differ from machine events in its log")
     if result["observed_cases"] != observed_attempts[-1]:
@@ -264,6 +272,14 @@ def validate_installation(
         raise ValueError(f"runtime suite {result.get('suite_id')!r} candidate payload digest is invalid")
     if artifact.get("payload_manifest") is not None and candidate_payload != artifact["payload_manifest"]:
         raise ValueError(f"runtime suite {result.get('suite_id')!r} payload is not the declared archive payload")
+    runtime_payload = candidate_payload
+    payload_source = spec.get("runtime_payload_source", "release-artifact")
+    if payload_source == "pgxn-source-build":
+        runtime_payload = source_build_payload_manifest(
+            candidate_payload, result.get("measurement"), str(result.get("candidate_commit", ""))
+        )
+    elif payload_source != "release-artifact":
+        raise ValueError(f"runtime suite {result.get('suite_id')!r} has an unsupported payload source")
     server_configuration = result.get("server_configuration")
     expected_server_configuration = [
         observation.get("server", {}).get("settings", {})
@@ -287,11 +303,14 @@ def validate_installation(
                 raise ValueError(f"runtime suite {result.get('suite_id')!r} installed payload has the wrong {key}")
         if observation.get("artifact_digest") != artifact.get("sha256"):
             raise ValueError(f"runtime suite {result.get('suite_id')!r} installed payload is not the published artifact")
-        if observation.get("payload_digest") != candidate_payload["sha256"]:
+        if observation.get("payload_digest") != runtime_payload["sha256"]:
             raise ValueError(f"runtime suite {result.get('suite_id')!r} candidate payload digest differs from installation")
-        if observation.get("installed_payload_digest") != candidate_payload["sha256"]:
+        if observation.get("installed_payload_digest") != runtime_payload["sha256"]:
             raise ValueError(f"runtime suite {result.get('suite_id')!r} installed payload digest differs from candidate")
-        if observation.get("candidate_files") != files or observation.get("installed_files") != files:
+        if (
+            observation.get("candidate_files") != runtime_payload["files"]
+            or observation.get("installed_files") != runtime_payload["files"]
+        ):
             raise ValueError(f"runtime suite {result.get('suite_id')!r} installed files differ from candidate")
         server = observation.get("server")
         if not isinstance(server, dict):

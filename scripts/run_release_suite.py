@@ -20,8 +20,10 @@ from pathlib import Path
 
 if __package__:
     from .release_qualification_plan import get_suite_shard
+    from .release_install_attestation import source_build_payload_manifest
 else:
     from release_qualification_plan import get_suite_shard
+    from release_install_attestation import source_build_payload_manifest
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -103,6 +105,25 @@ def machine_case_attempts(output: str, required_cases: list[str]) -> list[list[d
         ]
         for index in range(attempt_count)
     ]
+
+
+def measurement_case_attempts(measurement: object, required_cases: list[str]) -> list[list[dict[str, str]]]:
+    if not required_cases or not isinstance(measurement, dict) or not isinstance(measurement.get("cases"), list):
+        return []
+    observed: list[dict[str, str]] = []
+    for case in measurement["cases"]:
+        if not isinstance(case, dict) or not isinstance(case.get("id"), str):
+            return []
+        status = case.get("status")
+        if not isinstance(status, str) or status not in {"passed", "failed", "skipped", "missing"}:
+            status = "failed"
+        observed.append({
+            "id": case["id"],
+            "status": status,
+        })
+    observed_ids = {case["id"] for case in observed}
+    observed.extend({"id": identity, "status": "missing"} for identity in required_cases if identity not in observed_ids)
+    return [observed]
 
 
 def machine_summary(output: str) -> tuple[int, int, int] | None:
@@ -348,12 +369,20 @@ def main() -> int:
 
             version_match = POSTGRES_VERSION.search(output)
             postgres_version = version_match.group(1) if version_match else None
-            attempt_case_results = machine_case_attempts(output, required_cases)
+            required_case_source = suite.get("required_case_source", "machine")
+            if required_case_source == "measurement":
+                attempt_case_results = measurement_case_attempts(measurement, required_cases)
+            elif required_case_source == "machine":
+                attempt_case_results = machine_case_attempts(output, required_cases)
+            else:
+                raise ValueError(f"suite {args.suite!r} has an unsupported required case source")
             observed_case_results = attempt_case_results[-1] if attempt_case_results else [
                 {"id": identity, "status": "missing"} for identity in required_cases
             ]
             if required_cases and (
                 not attempt_case_results
+                or len(observed_case_results) != len(set(case["id"] for case in observed_case_results))
+                or set(case["id"] for case in observed_case_results) != set(required_cases)
                 or any(case["status"] != "passed" for attempt in attempt_case_results for case in attempt)
             ):
                 status = "failed"
@@ -403,6 +432,16 @@ def main() -> int:
                 status = "failed"
                 print("ERROR: measurement suite did not write its result file", file=sys.stderr)
 
+            runtime_payload_manifest = candidate_manifest
+            if suite.get("runtime_payload_source") == "pgxn-source-build":
+                try:
+                    runtime_payload_manifest = source_build_payload_manifest(
+                        candidate_manifest, measurement, args.candidate_commit
+                    )
+                except ValueError as error:
+                    status = "failed"
+                    print(f"ERROR: invalid PGXN source-build installation evidence: {error}", file=sys.stderr)
+
             if attestation_path.is_file():
                 raw_attestations = json.loads(attestation_path.read_text(encoding="utf-8"))
                 if not isinstance(raw_attestations, list):
@@ -424,7 +463,10 @@ def main() -> int:
                 print("ERROR: runtime suite did not attest an installed candidate payload", file=sys.stderr)
             if suite.get("runtime") and any(
                 not isinstance(observation, dict)
-                or observation.get("installed_files") != candidate_manifest["files"]
+                or observation.get("candidate_files") != runtime_payload_manifest["files"]
+                or observation.get("installed_files") != runtime_payload_manifest["files"]
+                or observation.get("payload_digest") != runtime_payload_manifest["sha256"]
+                or observation.get("installed_payload_digest") != runtime_payload_manifest["sha256"]
                 or not isinstance(observation.get("server"), dict)
                 or observation["server"].get("fresh_postmaster") is not True
                 for observation in installation_observations
