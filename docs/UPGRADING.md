@@ -164,6 +164,27 @@ You can also invoke `SELECT pgtrickle.rebuild_row_id_indexes();` manually as an
 extension administrator during a maintenance window to inspect or repair
 legacy covering indexes on demand.
 
+### Native error diagnostics and library restart (issue #1761)
+
+v0.110.0 restores native PostgreSQL structured error metadata (SQLSTATE,
+message, detail, hint, schema, table, column, constraint, datatype, and context)
+across preloaded executor hooks and pgrx FFI boundaries via a pinned
+`pgrx-pg-sys` 0.18.0 backport. No SQL migration or catalog change is required
+for this fix, but when `pg_trickle` is configured in
+`shared_preload_libraries`, restart PostgreSQL after installing the v0.110.0
+shared library so backends load the updated library — including databases where
+the extension is not installed.
+
+### Nested joins inside `UNION ALL` (issue #1762)
+
+v0.110.0 restores incremental `IMMEDIATE` and `DIFFERENTIAL` maintenance for
+stream tables combining `UNION ALL`, nested equality joins, and computed
+projections (including UUID equality keys and JSON-derived expressions) that
+could reject source writes in v0.109.0. Existing stream-table definitions
+require no recreation or catalog change; restart PostgreSQL after installing
+the replacement library so all sessions pick up the updated execution path. Existing
+operator and function eligibility boundaries remain enforced.
+
 <details>
 <summary>Deferred migration drafts outside the v0.110.0 package</summary>
 

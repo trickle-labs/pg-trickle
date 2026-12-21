@@ -8,9 +8,12 @@ for details.
 
 [v0.110.0](plans/PLAN_0_110_0.md) is frozen for release qualification under
 [tracker #1755](https://github.com/trickle-labs/pg-trickle/issues/1755). Its
-four completed workstreams cover polling snapshot write amplification,
+four committed workstreams cover polling snapshot write amplification,
 differential window partition matching, integrated-candidate merge
-qualification and durable external qualification evidence. Deferred scheduler,
+qualification and durable external qualification evidence, plus three final
+user-reported regression fixes: native PostgreSQL error transparency (#1761),
+IMMEDIATE nested join maintenance inside `UNION ALL` (#1762), and legacy
+covering-index upgrade repair (#1763). Deferred scheduler,
 broader pgvector, Shadow FULL, expanded TimescaleDB, companion integration and
 PostgreSQL 19 work are outside this release.
 

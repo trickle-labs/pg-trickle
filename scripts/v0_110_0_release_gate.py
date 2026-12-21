@@ -51,10 +51,20 @@ ERROR_ASAN_CASES = {
 ERROR_LIGHT_CASES = {
     "e2e_error_tests::test_native_constraint_details_survive_loaded_extension",
 }
+IMMEDIATE_NESTED_JOIN_CASES = {
+    "e2e_ivm_tests::test_ivm_issue_1762_union_all_nested_uuid_join_computed_projection",
+    "e2e_ivm_tests::test_ivm_issue_1762_custom_equality_operator_and_search_path",
+    "e2e_join_tests::test_differential_issue_1762_union_all_nested_uuid_join_and_custom_equality",
+}
+COVERING_INDEX_MIGRATION_CASES = {
+    "e2e_upgrade_tests::test_upgrade_rebuild_row_id_indexes_migration_and_safety",
+}
 FOCUSED_SUITES = {
     "polling-snapshot-witness": POLLING_PERFORMANCE_CASES | POLLING_CORRECTNESS_CASES,
     "window-partition-matching": WINDOW_PERFORMANCE_CASES | WINDOW_CORRECTNESS_CASES,
     "error-transparency": ERROR_TRANSPARENCY_CASES,
+    "immediate-nested-join-1762": IMMEDIATE_NESTED_JOIN_CASES,
+    "covering-index-migration-1763": COVERING_INDEX_MIGRATION_CASES,
 }
 NEW_SUITES = set(FOCUSED_SUITES) | {
     "published-upgrade-1090", "evidence-archive-integrity", "pgxn-source-preflight",
@@ -88,6 +98,16 @@ def check_focused_suites(contract: dict) -> None:
         "test(/^(test_issue_1642_incomplete_window_is_rejected|test_issue_1642_nested_ordinary|test_issue_1761_native_error_fields_survive_preloaded_hooks)$/)",
         "--retries", "0", "--no-fail-fast", "--no-capture", "-j", "1",
     ], "error transparency must execute the native differential and complete-window cases")
+    require(suites["immediate-nested-join-1762"].get("command_argv") == [
+        "bash", "scripts/run_e2e_tests.sh", "--test", "e2e_ivm_tests", "--test", "e2e_join_tests", "-E",
+        "test(/^(test_ivm_issue_1762_union_all_nested_uuid_join_computed_projection|test_ivm_issue_1762_custom_equality_operator_and_search_path|test_differential_issue_1762_union_all_nested_uuid_join_and_custom_equality)$/)",
+        "--retries", "0", "--no-fail-fast", "--no-capture", "-j", "1",
+    ], "immediate nested join suite must execute the full #1762 IVM and DIFFERENTIAL regression set")
+    require(suites["covering-index-migration-1763"].get("command_argv") == [
+        "bash", "scripts/run_e2e_tests.sh", "--test", "e2e_upgrade_tests", "-E",
+        "test(/^test_upgrade_rebuild_row_id_indexes_migration_and_safety$/)",
+        "--retries", "0", "--no-fail-fast", "--no-capture", "-j", "1",
+    ], "covering index migration suite must execute the #1763 rollback, preservation, and 32 KiB safety witness")
     light = suites.get("error-transparency-pg186", {})
     require(light.get("required") is True and light.get("kind") == "test"
             and light.get("artifact_id") == "linux-amd64" and light.get("upgrade") is False
@@ -323,10 +343,11 @@ def configure() -> None:
         | POLLING_PERFORMANCE_CASES | POLLING_CORRECTNESS_CASES
         | WINDOW_PERFORMANCE_CASES | WINDOW_CORRECTNESS_CASES
         | ERROR_TRANSPARENCY_CASES | ERROR_LIGHT_CASES
+        | IMMEDIATE_NESTED_JOIN_CASES | COVERING_INDEX_MIGRATION_CASES
     )
     shared_gate.REQUIRED_SHARDS = shared_gate.REQUIRED_SHARDS | {
         "wal-retirement", "polling-optimization", "window-optimization", "error-transparency",
-        "error-transparency-pg186",
+        "error-transparency-pg186", "immediate-nested-join-1762", "covering-index-migration-1763",
     }
     shared_gate.EXPECTED_SUITES = previous_gate.prior.EXPECTED_SUITES | {
         "wal-retirement", "wal-retirement-upgrade", "pgvector-0.8.7", "pgvector-1.0.0",

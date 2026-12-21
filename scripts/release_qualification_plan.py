@@ -155,6 +155,8 @@ CANDIDATE_E2E_SUITES: tuple[str, ...] = (
     "auto-wal-transition",
     "error-transparency",
     "error-transparency-pg186",
+    "immediate-nested-join-1762",
+    "covering-index-migration-1763",
     "wal-retirement",
     "partition-retention",
 )
