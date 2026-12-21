@@ -801,17 +801,17 @@ fn rebuild_row_id_indexes_impl() -> Result<serde_json::Value, PgTrickleError> {
         }
 
         let output_columns = load_st_output_columns_for_index_migration(target.pgt_relid)?;
-        let mut has_unsafe = false;
+        let mut has_unsafe_index = false;
         let mut preliminary_safe = 0usize;
         for candidate in &candidates {
             if candidate_covering_index_is_safe(&target, candidate, &output_columns, block_size)? {
                 preliminary_safe += 1;
             } else {
-                has_unsafe = true;
+                has_unsafe_index = true;
             }
         }
 
-        if !has_unsafe {
+        if !has_unsafe_index {
             covering_indexes_inspected += candidates.len();
             indexes_preserved += preliminary_safe;
             continue;
