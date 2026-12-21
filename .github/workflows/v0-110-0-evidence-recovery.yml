@@ -1,0 +1,246 @@
+name: v0.110.0 evidence recovery
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_run:
+        description: The only approved historical qualification run
+        type: choice
+        options:
+          - run-50746760657-attempt-1
+        default: run-50746760657-attempt-1
+        required: true
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: v0-110-0-evidence-recovery-${{ inputs.source_run }}
+  cancel-in-progress: false
+
+jobs:
+  revalidate:
+    name: Revalidate pinned historical release evidence
+    if: github.ref == 'refs/heads/main' && inputs.source_run == 'run-50746760657-attempt-1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+      issues: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Retrieve the exact source run and pinned artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p recovery-input
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/50746760657" \
+            > recovery-input/source-run.json
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/50746760657/artifacts?per_page=100" \
+            > recovery-input/source-artifacts.json
+          gh api "repos/${GITHUB_REPOSITORY}/issues/comments/7911547004" \
+            > recovery-input/approval-comment.json
+          gh api "repos/${GITHUB_REPOSITORY}/collaborators/grove/permission" \
+            > recovery-input/approval-permission.json
+          python3 - <<'PY' > recovery-input/pinned-artifacts.tsv
+          import json
+          from pathlib import Path
+          manifest = json.loads(Path("tests/release/v0.110.0-evidence-recovery.json").read_text())
+          for artifact in manifest["artifacts"]:
+              print(f"{artifact['id']}\t{artifact['name']}")
+          PY
+          while IFS=$'\t' read -r artifact_id artifact_name; do
+            test -n "$artifact_id" && test -n "$artifact_name"
+            gh api --method GET \
+              "repos/${GITHUB_REPOSITORY}/actions/artifacts/${artifact_id}/zip" \
+              > "recovery-input/${artifact_id}.zip"
+          done < recovery-input/pinned-artifacts.tsv
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            > recovery-input/recovery-run.json
+
+      - name: Replay evidence and run the unchanged release evidence validator
+        run: |
+          python3 scripts/recover_v0_110_0_release.py revalidate \
+            --manifest tests/release/v0.110.0-evidence-recovery.json \
+            --source-run-json recovery-input/source-run.json \
+            --source-artifacts-json recovery-input/source-artifacts.json \
+            --approval-comment-json recovery-input/approval-comment.json \
+            --approval-permission-json recovery-input/approval-permission.json \
+            --recovery-run-json recovery-input/recovery-run.json \
+            --recovery-commit "$GITHUB_SHA" \
+            --input-dir recovery-input \
+            --output-dir recovery-output
+
+      - name: Run the frozen v0.110.0 version-specific release gate
+        run: python3 scripts/v0_110_0_release_gate.py
+
+      - name: Preserve original artifacts and replay records
+        uses: actions/upload-artifact@v7
+        with:
+          name: v0-110-0-evidence-revalidation
+          path: recovery-output/
+          retention-days: 90
+          if-no-files-found: error
+
+  cnpg-build:
+    name: Non-publishing CNPG build (${{ matrix.platform }})
+    needs: revalidate
+    if: needs.revalidate.result == 'success'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            suffix: linux-amd64
+            runner: ubuntu-24.04
+          - platform: linux/arm64
+            suffix: linux-arm64
+            runner: ubuntu-24.04-arm
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Retrieve verified original package and run provenance
+        uses: actions/download-artifact@v8
+        with:
+          name: v0-110-0-evidence-revalidation
+          path: recovery-input/
+
+      - name: Read current recovery workflow provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" > recovery-run.json
+
+      - name: Verify the original Linux package and build the local image
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          SUFFIX: ${{ matrix.suffix }}
+        run: |
+          set -euo pipefail
+          package_id=17417742236
+          if [[ "$PLATFORM" == "linux/arm64" ]]; then package_id=17417592637; fi
+          wrapper="recovery-input/source/${package_id}.zip"
+          python3 scripts/recover_v0_110_0_release.py verify-package \
+            --manifest tests/release/v0.110.0-evidence-recovery.json \
+            --platform "$SUFFIX" \
+            --package-wrapper "$wrapper" \
+            --source-run-json recovery-input/source-run.json \
+            --source-artifacts-json recovery-input/source-artifacts.json \
+            --output-dir verified-package \
+            --output verified-package/VERIFIED-PACKAGE.json
+          archive="$(find verified-package -maxdepth 1 -name '*.tar.gz' -print -quit)"
+          test -n "$archive"
+          mkdir -p dist
+          tar xzf "$archive" -C dist
+          mv "$(find dist -mindepth 1 -maxdepth 1 -type d -name "pg_trickle-*-${SUFFIX}" -print -quit)" dist/artifact
+          image="pg-trickle-ext:recovery-${SUFFIX}"
+          docker build --platform "$PLATFORM" -f cnpg/Dockerfile.ext \
+            --build-arg VERSION=0.110.0 \
+            --build-arg REPO_URL=https://github.com/trickle-labs/pg-trickle \
+            -t "$image" dist
+          docker image inspect "$image" > image-inspect.json
+          image_container="$(docker create "$image")"
+          trap 'docker rm -f "$image_container" >/dev/null 2>&1 || true' EXIT
+          mkdir -p image-payload/lib image-payload/extension
+          docker cp "$image_container:/lib/." image-payload/lib/
+          docker cp "$image_container:/share/extension/." image-payload/extension/
+          python3 scripts/recover_v0_110_0_release.py cnpg \
+            --manifest tests/release/v0.110.0-evidence-recovery.json \
+            --platform "$PLATFORM" \
+            --package-wrapper "$wrapper" \
+            --output-dir cnpg-verification \
+            --image-inspect image-inspect.json \
+            --image-payload image-payload \
+            --source-run-json recovery-input/source-run.json \
+            --source-artifacts-json recovery-input/source-artifacts.json \
+            --recovery-run-json recovery-run.json \
+            --recovery-commit "$GITHUB_SHA" \
+            --local-tag "$image" \
+            --output cnpg-build.json
+
+      - name: Preserve non-publishing CNPG build record
+        uses: actions/upload-artifact@v7
+        with:
+          name: cnpg-build-${{ matrix.suffix }}
+          path: cnpg-build.json
+          retention-days: 90
+          if-no-files-found: error
+
+  finalize:
+    name: Final release evidence verdict
+    needs: [revalidate, cnpg-build]
+    if: needs.revalidate.result == 'success' && needs.cnpg-build.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Download revalidation and both CNPG records
+        uses: actions/download-artifact@v8
+        with:
+          name: v0-110-0-evidence-revalidation
+          path: final-input/revalidation
+
+      - name: Download both CNPG build records
+        uses: actions/download-artifact@v8
+        with:
+          pattern: cnpg-build-*
+          path: final-input/cnpg
+          merge-multiple: false
+
+      - name: Read current recovery workflow provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" > recovery-run.json
+
+      - name: Verify all qualification inputs and write the final record
+        run: |
+          set -euo pipefail
+          records=()
+          while IFS= read -r path; do records+=(--cnpg-record "$path"); done \
+            < <(find final-input -type f -name 'cnpg-build.json' | sort)
+          python3 scripts/recover_v0_110_0_release.py finalize \
+            --manifest tests/release/v0.110.0-evidence-recovery.json \
+            --revalidation-record final-input/revalidation/RECOVERY-REVALIDATION.json \
+            --recovery-run-json recovery-run.json \
+            --recovery-commit "$GITHUB_SHA" \
+            "${records[@]}" \
+            --output RECOVERY-RECORD.json
+          cat RECOVERY-RECORD.json
+
+      - name: Preserve complete recovery record
+        uses: actions/upload-artifact@v7
+        with:
+          name: v0-110-0-final-recovery-record
+          path: RECOVERY-RECORD.json
+          retention-days: 90
+          if-no-files-found: error

@@ -23,6 +23,106 @@ else:
 
 
 RESULT_STATES = {"passed", "failed", "skipped", "unavailable", "stale", "historical"}
+V0110_EVIDENCE_ONLY_MEASUREMENTS = {
+    "polling-snapshot-witness", "window-partition-matching", "pgxn-source-preflight",
+}
+
+
+def validate_v0110_measurement(
+    suite_id: str, measurement: dict, suite_results: list[dict], contract: dict, spec: dict
+) -> None:
+    if contract.get("release_version") != "0.110.0" or suite_id not in V0110_EVIDENCE_ONLY_MEASUREMENTS:
+        raise ValueError(f"{suite_id} is not a v0.110.0 structured measurement")
+    matching = [item for item in suite_results if item.get("suite_id") == suite_id]
+    if len(matching) != 1 or matching[0].get("status") != "passed":
+        raise ValueError(f"{suite_id} measurement has no unique passing suite result")
+    if (suite_id == "pgxn-source-preflight" and measurement.get("schema_version") != 1) \
+            or (suite_id != "pgxn-source-preflight" and measurement.get("extension_version") != "0.110.0") \
+            or (suite_id == "polling-snapshot-witness" and measurement.get("schema_version") != 1):
+        raise ValueError(f"{suite_id} measurement schema or extension version is invalid")
+
+    if suite_id == "polling-snapshot-witness":
+        cases = measurement.get("cases")
+        expected = {"wide-unchanged", "small-unchanged", "one-row-changed", "all-rows-changed"}
+        if not isinstance(cases, list) or {item.get("id") for item in cases if isinstance(item, dict)} != expected \
+                or len(cases) != len(expected):
+            raise ValueError("polling snapshot measurement cases are missing, duplicated, or unexpected")
+        for case in cases:
+            refresh = case.get("refresh_ms")
+            refreshes = refresh if isinstance(refresh, list) else [refresh]
+            snapshots = (case.get("snapshot_before"), case.get("snapshot_after"))
+            if not isinstance(case.get("source_rows"), int) or isinstance(case["source_rows"], bool) \
+                    or case["source_rows"] <= 0 \
+                    or not isinstance(case.get("source_capture_ms"), (int, float)) \
+                    or isinstance(case["source_capture_ms"], bool) \
+                    or not math.isfinite(case["source_capture_ms"]) or case["source_capture_ms"] < 0 \
+                    or not refreshes or any(not isinstance(value, (int, float)) or isinstance(value, bool)
+                                            or not math.isfinite(value)
+                                            or value < 0 for value in refreshes) \
+                    or any(not isinstance(snapshot, list) or len(snapshot) != 2
+                           or any(not isinstance(value, int) or isinstance(value, bool) or value < 0
+                                  for value in snapshot) for snapshot in snapshots):
+                raise ValueError(f"polling snapshot case {case.get('id')!r} has incomplete metrics")
+        return
+
+    if suite_id == "window-partition-matching":
+        matrix = measurement.get("matrix")
+        expected = {(partitions, indexed) for partitions in (1, 16, 128, 512) for indexed in (False, True)}
+        if not isinstance(matrix, list) or len(matrix) != len(expected):
+            raise ValueError("window partition matrix is missing or duplicated")
+        observed = set()
+        for cell in matrix:
+            if not isinstance(cell, dict):
+                raise ValueError("window partition matrix contains a malformed cell")
+            partitions, indexed = cell.get("changed_partitions"), cell.get("partition_index")
+            identity = (partitions, indexed)
+            if not isinstance(partitions, int) or isinstance(partitions, bool) or not isinstance(indexed, bool) \
+                    or identity not in expected or identity in observed \
+                    or cell.get("correctness") != "two-way EXCEPT ALL passed":
+                raise ValueError("window partition matrix has an invalid cell or correctness result")
+            observed.add(identity)
+            samples = cell.get("samples")
+            repetitions = set()
+            if not isinstance(samples, list) or len(samples) != 3:
+                raise ValueError("window partition cell must retain all three benchmark samples")
+            for sample in samples:
+                if not isinstance(sample, dict):
+                    raise ValueError("window partition sample is malformed")
+                elapsed = sample.get("elapsed_ms")
+                repetition = sample.get("repetition")
+                sample_partitions = sample.get("changed_partitions")
+                if not isinstance(sample_partitions, int) or isinstance(sample_partitions, bool) \
+                        or sample_partitions != partitions or sample.get("partition_index") is not indexed \
+                        or sample.get("action") != "DIFFERENTIAL" or sample.get("was_full_fallback") is not False \
+                        or not isinstance(elapsed, (int, float)) or isinstance(elapsed, bool) \
+                        or not math.isfinite(elapsed) or elapsed < 0 \
+                        or not isinstance(repetition, int) or isinstance(repetition, bool) \
+                        or repetition not in (1, 2, 3) or repetition in repetitions:
+                    raise ValueError("window partition sample is malformed or not differential")
+                repetitions.add(repetition)
+        if observed != expected:
+            raise ValueError("window partition matrix is incomplete")
+        return
+
+    statuses = ("source_build", "fresh_install_smoke", "published_v0_109_0_upgrade",
+                "supported_upgrade_matrix", "unsupported_source_and_overlay_containment")
+    if any(measurement.get(key) != "passed" for key in statuses):
+        raise ValueError("PGXN source preflight contains a missing or failed qualification stage")
+    cases = measurement.get("cases")
+    expected_cases = set(spec.get("required_cases", []))
+    observed_cases = {
+        item.get("id"): item.get("status") for item in cases if isinstance(item, dict)
+    } if isinstance(cases, list) else {}
+    archive = measurement.get("pgxn_archive")
+    payload = measurement.get("source_install_payload")
+    files = payload.get("files") if isinstance(payload, dict) else None
+    if observed_cases != dict.fromkeys(expected_cases, "passed") or not isinstance(cases, list) \
+            or len(cases) != len(expected_cases) \
+            or not isinstance(archive, dict) or not isinstance(archive.get("path"), str) or not archive["path"] \
+            or not isinstance(archive.get("bytes"), int) or isinstance(archive["bytes"], bool) or archive["bytes"] <= 0 \
+            or not isinstance(archive.get("sha256"), str) or not re.fullmatch(r"[0-9a-f]{64}", archive["sha256"]) \
+            or not isinstance(files, list) or not files or payload.get("sha256") != canonical_digest(files):
+        raise ValueError("PGXN source preflight archive, payload, or required cases are incomplete")
 
 
 def validate_pgvector_measurement(suite_id: str, measurement: dict, suite_results: list[dict], contract: dict) -> None:
@@ -774,6 +874,9 @@ def structured_evidence(args: argparse.Namespace, parser: argparse.ArgumentParse
             continue
         if suite_id == "field-regressions" and measurement.get("kind") == "field-regressions":
             validate_field_regressions_measurement(suite_id, measurement, suite_results, contract, specs[suite_id])
+            continue
+        if suite_id in V0110_EVIDENCE_ONLY_MEASUREMENTS:
+            validate_v0110_measurement(suite_id, measurement, suite_results, contract, specs[suite_id])
             continue
         if measurement.get("kind") != "database-workloads":
             raise ValueError("measurement suite has an unknown measurement kind")

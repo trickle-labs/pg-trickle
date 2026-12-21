@@ -22,6 +22,7 @@ from scripts.release_evidence import (
     validate_executed_test_count,
     validate_installation,
     validate_pgvector_measurement,
+    validate_v0110_measurement,
 )
 from scripts.stage_release_assets import stage_release_assets
 from scripts.run_release_suite import (
@@ -37,6 +38,66 @@ CASE = "e2e_example_tests::test_required_case"
 
 
 class ReleaseEvidenceTests(unittest.TestCase):
+    def test_v0110_window_measurement_requires_full_correctness_and_sample_matrix(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        fixture = root / "tests/fixtures/release-evidence/window-partition-matching-50746760657.zip"
+        with zipfile.ZipFile(fixture) as archive:
+            measurement = json.loads(archive.read("raw/window-partition-matching.json"))
+        suite_id = "window-partition-matching"
+        contract = {"release_version": "0.110.0"}
+        results = [{"suite_id": suite_id, "status": "passed"}]
+        validate_v0110_measurement(suite_id, measurement, results, contract, {})
+        for change in ("missing-cell", "bad-correctness", "fallback", "short-samples", "boolean-partition"):
+            changed = json.loads(json.dumps(measurement))
+            if change == "missing-cell":
+                changed["matrix"].pop()
+            elif change == "bad-correctness":
+                changed["matrix"][0]["correctness"] = "failed"
+            elif change == "fallback":
+                changed["matrix"][0]["samples"][0]["was_full_fallback"] = True
+            elif change == "boolean-partition":
+                changed["matrix"][0]["samples"][0]["changed_partitions"] = True
+            else:
+                changed["matrix"][0]["samples"].pop()
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                validate_v0110_measurement(suite_id, changed, results, contract, {})
+
+    def test_v0110_polling_and_pgxn_measurements_reject_incomplete_structured_evidence(self) -> None:
+        contract = {"release_version": "0.110.0"}
+        polling = {
+            "schema_version": 1, "extension_version": "0.110.0",
+            "cases": [{"id": case, "source_rows": 1, "source_capture_ms": 0.5, "refresh_ms": [1.0],
+                       "snapshot_before": [1, 2], "snapshot_after": [1, 2]}
+                      for case in ("wide-unchanged", "small-unchanged", "one-row-changed", "all-rows-changed")],
+        }
+        result = [{"suite_id": "polling-snapshot-witness", "status": "passed"}]
+        validate_v0110_measurement("polling-snapshot-witness", polling, result, contract, {})
+        changed = json.loads(json.dumps(polling))
+        changed["cases"].pop()
+        with self.assertRaisesRegex(ValueError, "cases"):
+            validate_v0110_measurement("polling-snapshot-witness", changed, result, contract, {})
+
+        required = ["archive-build-and-verification", "source-build", "fresh-install-smoke",
+                    "published-v0.109.0-upgrade", "supported-upgrade-matrix",
+                    "unsupported-source-and-overlay-containment"]
+        files = [{"path": "extension", "bytes": 1, "sha256": "a" * 64}]
+        pgxn = {
+            "schema_version": 1, "extension_version": "0.110.0",
+            "source_build": "passed", "fresh_install_smoke": "passed",
+            "published_v0_109_0_upgrade": "passed", "supported_upgrade_matrix": "passed",
+            "unsupported_source_and_overlay_containment": "passed",
+            "pgxn_archive": {"path": "pg_trickle.zip", "bytes": 1, "sha256": "b" * 64},
+            "source_install_payload": {"files": files, "sha256": canonical_digest(files)},
+            "cases": [{"id": case, "status": "passed"} for case in required],
+        }
+        result = [{"suite_id": "pgxn-source-preflight", "status": "passed"}]
+        spec = {"required_cases": required}
+        validate_v0110_measurement("pgxn-source-preflight", pgxn, result, contract, spec)
+        changed = json.loads(json.dumps(pgxn))
+        changed["cases"][-1]["status"] = "failed"
+        with self.assertRaisesRegex(ValueError, "cases"):
+            validate_v0110_measurement("pgxn-source-preflight", changed, result, contract, spec)
+
     def test_explicit_container_image_identity_is_retained_and_enforced(self) -> None:
         expected = "sha256:" + "a" * 64
         other = "sha256:" + "b" * 64
