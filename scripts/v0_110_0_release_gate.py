@@ -98,6 +98,12 @@ def check_focused_suites(contract: dict) -> None:
         "test(/^(test_issue_1642_incomplete_window_is_rejected|test_issue_1642_nested_ordinary|test_issue_1761_native_error_fields_survive_preloaded_hooks)$/)",
         "--retries", "0", "--no-fail-fast", "--no-capture", "-j", "1",
     ], "error transparency must execute the native differential and complete-window cases")
+    for suite_id in ("immediate-nested-join-1762", "covering-index-migration-1763"):
+        suite = suites[suite_id]
+        require(suite.get("kind") == "test" and suite.get("artifact_id") == "linux-amd64"
+                and suite.get("runtime") is True and suite.get("upgrade") is False
+                and suite.get("requires_postgresql") is True,
+                f"{suite_id} must be a required Linux/amd64 PostgreSQL runtime test")
     require(suites["immediate-nested-join-1762"].get("command_argv") == [
         "bash", "scripts/run_e2e_tests.sh", "--test", "e2e_ivm_tests", "--test", "e2e_join_tests", "-E",
         "test(/^(test_ivm_issue_1762_union_all_nested_uuid_join_computed_projection|test_ivm_issue_1762_custom_equality_operator_and_search_path|test_differential_issue_1762_union_all_nested_uuid_join_and_custom_equality)$/)",

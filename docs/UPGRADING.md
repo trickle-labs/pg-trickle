@@ -181,9 +181,12 @@ v0.110.0 restores incremental `IMMEDIATE` and `DIFFERENTIAL` maintenance for
 stream tables combining `UNION ALL`, nested equality joins, and computed
 projections (including UUID equality keys and JSON-derived expressions) that
 could reject source writes in v0.109.0. Existing stream-table definitions
-require no recreation or catalog change; restart PostgreSQL after installing
-the replacement library so all sessions pick up the updated execution path. Existing
-operator and function eligibility boundaries remain enforced.
+require no recreation or catalog change. When `pg_trickle` is configured in
+`shared_preload_libraries`, restart PostgreSQL after installing the v0.110.0
+shared library; otherwise newly opened sessions load the replacement library
+and existing backends that already loaded the old library should reconnect (or
+restart PostgreSQL). Existing operator and function eligibility boundaries
+remain enforced.
 
 <details>
 <summary>Deferred migration drafts outside the v0.110.0 package</summary>
