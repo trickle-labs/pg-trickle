@@ -3962,6 +3962,766 @@ async fn test_upgrade_v109_catalog_parity_and_dependent_views() {
 }
 
 #[tokio::test]
+async fn test_upgrade_rebuild_row_id_indexes_migration_and_safety() {
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+
+    db.execute("CREATE TABLE mig_src (id INT PRIMARY KEY, payload TEXT NOT NULL)")
+        .await;
+    db.execute("INSERT INTO mig_src VALUES (1, 'seed')").await;
+    db.execute("CREATE TABLE mig_imm_src (id INT PRIMARY KEY, payload TEXT NOT NULL)")
+        .await;
+    db.execute("INSERT INTO mig_imm_src VALUES (1, 'imm-seed')")
+        .await;
+    db.execute("CREATE TABLE mig_keyless (id INT NOT NULL, payload TEXT NOT NULL)")
+        .await;
+    db.execute("INSERT INTO mig_keyless VALUES (1, 'keyless-seed')")
+        .await;
+    db.execute(
+        "CREATE TABLE mig_grp_src (id INT PRIMARY KEY, grp TEXT NOT NULL, payload TEXT NOT NULL)",
+    )
+    .await;
+    db.execute("INSERT INTO mig_grp_src VALUES (1, 'g1', 'grp-seed')")
+        .await;
+    db.execute("CREATE TABLE mig_safe_src (id INT PRIMARY KEY, val INT NOT NULL)")
+        .await;
+    db.execute("INSERT INTO mig_safe_src VALUES (1, 42)").await;
+    db.execute("CREATE TABLE mig_manual_src (id INT PRIMARY KEY, payload TEXT NOT NULL)")
+        .await;
+    db.execute("INSERT INTO mig_manual_src VALUES (1, 'manual-seed')")
+        .await;
+    db.execute("CREATE TABLE mig_user_keep_src (id INT PRIMARY KEY, payload TEXT NOT NULL)")
+        .await;
+    db.execute("INSERT INTO mig_user_keep_src VALUES (1, 'keep-seed')")
+        .await;
+
+    db.create_st(
+        "mig_st_diff",
+        "SELECT id, payload FROM mig_src",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.create_st(
+        "mig_st_full",
+        "SELECT id, payload FROM mig_src",
+        "1h",
+        "FULL",
+    )
+    .await;
+    db.execute(
+        "SELECT pgtrickle.create_stream_table('mig_st_imm', 'SELECT id, payload FROM mig_imm_src', NULL, 'IMMEDIATE')",
+    )
+    .await;
+    db.create_st(
+        "mig_st_keyless",
+        "SELECT id, payload FROM mig_keyless",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.execute(
+        "SELECT pgtrickle.create_stream_table('mig_st_part', 'SELECT id, payload FROM mig_src', '1h', 'DIFFERENTIAL', partition_by => 'id')",
+    )
+    .await;
+    db.create_st(
+        "mig_st_probe_grp",
+        "SELECT grp, MAX(payload) AS max_payload FROM mig_grp_src GROUP BY grp",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.create_st(
+        "mig_st_safe",
+        "SELECT id, val FROM mig_safe_src",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.create_st(
+        "mig_st_manual",
+        "SELECT id, payload FROM mig_manual_src",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.create_st(
+        "mig_st_user_keep",
+        "SELECT id, payload FROM mig_user_keep_src",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.create_st(
+        "mig_st_downstream",
+        "SELECT id, length(payload) AS payload_len FROM mig_st_diff",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+
+    db.execute("SELECT pgtrickle.stream_table_to_publication('mig_st_diff')")
+        .await;
+
+    // Simulate legacy 0.108.3 / un-migrated 0.109.0 covering indexes,
+    // including a renamed index to prove catalog-based (not name-only) detection.
+    db.execute("ALTER TABLE mig_st_diff REPLICA IDENTITY DEFAULT")
+        .await;
+    db.execute("DROP INDEX mig_st_diff_row_id_idx").await;
+    db.execute(
+        "CREATE UNIQUE INDEX mig_st_diff_legacy_renamed ON mig_st_diff (__pgt_row_id) INCLUDE (id, payload)",
+    )
+    .await;
+    db.execute("ALTER TABLE mig_st_diff REPLICA IDENTITY USING INDEX mig_st_diff_legacy_renamed")
+        .await;
+
+    db.execute("DROP INDEX mig_st_full_row_id_idx").await;
+    db.execute(
+        "CREATE INDEX mig_st_full_row_id_idx ON mig_st_full (pgtrickle.row_probe_v1(__pgt_row_id)) INCLUDE (id, payload)",
+    )
+    .await;
+
+    db.execute("ALTER TABLE mig_st_imm REPLICA IDENTITY DEFAULT")
+        .await;
+    db.execute("DROP INDEX mig_st_imm_row_id_idx").await;
+    db.execute(
+        "CREATE UNIQUE INDEX mig_st_imm_row_id_idx ON mig_st_imm (__pgt_row_id) INCLUDE (id, payload)",
+    )
+    .await;
+    db.execute("ALTER TABLE mig_st_imm REPLICA IDENTITY USING INDEX mig_st_imm_row_id_idx")
+        .await;
+
+    db.execute("DROP INDEX mig_st_keyless_row_id_idx").await;
+    db.execute(
+        "CREATE INDEX mig_st_keyless_row_id_idx ON mig_st_keyless (pgtrickle.row_probe_v1(__pgt_row_id)) INCLUDE (id, payload)",
+    )
+    .await;
+
+    db.execute("DROP INDEX mig_st_part_row_id_idx").await;
+    db.execute(
+        "CREATE INDEX mig_st_part_row_id_idx ON mig_st_part (__pgt_row_id) INCLUDE (id, payload)",
+    )
+    .await;
+
+    db.execute("DROP INDEX mig_st_probe_grp_row_id_idx").await;
+    db.execute(
+        "CREATE INDEX mig_st_probe_grp_row_id_idx ON mig_st_probe_grp (pgtrickle.row_probe_v1(__pgt_row_id)) INCLUDE (grp, max_payload)",
+    )
+    .await;
+
+    // Unrelated user indexes and a non-stream table with a *_row_id_idx index.
+    db.execute("CREATE INDEX user_covering_on_id ON mig_st_user_keep (id) INCLUDE (payload)")
+        .await;
+    db.execute("CREATE INDEX user_partial_rid ON mig_st_diff (__pgt_row_id) WHERE id > 0")
+        .await;
+    db.execute("CREATE INDEX user_multi_rid ON mig_st_diff (__pgt_row_id, id)")
+        .await;
+    db.execute("CREATE TABLE plain_non_stream (id INT, __pgt_row_id BYTEA, payload TEXT)")
+        .await;
+    db.execute(
+        "CREATE INDEX plain_non_stream_row_id_idx ON plain_non_stream (__pgt_row_id) INCLUDE (payload)",
+    )
+    .await;
+
+    let preserved_oids_before: Vec<(String, i64, i64)> = sqlx::query_as(
+        "SELECT c.relname::text, c.oid::bigint, pg_relation_filenode(c.oid)::bigint \
+         FROM pg_class c \
+         WHERE c.relname IN (\
+             'mig_st_safe_row_id_idx', \
+             'mig_st_manual_row_id_idx', \
+             'user_covering_on_id', \
+             'user_partial_rid', \
+             'user_multi_rid', \
+             'plain_non_stream_row_id_idx' \
+         ) \
+         ORDER BY 1",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .expect("read preserved index identities");
+    assert_eq!(preserved_oids_before.len(), 6);
+
+    let frontier_before: String = db
+        .query_scalar(
+            "SELECT frontier::text FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'mig_st_diff'",
+        )
+        .await;
+    let pub_count_before: i64 = db
+        .query_scalar("SELECT count(*) FROM pg_publication_tables WHERE tablename = 'mig_st_diff'")
+        .await;
+    assert_eq!(pub_count_before, 1);
+
+    // 1. Verify transactional rollback leaves pre-migration state intact.
+    let mut conn = db.pool.acquire().await.expect("acquire rollback conn");
+    sqlx::query("BEGIN").execute(&mut *conn).await.unwrap();
+    let tx_report: String = sqlx::query_scalar("SELECT pgtrickle.rebuild_row_id_indexes()")
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+    let tx_json: serde_json::Value = serde_json::from_str(&tx_report).unwrap();
+    assert_eq!(tx_json["indexes_replaced"], 6);
+    let in_tx_natts: i16 = sqlx::query_scalar(
+        "SELECT indnatts FROM pg_index WHERE indexrelid = 'public.mig_st_diff_legacy_renamed'::regclass",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(in_tx_natts, 1);
+    sqlx::query("ROLLBACK").execute(&mut *conn).await.unwrap();
+    drop(conn);
+
+    let post_rollback_natts: i16 = db
+        .query_scalar(
+            "SELECT indnatts FROM pg_index WHERE indexrelid = 'public.mig_st_diff_legacy_renamed'::regclass",
+        )
+        .await;
+    assert_eq!(
+        post_rollback_natts, 3,
+        "rollback must restore legacy INCLUDE index"
+    );
+
+    // 2. Execute migration and verify summary, preservation, and idempotency.
+    let report_str: String = db
+        .query_scalar("SELECT pgtrickle.rebuild_row_id_indexes()")
+        .await;
+    let report: serde_json::Value = serde_json::from_str(&report_str).unwrap();
+    assert_eq!(report["status"], "ok");
+    assert_eq!(report["indexes_replaced"], 6);
+    assert_eq!(report["indexes_preserved"], 2);
+
+    let second_report_str: String = db
+        .query_scalar("SELECT pgtrickle.rebuild_row_id_indexes()")
+        .await;
+    let second_report: serde_json::Value = serde_json::from_str(&second_report_str).unwrap();
+    assert_eq!(second_report["indexes_replaced"], 0);
+    assert_eq!(second_report["indexes_preserved"], 2);
+
+    let preserved_oids_after: Vec<(String, i64, i64)> = sqlx::query_as(
+        "SELECT c.relname::text, c.oid::bigint, pg_relation_filenode(c.oid)::bigint \
+         FROM pg_class c \
+         WHERE c.relname IN (\
+             'mig_st_safe_row_id_idx', \
+             'mig_st_manual_row_id_idx', \
+             'user_covering_on_id', \
+             'user_partial_rid', \
+             'user_multi_rid', \
+             'plain_non_stream_row_id_idx' \
+         ) \
+         ORDER BY 1",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .expect("read preserved index identities after migration");
+    assert_eq!(
+        preserved_oids_before, preserved_oids_after,
+        "safe, manually repaired, unrelated user, and non-stream indexes must remain untouched"
+    );
+
+    let safe_natts: i16 = db
+        .query_scalar(
+            "SELECT indnatts FROM pg_index WHERE indexrelid = 'public.mig_st_safe_row_id_idx'::regclass",
+        )
+        .await;
+    assert_eq!(safe_natts, 3, "safe covering index must retain INCLUDE");
+
+    // Verify upgraded indexes match key expression, uniqueness, and replica identity.
+    let migrated_shapes: Vec<(String, i16, i16, bool, bool, String, String)> = sqlx::query_as(
+        "SELECT idx.relname::text, i.indnatts, i.indnkeyatts, i.indisunique, i.indisreplident, \
+                tbl.relreplident::text, pg_catalog.pg_get_indexdef(i.indexrelid, 1, true) \
+         FROM pg_index i \
+         JOIN pg_class idx ON idx.oid = i.indexrelid \
+         JOIN pg_class tbl ON tbl.oid = i.indrelid \
+         WHERE idx.relname IN (\
+             'mig_st_diff_legacy_renamed', \
+             'mig_st_full_row_id_idx', \
+             'mig_st_imm_row_id_idx', \
+             'mig_st_keyless_row_id_idx', \
+             'mig_st_part_row_id_idx', \
+             'mig_st_probe_grp_row_id_idx' \
+         ) \
+         ORDER BY 1",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .expect("inspect migrated index shapes");
+    assert_eq!(
+        migrated_shapes,
+        vec![
+            (
+                "mig_st_diff_legacy_renamed".into(),
+                1,
+                1,
+                true,
+                true,
+                "i".into(),
+                "__pgt_row_id".into()
+            ),
+            (
+                "mig_st_full_row_id_idx".into(),
+                1,
+                1,
+                false,
+                false,
+                "f".into(),
+                "pgtrickle.row_probe_v1(__pgt_row_id)".into()
+            ),
+            (
+                "mig_st_imm_row_id_idx".into(),
+                1,
+                1,
+                true,
+                true,
+                "i".into(),
+                "__pgt_row_id".into()
+            ),
+            (
+                "mig_st_keyless_row_id_idx".into(),
+                1,
+                1,
+                false,
+                false,
+                "f".into(),
+                "pgtrickle.row_probe_v1(__pgt_row_id)".into()
+            ),
+            (
+                "mig_st_part_row_id_idx".into(),
+                1,
+                1,
+                false,
+                false,
+                "f".into(),
+                "__pgt_row_id".into()
+            ),
+            (
+                "mig_st_probe_grp_row_id_idx".into(),
+                1,
+                1,
+                false,
+                false,
+                "f".into(),
+                "pgtrickle.row_probe_v1(__pgt_row_id)".into()
+            ),
+        ]
+    );
+
+    // Partition child index must also be non-covering.
+    let part_child_max_natts: i16 = db
+        .query_scalar(
+            "SELECT max(ci.indnatts) FROM pg_inherits inh \
+             JOIN pg_index ci ON ci.indexrelid = inh.inhrelid \
+             WHERE inh.inhparent = 'public.mig_st_part_row_id_idx'::regclass",
+        )
+        .await;
+    assert_eq!(part_child_max_natts, 1);
+
+    let frontier_after: String = db
+        .query_scalar(
+            "SELECT frontier::text FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'mig_st_diff'",
+        )
+        .await;
+    assert_eq!(frontier_before, frontier_after);
+    let pub_count_after: i64 = db
+        .query_scalar("SELECT count(*) FROM pg_publication_tables WHERE tablename = 'mig_st_diff'")
+        .await;
+    assert_eq!(pub_count_after, 1);
+
+    // 3. Insert & update poorly compressible 32 KiB text payloads and verify
+    //    FULL, DIFFERENTIAL, IMMEDIATE, keyless, partitioned, probe, and downstream CDC.
+    db.execute(
+        "INSERT INTO mig_src SELECT 2, string_agg(md5(g::text), '') FROM generate_series(1, 1024) g",
+    )
+    .await;
+    db.execute(
+        "INSERT INTO mig_imm_src SELECT 2, string_agg(md5(g::text), '') FROM generate_series(1, 1024) g",
+    )
+    .await;
+    db.execute(
+        "INSERT INTO mig_keyless SELECT 2, string_agg(md5(g::text), '') FROM generate_series(1, 1024) g",
+    )
+    .await;
+    db.execute(
+        "INSERT INTO mig_grp_src SELECT 2, 'g2', string_agg(md5(g::text), '') FROM generate_series(1, 1024) g",
+    )
+    .await;
+
+    for st in [
+        "mig_st_diff",
+        "mig_st_full",
+        "mig_st_keyless",
+        "mig_st_part",
+        "mig_st_probe_grp",
+        "mig_st_downstream",
+    ] {
+        db.refresh_st_with_retry(st).await;
+    }
+
+    // Update 32 KiB row to a second poorly compressible 32 KiB payload.
+    db.execute(
+        "UPDATE mig_src SET payload = (SELECT string_agg(md5((g + 5000)::text), '') FROM generate_series(1, 1024) g) WHERE id = 2",
+    )
+    .await;
+    db.execute(
+        "UPDATE mig_imm_src SET payload = (SELECT string_agg(md5((g + 5000)::text), '') FROM generate_series(1, 1024) g) WHERE id = 2",
+    )
+    .await;
+    db.execute(
+        "UPDATE mig_keyless SET payload = (SELECT string_agg(md5((g + 5000)::text), '') FROM generate_series(1, 1024) g) WHERE id = 2",
+    )
+    .await;
+    db.execute(
+        "UPDATE mig_grp_src SET payload = (SELECT string_agg(md5((g + 5000)::text), '') FROM generate_series(1, 1024) g) WHERE id = 2",
+    )
+    .await;
+
+    for st in [
+        "mig_st_diff",
+        "mig_st_full",
+        "mig_st_keyless",
+        "mig_st_part",
+        "mig_st_probe_grp",
+        "mig_st_downstream",
+    ] {
+        db.refresh_st_with_retry(st).await;
+    }
+
+    db.assert_st_matches_query("mig_st_diff", "SELECT id, payload FROM mig_src")
+        .await;
+    db.assert_st_matches_query("mig_st_full", "SELECT id, payload FROM mig_src")
+        .await;
+    db.assert_st_matches_query("mig_st_imm", "SELECT id, payload FROM mig_imm_src")
+        .await;
+    db.assert_st_matches_query("mig_st_keyless", "SELECT id, payload FROM mig_keyless")
+        .await;
+    db.assert_st_matches_query("mig_st_part", "SELECT id, payload FROM mig_src")
+        .await;
+    db.assert_st_matches_query(
+        "mig_st_probe_grp",
+        "SELECT grp, MAX(payload) AS max_payload FROM mig_grp_src GROUP BY grp",
+    )
+    .await;
+    db.assert_st_matches_query(
+        "mig_st_downstream",
+        "SELECT id, length(payload) AS payload_len FROM mig_st_diff",
+    )
+    .await;
+
+    let max_len: i32 = db
+        .query_scalar("SELECT max(payload_len) FROM mig_st_downstream")
+        .await;
+    assert_eq!(max_len, 32768);
+}
+
+#[cfg(not(feature = "light-e2e"))]
+#[tokio::test]
+#[ignore]
+async fn test_upgrade_replaces_legacy_covering_indexes_from_01083_and_01090() {
+    let from_version = match std::env::var("PGS_UPGRADE_FROM") {
+        Ok(v) if v == "0.108.3" || v == "0.109.0" => v,
+        _ => {
+            eprintln!("SKIP: requires PGS_UPGRADE_FROM=0.108.3 or 0.109.0");
+            return;
+        }
+    };
+    if std::env::var("PGS_UPGRADE_TO").as_deref() != Ok(CURRENT_PG_TRICKLE_VERSION) {
+        return;
+    }
+
+    let mut db = E2eDb::new_dedicated().await;
+    install_historical(&mut db, false).await;
+    db.execute(&format!(
+        "CREATE EXTENSION pg_trickle VERSION '{from_version}' CASCADE"
+    ))
+    .await;
+    let installed: String = db.query_scalar("SELECT pgtrickle.version()").await;
+    assert_eq!(installed, from_version);
+
+    db.execute_seq(&[
+        "CREATE TABLE upg_cov_src (id INT PRIMARY KEY, payload TEXT NOT NULL)",
+        "INSERT INTO upg_cov_src VALUES (1, 'init')",
+        "CREATE TABLE upg_cov_imm_src (id INT PRIMARY KEY, payload TEXT NOT NULL)",
+        "INSERT INTO upg_cov_imm_src VALUES (1, 'imm-init')",
+        "CREATE TABLE upg_cov_keyless_src (id INT NOT NULL, payload TEXT NOT NULL)",
+        "INSERT INTO upg_cov_keyless_src VALUES (1, 'keyless-init')",
+        "CREATE TABLE upg_cov_safe_src (id INT PRIMARY KEY, val INT NOT NULL)",
+        "INSERT INTO upg_cov_safe_src VALUES (1, 7)",
+    ])
+    .await;
+
+    db.create_st(
+        "upg_cov_diff",
+        "SELECT id, payload FROM upg_cov_src",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.create_st(
+        "upg_cov_full",
+        "SELECT id, payload FROM upg_cov_src",
+        "1h",
+        "FULL",
+    )
+    .await;
+    db.execute(
+        "SELECT pgtrickle.create_stream_table('upg_cov_imm', 'SELECT id, payload FROM upg_cov_imm_src', NULL, 'IMMEDIATE')",
+    )
+    .await;
+    db.create_st(
+        "upg_cov_keyless",
+        "SELECT id, payload FROM upg_cov_keyless_src",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.execute(
+        "SELECT pgtrickle.create_stream_table('upg_cov_part', 'SELECT id, payload FROM upg_cov_src', '1h', 'DIFFERENTIAL', partition_by => 'id')",
+    )
+    .await;
+    db.create_st(
+        "upg_cov_safe",
+        "SELECT id, val FROM upg_cov_safe_src",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.create_st(
+        "upg_cov_downstream",
+        "SELECT id, length(payload) AS payload_len FROM upg_cov_diff",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.execute("SELECT pgtrickle.stream_table_to_publication('upg_cov_diff')")
+        .await;
+    db.execute("CREATE INDEX upg_cov_user_partial ON upg_cov_diff (__pgt_row_id) WHERE id > 0")
+        .await;
+
+    if from_version == "0.109.0" {
+        // Fresh 0.109.0 tables are already bounded; simulate legacy 0.108.3
+        // covering indexes left behind after an earlier 0.108.3 -> 0.109.0 upgrade.
+        for (tbl, idx, unique, key, repl) in [
+            (
+                "upg_cov_diff",
+                "upg_cov_diff_row_id_idx",
+                true,
+                "__pgt_row_id",
+                true,
+            ),
+            (
+                "upg_cov_full",
+                "upg_cov_full_row_id_idx",
+                false,
+                "pgtrickle.row_probe_v1(__pgt_row_id)",
+                false,
+            ),
+            (
+                "upg_cov_imm",
+                "upg_cov_imm_row_id_idx",
+                true,
+                "__pgt_row_id",
+                true,
+            ),
+            (
+                "upg_cov_keyless",
+                "upg_cov_keyless_row_id_idx",
+                false,
+                "pgtrickle.row_probe_v1(__pgt_row_id)",
+                false,
+            ),
+            (
+                "upg_cov_part",
+                "upg_cov_part_row_id_idx",
+                false,
+                "__pgt_row_id",
+                false,
+            ),
+        ] {
+            if repl {
+                db.execute(&format!("ALTER TABLE {tbl} REPLICA IDENTITY DEFAULT"))
+                    .await;
+            }
+            db.execute(&format!("DROP INDEX {idx}")).await;
+            let uniq = if unique { "UNIQUE " } else { "" };
+            db.execute(&format!(
+                "CREATE {uniq}INDEX {idx} ON {tbl} ({key}) INCLUDE (id, payload)"
+            ))
+            .await;
+            if repl {
+                db.execute(&format!(
+                    "ALTER TABLE {tbl} REPLICA IDENTITY USING INDEX {idx}"
+                ))
+                .await;
+            }
+        }
+    }
+
+    // Confirm legacy unsafe INCLUDE is present and fails on 32 KiB payload pre-upgrade.
+    let pre_natts: i16 = db
+        .query_scalar(
+            "SELECT indnatts FROM pg_index WHERE indexrelid = 'public.upg_cov_diff_row_id_idx'::regclass",
+        )
+        .await;
+    assert_eq!(pre_natts, 3);
+    let err_before = db
+        .try_execute(
+            "INSERT INTO upg_cov_imm_src SELECT 2, string_agg(md5(g::text), '') FROM generate_series(1, 1024) g",
+        )
+        .await
+        .expect_err("32 KiB payload must fail before migration");
+    assert!(
+        err_before.to_string().contains("index row requires")
+            || err_before.to_string().contains("maximum size"),
+        "unexpected pre-upgrade error: {err_before}"
+    );
+
+    let safe_before: (i64, i64) = sqlx::query_as(
+        "SELECT oid::bigint, pg_relation_filenode(oid)::bigint \
+         FROM pg_class WHERE relname = 'upg_cov_safe_row_id_idx'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let user_before: (i64, i64) = sqlx::query_as(
+        "SELECT oid::bigint, pg_relation_filenode(oid)::bigint \
+         FROM pg_class WHERE relname = 'upg_cov_user_partial'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+
+    install_candidate(&mut db, true).await;
+
+    // Verify transactional rollback of ALTER EXTENSION UPDATE restores old catalog & indexes.
+    let mut conn = db.pool.acquire().await.unwrap();
+    sqlx::query("BEGIN").execute(&mut *conn).await.unwrap();
+    sqlx::query(UPDATE_TO_CURRENT)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    sqlx::query("ROLLBACK").execute(&mut *conn).await.unwrap();
+    drop(conn);
+    let rolled_back_ver: String = db
+        .query_scalar("SELECT extversion FROM pg_extension WHERE extname = 'pg_trickle'")
+        .await;
+    assert_eq!(rolled_back_ver, from_version);
+
+    // Apply upgrade and resume capture.
+    db.execute(UPDATE_TO_CURRENT).await;
+    db.execute("SELECT pgtrickle.resume_all()").await;
+    db.execute("SELECT pgtrickle.rebuild_cdc_triggers()").await;
+
+    // Verify upgraded indexes satisfy boundedness criteria and match fresh install.
+    for idx in [
+        "upg_cov_diff_row_id_idx",
+        "upg_cov_full_row_id_idx",
+        "upg_cov_imm_row_id_idx",
+        "upg_cov_keyless_row_id_idx",
+        "upg_cov_part_row_id_idx",
+    ] {
+        let natts: i16 = db
+            .query_scalar(&format!(
+                "SELECT indnatts FROM pg_index WHERE indexrelid = 'public.{idx}'::regclass"
+            ))
+            .await;
+        assert_eq!(natts, 1, "{idx} must no longer have INCLUDE columns");
+    }
+
+    let safe_after: (i64, i64) = sqlx::query_as(
+        "SELECT oid::bigint, pg_relation_filenode(oid)::bigint \
+         FROM pg_class WHERE relname = 'upg_cov_safe_row_id_idx'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        safe_before, safe_after,
+        "safe covering index must stay unchanged"
+    );
+
+    let user_after: (i64, i64) = sqlx::query_as(
+        "SELECT oid::bigint, pg_relation_filenode(oid)::bigint \
+         FROM pg_class WHERE relname = 'upg_cov_user_partial'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        user_before, user_after,
+        "unrelated user index must stay unchanged"
+    );
+
+    // Idempotency check.
+    let idem_report: String = db
+        .query_scalar("SELECT pgtrickle.rebuild_row_id_indexes()")
+        .await;
+    let idem_json: serde_json::Value = serde_json::from_str(&idem_report).unwrap();
+    assert_eq!(idem_json["indexes_replaced"], 0);
+
+    // 32 KiB insert, update, and refresh across FULL, DIFFERENTIAL, IMMEDIATE, keyless, partitioned, downstream.
+    db.execute(
+        "INSERT INTO upg_cov_src SELECT 2, string_agg(md5(g::text), '') FROM generate_series(1, 1024) g",
+    )
+    .await;
+    db.execute(
+        "INSERT INTO upg_cov_imm_src SELECT 2, string_agg(md5(g::text), '') FROM generate_series(1, 1024) g",
+    )
+    .await;
+    db.execute(
+        "INSERT INTO upg_cov_keyless_src SELECT 2, string_agg(md5(g::text), '') FROM generate_series(1, 1024) g",
+    )
+    .await;
+    for st in [
+        "upg_cov_diff",
+        "upg_cov_full",
+        "upg_cov_keyless",
+        "upg_cov_part",
+        "upg_cov_downstream",
+    ] {
+        db.refresh_st_with_retry(st).await;
+    }
+
+    db.execute(
+        "UPDATE upg_cov_src SET payload = (SELECT string_agg(md5((g + 7000)::text), '') FROM generate_series(1, 1024) g) WHERE id = 2",
+    )
+    .await;
+    db.execute(
+        "UPDATE upg_cov_imm_src SET payload = (SELECT string_agg(md5((g + 7000)::text), '') FROM generate_series(1, 1024) g) WHERE id = 2",
+    )
+    .await;
+    db.execute(
+        "UPDATE upg_cov_keyless_src SET payload = (SELECT string_agg(md5((g + 7000)::text), '') FROM generate_series(1, 1024) g) WHERE id = 2",
+    )
+    .await;
+    for st in [
+        "upg_cov_diff",
+        "upg_cov_full",
+        "upg_cov_keyless",
+        "upg_cov_part",
+        "upg_cov_downstream",
+    ] {
+        db.refresh_st_with_retry(st).await;
+    }
+
+    db.assert_st_matches_query("upg_cov_diff", "SELECT id, payload FROM upg_cov_src")
+        .await;
+    db.assert_st_matches_query("upg_cov_full", "SELECT id, payload FROM upg_cov_src")
+        .await;
+    db.assert_st_matches_query("upg_cov_imm", "SELECT id, payload FROM upg_cov_imm_src")
+        .await;
+    db.assert_st_matches_query(
+        "upg_cov_keyless",
+        "SELECT id, payload FROM upg_cov_keyless_src",
+    )
+    .await;
+    db.assert_st_matches_query("upg_cov_part", "SELECT id, payload FROM upg_cov_src")
+        .await;
+    db.assert_st_matches_query(
+        "upg_cov_downstream",
+        "SELECT id, length(payload) AS payload_len FROM upg_cov_diff",
+    )
+    .await;
+}
+
+#[tokio::test]
 #[ignore]
 async fn test_upgrade_chain_immediate_nested_join_union_all_issue_1762() {
     if !upgrade_image_available() {

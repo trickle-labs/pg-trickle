@@ -4666,6 +4666,15 @@ AS 'MODULE_PATHNAME', 'rebuild_cdc_triggers_wrapper';
 /* </end connected objects> */
 
 /* <begin connected objects> */
+-- src/api/diagnostics.rs:802
+-- pg_trickle::api::diagnostics::rebuild_row_id_indexes
+CREATE  FUNCTION pgtrickle."rebuild_row_id_indexes"() RETURNS TEXT /* String */
+STRICT
+LANGUAGE c /* Rust */
+AS 'MODULE_PATHNAME', 'rebuild_row_id_indexes_wrapper';
+/* </end connected objects> */
+
+/* <begin connected objects> */
 -- src/api/outbox.rs:548
 -- pg_trickle::api::outbox::attach_embedding_outbox
 CREATE  FUNCTION pgtrickle."attach_embedding_outbox"(
@@ -5049,6 +5058,7 @@ REVOKE EXECUTE ON FUNCTION pgtrickle.quiesce(integer) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION pgtrickle.recover_capture_instance() FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION pgtrickle.qualify_output_delta_recovery(uuid, text) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION pgtrickle.rebuild_cdc_triggers() FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION pgtrickle.rebuild_row_id_indexes() FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION pgtrickle.restore_stream_tables() FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION pgtrickle.resume_all() FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION pgtrickle.resume_scheduler(text[]) FROM PUBLIC;

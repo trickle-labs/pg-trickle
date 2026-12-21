@@ -166,7 +166,12 @@ follows [Semantic Versioning](https://semver.org/) (see
 
 ## [0.110.0] — Lower-cost refreshes and stronger release assurance
 
-v0.110.0 reduces unnecessary writes when a source has not changed and speeds refreshes when many window-function groups change. It also makes release checks and historical evidence more dependable while keeping routine source downloads smaller.
+v0.110.0 reduces unnecessary writes when a source has not changed and speeds refreshes when many window-function groups change. It also makes release checks and historical evidence more dependable while keeping routine source downloads smaller, and automatically replaces unsafe legacy covering indexes left behind by pre-0.109.0 upgrades.
+
+### Fixed
+
+- **Upgraded stream tables no longer retain unsafe legacy covering indexes.** Installations created on v0.108.3 or earlier — including databases already upgraded to v0.109.0 — could retain extension-managed `__pgt_row_id` indexes with `INCLUDE` columns containing unbounded payloads, causing B-tree tuple size errors on valid writes such as 32 KiB text values. Upgrading to v0.110.0 automatically replaces unsafe covering indexes in place inside the migration transaction while preserving key expressions, uniqueness, `REPLICA IDENTITY`, safe covering indexes, unrelated user indexes, frontiers, CDC state, and stream-table contents ([#1763](https://github.com/trickle-labs/pg-trickle/issues/1763)).
+- **Nested joins with computed projections inside `UNION ALL` work during transactional writes and refreshes.** Restores incremental `IMMEDIATE` and `DIFFERENTIAL` maintenance for stream tables combining `UNION ALL`, nested joins, and computed projections, which could fail in v0.109.0 when checking built-in equality operator visibility ([#1762](https://github.com/trickle-labs/pg-trickle/issues/1762)).
 
 ### Changed
 
@@ -175,10 +180,6 @@ v0.110.0 reduces unnecessary writes when a source has not changed and speeds ref
 - **Merge checks require current evidence for both revisions.** Required GitHub verdicts now bind to the proposed changes and the current base revision, so stale, missing, skipped, failed, or cancelled evidence cannot qualify a merge.
 - **Routine source downloads carry less benchmark data.** Versioned external archives preserve the bulky benchmark and qualification records with size, checksum, and provenance checks; source packages retain the build and installation inputs they need.
 - **Official macOS packages target Apple Silicon.** The ARM64 archive is the only macOS release package. Intel Mac source builds are not blocked, but they are outside the official support and release qualification contract.
-
-### Fixed
-
-- **Nested joins with computed projections inside `UNION ALL` work during transactional writes and refreshes.** Restores incremental `IMMEDIATE` and `DIFFERENTIAL` maintenance for stream tables combining `UNION ALL`, nested joins, and computed projections, which could fail in v0.109.0 when checking built-in equality operator visibility ([#1762](https://github.com/trickle-labs/pg-trickle/issues/1762)).
 
 ### Upgrading
 

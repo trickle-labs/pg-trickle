@@ -1238,16 +1238,22 @@ pub struct ColumnDef {
     pub typmod: i32,
 }
 
-/// Return whether a complete typed identity is safe as a direct B-tree key.
-/// Unknown, typmod-dependent, and unbounded fields deliberately choose the
-/// probe index; false is the safe answer because PostgreSQL's index tuple
-/// limit is fixed by BLCKSZ.
-pub(crate) fn row_identity_is_bounded(columns: &[ColumnDef]) -> bool {
-    let block_size = Spi::get_one::<i32>("SELECT current_setting('block_size', true)::int")
+pub(crate) const COVERING_INDEX_MAX_COLUMNS: usize = 8;
+
+/// Return the PostgreSQL `block_size` setting in bytes, falling back to 8192.
+pub(crate) fn current_block_size() -> usize {
+    Spi::get_one::<i32>("SELECT current_setting('block_size', true)::int")
         .ok()
         .flatten()
         .filter(|size| *size > 0)
-        .map_or(8192usize, |size| size as usize);
+        .map_or(8192usize, |size| size as usize)
+}
+
+/// Pure boundedness check parameterized by PostgreSQL `block_size`.
+pub(crate) fn row_identity_is_bounded_for_block_size(
+    columns: &[ColumnDef],
+    block_size: usize,
+) -> bool {
     // BTMaxItemSize is roughly one third of a page. Leave a conservative
     // margin for page and index-tuple headers; unknown page sizes are never
     // allowed to make a direct identity index look safe.
@@ -1264,6 +1270,127 @@ pub(crate) fn row_identity_is_bounded(columns: &[ColumnDef]) -> bool {
         Some(size.saturating_add(width.saturating_add(12)))
     });
     payload.is_some_and(|size| size <= btree_item_limit)
+}
+
+/// Return whether a complete typed identity is safe as a direct B-tree key.
+/// Unknown, typmod-dependent, and unbounded fields deliberately choose the
+/// probe index; false is the safe answer because PostgreSQL's index tuple
+/// limit is fixed by BLCKSZ.
+pub(crate) fn row_identity_is_bounded(columns: &[ColumnDef]) -> bool {
+    row_identity_is_bounded_for_block_size(columns, current_block_size())
+}
+
+/// Tri-state safety classification for an existing covering `__pgt_row_id` index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CoveringIndexSafety {
+    Safe,
+    Unsafe,
+    NeedsIdentityColumns,
+}
+
+/// Classify whether a covering row-identity index is safe using the same
+/// conservative column-count and B-tree payload limits as fresh creation.
+pub(crate) fn classify_covering_index_safety(
+    output_columns: &[ColumnDef],
+    included_columns: &[ColumnDef],
+    block_size: usize,
+) -> CoveringIndexSafety {
+    if included_columns.is_empty()
+        || included_columns.len() > COVERING_INDEX_MAX_COLUMNS
+        || output_columns.len() > COVERING_INDEX_MAX_COLUMNS
+        || !row_identity_is_bounded_for_block_size(included_columns, block_size)
+    {
+        return CoveringIndexSafety::Unsafe;
+    }
+
+    let conservative = [output_columns, included_columns].concat();
+    if row_identity_is_bounded_for_block_size(&conservative, block_size) {
+        CoveringIndexSafety::Safe
+    } else {
+        CoveringIndexSafety::NeedsIdentityColumns
+    }
+}
+
+/// Evaluate covering-index safety once the exact identity columns are known.
+pub(crate) fn covering_index_is_safe_with_block_size(
+    output_columns: &[ColumnDef],
+    included_columns: &[ColumnDef],
+    identity_columns: &[ColumnDef],
+    block_size: usize,
+) -> bool {
+    !included_columns.is_empty()
+        && included_columns.len() <= COVERING_INDEX_MAX_COLUMNS
+        && output_columns.len() <= COVERING_INDEX_MAX_COLUMNS
+        && row_identity_is_bounded_for_block_size(included_columns, block_size)
+        && row_identity_is_bounded_for_block_size(
+            &[identity_columns, included_columns].concat(),
+            block_size,
+        )
+}
+
+/// Parameters for building the transactional DDL statements that replace an
+/// unsafe extension-managed covering index without altering key expression,
+/// uniqueness, or replica identity.
+#[derive(Debug, Clone)]
+pub(crate) struct ReplacementIndexSpec<'a> {
+    pub table_schema: &'a str,
+    pub table_name: &'a str,
+    pub index_schema: &'a str,
+    pub index_name: &'a str,
+    pub tmp_index_name: &'a str,
+    pub is_unique: bool,
+    pub is_replident: bool,
+    pub is_probe_expr: bool,
+    pub with_clause: Option<&'a str>,
+    pub tablespace: Option<&'a str>,
+}
+
+/// Build the ordered DDL statements to replace an unsafe covering index in-place
+/// within a transaction.
+pub(crate) fn build_replacement_row_id_index_statements(
+    spec: &ReplacementIndexSpec<'_>,
+) -> Vec<String> {
+    let q_table = format!(
+        "{}.{}",
+        quote_identifier(spec.table_schema),
+        quote_identifier(spec.table_name),
+    );
+    let q_idx_schema = quote_identifier(spec.index_schema);
+    let q_old_name = quote_identifier(spec.index_name);
+    let q_tmp_name = quote_identifier(spec.tmp_index_name);
+    let unique_kw = if spec.is_unique { "UNIQUE " } else { "" };
+    let key_expr = if spec.is_probe_expr {
+        "pgtrickle.row_probe_v1(__pgt_row_id)"
+    } else {
+        "__pgt_row_id"
+    };
+    let with_part = spec
+        .with_clause
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!(" WITH ({s})"))
+        .unwrap_or_default();
+    let tablespace_part = spec
+        .tablespace
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|ts| format!(" TABLESPACE {}", quote_identifier(ts)))
+        .unwrap_or_default();
+
+    let mut stmts = Vec::with_capacity(4);
+    stmts.push(format!(
+        "CREATE {unique_kw}INDEX {q_tmp_name} ON {q_table} USING btree ({key_expr}){with_part}{tablespace_part}"
+    ));
+    if spec.is_replident {
+        stmts.push(format!(
+            "ALTER TABLE {q_table} REPLICA IDENTITY USING INDEX {q_tmp_name}"
+        ));
+    }
+    stmts.push(format!("DROP INDEX {q_idx_schema}.{q_old_name}"));
+    stmts.push(format!(
+        "ALTER INDEX {q_idx_schema}.{q_tmp_name} RENAME TO {q_old_name}"
+    ));
+    stmts
 }
 
 pub(crate) fn row_identity_columns(
@@ -3294,7 +3421,7 @@ pub(crate) fn normalize_full_set_operation_storage(
         let identity_bounded = column_defs.as_deref().is_some_and(row_identity_is_bounded);
         let include_clause = if crate::config::pg_trickle_auto_index()
             && !user_columns.is_empty()
-            && user_columns.len() <= 8
+            && user_columns.len() <= COVERING_INDEX_MAX_COLUMNS
             && column_defs.as_ref().is_some_and(|columns| {
                 row_identity_is_bounded(&[columns.as_slice(), columns.as_slice()].concat())
             }) {
@@ -5067,5 +5194,120 @@ mod tests {
         assert!(ddl.contains(
             "SELECT pgtrickle.alter_stream_table('public.audit_top', tier => 'warm', fuse => 'on', fuse_ceiling => 1000, fuse_sensitivity => 3);"
         ));
+    }
+
+    fn col(name: &str, oid: u32) -> ColumnDef {
+        ColumnDef {
+            name: name.to_string(),
+            type_oid: PgOid::from(pg_sys::Oid::from(oid)),
+            typmod: -1,
+        }
+    }
+
+    #[test]
+    fn test_covering_index_boundedness_and_classification() {
+        let int4_col = col("id", 23);
+        let val_col = col("val", 23);
+        let text_col = col("payload", 25);
+        let numeric_col = col("amt", 1700);
+        let bytea_col = col("raw", 17);
+        let unknown_vector_col = col("emb", 16390);
+
+        // Safe bounded covering index
+        let safe_cols = vec![int4_col.clone(), val_col.clone()];
+        assert!(row_identity_is_bounded_for_block_size(&safe_cols, 8192));
+        assert_eq!(
+            classify_covering_index_safety(&safe_cols, &safe_cols, 8192),
+            CoveringIndexSafety::Safe
+        );
+
+        // Unbounded types (text, numeric, bytea, unknown/vector) are rejected
+        for bad in [&text_col, &numeric_col, &bytea_col, &unknown_vector_col] {
+            let cols = vec![int4_col.clone(), bad.clone()];
+            assert!(!row_identity_is_bounded_for_block_size(&cols, 8192));
+            assert_eq!(
+                classify_covering_index_safety(&cols, &cols, 8192),
+                CoveringIndexSafety::Unsafe
+            );
+        }
+
+        // More than COVERING_INDEX_MAX_COLUMNS is unsafe
+        let nine_cols: Vec<ColumnDef> = (0..=COVERING_INDEX_MAX_COLUMNS)
+            .map(|i| col(&format!("c{i}"), 23))
+            .collect();
+        assert_eq!(
+            classify_covering_index_safety(&nine_cols, &nine_cols, 8192),
+            CoveringIndexSafety::Unsafe
+        );
+
+        // Boundary case: included columns fit alone, combined with all output columns exceeds tiny block limit,
+        // so exact identity columns determine safety.
+        let eight_uuid_cols: Vec<ColumnDef> = (0..8).map(|i| col(&format!("u{i}"), 2950)).collect();
+        // With 1024-byte blocks: btree_item_limit = (1024 / 3) - 64 = 277.
+        // 8 uuids = 32 + 8*(16+12) = 256 <= 277; 16 uuids = 32 + 16*28 = 480 > 277.
+        assert_eq!(
+            classify_covering_index_safety(&eight_uuid_cols, &eight_uuid_cols, 1024),
+            CoveringIndexSafety::NeedsIdentityColumns
+        );
+        // If identity is only 1 int4 (16 bytes), 256 + 16 = 272 <= 277 -> Safe!
+        assert!(covering_index_is_safe_with_block_size(
+            &eight_uuid_cols,
+            &eight_uuid_cols,
+            &[int4_col],
+            1024
+        ));
+        // If identity is all 8 uuids, 480 > 277 -> Unsafe!
+        assert!(!covering_index_is_safe_with_block_size(
+            &eight_uuid_cols,
+            &eight_uuid_cols,
+            &eight_uuid_cols,
+            1024
+        ));
+    }
+
+    #[test]
+    fn test_build_replacement_row_id_index_statements() {
+        let repl_stmts = build_replacement_row_id_index_statements(&ReplacementIndexSpec {
+            table_schema: "public",
+            table_name: "my_st",
+            index_schema: "public",
+            index_name: "my_st_row_id_idx",
+            tmp_index_name: "__pgt_mig_rid_1_100",
+            is_unique: true,
+            is_replident: true,
+            is_probe_expr: false,
+            with_clause: Some("fillfactor = '90'"),
+            tablespace: Some("fast_ssd"),
+        });
+        assert_eq!(
+            repl_stmts,
+            vec![
+                "CREATE UNIQUE INDEX \"__pgt_mig_rid_1_100\" ON \"public\".\"my_st\" USING btree (__pgt_row_id) WITH (fillfactor = '90') TABLESPACE \"fast_ssd\"",
+                "ALTER TABLE \"public\".\"my_st\" REPLICA IDENTITY USING INDEX \"__pgt_mig_rid_1_100\"",
+                "DROP INDEX \"public\".\"my_st_row_id_idx\"",
+                "ALTER INDEX \"public\".\"__pgt_mig_rid_1_100\" RENAME TO \"my_st_row_id_idx\"",
+            ]
+        );
+
+        let probe_stmts = build_replacement_row_id_index_statements(&ReplacementIndexSpec {
+            table_schema: "App\"Schema",
+            table_name: "part_st",
+            index_schema: "App\"Schema",
+            index_name: "part_st_row_id_idx",
+            tmp_index_name: "__pgt_mig_rid_2_200",
+            is_unique: false,
+            is_replident: false,
+            is_probe_expr: true,
+            with_clause: None,
+            tablespace: None,
+        });
+        assert_eq!(
+            probe_stmts,
+            vec![
+                "CREATE INDEX \"__pgt_mig_rid_2_200\" ON \"App\"\"Schema\".\"part_st\" USING btree (pgtrickle.row_probe_v1(__pgt_row_id))",
+                "DROP INDEX \"App\"\"Schema\".\"part_st_row_id_idx\"",
+                "ALTER INDEX \"App\"\"Schema\".\"__pgt_mig_rid_2_200\" RENAME TO \"part_st_row_id_idx\"",
+            ]
+        );
     }
 }
