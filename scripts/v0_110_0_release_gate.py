@@ -274,6 +274,90 @@ def check_evidence_recovery_contract(manifest: dict, workflow: str) -> None:
             "evidence recovery workflow must not rerun Criterion")
 
 
+def check_cnpg_recovery_contract(manifest: dict, workflow: str) -> None:
+    source = manifest.get("source_run", {})
+    require(manifest.get("schema_version") == 1 and manifest.get("release_version") == VERSION
+            and source.get("run_id") == 50874873675 and source.get("run_attempt") == 1
+            and source.get("workflow_id") == 237646172
+            and source.get("workflow_path") == ".github/workflows/release.yml"
+            and source.get("event") == "workflow_dispatch"
+            and source.get("conclusion") == "failure"
+            and source.get("candidate_commit") == "e8ca5818536b8e9de1c01625ba126c7cdf77432d"
+            and source.get("repository") == "trickle-labs/pg-trickle"
+            and source.get("repository_id") == 1164857056
+            and manifest.get("recovery_tooling_commit") == "9262c298980e30fe3abf99a56c7276223cf11062"
+            and manifest.get("intended_release_commit") == "9262c298980e30fe3abf99a56c7276223cf11062"
+            and manifest.get("authorization", {}).get("issue") == 1755
+            and manifest.get("authorization", {}).get("approval_comment_id") == 7927350773
+            and type(manifest.get("authorization", {}).get("approval_comment_id")) is int
+            and manifest.get("authorization", {}).get("approved_by") == "grove"
+            and manifest.get("authorization", {}).get("approved_permission") == "admin"
+            and manifest.get("authorization", {}).get("contract_sha256") == approval_contract_sha256(manifest)
+            and manifest.get("authorization", {}).get("allows_new_test_execution") is False
+            and manifest.get("authorization", {}).get("allows_criterion_reexecution") is False
+            and manifest.get("authorization", {}).get("allows_publication") is False,
+            "CNPG recovery must remain scoped to run 50874873675, candidate e8ca5818, and tooling 9262c298")
+    artifacts = manifest.get("artifacts", [])
+    roles = [item.get("role") for item in artifacts if isinstance(item, dict)]
+    require(len(roles) == len(artifacts)
+            and roles.count("aggregate-evidence") == 1
+            and roles.count("criterion-diff-operators") == 1
+            and roles.count("criterion-refresh-bench") == 1
+            and roles.count("s1-release-evidence") == 1
+            and roles.count("pgxn-source-preflight") == 1
+            and roles.count("unsafe-asan") == 1
+            and roles.count("window-suite") == 1
+            and roles.count("polling-suite") == 1
+            and roles.count("release-package") == 4,
+            "CNPG recovery must pin aggregate, Criterion, S1, PGXN, ASan, window, polling, and four packages")
+    ids = [item.get("id") for item in artifacts]
+    require(len(ids) == len(set(ids)), "CNPG recovery contains duplicate artifact identities")
+    by_role = {item["role"]: item for item in artifacts if item["role"] != "release-package"}
+    require(by_role["aggregate-evidence"].get("release_evidence_sha256")
+            == "5296fbb011058deac6af554045d05d31b98d1afe361af010f7f46ea9a1b22a48",
+            "CNPG recovery must pin the original RELEASE-EVIDENCE.json checksum")
+    require(by_role["pgxn-source-preflight"].get("pgxn_archive_sha256")
+            == "b4d06da3eb3e962faaac9f2eaf67d54492c690d14b9721b2a6e56eedd2ff7e2a"
+            and by_role["pgxn-source-preflight"].get("pgxn_archive_bytes") == 23053660,
+            "CNPG recovery must pin the verified PGXN source archive")
+    require(manifest.get("criterion_policy") == {
+        "baseline_version": "0.109.0", "baseline_commit": "572b18dbba6aa612919a00d7d442278c1ed88d8c",
+        "maximum_relative_regression_pct": 10, "minimum_absolute_delta_ns": 250,
+    }, "CNPG recovery changed the established Criterion baseline or acceptance policy")
+    require(set(manifest.get("cnpg_platforms", [])) == {"linux/amd64", "linux/arm64"}
+            and len(manifest.get("cnpg_platforms", [])) == 2,
+            "CNPG recovery must require both Linux AMD64 and ARM64")
+    require(manifest.get("expected_cnpg_payload_files") == 158,
+            "CNPG recovery must expect the 158-file payload inventory")
+    require("on:\n  workflow_dispatch:" in workflow
+            and "if: github.ref == 'refs/heads/main' && inputs.source_run == 'run-50874873675-attempt-1'" in workflow,
+            "CNPG recovery must be a manually dispatched, exact-run main-branch workflow")
+    require("permissions:\n  actions: read\n  contents: read" in workflow
+            and "packages: write" not in workflow and "id-token: write" not in workflow,
+            "CNPG recovery must use read-only GitHub permissions")
+    require("issues: read" in workflow
+            and "issues/comments/7927350773" in workflow
+            and "collaborators/grove/permission" in workflow
+            and "--approval-comment-json recovery-input/approval-comment.json" in workflow
+            and "--approval-permission-json recovery-input/approval-permission.json" in workflow,
+            "CNPG recovery must retrieve and verify explicit maintainer approval")
+    require("scripts/recover_v0_110_0_cnpg.py revalidate" in workflow
+            and "scripts/recover_v0_110_0_cnpg.py verify-package" in workflow
+            and "scripts/recover_v0_110_0_cnpg.py cnpg" in workflow
+            and "scripts/recover_v0_110_0_cnpg.py finalize" in workflow
+            and "needs.cnpg-build.result == 'success'" in workflow,
+            "CNPG recovery is missing its replay, package, CNPG, or final aggregate gate")
+    require("docker build --platform" in workflow and "docker push" not in workflow
+            and "docker/login-action" not in workflow and "release-please" not in workflow
+            and "publish_pgxn.sh" not in workflow and "gh release" not in workflow,
+            "CNPG recovery may not publish packages, images, PGXN, tags, or releases")
+    require('docker create "$image" /__pg_trickle_copy_only__' in workflow,
+            "CNPG recovery image verification must create a stopped copy-only container")
+    require("run_benchmarks.sh" not in workflow and "run_release_criterion.py" not in workflow
+            and "criterion_regression_check.py" not in workflow,
+            "CNPG recovery workflow must not rerun Criterion")
+
+
 def check_workflow_and_preserved_policy(contract: dict, workflow: str, ghcr_workflow: str | None = None) -> None:
     require("v0.110.0 core-engine and release contract gate" in workflow
             and "python3 scripts/v0_110_0_release_gate.py" in workflow,
@@ -386,6 +470,10 @@ def main() -> int:
             (ROOT / "tests/release/v0.110.0-evidence-recovery.json").read_text(encoding="utf-8")
         )
         recovery_workflow = (ROOT / ".github/workflows/v0-110-0-evidence-recovery.yml").read_text(encoding="utf-8")
+        cnpg_recovery_manifest = json.loads(
+            (ROOT / "tests/release/v0.110.0-cnpg-recovery.json").read_text(encoding="utf-8")
+        )
+        cnpg_recovery_workflow = (ROOT / ".github/workflows/v0-110-0-cnpg-recovery.yml").read_text(encoding="utf-8")
         require(contract.get("release_version") == VERSION and contract.get("contract_version") == 3,
                 "v0.110.0 contract version or schema drifted")
         require(contract.get("source_versions") == SOURCE_VERSIONS, "supported source versions drifted")
@@ -397,6 +485,7 @@ def main() -> int:
         check_focused_suites(contract)
         check_upgrade_and_baseline(contract)
         check_evidence_recovery_contract(recovery_manifest, recovery_workflow)
+        check_cnpg_recovery_contract(cnpg_recovery_manifest, cnpg_recovery_workflow)
         check_workflow_and_preserved_policy(contract, workflow)
         release_qualification_plan.validate_workflow_dag(contract, workflow)
         shared_gate.check_support_contract()
@@ -410,6 +499,7 @@ def main() -> int:
         subprocess.run([
             sys.executable, "-m", "unittest",
             "scripts.test_release_evidence", "scripts.test_recover_v0_110_0_release",
+            "scripts.test_recover_v0_110_0_cnpg",
         ], cwd=ROOT, check=True)
         shared_gate.shared.main()
         return 0
