@@ -733,8 +733,15 @@ async fn exercise_ann_supervisor_repeated_failures(natural_cooldown: bool) {
                 .contains("Concurrent reindex failed"),
             "{status}"
         );
-        let remaining: f64 = sqlx::query_scalar("SELECT EXTRACT(EPOCH FROM (pgtrickle.ann_maintenance_request($1)->>'next_eligible_at')::timestamptz - clock_timestamp())::float8")
-            .bind(failed).fetch_one(&db.pool).await.expect("inspect cooldown");
+        let (deadline, remaining): (String, f64) = sqlx::query_as(
+            "SELECT s->>'next_eligible_at', \
+                    EXTRACT(EPOCH FROM (s->>'next_eligible_at')::timestamptz - clock_timestamp())::float8 \
+             FROM (SELECT pgtrickle.ann_maintenance_request($1) AS s) q",
+        )
+        .bind(failed)
+        .fetch_one(&db.pool)
+        .await
+        .expect("inspect cooldown");
         let expected = if failures == 1 { 30.0 } else { 60.0 };
         assert!(
             remaining > expected - 10.0 && remaining <= expected,
@@ -742,9 +749,20 @@ async fn exercise_ann_supervisor_repeated_failures(natural_cooldown: bool) {
         );
         if failures == 1 {
             if natural_cooldown {
+                // Compare against the captured failure deadline rather than the live
+                // `next_eligible_at`, which `claim_ann_maintenance` advances when
+                // legitimately transitioning the request to RUNNING after expiry.
                 loop {
-                    let (state, remaining): (String, f64) = sqlx::query_as("SELECT s->>'state', EXTRACT(EPOCH FROM (s->>'next_eligible_at')::timestamptz - clock_timestamp())::float8 FROM (SELECT pgtrickle.ann_maintenance_request($1) AS s) q")
-                        .bind(failed).fetch_one(&db.pool).await.expect("inspect natural cooldown");
+                    let (state, remaining): (String, f64) = sqlx::query_as(
+                        "SELECT s->>'state', \
+                                EXTRACT(EPOCH FROM ($2::timestamptz - clock_timestamp()))::float8 \
+                         FROM (SELECT pgtrickle.ann_maintenance_request($1) AS s) q",
+                    )
+                    .bind(failed)
+                    .bind(&deadline)
+                    .fetch_one(&db.pool)
+                    .await
+                    .expect("inspect natural cooldown");
                     if remaining <= 0.0 {
                         break;
                     }
