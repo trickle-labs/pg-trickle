@@ -38,11 +38,13 @@ v0.109.0, v0.108.3 and v0.106.1 upgrade coverage. It does not change the
 v0.106.1 supported upgrade floor or existing PostgreSQL, pgvector or
 TimescaleDB claims.
 
-The exact-package error-transparency suites compare PostgreSQL 18.7 diagnostics
+The exact-package error-transparency suites compare PostgreSQL diagnostics
 with and without pg_trickle, check both hook orders and transaction recovery,
-and retain the complete-window CDC regressions. A separate exact-package case
-checks PostgreSQL 18.6. The instrumented suite also requires repeated worker
-error recovery and rethrow coverage.
+and retain the complete-window CDC regressions (`contract-candidate-e2e` runs on
+PostgreSQL 18.6 matching the release build headers, with PostgreSQL 18.7 also
+qualified separately alongside `timescaledb-2.32.3`). A separate exact-package
+light-E2E case checks PostgreSQL 18.6. The instrumented suite also requires
+repeated worker error recovery and rethrow coverage.
 The source package includes a pinned upstream error-handling backport for
 `pgrx-pg-sys` 0.18.0; no pgrx version upgrade or catalog rewrite is required
 for that correction. A server restart loads the replacement library when
