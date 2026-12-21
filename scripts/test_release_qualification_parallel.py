@@ -661,6 +661,20 @@ class ParallelQualificationPlanTests(unittest.TestCase):
             with self.subTest(light_field=field), self.assertRaises(ValueError):
                 gate_110.check_focused_suites(weakened)
 
+    def test_v0110_regression_1762_and_1763_suites_fail_closed(self) -> None:
+        contract = json.loads(
+            (ROOT / "tests/release/v0.110.0-qualification.json").read_text(encoding="utf-8")
+        )
+        gate_110.check_focused_suites(contract)
+        for suite_id in ("immediate-nested-join-1762", "covering-index-migration-1763"):
+            for field, value in (("required_cases", []), ("e2e_image", "other"),
+                                 ("nextest_retries", 1), ("command_argv", ["true"])):
+                weakened = copy.deepcopy(contract)
+                suite = next(s for s in weakened["required_suites"] if s["id"] == suite_id)
+                suite[field] = value
+                with self.subTest(suite_id=suite_id, field=field), self.assertRaises(ValueError):
+                    gate_110.check_focused_suites(weakened)
+
     def test_v0110_apple_silicon_only_and_cnpg_arch_build_runs_for_qualification(self) -> None:
         contract = json.loads(
             (ROOT / "tests/release/v0.110.0-qualification.json").read_text(encoding="utf-8")

@@ -40,6 +40,9 @@
     "e2e_failure_recovery_tests::test_cancel_backend_during_refresh_recovers",
     "e2e_failure_recovery_tests::test_lock_timeout_during_refresh",
     "e2e_failure_recovery_tests::test_statement_timeout_during_refresh_recovers",
+    "e2e_ivm_tests::test_ivm_issue_1762_custom_equality_operator_and_search_path",
+    "e2e_ivm_tests::test_ivm_issue_1762_union_all_nested_uuid_join_computed_projection",
+    "e2e_join_tests::test_differential_issue_1762_union_all_nested_uuid_join_and_custom_equality",
     "e2e_polling_baseline_tests::test_polling_full_baseline_does_not_replay_materialized_changes",
     "e2e_publication_crash_recovery_tests::test_publication_recovery_initial_sync_dml_and_setup_failures",
     "e2e_publication_crash_recovery_tests::test_publication_recovery_interrupted_catchup_and_negative_controls",
@@ -63,6 +66,7 @@
     "e2e_sensitivity_baseline_tests::test_oracle_detects_missing_user_column",
     "e2e_sensitivity_baseline_tests::test_oracle_detects_same_count_different_content",
     "e2e_sensitivity_baseline_tests::test_oracle_detects_schema_mismatch",
+    "e2e_upgrade_tests::test_upgrade_rebuild_row_id_indexes_migration_and_safety",
     "e2e_upgrade_tests::test_upgrade_v1082_rebuilds_bpchar_identity_before_differential",
     "e2e_wal_receipt_recovery_tests::test_deferred_consumer_registration_rollback_preserves_wal_slot",
     "e2e_wal_receipt_recovery_tests::test_dropped_wal_source_retains_retirement_until_last_consumer_commits",
@@ -201,6 +205,26 @@
       "required_cases": [
         "e2e_error_tests::test_native_constraint_details_survive_loaded_extension"
       ]
+    },
+    {
+      "id": "immediate-nested-join-1762",
+      "suite_id": "immediate-nested-join-1762",
+      "index": 1,
+      "count": 1,
+      "required_cases": [
+        "e2e_ivm_tests::test_ivm_issue_1762_union_all_nested_uuid_join_computed_projection",
+        "e2e_ivm_tests::test_ivm_issue_1762_custom_equality_operator_and_search_path",
+        "e2e_join_tests::test_differential_issue_1762_union_all_nested_uuid_join_and_custom_equality"
+      ]
+    },
+    {
+      "id": "covering-index-migration-1763",
+      "suite_id": "covering-index-migration-1763",
+      "index": 1,
+      "count": 1,
+      "required_cases": [
+        "e2e_upgrade_tests::test_upgrade_rebuild_row_id_indexes_migration_and_safety"
+      ]
     }
   ],
   "database_settings": {
@@ -312,6 +336,42 @@
         "test_v0873_mandatory_composition_matrix"
       ],
       "workload": "multi-source mutations, duplicates, nullable keys, empty transitions, joins, and aggregates"
+    },
+    {
+      "id": "covering-index-migration-1763",
+      "kind": "test",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": false,
+      "requires_postgresql": true,
+      "suite_version": "0.110.0",
+      "command": "bash scripts/run_e2e_tests.sh --test e2e_upgrade_tests -E 'test(/^test_upgrade_rebuild_row_id_indexes_migration_and_safety$/)' --retries 0 --no-fail-fast --no-capture -j 1",
+      "command_argv": [
+        "bash",
+        "scripts/run_e2e_tests.sh",
+        "--test",
+        "e2e_upgrade_tests",
+        "-E",
+        "test(/^test_upgrade_rebuild_row_id_indexes_migration_and_safety$/)",
+        "--retries",
+        "0",
+        "--no-fail-fast",
+        "--no-capture",
+        "-j",
+        "1"
+      ],
+      "e2e_image": "pg_trickle_release_candidate:local",
+      "nextest_retries": 0,
+      "shard": {
+        "id": "covering-index-migration-1763",
+        "index": 1,
+        "count": 1
+      },
+      "required_cases": [
+        "e2e_upgrade_tests::test_upgrade_rebuild_row_id_indexes_migration_and_safety"
+      ],
+      "workload": "legacy covering row-identity index migration: transactional rollback, catalog-based detection, safe and user index preservation, idempotency, partitioned/keyless/group-by streams, downstream CDC, and 32 KiB payloads"
     },
     {
       "id": "criterion-regression",
@@ -545,6 +605,46 @@
       ],
       "e2e_image": "pg_trickle_release_candidate:local",
       "workload": "Graph V1.2 features plus compiler-v9 FULL bootstrap, strict differential mutation matrix, rollback, retry, overflow, and exact concat_ws admission negative control"
+    },
+    {
+      "id": "immediate-nested-join-1762",
+      "kind": "test",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": false,
+      "requires_postgresql": true,
+      "suite_version": "0.110.0",
+      "command": "bash scripts/run_e2e_tests.sh --test e2e_ivm_tests --test e2e_join_tests -E 'test(/^(test_ivm_issue_1762_union_all_nested_uuid_join_computed_projection|test_ivm_issue_1762_custom_equality_operator_and_search_path|test_differential_issue_1762_union_all_nested_uuid_join_and_custom_equality)$/)' --retries 0 --no-fail-fast --no-capture -j 1",
+      "command_argv": [
+        "bash",
+        "scripts/run_e2e_tests.sh",
+        "--test",
+        "e2e_ivm_tests",
+        "--test",
+        "e2e_join_tests",
+        "-E",
+        "test(/^(test_ivm_issue_1762_union_all_nested_uuid_join_computed_projection|test_ivm_issue_1762_custom_equality_operator_and_search_path|test_differential_issue_1762_union_all_nested_uuid_join_and_custom_equality)$/)",
+        "--retries",
+        "0",
+        "--no-fail-fast",
+        "--no-capture",
+        "-j",
+        "1"
+      ],
+      "e2e_image": "pg_trickle_release_candidate:local",
+      "nextest_retries": 0,
+      "shard": {
+        "id": "immediate-nested-join-1762",
+        "index": 1,
+        "count": 1
+      },
+      "required_cases": [
+        "e2e_ivm_tests::test_ivm_issue_1762_union_all_nested_uuid_join_computed_projection",
+        "e2e_ivm_tests::test_ivm_issue_1762_custom_equality_operator_and_search_path",
+        "e2e_join_tests::test_differential_issue_1762_union_all_nested_uuid_join_and_custom_equality"
+      ],
+      "workload": "IMMEDIATE and DIFFERENTIAL maintenance for nested UUID equality joins with computed text and JSON-derived projections inside UNION ALL, including custom equality operators and defining_search_path cache isolation"
     },
     {
       "id": "live-rag-100k",
