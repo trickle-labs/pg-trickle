@@ -87,6 +87,16 @@ void  list_free_deep(void *list)                { (void)list; }
 void *CopyErrorData(void)                       { return NULL; }
 void  FreeErrorData(void *edata)                { (void)edata; }
 
+/* The pgrx error-preservation backport uses these only inside PostgreSQL. */
+void ReThrowError(void *edata) { (void)edata; __builtin_trap(); }
+void pg_re_throw(void) { __builtin_trap(); }
+void *MemoryContextAllocExtended(void *ctx, size_t size, int flags) {
+    (void)ctx; (void)size; (void)flags; __builtin_trap();
+}
+void MemoryContextRegisterResetCallback(void *ctx, void *callback) {
+    (void)ctx; (void)callback; __builtin_trap();
+}
+
 /* ── Error reporting functions ───────────────────────────────────────── */
 int   errcode(int sqlerrcode)                   { (void)sqlerrcode; return 0; }
 int   errmsg(const char *fmt, ...)              { (void)fmt; return 0; }
