@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import zipfile
 from pathlib import Path, PurePosixPath
 
@@ -54,6 +55,10 @@ extract_zip = prior.extract_zip
 read_docker_image_inspection = prior.read_docker_image_inspection
 
 
+def _is_pos_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
 def load_publication_manifest(path: Path) -> dict:
     doc = read_json(path)
     require(doc.get("schema_version") == 1, "unsupported publication contract schema_version")
@@ -79,11 +84,11 @@ def load_publication_manifest(path: Path) -> dict:
     source = doc.get("source_run", {})
     require(
         source.get("repository") == "trickle-labs/pg-trickle"
-        and isinstance(source.get("repository_id"), int)
-        and isinstance(source.get("workflow_id"), int)
+        and _is_pos_int(source.get("repository_id"))
+        and _is_pos_int(source.get("workflow_id"))
         and source.get("workflow_path") == ".github/workflows/release.yml"
-        and isinstance(source.get("run_id"), int) and source["run_id"] > 0
-        and isinstance(source.get("run_attempt"), int) and source["run_attempt"] > 0
+        and _is_pos_int(source.get("run_id"))
+        and _is_pos_int(source.get("run_attempt"))
         and source.get("event") == "workflow_dispatch"
         and source.get("conclusion") == "failure"
         and source.get("candidate_commit") == doc["runtime_candidate_commit"],
@@ -95,9 +100,9 @@ def load_publication_manifest(path: Path) -> dict:
         recovery_run.get("repository") == source["repository"]
         and recovery_run.get("repository_id") == source["repository_id"]
         and recovery_run.get("workflow_path") == cnpg_recovery.RECOVERY_WORKFLOW
-        and isinstance(recovery_run.get("run_id"), int) and recovery_run["run_id"] > 0
+        and _is_pos_int(recovery_run.get("run_id"))
         and recovery_run["run_id"] != source["run_id"]
-        and isinstance(recovery_run.get("run_attempt"), int) and recovery_run["run_attempt"] > 0
+        and _is_pos_int(recovery_run.get("run_attempt"))
         and recovery_run.get("event") == "workflow_dispatch"
         and recovery_run.get("conclusion") == "success"
         and recovery_run.get("head_sha") == doc["recovery_implementation_commit"],
@@ -105,10 +110,9 @@ def load_publication_manifest(path: Path) -> dict:
     )
 
     auth = doc.get("authorization", {})
-    comment_id = auth.get("approval_comment_id")
     require(
-        isinstance(auth.get("issue"), int) and auth["issue"] > 0
-        and isinstance(comment_id, int) and not isinstance(comment_id, bool) and comment_id > 0
+        _is_pos_int(auth.get("issue"))
+        and _is_pos_int(auth.get("approval_comment_id"))
         and isinstance(auth.get("approved_by"), str) and bool(auth["approved_by"])
         and auth.get("approved_permission") == "admin"
         and auth.get("contract_sha256") == approval_contract_sha256(doc)
@@ -123,7 +127,7 @@ def load_publication_manifest(path: Path) -> dict:
     recovery_contract = doc.get("recovery_contract", {})
     require(
         isinstance(recovery_contract.get("path"), str)
-        and isinstance(recovery_contract.get("approval_comment_id"), int)
+        and _is_pos_int(recovery_contract.get("approval_comment_id"))
         and SHA256_RE.fullmatch(recovery_contract.get("contract_sha256", "")) is not None,
         "recovery_contract binding is invalid",
     )
@@ -139,7 +143,7 @@ def load_publication_manifest(path: Path) -> dict:
         pkg_id = pkg.get("id")
         require(platform in REQUIRED_PLATFORMS and platform not in seen_platforms,
                 f"invalid or duplicate package platform: {platform!r}")
-        require(isinstance(pkg_id, int) and pkg_id > 0 and pkg_id not in seen_ids,
+        require(_is_pos_int(pkg_id) and pkg_id not in seen_ids,
                 f"invalid or duplicate package artifact id: {pkg_id!r}")
         require(
             SHA256_RE.fullmatch(pkg.get("artifact_sha256", "")) is not None
@@ -154,7 +158,7 @@ def load_publication_manifest(path: Path) -> dict:
     pgxn = doc.get("pgxn_archive", {})
     require(
         pgxn.get("filename") == f"pg_trickle-{version}.zip"
-        and isinstance(pgxn.get("bytes"), int) and pgxn["bytes"] > 0
+        and _is_pos_int(pgxn.get("bytes"))
         and SHA256_RE.fullmatch(pgxn.get("sha256", "")) is not None
         and pgxn.get("source_commit") == doc["runtime_candidate_commit"],
         "pgxn_archive pin is invalid or does not match the runtime candidate",
@@ -172,6 +176,19 @@ def load_publication_manifest(path: Path) -> dict:
             SHA256_RE.fullmatch(expected.get(key, "")) is not None,
             f"expected_evidence.{key} is missing or malformed",
         )
+    for key in (
+        "release_evidence_artifact_id",
+        "recovery_record_artifact_id",
+        "expected_suite_count",
+        "expected_required_case_count",
+        "expected_required_shard_count",
+        "expected_criterion_diff_count",
+        "expected_criterion_refresh_count",
+        "expected_cnpg_payload_files",
+        "expected_pgxn_cases",
+        "expected_unsafe_asan_passed",
+    ):
+        require(_is_pos_int(expected.get(key)), f"expected_evidence.{key} must be a positive integer")
     policy = expected.get("criterion_policy", {})
     require(
         policy.get("maximum_relative_regression_pct") == 10
@@ -201,12 +218,12 @@ def verify_publication_authorization(manifest: dict, comment: dict, permission: 
     perm_user = permission.get("user")
     body = comment.get("body", "")
     contract_sha = auth["contract_sha256"]
+    expected_issue_url = f"https://api.github.com/repos/{manifest['source_run']['repository']}/issues/{auth['issue']}"
     require(isinstance(comment_user, dict) and isinstance(perm_user, dict),
             "maintainer publication approval comment or permission metadata is missing")
     require(
         comment.get("id") == auth["approval_comment_id"]
-        and isinstance(comment.get("issue_url"), str)
-        and comment["issue_url"].endswith(f"/issues/{auth['issue']}")
+        and comment.get("issue_url") == expected_issue_url
         and comment_user.get("login") == auth["approved_by"]
         and perm_user.get("login") == auth["approved_by"]
         and permission.get("permission") == "admin"
@@ -260,9 +277,12 @@ def verify_source_and_recovery_runs(manifest: dict, source_run: dict, recovery_r
                 f"source run {actual_key} differs from pinned qualification run")
     require(
         isinstance(source_run.get("repository"), dict)
+        and isinstance(source_run.get("head_repository"), dict)
         and source_run["repository"].get("full_name") == src["repository"]
-        and source_run["repository"].get("id") == src["repository_id"],
-        "source run repository mismatch",
+        and source_run["repository"].get("id") == src["repository_id"]
+        and source_run["head_repository"].get("full_name") == src["repository"]
+        and source_run.get("head_branch") == "main",
+        "source run repository or branch mismatch",
     )
 
     rec = manifest["recovery_run"]
@@ -274,8 +294,10 @@ def verify_source_and_recovery_runs(manifest: dict, source_run: dict, recovery_r
                 f"recovery run {actual_key} differs from pinned CNPG recovery run")
     require(
         isinstance(recovery_run.get("repository"), dict)
+        and isinstance(recovery_run.get("head_repository"), dict)
         and recovery_run["repository"].get("full_name") == rec["repository"]
         and recovery_run["repository"].get("id") == rec["repository_id"]
+        and recovery_run["head_repository"].get("full_name") == rec["repository"]
         and recovery_run.get("head_branch") == "main",
         "recovery run repository or branch mismatch",
     )
@@ -373,14 +395,19 @@ def verify_evidence(
             "original RELEASE-EVIDENCE.json SHA-256 mismatch")
     ev_doc = json.loads(raw_ev)
     executed = ev_doc.get("executed_suites", [])
-    executed_by_id = {item.get("suite_id"): item for item in executed if isinstance(item, dict)}
+    executed_ids = [item.get("suite_id") for item in executed if isinstance(item, dict)]
+    require(len(executed_ids) == len(executed) and len(executed_ids) == len(set(executed_ids)),
+            "RELEASE-EVIDENCE.json contains malformed or duplicate executed_suites entries")
+    executed_by_id = {item["suite_id"]: item for item in executed}
+    required_suites = ev_doc.get("required_suites", [])
     require(
         ev_doc.get("status") == "passed"
         and ev_doc.get("candidate_commit") == manifest["runtime_candidate_commit"]
         and not ev_doc.get("missing_required_suites")
         and not ev_doc.get("incomplete_required_suites")
-        and len(ev_doc.get("required_suites", [])) == exp["expected_suite_count"]
+        and len(required_suites) == exp["expected_suite_count"]
         and len(executed) == exp["expected_suite_count"]
+        and set(executed_by_id) == set(required_suites)
         and all(item.get("status") == "passed" for item in executed_by_id.values()),
         "original RELEASE-EVIDENCE.json did not pass all required suites",
     )
@@ -443,7 +470,10 @@ def verify_packages(
     entries = artifact_index.get("artifacts")
     require(isinstance(entries, list) and artifact_index.get("total_count") == len(entries),
             "source artifact index is missing or incomplete")
-    by_id = {item["id"]: item for item in entries if isinstance(item, dict)}
+    entry_ids = [item.get("id") for item in entries if isinstance(item, dict)]
+    require(len(entry_ids) == len(entries) and len(entry_ids) == len(set(entry_ids)),
+            "source artifact index contains malformed or duplicate artifact ids")
+    by_id = {item["id"]: item for item in entries}
 
     output_dir.mkdir(parents=True, exist_ok=True)
     records = {}
@@ -451,12 +481,16 @@ def verify_packages(
         plat = pin["platform"]
         art = by_id.get(pin["id"])
         require(art is not None, f"original package artifact {pin['id']} ({plat}) is missing")
+        art_run = art.get("workflow_run", {})
         require(
             art.get("name") == pin["name"]
             and art.get("digest") == f"sha256:{pin['artifact_sha256']}"
             and art.get("expired") is False
-            and art.get("workflow_run", {}).get("id") == src["run_id"]
-            and art.get("workflow_run", {}).get("head_sha") == src["candidate_commit"],
+            and art_run.get("id") == src["run_id"]
+            and art_run.get("head_sha") == src["candidate_commit"]
+            and art_run.get("head_branch") == source_run.get("head_branch", "main")
+            and art_run.get("repository_id") == src["repository_id"]
+            and art_run.get("head_repository_id") == src["repository_id"],
             f"package artifact {pin['id']} ({plat}) metadata or provenance mismatch",
         )
         wrapper = input_dir / f"{pin['id']}.zip"
@@ -558,11 +592,8 @@ def verify_pgxn_archive(manifest: dict, archive_path: Path) -> dict:
             and meta.get("provides", {}).get("pg_trickle", {}).get("version") == manifest["release_version"],
             "PGXN META.json version mismatch",
         )
-        sql_dir = Path("/tmp") / f"pgxn-boundary-{actual_sha[:12]}"
-        if sql_dir.exists():
-            shutil.rmtree(sql_dir)
-        sql_dir.mkdir(parents=True, exist_ok=True)
-        try:
+        with tempfile.TemporaryDirectory(prefix="pgxn-boundary-") as tmp_dir:
+            sql_dir = Path(tmp_dir)
             for name in names:
                 rel = name[len(prefix):]
                 if rel.startswith("sql/") and rel.count("/") == 1 and rel.endswith(".sql"):
@@ -576,8 +607,6 @@ def verify_pgxn_archive(manifest: dict, archive_path: Path) -> dict:
                         check_upgrade_boundary.version(edge[2]) <= current,
                         f"PGXN archive contains future migration {sql_file.name}",
                     )
-        finally:
-            shutil.rmtree(sql_dir, ignore_errors=True)
 
     return {
         "status": "passed",
@@ -774,13 +803,13 @@ def stage_github_release(
     shutil.copy2(revalidation_json, output_dir / "CNPG-RECOVERY-REVALIDATION.json")
 
     # Package full qualification-logs directory into qualification-evidence.tar.gz
-    ev_extract = output_dir.parent / "_ev_extract_tmp"
-    if ev_extract.exists():
-        shutil.rmtree(ev_extract)
-    extract_zip(evidence_zip, ev_extract)
-    with tarfile.open(output_dir / "qualification-evidence.tar.gz", "w:gz") as tf:
-        tf.add(ev_extract, arcname="qualification-logs")
-    shutil.rmtree(ev_extract, ignore_errors=True)
+    verify_zip(evidence_zip, exp["release_evidence_artifact_sha256"])
+    verify_zip(recovery_zip, exp["recovery_record_artifact_sha256"])
+    with tempfile.TemporaryDirectory(prefix="qual-ev-") as ev_tmp:
+        ev_extract = Path(ev_tmp)
+        extract_zip(evidence_zip, ev_extract)
+        with tarfile.open(output_dir / "qualification-evidence.tar.gz", "w:gz") as tf:
+            tf.add(ev_extract, arcname="qualification-logs")
 
     # Write publication provenance manifest
     provenance = {
@@ -848,9 +877,13 @@ def write_final_record(
 ) -> dict:
     require(pgxn_public_sha256 == manifest["pgxn_archive"]["sha256"],
             "published PGXN SHA-256 differs from original verified archive")
-    require(release_doc.get("tagName") == manifest["release_tag"], "published GitHub release tag mismatch")
-    require(bool(ghcr_ext_doc.get("manifest_digest")) and bool(ghcr_pg_doc.get("manifest_digest")),
-            "GHCR manifest digests are incomplete")
+    require(release_doc.get("tagName") == manifest["release_tag"]
+            and release_doc.get("isDraft") is False,
+            "published GitHub release tag or draft state mismatch")
+    for label, doc in (("pg_trickle-ext", ghcr_ext_doc), ("pg_trickle", ghcr_pg_doc)):
+        md = doc.get("manifest_digest", "")
+        require(re.fullmatch(r"sha256:[0-9a-f]{64}", md) is not None,
+                f"GHCR {label} manifest digest is missing or malformed: {md!r}")
     return {
         "schema_version": 1,
         "status": "RELEASED",
@@ -961,6 +994,11 @@ def main(argv: list[str] | None = None) -> int:
     p_stage.add_argument("--output-dir", type=Path, required=True)
     p_stage.add_argument("--notes-output", type=Path, required=True)
 
+    p_rel = sub.add_parser("check-github-release-conflict")
+    p_rel.add_argument("--manifest", type=Path, required=True)
+    p_rel.add_argument("--release-json", type=Path, required=True)
+    p_rel.add_argument("--sums-file", type=Path)
+
     p_tag = sub.add_parser("verify-tag-state")
     p_tag.add_argument("--manifest", type=Path, required=True)
     p_tag.add_argument("--ref-json", type=Path)
@@ -1049,6 +1087,16 @@ def main(argv: list[str] | None = None) -> int:
                 args.output_dir,
                 args.notes_output,
             )
+        elif args.command == "check-github-release-conflict":
+            manifest = load_publication_manifest(args.manifest)
+            expected_assets = None
+            if args.sums_file and args.sums_file.is_file():
+                expected_assets = {}
+                for line in args.sums_file.read_text(encoding="utf-8").splitlines():
+                    if line.strip():
+                        sha, name = line.split(None, 1)
+                        expected_assets[name.strip()] = sha.strip()
+            res = check_github_release_conflict(manifest, read_json(args.release_json), expected_assets)
         elif args.command == "verify-tag-state":
             manifest = load_publication_manifest(args.manifest)
             res = verify_tag_state(manifest, args.ref_json)

@@ -352,7 +352,7 @@ class PublishQualifiedReleaseTests(unittest.TestCase):
             pgxn_doc={"filename": "pg_trickle-0.110.0.zip", "bytes": 23053660},
             pub_run={"id": 123, "run_attempt": 1, "html_url": "https://example.com"},
             pub_commit="c" * 40,
-            release_doc={"tagName": "v0.110.0", "url": "https://example.com/rel", "assets": []},
+            release_doc={"tagName": "v0.110.0", "isDraft": False, "url": "https://example.com/rel", "assets": []},
             ghcr_ext_doc={"manifest_digest": "sha256:" + "1" * 64},
             ghcr_pg_doc={"manifest_digest": "sha256:" + "2" * 64},
         )
@@ -367,8 +367,18 @@ class PublishQualifiedReleaseTests(unittest.TestCase):
 
         bad = copy.deepcopy(common)
         bad["ghcr_ext_doc"] = {}
-        with self.assertRaisesRegex(ValueError, "GHCR manifest digests"):
+        with self.assertRaisesRegex(ValueError, "manifest digest"):
             pub.write_final_record(**bad, pgxn_public_sha256=self.manifest["pgxn_archive"]["sha256"])
+
+        bad_draft = copy.deepcopy(common)
+        bad_draft["release_doc"]["isDraft"] = True
+        with self.assertRaisesRegex(ValueError, "draft state"):
+            pub.write_final_record(**bad_draft, pgxn_public_sha256=self.manifest["pgxn_archive"]["sha256"])
+
+        bad_digest = copy.deepcopy(common)
+        bad_digest["ghcr_pg_doc"] = {"manifest_digest": "not-a-digest"}
+        with self.assertRaisesRegex(ValueError, "manifest digest"):
+            pub.write_final_record(**bad_digest, pgxn_public_sha256=self.manifest["pgxn_archive"]["sha256"])
 
     def test_workflow_routing_and_safety_contracts(self) -> None:
         pub_wf = PUB_WORKFLOW_PATH.read_text(encoding="utf-8")
@@ -383,6 +393,9 @@ class PublishQualifiedReleaseTests(unittest.TestCase):
         self.assertIn("Dockerfile.ghcr-packaged", pub_wf)
         self.assertIn("cnpg/Dockerfile.ext", pub_wf)
         self.assertIn("trap re_enable EXIT", pub_wf)
+        self.assertIn("check-github-release-conflict", pub_wf)
+        self.assertIn("!cancelled()", pub_wf)
+        self.assertIn("fetch-depth: 0", pub_wf)
         self.assertNotIn("run_release_qualification_job.py", pub_wf)
         self.assertNotIn("run_release_criterion.py", pub_wf)
         self.assertNotIn("cargo pgrx", pub_wf)
