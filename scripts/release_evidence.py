@@ -15,10 +15,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 if __package__:
-    from .run_release_suite import machine_case_attempts, measurement_case_attempts
+    from .run_release_suite import executed_test_count, machine_case_attempts, measurement_case_attempts
     from .release_install_attestation import source_build_payload_manifest
 else:
-    from run_release_suite import machine_case_attempts, measurement_case_attempts
+    from run_release_suite import executed_test_count, machine_case_attempts, measurement_case_attempts
     from release_install_attestation import source_build_payload_manifest
 
 
@@ -175,7 +175,7 @@ def validate_case_evidence(result: dict[str, object], spec: dict[str, object]) -
     for case in observed:
         if not isinstance(case, dict) or not isinstance(case.get("id"), str):
             raise ValueError(f"suite {result.get('suite_id')!r} has an invalid observed case")
-        if case.get("status") not in {"passed", "failed", "skipped", "missing"}:
+        if case.get("status") not in {"passed", "failed", "skipped", "ignored", "missing"}:
             raise ValueError(f"suite {result.get('suite_id')!r} has an invalid observed case status")
         observed_ids.append(case["id"])
         if case.get("status") != "passed" and result.get("status") == "passed":
@@ -205,6 +205,20 @@ def validate_case_log(result: dict[str, object], spec: dict[str, object], output
         raise ValueError(f"suite {result.get('suite_id')!r} observed cases differ from machine events in its log")
 
 
+def validate_executed_test_count(result: dict[str, object], spec: dict[str, object], output: str) -> None:
+    expected = executed_test_count(
+        output,
+        spec.get("kind", ""),
+        result.get("measurement"),
+        bool(spec.get("required_cases")),
+        spec.get("required_case_source", "machine"),
+    )
+    if result.get("executed_tests") != expected:
+        raise ValueError(
+            f"suite {result.get('suite_id')!r} executed_tests does not match its retained runner evidence"
+        )
+
+
 def validate_attempts(result: dict[str, object], spec: dict[str, object]) -> None:
     attempts = result.get("attempts")
     if not isinstance(attempts, list) or not attempts:
@@ -228,7 +242,7 @@ def validate_attempts(result: dict[str, object], spec: dict[str, object]) -> Non
             raise ValueError(f"suite {result.get('suite_id')!r} retained a failed or missing case attempt")
         if any(
             not isinstance(case, dict)
-            or case.get("status") not in {"passed", "failed", "skipped", "missing"}
+            or case.get("status") not in {"passed", "failed", "skipped", "ignored", "missing"}
             for case in cases
         ):
             raise ValueError(f"suite {result.get('suite_id')!r} retained an invalid case attempt")
@@ -532,8 +546,6 @@ def structured_evidence(args: argparse.Namespace, parser: argparse.ArgumentParse
             raise ValueError(f"suite {suite_id!r} reported unexpected skipped tests")
         if result.get("status") not in RESULT_STATES:
             raise ValueError(f"suite {suite_id!r} has an invalid result state")
-        if spec.get("kind") in {"test", "measurement"} and result["executed_tests"] == 0:
-            raise ValueError(f"required suite {suite_id!r} executed zero tests")
         if spec.get("requires_postgresql"):
             version = result.get("postgresql_version")
             if not isinstance(version, str) or not version.startswith(f"{contract['postgresql_major']}."):
@@ -558,7 +570,11 @@ def structured_evidence(args: argparse.Namespace, parser: argparse.ArgumentParse
         log_digest = hashlib.sha256(log_path.read_bytes()).hexdigest()
         if log_bytes == 0 or log.get("bytes") != log_bytes or log.get("sha256") != log_digest:
             raise ValueError(f"suite {suite_id!r} retained log is empty or has a mismatched digest")
-        validate_case_log(result, spec, log_path.read_text(encoding="utf-8", errors="replace"))
+        log_text = log_path.read_text(encoding="utf-8", errors="replace")
+        validate_case_log(result, spec, log_text)
+        if spec.get("kind") in {"test", "measurement"} and result["executed_tests"] == 0:
+            raise ValueError(f"required suite {suite_id!r} executed zero tests")
+        validate_executed_test_count(result, spec, log_text)
         retained_logs[log["path"]] = {
             "name": suite_id,
             "path": log["path"],

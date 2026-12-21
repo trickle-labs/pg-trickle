@@ -29,7 +29,10 @@ else:
 ROOT = Path(__file__).resolve().parents[1]
 TEST_SUMMARY = re.compile(r"test result: .*?(\d+) passed; (\d+) failed; (\d+) ignored;")
 POSTGRES_VERSION = re.compile(r"PGT_ACTUAL_POSTGRESQL_VERSION=([0-9]+\.[0-9]+(?:\.[0-9]+)?)")
-MACHINE_STATUS = {"ok": "passed", "failed": "failed", "leaked": "failed", "timeout": "failed", "ignored": "skipped"}
+MACHINE_STATUS = {
+    "ok": "passed", "failed": "failed", "leaked": "failed", "timeout": "failed",
+    "ignored": "ignored", "skipped": "skipped", "skip": "skipped",
+}
 
 
 def canonical_digest(value: object) -> str:
@@ -144,6 +147,33 @@ def machine_summary(output: str) -> tuple[int, int, int] | None:
         sum(int(item.get("failed", 0)) for item in completed),
         sum(int(item.get("ignored", 0)) for item in completed),
     )
+
+
+def executed_test_count(
+    output: str,
+    suite_kind: str,
+    measurement: object,
+    has_required_cases: bool,
+    required_case_source: str,
+) -> int:
+    if suite_kind == "check":
+        return 1
+    machine_results = machine_summary(output)
+    summaries = TEST_SUMMARY.findall(output)
+    if suite_kind == "measurement" and not (has_required_cases and required_case_source == "machine"):
+        if isinstance(measurement, dict):
+            for key in ("cases", "budget_results", "workloads"):
+                value = measurement.get(key)
+                if isinstance(value, list) and value:
+                    return len(value)
+            compared = measurement.get("compared_benchmarks")
+            if isinstance(compared, int) and not isinstance(compared, bool) and compared > 0:
+                return compared
+    if machine_results is not None:
+        return machine_results[0] + machine_results[1]
+    if summaries:
+        return sum(int(row[0]) + int(row[1]) for row in summaries)
+    return 0
 
 
 def attempt_records(case_attempts: list[list[dict[str, str]]], returncode: int, log: dict) -> list[dict]:
@@ -349,23 +379,19 @@ def main() -> int:
             summaries = TEST_SUMMARY.findall(output)
             if machine_results is not None:
                 passed, failed, skipped = machine_results
-                executed = passed + failed
                 if "--ignored" in command:
                     skipped = 0  # nextest reports ignored discovery even when those tests run.
             elif summaries:
-                passed, failed, ignored = (sum(int(row[index]) for row in summaries) for index in range(3))
-                executed = passed + failed
-                skipped = ignored
-            if suite.get("kind") == "check":
-                executed = 1
+                _, _, skipped = (sum(int(row[index]) for row in summaries) for index in range(3))
             if suite.get("kind") == "measurement" and measurement_path and measurement_path.is_file():
                 measurement = json.loads(measurement_path.read_text(encoding="utf-8"))
-                executed = (
-                    len(measurement.get("cases", []))
-                    or len(measurement.get("budget_results", []))
-                    or len(measurement.get("workloads", []))
-                    or measurement.get("compared_benchmarks", 0)
-                )
+            executed = executed_test_count(
+                output,
+                suite.get("kind", ""),
+                measurement,
+                bool(required_cases),
+                suite.get("required_case_source", "machine"),
+            )
 
             version_match = POSTGRES_VERSION.search(output)
             postgres_version = version_match.group(1) if version_match else None
@@ -488,7 +514,7 @@ def main() -> int:
         if not attempt_case_results:
             attempt_case_results = [[]]
         if required_cases:
-            skipped = sum(case["status"] in {"skipped", "missing"} for case in observed_case_results)
+            skipped = sum(case["status"] in {"skipped", "ignored", "missing"} for case in observed_case_results)
         attempts = attempt_records(attempt_case_results, completed.returncode, log)
         retry_count = len(attempts) - 1
         completed_at_utc = datetime.now(timezone.utc).isoformat()
