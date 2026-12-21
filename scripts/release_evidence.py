@@ -15,10 +15,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 if __package__:
-    from .run_release_suite import machine_case_attempts
+    from .run_release_suite import machine_case_attempts, measurement_case_attempts
     from .release_install_attestation import source_build_payload_manifest
 else:
-    from run_release_suite import machine_case_attempts
+    from run_release_suite import machine_case_attempts, measurement_case_attempts
     from release_install_attestation import source_build_payload_manifest
 
 
@@ -192,7 +192,13 @@ def validate_case_log(result: dict[str, object], spec: dict[str, object], output
     required = spec.get("required_cases", [])
     if not required:
         return
-    observed_attempts = machine_case_attempts(output, required)
+    case_source = spec.get("required_case_source", "machine")
+    if case_source == "measurement":
+        observed_attempts = measurement_case_attempts(result.get("measurement"), required)
+    elif case_source == "machine":
+        observed_attempts = machine_case_attempts(output, required)
+    else:
+        raise ValueError(f"suite {result.get('suite_id')!r} has an unsupported required case source")
     if not observed_attempts or [item.get("cases") for item in result["attempts"]] != observed_attempts:
         raise ValueError(f"suite {result.get('suite_id')!r} case attempts differ from machine events in its log")
     if result["observed_cases"] != observed_attempts[-1]:

@@ -80,6 +80,11 @@ def check_focused_suites(contract: dict) -> None:
     pgxn = suites["pgxn-source-preflight"]
     require(pgxn.get("runtime_payload_source") == "pgxn-source-build",
             "PGXN preflight must attest the installed source build against its own recorded payload")
+    require(pgxn.get("required_case_source") == "measurement",
+            "PGXN preflight must validate its required case statuses from the measurement record")
+    suite_runner = (ROOT / "scripts/run_release_suite.py").read_text(encoding="utf-8")
+    require("measurement_case_attempts(measurement, required_cases)" in suite_runner,
+            "PGXN required cases must be assembled from the retained measurement evidence")
     require(set(pgxn.get("required_cases", [])) == {
         "archive-build-and-verification", "source-build", "fresh-install-smoke",
         "published-v0.109.0-upgrade", "supported-upgrade-matrix",

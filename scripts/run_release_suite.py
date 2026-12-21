@@ -107,6 +107,25 @@ def machine_case_attempts(output: str, required_cases: list[str]) -> list[list[d
     ]
 
 
+def measurement_case_attempts(measurement: object, required_cases: list[str]) -> list[list[dict[str, str]]]:
+    if not required_cases or not isinstance(measurement, dict) or not isinstance(measurement.get("cases"), list):
+        return []
+    observed: list[dict[str, str]] = []
+    for case in measurement["cases"]:
+        if not isinstance(case, dict) or not isinstance(case.get("id"), str):
+            return []
+        status = case.get("status")
+        if not isinstance(status, str) or status not in {"passed", "failed", "skipped", "missing"}:
+            status = "failed"
+        observed.append({
+            "id": case["id"],
+            "status": status,
+        })
+    observed_ids = {case["id"] for case in observed}
+    observed.extend({"id": identity, "status": "missing"} for identity in required_cases if identity not in observed_ids)
+    return [observed]
+
+
 def machine_summary(output: str) -> tuple[int, int, int] | None:
     summary = []
     for line in output.splitlines():
@@ -350,12 +369,20 @@ def main() -> int:
 
             version_match = POSTGRES_VERSION.search(output)
             postgres_version = version_match.group(1) if version_match else None
-            attempt_case_results = machine_case_attempts(output, required_cases)
+            required_case_source = suite.get("required_case_source", "machine")
+            if required_case_source == "measurement":
+                attempt_case_results = measurement_case_attempts(measurement, required_cases)
+            elif required_case_source == "machine":
+                attempt_case_results = machine_case_attempts(output, required_cases)
+            else:
+                raise ValueError(f"suite {args.suite!r} has an unsupported required case source")
             observed_case_results = attempt_case_results[-1] if attempt_case_results else [
                 {"id": identity, "status": "missing"} for identity in required_cases
             ]
             if required_cases and (
                 not attempt_case_results
+                or len(observed_case_results) != len(set(case["id"] for case in observed_case_results))
+                or set(case["id"] for case in observed_case_results) != set(required_cases)
                 or any(case["status"] != "passed" for attempt in attempt_case_results for case in attempt)
             ):
                 status = "failed"

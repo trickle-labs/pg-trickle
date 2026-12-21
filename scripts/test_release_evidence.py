@@ -22,7 +22,7 @@ from scripts.release_evidence import (
     validate_pgvector_measurement,
 )
 from scripts.stage_release_assets import stage_release_assets
-from scripts.run_release_suite import attempt_records, machine_case_attempts
+from scripts.run_release_suite import attempt_records, machine_case_attempts, measurement_case_attempts
 
 
 CASE = "e2e_example_tests::test_required_case"
@@ -496,6 +496,30 @@ class ReleaseEvidenceTests(unittest.TestCase):
                 {"sha256": "artifact", "payload_manifest": result["candidate_payload"]},
                 {},
             )
+
+    def test_measurement_cases_bind_pgxn_acceptance_without_machine_test_ids(self) -> None:
+        required = ["archive-build", "source-build", "fresh-install"]
+        measurement = {"cases": [{"id": identity, "status": "passed"} for identity in required]}
+        cases = measurement_case_attempts(measurement, required)
+        result = {
+            "suite_id": "pgxn-source-preflight",
+            "measurement": measurement,
+            "attempts": [{"attempt": 1, "status": "passed", "cases": cases[0]}],
+            "observed_cases": cases[0],
+        }
+        nested_test_log = '{"type":"test","event":"ok","name":"e2e_smoke_tests$test_create_extension"}'
+        validate_case_log(
+            result,
+            {"required_cases": required, "required_case_source": "measurement"},
+            nested_test_log,
+        )
+
+        incomplete = measurement_case_attempts({"cases": measurement["cases"][:-1]}, required)
+        self.assertEqual(incomplete[0][-1], {"id": "fresh-install", "status": "missing"})
+        duplicated = measurement_case_attempts(
+            {"cases": [*measurement["cases"], measurement["cases"][0]]}, required
+        )
+        self.assertEqual(duplicated[0][0], duplicated[0][-1])
 
     def test_archive_payload_manifest_is_reproducible(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
