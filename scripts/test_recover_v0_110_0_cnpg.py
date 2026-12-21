@@ -44,7 +44,7 @@ from scripts.v0_110_0_release_gate import check_cnpg_recovery_contract
 MANIFEST_PATH = ROOT / "tests/release/v0.110.0-cnpg-recovery.json"
 WORKFLOW_PATH = ROOT / ".github/workflows/v0-110-0-cnpg-recovery.yml"
 RECOVERY_COMMIT = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-APPROVAL_COMMENT_ID = 9999999999
+APPROVAL_COMMENT_ID = 7927350773
 
 
 def sha256(data: bytes) -> str:
@@ -200,6 +200,8 @@ class CnpgRecoveryTests(unittest.TestCase):
             lambda m: m["authorization"].update(allows_new_test_execution=True),
             lambda m: m["authorization"].update(allows_criterion_reexecution=True),
             lambda m: m["authorization"].update(allows_publication=True),
+            lambda m: m["authorization"].update(approval_comment_id=123456),
+            lambda m: m["authorization"].update(approval_comment_id=None),
             lambda m: m.update(expected_cnpg_payload_files=157),
         ):
             bad = copy.deepcopy(self.manifest)

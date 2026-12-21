@@ -34,6 +34,7 @@ RECOVERY_WORKFLOW = ".github/workflows/v0-110-0-cnpg-recovery.yml"
 SOURCE_RUN_ID = 50874873675
 SOURCE_RUN_ATTEMPT = 1
 SOURCE_CANDIDATE_COMMIT = "e8ca5818536b8e9de1c01625ba126c7cdf77432d"
+APPROVAL_COMMENT_ID = 7927350773
 RECOVERY_TOOLING_COMMIT = "9262c298980e30fe3abf99a56c7276223cf11062"
 INTENDED_RELEASE_COMMIT = "9262c298980e30fe3abf99a56c7276223cf11062"
 EXPECTED_RELEASE_EVIDENCE_SHA256 = "5296fbb011058deac6af554045d05d31b98d1afe361af010f7f46ea9a1b22a48"
@@ -110,6 +111,8 @@ def recovery_manifest(path: Path) -> dict:
             "recovery tooling or intended release commit is not the approved #1773 revision")
     authorization = value.get("authorization", {})
     require(authorization.get("issue") == 1755
+            and authorization.get("approval_comment_id") == APPROVAL_COMMENT_ID
+            and type(authorization.get("approval_comment_id")) is int
             and authorization.get("approved_by") == "grove"
             and authorization.get("approved_permission") == "admin"
             and authorization.get("contract_sha256") == approval_contract_sha256(value)

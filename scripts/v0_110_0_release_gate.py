@@ -288,6 +288,8 @@ def check_cnpg_recovery_contract(manifest: dict, workflow: str) -> None:
             and manifest.get("recovery_tooling_commit") == "9262c298980e30fe3abf99a56c7276223cf11062"
             and manifest.get("intended_release_commit") == "9262c298980e30fe3abf99a56c7276223cf11062"
             and manifest.get("authorization", {}).get("issue") == 1755
+            and manifest.get("authorization", {}).get("approval_comment_id") == 7927350773
+            and type(manifest.get("authorization", {}).get("approval_comment_id")) is int
             and manifest.get("authorization", {}).get("approved_by") == "grove"
             and manifest.get("authorization", {}).get("approved_permission") == "admin"
             and manifest.get("authorization", {}).get("contract_sha256") == approval_contract_sha256(manifest)
@@ -334,6 +336,7 @@ def check_cnpg_recovery_contract(manifest: dict, workflow: str) -> None:
             and "packages: write" not in workflow and "id-token: write" not in workflow,
             "CNPG recovery must use read-only GitHub permissions")
     require("issues: read" in workflow
+            and "issues/comments/7927350773" in workflow
             and "collaborators/grove/permission" in workflow
             and "--approval-comment-json recovery-input/approval-comment.json" in workflow
             and "--approval-permission-json recovery-input/approval-permission.json" in workflow,

@@ -48,8 +48,7 @@ jobs:
             > recovery-input/source-run.json
           gh api "repos/${GITHUB_REPOSITORY}/actions/runs/50874873675/artifacts?per_page=100" \
             > recovery-input/source-artifacts.json
-          comment_id="$(python3 -c 'import json; from pathlib import Path; v=json.loads(Path("tests/release/v0.110.0-cnpg-recovery.json").read_text())["authorization"]["approval_comment_id"]; assert type(v) is int and v > 0, "missing approval_comment_id"; print(v)')"
-          gh api "repos/${GITHUB_REPOSITORY}/issues/comments/${comment_id}" \
+          gh api "repos/${GITHUB_REPOSITORY}/issues/comments/7927350773" \
             > recovery-input/approval-comment.json
           gh api "repos/${GITHUB_REPOSITORY}/collaborators/grove/permission" \
             > recovery-input/approval-permission.json

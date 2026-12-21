@@ -3,7 +3,7 @@
   "release_version": "0.110.0",
   "authorization": {
     "issue": 1755,
-    "approval_comment_id": null,
+    "approval_comment_id": 7927350773,
     "approved_by": "grove",
     "approved_permission": "admin",
     "scope": "Revalidate the checksum-verified 49-suite evidence, 113 Criterion comparisons, S1, PGXN preflight, and package checksums from release run 50874873675 attempt 1 (runtime candidate e8ca5818536b8e9de1c01625ba126c7cdf77432d), execute only the two non-publishing hosted CNPG AMD64/ARM64 build-and-payload-verification jobs using the #1773 copy-only inspection fix (9262c298980e30fe3abf99a56c7276223cf11062), and accept 9262c298980e30fe3abf99a56c7276223cf11062 as the intended v0.110.0 release revision.",
