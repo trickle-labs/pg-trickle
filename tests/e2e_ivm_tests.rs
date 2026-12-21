@@ -2432,9 +2432,9 @@ async fn test_ivm_issue_1762_union_all_nested_uuid_join_computed_projection() {
             JOIN i1762_cte_o o ON o.id = m.oid
             JOIN i1762_cte_p p ON p.id = m.pid
         )
-        SELECT j1.ov::text AS val FROM j j1
+        SELECT j1.ov AS val FROM j j1
         UNION ALL
-        SELECT (100 / (j2.ov - j2.pv))::text AS val FROM j j2
+        SELECT 100 / (j2.ov - j2.pv) AS val FROM j j2
     ";
     db.execute(&format!(
         "SELECT pgtrickle.create_stream_table('i1762_cte_imm_st', $${cte_union_query}$$, NULL, 'IMMEDIATE')"
