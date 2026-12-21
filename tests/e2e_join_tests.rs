@@ -1472,6 +1472,31 @@ async fn test_differential_issue_1762_union_all_nested_uuid_join_and_custom_equa
     .expect("read fallback history");
     assert_eq!(action, "FULL");
     assert!(fallback);
-    db.assert_st_matches_query("d1762_shadow_diff_st", union_query)
-        .await;
+    // Validate exact multiset against `union_query` under the stream's own
+    // `defining_search_path` (where `d1762_custom_eq.=` returns false on uuid,
+    // leaving only the `d1762_other` branch).
+    let mut conn = db.pool.acquire().await.expect("acquire pool conn");
+    sqlx::query("BEGIN").execute(&mut *conn).await.unwrap();
+    sqlx::query("SET LOCAL search_path = d1762_custom_eq, pg_catalog, public")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let drift: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT count(*)::bigint FROM (\
+            (SELECT computed_id, payload FROM public.d1762_shadow_diff_st EXCEPT ALL ({union_query}))\
+            UNION ALL\
+            (({union_query}) EXCEPT ALL SELECT computed_id, payload FROM public.d1762_shadow_diff_st)\
+        ) diff"
+    )))
+    .fetch_one(&mut *conn)
+    .await
+    .expect("compare d1762_shadow_diff_st under defining_search_path");
+    let row_count: i64 =
+        sqlx::query_scalar("SELECT count(*)::bigint FROM public.d1762_shadow_diff_st")
+            .fetch_one(&mut *conn)
+            .await
+            .expect("count d1762_shadow_diff_st rows");
+    sqlx::query("COMMIT").execute(&mut *conn).await.unwrap();
+    assert_eq!(drift, 0);
+    assert_eq!(row_count, 1);
 }
