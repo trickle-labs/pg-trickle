@@ -25,7 +25,8 @@ jobs:
         github.event.workflow_run.event == 'push' &&
         github.event.workflow_run.path == '.github/workflows/release.yml' &&
         github.event.workflow_run.head_repository.full_name == github.repository &&
-        startsWith(github.event.workflow_run.head_branch, 'v')) ||
+        startsWith(github.event.workflow_run.head_branch, 'v') &&
+        github.event.workflow_run.head_branch != 'v0.110.0') ||
        (github.event_name == 'workflow_dispatch' &&
         github.workflow_ref == 'trickle-labs/pg-trickle/.github/workflows/pgxn-recovery.yml@refs/heads/main'))
     runs-on: ubuntu-24.04

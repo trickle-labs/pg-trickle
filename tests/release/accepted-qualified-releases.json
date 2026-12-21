@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "accepted_releases": [
+    {
+      "release_tag": "v0.110.0",
+      "release_version": "0.110.0",
+      "accepted_release_commit": "9262c298980e30fe3abf99a56c7276223cf11062",
+      "runtime_candidate_commit": "e8ca5818536b8e9de1c01625ba126c7cdf77432d",
+      "publication_contract": "tests/release/v0.110.0-publication.json",
+      "publication_workflow": ".github/workflows/release-publish-qualified.yml"
+    }
+  ]
+}

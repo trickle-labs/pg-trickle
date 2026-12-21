@@ -1,0 +1,150 @@
+{
+  "schema_version": 1,
+  "release_version": "0.110.0",
+  "release_tag": "v0.110.0",
+  "runtime_candidate_commit": "e8ca5818536b8e9de1c01625ba126c7cdf77432d",
+  "accepted_release_commit": "9262c298980e30fe3abf99a56c7276223cf11062",
+  "recovery_implementation_commit": "308a7a3e4becf294258f85c345e806c9ccd201f2",
+  "intervening_main_commit": "9c6cfdc57dd2f08666d25a8bca1dc9e406fccc33",
+  "final_go_verdict_comment_id": 7927874632,
+  "recovery_contract": {
+    "path": "tests/release/v0.110.0-cnpg-recovery.json",
+    "approval_comment_id": 7927350773,
+    "contract_sha256": "12013443a7512f5aa97dbee21f71aaa750bee8428d335bc287ce37774bc94df1"
+  },
+  "authorization": {
+    "issue": 1755,
+    "approval_comment_id": 7928094446,
+    "approved_by": "grove",
+    "approved_permission": "admin",
+    "contract_sha256": "33b67d2903dc0d84711533795710d6bdf1f2c2f36765d8195e12e47283a8faf5",
+    "scope": "Authorize publication-only delivery of the already qualified pg-trickle v0.110.0 release from run 50874873675 attempt 1 (runtime candidate e8ca5818536b8e9de1c01625ba126c7cdf77432d) and hosted CNPG recovery run 50907643810 attempt 1 (artifact 17483733944), tagging 9262c298980e30fe3abf99a56c7276223cf11062 as v0.110.0, publishing the GitHub Release, GHCR extension and PostgreSQL container images built from the original verified Linux packages, and uploading the original verified PGXN archive without repeating qualification, Criterion benchmarks, or extension recompilation.",
+    "preserves_runtime_candidate": true,
+    "allows_publication": true,
+    "allows_new_test_execution": false,
+    "allows_criterion_reexecution": false,
+    "allows_extension_rebuild": false
+  },
+  "source_run": {
+    "repository": "trickle-labs/pg-trickle",
+    "repository_id": 1164857056,
+    "workflow_id": 237646172,
+    "workflow_path": ".github/workflows/release.yml",
+    "run_id": 50874873675,
+    "run_attempt": 1,
+    "event": "workflow_dispatch",
+    "conclusion": "failure",
+    "candidate_commit": "e8ca5818536b8e9de1c01625ba126c7cdf77432d"
+  },
+  "recovery_run": {
+    "repository": "trickle-labs/pg-trickle",
+    "repository_id": 1164857056,
+    "workflow_path": ".github/workflows/v0-110-0-cnpg-recovery.yml",
+    "run_id": 50907643810,
+    "run_attempt": 1,
+    "event": "workflow_dispatch",
+    "conclusion": "success",
+    "head_sha": "308a7a3e4becf294258f85c345e806c9ccd201f2"
+  },
+  "expected_evidence": {
+    "release_evidence_artifact_id": 17478638663,
+    "release_evidence_artifact_name": "qualification-evidence",
+    "release_evidence_artifact_sha256": "6aa7c4bd27e53fd8bbaee0b7f55b54c21e8b16bcfb1ff3e71ad71616b24b9cd2",
+    "release_evidence_sha256": "5296fbb011058deac6af554045d05d31b98d1afe361af010f7f46ea9a1b22a48",
+    "recovery_record_artifact_id": 17483733944,
+    "recovery_record_artifact_name": "v0-110-0-final-cnpg-recovery-record",
+    "recovery_record_artifact_sha256": "ba9e0e742750126e05ed04391222e57d0f048054dbd14b85567cdf416b4a8063",
+    "cnpg_recovery_record_sha256": "dab14ca1f11382fc5ae5d938d01671c877062af21dc29be9791a1058f5f43a3c",
+    "cnpg_recovery_revalidation_sha256": "f2271f46f35541528e4f3bac9226a3d43deee3a45ec9aa1cc8d4839469485873",
+    "expected_suite_count": 49,
+    "expected_required_case_count": 55,
+    "expected_required_shard_count": 11,
+    "expected_criterion_diff_count": 46,
+    "expected_criterion_refresh_count": 67,
+    "criterion_policy": {
+      "baseline_version": "0.109.0",
+      "baseline_commit": "572b18dbba6aa612919a00d7d442278c1ed88d8c",
+      "maximum_relative_regression_pct": 10,
+      "minimum_absolute_delta_ns": 250
+    },
+    "expected_cnpg_payload_files": 158,
+    "expected_pgxn_cases": 6,
+    "expected_unsafe_asan_passed": 13,
+    "required_witness_suites": [
+      "error-transparency",
+      "error-transparency-pg186",
+      "immediate-nested-join-1762",
+      "covering-index-migration-1763"
+    ]
+  },
+  "packages": [
+    {
+      "platform": "linux-amd64",
+      "id": 17474171060,
+      "name": "release-linux-amd64",
+      "filename": "pg_trickle-0.110.0-pg18-linux-amd64.tar.gz",
+      "artifact_sha256": "df1bb032777fa0832ffdde99dd0de0fb59dfde31cd88ade913ae449f8fcd7cb9",
+      "package_sha256": "0fcd8bf532fa30d05d67a77f184b5da6be7a633b53f141f2599326ba09062a2f"
+    },
+    {
+      "platform": "linux-arm64",
+      "id": 17474845072,
+      "name": "release-linux-arm64",
+      "filename": "pg_trickle-0.110.0-pg18-linux-arm64.tar.gz",
+      "artifact_sha256": "8f6672d2db5d3a85f7167646449c0682746ba1114e07d3645cd0c5d9591c20fb",
+      "package_sha256": "4f2aac90e52d4f786ef265b3c4da500c9d05b1ded0038d795738664d89da6141"
+    },
+    {
+      "platform": "macos-arm64",
+      "id": 17473894844,
+      "name": "release-macos-arm64",
+      "filename": "pg_trickle-0.110.0-pg18-macos-arm64.tar.gz",
+      "artifact_sha256": "22f9d0215f92e9e50df603105dbe5c5d04d68d152cb5e5ea661b648a95303c3d",
+      "package_sha256": "4007216426573aac49db532f9045558915076246af4de380efaed994396363ef"
+    },
+    {
+      "platform": "windows-amd64",
+      "id": 17474695413,
+      "name": "release-windows-amd64",
+      "filename": "pg_trickle-0.110.0-pg18-windows-amd64.zip",
+      "artifact_sha256": "bfafd2a5617d349d85c9cc7b136353fcb701748e77a903bb27dd459609b30a3f",
+      "package_sha256": "8f9d62467a52fa881f41a19a7296838757add99863e618a179158dfc4f934cf8"
+    }
+  ],
+  "pgxn_archive": {
+    "filename": "pg_trickle-0.110.0.zip",
+    "bytes": 23053660,
+    "sha256": "b4d06da3eb3e962faaac9f2eaf67d54492c690d14b9721b2a6e56eedd2ff7e2a",
+    "source_commit": "e8ca5818536b8e9de1c01625ba126c7cdf77432d",
+    "expected_vendor_prefix": "vendor/pgrx-pg-sys/"
+  },
+  "container_images": {
+    "cnpg_ext": {
+      "repository": "ghcr.io/trickle-labs/pg_trickle-ext",
+      "dockerfile": "cnpg/Dockerfile.ext",
+      "platforms": [
+        "linux/amd64",
+        "linux/arm64"
+      ],
+      "tags": [
+        "0.110.0",
+        "0.110",
+        "latest"
+      ]
+    },
+    "postgres_image": {
+      "repository": "ghcr.io/trickle-labs/pg_trickle",
+      "dockerfile": "Dockerfile.ghcr-packaged",
+      "base_image": "postgres:18.6-bookworm@sha256:1c59e2c3c818eaa0f0628f695b36e7c9e362d6b219b36a54a32df645cbd7e1af",
+      "platforms": [
+        "linux/amd64",
+        "linux/arm64"
+      ],
+      "tags": [
+        "0.110.0-pg18.6",
+        "pg18",
+        "latest"
+      ]
+    }
+  }
+}
