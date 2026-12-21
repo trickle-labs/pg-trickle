@@ -56,6 +56,8 @@ KNOWN_INTERNAL: frozenset[str] = frozenset(
         "_phase0_bgw_status",
         # ASan probe, compiled only with the non-default E2E test feature.
         "e2e_catch_security_context_error",
+        "e2e_rethrow_handled_error",
+        "e2e_worker_error_recovery",
         # VP (Validity Period) lifecycle hook, called only from CDC triggers.
         "handle_vp_promoted",
         # IVM delta application — called from AFTER trigger SQL bodies, not by users.

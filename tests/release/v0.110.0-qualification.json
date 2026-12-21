@@ -32,7 +32,11 @@
     "e2e_differential_bound_tests::polling_snapshot_and_cdc_roll_back_with_failed_differential_refresh",
     "e2e_differential_bound_tests::polling_snapshot_noop_performance_witness",
     "e2e_differential_bound_tests::polling_snapshot_proof_preserves_numeric_scale_and_replaces_unsupported_types",
+    "e2e_differential_bound_tests::test_issue_1642_incomplete_window_is_rejected",
+    "e2e_differential_bound_tests::test_issue_1642_nested_ordinary",
+    "e2e_differential_bound_tests::test_issue_1761_native_error_fields_survive_preloaded_hooks",
     "e2e_dvm_failpoint_tests::test_dvm_failpoint_preserves_last_committed_result_and_recovers",
+    "e2e_error_tests::test_native_constraint_details_survive_loaded_extension",
     "e2e_failure_recovery_tests::test_cancel_backend_during_refresh_recovers",
     "e2e_failure_recovery_tests::test_lock_timeout_during_refresh",
     "e2e_failure_recovery_tests::test_statement_timeout_during_refresh_recovers",
@@ -176,6 +180,26 @@
         "e2e_wal_receipt_recovery_tests::test_slot_adoption_rejects_removed_consumer_and_recovers_orphan_after_crash",
         "e2e_wal_receipt_recovery_tests::test_replacement_source_cannot_reassign_pending_slot_retirement",
         "e2e_wal_receipt_recovery_tests::test_slot_retirement_keeps_null_named_reference_across_source_oids"
+      ]
+    },
+    {
+      "id": "error-transparency",
+      "suite_id": "error-transparency",
+      "index": 1,
+      "count": 1,
+      "required_cases": [
+        "e2e_differential_bound_tests::test_issue_1642_incomplete_window_is_rejected",
+        "e2e_differential_bound_tests::test_issue_1642_nested_ordinary",
+        "e2e_differential_bound_tests::test_issue_1761_native_error_fields_survive_preloaded_hooks"
+      ]
+    },
+    {
+      "id": "error-transparency-pg186",
+      "suite_id": "error-transparency-pg186",
+      "index": 1,
+      "count": 1,
+      "required_cases": [
+        "e2e_error_tests::test_native_constraint_details_survive_loaded_extension"
       ]
     }
   ],
@@ -392,6 +416,74 @@
         "test_diff_full_equivalence_exists_and_not_exists_simultaneous_changes"
       ],
       "workload": "exact bag equality, duplicates, simultaneous changes, and effective differential strategy"
+    },
+    {
+      "id": "error-transparency",
+      "kind": "test",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": false,
+      "requires_postgresql": true,
+      "suite_version": "0.110.0",
+      "command": "bash scripts/run_e2e_tests.sh --test e2e_differential_bound_tests -E 'test(/^(test_issue_1642_incomplete_window_is_rejected|test_issue_1642_nested_ordinary|test_issue_1761_native_error_fields_survive_preloaded_hooks)$/)' --retries 0 --no-fail-fast --no-capture -j 1",
+      "command_argv": [
+        "bash",
+        "scripts/run_e2e_tests.sh",
+        "--test",
+        "e2e_differential_bound_tests",
+        "-E",
+        "test(/^(test_issue_1642_incomplete_window_is_rejected|test_issue_1642_nested_ordinary|test_issue_1761_native_error_fields_survive_preloaded_hooks)$/)",
+        "--retries",
+        "0",
+        "--no-fail-fast",
+        "--no-capture",
+        "-j",
+        "1"
+      ],
+      "e2e_image": "pg_trickle_release_candidate:local",
+      "nextest_retries": 0,
+      "shard": {
+        "id": "error-transparency",
+        "index": 1,
+        "count": 1
+      },
+      "required_cases": [
+        "e2e_differential_bound_tests::test_issue_1642_incomplete_window_is_rejected",
+        "e2e_differential_bound_tests::test_issue_1642_nested_ordinary",
+        "e2e_differential_bound_tests::test_issue_1761_native_error_fields_survive_preloaded_hooks"
+      ],
+      "workload": "native PostgreSQL error fields, hook chains, transaction recovery and complete CDC windows"
+    },
+    {
+      "id": "error-transparency-pg186",
+      "kind": "test",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": false,
+      "requires_postgresql": true,
+      "suite_version": "0.110.0",
+      "command": "bash scripts/run_light_e2e_tests.sh --test e2e_error_tests --filter test_native_constraint_details_survive_loaded_extension --no-capture",
+      "command_argv": [
+        "bash",
+        "scripts/run_light_e2e_tests.sh",
+        "--test",
+        "e2e_error_tests",
+        "--filter",
+        "test_native_constraint_details_survive_loaded_extension",
+        "--no-capture"
+      ],
+      "nextest_retries": 0,
+      "shard": {
+        "id": "error-transparency-pg186",
+        "index": 1,
+        "count": 1
+      },
+      "required_cases": [
+        "e2e_error_tests::test_native_constraint_details_survive_loaded_extension"
+      ],
+      "workload": "exact release package on PostgreSQL 18.6 with native constraint diagnostics"
     },
     {
       "id": "evidence-archive-integrity",

@@ -123,6 +123,34 @@ class CandidateProvenanceTests(unittest.TestCase):
     COMMIT = "a" * 40
     OTHER_COMMIT = "b" * 40
 
+    def test_clean_source_check_rejects_changed_and_untracked_vendor_files(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            repo = root / "repo"
+            repo.mkdir()
+            vendor = repo / "vendor/pgrx-pg-sys"
+            vendor.mkdir(parents=True)
+            source = vendor / "Cargo.toml"
+            source.write_text("original\n")
+            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+            env = dict(os.environ, GIT_AUTHOR_NAME="test", GIT_AUTHOR_EMAIL="test@example.invalid",
+                       GIT_COMMITTER_NAME="test", GIT_COMMITTER_EMAIL="test@example.invalid")
+            subprocess.run(["git", "-C", str(repo), "commit", "-qm", "fixture"], check=True, env=env)
+            commit = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+            package = write_sample_package(root / "package")
+            arguments = dict(package_dir=package, candidate_commit=commit, features=["pg18"],
+                             cargo_profile="release", pg_version_text="PostgreSQL 18.6",
+                             build_host="test", instrumentation="none", require_clean_repo=repo)
+            candidate_provenance.emit_provenance(**arguments)
+            source.write_text("changed\n")
+            with self.assertRaisesRegex(ValueError, "dirty source inputs"):
+                candidate_provenance.emit_provenance(**arguments)
+            source.write_text("original\n")
+            (vendor / "new.rs").write_text("untracked\n")
+            with self.assertRaisesRegex(ValueError, "dirty source inputs"):
+                candidate_provenance.emit_provenance(**arguments)
+
     def test_emit_and_verify_valid_package(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             pkg = write_sample_package(Path(tmp), glibc_versions=("GLIBC_2.17", "GLIBC_2.34"))

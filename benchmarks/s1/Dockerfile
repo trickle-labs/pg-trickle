@@ -20,6 +20,8 @@ COPY .cargo/config.toml .cargo/config.toml
 RUN --mount=type=cache,id=s1-${TARGETARCH}-registry-trickle,sharing=locked,target=/usr/local/cargo/registry \
     --mount=type=cache,id=s1-${TARGETARCH}-git-trickle,sharing=locked,target=/usr/local/cargo/git \
     --mount=type=cache,id=s1-${TARGETARCH}-trickle,target=/build/target \
+    --mount=type=bind,source=${TRICKLE_SOURCE},target=/s1-source,ro \
+    if [ -d /s1-source/vendor ]; then cp -a /s1-source/vendor /build/vendor; fi && \
     sha256sum Cargo.lock > /tmp/lock.sha256 && \
     cargo clean -p pg_trickle --release && \
     CARGO_BUILD_JOBS=${S1_CARGO_BUILD_JOBS} cargo pgrx package --pg-config /usr/bin/pg_config --out-dir /package && \

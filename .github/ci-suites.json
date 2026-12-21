@@ -9647,6 +9647,30 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_unsafe_boundary_tests::test_worker_error_recovery_clears_postgres_error_stack": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container with e2e-unsafe-test-hooks",
+      "risk_surface": "worker recovery after PostgreSQL errors",
+      "assertion": "Repeated caught PostgreSQL errors clear error state and permit subsequent SPI calls.",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_differential_bound_tests::test_issue_1761_native_error_fields_survive_preloaded_hooks": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "PostgreSQL error propagation through preloaded hooks",
+      "assertion": "Constraint diagnostics remain available to client drivers and stacked diagnostics.",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_differential_bound_tests::test_issue_1642_incomplete_window_is_rejected": {
       "allocation": "full_only",
       "features": "pg18",
@@ -10498,6 +10522,18 @@
       "cfg_note": null,
       "observed_light_s": null,
       "observed_full_s": 21.674
+    },
+    "e2e_error_tests::test_native_constraint_details_survive_loaded_extension": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "PostgreSQL error propagation and structured diagnostics",
+      "assertion": "Ordinary and tracked table violations retain native driver and stacked constraint fields.",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
     },
     "e2e_error_tests::test_alter_source_table_add_column": {
       "allocation": "light_only",

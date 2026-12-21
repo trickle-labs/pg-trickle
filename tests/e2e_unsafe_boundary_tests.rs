@@ -18,6 +18,32 @@ type PgTrickleSessionDiagnostics = (
 type SchedulerJobOutcome = (String, Option<String>, Option<String>, Option<String>);
 type SchedulerJobDiagnostic = (i64, String, Option<String>, Option<String>, Option<String>);
 
+#[tokio::test]
+async fn test_worker_error_recovery_clears_postgres_error_stack() {
+    let db = E2eDb::new().await.with_extension().await;
+    assert!(
+        db.query_scalar::<bool>("SELECT pgtrickle.e2e_worker_error_recovery()")
+            .await
+    );
+    db.execute("CREATE TABLE public.issue1761_rethrow (id int PRIMARY KEY)")
+        .await;
+    db.execute("INSERT INTO public.issue1761_rethrow VALUES (1)")
+        .await;
+    let error = sqlx::query("SELECT pgtrickle.e2e_rethrow_handled_error()")
+        .execute(&db.pool)
+        .await
+        .unwrap_err();
+    let error = error
+        .as_database_error()
+        .unwrap()
+        .downcast_ref::<sqlx::postgres::PgDatabaseError>();
+    assert_eq!(error.code(), "23505");
+    assert_eq!(error.schema(), Some("public"));
+    assert_eq!(error.table(), Some("issue1761_rethrow"));
+    assert_eq!(error.constraint(), Some("issue1761_rethrow_pkey"));
+    assert_eq!(db.query_scalar::<i32>("SELECT 1").await, 1);
+}
+
 async fn configure_fast_scheduler(db: &E2eDb) {
     db.alter_system_set_and_wait("pg_trickle.scheduler_interval_ms", "100", "100")
         .await;

@@ -252,6 +252,21 @@ impl Drop for SubTransaction {
     }
 }
 
+/// Catch worker errors and clear handled PostgreSQL error state.
+/// Only use at a top-level worker recovery boundary: handling an error clears
+/// PostgreSQL's error stack, including any outer error being processed.
+pub(crate) fn catch_worker_error<T>(f: impl FnOnce() -> T) -> std::thread::Result<T> {
+    pgrx::PgTryBuilder::new(AssertUnwindSafe(|| Ok(f())))
+        .catch_others(|error| {
+            use pgrx::pg_sys::panic::CaughtError;
+            Err(match error {
+                CaughtError::RustPanic { payload, .. } => payload,
+                other => Box::new(other),
+            })
+        })
+        .execute()
+}
+
 /// Run `f` behind a PostgreSQL exception boundary and return any panic or
 /// PostgreSQL `ERROR` as `Err`, preserving the original panic payload.
 ///
@@ -267,10 +282,9 @@ impl Drop for SubTransaction {
 /// across the `extern "C"` frame so `pg_guard_ffi_boundary` executes its normal
 /// stack-restoration path. A raw PostgreSQL `ERROR` `longjmp` that nothing
 /// inside `f` caught still lands in `pg_guard_ffi_boundary`, which converts it
-/// into a Rust panic outside the trampoline where the outer `catch_unwind`
-/// captures it. Flattening the nested `Result` avoids an unnecessary second
-/// unwind while preserving the original panic payload for
-/// `extract_panic_details()`.
+/// into a Rust panic outside the trampoline. An inner panic is resumed only
+/// after the trampoline returns, so the outer handler can clear PostgreSQL
+/// error state while preserving the panic payload.
 ///
 /// # Safety invariants
 /// - **Main PostgreSQL thread only**: must only be called from a PostgreSQL
@@ -286,17 +300,17 @@ impl Drop for SubTransaction {
 ///   must be owned by PostgreSQL memory contexts/resource owners or guarded
 ///   with `PgTryBuilder`.
 fn catch_unwind_at_pg_boundary<T>(f: impl FnOnce() -> T) -> std::thread::Result<T> {
-    std::panic::catch_unwind(AssertUnwindSafe(|| {
+    catch_worker_error(|| {
         // SAFETY: Called only on the main PostgreSQL thread (bgworker or
         // backend). The inner `catch_unwind` guarantees no Rust panic unwinds
         // across `pg_guard_ffi_boundary`'s `extern "C"` trampoline.
-        unsafe {
+        let result = unsafe {
             pgrx::pg_sys::ffi::pg_guard_ffi_boundary(|| {
                 std::panic::catch_unwind(AssertUnwindSafe(f))
             })
-        }
-    }))
-    .and_then(|result| result)
+        };
+        result.unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+    })
 }
 
 /// Execute a singleton unit: refresh a single stream table using the existing inline path.
@@ -5031,6 +5045,13 @@ mod tests {
     use super::*;
     use crate::dag::{ExecutionUnitDag, ExecutionUnitId};
     use std::collections::VecDeque;
+
+    #[test]
+    fn test_catch_worker_error_preserves_rust_panic_payload() {
+        assert_eq!(catch_worker_error(|| 42).unwrap(), 42);
+        let payload = catch_worker_error(|| std::panic::panic_any(123_u32)).unwrap_err();
+        assert_eq!(payload.downcast_ref::<u32>(), Some(&123));
+    }
 
     #[test]
     fn test_scheduler_requires_matching_installed_extension_version() {

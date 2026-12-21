@@ -40,12 +40,25 @@ WINDOW_CORRECTNESS_CASES = {
     "e2e_window_tests::test_window_differential_multiple_partitions_changed",
     "dvm_window_scalar_subquery_tests::test_diff_window_exact_partition_and_identity_checks_survive_forced_hash_collisions",
 }
+ERROR_TRANSPARENCY_CASES = {
+    "e2e_differential_bound_tests::test_issue_1761_native_error_fields_survive_preloaded_hooks",
+    "e2e_differential_bound_tests::test_issue_1642_incomplete_window_is_rejected",
+    "e2e_differential_bound_tests::test_issue_1642_nested_ordinary",
+}
+ERROR_ASAN_CASES = {
+    "e2e_unsafe_boundary_tests::test_worker_error_recovery_clears_postgres_error_stack",
+}
+ERROR_LIGHT_CASES = {
+    "e2e_error_tests::test_native_constraint_details_survive_loaded_extension",
+}
 FOCUSED_SUITES = {
     "polling-snapshot-witness": POLLING_PERFORMANCE_CASES | POLLING_CORRECTNESS_CASES,
     "window-partition-matching": WINDOW_PERFORMANCE_CASES | WINDOW_CORRECTNESS_CASES,
+    "error-transparency": ERROR_TRANSPARENCY_CASES,
 }
 NEW_SUITES = set(FOCUSED_SUITES) | {
     "published-upgrade-1090", "evidence-archive-integrity", "pgxn-source-preflight",
+    "error-transparency-pg186",
 }
 EXPECTED_ARTIFACTS = {
     "linux-amd64": "runtime-qualified",
@@ -70,6 +83,22 @@ def check_focused_suites(contract: dict) -> None:
         require(suite.get("e2e_image") == "pg_trickle_release_candidate:local",
                 f"{suite_id} must run against the exact candidate package")
         require(suite.get("nextest_retries") == 0, f"{suite_id} must preserve first-attempt evidence")
+    require(suites["error-transparency"].get("command_argv") == [
+        "bash", "scripts/run_e2e_tests.sh", "--test", "e2e_differential_bound_tests", "-E",
+        "test(/^(test_issue_1642_incomplete_window_is_rejected|test_issue_1642_nested_ordinary|test_issue_1761_native_error_fields_survive_preloaded_hooks)$/)",
+        "--retries", "0", "--no-fail-fast", "--no-capture", "-j", "1",
+    ], "error transparency must execute the native differential and complete-window cases")
+    light = suites.get("error-transparency-pg186", {})
+    require(light.get("required") is True and light.get("kind") == "test"
+            and light.get("artifact_id") == "linux-amd64" and light.get("upgrade") is False
+            and light.get("runtime") is True and light.get("requires_postgresql") is True
+            and light.get("nextest_retries") == 0
+            and set(light.get("required_cases", [])) == ERROR_LIGHT_CASES,
+            "PostgreSQL 18.6 must run the exact-package error transparency case")
+    require(light.get("command_argv") == [
+        "bash", "scripts/run_light_e2e_tests.sh", "--test", "e2e_error_tests", "--filter",
+        "test_native_constraint_details_survive_loaded_extension", "--no-capture",
+    ], "PostgreSQL 18.6 error transparency must use the installed candidate package")
     for suite_id, output in (
         ("polling-snapshot-witness", "qualification-logs/raw/polling-snapshot-witness.json"),
         ("window-partition-matching", "qualification-logs/raw/window-partition-matching.json"),
@@ -293,9 +322,11 @@ def configure() -> None:
         shared_gate.REQUIRED_CASES | previous_gate.CASES | previous_gate.PAUSE_CASES
         | POLLING_PERFORMANCE_CASES | POLLING_CORRECTNESS_CASES
         | WINDOW_PERFORMANCE_CASES | WINDOW_CORRECTNESS_CASES
+        | ERROR_TRANSPARENCY_CASES | ERROR_LIGHT_CASES
     )
     shared_gate.REQUIRED_SHARDS = shared_gate.REQUIRED_SHARDS | {
-        "wal-retirement", "polling-optimization", "window-optimization",
+        "wal-retirement", "polling-optimization", "window-optimization", "error-transparency",
+        "error-transparency-pg186",
     }
     shared_gate.EXPECTED_SUITES = previous_gate.prior.EXPECTED_SUITES | {
         "wal-retirement", "wal-retirement-upgrade", "pgvector-0.8.7", "pgvector-1.0.0",
@@ -343,7 +374,7 @@ def main() -> int:
             qualification = json.loads((ROOT / "tests/release/v0.108.0-qualification.json").read_text(encoding="utf-8"))
             missing = shared_gate.unsafe_asan.missing_unsafe_asan_cases(
                 args.unsafe_asan_log.read_text(encoding="utf-8"),
-                set(qualification["instrumented_qualification"]["required_cases"]),
+                set(qualification["instrumented_qualification"]["required_cases"]) | ERROR_ASAN_CASES,
             )
             require(not missing, f"instrumented ASan cases missing or not passed: {missing}")
         subprocess.run([

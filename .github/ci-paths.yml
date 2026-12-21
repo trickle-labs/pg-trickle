@@ -108,6 +108,7 @@ getting_started:
 # Sensitive checks share the static-contract selector; avoid a second queued job.
 failure_recovery_changed:
   - '.github/ci-paths.yml'
+  - 'vendor/pgrx-pg-sys/**'
   - 'src/refresh/**'
   - 'src/cdc/**'
   - 'src/ivm.rs'
@@ -127,6 +128,7 @@ failure_recovery_changed:
   - 'scripts/ci_prepare_disk.sh'
 unsafe_boundary_changed:
   - '.github/ci-paths.yml'
+  - 'vendor/pgrx-pg-sys/**'
   - 'Cargo.toml'
   - 'src/error.rs'
   - 'src/dvm/centroid_numerics.rs'
@@ -147,6 +149,7 @@ unsafe_boundary_changed:
 
 # Require installed crash/WAL coverage before merging scheduler or CDC changes.
 production_recovery_changed:
+  - 'vendor/pgrx-pg-sys/**'
   - 'src/scheduler/**'
   - 'src/config/scheduler.rs'
   - 'src/cdc/**'

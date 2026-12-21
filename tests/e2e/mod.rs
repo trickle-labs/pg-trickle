@@ -333,7 +333,21 @@ async fn mapped_postgres_port(container: &ContainerAsync<GenericImage>) -> u16 {
                 remaining -= 1;
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             }
-            Err(error) => panic!("Failed to get mapped PostgreSQL port: {error}"),
+            Err(error) => {
+                let logs = tokio::process::Command::new("docker")
+                    .args(["logs", container.id()])
+                    .output()
+                    .await
+                    .map(|output| {
+                        format!(
+                            "{}{}",
+                            String::from_utf8_lossy(&output.stdout),
+                            String::from_utf8_lossy(&output.stderr)
+                        )
+                    })
+                    .unwrap_or_else(|error| format!("could not read container logs: {error}"));
+                panic!("Failed to get mapped PostgreSQL port: {error}; container logs:\n{logs}");
+            }
         }
     }
 }

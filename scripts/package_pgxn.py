@@ -54,7 +54,7 @@ def build(tag: str, commit: str) -> Path:
         "scripts/gen_test_schema.py", f"sql/archive/pg_trickle--{current}.sql", f"sql/{NAME}",
     }
     paths = subprocess.check_output(
-        ["git", "ls-tree", "-r", "--name-only", commit, "src", "verification", "sql"], text=True
+        ["git", "ls-tree", "-r", "--name-only", commit, "src", "verification", "sql", "vendor/pgrx-pg-sys"], text=True
     )
     reachable = {current}
     edges = []

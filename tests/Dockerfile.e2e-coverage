@@ -53,6 +53,7 @@ RUN cargo pgrx init --pg18 /usr/bin/pg_config
 # ── Dependency caching layer ────────────────────────────────────────────────
 WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
+COPY vendor/pgrx-pg-sys vendor/pgrx-pg-sys
 
 RUN mkdir -p src/bin src/dvm/operators benches && \
     echo '#![allow(warnings)] fn main() {}' > src/bin/pgrx_embed.rs && \

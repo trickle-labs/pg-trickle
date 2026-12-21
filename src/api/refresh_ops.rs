@@ -126,6 +126,48 @@ fn e2e_caught_error_message(cause: &pgrx::pg_sys::panic::CaughtError) -> String 
     }
 }
 
+/// Exercise repeated PostgreSQL errors through the worker recovery boundary.
+#[cfg(feature = "e2e-unsafe-test-hooks")]
+#[pg_extern(schema = "pgtrickle")]
+fn e2e_worker_error_recovery() -> bool {
+    use pgrx::pg_sys::panic::CaughtError;
+
+    for _ in 0..8 {
+        let subtxn = crate::scheduler::SubTransaction::begin();
+        let result = crate::scheduler::catch_worker_error(|| Spi::run("SELECT 1 / 0"));
+        subtxn.rollback();
+        if !matches!(result, Err(ref payload) if matches!(payload.downcast_ref::<CaughtError>(), Some(CaughtError::PostgresError(_))))
+        {
+            return false;
+        }
+        let result = crate::scheduler::catch_worker_error(|| {
+            let _subtxn = crate::scheduler::SubTransaction::begin();
+            let _ = Spi::run("SELECT 1 / 0");
+        });
+        if !matches!(result, Err(ref payload) if matches!(payload.downcast_ref::<CaughtError>(), Some(CaughtError::PostgresError(_))))
+        {
+            return false;
+        }
+    }
+    matches!(Spi::get_one::<i32>("SELECT 1"), Ok(Some(1)))
+}
+
+/// Exercise rethrowing a PostgreSQL error after its handler has returned.
+#[cfg(feature = "e2e-unsafe-test-hooks")]
+#[pg_extern(schema = "pgtrickle")]
+fn e2e_rethrow_handled_error() {
+    let caught = pgrx::PgTryBuilder::new(|| {
+        let _ = Spi::run("INSERT INTO public.issue1761_rethrow VALUES (1)");
+        None
+    })
+    .catch_others(Some)
+    .execute();
+    match caught {
+        Some(error) => error.rethrow(),
+        None => pgrx::error!("expected a PostgreSQL error in the rethrow test"),
+    }
+}
+
 fn execute_caller_sql(sql: &str) -> Result<(), PgTrickleError> {
     Spi::run(sql).map_err(|e| PgTrickleError::SpiError(e.to_string()))
 }

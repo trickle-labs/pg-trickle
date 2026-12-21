@@ -33,6 +33,11 @@ def validate_pgxn_members(names: list[str], version: str) -> None:
         f"{root}pg_trickle.control",
         f"{root}META.json",
         f"{root}sql/archive/pg_trickle--{version}.sql",
+        f"{root}vendor/pgrx-pg-sys/Cargo.toml",
+        f"{root}vendor/pgrx-pg-sys/LICENSE",
+        f"{root}vendor/pgrx-pg-sys/src/submodules/ffi.rs",
+        f"{root}vendor/pgrx-pg-sys/src/submodules/panic.rs",
+        f"{root}vendor/pgrx-pg-sys/src/submodules/pg_try.rs",
     }
     missing = sorted(required - set(names))
     if missing:

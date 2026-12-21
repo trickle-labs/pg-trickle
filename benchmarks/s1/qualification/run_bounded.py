@@ -37,6 +37,7 @@ def postgres_is_restarting(result):
     )
     return (result.returncode != 0 and (bool(docker_transition) or
             bool(runtime_transition) or
+            result.stdout.strip() == "cannot exec in a stopped state" or
             ('connection to server' in result.stderr
              and any(message in result.stderr for message in (
                  'No such file or directory', 'the database system is starting up',

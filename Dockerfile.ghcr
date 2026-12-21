@@ -70,6 +70,7 @@ FROM build-env AS build-deps
 
 WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
+COPY vendor/pgrx-pg-sys vendor/pgrx-pg-sys
 
 # Minimal stubs so cargo can resolve the dependency graph.
 RUN mkdir -p src/bin src/dvm/operators benches && \

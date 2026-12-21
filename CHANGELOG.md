@@ -164,6 +164,10 @@ follows [Semantic Versioning](https://semver.org/) (see
 
 ## [Unreleased]
 
+### Fixed
+
+- **Keep PostgreSQL error details available.** Applications and PL/pgSQL handlers retain the original constraint, table, column, and other diagnostic fields when pg_trickle is loaded. This also applies in databases where the library is preloaded but the extension has not been installed. Restart PostgreSQL after replacing a preloaded library to load the correction.
+
 ## [0.110.0] — Lower-cost refreshes and stronger release assurance
 
 v0.110.0 reduces unnecessary writes when a source has not changed and speeds refreshes when many window-function groups change. It also makes release checks and historical evidence more dependable while keeping routine source downloads smaller, and automatically replaces unsafe legacy covering indexes left behind by pre-0.109.0 upgrades.
