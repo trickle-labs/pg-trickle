@@ -270,6 +270,8 @@ class CnpgRecoveryTests(unittest.TestCase):
         def fake_ok(cmd, **kwargs):
             if cmd[:3] == ["git", "diff", "--name-only"] and cmd[3] == SOURCE_CANDIDATE_COMMIT:
                 return SimpleNamespace(returncode=0, stdout=".github/workflows/release.yml\nscripts/test_release_qualification_parallel.py\nscripts/v0_110_0_release_gate.py\n")
+            if cmd[:3] == ["git", "diff", "--name-only"] and cmd[3] == RECOVERY_TOOLING_COMMIT:
+                return SimpleNamespace(returncode=0, stdout=".github/workflows/release.yml\n")
             if cmd[:3] == ["git", "merge-base", "--is-ancestor"]:
                 return SimpleNamespace(returncode=0, stdout="")
             return SimpleNamespace(returncode=0, stdout=".github/workflows/v0-110-0-cnpg-recovery.yml\n")
@@ -281,6 +283,8 @@ class CnpgRecoveryTests(unittest.TestCase):
         def fake_run(cmd, **kwargs):
             if cmd[:3] == ["git", "diff", "--name-only"] and cmd[3] == SOURCE_CANDIDATE_COMMIT:
                 return SimpleNamespace(returncode=0, stdout=".github/workflows/release.yml\nscripts/test_release_qualification_parallel.py\nscripts/v0_110_0_release_gate.py\n")
+            if cmd[:3] == ["git", "diff", "--name-only"] and cmd[3] == RECOVERY_TOOLING_COMMIT:
+                return SimpleNamespace(returncode=0, stdout=".github/workflows/release.yml\n")
             if cmd[:3] == ["git", "merge-base", "--is-ancestor"]:
                 return SimpleNamespace(returncode=0, stdout="")
             return SimpleNamespace(returncode=0, stdout="src/lib.rs\n")
@@ -290,12 +294,23 @@ class CnpgRecoveryTests(unittest.TestCase):
                 verify_tooling_only_revision(SOURCE_CANDIDATE_COMMIT, RECOVERY_TOOLING_COMMIT, RECOVERY_COMMIT)
 
         def fake_non_ancestor(cmd, **kwargs):
-            if cmd[:3] == ["git", "diff", "--name-only"]:
+            if cmd[:3] == ["git", "diff", "--name-only"] and cmd[3] == SOURCE_CANDIDATE_COMMIT:
                 return SimpleNamespace(returncode=0, stdout=".github/workflows/release.yml\nscripts/test_release_qualification_parallel.py\nscripts/v0_110_0_release_gate.py\n")
+            if cmd[:3] == ["git", "diff", "--name-only"] and cmd[3] == RECOVERY_TOOLING_COMMIT:
+                return SimpleNamespace(returncode=0, stdout=".github/workflows/release.yml\n")
             return SimpleNamespace(returncode=1, stdout="")
 
         with patch("scripts.recover_v0_110_0_cnpg.subprocess.run", side_effect=fake_non_ancestor):
             with self.assertRaisesRegex(ValueError, "does not descend"):
+                verify_tooling_only_revision(SOURCE_CANDIDATE_COMMIT, RECOVERY_TOOLING_COMMIT, RECOVERY_COMMIT)
+
+        def fake_bad_intervening(cmd, **kwargs):
+            if cmd[:3] == ["git", "diff", "--name-only"] and cmd[3] == SOURCE_CANDIDATE_COMMIT:
+                return SimpleNamespace(returncode=0, stdout=".github/workflows/release.yml\nscripts/test_release_qualification_parallel.py\nscripts/v0_110_0_release_gate.py\n")
+            return SimpleNamespace(returncode=0, stdout="Cargo.toml\n")
+
+        with patch("scripts.recover_v0_110_0_cnpg.subprocess.run", side_effect=fake_bad_intervening):
+            with self.assertRaisesRegex(ValueError, "#1779"):
                 verify_tooling_only_revision(SOURCE_CANDIDATE_COMMIT, RECOVERY_TOOLING_COMMIT, RECOVERY_COMMIT)
 
         def fake_bad_fix(cmd, **kwargs):

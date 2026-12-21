@@ -37,6 +37,9 @@ SOURCE_CANDIDATE_COMMIT = "e8ca5818536b8e9de1c01625ba126c7cdf77432d"
 APPROVAL_COMMENT_ID = 7927350773
 RECOVERY_TOOLING_COMMIT = "9262c298980e30fe3abf99a56c7276223cf11062"
 INTENDED_RELEASE_COMMIT = "9262c298980e30fe3abf99a56c7276223cf11062"
+# Intervening non-runtime main commit (Dependabot #1779: action-gh-release 3.0.5 -> 3.0.6).
+RECOVERY_BASE_COMMIT = "9c6cfdc57dd2f08666d25a8bca1dc9e406fccc33"
+APPROVED_INTERVENING_PATHS = {".github/workflows/release.yml"}
 EXPECTED_RELEASE_EVIDENCE_SHA256 = "5296fbb011058deac6af554045d05d31b98d1afe361af010f7f46ea9a1b22a48"
 EXPECTED_CNPG_PAYLOAD_FILES = 158
 EXPECTED_PGXN_ARCHIVE_SHA256 = "b4d06da3eb3e962faaac9f2eaf67d54492c690d14b9721b2a6e56eedd2ff7e2a"
@@ -224,13 +227,19 @@ def verify_tooling_only_revision(candidate: str, tooling_commit: str, recovery_c
     ).stdout.splitlines()
     require(set(fix_changed) == APPROVED_CNPG_FIX_PATHS,
             f"PR #1773 diff contains unexpected or missing changes: {sorted(set(fix_changed) ^ APPROVED_CNPG_FIX_PATHS)}")
+    intervening_changed = subprocess.run(
+        ["git", "diff", "--name-only", tooling_commit, RECOVERY_BASE_COMMIT], cwd=ROOT,
+        text=True, capture_output=True, check=True,
+    ).stdout.splitlines()
+    require(set(intervening_changed) == APPROVED_INTERVENING_PATHS,
+            f"intervening main commit #1779 diff unexpected: {sorted(set(intervening_changed) ^ APPROVED_INTERVENING_PATHS)}")
     is_ancestor = subprocess.run(
-        ["git", "merge-base", "--is-ancestor", tooling_commit, recovery_commit], cwd=ROOT,
+        ["git", "merge-base", "--is-ancestor", RECOVERY_BASE_COMMIT, recovery_commit], cwd=ROOT,
         check=False,
     ).returncode == 0
-    require(is_ancestor, "recovery implementation commit does not descend from recovery tooling commit")
+    require(is_ancestor, "recovery implementation commit does not descend from recovery base commit")
     recovery_changed = subprocess.run(
-        ["git", "diff", "--name-only", tooling_commit, recovery_commit], cwd=ROOT,
+        ["git", "diff", "--name-only", RECOVERY_BASE_COMMIT, recovery_commit], cwd=ROOT,
         text=True, capture_output=True, check=True,
     ).stdout.splitlines()
     unexpected = set(recovery_changed) - APPROVED_CNPG_RECOVERY_PATHS
@@ -238,7 +247,9 @@ def verify_tooling_only_revision(candidate: str, tooling_commit: str, recovery_c
             f"recovery revision modifies unapproved runtime or build-input paths: {sorted(unexpected)}")
     return {
         "candidate_to_tooling_paths": sorted(fix_changed),
-        "tooling_to_recovery_paths": sorted(recovery_changed),
+        "intervening_main_commit": RECOVERY_BASE_COMMIT,
+        "intervening_main_paths": sorted(intervening_changed),
+        "base_to_recovery_paths": sorted(recovery_changed),
         "runtime_and_packaging_inputs_unchanged": True,
     }
 
