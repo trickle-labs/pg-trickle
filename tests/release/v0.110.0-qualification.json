@@ -779,6 +779,7 @@
       "artifact_id": "linux-amd64",
       "required": true,
       "runtime": true,
+      "runtime_payload_source": "pgxn-source-build",
       "upgrade": true,
       "requires_postgresql": true,
       "suite_version": "0.110.0",

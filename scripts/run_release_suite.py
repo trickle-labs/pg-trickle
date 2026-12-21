@@ -20,8 +20,10 @@ from pathlib import Path
 
 if __package__:
     from .release_qualification_plan import get_suite_shard
+    from .release_install_attestation import source_build_payload_manifest
 else:
     from release_qualification_plan import get_suite_shard
+    from release_install_attestation import source_build_payload_manifest
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -403,6 +405,16 @@ def main() -> int:
                 status = "failed"
                 print("ERROR: measurement suite did not write its result file", file=sys.stderr)
 
+            runtime_payload_manifest = candidate_manifest
+            if suite.get("runtime_payload_source") == "pgxn-source-build":
+                try:
+                    runtime_payload_manifest = source_build_payload_manifest(
+                        candidate_manifest, measurement, args.candidate_commit
+                    )
+                except ValueError as error:
+                    status = "failed"
+                    print(f"ERROR: invalid PGXN source-build installation evidence: {error}", file=sys.stderr)
+
             if attestation_path.is_file():
                 raw_attestations = json.loads(attestation_path.read_text(encoding="utf-8"))
                 if not isinstance(raw_attestations, list):
@@ -424,7 +436,10 @@ def main() -> int:
                 print("ERROR: runtime suite did not attest an installed candidate payload", file=sys.stderr)
             if suite.get("runtime") and any(
                 not isinstance(observation, dict)
-                or observation.get("installed_files") != candidate_manifest["files"]
+                or observation.get("candidate_files") != runtime_payload_manifest["files"]
+                or observation.get("installed_files") != runtime_payload_manifest["files"]
+                or observation.get("payload_digest") != runtime_payload_manifest["sha256"]
+                or observation.get("installed_payload_digest") != runtime_payload_manifest["sha256"]
                 or not isinstance(observation.get("server"), dict)
                 or observation["server"].get("fresh_postmaster") is not True
                 for observation in installation_observations

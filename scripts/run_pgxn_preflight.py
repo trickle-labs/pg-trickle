@@ -14,6 +14,11 @@ import tempfile
 from pathlib import Path
 from zipfile import ZipFile
 
+if __package__:
+    from .release_install_attestation import payload_digest, payload_files
+else:
+    from release_install_attestation import payload_digest, payload_files
+
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = "0.110.0"
@@ -105,12 +110,21 @@ def main() -> int:
             installed = work / "candidate"
             run(["make", "install", f"PG_CONFIG={pg_config}", f"DESTDIR={installed}"], cwd=source)
             stage_candidate_for_smoke(installed, work / "context")
+            source_install_files = payload_files(installed)
+            source_install_payload = {
+                "files": source_install_files,
+                "sha256": payload_digest(source_install_files),
+            }
 
             image = f"pg_trickle_e2e:pgxn-preflight-{commit[:12]}"
             run(["docker", "build", "--platform=linux/amd64", "-t", image,
                  "-f", str(ROOT / "tests/Dockerfile.release-e2e"), str(work / "context")])
             e2e_env = os.environ.copy()
-            e2e_env.update({"PGS_E2E_IMAGE": image, "PGS_E2E_PLATFORM": "linux/amd64"})
+            e2e_env.update({
+                "PGS_E2E_IMAGE": image,
+                "PGS_E2E_PLATFORM": "linux/amd64",
+                "PGT_EXTENSION_DIR": str(installed),
+            })
             run(["bash", "scripts/run_e2e_tests.sh", "--test", "e2e_smoke_tests", "--retries", "0"], env=e2e_env)
             upgrade_image = run_upgrade_boundary(image, commit, e2e_env)
             upgrade_env = os.environ.copy()
@@ -130,6 +144,7 @@ def main() -> int:
                     "sha256": hashlib.sha256(package_bytes).hexdigest(),
                 },
                 "source_build": "passed",
+                "source_install_payload": source_install_payload,
                 "fresh_install_smoke": "passed",
                 "published_v0_109_0_upgrade": "passed",
                 "supported_upgrade_matrix": "passed",

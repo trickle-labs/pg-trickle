@@ -418,6 +418,85 @@ class ReleaseEvidenceTests(unittest.TestCase):
                 {},
             )
 
+    def test_pgxn_source_build_attestation_is_bound_to_source_payload(self) -> None:
+        release_files = [
+            {"path": "usr/lib/postgresql/18/lib/pg_trickle.so", "bytes": 3, "sha256": "a" * 64},
+            {"path": "usr/share/postgresql/18/extension/pg_trickle.control", "bytes": 7, "sha256": "b" * 64},
+        ]
+        source_files = [
+            {"path": release_files[0]["path"], "bytes": 4, "sha256": "c" * 64},
+            release_files[1],
+        ]
+        source_payload = {"files": source_files, "sha256": canonical_digest(source_files)}
+        measurement = {
+            "candidate_commit": "a" * 40,
+            "source_build": "passed",
+            "pgxn_archive": {"bytes": 10, "sha256": "d" * 64},
+            "source_install_payload": source_payload,
+            "cases": [
+                {"id": case, "status": "passed"}
+                for case in (
+                    "archive-build-and-verification",
+                    "source-build",
+                    "fresh-install-smoke",
+                    "published-v0.109.0-upgrade",
+                    "supported-upgrade-matrix",
+                    "unsupported-source-and-overlay-containment",
+                )
+            ],
+        }
+        result = {
+            "suite_id": "pgxn-source-preflight",
+            "candidate_commit": "a" * 40,
+            "artifact_id": "linux-amd64",
+            "artifact_digest": "artifact",
+            "platform": "linux-amd64",
+            "postgresql_version": "18.6",
+            "build_kind": "exact-release",
+            "feature_scope": "default-release",
+            "candidate_payload": {"files": release_files, "sha256": canonical_digest(release_files)},
+            "measurement": measurement,
+            "server_configuration": [{}],
+            "installation_observations": [{
+                "candidate_commit": "a" * 40,
+                "artifact_id": "linux-amd64",
+                "artifact_digest": "artifact",
+                "platform": "linux-amd64",
+                "build_kind": "exact-release",
+                "feature_scope": "default-release",
+                "payload_digest": source_payload["sha256"],
+                "installed_payload_digest": source_payload["sha256"],
+                "candidate_files": source_files,
+                "installed_files": source_files,
+                "server": {
+                    "container_id": "e" * 64,
+                    "postmaster_start_epoch": 20,
+                    "minimum_postmaster_start_epoch": 10,
+                    "fresh_postmaster": True,
+                    "server_version": "18.6",
+                    "settings": {},
+                },
+            }],
+        }
+        validate_installation(
+            result,
+            {"runtime": True, "runtime_payload_source": "pgxn-source-build"},
+            {"sha256": "artifact", "payload_manifest": result["candidate_payload"]},
+            {},
+        )
+
+        measurement["source_install_payload"] = {
+            "files": [source_files[0], {**release_files[1], "sha256": "f" * 64}],
+            "sha256": canonical_digest([source_files[0], {**release_files[1], "sha256": "f" * 64}]),
+        }
+        with self.assertRaisesRegex(ValueError, "SQL payload differs"):
+            validate_installation(
+                result,
+                {"runtime": True, "runtime_payload_source": "pgxn-source-build"},
+                {"sha256": "artifact", "payload_manifest": result["candidate_payload"]},
+                {},
+            )
+
     def test_archive_payload_manifest_is_reproducible(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / "pg_trickle-0.108.0-pg18-linux-amd64"

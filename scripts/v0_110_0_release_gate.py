@@ -78,6 +78,8 @@ def check_focused_suites(contract: dict) -> None:
         require(suite.get("kind") == "measurement" and suite.get("measurement_file") == output,
                 f"{suite_id} must retain its structured measurement evidence")
     pgxn = suites["pgxn-source-preflight"]
+    require(pgxn.get("runtime_payload_source") == "pgxn-source-build",
+            "PGXN preflight must attest the installed source build against its own recorded payload")
     require(set(pgxn.get("required_cases", [])) == {
         "archive-build-and-verification", "source-build", "fresh-install-smoke",
         "published-v0.109.0-upgrade", "supported-upgrade-matrix",
@@ -88,7 +90,9 @@ def check_focused_suites(contract: dict) -> None:
             and "tests/test_upgrade_boundary.sh" in pgxn_runner
             and '"make", "install"' in pgxn_runner
             and 'pg_trickle--0.109.0--{VERSION}.sql' in pgxn_runner
-            and "stage_candidate_for_smoke(installed" in pgxn_runner,
+            and "stage_candidate_for_smoke(installed" in pgxn_runner
+            and '"PGT_EXTENSION_DIR": str(installed)' in pgxn_runner
+            and '"source_install_payload": source_install_payload' in pgxn_runner,
             "PGXN preflight must install release migrations and stage the candidate for package and upgrade smoke tests")
     window = suites["window-partition-matching"]
     require(window.get("command_argv") == [
