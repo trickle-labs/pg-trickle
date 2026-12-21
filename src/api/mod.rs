@@ -1878,7 +1878,9 @@ pub(crate) fn setup_storage_table_with_options(
             && pr.tree.has_distinct()
         {
             let distinct_cols = pr.tree.output_columns();
-            if !distinct_cols.is_empty() && distinct_cols.len() <= COVERING_INDEX_MAX_COLUMNS {
+            if !distinct_cols.is_empty()
+                && distinct_cols.len() <= crate::api::helpers::COVERING_INDEX_MAX_COLUMNS
+            {
                 let quoted_cols: Vec<String> = distinct_cols
                     .iter()
                     .map(|c| format!("\"{}\"", c.replace('"', "\"\"")))
@@ -1899,8 +1901,6 @@ pub(crate) fn setup_storage_table_with_options(
     Ok(pgt_relid)
 }
 
-const COVERING_INDEX_MAX_COLUMNS: usize = 8;
-
 /// Create the `__pgt_row_id` index (unique/non-unique/covering/hash-probe) and
 /// configure `REPLICA IDENTITY` on a stream table or shadow relation.
 pub(crate) fn create_storage_row_id_index_and_replica_identity(
@@ -1916,7 +1916,7 @@ pub(crate) fn create_storage_row_id_index_and_replica_identity(
     let identity_bounded = crate::api::helpers::row_identity_is_bounded(&identity_columns);
     let covering_columns = [identity_columns.as_slice(), columns].concat();
     let include_clause = if auto_index
-        && columns.len() <= COVERING_INDEX_MAX_COLUMNS
+        && columns.len() <= crate::api::helpers::COVERING_INDEX_MAX_COLUMNS
         && !columns.is_empty()
         && crate::api::helpers::row_identity_is_bounded(&covering_columns)
     {

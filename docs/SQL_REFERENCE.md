@@ -91,6 +91,7 @@ Complete reference for all SQL functions, views, and catalog tables provided by 
     - [pgtrickle.list\_sources](#pgtricklelist_sources)
   - [Utilities](#utilities)
     - [pgtrickle.rebuild\_cdc\_triggers](#pgtricklerebuild_cdc_triggers)
+    - [pgtrickle.rebuild\_row\_id\_indexes](#pgtricklerebuild_row_id_indexes)
     - [pgtrickle.convert\_buffers\_to\_unlogged](#pgtrickleconvert_buffers_to_unlogged)
     - [pgtrickle.pg\_trickle\_hash](#pgtricklepg_trickle_hash)
     - [pgtrickle.pg\_trickle\_hash\_multi](#pgtricklepg_trickle_hash_multi)
@@ -3321,6 +3322,38 @@ SELECT pgtrickle.rebuild_cdc_triggers();
 - Called automatically during `ALTER EXTENSION pg_trickle UPDATE` (0.3.0 → 0.4.0) migration.
 - Safe to call at any time — existing triggers are dropped and recreated.
 - Existing trigger function bodies keep their previous changed-column policy until rebuilt with the new library. Rebuilding installs representation-aware numeric change tracking; it cannot recover updates already omitted by the old mask. Fully refresh affected stored results and resnapshot dependent consumers as required by their recovery contract.
+
+---
+
+### pgtrickle.rebuild_row_id_indexes
+
+Inspect registered stream tables and replace any unsafe extension-managed
+covering `__pgt_row_id` indexes (those with unbounded or oversized `INCLUDE`
+columns) with non-covering indexes using the same conservative boundedness
+rules as fresh stream-table creation.
+
+```sql
+pgtrickle.rebuild_row_id_indexes() → text
+```
+
+Returns a JSON summary (`status`, `stream_tables_scanned`,
+`covering_indexes_inspected`, `indexes_replaced`, `indexes_preserved`) on
+success. Any error aborts the transaction so no partial index migration can
+persist.
+
+**When to use:**
+
+- Called automatically during `ALTER EXTENSION pg_trickle UPDATE TO '0.110.0'`.
+- Safe to call manually as an administrator to verify or repair legacy covering
+  indexes in place without recreating stream tables.
+
+**Notes:**
+- Preserves key expressions (`__pgt_row_id` or `pgtrickle.row_probe_v1(__pgt_row_id)`),
+  uniqueness, `REPLICA IDENTITY`, safe covering indexes, manually repaired
+  indexes, unrelated user indexes, frontiers, CDC state, and stream-table contents.
+- Acquires `pg_advisory_xact_lock(pgt_id)` and `ACCESS EXCLUSIVE` lock on each
+  stream table whose unsafe covering index is replaced. See
+  [Upgrading pg_trickle](UPGRADING.md#legacy-covering-row-identity-index-migration-issue-1763).
 
 ---
 

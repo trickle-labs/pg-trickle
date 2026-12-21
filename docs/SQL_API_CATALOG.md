@@ -4,7 +4,7 @@
 
 # SQL API Reference — pg_trickle
 
-**186 SQL-callable functions** discovered via `#[pg_extern]` in `src/`.
+**187 SQL-callable functions** discovered via `#[pg_extern]` in `src/`.
 
 See [docs/SQL_REFERENCE.md](SQL_REFERENCE.md) for full signatures and examples.
 
@@ -124,6 +124,7 @@ See [docs/SQL_REFERENCE.md](SQL_REFERENCE.md) for full signatures and examples.
 | `pgtrickle.qualify_output_delta_recovery()` | `pgtrickle` | `text` | Exercise the fixed Delta V1 downstream recovery scenarios. |
 | `pgtrickle.quiesce()` | `pgtrickle` | `` | Quiesce capture and refresh dispatch before a PostgreSQL or extension upgrade. |
 | `pgtrickle.rebuild_cdc_triggers()` | `pgtrickle` | `text` | Returns `'done'` on success. |
+| `pgtrickle.rebuild_row_id_indexes()` | `pgtrickle` | `text` | Called automatically during `ALTER EXTENSION pg_trickle UPDATE` to `0.110.0` and safe to run idempotently at any time. |
 | `pgtrickle.recommend_refresh_mode()` | `pgtrickle` | `` | Read-only — no side effects. |
 | `pgtrickle.recommend_schedule()` | `pgtrickle` | `jsonb` | PLAN-1 (v0.27.0): Return a schedule recommendation for the given stream table as a JSONB object with keys: `recommended_interval_seconds`, `peak_window_cron`, `confidence` (0–1), `reasoning`. |
 | `pgtrickle.recommend_target_freshness()` | `pgtrickle` | `SetOf row` | v0.90.0: Recommend a target from exact settled p95 evidence without changing the stream table or collecting new cost data. |

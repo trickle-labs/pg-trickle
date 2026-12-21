@@ -905,6 +905,13 @@
       "class": "admin_global",
       "execution_policy": "capability_specific"
     },
+    "pgtrickle.rebuild_row_id_indexes()": {
+      "schema": "pgtrickle",
+      "name": "rebuild_row_id_indexes",
+      "identity_arguments": "",
+      "class": "admin_global",
+      "execution_policy": "capability_specific"
+    },
     "pgtrickle.recover_capture_instance()": {
       "schema": "pgtrickle",
       "name": "recover_capture_instance",

@@ -379,6 +379,571 @@ pub(super) fn rebuild_cdc_triggers() -> &'static str {
     "done"
 }
 
+#[derive(Debug, Clone)]
+struct StreamTableIndexMigrationTarget {
+    pgt_id: i64,
+    pgt_relid: pg_sys::Oid,
+    table_schema: String,
+    table_name: String,
+    refresh_mode: String,
+    topk_limit: Option<i32>,
+}
+
+#[derive(Debug, Clone)]
+struct CandidateCoveringIndex {
+    index_oid: pg_sys::Oid,
+    index_ns_oid: pg_sys::Oid,
+    index_schema: String,
+    index_name: String,
+    is_unique: bool,
+    is_replident: bool,
+    is_probe_expr: bool,
+    indnkeyatts: i32,
+    indnatts: i32,
+    with_clause: Option<String>,
+    tablespace_name: Option<String>,
+}
+
+fn load_st_output_columns_for_index_migration(
+    relid: pg_sys::Oid,
+) -> Result<Vec<helpers::ColumnDef>, PgTrickleError> {
+    Spi::connect(|client| {
+        let rows = client
+            .select(
+                "SELECT a.attname::text, a.atttypid, a.atttypmod \
+                 FROM pg_catalog.pg_attribute a \
+                 WHERE a.attrelid = $1 \
+                   AND a.attnum > 0 \
+                   AND NOT a.attisdropped \
+                   AND NOT pg_catalog.starts_with(a.attname::text, '__pgt_') \
+                 ORDER BY a.attnum",
+                None,
+                &[relid.into()],
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        let mut cols = Vec::new();
+        for row in rows {
+            let name = row
+                .get::<String>(1)
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                .unwrap_or_default();
+            let type_oid = row
+                .get::<pg_sys::Oid>(2)
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                .unwrap_or(pg_sys::InvalidOid);
+            let typmod = row
+                .get::<i32>(3)
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                .unwrap_or(-1);
+            cols.push(helpers::ColumnDef {
+                name,
+                type_oid: pgrx::PgOid::from(type_oid),
+                typmod,
+            });
+        }
+        Ok(cols)
+    })
+}
+
+fn load_candidate_covering_indexes(
+    relid: pg_sys::Oid,
+) -> Result<Vec<CandidateCoveringIndex>, PgTrickleError> {
+    Spi::connect(|client| {
+        let rows = client
+            .select(
+                "SELECT i.indexrelid,
+                        idx_ns.oid AS index_ns_oid,
+                        idx_ns.nspname::text AS index_schema,
+                        idx.relname::text AS index_name,
+                        i.indisunique,
+                        i.indisreplident,
+                        (i.indexprs IS NOT NULL) AS is_probe_expr,
+                        i.indnkeyatts::int,
+                        i.indnatts::int,
+                        (
+                            SELECT pg_catalog.string_agg(
+                                pg_catalog.format(
+                                    '%I = %L',
+                                    pg_catalog.split_part(opt, '=', 1),
+                                    pg_catalog.substr(opt, pg_catalog.strpos(opt, '=') + 1)
+                                ),
+                                ', '
+                            )
+                            FROM pg_catalog.unnest(idx.reloptions) AS opt
+                        ) AS with_clause,
+                        CASE
+                            WHEN idx.reltablespace <> 0 THEN (
+                                SELECT ts.spcname::text
+                                FROM pg_catalog.pg_tablespace ts
+                                WHERE ts.oid = idx.reltablespace
+                            )
+                            ELSE NULL
+                        END AS tablespace_name
+                 FROM pg_catalog.pg_index i
+                 JOIN pg_catalog.pg_class idx ON idx.oid = i.indexrelid
+                 JOIN pg_catalog.pg_namespace idx_ns ON idx_ns.oid = idx.relnamespace
+                 JOIN pg_catalog.pg_am am ON am.oid = idx.relam
+                 JOIN pg_catalog.pg_attribute rid_att
+                   ON rid_att.attrelid = i.indrelid
+                  AND rid_att.attname = '__pgt_row_id'
+                  AND rid_att.attnum > 0
+                  AND NOT rid_att.attisdropped
+                 JOIN pg_catalog.pg_opclass op ON op.oid = i.indclass[0]
+                 WHERE i.indrelid = $1
+                   AND am.amname = 'btree'
+                   AND NOT i.indisprimary
+                   AND NOT i.indisexclusion
+                   AND i.indpred IS NULL
+                   AND i.indisvalid
+                   AND i.indisready
+                   AND i.indislive
+                   AND i.indnkeyatts = 1
+                   AND i.indnatts > i.indnkeyatts
+                   AND i.indoption[0] = 0
+                   AND op.opcdefault
+                   AND op.opcintype = rid_att.atttypid
+                   AND NOT EXISTS (
+                       SELECT 1 FROM pg_catalog.pg_constraint con
+                       WHERE con.conrelid = i.indrelid
+                         AND con.conindid = i.indexrelid
+                   )
+                   AND (
+                       (
+                           i.indexprs IS NULL
+                           AND i.indkey[0] = rid_att.attnum
+                           AND pg_catalog.pg_get_indexdef(i.indexrelid, 1, true) = '__pgt_row_id'
+                       )
+                       OR (
+                           i.indexprs IS NOT NULL
+                           AND i.indkey[0] = 0
+                           AND pg_catalog.pg_get_indexdef(i.indexrelid, 1, true)
+                               IN ('pgtrickle.row_probe_v1(__pgt_row_id)', 'row_probe_v1(__pgt_row_id)')
+                           AND EXISTS (
+                               SELECT 1
+                               FROM pg_catalog.pg_depend d
+                               JOIN pg_catalog.pg_proc p ON p.oid = d.refobjid
+                               JOIN pg_catalog.pg_namespace pn ON pn.oid = p.pronamespace
+                               WHERE d.classid = 'pg_catalog.pg_class'::regclass
+                                 AND d.objid = i.indexrelid
+                                 AND d.refclassid = 'pg_catalog.pg_proc'::regclass
+                                 AND pn.nspname = 'pgtrickle'
+                                 AND p.proname = 'row_probe_v1'
+                           )
+                       )
+                   )
+                 ORDER BY i.indexrelid",
+                None,
+                &[relid.into()],
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+
+        let mut candidates = Vec::new();
+        for row in rows {
+            candidates.push(CandidateCoveringIndex {
+                index_oid: row
+                    .get::<pg_sys::Oid>(1)
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                    .unwrap_or(pg_sys::InvalidOid),
+                index_ns_oid: row
+                    .get::<pg_sys::Oid>(2)
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                    .unwrap_or(pg_sys::InvalidOid),
+                index_schema: row
+                    .get::<String>(3)
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                    .unwrap_or_default(),
+                index_name: row
+                    .get::<String>(4)
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                    .unwrap_or_default(),
+                is_unique: row
+                    .get::<bool>(5)
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                    .unwrap_or(false),
+                is_replident: row
+                    .get::<bool>(6)
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                    .unwrap_or(false),
+                is_probe_expr: row
+                    .get::<bool>(7)
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                    .unwrap_or(false),
+                indnkeyatts: row
+                    .get::<i32>(8)
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                    .unwrap_or(1),
+                indnatts: row
+                    .get::<i32>(9)
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                    .unwrap_or(1),
+                with_clause: row
+                    .get::<String>(10)
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?,
+                tablespace_name: row
+                    .get::<String>(11)
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?,
+            });
+        }
+        Ok(candidates)
+    })
+}
+
+fn load_included_columns(
+    candidate: &CandidateCoveringIndex,
+) -> Result<Option<Vec<helpers::ColumnDef>>, PgTrickleError> {
+    if candidate.indnatts <= candidate.indnkeyatts {
+        return Ok(Some(Vec::new()));
+    }
+    Spi::connect(|client| {
+        let rows = client
+            .select(
+                "SELECT a.attname::text, a.atttypid, a.atttypmod, a.attisdropped \
+                 FROM pg_catalog.generate_series($2::int, $3::int) AS pos(k) \
+                 JOIN pg_catalog.pg_index i ON i.indexrelid = $1 \
+                 LEFT JOIN pg_catalog.pg_attribute a \
+                   ON a.attrelid = i.indrelid \
+                  AND a.attnum = i.indkey[pos.k] \
+                  AND a.attnum > 0 \
+                 ORDER BY pos.k",
+                None,
+                &[
+                    candidate.index_oid.into(),
+                    candidate.indnkeyatts.into(),
+                    (candidate.indnatts - 1).into(),
+                ],
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+
+        let mut cols = Vec::new();
+        for row in rows {
+            let Some(name) = row
+                .get::<String>(1)
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+            else {
+                return Ok(None);
+            };
+            let Some(type_oid) = row
+                .get::<pg_sys::Oid>(2)
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+            else {
+                return Ok(None);
+            };
+            let typmod = row
+                .get::<i32>(3)
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                .unwrap_or(-1);
+            let is_dropped = row
+                .get::<bool>(4)
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                .unwrap_or(true);
+            if is_dropped || type_oid == pg_sys::InvalidOid {
+                return Ok(None);
+            }
+            cols.push(helpers::ColumnDef {
+                name,
+                type_oid: pgrx::PgOid::from(type_oid),
+                typmod,
+            });
+        }
+        Ok(Some(cols))
+    })
+}
+
+fn resolve_identity_columns_for_index_migration(
+    target: &StreamTableIndexMigrationTarget,
+    output_columns: &[helpers::ColumnDef],
+) -> Vec<helpers::ColumnDef> {
+    if target.refresh_mode.eq_ignore_ascii_case("FULL") || target.topk_limit.is_some() {
+        return output_columns.to_vec();
+    }
+    let Ok(Some(meta)) = StreamTableMeta::get_by_id(target.pgt_id) else {
+        return output_columns.to_vec();
+    };
+    let subtxn = crate::scheduler::SubTransaction::begin();
+    let parsed = pgrx::PgTryBuilder::new(std::panic::AssertUnwindSafe(|| {
+        crate::refresh::with_stream_owner(&meta, || {
+            crate::dvm::parse_defining_query_full(&meta.defining_query)
+        })
+    }))
+    .catch_others(|_| Err(PgTrickleError::InternalError("parse failed".to_string())))
+    .execute();
+    match parsed {
+        Ok(tree) => {
+            subtxn.commit();
+            helpers::row_identity_columns(output_columns, Some(&tree))
+        }
+        Err(_) => {
+            subtxn.rollback();
+            output_columns.to_vec()
+        }
+    }
+}
+
+fn candidate_covering_index_is_safe(
+    target: &StreamTableIndexMigrationTarget,
+    candidate: &CandidateCoveringIndex,
+    output_columns: &[helpers::ColumnDef],
+    block_size: usize,
+) -> Result<bool, PgTrickleError> {
+    let Some(included_columns) = load_included_columns(candidate)? else {
+        return Ok(false);
+    };
+    match helpers::classify_covering_index_safety(output_columns, &included_columns, block_size) {
+        helpers::CoveringIndexSafety::Safe => Ok(true),
+        helpers::CoveringIndexSafety::Unsafe => Ok(false),
+        helpers::CoveringIndexSafety::NeedsIdentityColumns => {
+            let identity_columns =
+                resolve_identity_columns_for_index_migration(target, output_columns);
+            Ok(helpers::covering_index_is_safe_with_block_size(
+                output_columns,
+                &included_columns,
+                &identity_columns,
+                block_size,
+            ))
+        }
+    }
+}
+
+fn allocate_temp_row_id_index_name(
+    index_ns_oid: pg_sys::Oid,
+    pgt_id: i64,
+    index_oid: pg_sys::Oid,
+) -> Result<String, PgTrickleError> {
+    for attempt in 0u32..1000 {
+        let candidate = if attempt == 0 {
+            format!("__pgt_mig_rid_{}_{}", pgt_id, index_oid.to_u32())
+        } else {
+            format!(
+                "__pgt_mig_rid_{}_{}_{}",
+                pgt_id,
+                index_oid.to_u32(),
+                attempt
+            )
+        };
+        let exists = Spi::get_one_with_args::<bool>(
+            "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_class WHERE relnamespace = $1 AND relname = $2)",
+            &[index_ns_oid.into(), candidate.as_str().into()],
+        )
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+        .unwrap_or(true);
+        if !exists {
+            return Ok(candidate);
+        }
+    }
+    Err(PgTrickleError::InternalError(format!(
+        "exhausted temporary row-id index names for stream table {}",
+        pgt_id
+    )))
+}
+
+fn rebuild_row_id_indexes_impl() -> Result<serde_json::Value, PgTrickleError> {
+    let targets: Vec<StreamTableIndexMigrationTarget> = Spi::connect(|client| {
+        let rows = client
+            .select(
+                "SELECT st.pgt_id,
+                        st.pgt_relid,
+                        tbl_ns.nspname::text,
+                        tbl.relname::text,
+                        st.refresh_mode::text,
+                        st.topk_limit
+                 FROM pgtrickle.pgt_stream_tables st
+                 JOIN pg_catalog.pg_class tbl ON tbl.oid = st.pgt_relid
+                 JOIN pg_catalog.pg_namespace tbl_ns ON tbl_ns.oid = tbl.relnamespace
+                 WHERE tbl.relkind IN ('r', 'p')
+                 ORDER BY st.pgt_id",
+                None,
+                &[],
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(StreamTableIndexMigrationTarget {
+                pgt_id: row
+                    .get::<i64>(1)
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                    .unwrap_or_default(),
+                pgt_relid: row
+                    .get::<pg_sys::Oid>(2)
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                    .unwrap_or(pg_sys::InvalidOid),
+                table_schema: row
+                    .get::<String>(3)
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                    .unwrap_or_default(),
+                table_name: row
+                    .get::<String>(4)
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                    .unwrap_or_default(),
+                refresh_mode: row
+                    .get::<String>(5)
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                    .unwrap_or_default(),
+                topk_limit: row
+                    .get::<i32>(6)
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?,
+            });
+        }
+        Ok(out)
+    })?;
+
+    let block_size = helpers::current_block_size();
+    let mut stream_tables_scanned = 0usize;
+    let mut covering_indexes_inspected = 0usize;
+    let mut indexes_replaced = 0usize;
+    let mut indexes_preserved = 0usize;
+
+    for target in targets {
+        stream_tables_scanned += 1;
+        let candidates = load_candidate_covering_indexes(target.pgt_relid)?;
+        if candidates.is_empty() {
+            continue;
+        }
+
+        let output_columns = load_st_output_columns_for_index_migration(target.pgt_relid)?;
+        let mut has_unsafe_index = false;
+        let mut preliminary_safe = 0usize;
+        for candidate in &candidates {
+            if candidate_covering_index_is_safe(&target, candidate, &output_columns, block_size)? {
+                preliminary_safe += 1;
+            } else {
+                has_unsafe_index = true;
+            }
+        }
+
+        if !has_unsafe_index {
+            covering_indexes_inspected += candidates.len();
+            indexes_preserved += preliminary_safe;
+            continue;
+        }
+
+        Spi::run_with_args(
+            "SELECT pg_catalog.pg_advisory_xact_lock($1)",
+            &[target.pgt_id.into()],
+        )
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+
+        let current_rel = Spi::connect(|client| {
+            let mut rows = client
+                .select(
+                    "SELECT tbl_ns.nspname::text, tbl.relname::text \
+                     FROM pg_catalog.pg_class tbl \
+                     JOIN pg_catalog.pg_namespace tbl_ns ON tbl_ns.oid = tbl.relnamespace \
+                     WHERE tbl.oid = $1 AND tbl.relkind IN ('r', 'p')",
+                    Some(1),
+                    &[target.pgt_relid.into()],
+                )
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+            if let Some(row) = rows.next() {
+                let schema = row
+                    .get::<String>(1)
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                    .unwrap_or_default();
+                let name = row
+                    .get::<String>(2)
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                    .unwrap_or_default();
+                Ok(Some((schema, name)))
+            } else {
+                Ok(None)
+            }
+        })?;
+        let Some((table_schema, table_name)) = current_rel else {
+            continue;
+        };
+
+        let locked_target = StreamTableIndexMigrationTarget {
+            table_schema,
+            table_name,
+            ..target
+        };
+
+        // nosemgrep: rust.spi.run.dynamic-format — schema and table names are quote_identifier-escaped from pg_class/pg_namespace.
+        Spi::run(&format!(
+            "LOCK TABLE {}.{} IN ACCESS EXCLUSIVE MODE",
+            helpers::quote_identifier(&locked_target.table_schema),
+            helpers::quote_identifier(&locked_target.table_name),
+        ))
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+
+        let locked_candidates = load_candidate_covering_indexes(locked_target.pgt_relid)?;
+        let locked_output_columns =
+            load_st_output_columns_for_index_migration(locked_target.pgt_relid)?;
+
+        cdc::with_internal_trigger_ddl(|| {
+            for candidate in &locked_candidates {
+                covering_indexes_inspected += 1;
+                if candidate_covering_index_is_safe(
+                    &locked_target,
+                    candidate,
+                    &locked_output_columns,
+                    block_size,
+                )? {
+                    indexes_preserved += 1;
+                    continue;
+                }
+
+                let tmp_name = allocate_temp_row_id_index_name(
+                    candidate.index_ns_oid,
+                    locked_target.pgt_id,
+                    candidate.index_oid,
+                )?;
+                let stmts = helpers::build_replacement_row_id_index_statements(
+                    &helpers::ReplacementIndexSpec {
+                        table_schema: &locked_target.table_schema,
+                        table_name: &locked_target.table_name,
+                        index_schema: &candidate.index_schema,
+                        index_name: &candidate.index_name,
+                        tmp_index_name: &tmp_name,
+                        is_unique: candidate.is_unique,
+                        is_replident: candidate.is_replident,
+                        is_probe_expr: candidate.is_probe_expr,
+                        with_clause: candidate.with_clause.as_deref(),
+                        tablespace: candidate.tablespace_name.as_deref(),
+                    },
+                );
+                for stmt in stmts {
+                    // nosemgrep: rust.spi.run.dynamic-format — all identifiers and options are quote_identifier/pg_catalog.format-escaped.
+                    Spi::run(&stmt).map_err(|e| {
+                        PgTrickleError::SpiError(format!(
+                            "failed replacing unsafe covering index {}.{}: {e}",
+                            candidate.index_schema, candidate.index_name
+                        ))
+                    })?;
+                }
+                indexes_replaced += 1;
+            }
+            Ok(())
+        })?;
+    }
+
+    Ok(serde_json::json!({
+        "status": "ok",
+        "stream_tables_scanned": stream_tables_scanned,
+        "covering_indexes_inspected": covering_indexes_inspected,
+        "indexes_replaced": indexes_replaced,
+        "indexes_preserved": indexes_preserved,
+    }))
+}
+
+/// Replace any unsafe extension-managed covering `__pgt_row_id` indexes on
+/// registered stream tables with non-covering bounded indexes while preserving
+/// key expressions, uniqueness, replica identity, safe covering indexes, and
+/// unrelated user indexes.
+///
+/// Called automatically during `ALTER EXTENSION pg_trickle UPDATE` to `0.110.0`
+/// and safe to run idempotently at any time. Any error aborts the transaction
+/// so no partially migrated index state can persist.
+#[pg_extern(schema = "pgtrickle")]
+pub(super) fn rebuild_row_id_indexes() -> String {
+    match rebuild_row_id_indexes_impl() {
+        Ok(report) => report.to_string(),
+        Err(e) => {
+            pgrx::error!("pg_trickle: rebuild_row_id_indexes: {}", e);
+        }
+    }
+}
+
 /// Parse a Prometheus/GNU-style duration string and return seconds.
 ///
 /// Used by SQL views to compare schedule. Returns NULL for invalid input
