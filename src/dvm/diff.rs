@@ -95,7 +95,7 @@ pub struct CdcContext {
 /// Reusable differentiation state and snapshot caches.
 pub struct CacheContext {
     cte_registry: CteRegistry,
-    cte_delta_cache: HashMap<usize, DiffResult>,
+    cte_delta_cache: HashMap<(usize, bool), DiffResult>,
     scan_pushed_predicate: Option<Expr>,
     scan_delta_ctes: HashMap<(u32, String), String>,
     scan_delta_ctes_by_oid: HashMap<u32, String>,
@@ -567,12 +567,13 @@ impl CdcContext {
 }
 
 impl CacheContext {
-    fn get_cte_delta(&self, cte_id: usize) -> Option<&DiffResult> {
-        self.cte_delta_cache.get(&cte_id)
+    fn get_cte_delta(&self, cte_id: usize, endpoint_join_required: bool) -> Option<&DiffResult> {
+        self.cte_delta_cache.get(&(cte_id, endpoint_join_required))
     }
 
-    fn set_cte_delta(&mut self, cte_id: usize, result: DiffResult) {
-        self.cte_delta_cache.insert(cte_id, result);
+    fn set_cte_delta(&mut self, cte_id: usize, endpoint_join_required: bool, result: DiffResult) {
+        self.cte_delta_cache
+            .insert((cte_id, endpoint_join_required), result);
     }
 }
 
@@ -800,6 +801,12 @@ impl DiffContext {
 
     pub(crate) fn has_builtin_equality(&self, oid: u32) -> bool {
         self.cdc.builtin_equality_types.contains(&oid)
+    }
+
+    pub(crate) fn builtin_equality_types_sorted(&self) -> Vec<u32> {
+        let mut types: Vec<u32> = self.cdc.builtin_equality_types.iter().copied().collect();
+        types.sort_unstable();
+        types
     }
 
     pub(crate) fn set_builtin_equality_types(&mut self, types: HashSet<u32>) {
@@ -1071,14 +1078,16 @@ impl DiffContext {
         self
     }
 
-    /// Look up a cached CTE delta result by `cte_id`.
+    /// Look up a cached CTE delta result by `cte_id` and `endpoint_join_required`.
     pub fn get_cte_delta(&self, cte_id: usize) -> Option<&DiffResult> {
-        self.cache.get_cte_delta(cte_id)
+        self.cache
+            .get_cte_delta(cte_id, self.endpoint_join_required)
     }
 
-    /// Cache a CTE delta result.
+    /// Cache a CTE delta result keyed by `(cte_id, endpoint_join_required)`.
     pub fn set_cte_delta(&mut self, cte_id: usize, result: DiffResult) {
-        self.cache.set_cte_delta(cte_id, result);
+        self.cache
+            .set_cte_delta(cte_id, self.endpoint_join_required, result);
     }
 
     /// Generate the complete delta query for an operator tree.
@@ -2031,6 +2040,20 @@ mod tests {
         let cached = ctx.get_cte_delta(0).unwrap();
         assert_eq!(cached.cte_name, "cte_1");
         assert!(cached.is_deduplicated);
+
+        ctx.endpoint_join_required = true;
+        assert!(ctx.get_cte_delta(0).is_none());
+        let endpoint_result = DiffResult {
+            cte_name: "cte_2".to_string(),
+            columns: vec!["id".to_string()],
+            schema: RelationSchema::from_names(&["id".to_string()]),
+            is_deduplicated: false,
+            has_key_changed: false,
+        };
+        ctx.set_cte_delta(0, endpoint_result);
+        assert_eq!(ctx.get_cte_delta(0).unwrap().cte_name, "cte_2");
+        ctx.endpoint_join_required = false;
+        assert_eq!(ctx.get_cte_delta(0).unwrap().cte_name, "cte_1");
     }
 
     // ── diff_node() dispatch ────────────────────────────────────────

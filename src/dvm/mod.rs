@@ -866,7 +866,6 @@ fn generate_delta_query_impl(
     let full_identity_expr = row_id_expr_for_tree(defining_query, Some(&result.tree));
     let mut ctx = DiffContext::new(prev_frontier.clone(), new_frontier.clone())
         .with_pgt_name(pgt_schema, pgt_name)
-        .with_cte_registry(result.cte_registry)
         .with_defining_query(defining_query);
     if let Some(pgt_id) = stage_pgt_id {
         ctx = ctx.with_setop_state_relation(crate::setop_state::qualified_state_relation(pgt_id));
@@ -886,21 +885,14 @@ fn generate_delta_query_impl(
     // scan operator can build a changed_cols bitmask filter.
     ctx.set_source_cdc_columns(resolve_cdc_columns_for_sources(&source_oids));
     ctx.set_source_deferred_keys(resolve_deferred_keys_for_sources(&source_oids)?);
-    let needs_endpoints = operators::join::computed_projection_needs_endpoints(&result.tree);
-    if needs_endpoints || (crate::refresh::current_graph_sources_locked() && source_oids.len() > 1)
-    {
-        ctx.set_builtin_equality_types(match stream_owner {
-            Some(st) => crate::refresh::with_stream_owner(st, resolve_builtin_equality_types)?,
-            None => resolve_builtin_equality_types()?,
-        });
-    }
-    if needs_endpoints {
-        ctx.set_fenced_endpoint_sources(resolve_fenced_endpoint_sources(
-            &source_oids,
-            prev_frontier,
-            new_frontier,
-        )?);
-    }
+    initialize_join_safety_metadata(
+        &mut ctx,
+        &result,
+        &source_oids,
+        stream_owner,
+        Some((prev_frontier, new_frontier)),
+    )?;
+    ctx = ctx.with_cte_registry(result.cte_registry);
 
     // A-2: Resolve key columns (GROUP BY, JOIN ON, WHERE) per source table
     // so the scan operator can compute a key-only bitmask for value-only
@@ -1372,19 +1364,18 @@ pub fn generate_delta_query_cached(
 ) -> Result<DeltaQueryResult, PgTrickleError> {
     // Decision traces describe a concrete differentiation, so bypass both
     // template caches while tracing is enabled.
-    let endpoint_join = if !prev_frontier.is_empty() && !new_frontier.is_empty() {
+    let use_concrete_path = !prev_frontier.is_empty() && !new_frontier.is_empty();
+    let needs_concrete_join = if use_concrete_path {
         match stream_owner {
             Some(st) => crate::refresh::with_stream_owner(st, || {
-                query_needs_endpoint_join_fence(defining_query)
+                query_requires_concrete_join_plan(defining_query)
             })?,
-            None => query_needs_endpoint_join_fence(defining_query)?,
+            None => query_requires_concrete_join_plan(defining_query)?,
         }
     } else {
         false
     };
-    if (crate::config::pg_trickle_dvm_decision_trace() || endpoint_join)
-        && !prev_frontier.is_empty()
-        && !new_frontier.is_empty()
+    if (crate::config::pg_trickle_dvm_decision_trace() || needs_concrete_join) && use_concrete_path
     {
         return generate_delta_query_staged(
             pgt_id,
@@ -1415,7 +1406,7 @@ pub fn generate_delta_query_cached(
 
     // Invalidate templates predating deferred-key histories, raw aggregate inputs, and endpoint joins.
     let query_hash = hash_string(&format!(
-        "v0.108.3-deferred-history:nonfinite-state:raw-aggregate-columns-v1:join-endpoints-v1:storage-type-align-v1:{defining_query}"
+        "v0.108.3-deferred-history:nonfinite-state:raw-aggregate-columns-v1:join-endpoints-v2:storage-type-align-v1:{defining_query}"
     ));
 
     // G8.1: Cross-session cache invalidation — flush if the shared
@@ -1588,7 +1579,6 @@ pub fn generate_delta_query_cached(
             .with_placeholders()
             .with_pgt_name(pgt_schema, pgt_name)
             .with_setop_state_relation(crate::setop_state::qualified_state_relation(pgt_id))
-            .with_cte_registry(result.cte_registry)
             .with_defining_query(defining_query);
         ctx.st_user_columns = Some(st_user_cols);
         ctx.st_full_row_identity_expr = Some(full_identity_expr);
@@ -1599,12 +1589,8 @@ pub fn generate_delta_query_cached(
         // P2-5: Resolve CDC column ordinals for bitmask filter.
         ctx.set_source_cdc_columns(resolve_cdc_columns_for_sources(&source_oids));
         ctx.set_source_deferred_keys(resolve_deferred_keys_for_sources(&source_oids)?);
-        if operators::join::computed_projection_needs_endpoints(&result.tree) {
-            ctx.set_builtin_equality_types(match stream_owner {
-                Some(st) => crate::refresh::with_stream_owner(st, resolve_builtin_equality_types)?,
-                None => resolve_builtin_equality_types()?,
-            });
-        }
+        initialize_join_safety_metadata(&mut ctx, &result, &source_oids, stream_owner, None)?;
+        ctx = ctx.with_cte_registry(result.cte_registry);
 
         // A-2: Resolve key columns for value-only UPDATE detection.
         ctx.set_source_key_columns(result.tree.source_key_columns_used());
@@ -1750,27 +1736,60 @@ fn resolve_cdc_columns_for_sources(source_oids: &[u32]) -> HashMap<u32, Vec<Stri
     map
 }
 
-pub(crate) fn query_needs_endpoint_join_fence(query: &str) -> Result<bool, PgTrickleError> {
-    if !query.to_ascii_lowercase().contains("join") {
-        return Ok(false);
+/// Initialize join endpoint safety metadata (`builtin_equality_types` and,
+/// when differential frontiers are supplied, `fenced_endpoint_sources`) on a
+/// `DiffContext` across both IMMEDIATE and DIFFERENTIAL execution paths.
+///
+/// Returns `true` when `builtin_equality_types` was resolved and populated.
+pub(crate) fn initialize_join_safety_metadata(
+    ctx: &mut DiffContext,
+    result: &ParseResult,
+    source_oids: &[u32],
+    stream_owner: Option<&crate::catalog::StreamTableMeta>,
+    endpoint_frontiers: Option<(&Frontier, &Frontier)>,
+) -> Result<bool, PgTrickleError> {
+    let needs_endpoints = operators::join::parse_result_needs_endpoints(result);
+    let needs_builtin_equality = needs_endpoints
+        || operators::join::parse_result_needs_builtin_equality(result)
+        || (crate::refresh::current_graph_sources_locked() && source_oids.len() > 1);
+    if needs_builtin_equality {
+        let types = match stream_owner {
+            Some(st) => crate::refresh::with_stream_owner(st, resolve_builtin_equality_types)?,
+            None => resolve_builtin_equality_types()?,
+        };
+        ctx.set_builtin_equality_types(types);
     }
-    parse_defining_query(query)
-        .map(|tree| operators::join::computed_projection_needs_endpoints(&tree))
+    if needs_endpoints && let Some((prev_frontier, new_frontier)) = endpoint_frontiers {
+        ctx.set_fenced_endpoint_sources(resolve_fenced_endpoint_sources(
+            source_oids,
+            prev_frontier,
+            new_frontier,
+        )?);
+    }
+    Ok(needs_builtin_equality)
+}
+
+pub(crate) fn query_needs_endpoint_join_fence(query: &str) -> Result<bool, PgTrickleError> {
+    parse_defining_query_full(query)
+        .map(|result| operators::join::parse_result_needs_endpoints(&result))
+}
+
+pub(crate) fn query_requires_concrete_join_plan(query: &str) -> Result<bool, PgTrickleError> {
+    parse_defining_query_full(query).map(|result| {
+        operators::join::parse_result_needs_endpoints(&result)
+            || operators::join::parse_result_needs_builtin_equality(&result)
+    })
 }
 
 pub(crate) fn query_needs_nested_projection_full_fallback(
     query: &str,
 ) -> Result<bool, PgTrickleError> {
-    if !query.to_ascii_lowercase().contains("join") {
-        return Ok(false);
-    }
-    let tree = parse_defining_query(query)?;
+    let result = parse_defining_query_full(query)?;
     let builtin_equality_types = resolve_builtin_equality_types()?;
     Ok(
-        operators::join::computed_projection_needs_nested_join_fallback_with_equality(
-            &tree,
-            |oid| builtin_equality_types.contains(&oid),
-        ),
+        operators::join::parse_result_needs_nested_join_fallback_with_equality(&result, |oid| {
+            builtin_equality_types.contains(&oid)
+        }),
     )
 }
 
@@ -1819,7 +1838,8 @@ fn resolve_fenced_endpoint_sources(
     Ok(fenced)
 }
 
-fn resolve_builtin_equality_types() -> Result<std::collections::HashSet<u32>, PgTrickleError> {
+pub(crate) fn resolve_builtin_equality_types()
+-> Result<std::collections::HashSet<u32>, PgTrickleError> {
     pgrx::Spi::connect(|client| {
         let rows = client
             .select(

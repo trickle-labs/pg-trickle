@@ -126,6 +126,8 @@
       "test_ivm_alter_stream_table_source_to_immediate",
       "test_ivm_cascading_immediate_sts",
       "test_ivm_concurrent_inserts_immediate",
+      "test_ivm_issue_1762_custom_equality_operator_and_search_path",
+      "test_ivm_issue_1762_union_all_nested_uuid_join_computed_projection",
       "test_ivm_replacement_failure_rolls_back_and_recovers",
       "test_ivm_scheduled_full_refresh_preserves_immediate_descendants"
     ],
@@ -13196,6 +13198,30 @@
       "observed_light_s": 0.927,
       "observed_full_s": 10.26
     },
+    "e2e_ivm_tests::test_ivm_issue_1762_custom_equality_operator_and_search_path": {
+      "allocation": "dual",
+      "features": "light-e2e (packaged ext) + pg18 (full container)",
+      "harness": "stock PG 18.6 packaged extension + custom E2E container",
+      "risk_surface": "IMMEDIATE IVM triggers / endpoint operator visibility / search_path cache",
+      "assertion": "Both unpreloaded packaged extension AND preloaded full runtime behavior match",
+      "isolation": "parallel",
+      "dual_reason": "Selected IMMEDIATE endpoint safety, operator visibility, and cache invalidation witnesses require verification in both light-e2e and full-e2e.",
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_ivm_tests::test_ivm_issue_1762_union_all_nested_uuid_join_computed_projection": {
+      "allocation": "dual",
+      "features": "light-e2e (packaged ext) + pg18 (full container)",
+      "harness": "stock PG 18.6 packaged extension + custom E2E container",
+      "risk_surface": "IMMEDIATE IVM triggers / nested joins inside UNION ALL",
+      "assertion": "Both unpreloaded packaged extension AND preloaded full runtime behavior match",
+      "isolation": "parallel",
+      "dual_reason": "Selected IMMEDIATE endpoint safety, nested join, and transaction rollback witnesses require verification in both light-e2e and full-e2e.",
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_ivm_tests::test_ivm_lateral_insert_with_mutable_inner_source_is_rejected": {
       "allocation": "light_only",
       "features": "light-e2e",
@@ -13446,6 +13472,18 @@
       "dual_reason": null,
       "cfg_note": null,
       "observed_light_s": 3.705,
+      "observed_full_s": null
+    },
+    "e2e_join_tests::test_differential_issue_1762_union_all_nested_uuid_join_and_custom_equality": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "SQL API, catalog metadata, manual DVM refresh, partition/view/error semantics",
+      "assertion": "Manual refresh / extension SQL assertions without bgworker dependency",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
       "observed_full_s": null
     },
     "e2e_join_tests::test_inner_join_erroring_non_equi_handles_self_and_nested_joins": {
@@ -28209,6 +28247,18 @@
       "observed_full_s": null
     },
     "e2e_upgrade_tests::test_upgrade_chain_function_parity_with_fresh_install": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "e2e-nightly",
+      "risk_surface": "Heavyweight fuzzing, TPC-H/benchmark scale, chaos, or long-running metamorphic checks",
+      "assertion": "Extended corpus/metamorphic/scale SLA and convergence oracle",
+      "isolation": "scheduled",
+      "dual_reason": null,
+      "cfg_note": "#[ignore]",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_upgrade_tests::test_upgrade_chain_immediate_nested_join_union_all_issue_1762": {
       "allocation": "scheduled_only",
       "features": "pg18",
       "harness": "e2e-nightly",

@@ -4720,3 +4720,144 @@ async fn test_upgrade_replaces_legacy_covering_indexes_from_01083_and_01090() {
     )
     .await;
 }
+
+#[tokio::test]
+#[ignore]
+async fn test_upgrade_chain_immediate_nested_join_union_all_issue_1762() {
+    if !upgrade_image_available() {
+        return;
+    }
+    let from_version = std::env::var("PGS_UPGRADE_FROM").unwrap();
+    let to_version =
+        std::env::var("PGS_UPGRADE_TO").unwrap_or_else(|_| CURRENT_PG_TRICKLE_VERSION.into());
+    let lib_version = env!("CARGO_PKG_VERSION");
+    if to_version != lib_version {
+        eprintln!(
+            "SKIP: requires SQL version to match binary version ({lib_version}), got PGS_UPGRADE_TO={to_version}"
+        );
+        return;
+    }
+
+    let db = E2eDb::new_without_extension().await;
+    db.execute(&format!(
+        "CREATE EXTENSION pg_trickle VERSION '{from_version}' CASCADE"
+    ))
+    .await;
+
+    db.execute_seq(&[
+        "CREATE TABLE upg_org (id uuid PRIMARY KEY, name text NOT NULL)",
+        "CREATE TABLE upg_prod (id uuid PRIMARY KEY, meta json NOT NULL, props jsonb NOT NULL DEFAULT '{}'::jsonb)",
+        "CREATE TABLE upg_mem (id uuid PRIMARY KEY, org_id uuid NOT NULL, prod_id uuid NOT NULL)",
+        "CREATE TABLE upg_other (id uuid PRIMARY KEY, meta json NOT NULL, props jsonb NOT NULL DEFAULT '{}'::jsonb)",
+    ])
+    .await;
+
+    let o1 = "20000000-0000-0000-0000-000000000001";
+    let p1 = "20000000-0000-0000-0000-000000000010";
+    let p2 = "20000000-0000-0000-0000-000000000011";
+    let m1 = "20000000-0000-0000-0000-000000000100";
+    let m2 = "20000000-0000-0000-0000-000000000101";
+
+    db.execute_seq(&[
+        &format!("INSERT INTO upg_org VALUES ('{o1}', 'acme')"),
+        &format!(
+            "INSERT INTO upg_prod VALUES ('{p1}', '{{\"k\":\"v1\"}}', '{{\"k\":\"v1\"}}'::jsonb)"
+        ),
+        &format!("INSERT INTO upg_mem VALUES ('{m1}', '{o1}', '{p1}')"),
+    ])
+    .await;
+
+    let pre_upgrade_query = "
+        SELECT o.id::text || ':' || p.id::text AS computed_id,
+               p.props::text AS payload
+        FROM upg_mem m
+        JOIN upg_org o ON o.id = m.org_id
+        JOIN upg_prod p ON p.id = m.prod_id
+        UNION ALL
+        SELECT x.id::text AS computed_id,
+               x.props::text AS payload
+        FROM upg_other x
+    ";
+    // In single-binary upgrade images (`pg_trickle_upgrade_e2e`), pre-V3 SQL
+    // schemas (`0.106.1`) do not yet contain `pgtrickle.encode_row_id_v3`, so
+    // pre-upgrade `create_stream_table` only runs when the installed SQL
+    // version already exposes it (e.g. `0.109.0 -> 0.110.0`).
+    let has_v3_row_id: bool = db
+        .query_scalar(
+            "SELECT count(*) > 0 FROM pg_proc \
+             WHERE proname = 'encode_row_id_v3' AND pronamespace = 'pgtrickle'::regnamespace",
+        )
+        .await;
+    if has_v3_row_id {
+        db.execute(&format!(
+            "SELECT pgtrickle.create_stream_table('upg_pre_imm_1762_st', $${pre_upgrade_query}$$, NULL, 'IMMEDIATE')"
+        ))
+        .await;
+    }
+
+    db.execute(&format!(
+        "ALTER EXTENSION pg_trickle UPDATE TO '{to_version}'"
+    ))
+    .await;
+
+    let query = "
+        SELECT o.id::text || ':' || p.id::text AS computed_id,
+               p.meta::text AS payload
+        FROM upg_mem m
+        JOIN upg_org o ON o.id = m.org_id
+        JOIN upg_prod p ON p.id = m.prod_id
+        UNION ALL
+        SELECT x.id::text AS computed_id,
+               x.meta::text AS payload
+        FROM upg_other x
+    ";
+
+    db.execute(&format!(
+        "SELECT pgtrickle.create_stream_table('upg_imm_1762_st', $${query}$$, NULL, 'IMMEDIATE')"
+    ))
+    .await;
+    db.create_st("upg_diff_1762_st", query, "1m", "DIFFERENTIAL")
+        .await;
+
+    db.execute("DELETE FROM upg_other WHERE false").await;
+    db.execute(&format!(
+        "INSERT INTO upg_prod VALUES ('{p2}', '{{\"k\":\"v2\"}}', '{{\"k\":\"v2\"}}'::jsonb)"
+    ))
+    .await;
+    db.execute(&format!(
+        "INSERT INTO upg_mem VALUES ('{m2}', '{o1}', '{p2}')"
+    ))
+    .await;
+    db.execute(&format!(
+        "UPDATE upg_prod SET meta = '{{\"k\":\"v1-u\"}}', props = '{{\"k\":\"v1-u\"}}'::jsonb WHERE id = '{p1}'"
+    ))
+    .await;
+
+    if has_v3_row_id {
+        db.assert_st_matches_query("upg_pre_imm_1762_st", pre_upgrade_query)
+            .await;
+    }
+    db.assert_st_matches_query("upg_imm_1762_st", query).await;
+    db.try_execute_with_config(
+        &[
+            "SET pg_trickle.refresh_strategy = 'differential'",
+            "SET pg_trickle.differential_max_change_ratio = 0",
+        ],
+        "SELECT pgtrickle.refresh_stream_table('upg_diff_1762_st')",
+    )
+    .await
+    .expect("upgraded DIFFERENTIAL refresh must succeed");
+    let (diff_action, diff_fallback): (String, bool) = sqlx::query_as(
+        "SELECT h.action, h.was_full_fallback \
+         FROM pgtrickle.pgt_refresh_history h \
+         JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+         WHERE st.pgt_name = 'upg_diff_1762_st' \
+         ORDER BY h.refresh_id DESC LIMIT 1",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("read upgrade differential refresh history");
+    assert_eq!(diff_action, "DIFFERENTIAL");
+    assert!(!diff_fallback);
+    db.assert_st_matches_query("upg_diff_1762_st", query).await;
+}

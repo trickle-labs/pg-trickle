@@ -129,7 +129,7 @@ struct IvmCacheKey {
 /// output columns, and the hash of the defining query for invalidation.
 #[derive(Clone)]
 struct CachedIvmDelta {
-    /// Hash of the defining query — for staleness detection.
+    /// Hash of the defining query and search_path — for staleness detection.
     defining_query_hash: u64,
     /// Pre-computed delta SQL (references transition temp tables).
     delta_sql: String,
@@ -137,6 +137,9 @@ struct CachedIvmDelta {
     user_columns: Vec<String>,
     /// Whether the delta emits at most one row per row identity.
     is_deduplicated: bool,
+    /// Sorted built-in equality type OIDs observed when building this entry,
+    /// if the plan's safety depends on visible `pg_catalog` equality operators.
+    builtin_equality_types: Option<Vec<u32>>,
     /// STAB-2 (v0.30.0): Insertion order counter for clock-style eviction.
     last_used: u64,
 }
@@ -1223,7 +1226,10 @@ fn get_or_compute_ivm_delta(
     use crate::version::Frontier;
 
     let defining_query = &st.defining_query;
-    let query_hash = hash_str(&format!("storage-type-align-v1:{defining_query}"));
+    let query_hash = hash_str(&format!(
+        "storage-type-align-v1:ivm-endpoints-v1:sp={}:{defining_query}",
+        st.defining_search_path
+    ));
 
     let cache_key = IvmCacheKey {
         pgt_id,
@@ -1255,21 +1261,44 @@ fn get_or_compute_ivm_delta(
     });
 
     if let Some(entry) = cached {
-        return Ok((entry.delta_sql, entry.user_columns, entry.is_deduplicated));
+        let operator_visibility_unchanged = match &entry.builtin_equality_types {
+            Some(cached_types) => {
+                let mut current_types: Vec<u32> = crate::refresh::with_stream_owner(
+                    st,
+                    crate::dvm::resolve_builtin_equality_types,
+                )?
+                .into_iter()
+                .collect();
+                current_types.sort_unstable();
+                &current_types == cached_types
+            }
+            None => true,
+        };
+        if operator_visibility_unchanged {
+            return Ok((entry.delta_sql, entry.user_columns, entry.is_deduplicated));
+        }
     }
 
     // Cache miss — parse, differentiate, and cache.
-    let (result, defining_col_types) = crate::refresh::with_stream_owner(st, || {
-        let mut result = parse_defining_query_full(defining_query)?;
-        crate::dvm::parser::enrich_vector_aggregates(defining_query, &mut result, false)?;
-        let defining_col_types = crate::dvm::parser::analyzed_output_column_types(defining_query);
-        Ok((result, defining_col_types))
-    })
-    .map_err(|e| {
-        PgTrickleError::InternalError(format!("Failed to parse defining query for IVM: {e}"))
-    })?;
-    let op_tree = result.tree;
-    let cte_registry = result.cte_registry;
+    let (result, defining_col_types, full_identity_expr) =
+        crate::refresh::with_stream_owner(st, || {
+            let mut result = parse_defining_query_full(defining_query)?;
+            crate::dvm::parser::enrich_vector_aggregates(defining_query, &mut result, false)?;
+            let defining_col_types =
+                crate::dvm::parser::analyzed_output_column_types(defining_query);
+            let full_identity_expr =
+                crate::dvm::row_id_expr_for_tree(defining_query, Some(&result.tree));
+            Ok((result, defining_col_types, full_identity_expr))
+        })
+        .map_err(|e| {
+            PgTrickleError::InternalError(format!("Failed to parse defining query for IVM: {e}"))
+        })?;
+
+    // Collect source OIDs across both main tree and CTE bodies before moving cte_registry.
+    let mut source_oids: Vec<u32> = result.tree.source_oids();
+    source_oids.extend(result.cte_registry.source_oids());
+    source_oids.sort_unstable();
+    source_oids.dedup();
 
     // Build transition table names for the copied trigger transition rows.
     let mut tables = HashMap::new();
@@ -1291,20 +1320,29 @@ fn get_or_compute_ivm_delta(
 
     // Create a DiffContext with transition table source.
     let dummy_frontier = Frontier::default();
-    let st_user_cols = op_tree.output_columns();
-    let has_pgt_count = op_tree.needs_pgt_count();
-    let full_identity_expr = crate::dvm::row_id_expr_for_tree(defining_query, Some(&op_tree));
+    let st_user_cols = result.tree.output_columns();
+    let has_pgt_count = result.tree.needs_pgt_count();
     let mut ctx = DiffContext::new(dummy_frontier.clone(), dummy_frontier)
         .with_delta_source(DeltaSource::TransitionTable { tables })
         .with_pgt_name(&st.pgt_schema, &st.pgt_name)
-        .with_cte_registry(cte_registry)
+        .with_cte_registry(result.cte_registry.clone())
         .with_defining_query(defining_query);
     ctx.st_user_columns = Some(st_user_cols);
     ctx.st_full_row_identity_expr = Some(full_identity_expr);
     ctx.st_has_pgt_count = has_pgt_count;
 
+    let used_builtin_equality = crate::dvm::initialize_join_safety_metadata(
+        &mut ctx,
+        &result,
+        &source_oids,
+        Some(st),
+        None,
+    )?;
+    let cached_builtin_equality_types =
+        used_builtin_equality.then(|| ctx.builtin_equality_types_sorted());
+
     // Differentiate the operator tree and align output columns/types to storage.
-    let mut diff_result = ctx.diff_node(&op_tree)?;
+    let mut diff_result = ctx.diff_node(&result.tree)?;
     if let Some(actual_st_cols) =
         crate::dvm::resolve_actual_st_output_columns(&st.pgt_schema, &st.pgt_name, Some(st))
     {
@@ -1346,6 +1384,7 @@ fn get_or_compute_ivm_delta(
                 delta_sql: delta_sql.clone(),
                 user_columns: user_columns.clone(),
                 is_deduplicated,
+                builtin_equality_types: cached_builtin_equality_types,
                 last_used: clock,
             },
         );

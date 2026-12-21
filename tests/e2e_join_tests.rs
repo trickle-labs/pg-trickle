@@ -1325,3 +1325,178 @@ async fn test_issue_1693_agg_over_join_where_having_three_way_and_non_algebraic(
         refresh_differential_and_assert(&db, name, query).await;
     }
 }
+
+#[tokio::test]
+async fn test_differential_issue_1762_union_all_nested_uuid_join_and_custom_equality() {
+    let mut db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+    db.alter_db_set_and_reconnect("pg_trickle.cdc_mode", "'trigger'")
+        .await;
+
+    db.execute_seq(&[
+        "CREATE TABLE d1762_org (id uuid PRIMARY KEY, name text NOT NULL)",
+        "CREATE TABLE d1762_prod (id uuid PRIMARY KEY, meta json)",
+        "CREATE TABLE d1762_mem (id uuid PRIMARY KEY, org_id uuid NOT NULL, prod_id uuid)",
+        "CREATE TABLE d1762_other (id uuid PRIMARY KEY, meta json)",
+        "CREATE SCHEMA d1762_custom_eq",
+        "CREATE FUNCTION d1762_custom_eq.uuid_always_false(uuid, uuid) RETURNS boolean \
+         LANGUAGE SQL IMMUTABLE AS 'SELECT false'",
+        "CREATE OPERATOR d1762_custom_eq.= (\
+            LEFTARG = uuid, RIGHTARG = uuid, \
+            FUNCTION = d1762_custom_eq.uuid_always_false\
+        )",
+    ])
+    .await;
+
+    let o1 = "30000000-0000-0000-0000-000000000001";
+    let o2 = "30000000-0000-0000-0000-000000000002";
+    let p1 = "30000000-0000-0000-0000-000000000010";
+    let p2 = "30000000-0000-0000-0000-000000000011";
+    let m1 = "30000000-0000-0000-0000-000000000100";
+    let m2 = "30000000-0000-0000-0000-000000000101";
+    let m3 = "30000000-0000-0000-0000-000000000102";
+    let x1 = "30000000-0000-0000-0000-000000000200";
+
+    db.execute_seq(&[
+        &format!("INSERT INTO d1762_org VALUES ('{o1}', 'acme'), ('{o2}', 'beta')"),
+        &format!("INSERT INTO d1762_prod VALUES ('{p1}', '{{\"k\":1}}'), ('{p2}', NULL)"),
+        &format!(
+            "INSERT INTO d1762_mem VALUES \
+             ('{m1}', '{o1}', '{p1}'), \
+             ('{m2}', '{o1}', '{p1}'), \
+             ('{m3}', '{o1}', NULL)"
+        ),
+        &format!("INSERT INTO d1762_other VALUES ('{x1}', '{{\"x\":1}}')"),
+    ])
+    .await;
+
+    let union_query = "
+        SELECT o.id::text || ':' || p.id::text AS computed_id,
+               p.meta::text AS payload
+        FROM d1762_mem m
+        JOIN d1762_org o ON o.id = m.org_id
+        JOIN d1762_prod p ON p.id = m.prod_id
+        UNION ALL
+        SELECT x.id::text AS computed_id,
+               x.meta::text AS payload
+        FROM d1762_other x
+    ";
+
+    let cte_union_query = "
+        WITH joined AS (
+            SELECT o.id::text || ':' || COALESCE(p.id::text, 'none') AS computed_id,
+                   p.meta::text AS payload
+            FROM d1762_mem m
+            JOIN d1762_org o ON o.id = m.org_id
+            LEFT JOIN d1762_prod p ON p.id = m.prod_id
+            WHERE o.name <> 'excluded'
+        )
+        SELECT computed_id, payload FROM joined
+        UNION ALL
+        SELECT x.id::text AS computed_id, x.meta::text AS payload FROM d1762_other x
+    ";
+
+    db.create_st("d1762_diff_st", union_query, "1m", "DIFFERENTIAL")
+        .await;
+    db.create_st("d1762_diff_cte_st", cte_union_query, "1m", "DIFFERENTIAL")
+        .await;
+    db.assert_st_matches_query("d1762_diff_st", union_query)
+        .await;
+    db.assert_st_matches_query("d1762_diff_cte_st", cte_union_query)
+        .await;
+
+    // Cycle 1: zero-row write + inserts + payload updates across all sources.
+    let p3 = "30000000-0000-0000-0000-000000000012";
+    let m4 = "30000000-0000-0000-0000-000000000103";
+    let x2 = "30000000-0000-0000-0000-000000000201";
+    db.execute_seq(&[
+        "DELETE FROM d1762_other WHERE false",
+        &format!("INSERT INTO d1762_prod VALUES ('{p3}', '{{\"k\":3}}')"),
+        &format!("INSERT INTO d1762_mem VALUES ('{m4}', '{o2}', '{p3}')"),
+        &format!("INSERT INTO d1762_other VALUES ('{x2}', '{{\"x\":2}}')"),
+        &format!("UPDATE d1762_prod SET meta = '{{\"k\":10}}' WHERE id = '{p1}'"),
+        &format!("UPDATE d1762_org SET name = 'acme-2' WHERE id = '{o1}'"),
+    ])
+    .await;
+    refresh_differential_and_assert(&db, "d1762_diff_st", union_query).await;
+    refresh_differential_and_assert(&db, "d1762_diff_cte_st", cte_union_query).await;
+
+    // Cycle 2: join-key changes (NULL <-> non-NULL), duplicate-key delete, and rollback.
+    db.execute_seq(&[
+        &format!("UPDATE d1762_mem SET prod_id = '{p1}' WHERE id = '{m3}'"),
+        &format!("UPDATE d1762_mem SET prod_id = NULL WHERE id = '{m4}'"),
+        &format!("DELETE FROM d1762_mem WHERE id = '{m2}'"),
+        &format!("DELETE FROM d1762_other WHERE id = '{x1}'"),
+    ])
+    .await;
+    db.execute_seq(&[
+        "BEGIN",
+        &format!("DELETE FROM d1762_prod WHERE id = '{p1}'"),
+        "ROLLBACK",
+    ])
+    .await;
+    refresh_differential_and_assert(&db, "d1762_diff_st", union_query).await;
+    refresh_differential_and_assert(&db, "d1762_diff_cte_st", cte_union_query).await;
+
+    // Cycle 3: custom = operator shadowing pg_catalog.= on uuid must fall back cleanly to FULL.
+    db.try_execute_with_config(
+        &["SET search_path = d1762_custom_eq, pg_catalog, public"],
+        &format!(
+            "SELECT pgtrickle.create_stream_table('public.d1762_shadow_diff_st', $${union_query}$$, '1m', 'DIFFERENTIAL')"
+        ),
+    )
+    .await
+    .expect("create ST with custom uuid = shadow");
+    db.execute(&format!(
+        "UPDATE public.d1762_prod SET meta = '{{\"k\":99}}' WHERE id = '{p1}'"
+    ))
+    .await;
+    db.try_execute_with_config(
+        &[
+            "SET pg_trickle.refresh_strategy = 'differential'",
+            "SET pg_trickle.differential_max_change_ratio = 0",
+        ],
+        "SELECT pgtrickle.refresh_stream_table('public.d1762_shadow_diff_st')",
+    )
+    .await
+    .expect("custom equality operator fallback to FULL must succeed");
+    let (action, fallback): (String, bool) = sqlx::query_as(
+        "SELECT h.action, h.was_full_fallback \
+         FROM pgtrickle.pgt_refresh_history h \
+         JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+         WHERE st.pgt_name = 'd1762_shadow_diff_st' \
+         ORDER BY h.refresh_id DESC LIMIT 1",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("read fallback history");
+    assert_eq!(action, "FULL");
+    assert!(fallback);
+    // Validate exact multiset against `union_query` under the stream's own
+    // `defining_search_path` (where `d1762_custom_eq.=` returns false on uuid,
+    // leaving only the `d1762_other` branch).
+    let mut conn = db.pool.acquire().await.expect("acquire pool conn");
+    sqlx::query("BEGIN").execute(&mut *conn).await.unwrap();
+    sqlx::query("SET LOCAL search_path = d1762_custom_eq, pg_catalog, public")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let drift: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT count(*)::bigint FROM (\
+            (SELECT computed_id, payload FROM public.d1762_shadow_diff_st EXCEPT ALL ({union_query}))\
+            UNION ALL\
+            (({union_query}) EXCEPT ALL SELECT computed_id, payload FROM public.d1762_shadow_diff_st)\
+        ) diff"
+    )))
+    .fetch_one(&mut *conn)
+    .await
+    .expect("compare d1762_shadow_diff_st under defining_search_path");
+    let row_count: i64 =
+        sqlx::query_scalar("SELECT count(*)::bigint FROM public.d1762_shadow_diff_st")
+            .fetch_one(&mut *conn)
+            .await
+            .expect("count d1762_shadow_diff_st rows");
+    sqlx::query("COMMIT").execute(&mut *conn).await.unwrap();
+    assert_eq!(drift, 0);
+    assert_eq!(row_count, 1);
+}

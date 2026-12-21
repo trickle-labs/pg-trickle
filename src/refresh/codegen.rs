@@ -2435,9 +2435,16 @@ pub fn prewarm_merge_cache(st: &StreamTableMeta) {
     let schema = &st.pgt_schema;
     let name = &st.pgt_name;
 
-    if matches!(dvm::query_has_recursive_cte(&st.defining_query), Ok(true)) {
+    if matches!(dvm::query_has_recursive_cte(&st.defining_query), Ok(true))
+        || matches!(
+            crate::refresh::with_stream_owner(st, || {
+                dvm::query_requires_concrete_join_plan(&st.defining_query)
+            }),
+            Ok(true)
+        )
+    {
         pgrx::debug1!(
-            "[pg_trickle] cache pre-warm skipped for {}.{}: recursive CTEs choose refresh strategy at runtime",
+            "[pg_trickle] cache pre-warm skipped for {}.{}: query requires runtime strategy or join safety resolution",
             schema,
             name,
         );
@@ -2546,7 +2553,7 @@ pub fn prewarm_merge_cache(st: &StreamTableMeta) {
     // that existed before the v0.59.0 upgrade and haven't been ALTERed yet).
     let query_hash = {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        "v0.108.3-deferred-history:nonfinite-state:raw-aggregate-columns-v1:join-endpoints-v1:partitioned-insert-v2:storage-type-align-v1"
+        "v0.108.3-deferred-history:nonfinite-state:raw-aggregate-columns-v1:join-endpoints-v2:partitioned-insert-v2:storage-type-align-v1"
             .hash(&mut hasher);
         if st.defining_query_hash != 0 {
             st.defining_query_hash.hash(&mut hasher);
