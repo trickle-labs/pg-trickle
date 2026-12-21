@@ -125,7 +125,7 @@ jobs:
           print(f"REC_RUN={m['recovery_run']['run_id']}")
           print(f"EV_ART={m['expected_evidence']['release_evidence_artifact_id']}")
           print(f"REC_ART={m['expected_evidence']['recovery_record_artifact_id']}")
-          print("PKG_IDS=" + " ".join(str(p["id"]) for p in m["packages"]))
+          print('PKG_IDS="' + " ".join(str(p["id"]) for p in m["packages"]) + '"')
           PY
           source pub-input/ids.env
           gh api "repos/${GITHUB_REPOSITORY}/issues/comments/${AUTH_COMMENT}" > pub-input/auth-comment.json
