@@ -7,6 +7,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+import zipfile
 from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import patch
@@ -18,11 +19,18 @@ from scripts.release_evidence import (
     validate_attempts,
     validate_case_evidence,
     validate_case_log,
+    validate_executed_test_count,
     validate_installation,
     validate_pgvector_measurement,
 )
 from scripts.stage_release_assets import stage_release_assets
-from scripts.run_release_suite import attempt_records, machine_case_attempts, measurement_case_attempts
+from scripts.run_release_suite import (
+    attempt_records,
+    executed_test_count,
+    machine_case_attempts,
+    machine_summary,
+    measurement_case_attempts,
+)
 
 
 CASE = "e2e_example_tests::test_required_case"
@@ -275,6 +283,108 @@ class ReleaseEvidenceTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "not a regular file"):
                     release_install_attestation.installed_files("local", files)
 
+    def test_original_window_artifact_replays_required_execution_count(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        fixture = root / "tests/fixtures/release-evidence/window-partition-matching-50746760657.zip"
+        provenance = json.loads(
+            (root / "tests/fixtures/release-evidence/window-partition-matching-50746760657.json")
+            .read_text(encoding="utf-8")
+        )
+        archive_bytes = fixture.read_bytes()
+        self.assertEqual(
+            hashlib.sha256(archive_bytes).hexdigest(),
+            "2511fbf1509e6f37aacf515c575be4114ff82653d497c8a00c42172910d06b0f",
+        )
+        self.assertEqual(provenance["artifact_sha256"], hashlib.sha256(archive_bytes).hexdigest())
+        self.assertEqual(len(archive_bytes), 223103)
+        with zipfile.ZipFile(fixture) as archive:
+            result = json.loads(archive.read("results/window-partition-matching.json"))
+            measurement_bytes = archive.read("raw/window-partition-matching.json")
+            log_bytes = archive.read("logs/window-partition-matching.log")
+        measurement = json.loads(measurement_bytes)
+        contract = json.loads((root / "tests/release/v0.110.0-qualification.json").read_text(encoding="utf-8"))
+        suite = next(item for item in contract["required_suites"] if item["id"] == "window-partition-matching")
+        self.assertEqual(provenance["run_id"], 50746760657)
+        self.assertEqual(provenance["artifact_id"], 17417353425)
+        self.assertEqual(provenance["artifact_name"], "qualification-evidence-regular-window-partition-matching")
+        self.assertEqual(provenance["run_attempt"], 1)
+        self.assertEqual(provenance["candidate_commit"], "7743e873ee94d4fdb40b2c6c8463133b234f8742")
+        self.assertEqual(
+            provenance["candidate_package_sha256"],
+            "307d94941c493bc552d9171f0a22d41332458e70d13922bcb9d9e47ba6d2a2d2",
+        )
+        self.assertEqual(result["candidate_commit"], provenance["candidate_commit"])
+        self.assertEqual(result["candidate_identity"]["candidate_commit"], provenance["candidate_commit"])
+        self.assertEqual(result["artifact_id"], "linux-amd64")
+        self.assertEqual(result["artifact_digest"], provenance["candidate_package_sha256"])
+        self.assertEqual(result["status"], "passed")
+        self.assertEqual(result["executed_tests"], 0)
+        self.assertEqual(result["measurement_evidence"]["sha256"], hashlib.sha256(measurement_bytes).hexdigest())
+        self.assertEqual(result["log"]["sha256"], hashlib.sha256(log_bytes).hexdigest())
+
+        output = log_bytes.decode("utf-8")
+        machine = machine_summary(output)
+        self.assertIsNotNone(machine)
+        self.assertEqual(machine[0], len(suite["required_cases"]))
+        self.assertEqual(machine[1], 0)
+        cases = machine_case_attempts(output, suite["required_cases"])
+        self.assertEqual(result["selected_cases"], suite["required_cases"])
+        self.assertEqual(len(cases), 1)
+        self.assertEqual([case["status"] for case in cases[0]], ["passed"] * len(suite["required_cases"]))
+        self.assertIsNone(validate_case_evidence(result, suite))
+        self.assertIsNone(validate_case_log(result, suite, output))
+        count = executed_test_count(output, suite["kind"], measurement, True, "machine")
+        self.assertEqual(count, len(suite["required_cases"]))
+        with self.assertRaisesRegex(ValueError, "executed_tests does not match"):
+            validate_executed_test_count(result, suite, output)
+        recovered = {**result, "executed_tests": count}
+        self.assertIsNone(validate_executed_test_count(recovered, suite, output))
+
+    def test_machine_required_cases_do_not_fall_back_to_measurement_rows(self) -> None:
+        measurement = {"matrix": [{"cell": 1}, {"cell": 2}]}
+        self.assertEqual(executed_test_count("", "measurement", measurement, True, "machine"), 0)
+        self.assertEqual(executed_test_count("", "measurement", measurement, True, "measurement"), 0)
+
+    def test_test_execution_count_fallbacks_preserve_failed_and_measurement_units(self) -> None:
+        self.assertEqual(
+            executed_test_count(
+                '{"type":"suite","event":"failed","passed":0,"failed":1}', "measurement", {}, True, "machine"
+            ),
+            1,
+        )
+        self.assertEqual(executed_test_count("test result: ok. 2 passed; 1 failed; 4 ignored;", "test", None, True, "machine"), 3)
+        self.assertEqual(executed_test_count("", "measurement", {"cases": [{}, {}]}, False, "machine"), 2)
+        self.assertEqual(executed_test_count("", "measurement", {"compared_benchmarks": 46}, False, "machine"), 46)
+        self.assertEqual(executed_test_count("", "test", None, False, "machine"), 0)
+        self.assertEqual(executed_test_count("{}", "check", None, False, "machine"), 1)
+        self.assertEqual(
+            executed_test_count('{"type":"suite","event":"ok","passed":1,"failed":0}', "measurement",
+                                {"workloads": [{}, {}, {}]}, False, "machine"),
+            3,
+        )
+
+    def test_ignored_and_filtered_cases_do_not_count_as_executed(self) -> None:
+        ignored = "\n".join(
+            [
+                '{"type":"suite","event":"ok","passed":0,"failed":0,"ignored":1,"filtered_out":29}',
+                '{"type":"test","event":"ignored","name":"pg_trickle::e2e_example_tests$test_required_case"}',
+            ]
+        )
+        self.assertEqual(machine_summary(ignored), (0, 0, 1))
+        self.assertEqual(
+            machine_case_attempts(ignored, [CASE]),
+            [[{"id": CASE, "status": "ignored"}]],
+        )
+        self.assertEqual(executed_test_count(ignored, "test", None, True, "machine"), 0)
+
+        skipped = '{"type":"test","event":"skipped","name":"pg_trickle::e2e_example_tests$test_required_case"}'
+        self.assertEqual(machine_case_attempts(skipped, [CASE]), [[{"id": CASE, "status": "skipped"}]])
+
+        filtered = '{"type":"suite","event":"ok","passed":0,"failed":0,"ignored":0,"filtered_out":30}'
+        self.assertEqual(machine_summary(filtered), (0, 0, 0))
+        self.assertEqual(machine_case_attempts(filtered, [CASE]), [])
+        self.assertEqual(executed_test_count(filtered, "test", None, True, "machine"), 0)
+
     def test_machine_case_parser_preserves_full_test_identity(self) -> None:
         case = "e2e_sensitivity_baseline_tests::test_oracle_detects_schema_mismatch"
         self.assertEqual(
@@ -357,18 +467,21 @@ class ReleaseEvidenceTests(unittest.TestCase):
 
             self.assertIsNone(validate_attempts(result, {"required": True}))
 
-    def test_failed_required_case_can_be_retained_for_blocked_evidence(self) -> None:
+    def test_failed_or_unrun_required_case_cannot_be_reported_passed(self) -> None:
         result = {
             "suite_id": "recovery",
             "status": "failed",
             "selected_cases": [CASE],
             "observed_cases": [{"id": CASE, "status": "failed"}],
         }
-
-        self.assertIsNone(validate_case_evidence(result, {"required_cases": [CASE]}))
-        result["status"] = "passed"
-        with self.assertRaisesRegex(ValueError, "did not pass"):
-            validate_case_evidence(result, {"required_cases": [CASE]})
+        for status in ("failed", "skipped", "ignored", "missing"):
+            with self.subTest(status=status):
+                result["observed_cases"] = [{"id": CASE, "status": status}]
+                self.assertIsNone(validate_case_evidence(result, {"required_cases": [CASE]}))
+                result["status"] = "passed"
+                with self.assertRaisesRegex(ValueError, "did not pass"):
+                    validate_case_evidence(result, {"required_cases": [CASE]})
+                result["status"] = "failed"
 
     def test_failed_machine_event_cannot_be_dropped_from_result(self) -> None:
         name = "pg_trickle::e2e_example_tests$test_required_case"
