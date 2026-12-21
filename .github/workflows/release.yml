@@ -1263,7 +1263,7 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           IMAGE="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${VERSION}-${{ matrix.platform_tag }}"
-          ID="$(docker create "$IMAGE")"
+          ID="$(docker create "$IMAGE" /__pg_trickle_copy_only__)"
           trap 'docker rm -f "$ID" >/dev/null 2>&1 || true' EXIT
           mkdir -p /tmp/ext-verify
           docker cp "$ID:/lib/pg_trickle.so" /tmp/ext-verify/pg_trickle.so
