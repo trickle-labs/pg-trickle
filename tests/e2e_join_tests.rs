@@ -1472,4 +1472,6 @@ async fn test_differential_issue_1762_union_all_nested_uuid_join_and_custom_equa
     .expect("read fallback history");
     assert_eq!(action, "FULL");
     assert!(fallback);
+    db.assert_st_matches_query("d1762_shadow_diff_st", union_query)
+        .await;
 }

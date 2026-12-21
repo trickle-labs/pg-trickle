@@ -1365,35 +1365,18 @@ pub fn generate_delta_query_cached(
     // Decision traces describe a concrete differentiation, so bypass both
     // template caches while tracing is enabled.
     let use_concrete_path = !prev_frontier.is_empty() && !new_frontier.is_empty();
-    let has_l1_hit = use_concrete_path
-        && !crate::config::pg_trickle_dvm_decision_trace()
-        && crate::refresh::get_fallback_leaf_oids().is_empty()
-        && DELTA_TEMPLATE_CACHE.with(|cache| {
-            cache
-                .borrow()
-                .get(&pgt_id)
-                .filter(|entry| {
-                    entry.defining_query_hash
-                        == hash_string(&format!(
-                            "v0.108.3-deferred-history:nonfinite-state:raw-aggregate-columns-v1:join-endpoints-v2:storage-type-align-v1:{defining_query}"
-                        ))
-                        && entry.planning_version == planner::TEMPLATE_FORMAT_VERSION
-                        && entry.statistics_epoch
-                            == planner::statistics_epoch_for_sources(&entry.source_oids)
-                })
-                .is_some()
-        });
-    let endpoint_join = if use_concrete_path && !has_l1_hit {
+    let needs_concrete_join = if use_concrete_path {
         match stream_owner {
             Some(st) => crate::refresh::with_stream_owner(st, || {
-                query_needs_endpoint_join_fence(defining_query)
+                query_requires_concrete_join_plan(defining_query)
             })?,
-            None => query_needs_endpoint_join_fence(defining_query)?,
+            None => query_requires_concrete_join_plan(defining_query)?,
         }
     } else {
         false
     };
-    if (crate::config::pg_trickle_dvm_decision_trace() || endpoint_join) && use_concrete_path {
+    if (crate::config::pg_trickle_dvm_decision_trace() || needs_concrete_join) && use_concrete_path
+    {
         return generate_delta_query_staged(
             pgt_id,
             defining_query,
@@ -1789,6 +1772,13 @@ pub(crate) fn initialize_join_safety_metadata(
 pub(crate) fn query_needs_endpoint_join_fence(query: &str) -> Result<bool, PgTrickleError> {
     parse_defining_query_full(query)
         .map(|result| operators::join::parse_result_needs_endpoints(&result))
+}
+
+pub(crate) fn query_requires_concrete_join_plan(query: &str) -> Result<bool, PgTrickleError> {
+    parse_defining_query_full(query).map(|result| {
+        operators::join::parse_result_needs_endpoints(&result)
+            || operators::join::parse_result_needs_builtin_equality(&result)
+    })
 }
 
 pub(crate) fn query_needs_nested_projection_full_fallback(

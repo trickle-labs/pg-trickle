@@ -690,20 +690,39 @@ fn collect_raw_sql_aliases(sql: &str, tree: &OpTree, aliases: &mut Vec<String>) 
     ];
     let cast_types = [
         "bigint",
+        "bool",
         "boolean",
         "bytea",
+        "char",
+        "character",
+        "date",
         "decimal",
+        "double",
+        "float4",
+        "float8",
         "int",
-        "integer",
         "int2",
         "int4",
         "int8",
+        "integer",
+        "interval",
+        "json",
+        "jsonb",
+        "name",
         "numeric",
+        "oid",
+        "precision",
+        "real",
+        "regclass",
         "smallint",
         "text",
+        "time",
+        "timestamp",
         "timestamptz",
         "uuid",
         "varchar",
+        "varying",
+        "xml",
     ];
     let mut index = 0;
     while index < tokens.len() {
@@ -848,6 +867,20 @@ fn tree_needs_nested_join_fallback(
         })
     }
 
+    fn subquery_has_eligible_nested_endpoint_join(tree: &OpTree) -> bool {
+        match tree {
+            OpTree::Subquery { child, .. } | OpTree::Filter { child, .. } => {
+                subquery_has_eligible_nested_endpoint_join(child)
+            }
+            OpTree::Project {
+                expressions, child, ..
+            } if !project_has_computed_expression(expressions) => {
+                subquery_has_eligible_nested_endpoint_join(child)
+            }
+            _ => nested_endpoint_join_recompute_is_eligible(tree),
+        }
+    }
+
     match tree {
         OpTree::Project {
             expressions, child, ..
@@ -855,9 +888,15 @@ fn tree_needs_nested_join_fallback(
             let effective_child = unwrap_filters(child);
             let has_computed = project_has_computed_expression(expressions);
             let next_computed = in_computed_projection || has_computed;
-            if has_nested_join(effective_child)
-                && projection_has_unsafe_cross_source_expression(expressions, effective_child)
-                && !nested_endpoint_recompute_is_eligible_parts(expressions, effective_child)
+            let subquery_hides_ineligible_nested_join =
+                matches!(effective_child, OpTree::Subquery { .. })
+                    && has_nested_join(effective_child)
+                    && has_computed
+                    && !subquery_has_eligible_nested_endpoint_join(effective_child);
+            if subquery_hides_ineligible_nested_join
+                || (has_nested_join(effective_child)
+                    && projection_has_unsafe_cross_source_expression(expressions, effective_child)
+                    && !nested_endpoint_recompute_is_eligible_parts(expressions, effective_child))
             {
                 return true;
             }
@@ -2869,6 +2908,106 @@ mod tests {
             &cte_result,
             |_| false
         ));
+
+        // 4. Aggregate, Distinct, and Window wrappers over nested join + computed projection.
+        let agg = OpTree::Aggregate {
+            group_by: vec![colref("diff_v")],
+            aggregates: vec![],
+            child: Box::new(filtered_project.clone()),
+        };
+        let distinct = OpTree::Distinct {
+            child: Box::new(filtered_project.clone()),
+        };
+        let window = OpTree::Window {
+            partition_by: vec![colref("diff_v")],
+            pass_through: vec![],
+            window_exprs: vec![],
+            child: Box::new(filtered_project),
+        };
+        for wrapped in [&agg, &distinct, &window] {
+            assert!(computed_projection_needs_endpoints(wrapped));
+            assert!(
+                !computed_projection_needs_nested_join_fallback_with_equality(wrapped, |oid| {
+                    oid == 23
+                })
+            );
+            assert!(
+                computed_projection_needs_nested_join_fallback_with_equality(wrapped, |_| false)
+            );
+        }
+
+        // 5. Expanded cast list (`jsonb`, `date`, `float8`) resolves cleanly without false fallback,
+        // while a Subquery over a non-endpoint nested join (`FullJoin`) triggers fallback.
+        let meta_col = scan_with_pk(10, "docs", "public", "d", &["id", "meta"], &["id"]);
+        let joined_meta = OpTree::InnerJoin {
+            condition: eq_cond("m", "oid_a", "a", "id"),
+            left: Box::new(OpTree::InnerJoin {
+                condition: eq_cond("m", "oid_b", "d", "id"),
+                left: Box::new(scan_with_pk(
+                    1,
+                    "mem",
+                    "public",
+                    "m",
+                    &["id", "oid_a", "oid_b"],
+                    &["id"],
+                )),
+                right: Box::new(meta_col.clone()),
+            }),
+            right: Box::new(scan_with_pk(
+                11,
+                "att",
+                "public",
+                "a",
+                &["id", "tag"],
+                &["id"],
+            )),
+        };
+        let jsonb_cast_project = project(
+            vec![Expr::Raw("d.meta::jsonb".into())],
+            vec!["meta_b"],
+            joined_meta,
+        );
+        assert!(computed_projection_needs_endpoints(&jsonb_cast_project));
+        assert!(
+            !computed_projection_needs_nested_join_fallback_with_equality(
+                &jsonb_cast_project,
+                |oid| oid == 23
+            )
+        );
+
+        let full_nested = OpTree::FullJoin {
+            condition: eq_cond("m", "oid_a", "a", "id"),
+            left: Box::new(OpTree::InnerJoin {
+                condition: eq_cond("m", "oid_b", "d", "id"),
+                left: Box::new(scan_with_pk(
+                    1,
+                    "mem",
+                    "public",
+                    "m",
+                    &["id", "oid_a", "oid_b"],
+                    &["id"],
+                )),
+                right: Box::new(meta_col),
+            }),
+            right: Box::new(scan_with_pk(
+                11,
+                "att",
+                "public",
+                "a",
+                &["id", "tag"],
+                &["id"],
+            )),
+        };
+        let sub_wrapped = project(
+            vec![binop("::", qcolref("sub", "tag"), lit("text"))],
+            vec!["wrapped_tag"],
+            OpTree::Subquery {
+                alias: "sub".into(),
+                column_aliases: vec![],
+                child: Box::new(project(vec![qcolref("a", "tag")], vec!["tag"], full_nested)),
+            },
+        );
+        assert!(computed_projection_needs_nested_join_fallback(&sub_wrapped));
     }
 
     #[test]

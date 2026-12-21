@@ -2823,8 +2823,10 @@ fn execute_differential_refresh_inner(
     let graph_same_pass = crate::refresh::current_safe_bound().is_some();
     // Concrete SQL embeds this window's cuts and staged-source decisions.
     let endpoint_join = dvm::operators::join::parse_result_needs_endpoints(&parsed_query);
+    let needs_builtin_eq = dvm::operators::join::parse_result_needs_builtin_equality(&parsed_query);
     let concrete_delta = has_recursive_cte
         || endpoint_join
+        || needs_builtin_eq
         || incremental_window_state.is_some()
         || graph_same_pass
         || crate::config::pg_trickle_dvm_decision_trace()

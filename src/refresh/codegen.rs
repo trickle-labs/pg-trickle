@@ -2435,9 +2435,16 @@ pub fn prewarm_merge_cache(st: &StreamTableMeta) {
     let schema = &st.pgt_schema;
     let name = &st.pgt_name;
 
-    if matches!(dvm::query_has_recursive_cte(&st.defining_query), Ok(true)) {
+    if matches!(dvm::query_has_recursive_cte(&st.defining_query), Ok(true))
+        || matches!(
+            crate::refresh::with_stream_owner(st, || {
+                dvm::query_requires_concrete_join_plan(&st.defining_query)
+            }),
+            Ok(true)
+        )
+    {
         pgrx::debug1!(
-            "[pg_trickle] cache pre-warm skipped for {}.{}: recursive CTEs choose refresh strategy at runtime",
+            "[pg_trickle] cache pre-warm skipped for {}.{}: query requires runtime strategy or join safety resolution",
             schema,
             name,
         );

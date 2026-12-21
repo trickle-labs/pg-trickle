@@ -3986,9 +3986,9 @@ async fn test_upgrade_chain_immediate_nested_join_union_all_issue_1762() {
 
     db.execute_seq(&[
         "CREATE TABLE upg_org (id uuid PRIMARY KEY, name text NOT NULL)",
-        "CREATE TABLE upg_prod (id uuid PRIMARY KEY, meta json NOT NULL)",
+        "CREATE TABLE upg_prod (id uuid PRIMARY KEY, meta json NOT NULL, props jsonb NOT NULL DEFAULT '{}'::jsonb)",
         "CREATE TABLE upg_mem (id uuid PRIMARY KEY, org_id uuid NOT NULL, prod_id uuid NOT NULL)",
-        "CREATE TABLE upg_other (id uuid PRIMARY KEY, meta json NOT NULL)",
+        "CREATE TABLE upg_other (id uuid PRIMARY KEY, meta json NOT NULL, props jsonb NOT NULL DEFAULT '{}'::jsonb)",
     ])
     .await;
 
@@ -4000,9 +4000,27 @@ async fn test_upgrade_chain_immediate_nested_join_union_all_issue_1762() {
 
     db.execute_seq(&[
         &format!("INSERT INTO upg_org VALUES ('{o1}', 'acme')"),
-        &format!("INSERT INTO upg_prod VALUES ('{p1}', '{{\"k\":\"v1\"}}')"),
+        &format!(
+            "INSERT INTO upg_prod VALUES ('{p1}', '{{\"k\":\"v1\"}}', '{{\"k\":\"v1\"}}'::jsonb)"
+        ),
         &format!("INSERT INTO upg_mem VALUES ('{m1}', '{o1}', '{p1}')"),
     ])
+    .await;
+
+    let pre_upgrade_query = "
+        SELECT o.id::text || ':' || p.id::text AS computed_id,
+               p.props::text AS payload
+        FROM upg_mem m
+        JOIN upg_org o ON o.id = m.org_id
+        JOIN upg_prod p ON p.id = m.prod_id
+        UNION ALL
+        SELECT x.id::text AS computed_id,
+               x.props::text AS payload
+        FROM upg_other x
+    ";
+    db.execute(&format!(
+        "SELECT pgtrickle.create_stream_table('upg_pre_imm_1762_st', $${pre_upgrade_query}$$, NULL, 'IMMEDIATE')"
+    ))
     .await;
 
     db.execute(&format!(
@@ -4031,7 +4049,7 @@ async fn test_upgrade_chain_immediate_nested_join_union_all_issue_1762() {
 
     db.execute("DELETE FROM upg_other WHERE false").await;
     db.execute(&format!(
-        "INSERT INTO upg_prod VALUES ('{p2}', '{{\"k\":\"v2\"}}')"
+        "INSERT INTO upg_prod VALUES ('{p2}', '{{\"k\":\"v2\"}}', '{{\"k\":\"v2\"}}'::jsonb)"
     ))
     .await;
     db.execute(&format!(
@@ -4039,10 +4057,12 @@ async fn test_upgrade_chain_immediate_nested_join_union_all_issue_1762() {
     ))
     .await;
     db.execute(&format!(
-        "UPDATE upg_prod SET meta = '{{\"k\":\"v1-u\"}}' WHERE id = '{p1}'"
+        "UPDATE upg_prod SET meta = '{{\"k\":\"v1-u\"}}', props = '{{\"k\":\"v1-u\"}}'::jsonb WHERE id = '{p1}'"
     ))
     .await;
 
+    db.assert_st_matches_query("upg_pre_imm_1762_st", pre_upgrade_query)
+        .await;
     db.assert_st_matches_query("upg_imm_1762_st", query).await;
     db.try_execute_with_config(
         &[
@@ -4053,5 +4073,17 @@ async fn test_upgrade_chain_immediate_nested_join_union_all_issue_1762() {
     )
     .await
     .expect("upgraded DIFFERENTIAL refresh must succeed");
+    let (diff_action, diff_fallback): (String, bool) = sqlx::query_as(
+        "SELECT h.action, h.was_full_fallback \
+         FROM pgtrickle.pgt_refresh_history h \
+         JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+         WHERE st.pgt_name = 'upg_diff_1762_st' \
+         ORDER BY h.refresh_id DESC LIMIT 1",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("read upgrade differential refresh history");
+    assert_eq!(diff_action, "DIFFERENTIAL");
+    assert!(!diff_fallback);
     db.assert_st_matches_query("upg_diff_1762_st", query).await;
 }

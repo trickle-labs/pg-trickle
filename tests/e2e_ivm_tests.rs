@@ -2412,6 +2412,43 @@ async fn test_ivm_issue_1762_union_all_nested_uuid_join_computed_projection() {
     ])
     .await;
     check_both().await;
+
+    // Dual-reference CTE where branch 1 has plain projection and branch 2 computes
+    // `100 / (j2.ov - j2.pv)`: updating both join legs simultaneously such that
+    // `old_ov = new_pv` must NOT reuse branch 1's algebraic CTE delta for branch 2.
+    db.execute_seq(&[
+        "CREATE TABLE i1762_cte_o (id int PRIMARY KEY, v int NOT NULL)",
+        "CREATE TABLE i1762_cte_p (id int PRIMARY KEY, v int NOT NULL)",
+        "CREATE TABLE i1762_cte_m (id int PRIMARY KEY, oid int NOT NULL, pid int NOT NULL)",
+        "INSERT INTO i1762_cte_o VALUES (1, 2), (2, 10)",
+        "INSERT INTO i1762_cte_p VALUES (1, 1), (2, 10)",
+        "INSERT INTO i1762_cte_m VALUES (1, 1, 1)",
+    ])
+    .await;
+    let cte_union_query = "
+        WITH j AS (
+            SELECT o.v AS ov, p.v AS pv
+            FROM i1762_cte_m m
+            JOIN i1762_cte_o o ON o.id = m.oid
+            JOIN i1762_cte_p p ON p.id = m.pid
+        )
+        SELECT j1.ov::text AS val FROM j j1
+        UNION ALL
+        SELECT (100 / (j2.ov - j2.pv))::text AS val FROM j j2
+    ";
+    db.execute(&format!(
+        "SELECT pgtrickle.create_stream_table('i1762_cte_imm_st', $${cte_union_query}$$, NULL, 'IMMEDIATE')"
+    ))
+    .await;
+    db.execute_seq(&[
+        "BEGIN",
+        "UPDATE i1762_cte_o SET v = 5 WHERE id = 1",
+        "UPDATE i1762_cte_p SET v = 2 WHERE id = 1",
+        "COMMIT",
+    ])
+    .await;
+    db.assert_st_matches_query("i1762_cte_imm_st", cte_union_query)
+        .await;
 }
 
 #[tokio::test]
