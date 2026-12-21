@@ -520,6 +520,15 @@ class ReleaseEvidenceTests(unittest.TestCase):
             {"cases": [*measurement["cases"], measurement["cases"][0]]}, required
         )
         self.assertEqual(duplicated[0][0], duplicated[0][-1])
+        for invalid_cases in (
+            duplicated[0],
+            [*cases[0], {"id": "unexpected", "status": "passed"}],
+        ):
+            with self.assertRaisesRegex(ValueError, "missing or unexpected observed cases"):
+                validate_case_evidence(
+                    {"suite_id": "pgxn-source-preflight", "selected_cases": required, "observed_cases": invalid_cases},
+                    {"required_cases": required},
+                )
 
     def test_archive_payload_manifest_is_reproducible(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
