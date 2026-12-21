@@ -699,6 +699,9 @@ class ParallelQualificationPlanTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "CNPG arch jobs must build"):
             gate_110.check_workflow_and_preserved_policy(contract, skipped_for_manual_publication, ghcr_workflow)
+        missing_copy_cmd = self.workflow.replace(" /__pg_trickle_copy_only__", "", 1)
+        with self.assertRaisesRegex(ValueError, "CNPG arch jobs must build"):
+            gate_110.check_workflow_and_preserved_policy(contract, missing_copy_cmd, ghcr_workflow)
         release_named_branch_allowed = self.workflow.replace(
             ' || "$GITHUB_REF_NAME" == v*', "", 1
         )

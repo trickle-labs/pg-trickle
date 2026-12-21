@@ -289,7 +289,8 @@ def check_workflow_and_preserved_policy(contract: dict, workflow: str, ghcr_work
             and "push: ${{ inputs.qualification_only != true }}" in docker_arch
             and "load: ${{ inputs.qualification_only == true }}" in docker_arch
             and "if: inputs.qualification_only != true" in docker_arch
-            and "Verify non-published CNPG image payload" in docker_arch,
+            and "Verify non-published CNPG image payload" in docker_arch
+            and 'ID="$(docker create "$IMAGE" /__pg_trickle_copy_only__)"' in docker_arch,
             "CNPG arch jobs must build for manual publication and qualification, and only push for publication")
     require('"$GITHUB_REF_TYPE" != "branch" || "$GITHUB_REF_NAME" == v*' in workflow,
             "qualification-only mode must reject tag refs and release-named branches")
