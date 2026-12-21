@@ -50,6 +50,13 @@ def read_json(path: Path) -> dict:
     return value
 
 
+def read_docker_image_inspection(path: Path) -> dict:
+    value = json.loads(path.read_text(encoding="utf-8"))
+    require(isinstance(value, list) and len(value) == 1 and isinstance(value[0], dict),
+            "Docker inspection must contain exactly one image object")
+    return value[0]
+
+
 def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -676,6 +683,7 @@ def verify_package_command(args: argparse.Namespace) -> dict:
     manifest = recovery_manifest(args.manifest)
     verified = verify_source_metadata(manifest, read_json(args.source_run_json), read_json(args.source_artifacts_json))
     package = extract_package(manifest, args.platform, args.package_wrapper, args.output_dir)
+    package["status"] = "passed"
     package["verified_api_run_id"] = verified[package["artifact_id"]]["workflow_run"]["id"]
     package["package_path"] = str(package["package_path"])
     args.output.write_text(json.dumps(package, indent=2) + "\n", encoding="utf-8")
@@ -687,9 +695,7 @@ def verify_cnpg(args: argparse.Namespace) -> dict:
     verified = verify_source_metadata(manifest, read_json(args.source_run_json), read_json(args.source_artifacts_json))
     package_platform = args.platform.replace("linux/", "linux-")
     package = extract_package(manifest, package_platform, args.package_wrapper, args.output_dir / "package")
-    inspection = read_json(args.image_inspect)
-    require(isinstance(inspection, list) and len(inspection) == 1, "Docker inspection must contain one image")
-    image = inspection[0]
+    image = read_docker_image_inspection(args.image_inspect)
     labels = image.get("Config", {}).get("Labels", {})
     require(f"{image.get('Os')}/{image.get('Architecture')}" == args.platform
             and re.fullmatch(r"sha256:[0-9a-f]{64}", image.get("Id", "")) is not None
