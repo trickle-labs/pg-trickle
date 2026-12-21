@@ -20,6 +20,12 @@ PHASE0_TEST_FUNCTIONS = {
 
 
 class ApiDocFilterTests(unittest.TestCase):
+    def test_worker_error_probes_are_not_public_api(self) -> None:
+        names = {"e2e_rethrow_handled_error", "e2e_worker_error_recovery"}
+        source = gen_catalogs.extract_sql_functions(gen_catalogs.SRC_DIR)
+        self.assertTrue(names.isdisjoint({f["fn_name"] for f in source}))
+        self.assertTrue(names <= gen_sql_reference.KNOWN_INTERNAL)
+
     def test_deferred_preflight_is_not_in_the_public_catalog(self) -> None:
         function = "would_replace_stream_table_storage"
 
