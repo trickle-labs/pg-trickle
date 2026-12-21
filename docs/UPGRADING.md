@@ -83,12 +83,86 @@ An empty result means the old notifying function bodies are gone.
 ## 0.109.0 to 0.110.0 (release preparation)
 
 The v0.110.0 catalog retains the v0.109.0 SQL surface, grants and function
-signatures. The minimum supported source remains v0.106.1, including when a
-package overlays an older installation. FULL continues to use the locked
-strategy and Shadow FULL remains contained. Published-version installation
-examples continue to use v0.109.0 until v0.110.0 publication. Follow this
-section only after installing an authorized v0.110.0 package; see the release
-tracker for its current publication status and qualification evidence.
+signatures, and adds `pgtrickle.rebuild_row_id_indexes()` to repair legacy
+unbounded covering indexes. The minimum supported source remains v0.106.1,
+including when a package overlays an older installation. FULL continues to use
+the locked strategy and Shadow FULL remains contained. Published-version
+installation examples continue to use v0.109.0 until v0.110.0 publication.
+Follow this section only after installing an authorized v0.110.0 package; see
+the release tracker for its current publication status and qualification
+evidence.
+
+### Legacy covering row-identity index migration (issue #1763)
+
+Installations originally created on v0.108.3 or earlier — including
+installations that already upgraded to v0.109.0 — can carry extension-managed
+`__pgt_row_id` covering indexes (`INCLUDE (...)`) whose included columns are
+unbounded or exceed the conservative B-tree item budget. Fresh v0.109.0+ stream
+tables omit `INCLUDE` for unbounded columns, while legacy upgraded indexes can
+still fail on wide payloads (such as 32 KiB `text` values) with B-tree tuple
+size errors.
+
+During `ALTER EXTENSION pg_trickle UPDATE TO '0.110.0'`, the migration
+automatically runs `SELECT pgtrickle.rebuild_row_id_indexes();` inside the
+extension update transaction:
+
+- **Detection:** Inspects registered stream tables in
+  `pgtrickle.pgt_stream_tables` and PostgreSQL catalog metadata (`pg_index`,
+  `pg_attribute`, `pg_am`, `pg_constraint`), identifying single-key B-tree
+  covering indexes on `__pgt_row_id` or `pgtrickle.row_probe_v1(__pgt_row_id)`
+  without matching solely by index name.
+- **Boundedness reuse:** Evaluates each covering index's included columns with
+  the same conservative boundedness rules used when creating new stream tables.
+  Safe covering indexes (for example small fixed-width schemas), manually
+  repaired non-covering indexes, unrelated user indexes, and non-stream tables
+  are left untouched.
+- **Preservation:** Replaces each unsafe index in place by building the
+  non-covering replacement index first, rebinding `REPLICA IDENTITY USING INDEX`
+  when applicable, dropping the unsafe index, and renaming the replacement to
+  the original index name. Key expressions (`__pgt_row_id` or
+  `pgtrickle.row_probe_v1(__pgt_row_id)`), uniqueness, `REPLICA IDENTITY`,
+  tablespace, storage options, stream-table contents, frontiers, CDC buffers,
+  and downstream replication contracts are preserved.
+- **Atomicity and idempotency:** All index replacements run inside the upgrade
+  transaction. Any failure rolls back the migration without leaving partially
+  migrated indexes. Re-running `pgtrickle.rebuild_row_id_indexes()` is a safe
+  no-op once all unsafe indexes are replaced.
+
+**Locking implications and recommended maintenance procedure:**
+
+- Stream tables with **no** unsafe covering indexes are not exclusively locked.
+- For each stream table that has an unsafe covering index, the migration
+  acquires `pg_advisory_xact_lock(pgt_id)` and `LOCK TABLE ... IN ACCESS
+  EXCLUSIVE MODE` while building and swapping the non-covering replacement
+  index. On partitioned stream tables, PostgreSQL rebuilds the partitioned
+  parent index and its child partition indexes together under the parent lock.
+- Before upgrading on busy production databases, pause writes/external
+  maintenance and run `SELECT pgtrickle.quiesce(60);` on preloaded
+  installations so background refreshes do not contend on `ACCESS EXCLUSIVE`
+  locks during `ALTER EXTENSION pg_trickle UPDATE`. After the upgrade commits,
+  run `SELECT pgtrickle.resume_all();` and confirm zero unsafe extension-managed
+  covering indexes remain:
+
+```sql
+SELECT n.nspname, c.relname, idx.relname AS index_name,
+       pg_catalog.pg_get_indexdef(i.indexrelid) AS index_def
+FROM pgtrickle.pgt_stream_tables st
+JOIN pg_catalog.pg_class c ON c.oid = st.pgt_relid
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+JOIN pg_catalog.pg_index i ON i.indrelid = c.oid
+JOIN pg_catalog.pg_class idx ON idx.oid = i.indexrelid
+JOIN pg_catalog.pg_am am ON am.oid = idx.relam
+WHERE am.amname = 'btree'
+  AND i.indnkeyatts = 1
+  AND i.indnatts > i.indnkeyatts
+  AND i.indpred IS NULL
+  AND pg_catalog.pg_get_indexdef(i.indexrelid, 1, true)
+      IN ('__pgt_row_id', 'pgtrickle.row_probe_v1(__pgt_row_id)', 'row_probe_v1(__pgt_row_id)');
+```
+
+You can also invoke `SELECT pgtrickle.rebuild_row_id_indexes();` manually as an
+extension administrator during a maintenance window to inspect or repair
+legacy covering indexes on demand.
 
 <details>
 <summary>Deferred migration drafts outside the v0.110.0 package</summary>

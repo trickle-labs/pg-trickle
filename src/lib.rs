@@ -2497,6 +2497,7 @@ REVOKE EXECUTE ON FUNCTION pgtrickle.quiesce(integer) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION pgtrickle.recover_capture_instance() FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION pgtrickle.qualify_output_delta_recovery(uuid, text) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION pgtrickle.rebuild_cdc_triggers() FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION pgtrickle.rebuild_row_id_indexes() FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION pgtrickle.restore_stream_tables() FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION pgtrickle.resume_all() FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION pgtrickle.resume_scheduler(text[]) FROM PUBLIC;

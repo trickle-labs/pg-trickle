@@ -76,6 +76,7 @@ _ADMIN_GLOBAL_NAMES = {
     "pause_all",
     "pause_scheduler",
     "rebuild_cdc_triggers",
+    "rebuild_row_id_indexes",
     "restore_stream_tables",
     "resume_all",
     "resume_scheduler",

@@ -28436,6 +28436,30 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_upgrade_tests::test_upgrade_rebuild_row_id_indexes_migration_and_safety": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "extension runtime / regression witness",
+      "assertion": "Preloaded bgworker / logical WAL / cluster restart / concurrency oracle",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_upgrade_tests::test_upgrade_replaces_legacy_covering_indexes_from_01083_and_01090": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "e2e-nightly",
+      "risk_surface": "Heavyweight fuzzing, TPC-H/benchmark scale, chaos, or long-running metamorphic checks",
+      "assertion": "Extended corpus/metamorphic/scale SLA and convergence oracle",
+      "isolation": "scheduled",
+      "dual_reason": null,
+      "cfg_note": "#[ignore]",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_upgrade_tests::test_upgrade_quiesce_preserves_pending_deltas": {
       "allocation": "scheduled_only",
       "features": "pg18",

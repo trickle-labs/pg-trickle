@@ -166,7 +166,11 @@ follows [Semantic Versioning](https://semver.org/) (see
 
 ## [0.110.0] — Lower-cost refreshes and stronger release assurance
 
-v0.110.0 reduces unnecessary writes when a source has not changed and speeds refreshes when many window-function groups change. It also makes release checks and historical evidence more dependable while keeping routine source downloads smaller.
+v0.110.0 reduces unnecessary writes when a source has not changed and speeds refreshes when many window-function groups change. It also makes release checks and historical evidence more dependable while keeping routine source downloads smaller, and automatically replaces unsafe legacy covering indexes left behind by pre-0.109.0 upgrades.
+
+### Fixed
+
+- **Upgraded stream tables no longer retain unsafe legacy covering indexes.** Installations created on v0.108.3 or earlier — including databases already upgraded to v0.109.0 — could retain extension-managed `__pgt_row_id` indexes with `INCLUDE` columns containing unbounded payloads, causing B-tree tuple size errors on valid writes such as 32 KiB text values. Upgrading to v0.110.0 automatically replaces unsafe covering indexes in place inside the migration transaction while preserving key expressions, uniqueness, `REPLICA IDENTITY`, safe covering indexes, unrelated user indexes, frontiers, CDC state, and stream-table contents ([#1763](https://github.com/trickle-labs/pg-trickle/issues/1763)).
 
 ### Changed
 

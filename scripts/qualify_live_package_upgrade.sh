@@ -17,6 +17,11 @@ fi
 if [[ ( "$FROM_VERSION" == "0.108.3" || "$FROM_VERSION" == "0.108.4" ) && ( "$TO_VERSION" == "0.109.0" || "$TO_VERSION" == "0.110.0" ) ]]; then
     RETENTION_UPGRADE=true
 fi
+if [[ ( "$FROM_VERSION" == "0.108.3" || "$FROM_VERSION" == "0.109.0" ) && "$TO_VERSION" == "0.110.0" ]]; then
+    COVERING_INDEX_UPGRADE=true
+else
+    COVERING_INDEX_UPGRADE=false
+fi
 if [[ "$FROM_VERSION" == "0.106.1" && ( "$TO_VERSION" == "0.108.3" || "$TO_VERSION" == "0.109.0" || "$TO_VERSION" == "0.110.0" ) ]]; then
     IDENTITY_MIGRATION=true
 fi
@@ -216,6 +221,31 @@ if [[ "$FROM_VERSION" == "0.108.3" && ( "$TO_VERSION" == "0.109.0" || "$TO_VERSI
            )" | grep -qx t
     UPGRADE_SUM_RELID_BEFORE="$(psql "SELECT 'public.upgrade_agg_sum_st'::regclass::oid")"
     UPGRADE_MIXED_RELID_BEFORE="$(psql "SELECT 'public.upgrade_agg_mixed_st'::regclass::oid")"
+fi
+
+if [[ "$COVERING_INDEX_UPGRADE" == true ]]; then
+    psql "CREATE TABLE public.cov1763_src (id int PRIMARY KEY, payload text NOT NULL);
+        INSERT INTO public.cov1763_src VALUES (1, 'seed');
+        CREATE TABLE public.cov1763_safe_src (id int PRIMARY KEY, val int NOT NULL);
+        INSERT INTO public.cov1763_safe_src VALUES (1, 10);
+        SELECT pgtrickle.create_stream_table('cov1763_diff', 'SELECT id, payload FROM public.cov1763_src', '1h', 'DIFFERENTIAL');
+        SELECT pgtrickle.create_stream_table('cov1763_full', 'SELECT id, payload FROM public.cov1763_src', '1h', 'FULL');
+        SELECT pgtrickle.create_stream_table('cov1763_imm', 'SELECT id, payload FROM public.cov1763_src', NULL, 'IMMEDIATE');
+        SELECT pgtrickle.create_stream_table('cov1763_safe', 'SELECT id, val FROM public.cov1763_safe_src', '1h', 'DIFFERENTIAL');" >/dev/null
+    if [[ "$FROM_VERSION" == "0.109.0" ]]; then
+        # Simulate legacy unsafe covering indexes carried over from 0.108.3 -> 0.109.0.
+        psql "ALTER TABLE public.cov1763_diff REPLICA IDENTITY DEFAULT;
+            DROP INDEX public.cov1763_diff_row_id_idx;
+            CREATE UNIQUE INDEX cov1763_diff_row_id_idx ON public.cov1763_diff (__pgt_row_id) INCLUDE (id, payload);
+            ALTER TABLE public.cov1763_diff REPLICA IDENTITY USING INDEX cov1763_diff_row_id_idx;
+            DROP INDEX public.cov1763_full_row_id_idx;
+            CREATE INDEX cov1763_full_row_id_idx ON public.cov1763_full (pgtrickle.row_probe_v1(__pgt_row_id)) INCLUDE (id, payload);
+            ALTER TABLE public.cov1763_imm REPLICA IDENTITY DEFAULT;
+            DROP INDEX public.cov1763_imm_row_id_idx;
+            CREATE UNIQUE INDEX cov1763_imm_row_id_idx ON public.cov1763_imm (__pgt_row_id) INCLUDE (id, payload);
+            ALTER TABLE public.cov1763_imm REPLICA IDENTITY USING INDEX cov1763_imm_row_id_idx;" >/dev/null
+    fi
+    COV1763_SAFE_FILENODE_BEFORE="$(psql "SELECT pg_relation_filenode('public.cov1763_safe_row_id_idx'::regclass)")"
 fi
 
 WAL_SLOT=""
@@ -626,6 +656,29 @@ if [[ "$AGGREGATE_UPGRADE" == true ]]; then
               ARRAY['public.upgrade_agg_mixed_st',
                     'public.upgrade_agg_control_st'])" >/dev/null
     echo "Published v0.108.3 SUM/AVG storage repaired; incremental non-finite state and COUNT/MAX control verified."
+fi
+
+if [[ "$COVERING_INDEX_UPGRADE" == true ]]; then
+    psql "SELECT indnatts = 1 AND indnkeyatts = 1 AND indisunique AND indisreplident
+        FROM pg_index WHERE indexrelid = 'public.cov1763_diff_row_id_idx'::regclass" | grep -qx t
+    psql "SELECT indnatts = 1 AND indnkeyatts = 1 AND NOT indisunique AND NOT indisreplident
+        FROM pg_index WHERE indexrelid = 'public.cov1763_full_row_id_idx'::regclass" | grep -qx t
+    psql "SELECT indnatts = 1 AND indnkeyatts = 1 AND indisunique AND indisreplident
+        FROM pg_index WHERE indexrelid = 'public.cov1763_imm_row_id_idx'::regclass" | grep -qx t
+    psql "SELECT indnatts = 3 AND pg_relation_filenode(indexrelid) = ${COV1763_SAFE_FILENODE_BEFORE}
+        FROM pg_index WHERE indexrelid = 'public.cov1763_safe_row_id_idx'::regclass" | grep -qx t
+    psql "SELECT (pgtrickle.rebuild_row_id_indexes()::jsonb)->>'indexes_replaced' = '0'" | grep -qx t
+    psql "INSERT INTO public.cov1763_src SELECT 2, string_agg(md5(g::text), '') FROM generate_series(1, 1024) g;
+        SELECT pgtrickle.refresh_stream_table('public.cov1763_diff');
+        SELECT pgtrickle.refresh_stream_table('public.cov1763_full');
+        UPDATE public.cov1763_src SET payload = (SELECT string_agg(md5((g + 5000)::text), '') FROM generate_series(1, 1024) g) WHERE id = 2;
+        SELECT pgtrickle.refresh_stream_table('public.cov1763_diff');
+        SELECT pgtrickle.refresh_stream_table('public.cov1763_full');" >/dev/null
+    for st in cov1763_diff cov1763_full cov1763_imm; do
+        psql "SELECT NOT EXISTS ((SELECT id, payload FROM public.${st} EXCEPT ALL SELECT id, payload FROM public.cov1763_src)
+            UNION ALL (SELECT id, payload FROM public.cov1763_src EXCEPT ALL SELECT id, payload FROM public.${st}))" | grep -qx t
+    done
+    echo "Legacy covering indexes replaced across ${FROM_VERSION} -> ${TO_VERSION}; 32 KiB payloads verified across DIFFERENTIAL, FULL, and IMMEDIATE."
 fi
 
 PENDING_AFTER="$(psql "SELECT count(*) FROM ${BUFFER}")"
