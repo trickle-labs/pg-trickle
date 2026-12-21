@@ -212,6 +212,8 @@ def check_evidence_recovery_contract(manifest: dict, workflow: str) -> None:
             and "docker/login-action" not in workflow and "release-please" not in workflow
             and "publish_pgxn.sh" not in workflow and "gh release" not in workflow,
             "evidence recovery may not publish packages, images, PGXN, tags, or releases")
+    require('docker create "$image" /__pg_trickle_copy_only__' in workflow,
+            "scratch-based CNPG image verification must create a stopped copy-only container")
     require("run_benchmarks.sh" not in workflow and "run_release_criterion.py" not in workflow
             and "criterion_regression_check.py" not in workflow,
             "evidence recovery workflow must not rerun Criterion")

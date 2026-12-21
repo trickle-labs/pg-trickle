@@ -334,6 +334,7 @@ class ReleaseEvidenceRecoveryTests(unittest.TestCase):
         check_evidence_recovery_contract(self.manifest, workflow)
         for changed in (
             workflow.replace("docker build --platform", "docker push && docker build --platform"),
+            workflow.replace('docker create "$image" /__pg_trickle_copy_only__', 'docker create "$image"'),
             workflow.replace("scripts/recover_v0_110_0_release.py finalize", "scripts/other.py finalize"),
             workflow.replace("run-50746760657-attempt-1", "run-anything-attempt-any"),
             workflow.replace("issues/comments/7911547004", "issues/comments/7911547005"),
