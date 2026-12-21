@@ -267,7 +267,15 @@ class CnpgRecoveryTests(unittest.TestCase):
                 verify_recovery_run(self.manifest, fake_recovery_run(self.manifest, **overrides), RECOVERY_COMMIT)
 
     def test_rejects_unapproved_runtime_or_build_input_changes(self) -> None:
-        ok = verify_tooling_only_revision(SOURCE_CANDIDATE_COMMIT, RECOVERY_TOOLING_COMMIT, RECOVERY_TOOLING_COMMIT)
+        def fake_ok(cmd, **kwargs):
+            if cmd[:3] == ["git", "diff", "--name-only"] and cmd[3] == SOURCE_CANDIDATE_COMMIT:
+                return SimpleNamespace(returncode=0, stdout=".github/workflows/release.yml\nscripts/test_release_qualification_parallel.py\nscripts/v0_110_0_release_gate.py\n")
+            if cmd[:3] == ["git", "merge-base", "--is-ancestor"]:
+                return SimpleNamespace(returncode=0, stdout="")
+            return SimpleNamespace(returncode=0, stdout=".github/workflows/v0-110-0-cnpg-recovery.yml\n")
+
+        with patch("scripts.recover_v0_110_0_cnpg.subprocess.run", side_effect=fake_ok):
+            ok = verify_tooling_only_revision(SOURCE_CANDIDATE_COMMIT, RECOVERY_TOOLING_COMMIT, RECOVERY_COMMIT)
         self.assertTrue(ok["runtime_and_packaging_inputs_unchanged"])
 
         def fake_run(cmd, **kwargs):
