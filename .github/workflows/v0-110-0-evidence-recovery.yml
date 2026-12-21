@@ -159,7 +159,8 @@ jobs:
             --build-arg REPO_URL=https://github.com/trickle-labs/pg-trickle \
             -t "$image" dist
           docker image inspect "$image" > image-inspect.json
-          image_container="$(docker create "$image")"
+          # FROM scratch has no default command; docker cp reads this stopped container.
+          image_container="$(docker create "$image" /__pg_trickle_copy_only__)"
           trap 'docker rm -f "$image_container" >/dev/null 2>&1 || true' EXIT
           mkdir -p image-payload/lib image-payload/extension
           docker cp "$image_container:/lib/." image-payload/lib/
