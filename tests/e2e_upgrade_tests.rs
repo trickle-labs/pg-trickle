@@ -4018,10 +4018,22 @@ async fn test_upgrade_chain_immediate_nested_join_union_all_issue_1762() {
                x.props::text AS payload
         FROM upg_other x
     ";
-    db.execute(&format!(
-        "SELECT pgtrickle.create_stream_table('upg_pre_imm_1762_st', $${pre_upgrade_query}$$, NULL, 'IMMEDIATE')"
-    ))
-    .await;
+    // In single-binary upgrade images (`pg_trickle_upgrade_e2e`), pre-V3 SQL
+    // schemas (`0.106.1`) do not yet contain `pgtrickle.encode_row_id_v3`, so
+    // pre-upgrade `create_stream_table` only runs when the installed SQL
+    // version already exposes it (e.g. `0.109.0 -> 0.110.0`).
+    let has_v3_row_id: bool = db
+        .query_scalar(
+            "SELECT count(*) > 0 FROM pg_proc \
+             WHERE proname = 'encode_row_id_v3' AND pronamespace = 'pgtrickle'::regnamespace",
+        )
+        .await;
+    if has_v3_row_id {
+        db.execute(&format!(
+            "SELECT pgtrickle.create_stream_table('upg_pre_imm_1762_st', $${pre_upgrade_query}$$, NULL, 'IMMEDIATE')"
+        ))
+        .await;
+    }
 
     db.execute(&format!(
         "ALTER EXTENSION pg_trickle UPDATE TO '{to_version}'"
@@ -4061,8 +4073,10 @@ async fn test_upgrade_chain_immediate_nested_join_union_all_issue_1762() {
     ))
     .await;
 
-    db.assert_st_matches_query("upg_pre_imm_1762_st", pre_upgrade_query)
-        .await;
+    if has_v3_row_id {
+        db.assert_st_matches_query("upg_pre_imm_1762_st", pre_upgrade_query)
+            .await;
+    }
     db.assert_st_matches_query("upg_imm_1762_st", query).await;
     db.try_execute_with_config(
         &[
