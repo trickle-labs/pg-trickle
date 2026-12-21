@@ -58,6 +58,16 @@ def file_digest(path: Path) -> str:
     return digest(path.read_bytes())
 
 
+def approval_contract_sha256(manifest: dict) -> str:
+    authorization = manifest.get("authorization", {})
+    payload = {key: value for key, value in manifest.items() if key != "authorization"}
+    payload["authorization"] = {
+        key: value for key, value in authorization.items()
+        if key not in {"approval_comment_id", "approved_by", "approved_permission", "contract_sha256"}
+    }
+    return digest(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8"))
+
+
 def recovery_manifest(path: Path) -> dict:
     value = read_json(path)
     source = value.get("source_run", {})
@@ -72,8 +82,13 @@ def recovery_manifest(path: Path) -> dict:
             and source.get("conclusion") == "failure"
             and source.get("candidate_commit") == "7743e873ee94d4fdb40b2c6c8463133b234f8742",
             "recovery is restricted to the approved original run, attempt, and candidate")
-    require(value.get("authorization", {}).get("issue") == 1755
-            and value["authorization"].get("allows_new_test_execution") is False,
+    authorization = value.get("authorization", {})
+    require(authorization.get("issue") == 1755
+            and authorization.get("approval_comment_id") == 7911547004
+            and authorization.get("approved_by") == "grove"
+            and authorization.get("approved_permission") == "admin"
+            and authorization.get("contract_sha256") == approval_contract_sha256(value)
+            and authorization.get("allows_new_test_execution") is False,
             "recovery is not authorized for historical evidence only")
     artifacts = value.get("artifacts")
     require(isinstance(artifacts, list) and artifacts, "recovery artifacts are missing")
@@ -132,6 +147,36 @@ def verify_source_metadata(manifest: dict, run: dict, artifact_index: dict) -> d
                 and artifact_run.get("head_repository_id") == repository.get("id"),
                 f"original artifact {expected['id']} has substituted run or candidate provenance")
     return by_id
+
+
+def verify_maintainer_approval(manifest: dict, comment: dict, permission: dict) -> dict:
+    authorization = manifest["authorization"]
+    comment_user = comment.get("user")
+    require(isinstance(comment_user, dict) and isinstance(permission, dict),
+            "the exact maintainer approval for this recovery contract is missing or inconsistent")
+    body = comment.get("body", "")
+    user = permission.get("user", {})
+    contract_sha256 = authorization["contract_sha256"]
+    require(comment.get("id") == authorization["approval_comment_id"]
+            and isinstance(comment.get("issue_url"), str)
+            and comment["issue_url"].endswith(f"/issues/{authorization['issue']}")
+            and comment_user.get("login") == authorization["approved_by"]
+            and isinstance(user, dict) and user.get("login") == authorization["approved_by"]
+            and permission.get("permission") == "admin"
+            and isinstance(body, str)
+            and "explicitly approved a narrowly scoped, auditable recovery contract" in body
+            and str(manifest["source_run"]["run_id"]) in body
+            and manifest["source_run"]["candidate_commit"] in body
+            and f"Recovery contract SHA-256: `{contract_sha256}`" in body
+            and "It does not authorize any release tag" in body,
+            "the exact maintainer approval for this recovery contract is missing or inconsistent")
+    return {
+        "issue": authorization["issue"], "comment_id": comment["id"],
+        "approved_by": comment_user["login"],
+        "approved_permission": permission["permission"],
+        "contract_sha256": contract_sha256,
+        "created_at": comment["created_at"], "body_sha256": digest(body.encode("utf-8")),
+    }
 
 
 def verify_recovery_run(manifest: dict, run: dict, commit: str) -> dict:
@@ -413,11 +458,28 @@ def verify_s1(manifest: dict, archive_path: Path, destination: Path) -> dict:
     }
 
 
+def normalize_machine_case_count(result: dict, suite: dict, log: str) -> tuple[dict, int | None]:
+    if not suite.get("required_cases") or suite.get("required_case_source", "machine") != "machine":
+        return result, None
+    release_evidence.validate_case_evidence(result, suite)
+    release_evidence.validate_case_log(result, suite, log)
+    count = executed_test_count(log, suite.get("kind", ""), result.get("measurement"), True, "machine")
+    require(count > 0, f"suite {suite['id']!r} has no executed required test events")
+    if result.get("executed_tests") == count:
+        return result, None
+    recovered = dict(result)
+    recovered["executed_tests"] = count
+    return recovered, count
+
+
 def run_revalidation(args: argparse.Namespace) -> dict:
     require(sys.version_info >= (3, 12), "recovery requires Python 3.12 or newer")
     manifest = recovery_manifest(args.manifest)
     source_run = read_json(args.source_run_json)
     artifact_index = read_json(args.source_artifacts_json)
+    approval = verify_maintainer_approval(
+        manifest, read_json(args.approval_comment_json), read_json(args.approval_permission_json)
+    )
     verified = verify_source_metadata(manifest, source_run, artifact_index)
     sources: dict[str, Path] = {}
     for spec in manifest["artifacts"]:
@@ -466,6 +528,55 @@ def run_revalidation(args: argparse.Namespace) -> dict:
     original_copy.write_bytes(original)
     result_bytes = (json.dumps(recovered, indent=2) + "\n").encode()
     result_path.write_bytes(result_bytes)
+    count_corrections = [{
+        "suite_id": suite["id"], "result_file": result_path.name,
+        "source_artifact_ids": [artifact_for(manifest, "aggregate-evidence")["id"],
+                                artifact_for(manifest, "window-suite")["id"]],
+        "original_result_sha256": digest(original),
+        "recovered_result_sha256": digest(result_bytes), "original_executed_tests": 0,
+        "recovered_executed_tests": count, "required_case_count": len(suite["required_cases"]),
+        "runner_log_sha256": artifact_for(manifest, "window-suite")["log_sha256"],
+        "raw_measurement_sha256": artifact_for(manifest, "window-suite")["measurement_sha256"],
+        "reexecuted": False,
+    }]
+    suite_specs = {item["id"]: item for item in contract["required_suites"]}
+    original_results = output / "original-suite-results"
+    for path in sorted((qlogs / "results").glob("*.json")):
+        if path.name.endswith(".installation.json") or path == result_path:
+            continue
+        result = read_json(path)
+        spec = suite_specs.get(result.get("suite_id"))
+        if not spec or not spec.get("required_cases") or spec.get("required_case_source", "machine") != "machine":
+            continue
+        log_record = result.get("log", {})
+        log_path = (output / log_record.get("path", "")).resolve()
+        require(log_path.is_relative_to(output) and log_path.is_file(),
+                f"suite {spec['id']!r} retained runner log is missing or outside the recovery output")
+        log_bytes = log_path.read_bytes()
+        require(len(log_bytes) == log_record.get("bytes")
+                and digest(log_bytes) == log_record.get("sha256"),
+                f"suite {spec['id']!r} retained runner log checksum differs")
+        original_bytes = path.read_bytes()
+        normalized, recovered_count = normalize_machine_case_count(
+            result, spec, log_bytes.decode("utf-8", errors="replace")
+        )
+        if recovered_count is None:
+            continue
+        recovered_bytes = (json.dumps(normalized, indent=2) + "\n").encode()
+        original_results.mkdir(exist_ok=True)
+        (original_results / path.name).write_bytes(original_bytes)
+        path.write_bytes(recovered_bytes)
+        count_corrections.append({
+            "suite_id": spec["id"], "result_file": path.name,
+            "source_artifact_ids": [artifact_for(manifest, "aggregate-evidence")["id"]],
+            "original_result_sha256": digest(original_bytes),
+            "recovered_result_sha256": digest(recovered_bytes),
+            "original_executed_tests": result.get("executed_tests"),
+            "recovered_executed_tests": recovered_count,
+            "required_case_count": len(spec["required_cases"]),
+            "runner_log_sha256": log_record["sha256"], "reexecuted": False,
+            "measurement_sha256": (result.get("measurement_evidence") or {}).get("sha256"),
+        })
     timing = read_json(window_source / relative_files[3])
     source = manifest["source_run"]
     require(str(timing.get("github_run_id")) == str(source["run_id"])
@@ -525,13 +636,18 @@ def run_revalidation(args: argparse.Namespace) -> dict:
         for item in packages
     ]
     for path, data in (("source-run.json", args.source_run_json.read_bytes()),
-                       ("source-artifacts.json", args.source_artifacts_json.read_bytes())):
+                       ("source-artifacts.json", args.source_artifacts_json.read_bytes()),
+                       ("approval-comment.json", args.approval_comment_json.read_bytes()),
+                       ("approval-permission.json", args.approval_permission_json.read_bytes())):
         (output / path).write_bytes(data)
     if args.recovery_run_json is not None:
         (output / "recovery-run.json").write_bytes(args.recovery_run_json.read_bytes())
+    approval["comment_response_sha256"] = file_digest(args.approval_comment_json)
+    approval["permission_response_sha256"] = file_digest(args.approval_permission_json)
     record = {
         "schema_version": 1, "status": "passed", "local_preview": args.local_preview,
         "execution_type": "historical-evidence-revalidation", "new_runtime_tests_executed": False,
+        "authorization": approval,
         "source_run": source, "recovery_execution": execution,
         "recovery_contract_sha256": file_digest(args.manifest),
         "source_artifacts": [
@@ -539,14 +655,8 @@ def run_revalidation(args: argparse.Namespace) -> dict:
              "verified_api_run_id": verified[item["id"]]["workflow_run"]["id"]}
             for item in manifest["artifacts"]
         ],
-        "window_suite": {
-            "suite_id": suite["id"], "original_result_sha256": digest(original),
-            "recovered_result_sha256": digest(result_bytes), "original_executed_tests": 0,
-            "recovered_executed_tests": count, "required_case_count": len(suite["required_cases"]),
-            "runner_log_sha256": artifact_for(manifest, "window-suite")["log_sha256"],
-            "raw_measurement_sha256": artifact_for(manifest, "window-suite")["measurement_sha256"],
-            "reexecuted": False,
-        },
+        "suite_count_corrections": count_corrections,
+        "window_suite": next(item for item in count_corrections if item["suite_id"] == suite["id"]),
         "criterion": {"policy": manifest["criterion_policy"], "comparisons": criterion, "reexecuted": False},
         "s1": s1, "packages": package_records,
         "release_evidence": {
@@ -630,6 +740,27 @@ def finalize(args: argparse.Namespace) -> dict:
     require(revalidation.get("status") == "passed" and revalidation.get("local_preview") is False
             and revalidation.get("recovery_execution") == execution,
             "revalidation is not bound to this hosted recovery run")
+    approval = revalidation.get("authorization", {})
+    require(approval.get("issue") == manifest["authorization"]["issue"]
+            and approval.get("comment_id") == manifest["authorization"]["approval_comment_id"]
+            and approval.get("approved_by") == manifest["authorization"]["approved_by"]
+            and approval.get("approved_permission") == "admin"
+            and approval.get("contract_sha256") == approval_contract_sha256(manifest)
+            and re.fullmatch(r"[0-9a-f]{64}", approval.get("body_sha256", "")) is not None,
+            "revalidation does not carry the approved maintainer authorization")
+    corrections = revalidation.get("suite_count_corrections", [])
+    required_counts = {
+        item["suite_id"]: item["selected_case_count"]
+        for item in revalidation["release_evidence"].get("suite_dispositions", [])
+    }
+    require(isinstance(corrections, list)
+            and any(item.get("suite_id") == "window-partition-matching" for item in corrections)
+            and len({item.get("suite_id") for item in corrections}) == len(corrections)
+            and all(item.get("reexecuted") is False
+                    and item.get("recovered_executed_tests") == required_counts.get(item.get("suite_id"))
+                    and item.get("required_case_count") == required_counts.get(item.get("suite_id"))
+                    for item in corrections),
+            "suite count replay records are missing, duplicated, or claim new test execution")
     cnpg = [read_json(path) for path in args.cnpg_record]
     require(len(cnpg) == len(manifest["cnpg_platforms"])
             and {item.get("platform") for item in cnpg} == set(manifest["cnpg_platforms"]),
@@ -667,6 +798,7 @@ def finalize(args: argparse.Namespace) -> dict:
         "release_evidence": revalidation["release_evidence"], "packages": revalidation["packages"],
         "criterion": revalidation["criterion"],
         "window_suite": revalidation["window_suite"], "s1": revalidation["s1"],
+        "suite_count_corrections": corrections,
         "cnpg_build_only": sorted(cnpg, key=lambda x: x["platform"]),
         "runtime_and_packaging_inputs_unchanged": True, "approved_evidence_only_paths": changed,
         "publication_performed": False, "artifact_publication_performed": False,
@@ -682,6 +814,8 @@ def main() -> None:
     recover.add_argument("--manifest", type=Path, required=True)
     recover.add_argument("--source-run-json", type=Path, required=True)
     recover.add_argument("--source-artifacts-json", type=Path, required=True)
+    recover.add_argument("--approval-comment-json", type=Path, required=True)
+    recover.add_argument("--approval-permission-json", type=Path, required=True)
     recover.add_argument("--recovery-run-json", type=Path)
     recover.add_argument("--recovery-commit", required=True)
     recover.add_argument("--input-dir", type=Path, required=True)

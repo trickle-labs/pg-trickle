@@ -3,9 +3,13 @@
   "release_version": "0.110.0",
   "authorization": {
     "issue": 1755,
+    "approval_comment_id": 7911547004,
+    "approved_by": "grove",
+    "approved_permission": "admin",
     "scope": "Revalidate historical evidence from one exact qualification run and build the two non-publishing CNPG images from its verified packages.",
     "preserves_runtime_candidate": true,
-    "allows_new_test_execution": false
+    "allows_new_test_execution": false,
+    "contract_sha256": "7364da23c43626781c52b1b2376ad0db2558a1fff975d2c2a2f2ce0118bafd23"
   },
   "source_run": {
     "repository": "trickle-labs/pg-trickle",
@@ -19,15 +23,75 @@
     "candidate_commit": "7743e873ee94d4fdb40b2c6c8463133b234f8742"
   },
   "artifacts": [
-    {"role":"aggregate-evidence","id":17420229647,"name":"qualification-evidence","sha256":"28d63beda5553dc8be8f8ba193e83c67c85460bee7e628e699457a0c9e166efe"},
-    {"role":"window-suite","id":17417353425,"name":"qualification-evidence-regular-window-partition-matching","sha256":"2511fbf1509e6f37aacf515c575be4114ff82653d497c8a00c42172910d06b0f","result_sha256":"0303e2582876ce894a4c0dd041bd2ceb4cd04d4f60594a35958d9e7ea28dce81","measurement_sha256":"0e9cd5516d30bbaaae25fc129cb62e9c6c8053f2ece086e358671c3f9ac71499","log_sha256":"d91ee79d1d919ac6ac25438074f1ad3a6c5201647a349349ebf8baaa80bfec19"},
-    {"role":"criterion-diff-operators","id":17419693528,"name":"qualification-evidence-regular-criterion-diff-operators","sha256":"76b1c1d5b8f95d39e61ba8f4be8c665b8f42b627b7bc372c6e6303ba131eaf62","raw_sha256":"bc70b741226d6b45ed85ea188226fa283bf9ee8f0802cdfbb126205d463d803e","compared_benchmarks":46},
-    {"role":"criterion-refresh-bench","id":17420527736,"name":"qualification-evidence-regular-criterion-refresh-bench","sha256":"4d1ff1fbf7b7567404427263f8e2446b5b985bf3e2eef09f450c822c7b7880be","raw_sha256":"6f6b0a9fccbf26f4caeda6bf9a9c496d96bc29c48fddbe4d532442ff61c5b07b","compared_benchmarks":67},
-    {"role":"s1-release-evidence","id":17416429151,"name":"s1-arm64-exact-image-evidence-50746760657-1","sha256":"57fcdfdecb611fff2bc45c50cca14b971987c34277bb278c3953f89ac116bf15"},
-    {"role":"release-package","platform":"linux-amd64","id":17417742236,"name":"release-linux-amd64","sha256":"5fa02bc77317da86f27889c11160167a10d1b47ecb1d551039595d53c2893292","package_sha256":"307d94941c493bc552d9171f0a22d41332458e70d13922bcb9d9e47ba6d2a2d2"},
-    {"role":"release-package","platform":"linux-arm64","id":17417592637,"name":"release-linux-arm64","sha256":"b8e2cee4f6bd0f79167312d4f9401351cb1e6ef09f6f72bc23d7c44f99346db9","package_sha256":"914dfe1cd968d4472a83a5da52cb9ccde6c5982c1af95eb2dc2721ea7a4301b8"},
-    {"role":"release-package","platform":"macos-arm64","id":17417785922,"name":"release-macos-arm64","sha256":"367b26478c0587a2d6d1067d0dfaf9f4390e676c593ef45c69cd9b7b50f688b9","package_sha256":"825e5f417fac8f4c6f309caf9f70e9271ff01f925572642fa4745f142040385b"},
-    {"role":"release-package","platform":"windows-amd64","id":17417163208,"name":"release-windows-amd64","sha256":"e1af5b2cac7920ee5a5fae898f1f51f426de3d204103cb4999076521e45c107a","package_sha256":"d149bf266acb9a64221428a9d6d822d305a2e5b3aa8cf4486cf6bd7470a51719"}
+    {
+      "role": "aggregate-evidence",
+      "id": 17420229647,
+      "name": "qualification-evidence",
+      "sha256": "28d63beda5553dc8be8f8ba193e83c67c85460bee7e628e699457a0c9e166efe"
+    },
+    {
+      "role": "window-suite",
+      "id": 17417353425,
+      "name": "qualification-evidence-regular-window-partition-matching",
+      "sha256": "2511fbf1509e6f37aacf515c575be4114ff82653d497c8a00c42172910d06b0f",
+      "result_sha256": "0303e2582876ce894a4c0dd041bd2ceb4cd04d4f60594a35958d9e7ea28dce81",
+      "measurement_sha256": "0e9cd5516d30bbaaae25fc129cb62e9c6c8053f2ece086e358671c3f9ac71499",
+      "log_sha256": "d91ee79d1d919ac6ac25438074f1ad3a6c5201647a349349ebf8baaa80bfec19"
+    },
+    {
+      "role": "criterion-diff-operators",
+      "id": 17419693528,
+      "name": "qualification-evidence-regular-criterion-diff-operators",
+      "sha256": "76b1c1d5b8f95d39e61ba8f4be8c665b8f42b627b7bc372c6e6303ba131eaf62",
+      "raw_sha256": "bc70b741226d6b45ed85ea188226fa283bf9ee8f0802cdfbb126205d463d803e",
+      "compared_benchmarks": 46
+    },
+    {
+      "role": "criterion-refresh-bench",
+      "id": 17420527736,
+      "name": "qualification-evidence-regular-criterion-refresh-bench",
+      "sha256": "4d1ff1fbf7b7567404427263f8e2446b5b985bf3e2eef09f450c822c7b7880be",
+      "raw_sha256": "6f6b0a9fccbf26f4caeda6bf9a9c496d96bc29c48fddbe4d532442ff61c5b07b",
+      "compared_benchmarks": 67
+    },
+    {
+      "role": "s1-release-evidence",
+      "id": 17416429151,
+      "name": "s1-arm64-exact-image-evidence-50746760657-1",
+      "sha256": "57fcdfdecb611fff2bc45c50cca14b971987c34277bb278c3953f89ac116bf15"
+    },
+    {
+      "role": "release-package",
+      "platform": "linux-amd64",
+      "id": 17417742236,
+      "name": "release-linux-amd64",
+      "sha256": "5fa02bc77317da86f27889c11160167a10d1b47ecb1d551039595d53c2893292",
+      "package_sha256": "307d94941c493bc552d9171f0a22d41332458e70d13922bcb9d9e47ba6d2a2d2"
+    },
+    {
+      "role": "release-package",
+      "platform": "linux-arm64",
+      "id": 17417592637,
+      "name": "release-linux-arm64",
+      "sha256": "b8e2cee4f6bd0f79167312d4f9401351cb1e6ef09f6f72bc23d7c44f99346db9",
+      "package_sha256": "914dfe1cd968d4472a83a5da52cb9ccde6c5982c1af95eb2dc2721ea7a4301b8"
+    },
+    {
+      "role": "release-package",
+      "platform": "macos-arm64",
+      "id": 17417785922,
+      "name": "release-macos-arm64",
+      "sha256": "367b26478c0587a2d6d1067d0dfaf9f4390e676c593ef45c69cd9b7b50f688b9",
+      "package_sha256": "825e5f417fac8f4c6f309caf9f70e9271ff01f925572642fa4745f142040385b"
+    },
+    {
+      "role": "release-package",
+      "platform": "windows-amd64",
+      "id": 17417163208,
+      "name": "release-windows-amd64",
+      "sha256": "e1af5b2cac7920ee5a5fae898f1f51f426de3d204103cb4999076521e45c107a",
+      "package_sha256": "d149bf266acb9a64221428a9d6d822d305a2e5b3aa8cf4486cf6bd7470a51719"
+    }
   ],
   "criterion_policy": {
     "baseline_version": "0.109.0",
@@ -35,5 +99,8 @@
     "maximum_relative_regression_pct": 10,
     "minimum_absolute_delta_ns": 250
   },
-  "cnpg_platforms": ["linux/amd64", "linux/arm64"]
+  "cnpg_platforms": [
+    "linux/amd64",
+    "linux/arm64"
+  ]
 }

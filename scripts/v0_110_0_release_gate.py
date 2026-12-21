@@ -14,6 +14,7 @@ from pathlib import Path
 import release_qualification_plan
 import v0_108_3_release_gate as shared_gate
 import v0_109_0_release_gate as previous_gate
+from recover_v0_110_0_release import approval_contract_sha256
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -169,8 +170,13 @@ def check_evidence_recovery_contract(manifest: dict, workflow: str) -> None:
             and source.get("candidate_commit") == "7743e873ee94d4fdb40b2c6c8463133b234f8742"
             and source.get("repository") == "trickle-labs/pg-trickle"
             and source.get("repository_id") == 1164857056
+            and manifest.get("authorization", {}).get("issue") == 1755
+            and manifest.get("authorization", {}).get("approval_comment_id") == 7911547004
+            and manifest.get("authorization", {}).get("approved_by") == "grove"
+            and manifest.get("authorization", {}).get("approved_permission") == "admin"
+            and manifest.get("authorization", {}).get("contract_sha256") == approval_contract_sha256(manifest)
             and manifest.get("authorization", {}).get("allows_new_test_execution") is False,
-            "evidence recovery must remain scoped to the approved original run and frozen candidate")
+            "evidence recovery must remain scoped to the approved original run, candidate, and maintainer decision")
     artifacts = manifest.get("artifacts", [])
     roles = [item.get("role") for item in artifacts if isinstance(item, dict)]
     require(len(roles) == len(artifacts) and roles.count("aggregate-evidence") == 1
@@ -190,6 +196,12 @@ def check_evidence_recovery_contract(manifest: dict, workflow: str) -> None:
     require("permissions:\n  actions: read\n  contents: read" in workflow
             and "packages: write" not in workflow and "id-token: write" not in workflow,
             "evidence recovery must use read-only GitHub permissions")
+    require("issues: read" in workflow
+            and "issues/comments/7911547004" in workflow
+            and "collaborators/grove/permission" in workflow
+            and "--approval-comment-json recovery-input/approval-comment.json" in workflow
+            and "--approval-permission-json recovery-input/approval-permission.json" in workflow,
+            "evidence recovery must retrieve the exact recorded maintainer approval")
     require("scripts/recover_v0_110_0_release.py revalidate" in workflow
             and "scripts/recover_v0_110_0_release.py verify-package" in workflow
             and "scripts/recover_v0_110_0_release.py cnpg" in workflow

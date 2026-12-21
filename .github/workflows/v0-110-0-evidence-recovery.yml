@@ -28,12 +28,13 @@ jobs:
     permissions:
       actions: read
       contents: read
+      issues: read
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 
@@ -47,6 +48,10 @@ jobs:
             > recovery-input/source-run.json
           gh api "repos/${GITHUB_REPOSITORY}/actions/runs/50746760657/artifacts?per_page=100" \
             > recovery-input/source-artifacts.json
+          gh api "repos/${GITHUB_REPOSITORY}/issues/comments/7911547004" \
+            > recovery-input/approval-comment.json
+          gh api "repos/${GITHUB_REPOSITORY}/collaborators/grove/permission" \
+            > recovery-input/approval-permission.json
           python3 - <<'PY' > recovery-input/pinned-artifacts.tsv
           import json
           from pathlib import Path
@@ -69,6 +74,8 @@ jobs:
             --manifest tests/release/v0.110.0-evidence-recovery.json \
             --source-run-json recovery-input/source-run.json \
             --source-artifacts-json recovery-input/source-artifacts.json \
+            --approval-comment-json recovery-input/approval-comment.json \
+            --approval-permission-json recovery-input/approval-permission.json \
             --recovery-run-json recovery-input/recovery-run.json \
             --recovery-commit "$GITHUB_SHA" \
             --input-dir recovery-input \
@@ -109,7 +116,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 
@@ -192,6 +199,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
 
       - name: Download revalidation and both CNPG records
         uses: actions/download-artifact@v8
