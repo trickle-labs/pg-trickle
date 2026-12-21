@@ -48,7 +48,8 @@ jobs:
       github.event.workflow_run.event == 'push' &&
       github.event.workflow_run.path == '.github/workflows/release.yml' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
-      startsWith(github.event.workflow_run.head_branch, 'v')
+      startsWith(github.event.workflow_run.head_branch, 'v') &&
+      github.event.workflow_run.head_branch != 'v0.110.0'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -268,7 +269,8 @@ jobs:
       github.event.workflow_run.event == 'push' &&
       github.event.workflow_run.path == '.github/workflows/release.yml' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
-      startsWith(github.event.workflow_run.head_branch, 'v')
+      startsWith(github.event.workflow_run.head_branch, 'v') &&
+      github.event.workflow_run.head_branch != 'v0.110.0'
     needs: [build, smoke-test]
     runs-on: ubuntu-latest
     timeout-minutes: 10

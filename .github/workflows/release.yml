@@ -44,6 +44,16 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Route accepted qualified releases to publication-only workflow
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        run: |
+          if [[ -f tests/release/accepted-qualified-releases.json ]]; then
+            python3 scripts/publish_qualified_release.py check-routing \
+              --tag "$GITHUB_REF_NAME" \
+              --accepted-manifest tests/release/accepted-qualified-releases.json \
+              --route release
+          fi
+
       - name: Check version references are in sync
         env:
           QUALIFICATION_ONLY: ${{ inputs.qualification_only }}

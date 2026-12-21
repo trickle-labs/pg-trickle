@@ -91,6 +91,35 @@ start only after the Release workflow succeeds for that tag. That workflow
 publishes the main PostgreSQL image, including mutable `pg18` and `latest`
 aliases, while PGXN publishes the source archive.
 
+### Publication-only delivery for accepted qualified releases
+
+When a release has already completed qualification (including any approved
+targeted recovery such as v0.110.0 run `50907643810`), use the manually
+dispatched [publication-only workflow](https://github.com/trickle-labs/pg-trickle/blob/main/.github/workflows/release-publish-qualified.yml)
+instead of re-running `release.yml`:
+
+1. Record the pinned release identities, package checksums, PGXN archive
+   digest, and maintainer authorization in a separate publication contract
+   (for v0.110.0: [`tests/release/v0.110.0-publication.json`](../tests/release/v0.110.0-publication.json)).
+   Do not modify or broaden a frozen recovery contract.
+2. Register the accepted tag in
+   [`tests/release/accepted-qualified-releases.json`](../tests/release/accepted-qualified-releases.json).
+   `release.yml`, `ghcr.yml`, and `pgxn.yml` refuse to run duplicate
+   qualification or competing publication for registered tags.
+3. Run `release-publish-qualified.yml` with `mode=dry-run` first to validate
+   authorization, evidence, packages, PGXN reproducibility, routing, and
+   destination conflicts without side effects.
+4. Dispatch `mode=publish` (with `stages=all` or a single stage for partial
+   failure recovery). For tags pointing to commits predating the routing guard
+   in `release.yml` (such as `v0.110.0` at `9262c298`), the `create-tag` job
+   temporarily disables workflow `release.yml` (`237646172`), creates the
+   annotated tag, verifies zero duplicate `release.yml` runs were triggered, and
+   re-enables `release.yml` unconditionally.
+5. Both GHCR image families (`pg_trickle-ext` via `cnpg/Dockerfile.ext` and
+   `pg_trickle` via `Dockerfile.ghcr-packaged`) are assembled directly from
+   the verified Linux release packages with 158-file byte-for-byte payload
+   verification and zero extension recompilation.
+
 ### v0.107.0 evidence and support tiers
 
 The [v0.107.0 qualification contract](../tests/release/v0.107.0-qualification.json)
