@@ -1,0 +1,130 @@
+{
+  "schema_version": 1,
+  "release_version": "0.110.0",
+  "authorization": {
+    "issue": 1755,
+    "approval_comment_id": null,
+    "approved_by": "grove",
+    "approved_permission": "admin",
+    "scope": "Revalidate the checksum-verified 49-suite evidence, 113 Criterion comparisons, S1, PGXN preflight, and package checksums from release run 50874873675 attempt 1 (runtime candidate e8ca5818536b8e9de1c01625ba126c7cdf77432d), execute only the two non-publishing hosted CNPG AMD64/ARM64 build-and-payload-verification jobs using the #1773 copy-only inspection fix (9262c298980e30fe3abf99a56c7276223cf11062), and accept 9262c298980e30fe3abf99a56c7276223cf11062 as the intended v0.110.0 release revision.",
+    "preserves_runtime_candidate": true,
+    "allows_new_test_execution": false,
+    "allows_criterion_reexecution": false,
+    "allows_publication": false,
+    "contract_sha256": "12013443a7512f5aa97dbee21f71aaa750bee8428d335bc287ce37774bc94df1"
+  },
+  "source_run": {
+    "repository": "trickle-labs/pg-trickle",
+    "repository_id": 1164857056,
+    "workflow_id": 237646172,
+    "workflow_path": ".github/workflows/release.yml",
+    "run_id": 50874873675,
+    "run_attempt": 1,
+    "event": "workflow_dispatch",
+    "conclusion": "failure",
+    "candidate_commit": "e8ca5818536b8e9de1c01625ba126c7cdf77432d"
+  },
+  "recovery_tooling_commit": "9262c298980e30fe3abf99a56c7276223cf11062",
+  "intended_release_commit": "9262c298980e30fe3abf99a56c7276223cf11062",
+  "artifacts": [
+    {
+      "role": "aggregate-evidence",
+      "id": 17478638663,
+      "name": "qualification-evidence",
+      "sha256": "6aa7c4bd27e53fd8bbaee0b7f55b54c21e8b16bcfb1ff3e71ad71616b24b9cd2",
+      "release_evidence_sha256": "5296fbb011058deac6af554045d05d31b98d1afe361af010f7f46ea9a1b22a48"
+    },
+    {
+      "role": "criterion-diff-operators",
+      "id": 17477371117,
+      "name": "qualification-evidence-regular-criterion-diff-operators",
+      "sha256": "ff6e4a8c9450627574c1a8b3da438e63a8a72dd60abe7ce31b554454ef2b2d79",
+      "raw_sha256": "5917e822d0864b812ad2cbe9984c845232e5ee6b15c1e2cab239ecb8c1e30ff6",
+      "compared_benchmarks": 46
+    },
+    {
+      "role": "criterion-refresh-bench",
+      "id": 17478310458,
+      "name": "qualification-evidence-regular-criterion-refresh-bench",
+      "sha256": "6a31b517837fc74c66aa26cd8054028c65f57d12e4960e5b1dd55d3fc8c6a5cd",
+      "raw_sha256": "5960ea1055dc77784590b530789691675726aace3c2cb82ef70b4902749aa174",
+      "compared_benchmarks": 67
+    },
+    {
+      "role": "s1-release-evidence",
+      "id": 17474400255,
+      "name": "s1-arm64-exact-image-evidence-50874873675-1",
+      "sha256": "aeb8af73d74bf504f5a97c5ca33a37d1706deb3bd91e0ba44d58aef6a35a9726"
+    },
+    {
+      "role": "pgxn-source-preflight",
+      "id": 17475971288,
+      "name": "qualification-evidence-regular-pgxn-source-preflight",
+      "sha256": "9aa3950ab4379b63785f1c374c20ba9ccbaa4ee369f2f75ae85430f5985bc936",
+      "raw_sha256": "b983a0b3b3a8102e47cbb7f4024e277e84bd0901b20b6235b59caf9e05f65e92",
+      "pgxn_archive_sha256": "b4d06da3eb3e962faaac9f2eaf67d54492c690d14b9721b2a6e56eedd2ff7e2a",
+      "pgxn_archive_bytes": 23053660
+    },
+    {
+      "role": "unsafe-asan",
+      "id": 17475926402,
+      "name": "qualification-evidence-unsafe-asan",
+      "sha256": "e3bc577c8b29530edc633245417419ba07c430013c58033ddd66f146676592ab"
+    },
+    {
+      "role": "window-suite",
+      "id": 17474434214,
+      "name": "qualification-evidence-regular-window-partition-matching",
+      "sha256": "d63ee698ff5cee198c90e825aceda596b40194ba1709589377517d2cf2b99eb3"
+    },
+    {
+      "role": "polling-suite",
+      "id": 17474926390,
+      "name": "qualification-evidence-regular-polling-snapshot-witness",
+      "sha256": "ec423b71332816c1e12a7d1edcc2284e3ca5d38a3a3c6d05f2dcf85ca16021e3"
+    },
+    {
+      "role": "release-package",
+      "platform": "linux-amd64",
+      "id": 17474171060,
+      "name": "release-linux-amd64",
+      "sha256": "df1bb032777fa0832ffdde99dd0de0fb59dfde31cd88ade913ae449f8fcd7cb9",
+      "package_sha256": "0fcd8bf532fa30d05d67a77f184b5da6be7a633b53f141f2599326ba09062a2f"
+    },
+    {
+      "role": "release-package",
+      "platform": "linux-arm64",
+      "id": 17474845072,
+      "name": "release-linux-arm64",
+      "sha256": "8f6672d2db5d3a85f7167646449c0682746ba1114e07d3645cd0c5d9591c20fb",
+      "package_sha256": "4f2aac90e52d4f786ef265b3c4da500c9d05b1ded0038d795738664d89da6141"
+    },
+    {
+      "role": "release-package",
+      "platform": "macos-arm64",
+      "id": 17473894844,
+      "name": "release-macos-arm64",
+      "sha256": "22f9d0215f92e9e50df603105dbe5c5d04d68d152cb5e5ea661b648a95303c3d",
+      "package_sha256": "4007216426573aac49db532f9045558915076246af4de380efaed994396363ef"
+    },
+    {
+      "role": "release-package",
+      "platform": "windows-amd64",
+      "id": 17474695413,
+      "name": "release-windows-amd64",
+      "sha256": "bfafd2a5617d349d85c9cc7b136353fcb701748e77a903bb27dd459609b30a3f",
+      "package_sha256": "8f9d62467a52fa881f41a19a7296838757add99863e618a179158dfc4f934cf8"
+    }
+  ],
+  "criterion_policy": {
+    "baseline_version": "0.109.0",
+    "baseline_commit": "572b18dbba6aa612919a00d7d442278c1ed88d8c",
+    "maximum_relative_regression_pct": 10,
+    "minimum_absolute_delta_ns": 250
+  },
+  "cnpg_platforms": [
+    "linux/amd64",
+    "linux/arm64"
+  ],
+  "expected_cnpg_payload_files": 158
+}
