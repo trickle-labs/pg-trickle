@@ -335,6 +335,8 @@ def check_workflow_and_preserved_policy(contract: dict, workflow: str, ghcr_work
     require("would_replace_stream_table_storage" not in
             (ROOT / "docs/SQL_API_CATALOG.md").read_text(encoding="utf-8"),
             "deferred SQL API leaked into the public SQL API catalog")
+    require("max_prepared_transactions = 10" in (ROOT / "tests/Dockerfile.release-e2e").read_text(encoding="utf-8"),
+            "release E2E image must enable prepared transactions for test_issue_1642_nested_ordinary")
     require("pgxn-source-preflight" in {suite["id"] for suite in contract["required_suites"]},
             "PGXN source build and install preflight is not required")
 
