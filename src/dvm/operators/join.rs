@@ -844,11 +844,7 @@ fn collect_qualified_aliases(expression: &Expr, aliases: &mut Vec<String>, tree:
     }
 }
 
-fn tree_needs_nested_join_fallback(
-    tree: &OpTree,
-    is_builtin_equality: Option<&dyn Fn(u32) -> bool>,
-    in_computed_projection: bool,
-) -> bool {
+fn root_project_needs_non_endpoint_fallback(tree: &OpTree) -> bool {
     fn projection_has_unsafe_cross_source_expression(
         expressions: &[Expr],
         source_tree: &OpTree,
@@ -867,20 +863,28 @@ fn tree_needs_nested_join_fallback(
         })
     }
 
-    fn subquery_has_eligible_nested_endpoint_join(tree: &OpTree) -> bool {
-        match tree {
-            OpTree::Subquery { child, .. } | OpTree::Filter { child, .. } => {
-                subquery_has_eligible_nested_endpoint_join(child)
-            }
-            OpTree::Project {
-                expressions, child, ..
-            } if !project_has_computed_expression(expressions) => {
-                subquery_has_eligible_nested_endpoint_join(child)
-            }
-            _ => nested_endpoint_join_recompute_is_eligible(tree),
+    match tree {
+        OpTree::Filter { child, .. }
+        | OpTree::Aggregate { child, .. }
+        | OpTree::Distinct { child }
+        | OpTree::Window { child, .. } => root_project_needs_non_endpoint_fallback(child),
+        OpTree::Project {
+            expressions, child, ..
+        } => {
+            let effective_child = unwrap_filters(child);
+            has_nested_join(effective_child)
+                && projection_has_unsafe_cross_source_expression(expressions, effective_child)
+                && !nested_endpoint_recompute_is_eligible_parts(expressions, effective_child)
         }
+        _ => false,
     }
+}
 
+fn tree_needs_builtin_equality_fallback(
+    tree: &OpTree,
+    is_builtin_equality: &dyn Fn(u32) -> bool,
+    in_computed_projection: bool,
+) -> bool {
     match tree {
         OpTree::Project {
             expressions, child, ..
@@ -888,46 +892,45 @@ fn tree_needs_nested_join_fallback(
             let effective_child = unwrap_filters(child);
             let has_computed = project_has_computed_expression(expressions);
             let next_computed = in_computed_projection || has_computed;
-            let subquery_hides_ineligible_nested_join =
-                matches!(effective_child, OpTree::Subquery { .. })
-                    && has_nested_join(effective_child)
-                    && has_computed
-                    && !subquery_has_eligible_nested_endpoint_join(effective_child);
-            if subquery_hides_ineligible_nested_join
-                || (has_nested_join(effective_child)
-                    && projection_has_unsafe_cross_source_expression(expressions, effective_child)
-                    && !nested_endpoint_recompute_is_eligible_parts(expressions, effective_child))
-            {
-                return true;
-            }
-            if let Some(is_builtin) = is_builtin_equality
-                && next_computed
+            if next_computed
                 && nested_endpoint_join_recompute_is_eligible(effective_child)
-                && !nested_endpoint_operators_are_builtin(effective_child, &|oid| is_builtin(oid))
+                && !nested_endpoint_operators_are_builtin(effective_child, &|oid| {
+                    is_builtin_equality(oid)
+                })
             {
                 return true;
             }
-            tree_needs_nested_join_fallback(child, is_builtin_equality, next_computed)
+            tree_needs_builtin_equality_fallback(child, is_builtin_equality, next_computed)
         }
         OpTree::InnerJoin { left, right, .. } | OpTree::LeftJoin { left, right, .. } => {
-            if let Some(is_builtin) = is_builtin_equality
-                && in_computed_projection
+            if in_computed_projection
                 && nested_endpoint_join_recompute_is_eligible(tree)
-                && !nested_endpoint_operators_are_builtin(tree, &|oid| is_builtin(oid))
+                && !nested_endpoint_operators_are_builtin(tree, &|oid| is_builtin_equality(oid))
             {
                 return true;
             }
-            tree_needs_nested_join_fallback(left, is_builtin_equality, in_computed_projection)
-                || tree_needs_nested_join_fallback(
+            tree_needs_builtin_equality_fallback(left, is_builtin_equality, in_computed_projection)
+                || tree_needs_builtin_equality_fallback(
                     right,
                     is_builtin_equality,
                     in_computed_projection,
                 )
         }
         _ => any_child(tree, |child| {
-            tree_needs_nested_join_fallback(child, is_builtin_equality, in_computed_projection)
+            tree_needs_builtin_equality_fallback(child, is_builtin_equality, in_computed_projection)
         }),
     }
+}
+
+fn tree_needs_nested_join_fallback(
+    tree: &OpTree,
+    is_builtin_equality: Option<&dyn Fn(u32) -> bool>,
+    in_computed_projection: bool,
+) -> bool {
+    root_project_needs_non_endpoint_fallback(tree)
+        || is_builtin_equality.is_some_and(|is_builtin| {
+            tree_needs_builtin_equality_fallback(tree, is_builtin, in_computed_projection)
+        })
 }
 
 /// Unsafe nested computed projections use endpoint recomputation only for
@@ -2936,8 +2939,10 @@ mod tests {
             );
         }
 
-        // 5. Expanded cast list (`jsonb`, `date`, `float8`) resolves cleanly without false fallback,
-        // while a Subquery over a non-endpoint nested join (`FullJoin`) triggers fallback.
+        // 5. Expanded cast list (`jsonb`) resolves cleanly without false fallback, and
+        // non-endpoint LeftJoin + LateralFunction trees inside UNION ALL / Subquery
+        // (such as pg-mdm `normalized/birth_date` and `evidence/person`) do not trigger
+        // a false FULL-refresh fallback.
         let meta_col = scan_with_pk(10, "docs", "public", "d", &["id", "meta"], &["id"]);
         let joined_meta = OpTree::InnerJoin {
             condition: eq_cond("m", "oid_a", "a", "id"),
@@ -2975,39 +2980,37 @@ mod tests {
             )
         );
 
-        let full_nested = OpTree::FullJoin {
-            condition: eq_cond("m", "oid_a", "a", "id"),
-            left: Box::new(OpTree::InnerJoin {
-                condition: eq_cond("m", "oid_b", "d", "id"),
-                left: Box::new(scan_with_pk(
-                    1,
-                    "mem",
-                    "public",
-                    "m",
-                    &["id", "oid_a", "oid_b"],
-                    &["id"],
-                )),
+        let mdm_like_union = union_all(vec![project(
+            vec![binop("::", qcolref("d", "meta"), lit("text"))],
+            vec!["raw_value"],
+            OpTree::InnerJoin {
+                condition: eq_cond("m", "oid_a", "a", "id"),
+                left: Box::new(OpTree::LateralFunction {
+                    func_sql: "normalize_date(m.oid_b)".into(),
+                    alias: "n".into(),
+                    column_aliases: vec!["state".into()],
+                    declared_columns: vec![],
+                    with_ordinality: false,
+                    is_left_join: false,
+                    join_condition: None,
+                    child: Box::new(scan_with_pk(
+                        1,
+                        "mem",
+                        "public",
+                        "m",
+                        &["id", "oid_a", "oid_b"],
+                        &["id"],
+                    )),
+                }),
                 right: Box::new(meta_col),
-            }),
-            right: Box::new(scan_with_pk(
-                11,
-                "att",
-                "public",
-                "a",
-                &["id", "tag"],
-                &["id"],
-            )),
-        };
-        let sub_wrapped = project(
-            vec![binop("::", qcolref("sub", "tag"), lit("text"))],
-            vec!["wrapped_tag"],
-            OpTree::Subquery {
-                alias: "sub".into(),
-                column_aliases: vec![],
-                child: Box::new(project(vec![qcolref("a", "tag")], vec!["tag"], full_nested)),
             },
+        )]);
+        assert!(
+            !computed_projection_needs_nested_join_fallback_with_equality(
+                &mdm_like_union,
+                |oid| oid == 23
+            )
         );
-        assert!(computed_projection_needs_nested_join_fallback(&sub_wrapped));
     }
 
     #[test]
