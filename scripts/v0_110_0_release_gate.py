@@ -162,6 +162,49 @@ def check_upgrade_and_baseline(contract: dict) -> None:
     require("0.106.0" not in contract["source_versions"], "unsupported v0.106.0 became an upgrade source")
 
 
+def check_evidence_recovery_contract(manifest: dict, workflow: str) -> None:
+    source = manifest.get("source_run", {})
+    require(manifest.get("schema_version") == 1 and manifest.get("release_version") == VERSION
+            and source.get("run_id") == 50746760657 and source.get("run_attempt") == 1
+            and source.get("candidate_commit") == "7743e873ee94d4fdb40b2c6c8463133b234f8742"
+            and source.get("repository") == "trickle-labs/pg-trickle"
+            and source.get("repository_id") == 1164857056
+            and manifest.get("authorization", {}).get("allows_new_test_execution") is False,
+            "evidence recovery must remain scoped to the approved original run and frozen candidate")
+    artifacts = manifest.get("artifacts", [])
+    roles = [item.get("role") for item in artifacts if isinstance(item, dict)]
+    require(len(roles) == len(artifacts) and roles.count("aggregate-evidence") == 1
+            and roles.count("window-suite") == 1 and roles.count("criterion-diff-operators") == 1
+            and roles.count("criterion-refresh-bench") == 1 and roles.count("s1-release-evidence") == 1
+            and roles.count("release-package") == 4,
+            "evidence recovery must pin the aggregate, focused shard, Criterion, S1, and release packages")
+    ids = [item.get("id") for item in artifacts]
+    require(len(ids) == len(set(ids)), "evidence recovery contains duplicate artifact identities")
+    require(manifest.get("criterion_policy") == {
+        "baseline_version": "0.109.0", "baseline_commit": "572b18dbba6aa612919a00d7d442278c1ed88d8c",
+        "maximum_relative_regression_pct": 10, "minimum_absolute_delta_ns": 250,
+    }, "evidence recovery changed the established Criterion baseline or acceptance policy")
+    require("on:\n  workflow_dispatch:" in workflow
+            and "if: github.ref == 'refs/heads/main' && inputs.source_run == 'run-50746760657-attempt-1'" in workflow,
+            "evidence recovery must be a manually dispatched, exact-run main-branch workflow")
+    require("permissions:\n  actions: read\n  contents: read" in workflow
+            and "packages: write" not in workflow and "id-token: write" not in workflow,
+            "evidence recovery must use read-only GitHub permissions")
+    require("scripts/recover_v0_110_0_release.py revalidate" in workflow
+            and "scripts/recover_v0_110_0_release.py verify-package" in workflow
+            and "scripts/recover_v0_110_0_release.py cnpg" in workflow
+            and "scripts/recover_v0_110_0_release.py finalize" in workflow
+            and "needs.cnpg-build.result == 'success'" in workflow,
+            "evidence recovery is missing its replay, package, CNPG, or final aggregate gate")
+    require("docker build --platform" in workflow and "docker push" not in workflow
+            and "docker/login-action" not in workflow and "release-please" not in workflow
+            and "publish_pgxn.sh" not in workflow and "gh release" not in workflow,
+            "evidence recovery may not publish packages, images, PGXN, tags, or releases")
+    require("run_benchmarks.sh" not in workflow and "run_release_criterion.py" not in workflow
+            and "criterion_regression_check.py" not in workflow,
+            "evidence recovery workflow must not rerun Criterion")
+
+
 def check_workflow_and_preserved_policy(contract: dict, workflow: str, ghcr_workflow: str | None = None) -> None:
     require("v0.110.0 core-engine and release contract gate" in workflow
             and "python3 scripts/v0_110_0_release_gate.py" in workflow,
@@ -264,6 +307,10 @@ def main() -> int:
         configure()
         contract = json.loads((ROOT / "tests/release/v0.110.0-qualification.json").read_text(encoding="utf-8"))
         workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        recovery_manifest = json.loads(
+            (ROOT / "tests/release/v0.110.0-evidence-recovery.json").read_text(encoding="utf-8")
+        )
+        recovery_workflow = (ROOT / ".github/workflows/v0-110-0-evidence-recovery.yml").read_text(encoding="utf-8")
         require(contract.get("release_version") == VERSION and contract.get("contract_version") == 3,
                 "v0.110.0 contract version or schema drifted")
         require(contract.get("source_versions") == SOURCE_VERSIONS, "supported source versions drifted")
@@ -274,6 +321,7 @@ def main() -> int:
                 "all v0.110.0 suites must be required and versioned for this candidate")
         check_focused_suites(contract)
         check_upgrade_and_baseline(contract)
+        check_evidence_recovery_contract(recovery_manifest, recovery_workflow)
         check_workflow_and_preserved_policy(contract, workflow)
         release_qualification_plan.validate_workflow_dag(contract, workflow)
         shared_gate.check_support_contract()
@@ -284,7 +332,10 @@ def main() -> int:
                 set(qualification["instrumented_qualification"]["required_cases"]),
             )
             require(not missing, f"instrumented ASan cases missing or not passed: {missing}")
-        subprocess.run([sys.executable, "-m", "unittest", "scripts.test_release_evidence"], cwd=ROOT, check=True)
+        subprocess.run([
+            sys.executable, "-m", "unittest",
+            "scripts.test_release_evidence", "scripts.test_recover_v0_110_0_release",
+        ], cwd=ROOT, check=True)
         shared_gate.shared.main()
         return 0
     except (OSError, ValueError, KeyError, json.JSONDecodeError, subprocess.CalledProcessError) as error:
