@@ -1171,7 +1171,7 @@ jobs:
             --github-output "$GITHUB_OUTPUT"
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v3.0.5
+        uses: softprops/action-gh-release@v3.0.6
         with:
           body: ${{ steps.changelog.outputs.notes }}
           files: |
