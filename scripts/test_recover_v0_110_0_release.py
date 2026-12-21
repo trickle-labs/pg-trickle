@@ -6,6 +6,7 @@ import sys
 import unittest
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,7 +19,9 @@ from scripts.recover_v0_110_0_release import (
     derive_window_result,
     normalize_machine_case_count,
     recovery_manifest,
+    read_docker_image_inspection,
     verify_maintainer_approval,
+    verify_package_command,
     verify_recovery_run,
     verify_source_metadata,
     verify_evidence_only_revision,
@@ -293,6 +296,38 @@ class ReleaseEvidenceRecoveryTests(unittest.TestCase):
             path.write_bytes(FIXTURE.read_bytes() + b"corrupt")
             with self.assertRaisesRegex(ValueError, "mismatched checksum"):
                 verify_zip(path, artifact_for(self.manifest, "window-suite")["sha256"])
+
+    def test_package_verification_record_has_the_status_required_by_the_cli(self) -> None:
+        artifact = artifact_for(self.manifest, "release-package", "linux-amd64")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("source-run.json", "source-artifacts.json"):
+                (root / name).write_text("{}", encoding="utf-8")
+            args = SimpleNamespace(
+                manifest=MANIFEST_PATH, source_run_json=root / "source-run.json",
+                source_artifacts_json=root / "source-artifacts.json", platform="linux-amd64",
+                package_wrapper=root / "package.zip", output_dir=root / "package",
+                output=root / "VERIFIED-PACKAGE.json",
+            )
+            package = {"artifact_id": artifact["id"], "package_path": root / "package.tar.gz"}
+            verified = {artifact["id"]: {"workflow_run": {"id": self.manifest["source_run"]["run_id"]}}}
+            with patch("scripts.recover_v0_110_0_release.verify_source_metadata", return_value=verified), \
+                    patch("scripts.recover_v0_110_0_release.extract_package", return_value=package):
+                result = verify_package_command(args)
+            self.assertEqual(result["status"], "passed")
+            self.assertEqual(json.loads(args.output.read_text())["status"], "passed")
+
+    def test_docker_inspection_accepts_only_one_json_image_object(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "image-inspect.json"
+            image = {"Id": "sha256:" + "a" * 64}
+            path.write_text(json.dumps([image]), encoding="utf-8")
+            self.assertEqual(read_docker_image_inspection(path), image)
+            for invalid in ({"Id": image["Id"]}, [], [image, image], [None], "{"):
+                with self.subTest(invalid=invalid):
+                    path.write_text(json.dumps(invalid), encoding="utf-8")
+                    with self.assertRaises((ValueError, json.JSONDecodeError)):
+                        read_docker_image_inspection(path)
 
     def test_version_gate_accepts_only_the_scoped_nonpublishing_recovery_workflow(self) -> None:
         workflow = (ROOT / ".github/workflows/v0-110-0-evidence-recovery.yml").read_text(encoding="utf-8")
