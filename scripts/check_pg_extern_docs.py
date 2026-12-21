@@ -76,6 +76,8 @@ ALLOWED_MISSING: set[str] = {
     "parse_duration_seconds",
     # Dedicated ASan E2E hook, compiled only with the non-default test feature.
     "e2e_catch_security_context_error",
+    "e2e_worker_error_recovery",
+    "e2e_rethrow_handled_error",
 }
 
 

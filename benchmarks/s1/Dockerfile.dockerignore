@@ -10,6 +10,8 @@
 !.cargo/config.toml
 !src/
 !src/**
+!vendor/
+!vendor/**
 !verification/
 !verification/**
 !benches/

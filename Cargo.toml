@@ -94,3 +94,6 @@ panic = "unwind"
 opt-level = 3
 lto = "fat"
 codegen-units = 1
+
+[patch.crates-io]
+pgrx-pg-sys = { path = "vendor/pgrx-pg-sys" }

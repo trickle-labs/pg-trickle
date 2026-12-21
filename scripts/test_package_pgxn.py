@@ -24,7 +24,7 @@ def git(command, **kwargs):
         return SHA
     if command[1] == "ls-tree":
         paths = [
-            "src/lib.rs", SUPPORTED, f"sql/{NAME}",
+            "src/lib.rs", "vendor/pgrx-pg-sys/Cargo.toml", "vendor/pgrx-pg-sys/src/submodules/panic.rs", SUPPORTED, f"sql/{NAME}",
             f"sql/archive/migrations/{NAME}", "sql/pg_trickle--0.109.0--0.110.0.sql",
             "sql/archive/pg_trickle--0.110.0.sql",
         ]
@@ -52,7 +52,7 @@ class PgxnTests(unittest.TestCase):
                     f"{ROOT}/{SUPPORTED}", f"{ROOT}/sql/{NAME}",
                     f"{ROOT}/sql/archive/pg_trickle--0.109.0.sql",
                 ])
-                for name in ["Makefile", "Cargo.lock", "scripts/gen_test_schema.py"]:
+                for name in ["Makefile", "Cargo.lock", "scripts/gen_test_schema.py", "vendor/pgrx-pg-sys/Cargo.toml", "vendor/pgrx-pg-sys/src/submodules/panic.rs"]:
                     self.assertTrue(archive.read(f"{ROOT}/{name}"))
                 manifest = archive.read(f"{ROOT}/Cargo.toml").decode()
                 self.assertIn("autobenches = false", manifest)

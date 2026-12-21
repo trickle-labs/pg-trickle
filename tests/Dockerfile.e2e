@@ -34,6 +34,7 @@ ARG E2E_FEATURES=""
 # Copy manifests + lockfile so dep downloads are cached separately from source.
 WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
+COPY vendor/pgrx-pg-sys vendor/pgrx-pg-sys
 
 # Create minimal stubs so cargo can resolve the workspace without real source.
 RUN mkdir -p src/bin src/dvm/operators benches && \

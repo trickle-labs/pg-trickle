@@ -228,7 +228,7 @@ pub extern "C-unwind" fn pg_trickle_manual_shadow_worker_main(_arg: pg_sys::Datu
         );
         return;
     };
-    let pipeline = std::panic::catch_unwind(AssertUnwindSafe(|| {
+    let pipeline = crate::scheduler::catch_worker_error(AssertUnwindSafe(|| {
         crate::refresh::shadow_build::execute_snapshot_fencing_and_bulk_build(&mut ctx, &st)?;
         crate::refresh::shadow_build::execute_shadow_indexing(&mut ctx, &st)?;
         crate::refresh::shadow_catchup::execute_shadow_catchup(&mut ctx, &st)?;
@@ -443,7 +443,7 @@ pub extern "C-unwind" fn pg_trickle_refresh_worker_main(_arg: pg_sys::Datum) {
     // transitioning to ERROR.
     let mut shadow_defer_detail: Option<(String, String)> = None;
     let _ = super::take_last_attempted_refresh();
-    let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
+    let outcome = crate::scheduler::catch_worker_error(AssertUnwindSafe(|| {
         if job.unit_kind == "singleton"
             && !config::shadow_full_execution_contained()
             && config::pg_trickle_full_refresh_strategy() != config::FullRefreshStrategy::Locked
@@ -1000,7 +1000,7 @@ fn execute_worker_singleton_with_shadow_support(
 
     // Phases 1–4 + Phase 6: Run with panic safety so any unexpected PG ERROR
     // rolls back cleanly and cleans up the shadow build + owner lock before returning.
-    let pipeline_res = std::panic::catch_unwind(AssertUnwindSafe(|| {
+    let pipeline_res = crate::scheduler::catch_worker_error(AssertUnwindSafe(|| {
         execute_snapshot_fencing_and_bulk_build(&mut ctx, &st)?;
         execute_shadow_indexing(&mut ctx, &st)?;
         execute_shadow_catchup(&mut ctx, &st)?;

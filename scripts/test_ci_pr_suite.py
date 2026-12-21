@@ -1552,6 +1552,7 @@ class PathSelectionTests(unittest.TestCase):
     def test_scheduler_and_cdc_changes_select_recovery_qualification(self):
         for path in ("src/scheduler/mod.rs", "src/scheduler/dispatch.rs",
                      "src/scheduler/new_boundary.rs", "src/config/scheduler.rs",
+                     "vendor/pgrx-pg-sys/src/submodules/panic.rs",
                      "tests/e2e_scheduler_tests.rs"):
             with self.subTest(path=path):
                 result = self.evaluate([path])

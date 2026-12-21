@@ -153,6 +153,8 @@ CANDIDATE_E2E_SUITES: tuple[str, ...] = (
     "recovery",
     "publication-recovery",
     "auto-wal-transition",
+    "error-transparency",
+    "error-transparency-pg186",
     "wal-retirement",
     "partition-retention",
 )

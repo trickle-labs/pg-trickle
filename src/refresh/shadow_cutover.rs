@@ -340,7 +340,7 @@ pub(crate) fn execute_shadow_cutover_and_retire(
             });
         }
 
-        let attempt = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let attempt = crate::scheduler::catch_worker_error(AssertUnwindSafe(|| {
             shadow_transaction(AssertUnwindSafe(|| {
                 execute_single_cutover_attempt(
                     ctx,

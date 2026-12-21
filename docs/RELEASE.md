@@ -38,6 +38,16 @@ v0.109.0, v0.108.3 and v0.106.1 upgrade coverage. It does not change the
 v0.106.1 supported upgrade floor or existing PostgreSQL, pgvector or
 TimescaleDB claims.
 
+The exact-package error-transparency suites compare PostgreSQL 18.7 diagnostics
+with and without pg_trickle, check both hook orders and transaction recovery,
+and retain the complete-window CDC regressions. A separate exact-package case
+checks PostgreSQL 18.6. The instrumented suite also requires repeated worker
+error recovery and rethrow coverage.
+The source package includes a pinned upstream error-handling backport for
+`pgrx-pg-sys` 0.18.0; no pgrx version upgrade or catalog rewrite is required
+for that correction. A server restart loads the replacement library when
+pg_trickle is in `shared_preload_libraries`.
+
 Starting with v0.110.0, official macOS packages are limited to Apple Silicon
 (ARM64); Intel macOS archives are not built or included in release qualification.
 This applies to prebuilt release support. Source builds are not blocked by

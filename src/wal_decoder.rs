@@ -3108,11 +3108,12 @@ pub fn advance_wal_transitions_phase1(change_schema: &str) -> Result<Phase1Resul
                     }
                 }
                 // Poll WAL changes (both trigger and WAL are active).
-                // Use catch_unwind for the same reason as the Wal branch:
+                // Catch worker errors for the same reason as the Wal branch:
                 // a missing/invalid slot causes a PG ERROR → Rust panic.
-                let poll_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    poll_source_changes(dep, change_schema)
-                }));
+                let poll_result =
+                    crate::scheduler::catch_worker_error(std::panic::AssertUnwindSafe(|| {
+                        poll_source_changes(dep, change_schema)
+                    }));
                 let poll_err = match poll_result {
                     Ok(Ok(())) => None,
                     Ok(Err(e)) => Some(e.to_string()),
@@ -3135,7 +3136,7 @@ pub fn advance_wal_transitions_phase1(change_schema: &str) -> Result<Phase1Resul
                         reset_wal_error_count(source_key);
                         // Defer abort to Phase 4 (separate transaction)
                         // because the SPI connection may be broken after
-                        // catch_unwind of a PG ERROR.
+                        // a caught PG ERROR.
                         pending_aborts.push(PendingAbort {
                             source_relid: dep.source_relid,
                             pgt_id: dep.pgt_id,
@@ -3202,11 +3203,12 @@ pub fn advance_wal_transitions_phase1(change_schema: &str) -> Result<Phase1Resul
                     }
                 }
                 // Poll WAL changes (steady-state WAL mode).
-                // Use catch_unwind because a missing/invalid slot causes a
+                // Catch worker errors because a missing/invalid slot causes a
                 // PG ERROR → Rust panic that would bypass the error counter.
-                let poll_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    poll_source_changes(dep, change_schema)
-                }));
+                let poll_result =
+                    crate::scheduler::catch_worker_error(std::panic::AssertUnwindSafe(|| {
+                        poll_source_changes(dep, change_schema)
+                    }));
                 let poll_err = match poll_result {
                     Ok(Ok(())) => None,
                     Ok(Err(e)) => Some(e.to_string()),
@@ -3225,7 +3227,7 @@ pub fn advance_wal_transitions_phase1(change_schema: &str) -> Result<Phase1Resul
                         );
                         reset_wal_error_count(source_key);
                         // Defer abort to Phase 4 (separate transaction) because
-                        // after catch_unwind of a PG ERROR the SPI connection
+                        // after a caught PG ERROR the SPI connection
                         // is broken in this transaction.
                         pending_aborts.push(PendingAbort {
                             source_relid: dep.source_relid,

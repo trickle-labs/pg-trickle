@@ -93,7 +93,7 @@ pub(crate) fn with_transaction_snapshot<T>(body: impl FnOnce() -> T) -> T {
     result
 }
 
-/// pgrx 0.18 commits any normal return, including Err. Keep PostgreSQL
+/// pgrx commits any normal return, including Err. Keep PostgreSQL
 /// exceptions on the worker's existing unwind path and preserve Rust errors.
 pub(crate) fn shadow_transaction<T>(
     body: impl FnOnce() -> Result<T, PgTrickleError>
@@ -559,32 +559,33 @@ fn execute_fencing_and_bulk_inner(
 
     // Acquire AccessShareLock NOWAIT on every frozen source relation BEFORE Imported.
     let source_oids = ctx.frozen_source_oids_u32();
-    let lock_res = std::panic::catch_unwind(AssertUnwindSafe(|| -> Result<(), PgTrickleError> {
-        with_transaction_snapshot(|| {
-            for oid_u32 in source_oids {
-                let relname = Spi::get_one_with_args::<String>(
-                    "SELECT (
+    let lock_res =
+        crate::scheduler::catch_worker_error(AssertUnwindSafe(|| -> Result<(), PgTrickleError> {
+            with_transaction_snapshot(|| {
+                for oid_u32 in source_oids {
+                    let relname = Spi::get_one_with_args::<String>(
+                        "SELECT (
                          SELECT pg_catalog.format('%I.%I', n.nspname, c.relname)
                            FROM pg_catalog.pg_class c
                            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
                           WHERE c.oid = $1
                      )",
-                    &[pg_sys::Oid::from(oid_u32).into()],
-                )
-                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-                .ok_or_else(|| PgTrickleError::ShadowBuildAborted {
-                    code: "SHADOW_SOURCE_MISSING".to_string(),
-                    detail: format!(
-                        "frozen source OID {oid_u32} disappeared during snapshot handoff"
-                    ),
-                })?;
-                // nosemgrep: rust.spi.run.dynamic-format — relname is formatted via PostgreSQL format('%I.%I').
-                Spi::run(&format!("LOCK TABLE {relname} IN ACCESS SHARE MODE NOWAIT"))
-                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-            }
-            Ok(())
-        })
-    }));
+                        &[pg_sys::Oid::from(oid_u32).into()],
+                    )
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                    .ok_or_else(|| PgTrickleError::ShadowBuildAborted {
+                        code: "SHADOW_SOURCE_MISSING".to_string(),
+                        detail: format!(
+                            "frozen source OID {oid_u32} disappeared during snapshot handoff"
+                        ),
+                    })?;
+                    // nosemgrep: rust.spi.run.dynamic-format — relname is formatted via PostgreSQL format('%I.%I').
+                    Spi::run(&format!("LOCK TABLE {relname} IN ACCESS SHARE MODE NOWAIT"))
+                        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+                }
+                Ok(())
+            })
+        }));
     match lock_res {
         Ok(Ok(())) => {}
         Ok(Err(e)) => {
@@ -641,9 +642,11 @@ fn execute_fencing_and_bulk_inner(
 
     // Phase 2a (`BUILDING`): execute bulk INSERT under Snap_0 in REPEATABLE READ.
     let bulk_start = Instant::now();
-    let bulk_res = std::panic::catch_unwind(AssertUnwindSafe(|| -> Result<i64, PgTrickleError> {
-        with_transaction_snapshot(|| execute_bulk_insert_under_snap0(ctx, st))
-    }));
+    let bulk_res = crate::scheduler::catch_worker_error(AssertUnwindSafe(
+        || -> Result<i64, PgTrickleError> {
+            with_transaction_snapshot(|| execute_bulk_insert_under_snap0(ctx, st))
+        },
+    ));
     match bulk_res {
         Ok(Ok(rows)) => {
             ctx.rows_inserted_initial = rows;
@@ -1270,7 +1273,7 @@ pub extern "C-unwind" fn pg_trickle_shadow_helper_main(_arg: pg_sys::Datum) {
         }
 
         start_transaction_without_snapshot();
-        let attempt = std::panic::catch_unwind(AssertUnwindSafe(
+        let attempt = crate::scheduler::catch_worker_error(AssertUnwindSafe(
             || -> Result<(String, String), PgTrickleError> {
                 with_transaction_snapshot(|| {
                     // Verify READ COMMITTED isolation (PO-1).
@@ -1414,8 +1417,8 @@ pub extern "C-unwind" fn pg_trickle_shadow_helper_main(_arg: pg_sys::Datum) {
             }
         };
 
-        let pin_res =
-            std::panic::catch_unwind(AssertUnwindSafe(|| -> Result<bool, PgTrickleError> {
+        let pin_res = crate::scheduler::catch_worker_error(AssertUnwindSafe(
+            || -> Result<bool, PgTrickleError> {
                 with_transaction_snapshot(|| {
                     let updated = Spi::connect_mut(|client| {
                         let res = client.update(
@@ -1446,7 +1449,8 @@ pub extern "C-unwind" fn pg_trickle_shadow_helper_main(_arg: pg_sys::Datum) {
                     }
                     Ok(updated == 1)
                 })
-            }));
+            },
+        ));
 
         match pin_res {
             Ok(Ok(true)) => {

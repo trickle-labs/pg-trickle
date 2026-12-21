@@ -973,7 +973,7 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
             // NOTE: check_slot_health_and_alert() is intentionally NOT called
             // here.  Phase 1's WAL poll for a missing/invalid replication slot
             // can abort the current SPI session (even when the Rust-level
-            // catch_unwind absorbs the panic), which silently breaks subsequent
+            // the worker catches the error), which silently breaks subsequent
             // SPI calls — including the EC-34 slot-existence check inside
             // check_slot_health_and_alert().  Running the health check in its
             // own transaction (below) guarantees a pristine SPI connection and

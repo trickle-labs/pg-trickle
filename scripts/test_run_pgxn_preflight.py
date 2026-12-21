@@ -15,6 +15,11 @@ class PgxnPreflightTests(unittest.TestCase):
             f"{root}Makefile",
             f"{root}pg_trickle.control",
             f"{root}META.json",
+            f"{root}vendor/pgrx-pg-sys/Cargo.toml",
+            f"{root}vendor/pgrx-pg-sys/LICENSE",
+            f"{root}vendor/pgrx-pg-sys/src/submodules/ffi.rs",
+            f"{root}vendor/pgrx-pg-sys/src/submodules/panic.rs",
+            f"{root}vendor/pgrx-pg-sys/src/submodules/pg_try.rs",
             f"{root}sql/archive/pg_trickle--{VERSION}.sql",
             f"{root}sql/pg_trickle--0.109.0--{VERSION}.sql",
         ]
@@ -25,6 +30,8 @@ class PgxnPreflightTests(unittest.TestCase):
     def test_missing_build_input_fails_closed(self):
         with self.assertRaisesRegex(ValueError, "required build/install inputs"):
             validate_pgxn_members([name for name in self.names() if not name.endswith("Cargo.lock")], VERSION)
+        with self.assertRaisesRegex(ValueError, "required build/install inputs"):
+            validate_pgxn_members([name for name in self.names() if not name.endswith("submodules/panic.rs")], VERSION)
 
     def test_future_migration_fails_closed(self):
         names = self.names() + [f"pg_trickle-{VERSION}/sql/pg_trickle--{VERSION}--0.110.1.sql"]
