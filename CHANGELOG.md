@@ -176,6 +176,10 @@ v0.110.0 reduces unnecessary writes when a source has not changed and speeds ref
 - **Routine source downloads carry less benchmark data.** Versioned external archives preserve the bulky benchmark and qualification records with size, checksum, and provenance checks; source packages retain the build and installation inputs they need.
 - **Official macOS packages target Apple Silicon.** The ARM64 archive is the only macOS release package. Intel Mac source builds are not blocked, but they are outside the official support and release qualification contract.
 
+### Fixed
+
+- **Nested joins with computed projections inside `UNION ALL` work during transactional writes and refreshes.** Restores incremental `IMMEDIATE` and `DIFFERENTIAL` maintenance for stream tables combining `UNION ALL`, nested joins, and computed projections, which could fail in v0.109.0 when checking built-in equality operator visibility ([#1762](https://github.com/trickle-labs/pg-trickle/issues/1762)).
+
 ### Upgrading
 
 The minimum supported direct upgrade source remains v0.106.1. See [the upgrade guide](docs/UPGRADING.md) for supported source versions and procedures.
@@ -198,6 +202,7 @@ The minimum supported direct upgrade source remains v0.106.1. See [the upgrade g
   Hashes select candidate partition matches, followed by exact NULL-safe equality checks; the stored-row by changed-key amplification was removed in eligible plans. Full plans, materialization times, WAL, temporary I/O, and package provenance are in the [window matching evidence](benchmarks/window-partition-matching-1676/README.md).
 - **Merge qualification — [#1707](https://github.com/trickle-labs/pg-trickle/issues/1707), [PR #1749](https://github.com/trickle-labs/pg-trickle/pull/1749), [ruleset activation PR #1753](https://github.com/trickle-labs/pg-trickle/pull/1753).** The live `Protect main` ruleset requires `PR correctness` and `pgvector compatibility verdict` on a strictly current branch. Neither verdict can be supplied by an administrator bypass. Documentation-only and policy-only changes use the same required terminal verdict contract.
 - **External evidence — [#1617](https://github.com/trickle-labs/pg-trickle/issues/1617), [PR #1751](https://github.com/trickle-labs/pg-trickle/pull/1751).** Versioned public archives retain historical benchmark and qualification files; their manifest records original paths, sizes, digests, and provenance. Retrieval checks the archive identity, complete file inventory, per-file hashes, and safe extraction paths, and fails closed on missing, corrupt, substituted, or incomplete data. The required CI evidence fixtures and ordinary build/install inputs remain available in Git and source distributions.
+- **Nested join safety initialization — [#1762](https://github.com/trickle-labs/pg-trickle/issues/1762).** Initializes `builtin_equality_types` in the `IMMEDIATE` IVM delta path via shared join safety metadata, traverses `UnionAll`, `Filter`, `Subquery`, `Aggregate`, `Distinct`, `Window`, and CTE trees when detecting endpoint and fallback eligibility, and invalidates cached IVM plans across `defining_search_path` and operator visibility changes.
 - The release contract retains the v0.106.1 upgrade floor, published v0.109.0 as the immediate performance baseline, `pg_trickle.full_refresh_strategy = 'locked'`, and contained Shadow FULL execution. It adds no deferred SQL API and makes no broader PostgreSQL, pgvector, or TimescaleDB support claim.
 
 </details>

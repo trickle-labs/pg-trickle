@@ -1728,7 +1728,7 @@ fn execute_differential_refresh_inner(
     }
 
     let needs_nested_projection_fallback = with_stream_owner(st, || {
-        dvm::query_needs_nested_projection_full_fallback(&st.defining_query)
+        dvm::query_needs_nested_projection_full_fallback(&effective_defining_query)
     })?;
     if needs_nested_projection_fallback {
         crate::refresh::ensure_full_policy(st, "nested computed projection safety fallback")?;
@@ -2792,7 +2792,7 @@ fn execute_differential_refresh_inner(
     let query_hash: u64 = {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        "v0.108.3-deferred-history:nonfinite-state:raw-aggregate-columns-v1:join-endpoints-v1:partitioned-insert-v2:storage-type-align-v1"
+        "v0.108.3-deferred-history:nonfinite-state:raw-aggregate-columns-v1:join-endpoints-v2:partitioned-insert-v2:storage-type-align-v1"
             .hash(&mut hasher);
         if std::ptr::eq(
             effective_defining_query.as_ref() as *const str,
@@ -2822,9 +2822,7 @@ fn execute_differential_refresh_inner(
     // enter the ordinary cross-refresh template cache.
     let graph_same_pass = crate::refresh::current_safe_bound().is_some();
     // Concrete SQL embeds this window's cuts and staged-source decisions.
-    let endpoint_join = with_stream_owner(st, || {
-        dvm::query_needs_endpoint_join_fence(&effective_defining_query)
-    })?;
+    let endpoint_join = dvm::operators::join::parse_result_needs_endpoints(&parsed_query);
     let concrete_delta = has_recursive_cte
         || endpoint_join
         || incremental_window_state.is_some()

@@ -2198,3 +2198,377 @@ async fn test_sec002_ivm_trigger_not_shadowed_by_public_pgtrickle() {
     db.execute("DROP SCHEMA IF EXISTS test_shadow_pgtrickle CASCADE")
         .await;
 }
+
+// ── Issue #1762: IMMEDIATE UNION ALL + Nested Joins + Computed Projections ──
+
+#[tokio::test]
+async fn test_ivm_issue_1762_union_all_nested_uuid_join_computed_projection() {
+    let db = E2eDb::new().await.with_extension().await;
+
+    db.execute_seq(&[
+        "CREATE TABLE i1762_org (id uuid PRIMARY KEY, name text NOT NULL)",
+        "CREATE TABLE i1762_prod (id uuid PRIMARY KEY, code text NOT NULL, meta json)",
+        "CREATE TABLE i1762_membership (
+            id uuid PRIMARY KEY,
+            org_id uuid NOT NULL,
+            prod_id uuid,
+            tag text
+        )",
+        "CREATE TABLE i1762_other (id uuid PRIMARY KEY, label text NOT NULL, meta json)",
+        "CREATE TABLE i1762_dim (id uuid PRIMARY KEY, tier text)",
+    ])
+    .await;
+
+    let o1 = "00000000-0000-0000-0000-000000000001";
+    let o2 = "00000000-0000-0000-0000-000000000002";
+    let p1 = "00000000-0000-0000-0000-000000000010";
+    let p2 = "00000000-0000-0000-0000-000000000011";
+    let m1 = "00000000-0000-0000-0000-000000000100";
+    let m2 = "00000000-0000-0000-0000-000000000101";
+    let m3 = "00000000-0000-0000-0000-000000000102";
+    let x1 = "00000000-0000-0000-0000-000000000200";
+    let x2 = "00000000-0000-0000-0000-000000000201";
+
+    db.execute_seq(&[
+        &format!("INSERT INTO i1762_org VALUES ('{o1}', 'acme'), ('{o2}', 'beta')"),
+        &format!(
+            "INSERT INTO i1762_prod VALUES \
+             ('{p1}', 'widget', '{{\"k\":\"v1\"}}'), \
+             ('{p2}', 'gadget', NULL)"
+        ),
+        &format!(
+            "INSERT INTO i1762_membership VALUES \
+             ('{m1}', '{o1}', '{p1}', 't1'), \
+             ('{m2}', '{o1}', '{p1}', 't1'), \
+             ('{m3}', '{o1}', NULL, 'null-prod')"
+        ),
+        &format!("INSERT INTO i1762_other VALUES ('{x1}', 'other-1', '{{\"src\":\"x\"}}')"),
+        &format!("INSERT INTO i1762_dim VALUES ('{p1}', 'gold')"),
+    ])
+    .await;
+
+    // 1. Original Issue #1762 shape: UNION ALL with 3-table UUID equality join,
+    //    computed text ID, and JSON-to-text projection.
+    let inner_union_query = "
+        SELECT
+            o.id::text || ':' || p.id::text AS computed_id,
+            p.meta::text AS payload
+        FROM i1762_membership m
+        JOIN i1762_org o ON o.id = m.org_id
+        JOIN i1762_prod p ON p.id = m.prod_id
+        UNION ALL
+        SELECT
+            x.id::text AS computed_id,
+            x.meta::text AS payload
+        FROM i1762_other x
+    ";
+
+    // 2. Variant with WHERE filter and nested LEFT JOIN inside UNION ALL.
+    let left_filter_union_query = "
+        SELECT
+            o.id::text || ':' || COALESCE(d.id::text, 'none') AS computed_id,
+            COALESCE(p.meta::text, d.tier, 'empty') AS payload
+        FROM i1762_membership m
+        JOIN i1762_org o ON o.id = m.org_id
+        LEFT JOIN i1762_prod p ON p.id = m.prod_id
+        LEFT JOIN i1762_dim d ON d.id = p.id
+        WHERE m.tag IS NOT NULL
+        UNION ALL
+        SELECT
+            x.id::text AS computed_id,
+            x.meta::text AS payload
+        FROM i1762_other x
+    ";
+
+    create_immediate_st(&db, "i1762_imm_st", inner_union_query).await;
+    create_immediate_st(&db, "i1762_imm_left_st", left_filter_union_query).await;
+
+    let check_both = || async {
+        db.execute(&assert_st_matches_sql(
+            "i1762_imm_st",
+            "computed_id, payload",
+            inner_union_query,
+        ))
+        .await;
+        db.execute(&assert_st_matches_sql(
+            "i1762_imm_left_st",
+            "computed_id, payload",
+            left_filter_union_query,
+        ))
+        .await;
+    };
+    check_both().await;
+
+    // Zero-row DML statements on unrelated and participating branches must succeed.
+    db.execute("DELETE FROM i1762_other WHERE false").await;
+    db.execute("UPDATE i1762_org SET name = name WHERE false")
+        .await;
+    db.execute("INSERT INTO i1762_membership SELECT * FROM i1762_membership WHERE false")
+        .await;
+    check_both().await;
+
+    // INSERT against every participating source (including duplicate key m2/m4).
+    let m4 = "00000000-0000-0000-0000-000000000103";
+    let p3 = "00000000-0000-0000-0000-000000000012";
+    let o3 = "00000000-0000-0000-0000-000000000003";
+    db.execute(&format!("INSERT INTO i1762_org VALUES ('{o3}', 'gamma')"))
+        .await;
+    db.execute(&format!(
+        "INSERT INTO i1762_prod VALUES ('{p3}', 'sprocket', '{{\"k\":\"v3\"}}')"
+    ))
+    .await;
+    db.execute(&format!(
+        "INSERT INTO i1762_membership VALUES ('{m4}', '{o3}', '{p3}', 't4')"
+    ))
+    .await;
+    db.execute(&format!(
+        "INSERT INTO i1762_dim VALUES ('{p3}', 'platinum')"
+    ))
+    .await;
+    db.execute(&format!(
+        "INSERT INTO i1762_other VALUES ('{x2}', 'other-2', NULL)"
+    ))
+    .await;
+    check_both().await;
+
+    // UPDATE non-key columns (JSON payload, org name, dim tier, other meta)
+    // including rows with duplicate join keys (m1 and m2 both match (o1, p1)).
+    db.execute(&format!(
+        "UPDATE i1762_prod SET meta = '{{\"k\":\"v1-updated\"}}' WHERE id = '{p1}'"
+    ))
+    .await;
+    db.execute(&format!(
+        "UPDATE i1762_org SET name = 'acme-2' WHERE id = '{o1}'"
+    ))
+    .await;
+    db.execute(&format!(
+        "UPDATE i1762_dim SET tier = 'silver' WHERE id = '{p1}'"
+    ))
+    .await;
+    db.execute(&format!(
+        "UPDATE i1762_other SET meta = '{{\"src\":\"x2\"}}' WHERE id = '{x2}'"
+    ))
+    .await;
+    check_both().await;
+
+    // Join-key changes: non-NULL -> different key, NULL -> non-NULL, non-NULL -> NULL.
+    db.execute(&format!(
+        "UPDATE i1762_membership SET prod_id = '{p2}' WHERE id = '{m1}'"
+    ))
+    .await;
+    check_both().await;
+    db.execute(&format!(
+        "UPDATE i1762_membership SET prod_id = '{p1}' WHERE id = '{m3}'"
+    ))
+    .await;
+    check_both().await;
+    db.execute(&format!(
+        "UPDATE i1762_membership SET org_id = '{o2}' WHERE id = '{m2}'"
+    ))
+    .await;
+    check_both().await;
+    db.execute(&format!(
+        "UPDATE i1762_membership SET prod_id = NULL WHERE id = '{m4}'"
+    ))
+    .await;
+    check_both().await;
+
+    // DELETE from every participating source (including one of duplicate keys, dim, prod, org, other).
+    db.execute(&format!("DELETE FROM i1762_membership WHERE id = '{m2}'"))
+        .await;
+    check_both().await;
+    db.execute(&format!("DELETE FROM i1762_dim WHERE id = '{p1}'"))
+        .await;
+    check_both().await;
+    db.execute(&format!("DELETE FROM i1762_prod WHERE id = '{p2}'"))
+        .await;
+    check_both().await;
+    db.execute(&format!("DELETE FROM i1762_org WHERE id = '{o3}'"))
+        .await;
+    check_both().await;
+    db.execute(&format!("DELETE FROM i1762_other WHERE id = '{x1}'"))
+        .await;
+    check_both().await;
+
+    // Transaction ROLLBACK and SAVEPOINT rollback must leave STs untouched.
+    let m5 = "00000000-0000-0000-0000-000000000104";
+    db.execute_seq(&[
+        "BEGIN",
+        &format!("INSERT INTO i1762_membership VALUES ('{m5}', '{o1}', '{p1}', 'rolled-back')"),
+        &format!("DELETE FROM i1762_other WHERE id = '{x2}'"),
+        "ROLLBACK",
+    ])
+    .await;
+    check_both().await;
+
+    db.execute_seq(&[
+        "BEGIN",
+        &format!("INSERT INTO i1762_membership VALUES ('{m5}', '{o1}', '{p1}', 'kept')"),
+        "SAVEPOINT sp1",
+        &format!("UPDATE i1762_prod SET meta = '{{\"tmp\":true}}' WHERE id = '{p1}'"),
+        &format!("DELETE FROM i1762_other WHERE id = '{x2}'"),
+        "ROLLBACK TO SAVEPOINT sp1",
+        "COMMIT",
+    ])
+    .await;
+    check_both().await;
+}
+
+#[tokio::test]
+async fn test_ivm_issue_1762_custom_equality_operator_and_search_path() {
+    let db = E2eDb::new().await.with_extension().await;
+
+    db.execute_seq(&[
+        "CREATE SCHEMA custom_eq_shadow",
+        "CREATE SCHEMA custom_int_shadow",
+        "CREATE SCHEMA late_eq_shadow",
+        "CREATE FUNCTION custom_eq_shadow.uuid_always_false(uuid, uuid) RETURNS boolean \
+         LANGUAGE SQL IMMUTABLE AS 'SELECT false'",
+        "CREATE OPERATOR custom_eq_shadow.= (\
+            LEFTARG = uuid, RIGHTARG = uuid, \
+            FUNCTION = custom_eq_shadow.uuid_always_false\
+        )",
+        "CREATE FUNCTION custom_int_shadow.int_always_false(integer, integer) RETURNS boolean \
+         LANGUAGE SQL IMMUTABLE AS 'SELECT false'",
+        "CREATE OPERATOR custom_int_shadow.= (\
+            LEFTARG = integer, RIGHTARG = integer, \
+            FUNCTION = custom_int_shadow.int_always_false\
+        )",
+        "CREATE TABLE sp_org (id uuid PRIMARY KEY, name text NOT NULL)",
+        "CREATE TABLE sp_prod (id uuid PRIMARY KEY, meta json NOT NULL)",
+        "CREATE TABLE sp_mem (id uuid PRIMARY KEY, org_id uuid NOT NULL, prod_id uuid NOT NULL)",
+        "CREATE TABLE sp_other (id uuid PRIMARY KEY, meta json NOT NULL)",
+    ])
+    .await;
+
+    let o1 = "10000000-0000-0000-0000-000000000001";
+    let p1 = "10000000-0000-0000-0000-000000000010";
+    let p2 = "10000000-0000-0000-0000-000000000011";
+    let m1 = "10000000-0000-0000-0000-000000000100";
+    let m2 = "10000000-0000-0000-0000-000000000101";
+
+    db.execute_seq(&[
+        &format!("INSERT INTO sp_org VALUES ('{o1}', 'acme')"),
+        &format!("INSERT INTO sp_prod VALUES ('{p1}', '{{\"k\":1}}')"),
+        &format!("INSERT INTO sp_mem VALUES ('{m1}', '{o1}', '{p1}')"),
+    ])
+    .await;
+
+    let query = "
+        SELECT o.id::text || ':' || p.id::text AS computed_id,
+               p.meta::text AS payload
+        FROM public.sp_mem m
+        JOIN public.sp_org o ON o.id = m.org_id
+        JOIN public.sp_prod p ON p.id = m.prod_id
+        UNION ALL
+        SELECT x.id::text AS computed_id,
+               x.meta::text AS payload
+        FROM public.sp_other x
+    ";
+
+    // 1. Created under normal search_path: DML caller switching search_path to
+    //    custom_eq_shadow must still succeed because ST uses owner's defining_search_path.
+    create_immediate_st(&db, "sp_safe_imm_st", query).await;
+    db.try_execute_with_config(
+        &["SET search_path = custom_eq_shadow, pg_catalog, public"],
+        &format!("INSERT INTO public.sp_prod VALUES ('{p2}', '{{\"k\":2}}')"),
+    )
+    .await
+    .expect("DML caller search_path must not poison owner-scoped operator visibility");
+    db.execute(&assert_st_matches_sql(
+        "sp_safe_imm_st",
+        "computed_id, payload",
+        query,
+    ))
+    .await;
+
+    // 2. Created with custom_int_shadow (= on integer only, pg_catalog.= on uuid still visible):
+    //    must succeed because join keys are uuid.
+    db.try_execute_with_config(
+        &["SET search_path = custom_int_shadow, pg_catalog, public"],
+        &format!(
+            "SELECT pgtrickle.create_stream_table('public.sp_other_type_imm_st', $${query}$$, NULL, 'IMMEDIATE')"
+        ),
+    )
+    .await
+    .expect("create ST with unrelated integer = shadow");
+    db.execute(&format!(
+        "INSERT INTO public.sp_mem VALUES ('{m2}', '{o1}', '{p2}')"
+    ))
+    .await;
+    db.execute(&assert_st_matches_sql(
+        "sp_other_type_imm_st",
+        "computed_id, payload",
+        query,
+    ))
+    .await;
+
+    // 3. Created with custom_eq_shadow (= on uuid shadowing pg_catalog.=):
+    //    endpoint safety check must fail closed on DML!
+    db.try_execute_with_config(
+        &["SET search_path = custom_eq_shadow, pg_catalog, public"],
+        &format!(
+            "SELECT pgtrickle.create_stream_table('public.sp_shadowed_imm_st', $${query}$$, NULL, 'IMMEDIATE')"
+        ),
+    )
+    .await
+    .expect("create ST with shadowed uuid =");
+    let err = db
+        .try_execute("DELETE FROM public.sp_other WHERE false")
+        .await
+        .expect_err("shadowed pg_catalog uuid = must fail closed in IMMEDIATE mode");
+    assert!(
+        err.to_string().contains(
+            "nested endpoint recomputation requires visible pg_catalog equality operators"
+        ),
+        "{err}"
+    );
+    db.execute("SELECT pgtrickle.drop_stream_table('public.sp_shadowed_imm_st')")
+        .await;
+
+    // 4. Cache correctness: created when late_eq_shadow is empty (populates IVM_DELTA_CACHE),
+    //    then CREATE OPERATOR in late_eq_shadow shadows uuid = -> cached entry must NOT be reused!
+    let mut conn = db.pool.acquire().await.unwrap();
+    sqlx::query("SET search_path = late_eq_shadow, pg_catalog, public")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT pgtrickle.create_stream_table('public.sp_late_imm_st', $${query}$$, NULL, 'IMMEDIATE')"
+    )))
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    // Populate IVM_DELTA_CACHE in this backend session while pg_catalog.= is visible.
+    sqlx::query("DELETE FROM public.sp_other WHERE false")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    // Now shadow uuid = in late_eq_shadow on the same backend session.
+    sqlx::query(
+        "CREATE FUNCTION late_eq_shadow.uuid_eq_override(uuid, uuid) RETURNS boolean \
+         LANGUAGE SQL IMMUTABLE AS 'SELECT false'",
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE OPERATOR late_eq_shadow.= (\
+            LEFTARG = uuid, RIGHTARG = uuid, \
+            FUNCTION = late_eq_shadow.uuid_eq_override\
+        )",
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    let cache_err = sqlx::query("DELETE FROM public.sp_other WHERE false")
+        .execute(&mut *conn)
+        .await
+        .expect_err("IVM_DELTA_CACHE must invalidate when operator visibility changes");
+    assert!(
+        cache_err.to_string().contains(
+            "nested endpoint recomputation requires visible pg_catalog equality operators"
+        ),
+        "{cache_err}"
+    );
+}

@@ -802,6 +802,12 @@ impl DiffContext {
         self.cdc.builtin_equality_types.contains(&oid)
     }
 
+    pub(crate) fn builtin_equality_types_sorted(&self) -> Vec<u32> {
+        let mut types: Vec<u32> = self.cdc.builtin_equality_types.iter().copied().collect();
+        types.sort_unstable();
+        types
+    }
+
     pub(crate) fn set_builtin_equality_types(&mut self, types: HashSet<u32>) {
         self.cdc.builtin_equality_types = types;
     }

@@ -169,36 +169,148 @@ fn endpoint_key_columns(
     (lt == rt && crate::join_plan::admitted_equality_type(lt)).then(|| (lk.clone(), rk.clone(), lt))
 }
 
-pub(crate) fn computed_projection_needs_endpoints(tree: &OpTree) -> bool {
-    let OpTree::Project {
-        expressions, child, ..
-    } = tree
-    else {
-        return false;
-    };
-    let computed = expressions
+fn unwrap_filters(mut tree: &OpTree) -> &OpTree {
+    while let OpTree::Filter { child, .. } = tree {
+        tree = child;
+    }
+    tree
+}
+
+fn project_has_computed_expression(expressions: &[Expr]) -> bool {
+    expressions
         .iter()
-        .any(|e| !matches!(e, Expr::ColumnRef { .. } | Expr::Literal(_)));
-    let (condition, left, right) = match child.as_ref() {
+        .any(|e| !matches!(e, Expr::ColumnRef { .. } | Expr::Literal(_)))
+}
+
+fn any_child(tree: &OpTree, mut f: impl FnMut(&OpTree) -> bool) -> bool {
+    match tree {
+        OpTree::Scan { .. } | OpTree::ConstantSelect { .. } | OpTree::RecursiveSelfRef { .. } => {
+            false
+        }
+        OpTree::Filter { child, .. }
+        | OpTree::Project { child, .. }
+        | OpTree::Subquery { child, .. }
+        | OpTree::Aggregate { child, .. }
+        | OpTree::Distinct { child }
+        | OpTree::Window { child, .. }
+        | OpTree::LateralFunction { child, .. }
+        | OpTree::LateralSubquery { child, .. } => f(child),
+        OpTree::CteScan { body, .. } => body.as_deref().is_some_and(f),
+        OpTree::InnerJoin { left, right, .. }
+        | OpTree::LeftJoin { left, right, .. }
+        | OpTree::FullJoin { left, right, .. }
+        | OpTree::SemiJoin { left, right, .. }
+        | OpTree::AntiJoin { left, right, .. }
+        | OpTree::Intersect { left, right, .. }
+        | OpTree::Except { left, right, .. } => f(left) || f(right),
+        OpTree::ScalarSubquery {
+            child, subquery, ..
+        } => f(child) || f(subquery),
+        OpTree::RecursiveCte {
+            base, recursive, ..
+        } => f(base) || f(recursive),
+        OpTree::UnionAll { children } => children.iter().any(f),
+    }
+}
+
+fn tree_needs_endpoints(tree: &OpTree, in_computed_projection: bool) -> bool {
+    match tree {
+        OpTree::Project {
+            expressions, child, ..
+        } => {
+            let has_computed = project_has_computed_expression(expressions);
+            let join_node = unwrap_filters(child);
+            if has_computed {
+                if let OpTree::InnerJoin {
+                    condition,
+                    left,
+                    right,
+                } = join_node
+                    && endpoint_key_columns(condition, left, right).is_some()
+                {
+                    return true;
+                }
+                if nested_endpoint_join_recompute_is_eligible(join_node) {
+                    if all_computed_expressions_resolve_aliases(expressions, join_node) {
+                        return true;
+                    }
+                    if !in_computed_projection {
+                        return false;
+                    }
+                }
+            }
+            tree_needs_endpoints(child, in_computed_projection || has_computed)
+        }
         OpTree::InnerJoin {
             condition,
             left,
             right,
+        } => {
+            (in_computed_projection
+                && (endpoint_key_columns(condition, left, right).is_some()
+                    || nested_endpoint_join_recompute_is_eligible(tree)))
+                || tree_needs_endpoints(left, in_computed_projection)
+                || tree_needs_endpoints(right, in_computed_projection)
         }
-        | OpTree::LeftJoin {
-            condition,
-            left,
-            right,
-        } => (condition, left, right),
-        _ => return false,
-    };
-    let simple_inner_endpoint = matches!(child.as_ref(), OpTree::InnerJoin { .. })
-        && endpoint_key_columns(condition, left, right).is_some();
-    computed
-        && (simple_inner_endpoint
-            .then_some(())
-            .or_else(|| nested_endpoint_recompute_is_eligible(tree).then_some(()))
-            .is_some())
+        OpTree::LeftJoin { left, right, .. } => {
+            (in_computed_projection && nested_endpoint_join_recompute_is_eligible(tree))
+                || tree_needs_endpoints(left, in_computed_projection)
+                || tree_needs_endpoints(right, in_computed_projection)
+        }
+        _ => any_child(tree, |child| {
+            tree_needs_endpoints(child, in_computed_projection)
+        }),
+    }
+}
+
+pub(crate) fn computed_projection_needs_endpoints(tree: &OpTree) -> bool {
+    tree_needs_endpoints(tree, false)
+}
+
+pub(crate) fn parse_result_needs_endpoints(result: &crate::dvm::parser::ParseResult) -> bool {
+    computed_projection_needs_endpoints(&result.tree)
+        || result
+            .cte_registry
+            .entries
+            .iter()
+            .any(|(_, body)| computed_projection_needs_endpoints(body))
+}
+
+fn tree_needs_builtin_equality_with_context(tree: &OpTree, in_computed_projection: bool) -> bool {
+    match tree {
+        OpTree::Project {
+            expressions, child, ..
+        } => {
+            let next_computed =
+                in_computed_projection || project_has_computed_expression(expressions);
+            tree_needs_builtin_equality_with_context(child, next_computed)
+        }
+        OpTree::InnerJoin { left, right, .. } => {
+            in_computed_projection
+                || matches!(left.as_ref(), OpTree::LateralFunction { .. })
+                || tree_needs_builtin_equality_with_context(left, in_computed_projection)
+                || tree_needs_builtin_equality_with_context(right, in_computed_projection)
+        }
+        OpTree::LeftJoin { left, right, .. } => {
+            in_computed_projection
+                || tree_needs_builtin_equality_with_context(left, in_computed_projection)
+                || tree_needs_builtin_equality_with_context(right, in_computed_projection)
+        }
+        _ => any_child(tree, |child| {
+            tree_needs_builtin_equality_with_context(child, in_computed_projection)
+        }),
+    }
+}
+
+pub(crate) fn parse_result_needs_builtin_equality(
+    result: &crate::dvm::parser::ParseResult,
+) -> bool {
+    tree_needs_builtin_equality_with_context(&result.tree, false)
+        || result
+            .cte_registry
+            .entries
+            .iter()
+            .any(|(_, body)| tree_needs_builtin_equality_with_context(body, false))
 }
 
 fn has_nested_join(tree: &OpTree) -> bool {
@@ -293,6 +405,40 @@ fn all_endpoint_joins_have_keys(tree: &OpTree) -> bool {
     }
 }
 
+fn all_computed_expressions_resolve_aliases(expressions: &[Expr], source_tree: &OpTree) -> bool {
+    expressions.iter().all(|expression| {
+        if matches!(expression, Expr::ColumnRef { .. } | Expr::Literal(_)) {
+            return true;
+        }
+        let mut aliases = Vec::new();
+        collect_qualified_aliases(expression, &mut aliases, source_tree)
+    })
+}
+
+fn has_cross_source_computed_expression(expressions: &[Expr], source_tree: &OpTree) -> bool {
+    expressions.iter().any(|expression| {
+        if matches!(expression, Expr::ColumnRef { .. } | Expr::Literal(_)) {
+            return false;
+        }
+        let mut aliases = Vec::new();
+        if collect_qualified_aliases(expression, &mut aliases, source_tree) {
+            aliases.sort_unstable();
+            aliases.dedup();
+            aliases.len() > 1
+        } else {
+            false
+        }
+    })
+}
+
+fn nested_endpoint_recompute_is_eligible_parts(expressions: &[Expr], child: &OpTree) -> bool {
+    let effective_child = unwrap_filters(child);
+    nested_endpoint_join_recompute_is_eligible(effective_child)
+        && all_computed_expressions_resolve_aliases(expressions, effective_child)
+        && has_cross_source_computed_expression(expressions, effective_child)
+}
+
+#[cfg(test)]
 fn nested_endpoint_recompute_is_eligible(tree: &OpTree) -> bool {
     let OpTree::Project {
         expressions, child, ..
@@ -300,27 +446,7 @@ fn nested_endpoint_recompute_is_eligible(tree: &OpTree) -> bool {
     else {
         return false;
     };
-    nested_endpoint_join_recompute_is_eligible(child)
-        && expressions.iter().all(|expression| {
-            if matches!(expression, Expr::ColumnRef { .. } | Expr::Literal(_)) {
-                return true;
-            }
-            let mut aliases = Vec::new();
-            collect_qualified_aliases(expression, &mut aliases, child)
-        })
-        && expressions.iter().any(|expression| {
-            if matches!(expression, Expr::ColumnRef { .. } | Expr::Literal(_)) {
-                return false;
-            }
-            let mut aliases = Vec::new();
-            if collect_qualified_aliases(expression, &mut aliases, child) {
-                aliases.sort_unstable();
-                aliases.dedup();
-                aliases.len() > 1
-            } else {
-                false
-            }
-        })
+    nested_endpoint_recompute_is_eligible_parts(expressions, child)
 }
 
 fn is_simple_equi_condition(condition: &Expr) -> Option<(String, String, String, String)> {
@@ -364,7 +490,9 @@ fn scan_column_type(tree: &OpTree, alias: &str, column: &str) -> Option<u32> {
         OpTree::InnerJoin { left, right, .. } | OpTree::LeftJoin { left, right, .. } => {
             scan_column_type(left, alias, column).or_else(|| scan_column_type(right, alias, column))
         }
-        OpTree::LateralFunction { child, .. } => scan_column_type(child, alias, column),
+        OpTree::Filter { child, .. } | OpTree::LateralFunction { child, .. } => {
+            scan_column_type(child, alias, column)
+        }
         _ => None,
     }
 }
@@ -697,9 +825,11 @@ fn collect_qualified_aliases(expression: &Expr, aliases: &mut Vec<String>, tree:
     }
 }
 
-/// Unsafe nested computed projections use endpoint recomputation only for
-/// keyed inner/left join trees with supported endpoint predicates.
-pub(crate) fn computed_projection_needs_nested_join_fallback(tree: &OpTree) -> bool {
+fn tree_needs_nested_join_fallback(
+    tree: &OpTree,
+    is_builtin_equality: Option<&dyn Fn(u32) -> bool>,
+    in_computed_projection: bool,
+) -> bool {
     fn projection_has_unsafe_cross_source_expression(
         expressions: &[Expr],
         source_tree: &OpTree,
@@ -718,30 +848,70 @@ pub(crate) fn computed_projection_needs_nested_join_fallback(tree: &OpTree) -> b
         })
     }
 
-    let OpTree::Project {
-        expressions, child, ..
-    } = tree
-    else {
-        return false;
-    };
-    has_nested_join(child)
-        && projection_has_unsafe_cross_source_expression(expressions, child)
-        && !nested_endpoint_recompute_is_eligible(tree)
+    match tree {
+        OpTree::Project {
+            expressions, child, ..
+        } => {
+            let effective_child = unwrap_filters(child);
+            let has_computed = project_has_computed_expression(expressions);
+            let next_computed = in_computed_projection || has_computed;
+            if has_nested_join(effective_child)
+                && projection_has_unsafe_cross_source_expression(expressions, effective_child)
+                && !nested_endpoint_recompute_is_eligible_parts(expressions, effective_child)
+            {
+                return true;
+            }
+            if let Some(is_builtin) = is_builtin_equality
+                && next_computed
+                && nested_endpoint_join_recompute_is_eligible(effective_child)
+                && !nested_endpoint_operators_are_builtin(effective_child, &|oid| is_builtin(oid))
+            {
+                return true;
+            }
+            tree_needs_nested_join_fallback(child, is_builtin_equality, next_computed)
+        }
+        OpTree::InnerJoin { left, right, .. } | OpTree::LeftJoin { left, right, .. } => {
+            if let Some(is_builtin) = is_builtin_equality
+                && in_computed_projection
+                && nested_endpoint_join_recompute_is_eligible(tree)
+                && !nested_endpoint_operators_are_builtin(tree, &|oid| is_builtin(oid))
+            {
+                return true;
+            }
+            tree_needs_nested_join_fallback(left, is_builtin_equality, in_computed_projection)
+                || tree_needs_nested_join_fallback(
+                    right,
+                    is_builtin_equality,
+                    in_computed_projection,
+                )
+        }
+        _ => any_child(tree, |child| {
+            tree_needs_nested_join_fallback(child, is_builtin_equality, in_computed_projection)
+        }),
+    }
+}
+
+/// Unsafe nested computed projections use endpoint recomputation only for
+/// keyed inner/left join trees with supported endpoint predicates.
+pub(crate) fn computed_projection_needs_nested_join_fallback(tree: &OpTree) -> bool {
+    tree_needs_nested_join_fallback(tree, None, false)
 }
 
 pub(crate) fn computed_projection_needs_nested_join_fallback_with_equality(
     tree: &OpTree,
     is_builtin_equality: impl Fn(u32) -> bool,
 ) -> bool {
-    computed_projection_needs_nested_join_fallback(tree)
-        || (nested_endpoint_recompute_is_eligible(tree)
-            && !nested_endpoint_operators_are_builtin(
-                match tree {
-                    OpTree::Project { child, .. } => child,
-                    _ => tree,
-                },
-                &is_builtin_equality,
-            ))
+    tree_needs_nested_join_fallback(tree, Some(&is_builtin_equality), false)
+}
+
+pub(crate) fn parse_result_needs_nested_join_fallback_with_equality(
+    result: &crate::dvm::parser::ParseResult,
+    is_builtin_equality: impl Fn(u32) -> bool,
+) -> bool {
+    tree_needs_nested_join_fallback(&result.tree, Some(&is_builtin_equality), false)
+        || result.cte_registry.entries.iter().any(|(_, body)| {
+            tree_needs_nested_join_fallback(body, Some(&is_builtin_equality), false)
+        })
 }
 
 fn scoped_source_endpoints(
@@ -2489,6 +2659,216 @@ mod tests {
             !computed_projection_needs_nested_join_fallback_with_equality(&tree, |oid| oid == 17,)
         );
         assert!(computed_projection_needs_nested_join_fallback_with_equality(&tree, |_| false,));
+    }
+
+    #[test]
+    fn test_union_all_nested_uuid_join_computed_projection_endpoint_detection() {
+        use crate::dvm::diff::{DeltaSource, TransitionTableNames};
+        use crate::dvm::parser::{CteRegistry, ParseResult};
+        use std::collections::HashMap;
+
+        let with_uuid_types = |mut tree: OpTree, uuid_cols: &[&str]| {
+            if let OpTree::Scan { columns, .. } = &mut tree {
+                for col in columns.iter_mut() {
+                    if uuid_cols.contains(&col.name.as_str()) {
+                        col.type_oid = 2950;
+                    } else if col.name == "meta" {
+                        col.type_oid = 114;
+                    } else {
+                        col.type_oid = 25;
+                    }
+                }
+            }
+            tree
+        };
+
+        let membership = with_uuid_types(
+            scan_with_pk(
+                1,
+                "membership",
+                "public",
+                "m",
+                &["id", "org_id", "prod_id"],
+                &["id"],
+            ),
+            &["id", "org_id", "prod_id"],
+        );
+        let org = with_uuid_types(
+            scan_with_pk(2, "org", "public", "o", &["id", "name"], &["id"]),
+            &["id"],
+        );
+        let prod = with_uuid_types(
+            scan_with_pk(3, "prod", "public", "p", &["id", "meta"], &["id"]),
+            &["id"],
+        );
+        let other = with_uuid_types(
+            scan_with_pk(4, "other_src", "public", "x", &["id", "meta"], &["id"]),
+            &["id"],
+        );
+
+        let nested_join = inner_join(
+            eq_cond("m", "prod_id", "p", "id"),
+            inner_join(eq_cond("o", "id", "m", "org_id"), membership, org),
+            prod,
+        );
+        let branch1 = project(
+            vec![
+                Expr::Raw("\"o\".\"id\"::text || ':' || \"p\".\"id\"::text".into()),
+                Expr::Raw("CAST(\"p\".\"meta\" AS text)".into()),
+            ],
+            vec!["computed_id", "payload"],
+            nested_join,
+        );
+        let branch2 = project(
+            vec![
+                Expr::Raw("CAST(\"x\".\"id\" AS text)".into()),
+                Expr::Raw("CAST(\"x\".\"meta\" AS text)".into()),
+            ],
+            vec!["computed_id", "payload"],
+            other,
+        );
+        let tree = union_all(vec![branch1, branch2]);
+        let parse_result = ParseResult {
+            tree: tree.clone(),
+            cte_registry: CteRegistry::default(),
+            warnings: vec![],
+            has_recursion: false,
+            window_strategy: None,
+        };
+
+        assert!(computed_projection_needs_endpoints(&tree));
+        assert!(parse_result_needs_endpoints(&parse_result));
+        assert!(parse_result_needs_builtin_equality(&parse_result));
+        assert!(!computed_projection_needs_nested_join_fallback(&tree));
+        assert!(
+            !computed_projection_needs_nested_join_fallback_with_equality(&tree, |oid| oid == 2950)
+        );
+        assert!(computed_projection_needs_nested_join_fallback_with_equality(&tree, |_| false));
+
+        // Simulate IMMEDIATE mode transition-table differentiation.
+        let mut tables = HashMap::new();
+        tables.insert(
+            4,
+            TransitionTableNames {
+                new_name: None,
+                old_name: Some("__pgt_oldtable_4".into()),
+            },
+        );
+        let mut ctx = test_ctx().with_delta_source(DeltaSource::TransitionTable {
+            tables: tables.clone(),
+        });
+        ctx.set_builtin_equality_types([2950].into_iter().collect());
+        let sql = ctx.differentiate(&tree).expect("IVM diff should succeed");
+        assert!(sql.contains("join_endpoint_new"), "{sql}");
+        assert!(sql.contains("join_endpoint_old"), "{sql}");
+
+        // Without visible pg_catalog UUID equality, endpoint safety must fail closed.
+        let mut missing_ctx = test_ctx().with_delta_source(DeltaSource::TransitionTable { tables });
+        let err = missing_ctx
+            .differentiate(&tree)
+            .expect_err("missing builtin equality must fail closed");
+        assert!(
+            err.to_string().contains(
+                "nested endpoint recomputation requires visible pg_catalog equality operators"
+            ),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn test_nested_join_computed_projection_under_filter_subquery_and_cte() {
+        use crate::dvm::parser::{CteRegistry, ParseResult};
+
+        let make_scan =
+            |oid, name, alias| scan_with_pk(oid, name, "public", alias, &["id", "k", "v"], &["id"]);
+        let nested = inner_join(
+            eq_cond("m", "k", "r", "k"),
+            inner_join(
+                eq_cond("l", "k", "m", "k"),
+                make_scan(1, "l_src", "l"),
+                make_scan(2, "m_src", "m"),
+            ),
+            make_scan(3, "r_src", "r"),
+        );
+
+        // 1. WHERE filter between Project and nested join.
+        let filtered_project = project(
+            vec![binop("+", qcolref("l", "v"), qcolref("r", "v"))],
+            vec!["sum_v"],
+            filter(binop(">", qcolref("l", "v"), lit("0")), nested.clone()),
+        );
+        assert!(computed_projection_needs_endpoints(&filtered_project));
+        assert!(!computed_projection_needs_nested_join_fallback(
+            &filtered_project
+        ));
+        assert!(
+            !computed_projection_needs_nested_join_fallback_with_equality(
+                &filtered_project,
+                |oid| oid == 23
+            )
+        );
+        assert!(
+            computed_projection_needs_nested_join_fallback_with_equality(&filtered_project, |_| {
+                false
+            })
+        );
+
+        // 2. Single-source computed projection on a nested join still triggers
+        // endpoint recomputation in diff_project -> diff_inner_join.
+        let single_source_nested = project(
+            vec![binop("+", qcolref("l", "v"), lit("1"))],
+            vec!["next_v"],
+            nested.clone(),
+        );
+        assert!(computed_projection_needs_endpoints(&single_source_nested));
+        assert!(
+            !computed_projection_needs_nested_join_fallback_with_equality(
+                &single_source_nested,
+                |oid| oid == 23
+            )
+        );
+        assert!(
+            computed_projection_needs_nested_join_fallback_with_equality(
+                &single_source_nested,
+                |_| false
+            )
+        );
+
+        // 3. Nested join + computed projection inside a CTE body.
+        let cte_body = project(
+            vec![binop("-", qcolref("l", "v"), qcolref("r", "v"))],
+            vec!["diff_v"],
+            nested,
+        );
+        let cte_registry = CteRegistry {
+            entries: vec![("joined".into(), cte_body)],
+        };
+        let cte_scan = OpTree::CteScan {
+            cte_id: 0,
+            cte_name: "joined".into(),
+            alias: "j".into(),
+            columns: vec!["diff_v".into()],
+            cte_def_aliases: vec![],
+            column_aliases: vec![],
+            body: None,
+        };
+        let cte_result = ParseResult {
+            tree: union_all(vec![cte_scan, scan(4, "other", "public", "o", &["diff_v"])]),
+            cte_registry,
+            warnings: vec![],
+            has_recursion: false,
+            window_strategy: None,
+        };
+        assert!(parse_result_needs_endpoints(&cte_result));
+        assert!(parse_result_needs_builtin_equality(&cte_result));
+        assert!(!parse_result_needs_nested_join_fallback_with_equality(
+            &cte_result,
+            |oid| oid == 23
+        ));
+        assert!(parse_result_needs_nested_join_fallback_with_equality(
+            &cte_result,
+            |_| false
+        ));
     }
 
     #[test]
