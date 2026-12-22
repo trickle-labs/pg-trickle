@@ -4780,3 +4780,165 @@ async fn test_issue_1642_keyless_add_requires_new_generation() {
     assert_eq!(db.query_scalar::<String>(observed).await, "[1, 3, 3, 0]");
     assert_no_full_fallback(&db, "evo2_st").await;
 }
+
+/// An exact keyed join verifies every applied row and skips reconciliation, so
+/// a writer that commits after the cut must not force a FULL rebuild (#1671).
+/// If verification fails, reconciliation would read the live sources, so the
+/// protected FULL rebuild is still required.
+#[tokio::test]
+async fn test_bounded_exact_join_concurrent_writer_falls_back_only_when_unverified() {
+    const QUERY: &str = "SELECT d.id, d.body, a.tenant FROM exact_docs d \
+                         JOIN exact_access a ON a.doc_id = d.id WHERE a.visible";
+    const LAST: &str = "SELECT h.action || ':' || COALESCE(h.merge_strategy_used, '') || ':' || h.was_full_fallback \
+         FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+         WHERE s.pgt_name = 'exact_join_st' ORDER BY h.refresh_id DESC LIMIT 1";
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+    for statement in [
+        "CREATE TABLE exact_docs(id text PRIMARY KEY, body text NOT NULL)",
+        "CREATE TABLE exact_access(doc_id text PRIMARY KEY, tenant int NOT NULL, visible bool NOT NULL)",
+        "INSERT INTO exact_docs SELECT i::text, 'body ' || i FROM generate_series(1, 200) i",
+        "INSERT INTO exact_access SELECT i::text, i % 7, true FROM generate_series(1, 200) i",
+    ] {
+        db.execute(statement).await;
+    }
+    db.create_st("exact_join_st", QUERY, "1h", "DIFFERENTIAL")
+        .await;
+    db.create_st(
+        "exact_down_st",
+        "SELECT id, body FROM exact_join_st",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+
+    // An idle refresh must not make the table lose its verified baseline.
+    refresh_normally(&db, "exact_join_st").await;
+    let last: String = db.query_scalar(LAST).await;
+    assert_eq!(last, "NO_DATA:NO_DATA:false");
+    db.execute("UPDATE exact_docs SET body = 'cut' WHERE id IN ('1', '2')")
+        .await;
+    let (mut blocker, id, refresh) = start_bounded_refresh(&db, "exact_join_st").await;
+    publish_future_bag_write(
+        &db,
+        "UPDATE exact_docs SET body = 'future' WHERE id IN ('2', '3'); \
+         DELETE FROM exact_access WHERE doc_id = '1'",
+    )
+    .await
+    .expect("commit writes after the cut");
+    finish_bounded_refresh(&mut blocker, id, refresh).await;
+    let last: String = db.query_scalar(LAST).await;
+    assert_eq!(last, "DIFFERENTIAL:explicit_dml_exact_join:false");
+    let at_cut: String = db
+        .query_scalar("SELECT string_agg(id || '=' || body, ',' ORDER BY id) FROM exact_join_st WHERE id IN ('1', '2', '3')")
+        .await;
+    assert_eq!(
+        at_cut, "1=cut,2=cut,3=body 3",
+        "refresh must stay at its cut"
+    );
+    refresh_normally(&db, "exact_join_st").await;
+    db.assert_st_matches_query("exact_join_st", QUERY).await;
+    refresh_normally(&db, "exact_down_st").await;
+    db.assert_st_matches_query("exact_down_st", "SELECT id, body FROM exact_join_st")
+        .await;
+
+    // Lose a stored row so the next delta's deletion cannot be verified.
+    let mut damage = db.pool.begin().await.expect("begin damage");
+    for statement in [
+        "SET LOCAL pg_trickle.internal_refresh = 'true'",
+        "DELETE FROM exact_join_st WHERE id = '10'",
+    ] {
+        sqlx::query(statement)
+            .execute(&mut *damage)
+            .await
+            .expect("remove stored row");
+    }
+    damage.commit().await.expect("commit damage");
+    db.execute("UPDATE exact_docs SET body = 'repair' WHERE id IN ('10', '11')")
+        .await;
+    let (mut blocker, id, refresh) = start_bounded_refresh(&db, "exact_join_st").await;
+    publish_future_bag_write(&db, "UPDATE exact_docs SET body = 'later' WHERE id = '12'")
+        .await
+        .expect("commit write after the cut");
+    finish_bounded_refresh(&mut blocker, id, refresh).await;
+    let last: String = db.query_scalar(LAST).await;
+    assert!(
+        last.starts_with("FULL:") && last.ends_with(":true"),
+        "unverified delta needs the protected rebuild, got {last}"
+    );
+    db.assert_st_matches_query("exact_join_st", QUERY).await;
+    refresh_normally(&db, "exact_down_st").await;
+    db.assert_st_matches_query("exact_down_st", "SELECT id, body FROM exact_join_st")
+        .await;
+    db.execute("UPDATE exact_docs SET body = 'after' WHERE id = '12'")
+        .await;
+    refresh_normally(&db, "exact_join_st").await;
+    db.assert_st_matches_query("exact_join_st", QUERY).await;
+}
+
+/// A TRUNCATE that lands between the bounded-source probe and the delta must
+/// discard an applied exact join and rebuild, never publish it (#1671).
+#[tokio::test]
+async fn test_bounded_exact_join_late_truncate_discards_applied_delta() {
+    const QUERY: &str = "SELECT d.id, d.body, a.tenant FROM cut_docs d \
+                         JOIN cut_access a ON a.doc_id = d.id";
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+    for statement in [
+        "CREATE TABLE cut_docs(id text PRIMARY KEY, body text NOT NULL)",
+        "CREATE TABLE cut_access(doc_id text PRIMARY KEY, tenant int NOT NULL)",
+        "INSERT INTO cut_docs SELECT i::text, 'body ' || i FROM generate_series(1, 50) i",
+        "INSERT INTO cut_access SELECT i::text, i % 7 FROM generate_series(1, 50) i",
+    ] {
+        db.execute(statement).await;
+    }
+    db.create_st("cut_join_st", QUERY, "1h", "DIFFERENTIAL")
+        .await;
+    db.execute("UPDATE cut_docs SET body = 'new' WHERE id = '1'")
+        .await;
+
+    let id = pgt_id(&db, "cut_join_st").await;
+    let (mut blocker, pid) =
+        hold_phase(&db, id, "bounded_source_probed", BOUNDED_SOURCE_PROBED).await;
+    let pool = db.pool.clone();
+    let task = tokio::spawn(async move {
+        let mut tx = pool.begin().await.expect("begin refresh");
+        for statement in [
+            "SET LOCAL statement_timeout = '30s'",
+            "SET LOCAL pg_trickle.refresh_strategy = 'differential'",
+            "SET LOCAL pg_trickle.test_chaos_phase = 'bounded_source_probed'",
+            "SET LOCAL pg_trickle.test_chaos_for_table = 'cut_join_st'",
+            "SELECT pgtrickle.refresh_stream_table('cut_join_st')",
+        ] {
+            sqlx::query(statement)
+                .execute(&mut *tx)
+                .await
+                .expect("refresh with a late TRUNCATE");
+        }
+        tx.commit().await.expect("commit refresh");
+    });
+    wait_for_phase(&db, id, pid, "bounded_source_probed").await;
+    // Sources are staged in OID order, so the older table is the one probed.
+    let oid = i64::from(db.table_oid("cut_docs").await);
+    let buffer = db.change_buffer_table(oid).await;
+    db.execute(&format!(
+        "INSERT INTO {buffer} (lsn, action, __pgt_row_id) \
+         VALUES (pg_current_wal_insert_lsn() + 1, 'T', \
+                 pgtrickle.encode_row_id_v3('SYNTHETIC', ROW(0::int8)))"
+    ))
+    .await;
+    release_phase(&mut blocker, id, BOUNDED_SOURCE_PROBED).await;
+    tokio::time::timeout(Duration::from_secs(30), task)
+        .await
+        .expect("refresh did not hang")
+        .expect("refresh task");
+    let action: String = db
+        .query_scalar(
+            "SELECT h.action FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+             WHERE s.pgt_name = 'cut_join_st' ORDER BY h.refresh_id DESC LIMIT 1",
+        )
+        .await;
+    assert_eq!(action, "FULL");
+    db.assert_st_matches_query("cut_join_st", QUERY).await;
+}
