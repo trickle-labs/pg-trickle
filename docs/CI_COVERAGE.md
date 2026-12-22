@@ -1854,3 +1854,231 @@ queue settings and activation must be verified by a repository administrator.
 This code change does not activate or modify repository settings. Queue
 availability is established from repository type and GitHub documentation;
 actual hosted merge-group behavior remains to be proven during rollout.
+
+---
+
+## Capacity-constrained merge queue qualification (2026-12-22)
+
+### Observed capacity and baseline
+
+Read-only inspection after PR #1786 merged at
+`aa3fea04dfc7ba35347e492ed381216d8fce7c34` confirmed the mandatory
+`Protect main` merge queue (ALLGREEN, squash, both Actions-sourced verdicts,
+no bypass actors). The owner reduced build concurrency from 3 to 1; the
+observed configuration retains min/max merge group sizes 1/3 and the
+180-minute check timeout. Strict up-to-date checks are still enabled in the
+observed API response. The first observed merge-group CI and pgvector runs
+([CI 51039585634](https://github.com/trickle-labs/pg-trickle/actions/runs/51039585634),
+[pgvector 51039585449](https://github.com/trickle-labs/pg-trickle/actions/runs/51039585449))
+were running, not yet a verified successful merge.
+
+The 30-day PR workflow listing (2026-11-22 through 2026-12-22) was API-capped at
+2,500 results. Sampled completed CI/pgvector job executions at three points
+in that period, measuring sum of non-skipped job start-to-completion minutes
+(including failures, excluding queue wait; not billed minutes):
+
+| PR CI / pgvector run IDs | Outcome (CI / pgvector) | Observed runner-min | Jobs now deferred (runner-min) |
+|---|---|---:|---:|
+| 45280137027 / 45280137006 (Nov 23) | success / success | 195.8 | 188.2 |
+| 48120876534 / 48120876499 (Dec 8) | success / success | 154.1 | 145.2 |
+| 48110818688 / 48110818450 (Dec 8) | success / success | 170.6 | 162.1 |
+| 51018118512 / 51018118246 (Dec 22) | failure / success | 184.6 | 177.6 |
+| 51019118013 / 51019117846 (Dec 22) | failure / success | 197.1 | 189.7 |
+
+These deliberately selected runtime-heavy examples are not a random sample
+or a prediction of repository-wide savings. They demonstrate the size of
+the duplicated proof layer; a green PR followed by a comparable queue group
+could avoid roughly 145–190 runner-minutes of PR-side duplicate work in these
+examples. Failed candidates may now fail later in the queue instead of on PR
+CI; no savings are assumed for those failures. The API listing also showed
+superseded cancelled runs and simultaneous scheduled, PR, push and merge
+group jobs. Actual cache hit savings, full 30-day runner totals and
+post-rollout comparisons remain unmeasured.
+
+### Workload allocation
+
+| Check | Ordinary draft/ready PR with verified queue | Merge group | Queue unavailable / policy-changing PR |
+|---|---|---|---|
+| Static contract, formatting, path selection, candidate provenance | Retain | Retain | Retain |
+| Runtime unit tests | Retain | Retain | Retain |
+| Integration tests | Defer | Retain | Retain |
+| Package/light E2E and LSN runtime | Defer | Retain when selected | Existing ready-PR selection |
+| Release evidence runtime, sensitive Phase 0 and broad sensitive E2E | Defer | Full tier only | Existing ready-PR selection |
+| Windows, shipping, recovery, ASan, INTERSECT | Defer | Retain when selected | Existing ready-PR selection |
+| Published upgrade runtime | Defer | Full tier when selected | Existing ready-PR selection |
+| pgvector package/install matrix | Defer | 1.0.0 for routine shared changes; both 0.8.7 and 1.0.0 for full/direct changes | Existing ready-PR selection |
+| Companion workflows (S1, lint, security, dependency policy, etc.) | Unchanged | Unchanged | Unchanged |
+| Push, nightly/manual, release/publication | Phase 0 also runs on scheduled/manual CI; otherwise unchanged | N/A | Same |
+
+Both required verdicts remain stable and validate explicit
+`defer_to_queue` selector output. A merge-group, scheduled or manual run
+cannot report deferred qualification. The exact queue SHA and base,
+workflow/run/attempt and package/report digests still bind all evidence;
+no cross-run artifact reuse or release-proof substitution is introduced.
+
+The small read-only governance check in `scripts/ci_queue_policy.py`
+allows deferral only for ordinary PRs to main in this repository, after
+confirming ruleset 13289237 is active, targets the default branch, requires
+both Actions verdicts and an ALLGREEN squash queue, and retains existing
+linear history, PR and non-fast-forward/deletion protection. GitHub may omit
+bypass actors for read-only callers; maintainers must preserve the verified
+no-bypass invariant. If the API fails, the ruleset changes unexpectedly,
+the diff is incomplete, the PR head predates the helper, or the PR modifies
+CI/qualification policy, fall back to the previous full PR selection.
+The governance read is not a test of a moving base SHA and cannot make a
+valid PR fail due to a base change.
+
+Companion gates remain project requirements even though the queue mechanically
+enforces only the two aggregate checks. Verify these before enqueueing or
+automated admission. Do not enqueue a policy-changing PR solely on its own
+modified, cheaper validation. This PR triggers the original selected ready
+qualification plus the queue gates.
+
+### Representative integration tier
+
+A healthy main branch does not require every release-grade test on every
+small merge. For the exact integrated merge group, use a limited routine
+tier only when the **entire** diff consists of Cargo.lock, src/bin/**,
+src/diagnostics.rs, src/metrics_server.rs, src/monitor/** or src/otel.rs.
+The positive allowlist and its complementary filter must both prove this;
+mixed groups, missing selection, core, unknown, test, SQL and CI-policy
+changes do not get reduced qualification. A selected sensitive-runtime
+flag is incompatible with the routine verdict.
+
+Routine runtime groups still need unit and integration tests, the exact
+candidate package, all three installed light E2E shards and the checked LSN
+runtime. They retain selected Windows, shipping and risk-specific checks.
+The broad sensitive E2E gate, two-BGW Phase 0 and release-evidence runtime
+(including the published-upgrade runtime) move off this routine critical
+path. The latter runtime and broader E2E remain on scheduled/manual CI;
+Phase 0 is also run there. Shared pgvector changes retain installed 1.0.0
+coverage (including the upgrade witness using 0.8.7); direct pgvector changes,
+other groups and scheduled/manual conformance retain both versions.
+
+This is an explicit risk trade-off: a regression outside representative
+coverage can reach main and be discovered by scheduled or release testing.
+The release workflow and its exact-candidate package qualification are not
+changed, and scheduled/full checks are not represented as equivalent
+evidence for a routine group. No reuse of an earlier successful release
+or another queue candidate is allowed. Light E2E consumers explicitly
+select the verified downloaded package directory instead of the cached
+local light-E2E directory, while still requiring commit/run/attempt
+provenance.
+
+### Rollout, rollback, and measurement
+
+- Keep build concurrency at 1 initially. This bounds speculative queue work;
+  it does not itself reduce total CI minutes. Do not cancel live jobs merely
+  to improve statistics.
+- Keep both required checks and the mandatory queue. If the queue is to be
+  disabled, first restore full PR selection and retrigger/revalidate all
+  open PRs that had deferred results, then change governance with explicit
+  owner approval. A green old deferred PR must not authorize a direct merge.
+- Dependabot already ran weekly; group Cargo patch version updates and
+  GitHub Actions minor/patch version updates. Major and security updates
+  are not grouped by this configuration. Docker updates remain unchanged.
+- Observe the first cheap ordinary PR verdict and representative and full queue verdicts on
+  matching events, inspect selected jobs and exact artifact bindings, and
+  compare runner-minutes per merged PR, queued job time, queue invalidations
+  and first-attempt outcomes over a comparable 30-day window. Audit nightly,
+  cache misses and matrix parallelism before making further reductions;
+  no release or companion proof cuts are proposed here. Measure the added scheduled Phase 0 cost as well as avoided routine queue work.
+
+## Merge queue profiling and staged subsystem selection
+
+The merge queue still requires both aggregate verdicts. PR deferral, draft
+behavior, companion checks, the proof dependency before packaging and the
+separate release qualification contract are unchanged. No candidate package
+or test result crosses a workflow run, run attempt or candidate boundary.
+This policy change itself must pass full ready-PR and queue qualification.
+
+### Changes effective on merge
+
+- The container builder already supplies pgrx. Skip host setup in the CI
+  packaging job only. Keep separate CI and pgvector packages because their
+  run IDs and immutable evidence are independent.
+- Move the isolated mixed-scheduling binary from shard 2 to shard 1. In
+  [#1790's CI run](https://github.com/trickle-labs/pg-trickle/actions/runs/51062242460)
+  it took 150 seconds of the 33-minute shard. The other shard took 28
+  minutes including recovery repetitions. Keep the two runners, serial
+  phases and isolated barriers. This is a measured static rebalance.
+- Queue the two longest vector drift cases first. When the same installed
+  image job also runs the functional manifest, subtract exact binary/case
+  pairs from the two-thread bounded invocation. The functional verifier
+  requires each declared case exactly once with no retries. Both 0.109.0
+  and 0.110.0 pgvector inventories currently agree. The release runner
+  retains its existing manifest. The independent, single-thread 384-dimension
+  drift check remains required even though the test name also occurs in
+  the two-thread suite.
+- Keep the source-owner RLS test in the full harness even for routine
+  groups by using the existing LSN job's installed image. Require its
+  passing case ID there or on sensitive shard 1. The
+  [#1778 queue diff](https://github.com/trickle-labs/pg-trickle/actions/runs/51039585634)
+  was lockfile-only and encountered this failure. Light coverage alone
+  did not reproduce the full-harness conditions.
+- Isolate the exact fuse restart observation in nextest. Disable the
+  background scheduler only in three manually driven fixtures implicated
+  in nightly failures. Require completed refreshes before checking the
+  DDL and rank results. Keep the exact assertions and zero test retries.
+- The daily **Merge queue performance and nightly health** workflow
+  also supports manual dispatch. It reads the latest completed attempts
+  for up to ten groups and three nightly runs per workflow, paginates jobs
+  and writes a step summary and 30-day JSON artifact. Compare by SHA.
+  Use the slower completion for elapsed time and sum runner execution
+  across workflows. Wait is job creation to start on the traced dependency
+  path. Historical paths use the checked-out workflow definitions.
+  This diagnostic does not qualify candidates.
+
+### Observe and activate
+
+Leave the Actions repository variable `PGT_QUEUE_MODE` unset during
+observation. The default preserves #1790's existing routine and full
+selection, with the improvements above. Each merge-group selector reports
+the proposed and active plan. For proposed subsystem plans, inspect
+`selection-audit.json` in each sensitive shard artifact alongside the full
+test reports. The audit identifies failed or retried cases outside the
+proposal. A failed or incomplete shard cannot demonstrate equivalence.
+Check pgvector's bounded, drift and functional results independently.
+Review representative groups, historical failures and any omissions before
+setting the repository variable to `targeted`.
+
+With targeted mode requested, each workflow independently checks its own
+three most recent completed scheduled main runs. They must all be successful
+on attempt one, with maximum ages of 48, 72 and 96 hours respectively.
+A stale, failed, missing or unreadable history restores that workflow's
+previous selection. These runs are a health signal only. They cannot
+satisfy a queue or release verdict. Clear the variable to roll back for
+new groups. Requalify in-flight groups if the selection is suspect.
+
+The selector compares the event's exact base and head with renames disabled.
+It never consults the latest main tip. Outside merge groups it cannot reduce
+coverage. Unknown modules, additions outside the cycle pattern, deletions,
+mode changes, policy edits, unrelated test changes or incomplete comparisons
+retain the prior selection. A union of recognized modules selects the union
+of their tests. Broader regressions may first appear in nightly CI when
+targeted mode is active. Keep release testing independent.
+
+| Integrated change | Sensitive coverage when targeted |
+|---|---|
+| Known scheduler, CDC/WAL, DVM operator, shadow refresh, security-context or vector modules | Mandatory core plus every selected subsystem in scripts/ci_merge_plan.py |
+| Mechanical version cycle | Core, upgrade, dump, preflight and conformance binaries |
+| Existing routine allowlist | Existing representative package, light and LSN checks plus full-harness RLS |
+| Broad or uncertain changes | Existing full selection |
+
+A cycle must include a version-only Cargo package and lockfile transition,
+a byte-identical installation archive and a new comment-only migration.
+Other paths are limited to the documented metadata, examples, version pins
+and mechanically checked upgrade fixtures in the selector. Catalog, shipping,
+published upgrade, ASan, failure recovery, mutation, Windows, Phase 0,
+integration and provenance gates retain their existing path conditions.
+The cycle classifier does not waive upgrade checks.
+
+For eligible routine, scheduler-only, shadow-only and verified cycle groups,
+pgvector retains the selected version matrix, bounded conformance, long
+single-thread centroid check and real 0.8.7 to 1.0.0 upgrade on the 1.0.0
+leg. Only the remaining functional suite moves off that queue path. A
+direct vector change retains full functional coverage. The cycle exception
+covers only a mechanically checked SQL policy archive pointer update.
+Scheduled/manual pgvector runs still qualify both versions. Track first
+attempt failures, median and p90 elapsed time, runner minutes and nightly
+failures separately before broadening the eligible paths.

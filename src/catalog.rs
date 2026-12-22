@@ -3091,10 +3091,10 @@ pub fn store_column_snapshot_for_pgt_id(
 // ── Refresh history CRUD ───────────────────────────────────────────────────
 
 /// Build the grouped change-buffer commit-timestamp query for a stream table's
-/// `(qualified_buffer, source_id)` pairs bounded by its stored frontier and an
+/// `(qualified_buffer, frontier_key)` pairs bounded by its stored frontier and an
 /// optional inclusive `tick_watermark_lsn`.
 pub fn build_source_commit_at_sql(
-    sources: &[(String, String)],
+    sources: &[(String, crate::version::FrontierSourceKey)],
     pgt_id: i64,
     tick_watermark_lsn: Option<&str>,
 ) -> Option<String> {
@@ -3106,7 +3106,8 @@ pub fn build_source_commit_at_sql(
         .unwrap_or_default();
     let selects = sources
         .iter()
-        .map(|(qualified, source_id)| {
+        .map(|(qualified, frontier_key)| {
+            let encoded_frontier_key = frontier_key.encoded();
             format!(
                 r#"SELECT LEAST(
                            min(min_ts),
@@ -3117,7 +3118,7 @@ pub fn build_source_commit_at_sql(
                        SELECT min(source_commit_at) AS min_ts,
                               CASE WHEN source_commit_at IS NULL THEN source_xid END AS xid
                          FROM {qualified} WHERE lsn > COALESCE(
-                           (SELECT (frontier->'sources'->'{source_id}'->>'lsn')::pg_lsn
+                           (SELECT (frontier->'sources'->'{encoded_frontier_key}'->>'lsn')::pg_lsn
                               FROM pgtrickle.pgt_stream_tables WHERE pgt_id = {pgt_id}),
                            '0/0'::pg_lsn)
                          AND (source_commit_at IS NOT NULL
@@ -3251,16 +3252,16 @@ impl RefreshRecord {
         tick_watermark_lsn: Option<&str>,
         nonblocking: bool,
     ) -> Result<Option<Option<TimestampWithTimeZone>>, PgTrickleError> {
-        let keys: Vec<(String, String)> = Spi::connect(|client| {
+        let keys: Vec<(String, crate::version::FrontierSourceKey)> = Spi::connect(|client| {
             let rows = client
                 .select(
-                    "SELECT cb.buffer_key::text, cb.source_id::text
+                    "SELECT cb.buffer_key::text, cb.source_kind::text, cb.source_id
                        FROM pgtrickle.pgt_dependencies d
                        JOIN pgtrickle.pgt_change_buffers cb
                          ON cb.source_kind = 'BASE' AND cb.source_id = d.source_relid::bigint
                       WHERE d.pgt_id = $1 AND d.source_type <> 'STREAM_TABLE'
                       UNION
-                     SELECT cb.buffer_key::text, 'pgt_' || cb.source_id::text
+                     SELECT cb.buffer_key::text, cb.source_kind::text, cb.source_id
                        FROM pgtrickle.pgt_dependencies d
                        JOIN pgtrickle.pgt_stream_tables st ON st.pgt_relid = d.source_relid
                        JOIN pgtrickle.pgt_change_buffers cb
@@ -3272,13 +3273,30 @@ impl RefreshRecord {
                 .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
             let mut keys = Vec::new();
             for row in rows {
-                if let (Some(key), Some(source_id)) = (
+                if let (Some(buffer_key), Some(source_kind), Some(source_id)) = (
                     row.get::<String>(1)
                         .map_err(|e| PgTrickleError::SpiError(e.to_string()))?,
                     row.get::<String>(2)
                         .map_err(|e| PgTrickleError::SpiError(e.to_string()))?,
+                    row.get::<i64>(3)
+                        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?,
                 ) {
-                    keys.push((key, source_id));
+                    let frontier_key = match source_kind.as_str() {
+                        "BASE" => crate::version::FrontierSourceKey::BaseRelation(
+                            u32::try_from(source_id).map_err(|_| {
+                                PgTrickleError::InternalError(format!(
+                                    "base relation frontier OID is out of range: {source_id}"
+                                ))
+                            })?,
+                        ),
+                        "STREAM_TABLE" => crate::version::FrontierSourceKey::StreamTable(source_id),
+                        _ => {
+                            return Err(PgTrickleError::InternalError(format!(
+                                "unsupported change-buffer source kind: {source_kind}"
+                            )));
+                        }
+                    };
+                    keys.push((buffer_key, frontier_key));
                 }
             }
             Ok(keys)
@@ -3288,9 +3306,14 @@ impl RefreshRecord {
         }
 
         let schema = crate::config::pg_trickle_change_buffer_schema();
-        let sources: Vec<(String, String)> = keys
+        let sources: Vec<(String, crate::version::FrontierSourceKey)> = keys
             .into_iter()
-            .map(|(key, source_id)| (crate::sql_builder::qualified(&schema, &key), source_id))
+            .map(|(buffer_key, frontier_key)| {
+                (
+                    crate::sql_builder::qualified(&schema, &buffer_key),
+                    frontier_key,
+                )
+            })
             .collect();
         let qualified_buffers: Vec<String> = sources
             .iter()
@@ -5508,7 +5531,7 @@ mod tests {
     fn test_frontier_serialization_roundtrip() {
         let mut frontier = crate::version::Frontier::default();
         // Ensure a non-empty frontier survives a JSON roundtrip.
-        frontier.set_source(
+        frontier.set_base_source(
             12345u32,
             "A/1".to_string(),
             "2024-01-01T00:00:00Z".to_string(),
@@ -5520,8 +5543,8 @@ mod tests {
             serde_json::from_value(json).expect("frontier deserialization must not fail");
 
         assert_eq!(
-            frontier.get_lsn(12345u32),
-            round.get_lsn(12345u32),
+            frontier.get_base_lsn(12345u32),
+            round.get_base_lsn(12345u32),
             "LSN must survive JSON roundtrip"
         );
     }
@@ -5537,7 +5560,7 @@ mod tests {
     #[test]
     fn test_frontier_with_entry_is_not_empty() {
         let mut f = crate::version::Frontier::default();
-        f.set_source(99u32, "0/1".to_string(), "2024-01-01T00:00:00Z".to_string());
+        f.set_base_source(99u32, "0/1".to_string(), "2024-01-01T00:00:00Z".to_string());
         assert!(
             !f.is_empty(),
             "Frontier with source entry must not be empty"

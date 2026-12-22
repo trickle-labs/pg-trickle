@@ -33,7 +33,7 @@ FROM ${BASE_IMAGE}
 USER root
 
 ARG FROM_VERSION=0.106.1
-ARG TO_VERSION=0.110.0
+ARG TO_VERSION=0.111.0
 
 LABEL org.opencontainers.image.title="pg_trickle upgrade E2E test image"
 LABEL org.opencontainers.image.description="PostgreSQL 18.6 with pg_trickle for upgrade path testing (${FROM_VERSION} → ${TO_VERSION})"

@@ -6,6 +6,22 @@ retries = 2
 junit = { path = "junit.xml" }
 
 [[profile.ci.overrides]]
+# The restart test counts exact scheduler observations across a restart.
+# Avoid sharing a runner's test slots with other container-heavy cases.
+filter = 'binary(=e2e_fuse_tests) & test(=test_fuse_exact_streak_survives_postgres_restart)'
+threads-required = "num-test-threads"
+retries = 0
+
+[[profile.ci.overrides]]
+# Start the long numerical windows early so shorter cases can fill the tail.
+filter = 'binary(=e2e_pgvector_tests) & test(=test_centroid_diverse_high_dimensional_drift_matches_native_avg)'
+priority = 100
+
+[[profile.ci.overrides]]
+filter = 'binary(=e2e_pgvector_tests) & test(=test_centroid_diverse_768_dimensional_drift_matches_native_avg)'
+priority = 90
+
+[[profile.ci.overrides]]
 # Preserve original-scale performance evidence; do not retry a failed benchmark.
 filter = 'test(=test_retention_1498_original_scale_benchmark)'
 retries = 0

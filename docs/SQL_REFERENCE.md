@@ -1901,9 +1901,9 @@ return its `build_id`.
 pgtrickle.start_shadow_full_refresh(name text) → bigint
 ```
 
-> **v0.109.0 Containment (#1519):** Shadow FULL execution is explicitly disabled
-> in v0.109.0 shipping packages. Calling `pgtrickle.start_shadow_full_refresh()`
-> in v0.109.0 raises an explicit containment error (`SHADOW_FULL_CONTAINED`).
+> **v0.110.0 containment (#1519):** Shadow FULL execution remains explicitly disabled
+> in v0.110.0 shipping packages. Calling `pgtrickle.start_shadow_full_refresh()`
+> raises an explicit containment error (`SHADOW_FULL_CONTAINED`).
 > Use `pgtrickle.refresh_stream_table(name)` instead.
 
 ---
@@ -1916,9 +1916,9 @@ Start a shadow FULL refresh and wait for its terminal result.
 CALL pgtrickle.refresh_stream_table_concurrent('my_st');
 ```
 
-> **v0.109.0 Containment (#1519):** Shadow FULL execution is explicitly disabled
-> in v0.109.0 shipping packages. Calling `pgtrickle.refresh_stream_table_concurrent()`
-> in v0.109.0 raises an explicit containment error (`SHADOW_FULL_CONTAINED`)
+> **v0.110.0 containment (#1519):** Shadow FULL execution remains explicitly disabled
+> in v0.110.0 shipping packages. Calling `pgtrickle.refresh_stream_table_concurrent()`
+> raises an explicit containment error (`SHADOW_FULL_CONTAINED`)
 > before starting any shadow build. Use synchronous
 > `pgtrickle.refresh_stream_table(name)` instead.
 

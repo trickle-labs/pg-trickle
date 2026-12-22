@@ -2680,7 +2680,7 @@ async fn test_upgrade_chain_function_parity_with_fresh_install() {
         missing_after_upgrade.is_empty() && extra_after_upgrade.is_empty(),
         "Routine signature set mismatch after upgrade: missing={missing_after_upgrade:?}, extra={extra_after_upgrade:?}"
     );
-    if matches!(to_version.as_str(), "0.109.0" | "0.110.0") {
+    if matches!(to_version.as_str(), "0.109.0" | "0.110.0" | "0.111.0") {
         assert!(
             !fresh_sigs
                 .iter()
@@ -3635,7 +3635,7 @@ async fn test_upgrade_v109_catalog_parity_and_dependent_views() {
     let from_version = std::env::var("PGS_UPGRADE_FROM").unwrap();
     let to_version =
         std::env::var("PGS_UPGRADE_TO").unwrap_or_else(|_| CURRENT_PG_TRICKLE_VERSION.into());
-    if !matches!(to_version.as_str(), "0.109.0" | "0.110.0") {
+    if !matches!(to_version.as_str(), "0.109.0" | "0.110.0" | "0.111.0") {
         return;
     }
 
@@ -4781,7 +4781,7 @@ async fn test_upgrade_chain_immediate_nested_join_union_all_issue_1762() {
     // In single-binary upgrade images (`pg_trickle_upgrade_e2e`), pre-V3 SQL
     // schemas (`0.106.1`) do not yet contain `pgtrickle.encode_row_id_v3`, so
     // pre-upgrade `create_stream_table` only runs when the installed SQL
-    // version already exposes it (e.g. `0.109.0 -> 0.110.0`).
+    // version already exposes it (e.g. `0.110.0 -> 0.111.0`).
     let has_v3_row_id: bool = db
         .query_scalar(
             "SELECT count(*) > 0 FROM pg_proc \

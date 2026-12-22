@@ -1,0 +1,29 @@
+name: Merge queue performance and nightly health
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '27 9 * * *'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Summarize completed queue and scheduled jobs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci_queue_report.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: queue-and-nightly-timings
+          path: queue-report.json
+          retention-days: 30
+          if-no-files-found: error

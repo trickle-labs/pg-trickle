@@ -1665,7 +1665,7 @@ mod tests {
         let current_lsn = crate::cdc::get_current_wal_lsn().expect("current WAL LSN");
         let mut new_frontier = prev_frontier_ref.clone();
         for source_oid in prev_frontier_ref.source_oids() {
-            new_frontier.set_source(
+            new_frontier.set_base_source(
                 source_oid,
                 current_lsn.clone(),
                 "pg_test upper bound".to_string(),
