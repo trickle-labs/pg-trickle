@@ -926,8 +926,9 @@ impl DiffContext {
     pub(crate) fn required_bounded_sources(&self, sql: &str) -> HashSet<u32> {
         let mut required = self.cache.used_bounded_sources.borrow().clone();
         for (&oid, bound) in &self.cdc.source_bound_tables {
+            let live = self.cache.leaf_policy.probe_sources.get(&oid);
             if contains_bounded_source_ref(sql, bound)
-                || contains_bounded_source_ref(sql, &DeltaStage::bounded_live_name(bound))
+                || live.is_some_and(|live| contains_bounded_source_ref(sql, live))
             {
                 required.insert(oid);
             }
@@ -987,7 +988,8 @@ impl DiffContext {
         self.cache.leaf_policy.fallback_oids = oids;
     }
 
-    /// Let shallow join trees probe source indexes for pre-change leaves.
+    /// Let shallow join trees probe source indexes for current and pre-change
+    /// leaves. Call this before any SQL reads a bounded source.
     /// Deep joins keep one opaque relation per leaf: flattening would add an
     /// anti-join per leaf to an already large join-order search.
     pub(crate) fn enable_leaf_index_probes(&mut self, tree: &OpTree) {
@@ -1000,6 +1002,9 @@ impl DiffContext {
                 .iter()
                 .map(|(&oid, bound)| (oid, DeltaStage::bounded_live_name(bound)))
                 .collect();
+            for bound in self.cdc.source_bound_tables.values_mut() {
+                *bound = DeltaStage::bounded_probe_name(bound);
+            }
         }
     }
 

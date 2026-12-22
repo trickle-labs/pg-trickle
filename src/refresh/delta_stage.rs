@@ -26,8 +26,6 @@ struct PendingBoundedSource {
 struct BoundedCtePlan {
     bound_name: String,
     cte_defs: Vec<String>,
-    /// Replaces the last of `cte_defs` in statements that probe source indexes.
-    probe_defs: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -392,11 +390,31 @@ impl DeltaStage {
     /// Name of the unfiltered form of a bounded source: its live rows, marked by
     /// `__pgt_future` when a later change must be hidden, plus restored images.
     pub(crate) fn bounded_live_name(bound: &str) -> String {
-        let live = bound.replacen("__pgt_bound_", "__pgt_b_", 1);
-        match live.strip_suffix('"') {
-            Some(quoted) => format!("{quoted}_l\""),
-            None => format!("{live}_l"),
+        Self::derived_bound_name(bound, 'l')
+    }
+
+    /// Name of the form of a bounded source whose indexes joins can probe. Join
+    /// expressions can run before its snapshot filter, so only queries that
+    /// tolerate rows outside the snapshot may read it.
+    pub(crate) fn bounded_probe_name(bound: &str) -> String {
+        Self::derived_bound_name(bound, 'p')
+    }
+
+    fn derived_bound_name(bound: &str, suffix: char) -> String {
+        let name = bound.replacen("__pgt_bound_", "__pgt_b_", 1);
+        match name.strip_suffix('"') {
+            Some(quoted) => format!("{quoted}_{suffix}\""),
+            None => format!("{name}_{suffix}"),
         }
+    }
+
+    /// Every relation name through which delta SQL can read a bounded source.
+    pub(crate) fn bounded_source_names(bound: &str) -> [String; 3] {
+        [
+            bound.to_string(),
+            Self::bounded_live_name(bound),
+            Self::bounded_probe_name(bound),
+        ]
     }
 
     /// A source relation as of its NEW frontier, for every live read in DVM.
@@ -701,26 +719,16 @@ impl DeltaStage {
         }
         let mut needed_ctes = Vec::new();
         let mut rewritten = sql.to_string();
-        // Only templates whose expressions tolerate rows outside the snapshot
-        // name a live source. All others keep the filter inside the union arm,
-        // where no join expression can run before it.
-        let probes = self.bounded_ctes.values().any(|plan| {
-            rewrite_bounded_cte_refs(sql, &Self::bounded_live_name(&plan.bound_name)).1
-        });
         for plan in self.bounded_ctes.values() {
-            let (next_sql, bound) = rewrite_bounded_cte_refs(&rewritten, &plan.bound_name);
-            let (next_sql, live) =
-                rewrite_bounded_cte_refs(&next_sql, &Self::bounded_live_name(&plan.bound_name));
-            if bound || live {
-                let (base, probe) = if probes && !plan.probe_defs.is_empty() {
-                    let kept = plan.cte_defs.len().saturating_sub(1);
-                    (&plan.cte_defs[..kept], plan.probe_defs.as_slice())
-                } else {
-                    (plan.cte_defs.as_slice(), &[][..])
-                };
-                needed_ctes.extend(base.iter().chain(probe).cloned());
+            let mut needed = false;
+            for name in Self::bounded_source_names(&plan.bound_name) {
+                let (next_sql, replaced) = rewrite_bounded_cte_refs(&rewritten, &name);
+                needed |= replaced;
+                rewritten = next_sql;
             }
-            rewritten = next_sql;
+            if needed {
+                needed_ctes.extend(plan.cte_defs.iter().cloned());
+            }
         }
         if needed_ctes.is_empty() {
             return Ok(sql.to_string());
@@ -980,7 +988,6 @@ impl DeltaStage {
         let srf_col_defs_sql = srf_col_defs.join(", ");
 
         let mut cte_defs = Vec::new();
-        let mut probe_defs = Vec::new();
         let effective_source_table = if polling_snapshot.is_some() {
             let snap_defs = cols
                 .iter()
@@ -1062,6 +1069,11 @@ impl DeltaStage {
                 columns.join(", "),
                 quote_ident(&name),
             ));
+            cte_defs.push(format!(
+                "{} AS NOT MATERIALIZED (SELECT * FROM {})",
+                quote_ident(&Self::bounded_probe_name(&name)),
+                quote_ident(&name),
+            ));
         } else {
             let identity = if is_st {
                 "s.__pgt_row_id".to_string()
@@ -1072,7 +1084,7 @@ impl DeltaStage {
                     "SCAN_KEY",
                 )
             };
-            let (inverse_defs, probes) = build_normal_inverse_ctes(
+            cte_defs.extend(build_normal_inverse_ctes(
                 &prefix,
                 &name,
                 st.pgt_id,
@@ -1083,9 +1095,7 @@ impl DeltaStage {
                 &cols,
                 is_st,
                 &identity,
-            );
-            cte_defs.extend(inverse_defs);
-            probe_defs.extend(probes);
+            ));
         }
 
         arm_bounded_source(
@@ -1116,7 +1126,6 @@ impl DeltaStage {
             BoundedCtePlan {
                 bound_name: name,
                 cte_defs,
-                probe_defs,
             },
         );
         self.bounded_view_guards
@@ -1246,8 +1255,6 @@ fn build_srf_future_scan_sql(
     (srf_call, future_cols, srf_col_exprs)
 }
 
-/// The CTEs of a unique-key inverse, and the index-reachable replacement for the
-/// last of them.
 #[allow(clippy::too_many_arguments)]
 fn build_normal_inverse_ctes(
     prefix: &str,
@@ -1260,7 +1267,7 @@ fn build_normal_inverse_ctes(
     cols: &[String],
     is_st: bool,
     identity: &str,
-) -> (Vec<String>, [String; 2]) {
+) -> Vec<String> {
     let (srf_call, _, fields) =
         build_srf_future_scan_sql(pgt_id, source_oid, new_lsn, srf_col_defs_sql, cols, is_st);
     let live_cols = cols
@@ -1285,8 +1292,9 @@ fn build_normal_inverse_ctes(
     let endpoints = format!("{prefix}_1");
     let q_bound = quote_ident(bound_name);
     let q_live = quote_ident(&DeltaStage::bounded_live_name(bound_name));
+    let q_probe = quote_ident(&DeltaStage::bounded_probe_name(bound_name));
     let weight = crate::cdc_elision::image_event_weight_sql("__pgt_event_action");
-    let inverse_defs = vec![
+    vec![
         format!(
             "{f_cte} AS MATERIALIZED (
                SELECT c.*,
@@ -1311,8 +1319,6 @@ fn build_normal_inverse_ctes(
                UNION ALL SELECT {payload} FROM {endpoints} c WHERE c.__pgt_event_action='D'
              )"
         ),
-    ];
-    let probe_defs = [
         // PostgreSQL flattens a UNION ALL arm only when it has no WHERE clause,
         // and only a flattened arm can take a join key as an index condition.
         // Filter above the union so affected-key joins probe the live source
@@ -1328,12 +1334,11 @@ fn build_normal_inverse_ctes(
              )"
         ),
         format!(
-            "{q_bound} AS NOT MATERIALIZED (
+            "{q_probe} AS NOT MATERIALIZED (
                SELECT {output_cols} FROM {q_live} u WHERE COALESCE(u.__pgt_future::int, 0) <> 1
              )"
         ),
-    ];
-    (inverse_defs, probe_defs)
+    ]
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1764,7 +1769,7 @@ mod tests {
 
     #[test]
     fn unique_key_inverse_leaves_live_union_arm_without_a_filter() {
-        let (inverse, probes) = build_normal_inverse_ctes(
+        let ctes = build_normal_inverse_ctes(
             "__pgt_b_5_12",
             "__pgt_bound_5_12",
             5,
@@ -1776,9 +1781,10 @@ mod tests {
             false,
             "encode(s.\"id\")",
         );
-        // Without probes no join expression can run before the filter.
-        assert!(inverse[2].contains("WHERE NOT EXISTS"));
-        let sql = probes.join(", ");
+        // In the default form no join expression can run before the filter.
+        assert!(ctes[2].starts_with("\"__pgt_bound_5_12\""));
+        assert!(ctes[2].contains("WHERE NOT EXISTS"));
+        let sql = ctes[3..].join(", ");
         // A WHERE clause on this arm stops PostgreSQL from flattening the
         // union, which hides the live source's indexes from joins above it.
         let arm = sql

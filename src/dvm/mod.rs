@@ -1339,11 +1339,9 @@ pub(crate) fn extract_required_bounded_sources(
         .copied()
         .filter(|&oid| {
             let name = crate::refresh::delta_stage::DeltaStage::bounded_table_name(pgt_id, oid);
-            diff::contains_bounded_source_ref(sql, &name)
-                || diff::contains_bounded_source_ref(
-                    sql,
-                    &crate::refresh::delta_stage::DeltaStage::bounded_live_name(&name),
-                )
+            crate::refresh::delta_stage::DeltaStage::bounded_source_names(&name)
+                .iter()
+                .any(|name| diff::contains_bounded_source_ref(sql, name))
         })
         .collect()
 }
