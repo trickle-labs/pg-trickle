@@ -94,8 +94,8 @@ runs:
         # GitHub GHA runner images update periodically (e.g. ubuntu-20.04 → ubuntu-24.04),
         # which changes env.ImageOS and breaks the exact cache key.
         # 
-        # cargo-pgrx is a statically-linked CLI tool, so binaries are forward-compatible
-        # across runner image updates on the same OS/architecture. We restore in order:
+        # The ensure step below checks the restored binary and reinstalls the pinned
+        # version when it is incompatible with the current runner image. We restore in order:
         # 1. Same OS+arch, any ImageOS (primary fallback for runner image updates)
         # 2. Same OS+arch, any version of cargo-pgrx (fallback if pgrx upgrades)
         # 3. Same OS only (broadest fallback, works for amd64→arm64 in theory but less ideal)
@@ -178,11 +178,13 @@ runs:
       shell: bash
       run: |
         if command -v cargo-pgrx >/dev/null 2>&1; then
-          cargo pgrx --version
-          exit 0
+          if cargo pgrx --version 2>&1 | grep -Fq '0.18.0'; then
+            exit 0
+          fi
+          echo "::warning::Cached cargo-pgrx is incompatible with this image or version; reinstalling v0.18.0."
         fi
 
-        cargo install --locked cargo-pgrx --version 0.18.0
+        cargo install --locked --force cargo-pgrx --version 0.18.0
         cargo pgrx --version
 
     # ── pgrx init ─────────────────────────────────────────────────────────
