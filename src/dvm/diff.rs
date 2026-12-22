@@ -538,12 +538,11 @@ impl CdcContext {
             }
         } else if let Some(&pgt_id) = self.st_source_pgt_ids.get(&source_oid) {
             self.prev_frontier
-                .sources
-                .get(&format!("pgt_{pgt_id}"))
+                .source(crate::version::FrontierSourceKey::StreamTable(pgt_id))
                 .map(|sv| sv.lsn.clone())
                 .unwrap_or_else(|| "0/0".to_string())
         } else {
-            self.prev_frontier.get_lsn(source_oid)
+            self.prev_frontier.get_base_lsn(source_oid)
         }
     }
 
@@ -556,12 +555,11 @@ impl CdcContext {
             }
         } else if let Some(&pgt_id) = self.st_source_pgt_ids.get(&source_oid) {
             self.new_frontier
-                .sources
-                .get(&format!("pgt_{pgt_id}"))
+                .source(crate::version::FrontierSourceKey::StreamTable(pgt_id))
                 .map(|sv| sv.lsn.clone())
                 .unwrap_or_else(|| "0/0".to_string())
         } else {
-            self.new_frontier.get_lsn(source_oid)
+            self.new_frontier.get_base_lsn(source_oid)
         }
     }
 }
@@ -1000,7 +998,8 @@ impl DiffContext {
         let changed = source_oids
             .iter()
             .filter(|oid| {
-                self.cdc.prev_frontier.get_lsn(**oid) != self.cdc.new_frontier.get_lsn(**oid)
+                self.cdc.prev_frontier.get_base_lsn(**oid)
+                    != self.cdc.new_frontier.get_base_lsn(**oid)
             })
             .count();
         let bucket = if changed == 1 {
@@ -1850,13 +1849,13 @@ mod tests {
     #[test]
     fn test_diff_context_preserves_frontiers() {
         let mut prev = Frontier::new();
-        prev.set_source(100, "0/AABB".to_string(), "2024-01-01".to_string());
+        prev.set_base_source(100, "0/AABB".to_string(), "2024-01-01".to_string());
         let mut new_f = Frontier::new();
-        new_f.set_source(100, "0/CCDD".to_string(), "2024-01-02".to_string());
+        new_f.set_base_source(100, "0/CCDD".to_string(), "2024-01-02".to_string());
 
         let ctx = DiffContext::new_standalone(prev, new_f);
-        assert_eq!(ctx.cdc.prev_frontier.get_lsn(100), "0/AABB");
-        assert_eq!(ctx.cdc.new_frontier.get_lsn(100), "0/CCDD");
+        assert_eq!(ctx.cdc.prev_frontier.get_base_lsn(100), "0/AABB");
+        assert_eq!(ctx.cdc.new_frontier.get_base_lsn(100), "0/CCDD");
     }
 
     // ── with_placeholders() ─────────────────────────────────────────
@@ -1870,9 +1869,9 @@ mod tests {
     #[test]
     fn test_get_lsn_placeholder_vs_literal() {
         let mut prev = Frontier::new();
-        prev.set_source(42, "0/1234".to_string(), "ts".to_string());
+        prev.set_base_source(42, "0/1234".to_string(), "ts".to_string());
         let mut new_f = Frontier::new();
-        new_f.set_source(42, "0/5678".to_string(), "ts".to_string());
+        new_f.set_base_source(42, "0/5678".to_string(), "ts".to_string());
 
         // With placeholders
         let ctx = DiffContext::new_standalone(prev.clone(), new_f.clone()).with_placeholders();

@@ -173,7 +173,7 @@ pub(crate) fn build_uniform_frontier(
 ) -> Frontier {
     let mut f = Frontier::new();
     for entry in frozen_sources {
-        f.set_source(entry.source_oid, lsn.to_string(), data_ts.to_string());
+        f.set_base_source(entry.source_oid, lsn.to_string(), data_ts.to_string());
     }
     f.set_data_timestamp(data_ts.to_string());
     f
@@ -191,7 +191,7 @@ pub(crate) fn frontier_is_ge(
         return Ok(true);
     };
     for entry in frozen {
-        let prev = live.get_lsn(entry.source_oid);
+        let prev = live.get_base_lsn(entry.source_oid);
         let prev_u64 = lsn_to_u64(&prev).map_err(|e| {
             PgTrickleError::InternalError(format!("invalid live frontier LSN {prev:?}: {e}"))
         })?;
@@ -1532,7 +1532,7 @@ mod tests {
             relkind: "r".to_string(),
         }];
         let mut live = Frontier::new();
-        live.set_source(10, "0/200".to_string(), "1Z".to_string());
+        live.set_base_source(10, "0/200".to_string(), "1Z".to_string());
 
         assert!(frontier_is_ge("0/200", Some(&live), &frozen).unwrap());
         assert!(frontier_is_ge("0/300", Some(&live), &frozen).unwrap());

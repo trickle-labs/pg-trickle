@@ -359,12 +359,14 @@ pub(crate) fn try_lock_shadow_build_reaper(owner_lock_key: i64) -> Result<bool, 
 /// Must be called *after* acquiring `(RETENTION_LOCK_NS, source_oid)`.
 pub(crate) fn active_shadow_pins_for_source(
     source_oid: u32,
-    frontier_key: &str,
+    frontier_key: crate::version::FrontierSourceKey,
 ) -> Result<Vec<ActiveShadowPin>, PgTrickleError> {
     if !shadow_builds_table_exists()? {
         return Ok(Vec::new());
     }
-    let oid_key = source_oid.to_string();
+    let encoded_base_frontier_key =
+        crate::version::FrontierSourceKey::BaseRelation(source_oid).encoded();
+    let encoded_frontier_key = frontier_key.encoded();
     Spi::connect(|client| {
         let rows = client.select(
             "SELECT build_id, state,
@@ -383,8 +385,8 @@ pub(crate) fn active_shadow_pins_for_source(
             None,
             &[
                 i64::from(source_oid).into(),
-                frontier_key.into(),
-                oid_key.as_str().into(),
+                encoded_frontier_key.as_str().into(),
+                encoded_base_frontier_key.as_str().into(),
             ],
         )?;
         let mut pins = Vec::new();
@@ -412,8 +414,10 @@ pub(crate) fn active_shadow_pins_for_source(
 
 /// Return `true` if any active shadow build pins `source_oid` for retention.
 pub(crate) fn is_source_pinned_by_shadow_build(source_oid: u32) -> Result<bool, PgTrickleError> {
-    let oid_key = source_oid.to_string();
-    let pins = active_shadow_pins_for_source(source_oid, &oid_key)?;
+    let pins = active_shadow_pins_for_source(
+        source_oid,
+        crate::version::FrontierSourceKey::BaseRelation(source_oid),
+    )?;
     Ok(shadow_pin_blocks_compaction(&pins))
 }
 
@@ -423,11 +427,12 @@ pub(crate) fn is_source_pinned_by_shadow_build(source_oid: u32) -> Result<bool, 
 /// Caller MUST already hold `(RETENTION_LOCK_NS, source_oid)` in `READ COMMITTED`.
 pub(crate) fn compute_locked_source_safe_gc_lsn(
     source_oid: u32,
-    frontier_key: &str,
+    frontier_key: crate::version::FrontierSourceKey,
     source_types: &[&str],
     require_all_consumers_initialized: bool,
 ) -> Result<Option<String>, PgTrickleError> {
     let types: Vec<String> = source_types.iter().map(|s| (*s).to_string()).collect();
+    let encoded_frontier_key = frontier_key.encoded();
     let consumer_lsns: Vec<Option<String>> = Spi::connect(|client| {
         let rows = client.select(
             "SELECT st.frontier->'sources'->($2::text)->>'lsn'
@@ -438,7 +443,7 @@ pub(crate) fn compute_locked_source_safe_gc_lsn(
             None,
             &[
                 pg_sys::Oid::from(source_oid).into(),
-                frontier_key.into(),
+                encoded_frontier_key.as_str().into(),
                 types.into(),
             ],
         )?;

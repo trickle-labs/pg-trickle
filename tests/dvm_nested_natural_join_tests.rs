@@ -68,14 +68,14 @@ fn natural_cond(left_alias: &str, right_alias: &str, shared_col: &str) -> Expr {
 
 fn make_ctx_3() -> DiffContext {
     let mut prev_frontier = Frontier::new();
-    prev_frontier.set_source(1, "0/0".to_string(), "2025-01-01T00:00:00Z".to_string());
-    prev_frontier.set_source(2, "0/0".to_string(), "2025-01-01T00:00:00Z".to_string());
-    prev_frontier.set_source(3, "0/0".to_string(), "2025-01-01T00:00:00Z".to_string());
+    prev_frontier.set_base_source(1, "0/0".to_string(), "2025-01-01T00:00:00Z".to_string());
+    prev_frontier.set_base_source(2, "0/0".to_string(), "2025-01-01T00:00:00Z".to_string());
+    prev_frontier.set_base_source(3, "0/0".to_string(), "2025-01-01T00:00:00Z".to_string());
 
     let mut frontier = Frontier::new();
-    frontier.set_source(1, "0/10".to_string(), "2025-01-01T00:00:10Z".to_string());
-    frontier.set_source(2, "0/10".to_string(), "2025-01-01T00:00:10Z".to_string());
-    frontier.set_source(3, "0/10".to_string(), "2025-01-01T00:00:10Z".to_string());
+    frontier.set_base_source(1, "0/10".to_string(), "2025-01-01T00:00:10Z".to_string());
+    frontier.set_base_source(2, "0/10".to_string(), "2025-01-01T00:00:10Z".to_string());
+    frontier.set_base_source(3, "0/10".to_string(), "2025-01-01T00:00:10Z".to_string());
 
     DiffContext::new_standalone(prev_frontier, frontier)
 }

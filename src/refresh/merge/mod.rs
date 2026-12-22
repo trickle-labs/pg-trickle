@@ -609,15 +609,15 @@ fn live_sources_at_refresh_cut(
             })?;
             (
                 crate::sql_builder::qualified(&schema, &format!("changes_pgt_{id}")),
-                format!("pgt_{id}"),
+                crate::version::FrontierSourceKey::StreamTable(id),
             )
         } else {
             (
                 crate::cdc::buffer_qualified_name_for_oid(&schema, dep.source_relid),
-                dep.source_relid.to_u32().to_string(),
+                crate::version::FrontierSourceKey::BaseRelation(dep.source_relid.to_u32()),
             )
         };
-        let Some(position) = frontier.sources.get(&key) else {
+        let Some(position) = frontier.source(key) else {
             return Ok(false);
         };
         // nosemgrep: rust.spi.get_one_with_args.dynamic-format -- quoted catalog-controlled CDC buffer.
@@ -1521,8 +1521,8 @@ fn execute_differential_refresh_inner(
     // This reduces delta scan overhead by eliminating net-zero changes
     // (INSERT→DELETE pairs) and collapsing multi-change groups.
     for &oid in &catalog_source_oids {
-        let prev_lsn = prev_frontier.get_lsn(oid);
-        let new_lsn = new_frontier.get_lsn(oid);
+        let prev_lsn = prev_frontier.get_base_lsn(oid);
+        let new_lsn = new_frontier.get_base_lsn(oid);
         match crate::cdc::compact_change_buffer(&change_schema, oid, &prev_lsn, &new_lsn) {
             Ok(crate::cdc::CompactionResult::Contended) => {
                 // COR-4: Lock was held by concurrent refresh — already counted in shmem.
@@ -1553,17 +1553,9 @@ fn execute_differential_refresh_inner(
         if !crate::cdc::has_st_change_buffer(upstream_pgt_id, &change_schema) {
             continue;
         }
-        let key = format!("pgt_{upstream_pgt_id}");
-        let prev_lsn = prev_frontier
-            .sources
-            .get(&key)
-            .map(|sv| sv.lsn.clone())
-            .unwrap_or_else(|| "0/0".to_string());
-        let new_lsn = new_frontier
-            .sources
-            .get(&key)
-            .map(|sv| sv.lsn.clone())
-            .unwrap_or_else(|| "0/0".to_string());
+        let frontier_key = crate::version::FrontierSourceKey::StreamTable(upstream_pgt_id);
+        let prev_lsn = prev_frontier.get_lsn(frontier_key);
+        let new_lsn = new_frontier.get_lsn(frontier_key);
         if let Err(e) = crate::cdc::compact_st_change_buffer(
             &change_schema,
             upstream_pgt_id,
@@ -1591,8 +1583,8 @@ fn execute_differential_refresh_inner(
     } else if catalog_source_oids.len() == 1 {
         // Single source — simple EXISTS, no UNION ALL overhead
         let oid = catalog_source_oids[0];
-        let prev_lsn = prev_frontier.get_lsn(oid);
-        let new_lsn = new_frontier.get_lsn(oid);
+        let prev_lsn = prev_frontier.get_base_lsn(oid);
+        let new_lsn = new_frontier.get_base_lsn(oid);
         let buf_name = crate::cdc::buffer_base_name_for_oid(pg_sys::Oid::from(oid));
         Spi::get_one::<bool>(&format!(
             "SELECT EXISTS(\
@@ -1609,8 +1601,8 @@ fn execute_differential_refresh_inner(
         let union_parts: Vec<String> = catalog_source_oids
             .iter()
             .map(|oid| {
-                let prev_lsn = prev_frontier.get_lsn(*oid);
-                let new_lsn = new_frontier.get_lsn(*oid);
+                let prev_lsn = prev_frontier.get_base_lsn(*oid);
+                let new_lsn = new_frontier.get_base_lsn(*oid);
                 let buf_name = crate::cdc::buffer_base_name_for_oid(pg_sys::Oid::from(*oid));
                 format!(
                     "SELECT 1 FROM \"{change_schema}\".{buf_name} \
@@ -1633,17 +1625,9 @@ fn execute_differential_refresh_inner(
             if !crate::cdc::has_st_change_buffer(pgt_id, &change_schema) {
                 return false;
             }
-            let key = format!("pgt_{pgt_id}");
-            let prev_lsn = prev_frontier
-                .sources
-                .get(&key)
-                .map(|sv| sv.lsn.clone())
-                .unwrap_or_else(|| "0/0".to_string());
-            let new_lsn = new_frontier
-                .sources
-                .get(&key)
-                .map(|sv| sv.lsn.clone())
-                .unwrap_or_else(|| "0/0".to_string());
+            let frontier_key = crate::version::FrontierSourceKey::StreamTable(pgt_id);
+            let prev_lsn = prev_frontier.get_lsn(frontier_key);
+            let new_lsn = new_frontier.get_lsn(frontier_key);
             Spi::get_one::<bool>(&format!(
                 "SELECT EXISTS(\
                    SELECT 1 FROM \"{change_schema}\".changes_pgt_{pgt_id} \
@@ -1794,8 +1778,8 @@ fn execute_differential_refresh_inner(
     let mut is_append_only = st.is_append_only;
     if is_append_only {
         let has_non_insert = catalog_source_oids.iter().any(|oid| {
-            let prev_lsn = prev_frontier.get_lsn(*oid);
-            let new_lsn = new_frontier.get_lsn(*oid);
+            let prev_lsn = prev_frontier.get_base_lsn(*oid);
+            let new_lsn = new_frontier.get_base_lsn(*oid);
             let buf_name = crate::cdc::buffer_base_name_for_oid(pg_sys::Oid::from(*oid));
             match Spi::get_one::<bool>(&format!(
                 "SELECT EXISTS(\
@@ -1827,17 +1811,9 @@ fn execute_differential_refresh_inner(
             if !crate::cdc::has_st_change_buffer(pgt_id, &change_schema) {
                 return false;
             }
-            let key = format!("pgt_{pgt_id}");
-            let prev_lsn = prev_frontier
-                .sources
-                .get(&key)
-                .map(|sv| sv.lsn.clone())
-                .unwrap_or_else(|| "0/0".to_string());
-            let new_lsn = new_frontier
-                .sources
-                .get(&key)
-                .map(|sv| sv.lsn.clone())
-                .unwrap_or_else(|| "0/0".to_string());
+            let frontier_key = crate::version::FrontierSourceKey::StreamTable(pgt_id);
+            let prev_lsn = prev_frontier.get_lsn(frontier_key);
+            let new_lsn = new_frontier.get_lsn(frontier_key);
             match Spi::get_one::<bool>(&format!(
                 "SELECT EXISTS(\
                    SELECT 1 FROM \"{change_schema}\".changes_pgt_{pgt_id} \
@@ -1913,8 +1889,8 @@ fn execute_differential_refresh_inner(
         && !has_downstream_st_consumers_checked(st.pgt_id)?
     {
         let has_non_insert = catalog_source_oids.iter().any(|oid| {
-            let prev_lsn = prev_frontier.get_lsn(*oid);
-            let new_lsn = new_frontier.get_lsn(*oid);
+            let prev_lsn = prev_frontier.get_base_lsn(*oid);
+            let new_lsn = new_frontier.get_base_lsn(*oid);
             let buf_name = crate::cdc::buffer_base_name_for_oid(pg_sys::Oid::from(*oid));
             match Spi::get_one::<bool>(&format!(
                 "SELECT EXISTS(\
@@ -1938,17 +1914,9 @@ fn execute_differential_refresh_inner(
             if !crate::cdc::has_st_change_buffer(pgt_id, &change_schema) {
                 return false;
             }
-            let key = format!("pgt_{pgt_id}");
-            let prev_lsn = prev_frontier
-                .sources
-                .get(&key)
-                .map(|sv| sv.lsn.clone())
-                .unwrap_or_else(|| "0/0".to_string());
-            let new_lsn = new_frontier
-                .sources
-                .get(&key)
-                .map(|sv| sv.lsn.clone())
-                .unwrap_or_else(|| "0/0".to_string());
+            let frontier_key = crate::version::FrontierSourceKey::StreamTable(pgt_id);
+            let prev_lsn = prev_frontier.get_lsn(frontier_key);
+            let new_lsn = new_frontier.get_lsn(frontier_key);
             match Spi::get_one::<bool>(&format!(
                 "SELECT EXISTS(\
                    SELECT 1 FROM \"{change_schema}\".changes_pgt_{pgt_id} \
@@ -1992,8 +1960,8 @@ fn execute_differential_refresh_inner(
     // marker row with action='T'. Differential deltas cannot represent
     // a TRUNCATE — fall back to full refresh.
     let has_truncate = catalog_source_oids.iter().any(|oid| {
-        let prev_lsn = prev_frontier.get_lsn(*oid);
-        let new_lsn = new_frontier.get_lsn(*oid);
+        let prev_lsn = prev_frontier.get_base_lsn(*oid);
+        let new_lsn = new_frontier.get_base_lsn(*oid);
         let buf_name = crate::cdc::buffer_base_name_for_oid(pg_sys::Oid::from(*oid));
         Spi::get_one::<bool>(&format!(
             "SELECT EXISTS(\
@@ -2106,8 +2074,8 @@ fn execute_differential_refresh_inner(
     let mut zero_change_oids: std::collections::HashSet<u32> = std::collections::HashSet::new();
 
     for oid in &catalog_source_oids {
-        let prev_lsn = prev_frontier.get_lsn(*oid);
-        let new_lsn = new_frontier.get_lsn(*oid);
+        let prev_lsn = prev_frontier.get_base_lsn(*oid);
+        let new_lsn = new_frontier.get_base_lsn(*oid);
         let buf_name = crate::cdc::buffer_base_name_for_oid(pg_sys::Oid::from(*oid));
 
         // Only cap the threshold probe if reaching the cap will select FULL.
@@ -2240,17 +2208,9 @@ fn execute_differential_refresh_inner(
     // Keep this out of the independent base-source UNION ratio calculation.
     if fallback_reason.is_none() {
         for &upstream_pgt_id in &st_source_pgt_ids {
-            let key = format!("pgt_{upstream_pgt_id}");
-            let prev_lsn = prev_frontier
-                .sources
-                .get(&key)
-                .map(|sv| sv.lsn.as_str())
-                .unwrap_or("0/0");
-            let new_lsn = new_frontier
-                .sources
-                .get(&key)
-                .map(|sv| sv.lsn.as_str())
-                .unwrap_or("0/0");
+            let frontier_key = crate::version::FrontierSourceKey::StreamTable(upstream_pgt_id);
+            let prev_lsn = prev_frontier.get_lsn(frontier_key);
+            let new_lsn = new_frontier.get_lsn(frontier_key);
             let buffer = format!(
                 "{}.{}",
                 crate::sql_builder::ident(&change_schema),
@@ -2262,7 +2222,7 @@ fn execute_differential_refresh_inner(
                     "SELECT count(*)::bigint FROM {buffer}
                       WHERE lsn > $1::pg_lsn AND lsn <= $2::pg_lsn"
                 ),
-                &[prev_lsn.into(), new_lsn.into()],
+                &[prev_lsn.as_str().into(), new_lsn.as_str().into()],
             )
             .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
             .ok_or_else(|| PgTrickleError::InternalError("missing upstream CDC count".into()))?;
@@ -3860,8 +3820,8 @@ fn execute_differential_refresh_inner(
                     crate::refresh::delta_stage::DeltaStage::table_name(st.pgt_id, plan.source_oid)
                 );
                 plan.frontier_placeholders = (
-                    prev_frontier.get_lsn(plan.source_oid),
-                    new_frontier.get_lsn(plan.source_oid),
+                    prev_frontier.get_base_lsn(plan.source_oid),
+                    new_frontier.get_base_lsn(plan.source_oid),
                 );
                 if let Some(staged_source) = delta_stage.source_tables().get(&plan.source_oid) {
                     let has_minmax = plan.aggregates.iter().any(|aggregate| {
