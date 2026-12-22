@@ -1,0 +1,2 @@
+-- pg_trickle 0.110.0 -> 0.111.0 upgrade migration
+-- Empty baseline: v0.111.0 starts from the published v0.110.0 catalog.

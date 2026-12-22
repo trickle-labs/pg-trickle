@@ -488,7 +488,7 @@ The `dbt-pgtrickle` package provides a custom `stream_table` materialization for
 # packages.yml
 packages:
   - git: "https://github.com/trickle-labs/pg-trickle.git"
-    revision: v0.109.0
+    revision: v0.110.0
     subdirectory: "dbt-pgtrickle"
 ```
 

@@ -127,7 +127,7 @@ async fn expect_storage_preflight(db: &E2eDb) -> bool {
         Err(err) => panic!("invalid PGT_RELEASE_BUILD_KIND: {err}"),
     }
     let expected = archive.contains("would_replace_stream_table_storage");
-    if matches!(version, "0.109.0" | "0.110.0") {
+    if matches!(version, "0.109.0" | "0.110.0" | "0.111.0") {
         assert!(!expected, "deferred preflight leaked into v{version}");
     }
     let present: bool = db

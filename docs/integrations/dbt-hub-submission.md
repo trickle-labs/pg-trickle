@@ -49,7 +49,7 @@ functional but requires users to specify a git URL and revision:
 ```yaml
 packages:
   - git: "https://github.com/trickle-labs/pg-trickle.git"
-    revision: v0.109.0
+    revision: v0.110.0
     subdirectory: "dbt-pgtrickle"
 ```
 

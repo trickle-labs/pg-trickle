@@ -6,23 +6,20 @@ for details.
 
 ## Current work
 
-[v0.110.0](plans/PLAN_0_110_0.md) is frozen for release qualification under
-[tracker #1755](https://github.com/trickle-labs/pg-trickle/issues/1755). Its
-four committed workstreams cover polling snapshot write amplification,
-differential window partition matching, integrated-candidate merge
-qualification and durable external qualification evidence, plus three final
-user-reported regression fixes: native PostgreSQL error transparency (#1761),
-IMMEDIATE nested join maintenance inside `UNION ALL` (#1762), and legacy
-covering-index upgrade repair (#1763). Deferred scheduler,
-broader pgvector, Shadow FULL, expanded TimescaleDB, companion integration and
-PostgreSQL 19 work are outside this release.
+[v0.111.0](plans/PLAN_0_111_0.md) is the development baseline for a focused
+scheduler efficiency, refresh-engine performance and engineering reliability
+release. Its committed workstreams are #1681 (lightweight scheduler eligibility),
+#1671 (independently deliverable differential vector improvements), and #1682
+(source-kind-aware frontier keys). #1684 follows #1681. Criterion reliability,
+reusable publication-only delivery and targeted qualification recovery remain
+independently deferrable work.
 
-[v0.109.0](https://github.com/trickle-labs/pg-trickle/releases/tag/v0.109.0)
-is the latest published release. See the [release record](https://github.com/trickle-labs/pg-trickle/issues/1668)
-for qualification and distribution evidence.
+[v0.110.0](https://github.com/trickle-labs/pg-trickle/releases/tag/v0.110.0)
+was published on 2026-12-21. Its release reconciliation, artifact checksums,
+provenance and qualification record are in [tracker #1755](https://github.com/trickle-labs/pg-trickle/issues/1755#issuecomment-7929699025).
 
 <details>
-<summary>Completed releases through v0.109.0</summary>
+<summary>Completed releases through v0.110.0</summary>
 
 | Version | Focus | Status |
 |---------|-------|--------|
@@ -30,6 +27,7 @@ for qualification and distribution evidence.
 | [v0.107.0](roadmap/v0.107.0.md) | Back support claims and operator procedures with runtime tests. | Released |
 | [v0.108.0](roadmap/v0.108.0.md) | Qualify incremental graph and consumer recovery. | Released |
 | [v0.109.0](CHANGELOG.md#01090--more-dependable-live-data) | Improve CDC and differential refresh correctness. Qualify pgvector corpus maintenance, opt-in partition retention and published-package upgrades. | Released |
+| [v0.110.0](CHANGELOG.md#01100--lower-cost-refreshes-and-stronger-release-assurance) | Reduce polling snapshot writes and window partition matching work; strengthen release evidence; repair reported upgrade and refresh regressions. | Released |
 
 </details>
 
