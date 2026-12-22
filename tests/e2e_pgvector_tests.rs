@@ -13218,7 +13218,9 @@ async fn test_centroid_consecutive_skewed_large_rewrites_suppress_and_preserve_c
     let round0: (String, Option<String>, bool) = sqlx::query_as(
         "SELECT h.merge_strategy_used, \
                 h.refresh_reason_detail::jsonb->'centroid_rebase'->>'reason', \
-                ((h.refresh_reason_detail::jsonb #>> '{centroid_decision_timings_ms,candidate_stage}')::float8 > 0 \
+                ((h.refresh_reason_detail::jsonb #>> '{centroid_decision_timings_ms,limit_probe}')::float8 > 0 \
+                 AND (h.refresh_reason_detail::jsonb #>> '{centroid_decision_timings_ms,delta_exec}')::float8 = 0 \
+                 AND (h.refresh_reason_detail::jsonb #>> '{centroid_decision_timings_ms,candidate_stage}')::float8 = 0 \
                  AND (h.refresh_reason_detail::jsonb #>> '{centroid_decision_timings_ms,rebase}')::float8 > 0) \
          FROM pgtrickle.pgt_stream_tables t \
          JOIN LATERAL ( \
@@ -13241,7 +13243,7 @@ async fn test_centroid_consecutive_skewed_large_rewrites_suppress_and_preserve_c
     );
     assert!(
         round0.2,
-        "round 0 should record centroid_decision_timings_ms subphases"
+        "round 0 should reject in the limit probe without computing the delta"
     );
 
     // Round 1: consecutive 2,500-row rewrite in grp = 0 must suppress repeated
@@ -13262,7 +13264,9 @@ async fn test_centroid_consecutive_skewed_large_rewrites_suppress_and_preserve_c
         "SELECT h.merge_strategy_used, \
                 h.refresh_reason_detail::jsonb->'centroid_rebase'->>'rebuild', \
                 h.refresh_reason_detail::jsonb->'centroid_rebase'->>'outcome', \
-                ((h.refresh_reason_detail::jsonb #>> '{centroid_decision_timings_ms,candidate_stage}')::float8 > 0 \
+                ((h.refresh_reason_detail::jsonb #>> '{centroid_decision_timings_ms,limit_probe}')::float8 > 0 \
+                 AND (h.refresh_reason_detail::jsonb #>> '{centroid_decision_timings_ms,delta_exec}')::float8 = 0 \
+                 AND (h.refresh_reason_detail::jsonb #>> '{centroid_decision_timings_ms,candidate_stage}')::float8 = 0 \
                  AND (h.refresh_reason_detail::jsonb #>> '{centroid_decision_timings_ms,rebase}')::float8 > 0) \
          FROM pgtrickle.pgt_stream_tables t \
          JOIN LATERAL ( \
@@ -13289,7 +13293,7 @@ async fn test_centroid_consecutive_skewed_large_rewrites_suppress_and_preserve_c
     assert_eq!(round1.2.as_deref(), Some("unbound"));
     assert!(
         round1.3,
-        "round 1 fallback should retain centroid_decision_timings_ms"
+        "round 1 should reject in the limit probe and retain its timings"
     );
     assert!(
         elapsed.as_secs_f64() < 15.0,
@@ -13309,6 +13313,134 @@ async fn test_centroid_consecutive_skewed_large_rewrites_suppress_and_preserve_c
         mismatched, 0,
         "stream table must match native AVG(v) after suppressed consecutive rewrite"
     );
+}
+
+/// Issue #1671 (Workstream 1): the early change-limit probe may only reject
+/// windows that the complete candidate would reject, and must keep the more
+/// specific reason for corrupt private state.
+#[tokio::test]
+async fn test_centroid_change_limit_probe_rejects_only_certain_windows() {
+    let db = E2eDb::new_dedicated().await.with_extension().await;
+    setup_pgvector(&db).await;
+    let session = [
+        "SET pg_trickle.enable_vector_agg = on",
+        "SET pg_trickle.enable_centroid_state = on",
+        "SET pg_trickle.refresh_strategy = 'differential'",
+        "SET pg_trickle.differential_max_change_ratio = 0",
+    ];
+    let rebind = [
+        "UPDATE pgtrickle.pgt_stream_tables SET frontier = NULL WHERE pgt_relid = 'centroid_probe_st'::regclass",
+        "SELECT pgtrickle.refresh_stream_table('centroid_probe_st')",
+    ];
+    let mut setup = session.to_vec();
+    setup.extend([
+        "CREATE TABLE centroid_probe_src (id int PRIMARY KEY, grp int NOT NULL, v vector(4))",
+        "INSERT INTO centroid_probe_src SELECT i, CASE WHEN i <= 2500 THEN 0 WHEN i <= 5000 THEN 1 ELSE 2 END, \
+         CASE WHEN i <= 5000 THEN ARRAY[i % 7, i % 5, 1, 2]::real[]::vector END FROM generate_series(1, 7500) i",
+        "SELECT pgtrickle.create_stream_table('centroid_probe_st', \
+         $$SELECT grp, avg(v) AS centroid FROM centroid_probe_src GROUP BY grp$$, '1h', 'DIFFERENTIAL')",
+    ]);
+    db.execute_seq(&setup).await;
+
+    // (case, mutations, expected strategy, whether the probe ends the attempt,
+    //  expected reason fragment)
+    type Case<'a> = (&'a str, &'a [&'a str], &'a str, bool, Option<&'a str>);
+    let cases: &[Case] = &[
+        (
+            "4,096 contributions in one group reach the limit",
+            &["UPDATE centroid_probe_src SET v = v + '[1,0,0,0]' WHERE id <= 2048"],
+            "centroid_rebase_group_rescan",
+            true,
+            Some("ChangeLimit"),
+        ),
+        (
+            "4,095 contributions stay below the limit",
+            &[
+                "UPDATE centroid_probe_src SET v = v + '[1,0,0,0]' WHERE id <= 2047",
+                "DELETE FROM centroid_probe_src WHERE id = 2500",
+            ],
+            "centroid_algebraic",
+            false,
+            None,
+        ),
+        (
+            "unchanged images cancel although CDC marks vectors as changed",
+            &["UPDATE centroid_probe_src SET v = v WHERE grp = 0"],
+            "centroid_algebraic",
+            false,
+            None,
+        ),
+        (
+            "NULL vectors contribute nothing",
+            &["UPDATE centroid_probe_src SET grp = 3 WHERE grp = 2"],
+            "centroid_algebraic",
+            false,
+            None,
+        ),
+        (
+            "8,000 contributions split between two groups stay below it",
+            &["UPDATE centroid_probe_src SET v = v + '[0,1,0,0]' WHERE id BETWEEN 501 AND 4500"],
+            "centroid_algebraic",
+            false,
+            None,
+        ),
+        (
+            "a second write per key is left to the complete candidate",
+            &[
+                "UPDATE centroid_probe_src SET v = v + '[0,1,0,0]' WHERE id <= 2400",
+                "UPDATE centroid_probe_src SET v = v + '[0,1,0,0]' WHERE id <= 2400",
+            ],
+            "centroid_rebase_group_rescan",
+            false,
+            Some("ChangeLimit"),
+        ),
+        (
+            "corrupt state keeps its own reason",
+            &[
+                "UPDATE pgtrickle.pgt_centroid_groups SET state_checksum = repeat('0', 32) \
+                 WHERE row_id = (SELECT __pgt_row_id FROM centroid_probe_st WHERE grp = 0)",
+                "UPDATE centroid_probe_src SET v = v + '[1,0,0,0]' WHERE id <= 2400",
+            ],
+            "centroid_rebase_group_rescan",
+            false,
+            Some("invalid prior state"),
+        ),
+    ];
+    for (case, mutations, strategy, probed, reason) in cases {
+        let mut statements = session.to_vec();
+        statements.extend(rebind);
+        statements.extend(*mutations);
+        statements.push("SELECT pgtrickle.refresh_stream_table('centroid_probe_st')");
+        db.execute_seq(&statements).await;
+        let (actual, delta_ms, actual_reason): (String, f64, Option<String>) = sqlx::query_as(
+            // REINITIALIZE details are prose. Cast only the latest refresh.
+            "SELECT merge_strategy_used, \
+                    (detail::jsonb #>> '{centroid_decision_timings_ms,delta_exec}')::float8, \
+                    detail::jsonb->'centroid_rebase'->>'reason' \
+             FROM (SELECT h.merge_strategy_used, h.refresh_reason_detail AS detail \
+                   FROM pgtrickle.pgt_refresh_history h \
+                   JOIN pgtrickle.pgt_stream_tables t USING (pgt_id) \
+                   WHERE t.pgt_relid = 'centroid_probe_st'::regclass AND h.status = 'COMPLETED' \
+                   ORDER BY h.refresh_id DESC LIMIT 1) latest",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap_or_else(|error| panic!("{case}: {error}"));
+        assert_eq!(&actual, strategy, "{case}: {actual_reason:?}");
+        assert_eq!(delta_ms == 0.0, *probed, "{case}: delta took {delta_ms} ms");
+        assert_eq!(actual_reason.is_some(), reason.is_some(), "{case}");
+        if let (Some(actual), Some(expected)) = (&actual_reason, reason) {
+            assert!(actual.contains(expected), "{case}: {actual}");
+        }
+        let mismatched: i64 = db
+            .query_scalar(
+                "SELECT count(*) FROM (SELECT grp, avg(v) AS centroid FROM centroid_probe_src GROUP BY grp) e \
+                 FULL OUTER JOIN centroid_probe_st s USING (grp) \
+                 WHERE (e.centroid IS NULL) <> (s.centroid IS NULL) OR (e.centroid <-> s.centroid) > 1e-5",
+            )
+            .await;
+        assert_eq!(mismatched, 0, "{case}: stream must match native AVG");
+    }
 }
 
 /// Issue #1671 (Workstream 3): verify in-place aggregate accumulator memory
