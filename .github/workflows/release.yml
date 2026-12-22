@@ -750,6 +750,7 @@ jobs:
         if: matrix.release_version != '0.110.0' || github.ref_name == 'v0.110.0' || inputs.qualification_only == true
         env:
           QUALIFICATION_ONLY: ${{ inputs.qualification_only }}
+          PGT_RUNNER_CLASS: ubuntu-latest-linux-amd64
         run: |
           set +e
           ARCHIVE="$(find dist/release-linux-amd64 -maxdepth 1 -name '*.tar.gz' -print -quit)"

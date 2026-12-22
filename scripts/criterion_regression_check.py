@@ -18,7 +18,9 @@ Usage:
 
 import argparse
 import json
+import math
 import os
+import statistics
 import sys
 from pathlib import Path
 
@@ -30,8 +32,9 @@ def load_estimate(path: Path) -> float | None:
             data = json.load(f)
         mean = data["mean"]
         estimate = mean.get("estimate", mean.get("point_estimate"))
-        return float(estimate) if estimate is not None else None
-    except (AttributeError, KeyError, TypeError, ValueError, json.JSONDecodeError, OSError):
+        value = float(estimate) if estimate is not None and not isinstance(estimate, bool) else None
+        return value if value is not None and math.isfinite(value) and value > 0 else None
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError, json.JSONDecodeError, OSError):
         return None
 
 
@@ -53,7 +56,7 @@ def find_bench_pairs(criterion_dir: Path, baseline_name: str | None = None) -> l
             # Criterion --save-baseline <name> stores under <name>/ not base/
             base_file = bench_dir / "main" / "estimates.json"
         if not base_file.exists():
-            continue
+            raise ValueError(f"missing baseline estimates for {new_file}")
 
         # Derive a human-readable label from the path components
         parts = new_file.parts
@@ -68,7 +71,7 @@ def find_bench_pairs(criterion_dir: Path, baseline_name: str | None = None) -> l
         base_ns = load_estimate(base_file)
         new_ns = load_estimate(new_file)
         if base_ns is None or new_ns is None:
-            continue
+            raise ValueError(f"malformed or non-positive baseline/candidate estimates for {label}")
 
         results.append((label, base_ns, new_ns))
 
@@ -88,6 +91,149 @@ def format_ns(ns: float) -> str:
 
 def is_material_regression(base_ns: float, new_ns: float, threshold: float, minimum_delta_ns: float) -> bool:
     return new_ns - base_ns >= minimum_delta_ns and (new_ns - base_ns) / base_ns > threshold
+
+
+PAIRED_ORDER = ("candidate", "baseline", "baseline", "candidate", "candidate", "baseline")
+
+
+def compare_paired_estimates(
+    samples: list[dict], *, threshold: float = 0.10, minimum_delta_ns: float = 250.0
+) -> dict:
+    """Compare three predetermined adjacent baseline/candidate pairs; retain every sample."""
+    result = {
+        "status": "invalid_measurement",
+        "paired_repetitions": 3,
+        "execution_order": list(PAIRED_ORDER),
+        "aggregation": "median_of_three_adjacent_pair_deltas_and_relative_changes",
+        "threshold_fraction": threshold,
+        "minimum_absolute_delta_ns": minimum_delta_ns,
+        "benchmarks": [],
+        "candidate_only_benchmarks": [],
+        "errors": [],
+    }
+    if len(samples) != len(PAIRED_ORDER):
+        result["errors"].append(f"expected 6 ordered measurements, got {len(samples)}")
+        return result
+
+    for index, (sample, side) in enumerate(zip(samples, PAIRED_ORDER, strict=True), start=1):
+        if not isinstance(sample, dict) or sample.get("side") != side:
+            result["errors"].append(f"measurement {index} must be the {side} side of the fixed order")
+            return result
+        estimates = sample.get("estimates")
+        if not isinstance(estimates, dict) or not estimates:
+            result["errors"].append(f"measurement {index} has no benchmark estimates")
+            return result
+        for label, estimate in estimates.items():
+            try:
+                estimate_value = float(estimate)
+            except (TypeError, ValueError, OverflowError):
+                estimate_value = math.nan
+            if (
+                not isinstance(label, str)
+                or not label
+                or isinstance(estimate, bool)
+                or not isinstance(estimate, (int, float))
+                or not math.isfinite(estimate_value)
+                or estimate_value <= 0
+            ):
+                result["errors"].append(f"measurement {index} has a malformed estimate for {label!r}")
+                return result
+            estimates[label] = estimate_value
+
+    baseline_samples = [sample["estimates"] for sample in samples if sample["side"] == "baseline"]
+    candidate_samples = [sample["estimates"] for sample in samples if sample["side"] == "candidate"]
+    baseline_labels = set(baseline_samples[0])
+    candidate_labels = set(candidate_samples[0])
+    if any(set(sample) != baseline_labels for sample in baseline_samples[1:]):
+        result["errors"].append("baseline benchmark inventory changed between repetitions")
+    if any(set(sample) != candidate_labels for sample in candidate_samples[1:]):
+        result["errors"].append("candidate benchmark inventory changed between repetitions")
+    if not baseline_labels <= candidate_labels:
+        result["errors"].append(
+            f"candidate omitted baseline benchmarks: {sorted(baseline_labels - candidate_labels)}"
+        )
+    if result["errors"]:
+        return result
+
+    result["candidate_only_benchmarks"] = sorted(candidate_labels - baseline_labels)
+    pair_positions = ((0, 1), (3, 2), (4, 5))
+    for label in sorted(baseline_labels):
+        pairs = []
+        for pair_number, (candidate_position, baseline_position) in enumerate(pair_positions, start=1):
+            candidate_ns = samples[candidate_position]["estimates"][label]
+            baseline_ns = samples[baseline_position]["estimates"][label]
+            delta_ns = candidate_ns - baseline_ns
+            regression_pct = (candidate_ns / baseline_ns - 1) * 100
+            if not math.isfinite(delta_ns) or not math.isfinite(regression_pct):
+                result["errors"].append(f"benchmark {label!r} has an overflowing paired comparison")
+                result["benchmarks"] = []
+                return result
+            pairs.append(
+                {
+                    "pair": pair_number,
+                    "baseline_order": baseline_position + 1,
+                    "candidate_order": candidate_position + 1,
+                    "baseline_ns": baseline_ns,
+                    "candidate_ns": candidate_ns,
+                    "delta_ns": delta_ns,
+                    "regression_pct": regression_pct,
+                    "material_regression": delta_ns >= minimum_delta_ns and regression_pct > threshold * 100,
+                }
+            )
+
+        median_delta_ns = statistics.median(pair["delta_ns"] for pair in pairs)
+        median_regression_pct = statistics.median(pair["regression_pct"] for pair in pairs)
+        pair_regressions = sum(pair["material_regression"] for pair in pairs)
+        if median_delta_ns >= minimum_delta_ns and median_regression_pct > threshold * 100:
+            status = "regression"
+        elif pair_regressions:
+            status = "inconclusive"
+        else:
+            status = "pass"
+        result["benchmarks"].append(
+            {
+                "label": label,
+                "status": status,
+                "baseline_ns": statistics.median(pair["baseline_ns"] for pair in pairs),
+                "candidate_ns": statistics.median(pair["candidate_ns"] for pair in pairs),
+                "delta_ns": median_delta_ns,
+                "regression_pct": median_regression_pct,
+                "median_delta_ns": median_delta_ns,
+                "median_regression_pct": median_regression_pct,
+                "material_regression_pairs": pair_regressions,
+                "pairs": pairs,
+            }
+        )
+
+    statuses = {benchmark["status"] for benchmark in result["benchmarks"]}
+    result["compared_benchmarks"] = len(result["benchmarks"])
+    if "regression" in statuses:
+        result["status"] = "regression"
+    elif "inconclusive" in statuses:
+        result["status"] = "inconclusive"
+    else:
+        result["status"] = "pass"
+    return result
+
+
+def self_check() -> None:
+    def samples(candidate_values: tuple[float, float, float]) -> list[dict]:
+        order = PAIRED_ORDER
+        candidate_index = 0
+        result = []
+        for side in order:
+            if side == "candidate":
+                estimate = candidate_values[candidate_index]
+                candidate_index += 1
+            else:
+                estimate = 2_000.0
+            result.append({"side": side, "estimates": {"case": estimate}})
+        return result
+
+    assert compare_paired_estimates(samples((2_000, 2_000, 2_000)))["status"] == "pass"
+    assert compare_paired_estimates(samples((2_301, 2_301, 2_301)))["status"] == "regression"
+    assert compare_paired_estimates(samples((2_200, 2_200, 2_200)))["status"] == "pass"
+    assert compare_paired_estimates(samples((2_301, 2_000, 2_000)))["status"] == "inconclusive"
 
 
 def main() -> int:
@@ -113,7 +259,13 @@ def main() -> int:
     parser.add_argument("--baseline", help="Criterion baseline name to compare with the latest run")
     parser.add_argument("--require-pairs", action="store_true", help="Fail if there are no comparable benchmarks")
     parser.add_argument("--json-output", type=Path, help="Write machine-readable comparison results")
+    parser.add_argument("--self-check", action="store_true", help="Exercise A/A and deliberate regression controls")
     args = parser.parse_args()
+
+    if args.self_check:
+        self_check()
+        print("Criterion A/A and injected regression controls passed")
+        return 0
 
     criterion_dir: Path = args.dir
     threshold: float = args.threshold
@@ -122,18 +274,18 @@ def main() -> int:
         parser.error("--minimum-delta-ns must be non-negative")
 
     if not criterion_dir.is_dir():
-        print(f"::warning::Criterion output dir not found: {criterion_dir}")
-        print("  No baseline to compare against — skipping regression check.")
-        return 0
+        print(f"ERROR: Criterion output dir not found: {criterion_dir}")
+        return 1
 
-    pairs = find_bench_pairs(criterion_dir, args.baseline)
+    try:
+        pairs = find_bench_pairs(criterion_dir, args.baseline)
+    except ValueError as error:
+        print(f"ERROR: {error}")
+        return 1
     if not pairs:
-        if args.require_pairs:
-            print("ERROR: no baseline/new pairs found — refusing an unmeasured pass")
-            return 1
-        print("::warning::No baseline/new pairs found — skipping regression check.")
+        print("ERROR: no baseline/new pairs found — refusing an unmeasured pass")
         print(f"  (Searched: {criterion_dir})")
-        return 0
+        return 1
 
     regressions: list[tuple[str, float, float, float]] = []
     subfloor_regressions: list[tuple[str, float, float, float]] = []

@@ -1,0 +1,83 @@
+name: Criterion methodology
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/criterion_regression_check.py'
+      - 'scripts/run_benchmarks.sh'
+      - 'scripts/run_release_criterion.py'
+      - 'scripts/test_criterion_regression_check.py'
+      - 'scripts/test_run_release_criterion.py'
+      - 'scripts/test_release_qualification_parallel.py'
+      - 'scripts/assemble_release_qualification.py'
+      - '.github/workflows/criterion-methodology.yml'
+      - '.github/workflows/release.yml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.cargo/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  controls:
+    name: A/A and regression controls
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run Criterion comparison and release evidence tests
+        run: >-
+          python3 -m unittest
+          scripts.test_criterion_regression_check
+          scripts.test_run_release_criterion
+          scripts.test_release_qualification_parallel
+      - name: Run deliberate regression self-check
+        run: python3 scripts/criterion_regression_check.py --self-check
+
+  aa:
+    name: A/A equivalent-build control (${{ matrix.runner }} / ${{ matrix.bench }})
+    needs: controls
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            id: ubuntu-22-04-diff
+            bench: diff_operators
+          - runner: ubuntu-24.04
+            id: ubuntu-24-04-diff
+            bench: diff_operators
+          - runner: ubuntu-22.04
+            id: ubuntu-22-04-refresh
+            bench: refresh_bench
+          - runner: ubuntu-24.04
+            id: ubuntu-24-04-refresh
+            bench: refresh_bench
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Setup pgrx environment
+        uses: ./.github/actions/setup-pgrx
+      - name: Run three fixed paired measurements of identical source
+        env:
+          PGS_RELEASE_MEASUREMENT_JSON: target/criterion-methodology/aa-${{ matrix.id }}.json
+          PGT_RUNNER_CLASS: ${{ matrix.runner }}
+        run: |
+          mkdir -p target/criterion-methodology
+          python3 scripts/run_release_criterion.py \
+            --same-source \
+            --shard-id "aa-${{ matrix.id }}" \
+            --bench "${{ matrix.bench }}"
+      - name: Retain A/A measurements and raw Criterion samples
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: criterion-methodology-${{ matrix.id }}
+          path: target/criterion-methodology/
+          retention-days: 30
+          if-no-files-found: error

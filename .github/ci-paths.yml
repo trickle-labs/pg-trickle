@@ -67,6 +67,10 @@ harness:
   - 'scripts/ci_prepare_disk.sh'
   - 'scripts/ci_test_reports.py'
   - 'scripts/check_ci_results.py'
+  - 'scripts/assemble_release_qualification.py'
+  - 'scripts/test_criterion_regression_check.py'
+  - 'scripts/test_run_release_criterion.py'
+  - 'scripts/test_release_qualification_parallel.py'
   - 'scripts/ci_queue_policy.py'
   - 'scripts/test_ci_queue_policy.py'
   - '!**/*.md'
@@ -93,8 +97,11 @@ benchmarks:
   - 'benchmarks/**'
   - '!**/*.md'
   - 'scripts/run_benchmarks.sh'
+  - 'scripts/run_release_criterion.py'
   - 'scripts/criterion_regression_check.py'
+  - '.github/workflows/criterion-methodology.yml'
   - '.github/workflows/benchmarks.yml'
+  - '.github/workflows/release.yml'
 
 shipping:
   - 'Dockerfile.ghcr'

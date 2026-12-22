@@ -129,6 +129,58 @@ if [[ "$CARGO_STATUS" != 0 ]]; then
     exit "$CARGO_STATUS"
 fi
 
+if [[ -n "${BENCH_BINARY_MANIFEST:-}" ]]; then
+python3 -c 'import hashlib, json, pathlib, sys, tomllib
+messages, project, output = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]).resolve(), pathlib.Path(sys.argv[3])
+requested = set(sys.argv[4:])
+binaries = {}
+for line in messages.read_text(encoding="utf-8").splitlines():
+    message = json.loads(line)
+    if message.get("reason") != "compiler-artifact" or "bench" not in message.get("target", {}).get("kind", []):
+        continue
+    executable = message.get("executable")
+    if executable and message["target"]["name"] in requested:
+        binary = pathlib.Path(executable).resolve()
+        digest = hashlib.sha256()
+        with binary.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+        binaries[message["target"]["name"]] = {
+            "path": binary.relative_to(project).as_posix() if binary.is_relative_to(project) else binary.name,
+            "size_bytes": binary.stat().st_size,
+            "sha256": digest.hexdigest(),
+        }
+if not binaries:
+    raise SystemExit("no Criterion benchmark binaries found for manifest")
+lock = tomllib.loads((project / "Cargo.lock").read_text(encoding="utf-8"))
+criterion_version = next((package["version"] for package in lock["package"] if package["name"] == "criterion"), None)
+cargo_manifest = tomllib.loads((project / "Cargo.toml").read_text(encoding="utf-8"))
+project_config = project / ".cargo/config.toml"
+rustflags = __import__("os").environ.get("RUSTFLAGS", "")
+encoded_flags = __import__("os").environ.get("CARGO_ENCODED_RUSTFLAGS", "")
+output.parent.mkdir(parents=True, exist_ok=True)
+output.write_text(json.dumps({
+    "profile": "bench",
+    "features": __import__("os").environ.get("BENCH_FEATURES", "pg18"),
+    "rustflags": rustflags,
+    "cargo_encoded_rustflags": encoded_flags,
+    "target": __import__("os").environ.get("CARGO_BUILD_TARGET"),
+    "profile_configuration": {
+        "bench": cargo_manifest.get("profile", {}).get("bench", {}),
+        "release_inherited_by_bench": cargo_manifest.get("profile", {}).get("release", {}),
+        "environment_overrides": {
+            key: value for key, value in __import__("os").environ.items()
+            if key.startswith(("CARGO_PROFILE_BENCH_", "CARGO_PROFILE_RELEASE_"))
+        },
+    },
+    "project_cargo_config_sha256": hashlib.sha256(project_config.read_bytes()).hexdigest() if project_config.is_file() else None,
+    "cargo_lock_sha256": hashlib.sha256((project / "Cargo.lock").read_bytes()).hexdigest(),
+    "criterion_version": criterion_version,
+    "binaries": binaries,
+}, indent=2) + "\n", encoding="utf-8")' \
+        "$CARGO_MESSAGES" "$PROJECT_DIR" "$BENCH_BINARY_MANIFEST" "${BENCH_FILTER[@]}"
+fi
+
 # Run each benchmark binary with the stub preloaded
 EXIT_CODE=0
 for bench in "${BENCH_FILTER[@]}"; do
