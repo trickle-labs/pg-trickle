@@ -1691,6 +1691,12 @@ The updated [pgvector-conformance.yml](.github/workflows/pgvector-conformance.ym
 
 ## Issue #1707: Enforced Autonomous Merge Qualification & Base Freshness
 
+> Historical record of the December 20 activation. The workflow freshness
+> checks described here are superseded by the candidate-scoped policy below;
+> the live strict-required-checks ruleset remains active until an explicitly
+> authorized, separately verified merge-queue rollout.
+
+
 ### 1. Live Repository Governance Inventory (2026-12-19)
 
 Direct GitHub REST and GraphQL inspection on `2026-12-19` recorded:
@@ -1767,3 +1773,84 @@ If a GitHub Actions outage or runner incident prevents `PR correctness` or `pgve
 1. Do **not** add silent permanent bypass actors or disable `required_linear_history`/`pull_request` rules.
 2. Repository owner records an incident note on the emergency issue/PR, explicitly documents why local equivalent qualification passed for the exact `(head_sha, base_sha)` pair, and temporarily switches Ruleset `13289237` `enforcement` to `"evaluate"` (or removes the affected check via `PUT /repos/trickle-labs/pg-trickle/rulesets/13289237`) only for the duration of the emergency merge.
 3. Immediately restore `enforcement: "active"` with `strict_required_status_checks_policy: true` and both required checks (`PR correctness`, `pgvector compatibility verdict`), verify via `gh api`, and trigger full CI on `main` once runners recover.
+
+
+---
+
+## Candidate-scoped CI freshness and integration qualification (2026-12-22)
+
+### Policy
+
+| Qualification | Immutable identity | What success means |
+|---|---|---|
+| Draft/ready PR validation | Event PR head SHA, event base SHA, workflow SHA (synthetic PR merge), draft state and event kind | Selected static/runtime checks passed for the recorded snapshot. A subsequent movement of `main` is not a test failure. |
+| Integration (`merge_group.checks_requested`) | Queue event `head_sha` (= workflow SHA) and `base_sha`; non-draft event kind | All selected required checks passed against the actual combined candidate, including queued predecessors. A replacement group needs its own verdicts. |
+| Push/nightly/manual | Exact workflow SHA | Existing post-merge or scheduled coverage, not permission to merge a different commit. |
+| Release qualification/publication | Exact release source, build and accepted publication evidence identities | Existing release contract, artifact digests, installation attestations and run/attempt checks remain mandatory. PR/queue green checks are not release proof. |
+
+Both required check names remain unchanged: **PR correctness** and
+**pgvector compatibility verdict**. Their terminal steps no longer call
+`git ls-remote` or GitHub's live compare API. These mutable reads raced with
+other merges, could fail on network errors, and were not atomic with a merge.
+They now reject missing/malformed or mismatched event head/base/workflow SHA,
+event kind, draft state and selected job results. A PR head and its synthetic
+workflow SHA are deliberately recorded separately: contract/light E2E jobs
+use the PR head, while normal checkout and pgvector package jobs use the
+workflow SHA. No artifact is relabelled. Package and test report verification
+continues to bind the actual checkout's commit, run ID, attempt and payload
+digests; queue jobs use the group SHA throughout. Release workflows and their
+evidence consumers are unchanged.
+
+Both workflows now subscribe to `merge_group: checks_requested`, select paths
+against the immutable queue base/head pair with paths-filter v4, and run the
+same ready-only gates when selected (including package E2E, sensitive, upgrade,
+Windows, recovery, ASan, intersect and pgvector checks). Missing queue filter
+outputs fail closed. Queue concurrency is separate from PR/push/nightly events;
+GitHub determines which group SHA is current. Metadata-only groups retain
+cheap checks. A group with runtime changes can incur another full selected
+qualification cycle; no cross-run artifact reuse is introduced.
+
+### Availability and safe rollout
+
+Read-only REST inspection on 2026-12-22 at main
+`d5736a205bfd92d430396f1f2f5ce3475e9df57e` found a public organization repository,
+`allow_auto_merge=false`, and active
+[ruleset 13289237](https://github.com/trickle-labs/pg-trickle/rules/13289237)
+with `strict_required_status_checks_policy=true`, both Actions-sourced required
+checks, linear history and no bypass actors. No merge-queue rule is configured.
+Classic protection detail was unavailable to the connector (403).
+[GitHub's availability documentation](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/merging-a-pull-request-with-a-merge-queue)
+confirms eligibility for public repositories owned by organizations; actual
+queue settings and activation must be verified by a repository administrator.
+
+1. Merge and verify this workflow change under the existing strict protection
+   using the trusted base policy. Do not relax required checks to get it merged.
+2. **Until queue activation:** keep strict up-to-date checks and current
+   head/base qualification at merge time. PR results are still meaningful
+   after base movement, but GitHub can require an update/requalification
+   before merging. Do not treat green PR validation as merge authorization.
+3. After explicit owner approval, configure the repository-level merge queue
+   on the default branch (no wildcard), retain both required checks with
+   GitHub Actions as source, no bypass actors and linear history (squash or
+   rebase as supported by queue settings). Replace strict up-to-date gating
+   only as part of the same enforced queue transition. Choose timeout and
+   build concurrency from observed ready-CI durations; do not silently
+   bypass failures. Confirm any applicable companion qualification (S1,
+   lint, security, shipping and other project-mandated gates) is satisfied
+   for the integrated candidate or mechanically enforced before admitting
+   unattended queue merges. Those workflows' triggers are unchanged here.
+4. In a controlled rollout, enqueue two passing PRs; verify both required
+   checks run on and approve each exact merge-group SHA, including the
+   selected runtime and pgvector artifact checks. Advance the base or remove
+   a predecessor and verify GitHub invalidates/replaces the affected group.
+   A missing, cancelled or failing required check must prevent merging.
+   Verify a metadata-only group remains cheap and a release cannot consume
+   unrelated PR/group artifacts. Record observed group SHAs and run IDs.
+5. If queue configuration or live qualification is unavailable or fails,
+   restore/retain strict up-to-date gating and both required checks with no
+   bypass. Never leave a permissive direct-merge gap. Keep the branch-tip
+   policy in server-side rules, not a verdict's last-second network query.
+
+This code change does not activate or modify repository settings. Queue
+availability is established from repository type and GitHub documentation;
+actual hosted merge-group behavior remains to be proven during rollout.
