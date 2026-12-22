@@ -390,17 +390,17 @@ impl DeltaStage {
     /// Name of the unfiltered form of a bounded source: its live rows, marked by
     /// `__pgt_future` when a later change must be hidden, plus restored images.
     pub(crate) fn bounded_live_name(bound: &str) -> String {
-        Self::derived_bound_name(bound, 'l')
+        Self::derived_bound_name(bound, "live")
     }
 
     /// Name of the form of a bounded source whose indexes joins can probe. Join
     /// expressions can run before its snapshot filter, so only queries that
     /// tolerate rows outside the snapshot may read it.
     pub(crate) fn bounded_probe_name(bound: &str) -> String {
-        Self::derived_bound_name(bound, 'p')
+        Self::derived_bound_name(bound, "probe")
     }
 
-    fn derived_bound_name(bound: &str, suffix: char) -> String {
+    fn derived_bound_name(bound: &str, suffix: &str) -> String {
         let name = bound.replacen("__pgt_bound_", "__pgt_b_", 1);
         match name.strip_suffix('"') {
             Some(quoted) => format!("{quoted}_{suffix}\""),
@@ -1788,16 +1788,16 @@ mod tests {
         // A WHERE clause on this arm stops PostgreSQL from flattening the
         // union, which hides the live source's indexes from joins above it.
         let arm = sql
-            .split_once("\"__pgt_b_5_12_l\" AS NOT MATERIALIZED (")
+            .split_once("\"__pgt_b_5_12_live\" AS NOT MATERIALIZED (")
             .and_then(|(_, rest)| rest.split_once("UNION ALL SELECT c.__pgt_c0, c.__pgt_c1, NULL"))
             .expect("live union")
             .0;
         assert!(arm.contains("encode(s.\"id\") IN"));
         assert!(arm.trim_end().ends_with("FROM \"public\".\"docs\" s"));
-        assert!(sql.contains("SELECT u.\"id\", u.\"body\" FROM \"__pgt_b_5_12_l\" u"));
+        assert!(sql.contains("SELECT u.\"id\", u.\"body\" FROM \"__pgt_b_5_12_live\" u"));
         assert_eq!(
             DeltaStage::bounded_live_name("pg_temp.\"__pgt_bound_5_12\""),
-            "pg_temp.\"__pgt_b_5_12_l\""
+            "pg_temp.\"__pgt_b_5_12_live\""
         );
     }
 
