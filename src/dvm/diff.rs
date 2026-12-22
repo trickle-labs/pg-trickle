@@ -105,7 +105,6 @@ pub struct CacheContext {
     /// directly (e.g. aggregate rescans) or via FROM/JOIN rewriting.
     used_bounded_sources: RefCell<HashSet<u32>>,
     snapshot_cte_cache: HashMap<String, (String, String)>,
-    snapshot_fingerprint_cache: HashMap<usize, (String, String)>,
     fallback_leaf_oids: HashSet<u32>,
 }
 
@@ -705,7 +704,6 @@ impl DiffContext {
                 source_scan_relations: HashMap::new(),
                 used_bounded_sources: RefCell::new(HashSet::new()),
                 snapshot_cte_cache: HashMap::new(),
-                snapshot_fingerprint_cache: HashMap::new(),
                 fallback_leaf_oids: HashSet::new(),
             },
             optimization: OptimizationContext {
@@ -1341,7 +1339,7 @@ impl DiffContext {
 
     /// DI-1: Get or register a named CTE for a pre-change snapshot.
     ///
-    /// On first call for a given subtree (identified by `op.alias()`),
+    /// On first call for a given subtree (identified by its structure),
     /// builds the inline snapshot SQL via `build_pre_change_snapshot_sql`,
     /// registers it as a named CTE, caches the name, and returns it.
     /// Subsequent calls for the same subtree return the cached CTE name.
@@ -1351,28 +1349,10 @@ impl DiffContext {
     /// by default, letting PostgreSQL's planner decide whether to inline
     /// or materialize based on cost. When the reference count reaches ≥3
     /// (checked retroactively), the CTE is promoted to MATERIALIZED.
-    ///
-    /// P-4 (v0.54.0): Uses a two-level lookup to avoid O(tree-size) fingerprint
-    /// recomputation on repeated calls for the same subtree.  The raw pointer
-    /// address of `op` is used as a fast identity key in `snapshot_fingerprint_cache`;
-    /// the structural fingerprint (from `snapshot_cache_key`) is only computed
-    /// once per unique pointer and stored for subsequent structural-equality lookups.
-    /// This is safe because `op` is borrowed immutably and never reallocated
-    /// during a single differentiation call.
     pub fn get_or_register_snapshot_cte(&mut self, op: &crate::dvm::parser::OpTree) -> String {
-        // P-4: Fast path — check fingerprint cache by pointer identity first.
-        let ptr_key = op as *const _ as usize;
-        let (cache_key, canonical) =
-            if let Some(pair) = self.cache.snapshot_fingerprint_cache.get(&ptr_key) {
-                pair.clone()
-            } else {
-                // Slow path — compute the structural fingerprint (O(tree-size)) once.
-                let pair = snapshot_cache_key(op);
-                self.cache
-                    .snapshot_fingerprint_cache
-                    .insert(ptr_key, pair.clone());
-                pair
-            };
+        // Key by content only: callers diff temporary clones (CTE bodies), so a
+        // later, different tree can live at a freed tree's address (#1789).
+        let (cache_key, canonical) = snapshot_cache_key(op);
 
         if let Some((stored_canonical, cte_name)) = self.cache.snapshot_cte_cache.get(&cache_key) {
             // COR-8: Secondary equality check to detect DefaultHasher collisions.
@@ -2210,6 +2190,17 @@ mod tests {
         let name1 = ctx.get_or_register_snapshot_cte(&op1);
         let name2 = ctx.get_or_register_snapshot_cte(&op2);
         assert_ne!(name1, name2, "different ops should get distinct CTE names");
+    }
+
+    #[test]
+    fn test_snapshot_cte_cache_reused_address_gets_own_cte() {
+        let mut ctx = test_ctx();
+        let mut op = scan(100, "t1", "public", "t1", &["a"]);
+        let first = ctx.get_or_register_snapshot_cte(&op);
+        // A dropped temporary tree can leave its address to a different one (#1789).
+        op = scan(200, "t2", "public", "t2", &["b"]);
+        let second = ctx.get_or_register_snapshot_cte(&op);
+        assert_ne!(first, second);
     }
 
     #[test]
