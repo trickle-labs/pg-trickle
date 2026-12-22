@@ -416,6 +416,8 @@ async fn test_rename_source_table() {
 #[tokio::test]
 async fn test_function_change_marks_st_for_reinit() {
     let db = E2eDb::new().await.with_extension().await;
+    // This fixture drives catalog changes manually. Keep background locks out of the assertions.
+    e2e::disable_scheduler(&db).await;
 
     // Create a custom function
     db.execute(
@@ -479,7 +481,7 @@ async fn test_function_change_marks_st_for_reinit() {
     );
 
     // Trigger reinit by refreshing, then verify data uses the new function body
-    db.refresh_st("evt_func_st").await;
+    db.refresh_st_with_retry("evt_func_st").await;
     db.assert_st_matches_query(
         "public.evt_func_st",
         "SELECT id, evt_double(val) AS doubled FROM evt_func_src",

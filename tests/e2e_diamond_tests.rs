@@ -169,6 +169,8 @@ async fn test_diamond_groups_sql_function() {
 #[tokio::test]
 async fn test_diamond_linear_unaffected() {
     let db = E2eDb::new().await.with_extension().await;
+    // This fixture drives catalog changes manually. Keep background locks out of the assertions.
+    e2e::disable_scheduler(&db).await;
 
     db.execute("CREATE TABLE src_lin (id INT PRIMARY KEY, val INT)")
         .await;

@@ -35,6 +35,23 @@ def _routine_merge(outputs: dict, job: str, event_name: str, errors: list[str]) 
     return routine
 
 
+def validate_plan(outputs: dict, event: str, vector: bool) -> list[str]:
+    plan = outputs.get("merge_plan")
+    if plan == "full":
+        return []
+    if not isinstance(plan, str) or event != "merge_group":
+        return ["missing or invalid merge_plan for event"]
+    if vector:
+        return [] if plan == "bounded" else ["invalid pgvector merge_plan"]
+    from ci_merge_plan import EXTRA
+    groups = plan.split(",")
+    if (groups != sorted(set(groups)) or not set(groups) <= EXTRA.keys()
+            or ("cycle" in groups and len(groups) > 1)
+            or outputs.get("runtime") != "true" or outputs.get("routine_merge") != "false"):
+        return ["invalid sensitive merge_plan"]
+    return []
+
+
 def _is_valid_sha(value: object) -> bool:
     return isinstance(value, str) and bool(_SHA_RE.fullmatch(value))
 
@@ -278,6 +295,9 @@ def main() -> int:
         expected_workflow_sha=expected_workflow_sha,
         require_provenance=True,
     )
+    selector = "select" if args.workflow == "pgvector" else "release-qualification-contract"
+    outputs = needs.get(selector, {}).get("outputs", {})
+    errors.extend(validate_plan(outputs, event_name, args.workflow == "pgvector"))
     for error in errors:
         print(error)
     return int(bool(errors))

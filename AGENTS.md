@@ -111,8 +111,9 @@ Use a draft-first, local-preflight workflow for iterative autonomous delivery:
   changes) without queuing ready-only E2E, `pgvector`, `S1`, `shipping`, or
   `windows` jobs. When the mandatory queue is verified, ordinary PRs defer
   integration and expensive qualification to the exact merge group; its
-  representative tier is limited to the documented routine path allowlist,
-  and other groups retain full selected coverage. Scheduled/manual CI and
+  routine tier is limited to the documented allowlist. The additional
+  subsystem selector defaults to observation. Only use targeted coverage
+  under the nightly-health and rollout rules in docs/CI_COVERAGE.md. Scheduled/manual CI and
   exact release qualification retain broader checks. Without a verified queue,
   draft and ready PRs retain the previous full selected coverage. Policy-changing
   PRs retain the previous coverage regardless of queue availability. Check actual
