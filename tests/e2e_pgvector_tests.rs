@@ -13332,13 +13332,14 @@ async fn test_centroid_change_limit_probe_rejects_only_certain_windows() {
         "UPDATE pgtrickle.pgt_stream_tables SET frontier = NULL WHERE pgt_relid = 'centroid_probe_st'::regclass",
         "SELECT pgtrickle.refresh_stream_table('centroid_probe_st')",
     ];
+    // The group key shares its name with an internal candidate column.
     let mut setup = session.to_vec();
     setup.extend([
-        "CREATE TABLE centroid_probe_src (id int PRIMARY KEY, grp int NOT NULL, v vector(4))",
+        "CREATE TABLE centroid_probe_src (id int PRIMARY KEY, new_group int NOT NULL, v vector(4))",
         "INSERT INTO centroid_probe_src SELECT i, CASE WHEN i <= 2500 THEN 0 WHEN i <= 5000 THEN 1 ELSE 2 END, \
          CASE WHEN i <= 5000 THEN ARRAY[i % 7, i % 5, 1, 2]::real[]::vector END FROM generate_series(1, 7500) i",
         "SELECT pgtrickle.create_stream_table('centroid_probe_st', \
-         $$SELECT grp, avg(v) AS centroid FROM centroid_probe_src GROUP BY grp$$, '1h', 'DIFFERENTIAL')",
+         $$SELECT new_group, avg(v) AS centroid FROM centroid_probe_src GROUP BY new_group$$, '1h', 'DIFFERENTIAL')",
     ]);
     db.execute_seq(&setup).await;
 
@@ -13365,14 +13366,14 @@ async fn test_centroid_change_limit_probe_rejects_only_certain_windows() {
         ),
         (
             "unchanged images cancel although CDC marks vectors as changed",
-            &["UPDATE centroid_probe_src SET v = v WHERE grp = 0"],
+            &["UPDATE centroid_probe_src SET v = v WHERE new_group = 0"],
             "centroid_algebraic",
             false,
             None,
         ),
         (
             "NULL vectors contribute nothing",
-            &["UPDATE centroid_probe_src SET grp = 3 WHERE grp = 2"],
+            &["UPDATE centroid_probe_src SET new_group = 3 WHERE new_group = 2"],
             "centroid_algebraic",
             false,
             None,
@@ -13398,12 +13399,23 @@ async fn test_centroid_change_limit_probe_rejects_only_certain_windows() {
             "corrupt state keeps its own reason",
             &[
                 "UPDATE pgtrickle.pgt_centroid_groups SET state_checksum = repeat('0', 32) \
-                 WHERE row_id = (SELECT __pgt_row_id FROM centroid_probe_st WHERE grp = 0)",
+                 WHERE row_id = (SELECT __pgt_row_id FROM centroid_probe_st WHERE new_group = 0)",
                 "UPDATE centroid_probe_src SET v = v + '[1,0,0,0]' WHERE id <= 2400",
             ],
             "centroid_rebase_group_rescan",
             false,
             Some("invalid prior state"),
+        ),
+        (
+            "corrupt state in another touched group takes the complete path",
+            &[
+                "UPDATE pgtrickle.pgt_centroid_groups SET state_checksum = repeat('0', 32) \
+                 WHERE row_id = (SELECT __pgt_row_id FROM centroid_probe_st WHERE new_group = 1)",
+                "UPDATE centroid_probe_src SET v = v + '[1,0,0,0]' WHERE id <= 2400 OR id = 2501",
+            ],
+            "centroid_rebase_group_rescan",
+            false,
+            Some(""),
         ),
     ];
     for (case, mutations, strategy, probed, reason) in cases {
@@ -13434,8 +13446,8 @@ async fn test_centroid_change_limit_probe_rejects_only_certain_windows() {
         }
         let mismatched: i64 = db
             .query_scalar(
-                "SELECT count(*) FROM (SELECT grp, avg(v) AS centroid FROM centroid_probe_src GROUP BY grp) e \
-                 FULL OUTER JOIN centroid_probe_st s USING (grp) \
+                "SELECT count(*) FROM (SELECT new_group, avg(v) AS centroid FROM centroid_probe_src GROUP BY new_group) e \
+                 FULL OUTER JOIN centroid_probe_st s USING (new_group) \
                  WHERE (e.centroid IS NULL) <> (s.centroid IS NULL) OR (e.centroid <-> s.centroid) > 1e-5",
             )
             .await;

@@ -689,6 +689,20 @@ pub(crate) fn centroid_change_limit_probe_sql(
                 .join(", ")
         )
     };
+    let touched = if groups.is_empty() {
+        "1".to_string()
+    } else {
+        groups
+            .iter()
+            .map(|group| format!("c.{group}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let key_columns = if keys.is_empty() {
+        String::new()
+    } else {
+        format!("({key_list})")
+    };
     let row_id = if keys.is_empty() {
         "pgtrickle.encode_row_id_v3('GROUP_KEY', ROW('__singleton_group'::text))".to_string()
     } else {
@@ -710,11 +724,13 @@ pub(crate) fn centroid_change_limit_probe_sql(
            SELECT v.* FROM events e JOIN {table} o ON o.ctid = e.d JOIN {table} w ON w.ctid = e.i \
            CROSS JOIN LATERAL (VALUES ({old}), ({new})) v \
            WHERE e.n = 2 AND ROW({old_image})::record OPERATOR(pg_catalog.*<>) ROW({new_image})::record), \
-         over_limit AS (\
+         over_limit AS MATERIALIZED (\
+           SELECT FROM contributions WHERE present{key_group} HAVING count(*) >= {limit} LIMIT 1), \
+         touched AS (\
            SELECT {row_id} AS row_id FROM (\
-             SELECT {key_prefix}count(*) FROM contributions WHERE present{key_group} \
-             HAVING count(*) >= {limit}) k) \
-         SELECT h.row_id, s.__pgt_count::bigint FROM over_limit h LEFT JOIN {target} s \
+             SELECT DISTINCT {touched} FROM {table} c WHERE {window}) k{key_columns} \
+           WHERE EXISTS (SELECT 1 FROM over_limit)) \
+         SELECT h.row_id, s.__pgt_count::bigint FROM touched h LEFT JOIN {target} s \
            ON pgtrickle.row_probe_v1(s.__pgt_row_id) OPERATOR(pg_catalog.=) pgtrickle.row_probe_v1(h.row_id) \
            AND s.__pgt_row_id OPERATOR(pg_catalog.=) h.row_id",
         single = contribution("c"),
@@ -4418,7 +4434,7 @@ mod tests {
         );
         assert_eq!(
             sql.matches(&window).count(),
-            2,
+            3,
             "must share the scan window"
         );
         assert!(sql.contains("GROUP BY c.__pgt_row_id HAVING count(*) <= 2"));

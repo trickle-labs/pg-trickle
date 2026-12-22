@@ -639,36 +639,38 @@ fn _centroid_delta_sql(stream_table: pg_sys::Oid, previous: &str, next: &str) ->
         .unwrap_or_else(|error| pgrx::error!("{error}"))
 }
 
-/// Whether a group with intact private state is certain to exceed the change
-/// limit. Unprovable cases return `false` and take the complete path, which
-/// also keeps the more specific reason for missing or corrupt state.
+/// Whether some group is certain to exceed the change limit while the private
+/// state of every touched group is intact. Unprovable cases return `false` and
+/// take the complete path, which keeps the more specific reason for missing or
+/// corrupt state.
 fn change_limit_is_certain(st: &StreamTableMeta, probe: &str) -> Result<bool, PgTrickleError> {
-    let groups = crate::refresh::with_stream_owner(st, || {
+    let (row_ids, counts) = crate::refresh::with_stream_owner(st, || {
         Spi::connect(|client| {
             // nosemgrep: rust.spi.query.dynamic-format -- probe is generated from the admitted definition with quoted identifiers.
             let rows = client.select(probe, None, &[])?;
-            rows.into_iter()
-                .map(|row| Ok((row.get::<Vec<u8>>(1)?, row.get::<i64>(2)?)))
-                .collect::<Result<Vec<_>, pgrx::spi::Error>>()
+            let mut groups = (Vec::new(), Vec::new());
+            for row in rows {
+                groups.0.push(row.get::<Vec<u8>>(1)?);
+                groups.1.push(row.get::<i64>(2)?);
+            }
+            Ok::<_, pgrx::spi::Error>(groups)
         })
         .map_err(|error| PgTrickleError::SpiError(format!("centroid limit probe: {error}")))
     })?;
-    for (row_id, visible_count) in groups {
-        let intact = Spi::get_one_with_args::<bool>(
-            "SELECT COALESCE((SELECT g.group_count = $3 AND g.state_checksum = \
-                 pg_catalog.md5(pg_catalog.int8send(g.pgt_id) || g.row_id || \
-                   pg_catalog.int8send(g.group_count) || pg_catalog.array_send(g.state)) \
-               FROM pgtrickle.pgt_centroid_groups g WHERE g.pgt_id = $1 AND g.row_id = $2), \
-               $3::bigint IS NULL AND NOT EXISTS (SELECT 1 FROM pgtrickle.pgt_centroid_groups g \
-                 WHERE g.pgt_id = $1 AND g.row_id = $2))",
-            &[st.pgt_id.into(), row_id.into(), visible_count.into()],
-        )
-        .map_err(|error| PgTrickleError::SpiError(error.to_string()))?;
-        if intact == Some(true) {
-            return Ok(true);
-        }
+    if row_ids.is_empty() {
+        return Ok(false);
     }
-    Ok(false)
+    Spi::get_one_with_args::<bool>(
+        "SELECT pg_catalog.bool_and(CASE WHEN g.row_id IS NULL THEN t.visible IS NULL \
+             ELSE COALESCE(g.group_count = t.visible AND g.state_checksum = \
+               pg_catalog.md5(pg_catalog.int8send(g.pgt_id) || g.row_id || \
+                 pg_catalog.int8send(g.group_count) || pg_catalog.array_send(g.state)), false) END) \
+         FROM ROWS FROM (pg_catalog.unnest($2::bytea[]), pg_catalog.unnest($3::bigint[])) AS t(row_id, visible) \
+         LEFT JOIN pgtrickle.pgt_centroid_groups g ON g.pgt_id = $1 AND g.row_id = t.row_id",
+        &[st.pgt_id.into(), row_ids.into(), counts.into()],
+    )
+    .map(|intact| intact == Some(true))
+    .map_err(|error| PgTrickleError::SpiError(error.to_string()))
 }
 
 /// Materialize bounded signed contributions under the stream owner's role.
@@ -895,19 +897,19 @@ fn centroid_candidate_sql(
              CASE WHEN g.row_id IS NULL THEN ARRAY[]::float8[] \
                WHEN g.state_checksum = pg_catalog.md5(pg_catalog.int8send(g.pgt_id) || g.row_id || \
                  pg_catalog.int8send(g.group_count) || pg_catalog.array_send(g.state)) THEN g.state \
-               ELSE NULL::float8[] END AS prior_state, d.__pgt_centroid_delta, \
+               ELSE NULL::float8[] END AS __pgt_prior_state, d.__pgt_centroid_delta, \
              CASE WHEN old.__pgt_row_id IS NOT NULL AND g.row_id IS NOT NULL AND old.__pgt_count IS DISTINCT FROM g.group_count \
-                    THEN NULL::boolean ELSE old.__pgt_row_id IS NULL END AS new_group \
+                    THEN NULL::boolean ELSE old.__pgt_row_id IS NULL END AS __pgt_new_group \
            FROM __pgt_candidate_delta d LEFT JOIN {table} old ON old.__pgt_row_id = d.__pgt_row_id \
            LEFT JOIN pgtrickle.pgt_centroid_groups g ON g.pgt_id = {id} AND g.row_id = d.__pgt_row_id OFFSET 0), \
          __pgt_candidate_checked AS NOT MATERIALIZED (\
            SELECT d.__pgt_row_id, {delta_prefix}d.__pgt_count, pgtrickle._centroid_check_count(\
-             pgtrickle._centroid_merge(d.prior_state, d.__pgt_centroid_delta, {dim}, d.new_group), \
-             d.__pgt_count, {dim}) AS checked_state \
+             pgtrickle._centroid_merge(d.__pgt_prior_state, d.__pgt_centroid_delta, {dim}, d.__pgt_new_group), \
+             d.__pgt_count, {dim}) AS __pgt_checked_state \
            FROM __pgt_candidate_prior d OFFSET 0) \
          SELECT c.__pgt_row_id, {action} AS __pgt_action, {result_prefix}\
-                pgtrickle._centroid_finalize(c.checked_state, {dim})::{vector_type} AS {alias}, \
-                c.__pgt_count, c.checked_state AS __pgt_centroid_state \
+                pgtrickle._centroid_finalize(c.__pgt_checked_state, {dim})::{vector_type} AS {alias}, \
+                c.__pgt_count, c.__pgt_checked_state AS __pgt_centroid_state \
          FROM __pgt_candidate_checked c",
         dim = plan_meta.vector_typmod,
         id = st.pgt_id,
