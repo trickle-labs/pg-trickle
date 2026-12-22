@@ -666,6 +666,7 @@ async fn test_diamond_convergence_cascades_with_one_active_branch() {
 /// A branch that is not due must not hold back the branch that is: parallel
 /// dispatch used to require both to finish in one wave, so the convergence node
 /// was never refreshed while their schedules fell on different ticks.
+#[cfg(not(feature = "light-e2e"))]
 #[tokio::test]
 async fn test_diamond_convergence_cascades_while_other_branch_is_not_due() {
     let db = E2eDb::new_on_postgres_db().await.with_extension().await;
