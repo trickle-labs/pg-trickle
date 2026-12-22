@@ -662,3 +662,54 @@ async fn test_diamond_convergence_cascades_with_one_active_branch() {
     )
     .await;
 }
+
+/// A branch that is not due must not hold back the branch that is: parallel
+/// dispatch used to require both to finish in one wave, so the convergence node
+/// was never refreshed while their schedules fell on different ticks.
+#[tokio::test]
+async fn test_diamond_convergence_cascades_while_other_branch_is_not_due() {
+    let db = E2eDb::new_on_postgres_db().await.with_extension().await;
+    configure_fast_scheduler(&db).await;
+    for statement in [
+        "CREATE TABLE dslow_left (val INT NOT NULL)",
+        "CREATE TABLE dslow_right (val INT NOT NULL)",
+        "INSERT INTO dslow_left VALUES (10), (20)",
+        "INSERT INTO dslow_right VALUES (100), (200)",
+    ] {
+        db.execute(statement).await;
+    }
+    db.create_st(
+        "dslow_branch_left",
+        "SELECT val FROM dslow_left",
+        "1s",
+        "FULL",
+    )
+    .await;
+    db.create_st(
+        "dslow_branch_right",
+        "SELECT val FROM dslow_right",
+        "1h",
+        "FULL",
+    )
+    .await;
+    db.create_st(
+        "dslow_tip",
+        "SELECT l.val AS lval, r.val AS rval \
+         FROM dslow_branch_left l CROSS JOIN dslow_branch_right r",
+        "calculated",
+        "FULL",
+    )
+    .await;
+
+    db.execute("INSERT INTO dslow_left VALUES (30)").await;
+    assert!(
+        db.wait_for_condition(
+            "dslow_tip cascade while the right branch is not due",
+            "SELECT COUNT(*) = 6 FROM public.dslow_tip",
+            std::time::Duration::from_secs(90),
+            std::time::Duration::from_millis(300),
+        )
+        .await,
+        "the due branch never cascaded to the convergence node"
+    );
+}

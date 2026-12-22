@@ -1689,7 +1689,9 @@ pub(super) fn parallel_dispatch_tick(
         let Some(us) = state.unit_states.get(&uid) else {
             continue;
         };
-        if us.succeeded || us.inflight_job_id.is_some() || us.remaining_upstreams > 0 {
+        // Dependency-blocked units are included: an upstream found not due
+        // below releases them within this same sweep.
+        if us.succeeded || us.inflight_job_id.is_some() {
             continue;
         }
         let Some(unit) = eu_dag.unit_by_id(uid) else {
@@ -1708,6 +1710,10 @@ pub(super) fn parallel_dispatch_tick(
     candidate_pgt_ids.dedup();
     let elig_map = load_st_eligibilities_by_ids(&candidate_pgt_ids);
 
+    // Units with nothing to do in this sweep. They do not hold back their
+    // downstreams: otherwise sibling upstreams that fall due on different ticks
+    // are never both complete in one wave, starving the unit below them.
+    let mut not_due: HashSet<ExecutionUnitId> = HashSet::new();
     for &uid in &topo_order {
         let us = match state.unit_states.get(&uid) {
             Some(s) => s,
@@ -1715,7 +1721,14 @@ pub(super) fn parallel_dispatch_tick(
         };
 
         // Skip completed, in-flight, or dependency-blocked units.
-        if us.succeeded || us.inflight_job_id.is_some() || us.remaining_upstreams > 0 {
+        if us.succeeded
+            || us.inflight_job_id.is_some()
+            || is_dependency_blocked(
+                us.remaining_upstreams,
+                &eu_dag.get_upstream_units(uid),
+                &not_due,
+            )
+        {
             continue;
         }
 
@@ -1763,6 +1776,7 @@ pub(super) fn parallel_dispatch_tick(
         // Check if unit is due for refresh only after admission. Schedule
         // discovery performs SPI reads that deferred work does not need.
         if !is_unit_due(unit, dag, elig_map.as_ref(), database_oid) {
+            not_due.insert(uid);
             continue;
         }
 
@@ -1946,6 +1960,16 @@ pub(super) fn parallel_dispatch_tick(
             reset_units
         );
     }
+}
+
+/// Whether an upstream still has to finish before this unit may be dispatched.
+/// `remaining` counts upstreams that have not completed in this wave.
+fn is_dependency_blocked(
+    remaining: usize,
+    upstreams: &[ExecutionUnitId],
+    not_due: &HashSet<ExecutionUnitId>,
+) -> bool {
+    remaining > upstreams.iter().filter(|id| not_due.contains(id)).count()
 }
 
 /// Reset wave state (`succeeded = false`, `remaining_upstreams = indegree`) for
@@ -2372,6 +2396,18 @@ mod tests {
         assert_eq!(state.unit_states[&u2].remaining_upstreams, 0);
         assert_eq!(state.unit_states[&u3].remaining_upstreams, 1);
         assert_eq!(state.unit_states[&u1].inflight_job_id, Some(101));
+    }
+
+    #[test]
+    fn test_is_dependency_blocked_not_due_upstream_releases_downstream() {
+        let (due, idle) = (ExecutionUnitId(1), ExecutionUnitId(2));
+        let none = HashSet::new();
+        let idle_only = HashSet::from([idle]);
+        // One branch completed, the other has nothing to do.
+        assert!(!is_dependency_blocked(1, &[due, idle], &idle_only));
+        // The other branch is still running or waiting for a worker.
+        assert!(is_dependency_blocked(1, &[due, idle], &none));
+        assert!(is_dependency_blocked(2, &[due, idle], &idle_only));
     }
 
     #[test]
