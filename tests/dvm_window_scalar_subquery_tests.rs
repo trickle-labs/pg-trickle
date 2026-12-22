@@ -65,14 +65,14 @@ fn make_window_ctx(st_name: &str) -> DiffContext {
 
 fn make_window_ctx_for_source(st_name: &str, source_oid: u32) -> DiffContext {
     let mut prev_frontier = Frontier::new();
-    prev_frontier.set_source(
+    prev_frontier.set_base_source(
         source_oid,
         "0/0".to_string(),
         "2025-01-01T00:00:00Z".to_string(),
     );
 
     let mut frontier = Frontier::new();
-    frontier.set_source(
+    frontier.set_base_source(
         source_oid,
         "0/10".to_string(),
         "2025-01-01T00:00:10Z".to_string(),
@@ -83,12 +83,12 @@ fn make_window_ctx_for_source(st_name: &str, source_oid: u32) -> DiffContext {
 
 fn make_scalar_ctx() -> DiffContext {
     let mut prev_frontier = Frontier::new();
-    prev_frontier.set_source(1, "0/0".to_string(), "2025-01-01T00:00:00Z".to_string());
-    prev_frontier.set_source(2, "0/0".to_string(), "2025-01-01T00:00:00Z".to_string());
+    prev_frontier.set_base_source(1, "0/0".to_string(), "2025-01-01T00:00:00Z".to_string());
+    prev_frontier.set_base_source(2, "0/0".to_string(), "2025-01-01T00:00:00Z".to_string());
 
     let mut frontier = Frontier::new();
-    frontier.set_source(1, "0/10".to_string(), "2025-01-01T00:00:10Z".to_string());
-    frontier.set_source(2, "0/10".to_string(), "2025-01-01T00:00:10Z".to_string());
+    frontier.set_base_source(1, "0/10".to_string(), "2025-01-01T00:00:10Z".to_string());
+    frontier.set_base_source(2, "0/10".to_string(), "2025-01-01T00:00:10Z".to_string());
 
     DiffContext::new_standalone(prev_frontier, frontier)
 }
@@ -98,10 +98,10 @@ fn make_shared_source_ctx() -> DiffContext {
     // source table (orders / OID 1).  This exercises the DBSP C₀ formula where
     // the outer child and inner subquery share the same change buffer.
     let mut prev_frontier = Frontier::new();
-    prev_frontier.set_source(1, "0/0".to_string(), "2025-01-01T00:00:00Z".to_string());
+    prev_frontier.set_base_source(1, "0/0".to_string(), "2025-01-01T00:00:00Z".to_string());
 
     let mut frontier = Frontier::new();
-    frontier.set_source(1, "0/10".to_string(), "2025-01-01T00:00:10Z".to_string());
+    frontier.set_base_source(1, "0/10".to_string(), "2025-01-01T00:00:10Z".to_string());
 
     DiffContext::new_standalone(prev_frontier, frontier)
 }

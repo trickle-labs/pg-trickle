@@ -1286,7 +1286,7 @@ fn count_pending_changes(
         let (buffer, previous) = match dep.source_type.as_str() {
             "TABLE" | "FOREIGN_TABLE" | "MATVIEW" => (
                 crate::cdc::buffer_qualified_name_for_oid(&schema, dep.source_relid),
-                frontier.get_lsn(dep.source_relid.to_u32()),
+                frontier.get_base_lsn(dep.source_relid.to_u32()),
             ),
             "STREAM_TABLE" => {
                 let id = StreamTableMeta::pgt_id_for_relid(dep.source_relid).ok_or_else(|| {
@@ -1294,7 +1294,7 @@ fn count_pending_changes(
                 })?;
                 (
                     crate::sql_builder::qualified(&schema, &format!("changes_pgt_{id}")),
-                    frontier.get_st_lsn(id),
+                    frontier.get_stream_lsn(id),
                 )
             }
             _ => continue,
@@ -2049,7 +2049,7 @@ fn has_st_buffer_rows_after_frontier(
     upstream_pgt_id: i64,
     change_schema: &str,
 ) -> bool {
-    let prev_lsn = frontier.get_st_lsn(upstream_pgt_id);
+    let prev_lsn = frontier.get_stream_lsn(upstream_pgt_id);
     let buffer =
         crate::sql_builder::qualified(change_schema, &format!("changes_pgt_{upstream_pgt_id}"));
     // nosemgrep: rust.spi.get_one_with_args.dynamic-format — buffer is a quoted catalog-derived relation; frontier LSN is a parameter.
@@ -4096,7 +4096,7 @@ fn execute_scheduled_refresh(
 
     let augment_frontier = |frontier: &mut version::Frontier| {
         for (upstream_pgt_id, lsn) in &st_source_positions {
-            frontier.set_st_source(*upstream_pgt_id, lsn.clone(), data_ts_frontier.clone());
+            frontier.set_stream_source(*upstream_pgt_id, lsn.clone(), data_ts_frontier.clone());
         }
     };
 
@@ -4394,14 +4394,14 @@ fn execute_scheduled_refresh(
                         }
                     };
                 for (oid, lsn) in source_positions {
-                    frontier.set_source(oid, lsn, data_ts_frontier.clone());
+                    frontier.set_base_source(oid, lsn, data_ts_frontier.clone());
                 }
                 let positions = match read_st_source_positions(true) {
                     Ok(positions) => positions,
                     Err(e) => pgrx::error!("pg_trickle: FULL baseline frontier failed: {}", e),
                 };
                 for (upstream_pgt_id, lsn) in positions {
-                    frontier.set_st_source(upstream_pgt_id, lsn, data_ts_frontier.clone());
+                    frontier.set_stream_source(upstream_pgt_id, lsn, data_ts_frontier.clone());
                 }
             }
             let execution = refresh::RefreshExecution {

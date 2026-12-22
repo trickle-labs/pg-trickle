@@ -422,7 +422,11 @@ Stream tables can depend on other stream tables (cascading), forming a Directed 
 
 ### 6. Version / Frontier Tracking (`src/version.rs`)
 
-Implements a per-source **frontier** (JSONB map of `source_oid → LSN`) to track exactly how far each stream table has consumed changes:
+Implements a per-source **frontier** (JSONB map of typed source keys to LSNs)
+to track exactly how far each stream table has consumed changes. Base relations
+use decimal relation OIDs; stream tables use `pgt_<pgt_id>`. The persisted key
+contract and audited SQL exceptions are recorded in
+[FRONTIER_KEY_AUDIT.md](FRONTIER_KEY_AUDIT.md).
 
 - **Read frontier** — Before refresh, read the frontier to know where to start consuming changes.
 - **Advance frontier** — After a successful refresh, the frontier is updated to the latest consumed LSN.

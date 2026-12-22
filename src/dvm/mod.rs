@@ -403,22 +403,14 @@ fn resolve_delta_template(
     let mut replacements: Vec<String> =
         Vec::with_capacity(source_oids.len() * 2 + resolver.st_source_pgt_ids.len() * 2);
     for &oid in source_oids {
-        replacements.push(prev_frontier.get_lsn(oid));
-        replacements.push(new_frontier.get_lsn(oid));
+        replacements.push(prev_frontier.get_base_lsn(oid));
+        replacements.push(new_frontier.get_base_lsn(oid));
     }
 
     for pgt_id in &resolver.st_source_pgt_ids {
-        let key = format!("pgt_{pgt_id}");
-        let prev_lsn = prev_frontier
-            .sources
-            .get(&key)
-            .map(|sv| sv.lsn.clone())
-            .unwrap_or_else(|| "0/0".to_string());
-        let new_lsn = new_frontier
-            .sources
-            .get(&key)
-            .map(|sv| sv.lsn.clone())
-            .unwrap_or_else(|| "0/0".to_string());
+        let frontier_key = crate::version::FrontierSourceKey::StreamTable(*pgt_id);
+        let prev_lsn = prev_frontier.get_lsn(frontier_key);
+        let new_lsn = new_frontier.get_lsn(frontier_key);
         replacements.push(prev_lsn);
         replacements.push(new_lsn);
     }
@@ -913,9 +905,8 @@ fn generate_delta_query_impl(
     // only if the new_frontier also lacks the key (both missing → not yet seeded).
     if !ctx.st_source_pgt_ids().is_empty() {
         for &src_pgt_id in ctx.st_source_pgt_ids().values() {
-            let key = format!("pgt_{src_pgt_id}");
-            if !prev_frontier.sources.contains_key(&key) && !new_frontier.sources.contains_key(&key)
-            {
+            let key = crate::version::FrontierSourceKey::StreamTable(src_pgt_id);
+            if prev_frontier.source(key).is_none() && new_frontier.source(key).is_none() {
                 return Err(PgTrickleError::StSourceFrontierMissing(src_pgt_id));
             }
         }
@@ -1823,8 +1814,8 @@ fn resolve_fenced_endpoint_sources(
                     OR (action='T' AND lsn > $2::pg_lsn))",
             diff::quote_ident(&buffer),
         );
-        let new_cut = new_frontier.get_lsn(oid);
-        let prev_cut = prev_frontier.get_lsn(oid);
+        let new_cut = new_frontier.get_base_lsn(oid);
+        let prev_cut = prev_frontier.get_base_lsn(oid);
         if pgrx::Spi::get_one_with_args::<bool>(
             &sql,
             &[new_cut.as_str().into(), prev_cut.as_str().into()],
@@ -3714,9 +3705,9 @@ mod tests {
     #[test]
     fn test_resolve_delta_template_single_oid() {
         let mut prev = Frontier::new();
-        prev.set_source(42, "0/1000".to_string(), "ts".to_string());
+        prev.set_base_source(42, "0/1000".to_string(), "ts".to_string());
         let mut new_f = Frontier::new();
-        new_f.set_source(42, "0/2000".to_string(), "ts".to_string());
+        new_f.set_base_source(42, "0/2000".to_string(), "ts".to_string());
 
         let template = "SELECT * FROM changes WHERE lsn > '__PGS_PREV_LSN_42__' AND lsn <= '__PGS_NEW_LSN_42__'";
         let resolved = resolve_delta_template(template, &[42], &prev, &new_f).unwrap();
@@ -3729,11 +3720,11 @@ mod tests {
     #[test]
     fn test_resolve_delta_template_multiple_oids() {
         let mut prev = Frontier::new();
-        prev.set_source(10, "0/AA".to_string(), "ts".to_string());
-        prev.set_source(20, "0/BB".to_string(), "ts".to_string());
+        prev.set_base_source(10, "0/AA".to_string(), "ts".to_string());
+        prev.set_base_source(20, "0/BB".to_string(), "ts".to_string());
         let mut new_f = Frontier::new();
-        new_f.set_source(10, "0/CC".to_string(), "ts".to_string());
-        new_f.set_source(20, "0/DD".to_string(), "ts".to_string());
+        new_f.set_base_source(10, "0/CC".to_string(), "ts".to_string());
+        new_f.set_base_source(20, "0/DD".to_string(), "ts".to_string());
 
         let template =
             "__PGS_PREV_LSN_10__ __PGS_NEW_LSN_10__ __PGS_PREV_LSN_20__ __PGS_NEW_LSN_20__";
@@ -3762,9 +3753,9 @@ mod tests {
     #[test]
     fn test_resolve_delta_template_pgt_placeholders() {
         let mut prev = Frontier::new();
-        prev.set_st_source(7, "0/A000".to_string(), "ts".to_string());
+        prev.set_stream_source(7, "0/A000".to_string(), "ts".to_string());
         let mut new_f = Frontier::new();
-        new_f.set_st_source(7, "0/B000".to_string(), "ts".to_string());
+        new_f.set_stream_source(7, "0/B000".to_string(), "ts".to_string());
 
         let template = "SELECT * FROM changes_pgt_7 WHERE lsn > '__PGS_PREV_LSN_pgt_7__' AND lsn <= '__PGS_NEW_LSN_pgt_7__'";
         let resolved = resolve_delta_template(template, &[], &prev, &new_f).unwrap();
@@ -3777,11 +3768,11 @@ mod tests {
     #[test]
     fn test_resolve_delta_template_mixed_oid_and_pgt() {
         let mut prev = Frontier::new();
-        prev.set_source(42, "0/1000".to_string(), "ts".to_string());
-        prev.set_st_source(5, "0/2000".to_string(), "ts".to_string());
+        prev.set_base_source(42, "0/1000".to_string(), "ts".to_string());
+        prev.set_stream_source(5, "0/2000".to_string(), "ts".to_string());
         let mut new_f = Frontier::new();
-        new_f.set_source(42, "0/3000".to_string(), "ts".to_string());
-        new_f.set_st_source(5, "0/4000".to_string(), "ts".to_string());
+        new_f.set_base_source(42, "0/3000".to_string(), "ts".to_string());
+        new_f.set_stream_source(5, "0/4000".to_string(), "ts".to_string());
 
         let template =
             "__PGS_PREV_LSN_42__ __PGS_NEW_LSN_42__ __PGS_PREV_LSN_pgt_5__ __PGS_NEW_LSN_pgt_5__";

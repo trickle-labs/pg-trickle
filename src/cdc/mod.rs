@@ -2534,9 +2534,10 @@ pub fn detach_consumed_partitions(
     )? {
         return Ok(0);
     }
-    let oid_key = source_oid.to_string();
-    let pins =
-        crate::refresh::shadow_lifecycle::active_shadow_pins_for_source(source_oid, &oid_key)?;
+    let pins = crate::refresh::shadow_lifecycle::active_shadow_pins_for_source(
+        source_oid,
+        crate::version::FrontierSourceKey::BaseRelation(source_oid),
+    )?;
     let Some(effective_safe_lsn) =
         crate::refresh::shadow_lifecycle::compute_effective_gc_lsn(&[Some(safe_lsn)], &pins, false)
     else {

@@ -53,19 +53,19 @@ fn scan_with_pk(
 
 fn make_single_ctx(st_name: &str) -> DiffContext {
     let mut prev = Frontier::new();
-    prev.set_source(1, "0/0".to_string(), "2025-01-01T00:00:00Z".to_string());
+    prev.set_base_source(1, "0/0".to_string(), "2025-01-01T00:00:00Z".to_string());
     let mut next = Frontier::new();
-    next.set_source(1, "0/10".to_string(), "2025-01-01T00:00:10Z".to_string());
+    next.set_base_source(1, "0/10".to_string(), "2025-01-01T00:00:10Z".to_string());
     DiffContext::new_standalone(prev, next).with_pgt_name("public", st_name)
 }
 
 fn make_pair_ctx(st_name: Option<&str>) -> DiffContext {
     let mut prev = Frontier::new();
-    prev.set_source(1, "0/0".to_string(), "2025-01-01T00:00:00Z".to_string());
-    prev.set_source(2, "0/0".to_string(), "2025-01-01T00:00:00Z".to_string());
+    prev.set_base_source(1, "0/0".to_string(), "2025-01-01T00:00:00Z".to_string());
+    prev.set_base_source(2, "0/0".to_string(), "2025-01-01T00:00:00Z".to_string());
     let mut next = Frontier::new();
-    next.set_source(1, "0/10".to_string(), "2025-01-01T00:00:10Z".to_string());
-    next.set_source(2, "0/10".to_string(), "2025-01-01T00:00:10Z".to_string());
+    next.set_base_source(1, "0/10".to_string(), "2025-01-01T00:00:10Z".to_string());
+    next.set_base_source(2, "0/10".to_string(), "2025-01-01T00:00:10Z".to_string());
     let ctx = DiffContext::new_standalone(prev, next);
     match st_name {
         Some(name) => ctx.with_pgt_name("public", name),
