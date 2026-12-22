@@ -103,11 +103,15 @@ and artifacts are unchanged. The v0.110.0 tracker separately records a
 
 ## Validation and operating cost
 
-The [current-head A/A matrix](https://github.com/trickle-labs/pg-trickle/actions/runs/51119576732)
+The [first full A/A matrix](https://github.com/trickle-labs/pg-trickle/actions/runs/51119576732)
 ran all four target/class combinations on the same source commit
 `5f47d14fb19700e1449bfdd689da2de8a0ae0c9f`. Each side was built in an
 independent worktree; all four reports verify identical binary manifests and
 hashes. The workflow head was `58fa06b9dc34a604953f9f826909af64c67d9362`.
+This run preceded `main` advancing to `2bc90fc1`; it is preserved as
+diagnostic evidence and must not be treated as the integrated candidate's A/A
+qualification. The full matrix must run again on the branch containing that
+base before integrated-candidate qualification.
 
 | Runner / observed CPU | Target | Result | Benchmark outcomes | Absolute paired change median / p95 / max | Material pairs | Job time |
 |---|---|---|---:|---:|---:|---:|
@@ -122,7 +126,7 @@ physical cores. They recorded Python 3.12.16, Rust/Cargo 1.100.1, Criterion
 manifest details are in each retained `environment.json` and report artifact.
 
 The p95 is the nearest-rank percentile across all paired benchmark
-observations. The current same-source runs produced **zero regression
+observations. The pre-base same-source runs produced **zero regression
 classifications**. Four differential pairs and one refresh pair crossed both
 thresholds once, while their three-pair medians did not; those benchmarks are
 inconclusive and continue to block qualification. The refresh outlier is
@@ -135,7 +139,7 @@ noise from becoming a regression.
 The historical v0.110.0 baseline-estimate shifts above were between reports
 on changing runner environments; these A/A figures are within-run paired
 changes and are not a like-for-like statistic. The paired medians here are
-0.44–2.20%, but this first current-head matrix does **not** establish that
+0.44–2.20%, but this first matrix does **not** establish that
 the false qualification-block rate is solved: two of four jobs are still
 inconclusive, so the methodology workflow finished with a blocking result.
 Runner labels also do not identify one machine. The current
@@ -149,7 +153,7 @@ current-head aggregate:
 |---|---|
 | [51110449155](https://github.com/trickle-labs/pg-trickle/actions/runs/51110449155), earlier harness commit | Ubuntu 22.04 jobs stopped before measurement because cached `cargo-pgrx` required unavailable `GLIBC_2.39`; both Ubuntu 24.04 targets passed (46 and 67 benchmarks, zero material pairs). Those reports lacked the Python version field. |
 | [51117245025](https://github.com/trickle-labs/pg-trickle/actions/runs/51117245025), before Python pin | Ubuntu 22.04 jobs produced invalid measurements because Python 3.10 lacked `tomllib`; Ubuntu 24.04 refresh was inconclusive (1/67); Ubuntu 24.04 differential was cancelled at the 90-minute job timeout without a report. |
-| [51119576732](https://github.com/trickle-labs/pg-trickle/actions/runs/51119576732), current harness | Controls passed; two A/A targets passed and two were inconclusive as shown above. |
+| [51119576732](https://github.com/trickle-labs/pg-trickle/actions/runs/51119576732), corrected setup before base update | Controls passed; two A/A targets passed and two were inconclusive as shown above. |
 
 The automated comparison control feeds three repeated measurements at
 `+15.05%` and `+301 ns` and confirms a regression; identical estimates pass,
