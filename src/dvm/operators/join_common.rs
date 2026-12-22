@@ -1330,9 +1330,12 @@ pub(crate) fn tolerates_extra_leaf_rows(tree: &OpTree) -> bool {
                     && check(child, in_join)
             }
             OpTree::Subquery { child, .. } => check(child, in_join),
-            OpTree::Aggregate { child, .. } | OpTree::Distinct { child } => {
-                !in_join && check(child, false)
-            }
+            // Affected-group filters turn grouping expressions, including those
+            // projected below, into join expressions.
+            OpTree::Aggregate {
+                group_by, child, ..
+            } => !in_join && group_by.iter().all(|e| infallible(e, tree)) && check(child, true),
+            OpTree::Distinct { child } => !in_join && check(child, true),
             _ => false,
         }
     }
@@ -3685,6 +3688,18 @@ mod tests {
             let join = inner_join(equal(), typed(1, "a", a), typed(2, "b", b));
             assert_eq!(tolerates_extra_leaf_rows(&join), tolerated, "{a} = {b}");
         }
+        // Affected groups are matched by a join on the grouping expression.
+        let ratio = || binop("/", lit("10"), qcolref("a", "v"));
+        let joined = || inner_join(equal(), left(), right());
+        for (group, tolerated) in [(qcolref("a", "v"), true), (ratio(), false)] {
+            let tree = aggregate(vec![group], vec![count_star("n")], joined());
+            assert_eq!(tolerates_extra_leaf_rows(&tree), tolerated);
+        }
+        assert!(!tolerates_extra_leaf_rows(&aggregate(
+            vec![colref("m")],
+            vec![count_star("n")],
+            project(vec![ratio()], vec!["m"], joined()),
+        )));
     }
 
     #[test]
