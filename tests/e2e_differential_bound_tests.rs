@@ -3065,6 +3065,56 @@ async fn test_bounded_join_refresh_probes_affected_keys_without_source_scan() {
     db.assert_st_matches_query("keyed_join_st", query).await;
 }
 
+/// Issue #1671: a join expression that can raise an error must not see a row
+/// committed after the captured cut, even when an index could reach that row.
+#[tokio::test]
+async fn test_bounded_join_refresh_fallible_condition_ignores_future_rows() {
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+    let query = "SELECT d.id, r.id AS rule_id FROM regex_docs d \
+                 JOIN regex_rules r ON r.tenant = d.tenant AND d.body ~ r.pattern";
+    for statement in [
+        "CREATE TABLE regex_docs(id int PRIMARY KEY, tenant int NOT NULL, body text NOT NULL)",
+        "CREATE TABLE regex_rules(id int PRIMARY KEY, tenant int NOT NULL, pattern text NOT NULL)",
+        "INSERT INTO regex_docs SELECT i, i, 'body ' || i FROM generate_series(1, 50000) i",
+        "INSERT INTO regex_rules SELECT i, i, 'body' FROM generate_series(1, 50000) i",
+        "CREATE INDEX ON regex_docs(tenant)",
+        "CREATE INDEX ON regex_rules(tenant)",
+        "ANALYZE regex_docs",
+        "ANALYZE regex_rules",
+    ] {
+        db.execute(statement).await;
+    }
+    db.create_st("regex_join_st", query, "1h", "DIFFERENTIAL")
+        .await;
+    // A user trigger keeps the refresh at its captured cut.
+    for statement in [
+        "CREATE FUNCTION regex_noop() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$",
+        "CREATE TRIGGER regex_noop AFTER UPDATE ON regex_join_st FOR EACH ROW EXECUTE FUNCTION regex_noop()",
+        "UPDATE regex_docs SET body = body || '!' WHERE id <= 10",
+    ] {
+        db.execute(statement).await;
+    }
+    let (mut blocker, id, refresh) = start_bounded_refresh(&db, "regex_join_st").await;
+    // The query is valid before and after this commit, but not for a refresh
+    // that pairs the old document with the new pattern.
+    publish_future_bag_write(
+        &db,
+        "WITH gone AS (DELETE FROM regex_docs WHERE tenant = 5) \
+         UPDATE regex_rules SET pattern = '(' WHERE tenant = 5",
+    )
+    .await
+    .expect("commit future source write");
+    finish_bounded_refresh(&mut blocker, id, refresh).await;
+
+    let at_cut: i64 = db
+        .query_scalar("SELECT count(*) FROM regex_join_st WHERE id = 5")
+        .await;
+    assert_eq!(at_cut, 1, "refresh must reflect exactly the captured cut");
+    refresh_normally(&db, "regex_join_st").await;
+    db.assert_st_matches_query("regex_join_st", query).await;
+}
+
 #[tokio::test]
 async fn test_bounded_join_refresh_unindexed_key_disables_nested_loops() {
     let db = E2eDb::new().await.with_extension().await;

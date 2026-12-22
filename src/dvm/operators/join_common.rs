@@ -1239,22 +1239,64 @@ pub struct LeafSnapshotPolicy {
     pub probe_sources: HashMap<u32, String>,
 }
 
+/// Type of a source column visible under `alias`, if it is unambiguous.
+fn leaf_column_type(tree: &OpTree, alias: &str, column: &str) -> Option<u32> {
+    match tree {
+        OpTree::Scan {
+            alias: scan_alias,
+            columns,
+            ..
+        } if scan_alias == alias => columns
+            .iter()
+            .find(|candidate| candidate.name == column)
+            .map(|candidate| candidate.type_oid),
+        OpTree::InnerJoin { left, right, .. }
+        | OpTree::LeftJoin { left, right, .. }
+        | OpTree::FullJoin { left, right, .. } => {
+            leaf_column_type(left, alias, column).or_else(|| leaf_column_type(right, alias, column))
+        }
+        OpTree::Filter { child, .. } => leaf_column_type(child, alias, column),
+        _ => None,
+    }
+}
+
 /// Whether a leaf's changed-row filter may run after the expressions above it.
 ///
 /// Flattened leaves let PostgreSQL order that anti-join freely, so a join-level
-/// expression may see rows that are not part of the snapshot. Only plain column
-/// comparisons are certain not to raise an error for such a row.
+/// expression may see rows that are not part of the snapshot. Only plain
+/// comparisons of built-in types without a narrowing cast are certain not to
+/// raise an error for such a row.
 pub(crate) fn tolerates_extra_leaf_rows(tree: &OpTree) -> bool {
-    fn infallible(expr: &Expr) -> bool {
+    fn comparable(left: &Expr, right: &Expr, tree: &OpTree) -> bool {
+        // User-defined types can bring their own comparison functions.
+        let builtin = |expr: &Expr| match expr {
+            Expr::ColumnRef {
+                table_alias: Some(alias),
+                column_name,
+            } => leaf_column_type(tree, alias, column_name)
+                .filter(|&oid| oid < pgrx::pg_sys::FirstNormalObjectId),
+            _ => None,
+        };
+        match (left, right) {
+            (Expr::Literal(_), Expr::Literal(_)) => true,
+            (column, Expr::Literal(_)) | (Expr::Literal(_), column) => builtin(column).is_some(),
+            _ => match (builtin(left), builtin(right)) {
+                (Some(a), Some(b)) => {
+                    // int8, int2 and int4 compare without a cast.
+                    a == b || [a, b].iter().all(|oid| matches!(oid, 20 | 21 | 23))
+                }
+                _ => false,
+            },
+        }
+    }
+    fn infallible(expr: &Expr, tree: &OpTree) -> bool {
         match expr {
             Expr::ColumnRef { .. } | Expr::Literal(_) => true,
-            Expr::BinaryOp { op, left, right } => {
-                matches!(
-                    op.to_ascii_uppercase().as_str(),
-                    "=" | "<>" | "!=" | "<" | "<=" | ">" | ">=" | "AND" | "OR"
-                ) && infallible(left)
-                    && infallible(right)
-            }
+            Expr::BinaryOp { op, left, right } => match op.to_ascii_uppercase().as_str() {
+                "AND" | "OR" => infallible(left, tree) && infallible(right, tree),
+                "=" | "<>" | "!=" | "<" | "<=" | ">" | ">=" => comparable(left, right, tree),
+                _ => false,
+            },
             _ => false,
         }
     }
@@ -1275,15 +1317,18 @@ pub(crate) fn tolerates_extra_leaf_rows(tree: &OpTree) -> bool {
                 condition,
                 left,
                 right,
-            } => infallible(condition) && check(left, true) && check(right, true),
+            } => infallible(condition, tree) && check(left, true) && check(right, true),
             // A single-source filter runs on the scan in either leaf form.
             OpTree::Filter { predicate, child } => {
-                (infallible(predicate) || matches!(child.as_ref(), OpTree::Scan { .. }))
+                (infallible(predicate, tree) || matches!(child.as_ref(), OpTree::Scan { .. }))
                     && check(child, in_join)
             }
             OpTree::Project {
                 expressions, child, ..
-            } => (!in_join || expressions.iter().all(infallible)) && check(child, in_join),
+            } => {
+                (!in_join || expressions.iter().all(|e| infallible(e, tree)))
+                    && check(child, in_join)
+            }
             OpTree::Subquery { child, .. } => check(child, in_join),
             OpTree::Aggregate { child, .. } | OpTree::Distinct { child } => {
                 !in_join && check(child, false)
@@ -3623,6 +3668,23 @@ mod tests {
             filter(divides(), left()),
             right()
         )));
+        // A cast can overflow, and a user-defined type can compare with any code.
+        let typed = |id: u32, alias: &str, type_oid: u32| {
+            let mut op = scan(id, alias, "public", alias, &["id"]);
+            if let OpTree::Scan { columns, .. } = &mut op {
+                columns[0].type_oid = type_oid;
+            }
+            op
+        };
+        for (a, b, tolerated) in [
+            (20, 23, true),
+            (25, 25, true),
+            (1700, 701, false),
+            (90_000, 90_000, false),
+        ] {
+            let join = inner_join(equal(), typed(1, "a", a), typed(2, "b", b));
+            assert_eq!(tolerates_extra_leaf_rows(&join), tolerated, "{a} = {b}");
+        }
     }
 
     #[test]

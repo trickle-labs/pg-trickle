@@ -697,41 +697,52 @@ const RESCAN_LIMIT_ROWS: i64 = 1_000_000;
 ///
 /// Delta CTEs are often estimated at one row, so the planner can rate repeated
 /// scans of a large source as cheap. `loops` is the real changed-row count.
-fn plan_rescans_relation(plan: &serde_json::Value, loops: i64, repeated: bool) -> bool {
+fn plan_rescans_relation(plan: &serde_json::Value, loops: i64) -> bool {
+    // PostgreSQL charges at least cpu_tuple_cost (0.01) per scanned row.
+    repeated_scan_cost(plan, false) * loops as f64 >= RESCAN_LIMIT_ROWS as f64 * 0.01
+}
+
+/// Planned cost of one pass over every relation scan, including each partition,
+/// that a nested loop repeats without an index condition.
+fn repeated_scan_cost(plan: &serde_json::Value, repeated: bool) -> f64 {
     let text = |key: &str| plan.get(key).and_then(serde_json::Value::as_str);
     let cost = |key: &str| {
         plan.get(key)
             .and_then(serde_json::Value::as_f64)
             .unwrap_or(0.0)
     };
-    // PostgreSQL charges at least cpu_tuple_cost (0.01) per scanned row.
-    if repeated
+    let own = if repeated
         && plan.get("Relation Name").is_some()
         && plan.get("Index Cond").is_none()
         && plan.get("Recheck Cond").is_none()
-        && (cost("Total Cost") - cost("Startup Cost")) * loops as f64
-            >= RESCAN_LIMIT_ROWS as f64 * 0.01
     {
-        return true;
-    }
+        cost("Total Cost") - cost("Startup Cost")
+    } else {
+        0.0
+    };
     let nested_loop = text("Node Type") == Some("Nested Loop");
-    plan.get("Plans")
+    let children = plan
+        .get("Plans")
         .and_then(serde_json::Value::as_array)
-        .is_some_and(|children| {
-            children.iter().any(|child| {
-                let relationship = child
-                    .get("Parent Relationship")
-                    .and_then(serde_json::Value::as_str);
-                let repeated = match relationship {
-                    // Uncorrelated subplans and hash tables are built once.
-                    Some("InitPlan" | "SubPlan") => false,
-                    _ if text("Node Type") == Some("Hash") => false,
-                    Some("Inner") if nested_loop => true,
-                    _ => repeated,
-                };
-                plan_rescans_relation(child, loops, repeated)
-            })
-        })
+        .map_or(0.0, |children| {
+            children
+                .iter()
+                .map(|child| {
+                    let relationship = child
+                        .get("Parent Relationship")
+                        .and_then(serde_json::Value::as_str);
+                    let repeated = match relationship {
+                        // Uncorrelated subplans and hash tables are built once.
+                        Some("InitPlan" | "SubPlan") => false,
+                        _ if text("Node Type") == Some("Hash") => false,
+                        Some("Inner") if nested_loop => true,
+                        _ => repeated,
+                    };
+                    repeated_scan_cost(child, repeated)
+                })
+                .sum()
+        });
+    own + children
 }
 
 /// Whether nested loops that [`nested_loops_bounded_by_source_scan`] kept for a
@@ -761,7 +772,7 @@ pub(crate) fn delta_plan_repeats_source_scans(
         .as_ref()
         .and_then(|json| json.0.get(0))
         .and_then(|entry| entry.get("Plan"))
-        .is_some_and(|plan| plan_rescans_relation(plan, delta_rows, false)))
+        .is_some_and(|plan| plan_rescans_relation(plan, delta_rows)))
 }
 
 fn planner_work_mem(
@@ -2759,32 +2770,18 @@ mod tests {
             })
         };
         let nested = |inner| join("Nested Loop", inner);
-        assert!(plan_rescans_relation(
-            &nested(scan(None, "Inner")),
-            20,
-            false
-        ));
+        assert!(plan_rescans_relation(&nested(scan(None, "Inner")), 20));
         // One pass is no worse than a hash join, and an index probe is cheap.
-        assert!(!plan_rescans_relation(
-            &nested(scan(None, "Inner")),
-            1,
-            false
-        ));
+        assert!(!plan_rescans_relation(&nested(scan(None, "Inner")), 1));
         assert!(!plan_rescans_relation(
             &nested(scan(Some("Index Cond"), "Inner")),
-            20,
-            false
+            20
         ));
         assert!(!plan_rescans_relation(
             &join("Hash Join", scan(None, "Inner")),
-            20,
-            false
+            20
         ));
-        assert!(!plan_rescans_relation(
-            &nested(scan(None, "SubPlan")),
-            20,
-            false
-        ));
+        assert!(!plan_rescans_relation(&nested(scan(None, "SubPlan")), 20));
         // A repeated subtree repeats its outer scans but keeps its hash table.
         let mut hashed = join(
             "Hash Join",
@@ -2794,9 +2791,20 @@ mod tests {
             }),
         );
         hashed["Parent Relationship"] = "Inner".into();
-        assert!(!plan_rescans_relation(&nested(hashed.clone()), 20, false));
+        assert!(!plan_rescans_relation(&nested(hashed.clone()), 20));
         hashed["Plans"][0] = scan(None, "Outer");
-        assert!(plan_rescans_relation(&nested(hashed), 20, false));
+        assert!(plan_rescans_relation(&nested(hashed), 20));
+        // Partitions that are each cheap to scan still add up.
+        let mut partition = scan(None, "Member");
+        partition["Total Cost"] = 20.0.into();
+        let append = |count| {
+            serde_json::json!({
+                "Node Type": "Append", "Parent Relationship": "Inner",
+                "Plans": vec![partition.clone(); count],
+            })
+        };
+        assert!(!plan_rescans_relation(&nested(append(1)), 100));
+        assert!(plan_rescans_relation(&nested(append(1_000)), 100));
     }
 
     #[test]
