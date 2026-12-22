@@ -45,7 +45,8 @@ def main(argv: list[str] | None = None) -> int:
     output_dir.mkdir(parents=True, exist_ok=False)
     runs_dir = output_dir / "runs"
     runs_dir.mkdir()
-    target_criterion = criterion.ROOT / "target/criterion"
+    execution_dir = output_dir / "execution"
+    target_criterion = execution_dir / "target/criterion"
     result = {
         "kind": "criterion-measured-regression-control",
         "schema_version": 1,
@@ -53,7 +54,12 @@ def main(argv: list[str] | None = None) -> int:
         "control_status": "failed",
         "source_commit": criterion.git_commit(criterion.ROOT),
         "execution_order": list(ORDER),
-        "criterion_settings": {"sample_size": 20, "measurement_time_seconds": 2, "warm_up_seconds": 1},
+        "criterion_settings": {
+            "sample_size": 20,
+            "measurement_time_seconds": 2,
+            "warm_up_seconds": 1,
+            "execution_context": "shared-per-shard-binary-working-directory-and-preload-path",
+        },
         "threshold_fraction": policy["threshold_fraction"],
         "minimum_absolute_delta_ns": policy["minimum_absolute_delta_ns"],
         "workload": {
@@ -78,6 +84,7 @@ def main(argv: list[str] | None = None) -> int:
             env.update(
                 {
                     "BENCH_PROJECT_DIR": str(criterion.ROOT),
+                    "BENCH_EXEC_DIR": str(execution_dir),
                     "BENCH_FEATURES": "pg18",
                     "BENCH_BINARY_MANIFEST": str(manifest_path),
                     "PGT_CRITERION_CONTROL_REGRESSION": "1" if side == "candidate" else "0",
@@ -99,7 +106,7 @@ def main(argv: list[str] | None = None) -> int:
             started = time.monotonic()
             with log_path.open("wb") as log:
                 subprocess.run(command, cwd=criterion.ROOT, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
-            criterion_dir = criterion.ROOT / "target/criterion"
+            criterion_dir = target_criterion
             if not criterion_dir.is_dir() or not manifest_path.is_file():
                 raise ValueError(f"measurement {order} did not produce Criterion output and a build identity")
             estimate = criterion.read_run_estimates(criterion_dir)
@@ -146,6 +153,13 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as error:
         result["errors"].append(str(error))
     finally:
+        active_run_dir = locals().get("run_dir")
+        if target_criterion.is_dir() and isinstance(active_run_dir, Path) and active_run_dir.is_dir():
+            partial_criterion = active_run_dir / "criterion"
+            if not partial_criterion.exists():
+                shutil.copytree(target_criterion, partial_criterion)
+            shutil.rmtree(target_criterion, ignore_errors=True)
+        shutil.rmtree(execution_dir, ignore_errors=True)
         result["raw_evidence"] = [
             {
                 "path": path.relative_to(output_dir).as_posix(),

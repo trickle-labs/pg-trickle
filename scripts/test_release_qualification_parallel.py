@@ -404,6 +404,11 @@ def _build_synthetic_parallel_workspace(
                         "features": "pg18",
                         "cargo_lock_sha256": "c" * 64,
                         "criterion_version": "0.5.1",
+                        "preload_library": {
+                            "path": "target/libpg_stub.so",
+                            "size_bytes": 128,
+                            "sha256": "e" * 64,
+                        },
                         "binaries": {
                             bench: {"path": "target/bench", "size_bytes": 1024, "sha256": "d" * 64}
                         },
@@ -480,6 +485,9 @@ def _build_synthetic_parallel_workspace(
                         "threshold_fraction": 0.10,
                         "paired_repetitions": 3,
                         "execution_order": execution_order,
+                        "criterion_settings": {
+                            "execution_context": "shared-per-shard-binary-working-directory-and-preload-path"
+                        },
                         "samples": samples,
                         "candidate_only_benchmarks": comparison["candidate_only_benchmarks"],
                         "maximum_mean_regression_pct": 0.0,
@@ -891,7 +899,7 @@ class ShardedRunnerTests(unittest.TestCase):
                 if command[:2] == ["git", "worktree"]:
                     Path(command[-2]).mkdir(parents=True)
                 elif command[0] == "bash":
-                    estimate_path = cwd / "target/criterion/refresh_bench/case/new/estimates.json"
+                    estimate_path = Path(env["BENCH_EXEC_DIR"]) / "target/criterion/refresh_bench/case/new/estimates.json"
                     estimate_path.parent.mkdir(parents=True, exist_ok=True)
                     estimate_path.write_text(json.dumps({"mean": {"estimate": 2_000.0}}), encoding="utf-8")
                     manifest = {
@@ -899,6 +907,11 @@ class ShardedRunnerTests(unittest.TestCase):
                         "features": "pg18",
                         "cargo_lock_sha256": "c" * 64,
                         "criterion_version": "0.5.1",
+                        "preload_library": {
+                            "path": "target/libpg_stub.so",
+                            "size_bytes": 128,
+                            "sha256": "e" * 64,
+                        },
                         "binaries": {
                             "refresh_bench": {"path": "target/bench", "size_bytes": 1024, "sha256": "d" * 64}
                         },
@@ -1122,6 +1135,7 @@ class ParallelEvidenceAssemblyTests(unittest.TestCase):
             "criterion-mismatched-samples",
             "criterion-non-native-runner",
             "criterion-missing-provenance",
+                        "criterion-missing-preload-identity",
             "criterion-missing-raw-evidence",
             "criterion-raw-digest",
             "criterion-archive-estimate-mismatch",
@@ -1290,9 +1304,12 @@ class ParallelEvidenceAssemblyTests(unittest.TestCase):
                     "criterion-incomplete-pairs",
                     "criterion-mismatched-provenance",
                     "criterion-mismatched-criterion-version",
+                    "criterion-mismatched-preload-identity",
                     "criterion-mismatched-samples",
                     "criterion-non-native-runner",
+                    "criterion-missing-execution-context",
                     "criterion-missing-provenance",
+                    "criterion-missing-preload-identity",
                     "criterion-missing-raw-evidence",
                     "criterion-raw-digest",
                     "criterion-archive-estimate-mismatch",
@@ -1320,6 +1337,9 @@ class ParallelEvidenceAssemblyTests(unittest.TestCase):
                     elif scenario == "criterion-mismatched-criterion-version":
                         meas["provenance"]["baseline"]["builds"]["criterion_version"] = "0.6.0"
                         expected_error = "used mismatched Criterion versions"
+                    elif scenario == "criterion-mismatched-preload-identity":
+                        meas["provenance"]["candidate"]["builds"]["preload_library"]["sha256"] = "f" * 64
+                        expected_error = "baseline and candidate preload libraries differ"
                     elif scenario == "criterion-mismatched-samples":
                         meas["samples"][0]["source_commit"] = OTHER_COMMIT
                         expected_error = "sample source commit is mismatched"
@@ -1328,9 +1348,15 @@ class ParallelEvidenceAssemblyTests(unittest.TestCase):
                         meas["provenance"]["environment"]["host"]["architecture"] = "aarch64"
                         meas["provenance"]["environment"]["build"]["target"] = "aarch64-unknown-linux-gnu"
                         expected_error = "must use a native Linux/AMD64 runner"
+                    elif scenario == "criterion-missing-execution-context":
+                        del meas["criterion_settings"]
+                        expected_error = "execution context is missing or mismatched"
                     elif scenario == "criterion-missing-provenance":
                         del meas["provenance"]
                         expected_error = "missing provenance"
+                    elif scenario == "criterion-missing-preload-identity":
+                        del meas["provenance"]["baseline"]["builds"]["preload_library"]
+                        expected_error = "baseline preload library identity is missing or malformed"
                     elif scenario == "criterion-missing-raw-evidence":
                         meas["raw_evidence_files"] = []
                         meas["raw_evidence"] = []

@@ -344,7 +344,8 @@ def main(argv: list[str] | None = None) -> int:
     measurement = Path(os.environ["PGS_RELEASE_MEASUREMENT_JSON"]).resolve()
     suffix = f"-{args.shard_id}" if args.shard_id else ""
     raw_dir = measurement.parent / f"criterion-raw{suffix}"
-    target_criterion = ROOT / "target/criterion"
+    execution_dir = raw_dir / "execution"
+    target_criterion = execution_dir / "target/criterion"
     lock_dir = ROOT / "target/.criterion-release.lock"
     lock_acquired = False
     preserve_lock = False
@@ -358,7 +359,12 @@ def main(argv: list[str] | None = None) -> int:
         "threshold_fraction": policy["threshold_fraction"],
         "paired_repetitions": 3,
         "execution_order": list(PAIRED_ORDER),
-        "criterion_settings": {"sample_size": 100, "measurement_time_seconds": 5, "warm_up_seconds": 1},
+        "criterion_settings": {
+            "sample_size": 100,
+            "measurement_time_seconds": 5,
+            "warm_up_seconds": 1,
+            "execution_context": "shared-per-shard-binary-working-directory-and-preload-path",
+        },
         "benches": selected_benches or list(ALLOWED_BENCHES),
         "shard_id": args.shard_id,
         "raw_evidence_files": [],
@@ -404,11 +410,12 @@ def main(argv: list[str] | None = None) -> int:
             project = ROOT if side == "candidate" else baseline_worktree
             sample_dir = runs_dir / f"{order:02d}-{side}"
             sample_dir.mkdir()
-            shutil.rmtree(project / "target/criterion", ignore_errors=True)
+            shutil.rmtree(target_criterion, ignore_errors=True)
             env = os.environ.copy()
             env["BENCH_QUICK"] = "1"
             env["BENCH_PROJECT_DIR"] = str(project)
             env.pop("CARGO_TARGET_DIR", None)
+            env["BENCH_EXEC_DIR"] = str(execution_dir)
             manifest_path = sample_dir / "build.json"
             env["BENCH_BINARY_MANIFEST"] = str(manifest_path)
             command = ["bash", str(ROOT / "scripts/run_benchmarks.sh"), *selected_benches, "--"]
@@ -416,7 +423,7 @@ def main(argv: list[str] | None = None) -> int:
             started = time.monotonic()
             log_path = sample_dir / "runner.log"
             run(command, cwd=project, env=env, log_path=log_path)
-            criterion_source = project / "target/criterion"
+            criterion_source = target_criterion
             if not criterion_source.is_dir():
                 raise ValueError(f"{side} measurement {order} produced no Criterion output")
             criterion_snapshot = sample_dir / "criterion"
@@ -428,6 +435,19 @@ def main(argv: list[str] | None = None) -> int:
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             if not isinstance(manifest.get("binaries"), dict) or not manifest["binaries"]:
                 raise ValueError(f"{side} measurement {order} has an empty binary manifest")
+            preload = manifest.get("preload_library")
+            if (
+                not isinstance(preload, dict)
+                or not isinstance(preload.get("path"), str)
+                or not preload["path"]
+                or isinstance(preload.get("size_bytes"), bool)
+                or not isinstance(preload.get("size_bytes"), int)
+                or preload["size_bytes"] <= 0
+                or not isinstance(preload.get("sha256"), str)
+                or len(preload["sha256"]) != 64
+                or any(char not in "0123456789abcdef" for char in preload["sha256"])
+            ):
+                raise ValueError(f"{side} measurement {order} has a missing or malformed preload library identity")
             if side in build_manifests and build_manifests[side] != manifest:
                 raise ValueError(f"{side} benchmark binary identity changed between repetitions")
             build_manifests[side] = manifest
@@ -456,8 +476,15 @@ def main(argv: list[str] | None = None) -> int:
                 "baseline and candidate benchmark builds must use the same Criterion version "
                 f"(baseline={baseline_criterion!r}, candidate={candidate_criterion!r})"
             )
+        baseline_preload = build_manifests["baseline"]["preload_library"]
+        candidate_preload = build_manifests["candidate"]["preload_library"]
+        if any(
+            baseline_preload[field] != candidate_preload[field]
+            for field in ("size_bytes", "sha256")
+        ):
+            raise ValueError("baseline and candidate preload library contents do not match")
         if args.same_source and build_manifests["baseline"] != build_manifests["candidate"]:
-            raise ValueError("A/A control baseline and candidate benchmark binaries do not match")
+            raise ValueError("A/A control baseline and candidate benchmark build manifests do not match")
         result["samples"] = samples
         comparison = compare_paired_estimates(
             samples,
@@ -509,6 +536,12 @@ def main(argv: list[str] | None = None) -> int:
         if baseline_worktree is not None:
             subprocess.run(["git", "worktree", "remove", "--force", str(baseline_worktree)], cwd=ROOT, check=False)
             shutil.rmtree(baseline_worktree.parent, ignore_errors=True)
+        active_sample_dir = locals().get("sample_dir")
+        if target_criterion.is_dir() and isinstance(active_sample_dir, Path) and active_sample_dir.is_dir():
+            partial_criterion = active_sample_dir / "criterion"
+            if not partial_criterion.exists():
+                shutil.copytree(target_criterion, partial_criterion)
+            shutil.rmtree(target_criterion, ignore_errors=True)
         if lock_acquired and raw_dir.exists() and not result["raw_evidence_files"]:
             runs_dir = raw_dir / "runs"
             if runs_dir.is_dir():
@@ -526,6 +559,7 @@ def main(argv: list[str] | None = None) -> int:
                     shutil.rmtree(runs_dir)
                 except (OSError, tarfile.TarError):
                     pass
+        shutil.rmtree(execution_dir, ignore_errors=True)
         if not measurement.exists() and lock_acquired:
             measurement.parent.mkdir(parents=True, exist_ok=True)
             measurement.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")

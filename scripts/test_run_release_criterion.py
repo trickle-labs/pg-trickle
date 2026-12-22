@@ -39,6 +39,8 @@ class ReleaseCriterionTests(unittest.TestCase):
         *,
         fail_first=False,
         mismatched_criterion=False,
+        mismatched_preload=False,
+        missing_preload=False,
         args=None,
     ):
         values = {"candidate": iter(candidate_values), "baseline": iter((2_000.0, 2_000.0, 2_000.0))}
@@ -53,7 +55,7 @@ class ReleaseCriterionTests(unittest.TestCase):
                 if fail_first and len([call for call in calls if call[0][0] == "bash"]) == 1:
                     raise subprocess.CalledProcessError(2, command)
                 estimate = next(values[side])
-                estimate_path = cwd / "target/criterion/group/benchmark/new/estimates.json"
+                estimate_path = Path(env["BENCH_EXEC_DIR"]) / "target/criterion/group/benchmark/new/estimates.json"
                 estimate_path.parent.mkdir(parents=True, exist_ok=True)
                 estimate_path.write_text(json.dumps({"mean": {"estimate": estimate}}), encoding="utf-8")
                 manifest = {
@@ -65,6 +67,12 @@ class ReleaseCriterionTests(unittest.TestCase):
                         "diff_operators": {"path": "target/bench", "size_bytes": 1, "sha256": "a" * 64}
                     },
                 }
+                if not missing_preload:
+                    manifest["preload_library"] = {
+                        "path": "target/libpg_stub.so",
+                        "size_bytes": 1,
+                        "sha256": "e" * 64 if mismatched_preload and side == "candidate" else "b" * 64,
+                    }
                 Path(env["BENCH_BINARY_MANIFEST"]).write_text(json.dumps(manifest), encoding="utf-8")
                 if log_path:
                     log_path.write_text("synthetic run log\n", encoding="utf-8")
@@ -113,9 +121,16 @@ class ReleaseCriterionTests(unittest.TestCase):
             self.assertEqual(result["baseline_version"], "same-source")
             self.assertEqual(result["provenance"]["environment"]["toolchain"]["python_version"], "3.12.0")
             self.assertEqual(result["execution_order"], ["candidate", "baseline", "baseline", "candidate", "candidate", "baseline"])
+            self.assertEqual(
+                result["criterion_settings"]["execution_context"],
+                "shared-per-shard-binary-working-directory-and-preload-path",
+            )
             self.assertEqual(result["provenance"]["baseline"]["builds"]["binaries"]["diff_operators"]["sha256"], "a" * 64)
+            self.assertEqual(result["provenance"]["baseline"]["builds"]["preload_library"]["sha256"], "b" * 64)
             benchmark_calls = [call for call, _, _ in calls if call[0] == "bash"]
             self.assertEqual(len(benchmark_calls), 6)
+            execution_dirs = {call_env["BENCH_EXEC_DIR"] for call, _, call_env in calls if call[0] == "bash"}
+            self.assertEqual(execution_dirs, {str(root / "results/criterion-raw-test/execution")})
             archive_path = root / result["raw_evidence_files"][0]
             with tarfile.open(archive_path) as archive:
                 names = archive.getnames()
@@ -168,6 +183,47 @@ class ReleaseCriterionTests(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertEqual(result["status"], "invalid_measurement")
             self.assertIn("same Criterion version", result["errors"][0])
+
+    def test_missing_preload_identity_is_invalid(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            self.setup_root(root)
+            measurement = root / "results/criterion.json"
+            measurement.parent.mkdir()
+            code, _ = self.invoke(root, measurement, missing_preload=True)
+            result = json.loads(measurement.read_text(encoding="utf-8"))
+            self.assertEqual(code, 1)
+            self.assertEqual(result["status"], "invalid_measurement")
+            self.assertIn("missing or malformed preload library identity", result["errors"][0])
+
+    def test_aa_requires_matching_preload_library_identity(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            self.setup_root(root)
+            measurement = root / "results/criterion.json"
+            measurement.parent.mkdir()
+            code, _ = self.invoke(root, measurement, mismatched_preload=True)
+            result = json.loads(measurement.read_text(encoding="utf-8"))
+            self.assertEqual(code, 1)
+            self.assertEqual(result["status"], "invalid_measurement")
+            self.assertIn("preload library contents do not match", result["errors"][0])
+
+    def test_ab_rejects_mismatched_preload_library_identity(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            self.setup_root(root)
+            measurement = root / "results/criterion.json"
+            measurement.parent.mkdir()
+            code, _ = self.invoke(
+                root,
+                measurement,
+                mismatched_preload=True,
+                args=["--baseline-ref", "baseline-ref", "--shard-id", "test", "--bench", "diff_operators"],
+            )
+            result = json.loads(measurement.read_text(encoding="utf-8"))
+            self.assertEqual(code, 1)
+            self.assertEqual(result["status"], "invalid_measurement")
+            self.assertIn("preload library contents do not match", result["errors"][0])
 
     def test_explicit_baseline_ref_uses_published_release_policy_and_fixed_pairs(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

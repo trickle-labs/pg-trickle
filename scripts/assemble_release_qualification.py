@@ -552,6 +552,13 @@ def _merge_criterion_measurements(
             "candidate", "baseline", "baseline", "candidate", "candidate", "baseline"
         ]:
             raise ValueError(f"criterion-regression shard {shard_id!r} paired protocol drifted")
+        criterion_settings = measurement.get("criterion_settings")
+        if (
+            not isinstance(criterion_settings, dict)
+            or criterion_settings.get("execution_context")
+            != "shared-per-shard-binary-working-directory-and-preload-path"
+        ):
+            raise ValueError(f"criterion-regression shard {shard_id!r} execution context is missing or mismatched")
         provenance = measurement.get("provenance")
         if not isinstance(provenance, dict) or provenance.get("schema_version") != 1:
             raise ValueError(f"criterion-regression shard {shard_id!r} has missing provenance")
@@ -604,6 +611,22 @@ def _merge_criterion_measurements(
                 raise ValueError(f"criterion-regression shard {shard_id!r} {side} build identity is missing")
             if set(builds["binaries"]) != set(shard_spec["selector"]["benches"]):
                 raise ValueError(f"criterion-regression shard {shard_id!r} {side} binary inventory is incomplete")
+            preload = builds.get("preload_library")
+            if (
+                not isinstance(preload, dict)
+                or not isinstance(preload.get("path"), str)
+                or not preload["path"]
+                or isinstance(preload.get("size_bytes"), bool)
+                or not isinstance(preload.get("size_bytes"), int)
+                or preload["size_bytes"] <= 0
+                or not isinstance(preload.get("sha256"), str)
+                or re.fullmatch(r"[0-9a-f]{64}", preload["sha256"]) is None
+            ):
+                raise ValueError(f"criterion-regression shard {shard_id!r} {side} preload library identity is missing or malformed")
+        baseline_preload = baseline_provenance["builds"]["preload_library"]
+        candidate_preload = candidate_provenance["builds"]["preload_library"]
+        if any(baseline_preload[field] != candidate_preload[field] for field in ("size_bytes", "sha256")):
+            raise ValueError(f"criterion-regression shard {shard_id!r} baseline and candidate preload libraries differ")
         baseline_criterion = baseline_provenance["builds"].get("criterion_version")
         candidate_criterion = candidate_provenance["builds"].get("criterion_version")
         if (

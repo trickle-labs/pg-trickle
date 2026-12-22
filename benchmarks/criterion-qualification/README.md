@@ -24,6 +24,16 @@ baseline/candidate pairs, with each side measured first in one pair and second
 in another. Builds are cached only within their own worktree. Runs are never
 retried or selected based on their result.
 
+Before each measurement, the built executable and its PostgreSQL stub library
+are copied to one per-shard execution directory. Every side then uses the same
+working directory, executable path, and preload-library path; only the binary
+contents and their recorded build identities can differ. The build manifest
+records the preload library's size and SHA-256 along with the benchmark
+executables. This removes checkout-path differences from the measured process
+while keeping baseline and candidate builds isolated. The two sides must have
+matching preload-library hashes and sizes; a mismatch invalidates the A/B
+comparison because it changes the benchmark harness.
+
 For each benchmark, the comparison takes the median of the three paired
 absolute deltas and the median of the three paired relative changes. The
 existing gate remains a relative increase **greater than 10%** and an
@@ -198,6 +208,40 @@ first A/A start to the last completion. The full workflow, including controls,
 used 284m58s of job time over 85m58s. All raw reports and Criterion archives
 are retained for 90 days.
 
+The next pre-path-normalization matrix [51184464264](https://github.com/trickle-labs/pg-trickle/actions/runs/51184464264)
+ran on synthetic merge commit `9a11a2b9f95bec427de8d0121f43b9365eb74b95`
+from PR head `f2907954b4f319fe4bb6c669b7a5df0af7537935` and base
+`f862a40906145456b1b77b7519ef2bfb90e63150`. It still launched baseline and
+candidate binaries from their separate source worktrees. The result retained
+the same single-pair inconclusive seen in earlier A/A work; the other three
+shards passed.
+
+| Runner / observed CPU / image | Target | Result | Benchmark outcomes | Absolute paired change median / p95 / max | Material pairs | Job time |
+|---|---|---|---:|---:|---:|---:|
+| Ubuntu 22.04 / Intel Xeon Platinum 8573C / `20261213.390.1` | `diff_operators` | Inconclusive | 45 pass, 1 inconclusive | 1.20% / 5.14% / 12.37% | 1 | 65m20s |
+| Ubuntu 22.04 / AMD EPYC 9V74 / `20261213.390.1` | `refresh_bench` | Pass | 67 pass | 0.62% / 6.63% / 20.60% | 0 | 80m07s |
+| Ubuntu 24.04 / Intel Xeon Platinum 8573C / `20261129.29.1` | `diff_operators` | Pass | 46 pass | 0.97% / 3.69% / 8.06% | 0 | 63m09s |
+| Ubuntu 24.04 / Intel Xeon 6975P-C / `20261129.29.1` | `refresh_bench` | Pass | 67 pass | 0.54% / 4.08% / 15.16% | 0 | 78m10s |
+
+All four ran native Linux/AMD64 with four available logical CPUs and two
+available physical cores. The artifacts recorded Python 3.12.16, Rust/Cargo
+1.100.1, Criterion 0.5.1, and the `bench` profile. The Ubuntu 22.04
+`diff_project` result had paired deltas `+143 ns` (+2.26%), `+78 ns` (+1.22%),
+and `+792 ns` (+12.37%). Only the third pair crossed both unchanged gates;
+the aggregate was `+143 ns` (+2.26%), so the benchmark remains inconclusive
+and blocks the A/A control. There were no regression classifications. The
+four A/A jobs used 286m46s of hosted runner time over 80m11s of wall time;
+the complete workflow, including controls, took 81m09s of wall time. The
+reported pair spread describes within-run measurements and does not establish
+how often a future release comparison will be blocked.
+
+This matrix does not demonstrate a reduction in false qualification blocks.
+It motivated moving both sides into the same per-shard execution directory,
+with the same working directory, executable path, and preload-library path.
+The path-normalized candidate matrix is required to evaluate whether that
+change improves A/A stability; the 10% and 250 ns acceptance policy remains
+unchanged while that evidence is pending.
+
 Earlier attempts and their outcomes are retained rather than included in the
 current-head aggregate:
 
@@ -219,8 +263,9 @@ candidate's deterministic CPU loop from 20,000 to 40,000 iterations. Each run
 uses 20 samples, a 2-second measurement target, and a 1-second warm-up. The
 control passes only when the unchanged 10% and 250 ns rules identify all three
 pairs as material regressions. This exercises actual Criterion estimates and
-the production comparison code without changing an engine benchmark or adding
-the control target to the release benchmark inventory.
+the same shared execution context as release comparisons, without changing an
+engine benchmark or adding the control target to the release benchmark
+inventory.
 
 Methodology and scheduled/manual comparison artifacts retain raw reports and
 Criterion samples for 90 days.

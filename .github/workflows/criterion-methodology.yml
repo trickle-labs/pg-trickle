@@ -8,6 +8,7 @@ on:
       - 'scripts/run_release_criterion.py'
       - 'scripts/run_criterion_regression_control.py'
       - 'benches/criterion_control.rs'
+      - 'scripts/test_run_benchmarks.py'
       - 'scripts/test_criterion_regression_check.py'
       - 'scripts/test_run_release_criterion.py'
       - 'scripts/test_release_qualification_parallel.py'
@@ -37,6 +38,7 @@ jobs:
       - name: Run Criterion comparison and release evidence tests
         run: >-
           python3 -m unittest
+          scripts.test_run_benchmarks
           scripts.test_criterion_regression_check
           scripts.test_run_release_criterion
           scripts.test_release_qualification_parallel
