@@ -55,10 +55,11 @@ Each Criterion measurement records these top-level fields:
 ```
 
 The environment records the CPU model and available topology, architecture,
-observable provider and runner class, OS/kernel, Rust and Cargo versions,
-Criterion version, Cargo profile configuration, flags, target features, and
-Cargo lock/config digests. Each side's build record includes the Criterion
-version, features, lock digest, and SHA-256 of every benchmark executable.
+observable provider and runner class, OS/kernel, Python, Rust and Cargo
+versions, Criterion version, Cargo profile configuration, flags, target
+features, and Cargo lock/config digests. Each side's build record includes
+the Criterion version, features, lock digest, and SHA-256 of every benchmark
+executable.
 The raw archive keeps every run's complete Criterion output and runner log.
 The release assembler verifies the protocol, candidate identity, build
 inventory, raw archive checksum, and native Linux/AMD64 execution identity
@@ -102,16 +103,73 @@ and artifacts are unchanged. The v0.110.0 tracker separately records a
 
 ## Validation and operating cost
 
-`Criterion methodology` runs the A/A protocol on Ubuntu 22.04 and 24.04
-hosted Linux/AMD64 classes for both full benchmark targets. Each A/A pair
-uses the same source commit built independently in separate worktrees. The
-same workflow runs malformed/incomplete evidence checks and deliberate
-comparison controls: identical estimates pass, a repeated 15% and 301 ns
-slowdown fails, a sub-floor change remains visible but does not fail, and a
-single discordant material pair is inconclusive. These controls exercise the
-comparison policy; they do not claim an engine-level injected slowdown.
+The [current-head A/A matrix](https://github.com/trickle-labs/pg-trickle/actions/runs/51119576732)
+ran all four target/class combinations on the same source commit
+`5f47d14fb19700e1449bfdd689da2de8a0ae0c9f`. Each side was built in an
+independent worktree; all four reports verify identical binary manifests and
+hashes. The workflow head was `58fa06b9dc34a604953f9f826909af64c67d9362`.
 
-Hosted A/A outcomes, observed within-run spread, and wall-clock cost are
-recorded here after the methodology workflow completes. Release qualification
-continues to use native Linux/AMD64. The A/A workflow is methodology
-validation only; it does not start v0.111.0 release qualification.
+| Runner / observed CPU | Target | Result | Benchmark outcomes | Absolute paired change median / p95 / max | Material pairs | Job time |
+|---|---|---|---:|---:|---:|---:|
+| Ubuntu 22.04 / Azure, AMD EPYC 9V45 / image `20261213.390.1` | `diff_operators` | Inconclusive | 42 pass, 4 inconclusive | 2.20% / 8.77% / 22.85% | 4 | 55m59s |
+| Ubuntu 22.04 / Azure, Intel Xeon Platinum 8573C / image `20261213.390.1` | `refresh_bench` | Pass | 67 pass | 0.44% / 3.92% / 10.41% | 0 | 87m13s |
+| Ubuntu 24.04 / Azure, AMD EPYC 7763 / image `20261129.29.1` | `diff_operators` | Pass | 46 pass | 1.50% / 5.70% / 16.35% | 0 | 63m35s |
+| Ubuntu 24.04 / Azure, AMD EPYC 7763 / image `20261129.29.1` | `refresh_bench` | Inconclusive | 66 pass, 1 inconclusive | 0.53% / 8.91% / 85.38% | 1 | 84m31s |
+
+All four were native Linux/AMD64 with four logical CPUs and two available
+physical cores. They recorded Python 3.12.16, Rust/Cargo 1.100.1, Criterion
+0.5.1, and the `bench` profile; full kernel, topology, feature, flag, and
+manifest details are in each retained `environment.json` and report artifact.
+
+The p95 is the nearest-rank percentile across all paired benchmark
+observations. The current same-source runs produced **zero regression
+classifications**. Four differential pairs and one refresh pair crossed both
+thresholds once, while their three-pair medians did not; those benchmarks are
+inconclusive and continue to block qualification. The refresh outlier is
+`frontier_json/deserialize/10`; the four differential outliers are
+`diff_aggregate/count_star_1group`, `diff_aggregate/sum_count_avg_2groups`,
+`diff_scan/10cols`, and `diff_scan/20cols`. The percentage-only maxima remain
+visible in the reports; the unchanged 250 ns floor prevents percentage-only
+noise from becoming a regression.
+
+The historical v0.110.0 baseline-estimate shifts above were between reports
+on changing runner environments; these A/A figures are within-run paired
+changes and are not a like-for-like statistic. The paired medians here are
+0.44–2.20%, but this first current-head matrix does **not** establish that
+the false qualification-block rate is solved: two of four jobs are still
+inconclusive, so the methodology workflow finished with a blocking result.
+Runner labels also do not identify one machine. The current
+Ubuntu 22.04 jobs saw two CPU models; earlier Ubuntu 24.04 diagnostic runs
+saw Intel Xeon 8370C on Azure and Xeon 6975P-C on EC2.
+
+Earlier attempts and their outcomes are retained rather than included in the
+current-head aggregate:
+
+| Run | Outcome |
+|---|---|
+| [51110449155](https://github.com/trickle-labs/pg-trickle/actions/runs/51110449155), earlier harness commit | Ubuntu 22.04 jobs stopped before measurement because cached `cargo-pgrx` required unavailable `GLIBC_2.39`; both Ubuntu 24.04 targets passed (46 and 67 benchmarks, zero material pairs). Those reports lacked the Python version field. |
+| [51117245025](https://github.com/trickle-labs/pg-trickle/actions/runs/51117245025), before Python pin | Ubuntu 22.04 jobs produced invalid measurements because Python 3.10 lacked `tomllib`; Ubuntu 24.04 refresh was inconclusive (1/67); Ubuntu 24.04 differential was cancelled at the 90-minute job timeout without a report. |
+| [51119576732](https://github.com/trickle-labs/pg-trickle/actions/runs/51119576732), current harness | Controls passed; two A/A targets passed and two were inconclusive as shown above. |
+
+The automated comparison control feeds three repeated measurements at
+`+15.05%` and `+301 ns` and confirms a regression; identical estimates pass,
+a sub-floor change remains visible without failing, and one discordant
+material pair is inconclusive. Malformed, incomplete, and mismatched evidence
+tests also pass. These are synthetic estimate controls, not a measured
+engine-level slowdown, so engine-level detection sensitivity is not yet
+demonstrated.
+
+The four current jobs consumed 291m18s of hosted runner time over 89m49s of
+wall time. Each used six complete benchmark invocations, 100 samples, a
+5-second measurement target, and a 1-second warm-up. Release qualification
+continues to require native Linux/AMD64. The A/A workflow is methodology
+validation only; it did not start v0.111.0 release qualification.
+
+**Maintainer decision, not implemented:** the two current inconclusives each
+come from one material pair while the aggregate is below both unchanged
+thresholds. One possible policy is to keep the existing median regression
+gate and label a comparison inconclusive only when at least two of three
+pairs cross both thresholds. That would reduce single-pair noise blocks but
+would change the acceptance policy and could hide an intermittent regression.
+It requires explicit maintainer approval and a newly preregistered validation
+run; the current inconclusive evidence is not treated as passing here.
