@@ -4822,7 +4822,9 @@ async fn test_bounded_exact_join_concurrent_writer_falls_back_only_when_unverifi
     publish_future_bag_write(
         &db,
         "UPDATE exact_docs SET body = 'future' WHERE id IN ('2', '3'); \
-         DELETE FROM exact_access WHERE doc_id = '1'",
+         DELETE FROM exact_access WHERE doc_id = '1'; \
+         INSERT INTO exact_docs VALUES ('201', 'new'); \
+         INSERT INTO exact_access VALUES ('201', 1, true)",
     )
     .await
     .expect("commit writes after the cut");
@@ -4835,6 +4837,11 @@ async fn test_bounded_exact_join_concurrent_writer_falls_back_only_when_unverifi
     assert_eq!(
         at_cut, "1=cut,2=cut,3=body 3",
         "refresh must stay at its cut"
+    );
+    assert_eq!(
+        db.count("public.exact_join_st WHERE id = '201'").await,
+        0,
+        "a row inserted after the cut must wait for the next refresh"
     );
     refresh_normally(&db, "exact_join_st").await;
     db.assert_st_matches_query("exact_join_st", QUERY).await;
