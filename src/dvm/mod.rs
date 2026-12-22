@@ -988,6 +988,8 @@ fn generate_delta_query_impl(
         }
     }
 
+    ctx.enable_leaf_index_probes(&result.tree);
+
     // P5/direct-aggregate paths do not invoke diff_scan for every leaf.
     // Register their catalog-qualified sources too, so any generated
     // endpoint, rescan or join snapshot reads the bounded relation.
@@ -1342,7 +1344,9 @@ pub(crate) fn extract_required_bounded_sources(
         .copied()
         .filter(|&oid| {
             let name = crate::refresh::delta_stage::DeltaStage::bounded_table_name(pgt_id, oid);
-            diff::contains_bounded_source_ref(sql, &name)
+            crate::refresh::delta_stage::DeltaStage::bounded_source_names(&name)
+                .iter()
+                .any(|name| diff::contains_bounded_source_ref(sql, name))
         })
         .collect()
 }
@@ -1643,6 +1647,8 @@ pub fn generate_delta_query_cached(
                 })
                 .collect(),
         );
+
+        ctx.enable_leaf_index_probes(&result.tree);
 
         // Optimization may skip diff_scan (P5 algebraic aggregate fast
         // path), but reconstructed FROMs still reference those leaves.

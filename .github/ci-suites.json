@@ -9490,6 +9490,42 @@
       "observed_light_s": null,
       "observed_full_s": 10.817
     },
+    "e2e_differential_bound_tests::test_bounded_join_refresh_probes_affected_keys_without_source_scan": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "IMMEDIATE IVM triggers / transitions",
+      "assertion": "Preloaded bgworker / logical WAL / cluster restart / concurrency oracle",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_differential_bound_tests::test_bounded_join_refresh_fallible_condition_ignores_future_rows": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "IMMEDIATE IVM triggers / transitions",
+      "assertion": "Preloaded bgworker / logical WAL / cluster restart / concurrency oracle",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_differential_bound_tests::test_bounded_join_refresh_unindexed_key_disables_nested_loops": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "IMMEDIATE IVM triggers / transitions",
+      "assertion": "Preloaded bgworker / logical WAL / cluster restart / concurrency oracle",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_differential_bound_tests::test_issue_1453_staged_cdc_analyzed_in_ordinary_refresh": {
       "allocation": "full_only",
       "features": "pg18",

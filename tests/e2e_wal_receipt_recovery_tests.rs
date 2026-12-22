@@ -1709,6 +1709,13 @@ async fn test_shared_source_cleanup_serializes_new_consumer_registration() {
     let (db, source, slow, fast, oid, buffer) = cleanup_fixture().await;
     commit_row(&db, &source, "cleanup_journal", 3, "shared-checkpoint").await;
     db.refresh_st_with_retry(&slow).await;
+    // Cleanup is deferred to the next refresh in the same session, so this one
+    // queues the DELETE that the blocked refresh below must run.
+    let mut refresh_connection = db.pool.acquire().await.expect("acquire refresh session");
+    sqlx::query("SELECT pgtrickle.refresh_stream_table('cleanup_fast_stream')")
+        .execute(&mut *refresh_connection)
+        .await
+        .expect("queue fast consumer cleanup");
     commit_row(&db, &source, "cleanup_journal", 4, "cleanup-race-pending").await;
 
     let slow_frontier = frontier(&db, &slow, oid).await;
@@ -1734,7 +1741,6 @@ async fn test_shared_source_cleanup_serializes_new_consumer_registration() {
         .await
         .expect("get cleanup blocker PID");
 
-    let mut refresh_connection = db.pool.acquire().await.expect("acquire refresh session");
     sqlx::query("SET application_name = 'pgt_cleanup_registration_refresh'")
         .execute(&mut *refresh_connection)
         .await
