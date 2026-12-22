@@ -12,6 +12,7 @@ on:
       - 'scripts/assemble_release_qualification.py'
       - '.github/workflows/criterion-methodology.yml'
       - '.github/workflows/release.yml'
+      - '.github/actions/setup-pgrx/action.yml'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.cargo/**'
