@@ -670,7 +670,106 @@ pub(crate) const PLANNER_HINT_WORKMEM_THRESHOLD: i64 = 10_000;
 /// At 5+ tables the delta SQL generates cascading L₀ snapshot CTEs
 /// whose intermediate hash joins can spill multi-GB temp files under
 /// PostgreSQL's default planner choices (nested loops, low work_mem).
-const DEEP_JOIN_SCAN_THRESHOLD: usize = 5;
+pub(crate) const DEEP_JOIN_SCAN_THRESHOLD: usize = 5;
+
+/// Whether nested loops may stay available to a medium-sized delta.
+///
+/// The nested-loop hint guards against joining delta CTEs to each other
+/// quadratically when their cardinality is misestimated. Disabling nested loops
+/// also hides source indexes, so every affected-key join scans whole sources.
+/// Keep them while the quadratic worst case is no larger than those scans;
+/// [`delta_plan_repeats_source_scans`] then checks the plan for repeated scans.
+/// `source_rows` is zero when the change count or source sizes are not known.
+pub(crate) fn nested_loops_bounded_by_source_scan(delta_rows: i64, source_rows: i64) -> bool {
+    delta_rows
+        .checked_mul(delta_rows)
+        .is_some_and(|worst_case| worst_case <= source_rows)
+}
+
+/// Tuple visits above which repeating one relation scan is too expensive.
+const RESCAN_LIMIT_ROWS: i64 = 1_000_000;
+
+/// Whether a plan repeats a full relation scan for each nested-loop outer row.
+///
+/// Delta CTEs are often estimated at one row, so the planner can rate repeated
+/// scans of a large source as cheap. `loops` is the real changed-row count.
+fn plan_rescans_relation(plan: &serde_json::Value, loops: i64) -> bool {
+    // PostgreSQL charges at least cpu_tuple_cost (0.01) per scanned row.
+    repeated_scan_cost(plan, false) * loops as f64 >= RESCAN_LIMIT_ROWS as f64 * 0.01
+}
+
+/// Planned cost of one pass over every relation scan, including each partition,
+/// that a nested loop repeats without an index condition.
+fn repeated_scan_cost(plan: &serde_json::Value, repeated: bool) -> f64 {
+    let text = |key: &str| plan.get(key).and_then(serde_json::Value::as_str);
+    let cost = |key: &str| {
+        plan.get(key)
+            .and_then(serde_json::Value::as_f64)
+            .unwrap_or(0.0)
+    };
+    let own = if repeated
+        && plan.get("Relation Name").is_some()
+        && plan.get("Index Cond").is_none()
+        && plan.get("Recheck Cond").is_none()
+    {
+        cost("Total Cost") - cost("Startup Cost")
+    } else {
+        0.0
+    };
+    let nested_loop = text("Node Type") == Some("Nested Loop");
+    let children = plan
+        .get("Plans")
+        .and_then(serde_json::Value::as_array)
+        .map_or(0.0, |children| {
+            children
+                .iter()
+                .map(|child| {
+                    let relationship = child
+                        .get("Parent Relationship")
+                        .and_then(serde_json::Value::as_str);
+                    let repeated = match relationship {
+                        // Uncorrelated subplans and hash tables are built once.
+                        Some("InitPlan" | "SubPlan") => false,
+                        _ if text("Node Type") == Some("Hash") => false,
+                        Some("Inner") if nested_loop => true,
+                        _ => repeated,
+                    };
+                    repeated_scan_cost(child, repeated)
+                })
+                .sum()
+        });
+    own + children
+}
+
+/// Whether nested loops that [`nested_loops_bounded_by_source_scan`] kept for a
+/// medium delta must be disabled after all, because the delta plan would rescan
+/// a large source for every changed row. Runs as the stream owner after all other
+/// hints. The caller applies the setting: leaving the owner context reverts it.
+pub(crate) fn delta_plan_repeats_source_scans(
+    delta_sql: &str,
+    delta_rows: i64,
+    source_rows: i64,
+) -> Result<bool, PgTrickleError> {
+    if crate::refresh::is_retention_catchup()
+        || delta_rows < PLANNER_HINT_NESTLOOP_THRESHOLD
+        || !nested_loops_bounded_by_source_scan(delta_rows, source_rows)
+        || !crate::config::pg_trickle_merge_planner_hints()
+        || crate::config::pg_trickle_merge_join_strategy() != crate::config::MergeJoinStrategy::Auto
+        || Spi::get_one::<bool>("SELECT current_setting('enable_nestloop')::bool")
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+            != Some(true)
+    {
+        return Ok(false);
+    }
+    // nosemgrep: rust.spi.query.dynamic-format -- extension-generated delta SQL, planned but not executed.
+    let plan = Spi::get_one::<pgrx::Json>(&format!("EXPLAIN (FORMAT JSON) {delta_sql}"))
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+    Ok(plan
+        .as_ref()
+        .and_then(|json| json.0.get(0))
+        .and_then(|entry| entry.get("Plan"))
+        .is_some_and(|plan| plan_rescans_relation(plan, delta_rows)))
+}
 
 fn planner_work_mem(
     requested_mb: i32,
@@ -688,7 +787,8 @@ fn planner_work_mem(
 ///
 /// - Small delta (ratio < merge_seqscan_threshold): `SET LOCAL enable_seqscan = off`
 ///   to force index lookups on the stream table.
-/// - delta 100–9 999: `SET LOCAL enable_nestloop = off`
+/// - delta 100–9 999: `SET LOCAL enable_nestloop = off`, unless
+///   [`nested_loops_bounded_by_source_scan`]
 /// - delta >= 10 000: also `SET LOCAL work_mem = '<N>MB'`
 /// - scan_count >= 5 (deep join): disable nest loops, raise work_mem,
 ///   raise join_collapse_limit, and remove temp_file_limit only when the hint is not clamped. The delta
@@ -702,6 +802,7 @@ fn planner_work_mem(
 /// fallback. Deep joins continue at the cap under either full policy.
 pub(crate) fn apply_planner_hints(
     estimated_delta: i64,
+    source_rows: i64,
     st_relid: pg_sys::Oid,
     scan_count: usize,
     tuning: &crate::catalog::RefreshRuntimeTuning,
@@ -863,7 +964,9 @@ pub(crate) fn apply_planner_hints(
         if let Err(e) = Spi::run(&format!("SET LOCAL work_mem = '{mb}MB'")) {
             pgrx::debug1!("[pg_trickle] D-1: failed to SET LOCAL work_mem: {}", e);
         }
-    } else if estimated_delta >= PLANNER_HINT_NESTLOOP_THRESHOLD {
+    } else if estimated_delta >= PLANNER_HINT_NESTLOOP_THRESHOLD
+        && !nested_loops_bounded_by_source_scan(estimated_delta, source_rows)
+    {
         // Medium delta: just disable nested loops
         if let Err(e) = Spi::run("SET LOCAL enable_nestloop = off") {
             pgrx::debug1!(
@@ -2634,6 +2737,72 @@ pub fn prewarm_merge_cache(st: &StreamTableMeta) {
 mod tests {
     use super::*;
     use crate::version::Frontier;
+
+    #[test]
+    fn test_plan_rescans_relation_flags_only_repeated_full_scans() {
+        let scan = |cond: Option<&str>, relationship: &str| {
+            let mut node = serde_json::json!({
+                "Node Type": "Seq Scan", "Relation Name": "docs",
+                "Parent Relationship": relationship,
+                "Startup Cost": 0.0, "Total Cost": 2_000.0,
+            });
+            if let Some(cond) = cond {
+                node[cond] = "(id = d.id)".into();
+            }
+            node
+        };
+        let join = |kind: &str, inner: serde_json::Value| {
+            serde_json::json!({
+                "Node Type": kind,
+                "Plans": [{"Node Type": "CTE Scan", "Parent Relationship": "Outer"}, inner],
+            })
+        };
+        let nested = |inner| join("Nested Loop", inner);
+        assert!(plan_rescans_relation(&nested(scan(None, "Inner")), 20));
+        // One pass is no worse than a hash join, and an index probe is cheap.
+        assert!(!plan_rescans_relation(&nested(scan(None, "Inner")), 1));
+        assert!(!plan_rescans_relation(
+            &nested(scan(Some("Index Cond"), "Inner")),
+            20
+        ));
+        assert!(!plan_rescans_relation(
+            &join("Hash Join", scan(None, "Inner")),
+            20
+        ));
+        assert!(!plan_rescans_relation(&nested(scan(None, "SubPlan")), 20));
+        // A repeated subtree repeats its outer scans but keeps its hash table.
+        let mut hashed = join(
+            "Hash Join",
+            serde_json::json!({
+                "Node Type": "Hash", "Parent Relationship": "Inner",
+                "Plans": [scan(None, "Outer")],
+            }),
+        );
+        hashed["Parent Relationship"] = "Inner".into();
+        assert!(!plan_rescans_relation(&nested(hashed.clone()), 20));
+        hashed["Plans"][0] = scan(None, "Outer");
+        assert!(plan_rescans_relation(&nested(hashed), 20));
+        // Partitions that are each cheap to scan still add up.
+        let mut partition = scan(None, "Member");
+        partition["Total Cost"] = 20.0.into();
+        let append = |count| {
+            serde_json::json!({
+                "Node Type": "Append", "Parent Relationship": "Inner",
+                "Plans": vec![partition.clone(); count],
+            })
+        };
+        assert!(!plan_rescans_relation(&nested(append(1)), 100));
+        assert!(plan_rescans_relation(&nested(append(1_000)), 100));
+    }
+
+    #[test]
+    fn test_nested_loops_bounded_by_source_scan_requires_known_larger_source() {
+        assert!(nested_loops_bounded_by_source_scan(100, 10_000));
+        assert!(!nested_loops_bounded_by_source_scan(101, 10_000));
+        // Zero marks an incomplete change count or unknown source size.
+        assert!(!nested_loops_bounded_by_source_scan(100, 0));
+        assert!(!nested_loops_bounded_by_source_scan(i64::MAX, i64::MAX));
+    }
 
     #[test]
     fn test_planner_work_mem_cap_respects_full_policy() {

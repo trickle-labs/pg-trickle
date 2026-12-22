@@ -1178,14 +1178,14 @@ pub(crate) fn build_pre_change_aggregate_rescan_parts(
     group_by: &[Expr],
     aggregates: &[AggExpr],
     scan_delta_ctes: &HashMap<(u32, String), String>,
-    fallback_oids: &HashSet<u32>,
+    policy: &LeafSnapshotPolicy,
     st_source_pgt_ids: &HashMap<u32, i64>,
 ) -> (String, String, Vec<Expr>, Vec<AggExpr>) {
     let snap_fn = |node: &OpTree| {
-        build_pre_change_snapshot_sql(node, scan_delta_ctes, fallback_oids, st_source_pgt_ids)
+        build_pre_change_snapshot_sql(node, scan_delta_ctes, policy, st_source_pgt_ids)
     };
     let inline_fn = |node: &OpTree| {
-        build_pre_change_inline_from(node, scan_delta_ctes, fallback_oids, st_source_pgt_ids)
+        build_pre_change_inline_from(node, scan_delta_ctes, policy, st_source_pgt_ids)
     };
     let (from_clause, where_sql, expr_ctx) = prepare_snapshot_source(child, &snap_fn, &inline_fn);
     let rewritten_group_by = group_by
@@ -1230,6 +1230,118 @@ fn build_pk_hash_expr(
     )
 }
 
+/// How each Scan leaf's pre-change state is reconstructed.
+#[derive(Debug, Default)]
+pub struct LeafSnapshotPolicy {
+    /// DI-2: sources whose delta is large enough to prefer EXCEPT ALL.
+    pub fallback_oids: HashSet<u32>,
+    /// Unfiltered bounded sources whose own indexes joins can still probe.
+    pub probe_sources: HashMap<u32, String>,
+}
+
+/// Type of a source column visible under `alias`, if it is unambiguous.
+fn leaf_column_type(tree: &OpTree, alias: &str, column: &str) -> Option<u32> {
+    match tree {
+        OpTree::Scan {
+            alias: scan_alias,
+            columns,
+            ..
+        } if scan_alias == alias => columns
+            .iter()
+            .find(|candidate| candidate.name == column)
+            .map(|candidate| candidate.type_oid),
+        OpTree::InnerJoin { left, right, .. }
+        | OpTree::LeftJoin { left, right, .. }
+        | OpTree::FullJoin { left, right, .. } => {
+            leaf_column_type(left, alias, column).or_else(|| leaf_column_type(right, alias, column))
+        }
+        OpTree::Filter { child, .. } => leaf_column_type(child, alias, column),
+        _ => None,
+    }
+}
+
+/// Whether a leaf's changed-row filter may run after the expressions above it.
+///
+/// Flattened leaves let PostgreSQL order that anti-join freely, so a join-level
+/// expression may see rows that are not part of the snapshot. Only plain
+/// comparisons of built-in types without a narrowing cast are certain not to
+/// raise an error for such a row.
+pub(crate) fn tolerates_extra_leaf_rows(tree: &OpTree) -> bool {
+    fn comparable(left: &Expr, right: &Expr, tree: &OpTree) -> bool {
+        // User-defined types can bring their own comparison functions.
+        let builtin = |expr: &Expr| match expr {
+            Expr::ColumnRef {
+                table_alias: Some(alias),
+                column_name,
+            } => leaf_column_type(tree, alias, column_name)
+                .filter(|&oid| oid < pgrx::pg_sys::FirstNormalObjectId),
+            _ => None,
+        };
+        match (left, right) {
+            (Expr::Literal(_), Expr::Literal(_)) => true,
+            (column, Expr::Literal(_)) | (Expr::Literal(_), column) => builtin(column).is_some(),
+            _ => match (builtin(left), builtin(right)) {
+                (Some(a), Some(b)) => {
+                    // int8, int2 and int4 compare without a cast.
+                    a == b || [a, b].iter().all(|oid| matches!(oid, 20 | 21 | 23))
+                }
+                _ => false,
+            },
+        }
+    }
+    fn infallible(expr: &Expr, tree: &OpTree) -> bool {
+        match expr {
+            Expr::ColumnRef { .. } | Expr::Literal(_) => true,
+            Expr::BinaryOp { op, left, right } => match op.to_ascii_uppercase().as_str() {
+                "AND" | "OR" => infallible(left, tree) && infallible(right, tree),
+                "=" | "<>" | "!=" | "<" | "<=" | ">" | ">=" => comparable(left, right, tree),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+    fn check(tree: &OpTree, in_join: bool) -> bool {
+        match tree {
+            OpTree::Scan { .. } => true,
+            OpTree::InnerJoin {
+                condition,
+                left,
+                right,
+            }
+            | OpTree::LeftJoin {
+                condition,
+                left,
+                right,
+            }
+            | OpTree::FullJoin {
+                condition,
+                left,
+                right,
+            } => infallible(condition, tree) && check(left, true) && check(right, true),
+            // A single-source filter runs on the scan in either leaf form.
+            OpTree::Filter { predicate, child } => {
+                (infallible(predicate, tree) || matches!(child.as_ref(), OpTree::Scan { .. }))
+                    && check(child, in_join)
+            }
+            OpTree::Project {
+                expressions, child, ..
+            } => {
+                (!in_join || expressions.iter().all(|e| infallible(e, tree)))
+                    && check(child, in_join)
+            }
+            OpTree::Subquery { child, .. } => check(child, in_join),
+            // Affected-group filters turn grouping expressions, including those
+            // projected below, into join expressions.
+            OpTree::Aggregate {
+                group_by, child, ..
+            } => !in_join && group_by.iter().all(|e| infallible(e, tree)) && check(child, true),
+            OpTree::Distinct { child } => !in_join && check(child, true),
+            _ => false,
+        }
+    }
+    check(tree, false)
+}
+
 /// DI-2: Build a pre-change snapshot for any non-join child operator.
 ///
 /// For `Scan` nodes, generates a NOT EXISTS anti-join against the delta
@@ -1248,17 +1360,10 @@ pub fn build_leaf_snapshot_sql(
     op: &OpTree,
     delta_cte: &str,
     data_cols: &[String],
-    fallback_oids: &HashSet<u32>,
+    policy: &LeafSnapshotPolicy,
     st_source_pgt_ids: &HashMap<u32, i64>,
 ) -> String {
-    build_filtered_leaf_snapshot_sql(
-        op,
-        delta_cte,
-        data_cols,
-        fallback_oids,
-        st_source_pgt_ids,
-        None,
-    )
+    build_filtered_leaf_snapshot_sql(op, delta_cte, data_cols, policy, st_source_pgt_ids, None)
 }
 
 /// Apply the same key restriction to every multiset arm before reconstruction;
@@ -1267,7 +1372,7 @@ pub fn build_filtered_leaf_snapshot_sql(
     op: &OpTree,
     delta_cte: &str,
     data_cols: &[String],
-    fallback_oids: &HashSet<u32>,
+    policy: &LeafSnapshotPolicy,
     st_source_pgt_ids: &HashMap<u32, i64>,
     predicate: Option<&str>,
 ) -> String {
@@ -1291,7 +1396,7 @@ pub fn build_filtered_leaf_snapshot_sql(
             table_oid,
         } => {
             // Keyless rows require bag subtraction to preserve unchanged duplicate copies.
-            if pk_columns.is_empty() || fallback_oids.contains(table_oid) {
+            if pk_columns.is_empty() || policy.fallback_oids.contains(table_oid) {
                 let table = build_snapshot_sql(op);
                 format!(
                     "(SELECT {col_list} FROM {table} {alias_q}{where_filter} \
@@ -1307,6 +1412,26 @@ pub fn build_filtered_leaf_snapshot_sql(
                 } else {
                     build_pk_hash_expr(alias, columns, pk_columns)
                 };
+                if let Some(live) = policy.probe_sources.get(table_oid) {
+                    // PostgreSQL hides a source's indexes from outer joins when
+                    // its UNION ALL arm has a WHERE clause. Keep both arms bare
+                    // and remove future and changed rows above the union.
+                    return format!(
+                        "(SELECT {col_list} FROM (\
+                           SELECT {col_list}, __pgt_future, {pk_hash_expr} AS __pgt_live_row_id \
+                           FROM {live} {alias_q} \
+                           UNION ALL \
+                           SELECT {col_list}, NULL, NULL FROM {delta_cte} WHERE __pgt_action = 'D'\
+                         ) __pgt_old \
+                         WHERE COALESCE(__pgt_old.__pgt_future::int, 0) <> 1 \
+                         AND NOT EXISTS (\
+                           SELECT 1 FROM {delta_cte} __pgt_d \
+                           WHERE pgtrickle.row_probe_v1(__pgt_d.__pgt_row_id) = pgtrickle.row_probe_v1(__pgt_old.__pgt_live_row_id) \
+                             AND __pgt_d.__pgt_row_id = __pgt_old.__pgt_live_row_id\
+                         ){and_filter})",
+                        alias_q = quote_ident(alias),
+                    );
+                }
                 format!(
                     "(SELECT {col_list} FROM \"{schema}\".\"{table_name}\" {alias_q} \
                      WHERE NOT EXISTS (\
@@ -1368,7 +1493,7 @@ pub fn build_filtered_leaf_snapshot_sql(
 pub fn build_pre_change_snapshot_sql(
     op: &OpTree,
     scan_delta_ctes: &HashMap<(u32, String), String>,
-    fallback_oids: &HashSet<u32>,
+    policy: &LeafSnapshotPolicy,
     st_source_pgt_ids: &HashMap<u32, i64>,
 ) -> String {
     match op {
@@ -1381,7 +1506,7 @@ pub fn build_pre_change_snapshot_sql(
             if let Some(delta_cte) = scan_delta_ctes.get(&(*table_oid, alias.clone())) {
                 // Reconstruct this source's old rows without alias collisions across UNION branches.
                 let data_cols: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
-                build_leaf_snapshot_sql(op, delta_cte, &data_cols, fallback_oids, st_source_pgt_ids)
+                build_leaf_snapshot_sql(op, delta_cte, &data_cols, policy, st_source_pgt_ids)
             } else {
                 // No delta for this scan — fall back to current state
                 build_snapshot_sql(op)
@@ -1397,7 +1522,7 @@ pub fn build_pre_change_snapshot_sql(
             left,
             right,
             scan_delta_ctes,
-            fallback_oids,
+            policy,
             st_source_pgt_ids,
         ),
         OpTree::LeftJoin {
@@ -1410,7 +1535,7 @@ pub fn build_pre_change_snapshot_sql(
             left,
             right,
             scan_delta_ctes,
-            fallback_oids,
+            policy,
             st_source_pgt_ids,
         ),
         OpTree::FullJoin {
@@ -1423,17 +1548,12 @@ pub fn build_pre_change_snapshot_sql(
             left,
             right,
             scan_delta_ctes,
-            fallback_oids,
+            policy,
             st_source_pgt_ids,
         ),
         OpTree::Filter { child, predicate } => {
             let snap_fn = |node: &OpTree| {
-                build_pre_change_snapshot_sql(
-                    node,
-                    scan_delta_ctes,
-                    fallback_oids,
-                    st_source_pgt_ids,
-                )
+                build_pre_change_snapshot_sql(node, scan_delta_ctes, policy, st_source_pgt_ids)
             };
             build_filter_snapshot_sql(predicate, child, &snap_fn)
         }
@@ -1443,20 +1563,10 @@ pub fn build_pre_change_snapshot_sql(
             child,
         } => {
             let snap_fn = |node: &OpTree| {
-                build_pre_change_snapshot_sql(
-                    node,
-                    scan_delta_ctes,
-                    fallback_oids,
-                    st_source_pgt_ids,
-                )
+                build_pre_change_snapshot_sql(node, scan_delta_ctes, policy, st_source_pgt_ids)
             };
             let inline_fn = |node: &OpTree| {
-                build_pre_change_inline_from(
-                    node,
-                    scan_delta_ctes,
-                    fallback_oids,
-                    st_source_pgt_ids,
-                )
+                build_pre_change_inline_from(node, scan_delta_ctes, policy, st_source_pgt_ids)
             };
             build_project_snapshot_sql(expressions, aliases, child, &snap_fn, &inline_fn)
         }
@@ -1470,12 +1580,8 @@ pub fn build_pre_change_snapshot_sql(
             join_condition,
             child,
         } => {
-            let child_snap = build_pre_change_snapshot_sql(
-                child,
-                scan_delta_ctes,
-                fallback_oids,
-                st_source_pgt_ids,
-            );
+            let child_snap =
+                build_pre_change_snapshot_sql(child, scan_delta_ctes, policy, st_source_pgt_ids);
             build_lateral_function_snapshot(
                 func_sql,
                 alias,
@@ -1494,12 +1600,7 @@ pub fn build_pre_change_snapshot_sql(
             ..
         } => {
             if column_aliases.is_empty() {
-                build_pre_change_snapshot_sql(
-                    child,
-                    scan_delta_ctes,
-                    fallback_oids,
-                    st_source_pgt_ids,
-                )
+                build_pre_change_snapshot_sql(child, scan_delta_ctes, policy, st_source_pgt_ids)
             } else {
                 // Mirror the ordinal-renaming logic from build_snapshot_sql:
                 // wrap the child in a SELECT that renames columns positionally
@@ -1507,7 +1608,7 @@ pub fn build_pre_change_snapshot_sql(
                 let inner = build_pre_change_snapshot_sql(
                     child,
                     scan_delta_ctes,
-                    fallback_oids,
+                    policy,
                     st_source_pgt_ids,
                 );
                 let child_alias = child.alias();
@@ -1527,20 +1628,10 @@ pub fn build_pre_change_snapshot_sql(
             child,
         } => {
             let snap_fn = |node: &OpTree| {
-                build_pre_change_snapshot_sql(
-                    node,
-                    scan_delta_ctes,
-                    fallback_oids,
-                    st_source_pgt_ids,
-                )
+                build_pre_change_snapshot_sql(node, scan_delta_ctes, policy, st_source_pgt_ids)
             };
             let inline_fn = |node: &OpTree| {
-                build_pre_change_inline_from(
-                    node,
-                    scan_delta_ctes,
-                    fallback_oids,
-                    st_source_pgt_ids,
-                )
+                build_pre_change_inline_from(node, scan_delta_ctes, policy, st_source_pgt_ids)
             };
             build_aggregate_snapshot_sql(group_by, aggregates, child, &snap_fn, &inline_fn)
         }
@@ -1554,7 +1645,7 @@ pub fn build_pre_change_snapshot_sql(
                         build_pre_change_snapshot_sql(
                             child,
                             scan_delta_ctes,
-                            fallback_oids,
+                            policy,
                             st_source_pgt_ids,
                         ),
                         quote_ident(&format!("__pgt_union_{index}")),
@@ -1573,12 +1664,8 @@ pub fn build_pre_change_snapshot_sql(
             // snapshot so its leaf delta CTEs expose the same columns.
             let mut body = body.as_ref().clone();
             body.prune_scan_columns();
-            let body_snap = build_pre_change_snapshot_sql(
-                &body,
-                scan_delta_ctes,
-                fallback_oids,
-                st_source_pgt_ids,
-            );
+            let body_snap =
+                build_pre_change_snapshot_sql(&body, scan_delta_ctes, policy, st_source_pgt_ids);
             let body_cols = body.output_columns();
             let effective_cols = op.output_columns();
 
@@ -1626,11 +1713,11 @@ fn build_pre_change_inline_join_from(
     left: &OpTree,
     right: &OpTree,
     scan_delta_ctes: &HashMap<(u32, String), String>,
-    fallback_oids: &HashSet<u32>,
+    policy: &LeafSnapshotPolicy,
     st_source_pgt_ids: &HashMap<u32, i64>,
 ) -> String {
     let snap_fn = |node: &OpTree| {
-        build_pre_change_snapshot_sql(node, scan_delta_ctes, fallback_oids, st_source_pgt_ids)
+        build_pre_change_snapshot_sql(node, scan_delta_ctes, policy, st_source_pgt_ids)
     };
     build_inline_join_from_with(join_type, condition, left, right, &snap_fn)
 }
@@ -1639,7 +1726,7 @@ fn build_pre_change_inline_join_from(
 fn build_pre_change_inline_from(
     op: &OpTree,
     scan_delta_ctes: &HashMap<(u32, String), String>,
-    fallback_oids: &HashSet<u32>,
+    policy: &LeafSnapshotPolicy,
     st_source_pgt_ids: &HashMap<u32, i64>,
 ) -> Option<String> {
     match op {
@@ -1653,7 +1740,7 @@ fn build_pre_change_inline_from(
             left,
             right,
             scan_delta_ctes,
-            fallback_oids,
+            policy,
             st_source_pgt_ids,
         )),
         OpTree::LeftJoin {
@@ -1666,7 +1753,7 @@ fn build_pre_change_inline_from(
             left,
             right,
             scan_delta_ctes,
-            fallback_oids,
+            policy,
             st_source_pgt_ids,
         )),
         OpTree::FullJoin {
@@ -1679,7 +1766,7 @@ fn build_pre_change_inline_from(
             left,
             right,
             scan_delta_ctes,
-            fallback_oids,
+            policy,
             st_source_pgt_ids,
         )),
         OpTree::LateralFunction {
@@ -1692,12 +1779,8 @@ fn build_pre_change_inline_from(
             join_condition,
             child,
         } => {
-            let child_snapshot = build_pre_change_snapshot_sql(
-                child,
-                scan_delta_ctes,
-                fallback_oids,
-                st_source_pgt_ids,
-            );
+            let child_snapshot =
+                build_pre_change_snapshot_sql(child, scan_delta_ctes, policy, st_source_pgt_ids);
             Some(build_lateral_function_from_clause(
                 func_sql,
                 alias,
@@ -1724,11 +1807,11 @@ fn build_pre_change_join_snapshot(
     left: &OpTree,
     right: &OpTree,
     scan_delta_ctes: &HashMap<(u32, String), String>,
-    fallback_oids: &HashSet<u32>,
+    policy: &LeafSnapshotPolicy,
     st_source_pgt_ids: &HashMap<u32, i64>,
 ) -> String {
     let snap_fn = |node: &OpTree| {
-        build_pre_change_snapshot_sql(node, scan_delta_ctes, fallback_oids, st_source_pgt_ids)
+        build_pre_change_snapshot_sql(node, scan_delta_ctes, policy, st_source_pgt_ids)
     };
     build_join_snapshot_with_filter(join_type, condition, left, right, None, &snap_fn)
 }
@@ -2961,8 +3044,12 @@ mod tests {
             ((301, "l1".to_string()), "delta_l1".to_string()),
             ((401, "r1".to_string()), "delta_r1".to_string()),
         ]);
-        let pre_change =
-            build_pre_change_snapshot_sql(&tree, &scan_deltas, &HashSet::new(), &HashMap::new());
+        let pre_change = build_pre_change_snapshot_sql(
+            &tree,
+            &scan_deltas,
+            &LeafSnapshotPolicy::default(),
+            &HashMap::new(),
+        );
         assert!(pre_change.contains("delta_p"), "{pre_change}");
         assert!(pre_change.contains("delta_l0"), "{pre_change}");
         assert!(pre_change.contains("delta_r0"), "{pre_change}");
@@ -3037,8 +3124,12 @@ mod tests {
             "{snapshot}"
         );
 
-        let pre_change =
-            build_pre_change_snapshot_sql(&tree, &HashMap::new(), &HashSet::new(), &HashMap::new());
+        let pre_change = build_pre_change_snapshot_sql(
+            &tree,
+            &HashMap::new(),
+            &LeafSnapshotPolicy::default(),
+            &HashMap::new(),
+        );
         assert!(
             pre_change.contains(&format!(
                 "\"left_join\".{}",
@@ -3066,8 +3157,12 @@ mod tests {
         ));
         let scan_deltas = HashMap::from([((1, "r".to_string()), "scan_r_delta".to_string())]);
 
-        let snap =
-            build_pre_change_snapshot_sql(&tree, &scan_deltas, &HashSet::new(), &HashMap::new());
+        let snap = build_pre_change_snapshot_sql(
+            &tree,
+            &scan_deltas,
+            &LeafSnapshotPolicy::default(),
+            &HashMap::new(),
+        );
         assert!(snap.contains("scan_r_delta"));
         assert!(snap.contains("__pgt_action = 'D'"));
         assert!(snap.contains("CROSS JOIN LATERAL mdm_graph.normalize_text(r.raw_value)"));
@@ -3523,7 +3618,7 @@ mod tests {
     fn test_di2_leaf_snapshot_scan_single_pk() {
         // DI-2: Scan with single-column PK uses NOT EXISTS + pg_trickle_hash.
         let op = scan_with_pk(1, "orders", "public", "o", &["id", "amount"], &["id"]);
-        let no_fallback = HashSet::new();
+        let no_fallback = LeafSnapshotPolicy::default();
         let sql = build_leaf_snapshot_sql(
             &op,
             "scan_o",
@@ -3551,10 +3646,96 @@ mod tests {
     }
 
     #[test]
+    fn test_tolerates_extra_leaf_rows_rejects_fallible_join_expressions() {
+        let left = || scan(1, "a", "public", "a", &["id", "v"]);
+        let right = || scan(2, "b", "public", "b", &["id", "v"]);
+        let equal = || eq_cond("a", "id", "b", "id");
+        let divides = || binop("<", binop("/", lit("10"), qcolref("a", "v")), lit("3"));
+        assert!(tolerates_extra_leaf_rows(&inner_join(
+            equal(),
+            left(),
+            right()
+        )));
+        assert!(!tolerates_extra_leaf_rows(&inner_join(
+            binop("AND", equal(), divides()),
+            left(),
+            right()
+        )));
+        // Above the join the anti-join may still be pending; on a scan it cannot.
+        assert!(!tolerates_extra_leaf_rows(&filter(
+            divides(),
+            inner_join(equal(), left(), right())
+        )));
+        assert!(tolerates_extra_leaf_rows(&inner_join(
+            equal(),
+            filter(divides(), left()),
+            right()
+        )));
+        // A cast can overflow, and a user-defined type can compare with any code.
+        let typed = |id: u32, alias: &str, type_oid: u32| {
+            let mut op = scan(id, alias, "public", alias, &["id"]);
+            if let OpTree::Scan { columns, .. } = &mut op {
+                columns[0].type_oid = type_oid;
+            }
+            op
+        };
+        for (a, b, tolerated) in [
+            (20, 23, true),
+            (25, 25, true),
+            (1700, 701, false),
+            (90_000, 90_000, false),
+        ] {
+            let join = inner_join(equal(), typed(1, "a", a), typed(2, "b", b));
+            assert_eq!(tolerates_extra_leaf_rows(&join), tolerated, "{a} = {b}");
+        }
+        // Affected groups are matched by a join on the grouping expression.
+        let ratio = || binop("/", lit("10"), qcolref("a", "v"));
+        let joined = || inner_join(equal(), left(), right());
+        for (group, tolerated) in [(qcolref("a", "v"), true), (ratio(), false)] {
+            let tree = aggregate(vec![group], vec![count_star("n")], joined());
+            assert_eq!(tolerates_extra_leaf_rows(&tree), tolerated);
+        }
+        assert!(!tolerates_extra_leaf_rows(&aggregate(
+            vec![colref("m")],
+            vec![count_star("n")],
+            project(vec![ratio()], vec!["m"], joined()),
+        )));
+    }
+
+    #[test]
+    fn test_leaf_snapshot_probe_source_keeps_union_arms_unfiltered() {
+        let op = scan_with_pk(1, "orders", "public", "o", &["id", "amount"], &["id"]);
+        let policy = LeafSnapshotPolicy {
+            probe_sources: HashMap::from([(1, "pg_temp.\"live_o\"".into())]),
+            ..Default::default()
+        };
+        let sql = build_filtered_leaf_snapshot_sql(
+            &op,
+            "scan_o",
+            &["id".into(), "amount".into()],
+            &policy,
+            &HashMap::new(),
+            Some("\"id\" IN (SELECT 1)"),
+        );
+        // A WHERE clause on the live arm would hide the source's indexes.
+        assert!(
+            sql.contains("FROM pg_temp.\"live_o\" \"o\" UNION ALL"),
+            "{sql}"
+        );
+        assert!(
+            sql.contains("COALESCE(__pgt_old.__pgt_future::int, 0) <> 1"),
+            "{sql}"
+        );
+        assert!(sql.contains("NOT EXISTS"), "{sql}");
+        assert!(sql.ends_with("AND (\"id\" IN (SELECT 1)))"), "{sql}");
+        assert!(!sql.contains("\"public\".\"orders\""), "{sql}");
+    }
+
+    #[test]
     fn test_di2_leaf_snapshot_scan_multi_pk() {
         // DI-2: Scan with multi-column PK uses pg_trickle_hash_multi.
         let op = scan_with_pk(1, "t", "public", "t", &["a", "b", "val"], &["a", "b"]);
-        let no_fallback = HashSet::new();
+        let no_fallback = LeafSnapshotPolicy::default();
         let sql = build_leaf_snapshot_sql(
             &op,
             "scan_t",
@@ -3584,7 +3765,7 @@ mod tests {
                 build_pre_change_snapshot_sql(
                     &scan(oid, table, "public", "l", &["value"]),
                     &deltas,
-                    &HashSet::new(),
+                    &LeafSnapshotPolicy::default(),
                     &HashMap::new(),
                 )
             })
@@ -3601,7 +3782,7 @@ mod tests {
     #[test]
     fn test_di2_leaf_snapshot_scan_keyless() {
         let op = scan(1, "t", "public", "t", &["x", "y"]);
-        let no_fallback = HashSet::new();
+        let no_fallback = LeafSnapshotPolicy::default();
         let sql = build_leaf_snapshot_sql(
             &op,
             "scan_t",
@@ -3644,6 +3825,10 @@ mod tests {
                 3,
             ),
         ] {
+            let fallback = LeafSnapshotPolicy {
+                fallback_oids: fallback,
+                ..Default::default()
+            };
             let sql = build_filtered_leaf_snapshot_sql(
                 op,
                 "source_delta",
@@ -3683,7 +3868,7 @@ mod tests {
             vec![count_star("cnt")],
             scan(1, "t", "public", "t", &["id", "region"]),
         );
-        let no_fallback = HashSet::new();
+        let no_fallback = LeafSnapshotPolicy::default();
         let sql = build_leaf_snapshot_sql(
             &child,
             "agg_delta",
@@ -3706,8 +3891,8 @@ mod tests {
         // DI-2 per-leaf fallback: when source OID is in fallback set,
         // Scan uses EXCEPT ALL instead of NOT EXISTS.
         let op = scan_with_pk(42, "orders", "public", "o", &["id", "amount"], &["id"]);
-        let mut fallback = HashSet::new();
-        fallback.insert(42u32);
+        let mut fallback = LeafSnapshotPolicy::default();
+        fallback.fallback_oids.insert(42u32);
         let sql = build_leaf_snapshot_sql(
             &op,
             "scan_o",
@@ -3734,8 +3919,8 @@ mod tests {
         // DI-2 per-leaf fallback: unrelated OID in fallback set does not
         // affect this Scan.
         let op = scan_with_pk(42, "orders", "public", "o", &["id", "amount"], &["id"]);
-        let mut fallback = HashSet::new();
-        fallback.insert(99u32); // different OID
+        let mut fallback = LeafSnapshotPolicy::default();
+        fallback.fallback_oids.insert(99u32); // different OID
         let sql = build_leaf_snapshot_sql(
             &op,
             "scan_o",
@@ -3775,8 +3960,12 @@ mod tests {
             ((1, "a".to_string()), "delta_a".to_string()),
             ((2, "b".to_string()), "delta_b".to_string()),
         ]);
-        let pre =
-            build_pre_change_snapshot_sql(&agg, &scan_deltas, &HashSet::new(), &HashMap::new());
+        let pre = build_pre_change_snapshot_sql(
+            &agg,
+            &scan_deltas,
+            &LeafSnapshotPolicy::default(),
+            &HashMap::new(),
+        );
         assert!(pre.contains("delta_a"), "{pre}");
         assert!(pre.contains("delta_b"), "{pre}");
         assert!(pre.contains(r#"GROUP BY "b"."k""#), "{pre}");
@@ -3809,8 +3998,12 @@ mod tests {
         assert!(snap.contains(r#"GROUP BY "join"."b__k""#), "{snap}");
 
         let scan_deltas = HashMap::from([((1, "a".to_string()), "delta_a".to_string())]);
-        let pre =
-            build_pre_change_snapshot_sql(&agg, &scan_deltas, &HashSet::new(), &HashMap::new());
+        let pre = build_pre_change_snapshot_sql(
+            &agg,
+            &scan_deltas,
+            &LeafSnapshotPolicy::default(),
+            &HashMap::new(),
+        );
         assert!(pre.contains(r#""join"."b__k" AS "k""#), "{pre}");
         assert!(pre.contains(r#"GROUP BY "join"."b__k""#), "{pre}");
         assert!(pre.contains("delta_a"), "{pre}");
@@ -3863,8 +4056,12 @@ mod tests {
         assert!(snap.contains("__having_sub WHERE (n > 1)"), "{snap}");
 
         let scan_deltas = HashMap::from([((1, "a".to_string()), "delta_a".to_string())]);
-        let pre =
-            build_pre_change_snapshot_sql(&having, &scan_deltas, &HashSet::new(), &HashMap::new());
+        let pre = build_pre_change_snapshot_sql(
+            &having,
+            &scan_deltas,
+            &LeafSnapshotPolicy::default(),
+            &HashMap::new(),
+        );
         assert!(pre.contains("__having_sub WHERE (n > 1)"), "{pre}");
         assert!(pre.contains("delta_a"), "{pre}");
     }

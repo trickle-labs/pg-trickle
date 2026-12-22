@@ -502,6 +502,160 @@ pub struct RefreshRecord {
     pub plan_identity: Option<i64>,
 }
 
+/// Narrow catalog projection containing only the columns required for
+/// scheduler eligibility, tiering, load-shedding, group policy, and backoff
+/// checks (#1681). Avoids loading/decoding `defining_query`, `frontier`,
+/// `window_strategy`, and avoids per-row `to_jsonb(st)` serialization.
+#[derive(Debug, Clone)]
+pub struct StreamTableEligibility {
+    pub pgt_id: i64,
+    pub status: StStatus,
+    pub schedule: Option<String>,
+    pub refresh_mode: RefreshMode,
+    pub is_populated: bool,
+    pub needs_reinit: bool,
+    pub orchestration_mode: String,
+    pub refresh_tier: String,
+    pub target_freshness_mode: Option<String>,
+    pub last_refresh_epoch_secs: Option<f64>,
+    pub last_refresh_age_secs: Option<f64>,
+    pub since_last_or_created_secs: Option<f64>,
+    pub diamond_consistency: DiamondConsistency,
+    pub diamond_schedule_policy: DiamondSchedulePolicy,
+    pub freshness_deadline_ms: Option<i64>,
+    pub in_shadow_build: bool,
+    pub pooler_compatibility_mode: bool,
+}
+
+const STREAM_TABLE_ELIGIBILITY_SELECT: &str = "SELECT pgt_id, status, schedule, refresh_mode, \
+                     is_populated, needs_reinit, \
+                     COALESCE(orchestration_mode, 'MANAGED') AS orchestration_mode, \
+                     COALESCE(refresh_tier, 'hot') AS refresh_tier, \
+                     target_freshness_mode, \
+                     EXTRACT(EPOCH FROM last_refresh_at)::double precision AS last_refresh_epoch_secs, \
+                     EXTRACT(EPOCH FROM (now() - last_refresh_at))::double precision AS last_refresh_age_secs, \
+                     EXTRACT(EPOCH FROM (now() - COALESCE(last_refresh_at, created_at)))::double precision AS since_last_or_created_secs, \
+                     COALESCE(diamond_consistency, 'atomic') AS diamond_consistency, \
+                     COALESCE(diamond_schedule_policy, 'fastest') AS diamond_schedule_policy, \
+                     freshness_deadline_ms, \
+                     COALESCE(in_shadow_build, FALSE) AS in_shadow_build, \
+                     COALESCE(pooler_compatibility_mode, FALSE) AS pooler_compatibility_mode \
+                     FROM pgtrickle.pgt_stream_tables";
+
+impl StreamTableEligibility {
+    /// Load lightweight eligibility projections for active stream tables among `pgt_ids`.
+    ///
+    /// Uses a single `WHERE pgt_id = ANY($1) AND status = 'ACTIVE'` query so each
+    /// scheduler sweep performs O(1) SPI round-trips and O(N) narrow row fetches
+    /// instead of per-ID full `StreamTableMeta` loads and decodes.
+    ///
+    /// Never cached persistently across ticks; callers discard the returned map
+    /// at the end of the scheduler tick and always reload authoritative
+    /// `StreamTableMeta` before execution and after acquiring locks.
+    pub fn get_active_by_ids(
+        pgt_ids: &[i64],
+    ) -> Result<std::collections::HashMap<i64, Self>, PgTrickleError> {
+        let mut results = std::collections::HashMap::with_capacity(pgt_ids.len());
+        if pgt_ids.is_empty() {
+            return Ok(results);
+        }
+
+        Spi::connect(|client| {
+            // nosemgrep: rust.spi.connect_mut.dynamic-format — fixed SQL and bound array parameter; no identifier interpolation.
+            let table = client
+                .select(
+                    &format!("{STREAM_TABLE_ELIGIBILITY_SELECT} WHERE pgt_id = ANY($1) AND status = 'ACTIVE'"),
+                    None,
+                    &[pgt_ids.to_vec().into()],
+                )
+                .map_err(|e: pgrx::spi::SpiError| PgTrickleError::SpiError(e.to_string()))?;
+
+            for row in table {
+                match Self::from_spi_heap_tuple(&row) {
+                    Ok(meta) => {
+                        results.insert(meta.pgt_id, meta);
+                    }
+                    Err(e) => {
+                        pgrx::warning!(
+                            "Skipping corrupted ST eligibility row in get_active_by_ids: {}",
+                            e
+                        );
+                    }
+                }
+            }
+            Ok(results)
+        })
+    }
+
+    fn from_spi_heap_tuple(row: &SpiHeapTupleData<'_>) -> Result<Self, PgTrickleError> {
+        let map_spi = |e: pgrx::spi::SpiError| PgTrickleError::SpiError(e.to_string());
+
+        let pgt_id = row
+            .get::<i64>(1)
+            .map_err(map_spi)?
+            .ok_or_else(|| PgTrickleError::InternalError("pgt_id is NULL".into()))?;
+        let status_str = row
+            .get::<String>(2)
+            .map_err(map_spi)?
+            .unwrap_or_else(|| "INITIALIZING".into());
+        let status = StStatus::from_str(&status_str)?;
+        let schedule = row.get::<String>(3).map_err(map_spi)?;
+        let refresh_mode_str = row
+            .get::<String>(4)
+            .map_err(map_spi)?
+            .unwrap_or_else(|| "DIFFERENTIAL".into());
+        let refresh_mode = RefreshMode::from_str(&refresh_mode_str)?;
+        let is_populated = row.get::<bool>(5).map_err(map_spi)?.unwrap_or(false);
+        let needs_reinit = row.get::<bool>(6).map_err(map_spi)?.unwrap_or(false);
+        let orchestration_mode = row
+            .get::<String>(7)
+            .map_err(map_spi)?
+            .unwrap_or_else(|| "MANAGED".into());
+        let refresh_tier = row
+            .get::<String>(8)
+            .map_err(map_spi)?
+            .unwrap_or_else(|| "hot".into());
+        let target_freshness_mode = row.get::<String>(9).map_err(map_spi)?;
+        let last_refresh_epoch_secs = row.get::<f64>(10).map_err(map_spi)?;
+        let last_refresh_age_secs = row.get::<f64>(11).map_err(map_spi)?;
+        let since_last_or_created_secs = row.get::<f64>(12).map_err(map_spi)?;
+        let diamond_consistency_str = row
+            .get::<String>(13)
+            .map_err(map_spi)?
+            .unwrap_or_else(|| "atomic".into());
+        let diamond_consistency = DiamondConsistency::from_sql_str(&diamond_consistency_str);
+        let diamond_schedule_policy_str = row
+            .get::<String>(14)
+            .map_err(map_spi)?
+            .unwrap_or_else(|| "fastest".into());
+        let diamond_schedule_policy =
+            DiamondSchedulePolicy::from_sql_str(&diamond_schedule_policy_str).unwrap_or_default();
+        let freshness_deadline_ms = row.get::<i64>(15).map_err(map_spi)?;
+        let in_shadow_build = row.get::<bool>(16).map_err(map_spi)?.unwrap_or(false);
+        let pooler_compatibility_mode = row.get::<bool>(17).map_err(map_spi)?.unwrap_or(false);
+
+        Ok(Self {
+            pgt_id,
+            status,
+            schedule,
+            refresh_mode,
+            is_populated,
+            needs_reinit,
+            orchestration_mode,
+            refresh_tier,
+            target_freshness_mode,
+            last_refresh_epoch_secs,
+            last_refresh_age_secs,
+            since_last_or_created_secs,
+            diamond_consistency,
+            diamond_schedule_policy,
+            freshness_deadline_ms,
+            in_shadow_build,
+            pooler_compatibility_mode,
+        })
+    }
+}
+
 const STREAM_TABLE_SELECT: &str = "SELECT pgt_id, pgt_relid, pgt_name, pgt_schema, defining_query, \
                      original_query, schedule, refresh_mode, status, is_populated, \
                      data_timestamp, consecutive_errors, needs_reinit, frontier, \

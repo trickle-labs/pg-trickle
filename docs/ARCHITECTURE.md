@@ -619,6 +619,66 @@ Each tick of the main loop performs the following steps inside a single transact
 6. **Slot health** — Check replication slot health and emit `NOTIFY` alerts.
 7. **Prune retry state** — Remove backoff entries for STs that no longer exist.
 
+#### Two-Stage Eligibility Evaluation (#1681)
+
+Both sequential and parallel dispatch separate cheap eligibility checks from
+full `StreamTableMeta` loading:
+
+1. **Stage 1 (per-tick batched narrow projection)** — Once per sweep, the
+   scheduler calls `StreamTableEligibility::get_active_by_ids(&pgt_ids)`
+   (`WHERE pgt_id = ANY($1) AND status = 'ACTIVE'`). The projection fetches only
+   scalar scheduling columns (`status`, `schedule`, `refresh_mode`,
+   `is_populated`, `needs_reinit`, `orchestration_mode`, `refresh_tier`,
+   `target_freshness_mode`, `last_refresh_at` epoch/age expressions,
+   `diamond_consistency`, `diamond_schedule_policy`, `freshness_deadline_ms`,
+   `in_shadow_build`, and `pooler_compatibility_mode`) — avoiding
+   `defining_query`, `frontier`, `window_strategy`, and the four per-row
+   `to_jsonb(st)` serializations in `STREAM_TABLE_SELECT`. The map is strictly
+   scoped to a single tick transaction (never cached persistently).
+2. **Stage 2 (authoritative full metadata reload)** — Whenever Stage 1 returns
+   `PotentiallyDue` or `NeedsFullCheck` (or if the batch query fails), the
+   scheduler loads a fresh `StreamTableMeta` via `load_st_by_id()` and runs the
+   existing full decision path. Authoritative worker reads, admission fences,
+   `FOR UPDATE SKIP LOCKED` checks, and post-lock metadata reloads are
+   unchanged; a Stage 1 snapshot never authorizes execution.
+
+Eligibility contract and conservative fallbacks:
+
+- **Active-only selection preserved (#1679):** `get_active_by_ids` filters to
+  `status = 'ACTIVE'`, matching `load_st_by_id()`. Although some downstream
+  caller checks still test `Active || Initializing`, non-`ACTIVE` streams
+  (including `INITIALIZING`, `SUSPENDED`, and `ERROR`) remain excluded during
+  normal eligibility evaluation.
+- **Definite exclusions (`NotDue`):** `EXTERNAL` orchestration, `manual`
+  schedules, `IMMEDIATE` refresh mode, duration/cron schedules whose next due
+  time has not elapsed (preserving tier multipliers, deterministic jitter, and
+  backoff), and `frozen` tier streams when no reminder alert is due.
+- **Conservative fallbacks (`NeedsFullCheck`):** `needs_reinit = true`,
+  `is_populated = false`, controller-owned `target_freshness_mode = 'INTERVAL'`
+  (including volatile `FULL` query re-evaluation), `CALCULATED` streams
+  (`schedule IS NULL`), unparseable schedules (preserving warning logs), and
+  `frozen` streams whose reminder alert is due.
+- **Trade-off (sequential mode):** Matching parallel mode, sequential mode skips
+  `check_unlogged_buffer_crash_recovery()`, gating, and watermark checks for
+  streams classified `NotDue` in Stage 1. Buffer validation still runs before
+  every refresh executes and for any stream entering Stage 2.
+- **Measured trade-offs vs post-#1679 baseline (PostgreSQL 18.7, arm64, 100 ms
+  scheduler interval, normalized per completed sweep):**
+  - At 32 / 64 / 256 idle streams, full metadata loads dropped from
+    `127.7 / 256.0 / 1,003.1` per sweep (sequential) and `32.0 / 64.0 / 255.7`
+    per sweep (parallel) to **`0.0` per sweep**, replaced by `1.0` batched
+    eligibility query per sweep. Scheduler CPU/sweep dropped from
+    `62.3 / 113.0 / 441.1 ms` to `18.8 / 27.1 / 88.1 ms` (sequential) and from
+    `21.9 / 32.9 / 121.5 ms` to `21.0 / 27.2 / 85.2 ms` (parallel).
+  - At 1,024 idle streams (`ANALYZE`-normalized), full metadata loads dropped
+    from `4,540.0` to **`0.0`/sweep** (sequential; CPU/sweep `1,925.0 → 323.2 ms`,
+    **6.0× faster**) and from `1,257.5` to **`0.0`/sweep** (parallel; CPU/sweep
+    `618.2 → 302.5 ms`, **2.0× faster**). The narrow batch query itself ran in
+    `1.5–1.8 ms/sweep` (vs `133.7–481.4 ms/sweep` for `STREAM_TABLE_SELECT`).
+  - Remaining idle per-sweep cost at 1,024 streams is dominated by non-#1681
+    paths (`FRONTIER_SOURCES` at ~`99–122 ms/sweep` and
+    `effective_requested_mode_for_source()` at ~`1,024` calls/sweep).
+
 #### Sequential Processing (`parallel_refresh_mode = 'off'`)
 
 When `parallel_refresh_mode = 'off'`, each per-database scheduler processes
