@@ -10,6 +10,8 @@ from unittest.mock import patch
 
 from scripts import run_release_criterion as criterion
 
+ROOT = Path(__file__).resolve().parents[1]
+
 
 class ReleaseCriterionTests(unittest.TestCase):
     @staticmethod
@@ -30,7 +32,15 @@ class ReleaseCriterionTests(unittest.TestCase):
         return contract
 
     @staticmethod
-    def invoke(root: Path, measurement: Path, candidate_values=(2_000.0, 2_000.0, 2_000.0), *, fail_first=False):
+    def invoke(
+        root: Path,
+        measurement: Path,
+        candidate_values=(2_000.0, 2_000.0, 2_000.0),
+        *,
+        fail_first=False,
+        mismatched_criterion=False,
+        args=None,
+    ):
         values = {"candidate": iter(candidate_values), "baseline": iter((2_000.0, 2_000.0, 2_000.0))}
         calls = []
 
@@ -50,7 +60,7 @@ class ReleaseCriterionTests(unittest.TestCase):
                     "profile": "bench",
                     "features": "pg18",
                     "cargo_lock_sha256": "c" * 64,
-                    "criterion_version": "0.5.1",
+                    "criterion_version": "0.5.2" if mismatched_criterion and side == "candidate" else "0.5.1",
                     "binaries": {
                         "diff_operators": {"path": "target/bench", "size_bytes": 1, "sha256": "a" * 64}
                     },
@@ -74,12 +84,20 @@ class ReleaseCriterionTests(unittest.TestCase):
         with (
             patch.object(criterion, "ROOT", root),
             patch.object(criterion, "run", side_effect=fake_run),
-            patch.object(criterion, "git_commit", return_value="a" * 40),
+            patch.object(
+                criterion,
+                "git_commit",
+                side_effect=lambda project, ref="HEAD": "b" * 40
+                if ref == "baseline-ref" or (args is not None and "--baseline-ref" in args and project != root)
+                else "a" * 40,
+            ),
             patch.object(criterion, "collect_environment", return_value=environment),
             patch.object(criterion.subprocess, "run", return_value=None),
             patch.dict(os.environ, {"PGS_RELEASE_MEASUREMENT_JSON": str(measurement)}),
         ):
-            code = criterion.main(["--same-source", "--shard-id", "test", "--bench", "diff_operators"])
+            code = criterion.main(
+                args or ["--same-source", "--shard-id", "test", "--bench", "diff_operators"]
+            )
         return code, calls
 
     def test_fixed_pair_order_and_raw_provenance_are_archived(self) -> None:
@@ -104,6 +122,7 @@ class ReleaseCriterionTests(unittest.TestCase):
             self.assertIn("runs/01-candidate/criterion/group/benchmark/new/estimates.json", names)
             self.assertIn("runs/06-baseline/criterion/group/benchmark/new/estimates.json", names)
             self.assertEqual(result["raw_evidence"][0]["sha256"], criterion._sha256(archive_path))
+            self.assertEqual(result["samples"][0]["estimates"], {"group/benchmark": 2_000.0})
 
     def test_v011_uses_published_v010_as_the_previous_release_baseline(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -137,6 +156,49 @@ class ReleaseCriterionTests(unittest.TestCase):
                 result = json.loads(measurement.read_text(encoding="utf-8"))
                 self.assertEqual(code, 1)
                 self.assertEqual(result["status"], expected)
+
+    def test_different_criterion_versions_are_invalid(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            self.setup_root(root)
+            measurement = root / "results/criterion.json"
+            measurement.parent.mkdir()
+            code, _ = self.invoke(root, measurement, mismatched_criterion=True)
+            result = json.loads(measurement.read_text(encoding="utf-8"))
+            self.assertEqual(code, 1)
+            self.assertEqual(result["status"], "invalid_measurement")
+            self.assertIn("same Criterion version", result["errors"][0])
+
+    def test_explicit_baseline_ref_uses_published_release_policy_and_fixed_pairs(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            self.setup_root(root)
+            measurement = root / "results/criterion.json"
+            measurement.parent.mkdir()
+            code, _ = self.invoke(
+                root,
+                measurement,
+                args=["--baseline-ref", "baseline-ref", "--shard-id", "test", "--bench", "diff_operators"],
+            )
+            result = json.loads(measurement.read_text(encoding="utf-8"))
+            self.assertEqual(code, 0)
+            self.assertEqual(result["status"], "pass")
+            self.assertEqual(result["baseline_version"], "explicit-ref")
+            self.assertEqual(result["provenance"]["baseline"]["ref"], "baseline-ref")
+            self.assertEqual(result["provenance"]["baseline"]["commit"], "b" * 40)
+            self.assertEqual(len(result["samples"]), 6)
+
+    def test_scheduled_ci_benchmark_gate_uses_fixed_paired_runner_without_retry(self) -> None:
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        start = workflow.index("  bench-regression:")
+        end = workflow.index("  # ── Benchmarks", start)
+        job = workflow[start:end]
+        self.assertIn("scripts/run_release_criterion.py", job)
+        self.assertIn("--baseline-ref", job)
+        self.assertIn("- refresh_bench", job)
+        self.assertIn("- diff_operators", job)
+        self.assertNotIn("criterion_regression_check.py", job)
+        self.assertNotIn("re-run", job)
 
     def test_failed_run_retains_partial_artifact_and_is_invalid(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

@@ -6,12 +6,15 @@ on:
       - 'scripts/criterion_regression_check.py'
       - 'scripts/run_benchmarks.sh'
       - 'scripts/run_release_criterion.py'
+      - 'scripts/run_criterion_regression_control.py'
+      - 'benches/criterion_control.rs'
       - 'scripts/test_criterion_regression_check.py'
       - 'scripts/test_run_release_criterion.py'
       - 'scripts/test_release_qualification_parallel.py'
       - 'scripts/assemble_release_qualification.py'
       - '.github/workflows/criterion-methodology.yml'
       - '.github/workflows/release.yml'
+      - '.github/workflows/ci.yml'
       - '.github/actions/setup-pgrx/action.yml'
       - 'Cargo.toml'
       - 'Cargo.lock'
@@ -86,5 +89,40 @@ jobs:
         with:
           name: criterion-methodology-${{ matrix.id }}
           path: target/criterion-methodology/
+          retention-days: 30
+          if-no-files-found: error
+
+  measured-regression-control:
+    name: Measured regression control (${{ matrix.runner }})
+    needs: controls
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        runner:
+          - ubuntu-22.04
+          - ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Setup pgrx environment
+        uses: ./.github/actions/setup-pgrx
+      - name: Measure and detect deliberate regression
+        env:
+          PGT_RUNNER_CLASS: ${{ matrix.runner }}
+        run: >-
+          python3 scripts/run_criterion_regression_control.py
+          --output-dir target/criterion-methodology/regression-control
+      - name: Retain measured regression control evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: criterion-measured-regression-control-${{ matrix.runner }}
+          path: target/criterion-methodology/regression-control/
           retention-days: 30
           if-no-files-found: error

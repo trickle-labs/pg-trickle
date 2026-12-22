@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import math
 import os
@@ -12,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -25,6 +27,7 @@ if str(ROOT / "benchmarks/pgvector") not in sys.path:
 import release_evidence  # noqa: E402
 import release_qualification_plan as plan_mod  # noqa: E402
 import run_release_centroid_cost as centroid_runner  # noqa: E402
+import run_release_criterion as criterion_runner  # noqa: E402
 import run_release_live_rag as live_rag_runner  # noqa: E402
 
 
@@ -421,6 +424,86 @@ def _merge_centroid_cost_measurements(
     return merged, len(ordered_cases)
 
 
+def _criterion_archive_json(archive: tarfile.TarFile, members: dict[str, tarfile.TarInfo], name: str) -> Any:
+    member = members.get(name)
+    if member is None or not member.isfile() or member.size > 8 * 1024 * 1024:
+        raise ValueError(f"Criterion raw archive is missing or has an invalid JSON member: {name}")
+    stream = archive.extractfile(member)
+    if stream is None:
+        raise ValueError(f"Criterion raw archive member cannot be read: {name}")
+    try:
+        return json.loads(stream.read())
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError(f"Criterion raw archive has malformed JSON: {name}") from error
+
+
+def _verify_criterion_archive(
+    archive_path: Path,
+    measurement: dict[str, Any],
+    *,
+    baseline_build: dict[str, Any],
+    candidate_build: dict[str, Any],
+) -> None:
+    try:
+        with tarfile.open(fileobj=io.BytesIO(archive_path.read_bytes()), mode="r:gz") as archive:
+            archive_members = archive.getmembers()
+            names = [member.name for member in archive_members]
+            if len(names) != len(set(names)) or any(name.startswith("/") or ".." in Path(name).parts for name in names):
+                raise ValueError("Criterion raw archive has duplicate or unsafe member paths")
+            members = {member.name: member for member in archive_members}
+            environment = measurement["provenance"]["environment"]
+            if _criterion_archive_json(archive, members, "environment.json") != environment:
+                raise ValueError("Criterion raw archive environment does not match provenance")
+            expected_builds = {"baseline": baseline_build, "candidate": candidate_build}
+            if _criterion_archive_json(archive, members, "builds.json") != expected_builds:
+                raise ValueError("Criterion raw archive build manifests do not match provenance")
+
+            samples = measurement["samples"]
+            for sample in samples:
+                order = sample["order"]
+                side = sample["side"]
+                prefix = f"runs/{order:02d}-{side}/criterion/"
+                estimates: dict[str, float] = {}
+                for name, member in members.items():
+                    if not name.startswith(prefix) or not name.endswith("/new/estimates.json"):
+                        continue
+                    label = "/".join(name[len(prefix) :].split("/")[:-2])
+                    estimate_data = _criterion_archive_json(archive, members, name)
+                    mean = estimate_data.get("mean") if isinstance(estimate_data, dict) else None
+                    value = mean.get("estimate", mean.get("point_estimate")) if isinstance(mean, dict) else None
+                    if (
+                        not label
+                        or isinstance(value, bool)
+                        or not isinstance(value, (int, float))
+                        or not math.isfinite(value)
+                        or value <= 0
+                        or label in estimates
+                    ):
+                        raise ValueError(f"Criterion raw archive has an invalid estimate: {name}")
+                    estimates[label] = float(value)
+                if not estimates or estimates != sample.get("estimates"):
+                    raise ValueError(
+                        f"Criterion raw archive estimates do not match measurement sample {order}"
+                    )
+                run_metadata = _criterion_archive_json(archive, members, f"runs/{order:02d}-{side}/run.json")
+                sample_metadata = {key: value for key, value in sample.items() if key != "estimates"}
+                side_build = baseline_build if side == "baseline" else candidate_build
+                run_build = _criterion_archive_json(archive, members, f"runs/{order:02d}-{side}/build.json")
+                if run_metadata != sample_metadata or run_build != side_build:
+                    raise ValueError(f"Criterion raw archive metadata does not match measurement sample {order}")
+    except (OSError, tarfile.TarError) as error:
+        raise ValueError("Criterion raw evidence is not a readable gzip tar archive") from error
+
+    recomputed = criterion_runner.compare_paired_estimates(
+        samples,
+        threshold=float(measurement["threshold_fraction"]),
+        minimum_delta_ns=float(measurement["minimum_absolute_delta_ns"]),
+    )
+    for key in ("status", "benchmarks", "candidate_only_benchmarks", "compared_benchmarks"):
+        if measurement.get(key) != recomputed.get(key):
+            raise ValueError(f"Criterion structured comparison does not match raw estimates ({key})")
+
+
 def _merge_criterion_measurements(
     ordered_shards: list[tuple[dict[str, Any], dict[str, Any], Path, Path]],
     *,
@@ -521,6 +604,14 @@ def _merge_criterion_measurements(
                 raise ValueError(f"criterion-regression shard {shard_id!r} {side} build identity is missing")
             if set(builds["binaries"]) != set(shard_spec["selector"]["benches"]):
                 raise ValueError(f"criterion-regression shard {shard_id!r} {side} binary inventory is incomplete")
+        baseline_criterion = baseline_provenance["builds"].get("criterion_version")
+        candidate_criterion = candidate_provenance["builds"].get("criterion_version")
+        if (
+            not isinstance(baseline_criterion, str)
+            or baseline_criterion != candidate_criterion
+            or environment["toolchain"].get("criterion_version") != candidate_criterion
+        ):
+            raise ValueError(f"criterion-regression shard {shard_id!r} used mismatched Criterion versions")
         shard_benches = measurement.get("benches")
         if shard_benches != shard_spec["selector"]["benches"]:
             raise ValueError(
@@ -565,15 +656,29 @@ def _merge_criterion_measurements(
                 raise ValueError(f"criterion-regression shard {shard_id!r} raw evidence file missing: {rel!r}")
             raw_evidence.add(path.relative_to(workspace).as_posix())
         raw_records = measurement.get("raw_evidence")
-        if not isinstance(raw_records, list) or not raw_records:
-            raise ValueError(f"criterion-regression shard {shard_id!r} raw evidence checksums are missing")
+        raw_files = measurement.get("raw_evidence_files")
+        if (
+            not isinstance(raw_files, list)
+            or len(raw_files) != 1
+            or not isinstance(raw_records, list)
+            or len(raw_records) != 1
+            or not isinstance(raw_records[0], dict)
+            or raw_records[0].get("path") != raw_files[0]
+        ):
+            raise ValueError(f"criterion-regression shard {shard_id!r} must have one checksummed raw archive")
         for raw_record in raw_records:
-            if not isinstance(raw_record, dict) or raw_record.get("path") not in measurement.get("raw_evidence_files", []):
+            if not isinstance(raw_record, dict) or raw_record.get("path") not in raw_files:
                 raise ValueError(f"criterion-regression shard {shard_id!r} has invalid raw evidence record")
             path = (workspace / raw_record["path"]).resolve()
             data = path.read_bytes()
             if len(data) != raw_record.get("size_bytes") or hashlib.sha256(data).hexdigest() != raw_record.get("sha256"):
                 raise ValueError(f"criterion-regression shard {shard_id!r} raw evidence digest mismatch")
+            _verify_criterion_archive(
+                path,
+                measurement,
+                baseline_build=baseline_provenance["builds"],
+                candidate_build=candidate_provenance["builds"],
+            )
         raw_evidence.add(log_path.relative_to(workspace).as_posix())
         shard_summaries.append(
             {

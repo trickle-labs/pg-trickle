@@ -257,7 +257,9 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         help="Run specific Criterion bench target(s) on this runner",
     )
-    parser.add_argument("--same-source", action="store_true", help="Run the A/A hosted methodology control")
+    baseline = parser.add_mutually_exclusive_group()
+    baseline.add_argument("--same-source", action="store_true", help="Run the A/A hosted methodology control")
+    baseline.add_argument("--baseline-ref", help="Compare against this exact Git ref using the release policy")
     return parser
 
 
@@ -321,17 +323,17 @@ def main(argv: list[str] | None = None) -> int:
     if len(selected_benches) != len(set(selected_benches)):
         arg_parser.error("duplicate --bench targets are not allowed")
 
-    if args.same_source:
+    if args.same_source or args.baseline_ref:
         contracts = list((ROOT / "tests/release").glob("v*-qualification.json"))
         if not contracts:
-            raise FileNotFoundError("no release contract is available for the A/A control policy")
+            raise FileNotFoundError("no release contract is available for the Criterion comparison policy")
         latest_contract = max(
             contracts,
             key=lambda path: tuple(map(int, path.name.removeprefix("v").removesuffix("-qualification.json").split("."))),
         )
         contract = json.loads(latest_contract.read_text(encoding="utf-8"))
-        baseline_version = "same-source"
-        baseline_ref = "HEAD"
+        baseline_version = "same-source" if args.same_source else "explicit-ref"
+        baseline_ref = "HEAD" if args.same_source else args.baseline_ref
     else:
         configure_release(PACKAGE_VERSION)
         contract = json.loads(QUALIFICATION.read_text(encoding="utf-8"))
@@ -379,7 +381,7 @@ def main(argv: list[str] | None = None) -> int:
         baseline_commit = git_commit(ROOT, baseline_ref)
         if args.same_source and candidate_commit != baseline_commit:
             raise ValueError("A/A control candidate and baseline commits do not match")
-        if not args.same_source and BASELINE_TAG != f"v{baseline_version}":
+        if not args.same_source and not args.baseline_ref and BASELINE_TAG != f"v{baseline_version}":
             raise ValueError("selected baseline ref and release version disagree")
         result["candidate_commit"] = candidate_commit
         result["provenance"] = {
@@ -447,11 +449,16 @@ def main(argv: list[str] | None = None) -> int:
         (raw_dir / "builds.json").write_text(json.dumps(build_manifests, indent=2) + "\n", encoding="utf-8")
         result["provenance"]["baseline"]["builds"] = build_manifests["baseline"]
         result["provenance"]["candidate"]["builds"] = build_manifests["candidate"]
+        baseline_criterion = build_manifests["baseline"].get("criterion_version")
+        candidate_criterion = build_manifests["candidate"].get("criterion_version")
+        if not isinstance(baseline_criterion, str) or baseline_criterion != candidate_criterion:
+            raise ValueError(
+                "baseline and candidate benchmark builds must use the same Criterion version "
+                f"(baseline={baseline_criterion!r}, candidate={candidate_criterion!r})"
+            )
         if args.same_source and build_manifests["baseline"] != build_manifests["candidate"]:
             raise ValueError("A/A control baseline and candidate benchmark binaries do not match")
-        result["samples"] = [
-            {key: value for key, value in sample.items() if key != "estimates"} for sample in samples
-        ]
+        result["samples"] = samples
         comparison = compare_paired_estimates(
             samples,
             threshold=policy["threshold_fraction"],

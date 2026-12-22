@@ -1,5 +1,6 @@
 import copy
 import hashlib
+import io
 import json
 import os
 import subprocess
@@ -61,6 +62,24 @@ def _file_ref(path: Path, workspace: Path) -> dict:
         "bytes": len(data),
         "sha256": hashlib.sha256(data).hexdigest(),
     }
+
+
+def _write_criterion_archive(path: Path, samples: list[dict], environment: dict, builds: dict) -> None:
+    with tarfile.open(path, "w:gz") as archive:
+        entries = {"environment.json": environment, "builds.json": builds}
+        for sample in samples:
+            order = sample["order"]
+            side = sample["side"]
+            root = f"runs/{order:02d}-{side}"
+            entries[f"{root}/run.json"] = {key: value for key, value in sample.items() if key != "estimates"}
+            entries[f"{root}/build.json"] = builds[side]
+            for label, estimate in sample["estimates"].items():
+                entries[f"{root}/criterion/{label}/new/estimates.json"] = {"mean": {"estimate": estimate}}
+        for name, value in entries.items():
+            data = json.dumps(value).encode()
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
 
 
 def _installation_observation(
@@ -380,48 +399,6 @@ def _build_synthetic_parallel_workspace(
                     att_rel = Path("raw") / f"criterion-raw-{shard_id}" / f"criterion-estimates-{shard_id}.tar.gz"
                     att_file = art_root / att_rel
                     att_file.parent.mkdir(parents=True, exist_ok=True)
-                    att_file.write_bytes(b"tarball-bytes")
-                    qpath = f"qualification-logs/{att_rel.as_posix()}"
-                    raw_files.append(qpath)
-                    attachments.append(
-                        {
-                            "path": qpath,
-                            "bytes": att_file.stat().st_size,
-                            "sha256": hashlib.sha256(att_file.read_bytes()).hexdigest(),
-                        }
-                    )
-                    benches_data = [
-                        {
-                            "label": f"{bench}/case_a",
-                            "baseline_ns": 1000.0,
-                            "candidate_ns": 1020.0,
-                            "delta_ns": 20.0,
-                            "regression_pct": 2.0,
-                            "median_delta_ns": 20.0,
-                            "median_regression_pct": 2.0,
-                            "status": "pass",
-                            "material_regression_pairs": 0,
-                            "pairs": [
-                                {"pair": index, "baseline_ns": 1000.0, "candidate_ns": 1020.0, "delta_ns": 20.0, "regression_pct": 2.0, "material_regression": False}
-                                for index in range(1, 4)
-                            ],
-                        },
-                        {
-                            "label": f"{bench}/case_subfloor",
-                            "baseline_ns": 100.0,
-                            "candidate_ns": 115.0,
-                            "delta_ns": 15.0,
-                            "regression_pct": 15.0,
-                            "median_delta_ns": 15.0,
-                            "median_regression_pct": 15.0,
-                            "status": "pass",
-                            "material_regression_pairs": 0,
-                            "pairs": [
-                                {"pair": index, "baseline_ns": 100.0, "candidate_ns": 115.0, "delta_ns": 15.0, "regression_pct": 15.0, "material_regression": False}
-                                for index in range(1, 4)
-                            ],
-                        },
-                    ]
                     build = {
                         "profile": "bench",
                         "features": "pg18",
@@ -431,6 +408,7 @@ def _build_synthetic_parallel_workspace(
                             bench: {"path": "target/bench", "size_bytes": 1024, "sha256": "d" * 64}
                         },
                     }
+                    builds = {"baseline": build, "candidate": build}
                     provenance = {
                         "schema_version": 1,
                         "baseline": {
@@ -454,6 +432,42 @@ def _build_synthetic_parallel_workspace(
                         },
                     }
                     execution_order = ["candidate", "baseline", "baseline", "candidate", "candidate", "baseline"]
+                    label_values = {
+                        f"{bench}/case_a": (1000.0, 1020.0),
+                        f"{bench}/case_subfloor": (100.0, 115.0),
+                    }
+                    samples = []
+                    for order, side in enumerate(execution_order, start=1):
+                        samples.append(
+                            {
+                                "order": order,
+                                "side": side,
+                                "source_commit": commit if side == "candidate" else "b" * 40,
+                                "started_at_utc": "2026-12-22T00:00:00+00:00",
+                                "duration_seconds": 1.0,
+                                "command": ["scripts/run_benchmarks.sh", bench],
+                                "estimates": {
+                                    label: values[1] if side == "candidate" else values[0]
+                                    for label, values in label_values.items()
+                                },
+                            }
+                        )
+                    comparison = criterion_runner.compare_paired_estimates(samples)
+                    _write_criterion_archive(att_file, samples, provenance["environment"], builds)
+                    qpath = f"qualification-logs/{att_rel.as_posix()}"
+                    raw_files.append(qpath)
+                    archive_record = {
+                        "path": qpath,
+                        "size_bytes": att_file.stat().st_size,
+                        "sha256": hashlib.sha256(att_file.read_bytes()).hexdigest(),
+                    }
+                    attachments.append(
+                        {
+                            "path": qpath,
+                            "bytes": att_file.stat().st_size,
+                            "sha256": archive_record["sha256"],
+                        }
+                    )
                     measurement = {
                         "kind": "criterion",
                         "schema_version": 2,
@@ -461,30 +475,25 @@ def _build_synthetic_parallel_workspace(
                         "shard_id": shard_id,
                         "benches": [bench],
                         "baseline_version": "0.108.3",
-                        "compared_benchmarks": len(benches_data),
+                        "compared_benchmarks": len(comparison["benchmarks"]),
                         "minimum_absolute_delta_ns": 250.0,
                         "threshold_fraction": 0.10,
                         "paired_repetitions": 3,
                         "execution_order": execution_order,
-                        "samples": [
-                            {"order": index, "side": side, "source_commit": commit if side == "candidate" else "b" * 40}
-                            for index, side in enumerate(execution_order, start=1)
-                        ],
-                        "candidate_only_benchmarks": [],
+                        "samples": samples,
+                        "candidate_only_benchmarks": comparison["candidate_only_benchmarks"],
                         "maximum_mean_regression_pct": 0.0,
                         "maximum_raw_mean_regression_pct": 15.0,
-                        "subfloor_regressions": [benches_data[1]],
-                        "benchmarks": benches_data,
-                        "raw_evidence_files": sorted(raw_files),
-                        "raw_evidence": [
-                            {"path": qpath, "size_bytes": att_file.stat().st_size, "sha256": hashlib.sha256(att_file.read_bytes()).hexdigest()}
-                        ],
+                        "subfloor_regressions": [comparison["benchmarks"][1]],
+                        "benchmarks": comparison["benchmarks"],
+                        "raw_evidence_files": [qpath],
+                        "raw_evidence": [archive_record],
                         "provenance": provenance,
                         "candidate_commit": commit,
                         "artifact_digest": digest,
                         "postgresql_version": None,
                     }
-                    executed = len(benches_data)
+                    executed = len(comparison["benchmarks"])
 
                 meas_file.write_text(json.dumps(measurement, indent=2) + "\n", encoding="utf-8")
                 meas_bytes = meas_file.read_bytes()
@@ -1064,7 +1073,7 @@ class ParallelEvidenceAssemblyTests(unittest.TestCase):
             self.assertEqual(criterion_result["executed_tests"], 4)
             self.assertEqual(criterion_result["measurement"]["compared_benchmarks"], 4)
             self.assertEqual(criterion_result["measurement"]["maximum_mean_regression_pct"], 0.0)
-            self.assertEqual(criterion_result["measurement"]["maximum_raw_mean_regression_pct"], 15.0)
+            self.assertAlmostEqual(criterion_result["measurement"]["maximum_raw_mean_regression_pct"], 15.0)
             self.assertEqual(
                 [b["label"] for b in criterion_result["measurement"]["benchmarks"]],
                 [
@@ -1109,10 +1118,15 @@ class ParallelEvidenceAssemblyTests(unittest.TestCase):
             "criterion-inconclusive",
             "criterion-incomplete-pairs",
             "criterion-mismatched-provenance",
+            "criterion-mismatched-criterion-version",
             "criterion-mismatched-samples",
             "criterion-non-native-runner",
             "criterion-missing-provenance",
+            "criterion-missing-raw-evidence",
             "criterion-raw-digest",
+            "criterion-archive-estimate-mismatch",
+            "criterion-archive-incomplete",
+            "criterion-malformed-archive",
             "criterion-material-regression",
             "tampered-attachment",
             "unsharded-and-sharded-duplicate",
@@ -1275,10 +1289,15 @@ class ParallelEvidenceAssemblyTests(unittest.TestCase):
                     "criterion-inconclusive",
                     "criterion-incomplete-pairs",
                     "criterion-mismatched-provenance",
+                    "criterion-mismatched-criterion-version",
                     "criterion-mismatched-samples",
                     "criterion-non-native-runner",
                     "criterion-missing-provenance",
+                    "criterion-missing-raw-evidence",
                     "criterion-raw-digest",
+                    "criterion-archive-estimate-mismatch",
+                    "criterion-archive-incomplete",
+                    "criterion-malformed-archive",
                 }:
                     p = (
                         artifacts_dir
@@ -1298,6 +1317,9 @@ class ParallelEvidenceAssemblyTests(unittest.TestCase):
                     elif scenario == "criterion-mismatched-provenance":
                         meas["provenance"]["candidate"]["commit"] = OTHER_COMMIT
                         expected_error = "provenance identities are incomplete or mismatched"
+                    elif scenario == "criterion-mismatched-criterion-version":
+                        meas["provenance"]["baseline"]["builds"]["criterion_version"] = "0.6.0"
+                        expected_error = "used mismatched Criterion versions"
                     elif scenario == "criterion-mismatched-samples":
                         meas["samples"][0]["source_commit"] = OTHER_COMMIT
                         expected_error = "sample source commit is mismatched"
@@ -1309,13 +1331,65 @@ class ParallelEvidenceAssemblyTests(unittest.TestCase):
                     elif scenario == "criterion-missing-provenance":
                         del meas["provenance"]
                         expected_error = "missing provenance"
-                    else:
+                    elif scenario == "criterion-missing-raw-evidence":
+                        meas["raw_evidence_files"] = []
+                        meas["raw_evidence"] = []
+                        expected_error = "must have one checksummed raw archive"
+                    elif scenario == "criterion-raw-digest":
                         meas["raw_evidence"][0]["sha256"] = "0" * 64
                         expected_error = "raw evidence digest mismatch"
+                    elif scenario == "criterion-malformed-archive":
+                        criterion_archive_path = (
+                            artifacts_dir
+                            / "qualification-evidence-regular-criterion-refresh-bench/raw/criterion-raw-criterion-refresh-bench/criterion-estimates-criterion-refresh-bench.tar.gz"
+                        )
+                        criterion_archive_path.write_bytes(b"not a gzip tar archive")
+                        archive_bytes = criterion_archive_path.read_bytes()
+                        meas["raw_evidence"][0]["size_bytes"] = len(archive_bytes)
+                        meas["raw_evidence"][0]["sha256"] = hashlib.sha256(archive_bytes).hexdigest()
+                        expected_error = "not a readable gzip tar archive"
+                    else:
+                        criterion_archive_path = (
+                            artifacts_dir
+                            / "qualification-evidence-regular-criterion-refresh-bench/raw/criterion-raw-criterion-refresh-bench/criterion-estimates-criterion-refresh-bench.tar.gz"
+                        )
+                        with tarfile.open(criterion_archive_path, "r:gz") as archive:
+                            entries = {
+                                member.name: archive.extractfile(member).read()
+                                for member in archive.getmembers()
+                                if member.isfile()
+                            }
+                        estimate_path = (
+                            "runs/01-candidate/criterion/refresh_bench/case_a/new/estimates.json"
+                        )
+                        if scenario == "criterion-archive-estimate-mismatch":
+                            estimate = json.loads(entries[estimate_path])
+                            estimate["mean"]["estimate"] = 9_999.0
+                            entries[estimate_path] = json.dumps(estimate).encode()
+                        else:
+                            del entries[estimate_path]
+                        with tarfile.open(criterion_archive_path, "w:gz") as archive:
+                            for name, data in entries.items():
+                                info = tarfile.TarInfo(name)
+                                info.size = len(data)
+                                archive.addfile(info, io.BytesIO(data))
+                        archive_bytes = criterion_archive_path.read_bytes()
+                        meas["raw_evidence"][0]["size_bytes"] = len(archive_bytes)
+                        meas["raw_evidence"][0]["sha256"] = hashlib.sha256(archive_bytes).hexdigest()
+                        expected_error = "raw archive estimates do not match measurement sample 1"
                     mp.write_text(json.dumps(meas, indent=2) + "\n", encoding="utf-8")
                     mb = mp.read_bytes()
                     rec = json.loads(p.read_text(encoding="utf-8"))
                     rec["measurement"] = meas
+                    if scenario in {
+                        "criterion-archive-estimate-mismatch",
+                        "criterion-archive-incomplete",
+                        "criterion-malformed-archive",
+                    }:
+                        for attachment in rec["measurement_evidence"]["attachments"]:
+                            if attachment["path"] == meas["raw_evidence"][0]["path"]:
+                                attachment["bytes"] = meas["raw_evidence"][0]["size_bytes"]
+                                attachment["sha256"] = meas["raw_evidence"][0]["sha256"]
                     rec["measurement_evidence"]["bytes"] = len(mb)
                     rec["measurement_evidence"]["sha256"] = hashlib.sha256(mb).hexdigest()
                     p.write_text(json.dumps(rec), encoding="utf-8")

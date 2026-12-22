@@ -4,6 +4,9 @@ The release gate compares the current benchmark binaries with the most recent
 published source version listed in the release contract. For v0.111.0, that
 contract must list v0.110.0; `run_release_criterion.py` selects the greatest
 version in `source_versions` and checks out its published tag.
+Scheduled/manual CI comparisons use the same paired runner with the exact
+baseline commit selected for that CI run. They retain their own evidence and
+do not participate in release qualification.
 
 ## Measurement protocol
 
@@ -61,9 +64,12 @@ features, and Cargo lock/config digests. Each side's build record includes
 the Criterion version, features, lock digest, and SHA-256 of every benchmark
 executable.
 The raw archive keeps every run's complete Criterion output and runner log.
-The release assembler verifies the protocol, candidate identity, build
-inventory, raw archive checksum, and native Linux/AMD64 execution identity
-before accepting a release shard.
+Each structured sample also records its complete estimate map. The release
+assembler checks the archive checksum, opens the archive without extracting it,
+matches the sample metadata, estimate maps, environment, and build manifests to
+the archived files, then recomputes the paired comparison before accepting the
+shard. It also verifies the protocol, candidate identity, build inventory, and
+native Linux/AMD64 execution identity.
 
 The shared `provenance.baseline`, `provenance.candidate`,
 `provenance.environment.workflow`, and `raw_evidence` fields are also the
@@ -152,16 +158,22 @@ current-head aggregate:
 | Run | Outcome |
 |---|---|
 | [51110449155](https://github.com/trickle-labs/pg-trickle/actions/runs/51110449155), earlier harness commit | Ubuntu 22.04 jobs stopped before measurement because cached `cargo-pgrx` required unavailable `GLIBC_2.39`; both Ubuntu 24.04 targets passed (46 and 67 benchmarks, zero material pairs). Those reports lacked the Python version field. |
-| [51117245025](https://github.com/trickle-labs/pg-trickle/actions/runs/51117245025), before Python pin | Ubuntu 22.04 jobs produced invalid measurements because Python 3.10 lacked `tomllib`; Ubuntu 24.04 refresh was inconclusive (1/67); Ubuntu 24.04 differential was cancelled at the 90-minute job timeout without a report. |
+| [51117245025](https://github.com/trickle-labs/pg-trickle/actions/runs/51117245025), before Python pin | Ubuntu 22.04 jobs failed before measurement because Python 3.10 lacked `tomllib`; they produced no Criterion evidence. Ubuntu 24.04 refresh was inconclusive (1/67); Ubuntu 24.04 differential was cancelled at the 90-minute job timeout without a report. |
 | [51119576732](https://github.com/trickle-labs/pg-trickle/actions/runs/51119576732), corrected setup before base update | Controls passed; two A/A targets passed and two were inconclusive as shown above. |
 
-The automated comparison control feeds three repeated measurements at
-`+15.05%` and `+301 ns` and confirms a regression; identical estimates pass,
-a sub-floor change remains visible without failing, and one discordant
-material pair is inconclusive. Malformed, incomplete, and mismatched evidence
-tests also pass. These are synthetic estimate controls, not a measured
-engine-level slowdown, so engine-level detection sensitivity is not yet
-demonstrated.
+Comparator unit controls still cover identical estimates, a `+15.05%` and
+`+301 ns` regression, a sub-floor change, and a discordant material pair.
+Malformed, incomplete, and mismatched evidence tests fail closed.
+
+The hosted methodology workflow also measures a deliberate regression through
+Criterion. Its isolated `criterion_control` benchmark runs the same binary in
+both sides of the fixed six-run order; an environment switch doubles the
+candidate's deterministic CPU loop from 20,000 to 40,000 iterations. Each run
+uses 20 samples, a 2-second measurement target, and a 1-second warm-up. The
+control passes only when the unchanged 10% and 250 ns rules identify all three
+pairs as material regressions. This exercises actual Criterion estimates and
+the production comparison code without changing an engine benchmark or adding
+the control target to the release benchmark inventory.
 
 The four current jobs consumed 291m18s of hosted runner time over 89m49s of
 wall time. Each used six complete benchmark invocations, 100 samples, a
