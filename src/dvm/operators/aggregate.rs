@@ -13,7 +13,7 @@ use crate::dvm::diff::{DeltaSource, DiffContext, DiffResult, push_quoted_ident, 
 use crate::dvm::operators::join_common::{
     build_snapshot_inline_from, build_snapshot_sql, snapshot_join_column_name,
 };
-use crate::dvm::operators::scan::build_hash_expr_for_domain;
+use crate::dvm::operators::scan::{build_hash_expr_for_domain, change_window_filter};
 use crate::dvm::parser::{AggExpr, AggFunc, CteRegistry, Expr, OpTree, apply_column_aliases};
 use crate::error::PgTrickleError;
 
@@ -599,6 +599,146 @@ pub(crate) fn centroid_signed_delta_sql(
          FROM ({child_sql}) AS changes{group_clause} HAVING COUNT(*) > 0) AS d"
     );
     Some((sql, names))
+}
+
+/// List the groups whose signed contributions alone reach `limit`, as
+/// `(__pgt_row_id, visible __pgt_count)`, without building any net image.
+///
+/// Every counted event is certain to survive the scan's cancellation: it is the
+/// only event for its identity, or half of a D/I pair whose images differ. Keys
+/// with more events are ignored, so the count is a lower bound. Rows are paired
+/// by `ctid`, which stays linear even before the staged window is analyzed.
+/// Only a plain column average over one scan qualifies; others return `None`.
+pub(crate) fn centroid_change_limit_probe_sql(
+    ctx: &DiffContext,
+    tree: &OpTree,
+    target: &str,
+    limit: u64,
+) -> Option<String> {
+    let OpTree::Aggregate {
+        group_by,
+        aggregates,
+        child,
+    } = tree
+    else {
+        return None;
+    };
+    let OpTree::Scan {
+        table_oid,
+        columns,
+        pk_columns,
+        ..
+    } = child.as_ref()
+    else {
+        return None;
+    };
+    let [aggregate] = aggregates.as_slice() else {
+        return None;
+    };
+    let buffer_column = |expr: &Expr| match expr {
+        Expr::ColumnRef { column_name, .. }
+            if columns.iter().any(|column| column.name == *column_name) =>
+        {
+            Some(quote_ident(&crate::cdc::cb_col_name(column_name)))
+        }
+        _ => None,
+    };
+    let argument = buffer_column(aggregate.argument.as_ref()?)?;
+    let groups = group_by
+        .iter()
+        .map(buffer_column)
+        .collect::<Option<Vec<_>>>()?;
+    let table = ctx.change_table_for_source(*table_oid);
+    let window = change_window_filter(ctx, *table_oid, columns, pk_columns.is_empty());
+
+    // Contribution columns: g0..gN are the group keys, `present` is non-NULL.
+    let contribution = |alias: &str| {
+        groups
+            .iter()
+            .map(|group| format!("{alias}.{group}"))
+            .chain([format!("{alias}.{argument} IS NOT NULL")])
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let image = |alias: &str| {
+        groups
+            .iter()
+            .chain([&argument])
+            .map(|column| format!("{alias}.{column}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let keys = (0..groups.len())
+        .map(|index| format!("g{index}"))
+        .collect::<Vec<_>>();
+    let key_list = keys.join(", ");
+    let (key_prefix, key_group) = if keys.is_empty() {
+        (String::new(), String::new())
+    } else {
+        (format!("{key_list}, "), format!(" GROUP BY {key_list}"))
+    };
+    let window_group = if groups.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " GROUP BY {}",
+            groups
+                .iter()
+                .map(|group| format!("c.{group}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
+    let touched = if groups.is_empty() {
+        "1".to_string()
+    } else {
+        groups
+            .iter()
+            .map(|group| format!("c.{group}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let key_columns = if keys.is_empty() {
+        String::new()
+    } else {
+        format!("({key_list})")
+    };
+    let row_id = if keys.is_empty() {
+        "pgtrickle.encode_row_id_v3('GROUP_KEY', ROW('__singleton_group'::text))".to_string()
+    } else {
+        build_hash_expr_for_domain("GROUP_KEY", &keys)
+    };
+    Some(format!(
+        "WITH events AS MATERIALIZED (\
+           SELECT count(*) AS n, min(c.ctid) FILTER (WHERE c.action = 'D') AS d, \
+                  min(c.ctid) FILTER (WHERE c.action = 'I') AS i \
+           FROM {table} c \
+           WHERE {window} AND EXISTS (\
+             SELECT 1 FROM {table} c WHERE {window}{window_group} \
+             HAVING count(c.{argument}) >= {limit}) \
+           GROUP BY c.__pgt_row_id HAVING count(*) <= 2), \
+         contributions({key_prefix}present) AS (\
+           SELECT {single} FROM events e JOIN {table} c ON c.ctid = COALESCE(e.d, e.i) \
+           WHERE e.n = 1 \
+           UNION ALL \
+           SELECT v.* FROM events e JOIN {table} o ON o.ctid = e.d JOIN {table} w ON w.ctid = e.i \
+           CROSS JOIN LATERAL (VALUES ({old}), ({new})) v \
+           WHERE e.n = 2 AND ROW({old_image})::record OPERATOR(pg_catalog.*<>) ROW({new_image})::record), \
+         over_limit AS MATERIALIZED (\
+           SELECT FROM contributions WHERE present{key_group} HAVING count(*) >= {limit} LIMIT 1), \
+         touched AS (\
+           SELECT {row_id} AS row_id FROM (\
+             SELECT DISTINCT {touched} FROM {table} c WHERE {window}) k{key_columns} \
+           WHERE EXISTS (SELECT 1 FROM over_limit)) \
+         SELECT h.row_id, s.__pgt_count::bigint FROM touched h LEFT JOIN {target} s \
+           ON pgtrickle.row_probe_v1(s.__pgt_row_id) OPERATOR(pg_catalog.=) pgtrickle.row_probe_v1(h.row_id) \
+           AND s.__pgt_row_id OPERATOR(pg_catalog.=) h.row_id",
+        single = contribution("c"),
+        old = contribution("o"),
+        new = contribution("w"),
+        old_image = image("o"),
+        new_image = image("w"),
+    ))
 }
 
 /// Reconstruct the FROM clause SQL from a child OpTree.
@@ -4259,6 +4399,57 @@ mod tests {
         assert!(sql.starts_with(
             "SELECT pgtrickle.encode_row_id_v3('GROUP_KEY', ROW(d.\"grp\")) AS __pgt_row_id,"
         ));
+    }
+
+    #[test]
+    fn test_centroid_change_limit_probe_counts_only_certain_events() {
+        let mut avg = avg_col("embedding", "centroid");
+        avg.function = AggFunc::VectorAvg;
+        let child = scan_with_pk(
+            1,
+            "source",
+            "public",
+            "s",
+            &["id", "grp", "embedding"],
+            &["id"],
+        );
+        let ctx = test_ctx();
+        let probe =
+            |tree: &OpTree| centroid_change_limit_probe_sql(&ctx, tree, "\"public\".\"st\"", 4096);
+
+        let sql = probe(&aggregate(
+            vec![colref("grp")],
+            vec![avg.clone()],
+            child.clone(),
+        ))
+        .unwrap();
+        let window = change_window_filter(
+            &ctx,
+            1,
+            match &child {
+                OpTree::Scan { columns, .. } => columns,
+                _ => unreachable!(),
+            },
+            false,
+        );
+        assert_eq!(
+            sql.matches(&window).count(),
+            3,
+            "must share the scan window"
+        );
+        assert!(sql.contains("GROUP BY c.__pgt_row_id HAVING count(*) <= 2"));
+        assert!(sql.contains(
+            "e.n = 2 AND ROW(o.\"grp\", o.\"embedding\")::record OPERATOR(pg_catalog.*<>) \
+             ROW(w.\"grp\", w.\"embedding\")::record"
+        ));
+        assert!(sql.contains("encode_row_id_v3('GROUP_KEY', ROW(g0))"));
+
+        let scalar = probe(&aggregate(vec![], vec![avg.clone()], child.clone())).unwrap();
+        assert!(scalar.contains("ROW('__singleton_group'::text)"));
+
+        // A filter can drop events, so raw rows no longer prove contributions.
+        let filtered = filter(binop("=", colref("grp"), lit("1")), child);
+        assert!(probe(&aggregate(vec![colref("grp")], vec![avg], filtered)).is_none());
     }
 
     #[test]
