@@ -3,6 +3,8 @@ name: pgvector compatibility
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+  merge_group:
+    types: [checks_requested]
   schedule:
     - cron: '0 4 * * *'  # Daily 04:00 UTC — full pgvector 0.8.7 & 1.0.0 qualification
   workflow_dispatch:
@@ -24,27 +26,50 @@ jobs:
       pull-requests: read
     outputs:
       candidate_commit: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
-      base_commit: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || '' }}
+      base_commit: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.merge_group.base_sha || '' }}
+      qualification_event: ${{ github.event_name }}
+      workflow_commit: ${{ github.sha }}
       pr_draft: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft || 'false' }}
       pgvector_shared: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.pgvector_shared == 'true' || (github.event_name == 'pull_request' && (github.event.pull_request.changed_files == null || github.event.pull_request.changed_files < 1 || github.event.pull_request.changed_files > 2500)) }}
       pgvector_direct: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.pgvector_direct == 'true' }}
     steps:
       - uses: actions/checkout@v7
+      - name: Verify qualification checkout
+        env:
+          EXPECTED_CHECKOUT: ${{ github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_CHECKOUT"
+
       - name: Select checks for changed files
         id: paths
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         uses: dorny/paths-filter@v4
         with:
-          base: ${{ github.event.repository.default_branch }}
+          base: ${{ github.event.merge_group.base_sha || github.event.repository.default_branch }}
+          ref: ${{ github.event.merge_group.head_sha || '' }}
           predicate-quantifier: some-with-excludes
           filters: .github/ci-paths.yml
+
+      - name: Verify merge-group selection is complete
+        if: github.event_name == 'merge_group'
+        env:
+          PATH_OUTPUTS: ${{ toJSON(steps.paths.outputs) }}
+          REQUIRED_FILTERS: "pgvector_shared pgvector_direct"
+        run: |
+          python3 - <<'PYTHON'
+          import json, os
+          outputs = json.loads(os.environ["PATH_OUTPUTS"])
+          missing = [key for key in os.environ["REQUIRED_FILTERS"].split()
+                     if outputs.get(key) not in {"true", "false"}]
+          if missing:
+              raise SystemExit(f"Missing/invalid merge-group filters: {missing}")
+          PYTHON
 
   package-extension:
     name: Package pgvector candidate extension
     needs: select
     if: >
       github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'pull_request' && !github.event.pull_request.draft &&
+      ((github.event_name == 'merge_group' || (github.event_name == 'pull_request' && !github.event.pull_request.draft)) &&
        (needs.select.outputs.pgvector_shared == 'true' ||
         needs.select.outputs.pgvector_direct == 'true'))
     runs-on: ubuntu-latest
@@ -110,7 +135,7 @@ jobs:
     needs: [select, package-extension]
     if: >
       github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'pull_request' && !github.event.pull_request.draft &&
+      ((github.event_name == 'merge_group' || (github.event_name == 'pull_request' && !github.event.pull_request.draft)) &&
        (needs.select.outputs.pgvector_shared == 'true' ||
         needs.select.outputs.pgvector_direct == 'true'))
     runs-on: ubuntu-latest
@@ -239,7 +264,7 @@ jobs:
         with:
           report_paths: '${{ runner.temp }}/ci-test-reports/pgvector-${{ matrix.pgvector }}/aggregated.junit.xml'
           annotate_only: true
-          commit: ${{ github.event.pull_request.head.sha }}
+          commit: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Upload pgvector test report summary
         if: always() && steps.init-reports.outcome == 'success'
         uses: actions/upload-artifact@v7
@@ -262,26 +287,13 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7
-      - name: Require selected pgvector conformance and head/base freshness to succeed
+      - name: Require selected jobs and immutable event provenance
         env:
           CI_NEEDS: ${{ toJSON(needs) }}
           CI_DRAFT: ${{ github.event.pull_request.draft || 'false' }}
           CI_EVENT_NAME: ${{ github.event_name }}
-          CI_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          CI_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          GH_TOKEN: ${{ github.token }}
+          CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+          CI_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
-          if [ "${CI_EVENT_NAME}" = "pull_request" ]; then
-            current_base="$(git ls-remote origin "refs/heads/${GITHUB_BASE_REF}" | awk 'NR==1 {print $1}')"
-            test -n "$current_base"
-            export CI_CURRENT_BASE_SHA="$current_base"
-            if [ "${CI_DRAFT}" != "true" ]; then
-              compare_json="$(curl -fsSL --retry 3 --retry-all-errors \
-                -H "Authorization: Bearer ${GH_TOKEN}" \
-                -H "Accept: application/vnd.github+json" \
-                "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/compare/${current_base}...${CI_HEAD_SHA}")"
-              CI_BASE_COMPARE_STATUS="$(printf '%s' "$compare_json" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("status", ""))')"
-              export CI_BASE_COMPARE_STATUS
-            fi
-          fi
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           python3 scripts/check_ci_results.py --workflow pgvector
