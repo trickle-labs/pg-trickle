@@ -178,7 +178,7 @@ runs:
       shell: bash
       run: |
         if command -v cargo-pgrx >/dev/null 2>&1; then
-          if cargo pgrx --version 2>&1 | grep -Fq '0.18.0'; then
+          if cargo pgrx --version 2>&1 | grep -Fxq 'cargo-pgrx 0.18.0'; then
             exit 0
           fi
           echo "::warning::Cached cargo-pgrx is incompatible with this image or version; reinstalling v0.18.0."
