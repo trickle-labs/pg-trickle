@@ -4518,8 +4518,8 @@ mod tests {
 
         let mut prev = Frontier::new();
         let mut next = Frontier::new();
-        prev.set_source(200, "0/10".into(), String::new());
-        next.set_source(200, "0/20".into(), String::new());
+        prev.set_base_source(200, "0/10".into(), String::new());
+        next.set_base_source(200, "0/20".into(), String::new());
         let ctx = DiffContext::new_standalone(prev, next);
         let scan = make_scan(200, "edges", "public", "e", &["src", "dst"]);
         for sql in [

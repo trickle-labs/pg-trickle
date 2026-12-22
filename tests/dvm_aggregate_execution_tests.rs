@@ -256,9 +256,9 @@ async fn test_nonfinite_aggregate_state_uses_frozen_delta_and_restores_avg_auxil
             __pgt_aux_special_total=d.__pgt_aux_special_total,__pgt_aux_special_mean=d.__pgt_aux_special_mean \
             FROM delta d WHERE s.region=d.region")).await;
         let mut previous = Frontier::new();
-        previous.set_source(1, "0/10".into(), "2025-01-01T00:00:10Z".into());
+        previous.set_base_source(1, "0/10".into(), "2025-01-01T00:00:10Z".into());
         let mut next = Frontier::new();
-        next.set_source(1, "0/30".into(), "2025-01-01T00:00:30Z".into());
+        next.set_base_source(1, "0/30".into(), "2025-01-01T00:00:30Z".into());
         let mut ctx =
             DiffContext::new_standalone(previous, next).with_pgt_name("public", "special_st");
         ctx.st_user_columns = Some(vec!["region".into(), "total".into(), "mean".into()]);
@@ -1540,10 +1540,10 @@ async fn query_multi_agg_rows(
 
 fn make_aggregate_ctx(st_name: &str, st_user_columns: &[&str]) -> DiffContext {
     let mut prev_frontier = Frontier::new();
-    prev_frontier.set_source(1, "0/0".to_string(), "2025-01-01T00:00:00Z".to_string());
+    prev_frontier.set_base_source(1, "0/0".to_string(), "2025-01-01T00:00:00Z".to_string());
 
     let mut frontier = Frontier::new();
-    frontier.set_source(1, "0/10".to_string(), "2025-01-01T00:00:10Z".to_string());
+    frontier.set_base_source(1, "0/10".to_string(), "2025-01-01T00:00:10Z".to_string());
 
     let mut ctx = DiffContext::new_standalone(prev_frontier, frontier)
         .with_pgt_name("public", st_name)

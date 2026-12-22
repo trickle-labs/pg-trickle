@@ -310,10 +310,9 @@ pub(crate) fn drain_pending_cleanups() {
             continue;
         }
 
-        let oid_key = oid.to_string();
         let safe_lsn = match crate::refresh::shadow_lifecycle::compute_locked_source_safe_gc_lsn(
             oid,
-            &oid_key,
+            crate::version::FrontierSourceKey::BaseRelation(oid),
             &["TABLE"],
             false,
         )
@@ -481,10 +480,9 @@ pub(crate) fn cleanup_change_buffers_by_frontier(change_schema: &str, source_oid
             continue;
         }
 
-        let oid_key = oid.to_string();
         let safe_lsn = match crate::refresh::shadow_lifecycle::compute_locked_source_safe_gc_lsn(
             oid,
-            &oid_key,
+            crate::version::FrontierSourceKey::BaseRelation(oid),
             &["TABLE", "FOREIGN_TABLE", "MATVIEW"],
             false,
         )
@@ -581,8 +579,6 @@ pub(crate) fn cleanup_st_change_buffers_by_frontier(
     }
 
     for &upstream_pgt_id in st_source_pgt_ids {
-        let key = format!("pgt_{upstream_pgt_id}");
-
         let Some(upstream_relid) = Spi::get_one_with_args::<pg_sys::Oid>(
             "SELECT pgt_relid FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1",
             &[upstream_pgt_id.into()],
@@ -616,7 +612,7 @@ pub(crate) fn cleanup_st_change_buffers_by_frontier(
 
         let safe_lsn = match crate::refresh::shadow_lifecycle::compute_locked_source_safe_gc_lsn(
             upstream_relid.to_u32(),
-            &key,
+            crate::version::FrontierSourceKey::StreamTable(upstream_pgt_id),
             &["STREAM_TABLE"],
             true,
         )
@@ -1493,21 +1489,21 @@ pub(crate) fn resolve_lsn_placeholders(
                 // Cleanup SQL or other patterns that don't use `c.lsn` alias.
                 sql = sql.replace(
                     &format!("__PGS_PREV_LSN_{oid}__"),
-                    &prev_frontier.get_lsn(oid),
+                    &prev_frontier.get_base_lsn(oid),
                 );
                 sql = sql.replace(
                     &format!("__PGS_NEW_LSN_{oid}__"),
-                    &new_frontier.get_lsn(oid),
+                    &new_frontier.get_base_lsn(oid),
                 );
             }
         } else {
             sql = sql.replace(
                 &format!("__PGS_PREV_LSN_{oid}__"),
-                &prev_frontier.get_lsn(oid),
+                &prev_frontier.get_base_lsn(oid),
             );
             sql = sql.replace(
                 &format!("__PGS_NEW_LSN_{oid}__"),
-                &new_frontier.get_lsn(oid),
+                &new_frontier.get_base_lsn(oid),
             );
         }
     }
@@ -1535,17 +1531,9 @@ pub(crate) fn resolve_lsn_placeholders(
         }
 
         for pgt_id in &pgt_ids {
-            let key = format!("pgt_{pgt_id}");
-            let prev_lsn = prev_frontier
-                .sources
-                .get(&key)
-                .map(|sv| sv.lsn.clone())
-                .unwrap_or_else(|| "0/0".to_string());
-            let new_lsn = new_frontier
-                .sources
-                .get(&key)
-                .map(|sv| sv.lsn.clone())
-                .unwrap_or_else(|| "0/0".to_string());
+            let frontier_key = crate::version::FrontierSourceKey::StreamTable(*pgt_id);
+            let prev_lsn = prev_frontier.get_lsn(frontier_key);
+            let new_lsn = new_frontier.get_lsn(frontier_key);
 
             sql = sql.replace(&format!("__PGS_PREV_LSN_pgt_{pgt_id}__"), &prev_lsn);
             sql = sql.replace(&format!("__PGS_NEW_LSN_pgt_{pgt_id}__"), &new_lsn);
@@ -1595,8 +1583,8 @@ pub(crate) fn build_execute_params(
     source_oids
         .iter()
         .flat_map(|&oid| {
-            let prev = prev_frontier.get_lsn(oid);
-            let new = new_frontier.get_lsn(oid);
+            let prev = prev_frontier.get_base_lsn(oid);
+            let new = new_frontier.get_base_lsn(oid);
             [format!("'{prev}'::pg_lsn"), format!("'{new}'::pg_lsn")]
         })
         .collect::<Vec<_>>()
@@ -2645,7 +2633,7 @@ pub fn prewarm_merge_cache(st: &StreamTableMeta) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::version::{Frontier, SourceVersion};
+    use crate::version::Frontier;
 
     #[test]
     fn test_planner_work_mem_cap_respects_full_policy() {
@@ -2767,13 +2755,7 @@ mod tests {
     fn make_frontier(entries: &[(u32, &str)]) -> Frontier {
         let mut f = Frontier::new();
         for &(oid, lsn) in entries {
-            f.sources.insert(
-                oid.to_string(),
-                SourceVersion {
-                    lsn: lsn.to_string(),
-                    snapshot_ts: "2026-01-01T00:00:00Z".to_string(),
-                },
-            );
+            f.set_base_source(oid, lsn.to_string(), "2026-01-01T00:00:00Z".to_string());
         }
         f
     }
