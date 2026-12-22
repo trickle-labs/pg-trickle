@@ -40,6 +40,11 @@ runtime:
 
 # These scripts and CI definitions affect compiled tests or candidate identity.
 harness:
+  - '.config/nextest.toml'
+  - 'scripts/ci_plan_audit.py'
+  - 'scripts/ci_merge_plan.py'
+  - 'scripts/ci_vector_filter.py'
+  - 'scripts/test_ci_merge_plan.py'
   - 'scripts/stage_package_sql.py'
   - 'scripts/check_sql_api_policy.py'
   - 'scripts/check_upgrade_boundary.py'
@@ -214,6 +219,11 @@ pgvector_shared:
   - '!Dockerfile.ghcr'
 
 pgvector_direct:
+  - '.config/nextest.toml'
+  - 'scripts/ci_plan_audit.py'
+  - 'scripts/ci_merge_plan.py'
+  - 'scripts/ci_vector_filter.py'
+  - 'scripts/test_ci_merge_plan.py'
   - 'scripts/stage_package_sql.py'
   - 'scripts/check_sql_api_policy.py'
   - 'scripts/check_upgrade_boundary.py'
@@ -422,6 +432,11 @@ windows_compile_direct:
 # Policy changes must qualify under the previous full PR policy, even while
 # ordinary PRs defer expensive work to the mandatory merge queue.
 queue_policy:
+  - '.config/nextest.toml'
+  - 'scripts/ci_plan_audit.py'
+  - 'scripts/ci_merge_plan.py'
+  - 'scripts/ci_vector_filter.py'
+  - 'scripts/test_ci_merge_plan.py'
   - '.github/workflows/**'
   - '.github/actions/**'
   - '.github/ci-paths.yml'

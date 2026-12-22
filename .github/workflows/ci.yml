@@ -79,10 +79,13 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      actions: read
     outputs:
       candidate_commit: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
       base_commit: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.merge_group.base_sha || '' }}
       qualification_event: ${{ github.event_name }}
+      merge_plan: ${{ steps.plan.outputs.plan || 'full' }}
+      proposed_plan: ${{ steps.plan.outputs.proposed || 'full' }}
       defer_to_queue: ${{ steps.queue_policy.outputs.defer == 'true' }}
       routine_merge: ${{ github.event_name == 'merge_group' && steps.paths.outputs.routine_merge == 'true' && steps.paths.outputs.nonroutine_merge == 'false' }}
       workflow_commit: ${{ github.sha }}
@@ -135,6 +138,19 @@ jobs:
           else
             echo "defer=false" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Assess integrated change and nightly health
+        id: plan
+        if: github.event_name == 'merge_group'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLAN_WORKFLOW: ci.yml
+          QUEUE_HEAD: ${{ github.event.merge_group.head_sha }}
+          QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
+          QUEUE_MODE: ${{ vars.PGT_QUEUE_MODE }}
+          VECTOR_DIRECT: ${{ steps.paths.outputs.pgvector_direct }}
+          ROUTINE: ${{ steps.paths.outputs.routine_merge == 'true' && steps.paths.outputs.nonroutine_merge == 'false' }}
+        run: python3 scripts/ci_merge_plan.py
 
       - name: Verify merge-group selection is complete
         if: github.event_name == 'merge_group'
@@ -745,9 +761,7 @@ jobs:
       - name: Prepare runner disk space
         run: bash scripts/ci_prepare_disk.sh
 
-      - name: Setup pgrx environment
-        uses: ./.github/actions/setup-pgrx
-
+      # The container builder supplies pgrx, just as in the pgvector package job.
       - name: Cache Bookworm builder target artifacts
         uses: actions/cache@v6
         with:
@@ -1415,6 +1429,16 @@ jobs:
             --runtime-case e2e_row_id_v2_tests::test_identity_colliding_probes_preserve_merge_and_join_complete_ids \
             --output .p2p/work/issue-1224-identity-framing/evidence/identity-frame-candidate-binding.json
 
+      - name: Check stream-owner RLS on routine groups without the sensitive shards
+        if: needs.release-qualification-contract.outputs.routine_merge == 'true'
+        env:
+          PGT_TEST_REPORT_LABEL: routine-rls
+          PGT_RELEASE_ATTESTATION_PATH: target/routine-rls-attestation.json
+          PGT_EXTENSION_DIR: ${{ github.workspace }}/target/release/pg_trickle-pg18
+        run: |
+          ./scripts/run_e2e_tests.sh --profile ci --retries 0 --no-tests fail \
+            --test e2e_v0878_security_tests -E 'test(=test_v0878_source_rls_uses_stream_owner)'
+
       - name: Aggregate and verify candidate binding test reports
         if: always() && steps.init-reports.outcome == 'success'
         run: |
@@ -1426,6 +1450,9 @@ jobs:
             --expected-run-id "$GITHUB_RUN_ID"
             --expected-run-attempt "$GITHUB_RUN_ATTEMPT"
           )
+          if [[ "${{ needs.release-qualification-contract.outputs.routine_merge }}" == true ]]; then
+            args+=(--require-label routine-rls --require-passed-case e2e_v0878_security_tests::test_v0878_source_rls_uses_stream_owner)
+          fi
           if [ "${{ steps.run-identity-frame.outcome }}" = "success" ]; then
             args+=(
               --require-label lsn-light
@@ -2824,6 +2851,8 @@ jobs:
 
       - name: Run bounded installed-extension PR suite
         id: run-suite
+        env:
+          PGT_MERGE_PLAN: ${{ needs.release-qualification-contract.outputs.merge_plan }}
         run: python3 scripts/ci_pr_suite.py --shard ${{ matrix.shard }}
 
       - name: Repeat failure-recovery schedules
@@ -2847,6 +2876,8 @@ jobs:
 
       - name: Aggregate and verify test reports
         if: always() && steps.init-reports.outcome == 'success'
+        env:
+          PLAN: ${{ needs.release-qualification-contract.outputs.merge_plan }}
         run: |
           args=(
             --dir "$PGT_TEST_REPORT_DIR"
@@ -2857,12 +2888,17 @@ jobs:
             --expected-run-attempt "$GITHUB_RUN_ATTEMPT"
           )
           if [ "${{ steps.run-suite.outcome }}" = "success" ]; then
+            if [[ "$PLAN" != full ]]; then
+              python3 scripts/ci_pr_suite.py --list --shard ${{ matrix.shard }} --plan "$PLAN" > "$RUNNER_TEMP/required-targets"
+              test -s "$RUNNER_TEMP/required-targets"
+              while read -r target; do args+=(--require-target "$target"); done < "$RUNNER_TEMP/required-targets"
+            fi
             args+=(
               --require-label "shard-${{ matrix.shard }}-parallel"
               --require-label "shard-${{ matrix.shard }}-serial"
             )
             if [ "${{ matrix.shard }}" = "1" ]; then
-              args+=(--require-label "shard-1-atomicity")
+              args+=(--require-label "shard-1-atomicity" --require-passed-case e2e_v0878_security_tests::test_v0878_source_rls_uses_stream_owner)
             fi
           fi
           if [ "${{ steps.run-repetition.outcome }}" = "success" ]; then
@@ -2880,6 +2916,12 @@ jobs:
           report_paths: '${{ runner.temp }}/ci-test-reports/sensitive-shard-${{ matrix.shard }}/aggregated.junit.xml'
           annotate_only: true
           commit: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Compare observed failures with the proposed suite
+        if: always() && steps.init-reports.outcome == 'success' && github.event_name == 'merge_group' && needs.release-qualification-contract.outputs.proposed_plan != 'full'
+        env:
+          PROPOSED: ${{ needs.release-qualification-contract.outputs.proposed_plan }}
+        run: python3 scripts/ci_plan_audit.py
 
       - name: Upload sensitive E2E immutable test reports
         if: always() && steps.init-reports.outcome == 'success'

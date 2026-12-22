@@ -887,7 +887,7 @@ class VerdictTests(unittest.TestCase):
             for event, candidate, workflow_sha in (
                 ("pull_request", head, merge), ("merge_group", merge, merge),
             ):
-                needs[job]["outputs"].update(candidate_commit=candidate,
+                needs[job]["outputs"].update(candidate_commit=candidate, merge_plan="full",
                     qualification_event=event, workflow_commit=workflow_sha)
                 env = {**os.environ, "CI_NEEDS": json.dumps(needs),
                        "CI_DRAFT": "false", "CI_EVENT_NAME": event,
@@ -1614,7 +1614,9 @@ class PathSelectionTests(unittest.TestCase):
         self.assertNotIn("0.8.1", inst_job)
         self.assertIn("versions+=(0.8.7)", inst_job)
         release_step = inst_job.split("id: run-release-cases\n", 1)[1].split("\n      - name:", 1)[0]
-        self.assertIn("if: matrix.pgvector == '1.0.0' || needs.select.outputs.pgvector_direct == 'true'", release_step)
+        self.assertIn("if: needs.select.outputs.merge_plan == 'full' && (matrix.pgvector == '1.0.0' || needs.select.outputs.pgvector_direct == 'true')", release_step)
+        self.assertIn("--require-label pgvector-upgrade", inst_job)
+        self.assertIn("needs.select.outputs.merge_plan == 'bounded' && matrix.pgvector == '1.0.0'", inst_job)
         self.assertIn('PGS_E2E_IMAGE: pg_trickle_e2e_pgvector:${{ matrix.pgvector }}', release_step)
         self.assertIn('python3 scripts/run_release_pgvector_suite.py "$PGVECTOR_VERSION"', release_step)
         self.assertIn('if [ "${{ matrix.pgvector == \'1.0.0\' || needs.select.outputs.pgvector_direct == \'true\' }}" = "true" ]; then', inst_job)
