@@ -1239,6 +1239,61 @@ pub struct LeafSnapshotPolicy {
     pub probe_sources: HashMap<u32, String>,
 }
 
+/// Whether a leaf's changed-row filter may run after the expressions above it.
+///
+/// Flattened leaves let PostgreSQL order that anti-join freely, so a join-level
+/// expression may see rows that are not part of the snapshot. Only plain column
+/// comparisons are certain not to raise an error for such a row.
+pub(crate) fn tolerates_extra_leaf_rows(tree: &OpTree) -> bool {
+    fn infallible(expr: &Expr) -> bool {
+        match expr {
+            Expr::ColumnRef { .. } | Expr::Literal(_) => true,
+            Expr::BinaryOp { op, left, right } => {
+                matches!(
+                    op.to_ascii_uppercase().as_str(),
+                    "=" | "<>" | "!=" | "<" | "<=" | ">" | ">=" | "AND" | "OR"
+                ) && infallible(left)
+                    && infallible(right)
+            }
+            _ => false,
+        }
+    }
+    fn check(tree: &OpTree, in_join: bool) -> bool {
+        match tree {
+            OpTree::Scan { .. } => true,
+            OpTree::InnerJoin {
+                condition,
+                left,
+                right,
+            }
+            | OpTree::LeftJoin {
+                condition,
+                left,
+                right,
+            }
+            | OpTree::FullJoin {
+                condition,
+                left,
+                right,
+            } => infallible(condition) && check(left, true) && check(right, true),
+            // A single-source filter runs on the scan in either leaf form.
+            OpTree::Filter { predicate, child } => {
+                (infallible(predicate) || matches!(child.as_ref(), OpTree::Scan { .. }))
+                    && check(child, in_join)
+            }
+            OpTree::Project {
+                expressions, child, ..
+            } => (!in_join || expressions.iter().all(infallible)) && check(child, in_join),
+            OpTree::Subquery { child, .. } => check(child, in_join),
+            OpTree::Aggregate { child, .. } | OpTree::Distinct { child } => {
+                !in_join && check(child, false)
+            }
+            _ => false,
+        }
+    }
+    check(tree, false)
+}
+
 /// DI-2: Build a pre-change snapshot for any non-join child operator.
 ///
 /// For `Scan` nodes, generates a NOT EXISTS anti-join against the delta
@@ -3540,6 +3595,34 @@ mod tests {
             !sql.contains("EXCEPT ALL"),
             "DI-2: Scan should NOT use EXCEPT ALL\n{sql}"
         );
+    }
+
+    #[test]
+    fn test_tolerates_extra_leaf_rows_rejects_fallible_join_expressions() {
+        let left = || scan(1, "a", "public", "a", &["id", "v"]);
+        let right = || scan(2, "b", "public", "b", &["id", "v"]);
+        let equal = || eq_cond("a", "id", "b", "id");
+        let divides = || binop("<", binop("/", lit("10"), qcolref("a", "v")), lit("3"));
+        assert!(tolerates_extra_leaf_rows(&inner_join(
+            equal(),
+            left(),
+            right()
+        )));
+        assert!(!tolerates_extra_leaf_rows(&inner_join(
+            binop("AND", equal(), divides()),
+            left(),
+            right()
+        )));
+        // Above the join the anti-join may still be pending; on a scan it cannot.
+        assert!(!tolerates_extra_leaf_rows(&filter(
+            divides(),
+            inner_join(equal(), left(), right())
+        )));
+        assert!(tolerates_extra_leaf_rows(&inner_join(
+            equal(),
+            filter(divides(), left()),
+            right()
+        )));
     }
 
     #[test]

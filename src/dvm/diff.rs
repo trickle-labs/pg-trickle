@@ -10,7 +10,9 @@
 
 use crate::config::pg_trickle_change_buffer_schema;
 use crate::dvm::operators;
-use crate::dvm::operators::join_common::{LeafSnapshotPolicy, total_scan_count};
+use crate::dvm::operators::join_common::{
+    LeafSnapshotPolicy, tolerates_extra_leaf_rows, total_scan_count,
+};
 use crate::dvm::parser::{CteRegistry, Expr, OpTree};
 use crate::dvm::schema::RelationSchema;
 use crate::dvm::snapshot::{SnapshotPlan, operator_name};
@@ -989,7 +991,9 @@ impl DiffContext {
     /// Deep joins keep one opaque relation per leaf: flattening would add an
     /// anti-join per leaf to an already large join-order search.
     pub(crate) fn enable_leaf_index_probes(&mut self, tree: &OpTree) {
-        if total_scan_count(tree) < crate::refresh::DEEP_JOIN_SCAN_THRESHOLD {
+        if total_scan_count(tree) < crate::refresh::DEEP_JOIN_SCAN_THRESHOLD
+            && tolerates_extra_leaf_rows(tree)
+        {
             self.cache.leaf_policy.probe_sources = self
                 .cdc
                 .source_bound_tables
