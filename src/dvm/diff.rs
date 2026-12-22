@@ -10,11 +10,13 @@
 
 use crate::config::pg_trickle_change_buffer_schema;
 use crate::dvm::operators;
+use crate::dvm::operators::join_common::{LeafSnapshotPolicy, total_scan_count};
 use crate::dvm::parser::{CteRegistry, Expr, OpTree};
 use crate::dvm::schema::RelationSchema;
 use crate::dvm::snapshot::{SnapshotPlan, operator_name};
 use crate::dvm_trace::{DecisionTrace, trace_schema};
 use crate::error::PgTrickleError;
+use crate::refresh::delta_stage::DeltaStage;
 use crate::version::Frontier;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -106,7 +108,7 @@ pub struct CacheContext {
     used_bounded_sources: RefCell<HashSet<u32>>,
     snapshot_cte_cache: HashMap<String, (String, String)>,
     snapshot_fingerprint_cache: HashMap<usize, (String, String)>,
-    fallback_leaf_oids: HashSet<u32>,
+    leaf_policy: LeafSnapshotPolicy,
 }
 
 /// CTE emission and differentiation limit state.
@@ -708,7 +710,7 @@ impl DiffContext {
                 used_bounded_sources: RefCell::new(HashSet::new()),
                 snapshot_cte_cache: HashMap::new(),
                 snapshot_fingerprint_cache: HashMap::new(),
-                fallback_leaf_oids: HashSet::new(),
+                leaf_policy: LeafSnapshotPolicy::default(),
             },
             optimization: OptimizationContext {
                 cte_counter: 0,
@@ -922,7 +924,9 @@ impl DiffContext {
     pub(crate) fn required_bounded_sources(&self, sql: &str) -> HashSet<u32> {
         let mut required = self.cache.used_bounded_sources.borrow().clone();
         for (&oid, bound) in &self.cdc.source_bound_tables {
-            if contains_bounded_source_ref(sql, bound) {
+            if contains_bounded_source_ref(sql, bound)
+                || contains_bounded_source_ref(sql, &DeltaStage::bounded_live_name(bound))
+            {
                 required.insert(oid);
             }
         }
@@ -969,8 +973,8 @@ impl DiffContext {
             .or_else(|| self.cache.scan_delta_ctes_by_oid.get(&source_oid))
     }
 
-    pub(crate) fn fallback_leaf_oids(&self) -> &HashSet<u32> {
-        &self.cache.fallback_leaf_oids
+    pub(crate) fn leaf_policy(&self) -> &LeafSnapshotPolicy {
+        &self.cache.leaf_policy
     }
 
     pub(crate) fn is_top_level_diff_node(&self) -> bool {
@@ -978,7 +982,21 @@ impl DiffContext {
     }
 
     pub(crate) fn set_fallback_leaf_oids(&mut self, oids: HashSet<u32>) {
-        self.cache.fallback_leaf_oids = oids;
+        self.cache.leaf_policy.fallback_oids = oids;
+    }
+
+    /// Let shallow join trees probe source indexes for pre-change leaves.
+    /// Deep joins keep one opaque relation per leaf: flattening would add an
+    /// anti-join per leaf to an already large join-order search.
+    pub(crate) fn enable_leaf_index_probes(&mut self, tree: &OpTree) {
+        if total_scan_count(tree) < crate::refresh::DEEP_JOIN_SCAN_THRESHOLD {
+            self.cache.leaf_policy.probe_sources = self
+                .cdc
+                .source_bound_tables
+                .iter()
+                .map(|(&oid, bound)| (oid, DeltaStage::bounded_live_name(bound)))
+                .collect();
+        }
     }
 
     /// Enable structured DVM decision collection for a test or diagnostic run.
@@ -1388,7 +1406,7 @@ impl DiffContext {
         let snapshot_sql = crate::dvm::operators::join_common::build_pre_change_snapshot_sql(
             op,
             &self.cache.scan_delta_ctes,
-            &self.cache.fallback_leaf_oids,
+            &self.cache.leaf_policy,
             &self.cdc.st_source_pgt_ids,
         );
 

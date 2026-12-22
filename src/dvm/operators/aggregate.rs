@@ -1441,7 +1441,7 @@ FROM {new_rescan_cte} n{new_presence}",
                     group_by,
                     aggregates,
                     ctx.scan_delta_ctes(),
-                    ctx.fallback_leaf_oids(),
+                    ctx.leaf_policy(),
                     ctx.st_source_pgt_ids(),
                 );
             let mut old_selects = Vec::with_capacity(pre_group_by.len() + 1 + pre_aggs.len());

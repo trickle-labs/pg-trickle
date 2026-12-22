@@ -387,6 +387,16 @@ impl DeltaStage {
         format!("__pgt_cdc_{pgt_id}_{source_oid}")
     }
 
+    /// Name of the unfiltered form of a bounded source: its live rows, marked by
+    /// `__pgt_future` when a later change must be hidden, plus restored images.
+    pub(crate) fn bounded_live_name(bound: &str) -> String {
+        let live = bound.replacen("__pgt_bound_", "__pgt_b_", 1);
+        match live.strip_suffix('"') {
+            Some(quoted) => format!("{quoted}_l\""),
+            None => format!("{live}_l"),
+        }
+    }
+
     /// A source relation as of its NEW frontier, for every live read in DVM.
     /// The name is stable so cached delta templates can refer to it.
     pub fn bounded_table_name(pgt_id: i64, source_oid: u32) -> String {
@@ -690,8 +700,10 @@ impl DeltaStage {
         let mut needed_ctes = Vec::new();
         let mut rewritten = sql.to_string();
         for plan in self.bounded_ctes.values() {
-            let (next_sql, replaced) = rewrite_bounded_cte_refs(&rewritten, &plan.bound_name);
-            if replaced {
+            let (next_sql, bound) = rewrite_bounded_cte_refs(&rewritten, &plan.bound_name);
+            let (next_sql, live) =
+                rewrite_bounded_cte_refs(&next_sql, &Self::bounded_live_name(&plan.bound_name));
+            if bound || live {
                 needed_ctes.extend(plan.cte_defs.iter().cloned());
             }
             rewritten = next_sql;
@@ -1027,6 +1039,14 @@ impl DeltaStage {
                 &pk_columns,
                 keyless.then_some(hash_columns),
             ));
+            // Duplicate-preserving inversion has no per-row mark to defer.
+            let columns = cols.iter().map(|c| quote_ident(c)).collect::<Vec<_>>();
+            cte_defs.push(format!(
+                "{} AS NOT MATERIALIZED (SELECT {}, NULL::boolean AS __pgt_future FROM {})",
+                quote_ident(&Self::bounded_live_name(&name)),
+                columns.join(", "),
+                quote_ident(&name),
+            ));
         } else {
             let identity = if is_st {
                 "s.__pgt_row_id".to_string()
@@ -1228,6 +1248,11 @@ fn build_normal_inverse_ctes(
         .map(|c| format!("s.{}", quote_ident(c)))
         .collect::<Vec<_>>()
         .join(", ");
+    let output_cols = cols
+        .iter()
+        .map(|c| format!("u.{}", quote_ident(c)))
+        .collect::<Vec<_>>()
+        .join(", ");
     // A unique key gives a single old and new endpoint, not capture
     // order. Remove identities changed by the future signed bag and
     // restore precisely their negative images. A zero bag leaves live intact.
@@ -1239,6 +1264,7 @@ fn build_normal_inverse_ctes(
     let f_cte = format!("{prefix}_f");
     let endpoints = format!("{prefix}_1");
     let q_bound = quote_ident(bound_name);
+    let q_live = quote_ident(&DeltaStage::bounded_live_name(bound_name));
     let weight = crate::cdc_elision::image_event_weight_sql("__pgt_event_action");
     vec![
         format!(
@@ -1258,11 +1284,23 @@ fn build_normal_inverse_ctes(
                   OR (f.__pgt_balance>0 AND f.__pgt_event_action='I')
              )"
         ),
+        // PostgreSQL flattens a UNION ALL arm only when it has no WHERE clause,
+        // and only a flattened arm can take a join key as an index condition.
+        // Filter above the union so affected-key joins probe the live source
+        // instead of scanning it. A restored image has a NULL mark and always
+        // passes. The integer comparison keeps this a hashed SubPlan outside
+        // the join tree, with a selectivity estimate near one.
+        format!(
+            "{q_live} AS NOT MATERIALIZED (
+               SELECT {live_cols}, {identity} IN
+                 (SELECT f.__pgt_event_identity FROM {endpoints} f) AS __pgt_future
+               FROM {source_table} s
+               UNION ALL SELECT {payload}, NULL FROM {endpoints} c WHERE c.__pgt_event_action='D'
+             )"
+        ),
         format!(
             "{q_bound} AS NOT MATERIALIZED (
-               SELECT {live_cols} FROM {source_table} s
-               WHERE NOT EXISTS (SELECT FROM {endpoints} f WHERE f.__pgt_event_identity={identity})
-               UNION ALL SELECT {payload} FROM {endpoints} c WHERE c.__pgt_event_action='D'
+               SELECT {output_cols} FROM {q_live} u WHERE COALESCE(u.__pgt_future::int, 0) <> 1
              )"
         ),
     ]
@@ -1692,6 +1730,37 @@ mod tests {
     fn names_are_stream_and_oid_scoped() {
         assert_eq!(DeltaStage::table_name(7, 42), "__pgt_cdc_7_42");
         assert_eq!(DeltaStage::bounded_table_name(7, 42), "__pgt_bound_7_42");
+    }
+
+    #[test]
+    fn unique_key_inverse_leaves_live_union_arm_without_a_filter() {
+        let sql = build_normal_inverse_ctes(
+            "__pgt_b_5_12",
+            "__pgt_bound_5_12",
+            5,
+            12,
+            "0/1000",
+            "\"public\".\"docs\"",
+            "__pgt_event_identity bytea, __pgt_event_action character(1), __pgt_event_sequence bigint, __pgt_c0 bigint, __pgt_c1 text",
+            &["id".to_string(), "body".to_string()],
+            false,
+            "encode(s.\"id\")",
+        )
+        .join(", ");
+        // A WHERE clause on this arm stops PostgreSQL from flattening the
+        // union, which hides the live source's indexes from joins above it.
+        let arm = sql
+            .split_once("\"__pgt_b_5_12_l\" AS NOT MATERIALIZED (")
+            .and_then(|(_, rest)| rest.split_once("UNION ALL SELECT c.__pgt_c0, c.__pgt_c1, NULL"))
+            .expect("live union")
+            .0;
+        assert!(arm.contains("encode(s.\"id\") IN"));
+        assert!(arm.trim_end().ends_with("FROM \"public\".\"docs\" s"));
+        assert!(sql.contains("SELECT u.\"id\", u.\"body\" FROM \"__pgt_b_5_12_l\" u"));
+        assert_eq!(
+            DeltaStage::bounded_live_name("pg_temp.\"__pgt_bound_5_12\""),
+            "pg_temp.\"__pgt_b_5_12_l\""
+        );
     }
 
     #[test]

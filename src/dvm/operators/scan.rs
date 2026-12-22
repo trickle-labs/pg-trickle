@@ -1319,7 +1319,7 @@ mod tests {
         let snapshot = crate::dvm::operators::join_common::build_pre_change_snapshot_sql(
             &tree,
             ctx.scan_delta_ctes(),
-            ctx.fallback_leaf_oids(),
+            ctx.leaf_policy(),
             ctx.st_source_pgt_ids(),
         );
         assert_eq!(

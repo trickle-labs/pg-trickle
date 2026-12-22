@@ -1180,6 +1180,23 @@ pub fn execute_differential_refresh_with_tuning(
     })
 }
 
+/// Whether a change buffer changed enough since its last ANALYZE to repeat it.
+/// Sampling a buffer that retains many wide rows, or the pages of consumed ones,
+/// can otherwise cost more than a small refresh. Ten percent matches PostgreSQL's
+/// autoanalyze scale factor. A column-list ANALYZE does not reset the modification
+/// counter, so compare the row estimates, which it does reset.
+fn buffer_statistics_are_stale(table: &str) -> Result<bool, PgTrickleError> {
+    Spi::get_one_with_args::<bool>(
+        "SELECT (SELECT c.reltuples < 0 \
+                     OR abs(pg_catalog.pg_stat_get_live_tuples(c.oid) - c.reltuples) \
+                        > 0.1 * GREATEST(c.reltuples, c.relpages) \
+                 FROM pg_catalog.pg_class c WHERE c.oid = pg_catalog.to_regclass($1))",
+        &[table.into()],
+    )
+    .map(|stale| stale.unwrap_or(true))
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))
+}
+
 fn execute_differential_refresh_inner(
     st: &StreamTableMeta,
     prev_frontier: &Frontier,
@@ -3302,15 +3319,24 @@ fn execute_differential_refresh_inner(
             .collect::<Vec<_>>();
         if !graph_same_pass {
             let cb_schema = crate::config::pg_trickle_change_buffer_schema();
-            tables.extend(catalog_source_oids.iter().map(|&oid| {
-                format!(
+            for &oid in &catalog_source_oids {
+                let table = format!(
                     "{}.{}",
                     crate::sql_builder::ident(&cb_schema),
                     crate::sql_builder::ident(&crate::cdc::buffer_base_name_for_oid(
                         pg_sys::Oid::from(oid)
                     )),
-                )
-            }));
+                );
+                if !delta_stage.source_tables().contains_key(&oid) {
+                    tables.push(table);
+                } else if buffer_statistics_are_stale(&table)? {
+                    // Once the window is staged, the persistent buffer is only
+                    // range-scanned by LSN and action. Statistics on its payload
+                    // and on the row-id expression index cost far more than the
+                    // refresh itself while older rows are retained (#1671).
+                    tables.push(format!("{table} (lsn, action)"));
+                }
+            }
         }
         for table in tables {
             let analyze_sql = format!("ANALYZE {table}");
@@ -3378,8 +3404,15 @@ fn execute_differential_refresh_inner(
             Spi::run(sql).map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
         }
     }
+    // An incomplete change count cannot bound the cost of a nested loop.
+    let bounded_source_rows = if input_delta_rows_may_be_incomplete {
+        0
+    } else {
+        _total_table_size
+    };
     let work_mem_cap_exceeded = apply_planner_hints(
         total_change_count,
+        bounded_source_rows,
         st.pgt_relid,
         scan_count,
         tuning,
@@ -3408,6 +3441,15 @@ fn execute_differential_refresh_inner(
         }
         return result;
     }
+
+    let nestloop_rescan = !work_mem_cap_exceeded
+        && with_stream_owner(st, || {
+            guard_repeated_source_scans(
+                &resolved.resolved_delta_sql,
+                total_change_count,
+                _total_table_size,
+            )
+        })?;
 
     // ── PH-E1: Delta output cardinality estimation ──────────────────
     // Before executing expensive MERGE, run a capped COUNT on the delta
@@ -5045,7 +5087,10 @@ fn execute_differential_refresh_inner(
         "off"
     } else if total_change_count >= PLANNER_HINT_WORKMEM_THRESHOLD {
         "nestloop+workmem"
-    } else if total_change_count >= PLANNER_HINT_NESTLOOP_THRESHOLD {
+    } else if nestloop_rescan
+        || (total_change_count >= PLANNER_HINT_NESTLOOP_THRESHOLD
+            && !nested_loops_bounded_by_source_scan(total_change_count, bounded_source_rows))
+    {
         "nestloop"
     } else {
         "none"

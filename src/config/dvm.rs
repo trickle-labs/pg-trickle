@@ -383,8 +383,8 @@ pub static PGS_DELTA_WORK_MEM: GucSetting<i32> = GucSetting::<i32>::new(0);
 pub static PGS_DELTA_ENABLE_NESTLOOP: GucSetting<bool> = GucSetting::<bool>::new(true);
 
 /// PERF-5: Analyze staged CDC windows before every delta execution.
-/// Ordinary refreshes also analyze persistent source change buffers;
-/// and materialized delta apply paths analyze their output deltas.
+/// Ordinary refreshes also analyze persistent source change buffers whose
+/// statistics are stale, and materialized delta apply paths analyze their output deltas.
 pub static PGS_ANALYZE_BEFORE_DELTA: GucSetting<bool> = GucSetting::<bool>::new(true);
 
 /// UX-7: DIFF output row format for aggregate UPDATE-splits.
@@ -953,8 +953,8 @@ pub fn register_dvm_gucs() {
         c"pg_trickle.analyze_before_delta",
         c"Analyze relations used by delta execution.",
         c"When true (default), every refresh analyzes its staged CDC windows. \
-           Ordinary refreshes also analyze persistent source change buffers, \
-           and materialized apply paths analyze their output deltas.",
+           Ordinary refreshes also analyze persistent source change buffers \
+           whose statistics are stale, and materialized apply paths analyze their output deltas.",
         &PGS_ANALYZE_BEFORE_DELTA,
         GucContext::Suset,
         GucFlags::default(),

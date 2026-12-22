@@ -2974,6 +2974,97 @@ async fn last_cache_paths(db: &E2eDb, st: &str) -> (String, String) {
     .expect("read cache paths from refresh history")
 }
 
+/// Issue #1671: a join refresh evaluates affected keys through the sources'
+/// indexes instead of scanning them, while still excluding rows committed after
+/// the captured cut.
+#[tokio::test]
+async fn test_bounded_join_refresh_probes_affected_keys_without_source_scan() {
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+    for statement in [
+        "CREATE TABLE keyed_docs(id int PRIMARY KEY, body text NOT NULL)",
+        "CREATE TABLE keyed_access(doc_id int PRIMARY KEY, tenant int NOT NULL)",
+        "INSERT INTO keyed_docs SELECT i, 'body ' || i || repeat(' x', 200) FROM generate_series(1, 50000) i",
+        "INSERT INTO keyed_access SELECT i, i % 7 FROM generate_series(1, 50000) i",
+        "ANALYZE keyed_docs",
+        "ANALYZE keyed_access",
+    ] {
+        db.execute(statement).await;
+    }
+    let query =
+        "SELECT d.id, d.body, a.tenant FROM keyed_docs d JOIN keyed_access a ON a.doc_id = d.id";
+    db.create_st("keyed_join_st", query, "1h", "DIFFERENTIAL")
+        .await;
+    // A user trigger keeps the refresh at its captured cut. Without one, a writer
+    // that advances a source moves this join to a newer protected cut.
+    for statement in [
+        "CREATE FUNCTION keyed_noop() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$",
+        "CREATE TRIGGER keyed_noop AFTER UPDATE ON keyed_join_st FOR EACH ROW EXECUTE FUNCTION keyed_noop()",
+    ] {
+        db.execute(statement).await;
+    }
+    // Projecting the key as an expression selects counted DML, which verifies the
+    // applied delta instead of comparing whole relations after every refresh.
+    let counted = query.replace("d.id,", "d.id + 0 AS id,");
+    db.create_st("counted_join_st", &counted, "1h", "DIFFERENTIAL")
+        .await;
+    // The first join refresh still compares them to establish an exact baseline.
+    db.execute("UPDATE keyed_docs SET body = body || '?' WHERE id = 20000")
+        .await;
+    refresh_normally(&db, "counted_join_st").await;
+
+    // 200 change events: above the 100-row nested-loop hint, below sqrt(source rows).
+    db.execute("UPDATE keyed_docs SET body = body || '!' WHERE id <= 60")
+        .await;
+    db.execute("UPDATE keyed_access SET tenant = tenant + 10 WHERE doc_id BETWEEN 41 AND 80")
+        .await;
+    let scanned = "SELECT sum(seq_tup_read)::bigint FROM pg_stat_user_tables \
+                   WHERE relname IN ('keyed_docs', 'keyed_access')";
+    db.execute_seq(&["SELECT pg_stat_force_next_flush()"]).await;
+    let before: i64 = db.query_scalar(scanned).await;
+    db.execute_seq(&[
+        "SELECT pgtrickle.refresh_stream_table('counted_join_st')",
+        "SELECT pg_stat_force_next_flush()",
+    ])
+    .await;
+    let after: i64 = db.query_scalar(scanned).await;
+    assert_eq!(after, before, "affected-key refresh scanned a source");
+    db.assert_st_matches_query("counted_join_st", &counted)
+        .await;
+
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(db.connection_string())
+        .await
+        .expect("open refresh backend");
+    let connection = pool.acquire().await.expect("acquire refresh backend");
+    let (mut blocker, id, refresh) =
+        start_bounded_refresh_on_connection(&db, "keyed_join_st", connection, None).await;
+    // Overlaps the affected keys and commits after the cut.
+    for statement in [
+        "UPDATE keyed_docs SET body = 'future' WHERE id BETWEEN 50 AND 70",
+        "DELETE FROM keyed_access WHERE doc_id = 45",
+    ] {
+        publish_future_bag_write(&db, statement)
+            .await
+            .expect("commit future source write");
+    }
+    finish_bounded_refresh_on_connection(&mut blocker, id, refresh).await;
+
+    let at_cut: bool = db
+        .query_scalar(
+            "SELECT NOT EXISTS (SELECT 1 FROM keyed_join_st WHERE body = 'future')
+                AND (SELECT count(*) FROM keyed_join_st) = 50000
+                AND (SELECT body = 'body 55' || repeat(' x', 200) || '!' AND tenant = 55 % 7 + 10 FROM keyed_join_st WHERE id = 55)
+                AND (SELECT body = 'body 70' || repeat(' x', 200) FROM keyed_join_st WHERE id = 70)
+                AND EXISTS (SELECT 1 FROM keyed_join_st WHERE id = 45)",
+        )
+        .await;
+    assert!(at_cut, "refresh must reflect exactly the captured cut");
+    refresh_normally(&db, "keyed_join_st").await;
+    db.assert_st_matches_query("keyed_join_st", query).await;
+}
+
 /// Regression for #1552 (compile-time laziness): an integer SUM/COUNT over an
 /// upstream UNION ALL stream table must NOT stage any bounded source relation
 /// and must NOT scan the upstream stream table even when future CDC rows exist

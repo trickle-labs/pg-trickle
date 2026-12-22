@@ -63,6 +63,7 @@ pub(crate) use orchestrator::*;
 // ── External public API surface ─────────────────────────────────────────
 // Only items that are actually imported via the `crate::refresh::*` path
 // (rather than the full `crate::refresh::codegen::*` path) need to appear here.
+pub(crate) use codegen::DEEP_JOIN_SCAN_THRESHOLD;
 pub use codegen::{
     clear_fallback_leaf_oids, flush_local_template_cache, flush_pending_cleanups_for_oids,
     get_fallback_leaf_oids, get_st_user_columns, invalidate_merge_cache, prewarm_merge_cache,

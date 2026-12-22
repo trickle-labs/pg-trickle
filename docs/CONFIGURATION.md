@@ -777,7 +777,7 @@ Consolidated switch for all MERGE planner hints. Replaces the deprecated `merge_
 
 When enabled, the refresh executor estimates the delta size and applies optimizer hints within the transaction:
 - **Graph delta < 100 source changes**: disable JIT within the owner-executed apply, then restore the caller's setting. Generated delta plans can otherwise compile thousands of functions to apply just a few rows.
-- **Delta ≥ 100 rows**: `SET LOCAL enable_nestloop = off` — forces hash joins instead of nested-loop joins.
+- **Delta ≥ 100 rows**: `SET LOCAL enable_nestloop = off` — forces hash joins instead of nested-loop joins. Nested loops stay available while the square of the changed-row count does not exceed the estimated source rows, so a small change to a large source can use its indexes instead of scanning it. They are also disabled for a smaller delta when the planned query would scan a large source once per changed row.
 - **Delta ≥ 10,000 rows**: additionally `SET LOCAL work_mem = '<N>MB'` (see [pg_trickle.merge_work_mem_mb](#pg_tricklemerge_work_mem_mb)).
 
 **Tuning Guidance:**
@@ -910,7 +910,7 @@ Inject `SET LOCAL` planner hints before MERGE execution during differential refr
 | Restart Required | No |
 
 When enabled, the refresh executor estimates the delta size and applies optimizer hints within the transaction:
-- **Delta ≥ 100 rows**: `SET LOCAL enable_nestloop = off` — forces hash joins instead of nested-loop joins.
+- **Delta ≥ 100 rows**: `SET LOCAL enable_nestloop = off` — forces hash joins instead of nested-loop joins. Nested loops stay available while the square of the changed-row count does not exceed the estimated source rows, so a small change to a large source can use its indexes instead of scanning it. They are also disabled for a smaller delta when the planned query would scan a large source once per changed row.
 - **Delta ≥ 10,000 rows**: additionally `SET LOCAL work_mem = '<N>MB'` (see [pg_trickle.merge_work_mem_mb](#pg_tricklemerge_work_mem_mb)).
 
 This reduces P95 latency spikes caused by PostgreSQL choosing nested-loop plans for medium/large delta sizes.
@@ -3151,7 +3151,7 @@ pg_trickle.prediction_min_samples = 5           # minimum samples before model a
 pg_trickle.log_delta_sql = false                # log delta SQL at DEBUG1 (diagnostic only)
 pg_trickle.delta_work_mem = 0                   # work_mem MB for delta execution (0 = inherit)
 pg_trickle.delta_enable_nestloop = true         # allow nested-loop joins in delta SQL
-pg_trickle.analyze_before_delta = true          # ANALYZE staged CDC, ordinary buffers and materialized deltas
+pg_trickle.analyze_before_delta = true          # ANALYZE staged CDC, stale ordinary buffers and materialized deltas
 pg_trickle.max_change_buffer_alert_rows = 0     # change buffer overflow alert threshold (0 = off)
 pg_trickle.diff_output_format = 'split'         # 'split' (DI-2 pairs) | 'merged' (compat)
 
