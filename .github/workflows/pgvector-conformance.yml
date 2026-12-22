@@ -28,6 +28,7 @@ jobs:
       candidate_commit: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
       base_commit: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.merge_group.base_sha || '' }}
       qualification_event: ${{ github.event_name }}
+      defer_to_queue: ${{ steps.queue_policy.outputs.defer == 'true' }}
       workflow_commit: ${{ github.sha }}
       pr_draft: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft || 'false' }}
       pgvector_shared: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.pgvector_shared == 'true' || (github.event_name == 'pull_request' && (github.event.pull_request.changed_files == null || github.event.pull_request.changed_files < 1 || github.event.pull_request.changed_files > 2500)) }}
@@ -49,6 +50,21 @@ jobs:
           predicate-quantifier: some-with-excludes
           filters: .github/ci-paths.yml
 
+      - name: Determine whether expensive PR qualification can wait for the queue
+        id: queue_policy
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QUEUE_POLICY_CHANGED: ${{ steps.paths.outputs.queue_policy }}
+          PR_CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
+        run: |
+          # Older PR heads may predate the helper/filter. Preserve full PR CI.
+          if [ -f scripts/ci_queue_policy.py ]; then
+            python3 scripts/ci_queue_policy.py
+          else
+            echo "defer=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Verify merge-group selection is complete
         if: github.event_name == 'merge_group'
         env:
@@ -68,10 +84,8 @@ jobs:
     name: Package pgvector candidate extension
     needs: select
     if: >
-      github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
-      ((github.event_name == 'merge_group' || (github.event_name == 'pull_request' && !github.event.pull_request.draft)) &&
-       (needs.select.outputs.pgvector_shared == 'true' ||
-        needs.select.outputs.pgvector_direct == 'true'))
+      needs.select.outputs.defer_to_queue != 'true' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || ((github.event_name == 'merge_group' || (github.event_name == 'pull_request' && !github.event.pull_request.draft)) && (needs.select.outputs.pgvector_shared == 'true' || needs.select.outputs.pgvector_direct == 'true')))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -134,10 +148,8 @@ jobs:
     name: PostgreSQL 18 / pgvector ${{ matrix.pgvector }}
     needs: [select, package-extension]
     if: >
-      github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
-      ((github.event_name == 'merge_group' || (github.event_name == 'pull_request' && !github.event.pull_request.draft)) &&
-       (needs.select.outputs.pgvector_shared == 'true' ||
-        needs.select.outputs.pgvector_direct == 'true'))
+      needs.select.outputs.defer_to_queue != 'true' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || ((github.event_name == 'merge_group' || (github.event_name == 'pull_request' && !github.event.pull_request.draft)) && (needs.select.outputs.pgvector_shared == 'true' || needs.select.outputs.pgvector_direct == 'true')))
     runs-on: ubuntu-latest
     timeout-minutes: ${{ matrix.pgvector == '1.0.0' && 120 || 60 }}
     strategy:

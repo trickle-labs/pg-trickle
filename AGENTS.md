@@ -107,9 +107,12 @@ Use a draft-first, local-preflight workflow for iterative autonomous delivery:
 
 - Open iterative work as a draft PR (`gh pr create --draft` or equivalent).
   When triggered, hosted CI provides fast feedback
-  (`release-qualification-contract`, plus `unit-tests` and
-  `integration-tests` when runtime/harness paths change) without queuing
-  ready-only E2E, `pgvector`, `S1`, `shipping`, or `windows` jobs. Check actual
+  (`release-qualification-contract`, plus `unit-tests` for runtime/harness
+  changes) without queuing ready-only E2E, `pgvector`, `S1`, `shipping`, or
+  `windows` jobs. When the mandatory queue is verified, ordinary PRs defer
+  integration and expensive qualification to the exact merge group; otherwise
+  draft and ready PRs retain the previous full selected coverage. Policy-changing
+  PRs retain the previous coverage regardless of queue availability. Check actual
   workflow triggers as well as path classification: for example,
   [ci.yml](.github/workflows/ci.yml) triggers on all PRs (keeping
   `push.paths-ignore` for `AGENTS.md`-only and certain OpenWiki-only diffs),
@@ -138,9 +141,10 @@ Use a draft-first, local-preflight workflow for iterative autonomous delivery:
   evidence on the current candidate: identify the actual workflow/job/step
   and proof layer rather than relying on a green aggregate status. If it is
   triggered by the candidate but runs only on ready PRs, record it as pending
-  and mark ready to obtain that evidence. Otherwise keep the PR in draft
-  until equivalent evidence or an owner decision is available. Preserve full
-  current-SHA hosted qualification (`PR correctness`,
+  and mark ready to obtain that evidence. For explicitly deferred proof layers,
+  record them as pending merge-group qualification and do not claim they
+  passed on the PR. Otherwise keep the PR in draft until equivalent evidence
+  or an owner decision is available. Preserve full current-SHA hosted qualification (`PR correctness`,
   `pgvector compatibility verdict`, and applicable companion workflows) and
   all required evidence before merge.
 - Never suppress, hide, or blindly auto-retry first-attempt failures. Preserve
@@ -214,10 +218,15 @@ configured required status check as permission to skip a project requirement.
 Prefer mechanically enforced status checks and merge protections over
 instruction-only gates; track enforcement gaps separately, and do not change
 rulesets or protections without explicit owner authorization.
-The `Protect main` ruleset now requires `PR correctness` and
-`pgvector compatibility verdict` with strict up-to-date branches, so a PR
-whose base moved must be updated and requalified before it can merge. See
-[docs/CI_COVERAGE.md](docs/CI_COVERAGE.md) (Issue #1707).
+The `Protect main` ruleset requires `PR correctness` and
+`pgvector compatibility verdict`, and an enforced merge queue qualifies the
+actual integrated candidate. A green deferred PR verdict is validation, not
+complete integration evidence. Before enqueueing, verify that the queue is
+mandatory and enforces every outstanding deferred layer, and that all other
+applicable companion gates have passed on the required candidate. Preserve
+the full strict-base PR fallback if queue enforcement is unavailable; before
+disabling the queue, restore full PR qualification and revalidate deferred PRs.
+See [docs/CI_COVERAGE.md](docs/CI_COVERAGE.md) (Issue #1707).
 
 ### Definition of done
 

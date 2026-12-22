@@ -19,6 +19,14 @@ def _validate_bool_output(outputs: dict, job: str, name: str, errors: list[str])
     return value == "true"
 
 
+def _defer_to_queue(outputs: dict, job: str, event_name: str, errors: list[str]) -> bool:
+    deferred = _validate_bool_output(outputs, job, "defer_to_queue", errors)
+    if deferred and event_name != "pull_request":
+        errors.append(f"{job}: only pull_request may defer qualification to merge queue")
+        return False
+    return deferred
+
+
 def _is_valid_sha(value: object) -> bool:
     return isinstance(value, str) and bool(_SHA_RE.fullmatch(value))
 
@@ -129,19 +137,14 @@ def check(
     if outputs.get("runtime") not in {"true", "false"}:
         errors.append("release-qualification-contract: missing/invalid runtime selection")
     runtime = outputs.get("runtime") == "true"
-    ready = runtime and not draft
+    deferred = _defer_to_queue(outputs, "release-qualification-contract", event_name, errors)
+    ready = runtime and not draft and not deferred
     required = {"release-qualification-contract"}
     if runtime:
-        required.update({"unit-tests", "integration-tests"})
-    if ready:
-        required.update({
-            "light-e2e-package",
-            "light-e2e-tests",
-            "release-evidence-runtime",
-            "lsn-candidate-runtime",
-            "e2e-sensitive-gate",
-            "phase0-sensitive-qualification",
-        })
+        required.add("unit-tests")
+        if not deferred:
+            required.add("integration-tests")
+    if runtime and not draft:
         for name in (
             "unsafe_boundary_changed",
             "failure_recovery_changed",
@@ -151,6 +154,15 @@ def check(
             "windows_compile",
         ):
             _validate_bool_output(outputs, "release-qualification-contract", name, errors)
+    if ready:
+        required.update({
+            "light-e2e-package",
+            "light-e2e-tests",
+            "release-evidence-runtime",
+            "lsn-candidate-runtime",
+            "e2e-sensitive-gate",
+            "phase0-sensitive-qualification",
+        })
         if outputs.get("windows_compile") == "true":
             required.add("windows-compile-gate")
         if outputs.get("unsafe_boundary_changed") == "true":
@@ -163,7 +175,7 @@ def check(
         shipping_upgrade = _validate_bool_output(
             outputs, "release-qualification-contract", "shipping_upgrade", errors
         )
-        if outputs.get("shipping") == "true" or shipping_upgrade:
+        if not deferred and (outputs.get("shipping") == "true" or shipping_upgrade):
             required.add("shipping-image-upgrade")
     for name in sorted(required | needs.keys()):
         result = needs.get(name, {}).get("result", "missing")
@@ -197,8 +209,9 @@ def check_pgvector(
     )
     shared = _validate_bool_output(outputs, "select", "pgvector_shared", errors)
     direct = _validate_bool_output(outputs, "select", "pgvector_direct", errors)
+    deferred = _defer_to_queue(outputs, "select", event_name, errors)
     required = {"select"}
-    if event_name in {"schedule", "workflow_dispatch"} or (not draft and (shared or direct)):
+    if event_name in {"schedule", "workflow_dispatch"} or (not draft and not deferred and (shared or direct)):
         required.update({"package-extension", "installed-extension"})
     for name in sorted(required | needs.keys()):
         result = needs.get(name, {}).get("result", "missing")

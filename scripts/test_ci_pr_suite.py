@@ -346,8 +346,10 @@ class AllocationTests(unittest.TestCase):
              "      - name: Run pinned Verus baseline and mutation control\n        continue-on-error: true\n"),
             ("run: python3 scripts/check_lsn_verification.py\n", "run: python3 scripts/check_lsn_verification.py --contract-only\n"),
             ("needs: [release-qualification-contract]", "needs: []"),
-            ("    if: needs.release-qualification-contract.outputs.runtime == 'true' && (github.event_name != 'pull_request'",
-             "    if: always() && needs.release-qualification-contract.outputs.runtime == 'true' && (github.event_name != 'pull_request'"),
+            ("    if: >\n      needs.release-qualification-contract.outputs.defer_to_queue != 'true' &&\n"
+             "      (needs.release-qualification-contract.outputs.runtime == 'true' && (github.event_name != 'pull_request'",
+             "    if: >\n      always() && needs.release-qualification-contract.outputs.defer_to_queue != 'true' &&\n"
+             "      (needs.release-qualification-contract.outputs.runtime == 'true' && (github.event_name != 'pull_request'"),
         ):
             with self.subTest(mutation=new), self.assertRaises(ValueError):
                 self.assertIn(old, workflow)
@@ -653,6 +655,7 @@ class VerdictTests(unittest.TestCase):
         needs["release-qualification-contract"]["result"] = "success"
         needs["release-qualification-contract"]["outputs"].update({
             "runtime": str(runtime).lower(),
+            "defer_to_queue": "false",
             "shipping": "false",
             "shipping_upgrade": str(shipping_upgrade).lower(),
             "published_upgrade": str(published_upgrade).lower(),
@@ -898,6 +901,36 @@ class VerdictTests(unittest.TestCase):
                     result = subprocess.run(command, env={**env, key: newer}, capture_output=True, text=True)
                     self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
 
+    def test_queue_deferred_pr_retains_fast_checks_and_full_group_rejects_skips(self):
+        needs = self.needs(runtime=True, shipping_upgrade=True, windows_compile=True)
+        outputs = needs["release-qualification-contract"]["outputs"]
+        outputs.update(defer_to_queue="true", unsafe_boundary_changed="true",
+                       production_recovery_changed="true", intersect_mutants="true")
+        needs["integration-tests"]["result"] = "skipped"
+        self.assertEqual(check_ci_results.check(needs, draft=False), [])
+        self.assertEqual(check_ci_results.check(needs, draft=True), [])
+        for job in ("unit-tests", "release-qualification-contract"):
+            broken = copy.deepcopy(needs)
+            broken[job]["result"] = "skipped"
+            self.assertIn(f"{job}: skipped", check_ci_results.check(broken, draft=False))
+        # Even deferred jobs may never silently swallow real failures.
+        for result in ("failure", "cancelled"):
+            broken = copy.deepcopy(needs)
+            broken["integration-tests"]["result"] = result
+            self.assertIn(f"integration-tests: {result}", check_ci_results.check(broken, draft=False))
+        errors = check_ci_results.check(needs, draft=False, event_name="merge_group")
+        self.assertTrue(any("only pull_request" in error for error in errors))
+        outputs["defer_to_queue"] = "false"
+        errors = check_ci_results.check(needs, draft=False, event_name="merge_group")
+        for job in ("integration-tests", "light-e2e-package", "light-e2e-tests",
+                    "release-evidence-runtime", "lsn-candidate-runtime", "phase0-sensitive-qualification",
+                    "e2e-sensitive-gate", "windows-compile-gate", "shipping-image-upgrade",
+                    "unsafe-boundary-asan", "production-recovery-qualification", "intersect-semantic-mutants"):
+            self.assertIn(f"{job}: skipped", errors)
+        del outputs["defer_to_queue"]
+        self.assertIn("release-qualification-contract: missing/invalid defer_to_queue",
+                      check_ci_results.check(needs, draft=False))
+
     def test_required_workflows_qualify_queue_snapshot(self):
         for filename, terminal in (("ci.yml", "pr-correctness"),
                                    ("pgvector-conformance.yml", "pgvector-verdict")):
@@ -906,6 +939,19 @@ class VerdictTests(unittest.TestCase):
             self.assertIn("github.event.merge_group.base_sha", workflow)
             self.assertIn("github.event.merge_group.head_sha", workflow)
             self.assertIn("qualification_event: ${{ github.event_name }}", workflow)
+            self.assertIn("defer_to_queue: ${{ steps.queue_policy.outputs.defer == 'true' }}", workflow)
+            self.assertIn("QUEUE_POLICY_CHANGED: ${{ steps.paths.outputs.queue_policy }}", workflow)
+            self.assertIn("python3 scripts/ci_queue_policy.py", workflow)
+            deferred_jobs = (
+                ("integration-tests", "windows-compile-gate", "light-e2e-package",
+                 "phase0-sensitive-qualification", "shipping-image-upgrade",
+                 "production-recovery-qualification", "unsafe-boundary-asan",
+                 "intersect-semantic-mutants", "e2e-sensitive-gate")
+                if filename == "ci.yml" else ("package-extension", "installed-extension")
+            )
+            for job in deferred_jobs:
+                job_body = workflow.split(f"  {job}:\n", 1)[1].split("    steps:", 1)[0]
+                self.assertIn("outputs.defer_to_queue != 'true'", job_body)
             self.assertIn("workflow_commit: ${{ github.sha }}", workflow)
             verdict = workflow.split(f"  {terminal}:\n", 1)[1]
             self.assertNotIn("git ls-remote", verdict)
@@ -920,6 +966,7 @@ class PgvectorVerdictTests(unittest.TestCase):
             "select": {
                 "result": select,
                 "outputs": {
+                    "defer_to_queue": "false",
                     "pgvector_shared": str(shared).lower(),
                     "pgvector_direct": str(direct).lower(),
                 },
@@ -990,6 +1037,7 @@ class PgvectorVerdictTests(unittest.TestCase):
                     "candidate_commit": head_sha,
                     "base_commit": base_sha,
                     "pr_draft": str(draft).lower(),
+                    "defer_to_queue": "false",
                     "pgvector_shared": str(shared).lower(),
                     "pgvector_direct": str(direct).lower(),
                 },
@@ -997,6 +1045,22 @@ class PgvectorVerdictTests(unittest.TestCase):
             "package-extension": {"result": "success" if selected else "skipped", "outputs": {}},
             "installed-extension": {"result": "success" if selected else "skipped", "outputs": {}},
         }
+
+    def test_queue_deferred_pgvector_requires_full_integration_and_scheduled_checks(self):
+        needs = self.needs(shared=True, direct=True)
+        outputs = needs["select"]["outputs"]
+        outputs["defer_to_queue"] = "true"
+        self.assertEqual(check_ci_results.check_pgvector(needs, draft=False), [])
+        for event in ("merge_group", "schedule", "workflow_dispatch"):
+            errors = check_ci_results.check_pgvector(needs, draft=False, event_name=event)
+            self.assertTrue(any("only pull_request" in error for error in errors))
+            self.assertIn("installed-extension: skipped", errors)
+            self.assertIn("package-extension: skipped", errors)
+        outputs["defer_to_queue"] = "false"
+        self.assertIn("installed-extension: skipped", check_ci_results.check_pgvector(needs, draft=False))
+        del outputs["defer_to_queue"]
+        self.assertIn("select: missing/invalid defer_to_queue",
+                      check_ci_results.check_pgvector(needs, draft=False))
 
     def test_scheduled_pgvector_uses_exact_workflow_commit(self):
         head = "7" * 40

@@ -1854,3 +1854,99 @@ queue settings and activation must be verified by a repository administrator.
 This code change does not activate or modify repository settings. Queue
 availability is established from repository type and GitHub documentation;
 actual hosted merge-group behavior remains to be proven during rollout.
+
+---
+
+## Capacity-constrained merge queue qualification (2026-12-22)
+
+### Observed capacity and baseline
+
+Read-only inspection after PR #1786 merged at
+`aa3fea04dfc7ba35347e492ed381216d8fce7c34` confirmed the mandatory
+`Protect main` merge queue (ALLGREEN, squash, both Actions-sourced verdicts,
+no bypass actors). The owner reduced build concurrency from 3 to 1; the
+observed configuration retains min/max merge group sizes 1/3 and the
+180-minute check timeout. Strict up-to-date checks are still enabled in the
+observed API response. The first observed merge-group CI and pgvector runs
+([CI 51039585634](https://github.com/trickle-labs/pg-trickle/actions/runs/51039585634),
+[pgvector 51039585449](https://github.com/trickle-labs/pg-trickle/actions/runs/51039585449))
+were running, not yet a verified successful merge.
+
+The 30-day PR workflow listing (2026-11-22 through 2026-12-22) was API-capped at
+2,500 results. Sampled completed CI/pgvector job executions at three points
+in that period, measuring sum of non-skipped job start-to-completion minutes
+(including failures, excluding queue wait; not billed minutes):
+
+| PR CI / pgvector run IDs | Outcome (CI / pgvector) | Observed runner-min | Jobs now deferred (runner-min) |
+|---|---|---:|---:|
+| 45280137027 / 45280137006 (Nov 23) | success / success | 195.8 | 188.2 |
+| 48120876534 / 48120876499 (Dec 8) | success / success | 154.1 | 145.2 |
+| 48110818688 / 48110818450 (Dec 8) | success / success | 170.6 | 162.1 |
+| 51018118512 / 51018118246 (Dec 22) | failure / success | 184.6 | 177.6 |
+| 51019118013 / 51019117846 (Dec 22) | failure / success | 197.1 | 189.7 |
+
+These deliberately selected runtime-heavy examples are not a random sample
+or a prediction of repository-wide savings. They demonstrate the size of
+the duplicated proof layer; a green PR followed by a comparable queue group
+could avoid roughly 145–190 runner-minutes of PR-side duplicate work in these
+examples. Failed candidates may now fail later in the queue instead of on PR
+CI; no savings are assumed for those failures. The API listing also showed
+superseded cancelled runs and simultaneous scheduled, PR, push and merge
+group jobs. Actual cache hit savings, full 30-day runner totals and
+post-rollout comparisons remain unmeasured.
+
+### Workload allocation
+
+| Check | Ordinary draft/ready PR with verified queue | Merge group | Queue unavailable / policy-changing PR |
+|---|---|---|---|
+| Static contract, formatting, path selection, candidate provenance | Retain | Retain | Retain |
+| Runtime unit tests | Retain | Retain | Retain |
+| Integration tests | Defer | Retain | Retain |
+| Package/light E2E, release evidence runtime, LSN runtime, sensitive Phase 0 and full E2E | Defer | Retain when selected | Existing ready-PR selection |
+| Windows, shipping, recovery, ASan, INTERSECT, published upgrade | Defer | Retain when selected | Existing ready-PR selection |
+| pgvector package/install matrix | Defer | Retain when selected | Existing ready-PR selection |
+| Companion workflows (S1, lint, security, dependency policy, etc.) | Unchanged | Unchanged | Unchanged |
+| Push, nightly/manual, release/publication | Unchanged | N/A | Unchanged |
+
+Both required verdicts remain stable and validate explicit
+`defer_to_queue` selector output. A merge-group, scheduled or manual run
+cannot report deferred qualification. The exact queue SHA and base,
+workflow/run/attempt and package/report digests still bind all evidence;
+no cross-run artifact reuse or release-proof substitution is introduced.
+
+The small read-only governance check in `scripts/ci_queue_policy.py`
+allows deferral only for ordinary PRs to main in this repository, after
+confirming ruleset 13289237 is active, targets the default branch, requires
+both Actions verdicts and an ALLGREEN squash queue, and retains existing
+linear history, PR and non-fast-forward/deletion protection. GitHub may omit
+bypass actors for read-only callers; maintainers must preserve the verified
+no-bypass invariant. If the API fails, the ruleset changes unexpectedly,
+the diff is incomplete, the PR head predates the helper, or the PR modifies
+CI/qualification policy, fall back to the previous full PR selection.
+The governance read is not a test of a moving base SHA and cannot make a
+valid PR fail due to a base change.
+
+Companion gates remain project requirements even though the queue mechanically
+enforces only the two aggregate checks. Verify these before enqueueing or
+automated admission. Do not enqueue a policy-changing PR solely on its own
+modified, cheaper validation. This PR triggers the original selected ready
+qualification plus the queue gates.
+
+### Rollout, rollback, and measurement
+
+- Keep build concurrency at 1 initially. This bounds speculative queue work;
+  it does not itself reduce total CI minutes. Do not cancel live jobs merely
+  to improve statistics.
+- Keep both required checks and the mandatory queue. If the queue is to be
+  disabled, first restore full PR selection and retrigger/revalidate all
+  open PRs that had deferred results, then change governance with explicit
+  owner approval. A green old deferred PR must not authorize a direct merge.
+- Dependabot already ran weekly; group Cargo patch version updates and
+  GitHub Actions minor/patch version updates. Major and security updates
+  are not grouped by this configuration. Docker updates remain unchanged.
+- Observe the first cheap ordinary PR verdict and full queue verdict on
+  matching events, inspect selected jobs and exact artifact bindings, and
+  compare runner-minutes per merged PR, queued job time, queue invalidations
+  and first-attempt outcomes over a comparable 30-day window. Audit nightly,
+  cache misses and matrix parallelism before making further reductions;
+  no schedule, cache, release or companion proof cuts are proposed here.
