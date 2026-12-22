@@ -116,8 +116,7 @@ independent worktree; all four reports verify identical binary manifests and
 hashes. The workflow head was `58fa06b9dc34a604953f9f826909af64c67d9362`.
 This run preceded `main` advancing to `2bc90fc1`; it is preserved as
 diagnostic evidence and must not be treated as the integrated candidate's A/A
-qualification. The full matrix must run again on the branch containing that
-base before integrated-candidate qualification.
+qualification. The later final-base matrix is documented below.
 
 | Runner / observed CPU | Target | Result | Benchmark outcomes | Absolute paired change median / p95 / max | Material pairs | Job time |
 |---|---|---|---:|---:|---:|---:|
@@ -171,6 +170,34 @@ across all baseline/candidate pairs. The four jobs consumed 284m10s of hosted
 runner time over 78m35s of wall time. Their complete machine-readable reports
 and raw Criterion archives are retained in [run 51141861642](https://github.com/trickle-labs/pg-trickle/actions/runs/51141861642).
 
+The final-base matrix [51163678338](https://github.com/trickle-labs/pg-trickle/actions/runs/51163678338)
+ran on merge commit `ff778923cfdbba50abfb2c685b195a46c8c03712` from PR head
+`a2349efb22b073ea2af6cbd054f66c81bfddf048` and base
+`f862a40906145456b1b77b7519ef2bfb90e63150`. Each shard verified identical
+baseline and candidate benchmark executable hashes.
+
+| Runner / observed CPU / image | Target | Result | Benchmark outcomes | Absolute paired change median / p95 / max | Material pairs | Job time |
+|---|---|---|---:|---:|---:|---:|
+| Ubuntu 22.04 / AMD EPYC 9V45 / `20261213.390.1` | `diff_operators` | Regression + inconclusive | 44 pass, 1 regression, 1 inconclusive | 2.09% / 7.97% / 18.88% | 4 | 56m38s |
+| Ubuntu 22.04 / AMD EPYC 9V45 / `20261213.390.1` | `refresh_bench` | Pass | 67 pass | 1.84% / 7.65% / 23.53% | 0 | 78m18s |
+| Ubuntu 24.04 / AMD EPYC 9V45 / `20261129.29.1` | `diff_operators` | Pass | 46 pass | 1.53% / 6.81% / 10.40% | 0 | 56m39s |
+| Ubuntu 24.04 / AMD EPYC 9V74 / `20261129.29.1` | `refresh_bench` | Pass | 67 pass | 0.64% / 6.53% / 67.92% | 0 | 78m28s |
+
+The Ubuntu 22.04 differential result is a false regression control: the
+identical binary hashes produced baseline/candidate medians of 2,948.08 ns and
+3,398.79 ns. All three pairs crossed both unchanged gates (+14.43% / +425 ns,
++11.10% / +339 ns, and +18.88% / +546 ns). `diff_scan/10cols` also had one
+material pair; its aggregate is inconclusive and blocks qualification. This
+matrix failed, so the paired protocol has **not** demonstrated the required
+reduction in false performance failures. The 10% and 250 ns policy is
+unchanged, and neither regression nor inconclusive evidence is accepted as a
+pass.
+
+The four A/A shards used 270m03s of hosted runner time over 78m54s from the
+first A/A start to the last completion. The full workflow, including controls,
+used 284m58s of job time over 85m58s. All raw reports and Criterion archives
+are retained for 90 days.
+
 Earlier attempts and their outcomes are retained rather than included in the
 current-head aggregate:
 
@@ -179,6 +206,7 @@ current-head aggregate:
 | [51110449155](https://github.com/trickle-labs/pg-trickle/actions/runs/51110449155), earlier harness commit | Ubuntu 22.04 jobs stopped before measurement because cached `cargo-pgrx` required unavailable `GLIBC_2.39`; both Ubuntu 24.04 targets passed (46 and 67 benchmarks, zero material pairs). Those reports lacked the Python version field. |
 | [51117245025](https://github.com/trickle-labs/pg-trickle/actions/runs/51117245025), before Python pin | Ubuntu 22.04 jobs failed before measurement because Python 3.10 lacked `tomllib`; they produced no Criterion evidence. Ubuntu 24.04 refresh was inconclusive (1/67); Ubuntu 24.04 differential was cancelled at the 90-minute job timeout without a report. |
 | [51119576732](https://github.com/trickle-labs/pg-trickle/actions/runs/51119576732), corrected setup before base update | Controls passed; two A/A targets passed and two were inconclusive as shown above. |
+| [51159788220](https://github.com/trickle-labs/pg-trickle/actions/runs/51159788220), same benchmark code on the final base before Dockerfile stubs | Both differential targets were inconclusive (45 pass, 1 inconclusive each) on `diff_aggregate/count_star_1group`, with one material pair despite identical binary hashes. Ubuntu 22.04 refresh passed 67/67; Ubuntu 24.04 refresh had two inconclusives (`frontier_json/deserialize/10` and `/20`). The raw evidence remains retained; these unfavorable samples are not replaced by the later run. |
 
 Comparator unit controls still cover identical estimates, a `+15.05%` and
 `+301 ns` regression, a sub-floor change, and a discordant material pair.
@@ -197,8 +225,9 @@ the control target to the release benchmark inventory.
 Methodology and scheduled/manual comparison artifacts retain raw reports and
 Criterion samples for 90 days.
 
-The four current jobs consumed 291m18s of hosted runner time over 89m49s of
-wall time. Each used six complete benchmark invocations, 100 samples, a
+Run [51141861642](https://github.com/trickle-labs/pg-trickle/actions/runs/51141861642)
+used 291m18s of hosted runner time over 89m49s of wall time. Each A/A shard
+used six complete benchmark invocations, 100 samples, a
 5-second measurement target, and a 1-second warm-up. Release qualification
 continues to require native Linux/AMD64. The A/A workflow is methodology
 validation only; it did not start v0.111.0 release qualification.
