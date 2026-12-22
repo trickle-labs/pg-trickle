@@ -2030,7 +2030,7 @@ jobs:
         with:
           name: benchmark-regression-${{ matrix.bench }}
           path: target/criterion-methodology/
-          retention-days: 30
+          retention-days: 90
           if-no-files-found: warn
 
   # ── Benchmarks (non-blocking, Linux only) ───────────────────────────────

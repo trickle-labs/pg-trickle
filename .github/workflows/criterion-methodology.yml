@@ -89,7 +89,7 @@ jobs:
         with:
           name: criterion-methodology-${{ matrix.id }}
           path: target/criterion-methodology/
-          retention-days: 30
+          retention-days: 90
           if-no-files-found: error
 
   measured-regression-control:
@@ -124,5 +124,5 @@ jobs:
         with:
           name: criterion-measured-regression-control-${{ matrix.runner }}
           path: target/criterion-methodology/regression-control/
-          retention-days: 30
+          retention-days: 90
           if-no-files-found: error

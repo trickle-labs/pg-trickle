@@ -152,6 +152,25 @@ Runner labels also do not identify one machine. The current
 Ubuntu 22.04 jobs saw two CPU models; earlier Ubuntu 24.04 diagnostic runs
 saw Intel Xeon 8370C on Azure and Xeon 6975P-C on EC2.
 
+The next matrix ran after the branch had incorporated base `2bc90fc1` and
+checked out synthetic merge commit `06ca282a` from PR head
+`48dc612b`. `main` later advanced again, so this is diagnostic evidence, not
+the final integrated-base run.
+
+| Runner / observed CPU | Target | Result | Benchmark outcomes | Absolute paired change median / p95 / max | Material pairs | Job time |
+|---|---|---|---:|---:|---:|---:|
+| Ubuntu 22.04 / Azure, AMD EPYC 7763 | `diff_operators` | Pass | 46 pass | 1.22% / 3.47% / 8.23% | 0 | 65m42s |
+| Ubuntu 22.04 / Azure, AMD EPYC 9V45 | `refresh_bench` | Pass | 67 pass | 2.95% / 7.51% / 22.11% | 0 | 76m52s |
+| Ubuntu 24.04 / Azure, Intel Xeon Platinum 8573C | `diff_operators` | Pass | 46 pass | 0.81% / 3.45% / 7.72% | 0 | 63m01s |
+| Ubuntu 24.04 / Azure, Intel Xeon 6975P-C | `refresh_bench` | Pass | 67 pass | 0.52% / 4.55% / 8.38% | 0 | 78m35s |
+
+All four jobs reported no material pairs and no inconclusive benchmarks. Each
+used native Linux/AMD64, four available logical CPUs, and two available
+physical cores. The absolute paired-change p95 is the nearest-rank percentile
+across all baseline/candidate pairs. The four jobs consumed 284m10s of hosted
+runner time over 78m35s of wall time. Their complete machine-readable reports
+and raw Criterion archives are retained in [run 51141861642](https://github.com/trickle-labs/pg-trickle/actions/runs/51141861642).
+
 Earlier attempts and their outcomes are retained rather than included in the
 current-head aggregate:
 
@@ -174,6 +193,9 @@ control passes only when the unchanged 10% and 250 ns rules identify all three
 pairs as material regressions. This exercises actual Criterion estimates and
 the production comparison code without changing an engine benchmark or adding
 the control target to the release benchmark inventory.
+
+Methodology and scheduled/manual comparison artifacts retain raw reports and
+Criterion samples for 90 days.
 
 The four current jobs consumed 291m18s of hosted runner time over 89m49s of
 wall time. Each used six complete benchmark invocations, 100 samples, a
