@@ -1569,6 +1569,7 @@ fn is_group_due(
     policy: DiamondSchedulePolicy,
     dag: &StDag,
     elig_map: Option<&HashMap<i64, StreamTableEligibility>>,
+    database_oid: u32,
 ) -> bool {
     let member_due: Vec<bool> = group
         .members
@@ -1577,7 +1578,8 @@ fn is_group_due(
             if let NodeId::StreamTable(id) = m {
                 if let Some(map) = elig_map {
                     let elig = map.get(id)?;
-                    if evaluate_eligibility(elig, None) == EligibilityDecision::NotDue {
+                    if evaluate_eligibility(elig, database_oid, None) == EligibilityDecision::NotDue
+                    {
                         return Some(false);
                     }
                 }
@@ -2064,11 +2066,10 @@ pub(super) fn evaluate_eligibility_pure(
 /// clock, database identity, tiering setting, and in-memory alert reminder state.
 pub(super) fn evaluate_eligibility(
     elig: &StreamTableEligibility,
+    database_oid: u32,
     jitter_pgt_id: Option<i64>,
 ) -> EligibilityDecision {
     let now_epoch_ms = current_epoch_ms();
-    // SAFETY: MyDatabaseId is valid in a connected scheduler backend.
-    let database_oid = unsafe { pg_sys::MyDatabaseId.to_u32() };
     let scheduler_interval_ms = config::pg_trickle_scheduler_interval_ms() as u64;
     let tiered_scheduling = config::pg_trickle_tiered_scheduling();
     let frozen_alert_due = tiered_scheduling

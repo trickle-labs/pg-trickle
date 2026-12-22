@@ -1670,7 +1670,8 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
                         .iter()
                         .filter(|&&id| match &elig_map {
                             Some(map) => map.get(&id).is_some_and(|elig| {
-                                evaluate_eligibility(elig, None) != EligibilityDecision::NotDue
+                                evaluate_eligibility(elig, database_oid, None)
+                                    != EligibilityDecision::NotDue
                             }),
                             None => true,
                         })
@@ -1746,7 +1747,9 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
                                 let Some(elig) = map.get(id) else {
                                     continue;
                                 };
-                                if evaluate_eligibility(elig, None) == EligibilityDecision::NotDue {
+                                if evaluate_eligibility(elig, database_oid, None)
+                                    == EligibilityDecision::NotDue
+                                {
                                     continue;
                                 }
                             }
@@ -1802,7 +1805,8 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
                             continue;
                         };
                         if !in_retry_backoff
-                            && evaluate_eligibility(elig, None) == EligibilityDecision::NotDue
+                            && evaluate_eligibility(elig, database_oid, None)
+                                == EligibilityDecision::NotDue
                         {
                             continue;
                         }
@@ -1943,7 +1947,8 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
                                 continue;
                             };
                             if !in_retry_backoff
-                                && evaluate_eligibility(elig, None) == EligibilityDecision::NotDue
+                                && evaluate_eligibility(elig, database_oid, None)
+                                    == EligibilityDecision::NotDue
                             {
                                 continue;
                             }
@@ -1975,7 +1980,7 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
 
                 // Atomic group: check group-level schedule policy.
                 let policy = group_schedule_policy(group, elig_map.as_ref());
-                if !is_group_due(group, policy, dag_ref, elig_map.as_ref()) {
+                if !is_group_due(group, policy, dag_ref, elig_map.as_ref(), database_oid) {
                     // When the Slowest policy is active, the group waits for all
                     // members to be due simultaneously.  In asymmetric pipelines
                     // (e.g. a diamond where only one branch has CDC events on a

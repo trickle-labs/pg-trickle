@@ -1265,6 +1265,7 @@ fn is_unit_due(
     unit: &ExecutionUnit,
     dag: &StDag,
     elig_map: Option<&HashMap<i64, StreamTableEligibility>>,
+    database_oid: u32,
 ) -> bool {
     let jitter_pgt_id =
         (unit.kind == crate::dag::ExecutionUnitKind::FusedChain).then_some(unit.root_pgt_id);
@@ -1273,7 +1274,9 @@ fn is_unit_due(
             let Some(elig) = map.get(&pgt_id) else {
                 return false;
             };
-            if evaluate_eligibility(elig, jitter_pgt_id) == EligibilityDecision::NotDue {
+            if evaluate_eligibility(elig, database_oid, jitter_pgt_id)
+                == EligibilityDecision::NotDue
+            {
                 return false;
             }
         }
@@ -1759,7 +1762,7 @@ pub(super) fn parallel_dispatch_tick(
 
         // Check if unit is due for refresh only after admission. Schedule
         // discovery performs SPI reads that deferred work does not need.
-        if !is_unit_due(unit, dag, elig_map.as_ref()) {
+        if !is_unit_due(unit, dag, elig_map.as_ref(), database_oid) {
             continue;
         }
 
