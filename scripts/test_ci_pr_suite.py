@@ -805,216 +805,113 @@ class VerdictTests(unittest.TestCase):
                 needs[name]["result"] = "success"
         return needs
 
-    def test_stale_head_sha_base_sha_and_draft_misrepresentation_fail_closed(self):
-        head = "1" * 40
-        base = "2" * 40
-        other = "3" * 40
+    def test_immutable_event_provenance_and_draft_fail_closed(self):
+        head, base, merge, other = ("1" * 40, "2" * 40, "3" * 40, "4" * 40)
         for runtime in (True, False):
-            ready = self._fresh_ci_needs(runtime=runtime, draft=False, head_sha=head, base_sha=base)
-            for compare_status in ("ahead", "identical"):
-                self.assertEqual(
-                    check_ci_results.check(
-                        ready,
-                        draft=False,
-                        expected_head_sha=head,
-                        expected_base_sha=base,
-                        current_base_sha=base,
-                        base_compare_status=compare_status,
-                        require_freshness=True,
-                    ),
-                    [],
-                )
+            ci = self._fresh_ci_needs(runtime=runtime, head_sha=head, base_sha=base)
+            pgv = PgvectorVerdictTests()._fresh_pgv_needs(shared=runtime, head_sha=head, base_sha=base)
+            for fn, needs, job in (
+                (check_ci_results.check, ci, "release-qualification-contract"),
+                (check_ci_results.check_pgvector, pgv, "select"),
+            ):
+                outputs = needs[job]["outputs"]
+                outputs.update(qualification_event="pull_request", workflow_commit=merge)
+                kwargs = dict(draft=False, expected_head_sha=head, expected_base_sha=base,
+                              expected_workflow_sha=merge, require_provenance=True)
+                self.assertEqual(fn(needs, **kwargs), [])
+                for field, bad in (
+                    ("candidate_commit", other), ("base_commit", other),
+                    ("workflow_commit", other), ("qualification_event", "merge_group"),
+                    ("pr_draft", "true"),
+                ):
+                    with self.subTest(job=job, field=field):
+                        bad_needs = copy.deepcopy(needs)
+                        bad_needs[job]["outputs"][field] = bad
+                        self.assertTrue(fn(bad_needs, **kwargs))
+                        del bad_needs[job]["outputs"][field]
+                        self.assertTrue(fn(bad_needs, **kwargs))
+                for key in ("expected_head_sha", "expected_base_sha", "expected_workflow_sha"):
+                    with self.subTest(job=job, missing=key):
+                        self.assertTrue(fn(needs, **{**kwargs, key: None}))
+                        self.assertTrue(fn(needs, **{**kwargs, key: "invalid"}))
+                outputs["pr_draft"] = "true"
+                self.assertEqual(fn(needs, **{**kwargs, "draft": True}), [])
 
-            stale_head = copy.deepcopy(ready)
-            stale_head["release-qualification-contract"]["outputs"]["candidate_commit"] = other
-            self.assertTrue(any(
-                "stale candidate_commit" in err
-                for err in check_ci_results.check(
-                    stale_head,
-                    draft=False,
-                    expected_head_sha=head,
-                    expected_base_sha=base,
-                    current_base_sha=base,
-                    base_compare_status="ahead",
-                    require_freshness=True,
-                )
-            ))
-
-            stale_event_base = copy.deepcopy(ready)
-            stale_event_base["release-qualification-contract"]["outputs"]["base_commit"] = other
-            self.assertTrue(any(
-                "stale base_commit" in err
-                for err in check_ci_results.check(
-                    stale_event_base,
-                    draft=False,
-                    expected_head_sha=head,
-                    expected_base_sha=base,
-                    current_base_sha=base,
-                    base_compare_status="ahead",
-                    require_freshness=True,
-                )
-            ))
-
-            self.assertTrue(any(
-                "current base" in err
-                for err in check_ci_results.check(
-                    ready,
-                    draft=False,
-                    expected_head_sha=head,
-                    expected_base_sha=base,
-                    current_base_sha=other,
-                    base_compare_status="ahead",
-                    require_freshness=True,
-                )
-            ))
-
-            for bad_status in ("behind", "diverged", ""):
-                self.assertTrue(any(
-                    "behind/diverged" in err
-                    for err in check_ci_results.check(
-                        ready,
-                        draft=False,
-                        expected_head_sha=head,
-                        expected_base_sha=base,
-                        current_base_sha=base,
-                        base_compare_status=bad_status,
-                        require_freshness=True,
-                    )
-                ))
-
-            draft_only = self._fresh_ci_needs(runtime=runtime, draft=True, head_sha=head, base_sha=base)
-            self.assertEqual(
-                check_ci_results.check(
-                    draft_only,
-                    draft=True,
-                    expected_head_sha=head,
-                    expected_base_sha=base,
-                    require_freshness=True,
-                ),
-                [],
-            )
-            self.assertIn(
-                "release-qualification-contract: draft-only qualification cannot satisfy ready/merge verdict",
-                check_ci_results.check(
-                    draft_only,
-                    draft=False,
-                    expected_head_sha=head,
-                    expected_base_sha=base,
-                    current_base_sha=base,
-                    base_compare_status="ahead",
-                    require_freshness=True,
-                ),
-            )
-
-        # Missing env inputs must fail closed when freshness is required.
-        missing_inputs = self._fresh_ci_needs(runtime=False, draft=False, head_sha=head, base_sha=base)
-        errors = check_ci_results.check(missing_inputs, draft=False, require_freshness=True)
-        self.assertIn("release-qualification-contract: missing expected head SHA", errors)
-        self.assertIn("release-qualification-contract: missing expected base SHA", errors)
-        self.assertIn("release-qualification-contract: missing current target base SHA", errors)
-        self.assertIn("release-qualification-contract: missing base-vs-head comparison status", errors)
-
-    def test_concurrent_base_change_blocks_second_independently_passing_pr_until_rebased(self):
-        base_m0 = "0" * 40
-        base_m1 = "1" * 40
-        head_a = "a" * 40
-        head_b = "b" * 40
-        head_b_rebased = "c" * 40
-
-        pr_a_ci = self._fresh_ci_needs(runtime=True, draft=False, head_sha=head_a, base_sha=base_m0)
-        pr_b_ci = self._fresh_ci_needs(runtime=False, draft=False, head_sha=head_b, base_sha=base_m0)
-        pr_a_pgv = PgvectorVerdictTests()._fresh_pgv_needs(shared=True, draft=False, head_sha=head_a, base_sha=base_m0)
-        pr_b_pgv = PgvectorVerdictTests()._fresh_pgv_needs(shared=False, draft=False, head_sha=head_b, base_sha=base_m0)
-
-        # Initially both PR A and PR B qualify independently against M0.
-        for fn, needs, head in (
-            (check_ci_results.check, pr_a_ci, head_a),
-            (check_ci_results.check, pr_b_ci, head_b),
-            (check_ci_results.check_pgvector, pr_a_pgv, head_a),
-            (check_ci_results.check_pgvector, pr_b_pgv, head_b),
+    def test_two_prs_keep_validation_but_new_merge_group_requires_new_evidence(self):
+        base_m0, base_m1, head_b, pr_merge, group1, group2 = (
+            "0" * 40, "1" * 40, "b" * 40, "c" * 40, "d" * 40, "e" * 40
+        )
+        for fn, make, job in (
+            (check_ci_results.check, self._fresh_ci_needs, "release-qualification-contract"),
+            (check_ci_results.check_pgvector,
+             lambda **kw: PgvectorVerdictTests()._fresh_pgv_needs(shared=True, **kw), "select"),
         ):
-            self.assertEqual(
-                fn(
-                    needs,
-                    draft=False,
-                    expected_head_sha=head,
-                    expected_base_sha=base_m0,
-                    current_base_sha=base_m0,
-                    base_compare_status="ahead",
-                    require_freshness=True,
-                ),
-                [],
-            )
+            pr = make(head_sha=head_b, base_sha=base_m0)
+            pr[job]["outputs"].update(qualification_event="pull_request", workflow_commit=pr_merge)
+            pr_context = dict(draft=False, expected_head_sha=head_b, expected_base_sha=base_m0,
+                              expected_workflow_sha=pr_merge, require_provenance=True)
+            self.assertEqual(fn(pr, **pr_context), [])
+            # Main advances to M1. The event remains immutable; this is not
+            # a claim that the PR is mergeable under strict branch protection.
+            self.assertEqual(fn(pr, **pr_context), [])
+            queue_context = dict(draft=False, event_name="merge_group", expected_head_sha=group1,
+                                 expected_base_sha=base_m1, expected_workflow_sha=group1,
+                                 require_provenance=True)
+            self.assertTrue(fn(pr, **queue_context))
+            queued = make(head_sha=group1, base_sha=base_m1)
+            queued[job]["outputs"].update(qualification_event="merge_group", workflow_commit=group1)
+            self.assertEqual(fn(queued, **queue_context), [])
+            self.assertTrue(fn(queued, **{**queue_context, "expected_head_sha": group2,
+                                         "expected_workflow_sha": group2}))
+            self.assertTrue(fn(queued, **{**queue_context, "expected_base_sha": base_m0}))
+            self.assertTrue(fn(queued, **{**queue_context, "expected_workflow_sha": group2}))
+            self.assertTrue(fn(queued, **{**queue_context, "draft": True}))
+            # A selected integration job cannot be skipped just because PR CI passed.
+            selected_job = "light-e2e-tests" if job == "release-qualification-contract" else "installed-extension"
+            broken = copy.deepcopy(queued)
+            broken[selected_job]["result"] = "skipped"
+            self.assertIn(f"{selected_job}: skipped", fn(broken, **queue_context))
 
-        # PR A merges, advancing main to M1. PR B's M0 qualification must fail closed.
-        for fn, needs in ((check_ci_results.check, pr_b_ci), (check_ci_results.check_pgvector, pr_b_pgv)):
-            errors = fn(
-                needs,
-                draft=False,
-                expected_head_sha=head_b,
-                expected_base_sha=base_m0,
-                current_base_sha=base_m1,
-                base_compare_status="diverged",
-                require_freshness=True,
-            )
-            self.assertTrue(any("current base" in err for err in errors), errors)
-            self.assertTrue(any("behind/diverged" in err for err in errors), errors)
-
-        # PR B rebases onto M1 and re-runs CI -> both verdicts pass against M1.
-        pr_b_rebased_ci = self._fresh_ci_needs(runtime=False, draft=False, head_sha=head_b_rebased, base_sha=base_m1)
-        pr_b_rebased_pgv = PgvectorVerdictTests()._fresh_pgv_needs(shared=False, draft=False, head_sha=head_b_rebased, base_sha=base_m1)
-        for fn, needs in ((check_ci_results.check, pr_b_rebased_ci), (check_ci_results.check_pgvector, pr_b_rebased_pgv)):
-            self.assertEqual(
-                fn(
-                    needs,
-                    draft=False,
-                    expected_head_sha=head_b_rebased,
-                    expected_base_sha=base_m1,
-                    current_base_sha=base_m1,
-                    base_compare_status="ahead",
-                    require_freshness=True,
-                ),
-                [],
-            )
-
-    def test_check_ci_results_cli_end_to_end_freshness_and_verdict(self):
-        head = "4" * 40
-        base = "5" * 40
-        stale = "6" * 40
-        ci_needs = self._fresh_ci_needs(runtime=False, draft=False, head_sha=head, base_sha=base)
-        pgv_needs = PgvectorVerdictTests()._fresh_pgv_needs(shared=False, draft=False, head_sha=head, base_sha=base)
-
-        for workflow, needs, extra_args in (
-            ("ci", ci_needs, []),
-            ("pgvector", pgv_needs, ["--workflow", "pgvector"]),
+    def test_check_ci_results_cli_does_not_consult_live_base(self):
+        head, base, merge, newer = ("4" * 40, "5" * 40, "6" * 40, "7" * 40)
+        for workflow, needs, job in (
+            ("ci", self._fresh_ci_needs(runtime=False, head_sha=head, base_sha=base),
+             "release-qualification-contract"),
+            ("pgvector", PgvectorVerdictTests()._fresh_pgv_needs(head_sha=head, base_sha=base),
+             "select"),
         ):
-            base_env = {
-                **os.environ,
-                "CI_NEEDS": json.dumps(needs),
-                "CI_DRAFT": "false",
-                "CI_EVENT_NAME": "pull_request",
-                "CI_HEAD_SHA": head,
-                "CI_BASE_SHA": base,
-                "CI_CURRENT_BASE_SHA": base,
-                "CI_BASE_COMPARE_STATUS": "ahead",
-            }
-            ok = subprocess.run(
-                ["python3", str(ci_pr_suite.ROOT / "scripts/check_ci_results.py"), *extra_args],
-                env=base_env,
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+            for event, candidate, workflow_sha in (
+                ("pull_request", head, merge), ("merge_group", merge, merge),
+            ):
+                needs[job]["outputs"].update(candidate_commit=candidate,
+                    qualification_event=event, workflow_commit=workflow_sha)
+                env = {**os.environ, "CI_NEEDS": json.dumps(needs),
+                       "CI_DRAFT": "false", "CI_EVENT_NAME": event,
+                       "CI_HEAD_SHA": candidate, "CI_BASE_SHA": base,
+                       "GITHUB_SHA": workflow_sha}
+                command = ["python3", str(ci_pr_suite.ROOT / "scripts/check_ci_results.py"),
+                           "--workflow", workflow]
+                for extra in ({}, {"CI_CURRENT_BASE_SHA": newer, "CI_BASE_COMPARE_STATUS": "diverged"}):
+                    result = subprocess.run(command, env={**env, **extra}, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                for key in ("CI_HEAD_SHA", "CI_BASE_SHA", "GITHUB_SHA"):
+                    result = subprocess.run(command, env={**env, key: newer}, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
 
-            stale_base = subprocess.run(
-                ["python3", str(ci_pr_suite.ROOT / "scripts/check_ci_results.py"), *extra_args],
-                env={**base_env, "CI_CURRENT_BASE_SHA": stale, "CI_BASE_COMPARE_STATUS": "diverged"},
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(stale_base.returncode, 1)
-            self.assertIn("current base", stale_base.stdout)
-            self.assertIn("behind/diverged", stale_base.stdout)
+    def test_required_workflows_qualify_queue_snapshot(self):
+        for filename, terminal in (("ci.yml", "pr-correctness"),
+                                   ("pgvector-conformance.yml", "pgvector-verdict")):
+            workflow = (ci_pr_suite.ROOT / ".github/workflows" / filename).read_text()
+            self.assertIn("merge_group:\n    types: [checks_requested]", workflow)
+            self.assertIn("github.event.merge_group.base_sha", workflow)
+            self.assertIn("github.event.merge_group.head_sha", workflow)
+            self.assertIn("qualification_event: ${{ github.event_name }}", workflow)
+            self.assertIn("workflow_commit: ${{ github.sha }}", workflow)
+            verdict = workflow.split(f"  {terminal}:\n", 1)[1]
+            self.assertNotIn("git ls-remote", verdict)
+            self.assertNotIn("CI_CURRENT_BASE_SHA", verdict)
+            self.assertNotIn("CI_BASE_COMPARE_STATUS", verdict)
+            self.assertIn('test "$(git rev-parse HEAD)" = "$GITHUB_SHA"', verdict)
 
 
 class PgvectorVerdictTests(unittest.TestCase):
@@ -1101,78 +998,19 @@ class PgvectorVerdictTests(unittest.TestCase):
             "installed-extension": {"result": "success" if selected else "skipped", "outputs": {}},
         }
 
-    def test_pgvector_freshness_stale_head_stale_base_and_draft_fail_closed(self):
+    def test_scheduled_pgvector_uses_exact_workflow_commit(self):
         head = "7" * 40
-        base = "8" * 40
-        other = "9" * 40
-        ready = self._fresh_pgv_needs(shared=True, draft=False, head_sha=head, base_sha=base)
-        self.assertEqual(
-            check_ci_results.check_pgvector(
-                ready,
-                draft=False,
-                expected_head_sha=head,
-                expected_base_sha=base,
-                current_base_sha=base,
-                base_compare_status="ahead",
-                require_freshness=True,
-            ),
-            [],
-        )
-
-        stale_head = copy.deepcopy(ready)
-        stale_head["select"]["outputs"]["candidate_commit"] = other
-        self.assertTrue(any(
-            "stale candidate_commit" in err
-            for err in check_ci_results.check_pgvector(
-                stale_head,
-                draft=False,
-                expected_head_sha=head,
-                expected_base_sha=base,
-                current_base_sha=base,
-                base_compare_status="ahead",
-                require_freshness=True,
-            )
-        ))
-
-        self.assertTrue(any(
-            "current base" in err
-            for err in check_ci_results.check_pgvector(
-                ready,
-                draft=False,
-                expected_head_sha=head,
-                expected_base_sha=base,
-                current_base_sha=other,
-                base_compare_status="behind",
-                require_freshness=True,
-            )
-        ))
-
-        draft_only = self._fresh_pgv_needs(shared=False, draft=True, head_sha=head, base_sha=base)
-        self.assertIn(
-            "select: draft-only qualification cannot satisfy ready/merge verdict",
-            check_ci_results.check_pgvector(
-                draft_only,
-                draft=False,
-                expected_head_sha=head,
-                expected_base_sha=base,
-                current_base_sha=base,
-                base_compare_status="ahead",
-                require_freshness=True,
-            ),
-        )
-
-        scheduled = self._fresh_pgv_needs(shared=True, draft=False, head_sha=head, base_sha=base)
-        del scheduled["select"]["outputs"]["base_commit"]
-        del scheduled["select"]["outputs"]["pr_draft"]
-        self.assertEqual(
-            check_ci_results.check_pgvector(
-                scheduled,
-                draft=False,
-                event_name="schedule",
-                expected_head_sha=head,
-            ),
-            [],
-        )
+        scheduled = self._fresh_pgv_needs(shared=True, head_sha=head)
+        outputs = scheduled["select"]["outputs"]
+        outputs.update(qualification_event="schedule", workflow_commit=head)
+        del outputs["base_commit"]
+        del outputs["pr_draft"]
+        kwargs = dict(draft=False, event_name="schedule", expected_head_sha=head,
+                      expected_workflow_sha=head, require_provenance=True)
+        self.assertEqual(check_ci_results.check_pgvector(scheduled, **kwargs), [])
+        self.assertTrue(check_ci_results.check_pgvector(scheduled, **{
+            **kwargs, "expected_workflow_sha": "8" * 40,
+        }))
 
 
 def _load_ci_paths(root: Path = ci_pr_suite.ROOT) -> dict[str, list[str]]:
