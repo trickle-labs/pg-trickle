@@ -621,6 +621,9 @@ pub(crate) fn is_rowwise_scan_tree(tree: &parser::OpTree) -> bool {
 pub struct DeltaQueryResult {
     /// Candidate metadata from the same owner-authorized parse as the delta.
     pub(crate) centroid_meta: Option<centroid_numerics::CentroidPlanMeta>,
+    /// Lists groups certain to exceed the centroid change limit, when provable
+    /// from the staged window without executing `delta_sql`.
+    pub(crate) centroid_limit_probe_sql: Option<String>,
     /// The complete delta SQL (WITH … SELECT …).
     pub delta_sql: String,
     /// User-facing output column names (excludes __pgt_row_id / __pgt_action).
@@ -996,6 +999,16 @@ fn generate_delta_query_impl(
     // exceeds max_delta_fraction use EXCEPT ALL instead of NOT EXISTS.
     ctx.set_fallback_leaf_oids(crate::refresh::get_fallback_leaf_oids());
 
+    let centroid_limit_probe_sql = if centroid_delta {
+        operators::aggregate::centroid_change_limit_probe_sql(
+            &ctx,
+            &result.tree,
+            &crate::sql_builder::qualified(pgt_schema, pgt_name),
+            centroid_numerics::MAX_CHANGES_SINCE_REBASE,
+        )
+    } else {
+        None
+    };
     let actual_st_cols = resolve_actual_st_output_columns(pgt_schema, pgt_name, stream_owner);
     let (delta_sql, output_columns, diff_dedup, diff_has_key_changed) = if centroid_delta {
         let parser::OpTree::Aggregate { child, .. } = &result.tree else {
@@ -1060,6 +1073,7 @@ fn generate_delta_query_impl(
         source_oids,
         required_bounded_sources,
         centroid_meta,
+        centroid_limit_probe_sql,
         cache_path: DeltaTemplateCachePath::Uncached,
         is_deduplicated: diff_dedup,
         has_key_changed: diff_has_key_changed,
@@ -1471,6 +1485,7 @@ pub fn generate_delta_query_cached(
             source_oids: entry.source_oids,
             required_bounded_sources: entry.required_bounded_sources,
             centroid_meta: None,
+            centroid_limit_probe_sql: None,
             cache_path: DeltaTemplateCachePath::L1Hit,
             is_deduplicated: entry.is_deduplicated,
             has_key_changed: entry.has_key_changed,
@@ -1518,6 +1533,7 @@ pub fn generate_delta_query_cached(
             source_oids: ct.source_oids,
             required_bounded_sources,
             centroid_meta: None,
+            centroid_limit_probe_sql: None,
             cache_path: DeltaTemplateCachePath::L2Hit,
             is_deduplicated: ct.is_deduplicated,
             has_key_changed: ct.has_key_changed,
@@ -1709,6 +1725,7 @@ pub fn generate_delta_query_cached(
         source_oids,
         required_bounded_sources,
         centroid_meta: None,
+        centroid_limit_probe_sql: None,
         cache_path: DeltaTemplateCachePath::Miss,
         is_deduplicated: entry.is_deduplicated,
         has_key_changed: entry.has_key_changed,

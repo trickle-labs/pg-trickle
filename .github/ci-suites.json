@@ -19557,6 +19557,30 @@
       "observed_light_s": null,
       "observed_full_s": 5.0
     },
+    "e2e_pgvector_tests::test_centroid_change_limit_probe_handles_key_shapes": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "extension runtime / regression witness",
+      "assertion": "Preloaded bgworker / logical WAL / cluster restart / concurrency oracle",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_pgvector_tests::test_centroid_change_limit_probe_rejects_only_certain_windows": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "extension runtime / regression witness",
+      "assertion": "Preloaded bgworker / logical WAL / cluster restart / concurrency oracle",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_pgvector_tests::test_centroid_cost_model_accepts_real_refresh_history": {
       "allocation": "full_only",
       "features": "pg18",
