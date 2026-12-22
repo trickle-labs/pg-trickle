@@ -63,7 +63,11 @@ class ReleaseCriterionTests(unittest.TestCase):
             "schema_version": 1,
             "runner": {"class": "ubuntu-24.04", "architecture": "X64"},
             "host": {"cpu_model": "test cpu", "topology": {"logical_cpu_count": 2}},
-            "toolchain": {"criterion_version": "0.5.1", "rustc_target": "x86_64-unknown-linux-gnu"},
+            "toolchain": {
+                "python_version": "3.12.0",
+                "criterion_version": "0.5.1",
+                "rustc_target": "x86_64-unknown-linux-gnu",
+            },
             "build": {"profile": "bench", "target": "x86_64-unknown-linux-gnu"},
             "workflow": {"run_id": "1", "run_attempt": "1"},
         }
@@ -89,6 +93,7 @@ class ReleaseCriterionTests(unittest.TestCase):
             result = json.loads(measurement.read_text(encoding="utf-8"))
             self.assertEqual(result["status"], "pass")
             self.assertEqual(result["baseline_version"], "same-source")
+            self.assertEqual(result["provenance"]["environment"]["toolchain"]["python_version"], "3.12.0")
             self.assertEqual(result["execution_order"], ["candidate", "baseline", "baseline", "candidate", "candidate", "baseline"])
             self.assertEqual(result["provenance"]["baseline"]["builds"]["binaries"]["diff_operators"]["sha256"], "a" * 64)
             benchmark_calls = [call for call, _, _ in calls if call[0] == "bash"]

@@ -188,6 +188,7 @@ def collect_environment() -> dict:
             "kernel": platform.release(),
         },
         "toolchain": {
+            "python_version": platform.python_version(),
             "rustc_verbose": rustc,
             "cargo": _run_text(["cargo", "-V"]),
             "criterion_version": criterion_version,

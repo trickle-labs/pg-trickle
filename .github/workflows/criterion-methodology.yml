@@ -28,6 +28,9 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
       - name: Run Criterion comparison and release evidence tests
         run: >-
           python3 -m unittest
@@ -62,6 +65,9 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
       - name: Setup pgrx environment
         uses: ./.github/actions/setup-pgrx
       - name: Run three fixed paired measurements of identical source
