@@ -11,7 +11,7 @@ use crate::error::PgTrickleError;
 use pgrx::prelude::*;
 
 const MAX_EXACT_COUNT: u64 = 1 << 53;
-const MAX_CHANGES_SINCE_REBASE: u64 = 4096;
+pub(crate) const MAX_CHANGES_SINCE_REBASE: u64 = 4096;
 const MAX_VECTOR_DIMENSIONS: usize = 16_000;
 const ABS_TOLERANCE: f64 = 1e-5;
 const REL_TOLERANCE: f64 = 1e-6;
@@ -807,6 +807,11 @@ $$;
     requires = [_centroid_merge_raw],
 );
 
+/// The rejection reported when state cannot absorb a delta without a rebase.
+pub(crate) fn rebase_required(reason: &RebaseReason) -> PgTrickleError {
+    PgTrickleError::InvalidArgument(format!("centroid state requires rebase: {reason:?}"))
+}
+
 /// Return float32 components only when the candidate passes the error guard.
 fn finalize_state(state: &[f64], dimensions: usize) -> Result<Option<Vec<f32>>, PgTrickleError> {
     if state.is_empty() {
@@ -824,9 +829,7 @@ fn finalize_state(state: &[f64], dimensions: usize) -> Result<Option<Vec<f32>>, 
         &state[3 + dimensions..],
     );
     if let Some(reason) = reason {
-        return Err(PgTrickleError::InvalidArgument(format!(
-            "centroid state requires rebase: {reason:?}"
-        )));
+        return Err(rebase_required(&reason));
     }
     if count == 0 {
         return Ok(None);

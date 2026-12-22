@@ -205,6 +205,55 @@ FROM {new_table}",
     })
 }
 
+/// Predicate selecting the change-buffer rows (alias `c`) that a scan consumes.
+pub(crate) fn change_window_filter(
+    ctx: &DiffContext,
+    table_oid: u32,
+    columns: &[crate::dvm::parser::Column],
+    is_keyless: bool,
+) -> String {
+    let prev_lsn = ctx.get_prev_lsn(table_oid);
+    let new_lsn = ctx.get_new_lsn(table_oid);
+    // Restrict the signed bag before computing any endpoints. Neither a
+    // statement trigger nor nextval() necessarily follows mutation order.
+    let mut lsn_filter = format!(
+        "c.lsn > '{prev_lsn}'::pg_lsn AND c.lsn <= '{new_lsn}'::pg_lsn AND c.action IN ('D','I')"
+    );
+
+    // ── P2-5 / WB-1: changed_cols VARBIT filter ─────────────────────
+    //
+    // The CDC trigger stores a VARBIT in `changed_cols` for UPDATE rows:
+    // bit at position i (leftmost=0) is B'1' when column i changed.
+    // NULL for INSERT/DELETE (all columns populated). When column pruning
+    // has reduced the referenced set, we can skip UPDATE rows where none
+    // of the referenced columns actually changed. Works for any column count.
+    //
+    // Cross-backend safety: the cached delta SQL template embeds a fixed-
+    // width bitmask literal (e.g. B'0110' for 3 CDC columns).  If the CDC
+    // trigger is later rebuilt with additional columns (e.g. 4-bit), a
+    // stale prepared template on another backend would cause
+    // "cannot AND bit strings of different sizes" when the bit-widths
+    // differ.  Using a CASE expression ensures the bit operation is only
+    // evaluated when the widths match; PostgreSQL guarantees CASE WHEN
+    // branches are evaluated in order (unlike AND/OR in WHERE clauses
+    // which the optimizer may reorder).  Stale masks fall through to
+    // ELSE TRUE = conservatively include the row (slight over-scan, but
+    // always correct and never an error).
+    if !is_keyless
+        && let Some(cdc_cols) = ctx.source_cdc_columns().get(&table_oid)
+        && let Some((mask_str, zero_str)) = compute_varbit_changed_cols_mask(columns, cdc_cols)
+    {
+        let mask_len = mask_str.len();
+        lsn_filter.push_str(&format!(
+            " AND (c.changed_cols IS NULL \
+             OR CASE WHEN bit_length(c.changed_cols) = {mask_len} \
+                     THEN (c.changed_cols & B'{mask_str}') != B'{zero_str}' \
+                     ELSE TRUE END)"
+        ));
+    }
+    lsn_filter
+}
+
 /// Differentiate a Scan node using change buffer tables (DIFFERENTIAL mode).
 ///
 /// This is the original code path that reads from
@@ -218,9 +267,6 @@ fn diff_scan_change_buffer(
     alias: &str,
 ) -> Result<DiffResult, PgTrickleError> {
     let change_table = ctx.change_table_for_source(table_oid);
-
-    let prev_lsn = ctx.get_prev_lsn(table_oid);
-    let new_lsn = ctx.get_new_lsn(table_oid);
 
     let col_names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
 
@@ -271,43 +317,7 @@ fn diff_scan_change_buffer(
     // For D-rows, c.__pgt_row_id is already the old identity.
     let old_pk_hash_expr = "c.__pgt_row_id".to_string();
 
-    // Restrict the signed bag before computing any endpoints. Neither a
-    // statement trigger nor nextval() necessarily follows mutation order.
-    let mut lsn_filter = format!(
-        "c.lsn > '{prev_lsn}'::pg_lsn AND c.lsn <= '{new_lsn}'::pg_lsn AND c.action IN ('D','I')"
-    );
-
-    // ── P2-5 / WB-1: changed_cols VARBIT filter ─────────────────────
-    //
-    // The CDC trigger stores a VARBIT in `changed_cols` for UPDATE rows:
-    // bit at position i (leftmost=0) is B'1' when column i changed.
-    // NULL for INSERT/DELETE (all columns populated). When column pruning
-    // has reduced the referenced set, we can skip UPDATE rows where none
-    // of the referenced columns actually changed. Works for any column count.
-    //
-    // Cross-backend safety: the cached delta SQL template embeds a fixed-
-    // width bitmask literal (e.g. B'0110' for 3 CDC columns).  If the CDC
-    // trigger is later rebuilt with additional columns (e.g. 4-bit), a
-    // stale prepared template on another backend would cause
-    // "cannot AND bit strings of different sizes" when the bit-widths
-    // differ.  Using a CASE expression ensures the bit operation is only
-    // evaluated when the widths match; PostgreSQL guarantees CASE WHEN
-    // branches are evaluated in order (unlike AND/OR in WHERE clauses
-    // which the optimizer may reorder).  Stale masks fall through to
-    // ELSE TRUE = conservatively include the row (slight over-scan, but
-    // always correct and never an error).
-    if !is_keyless
-        && let Some(cdc_cols) = ctx.source_cdc_columns().get(&table_oid)
-        && let Some((mask_str, zero_str)) = compute_varbit_changed_cols_mask(columns, cdc_cols)
-    {
-        let mask_len = mask_str.len();
-        lsn_filter.push_str(&format!(
-            " AND (c.changed_cols IS NULL \
-             OR CASE WHEN bit_length(c.changed_cols) = {mask_len} \
-                     THEN (c.changed_cols & B'{mask_str}') != B'{zero_str}' \
-                     ELSE TRUE END)"
-        ));
-    }
+    let lsn_filter = change_window_filter(ctx, table_oid, columns, is_keyless);
 
     // ── A-2: Key-column change detection expression ──────────────────
     //
