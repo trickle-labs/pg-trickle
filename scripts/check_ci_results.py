@@ -27,6 +27,14 @@ def _defer_to_queue(outputs: dict, job: str, event_name: str, errors: list[str])
     return deferred
 
 
+def _routine_merge(outputs: dict, job: str, event_name: str, errors: list[str]) -> bool:
+    routine = _validate_bool_output(outputs, job, "routine_merge", errors)
+    if routine and event_name != "merge_group":
+        errors.append(f"{job}: only merge_group may use routine qualification")
+        return False
+    return routine
+
+
 def _is_valid_sha(value: object) -> bool:
     return isinstance(value, str) and bool(_SHA_RE.fullmatch(value))
 
@@ -138,6 +146,7 @@ def check(
         errors.append("release-qualification-contract: missing/invalid runtime selection")
     runtime = outputs.get("runtime") == "true"
     deferred = _defer_to_queue(outputs, "release-qualification-contract", event_name, errors)
+    routine = _routine_merge(outputs, "release-qualification-contract", event_name, errors)
     ready = runtime and not draft and not deferred
     required = {"release-qualification-contract"}
     if runtime:
@@ -154,15 +163,24 @@ def check(
             "windows_compile",
         ):
             _validate_bool_output(outputs, "release-qualification-contract", name, errors)
+    if routine and any(outputs.get(flag) == "true" for flag in (
+        "unsafe_boundary_changed", "failure_recovery_changed",
+        "production_recovery_changed", "intersect_mutants",
+    )):
+        errors.append("release-qualification-contract: routine group selected sensitive runtime paths")
+        routine = False
     if ready:
         required.update({
             "light-e2e-package",
             "light-e2e-tests",
-            "release-evidence-runtime",
             "lsn-candidate-runtime",
-            "e2e-sensitive-gate",
-            "phase0-sensitive-qualification",
         })
+        if not routine:
+            required.update({
+                "release-evidence-runtime",
+                "e2e-sensitive-gate",
+                "phase0-sensitive-qualification",
+            })
         if outputs.get("windows_compile") == "true":
             required.add("windows-compile-gate")
         if outputs.get("unsafe_boundary_changed") == "true":
@@ -210,6 +228,14 @@ def check_pgvector(
     shared = _validate_bool_output(outputs, "select", "pgvector_shared", errors)
     direct = _validate_bool_output(outputs, "select", "pgvector_direct", errors)
     deferred = _defer_to_queue(outputs, "select", event_name, errors)
+    routine = _routine_merge(outputs, "select", event_name, errors)
+    expected_matrix = ["1.0.0"] if routine and not direct else ["0.8.7", "1.0.0"]
+    try:
+        selected_matrix = json.loads(outputs.get("pgvector_matrix", ""))
+    except (ValueError, TypeError):
+        selected_matrix = None
+    if selected_matrix != expected_matrix:
+        errors.append("select: missing/invalid pgvector_matrix for qualification tier")
     required = {"select"}
     if event_name in {"schedule", "workflow_dispatch"} or (not draft and not deferred and (shared or direct)):
         required.update({"package-extension", "installed-extension"})

@@ -110,7 +110,10 @@ Use a draft-first, local-preflight workflow for iterative autonomous delivery:
   (`release-qualification-contract`, plus `unit-tests` for runtime/harness
   changes) without queuing ready-only E2E, `pgvector`, `S1`, `shipping`, or
   `windows` jobs. When the mandatory queue is verified, ordinary PRs defer
-  integration and expensive qualification to the exact merge group; otherwise
+  integration and expensive qualification to the exact merge group; its
+  representative tier is limited to the documented routine path allowlist,
+  and other groups retain full selected coverage. Scheduled/manual CI and
+  exact release qualification retain broader checks. Without a verified queue,
   draft and ready PRs retain the previous full selected coverage. Policy-changing
   PRs retain the previous coverage regardless of queue availability. Check actual
   workflow triggers as well as path classification: for example,
@@ -222,7 +225,7 @@ The `Protect main` ruleset requires `PR correctness` and
 `pgvector compatibility verdict`, and an enforced merge queue qualifies the
 actual integrated candidate. A green deferred PR verdict is validation, not
 complete integration evidence. Before enqueueing, verify that the queue is
-mandatory and enforces every outstanding deferred layer, and that all other
+mandatory and enforces the applicable integrated-candidate tier, and that all other
 applicable companion gates have passed on the required candidate. Preserve
 the full strict-base PR fallback if queue enforcement is unavailable; before
 disabling the queue, restore full PR qualification and revalidate deferred PRs.

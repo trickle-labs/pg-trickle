@@ -29,10 +29,12 @@ jobs:
       base_commit: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.merge_group.base_sha || '' }}
       qualification_event: ${{ github.event_name }}
       defer_to_queue: ${{ steps.queue_policy.outputs.defer == 'true' }}
+      routine_merge: ${{ github.event_name == 'merge_group' && steps.paths.outputs.routine_merge == 'true' && steps.paths.outputs.nonroutine_merge == 'false' }}
       workflow_commit: ${{ github.sha }}
       pr_draft: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft || 'false' }}
       pgvector_shared: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.pgvector_shared == 'true' || (github.event_name == 'pull_request' && (github.event.pull_request.changed_files == null || github.event.pull_request.changed_files < 1 || github.event.pull_request.changed_files > 2500)) }}
       pgvector_direct: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.pgvector_direct == 'true' }}
+      pgvector_matrix: ${{ github.event_name == 'merge_group' && steps.paths.outputs.routine_merge == 'true' && steps.paths.outputs.nonroutine_merge == 'false' && steps.paths.outputs.pgvector_direct == 'false' && '["1.0.0"]' || '["0.8.7","1.0.0"]' }}
     steps:
       - uses: actions/checkout@v7
       - name: Verify qualification checkout
@@ -69,7 +71,7 @@ jobs:
         if: github.event_name == 'merge_group'
         env:
           PATH_OUTPUTS: ${{ toJSON(steps.paths.outputs) }}
-          REQUIRED_FILTERS: "pgvector_shared pgvector_direct"
+          REQUIRED_FILTERS: "routine_merge nonroutine_merge pgvector_shared pgvector_direct"
         run: |
           python3 - <<'PYTHON'
           import json, os
@@ -155,7 +157,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pgvector: ["0.8.7", "1.0.0"]
+        pgvector: ${{ fromJSON(needs.select.outputs.pgvector_matrix) }}
     steps:
       - uses: actions/checkout@v7
       - name: Verify checked-out commit matches workflow SHA

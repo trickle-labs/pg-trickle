@@ -434,3 +434,22 @@ queue_policy:
   - 'scripts/ci_test_reports.py'
   - 'scripts/ci_pr_suite.py'
   - 'AGENTS.md'
+
+# Only a wholly reviewed routine cohort may use the representative queue suite.
+# Any mixed group, new/unclassified path, test, SQL, harness or core runtime
+# change retains the full existing merge qualification.
+routine_merge:
+  - 'Cargo.lock'
+  - 'src/bin/**'
+  - 'src/diagnostics.rs'
+  - 'src/metrics_server.rs'
+  - 'src/monitor/**'
+  - 'src/otel.rs'
+nonroutine_merge:
+  - '**'
+  - '!Cargo.lock'
+  - '!src/bin/**'
+  - '!src/diagnostics.rs'
+  - '!src/metrics_server.rs'
+  - '!src/monitor/**'
+  - '!src/otel.rs'

@@ -84,6 +84,7 @@ jobs:
       base_commit: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.merge_group.base_sha || '' }}
       qualification_event: ${{ github.event_name }}
       defer_to_queue: ${{ steps.queue_policy.outputs.defer == 'true' }}
+      routine_merge: ${{ github.event_name == 'merge_group' && steps.paths.outputs.routine_merge == 'true' && steps.paths.outputs.nonroutine_merge == 'false' }}
       workflow_commit: ${{ github.sha }}
       pr_draft: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft || 'false' }}
       runtime: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.runtime == 'true' || steps.paths.outputs.harness == 'true' || (github.event_name == 'pull_request' && (github.event.pull_request.changed_files == null || github.event.pull_request.changed_files < 1 || github.event.pull_request.changed_files > 2500)) }}
@@ -139,7 +140,7 @@ jobs:
         if: github.event_name == 'merge_group'
         env:
           PATH_OUTPUTS: ${{ toJSON(steps.paths.outputs) }}
-          REQUIRED_FILTERS: "runtime harness shipping shipping_upgrade_shared shipping_upgrade_direct published_upgrade_shared published_upgrade_direct windows_compile_shared windows_compile_direct failure_recovery_changed unsafe_boundary_changed production_recovery_changed intersect_mutants"
+          REQUIRED_FILTERS: "routine_merge nonroutine_merge runtime harness shipping shipping_upgrade_shared shipping_upgrade_direct published_upgrade_shared published_upgrade_direct windows_compile_shared windows_compile_direct failure_recovery_changed unsafe_boundary_changed production_recovery_changed intersect_mutants"
         run: |
           python3 - <<'PYTHON'
           import json, os
@@ -806,7 +807,11 @@ jobs:
     needs: [light-e2e-package, release-qualification-contract]
     if: >
       needs.release-qualification-contract.outputs.defer_to_queue != 'true' &&
-      ((github.event_name == 'merge_group' || (github.event_name == 'pull_request' && !github.event.pull_request.draft)) && needs.release-qualification-contract.outputs.runtime == 'true')
+      needs.release-qualification-contract.outputs.routine_merge != 'true' &&
+      needs.release-qualification-contract.outputs.runtime == 'true' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
+       github.event_name == 'merge_group' ||
+       (github.event_name == 'pull_request' && !github.event.pull_request.draft))
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -942,6 +947,7 @@ jobs:
   release-evidence-runtime:
     name: Release evidence runtime controls
     needs: [light-e2e-package, release-qualification-contract]
+    if: needs.release-qualification-contract.outputs.routine_merge != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -1091,6 +1097,7 @@ jobs:
       - name: Run light-E2E test suite
         id: run-light
         env:
+          PGT_EXTENSION_DIR: ${{ github.workspace }}/target/release/pg_trickle-pg18
           PGT_RELEASE_CANDIDATE_COMMIT: ${{ needs.release-qualification-contract.outputs.candidate_commit }}
           PGT_REQUIRE_PROVENANCE: "1"
           PGT_EXPECTED_RUN_ID: ${{ github.run_id }}
@@ -1235,6 +1242,7 @@ jobs:
 
       - name: Run packaged light LSN E2E
         env:
+          PGT_EXTENSION_DIR: ${{ github.workspace }}/target/release/pg_trickle-pg18
           PGT_TEST_REPORT_LABEL: lsn-light
           PGT_REQUIRE_PROVENANCE: "1"
           PGT_EXPECTED_RUN_ID: ${{ github.run_id }}
@@ -2761,6 +2769,7 @@ jobs:
     needs: [light-e2e-package, release-qualification-contract]
     if: >
       needs.release-qualification-contract.outputs.defer_to_queue != 'true' &&
+      needs.release-qualification-contract.outputs.routine_merge != 'true' &&
       ((github.event_name == 'merge_group' || (github.event_name == 'pull_request' && !github.event.pull_request.draft)) && needs.release-qualification-contract.outputs.runtime == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 90

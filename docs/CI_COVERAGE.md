@@ -1902,11 +1902,13 @@ post-rollout comparisons remain unmeasured.
 | Static contract, formatting, path selection, candidate provenance | Retain | Retain | Retain |
 | Runtime unit tests | Retain | Retain | Retain |
 | Integration tests | Defer | Retain | Retain |
-| Package/light E2E, release evidence runtime, LSN runtime, sensitive Phase 0 and full E2E | Defer | Retain when selected | Existing ready-PR selection |
-| Windows, shipping, recovery, ASan, INTERSECT, published upgrade | Defer | Retain when selected | Existing ready-PR selection |
-| pgvector package/install matrix | Defer | Retain when selected | Existing ready-PR selection |
+| Package/light E2E and LSN runtime | Defer | Retain when selected | Existing ready-PR selection |
+| Release evidence runtime, sensitive Phase 0 and broad sensitive E2E | Defer | Full tier only | Existing ready-PR selection |
+| Windows, shipping, recovery, ASan, INTERSECT | Defer | Retain when selected | Existing ready-PR selection |
+| Published upgrade runtime | Defer | Full tier when selected | Existing ready-PR selection |
+| pgvector package/install matrix | Defer | 1.0.0 for routine shared changes; both 0.8.7 and 1.0.0 for full/direct changes | Existing ready-PR selection |
 | Companion workflows (S1, lint, security, dependency policy, etc.) | Unchanged | Unchanged | Unchanged |
-| Push, nightly/manual, release/publication | Unchanged | N/A | Unchanged |
+| Push, nightly/manual, release/publication | Phase 0 also runs on scheduled/manual CI; otherwise unchanged | N/A | Same |
 
 Both required verdicts remain stable and validate explicit
 `defer_to_queue` selector output. A merge-group, scheduled or manual run
@@ -1932,6 +1934,37 @@ automated admission. Do not enqueue a policy-changing PR solely on its own
 modified, cheaper validation. This PR triggers the original selected ready
 qualification plus the queue gates.
 
+### Representative integration tier
+
+A healthy main branch does not require every release-grade test on every
+small merge. For the exact integrated merge group, use a limited routine
+tier only when the **entire** diff consists of Cargo.lock, src/bin/**,
+src/diagnostics.rs, src/metrics_server.rs, src/monitor/** or src/otel.rs.
+The positive allowlist and its complementary filter must both prove this;
+mixed groups, missing selection, core, unknown, test, SQL and CI-policy
+changes do not get reduced qualification. A selected sensitive-runtime
+flag is incompatible with the routine verdict.
+
+Routine runtime groups still need unit and integration tests, the exact
+candidate package, all three installed light E2E shards and the checked LSN
+runtime. They retain selected Windows, shipping and risk-specific checks.
+The broad sensitive E2E gate, two-BGW Phase 0 and release-evidence runtime
+(including the published-upgrade runtime) move off this routine critical
+path. The latter runtime and broader E2E remain on scheduled/manual CI;
+Phase 0 is also run there. Shared pgvector changes retain installed 1.0.0
+coverage (including the upgrade witness using 0.8.7); direct pgvector changes,
+other groups and scheduled/manual conformance retain both versions.
+
+This is an explicit risk trade-off: a regression outside representative
+coverage can reach main and be discovered by scheduled or release testing.
+The release workflow and its exact-candidate package qualification are not
+changed, and scheduled/full checks are not represented as equivalent
+evidence for a routine group. No reuse of an earlier successful release
+or another queue candidate is allowed. Light E2E consumers explicitly
+select the verified downloaded package directory instead of the cached
+local light-E2E directory, while still requiring commit/run/attempt
+provenance.
+
 ### Rollout, rollback, and measurement
 
 - Keep build concurrency at 1 initially. This bounds speculative queue work;
@@ -1944,9 +1977,9 @@ qualification plus the queue gates.
 - Dependabot already ran weekly; group Cargo patch version updates and
   GitHub Actions minor/patch version updates. Major and security updates
   are not grouped by this configuration. Docker updates remain unchanged.
-- Observe the first cheap ordinary PR verdict and full queue verdict on
+- Observe the first cheap ordinary PR verdict and representative and full queue verdicts on
   matching events, inspect selected jobs and exact artifact bindings, and
   compare runner-minutes per merged PR, queued job time, queue invalidations
   and first-attempt outcomes over a comparable 30-day window. Audit nightly,
   cache misses and matrix parallelism before making further reductions;
-  no schedule, cache, release or companion proof cuts are proposed here.
+  no release or companion proof cuts are proposed here. Measure the added scheduled Phase 0 cost as well as avoided routine queue work.
