@@ -118,6 +118,7 @@ async fn test_v0878_refresh_paths_run_as_stream_owner() {
 #[tokio::test]
 async fn test_v0878_source_rls_uses_stream_owner() {
     let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
 
     db.execute(
         "DO $$ BEGIN CREATE ROLE v878_rls_owner LOGIN; \
@@ -166,15 +167,19 @@ async fn test_v0878_source_rls_uses_stream_owner() {
          (3, 'v878_rls_owner'), (4, 'hidden')",
     )
     .await;
-    db.refresh_st("v878_rls_auto").await;
-    db.refresh_st("v878_rls_full").await;
+    // SQL success alone does not prove a refresh ran: the scheduler can
+    // hold the stream lock and cause a refresh-skipped NOTICE.
+    db.refresh_st_with_retry("v878_rls_auto").await;
+    db.refresh_st_with_retry("v878_rls_full").await;
 
     for table in ["v878_rls_auto", "v878_rls_full"] {
-        assert_eq!(db.count(&format!("public.{table}")).await, 2);
+        assert_eq!(db.count(&format!("public.{table}")).await, 2, "{table}");
         let wrong_identity: i64 = db
             .query_scalar(&format!(
                 "SELECT count(*) FROM public.{table} \
-                 WHERE evaluated_as <> 'v878_rls_owner' OR tenant = 'hidden'"
+                 WHERE evaluated_as IS DISTINCT FROM 'v878_rls_owner' \
+                    OR tenant IS DISTINCT FROM 'v878_rls_owner' \
+                    OR id NOT IN (1, 3)"
             ))
             .await;
         assert_eq!(wrong_identity, 0, "RLS/identity mismatch for {table}");
