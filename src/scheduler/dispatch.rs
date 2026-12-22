@@ -14,7 +14,7 @@ use std::panic::AssertUnwindSafe;
 use pgrx::bgworkers::*;
 use pgrx::prelude::*;
 
-use crate::catalog::{JobStatus, SchedulerJob, StreamTableMeta};
+use crate::catalog::{JobStatus, SchedulerJob, StreamTableEligibility, StreamTableMeta};
 use crate::config;
 use crate::dag::{ExecutionUnit, ExecutionUnitDag, ExecutionUnitId, StDag, StStatus};
 use crate::error::{RetryPolicy, RetryState};
@@ -25,9 +25,11 @@ use crate::shmem;
 use super::cost::compute_per_db_quota;
 use super::tier::RefreshTier;
 use super::{
-    RefreshOutcome, check_schedule_with_jitter, emit_stale_alert_if_needed,
-    execute_worker_atomic_group, execute_worker_cyclic_scc, execute_worker_fused_chain,
-    execute_worker_immediate_closure, execute_worker_singleton, is_load_shed_exempt, load_st_by_id,
+    EligibilityDecision, RefreshOutcome, check_schedule_with_jitter, emit_stale_alert_if_needed,
+    evaluate_eligibility, execute_worker_atomic_group, execute_worker_cyclic_scc,
+    execute_worker_fused_chain, execute_worker_immediate_closure, execute_worker_singleton,
+    is_eligibility_load_shed_exempt, is_load_shed_exempt, load_st_by_id,
+    load_st_eligibilities_by_ids,
 };
 
 // Register PostgreSQL's native handler rather than pg_sys::die: pgrx
@@ -1250,11 +1252,31 @@ impl ParallelDispatchState {
 
 /// Check if an execution unit is due for refresh.
 ///
+/// Uses a two-stage decision path (#1681):
+/// 1. When a per-tick `elig_map` snapshot is present, evaluate the narrow
+///    eligibility projection first and skip clearly `NotDue` (or non-active)
+///    members without loading full `StreamTableMeta`.
+/// 2. Whenever a member is `PotentiallyDue` or `NeedsFullCheck` (or when
+///    `elig_map` is unavailable), reload authoritative `StreamTableMeta` via
+///    `load_st_by_id()` and run the full `check_schedule_with_jitter` check.
+///
 /// A unit is due if any member ST is due (schedule or upstream changes).
-fn is_unit_due(unit: &ExecutionUnit, dag: &StDag) -> bool {
+fn is_unit_due(
+    unit: &ExecutionUnit,
+    dag: &StDag,
+    elig_map: Option<&HashMap<i64, StreamTableEligibility>>,
+) -> bool {
     let jitter_pgt_id =
         (unit.kind == crate::dag::ExecutionUnitKind::FusedChain).then_some(unit.root_pgt_id);
     unit.member_pgt_ids.iter().any(|&pgt_id| {
+        if let Some(map) = elig_map {
+            let Some(elig) = map.get(&pgt_id) else {
+                return false;
+            };
+            if evaluate_eligibility(elig, jitter_pgt_id) == EligibilityDecision::NotDue {
+                return false;
+            }
+        }
         load_st_by_id(pgt_id)
             .map(|st| {
                 (st.status == StStatus::Active || st.status == StStatus::Initializing)
@@ -1322,23 +1344,34 @@ pub fn sort_ready_queue_by_priority(
 
 /// C3-1: Compute the "best" (most-urgent) tier priority for an execution unit.
 ///
-/// Iterates the unit's member STs, loads each, and returns the minimum tier
-/// priority value (Hot=0, Warm=1, Cold=2).  Returns `0` (Hot) for any unit
-/// whose members cannot be loaded so they are never accidentally deprioritised.
-///
-/// Pure logic in the sense that it only reads catalog data that has already
-/// been loaded; the `load_st_by_id` calls are cheap (SPI reads, already cached
-/// by the catalog layer during this same scheduler tick).
-fn compute_unit_tier_priority(member_pgt_ids: &[i64]) -> u8 {
+/// Iterates the unit's member STs, reads `refresh_tier` from the per-tick
+/// eligibility projection when available (falling back to `load_st_by_id`),
+/// and returns the minimum tier priority value (Hot=0, Warm=1, Cold=2).
+/// Returns `0` (Hot) for any unit whose members cannot be loaded so they are
+/// never accidentally deprioritised.
+fn compute_unit_tier_priority(
+    member_pgt_ids: &[i64],
+    elig_map: Option<&HashMap<i64, StreamTableEligibility>>,
+) -> u8 {
     let mut best: u8 = 2; // Cold — start at lowest urgency
     for &pgt_id in member_pgt_ids {
-        let tier_prio = match load_st_by_id(pgt_id) {
-            Some(st) => match RefreshTier::from_sql_str(&st.refresh_tier) {
-                RefreshTier::Hot => 0,
-                RefreshTier::Warm => 1,
-                RefreshTier::Cold | RefreshTier::Frozen => 2,
+        let tier_prio = match elig_map {
+            Some(map) => match map.get(&pgt_id) {
+                Some(elig) => match RefreshTier::from_sql_str(&elig.refresh_tier) {
+                    RefreshTier::Hot => 0,
+                    RefreshTier::Warm => 1,
+                    RefreshTier::Cold | RefreshTier::Frozen => 2,
+                },
+                None => 0,
             },
-            None => 0, // default to Hot urgency when ST cannot be loaded
+            None => match load_st_by_id(pgt_id) {
+                Some(st) => match RefreshTier::from_sql_str(&st.refresh_tier) {
+                    RefreshTier::Hot => 0,
+                    RefreshTier::Warm => 1,
+                    RefreshTier::Cold | RefreshTier::Frozen => 2,
+                },
+                None => 0, // default to Hot urgency when ST cannot be loaded
+            },
         };
         if tier_prio < best {
             best = tier_prio;
@@ -1646,6 +1679,32 @@ pub(super) fn parallel_dispatch_tick(
         }
     };
 
+    // #1681: Batch-load narrow eligibility projections once for this dispatch
+    // sweep so idle stream tables never trigger per-ID full metadata loads.
+    let mut candidate_pgt_ids: Vec<i64> = Vec::new();
+    for &uid in &topo_order {
+        let Some(us) = state.unit_states.get(&uid) else {
+            continue;
+        };
+        if us.succeeded || us.inflight_job_id.is_some() || us.remaining_upstreams > 0 {
+            continue;
+        }
+        let Some(unit) = eu_dag.unit_by_id(uid) else {
+            continue;
+        };
+        if unit
+            .member_pgt_ids
+            .iter()
+            .any(|&pgt_id| shmem::is_node_paused_for_database(database_oid, pgt_id))
+        {
+            continue;
+        }
+        candidate_pgt_ids.extend_from_slice(&unit.member_pgt_ids);
+    }
+    candidate_pgt_ids.sort_unstable();
+    candidate_pgt_ids.dedup();
+    let elig_map = load_st_eligibilities_by_ids(&candidate_pgt_ids);
+
     for &uid in &topo_order {
         let us = match state.unit_states.get(&uid) {
             Some(s) => s,
@@ -1687,9 +1746,12 @@ pub(super) fn parallel_dispatch_tick(
         // Load shedding applies equally to parallel and sequential paths.
         // Committed source changes remain buffered and drain after pressure falls.
         if load_deferred
-            && !unit.member_pgt_ids.iter().any(|&pgt_id| {
-                load_st_by_id(pgt_id)
-                    .is_none_or(|st| is_load_shed_exempt(&st, load_shed_buffer_guards))
+            && !unit.member_pgt_ids.iter().any(|&pgt_id| match &elig_map {
+                Some(map) => map
+                    .get(&pgt_id)
+                    .is_none_or(|e| is_eligibility_load_shed_exempt(e, load_shed_buffer_guards)),
+                None => load_st_by_id(pgt_id)
+                    .is_none_or(|st| is_load_shed_exempt(&st, load_shed_buffer_guards)),
             })
         {
             continue;
@@ -1697,11 +1759,20 @@ pub(super) fn parallel_dispatch_tick(
 
         // Check if unit is due for refresh only after admission. Schedule
         // discovery performs SPI reads that deferred work does not need.
-        if !is_unit_due(unit, dag) {
+        if !is_unit_due(unit, dag, elig_map.as_ref()) {
             continue;
         }
 
-        // Skip units with an active in-progress shadow build.
+        // Skip units with an active in-progress shadow build. Fast-skip via
+        // the sweep projection when already known; confirm live for due units
+        // so a shadow build started mid-tick is never missed.
+        if elig_map.as_ref().is_some_and(|map| {
+            unit.member_pgt_ids
+                .iter()
+                .any(|pgt_id| map.get(pgt_id).is_some_and(|e| e.in_shadow_build))
+        }) {
+            continue;
+        }
         let member_in_shadow = Spi::get_one_with_args::<bool>(
             "SELECT EXISTS (
                  SELECT 1 FROM pgtrickle.pgt_stream_tables
@@ -1740,9 +1811,12 @@ pub(super) fn parallel_dispatch_tick(
     let tier_map: HashMap<ExecutionUnitId, u8> = ready_queue
         .iter()
         .filter_map(|&uid| {
-            eu_dag
-                .unit_by_id(uid)
-                .map(|u| (uid, compute_unit_tier_priority(&u.member_pgt_ids)))
+            eu_dag.unit_by_id(uid).map(|u| {
+                (
+                    uid,
+                    compute_unit_tier_priority(&u.member_pgt_ids, elig_map.as_ref()),
+                )
+            })
         })
         .collect();
 

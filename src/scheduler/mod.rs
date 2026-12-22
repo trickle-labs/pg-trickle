@@ -40,7 +40,7 @@ use std::panic::AssertUnwindSafe;
 use std::time::Duration;
 
 use crate::catalog::SchedulerJob;
-use crate::catalog::{RefreshRecord, StreamTableMeta};
+use crate::catalog::{RefreshRecord, StreamTableEligibility, StreamTableMeta};
 use crate::cdc;
 use crate::config;
 use crate::dag::{DiamondSchedulePolicy, NodeId, RefreshMode, Scc, StDag, StStatus};
@@ -1535,15 +1535,24 @@ fn current_epoch_ms() -> u64 {
 ///
 /// Reads the `diamond_schedule_policy` from each convergence node in the group
 /// and returns the strictest (`Slowest > Fastest`). Falls back to `'fastest'`.
-fn group_schedule_policy(group: &crate::dag::ConsistencyGroup) -> DiamondSchedulePolicy {
+fn group_schedule_policy(
+    group: &crate::dag::ConsistencyGroup,
+    elig_map: Option<&HashMap<i64, StreamTableEligibility>>,
+) -> DiamondSchedulePolicy {
     group
         .convergence_points
         .iter()
         .fold(DiamondSchedulePolicy::Fastest, |acc, node| {
             if let NodeId::StreamTable(id) = node {
-                load_st_by_id(*id)
-                    .map(|st| acc.stricter(st.diamond_schedule_policy))
-                    .unwrap_or(acc)
+                match elig_map {
+                    Some(map) => map
+                        .get(id)
+                        .map(|e| acc.stricter(e.diamond_schedule_policy))
+                        .unwrap_or(acc),
+                    None => load_st_by_id(*id)
+                        .map(|st| acc.stricter(st.diamond_schedule_policy))
+                        .unwrap_or(acc),
+                }
             } else {
                 acc
             }
@@ -1559,12 +1568,19 @@ fn is_group_due(
     group: &crate::dag::ConsistencyGroup,
     policy: DiamondSchedulePolicy,
     dag: &StDag,
+    elig_map: Option<&HashMap<i64, StreamTableEligibility>>,
 ) -> bool {
     let member_due: Vec<bool> = group
         .members
         .iter()
         .filter_map(|m| {
             if let NodeId::StreamTable(id) = m {
+                if let Some(map) = elig_map {
+                    let elig = map.get(id)?;
+                    if evaluate_eligibility(elig, None) == EligibilityDecision::NotDue {
+                        return Some(false);
+                    }
+                }
                 load_st_by_id(*id).map(|st| {
                     // D-1b: Check for UNLOGGED buffer crash recovery before
                     // evaluating schedule. This may set needs_reinit=true.
@@ -1889,6 +1905,196 @@ fn update_backoff_factor(pgt_id: i64, factors: &mut HashMap<i64, ScheduleBackoff
             schedule_ms,
         );
     }
+}
+
+/// Outcome of Stage 1 lightweight scheduler eligibility evaluation (#1681).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum EligibilityDecision {
+    /// Narrow projection proves this stream is not due on this tick.
+    NotDue,
+    /// Narrow projection indicates this stream is likely due; reload full
+    /// `StreamTableMeta` and confirm via the full decision path.
+    PotentiallyDue,
+    /// Narrow projection cannot safely decide (e.g. CALCULATED, INTERVAL target,
+    /// unpopulated, needs_reinit, unparseable schedule, or due frozen reminder);
+    /// fall back to the full decision path.
+    NeedsFullCheck,
+}
+
+/// Load a per-tick map of active stream-table eligibility projections.
+///
+/// Returns `None` on catalog query failure so callers can fall back to the
+/// existing per-ID full metadata path without treating active streams as absent.
+pub(super) fn load_st_eligibilities_by_ids(
+    pgt_ids: &[i64],
+) -> Option<HashMap<i64, StreamTableEligibility>> {
+    match StreamTableEligibility::get_active_by_ids(pgt_ids) {
+        Ok(map) => Some(map),
+        Err(e) => {
+            pgrx::warning!(
+                "Failed to load lightweight stream table eligibility batch ({} ids): {}",
+                pgt_ids.len(),
+                e
+            );
+            None
+        }
+    }
+}
+
+/// Load-shedding exemption check operating on the narrow eligibility projection.
+/// Must match [`is_load_shed_exempt`].
+pub(super) fn is_eligibility_load_shed_exempt(
+    elig: &StreamTableEligibility,
+    buffer_guard_ids: Option<&HashSet<i64>>,
+) -> bool {
+    if elig.needs_reinit
+        || !elig.is_populated
+        || elig.refresh_mode.is_immediate()
+        || elig.freshness_deadline_ms.is_some()
+    {
+        return true;
+    }
+
+    buffer_guard_ids.is_none_or(|ids| ids.contains(&elig.pgt_id))
+}
+
+/// Pure Stage 1 eligibility evaluation using only narrow catalog columns.
+///
+/// Preserves the active-only contract established by #1679: non-`Active`
+/// streams return `NotDue`. Any case that requires upstream buffer checks,
+/// controller state, volatility inspection, warning emission, or alert
+/// reminders returns `NeedsFullCheck` so Stage 2 runs the authoritative path.
+pub(super) fn evaluate_eligibility_pure(
+    elig: &StreamTableEligibility,
+    now_epoch_ms: u64,
+    database_oid: u32,
+    scheduler_interval_ms: u64,
+    tiered_scheduling: bool,
+    jitter_pgt_id: Option<i64>,
+    frozen_alert_due: bool,
+) -> EligibilityDecision {
+    if elig.status != StStatus::Active {
+        return EligibilityDecision::NotDue;
+    }
+
+    if elig.needs_reinit {
+        return EligibilityDecision::NeedsFullCheck;
+    }
+
+    if elig.orchestration_mode.eq_ignore_ascii_case("EXTERNAL") {
+        return EligibilityDecision::NotDue;
+    }
+
+    if elig.schedule.as_deref() == Some("manual") {
+        return EligibilityDecision::NotDue;
+    }
+
+    if elig.refresh_mode.is_immediate() {
+        return EligibilityDecision::NotDue;
+    }
+
+    if !elig.is_populated {
+        return EligibilityDecision::NeedsFullCheck;
+    }
+
+    if elig.target_freshness_mode.as_deref() == Some("INTERVAL") {
+        return EligibilityDecision::NeedsFullCheck;
+    }
+
+    if tiered_scheduling && RefreshTier::from_sql_str(&elig.refresh_tier) == RefreshTier::Frozen {
+        return if frozen_alert_due {
+            EligibilityDecision::NeedsFullCheck
+        } else {
+            EligibilityDecision::NotDue
+        };
+    }
+
+    if let Some(ref schedule_str) = elig.schedule {
+        let trimmed = schedule_str.trim();
+        if trimmed.starts_with('@') || trimmed.contains(' ') {
+            let last_refresh_epoch = elig.last_refresh_epoch_secs.map(|e| e as i64);
+            let due = match jiff::Timestamp::from_millisecond(now_epoch_ms as i64) {
+                Ok(now_ts) => crate::api::cron_is_due_at(trimmed, last_refresh_epoch, now_ts),
+                Err(_) => crate::api::cron_is_due(trimmed, last_refresh_epoch),
+            };
+            return if due {
+                EligibilityDecision::PotentiallyDue
+            } else {
+                EligibilityDecision::NotDue
+            };
+        }
+
+        if let Ok(max_secs) = crate::api::parse_duration(trimmed) {
+            let effective_secs = if tiered_scheduling {
+                let tier = RefreshTier::from_sql_str(&elig.refresh_tier);
+                let mult = tier.schedule_multiplier().unwrap_or(1.0);
+                ((max_secs as f64) * mult) as i64
+            } else {
+                max_secs
+            };
+            let interval_ms = (effective_secs.max(0) as u64).saturating_mul(1_000);
+            let jitter_ms = tenancy::deterministic_jitter_ms(
+                database_oid,
+                jitter_pgt_id.unwrap_or(elig.pgt_id),
+                effective_secs.max(0) as u64,
+                interval_ms,
+                scheduler_interval_ms,
+            );
+            return if pure_duration_schedule_due_ms(
+                elig.last_refresh_epoch_secs,
+                now_epoch_ms,
+                interval_ms,
+                jitter_ms,
+            ) {
+                EligibilityDecision::PotentiallyDue
+            } else {
+                EligibilityDecision::NotDue
+            };
+        }
+
+        // Unparseable schedule: fall back to full path to preserve warning log.
+        return EligibilityDecision::NeedsFullCheck;
+    }
+
+    // CALCULATED stream (schedule IS NULL): requires upstream change inspection.
+    EligibilityDecision::NeedsFullCheck
+}
+
+/// Evaluate Stage 1 eligibility for an active stream using the current runtime
+/// clock, database identity, tiering setting, and in-memory alert reminder state.
+pub(super) fn evaluate_eligibility(
+    elig: &StreamTableEligibility,
+    jitter_pgt_id: Option<i64>,
+) -> EligibilityDecision {
+    let now_epoch_ms = current_epoch_ms();
+    // SAFETY: MyDatabaseId is valid in a connected scheduler backend.
+    let database_oid = unsafe { pg_sys::MyDatabaseId.to_u32() };
+    let scheduler_interval_ms = config::pg_trickle_scheduler_interval_ms() as u64;
+    let tiered_scheduling = config::pg_trickle_tiered_scheduling();
+    let frozen_alert_due = tiered_scheduling
+        && RefreshTier::from_sql_str(&elig.refresh_tier) == RefreshTier::Frozen
+        && !elig.pooler_compatibility_mode
+        && elig.since_last_or_created_secs.is_some_and(|s| s >= 60.0)
+        && {
+            let key = (
+                database_oid,
+                elig.pgt_id,
+                monitor::AlertEvent::FrozenTierSkip,
+            );
+            LAST_SUCCESSFUL_ALERT_EMISSION.with(|entries| {
+                reminder_due(entries.borrow().get(&key).copied(), now_epoch_ms, 60_000)
+            })
+        };
+
+    evaluate_eligibility_pure(
+        elig,
+        now_epoch_ms,
+        database_oid,
+        scheduler_interval_ms,
+        tiered_scheduling,
+        jitter_pgt_id,
+        frozen_alert_due,
+    )
 }
 
 /// Load an active stream table by its pgt_id.
@@ -5470,6 +5676,198 @@ mod tests {
         // With no members, iter().any() returns false → not due.
         let result = unit.member_pgt_ids.iter().any(|_| true);
         assert!(!result);
+    }
+
+    fn sample_eligibility(pgt_id: i64) -> crate::catalog::StreamTableEligibility {
+        crate::catalog::StreamTableEligibility {
+            pgt_id,
+            status: StStatus::Active,
+            schedule: Some("1h".into()),
+            refresh_mode: RefreshMode::Differential,
+            is_populated: true,
+            needs_reinit: false,
+            orchestration_mode: "MANAGED".into(),
+            refresh_tier: "hot".into(),
+            target_freshness_mode: None,
+            last_refresh_epoch_secs: Some(1_000.0),
+            last_refresh_age_secs: Some(10.0),
+            since_last_or_created_secs: Some(10.0),
+            diamond_consistency: crate::dag::DiamondConsistency::Atomic,
+            diamond_schedule_policy: DiamondSchedulePolicy::Fastest,
+            freshness_deadline_ms: None,
+            in_shadow_build: false,
+            pooler_compatibility_mode: false,
+        }
+    }
+
+    #[test]
+    fn test_evaluate_eligibility_pure_idle_and_due_duration() {
+        let elig = sample_eligibility(42);
+        // 10s elapsed on a 1h schedule -> NotDue
+        assert_eq!(
+            evaluate_eligibility_pure(&elig, 1_010_000, 1, 100, false, None, false),
+            EligibilityDecision::NotDue
+        );
+        // 2h elapsed on a 1h schedule -> PotentiallyDue
+        assert_eq!(
+            evaluate_eligibility_pure(&elig, 1_000_000 + 7_200_000, 1, 100, false, None, false),
+            EligibilityDecision::PotentiallyDue
+        );
+        // Never refreshed (last_refresh_epoch_secs = None) -> PotentiallyDue
+        let mut never = sample_eligibility(42);
+        never.last_refresh_epoch_secs = None;
+        assert_eq!(
+            evaluate_eligibility_pure(&never, 1_010_000, 1, 100, false, None, false),
+            EligibilityDecision::PotentiallyDue
+        );
+    }
+
+    #[test]
+    fn test_evaluate_eligibility_pure_exclusions_and_active_only() {
+        for status in [StStatus::Initializing, StStatus::Suspended, StStatus::Error] {
+            let mut elig = sample_eligibility(7);
+            elig.status = status;
+            elig.needs_reinit = true;
+            assert_eq!(
+                evaluate_eligibility_pure(&elig, 9_999_999, 1, 100, false, None, false),
+                EligibilityDecision::NotDue,
+                "non-Active status {status:?} must remain excluded"
+            );
+        }
+
+        let mut ext = sample_eligibility(8);
+        ext.orchestration_mode = "external".into();
+        ext.last_refresh_epoch_secs = None;
+        assert_eq!(
+            evaluate_eligibility_pure(&ext, 9_999_999, 1, 100, false, None, false),
+            EligibilityDecision::NotDue
+        );
+
+        let mut manual = sample_eligibility(9);
+        manual.schedule = Some("manual".into());
+        manual.last_refresh_epoch_secs = None;
+        assert_eq!(
+            evaluate_eligibility_pure(&manual, 9_999_999, 1, 100, false, None, false),
+            EligibilityDecision::NotDue
+        );
+
+        let mut imm = sample_eligibility(10);
+        imm.refresh_mode = RefreshMode::Immediate;
+        imm.last_refresh_epoch_secs = None;
+        assert_eq!(
+            evaluate_eligibility_pure(&imm, 9_999_999, 1, 100, false, None, false),
+            EligibilityDecision::NotDue
+        );
+    }
+
+    #[test]
+    fn test_evaluate_eligibility_pure_conservative_fallbacks() {
+        let mut reinit = sample_eligibility(11);
+        reinit.needs_reinit = true;
+        assert_eq!(
+            evaluate_eligibility_pure(&reinit, 1_010_000, 1, 100, false, None, false),
+            EligibilityDecision::NeedsFullCheck
+        );
+
+        let mut unpop = sample_eligibility(12);
+        unpop.is_populated = false;
+        assert_eq!(
+            evaluate_eligibility_pure(&unpop, 1_010_000, 1, 100, false, None, false),
+            EligibilityDecision::NeedsFullCheck
+        );
+
+        let mut interval_target = sample_eligibility(13);
+        interval_target.target_freshness_mode = Some("INTERVAL".into());
+        assert_eq!(
+            evaluate_eligibility_pure(&interval_target, 1_010_000, 1, 100, false, None, false),
+            EligibilityDecision::NeedsFullCheck
+        );
+
+        let mut calculated = sample_eligibility(14);
+        calculated.schedule = None;
+        assert_eq!(
+            evaluate_eligibility_pure(&calculated, 1_010_000, 1, 100, false, None, false),
+            EligibilityDecision::NeedsFullCheck
+        );
+
+        let mut bad_sched = sample_eligibility(15);
+        bad_sched.schedule = Some("not-a-duration".into());
+        assert_eq!(
+            evaluate_eligibility_pure(&bad_sched, 1_010_000, 1, 100, false, None, false),
+            EligibilityDecision::NeedsFullCheck
+        );
+    }
+
+    #[test]
+    fn test_evaluate_eligibility_pure_tiering_and_frozen() {
+        let mut warm = sample_eligibility(20);
+        warm.schedule = Some("10s".into());
+        warm.refresh_tier = "warm".into();
+        warm.last_refresh_epoch_secs = Some(1_000.0);
+        // Warm multiplier is > 1.0, so at 15s it is due without tiering but not with tiering.
+        assert_eq!(
+            evaluate_eligibility_pure(&warm, 1_015_000, 1, 100, false, None, false),
+            EligibilityDecision::PotentiallyDue
+        );
+        assert_eq!(
+            evaluate_eligibility_pure(&warm, 1_015_000, 1, 100, true, None, false),
+            EligibilityDecision::NotDue
+        );
+
+        let mut frozen = sample_eligibility(21);
+        frozen.refresh_tier = "frozen".into();
+        frozen.last_refresh_epoch_secs = None;
+        assert_eq!(
+            evaluate_eligibility_pure(&frozen, 9_999_999, 1, 100, true, None, false),
+            EligibilityDecision::NotDue
+        );
+        assert_eq!(
+            evaluate_eligibility_pure(&frozen, 9_999_999, 1, 100, true, None, true),
+            EligibilityDecision::NeedsFullCheck
+        );
+    }
+
+    #[test]
+    fn test_evaluate_eligibility_pure_cron() {
+        let mut cron = sample_eligibility(30);
+        cron.schedule = Some("@hourly".into());
+        // Last refreshed at 1700000000 (Nov 14 22:13:20 UTC); check 60s later vs 2h later.
+        cron.last_refresh_epoch_secs = Some(1_700_000_000.0);
+        assert_eq!(
+            evaluate_eligibility_pure(&cron, 1_700_000_060_000, 1, 100, false, None, false),
+            EligibilityDecision::NotDue
+        );
+        assert_eq!(
+            evaluate_eligibility_pure(&cron, 1_700_007_200_000, 1, 100, false, None, false),
+            EligibilityDecision::PotentiallyDue
+        );
+    }
+
+    #[test]
+    fn test_is_eligibility_load_shed_exempt_matches_contract() {
+        let mut elig = sample_eligibility(50);
+        let empty_guards = HashSet::new();
+        assert!(!is_eligibility_load_shed_exempt(&elig, Some(&empty_guards)));
+        assert!(is_eligibility_load_shed_exempt(&elig, None));
+
+        let mut guards = HashSet::new();
+        guards.insert(50);
+        assert!(is_eligibility_load_shed_exempt(&elig, Some(&guards)));
+
+        elig.freshness_deadline_ms = Some(1_000);
+        assert!(is_eligibility_load_shed_exempt(&elig, Some(&empty_guards)));
+        elig.freshness_deadline_ms = None;
+
+        elig.needs_reinit = true;
+        assert!(is_eligibility_load_shed_exempt(&elig, Some(&empty_guards)));
+        elig.needs_reinit = false;
+
+        elig.is_populated = false;
+        assert!(is_eligibility_load_shed_exempt(&elig, Some(&empty_guards)));
+        elig.is_populated = true;
+
+        elig.refresh_mode = RefreshMode::Immediate;
+        assert!(is_eligibility_load_shed_exempt(&elig, Some(&empty_guards)));
     }
 
     // ── FUSE unit tests ────────────────────────────────────────────────

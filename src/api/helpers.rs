@@ -2178,7 +2178,11 @@ pub(crate) fn cron_is_due(cron_expr: &str, last_refresh_epoch: Option<i64>) -> b
 }
 
 /// Evaluate against an explicit UTC instant so schedule boundaries are testable.
-fn cron_is_due_at(cron_expr: &str, last_refresh_epoch: Option<i64>, now: jiff::Timestamp) -> bool {
+pub(crate) fn cron_is_due_at(
+    cron_expr: &str,
+    last_refresh_epoch: Option<i64>,
+    now: jiff::Timestamp,
+) -> bool {
     use std::str::FromStr;
 
     let cron = match croner::Cron::from_str(cron_expr) {
