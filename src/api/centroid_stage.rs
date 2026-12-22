@@ -457,7 +457,9 @@ pub(crate) fn sources_at_frontier(
             break;
         };
         let oid = dependency.source_relid;
-        let Some(position) = frontier.sources.get(&oid.to_u32().to_string()) else {
+        let Some(position) = frontier.source(crate::version::FrontierSourceKey::BaseRelation(
+            oid.to_u32(),
+        )) else {
             safe = false;
             break;
         };
@@ -493,10 +495,8 @@ fn sources_unchanged_between_frontiers(
             safe = false;
             break;
         };
-        let oid_key = dependency.source_relid.to_u32().to_string();
-        let (Some(prev_pos), Some(next_pos)) =
-            (previous.sources.get(&oid_key), next.sources.get(&oid_key))
-        else {
+        let key = crate::version::FrontierSourceKey::BaseRelation(dependency.source_relid.to_u32());
+        let (Some(prev_pos), Some(next_pos)) = (previous.source(key), next.source(key)) else {
             safe = false;
             break;
         };
@@ -573,22 +573,25 @@ fn validate_centroid_window(
                 dependency.source_type
             )));
         }
-        let key = dependency.source_relid.to_u32().to_string();
+        let key = crate::version::FrontierSourceKey::BaseRelation(dependency.source_relid.to_u32());
         let parse = |frontier: &crate::version::Frontier, bound: &str| {
-            let position = frontier.sources.get(&key).ok_or_else(|| {
+            let position = frontier.source(key).ok_or_else(|| {
                 PgTrickleError::InvalidArgument(format!(
-                    "centroid {bound} frontier is missing source {key}"
+                    "centroid {bound} frontier is missing source {}",
+                    key.encoded()
                 ))
             })?;
             crate::lsn::Lsn::parse(&position.lsn).map_err(|error| {
                 PgTrickleError::InvalidArgument(format!(
-                    "invalid centroid frontier LSN for source {key}: {error}"
+                    "invalid centroid frontier LSN for source {}: {error}",
+                    key.encoded()
                 ))
             })
         };
         if parse(next, "next")? < parse(previous, "previous")? {
             return Err(PgTrickleError::InvalidArgument(format!(
-                "centroid frontier regresses for source {key}"
+                "centroid frontier regresses for source {}",
+                key.encoded()
             )));
         }
     }
@@ -617,7 +620,7 @@ fn centroid_delta_request(
         PgTrickleError::InvalidArgument(format!("invalid next frontier: {error}"))
     })?;
     for frontier in [&previous, &next] {
-        for source in frontier.sources.values() {
+        for source in frontier.source_versions() {
             crate::lsn::Lsn::parse(&source.lsn).map_err(|error| {
                 PgTrickleError::InvalidArgument(format!("invalid centroid frontier LSN: {error}"))
             })?;

@@ -135,7 +135,7 @@ fn test_st(refresh_mode: RefreshMode, needs_reinit: bool) -> StreamTableMeta {
 fn make_frontier(entries: &[(u32, &str)]) -> Frontier {
     let mut f = Frontier::new();
     for &(oid, lsn) in entries {
-        f.set_source(oid, lsn.to_string(), "2025-01-01T00:00:00Z".to_string());
+        f.set_base_source(oid, lsn.to_string(), "2025-01-01T00:00:00Z".to_string());
     }
     f
 }
@@ -546,9 +546,9 @@ fn resolve_lsn_placeholders_test(
 #[test]
 fn test_resolve_lsn_single_oid() {
     let mut prev = Frontier::new();
-    prev.set_source(42, "0/1000".to_string(), "ts".to_string());
+    prev.set_base_source(42, "0/1000".to_string(), "ts".to_string());
     let mut new_f = Frontier::new();
-    new_f.set_source(42, "0/2000".to_string(), "ts".to_string());
+    new_f.set_base_source(42, "0/2000".to_string(), "ts".to_string());
 
     let template =
         "DELETE FROM changes_42 WHERE lsn > '__PGS_PREV_LSN_42__' AND lsn <= '__PGS_NEW_LSN_42__'";
@@ -561,11 +561,11 @@ fn test_resolve_lsn_single_oid() {
 #[test]
 fn test_resolve_lsn_multiple_oids() {
     let mut prev = Frontier::new();
-    prev.set_source(10, "0/AA".to_string(), "ts".to_string());
-    prev.set_source(20, "0/BB".to_string(), "ts".to_string());
+    prev.set_base_source(10, "0/AA".to_string(), "ts".to_string());
+    prev.set_base_source(20, "0/BB".to_string(), "ts".to_string());
     let mut new_f = Frontier::new();
-    new_f.set_source(10, "0/CC".to_string(), "ts".to_string());
-    new_f.set_source(20, "0/DD".to_string(), "ts".to_string());
+    new_f.set_base_source(10, "0/CC".to_string(), "ts".to_string());
+    new_f.set_base_source(20, "0/DD".to_string(), "ts".to_string());
 
     let template = "__PGS_PREV_LSN_10__ __PGS_NEW_LSN_10__ __PGS_PREV_LSN_20__ __PGS_NEW_LSN_20__";
     let resolved = resolve_lsn_placeholders_test(template, &[10, 20], &prev, &new_f);
@@ -593,9 +593,9 @@ fn test_resolve_lsn_missing_oid_defaults() {
 #[test]
 fn test_resolve_lsn_preserves_other_text() {
     let mut prev = Frontier::new();
-    prev.set_source(1, "0/10".to_string(), "ts".to_string());
+    prev.set_base_source(1, "0/10".to_string(), "ts".to_string());
     let mut new_f = Frontier::new();
-    new_f.set_source(1, "0/20".to_string(), "ts".to_string());
+    new_f.set_base_source(1, "0/20".to_string(), "ts".to_string());
 
     // C-2 requires both tokens present in template.
     let template = "SELECT * FROM t WHERE x = 42 AND lsn > '__PGS_PREV_LSN_1__'::pg_lsn AND lsn <= '__PGS_NEW_LSN_1__'::pg_lsn";
@@ -821,8 +821,8 @@ fn test_build_execute_params_single_source() {
     use crate::version::Frontier;
     let mut prev = Frontier::new();
     let mut next = Frontier::new();
-    prev.set_source(100, "0/1000".to_string(), String::new());
-    next.set_source(100, "0/2000".to_string(), String::new());
+    prev.set_base_source(100, "0/1000".to_string(), String::new());
+    next.set_base_source(100, "0/2000".to_string(), String::new());
     let result = build_execute_params(&[100], &prev, &next);
     assert_eq!(result, "'0/1000'::pg_lsn, '0/2000'::pg_lsn");
 }
@@ -832,10 +832,10 @@ fn test_build_execute_params_multiple_sources() {
     use crate::version::Frontier;
     let mut prev = Frontier::new();
     let mut next = Frontier::new();
-    prev.set_source(10, "0/A".to_string(), String::new());
-    prev.set_source(20, "0/B".to_string(), String::new());
-    next.set_source(10, "0/C".to_string(), String::new());
-    next.set_source(20, "0/D".to_string(), String::new());
+    prev.set_base_source(10, "0/A".to_string(), String::new());
+    prev.set_base_source(20, "0/B".to_string(), String::new());
+    next.set_base_source(10, "0/C".to_string(), String::new());
+    next.set_base_source(20, "0/D".to_string(), String::new());
     let result = build_execute_params(&[10, 20], &prev, &next);
     assert_eq!(
         result,

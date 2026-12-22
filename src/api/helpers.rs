@@ -3656,7 +3656,7 @@ pub(super) fn initialize_st(
     let data_ts = get_data_timestamp_str();
     let mut frontier = version::compute_initial_frontier(&slot_positions, &data_ts);
     for (upstream_pgt_id, lsn) in st_source_lsn_snapshot {
-        frontier.set_st_source(upstream_pgt_id, lsn, data_ts.clone());
+        frontier.set_stream_source(upstream_pgt_id, lsn, data_ts.clone());
     }
     StreamTableMeta::store_frontier_and_complete_refresh(pgt_id, &frontier, 0, false)?;
 

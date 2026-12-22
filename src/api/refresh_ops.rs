@@ -1180,7 +1180,7 @@ fn execute_manual_full_refresh_target(
     // rows between the INSERT and this point, advancing the frontier past
     // data the INSERT never saw.
     for (upstream_pgt_id, lsn) in &st_source_lsn_snapshot {
-        frontier.set_st_source(*upstream_pgt_id, lsn.clone(), data_ts.clone());
+        frontier.set_stream_source(*upstream_pgt_id, lsn.clone(), data_ts.clone());
     }
 
     // Detect no-op FULL refresh: check if any upstream ST source has a
@@ -1218,7 +1218,7 @@ fn execute_manual_full_refresh_target(
     let prev_frontier = st.frontier.clone().unwrap_or_default();
     let has_wal_change = slot_positions
         .iter()
-        .any(|(oid, lsn)| prev_frontier.get_lsn(*oid) != *lsn);
+        .any(|(oid, lsn)| prev_frontier.get_base_lsn(*oid) != *lsn);
 
     if has_upstream_st_change || has_wal_change || prev_frontier.is_empty() {
         StreamTableMeta::store_frontier_and_complete_refresh(st.pgt_id, &frontier, 0, false)?;
@@ -1266,7 +1266,7 @@ fn locked_manual_full_frontier(
     let positions = cdc::get_slot_positions_at_bound(source_oids, &bound, true)?;
     let mut frontier = version::compute_initial_frontier(&positions, data_ts);
     for (upstream_pgt_id, lsn) in upstream_st_source_positions(st, &bound)? {
-        frontier.set_st_source(upstream_pgt_id, lsn, data_ts.to_string());
+        frontier.set_stream_source(upstream_pgt_id, lsn, data_ts.to_string());
     }
     Ok(frontier)
 }
@@ -1348,7 +1348,7 @@ fn execute_manual_differential_refresh(
     let data_ts = get_data_timestamp_str();
     let mut new_frontier = version::compute_new_frontier(&slot_positions, &data_ts);
     for (upstream_pgt_id, lsn) in upstream_st_source_positions(st, &safe_bound)? {
-        new_frontier.set_st_source(upstream_pgt_id, lsn, data_ts.clone());
+        new_frontier.set_stream_source(upstream_pgt_id, lsn, data_ts.clone());
     }
     let _ = refresh::test_atomicity_barrier(st, "input_boundary", 0);
     // A bounded buffer position can trail the stored frontier. Never replay

@@ -1287,7 +1287,7 @@ pub(super) fn explain_delta_impl(name: &str, format: &str) -> Result<Vec<String>
     let prev_frontier = crate::version::Frontier::new();
     let mut new_frontier = crate::version::Frontier::new();
     for &oid in &source_oids {
-        new_frontier.set_source(oid, "FF/FFFFFFFF".to_string(), String::new());
+        new_frontier.set_base_source(oid, "FF/FFFFFFFF".to_string(), String::new());
     }
 
     // Generate delta SQL.
@@ -1515,14 +1515,17 @@ pub(super) fn shared_buffer_stats_impl()
                 .unwrap_or(None)
                 .unwrap_or(0) as i32;
 
-                let safe_frontier_lsn: Option<String> = Spi::get_one::<String>(&format!(
-                    "SELECT MIN((st.frontier->'sources'->'{source_oid}'->>'lsn')::pg_lsn)::TEXT \
+                let frontier_key =
+                    crate::version::FrontierSourceKey::BaseRelation(source_oid as u32).encoded();
+                let safe_frontier_lsn: Option<String> = Spi::get_one_with_args::<String>(
+                    "SELECT MIN((st.frontier->'sources'->$1::text->>'lsn')::pg_lsn)::TEXT \
                      FROM pgtrickle.pgt_stream_tables st \
                      JOIN pgtrickle.pgt_dependencies dep ON dep.pgt_id = st.pgt_id \
-                     WHERE dep.source_relid = {source_oid} \
+                     WHERE dep.source_relid::bigint = $2 \
                        AND st.frontier IS NOT NULL \
-                       AND st.frontier->'sources'->'{source_oid}'->>'lsn' IS NOT NULL",
-                ))
+                       AND st.frontier->'sources'->$1::text->>'lsn' IS NOT NULL",
+                    &[frontier_key.into(), source_oid.into()],
+                )
                 .unwrap_or(None);
 
                 let buffer_rows: i64 = Spi::get_one::<i64>(&format!(

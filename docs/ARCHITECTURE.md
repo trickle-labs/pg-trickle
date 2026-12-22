@@ -422,7 +422,11 @@ Stream tables can depend on other stream tables (cascading), forming a Directed 
 
 ### 6. Version / Frontier Tracking (`src/version.rs`)
 
-Implements a per-source **frontier** (JSONB map of `source_oid → LSN`) to track exactly how far each stream table has consumed changes:
+Implements a per-source **frontier** (JSONB map of typed source keys to LSNs)
+to track exactly how far each stream table has consumed changes. Base relations
+use decimal relation OIDs; stream tables use `pgt_<pgt_id>`. The persisted key
+contract and audited SQL exceptions are recorded in
+[FRONTIER_KEY_AUDIT.md](FRONTIER_KEY_AUDIT.md).
 
 - **Read frontier** — Before refresh, read the frontier to know where to start consuming changes.
 - **Advance frontier** — After a successful refresh, the frontier is updated to the latest consumed LSN.
@@ -504,7 +508,7 @@ relation. Live data may remain stale during the background build while readers
 stay available. If a pre-cutover build fails, the previous live relation
 remains authoritative.
 
-> **v0.109.0 Containment (#1519):** In v0.109.0 shipping packages, Shadow FULL
+> **Shadow FULL containment (#1519):** In v0.109.0 and v0.110.0 shipping packages, Shadow FULL
 > build/catch-up/cutover execution is explicitly disabled (`SHADOW_FULL_CONTAINED`)
 > across manual, scheduled, `pg_trickle.full_refresh_strategy` overrides, and
 > explicit concurrent API entrypoints. Inspection (`shadow_build_status()`),
@@ -515,7 +519,7 @@ Operators can inspect any persisted builds with
 `pgtrickle.shadow_build_status()` and cancel pre-cutover rows with
 `pgtrickle.cancel_shadow_refresh(name)`. Explicit build entrypoints
 `pgtrickle.start_shadow_full_refresh(name)` and
-`CALL pgtrickle.refresh_stream_table_concurrent(name)` fail closed in v0.109.0
+`CALL pgtrickle.refresh_stream_table_concurrent(name)` fail closed in v0.110.0
 release packages while synchronous `pgtrickle.refresh_stream_table()` and locked
 FULL refresh remain available.
 

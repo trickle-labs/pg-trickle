@@ -539,7 +539,7 @@ TimescaleDB hypertables organize chunks via PostgreSQL inheritance
 - **Ordinary chunk additions**: Creating new chunks during `INSERT` updates
   tracked descendants without forcing spurious reinitializations; compressed
   chunks retain their `pg_inherits` OIDs.
-- **Unsupported in v0.109.0**: Hypertable `TRIM`/`RETAIN` and automatic
+- **Unsupported in v0.110.0**: Hypertable `TRIM`/`RETAIN` and automatic
   delete-with-source are deferred to `#1663`. WAL CDC (`#1660`) and `IMMEDIATE`
   (`#1661`) are rejected for hypertable dependencies; see the [mode matrix](../CDC_MODES.md#tested-timescaledb-scope-and-compatibility-matrix).
 

@@ -109,7 +109,7 @@ Available tags:
 |-----|---------|
 | `latest` | Most recent release |
 | `pg18` | Floating alias for the latest PostgreSQL 18 build |
-| `<version>-pg18.6` | Immutable tag, e.g. `0.109.0-pg18.6` |
+| `<version>-pg18.6` | Immutable tag, e.g. `0.110.0-pg18.6` |
 
 Override any GUC at runtime without rebuilding:
 
@@ -183,7 +183,7 @@ pgxn install pg_trickle
 To install a specific version:
 
 ```bash
-pgxn install pg_trickle=0.109.0
+pgxn install pg_trickle=0.110.0
 ```
 
 > **Note:** After installation, follow the [PostgreSQL Configuration](#postgresql-configuration) and
@@ -304,7 +304,7 @@ DROP TABLE test_source;
 
 ## Upgrading
 
-For v0.109.0, direct in-place upgrades require v0.106.1 or later. Earlier
+For the published v0.110.0 release, direct in-place upgrades require v0.106.1 or later. Earlier
 versions require a verified intermediate procedure or backup, export and
 recreation; see [Upgrading](docs/UPGRADING.md).
 

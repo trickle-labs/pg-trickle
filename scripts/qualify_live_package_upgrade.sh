@@ -10,19 +10,19 @@ VECTOR_UPGRADE=false
 RETENTION_UPGRADE=false
 SYNTHETIC_BASELINE=false
 POSTGRES_IMAGE=postgres:18.6
-if [[ "$FROM_VERSION" == "0.108.3" && ( "$TO_VERSION" == "0.109.0" || "$TO_VERSION" == "0.110.0" ) ]]; then
+if [[ "$FROM_VERSION" == "0.108.3" && ( "$TO_VERSION" == "0.109.0" || "$TO_VERSION" == "0.110.0" || "$TO_VERSION" == "0.111.0" ) ]]; then
     VECTOR_UPGRADE=true
     POSTGRES_IMAGE='pgvector/pgvector:0.8.7-pg18@sha256:c29f30688a9ad961691bdf0ec1650717cc132a5814619d80f80463d6e4c42e47'
 fi
-if [[ ( "$FROM_VERSION" == "0.108.3" || "$FROM_VERSION" == "0.108.4" ) && ( "$TO_VERSION" == "0.109.0" || "$TO_VERSION" == "0.110.0" ) ]]; then
+if [[ ( "$FROM_VERSION" == "0.108.3" || "$FROM_VERSION" == "0.108.4" ) && ( "$TO_VERSION" == "0.109.0" || "$TO_VERSION" == "0.110.0" || "$TO_VERSION" == "0.111.0" ) ]]; then
     RETENTION_UPGRADE=true
 fi
-if [[ ( "$FROM_VERSION" == "0.108.3" || "$FROM_VERSION" == "0.109.0" ) && "$TO_VERSION" == "0.110.0" ]]; then
+if [[ ( "$FROM_VERSION" == "0.108.3" || "$FROM_VERSION" == "0.109.0" ) && ( "$TO_VERSION" == "0.110.0" || "$TO_VERSION" == "0.111.0" ) ]]; then
     COVERING_INDEX_UPGRADE=true
 else
     COVERING_INDEX_UPGRADE=false
 fi
-if [[ "$FROM_VERSION" == "0.106.1" && ( "$TO_VERSION" == "0.108.3" || "$TO_VERSION" == "0.109.0" || "$TO_VERSION" == "0.110.0" ) ]]; then
+if [[ "$FROM_VERSION" == "0.106.1" && ( "$TO_VERSION" == "0.108.3" || "$TO_VERSION" == "0.109.0" || "$TO_VERSION" == "0.110.0" || "$TO_VERSION" == "0.111.0" ) ]]; then
     IDENTITY_MIGRATION=true
 fi
 CANDIDATE_DIR="${PGT_EXTENSION_DIR:?candidate package directory is required}"
@@ -41,7 +41,7 @@ trap cleanup EXIT INT TERM
 
 if [[ -n "${PGS_PREVIOUS_RELEASE_ARCHIVE:-}" ]]; then
     cp "$PGS_PREVIOUS_RELEASE_ARCHIVE" "$WORK_DIR/$ARCHIVE_NAME"
-elif [[ "$FROM_VERSION" == "0.108.4" && ( "$TO_VERSION" == "0.109.0" || "$TO_VERSION" == "0.110.0" ) ]]; then
+elif [[ "$FROM_VERSION" == "0.108.4" && ( "$TO_VERSION" == "0.109.0" || "$TO_VERSION" == "0.110.0" || "$TO_VERSION" == "0.111.0" ) ]]; then
     # v0.108.4 was never published. Use the last published binary to seed
     # its archived catalog before switching to the candidate at restart.
     mkdir -p "$WORK_DIR/previous/lib" "$WORK_DIR/previous/extension"
@@ -172,7 +172,7 @@ fi
 
 # Exercise upgrade of actual stream-table storage created by the published
 # v0.108.3 binary (not a freshly created stream under the candidate binary).
-if [[ "$FROM_VERSION" == "0.108.3" && ( "$TO_VERSION" == "0.109.0" || "$TO_VERSION" == "0.110.0" || "$TO_VERSION" == "0.110.1" || "$TO_VERSION" == "0.110.2" ) ]]; then
+if [[ "$FROM_VERSION" == "0.108.3" && ( "$TO_VERSION" == "0.109.0" || "$TO_VERSION" == "0.110.0" || "$TO_VERSION" == "0.110.1" || "$TO_VERSION" == "0.110.2" || "$TO_VERSION" == "0.111.0" ) ]]; then
     AGGREGATE_UPGRADE=true
     psql "CREATE TABLE public.upgrade_agg_orders(
               id int PRIMARY KEY, customer text, amt numeric)" >/dev/null
@@ -249,7 +249,7 @@ if [[ "$COVERING_INDEX_UPGRADE" == true ]]; then
 fi
 
 WAL_SLOT=""
-if [[ "$FROM_VERSION" == "0.108.3" && ( "$TO_VERSION" == "0.109.0" || "$TO_VERSION" == "0.110.0" ) ]]; then
+if [[ "$FROM_VERSION" == "0.108.3" && ( "$TO_VERSION" == "0.109.0" || "$TO_VERSION" == "0.110.0" || "$TO_VERSION" == "0.111.0" ) ]]; then
     psql "ALTER SYSTEM SET pg_trickle.scheduler_interval_ms='1000'" >/dev/null
     psql 'SELECT pg_reload_conf()' >/dev/null
     psql "CREATE TABLE public.retirement_upgrade_source(id int PRIMARY KEY,value text);
@@ -380,11 +380,14 @@ if [[ ! -f "$UPGRADE_DIR/pg_trickle--${FROM_VERSION}--${TO_VERSION}.sql" \
     if [[ "$IDENTITY_MIGRATION" == true ]]; then
         test -f "$UPGRADE_DIR/pg_trickle--0.108.1--0.108.3.sql"
     fi
-    if [[ "$TO_VERSION" == "0.109.0" || "$TO_VERSION" == "0.110.0" ]]; then
+    if [[ "$TO_VERSION" == "0.109.0" || "$TO_VERSION" == "0.110.0" || "$TO_VERSION" == "0.111.0" ]]; then
         test -f "$UPGRADE_DIR/pg_trickle--0.108.3--0.109.0.sql"
     fi
-    if [[ "$TO_VERSION" == "0.110.0" ]]; then
+    if [[ "$TO_VERSION" == "0.110.0" || "$TO_VERSION" == "0.111.0" ]]; then
         test -f "$UPGRADE_DIR/pg_trickle--0.109.0--0.110.0.sql"
+    fi
+    if [[ "$TO_VERSION" == "0.111.0" ]]; then
+        test -f "$UPGRADE_DIR/pg_trickle--0.110.0--0.111.0.sql"
     fi
 fi
 docker cp "$CANDIDATE_DIR/usr/lib/postgresql/18/lib/." "$CONTAINER_ID:/usr/lib/postgresql/18/lib/"
@@ -405,7 +408,7 @@ for attempt in $(seq 1 60); do
 done
 
 # Verify the *installed* upgrade graph, not only a direct SQL filename.
-# For example, 0.108.3 -> 0.110.0 traverses 0.109.0. A missing edge must
+# For example, 0.108.3 -> 0.111.0 traverses 0.109.0 and 0.110.0. A missing edge must
 # remain a hard failure before ALTER EXTENSION can touch durable state.
 UPDATE_PATH="$(psql "SELECT path FROM pg_extension_update_paths('pg_trickle')
     WHERE source = '${FROM_VERSION}' AND target = '${TO_VERSION}'")"

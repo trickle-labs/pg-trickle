@@ -426,8 +426,14 @@ def main() -> int:
     parser.add_argument("--no-fail-fast", action="store_true", help="retain all selected failure evidence")
     parser.add_argument("--pure", action="store_true", help="run database-free harness contracts")
     parser.add_argument("--shard", type=int, choices=(1, 2), help="run one duration-balanced full shard")
+    parser.add_argument("--plan", default=os.environ.get("PGT_MERGE_PLAN", "full"))
     args = parser.parse_args()
     selected = targets()
+    if args.plan != "full":
+        from ci_merge_plan import selected_targets
+        if os.environ.get("GITHUB_EVENT_NAME") != "merge_group" or not args.shard or args.pure:
+            parser.error("targeted suites require an integrated merge-group shard")
+        selected = selected_targets(selected, args.plan)
     policy = _load_policy(ROOT)
     if args.shard:
         shard_2 = policy["pr_full_shard_2"]

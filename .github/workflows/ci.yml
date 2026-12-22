@@ -2,8 +2,9 @@
 # CI Workflow — Run the full test matrix
 #
 # Automatic triggers (expensive jobs selected by .github/ci-paths.yml):
-#   Draft PR      : quick validation, LSN proof; unit/integration for runtime
-#   Ready PR      : + packaged E2E, bounded full E2E, subsystem gates
+#   Draft/ready PR: static contracts + unit tests with mandatory merge queue
+#   Merge group   : full selected ready-PR integration and runtime gates
+#   Fallback PR   : previous full selection when queue protection is unconfirmed
 #   push → main   : unit/integration, packaged E2E, smoke, benchmark tracking
 #   Nightly       : full matrix, E2E, dbt, CNPG, performance gates
 #   Manual        : full matrix; opt in to benchmark comparison
@@ -78,10 +79,15 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      actions: read
     outputs:
       candidate_commit: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
       base_commit: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.merge_group.base_sha || '' }}
       qualification_event: ${{ github.event_name }}
+      merge_plan: ${{ steps.plan.outputs.plan || 'full' }}
+      proposed_plan: ${{ steps.plan.outputs.proposed || 'full' }}
+      defer_to_queue: ${{ steps.queue_policy.outputs.defer == 'true' }}
+      routine_merge: ${{ github.event_name == 'merge_group' && steps.paths.outputs.routine_merge == 'true' && steps.paths.outputs.nonroutine_merge == 'false' }}
       workflow_commit: ${{ github.sha }}
       pr_draft: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft || 'false' }}
       runtime: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.runtime == 'true' || steps.paths.outputs.harness == 'true' || (github.event_name == 'pull_request' && (github.event.pull_request.changed_files == null || github.event.pull_request.changed_files < 1 || github.event.pull_request.changed_files > 2500)) }}
@@ -118,11 +124,39 @@ jobs:
           predicate-quantifier: some-with-excludes
           filters: .github/ci-paths.yml
 
+      - name: Determine whether expensive PR qualification can wait for the queue
+        id: queue_policy
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QUEUE_POLICY_CHANGED: ${{ steps.paths.outputs.queue_policy }}
+          PR_CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
+        run: |
+          # Older PR heads may predate the helper/filter. Preserve full PR CI.
+          if [ -f scripts/ci_queue_policy.py ]; then
+            python3 scripts/ci_queue_policy.py
+          else
+            echo "defer=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Assess integrated change and nightly health
+        id: plan
+        if: github.event_name == 'merge_group'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLAN_WORKFLOW: ci.yml
+          QUEUE_HEAD: ${{ github.event.merge_group.head_sha }}
+          QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
+          QUEUE_MODE: ${{ vars.PGT_QUEUE_MODE }}
+          VECTOR_DIRECT: ${{ steps.paths.outputs.pgvector_direct }}
+          ROUTINE: ${{ steps.paths.outputs.routine_merge == 'true' && steps.paths.outputs.nonroutine_merge == 'false' }}
+        run: python3 scripts/ci_merge_plan.py
+
       - name: Verify merge-group selection is complete
         if: github.event_name == 'merge_group'
         env:
           PATH_OUTPUTS: ${{ toJSON(steps.paths.outputs) }}
-          REQUIRED_FILTERS: "runtime harness shipping shipping_upgrade_shared shipping_upgrade_direct published_upgrade_shared published_upgrade_direct windows_compile_shared windows_compile_direct failure_recovery_changed unsafe_boundary_changed production_recovery_changed intersect_mutants"
+          REQUIRED_FILTERS: "routine_merge nonroutine_merge runtime harness shipping shipping_upgrade_shared shipping_upgrade_direct published_upgrade_shared published_upgrade_direct windows_compile_shared windows_compile_direct failure_recovery_changed unsafe_boundary_changed production_recovery_changed intersect_mutants"
         run: |
           python3 - <<'PYTHON'
           import json, os
@@ -482,9 +516,8 @@ jobs:
     name: Windows compile check (PR gate)
     needs: release-qualification-contract
     if: >
-      (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && !github.event.pull_request.draft)) &&
-      needs.release-qualification-contract.outputs.runtime == 'true' &&
-      needs.release-qualification-contract.outputs.windows_compile == 'true'
+      needs.release-qualification-contract.outputs.defer_to_queue != 'true' &&
+      ((github.event_name == 'merge_group' || (github.event_name == 'pull_request' && !github.event.pull_request.draft)) && needs.release-qualification-contract.outputs.runtime == 'true' && needs.release-qualification-contract.outputs.windows_compile == 'true')
     runs-on: windows-2022
     timeout-minutes: 15
     steps:
@@ -500,7 +533,9 @@ jobs:
   integration-tests:
     name: Integration tests
     needs: release-qualification-contract
-    if: needs.release-qualification-contract.outputs.runtime == 'true'
+    if: >
+      needs.release-qualification-contract.outputs.defer_to_queue != 'true' &&
+      (needs.release-qualification-contract.outputs.runtime == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -632,7 +667,9 @@ jobs:
   intersect-semantic-mutants:
     name: INTERSECT packaged semantic mutants
     needs: release-qualification-contract
-    if: (github.event_name == 'workflow_dispatch' || needs.release-qualification-contract.outputs.intersect_mutants == 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    if: >
+      needs.release-qualification-contract.outputs.defer_to_queue != 'true' &&
+      ((github.event_name == 'workflow_dispatch' || needs.release-qualification-contract.outputs.intersect_mutants == 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft))
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -711,7 +748,9 @@ jobs:
   light-e2e-package:
     name: Package light E2E extension
     needs: [release-qualification-contract]
-    if: needs.release-qualification-contract.outputs.runtime == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    if: >
+      needs.release-qualification-contract.outputs.defer_to_queue != 'true' &&
+      (needs.release-qualification-contract.outputs.runtime == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -722,9 +761,7 @@ jobs:
       - name: Prepare runner disk space
         run: bash scripts/ci_prepare_disk.sh
 
-      - name: Setup pgrx environment
-        uses: ./.github/actions/setup-pgrx
-
+      # The container builder supplies pgrx, just as in the pgvector package job.
       - name: Cache Bookworm builder target artifacts
         uses: actions/cache@v6
         with:
@@ -782,7 +819,13 @@ jobs:
   phase0-sensitive-qualification:
     name: Sensitive Phase 0 two-BGW qualification
     needs: [light-e2e-package, release-qualification-contract]
-    if: (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && !github.event.pull_request.draft)) && needs.release-qualification-contract.outputs.runtime == 'true'
+    if: >
+      needs.release-qualification-contract.outputs.defer_to_queue != 'true' &&
+      needs.release-qualification-contract.outputs.routine_merge != 'true' &&
+      needs.release-qualification-contract.outputs.runtime == 'true' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
+       github.event_name == 'merge_group' ||
+       (github.event_name == 'pull_request' && !github.event.pull_request.draft))
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -918,6 +961,7 @@ jobs:
   release-evidence-runtime:
     name: Release evidence runtime controls
     needs: [light-e2e-package, release-qualification-contract]
+    if: needs.release-qualification-contract.outputs.routine_merge != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -1067,6 +1111,7 @@ jobs:
       - name: Run light-E2E test suite
         id: run-light
         env:
+          PGT_EXTENSION_DIR: ${{ github.workspace }}/target/release/pg_trickle-pg18
           PGT_RELEASE_CANDIDATE_COMMIT: ${{ needs.release-qualification-contract.outputs.candidate_commit }}
           PGT_REQUIRE_PROVENANCE: "1"
           PGT_EXPECTED_RUN_ID: ${{ github.run_id }}
@@ -1211,6 +1256,7 @@ jobs:
 
       - name: Run packaged light LSN E2E
         env:
+          PGT_EXTENSION_DIR: ${{ github.workspace }}/target/release/pg_trickle-pg18
           PGT_TEST_REPORT_LABEL: lsn-light
           PGT_REQUIRE_PROVENANCE: "1"
           PGT_EXPECTED_RUN_ID: ${{ github.run_id }}
@@ -1383,6 +1429,16 @@ jobs:
             --runtime-case e2e_row_id_v2_tests::test_identity_colliding_probes_preserve_merge_and_join_complete_ids \
             --output .p2p/work/issue-1224-identity-framing/evidence/identity-frame-candidate-binding.json
 
+      - name: Check stream-owner RLS on routine groups without the sensitive shards
+        if: needs.release-qualification-contract.outputs.routine_merge == 'true'
+        env:
+          PGT_TEST_REPORT_LABEL: routine-rls
+          PGT_RELEASE_ATTESTATION_PATH: target/routine-rls-attestation.json
+          PGT_EXTENSION_DIR: ${{ github.workspace }}/target/release/pg_trickle-pg18
+        run: |
+          ./scripts/run_e2e_tests.sh --profile ci --retries 0 --no-tests fail \
+            --test e2e_v0878_security_tests -E 'test(=test_v0878_source_rls_uses_stream_owner)'
+
       - name: Aggregate and verify candidate binding test reports
         if: always() && steps.init-reports.outcome == 'success'
         run: |
@@ -1394,6 +1450,9 @@ jobs:
             --expected-run-id "$GITHUB_RUN_ID"
             --expected-run-attempt "$GITHUB_RUN_ATTEMPT"
           )
+          if [[ "${{ needs.release-qualification-contract.outputs.routine_merge }}" == true ]]; then
+            args+=(--require-label routine-rls --require-passed-case e2e_v0878_security_tests::test_v0878_source_rls_uses_stream_owner)
+          fi
           if [ "${{ steps.run-identity-frame.outcome }}" = "success" ]; then
             args+=(
               --require-label lsn-light
@@ -2532,11 +2591,8 @@ jobs:
     needs: release-qualification-contract
     runs-on: ubuntu-latest
     if: >
-      github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
-      ((github.event_name == 'merge_group' || (github.event_name == 'pull_request' && !github.event.pull_request.draft)) &&
-       (needs.release-qualification-contract.outputs.shipping == 'true' ||
-        needs.release-qualification-contract.outputs.shipping_upgrade == 'true')) ||
-      (github.event_name == 'push' && needs.release-qualification-contract.outputs.shipping == 'true')
+      needs.release-qualification-contract.outputs.defer_to_queue != 'true' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || ((github.event_name == 'merge_group' || (github.event_name == 'pull_request' && !github.event.pull_request.draft)) && (needs.release-qualification-contract.outputs.shipping == 'true' || needs.release-qualification-contract.outputs.shipping_upgrade == 'true')) || (github.event_name == 'push' && needs.release-qualification-contract.outputs.shipping == 'true'))
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
@@ -2597,10 +2653,8 @@ jobs:
     needs: release-qualification-contract
     runs-on: ubuntu-latest
     if: >
-      github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
-      ((github.event_name == 'merge_group' || (github.event_name == 'pull_request' && !github.event.pull_request.draft)) &&
-       needs.release-qualification-contract.outputs.runtime == 'true' &&
-       needs.release-qualification-contract.outputs.production_recovery_changed == 'true')
+      needs.release-qualification-contract.outputs.defer_to_queue != 'true' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || ((github.event_name == 'merge_group' || (github.event_name == 'pull_request' && !github.event.pull_request.draft)) && needs.release-qualification-contract.outputs.runtime == 'true' && needs.release-qualification-contract.outputs.production_recovery_changed == 'true'))
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
@@ -2652,11 +2706,8 @@ jobs:
     name: Unsafe boundary ASan qualification
     needs: release-qualification-contract
     if: >
-      !cancelled() &&
-      (github.event_name == 'workflow_dispatch' ||
-       ((github.event_name == 'merge_group' || (github.event_name == 'pull_request' && !github.event.pull_request.draft)) &&
-        needs.release-qualification-contract.outputs.runtime == 'true' &&
-        needs.release-qualification-contract.outputs.unsafe_boundary_changed == 'true'))
+      !cancelled() && needs.release-qualification-contract.outputs.defer_to_queue != 'true' &&
+      ((github.event_name == 'workflow_dispatch' || ((github.event_name == 'merge_group' || (github.event_name == 'pull_request' && !github.event.pull_request.draft)) && needs.release-qualification-contract.outputs.runtime == 'true' && needs.release-qualification-contract.outputs.unsafe_boundary_changed == 'true')))
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -2743,7 +2794,10 @@ jobs:
   e2e-sensitive-gate:
     name: Sensitive E2E gate (${{ matrix.shard }}/2)
     needs: [light-e2e-package, release-qualification-contract]
-    if: (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && !github.event.pull_request.draft)) && needs.release-qualification-contract.outputs.runtime == 'true'
+    if: >
+      needs.release-qualification-contract.outputs.defer_to_queue != 'true' &&
+      needs.release-qualification-contract.outputs.routine_merge != 'true' &&
+      ((github.event_name == 'merge_group' || (github.event_name == 'pull_request' && !github.event.pull_request.draft)) && needs.release-qualification-contract.outputs.runtime == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
@@ -2797,6 +2851,8 @@ jobs:
 
       - name: Run bounded installed-extension PR suite
         id: run-suite
+        env:
+          PGT_MERGE_PLAN: ${{ needs.release-qualification-contract.outputs.merge_plan }}
         run: python3 scripts/ci_pr_suite.py --shard ${{ matrix.shard }}
 
       - name: Repeat failure-recovery schedules
@@ -2820,6 +2876,8 @@ jobs:
 
       - name: Aggregate and verify test reports
         if: always() && steps.init-reports.outcome == 'success'
+        env:
+          PLAN: ${{ needs.release-qualification-contract.outputs.merge_plan }}
         run: |
           args=(
             --dir "$PGT_TEST_REPORT_DIR"
@@ -2830,12 +2888,17 @@ jobs:
             --expected-run-attempt "$GITHUB_RUN_ATTEMPT"
           )
           if [ "${{ steps.run-suite.outcome }}" = "success" ]; then
+            if [[ "$PLAN" != full ]]; then
+              python3 scripts/ci_pr_suite.py --list --shard ${{ matrix.shard }} --plan "$PLAN" > "$RUNNER_TEMP/required-targets"
+              test -s "$RUNNER_TEMP/required-targets"
+              while read -r target; do args+=(--require-target "$target"); done < "$RUNNER_TEMP/required-targets"
+            fi
             args+=(
               --require-label "shard-${{ matrix.shard }}-parallel"
               --require-label "shard-${{ matrix.shard }}-serial"
             )
             if [ "${{ matrix.shard }}" = "1" ]; then
-              args+=(--require-label "shard-1-atomicity")
+              args+=(--require-label "shard-1-atomicity" --require-passed-case e2e_v0878_security_tests::test_v0878_source_rls_uses_stream_owner)
             fi
           fi
           if [ "${{ steps.run-repetition.outcome }}" = "success" ]; then
@@ -2853,6 +2916,12 @@ jobs:
           report_paths: '${{ runner.temp }}/ci-test-reports/sensitive-shard-${{ matrix.shard }}/aggregated.junit.xml'
           annotate_only: true
           commit: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Compare observed failures with the proposed suite
+        if: always() && steps.init-reports.outcome == 'success' && github.event_name == 'merge_group' && needs.release-qualification-contract.outputs.proposed_plan != 'full'
+        env:
+          PROPOSED: ${{ needs.release-qualification-contract.outputs.proposed_plan }}
+        run: python3 scripts/ci_plan_audit.py
 
       - name: Upload sensitive E2E immutable test reports
         if: always() && steps.init-reports.outcome == 'success'

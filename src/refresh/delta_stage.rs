@@ -486,14 +486,14 @@ impl DeltaStage {
                         buffer: "stream-table dependency".to_string(),
                         reason: "upstream stream table metadata is missing".to_string(),
                     })?;
-                let key = format!("pgt_{upstream_pgt_id}");
+                let frontier_key = crate::version::FrontierSourceKey::StreamTable(upstream_pgt_id);
                 // The persistent buffer is the authoritative history for
                 // both (prev, new] and post-bound inverse reconstruction.
                 // A current-refresh-only delta cannot substitute for it.
                 (
                     format!("{change_schema}.changes_pgt_{upstream_pgt_id}"),
-                    frontier_lsn(prev_frontier, &key),
-                    frontier_lsn(new_frontier, &key),
+                    prev_frontier.get_lsn(frontier_key),
+                    new_frontier.get_lsn(frontier_key),
                 )
             } else if matches!(
                 dependency.source_type.as_str(),
@@ -504,8 +504,8 @@ impl DeltaStage {
                         "{change_schema}.{}",
                         crate::cdc::buffer_base_name_for_oid(dependency.source_relid)
                     ),
-                    prev_frontier.get_lsn(source_oid),
-                    new_frontier.get_lsn(source_oid),
+                    prev_frontier.get_base_lsn(source_oid),
+                    new_frontier.get_base_lsn(source_oid),
                 )
             } else {
                 continue;
@@ -1727,14 +1727,6 @@ fn find_top_level_with_keyword(sql: &str) -> Option<usize> {
         i += 1;
     }
     None
-}
-
-fn frontier_lsn(frontier: &Frontier, key: &str) -> String {
-    frontier
-        .sources
-        .get(key)
-        .map(|source| source.lsn.clone())
-        .unwrap_or_else(|| "0/0".to_string())
 }
 
 fn quote_ident(value: &str) -> String {
