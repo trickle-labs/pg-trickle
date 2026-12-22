@@ -31,16 +31,18 @@ use super::dispatch::{
 use super::tenancy::{LoadSnapshot, PressureState};
 use super::watermark::compute_coordinator_tick_watermark;
 use super::{
-    RefreshOutcome, SameTxRefreshedGuard, SubTransaction, batched_has_source_changes,
-    check_cdc_transition_health, check_extension_version_match, check_schedule, check_skip_needed,
-    check_upstream_changes, current_epoch_ms, determine_scheduled_refresh_action,
-    emit_stale_alert_if_needed, evaluate_fuse, execute_scheduled_refresh, group_schedule_policy,
-    has_table_source_changes, is_any_source_gated, is_group_due, is_load_shed_exempt,
+    EligibilityDecision, RefreshOutcome, SameTxRefreshedGuard, SubTransaction,
+    batched_has_source_changes, check_cdc_transition_health, check_extension_version_match,
+    check_schedule, check_skip_needed, check_upstream_changes, current_epoch_ms,
+    determine_scheduled_refresh_action, emit_stale_alert_if_needed, evaluate_eligibility,
+    evaluate_fuse, execute_scheduled_refresh, group_schedule_policy, has_table_source_changes,
+    is_any_source_gated, is_eligibility_load_shed_exempt, is_group_due, is_load_shed_exempt,
     is_watermark_misaligned, is_watermark_stuck, iterate_to_fixpoint, load_gated_source_oids,
-    load_shed_buffer_guard_ids, load_shed_buffer_guard_sample_due, load_st_by_id, log_gated_skip,
-    log_watermark_skip, mark_same_tx_refreshed, reconcile_active_immediate_topology,
-    recover_from_crash, refresh_single_st, self_monitoring_auto_apply_tick,
-    sla_tier_adjustment_tick, update_backoff_factor, upstream_change_state,
+    load_shed_buffer_guard_ids, load_shed_buffer_guard_sample_due, load_st_by_id,
+    load_st_eligibilities_by_ids, log_gated_skip, log_watermark_skip, mark_same_tx_refreshed,
+    reconcile_active_immediate_topology, recover_from_crash, refresh_single_st,
+    self_monitoring_auto_apply_tick, sla_tier_adjustment_tick, update_backoff_factor,
+    upstream_change_state,
 };
 use crate::refresh::orchestrator::{
     backfill_cost_model_summary_nonblocking, update_cost_model_percentiles,
@@ -1622,11 +1624,31 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
 
             // Step C: Compute consistency groups and refresh group-by-group
             let groups = dag_ref.compute_consistency_groups();
+            // #1681: Batch-load narrow eligibility projections once for this
+            // sequential sweep so idle streams skip full metadata loads,
+            // gating/watermark SPI calls, and redundant schedule checks.
+            let mut seq_pgt_ids: Vec<i64> = groups
+                .iter()
+                .flat_map(|g| g.members.iter())
+                .filter_map(|m| match m {
+                    NodeId::StreamTable(id) => Some(*id),
+                    NodeId::BaseTable(_) => None,
+                })
+                .collect();
+            seq_pgt_ids.sort_unstable();
+            seq_pgt_ids.dedup();
+            let elig_map = load_st_eligibilities_by_ids(&seq_pgt_ids);
+
             let all_groups_load_deferred = load_deferred
                 && !groups.iter().any(|group| {
                     group.members.iter().any(|member| match member {
-                        NodeId::StreamTable(pgt_id) => load_st_by_id(*pgt_id)
-                            .is_none_or(|st| is_load_shed_exempt(&st, load_shed_buffer_guards)),
+                        NodeId::StreamTable(pgt_id) => match &elig_map {
+                            Some(map) => map.get(pgt_id).is_none_or(|e| {
+                                is_eligibility_load_shed_exempt(e, load_shed_buffer_guards)
+                            }),
+                            None => load_st_by_id(*pgt_id)
+                                .is_none_or(|st| is_load_shed_exempt(&st, load_shed_buffer_guards)),
+                        },
                         NodeId::BaseTable(_) => false,
                     })
                 });
@@ -1644,23 +1666,15 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
             let mut failed_poll_sts = HashSet::new();
             let fanout_cache: Option<HashMap<i64, bool>> =
                 if !all_groups_load_deferred && config::pg_trickle_enable_change_buffer_fanout() {
-                    // Collect all active STs referenced in the consistency groups.
-                    let all_pgt_ids: Vec<i64> = groups
+                    let sts: Vec<_> = seq_pgt_ids
                         .iter()
-                        .flat_map(|g| g.members.iter())
-                        .filter_map(|m| {
-                            if let NodeId::StreamTable(id) = m {
-                                Some(*id)
-                            } else {
-                                None
-                            }
+                        .filter(|&&id| match &elig_map {
+                            Some(map) => map.get(&id).is_some_and(|elig| {
+                                evaluate_eligibility(elig, database_oid, None)
+                                    != EligibilityDecision::NotDue
+                            }),
+                            None => true,
                         })
-                        .collect::<std::collections::HashSet<_>>()
-                        .into_iter()
-                        .collect();
-
-                    let sts: Vec<_> = all_pgt_ids
-                        .iter()
                         .filter_map(|&id| load_st_by_id(id))
                         .filter(|st| check_schedule(st, dag_ref) || st.needs_reinit)
                         .collect();
@@ -1696,8 +1710,13 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
                 // population, IMMEDIATE work, and full buffers bypass deferral.
                 if load_deferred
                     && !group.members.iter().any(|member| match member {
-                        NodeId::StreamTable(pgt_id) => load_st_by_id(*pgt_id)
-                            .is_none_or(|st| is_load_shed_exempt(&st, load_shed_buffer_guards)),
+                        NodeId::StreamTable(pgt_id) => match &elig_map {
+                            Some(map) => map.get(pgt_id).is_none_or(|e| {
+                                is_eligibility_load_shed_exempt(e, load_shed_buffer_guards)
+                            }),
+                            None => load_st_by_id(*pgt_id)
+                                .is_none_or(|st| is_load_shed_exempt(&st, load_shed_buffer_guards)),
+                        },
                         NodeId::BaseTable(_) => false,
                     })
                 {
@@ -1724,6 +1743,16 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
                             let NodeId::StreamTable(id) = member else {
                                 continue;
                             };
+                            if let Some(ref map) = elig_map {
+                                let Some(elig) = map.get(id) else {
+                                    continue;
+                                };
+                                if evaluate_eligibility(elig, database_oid, None)
+                                    == EligibilityDecision::NotDue
+                                {
+                                    continue;
+                                }
+                            }
                             let Some(st) = load_st_by_id(*id) else {
                                 continue;
                             };
@@ -1763,6 +1792,25 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
                         log!("pg_trickle scheduler: skipping {pgt_id} — node is paused");
                         continue;
                     }
+                    // #1681: Stage 1 eligibility guard. Skip clearly NotDue
+                    // (or non-active) streams without loading full metadata,
+                    // checking gates/watermarks, or locking inline refresh slots.
+                    // Streams in retry backoff still enter refresh_single_st so
+                    // stale alerts continue to be emitted.
+                    let in_retry_backoff = retry_states
+                        .get(&pgt_id)
+                        .is_some_and(|r| r.is_in_backoff(now_ms));
+                    if let Some(ref map) = elig_map {
+                        let Some(elig) = map.get(&pgt_id) else {
+                            continue;
+                        };
+                        if !in_retry_backoff
+                            && evaluate_eligibility(elig, database_oid, None)
+                                == EligibilityDecision::NotDue
+                        {
+                            continue;
+                        }
+                    }
                     // P3-5: Auto-backoff — skip this tick if the backoff
                     // factor indicates we should wait longer.
                     let bf = backoff_factors
@@ -1771,26 +1819,47 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
                     if bf > 1.0 {
                         // Check if enough time has passed since last refresh
                         // (effective interval = schedule * backoff_factor).
-                        // NOTE: We are already inside the outer BackgroundWorker::transaction,
-                        // so we must NOT call BackgroundWorker::transaction here — PostgreSQL
-                        // does not allow StartTransactionCommand when already in TBLOCK_STARTED
-                        // state (causes elog(FATAL)). Use Spi directly instead.
-                        let should_skip = if let Some(st) = load_st_by_id(pgt_id)
-                            && let Some(ref schedule_str) = st.schedule
-                            && let Ok(max_secs) = crate::api::parse_duration(schedule_str)
-                        {
-                            let effective_secs: f64 = max_secs as f64 * bf;
-                            let stale = Spi::get_one_with_args::<bool>(
-                                "SELECT CASE WHEN last_refresh_at IS NULL THEN true \
-                                 ELSE EXTRACT(EPOCH FROM (now() - last_refresh_at)) > $2 END \
-                                 FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1",
-                                &[st.pgt_id.into(), effective_secs.into()],
-                            )
-                            .unwrap_or(Some(false))
-                            .unwrap_or(false);
-                            !stale // skip if not yet due under backoff schedule
-                        } else {
-                            false
+                        let should_skip = match &elig_map {
+                            Some(map) => match map.get(&pgt_id) {
+                                Some(elig) => {
+                                    if let Some(ref schedule_str) = elig.schedule
+                                        && let Ok(max_secs) =
+                                            crate::api::parse_duration(schedule_str)
+                                    {
+                                        let effective_secs: f64 = max_secs as f64 * bf;
+                                        let stale = elig
+                                            .last_refresh_age_secs
+                                            .is_none_or(|age| age > effective_secs);
+                                        !stale
+                                    } else {
+                                        false
+                                    }
+                                }
+                                None => true,
+                            },
+                            None => {
+                                // NOTE: We are already inside the outer BackgroundWorker::transaction,
+                                // so we must NOT call BackgroundWorker::transaction here — PostgreSQL
+                                // does not allow StartTransactionCommand when already in TBLOCK_STARTED
+                                // state (causes elog(FATAL)). Use Spi directly instead.
+                                if let Some(st) = load_st_by_id(pgt_id)
+                                    && let Some(ref schedule_str) = st.schedule
+                                    && let Ok(max_secs) = crate::api::parse_duration(schedule_str)
+                                {
+                                    let effective_secs: f64 = max_secs as f64 * bf;
+                                    let stale = Spi::get_one_with_args::<bool>(
+                                        "SELECT CASE WHEN last_refresh_at IS NULL THEN true \
+                                         ELSE EXTRACT(EPOCH FROM (now() - last_refresh_at)) > $2 END \
+                                         FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1",
+                                        &[st.pgt_id.into(), effective_secs.into()],
+                                    )
+                                    .unwrap_or(Some(false))
+                                    .unwrap_or(false);
+                                    !stale // skip if not yet due under backoff schedule
+                                } else {
+                                    false
+                                }
+                            }
                         };
                         if should_skip {
                             continue;
@@ -1843,9 +1912,14 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
                     == crate::dag::IsolationLevel::RepeatableRead
                     || group.members.iter().all(|m| {
                         if let NodeId::StreamTable(id) = m {
-                            load_st_by_id(*id)
-                                .map(|st| st.diamond_consistency == DiamondConsistency::Atomic)
-                                .unwrap_or(false)
+                            match &elig_map {
+                                Some(map) => map.get(id).is_some_and(|e| {
+                                    e.diamond_consistency == DiamondConsistency::Atomic
+                                }),
+                                None => load_st_by_id(*id)
+                                    .map(|st| st.diamond_consistency == DiamondConsistency::Atomic)
+                                    .unwrap_or(false),
+                            }
                         } else {
                             false
                         }
@@ -1864,6 +1938,20 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
                                 "pg_trickle scheduler: skipping {pgt_id} — node is paused (group)"
                             );
                             continue;
+                        }
+                        let in_retry_backoff = retry_states
+                            .get(&pgt_id)
+                            .is_some_and(|r| r.is_in_backoff(now_ms));
+                        if let Some(ref map) = elig_map {
+                            let Some(elig) = map.get(&pgt_id) else {
+                                continue;
+                            };
+                            if !in_retry_backoff
+                                && evaluate_eligibility(elig, database_oid, None)
+                                    == EligibilityDecision::NotDue
+                            {
+                                continue;
+                            }
                         }
                         if !crate::shmem::begin_inline_refreshes_for_database(
                             database_oid,
@@ -1891,8 +1979,8 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
                 }
 
                 // Atomic group: check group-level schedule policy.
-                let policy = group_schedule_policy(group);
-                if !is_group_due(group, policy, dag_ref) {
+                let policy = group_schedule_policy(group, elig_map.as_ref());
+                if !is_group_due(group, policy, dag_ref, elig_map.as_ref(), database_oid) {
                     // When the Slowest policy is active, the group waits for all
                     // members to be due simultaneously.  In asymmetric pipelines
                     // (e.g. a diamond where only one branch has CDC events on a
