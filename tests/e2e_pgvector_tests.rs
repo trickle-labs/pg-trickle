@@ -13455,6 +13455,92 @@ async fn test_centroid_change_limit_probe_rejects_only_certain_windows() {
     }
 }
 
+/// Issue #1671 (Workstream 1): the probe must identify groups exactly like the
+/// refresh for NULL and composite keys, scalar aggregates and deferrable keys.
+#[tokio::test]
+async fn test_centroid_change_limit_probe_handles_key_shapes() {
+    let db = E2eDb::new_dedicated().await.with_extension().await;
+    setup_pgvector(&db).await;
+    let session = [
+        "SET pg_trickle.enable_vector_agg = on",
+        "SET pg_trickle.enable_centroid_state = on",
+        "SET pg_trickle.refresh_strategy = 'differential'",
+        "SET pg_trickle.differential_max_change_ratio = 0",
+    ];
+    // (name, id column, group columns)
+    for (name, id, keys) in [
+        ("probe_composite", "id int PRIMARY KEY", "a, b"),
+        ("probe_scalar", "id int PRIMARY KEY", ""),
+        ("probe_deferred", "id int PRIMARY KEY DEFERRABLE", "b"),
+    ] {
+        let (columns, group_by) = if keys.is_empty() {
+            (String::new(), String::new())
+        } else {
+            (format!("{keys}, "), format!("GROUP BY {keys}"))
+        };
+        let query = format!("SELECT {columns}avg(v) AS centroid FROM {name} {group_by}");
+        let insert = |from: i32, to: i32| {
+            format!(
+                "INSERT INTO {name} SELECT i, NULL, 1, ARRAY[i % 7, i % 5, 1, 2]::real[]::vector \
+                 FROM generate_series({from}, {to}) i"
+            )
+        };
+        let refresh = format!("SELECT pgtrickle.refresh_stream_table('{name}_st')");
+        let setup = [
+            format!("CREATE TABLE {name} ({id}, a text, b int, v vector(4))"),
+            insert(1, 5000),
+            format!(
+                "SELECT pgtrickle.create_stream_table('{name}_st', $${query}$$, '1h', 'DIFFERENTIAL')"
+            ),
+            // The first refresh without a frontier binds the private state.
+            format!(
+                "UPDATE pgtrickle.pgt_stream_tables SET frontier = NULL WHERE pgt_relid = '{name}_st'::regclass"
+            ),
+            refresh.clone(),
+        ];
+        let mut statements = session.to_vec();
+        statements.extend(setup.iter().map(String::as_str));
+        db.execute_seq(&statements).await;
+
+        for (rows, strategy, probed) in [
+            ((5001, 5010), "centroid_algebraic", false),
+            ((5011, 9106), "centroid_rebase_group_rescan", true),
+        ] {
+            let mutation = insert(rows.0, rows.1);
+            let mut statements = session.to_vec();
+            statements.extend([mutation.as_str(), refresh.as_str()]);
+            db.execute_seq(&statements).await;
+            let (actual, delta_ms, detail): (String, Option<f64>, Option<String>) = sqlx::query_as(
+                "SELECT merge_strategy_used, \
+                        (detail::jsonb #>> '{centroid_decision_timings_ms,delta_exec}')::float8, detail \
+                 FROM (SELECT h.merge_strategy_used, h.refresh_reason_detail AS detail \
+                       FROM pgtrickle.pgt_refresh_history h \
+                       JOIN pgtrickle.pgt_stream_tables t USING (pgt_id) \
+                       WHERE t.pgt_relid = $1::text::regclass AND h.status = 'COMPLETED' \
+                       ORDER BY h.refresh_id DESC LIMIT 1) latest",
+            )
+            .bind(format!("{name}_st"))
+            .fetch_one(&db.pool)
+            .await
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+            assert_eq!(actual, strategy, "{name}: {detail:?}");
+            assert_eq!(
+                delta_ms == Some(0.0),
+                probed,
+                "{name}: delta took {delta_ms:?} ms"
+            );
+            // One group per shape: compare it directly.
+            let matches: bool = db
+                .query_scalar(&format!(
+                    "SELECT count(*) = 1 AND bool_and((e.centroid <-> s.centroid) < 1e-5) \
+                     FROM ({query}) e FULL JOIN {name}_st s ON true"
+                ))
+                .await;
+            assert!(matches, "{name}: stream must match native AVG");
+        }
+    }
+}
+
 /// Issue #1671 (Workstream 3): verify in-place aggregate accumulator memory
 /// safety, copy-on-write on direct SQL calls, validation errors, and clean
 /// SAVEPOINT rollback/recovery after mid-aggregation failure at 1536D.

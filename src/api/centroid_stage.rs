@@ -643,6 +643,9 @@ fn _centroid_delta_sql(stream_table: pg_sys::Oid, previous: &str, next: &str) ->
 /// state of every touched group is intact. Unprovable cases return `false` and
 /// take the complete path, which keeps the more specific reason for missing or
 /// corrupt state.
+///
+/// If another touched group would also fail numerically, the complete path
+/// reports whichever group finalizes first; this always reports the limit.
 fn change_limit_is_certain(st: &StreamTableMeta, probe: &str) -> Result<bool, PgTrickleError> {
     let (row_ids, counts) = crate::refresh::with_stream_owner(st, || {
         Spi::connect(|client| {
