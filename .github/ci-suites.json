@@ -9491,7 +9491,7 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
-    "e2e_differential_bound_tests::test_bounded_join_refresh_unindexed_key_does_not_rescan_source_per_change": {
+    "e2e_differential_bound_tests::test_bounded_join_refresh_unindexed_key_disables_nested_loops": {
       "allocation": "full_only",
       "features": "pg18",
       "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",

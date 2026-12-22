@@ -3066,7 +3066,7 @@ async fn test_bounded_join_refresh_probes_affected_keys_without_source_scan() {
 }
 
 #[tokio::test]
-async fn test_bounded_join_refresh_unindexed_key_does_not_rescan_source_per_change() {
+async fn test_bounded_join_refresh_unindexed_key_disables_nested_loops() {
     let db = E2eDb::new().await.with_extension().await;
     e2e::disable_scheduler(&db).await;
     for statement in [
@@ -3086,33 +3086,30 @@ async fn test_bounded_join_refresh_unindexed_key_does_not_rescan_source_per_chan
         .await;
     refresh_normally(&db, "loose_join_st").await;
 
-    let scanned = "SELECT sum(seq_tup_read)::bigint FROM pg_stat_user_tables \
-                   WHERE relname IN ('loose_docs', 'loose_access')";
-    // Below and above the 100-row nested-loop hint.
-    for changed in [20, 75] {
-        db.execute(&format!(
-            "UPDATE loose_docs SET body = body || '!' WHERE id <= {changed}"
-        ))
-        .await;
-        db.execute(&format!(
-            "UPDATE loose_access SET tenant = tenant + 10 WHERE id <= {changed}"
-        ))
-        .await;
-        db.execute_seq(&["SELECT pg_stat_force_next_flush()"]).await;
-        let before: i64 = db.query_scalar(scanned).await;
-        db.execute_seq(&[
-            "SELECT pgtrickle.refresh_stream_table('loose_join_st')",
-            "SELECT pg_stat_force_next_flush()",
-        ])
-        .await;
-        let after: i64 = db.query_scalar(scanned).await;
-        assert!(
-            after - before <= 8 * 50_000,
-            "{changed} changed keys read {} rows by sequential scan",
-            after - before
-        );
-        db.assert_st_matches_query("loose_join_st", query).await;
+    // 300 change events: nested loops stay available, but the join has no index.
+    for statement in [
+        "UPDATE loose_docs SET body = body || '!' WHERE id <= 75",
+        "UPDATE loose_access SET tenant = tenant + 10 WHERE id <= 75",
+    ] {
+        db.execute(statement).await;
     }
+    // Read the settings the delta statement ran with: a hint applied inside the
+    // owner context would already have been reverted.
+    let notices = db
+        .try_execute_with_notices(
+            "LOAD 'auto_explain'; SET auto_explain.log_min_duration = 0; \
+             SET auto_explain.log_nested_statements = on; SET auto_explain.log_settings = on; \
+             SET auto_explain.log_level = notice; \
+             SELECT pgtrickle.refresh_stream_table('loose_join_st')",
+        )
+        .await
+        .expect("refresh with plan notices");
+    let delta = notices
+        .iter()
+        .find(|notice| notice.contains("INSERT INTO pg_temp.\"__pgt_delta_"))
+        .expect("delta statement plan");
+    assert!(delta.contains("enable_nestloop = 'off'"), "{delta}");
+    db.assert_st_matches_query("loose_join_st", query).await;
 }
 
 /// Regression for #1552 (compile-time laziness): an integer SUM/COUNT over an

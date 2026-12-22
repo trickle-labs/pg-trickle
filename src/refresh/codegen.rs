@@ -690,8 +690,8 @@ pub(crate) fn nested_loops_bounded_by_source_scan(delta_rows: i64, source_rows: 
         .is_some_and(|worst_case| worst_case <= source_rows)
 }
 
-/// Tuple visits above which one repeated source scan is worth a plan check.
-const RESCAN_CHECK_ROWS: i64 = 1_000_000;
+/// Tuple visits above which repeating one relation scan is too expensive.
+const RESCAN_LIMIT_ROWS: i64 = 1_000_000;
 
 /// Whether a plan repeats a full relation scan for each nested-loop outer row.
 ///
@@ -710,7 +710,7 @@ fn plan_rescans_relation(plan: &serde_json::Value, loops: i64, repeated: bool) -
         && plan.get("Index Cond").is_none()
         && plan.get("Recheck Cond").is_none()
         && (cost("Total Cost") - cost("Startup Cost")) * loops as f64
-            >= RESCAN_CHECK_ROWS as f64 * 0.01
+            >= RESCAN_LIMIT_ROWS as f64 * 0.01
     {
         return true;
     }
@@ -734,8 +734,9 @@ fn plan_rescans_relation(plan: &serde_json::Value, loops: i64, repeated: bool) -
         })
 }
 
-/// Whether nested loops must be disabled because the delta plan would rescan a
-/// large source for every changed row. Runs as the stream owner after all other
+/// Whether nested loops that [`nested_loops_bounded_by_source_scan`] kept for a
+/// medium delta must be disabled after all, because the delta plan would rescan
+/// a large source for every changed row. Runs as the stream owner after all other
 /// hints. The caller applies the setting: leaving the owner context reverts it.
 pub(crate) fn delta_plan_repeats_source_scans(
     delta_sql: &str,
@@ -743,8 +744,8 @@ pub(crate) fn delta_plan_repeats_source_scans(
     source_rows: i64,
 ) -> Result<bool, PgTrickleError> {
     if crate::refresh::is_retention_catchup()
-        || delta_rows < 2
-        || delta_rows.saturating_mul(source_rows) < RESCAN_CHECK_ROWS
+        || delta_rows < PLANNER_HINT_NESTLOOP_THRESHOLD
+        || !nested_loops_bounded_by_source_scan(delta_rows, source_rows)
         || !crate::config::pg_trickle_merge_planner_hints()
         || crate::config::pg_trickle_merge_join_strategy() != crate::config::MergeJoinStrategy::Auto
         || Spi::get_one::<bool>("SELECT current_setting('enable_nestloop')::bool")

@@ -3447,7 +3447,7 @@ fn execute_differential_refresh_inner(
             delta_plan_repeats_source_scans(
                 &resolved.resolved_delta_sql,
                 total_change_count,
-                _total_table_size,
+                bounded_source_rows,
             )
         })?;
     if nestloop_rescan {
