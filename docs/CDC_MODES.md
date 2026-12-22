@@ -336,7 +336,7 @@ and heap-to-hypertable conversion, and IMMEDIATE rejection and conversion
 containment. These results establish only this tested version pair; other
 PostgreSQL and TimescaleDB combinations are unqualified.
 
-| Feature / Path | v0.109.0 status | Effective behavior and boundary |
+| Feature / Path | v0.110.0 status | Effective behavior and boundary |
 |---|---|---|
 | `FULL` refresh | Conditional; demonstrated on the tested version pair | Re-evaluates the defining query across rowstore and columnstore chunks. Query support still follows the normal DVM and FULL-refresh rules. |
 | `DIFFERENTIAL` / `AUTO` with trigger CDC | Conditional; demonstrated on the tested version pair | `trigger_mode_for_source()` selects row triggers for authentic hypertables. Chunk removals trigger protected `REINITIALIZE` recovery and detached-chunk trigger cleanup; chunk additions are reconciled without a spurious rebuild (see [PARTITIONED_TABLES.md](tutorials/PARTITIONED_TABLES.md)). |
@@ -344,9 +344,9 @@ PostgreSQL and TimescaleDB combinations are unqualified.
 | WAL CDC (`cdc_mode = 'wal'` or `'auto'` promotion) | Unsupported for hypertables | The current decoder admits ordinary source tables and has no qualified chunk-routing path for hypertable writes and topology changes. Requests stay or revert to row-trigger CDC; `check_cdc_health()` reports the alert and `wal_source_status()` exposes `blocked_reason`. A heap converted while using WAL is returned to trigger capture and protected `REINITIALIZE` runs when continuity cannot be proved. |
 | `IMMEDIATE` / `target_freshness => 'on_commit'` | Unsupported for hypertable dependencies | IMMEDIATE installs statement-level IVM triggers with transition tables; the demonstrated TimescaleDB version rejects the required transition-table `DELETE` trigger on a hypertable, and no safe equivalent is qualified. Creation and mode changes fail closed, including through views, TopK queries, and mixed sources. If a tracked heap is converted, the stream fails closed and the scheduler suspends it; change it to `DIFFERENTIAL`, `FULL`, or `AUTO` before resuming. |
 | Downstream `IMMEDIATE` stream over an upstream stream table | Supported | The upstream stream table is ordinary PostgreSQL storage, so its refresh can fire downstream IMMEDIATE triggers. |
-| Hypertable `TRIM` / `RETAIN` or automatic delete-with-source | Unsupported in v0.109.0 (#1663) | These APIs are not admitted for hypertable dependencies. Native partition-retention support applies to declarative PostgreSQL partitions, not TimescaleDB chunks. |
+| Hypertable `TRIM` / `RETAIN` or automatic delete-with-source | Unsupported in v0.110.0 (#1663) | These APIs are not admitted for hypertable dependencies. Native partition-retention support applies to declarative PostgreSQL partitions, not TimescaleDB chunks. |
 | Other PostgreSQL / TimescaleDB version pairs | Unqualified | No compatibility claim is made beyond PostgreSQL 18.7 with TimescaleDB 2.32.3. |
-| Continuous aggregates, Toolkit objects, hypertable output storage | Unqualified | These paths were not qualified and are outside the v0.109.0 source-compatibility contract. |
+| Continuous aggregates, Toolkit objects, hypertable output storage | Unqualified | These paths were not qualified and are outside the v0.110.0 source-compatibility contract. |
 
 For effective CDC diagnostics, inspect `pgtrickle.check_cdc_health()` and
 `pgtrickle.wal_source_status()`; a hypertable blocked from WAL reports trigger

@@ -9165,14 +9165,14 @@ Broad coverage of SQL features:
 > policy. Always read the [Rollback Runbook](docs/ROLLBACK_RUNBOOK.md) before
 > upgrading.
 
-For v0.109.0 the minimum supported direct upgrade source is v0.106.1.
+The published v0.110.0 release keeps v0.106.1 as the minimum supported direct upgrade source.
 The active matrix and mandatory published-package controls are described in the
 [upgrade support manifest](docs/upgrade-support-manifest.json) and
 [upgrade guide](docs/UPGRADING.md). Historical migration files and release
 notes do not imply support for direct upgrades from older versions.
 
-[Unreleased]: https://github.com/trickle-labs/pg-trickle/compare/v0.109.0...main
-[0.110.0]: https://github.com/trickle-labs/pg-trickle/compare/v0.109.0...706409d43ffc62b5e144bbbaf5966a18331624ee
+[Unreleased]: https://github.com/trickle-labs/pg-trickle/compare/v0.110.0...main
+[0.110.0]: https://github.com/trickle-labs/pg-trickle/compare/v0.109.0...v0.110.0
 [0.109.0]: https://github.com/trickle-labs/pg-trickle/compare/v0.108.3...v0.109.0
 [0.108.3]: https://github.com/trickle-labs/pg-trickle/compare/v0.108.2...v0.108.3
 [0.108.2]: https://github.com/trickle-labs/pg-trickle/compare/v0.108.1...v0.108.2

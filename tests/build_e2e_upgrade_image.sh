@@ -17,8 +17,8 @@
 #
 # Usage:
 #   ./tests/build_e2e_upgrade_image.sh                  # defaults: 0.106.1 → Cargo version
-#   ./tests/build_e2e_upgrade_image.sh 0.109.0 0.110.0     # explicit versions
-#   ./tests/build_e2e_upgrade_image.sh 0.109.0 0.110.0 --no-cache
+#   ./tests/build_e2e_upgrade_image.sh 0.110.0 0.111.0     # explicit versions
+#   ./tests/build_e2e_upgrade_image.sh 0.110.0 0.111.0 --no-cache
 # =============================================================================
 set -euo pipefail
 

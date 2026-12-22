@@ -646,9 +646,9 @@ SET pg_trickle.refresh_strategy = 'auto';
 ### Concurrent shadow FULL refresh
 
 > [!NOTE]
-> **v0.109.0 Containment (#1519):** Unqualified Shadow FULL execution
+> **v0.110.0 containment (#1519):** Unqualified Shadow FULL execution
 > (manual, scheduled, automatic strategy selection, and concurrent refresh
-> entrypoints) is explicitly disabled in v0.109.0 shipping packages even when
+> entrypoints) is explicitly disabled in v0.110.0 shipping packages even when
 > `pg_trickle.full_refresh_strategy` is set to `'shadow_preferred'`,
 > `'shadow_required'`, or `'auto'`. Ordinary `locked` FULL refresh and
 > DIFFERENTIAL refresh remain unaffected, and `pgtrickle.shadow_build_status()`,
@@ -660,7 +660,7 @@ Operators can inspect any persisted builds with
 build with `SELECT pgtrickle.cancel_shadow_refresh('my_st')`. Explicit
 requests via `SELECT pgtrickle.start_shadow_full_refresh('my_st')` and
 `CALL pgtrickle.refresh_stream_table_concurrent('my_st')` fail explicitly
-(`SHADOW_FULL_CONTAINED`) in v0.109.0 shipping packages; use the synchronous
+(`SHADOW_FULL_CONTAINED`) in v0.110.0 shipping packages; use the synchronous
 `pgtrickle.refresh_stream_table()` API with `pg_trickle.full_refresh_strategy = 'locked'`.
 
 During Phase 3.5, pg_trickle records the direct deferred stream-table consumers

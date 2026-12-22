@@ -115,7 +115,7 @@ creating stream tables with that backend.
 
 TimescaleDB is optional and is used only when a hypertable is a source. It is
 not a stream-table storage backend: hypertable output storage is unqualified,
-and stream tables use the configured PostgreSQL output backend. The v0.109.0
+and stream tables use the configured PostgreSQL output backend. The v0.110.0
 source contract is conditional on PostgreSQL 18.7 with TimescaleDB 2.32.3;
 other version pairs are unqualified. See the [CDC mode and compatibility
 details](CDC_MODES.md#tested-timescaledb-scope-and-compatibility-matrix).

@@ -27,7 +27,19 @@ their own runtime suites are added and executed. v0.105.3 also reruns both DVM
 regressions against the published v0.105.2 Linux package and requires those
 negative controls to fail before it qualifies the new package.
 
-### v0.110.0 qualification-only procedure
+### v0.110.0 qualification record (historical)
+
+v0.110.0 was published on 2026-12-21. The accepted release tag is
+`9262c298980e30fe3abf99a56c7276223cf11062`; the qualified runtime candidate is
+`e8ca5818536b8e9de1c01625ba126c7cdf77432d`. CNPG recovery run `50907643810`,
+attempt 1, succeeded. Publication tooling is at
+`d5736a205bfd92d430396f1f2f5ce3475e`. Tracker [#1755](https://github.com/trickle-labs/pg-trickle/issues/1755#issuecomment-7929699025)
+contains the public-channel, checksum, provenance and post-install evidence.
+The historical failed runs and their dispositions remain recorded there.
+The ordinary Release workflow is active, and no v0.110.0 qualification or
+publication run is currently in progress. Keep the contract and procedure
+below as historical evidence; do not repeat v0.110.0 qualification or
+publication.
 
 The authoritative v0.110.0 acceptance contract is
 [`tests/release/v0.110.0-qualification.json`](../tests/release/v0.110.0-qualification.json),
@@ -354,22 +366,19 @@ ls -la /tmp/ext-lib/ /tmp/ext-share/extension/
 
 Complete these steps immediately after a release tag has been pushed and both the Release and PGXN workflows have finished successfully.
 
-- [ ] **Create a post-release branch** from `main` (e.g. `post-release-<ver>-a`)
-- [ ] **Bump `Cargo.toml`** `version` to the next development version (e.g. `0.12.0` → `0.13.0`)
-- [ ] **Bump `META.json`** — both the top-level `"version"` and the nested `"provides" → "pg_trickle" → "version"` to match
-- [ ] **Write `plans/PLAN_0_<next>_0.md`** — initial planning document for the next milestone
-- [ ] **Delete `plans/PLAN_0_<released>_0.md`** — remove the now-completed plan
-- [ ] **Wrap roadmap items** — in `ROADMAP.md`, wrap all completed items from the old release with `<details>` tags to archive them
-- [ ] **Add `## [Unreleased]` stub** to `CHANGELOG.md` above the just-released entry
-- [ ] **Create `sql/pg_trickle--<released>--<next>.sql`** — empty upgrade script stub for the next migration hop
-- [ ] **Copy `sql/archive/pg_trickle--<released>.sql` → `sql/archive/pg_trickle--<next>.sql`** — placeholder archive baseline for the next version
-- [ ] **Update `justfile`** — advance `build-upgrade-image` and `test-upgrade` `to` defaults to `<next>`; update the `build-hub` Docker image tag
-- [ ] Keep upgrade test defaults tied to `CARGO_PKG_VERSION` and advance the upgrade image defaults.
-- [ ] Keep installation examples, GHCR tags and dbt pins on the latest published version. Advance development build defaults separately.
+- [ ] Verify the public release and tracker record. If it is already qualified, use its authorized publication-only process and do not repeat qualification.
+- [ ] **Create a task-scoped branch from verified remote `main`.** Keep unrelated work and pre-existing local files intact.
+- [ ] Advance `Cargo.toml`, the workspace entry in `Cargo.lock`, both `META.json` versions and applicable generated development manifests.
+- [ ] **Reconcile the completed plan; do not delete its historical record.** Add the next plan and update `ROADMAP.md`, `plans/PLAN.md` and the generated plans index.
+- [ ] **Add a new `## [Unreleased]` section** above the just-published changelog entry.
+- [ ] Create `sql/pg_trickle--<released>--<next>.sql` using the established empty migration convention when no reviewed catalog change requires SQL.
+- [ ] Initialize `sql/archive/pg_trickle--<next>.sql` from the actual published `<released>` catalog and verify byte identity; do not incorporate deferred SQL.
+- [ ] Update development defaults in `justfile`, `Dockerfile.ghcr`, the S1 candidate image and the upgrade E2E image. Keep installation examples, published image tags and dbt pins on the latest available release.
+- [ ] Keep CI upgrade discovery working and preserve version-specific historical release contracts and evidence.
 - [ ] Keep unpublished migrations beyond the current target in `sql/deferred/`. pgrx packages active files from the top-level `sql/` directory.
-- [ ] Run `just package` to check generated signatures and migration bytes before staging the reviewed install catalog. Compare fresh and upgraded catalogs with the installed package. Keep test-only hooks out of shipping builds.
-- [ ] **Run `just check-version-sync`** — must exit 0 before opening the PR
-- [ ] **Open a PR** against `main` with the commit title `chore: start v<next> development cycle`
+- [ ] Regenerate/check catalog and capability artifacts, build the package, and compare fresh-install and upgraded catalog manifests. Keep test-only hooks and deferred APIs out of the package.
+- [ ] Run applicable formatting, lint, docs, version-sync, unit, integration, DVM, script and installed-extension checks before the draft PR.
+- [ ] **Open a draft PR** against `main` with a task-specific branch and current release/validation evidence.
 
 ---
 
@@ -379,14 +388,16 @@ Use this checklist at the start of each new release milestone to ensure the repo
 
 | File / target | Action | `check-version-sync` check |
 |---------------|--------|---------------------------|
-| `Cargo.toml` | `version = "<next>"` | canonical version source |
+| `Cargo.toml`, `Cargo.lock` | current development package and workspace package versions = `<next>` | canonical and locked workspace version |
 | `META.json` | both `"version"` fields set to `<next>` | PGXN manifest |
 | `CHANGELOG.md` | `## [Unreleased]` section present | (manual hygiene) |
 | `sql/pg_trickle--<prev>--<next>.sql` | stub file exists | upgrade SQL exists |
-| `sql/archive/pg_trickle--<next>.sql` | placeholder file exists (copy of `<prev>`) | archive SQL exists |
-| `.github/workflows/ci.yml` | upgrade matrix and chain end at `<next>` | CI matrix up to date |
+| `sql/archive/pg_trickle--<next>.sql` | exact copy of the published `<prev>` install catalog | archive SQL exists |
+| `.github/workflows/ci.yml` | upgrade matrix remains auto-discovered from SQL paths | no stale hard-coded target |
 | `justfile` | `build-upgrade-image` and `test-upgrade` `to` defaults = `<next>` | justfile defaults |
-| `tests/e2e_upgrade_tests.rs` | default to `CARGO_PKG_VERSION` | E2E fallback strings |
+| `Dockerfile.ghcr`, `tests/Dockerfile.e2e-upgrade`, `benchmarks/s1/Dockerfile` | development version defaults = `<next>` | current build inputs |
+| `tests/release/v<minor>-admission-examples.json`, capability manifest and SQL API policy | generated artifacts target `<next>` and its archived catalog | manifest synchronization |
+| Public installation docs and release-specific workflow contracts | latest published version stays `<prev>`; historical contracts remain pinned | no unavailable package claims |
 
 Quick-verify with:
 

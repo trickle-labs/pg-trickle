@@ -1,6 +1,6 @@
 {
   "manifest_version": 2,
-  "release_version": "0.110.0",
+  "release_version": "0.111.0",
   "capabilities": [
     {
       "id": "trigger-capture",
@@ -461,5 +461,5 @@
       "docs/integrations/extension-contracts.md"
     ]
   },
-  "manifest_digest": "sha256:5ad9415db8e053101fb0e04301f330d8453569767891a59a2cc8585b058376e8"
+  "manifest_digest": "sha256:0d6836061563e65161c809f4ddededf219e4b27e47dcf45657e542ac9275869a"
 }
