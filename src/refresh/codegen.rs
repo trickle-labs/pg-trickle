@@ -682,7 +682,7 @@ pub(crate) const DEEP_JOIN_SCAN_THRESHOLD: usize = 5;
 /// quadratically when their cardinality is misestimated. Disabling nested loops
 /// also hides source indexes, so every affected-key join scans whole sources.
 /// Keep them while the quadratic worst case is no larger than those scans;
-/// [`guard_repeated_source_scans`] then checks the plan for repeated scans.
+/// [`delta_plan_repeats_source_scans`] then checks the plan for repeated scans.
 /// `source_rows` is zero when the change count or source sizes are not known.
 pub(crate) fn nested_loops_bounded_by_source_scan(delta_rows: i64, source_rows: i64) -> bool {
     delta_rows
@@ -734,14 +734,16 @@ fn plan_rescans_relation(plan: &serde_json::Value, loops: i64, repeated: bool) -
         })
 }
 
-/// Disable nested loops when the delta plan would rescan a large source for
-/// every changed row. Must run as the stream owner, after all other hints.
-pub(crate) fn guard_repeated_source_scans(
+/// Whether nested loops must be disabled because the delta plan would rescan a
+/// large source for every changed row. Runs as the stream owner after all other
+/// hints. The caller applies the setting: leaving the owner context reverts it.
+pub(crate) fn delta_plan_repeats_source_scans(
     delta_sql: &str,
     delta_rows: i64,
     source_rows: i64,
 ) -> Result<bool, PgTrickleError> {
-    if delta_rows < 2
+    if crate::refresh::is_retention_catchup()
+        || delta_rows < 2
         || delta_rows.saturating_mul(source_rows) < RESCAN_CHECK_ROWS
         || !crate::config::pg_trickle_merge_planner_hints()
         || crate::config::pg_trickle_merge_join_strategy() != crate::config::MergeJoinStrategy::Auto
@@ -754,16 +756,11 @@ pub(crate) fn guard_repeated_source_scans(
     // nosemgrep: rust.spi.query.dynamic-format -- extension-generated delta SQL, planned but not executed.
     let plan = Spi::get_one::<pgrx::Json>(&format!("EXPLAIN (FORMAT JSON) {delta_sql}"))
         .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-    let rescans = plan
+    Ok(plan
         .as_ref()
         .and_then(|json| json.0.get(0))
         .and_then(|entry| entry.get("Plan"))
-        .is_some_and(|plan| plan_rescans_relation(plan, delta_rows, false));
-    if rescans {
-        Spi::run("SET LOCAL enable_nestloop = off")
-            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-    }
-    Ok(rescans)
+        .is_some_and(|plan| plan_rescans_relation(plan, delta_rows, false)))
 }
 
 fn planner_work_mem(

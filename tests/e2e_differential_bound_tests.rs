@@ -3065,6 +3065,56 @@ async fn test_bounded_join_refresh_probes_affected_keys_without_source_scan() {
     db.assert_st_matches_query("keyed_join_st", query).await;
 }
 
+#[tokio::test]
+async fn test_bounded_join_refresh_unindexed_key_does_not_rescan_source_per_change() {
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+    for statement in [
+        "CREATE TABLE loose_docs(id int PRIMARY KEY, ref int NOT NULL, body text NOT NULL)",
+        "CREATE TABLE loose_access(id int PRIMARY KEY, ref int NOT NULL, tenant int NOT NULL)",
+        "INSERT INTO loose_docs SELECT i, i, 'body ' || i FROM generate_series(1, 50000) i",
+        "INSERT INTO loose_access SELECT i, i, i % 7 FROM generate_series(1, 50000) i",
+        "ANALYZE loose_docs",
+        "ANALYZE loose_access",
+    ] {
+        db.execute(statement).await;
+    }
+    let query = "SELECT d.id + 0 AS id, d.body, a.tenant FROM loose_docs d JOIN loose_access a ON a.ref = d.ref";
+    db.create_st("loose_join_st", query, "1h", "DIFFERENTIAL")
+        .await;
+    db.execute("UPDATE loose_docs SET body = body || '?' WHERE id = 20000")
+        .await;
+    refresh_normally(&db, "loose_join_st").await;
+
+    let scanned = "SELECT sum(seq_tup_read)::bigint FROM pg_stat_user_tables \
+                   WHERE relname IN ('loose_docs', 'loose_access')";
+    // Below and above the 100-row nested-loop hint.
+    for changed in [20, 75] {
+        db.execute(&format!(
+            "UPDATE loose_docs SET body = body || '!' WHERE id <= {changed}"
+        ))
+        .await;
+        db.execute(&format!(
+            "UPDATE loose_access SET tenant = tenant + 10 WHERE id <= {changed}"
+        ))
+        .await;
+        db.execute_seq(&["SELECT pg_stat_force_next_flush()"]).await;
+        let before: i64 = db.query_scalar(scanned).await;
+        db.execute_seq(&[
+            "SELECT pgtrickle.refresh_stream_table('loose_join_st')",
+            "SELECT pg_stat_force_next_flush()",
+        ])
+        .await;
+        let after: i64 = db.query_scalar(scanned).await;
+        assert!(
+            after - before <= 8 * 50_000,
+            "{changed} changed keys read {} rows by sequential scan",
+            after - before
+        );
+        db.assert_st_matches_query("loose_join_st", query).await;
+    }
+}
+
 /// Regression for #1552 (compile-time laziness): an integer SUM/COUNT over an
 /// upstream UNION ALL stream table must NOT stage any bounded source relation
 /// and must NOT scan the upstream stream table even when future CDC rows exist

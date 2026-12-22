@@ -1187,7 +1187,7 @@ pub fn execute_differential_refresh_with_tuning(
 /// counter, so compare the row estimates, which it does reset.
 fn buffer_statistics_are_stale(table: &str) -> Result<bool, PgTrickleError> {
     Spi::get_one_with_args::<bool>(
-        "SELECT (SELECT c.reltuples < 0 \
+        "SELECT (SELECT c.reltuples <= 0 \
                      OR abs(pg_catalog.pg_stat_get_live_tuples(c.oid) - c.reltuples) \
                         > 0.1 * GREATEST(c.reltuples, c.relpages) \
                  FROM pg_catalog.pg_class c WHERE c.oid = pg_catalog.to_regclass($1))",
@@ -3444,12 +3444,16 @@ fn execute_differential_refresh_inner(
 
     let nestloop_rescan = !work_mem_cap_exceeded
         && with_stream_owner(st, || {
-            guard_repeated_source_scans(
+            delta_plan_repeats_source_scans(
                 &resolved.resolved_delta_sql,
                 total_change_count,
                 _total_table_size,
             )
         })?;
+    if nestloop_rescan {
+        Spi::run("SET LOCAL enable_nestloop = off")
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+    }
 
     // ── PH-E1: Delta output cardinality estimation ──────────────────
     // Before executing expensive MERGE, run a capped COUNT on the delta
