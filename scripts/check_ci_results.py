@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reject failed/cancelled jobs, skipped checks, and stale head/base evidence."""
+"""Reject incomplete qualification and mismatched immutable event provenance."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ def _is_valid_sha(value: object) -> bool:
     return isinstance(value, str) and bool(_SHA_RE.fullmatch(value))
 
 
-def _validate_candidate_freshness(
+def _validate_candidate_provenance(
     outputs: dict,
     job: str,
     errors: list[str],
@@ -32,16 +32,14 @@ def _validate_candidate_freshness(
     event_name: str,
     expected_head_sha: str | None = None,
     expected_base_sha: str | None = None,
-    current_base_sha: str | None = None,
-    base_compare_status: str | None = None,
-    require_freshness: bool = False,
+    expected_workflow_sha: str | None = None,
+    require_provenance: bool = False,
 ) -> None:
     if (
-        not require_freshness
+        not require_provenance
         and expected_head_sha is None
         and expected_base_sha is None
-        and current_base_sha is None
-        and base_compare_status is None
+        and expected_workflow_sha is None
     ):
         return
 
@@ -55,11 +53,24 @@ def _validate_candidate_freshness(
             errors.append(
                 f"{job}: stale candidate_commit ({candidate_commit} != {expected_head_sha})"
             )
-    elif require_freshness:
+    elif require_provenance:
         errors.append(f"{job}: missing expected head SHA")
 
-    if event_name != "pull_request":
+    if require_provenance or expected_workflow_sha is not None:
+        if outputs.get("qualification_event") != event_name:
+            errors.append(f"{job}: mismatched qualification_event")
+        workflow_commit = outputs.get("workflow_commit")
+        if not _is_valid_sha(expected_workflow_sha):
+            errors.append(f"{job}: missing/invalid expected workflow SHA")
+        elif workflow_commit != expected_workflow_sha:
+            errors.append(f"{job}: mismatched workflow_commit")
+        if event_name == "merge_group" and expected_head_sha != expected_workflow_sha:
+            errors.append(f"{job}: merge-group head differs from workflow SHA")
+
+    if event_name not in {"pull_request", "merge_group"}:
         return
+    if event_name == "merge_group" and draft:
+        errors.append(f"{job}: merge-group qualification cannot be draft")
 
     pr_draft = outputs.get("pr_draft")
     if pr_draft not in {"true", "false"}:
@@ -79,27 +90,12 @@ def _validate_candidate_freshness(
             errors.append(
                 f"{job}: stale base_commit ({base_commit} != {expected_base_sha})"
             )
-    elif require_freshness:
+    elif require_provenance:
         errors.append(f"{job}: missing expected base SHA")
 
-    if not draft:
-        if current_base_sha is not None:
-            if not _is_valid_sha(current_base_sha):
-                errors.append(f"{job}: missing/invalid current target base SHA")
-            elif _is_valid_sha(base_commit) and base_commit != current_base_sha:
-                errors.append(
-                    f"{job}: stale base_commit ({base_commit} != current base {current_base_sha})"
-                )
-        elif require_freshness:
-            errors.append(f"{job}: missing current target base SHA")
-
-        if base_compare_status is not None:
-            if base_compare_status not in {"ahead", "identical"}:
-                errors.append(
-                    f"{job}: candidate head is behind/diverged from current base (status={base_compare_status!r})"
-                )
-        elif require_freshness:
-            errors.append(f"{job}: missing base-vs-head comparison status")
+    # A PR result describes its event snapshot. GitHub's strict required
+    # checks (fallback) or merge queue (integration) enforce merge freshness.
+    # A later branch-tip lookup cannot prove what was actually tested.
 
 
 def check(
@@ -109,13 +105,12 @@ def check(
     event_name: str = "pull_request",
     expected_head_sha: str | None = None,
     expected_base_sha: str | None = None,
-    current_base_sha: str | None = None,
-    base_compare_status: str | None = None,
-    require_freshness: bool = False,
+    expected_workflow_sha: str | None = None,
+    require_provenance: bool = False,
 ) -> list[str]:
     outputs = needs.get("release-qualification-contract", {}).get("outputs", {})
     errors: list[str] = []
-    _validate_candidate_freshness(
+    _validate_candidate_provenance(
         outputs,
         "release-qualification-contract",
         errors,
@@ -123,10 +118,14 @@ def check(
         event_name=event_name,
         expected_head_sha=expected_head_sha,
         expected_base_sha=expected_base_sha,
-        current_base_sha=current_base_sha,
-        base_compare_status=base_compare_status,
-        require_freshness=require_freshness,
+        expected_workflow_sha=expected_workflow_sha,
+        require_provenance=require_provenance,
     )
+    if event_name == "merge_group" and outputs.get("runtime") == "false":
+        for name in ("shipping", "published_upgrade", "windows_compile",
+                     "unsafe_boundary_changed", "failure_recovery_changed",
+                     "production_recovery_changed", "intersect_mutants"):
+            _validate_bool_output(outputs, "release-qualification-contract", name, errors)
     if outputs.get("runtime") not in {"true", "false"}:
         errors.append("release-qualification-contract: missing/invalid runtime selection")
     runtime = outputs.get("runtime") == "true"
@@ -180,13 +179,12 @@ def check_pgvector(
     event_name: str = "pull_request",
     expected_head_sha: str | None = None,
     expected_base_sha: str | None = None,
-    current_base_sha: str | None = None,
-    base_compare_status: str | None = None,
-    require_freshness: bool = False,
+    expected_workflow_sha: str | None = None,
+    require_provenance: bool = False,
 ) -> list[str]:
     outputs = needs.get("select", {}).get("outputs", {})
     errors: list[str] = []
-    _validate_candidate_freshness(
+    _validate_candidate_provenance(
         outputs,
         "select",
         errors,
@@ -194,9 +192,8 @@ def check_pgvector(
         event_name=event_name,
         expected_head_sha=expected_head_sha,
         expected_base_sha=expected_base_sha,
-        current_base_sha=current_base_sha,
-        base_compare_status=base_compare_status,
-        require_freshness=require_freshness,
+        expected_workflow_sha=expected_workflow_sha,
+        require_provenance=require_provenance,
     )
     shared = _validate_bool_output(outputs, "select", "pgvector_shared", errors)
     direct = _validate_bool_output(outputs, "select", "pgvector_direct", errors)
@@ -216,46 +213,32 @@ def main() -> int:
     args = parser.parse_args()
     needs = json.loads(os.environ["CI_NEEDS"])
     draft = os.environ.get("CI_DRAFT", "false") == "true"
-    event_name = os.environ.get("CI_EVENT_NAME", "pull_request")
+    event_name = os.environ.get("CI_EVENT_NAME", "")
+    if event_name not in {"pull_request", "merge_group", "push", "schedule", "workflow_dispatch"}:
+        parser.error(f"unsupported qualification event: {event_name}")
+    if os.environ.get("CI_DRAFT") not in {"true", "false"}:
+        parser.error("missing/invalid CI_DRAFT")
+    expected_workflow_sha = os.environ.get("GITHUB_SHA")
     expected_head_sha = (
         os.environ.get("CI_HEAD_SHA")
-        if event_name == "pull_request"
-        else os.environ.get("GITHUB_SHA")
+        if event_name in {"pull_request", "merge_group"}
+        else expected_workflow_sha
     )
-    expected_base_sha = os.environ.get("CI_BASE_SHA") if event_name == "pull_request" else None
-    current_base_sha = (
-        os.environ.get("CI_CURRENT_BASE_SHA")
-        if event_name == "pull_request" and not draft
+    expected_base_sha = (
+        os.environ.get("CI_BASE_SHA")
+        if event_name in {"pull_request", "merge_group"}
         else None
     )
-    base_compare_status = (
-        os.environ.get("CI_BASE_COMPARE_STATUS")
-        if event_name == "pull_request" and not draft
-        else None
+    verdict = check_pgvector if args.workflow == "pgvector" else check
+    errors = verdict(
+        needs,
+        draft=draft,
+        event_name=event_name,
+        expected_head_sha=expected_head_sha,
+        expected_base_sha=expected_base_sha,
+        expected_workflow_sha=expected_workflow_sha,
+        require_provenance=True,
     )
-    require_freshness = event_name == "pull_request"
-    if args.workflow == "pgvector":
-        errors = check_pgvector(
-            needs,
-            draft=draft,
-            event_name=event_name,
-            expected_head_sha=expected_head_sha,
-            expected_base_sha=expected_base_sha,
-            current_base_sha=current_base_sha,
-            base_compare_status=base_compare_status,
-            require_freshness=require_freshness,
-        )
-    else:
-        errors = check(
-            needs,
-            draft=draft,
-            event_name=event_name,
-            expected_head_sha=expected_head_sha,
-            expected_base_sha=expected_base_sha,
-            current_base_sha=current_base_sha,
-            base_compare_status=base_compare_status,
-            require_freshness=require_freshness,
-        )
     for error in errors:
         print(error)
     return int(bool(errors))
