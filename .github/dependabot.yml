@@ -4,6 +4,11 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    groups:
+      rust-patch-updates:
+        applies-to: version-updates
+        patterns: ["*"]
+        update-types: [patch]
     labels:
       - dependencies
       - rust
@@ -12,6 +17,11 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    groups:
+      actions-compatible-updates:
+        applies-to: version-updates
+        patterns: ["*"]
+        update-types: [minor, patch]
     labels:
       - dependencies
       - ci
