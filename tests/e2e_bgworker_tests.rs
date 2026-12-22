@@ -163,72 +163,214 @@ async fn test_scheduler_idle_catalog_scaling_and_fresh_state() {
     for mode in ["off", "on"] {
         db.alter_system_set_and_wait("pg_trickle.parallel_refresh_mode", mode, mode)
             .await;
-        tokio::time::sleep(Duration::from_secs(3)).await;
-        let scheduled_before: i64 = db.query_scalar("SELECT count(*) FROM pgtrickle.pgt_refresh_history WHERE initiated_by = 'SCHEDULER'").await;
+        // Wait until at least one sweep runs under the active mode before resetting stats.
         db.execute("SELECT pg_stat_statements_reset()").await;
-        tokio::time::sleep(Duration::from_secs(5)).await;
-        let (point_calls, point_rows, scan_calls, scan_rows): (i64, i64, i64, i64) = sqlx::query_as(
-            "SELECT COALESCE(sum(calls) FILTER (WHERE query LIKE '%WHERE pgt_id = $1'), 0)::bigint, \
-                    COALESCE(sum(rows) FILTER (WHERE query LIKE '%WHERE pgt_id = $1'), 0)::bigint, \
-                    COALESCE(sum(calls) FILTER (WHERE query LIKE '%WHERE status = $%'), 0)::bigint, \
-                    COALESCE(sum(rows) FILTER (WHERE query LIKE '%WHERE status = $%'), 0)::bigint \
-             FROM pg_stat_statements WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database()) \
-               AND query LIKE 'SELECT pgt_id, pgt_relid, pgt_name, pgt_schema, defining_query,%'"
-        ).fetch_one(&db.pool).await.expect("catalog query statistics");
-        eprintln!(
-            "mode={mode}: point calls={point_calls}, rows={point_rows}; active scan calls={scan_calls}, rows={scan_rows}"
-        );
-        assert!(
-            point_calls >= 32,
-            "no complete idle sweep in {mode} mode: {point_calls}"
-        );
-        assert!(
-            point_rows <= point_calls,
-            "point lookup returned more than one row per call"
-        );
-        assert_eq!(
-            (scan_calls, scan_rows),
-            (0, 0),
-            "active-list scan in {mode} mode"
-        );
-        let scheduled: i64 = db.query_scalar("SELECT count(*) FROM pgtrickle.pgt_refresh_history WHERE initiated_by = 'SCHEDULER'").await;
-        assert_eq!(
-            scheduled, scheduled_before,
-            "idle streams unexpectedly dispatched"
-        );
+        let warmed = db
+            .wait_for_condition(
+                &format!("scheduler warmed in {mode} mode"),
+                "SELECT COALESCE(( \
+                     SELECT sum(calls) FROM pg_stat_statements \
+                     WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+                       AND query LIKE 'SELECT pgt_id FROM pgtrickle.pgt_stream_tables%WHERE refresh_mode = $1 AND status = $2 ORDER BY pgt_id' \
+                 ), 0) >= 2",
+                Duration::from_secs(30),
+                Duration::from_millis(100),
+            )
+            .await;
+        assert!(warmed, "scheduler did not run warmup sweeps in {mode} mode");
 
-        db.alter_st("idle_lookup_1", "status => 'SUSPENDED'").await;
-        db.alter_st("idle_lookup_2", "schedule => '1s'").await;
-        let before: Option<String> = db.query_scalar_opt("SELECT data_timestamp::text FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'idle_lookup_2'").await;
-        db.execute("INSERT INTO idle_lookup_src VALUES (1) ON CONFLICT DO NOTHING")
+        let scheduled_before: i64 = db
+            .query_scalar(
+                "SELECT count(*) FROM pgtrickle.pgt_refresh_history WHERE initiated_by = 'SCHEDULER'",
+            )
+            .await;
+        db.execute("SELECT pg_stat_statements_reset()").await;
+        let swept = db
+            .wait_for_condition(
+                &format!("idle sweeps in {mode} mode"),
+                "SELECT COALESCE(( \
+                     SELECT sum(calls) FROM pg_stat_statements \
+                     WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+                       AND query LIKE 'SELECT pgt_id FROM pgtrickle.pgt_stream_tables%WHERE refresh_mode = $1 AND status = $2 ORDER BY pgt_id' \
+                 ), 0) >= 8",
+                Duration::from_secs(30),
+                Duration::from_millis(100),
+            )
             .await;
         assert!(
-            db.wait_for_auto_refresh_since("idle_lookup_2", before, Duration::from_secs(60))
-                .await,
+            swept,
+            "scheduler did not complete 8 idle sweeps in {mode} mode"
+        );
+
+        let (sweeps, full_point_calls, full_point_rows, full_scan_calls, full_scan_rows, elig_calls, elig_rows): (
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+        ) = sqlx::query_as(
+            "WITH st AS ( \
+                 SELECT calls, rows, query FROM pg_stat_statements \
+                 WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+                   AND query LIKE '%pgtrickle.pgt_stream_tables%' \
+             ) \
+             SELECT \
+                 COALESCE((SELECT sum(calls) FROM st WHERE query LIKE 'SELECT pgt_id FROM pgtrickle.pgt_stream_tables%WHERE refresh_mode = $1 AND status = $2 ORDER BY pgt_id'), 0)::bigint, \
+                 COALESCE((SELECT sum(calls) FROM st WHERE query LIKE 'SELECT pgt_id, pgt_relid, pgt_name, pgt_schema, defining_query,%WHERE pgt_id = $1%'), 0)::bigint, \
+                 COALESCE((SELECT sum(rows) FROM st WHERE query LIKE 'SELECT pgt_id, pgt_relid, pgt_name, pgt_schema, defining_query,%WHERE pgt_id = $1%'), 0)::bigint, \
+                 COALESCE((SELECT sum(calls) FROM st WHERE query LIKE 'SELECT pgt_id, pgt_relid, pgt_name, pgt_schema, defining_query,%WHERE status = %'), 0)::bigint, \
+                 COALESCE((SELECT sum(rows) FROM st WHERE query LIKE 'SELECT pgt_id, pgt_relid, pgt_name, pgt_schema, defining_query,%WHERE status = %'), 0)::bigint, \
+                 COALESCE((SELECT sum(calls) FROM st WHERE query LIKE 'SELECT pgt_id, status, schedule, refresh_mode, is_populated, needs_reinit,%'), 0)::bigint, \
+                 COALESCE((SELECT sum(rows) FROM st WHERE query LIKE 'SELECT pgt_id, status, schedule, refresh_mode, is_populated, needs_reinit,%'), 0)::bigint",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .expect("catalog query statistics");
+        eprintln!(
+            "mode={mode}: sweeps={sweeps}, elig calls={elig_calls} rows={elig_rows}, full point calls={full_point_calls} rows={full_point_rows}, active scan calls={full_scan_calls} rows={full_scan_rows}"
+        );
+        assert!(
+            sweeps >= 8,
+            "expected at least 8 complete idle sweeps in {mode} mode, got {sweeps}"
+        );
+        assert_eq!(
+            (full_scan_calls, full_scan_rows),
+            (0, 0),
+            "active-list full scan in {mode} mode"
+        );
+        assert_eq!(
+            (full_point_calls, full_point_rows),
+            (0, 0),
+            "idle streams must not trigger full metadata point loads in {mode} mode"
+        );
+        assert!(
+            elig_calls >= sweeps && elig_calls <= sweeps + 2,
+            "expected ~1 batched eligibility query per sweep in {mode} mode: sweeps={sweeps}, elig_calls={elig_calls}"
+        );
+        assert!(
+            elig_rows <= elig_calls * 32,
+            "eligibility query returned more than N rows per call in {mode} mode: calls={elig_calls}, rows={elig_rows}"
+        );
+        let scheduled: i64 = db
+            .query_scalar(
+                "SELECT count(*) FROM pgtrickle.pgt_refresh_history WHERE initiated_by = 'SCHEDULER'",
+            )
+            .await;
+        assert_eq!(
+            scheduled, scheduled_before,
+            "idle streams unexpectedly dispatched in {mode} mode"
+        );
+
+        // Configure idle_lookup_1 as a GENUINELY DUE suspended stream (1s schedule,
+        // overdue last_refresh_at, and pending source row).
+        let id_1: i64 = db
+            .query_scalar(
+                "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'idle_lookup_1'",
+            )
+            .await;
+        let id_2: i64 = db
+            .query_scalar(
+                "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'idle_lookup_2'",
+            )
+            .await;
+        db.alter_st("idle_lookup_1", "schedule => '1s', status => 'SUSPENDED'")
+            .await;
+        db.execute(&format!(
+            "UPDATE pgtrickle.pgt_stream_tables SET last_refresh_at = now() - interval '30 seconds' WHERE pgt_id = {id_1}"
+        ))
+        .await;
+        let id1_hist_before: i64 = db
+            .query_scalar(&format!(
+                "SELECT count(*) FROM pgtrickle.pgt_refresh_history WHERE pgt_id = {id_1} AND initiated_by = 'SCHEDULER'"
+            ))
+            .await;
+        let id2_hist_before: i64 = db
+            .query_scalar(&format!(
+                "SELECT count(*) FROM pgtrickle.pgt_refresh_history WHERE pgt_id = {id_2} AND initiated_by = 'SCHEDULER'"
+            ))
+            .await;
+
+        db.alter_st("idle_lookup_2", "schedule => '1s'").await;
+        db.execute("INSERT INTO idle_lookup_src VALUES (1) ON CONFLICT DO NOTHING")
+            .await;
+        let id2_refreshed = db
+            .wait_for_condition(
+                &format!("idle_lookup_2 refreshed in {mode} mode"),
+                &format!(
+                    "SELECT count(*) > {id2_hist_before} FROM pgtrickle.pgt_refresh_history \
+                     WHERE pgt_id = {id_2} AND initiated_by = 'SCHEDULER' AND status = 'COMPLETED'"
+                ),
+                Duration::from_secs(60),
+                Duration::from_millis(100),
+            )
+            .await;
+        assert!(
+            id2_refreshed,
             "altered stream did not dispatch in {mode} mode"
+        );
+        db.assert_st_matches_query("idle_lookup_2", "SELECT id FROM idle_lookup_src")
+            .await;
+
+        let id1_hist_while_suspended: i64 = db
+            .query_scalar(&format!(
+                "SELECT count(*) FROM pgtrickle.pgt_refresh_history WHERE pgt_id = {id_1} AND initiated_by = 'SCHEDULER'"
+            ))
+            .await;
+        assert_eq!(
+            id1_hist_while_suspended, id1_hist_before,
+            "overdue suspended stream unexpectedly refreshed in {mode} mode"
         );
         let suspended_count: i64 = db.query_scalar("SELECT count(*) FROM idle_lookup_1").await;
         assert_eq!(
             suspended_count, 0,
-            "suspended stream refreshed in {mode} mode"
+            "overdue suspended stream materialized rows in {mode} mode"
         );
-        let before: Option<String> = db.query_scalar_opt("SELECT data_timestamp::text FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'idle_lookup_1'").await;
+
+        // Resume WITHOUT changing schedule — it is already 1s and overdue.
         db.execute("SELECT pgtrickle.resume_stream_table('idle_lookup_1')")
             .await;
-        db.alter_st("idle_lookup_1", "schedule => '1s'").await;
+        let id1_resumed = db
+            .wait_for_condition(
+                &format!("resumed overdue idle_lookup_1 refreshed in {mode} mode"),
+                &format!(
+                    "SELECT count(*) > {id1_hist_before} FROM pgtrickle.pgt_refresh_history \
+                     WHERE pgt_id = {id_1} AND initiated_by = 'SCHEDULER' AND status = 'COMPLETED'"
+                ),
+                Duration::from_secs(60),
+                Duration::from_millis(100),
+            )
+            .await;
         assert!(
-            db.wait_for_auto_refresh_since("idle_lookup_1", before, Duration::from_secs(60))
-                .await,
-            "resumed stream did not dispatch in {mode} mode"
+            id1_resumed,
+            "resumed overdue stream did not dispatch in {mode} mode"
         );
         db.assert_st_matches_query("idle_lookup_1", "SELECT id FROM idle_lookup_src")
             .await;
+
+        // Drop and recreate: surviving stream continues dispatching, recreated
+        // stream gets a new pgt_id and converges.
         db.drop_st("idle_lookup_1").await;
-        let before: Option<String> = db.query_scalar_opt("SELECT data_timestamp::text FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'idle_lookup_2'").await;
+        let id2_hist_before_drop: i64 = db
+            .query_scalar(&format!(
+                "SELECT count(*) FROM pgtrickle.pgt_refresh_history WHERE pgt_id = {id_2} AND initiated_by = 'SCHEDULER'"
+            ))
+            .await;
         db.execute("INSERT INTO idle_lookup_src VALUES (2)").await;
+        let id2_after_drop = db
+            .wait_for_condition(
+                &format!("surviving idle_lookup_2 refreshed after drop in {mode} mode"),
+                &format!(
+                    "SELECT count(*) > {id2_hist_before_drop} FROM pgtrickle.pgt_refresh_history \
+                     WHERE pgt_id = {id_2} AND initiated_by = 'SCHEDULER' AND status = 'COMPLETED'"
+                ),
+                Duration::from_secs(60),
+                Duration::from_millis(100),
+            )
+            .await;
         assert!(
-            db.wait_for_auto_refresh_since("idle_lookup_2", before, Duration::from_secs(60))
-                .await,
+            id2_after_drop,
             "surviving stream did not dispatch after drop in {mode} mode"
         );
         db.assert_st_matches_query("idle_lookup_2", "SELECT id FROM idle_lookup_src")
@@ -249,6 +391,277 @@ async fn test_scheduler_idle_catalog_scaling_and_fresh_state() {
             "DIFFERENTIAL",
         )
         .await;
+        let new_id_1: i64 = db
+            .query_scalar(
+                "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'idle_lookup_1'",
+            )
+            .await;
+        assert_ne!(
+            new_id_1, id_1,
+            "recreated stream must receive a distinct pgt_id"
+        );
+    }
+}
+
+/// Issue #1681: Verify two-stage lightweight eligibility preserves fresh
+/// authoritative state checks across state changes between eligibility and
+/// execution, dependent chains, and atomic diamond consistency groups in both
+/// sequential (`off`) and parallel (`on`) scheduler modes.
+#[tokio::test]
+async fn test_scheduler_eligibility_state_change_and_groups() {
+    let db = E2eDb::new_on_postgres_db().await.with_extension().await;
+    configure_fast_scheduler(&db).await;
+
+    db.execute("CREATE TABLE elig_src (id int PRIMARY KEY, val int NOT NULL)")
+        .await;
+    db.execute("CREATE TABLE elig_peer_src (id int PRIMARY KEY, val int NOT NULL)")
+        .await;
+    db.execute("CREATE TABLE elig_diamond_src (id int PRIMARY KEY, val int NOT NULL)")
+        .await;
+
+    db.create_st(
+        "elig_race_st",
+        "SELECT id, val FROM elig_src",
+        "1s",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.create_st(
+        "elig_peer_st",
+        "SELECT id, val FROM elig_peer_src",
+        "1s",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.create_st(
+        "elig_chain_a",
+        "SELECT id, val FROM elig_src",
+        "1s",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.create_st(
+        "elig_chain_b",
+        "SELECT id, val * 10 AS scaled FROM public.elig_chain_a",
+        "1s",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.create_st(
+        "elig_d_left",
+        "SELECT id, val FROM elig_diamond_src",
+        "1s",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.create_st(
+        "elig_d_right",
+        "SELECT id, val + 1 AS val_r FROM elig_diamond_src",
+        "1s",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.create_st(
+        "elig_d_join",
+        "SELECT l.id, l.val, r.val_r FROM public.elig_d_left l JOIN public.elig_d_right r ON l.id = r.id",
+        "1s",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.alter_st(
+        "elig_d_join",
+        "diamond_consistency => 'atomic', diamond_schedule_policy => 'fastest'",
+    )
+    .await;
+
+    for (idx, mode) in ["off", "on"].iter().enumerate() {
+        db.alter_system_set_and_wait("pg_trickle.parallel_refresh_mode", mode, mode)
+            .await;
+        let seq = (idx as i32 + 1) * 10;
+
+        let race_id: i64 = db
+            .query_scalar(
+                "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'elig_race_st'",
+            )
+            .await;
+        let peer_id: i64 = db
+            .query_scalar(
+                "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'elig_peer_st'",
+            )
+            .await;
+        let chain_b_id: i64 = db
+            .query_scalar(
+                "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'elig_chain_b'",
+            )
+            .await;
+        let d_join_id: i64 = db
+            .query_scalar(
+                "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'elig_d_join'",
+            )
+            .await;
+
+        // Hold a FOR UPDATE lock on elig_race_st so eligibility sees it ACTIVE
+        // and due, then suspend it inside the transaction before releasing the lock.
+        let mut lock_tx = db.pool.begin().await.expect("begin race lock tx");
+        sqlx::query("SELECT 1 FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1 FOR UPDATE")
+            .bind(race_id)
+            .execute(&mut *lock_tx)
+            .await
+            .expect("lock elig_race_st row");
+        db.execute(&format!("INSERT INTO elig_src VALUES ({seq}, {seq})"))
+            .await;
+        db.execute(&format!("INSERT INTO elig_peer_src VALUES ({seq}, {seq})"))
+            .await;
+        db.execute(&format!(
+            "INSERT INTO elig_diamond_src VALUES ({seq}, {seq})"
+        ))
+        .await;
+        // Backdate elig_race_st inside the locked tx so it would be due if not suspended.
+        sqlx::query("UPDATE pgtrickle.pgt_stream_tables SET last_refresh_at = now() - interval '30 seconds' WHERE pgt_id = $1")
+            .bind(race_id)
+            .execute(&mut *lock_tx)
+            .await
+            .expect("backdate elig_race_st");
+
+        // Unrelated peer must progress even while elig_race_st is locked.
+        let peer_before: i64 = db
+            .query_scalar(&format!(
+                "SELECT count(*) FROM pgtrickle.pgt_refresh_history WHERE pgt_id = {peer_id} AND initiated_by = 'SCHEDULER' AND status = 'COMPLETED'"
+            ))
+            .await;
+        let peer_ok = db
+            .wait_for_condition(
+                &format!("peer stream converged while race stream locked ({mode})"),
+                &format!(
+                    "SELECT count(*) > {peer_before} FROM pgtrickle.pgt_refresh_history \
+                     WHERE pgt_id = {peer_id} AND initiated_by = 'SCHEDULER' AND status = 'COMPLETED' \
+                       AND EXISTS (SELECT 1 FROM public.elig_peer_st WHERE id = {seq} AND val = {seq})"
+                ),
+                Duration::from_secs(45),
+                Duration::from_millis(100),
+            )
+            .await;
+        assert!(peer_ok, "peer stream stalled in {mode} mode");
+
+        // Dependent chain and atomic diamond group must converge.
+        let chain_ok = db
+            .wait_for_condition(
+                &format!("chain_b converged ({mode})"),
+                &format!(
+                    "SELECT EXISTS (SELECT 1 FROM public.elig_chain_b WHERE id = {seq} AND scaled = {}) \
+                       AND EXISTS (SELECT 1 FROM pgtrickle.pgt_refresh_history WHERE pgt_id = {chain_b_id} AND initiated_by = 'SCHEDULER' AND status = 'COMPLETED')",
+                    seq * 10
+                ),
+                Duration::from_secs(45),
+                Duration::from_millis(100),
+            )
+            .await;
+        assert!(chain_ok, "dependent chain did not converge in {mode} mode");
+        db.assert_st_matches_query(
+            "elig_chain_b",
+            "SELECT id, val * 10 AS scaled FROM elig_src",
+        )
+        .await;
+
+        let diamond_ok = db
+            .wait_for_condition(
+                &format!("diamond join converged ({mode})"),
+                &format!(
+                    "SELECT EXISTS (SELECT 1 FROM public.elig_d_join WHERE id = {seq} AND val = {seq} AND val_r = {}) \
+                       AND EXISTS (SELECT 1 FROM pgtrickle.pgt_refresh_history WHERE pgt_id = {d_join_id} AND initiated_by = 'SCHEDULER' AND status = 'COMPLETED')",
+                    seq + 1
+                ),
+                Duration::from_secs(45),
+                Duration::from_millis(100),
+            )
+            .await;
+        assert!(
+            diamond_ok,
+            "atomic diamond group did not converge in {mode} mode"
+        );
+        db.assert_st_matches_query(
+            "elig_d_join",
+            "SELECT id, val, val + 1 AS val_r FROM elig_diamond_src",
+        )
+        .await;
+
+        // Flip elig_race_st to SUSPENDED right before committing the lock holder.
+        let race_hist_before: i64 = db
+            .query_scalar(&format!(
+                "SELECT count(*) FROM pgtrickle.pgt_refresh_history WHERE pgt_id = {race_id} AND initiated_by = 'SCHEDULER' AND status = 'COMPLETED'"
+            ))
+            .await;
+        sqlx::query("UPDATE pgtrickle.pgt_stream_tables SET status = 'SUSPENDED', updated_at = now() WHERE pgt_id = $1")
+            .bind(race_id)
+            .execute(&mut *lock_tx)
+            .await
+            .expect("suspend elig_race_st in lock tx");
+        lock_tx.commit().await.expect("commit race lock tx");
+
+        // Trigger a peer cycle so we know the scheduler swept after the suspend commit.
+        let seq2 = seq + 1;
+        let peer_before2: i64 = db
+            .query_scalar(&format!(
+                "SELECT count(*) FROM pgtrickle.pgt_refresh_history WHERE pgt_id = {peer_id} AND initiated_by = 'SCHEDULER' AND status = 'COMPLETED'"
+            ))
+            .await;
+        db.execute(&format!(
+            "INSERT INTO elig_peer_src VALUES ({seq2}, {seq2})"
+        ))
+        .await;
+        assert!(
+            db.wait_for_condition(
+                &format!("peer post-suspend sweep ({mode})"),
+                &format!(
+                    "SELECT count(*) > {peer_before2} FROM pgtrickle.pgt_refresh_history \
+                     WHERE pgt_id = {peer_id} AND initiated_by = 'SCHEDULER' AND status = 'COMPLETED' \
+                       AND EXISTS (SELECT 1 FROM public.elig_peer_st WHERE id = {seq2})"
+                ),
+                Duration::from_secs(45),
+                Duration::from_millis(100),
+            )
+            .await,
+            "peer post-suspend sweep did not complete in {mode} mode"
+        );
+
+        let race_hist_after: i64 = db
+            .query_scalar(&format!(
+                "SELECT count(*) FROM pgtrickle.pgt_refresh_history WHERE pgt_id = {race_id} AND initiated_by = 'SCHEDULER' AND status = 'COMPLETED'"
+            ))
+            .await;
+        assert_eq!(
+            race_hist_after, race_hist_before,
+            "elig_race_st must not execute after transitioning to SUSPENDED before lock release ({mode})"
+        );
+        let race_has_seq: bool = db
+            .query_scalar(&format!(
+                "SELECT EXISTS (SELECT 1 FROM public.elig_race_st WHERE id = {seq})"
+            ))
+            .await;
+        assert!(
+            !race_has_seq,
+            "elig_race_st must not materialize row {seq} while suspended ({mode})"
+        );
+
+        // Resume and verify convergence.
+        db.execute("SELECT pgtrickle.resume_stream_table('elig_race_st')")
+            .await;
+        assert!(
+            db.wait_for_condition(
+                &format!("elig_race_st resumed and converged ({mode})"),
+                &format!(
+                    "SELECT EXISTS (SELECT 1 FROM public.elig_race_st WHERE id = {seq} AND val = {seq}) \
+                       AND (SELECT count(*) > {race_hist_before} FROM pgtrickle.pgt_refresh_history \
+                            WHERE pgt_id = {race_id} AND initiated_by = 'SCHEDULER' AND status = 'COMPLETED')"
+                ),
+                Duration::from_secs(45),
+                Duration::from_millis(100),
+            )
+            .await,
+            "elig_race_st did not converge after resume in {mode} mode"
+        );
+        db.assert_st_matches_query("elig_race_st", "SELECT id, val FROM elig_src")
+            .await;
     }
 }
 
