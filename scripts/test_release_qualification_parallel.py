@@ -442,8 +442,12 @@ def _build_synthetic_parallel_workspace(
                         "candidate": {"commit": commit, "builds": build},
                         "environment": {
                             "schema_version": 1,
-                            "runner": {"class": "ubuntu-24.04", "architecture": "X64"},
-                            "host": {"cpu_model": "synthetic cpu", "topology": {"logical_cpu_count": 2}},
+                            "runner": {"class": "ubuntu-24.04", "os": "Linux", "architecture": "X64"},
+                            "host": {
+                                "cpu_model": "synthetic cpu",
+                                "architecture": "x86_64",
+                                "topology": {"logical_cpu_count": 2},
+                            },
                             "toolchain": {"rustc_verbose": "rustc test", "criterion_version": "0.5.1"},
                             "build": {"profile": "bench", "target": "x86_64-unknown-linux-gnu"},
                             "workflow": {"run_id": "1", "run_attempt": "1"},
@@ -1106,6 +1110,7 @@ class ParallelEvidenceAssemblyTests(unittest.TestCase):
             "criterion-incomplete-pairs",
             "criterion-mismatched-provenance",
             "criterion-mismatched-samples",
+            "criterion-non-native-runner",
             "criterion-missing-provenance",
             "criterion-raw-digest",
             "criterion-material-regression",
@@ -1271,6 +1276,7 @@ class ParallelEvidenceAssemblyTests(unittest.TestCase):
                     "criterion-incomplete-pairs",
                     "criterion-mismatched-provenance",
                     "criterion-mismatched-samples",
+                    "criterion-non-native-runner",
                     "criterion-missing-provenance",
                     "criterion-raw-digest",
                 }:
@@ -1295,6 +1301,11 @@ class ParallelEvidenceAssemblyTests(unittest.TestCase):
                     elif scenario == "criterion-mismatched-samples":
                         meas["samples"][0]["source_commit"] = OTHER_COMMIT
                         expected_error = "sample source commit is mismatched"
+                    elif scenario == "criterion-non-native-runner":
+                        meas["provenance"]["environment"]["runner"]["architecture"] = "ARM64"
+                        meas["provenance"]["environment"]["host"]["architecture"] = "aarch64"
+                        meas["provenance"]["environment"]["build"]["target"] = "aarch64-unknown-linux-gnu"
+                        expected_error = "must use a native Linux/AMD64 runner"
                     elif scenario == "criterion-missing-provenance":
                         del meas["provenance"]
                         expected_error = "missing provenance"

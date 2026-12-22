@@ -490,6 +490,18 @@ def _merge_criterion_measurements(
             or not isinstance(environment.get("workflow"), dict)
         ):
             raise ValueError(f"criterion-regression shard {shard_id!r} provenance identities are incomplete or mismatched")
+        runner = environment["runner"]
+        host = environment["host"]
+        target = environment["build"].get("target")
+        if (
+            runner.get("os") != "Linux"
+            or str(runner.get("architecture", "")).lower() not in {"x64", "amd64"}
+            or str(host.get("architecture", "")).lower() not in {"x86_64", "amd64"}
+            or not isinstance(target, str)
+            or not target.startswith("x86_64-")
+            or "-linux-" not in target
+        ):
+            raise ValueError(f"criterion-regression shard {shard_id!r} must use a native Linux/AMD64 runner")
         sample_sides = ["candidate", "baseline", "baseline", "candidate", "candidate", "baseline"]
         samples = measurement.get("samples")
         if (

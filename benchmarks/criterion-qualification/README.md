@@ -61,7 +61,8 @@ Cargo lock/config digests. Each side's build record includes the Criterion
 version, features, lock digest, and SHA-256 of every benchmark executable.
 The raw archive keeps every run's complete Criterion output and runner log.
 The release assembler verifies the protocol, candidate identity, build
-inventory, and raw archive checksum before accepting a shard.
+inventory, raw archive checksum, and native Linux/AMD64 execution identity
+before accepting a release shard.
 
 The shared `provenance.baseline`, `provenance.candidate`,
 `provenance.environment.workflow`, and `raw_evidence` fields are also the
