@@ -26,10 +26,6 @@ on:
     workflows: ["Release"]
     types: [completed]
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 env:
   CARGO_TERM_COLOR: always
   REGISTRY: ghcr.io
@@ -49,7 +45,8 @@ jobs:
       github.event.workflow_run.path == '.github/workflows/release.yml' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
       startsWith(github.event.workflow_run.head_branch, 'v') &&
-      github.event.workflow_run.head_branch != 'v0.110.0'
+      needs.route-publication.outputs.publication_only != 'true'
+    needs: route-publication
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -62,12 +59,68 @@ jobs:
           RELEASE_TAG: ${{ github.event.workflow_run.head_branch }}
         run: ./scripts/check_version_sync.sh --expected-tag "$RELEASE_TAG"
 
+  route-publication:
+    name: Skip duplicate image publication for authorized releases
+    if: >-
+      github.repository == 'trickle-labs/pg-trickle' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.path == '.github/workflows/release.yml' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      startsWith(github.event.workflow_run.head_branch, 'v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      publication_only: ${{ steps.route.outputs.publication_only }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Verify the route accepted by the completed Release workflow
+        id: route
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM_RUN_ID: ${{ github.event.workflow_run.id }}
+          UPSTREAM_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          set -euo pipefail
+          echo "publication_only=false" >> "$GITHUB_OUTPUT"
+          RUN_JSON="$RUNNER_TEMP/upstream-release-run.json"
+          ART_JSON="$RUNNER_TEMP/upstream-route-artifact.json"
+          ARTIFACTS_JSON="$RUNNER_TEMP/upstream-route-artifacts.json"
+          ROUTE_ZIP="$RUNNER_TEMP/upstream-route.zip"
+          gh api --method GET "repos/${GITHUB_REPOSITORY}/actions/runs/${UPSTREAM_RUN_ID}" > "$RUN_JSON"
+          ARTIFACT_NAME="release-publication-route-${UPSTREAM_RUN_ID}-${UPSTREAM_ATTEMPT}"
+          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/actions/runs/${UPSTREAM_RUN_ID}/artifacts?per_page=100" \
+            | jq -c --arg name "$ARTIFACT_NAME" '[.[].artifacts[]? | select(.name == $name)]' > "$ARTIFACTS_JSON"
+          test "$(jq 'length' "$ARTIFACTS_JSON")" = "1"
+          jq -e '.[0].expired == false' "$ARTIFACTS_JSON" > /dev/null
+          jq '.[0]' "$ARTIFACTS_JSON" > "$ART_JSON"
+          ARTIFACT_ID="$(jq -r '.id' "$ART_JSON")"
+          gh api --method GET "repos/${GITHUB_REPOSITORY}/actions/artifacts/${ARTIFACT_ID}/zip" > "$ROUTE_ZIP"
+          ROUTE="$(python3 scripts/publish_qualified_release.py verify-upstream-route \
+            --run-json "$RUN_JSON" --artifact-json "$ART_JSON" --artifact-zip "$ROUTE_ZIP")"
+          if [[ "$(jq -r '.route' <<< "$ROUTE")" == "publication-only" ]]; then
+            echo "publication_only=true" >> "$GITHUB_OUTPUT"
+          fi
+
   # ════════════════════════════════════════════════════════════════════════════
   # Job 1: Build each platform natively and push by digest
   # ════════════════════════════════════════════════════════════════════════════
   build:
     name: Build (${{ matrix.platform }})
     needs: preflight
+    concurrency:
+      group: release-ghcr-standard-${{ github.event.workflow_run.head_branch }}-${{ matrix.platform }}
+      cancel-in-progress: false
     strategy:
       fail-fast: false
       matrix:
@@ -269,9 +322,11 @@ jobs:
       github.event.workflow_run.event == 'push' &&
       github.event.workflow_run.path == '.github/workflows/release.yml' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
-      startsWith(github.event.workflow_run.head_branch, 'v') &&
-      github.event.workflow_run.head_branch != 'v0.110.0'
+      startsWith(github.event.workflow_run.head_branch, 'v')
     needs: [build, smoke-test]
+    concurrency:
+      group: release-ghcr-standard-manifest-${{ github.event.workflow_run.head_branch }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
 

@@ -1,0 +1,244 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/trickle-labs/pg-trickle/schemas/publication-contract-v2.schema.json",
+  "title": "pg_trickle qualified release publication contract (v2)",
+  "description": "Binds maintainer authorization to an already-qualified release and its exact package, qualification, recovery, PGXN, and publication-tooling identities.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "release_version",
+    "release_tag",
+    "runtime_candidate_commit",
+    "accepted_release_commit",
+    "publication_tooling_commit",
+    "runtime_equivalence",
+    "qualification",
+    "final_acceptance",
+    "recovery_records",
+    "authorization",
+    "packages",
+    "pgxn_archive",
+    "expected_evidence"
+  ],
+  "properties": {
+    "schema_version": { "const": 2 },
+    "release_version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" },
+    "release_tag": { "type": "string", "pattern": "^v\\d+\\.\\d+\\.\\d+$" },
+    "runtime_candidate_commit": { "$ref": "#/$defs/sha40" },
+    "accepted_release_commit": { "$ref": "#/$defs/sha40" },
+    "publication_tooling_commit": { "$ref": "#/$defs/sha40" },
+    "runtime_equivalence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["allowed_changed_paths"],
+      "properties": {
+        "allowed_changed_paths": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } }
+      }
+    },
+    "qualification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["contract", "run", "evidence"],
+      "properties": {
+        "contract": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["path", "sha256"],
+          "properties": {
+            "path": { "type": "string", "minLength": 1 },
+            "sha256": { "$ref": "#/$defs/sha256" }
+          }
+        },
+        "run": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["repository", "repository_id", "workflow_id", "workflow_path", "run_id", "run_attempt", "event", "conclusion", "head_branch", "candidate_commit"],
+          "properties": {
+            "repository": { "const": "trickle-labs/pg-trickle" },
+            "repository_id": { "type": "integer", "minimum": 1 },
+            "workflow_id": { "type": "integer", "minimum": 1 },
+            "workflow_path": { "const": ".github/workflows/release.yml" },
+            "run_id": { "type": "integer", "minimum": 1 },
+            "run_attempt": { "type": "integer", "minimum": 1 },
+            "event": { "enum": ["push", "workflow_dispatch"] },
+            "conclusion": { "enum": ["success", "failure", "cancelled", "timed_out", "startup_failure"] },
+            "head_branch": { "type": "string", "minLength": 1 },
+            "candidate_commit": { "$ref": "#/$defs/sha40" }
+          }
+        },
+        "evidence": { "$ref": "#/$defs/evidencePin" }
+      }
+    },
+    "final_acceptance": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status", "kind", "run_id", "run_attempt", "artifact_id", "artifact_name", "artifact_sha256", "file_name", "file_sha256"],
+          "properties": {
+            "status": { "const": "passed" },
+            "kind": { "const": "qualification" },
+            "run_id": { "type": "integer", "minimum": 1 },
+            "run_attempt": { "type": "integer", "minimum": 1 },
+            "artifact_id": { "type": "integer", "minimum": 1 },
+            "artifact_name": { "type": "string", "minLength": 1 },
+            "artifact_sha256": { "$ref": "#/$defs/sha256" },
+            "file_name": { "const": "RELEASE-EVIDENCE.json" },
+            "file_sha256": { "$ref": "#/$defs/sha256" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status", "kind", "run_id", "run_attempt", "artifact_id", "artifact_name", "artifact_sha256", "record_file_name"],
+          "properties": {
+            "status": { "const": "passed" },
+            "kind": { "const": "recovery" },
+            "run_id": { "type": "integer", "minimum": 1 },
+            "run_attempt": { "type": "integer", "minimum": 1 },
+            "artifact_id": { "type": "integer", "minimum": 1 },
+            "artifact_name": { "type": "string", "minLength": 1 },
+            "artifact_sha256": { "$ref": "#/$defs/sha256" },
+            "record_file_name": { "const": "QUALIFICATION-RECOVERY-ACCEPTANCE.json" }
+          }
+        }
+      ]
+    },
+    "recovery_records": { "type": "array", "items": { "$ref": "#/$defs/recoveryRecord" } },
+    "authorization": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["issue", "approval_comment_id", "approved_by", "approved_permission", "contract_sha256", "expires_at", "allows_publication", "allows_new_test_execution", "allows_criterion_reexecution", "allows_extension_rebuild"],
+      "properties": {
+        "issue": { "type": "integer", "minimum": 1 },
+        "approval_comment_id": { "type": "integer", "minimum": 1 },
+        "approved_by": { "type": "string", "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$" },
+        "approved_permission": { "const": "admin" },
+        "contract_sha256": { "$ref": "#/$defs/sha256" },
+        "expires_at": { "type": "string", "format": "date-time" },
+        "allows_publication": { "const": true },
+        "allows_new_test_execution": { "const": false },
+        "allows_criterion_reexecution": { "const": false },
+        "allows_extension_rebuild": { "const": false }
+      }
+    },
+    "packages": {
+      "type": "array",
+      "minItems": 4,
+      "maxItems": 4,
+      "items": { "$ref": "#/$defs/packagePin" }
+    },
+    "pgxn_archive": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["filename", "bytes", "sha256", "source_commit"],
+      "properties": {
+        "filename": { "type": "string", "minLength": 1 },
+        "bytes": { "type": "integer", "minimum": 1 },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "source_commit": { "$ref": "#/$defs/sha40" }
+      }
+    },
+    "expected_evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["expected_cnpg_payload_files"],
+      "properties": { "expected_cnpg_payload_files": { "type": "integer", "minimum": 1 } }
+    }
+  },
+  "$defs": {
+    "sha40": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "evidencePin": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["artifact_id", "artifact_name", "artifact_sha256", "file_name", "file_sha256"],
+      "properties": {
+        "artifact_id": { "type": "integer", "minimum": 1 },
+        "artifact_name": { "type": "string", "minLength": 1 },
+        "artifact_sha256": { "$ref": "#/$defs/sha256" },
+        "file_name": { "const": "RELEASE-EVIDENCE.json" },
+        "file_sha256": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "packagePin": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["platform", "id", "name", "artifact_sha256", "filename", "package_sha256"],
+      "properties": {
+        "platform": { "enum": ["linux-amd64", "linux-arm64", "macos-arm64", "windows-amd64"] },
+        "id": { "type": "integer", "minimum": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "artifact_sha256": { "$ref": "#/$defs/sha256" },
+        "filename": { "type": "string", "minLength": 1 },
+        "package_sha256": { "$ref": "#/$defs/sha256" },
+        "run_id": { "type": "integer", "minimum": 1 },
+        "run_attempt": { "type": "integer", "minimum": 1 }
+      },
+      "dependentRequired": { "run_id": ["run_attempt"], "run_attempt": ["run_id"] }
+    },
+    "recoveryRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["recovery_contract_path", "recovery_contract_sha256", "approval", "recovery_workflow", "result_artifact", "binds_to", "recovered_stage_ids"],
+      "properties": {
+        "recovery_contract_path": { "type": "string", "minLength": 1 },
+        "recovery_contract_sha256": { "$ref": "#/$defs/sha256" },
+        "approval": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["issue", "comment_id", "approved_by", "approved_permission", "body_sha256"],
+          "properties": {
+            "issue": { "type": "integer", "minimum": 1 },
+            "comment_id": { "type": "integer", "minimum": 1 },
+            "approved_by": { "type": "string", "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$" },
+            "approved_permission": { "const": "admin" },
+            "body_sha256": { "$ref": "#/$defs/sha256" }
+          }
+        },
+        "recovery_workflow": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["repository", "workflow_path", "run_id", "run_attempt", "event", "head_sha", "conclusion"],
+          "properties": {
+            "repository": { "const": "trickle-labs/pg-trickle" },
+            "workflow_path": { "const": ".github/workflows/release-qualification-recovery.yml" },
+            "run_id": { "type": "integer", "minimum": 1 },
+            "run_attempt": { "type": "integer", "minimum": 1 },
+            "event": { "const": "workflow_dispatch" },
+            "head_sha": { "$ref": "#/$defs/sha40" },
+            "conclusion": { "const": "success" }
+          }
+        },
+        "result_artifact": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "name", "sha256"],
+          "properties": {
+            "id": { "type": "integer", "minimum": 1 },
+            "name": { "type": "string", "minLength": 1 },
+            "sha256": { "$ref": "#/$defs/sha256" }
+          }
+        },
+        "binds_to": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["source_run_id", "source_run_attempt", "original_workflow_conclusion", "runtime_candidate_commit", "intended_release_commit", "qualification_contract_path", "qualification_contract_sha256", "qualification_result_artifact_id", "unchanged_qualification_evidence_sha256"],
+          "properties": {
+            "source_run_id": { "type": "integer", "minimum": 1 },
+            "source_run_attempt": { "type": "integer", "minimum": 1 },
+            "original_workflow_conclusion": { "enum": ["success", "failure", "cancelled", "timed_out", "startup_failure"] },
+            "runtime_candidate_commit": { "$ref": "#/$defs/sha40" },
+            "intended_release_commit": { "$ref": "#/$defs/sha40" },
+            "qualification_contract_path": { "type": "string", "minLength": 1 },
+            "qualification_contract_sha256": { "$ref": "#/$defs/sha256" },
+            "qualification_result_artifact_id": { "type": "integer", "minimum": 1 },
+            "unchanged_qualification_evidence_sha256": { "$ref": "#/$defs/sha256" }
+          }
+        },
+        "recovered_stage_ids": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } }
+      }
+    }
+  }
+}

@@ -146,32 +146,78 @@ aliases, while PGXN publishes the source archive.
 
 ### Publication-only delivery for accepted qualified releases
 
-When a release has already completed qualification (including any approved
-targeted recovery such as v0.110.0 run `50907643810`), use the manually
-dispatched [publication-only workflow](https://github.com/trickle-labs/pg-trickle/blob/main/.github/workflows/release-publish-qualified.yml)
-instead of re-running `release.yml`:
+Use the manually dispatched [publication-only workflow](../.github/workflows/release-publish-qualified.yml)
+after a release has completed all mandatory qualification gates. Direct
+qualification must have a passing final result. If the original run was
+interrupted, use the separately authorized #1785 recovery workflow and pin its
+accepted result; publication does not perform qualification recovery. The
+historical v0.110.0 schema-v1 contract and its retained evidence stay unchanged.
 
-1. Record the pinned release identities, package checksums, PGXN archive
-   digest, and maintainer authorization in a separate publication contract
-   (for v0.110.0: [`tests/release/v0.110.0-publication.json`](../tests/release/v0.110.0-publication.json)).
-   Do not modify or broaden a frozen recovery contract.
-2. Register the accepted tag in
-   [`tests/release/accepted-qualified-releases.json`](../tests/release/accepted-qualified-releases.json).
-   `release.yml`, `ghcr.yml`, and `pgxn.yml` refuse to run duplicate
-   qualification or competing publication for registered tags.
-3. Run `release-publish-qualified.yml` with `mode=dry-run` first to validate
-   authorization, evidence, packages, PGXN reproducibility, routing, and
-   destination conflicts without side effects.
-4. Dispatch `mode=publish` (with `stages=all` or a single stage for partial
-   failure recovery). For tags pointing to commits predating the routing guard
-   in `release.yml` (such as `v0.110.0` at `9262c298`), the `create-tag` job
-   temporarily disables workflow `release.yml` (`237646172`), creates the
-   annotated tag, verifies zero duplicate `release.yml` runs were triggered, and
-   re-enables `release.yml` unconditionally.
-5. Both GHCR image families (`pg_trickle-ext` via `cnpg/Dockerfile.ext` and
-   `pg_trickle` via `Dockerfile.ghcr-packaged`) are assembled directly from
-   the verified Linux release packages with 158-file byte-for-byte payload
-   verification and zero extension recompilation.
+1. **Complete qualification.** Run the ordinary `release.yml` campaign for the
+   release candidate and verify every required proof layer, package, and final
+   acceptance result. For an authorized recovery, finish #1785 and retain its
+   `QUALIFICATION-RECOVERY-ACCEPTANCE.json`, recovery contract, approval, run,
+   and artifact identities. Keep runtime candidate, intended release revision,
+   qualification run, recovery run, and publication tooling revisions distinct.
+2. **Create the schema-v2 publication contract.** Add
+   `tests/release/v<version>-publication.json` using
+   [`publication-contract-v2.schema.json`](../tests/release/schemas/publication-contract-v2.schema.json).
+   Pin the qualification contract and `RELEASE-EVIDENCE.json`, the exact four
+   platform package artifact IDs and both wrapper/package SHA-256 values, the
+   PGXN archive filename/size/SHA-256 and runtime source commit, accepted
+   release revision, trusted publication tooling commit, and any #1785 recovery
+   records. Runtime/release differences may list only release metadata or
+   Markdown documentation paths; build and runtime inputs stay identical.
+3. **Authorize and register.** Set a short `authorization.expires_at`, calculate
+   `authorization.contract_sha256` with `approval_contract_sha256()` from
+   `scripts/recover_v0_110_0_release.py`, and post an explicit admin approval on
+   the release tracker. The comment must name the version/tag, intended release
+   SHA, runtime SHA, original qualification run/attempt and contract digest,
+   trusted publication tooling SHA, every package identity/checksum, PGXN
+   identity/checksum, and every recovery approval/run/artifact identity. Set
+   `accepted-qualified-releases.json` to the exact release identities and the
+   raw publication-contract file SHA-256. Commit the contract and registry to
+   `main` before dispatch. The trusted publication tooling SHA must be an
+   ancestor of the commit that adds the contract, and the tooling pin excludes
+   the release registry and per-release contract to avoid a self-referential
+   hash. The normal release router checks the live approval, runtime/release
+   equivalence, tooling pin, original run and attempt, qualification and
+   recovery result contents, and exact package bytes before it can skip
+   qualification. A missing or invalid proof follows ordinary qualification.
+   Successful route decisions are recorded in a run-bound artifact consumed by
+   GHCR and PGXN; a missing or mismatched marker stops those channel jobs.
+4. **Dry-run and publish.** First dispatch `release-publish-qualified.yml` from
+   `main` with `release_tag=v0.111.0`, `mode=dry-run`, and `stages=all`. Review
+   the verified publication bundle and `DRY-RUN-RECORD.json`. Then dispatch
+   `mode=publish`, `stages=all`. The workflow verifies original evidence and
+   packages, reassembles only the container images from the verified packages,
+   and does not rebuild the extension or rerun Criterion. For retries, use
+   `mode=verify-only` to inspect destinations, or `mode=publish` with one of
+   `tag`, `github-release`, `ghcr-ext`, `ghcr-postgres`, or `pgxn`. Matching
+   artifacts are verified and skipped; a conflicting destination stops that
+   stage without replacement. Repeat the failed stage after resolving the
+   destination issue; successful stages are idempotent. Each approved recovery
+   acceptance is published with the exact pinned
+   `QUALIFICATION-RECOVERY-EVIDENCE-<run-id>.zip`, retaining Criterion raw
+   archives introduced by recovery with their original checksum.
+5. **Verify public endpoints.** Check the GitHub Release is published and its
+   assets match the contract; inspect both versioned GHCR manifests and their
+   amd64/arm64 payloads; verify aliases do not point to an older conflicting
+   release; and download the versioned PGXN archive to compare its SHA-256.
+   For example:
+
+   ```bash
+   gh release view v0.111.0 --json tagName,isDraft,assets
+   docker buildx imagetools inspect ghcr.io/trickle-labs/pg_trickle-ext:0.111.0 --raw
+   docker buildx imagetools inspect ghcr.io/trickle-labs/pg_trickle:0.111.0-pg18.6 --raw
+   curl -fL -o /tmp/pg_trickle-0.111.0.zip \
+     https://master.pgxn.org/dist/pg_trickle/0.111.0/pg_trickle-0.111.0.zip
+   sha256sum /tmp/pg_trickle-0.111.0.zip
+   ```
+
+The first production use of this reusable workflow is the maintainer-authorized
+v0.111.0 publication. A dry-run verifies the implementation path only; it does
+not establish production acceptance.
 
 ### Targeted qualification recovery (v0.111.0 and later)
 
@@ -258,7 +304,11 @@ security, or Criterion regression failures cannot be recovered or waived.
    that original baseline/candidate provenance, runner/provider/image, CPU
    topology and `measurement_cpu_id`, toolchain, execution order strategy/seed,
    all three pairs, `diagnostic_warnings`, and raw archive path/size/SHA-256
-   are preserved byte-for-byte unchanged. Validate the record with:
+   are preserved byte-for-byte unchanged. The pinned acceptance artifact must
+   include every recovered raw archive that is not already present in the
+   original qualification evidence ZIP; publication verifies each archive
+   checksum and matches its environment, build, order, and sample identities
+   to the accepted comparison. Validate the record with:
    ```bash
    python3 scripts/qualification_recovery.py validate-acceptance \
      --acceptance QUALIFICATION-RECOVERY-ACCEPTANCE.json \

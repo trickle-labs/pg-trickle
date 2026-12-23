@@ -826,8 +826,11 @@ class ParallelQualificationPlanTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "release-named branches"):
             gate_110.check_workflow_and_preserved_policy(contract, release_named_branch_allowed, ghcr_workflow)
+        preflight = plan_mod._job_block(ghcr_workflow, "preflight")
         ghcr_workflow_run_publish = ghcr_workflow.replace(
-            "      github.event.workflow_run.event == 'push' &&\n", "", 1
+            preflight,
+            preflight.replace("      github.event.workflow_run.event == 'push' &&\n", "", 1),
+            1,
         )
         with self.assertRaisesRegex(ValueError, "GHCR job preflight"):
             gate_110.check_workflow_and_preserved_policy(contract, self.workflow, ghcr_workflow_run_publish)
