@@ -1,5 +1,6 @@
 import copy
 import hashlib
+import io
 import json
 import os
 import subprocess
@@ -61,6 +62,24 @@ def _file_ref(path: Path, workspace: Path) -> dict:
         "bytes": len(data),
         "sha256": hashlib.sha256(data).hexdigest(),
     }
+
+
+def _write_criterion_archive(path: Path, samples: list[dict], environment: dict, builds: dict) -> None:
+    with tarfile.open(path, "w:gz") as archive:
+        entries = {"environment.json": environment, "builds.json": builds}
+        for sample in samples:
+            order = sample["order"]
+            side = sample["side"]
+            root = f"runs/{order:02d}-{side}"
+            entries[f"{root}/run.json"] = {key: value for key, value in sample.items() if key != "estimates"}
+            entries[f"{root}/build.json"] = builds[side]
+            for label, estimate in sample["estimates"].items():
+                entries[f"{root}/criterion/{label}/new/estimates.json"] = {"mean": {"estimate": estimate}}
+        for name, value in entries.items():
+            data = json.dumps(value).encode()
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
 
 
 def _installation_observation(
@@ -139,6 +158,7 @@ def _build_synthetic_parallel_workspace(
     *,
     commit: str = CANDIDATE_COMMIT,
     pg_version: str = "18.6",
+    criterion_outlier: bool = False,
 ) -> tuple[Path, Path, Path, str]:
     contract_path = workspace / "tests/release/v0.109.0-qualification.json"
     contract_path.parent.mkdir(parents=True, exist_ok=True)
@@ -380,49 +400,147 @@ def _build_synthetic_parallel_workspace(
                     att_rel = Path("raw") / f"criterion-raw-{shard_id}" / f"criterion-estimates-{shard_id}.tar.gz"
                     att_file = art_root / att_rel
                     att_file.parent.mkdir(parents=True, exist_ok=True)
-                    att_file.write_bytes(b"tarball-bytes")
+                    build = {
+                        "profile": "bench",
+                        "features": "pg18",
+                        "cargo_lock_sha256": "c" * 64,
+                        "criterion_version": "0.5.1",
+                        "preload_library": {
+                            "path": "target/libpg_stub.so",
+                            "size_bytes": 128,
+                            "sha256": "e" * 64,
+                        },
+                        "binaries": {
+                            bench: {"path": "target/bench", "size_bytes": 1024, "sha256": "d" * 64}
+                        },
+                    }
+                    builds = {"baseline": build, "candidate": build}
+                    provenance = {
+                        "schema_version": 1,
+                        "baseline": {
+                            "release_version": "0.108.3",
+                            "ref": "v0.108.3",
+                            "commit": "b" * 40,
+                            "builds": build,
+                        },
+                        "candidate": {"commit": commit, "builds": build},
+                        "environment": {
+                            "schema_version": 1,
+                            "runner": {"class": "ubuntu-24.04", "os": "Linux", "architecture": "X64"},
+                            "host": {
+                                "cpu_model": "synthetic cpu",
+                                "architecture": "x86_64",
+                                "topology": {
+                                    "logical_cpu_count": 2,
+                                    "available_cpu_ids": [0, 1],
+                                    "measurement_cpu_id": 0,
+                                },
+                            },
+                            "toolchain": {"rustc_verbose": "rustc test", "criterion_version": "0.5.1"},
+                            "build": {"profile": "bench", "target": "x86_64-unknown-linux-gnu"},
+                            "workflow": {"run_id": "1", "run_attempt": "1"},
+                        },
+                    }
+                    execution_order_seed = criterion_runner.paired_order_seed("1", shard_id)
+                    execution_order = list(criterion_runner.paired_order_for_seed(execution_order_seed))
+                    outlier_order = next(
+                        order for order, side in enumerate(execution_order, start=1) if side == "candidate"
+                    )
+                    label_values = {
+                        f"{bench}/case_a": (1000.0, 1020.0),
+                        f"{bench}/case_subfloor": (100.0, 115.0),
+                    }
+                    samples = []
+                    for order, side in enumerate(execution_order, start=1):
+                        samples.append(
+                            {
+                                "order": order,
+                                "side": side,
+                                "measurement_cpu_id": 0,
+                                "source_commit": commit if side == "candidate" else "b" * 40,
+                                "started_at_utc": "2026-12-22T00:00:00+00:00",
+                                "duration_seconds": 1.0,
+                                "command": ["scripts/run_benchmarks.sh", bench],
+                                "estimates": {
+                                    label: (
+                                        values[0] + 301.0
+                                        if criterion_outlier
+                                        and bench == "refresh_bench"
+                                        and label.endswith("/case_a")
+                                        and side == "candidate"
+                                        and order == outlier_order
+                                        else values[1] if side == "candidate" else values[0]
+                                    )
+                                    for label, values in label_values.items()
+                                },
+                            }
+                        )
+                    comparison = criterion_runner.compare_paired_estimates(
+                        samples,
+                        execution_order=tuple(execution_order),
+                    )
+                    _write_criterion_archive(att_file, samples, provenance["environment"], builds)
                     qpath = f"qualification-logs/{att_rel.as_posix()}"
                     raw_files.append(qpath)
+                    archive_record = {
+                        "path": qpath,
+                        "size_bytes": att_file.stat().st_size,
+                        "sha256": hashlib.sha256(att_file.read_bytes()).hexdigest(),
+                    }
                     attachments.append(
                         {
                             "path": qpath,
                             "bytes": att_file.stat().st_size,
-                            "sha256": hashlib.sha256(att_file.read_bytes()).hexdigest(),
+                            "sha256": archive_record["sha256"],
                         }
                     )
-                    benches_data = [
-                        {
-                            "label": f"{bench}/case_a",
-                            "baseline_ns": 1000.0,
-                            "candidate_ns": 1020.0,
-                            "delta_ns": 20.0,
-                            "regression_pct": 2.0,
-                        },
-                        {
-                            "label": f"{bench}/case_subfloor",
-                            "baseline_ns": 100.0,
-                            "candidate_ns": 115.0,
-                            "delta_ns": 15.0,
-                            "regression_pct": 15.0,
-                        },
-                    ]
                     measurement = {
                         "kind": "criterion",
+                        "schema_version": 2,
+                        "status": "pass",
                         "shard_id": shard_id,
                         "benches": [bench],
                         "baseline_version": "0.108.3",
-                        "compared_benchmarks": len(benches_data),
+                        "compared_benchmarks": len(comparison["benchmarks"]),
                         "minimum_absolute_delta_ns": 250.0,
-                        "maximum_mean_regression_pct": 0.0,
-                        "maximum_raw_mean_regression_pct": 15.0,
-                        "subfloor_regressions": [benches_data[1]],
-                        "benchmarks": benches_data,
-                        "raw_evidence_files": sorted(raw_files),
+                        "threshold_fraction": 0.10,
+                        "paired_repetitions": 3,
+                        "execution_order_strategy": criterion_runner.PAIRED_ORDER_STRATEGY,
+                        "execution_order_seed": execution_order_seed,
+                        "execution_order": execution_order,
+                        "criterion_settings": {
+                            "sample_size": 100,
+                            "measurement_time_seconds": 5,
+                            "warm_up_seconds": 1,
+                            "execution_context": "shared-per-shard-binary-working-directory-and-preload-path"
+                        },
+                        "samples": samples,
+                        "candidate_only_benchmarks": comparison["candidate_only_benchmarks"],
+                        "maximum_mean_regression_pct": max(
+                            [0.0, *(
+                                item["regression_pct"]
+                                for item in comparison["benchmarks"]
+                                if item["delta_ns"] >= 250.0
+                            )]
+                        ),
+                        "maximum_raw_mean_regression_pct": max(
+                            [0.0, *(
+                                pair["regression_pct"]
+                                for item in comparison["benchmarks"]
+                                for pair in item["pairs"]
+                            )]
+                        ),
+                        "subfloor_regressions": [comparison["benchmarks"][1]],
+                        "benchmarks": comparison["benchmarks"],
+                        "diagnostic_warnings": comparison["diagnostic_warnings"],
+                        "raw_evidence_files": [qpath],
+                        "raw_evidence": [archive_record],
+                        "provenance": provenance,
                         "candidate_commit": commit,
                         "artifact_digest": digest,
                         "postgresql_version": None,
                     }
-                    executed = len(benches_data)
+                    executed = len(comparison["benchmarks"])
 
                 meas_file.write_text(json.dumps(measurement, indent=2) + "\n", encoding="utf-8")
                 meas_bytes = meas_file.read_bytes()
@@ -795,9 +913,9 @@ class ShardedRunnerTests(unittest.TestCase):
             self.assertEqual(report["dimensions"], [384])
             self.assertEqual(len(report["raw_evidence_files"]), 12)
 
-    def test_criterion_shard_mode_runs_single_bench_and_cleans_uncompressed(self) -> None:
+    def test_criterion_shard_mode_runs_fixed_pairs_and_archives_raw_evidence(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             contract = root / "tests/release/v0.109.0-qualification.json"
             contract.parent.mkdir(parents=True)
             contract.write_text(
@@ -815,37 +933,66 @@ class ShardedRunnerTests(unittest.TestCase):
             measurement.parent.mkdir(parents=True)
             calls = []
 
-            def fake_run(command, *, cwd, env=None):
+            def fake_run(command, *, cwd, env=None, log_path=None):
                 calls.append((command, cwd, env))
                 if command[:2] == ["git", "worktree"]:
-                    Path(command[-2]).mkdir()
+                    Path(command[-2]).mkdir(parents=True)
                 elif command[0] == "bash":
-                    name = "0.108.3" if "--save-baseline" in command else "new"
-                    (cwd / "target/criterion/refresh_bench" / name).mkdir(parents=True)
-                else:
-                    measurement.write_text(json.dumps({"kind": "criterion", "compared_benchmarks": 1}), encoding="utf-8")
+                    estimate_path = Path(env["BENCH_EXEC_DIR"]) / "target/criterion/refresh_bench/case/new/estimates.json"
+                    estimate_path.parent.mkdir(parents=True, exist_ok=True)
+                    estimate_path.write_text(json.dumps({"mean": {"estimate": 2_000.0}}), encoding="utf-8")
+                    manifest = {
+                        "profile": "bench",
+                        "features": "pg18",
+                        "cargo_lock_sha256": "c" * 64,
+                        "criterion_version": "0.5.1",
+                        "preload_library": {
+                            "path": "target/libpg_stub.so",
+                            "size_bytes": 128,
+                            "sha256": "e" * 64,
+                        },
+                        "binaries": {
+                            "refresh_bench": {"path": "target/bench", "size_bytes": 1024, "sha256": "d" * 64}
+                        },
+                    }
+                    Path(env["BENCH_BINARY_MANIFEST"]).write_text(json.dumps(manifest), encoding="utf-8")
+                    if log_path:
+                        log_path.write_text("synthetic runner log\n", encoding="utf-8")
 
-            with patch.object(criterion_runner, "PACKAGE_VERSION", "0.109.0"), patch.object(criterion_runner, "ROOT", root), patch.object(
-                criterion_runner, "run", side_effect=fake_run
-            ), patch.object(criterion_runner.subprocess, "run"), patch.dict(
-                os.environ, {"PGS_RELEASE_MEASUREMENT_JSON": str(measurement)}
+            with (
+                patch.object(criterion_runner, "PACKAGE_VERSION", "0.109.0"),
+                patch.object(criterion_runner, "ROOT", root),
+                patch.object(criterion_runner, "run", side_effect=fake_run),
+                patch.object(criterion_runner, "git_commit", return_value="a" * 40),
+                patch.object(
+                    criterion_runner,
+                    "collect_environment",
+                    return_value={
+                        "runner": {},
+                        "host": {"topology": {"available_cpu_ids": [0], "measurement_cpu_id": 0}},
+                    },
+                ),
+                patch.object(criterion_runner.subprocess, "run"),
+                patch.dict(os.environ, {"PGS_RELEASE_MEASUREMENT_JSON": str(measurement)}),
             ):
                 rc = criterion_runner.main(
-                    ["--shard-id", "criterion-refresh-bench", "--bench", "refresh_bench"]
+                    ["--same-source", "--shard-id", "criterion-refresh-bench", "--bench", "refresh_bench"]
                 )
             self.assertEqual(rc, 0)
             bench_calls = [cmd for cmd, _, _ in calls if cmd[0] == "bash"]
-            self.assertEqual(len(bench_calls), 2)
+            self.assertEqual(len(bench_calls), 6)
             for cmd in bench_calls:
                 self.assertIn("refresh_bench", cmd)
                 self.assertNotIn("diff_operators", cmd)
             result = json.loads(measurement.read_text(encoding="utf-8"))
             self.assertEqual(result["shard_id"], "criterion-refresh-bench")
             self.assertEqual(result["benches"], ["refresh_bench"])
+            self.assertEqual(result["status"], "pass")
+            self.assertEqual(result["paired_repetitions"], 3)
             archive_rel = result["raw_evidence_files"][0]
             self.assertTrue(archive_rel.endswith("criterion-estimates-criterion-refresh-bench.tar.gz"))
             self.assertTrue((root / archive_rel).is_file())
-            self.assertFalse((root / "qualification-logs/raw/criterion-raw-criterion-refresh-bench/baseline").exists())
+            self.assertFalse((root / "qualification-logs/raw/criterion-raw-criterion-refresh-bench/runs").exists())
 
     def test_run_release_suite_rejects_unknown_shard_id(self) -> None:
         contract = json.loads(
@@ -893,7 +1040,7 @@ class ParallelEvidenceAssemblyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory)
             contract_path, artifacts_dir, archive_path, digest = _build_synthetic_parallel_workspace(
-                workspace, self.contract
+                workspace, self.contract, criterion_outlier=True
             )
             output_dir = workspace / "qualification-logs"
             step_summary = workspace / "step-summary.md"
@@ -985,7 +1132,12 @@ class ParallelEvidenceAssemblyTests(unittest.TestCase):
             self.assertEqual(criterion_result["executed_tests"], 4)
             self.assertEqual(criterion_result["measurement"]["compared_benchmarks"], 4)
             self.assertEqual(criterion_result["measurement"]["maximum_mean_regression_pct"], 0.0)
-            self.assertEqual(criterion_result["measurement"]["maximum_raw_mean_regression_pct"], 15.0)
+            self.assertAlmostEqual(criterion_result["measurement"]["maximum_raw_mean_regression_pct"], 30.1)
+            self.assertEqual(len(criterion_result["measurement"]["diagnostic_warnings"]), 1)
+            self.assertEqual(
+                criterion_result["measurement"]["diagnostic_warnings"][0]["code"],
+                "material_pair_outliers_below_median_gate",
+            )
             self.assertEqual(
                 [b["label"] for b in criterion_result["measurement"]["benchmarks"]],
                 [
@@ -1027,6 +1179,38 @@ class ParallelEvidenceAssemblyTests(unittest.TestCase):
             "mismatched-postgres-version",
             "missing-live-rag-case",
             "duplicate-criterion-label",
+            "criterion-invalid-status",
+            "criterion-missing-diagnostic-warning",
+            "criterion-malformed-diagnostic-warning",
+            "criterion-float-diagnostic-warning-pair",
+            "criterion-mismatched-diagnostic-warning",
+            "criterion-incomplete-pairs",
+            "criterion-mismatched-provenance",
+            "criterion-mismatched-criterion-version",
+            "criterion-mismatched-samples",
+            "criterion-missing-measurement-cpu",
+            "criterion-mismatched-measurement-cpu",
+            "criterion-non-native-runner",
+            "criterion-missing-execution-order-seed",
+            "criterion-mismatched-execution-order-seed",
+            "criterion-mismatched-execution-order",
+            "criterion-mismatched-execution-order-strategy",
+            "criterion-missing-provenance",
+            "criterion-missing-preload-identity",
+            "criterion-missing-sample-size",
+            "criterion-mismatched-sample-size",
+            "criterion-missing-measurement-time",
+            "criterion-mismatched-measurement-time",
+            "criterion-missing-warm-up",
+            "criterion-mismatched-warm-up",
+            "criterion-malformed-settings",
+            "criterion-boolean-numeric-setting",
+            "criterion-float-numeric-setting",
+            "criterion-missing-raw-evidence",
+            "criterion-raw-digest",
+            "criterion-archive-estimate-mismatch",
+            "criterion-archive-incomplete",
+            "criterion-malformed-archive",
             "criterion-material-regression",
             "tampered-attachment",
             "unsharded-and-sharded-duplicate",
@@ -1185,6 +1369,225 @@ class ParallelEvidenceAssemblyTests(unittest.TestCase):
                     rec["measurement_evidence"]["sha256"] = hashlib.sha256(mb).hexdigest()
                     p.write_text(json.dumps(rec), encoding="utf-8")
                     expected_error = "regressed by"
+                elif scenario in {
+                    "criterion-invalid-status",
+                    "criterion-missing-diagnostic-warning",
+                    "criterion-malformed-diagnostic-warning",
+                    "criterion-float-diagnostic-warning-pair",
+                    "criterion-mismatched-diagnostic-warning",
+                    "criterion-incomplete-pairs",
+                    "criterion-mismatched-provenance",
+                    "criterion-mismatched-criterion-version",
+                    "criterion-mismatched-preload-identity",
+                    "criterion-mismatched-samples",
+                    "criterion-missing-measurement-cpu",
+                    "criterion-mismatched-measurement-cpu",
+                    "criterion-non-native-runner",
+                    "criterion-missing-execution-order-seed",
+                    "criterion-mismatched-execution-order-seed",
+                    "criterion-mismatched-execution-order",
+                    "criterion-mismatched-execution-order-strategy",
+                    "criterion-missing-execution-context",
+                    "criterion-missing-sample-size",
+                    "criterion-mismatched-sample-size",
+                    "criterion-missing-measurement-time",
+                    "criterion-mismatched-measurement-time",
+                    "criterion-missing-warm-up",
+                    "criterion-mismatched-warm-up",
+                    "criterion-malformed-settings",
+                    "criterion-boolean-numeric-setting",
+                    "criterion-float-numeric-setting",
+                    "criterion-missing-provenance",
+                    "criterion-missing-preload-identity",
+                    "criterion-missing-raw-evidence",
+                    "criterion-raw-digest",
+                    "criterion-archive-estimate-mismatch",
+                    "criterion-archive-incomplete",
+                    "criterion-malformed-archive",
+                }:
+                    p = (
+                        artifacts_dir
+                        / "qualification-evidence-regular-criterion-refresh-bench/shards/criterion-regression/criterion-refresh-bench.json"
+                    )
+                    mp = (
+                        artifacts_dir
+                        / "qualification-evidence-regular-criterion-refresh-bench/raw/criterion--criterion-refresh-bench.json"
+                    )
+                    meas = json.loads(mp.read_text(encoding="utf-8"))
+                    if scenario == "criterion-invalid-status":
+                        meas["status"] = "inconclusive"
+                        expected_error = "only pass is acceptable"
+                    elif scenario == "criterion-missing-diagnostic-warning":
+                        del meas["diagnostic_warnings"]
+                        expected_error = "Criterion diagnostic warnings are missing or malformed"
+                    elif scenario == "criterion-malformed-diagnostic-warning":
+                        meas["diagnostic_warnings"] = [
+                            {
+                                "code": "material_pair_outliers_below_median_gate",
+                                "benchmark": "refresh_bench/case_a",
+                                "pairs": [True],
+                            }
+                        ]
+                        expected_error = "Criterion diagnostic warnings are missing or malformed"
+                    elif scenario == "criterion-float-diagnostic-warning-pair":
+                        meas["diagnostic_warnings"] = [
+                            {
+                                "code": "material_pair_outliers_below_median_gate",
+                                "benchmark": "refresh_bench/case_a",
+                                "pairs": [1.0],
+                            }
+                        ]
+                        expected_error = "Criterion diagnostic warnings are missing or malformed"
+                    elif scenario == "criterion-mismatched-diagnostic-warning":
+                        meas["diagnostic_warnings"] = [
+                            {
+                                "code": "material_pair_outliers_below_median_gate",
+                                "benchmark": "bad",
+                                "pairs": [1],
+                            }
+                        ]
+                        expected_error = "structured comparison does not match raw estimates"
+                    elif scenario == "criterion-incomplete-pairs":
+                        meas["benchmarks"][0]["pairs"].pop()
+                        expected_error = "non-passing or incomplete pairs"
+                    elif scenario == "criterion-mismatched-provenance":
+                        meas["provenance"]["candidate"]["commit"] = OTHER_COMMIT
+                        expected_error = "provenance identities are incomplete or mismatched"
+                    elif scenario == "criterion-mismatched-criterion-version":
+                        meas["provenance"]["baseline"]["builds"]["criterion_version"] = "0.6.0"
+                        expected_error = "used mismatched Criterion versions"
+                    elif scenario == "criterion-mismatched-preload-identity":
+                        meas["provenance"]["candidate"]["builds"]["preload_library"]["sha256"] = "f" * 64
+                        expected_error = "baseline and candidate preload libraries differ"
+                    elif scenario == "criterion-mismatched-samples":
+                        next(sample for sample in meas["samples"] if sample["side"] == "candidate")[
+                            "source_commit"
+                        ] = OTHER_COMMIT
+                        expected_error = "sample source commit is mismatched"
+                    elif scenario == "criterion-missing-measurement-cpu":
+                        del meas["provenance"]["environment"]["host"]["topology"]["measurement_cpu_id"]
+                        expected_error = "measurement CPU affinity is missing or invalid"
+                    elif scenario == "criterion-mismatched-measurement-cpu":
+                        meas["samples"][0]["measurement_cpu_id"] = 1
+                        expected_error = "sample measurement CPU affinity is mismatched"
+                    elif scenario == "criterion-non-native-runner":
+                        meas["provenance"]["environment"]["runner"]["architecture"] = "ARM64"
+                        meas["provenance"]["environment"]["host"]["architecture"] = "aarch64"
+                        meas["provenance"]["environment"]["build"]["target"] = "aarch64-unknown-linux-gnu"
+                        expected_error = "must use a native Linux/AMD64 runner"
+                    elif scenario == "criterion-missing-execution-order-seed":
+                        del meas["execution_order_seed"]
+                        expected_error = "execution-order seed is missing or mismatched"
+                    elif scenario == "criterion-mismatched-execution-order-seed":
+                        meas["execution_order_seed"] += 1
+                        expected_error = "execution-order seed is missing or mismatched"
+                    elif scenario == "criterion-mismatched-execution-order":
+                        meas["execution_order"][0], meas["execution_order"][1] = (
+                            meas["execution_order"][1],
+                            meas["execution_order"][0],
+                        )
+                        expected_error = "execution order does not match its seed"
+                    elif scenario == "criterion-mismatched-execution-order-strategy":
+                        meas["execution_order_strategy"] = "fixed"
+                        expected_error = "paired protocol drifted"
+                    elif scenario == "criterion-missing-execution-context":
+                        del meas["criterion_settings"]
+                        expected_error = "Criterion sampling settings are missing or mismatched"
+                    elif scenario == "criterion-missing-sample-size":
+                        del meas["criterion_settings"]["sample_size"]
+                        expected_error = "Criterion sampling settings are missing or mismatched"
+                    elif scenario == "criterion-mismatched-sample-size":
+                        meas["criterion_settings"]["sample_size"] = 99
+                        expected_error = "Criterion sampling settings are missing or mismatched"
+                    elif scenario == "criterion-missing-measurement-time":
+                        del meas["criterion_settings"]["measurement_time_seconds"]
+                        expected_error = "Criterion sampling settings are missing or mismatched"
+                    elif scenario == "criterion-mismatched-measurement-time":
+                        meas["criterion_settings"]["measurement_time_seconds"] = 6
+                        expected_error = "Criterion sampling settings are missing or mismatched"
+                    elif scenario == "criterion-missing-warm-up":
+                        del meas["criterion_settings"]["warm_up_seconds"]
+                        expected_error = "Criterion sampling settings are missing or mismatched"
+                    elif scenario == "criterion-mismatched-warm-up":
+                        meas["criterion_settings"]["warm_up_seconds"] = 2
+                        expected_error = "Criterion sampling settings are missing or mismatched"
+                    elif scenario == "criterion-malformed-settings":
+                        meas["criterion_settings"]["measurement_time_seconds"] = "5"
+                        expected_error = "Criterion sampling settings are missing or mismatched"
+                    elif scenario == "criterion-boolean-numeric-setting":
+                        meas["criterion_settings"]["warm_up_seconds"] = True
+                        expected_error = "Criterion sampling settings are missing or mismatched"
+                    elif scenario == "criterion-float-numeric-setting":
+                        meas["criterion_settings"]["measurement_time_seconds"] = 5.0
+                        expected_error = "Criterion sampling settings are missing or mismatched"
+                    elif scenario == "criterion-missing-provenance":
+                        del meas["provenance"]
+                        expected_error = "missing provenance"
+                    elif scenario == "criterion-missing-preload-identity":
+                        del meas["provenance"]["baseline"]["builds"]["preload_library"]
+                        expected_error = "baseline preload library identity is missing or malformed"
+                    elif scenario == "criterion-missing-raw-evidence":
+                        meas["raw_evidence_files"] = []
+                        meas["raw_evidence"] = []
+                        expected_error = "must have one checksummed raw archive"
+                    elif scenario == "criterion-raw-digest":
+                        meas["raw_evidence"][0]["sha256"] = "0" * 64
+                        expected_error = "raw evidence digest mismatch"
+                    elif scenario == "criterion-malformed-archive":
+                        criterion_archive_path = (
+                            artifacts_dir
+                            / "qualification-evidence-regular-criterion-refresh-bench/raw/criterion-raw-criterion-refresh-bench/criterion-estimates-criterion-refresh-bench.tar.gz"
+                        )
+                        criterion_archive_path.write_bytes(b"not a gzip tar archive")
+                        archive_bytes = criterion_archive_path.read_bytes()
+                        meas["raw_evidence"][0]["size_bytes"] = len(archive_bytes)
+                        meas["raw_evidence"][0]["sha256"] = hashlib.sha256(archive_bytes).hexdigest()
+                        expected_error = "not a readable gzip tar archive"
+                    else:
+                        criterion_archive_path = (
+                            artifacts_dir
+                            / "qualification-evidence-regular-criterion-refresh-bench/raw/criterion-raw-criterion-refresh-bench/criterion-estimates-criterion-refresh-bench.tar.gz"
+                        )
+                        with tarfile.open(criterion_archive_path, "r:gz") as archive:
+                            entries = {
+                                member.name: archive.extractfile(member).read()
+                                for member in archive.getmembers()
+                                if member.isfile()
+                            }
+                        estimate_path = (
+                            f"runs/01-{meas['execution_order'][0]}/criterion/refresh_bench/case_a/new/estimates.json"
+                        )
+                        if scenario == "criterion-archive-estimate-mismatch":
+                            estimate = json.loads(entries[estimate_path])
+                            estimate["mean"]["estimate"] = 9_999.0
+                            entries[estimate_path] = json.dumps(estimate).encode()
+                        else:
+                            del entries[estimate_path]
+                        with tarfile.open(criterion_archive_path, "w:gz") as archive:
+                            for name, data in entries.items():
+                                info = tarfile.TarInfo(name)
+                                info.size = len(data)
+                                archive.addfile(info, io.BytesIO(data))
+                        archive_bytes = criterion_archive_path.read_bytes()
+                        meas["raw_evidence"][0]["size_bytes"] = len(archive_bytes)
+                        meas["raw_evidence"][0]["sha256"] = hashlib.sha256(archive_bytes).hexdigest()
+                        expected_error = "raw archive estimates do not match measurement sample 1"
+                    mp.write_text(json.dumps(meas, indent=2) + "\n", encoding="utf-8")
+                    mb = mp.read_bytes()
+                    rec = json.loads(p.read_text(encoding="utf-8"))
+                    rec["measurement"] = meas
+                    if scenario in {
+                        "criterion-archive-estimate-mismatch",
+                        "criterion-archive-incomplete",
+                        "criterion-malformed-archive",
+                    }:
+                        for attachment in rec["measurement_evidence"]["attachments"]:
+                            if attachment["path"] == meas["raw_evidence"][0]["path"]:
+                                attachment["bytes"] = meas["raw_evidence"][0]["size_bytes"]
+                                attachment["sha256"] = meas["raw_evidence"][0]["sha256"]
+                    rec["measurement_evidence"]["bytes"] = len(mb)
+                    rec["measurement_evidence"]["sha256"] = hashlib.sha256(mb).hexdigest()
+                    p.write_text(json.dumps(rec), encoding="utf-8")
                 elif scenario == "tampered-attachment":
                     att = (
                         artifacts_dir

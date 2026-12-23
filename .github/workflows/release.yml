@@ -649,7 +649,7 @@ jobs:
   qualification-regular:
     name: Packaged release qualification (regular / ${{ matrix.id }})
     needs: [build-release, test-release]
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner || 'ubuntu-latest' }}
     timeout-minutes: 120
     strategy:
       fail-fast: false
@@ -671,10 +671,12 @@ jobs:
             pgvector_version: ""
             release_version: "0.110.0"
           - id: criterion-diff-operators
+            runner: ubuntu-24.04
             artifact_name: qualification-evidence-regular-criterion-diff-operators
             image_mode: none
             pgvector_version: ""
           - id: criterion-refresh-bench
+            runner: ubuntu-24.04
             artifact_name: qualification-evidence-regular-criterion-refresh-bench
             image_mode: none
             pgvector_version: ""
@@ -750,6 +752,7 @@ jobs:
         if: matrix.release_version != '0.110.0' || github.ref_name == 'v0.110.0' || inputs.qualification_only == true
         env:
           QUALIFICATION_ONLY: ${{ inputs.qualification_only }}
+          PGT_RUNNER_CLASS: ${{ matrix.runner || 'ubuntu-latest' }}-linux-amd64
         run: |
           set +e
           ARCHIVE="$(find dist/release-linux-amd64 -maxdepth 1 -name '*.tar.gz' -print -quit)"

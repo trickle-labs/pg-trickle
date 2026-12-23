@@ -1950,15 +1950,22 @@ jobs:
           cargo nextest run --profile ci --test e2e_upgrade_tests --run-ignored all
 
   # ── Benchmark regression gate ───────────────────────────────────────────
-  # Measure both revisions on the same runner. Nightly compares against the
-  # last successful scheduled CI revision; manual runs accept an exact base.
+  # Compare each benchmark target with three interleaved baseline/candidate
+  # pairs. Nightly uses the last successful scheduled CI revision; manual runs
+  # accept an exact base.
   bench-regression:
-    name: Benchmark regression check
+    name: Benchmark regression check (${{ matrix.bench }})
     needs: release-qualification-contract
     runs-on: ubuntu-latest
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.run_benchmark_regression)
-    timeout-minutes: 90
+    timeout-minutes: 120
     continue-on-error: false
+    strategy:
+      fail-fast: false
+      matrix:
+        bench:
+          - refresh_bench
+          - diff_operators
     permissions:
       actions: read
       contents: read
@@ -1986,7 +1993,7 @@ jobs:
           restore-keys: |
             v3-cargo-bench-release-${{ runner.os }}-${{ env.ImageOS || 'unknown' }}-
 
-      - name: Fetch baseline for a same-run benchmark comparison
+      - name: Fetch exact baseline commit for paired comparison
         env:
           GH_TOKEN: ${{ github.token }}
           BENCH_BASE_REF: ${{ inputs.benchmark_base || (github.event_name == 'workflow_dispatch' && github.event.repository.default_branch) || '' }}
@@ -2001,46 +2008,30 @@ jobs:
             echo "::warning::No successful nightly CI baseline; comparing against the previous commit"
           fi
           git fetch --no-tags --depth=1 origin "$BENCH_BASE_REF"
-          git worktree add --detach "$RUNNER_TEMP/benchmark-base" FETCH_HEAD
+          BENCH_BASE_COMMIT=$(git rev-parse FETCH_HEAD)
+          echo "BENCH_BASE_COMMIT=$BENCH_BASE_COMMIT" >> "$GITHUB_ENV"
           printf 'Benchmark candidate: `%s`\n\nBaseline: `%s`\n' \
-            "$GITHUB_SHA" "$(git rev-parse FETCH_HEAD)" >> "$GITHUB_STEP_SUMMARY"
+            "$GITHUB_SHA" "$BENCH_BASE_COMMIT" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Measure candidate
-        run: |
-          ./scripts/run_benchmarks.sh -- --save-baseline candidate
+      - name: Run fixed paired benchmark comparison
         env:
-          BENCH_QUICK: "1"
-          CARGO_TARGET_DIR: ${{ github.workspace }}/target
-
-      - name: Clear candidate's current estimates
-        run: find target/criterion -type d -name new -prune -exec rm -rf {} +
-
-      - name: Measure baseline
+          PGS_RELEASE_MEASUREMENT_JSON: target/criterion-methodology/ci-${{ matrix.bench }}.json
+          PGT_RUNNER_CLASS: ubuntu-latest
         run: |
-          BENCH_PROJECT_DIR="$RUNNER_TEMP/benchmark-base" ./scripts/run_benchmarks.sh -- --save-baseline base
-        env:
-          BENCH_QUICK: "1"
-          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+          mkdir -p target/criterion-methodology
+          python3 scripts/run_release_criterion.py \
+            --baseline-ref "$BENCH_BASE_COMMIT" \
+            --shard-id "ci-${{ matrix.bench }}" \
+            --bench "${{ matrix.bench }}"
 
-      - name: Restore candidate estimates
-        run: |
-          find target/criterion -type d -name new -prune -exec rm -rf {} +
-          find target/criterion -type d -name candidate -print0 | while IFS= read -r -d '' source; do
-            cp -a "$source" "${source%/candidate}/new"
-          done
-
-      - name: Check for regressions
-        run: |
-          if ! python3 scripts/criterion_regression_check.py --baseline base --minimum-delta-ns 250 --require-pairs; then
-            # Shared runners can produce noisy microbenchmark samples. Re-run
-            # the candidate once on the same runner before failing the gate.
-            find target/criterion -type d -name new -prune -exec rm -rf {} +
-            ./scripts/run_benchmarks.sh -- --baseline base
-            python3 scripts/criterion_regression_check.py --baseline base --minimum-delta-ns 250 --require-pairs
-          fi
-        env:
-          BENCH_QUICK: "1"
-          PGT_BENCH_REGRESSION_THRESHOLD: "0.10"
+      - name: Retain paired benchmark evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: benchmark-regression-${{ matrix.bench }}
+          path: target/criterion-methodology/
+          retention-days: 90
+          if-no-files-found: warn
 
   # ── Benchmarks (non-blocking, Linux only) ───────────────────────────────
   # Expensive; run on weekly schedule and manual dispatch only.

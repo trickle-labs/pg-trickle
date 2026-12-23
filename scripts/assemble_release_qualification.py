@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import math
 import os
@@ -12,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -25,6 +27,7 @@ if str(ROOT / "benchmarks/pgvector") not in sys.path:
 import release_evidence  # noqa: E402
 import release_qualification_plan as plan_mod  # noqa: E402
 import run_release_centroid_cost as centroid_runner  # noqa: E402
+import run_release_criterion as criterion_runner  # noqa: E402
 import run_release_live_rag as live_rag_runner  # noqa: E402
 
 
@@ -421,6 +424,107 @@ def _merge_centroid_cost_measurements(
     return merged, len(ordered_cases)
 
 
+def _criterion_archive_json(archive: tarfile.TarFile, members: dict[str, tarfile.TarInfo], name: str) -> Any:
+    member = members.get(name)
+    if member is None or not member.isfile() or member.size > 8 * 1024 * 1024:
+        raise ValueError(f"Criterion raw archive is missing or has an invalid JSON member: {name}")
+    stream = archive.extractfile(member)
+    if stream is None:
+        raise ValueError(f"Criterion raw archive member cannot be read: {name}")
+    try:
+        return json.loads(stream.read())
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError(f"Criterion raw archive has malformed JSON: {name}") from error
+
+
+def _verify_criterion_archive(
+    archive_path: Path,
+    measurement: dict[str, Any],
+    *,
+    baseline_build: dict[str, Any],
+    candidate_build: dict[str, Any],
+) -> None:
+    try:
+        with tarfile.open(fileobj=io.BytesIO(archive_path.read_bytes()), mode="r:gz") as archive:
+            archive_members = archive.getmembers()
+            names = [member.name for member in archive_members]
+            if len(names) != len(set(names)) or any(name.startswith("/") or ".." in Path(name).parts for name in names):
+                raise ValueError("Criterion raw archive has duplicate or unsafe member paths")
+            members = {member.name: member for member in archive_members}
+            environment = measurement["provenance"]["environment"]
+            if _criterion_archive_json(archive, members, "environment.json") != environment:
+                raise ValueError("Criterion raw archive environment does not match provenance")
+            expected_builds = {"baseline": baseline_build, "candidate": candidate_build}
+            if _criterion_archive_json(archive, members, "builds.json") != expected_builds:
+                raise ValueError("Criterion raw archive build manifests do not match provenance")
+
+            samples = measurement["samples"]
+            for sample in samples:
+                order = sample["order"]
+                side = sample["side"]
+                prefix = f"runs/{order:02d}-{side}/criterion/"
+                estimates: dict[str, float] = {}
+                for name, member in members.items():
+                    if not name.startswith(prefix) or not name.endswith("/new/estimates.json"):
+                        continue
+                    label = "/".join(name[len(prefix) :].split("/")[:-2])
+                    estimate_data = _criterion_archive_json(archive, members, name)
+                    mean = estimate_data.get("mean") if isinstance(estimate_data, dict) else None
+                    value = mean.get("estimate", mean.get("point_estimate")) if isinstance(mean, dict) else None
+                    if (
+                        not label
+                        or isinstance(value, bool)
+                        or not isinstance(value, (int, float))
+                        or not math.isfinite(value)
+                        or value <= 0
+                        or label in estimates
+                    ):
+                        raise ValueError(f"Criterion raw archive has an invalid estimate: {name}")
+                    estimates[label] = float(value)
+                if not estimates or estimates != sample.get("estimates"):
+                    raise ValueError(
+                        f"Criterion raw archive estimates do not match measurement sample {order}"
+                    )
+                run_metadata = _criterion_archive_json(archive, members, f"runs/{order:02d}-{side}/run.json")
+                sample_metadata = {key: value for key, value in sample.items() if key != "estimates"}
+                side_build = baseline_build if side == "baseline" else candidate_build
+                run_build = _criterion_archive_json(archive, members, f"runs/{order:02d}-{side}/build.json")
+                if run_metadata != sample_metadata or run_build != side_build:
+                    raise ValueError(f"Criterion raw archive metadata does not match measurement sample {order}")
+    except (OSError, tarfile.TarError) as error:
+        raise ValueError("Criterion raw evidence is not a readable gzip tar archive") from error
+
+    recomputed = criterion_runner.compare_paired_estimates(
+        samples,
+        threshold=float(measurement["threshold_fraction"]),
+        minimum_delta_ns=float(measurement["minimum_absolute_delta_ns"]),
+        execution_order=tuple(measurement["execution_order"]),
+    )
+    warnings = measurement.get("diagnostic_warnings")
+    if not isinstance(warnings, list) or any(
+        not isinstance(warning, dict)
+        or set(warning) != {"code", "benchmark", "pairs"}
+        or warning.get("code") != "material_pair_outliers_below_median_gate"
+        or not isinstance(warning.get("benchmark"), str)
+        or not warning["benchmark"]
+        or not isinstance(warning.get("pairs"), list)
+        or not warning["pairs"]
+        or any(type(pair) is not int or pair not in (1, 2, 3) for pair in warning["pairs"])
+        or warning["pairs"] != sorted(set(warning["pairs"]))
+        for warning in warnings
+    ):
+        raise ValueError("Criterion diagnostic warnings are missing or malformed")
+    for key in (
+        "status",
+        "benchmarks",
+        "candidate_only_benchmarks",
+        "compared_benchmarks",
+        "diagnostic_warnings",
+    ):
+        if measurement.get(key) != recomputed.get(key):
+            raise ValueError(f"Criterion structured comparison does not match raw estimates ({key})")
+
+
 def _merge_criterion_measurements(
     ordered_shards: list[tuple[dict[str, Any], dict[str, Any], Path, Path]],
     *,
@@ -443,6 +547,7 @@ def _merge_criterion_measurements(
     benchmarks_by_label: dict[str, dict[str, Any]] = {}
     subfloor_by_label: dict[str, dict[str, Any]] = {}
     raw_evidence: set[str] = set()
+    diagnostic_warnings: list[dict[str, Any]] = []
     executed_benches: set[str] = set()
     shard_summaries: list[dict[str, Any]] = []
 
@@ -451,6 +556,14 @@ def _merge_criterion_measurements(
         measurement = record["measurement"]
         if measurement.get("kind") != "criterion":
             raise ValueError(f"criterion-regression shard {shard_id!r} has wrong measurement kind")
+        if measurement.get("status") != "pass":
+            raise ValueError(
+                f"criterion-regression shard {shard_id!r} status is {measurement.get('status')!r}; only pass is acceptable"
+            )
+        diagnostic_warnings.extend(
+            {"shard_id": shard_id, **warning}
+            for warning in measurement.get("diagnostic_warnings", [])
+        )
         if measurement.get("shard_id") != shard_id:
             raise ValueError(f"criterion-regression shard {shard_id!r} measurement shard_id mismatch")
         if measurement.get("baseline_version") != expected_baseline:
@@ -459,6 +572,125 @@ def _merge_criterion_measurements(
             )
         if float(measurement.get("minimum_absolute_delta_ns", -1.0)) != expected_floor:
             raise ValueError(f"criterion-regression shard {shard_id!r} materiality floor drifted")
+        if float(measurement.get("threshold_fraction", -1.0)) * 100 != expected_threshold_pct:
+            raise ValueError(f"criterion-regression shard {shard_id!r} relative threshold drifted")
+        if (
+            measurement.get("paired_repetitions") != 3
+            or measurement.get("execution_order_strategy") != criterion_runner.PAIRED_ORDER_STRATEGY
+        ):
+            raise ValueError(f"criterion-regression shard {shard_id!r} paired protocol drifted")
+        criterion_settings = measurement.get("criterion_settings")
+        if (
+            not isinstance(criterion_settings, dict)
+            or any(
+                type(criterion_settings.get(field)) is not int
+                for field in ("sample_size", "measurement_time_seconds", "warm_up_seconds")
+            )
+            or criterion_settings
+            != {
+                "sample_size": 100,
+                "measurement_time_seconds": 5,
+                "warm_up_seconds": 1,
+                "execution_context": "shared-per-shard-binary-working-directory-and-preload-path",
+            }
+        ):
+            raise ValueError(f"criterion-regression shard {shard_id!r} Criterion sampling settings are missing or mismatched")
+        provenance = measurement.get("provenance")
+        if not isinstance(provenance, dict) or provenance.get("schema_version") != 1:
+            raise ValueError(f"criterion-regression shard {shard_id!r} has missing provenance")
+        baseline_provenance = provenance.get("baseline")
+        candidate_provenance = provenance.get("candidate")
+        environment = provenance.get("environment")
+        if (
+            not isinstance(baseline_provenance, dict)
+            or baseline_provenance.get("release_version") != expected_baseline
+            or baseline_provenance.get("ref") != f"v{expected_baseline}"
+            or not isinstance(baseline_provenance.get("commit"), str)
+            or not isinstance(candidate_provenance, dict)
+            or candidate_provenance.get("commit") != candidate_commit
+            or not isinstance(environment, dict)
+            or not isinstance(environment.get("runner"), dict)
+            or not isinstance(environment.get("host"), dict)
+            or not isinstance(environment.get("toolchain"), dict)
+            or not isinstance(environment.get("build"), dict)
+            or not isinstance(environment.get("workflow"), dict)
+        ):
+            raise ValueError(f"criterion-regression shard {shard_id!r} provenance identities are incomplete or mismatched")
+        runner = environment["runner"]
+        host = environment["host"]
+        target = environment["build"].get("target")
+        if (
+            runner.get("os") != "Linux"
+            or str(runner.get("architecture", "")).lower() not in {"x64", "amd64"}
+            or str(host.get("architecture", "")).lower() not in {"x86_64", "amd64"}
+            or not isinstance(target, str)
+            or not target.startswith("x86_64-")
+            or "-linux-" not in target
+        ):
+            raise ValueError(f"criterion-regression shard {shard_id!r} must use a native Linux/AMD64 runner")
+        topology = host.get("topology")
+        measurement_cpu_id = topology.get("measurement_cpu_id") if isinstance(topology, dict) else None
+        available_cpu_ids = topology.get("available_cpu_ids") if isinstance(topology, dict) else None
+        if (
+            type(measurement_cpu_id) is not int
+            or measurement_cpu_id < 0
+            or not isinstance(available_cpu_ids, list)
+            or not any(type(cpu_id) is int and cpu_id == measurement_cpu_id for cpu_id in available_cpu_ids)
+        ):
+            raise ValueError(f"criterion-regression shard {shard_id!r} measurement CPU affinity is missing or invalid")
+        run_id = environment["workflow"].get("run_id")
+        if run_id is not None and not isinstance(run_id, str):
+            raise ValueError(f"criterion-regression shard {shard_id!r} workflow run ID is malformed")
+        expected_order_seed = criterion_runner.paired_order_seed(run_id, shard_id)
+        if type(measurement.get("execution_order_seed")) is not int or measurement["execution_order_seed"] != expected_order_seed:
+            raise ValueError(f"criterion-regression shard {shard_id!r} execution-order seed is missing or mismatched")
+        sample_sides = list(criterion_runner.paired_order_for_seed(expected_order_seed))
+        if measurement.get("execution_order") != sample_sides:
+            raise ValueError(f"criterion-regression shard {shard_id!r} execution order does not match its seed")
+        samples = measurement.get("samples")
+        if (
+            not isinstance(samples, list)
+            or len(samples) != len(sample_sides)
+            or [sample.get("side") for sample in samples if isinstance(sample, dict)] != sample_sides
+            or [sample.get("order") for sample in samples if isinstance(sample, dict)] != list(range(1, 7))
+        ):
+            raise ValueError(f"criterion-regression shard {shard_id!r} sample order is incomplete or mismatched")
+        for sample, side in zip(samples, sample_sides, strict=True):
+            if type(sample.get("measurement_cpu_id")) is not int or sample["measurement_cpu_id"] != measurement_cpu_id:
+                raise ValueError(f"criterion-regression shard {shard_id!r} sample measurement CPU affinity is mismatched")
+            expected_commit = candidate_commit if side == "candidate" else baseline_provenance["commit"]
+            if sample.get("source_commit") != expected_commit:
+                raise ValueError(f"criterion-regression shard {shard_id!r} sample source commit is mismatched")
+        for side, source in (("baseline", baseline_provenance), ("candidate", candidate_provenance)):
+            builds = source.get("builds")
+            if not isinstance(builds, dict) or not isinstance(builds.get("binaries"), dict):
+                raise ValueError(f"criterion-regression shard {shard_id!r} {side} build identity is missing")
+            if set(builds["binaries"]) != set(shard_spec["selector"]["benches"]):
+                raise ValueError(f"criterion-regression shard {shard_id!r} {side} binary inventory is incomplete")
+            preload = builds.get("preload_library")
+            if (
+                not isinstance(preload, dict)
+                or not isinstance(preload.get("path"), str)
+                or not preload["path"]
+                or isinstance(preload.get("size_bytes"), bool)
+                or not isinstance(preload.get("size_bytes"), int)
+                or preload["size_bytes"] <= 0
+                or not isinstance(preload.get("sha256"), str)
+                or re.fullmatch(r"[0-9a-f]{64}", preload["sha256"]) is None
+            ):
+                raise ValueError(f"criterion-regression shard {shard_id!r} {side} preload library identity is missing or malformed")
+        baseline_preload = baseline_provenance["builds"]["preload_library"]
+        candidate_preload = candidate_provenance["builds"]["preload_library"]
+        if any(baseline_preload[field] != candidate_preload[field] for field in ("size_bytes", "sha256")):
+            raise ValueError(f"criterion-regression shard {shard_id!r} baseline and candidate preload libraries differ")
+        baseline_criterion = baseline_provenance["builds"].get("criterion_version")
+        candidate_criterion = candidate_provenance["builds"].get("criterion_version")
+        if (
+            not isinstance(baseline_criterion, str)
+            or baseline_criterion != candidate_criterion
+            or environment["toolchain"].get("criterion_version") != candidate_criterion
+        ):
+            raise ValueError(f"criterion-regression shard {shard_id!r} used mismatched Criterion versions")
         shard_benches = measurement.get("benches")
         if shard_benches != shard_spec["selector"]["benches"]:
             raise ValueError(
@@ -474,6 +706,8 @@ def _merge_criterion_measurements(
             if not isinstance(item, dict) or not isinstance(item.get("label"), str):
                 raise ValueError(f"criterion-regression shard {shard_id!r} has invalid benchmark entry")
             label = item["label"]
+            if item.get("status") != "pass" or len(item.get("pairs", [])) != 3:
+                raise ValueError(f"criterion-regression shard {shard_id!r} benchmark {label!r} has non-passing or incomplete pairs")
             if label in benchmarks_by_label:
                 raise ValueError(f"criterion-regression duplicate benchmark label {label!r} across shards")
             delta_ns = item.get("delta_ns")
@@ -500,6 +734,30 @@ def _merge_criterion_measurements(
             if not path.is_relative_to(workspace) or not path.is_file():
                 raise ValueError(f"criterion-regression shard {shard_id!r} raw evidence file missing: {rel!r}")
             raw_evidence.add(path.relative_to(workspace).as_posix())
+        raw_records = measurement.get("raw_evidence")
+        raw_files = measurement.get("raw_evidence_files")
+        if (
+            not isinstance(raw_files, list)
+            or len(raw_files) != 1
+            or not isinstance(raw_records, list)
+            or len(raw_records) != 1
+            or not isinstance(raw_records[0], dict)
+            or raw_records[0].get("path") != raw_files[0]
+        ):
+            raise ValueError(f"criterion-regression shard {shard_id!r} must have one checksummed raw archive")
+        for raw_record in raw_records:
+            if not isinstance(raw_record, dict) or raw_record.get("path") not in raw_files:
+                raise ValueError(f"criterion-regression shard {shard_id!r} has invalid raw evidence record")
+            path = (workspace / raw_record["path"]).resolve()
+            data = path.read_bytes()
+            if len(data) != raw_record.get("size_bytes") or hashlib.sha256(data).hexdigest() != raw_record.get("sha256"):
+                raise ValueError(f"criterion-regression shard {shard_id!r} raw evidence digest mismatch")
+            _verify_criterion_archive(
+                path,
+                measurement,
+                baseline_build=baseline_provenance["builds"],
+                candidate_build=candidate_provenance["builds"],
+            )
         raw_evidence.add(log_path.relative_to(workspace).as_posix())
         shard_summaries.append(
             {
@@ -512,6 +770,7 @@ def _merge_criterion_measurements(
                 "started_at_utc": record.get("started_at_utc"),
                 "completed_at_utc": record.get("completed_at_utc"),
                 "duration_seconds": record.get("duration_seconds"),
+                "provenance": provenance,
             }
         )
 
@@ -533,10 +792,15 @@ def _merge_criterion_measurements(
         "minimum_absolute_delta_ns": expected_floor,
         "maximum_mean_regression_pct": max([0.0, *material_changes]),
         "maximum_raw_mean_regression_pct": max(
-            [0.0, *(item["regression_pct"] for item in ordered_benchmarks)]
+            [0.0, *(pair["regression_pct"] for item in ordered_benchmarks for pair in item["pairs"])]
         ),
         "subfloor_regressions": ordered_subfloor,
         "benchmarks": ordered_benchmarks,
+        "diagnostic_warnings": diagnostic_warnings,
+        "provenance_by_shard": [item["provenance"] for item in shard_summaries],
+        "candidate_only_benchmarks": sorted(
+            {label for _, record, _, _ in ordered_shards for label in record["measurement"].get("candidate_only_benchmarks", [])}
+        ),
         "raw_evidence_files": sorted(raw_evidence),
         "candidate_commit": candidate_commit,
         "artifact_digest": artifact_digest,

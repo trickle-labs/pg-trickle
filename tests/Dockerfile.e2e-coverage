@@ -64,7 +64,8 @@ RUN mkdir -p src/bin src/dvm/operators benches && \
     echo 'fn main() {}' > benches/refresh_bench.rs && \
     echo 'fn main() {}' > benches/diff_operators.rs && \
     echo 'fn main() {}' > benches/scheduler_bench.rs && \
-    echo 'fn main() {}' > benches/pgvector_bench.rs
+    echo 'fn main() {}' > benches/pgvector_bench.rs && \
+    echo 'fn main() {}' > benches/criterion_control.rs
 
 RUN --mount=type=cache,target=/root/.cargo/registry \
     --mount=type=cache,target=/root/.cargo/git \
