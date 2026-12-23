@@ -312,7 +312,11 @@ jobs:
         run: |
           set -euo pipefail
           git worktree add --detach "$RUNNER_TEMP/pgxn-src" "$RUNTIME_SHA"
-          (cd "$RUNNER_TEMP/pgxn-src" && python3 "$GITHUB_WORKSPACE/scripts/package_pgxn.py" "$TAG" "$RUNTIME_SHA")
+          (
+            cd "$RUNNER_TEMP/pgxn-src"
+            python3 "$GITHUB_WORKSPACE/scripts/package_pgxn.py" "$TAG" "$RUNTIME_SHA"
+            ./scripts/check_version_sync.sh --expected-tag "$TAG" --archive "pg_trickle-${VERSION}.zip"
+          )
           mv "$RUNNER_TEMP/pgxn-src/pg_trickle-${VERSION}.zip" pub-verified/
           git worktree remove --force "$RUNNER_TEMP/pgxn-src"
           python3 scripts/verify_pgxn_archive.py "pub-verified/pg_trickle-${VERSION}.zip"
@@ -320,7 +324,6 @@ jobs:
             --manifest "$CONTRACT" \
             --archive "pub-verified/pg_trickle-${VERSION}.zip" \
             --output pub-verified/PGXN.json
-          ./scripts/check_version_sync.sh --expected-tag "$TAG" --archive "pub-verified/pg_trickle-${VERSION}.zip"
 
       - name: Reproduce and verify historical schema v1 PGXN archive
         if: steps.meta.outputs.schema_version == '1'
@@ -332,7 +335,11 @@ jobs:
         run: |
           set -euo pipefail
           git worktree add --detach "$RUNNER_TEMP/pgxn-src" "$RUNTIME_SHA"
-          (cd "$RUNNER_TEMP/pgxn-src" && python3 "$GITHUB_WORKSPACE/scripts/package_pgxn.py" "$TAG" "$RUNTIME_SHA")
+          (
+            cd "$RUNNER_TEMP/pgxn-src"
+            python3 "$GITHUB_WORKSPACE/scripts/package_pgxn.py" "$TAG" "$RUNTIME_SHA"
+            ./scripts/check_version_sync.sh --expected-tag "$TAG" --archive "pg_trickle-${VERSION}.zip"
+          )
           mv "$RUNNER_TEMP/pgxn-src/pg_trickle-${VERSION}.zip" pub-verified/
           git worktree remove --force "$RUNNER_TEMP/pgxn-src"
           python3 scripts/verify_pgxn_archive.py "pub-verified/pg_trickle-${VERSION}.zip"
@@ -340,7 +347,6 @@ jobs:
             --manifest "$CONTRACT" \
             --archive "pub-verified/pg_trickle-${VERSION}.zip" \
             --output pub-verified/PGXN.json
-          ./scripts/check_version_sync.sh --expected-tag "$TAG" --archive "pub-verified/pg_trickle-${VERSION}.zip"
 
       - name: Stage GitHub Release assets and accurate provenance notes
         if: steps.meta.outputs.schema_version == '1'
