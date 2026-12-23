@@ -175,11 +175,15 @@ def _validate_common_shard(
 
     if suite_spec.get("runtime"):
         artifact_stub = {"sha256": artifact_digest, "payload_manifest": payload_manifest}
+        expected_upgrade_case = "published-v0.109.0-upgrade"
+        if suite_spec.get("runtime_payload_source") == "pgxn-source-build":
+            expected_upgrade_case = f"published-v{release_evidence._expected_pgxn_upgrade_version(contract)}-upgrade"
         release_evidence.validate_installation(
             record,
             suite_spec,
             artifact_stub,
             contract.get("database_settings", {}),
+            expected_upgrade_case=expected_upgrade_case,
         )
     if suite_spec.get("requires_postgresql"):
         pg_ver = record.get("postgresql_version")

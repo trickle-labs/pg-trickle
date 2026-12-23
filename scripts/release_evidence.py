@@ -28,16 +28,30 @@ V0110_EVIDENCE_ONLY_MEASUREMENTS = {
 }
 
 
+def _expected_pgxn_upgrade_version(contract: dict) -> str:
+    source_versions = contract.get("source_versions")
+    if isinstance(source_versions, list) and source_versions:
+        return max(source_versions, key=lambda item: tuple(map(int, str(item).split("."))))
+    if contract.get("release_version") == "0.110.0":
+        return "0.109.0"
+    raise ValueError("contract source_versions is required to determine published PGXN upgrade baseline")
+
+
 def validate_v0110_measurement(
     suite_id: str, measurement: dict, suite_results: list[dict], contract: dict, spec: dict
 ) -> None:
-    if contract.get("release_version") != "0.110.0" or suite_id not in V0110_EVIDENCE_ONLY_MEASUREMENTS:
-        raise ValueError(f"{suite_id} is not a v0.110.0 structured measurement")
+    release_version = contract.get("release_version")
+    try:
+        version_tuple = tuple(map(int, str(release_version).split(".")))
+    except ValueError:
+        version_tuple = (0, 0, 0)
+    if version_tuple < (0, 110, 0) or suite_id not in V0110_EVIDENCE_ONLY_MEASUREMENTS:
+        raise ValueError(f"{suite_id} is not a v0.110.0+ structured measurement")
     matching = [item for item in suite_results if item.get("suite_id") == suite_id]
     if len(matching) != 1 or matching[0].get("status") != "passed":
         raise ValueError(f"{suite_id} measurement has no unique passing suite result")
     if (suite_id == "pgxn-source-preflight" and measurement.get("schema_version") != 1) \
-            or (suite_id != "pgxn-source-preflight" and measurement.get("extension_version") != "0.110.0") \
+            or (suite_id != "pgxn-source-preflight" and measurement.get("extension_version") != release_version) \
             or (suite_id == "polling-snapshot-witness" and measurement.get("schema_version") != 1):
         raise ValueError(f"{suite_id} measurement schema or extension version is invalid")
 
@@ -104,7 +118,9 @@ def validate_v0110_measurement(
             raise ValueError("window partition matrix is incomplete")
         return
 
-    statuses = ("source_build", "fresh_install_smoke", "published_v0_109_0_upgrade",
+    previous_version = _expected_pgxn_upgrade_version(contract)
+    previous_key = f"published_v{previous_version.replace('.', '_')}_upgrade"
+    statuses = ("source_build", "fresh_install_smoke", previous_key,
                 "supported_upgrade_matrix", "unsupported_source_and_overlay_containment")
     if any(measurement.get(key) != "passed" for key in statuses):
         raise ValueError("PGXN source preflight contains a missing or failed qualification stage")
@@ -372,6 +388,8 @@ def validate_installation(
     spec: dict[str, object],
     artifact: dict[str, object],
     database_settings: dict[str, str],
+    *,
+    expected_upgrade_case: str = "published-v0.109.0-upgrade",
 ) -> None:
     if not spec.get("runtime"):
         return
@@ -390,7 +408,10 @@ def validate_installation(
     payload_source = spec.get("runtime_payload_source", "release-artifact")
     if payload_source == "pgxn-source-build":
         runtime_payload = source_build_payload_manifest(
-            candidate_payload, result.get("measurement"), str(result.get("candidate_commit", ""))
+            candidate_payload,
+            result.get("measurement"),
+            str(result.get("candidate_commit", "")),
+            expected_upgrade_case=expected_upgrade_case,
         )
     elif payload_source != "release-artifact":
         raise ValueError(f"runtime suite {result.get('suite_id')!r} has an unsupported payload source")
@@ -656,7 +677,16 @@ def structured_evidence(args: argparse.Namespace, parser: argparse.ArgumentParse
                 raise ValueError(f"suite {suite_id!r} has an empty case selection")
             validate_case_evidence(result, spec)
         if "installation_observations" in required_fields:
-            validate_installation(result, spec, artifact, contract.get("database_settings", {}))
+            expected_upgrade_case = "published-v0.109.0-upgrade"
+            if spec.get("runtime_payload_source") == "pgxn-source-build":
+                expected_upgrade_case = f"published-v{_expected_pgxn_upgrade_version(contract)}-upgrade"
+            validate_installation(
+                result,
+                spec,
+                artifact,
+                contract.get("database_settings", {}),
+                expected_upgrade_case=expected_upgrade_case,
+            )
         if "attempts" in required_fields:
             validate_attempts(result, spec)
 

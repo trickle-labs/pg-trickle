@@ -40,7 +40,10 @@ def main() -> int:
     version = sys.argv[1]
     if version not in {"0.8.7", "1.0.0"}:
         raise ValueError(f"unsupported pgvector version: {version}")
-    contract = json.loads(Path("tests/release/v0.109.0-qualification.json").read_text())
+    qualification_path = Path(
+        os.environ.get("PGT_QUALIFICATION_PATH", "tests/release/v0.109.0-qualification.json")
+    )
+    contract = json.loads(qualification_path.read_text(encoding="utf-8"))
     suite = next(item for item in contract["required_suites"] if item["id"] == f"pgvector-{version}")
     cases = [case.split("::", 1) for case in suite["required_cases"]]
     binaries = sorted({binary for binary, _ in cases})

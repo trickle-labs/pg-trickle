@@ -646,9 +646,9 @@ SET pg_trickle.refresh_strategy = 'auto';
 ### Concurrent shadow FULL refresh
 
 > [!NOTE]
-> **v0.110.0 containment (#1519):** Unqualified Shadow FULL execution
+> **v0.110.0 / v0.111.0 containment (#1519):** Unqualified Shadow FULL execution
 > (manual, scheduled, automatic strategy selection, and concurrent refresh
-> entrypoints) is explicitly disabled in v0.110.0 shipping packages even when
+> entrypoints) is explicitly disabled in v0.110.0 and v0.111.0 shipping packages even when
 > `pg_trickle.full_refresh_strategy` is set to `'shadow_preferred'`,
 > `'shadow_required'`, or `'auto'`. Ordinary `locked` FULL refresh and
 > DIFFERENTIAL refresh remain unaffected, and `pgtrickle.shadow_build_status()`,

@@ -157,6 +157,10 @@ CANDIDATE_E2E_SUITES: tuple[str, ...] = (
     "error-transparency-pg186",
     "immediate-nested-join-1762",
     "covering-index-migration-1763",
+    "scheduler-eligibility-1681",
+    "bounded-join-refresh-1671",
+    "frontier-keys-1682",
+    "shadow-full-containment",
     "wal-retirement",
     "partition-retention",
 )
@@ -624,11 +628,14 @@ def validate_workflow_dag(contract: dict[str, Any], workflow: str) -> None:
             "matrix.release_version != '0.110.0'" not in block
             or "inputs.qualification_only == true" not in block
             or "github.ref_name == 'v0.110.0'" not in block
+            or "github.ref_name == 'v0.111.0'" not in block
         ):
             raise ValueError(f"{job_name} does not gate version-specific matrix entries")
+        contract_ver = tuple(map(int, str(contract["release_version"]).split(".")))
         entries = [
             entry for entry in entries
-            if not entry.get("release_version") or entry["release_version"] == contract["release_version"]
+            if not entry.get("release_version")
+            or contract_ver >= tuple(map(int, entry["release_version"].split(".")))
         ]
         expected_jobs = [job for job in plan["jobs"] if job["lane"] == lane]
         if len(entries) != len(expected_jobs):

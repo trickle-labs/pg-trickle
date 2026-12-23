@@ -50,7 +50,11 @@ def payload_digest(files: list[dict[str, int | str]]) -> str:
 
 
 def source_build_payload_manifest(
-    release_payload: object, measurement: object, candidate_commit: str
+    release_payload: object,
+    measurement: object,
+    candidate_commit: str,
+    *,
+    expected_upgrade_case: str = "published-v0.109.0-upgrade",
 ) -> dict[str, object]:
     if not isinstance(release_payload, dict) or not isinstance(release_payload.get("files"), list):
         raise ValueError("release artifact payload manifest is missing")
@@ -71,7 +75,7 @@ def source_build_payload_manifest(
         "archive-build-and-verification",
         "source-build",
         "fresh-install-smoke",
-        "published-v0.109.0-upgrade",
+        expected_upgrade_case,
         "supported-upgrade-matrix",
         "unsupported-source-and-overlay-containment",
     }
