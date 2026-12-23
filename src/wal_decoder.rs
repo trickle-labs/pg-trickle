@@ -919,12 +919,17 @@ pub fn poll_wal_changes(
                 data: data.clone(),
             })
             .collect::<Vec<_>>();
-        let source_free_prefix = source_free_prefix_len(&raw)?;
-        if source_free_prefix > 0 {
-            let max_changes = crate::receipt::receipt_ack_row_limit(source_free_prefix)
-                .ok_or_else(|| {
+        let source_free = source_free_prefix_len(&raw)?;
+        let consumable = if source_free > 0 {
+            source_free
+        } else {
+            acknowledged_replay_len(source_oid, &raw)?
+        };
+        if consumable > 0 {
+            let max_changes =
+                crate::receipt::receipt_ack_row_limit(consumable).ok_or_else(|| {
                     PgTrickleError::WalTransitionError(
-                        "source-free WAL prefix exceeds PostgreSQL's row-count bound".into(),
+                        "WAL replay prefix exceeds PostgreSQL's row-count bound".into(),
                     )
                 })?;
             let sql = format!(
@@ -948,18 +953,21 @@ pub fn poll_wal_changes(
                     ))
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            let expected = messages[..source_free_prefix]
+            let expected = messages[..consumable]
                 .iter()
                 .map(|(lsn, xid, data, _)| (lsn.clone(), xid.clone(), data.clone()))
                 .collect::<Vec<_>>();
             if actual != expected {
                 return Err(PgTrickleError::WalTransitionError(format!(
-                    "source-free WAL prefix acknowledgement mismatch for source OID {}",
+                    "WAL replay prefix acknowledgement mismatch for source OID {}",
                     oid_u32
                 )));
             }
+            if source_free == 0 {
+                return Ok(());
+            }
             let mut start = 0;
-            for end in receipt_transaction_ends(&raw[..source_free_prefix])? {
+            for end in receipt_transaction_ends(&raw[..consumable])? {
                 let xid = raw[start].source_xid.as_deref().ok_or_else(|| {
                     PgTrickleError::WalTransitionError(
                         "source-free WAL transaction has no transaction ID".into(),
@@ -1230,17 +1238,18 @@ fn load_wal_receipts(
     source_oid: pg_sys::Oid,
     status: &str,
     limit: i32,
+    first_id: i64,
 ) -> Result<Vec<WalReceipt>, PgTrickleError> {
     Spi::connect(|client| {
         let rows = client
             .select(
                 "WITH cutoff AS ( \
                      SELECT receipt_id FROM pgtrickle.pgt_wal_receipts \
-                      WHERE source_relid = $1 AND status = $2 \
+                      WHERE source_relid = $1 AND status = $2 AND receipt_id >= $4 \
                       ORDER BY receipt_id LIMIT $3 \
                  ), boundary AS ( \
                      SELECT receipt_id FROM pgtrickle.pgt_wal_receipts \
-                      WHERE source_relid = $1 AND status = $2 \
+                      WHERE source_relid = $1 AND status = $2 AND receipt_id >= $4 \
                         AND receipt_id >= \
                             (SELECT max(receipt_id) FROM cutoff) \
                         AND data LIKE 'COMMIT %' \
@@ -1248,11 +1257,16 @@ fn load_wal_receipts(
                  ) \
                  SELECT receipt_id, slot_name, lsn::text, source_xid::text, data, source_change \
                    FROM pgtrickle.pgt_wal_receipts \
-                  WHERE source_relid = $1 AND status = $2 \
+                  WHERE source_relid = $1 AND status = $2 AND receipt_id >= $4 \
                     AND receipt_id <= (SELECT receipt_id FROM boundary) \
                   ORDER BY receipt_id",
                 None,
-                &[source_oid.into(), status.into(), limit.into()],
+                &[
+                    source_oid.into(),
+                    status.into(),
+                    limit.into(),
+                    first_id.into(),
+                ],
             )
             .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
         let mut receipts = Vec::new();
@@ -1442,15 +1456,56 @@ fn source_free_prefix_len(receipts: &[WalReceipt]) -> Result<usize, PgTrickleErr
     Ok(prefix)
 }
 
+// A crash can rewind a logical slot behind already committed acknowledgements.
+// Prove the entire transaction before consuming it without a second buffer write.
+fn acknowledged_replay_len(
+    source_oid: pg_sys::Oid,
+    raw: &[WalReceipt],
+) -> Result<usize, PgTrickleError> {
+    let Some(first) = raw.first() else {
+        return Ok(0);
+    };
+    let Some(id) = Spi::get_one_with_args::<i64>(
+        "SELECT receipt_id FROM pgtrickle.pgt_wal_receipts \
+         WHERE source_relid = $1 AND lsn = $2::pg_lsn AND data = $3 \
+           AND slot_name = $4 AND status = 'ACKNOWLEDGED'",
+        &[
+            source_oid.into(),
+            first.lsn.as_str().into(),
+            first.data.as_str().into(),
+            first.slot_name.as_str().into(),
+        ],
+    )
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+    else {
+        return Ok(0);
+    };
+    let stored = load_wal_receipts(source_oid, "ACKNOWLEDGED", 1, id)?;
+    let end = stored.len();
+    if end == 0
+        || !raw
+            .get(..end)
+            .is_some_and(|rows| same_receipt_transaction(rows, &stored))
+    {
+        return Err(PgTrickleError::WalTransitionError(
+            "decoded transaction differs from its acknowledged WAL receipts".into(),
+        ));
+    }
+    receipt_transaction_ends(&stored)?;
+    Ok(end)
+}
+
 fn same_receipt_transaction(raw: &[WalReceipt], applied: &[WalReceipt]) -> bool {
     raw.len() == applied.len()
         && raw.iter().zip(applied).all(|(message, receipt)| {
-            receipt_matches_decoded_message(
-                receipt,
-                &message.lsn,
-                message.source_xid.as_deref(),
-                &message.data,
-            )
+            message.slot_name == receipt.slot_name
+                && message.source_change == receipt.source_change
+                && receipt_matches_decoded_message(
+                    receipt,
+                    &message.lsn,
+                    message.source_xid.as_deref(),
+                    &message.data,
+                )
         })
 }
 
@@ -1637,7 +1692,7 @@ pub fn replay_pending_wal_receipts(change_schema: &str) -> Result<(), PgTrickleE
             let receipt_limit = config::pg_trickle_wal_max_changes_per_poll()
                 .max(1)
                 .min(i32::MAX as i64) as i32;
-            let receipts = load_wal_receipts(dep.source_relid, "RECEIVED", receipt_limit)?;
+            let receipts = load_wal_receipts(dep.source_relid, "RECEIVED", receipt_limit, 0)?;
             if receipts.is_empty() {
                 return Ok(());
             }
@@ -1727,6 +1782,11 @@ fn acknowledge_receipt_batch(
         first.slot_name, peek_limit
     );
     let raw = read_decoded_messages(&peek_sql, &first.slot_name, &filters)?;
+    // Polling drains a rewound slot before newer APPLIED transactions can be acknowledged.
+    let start = source_free_prefix_len(&raw)?;
+    if acknowledged_replay_len(source_oid, &raw[start..])? > 0 {
+        return Ok(());
+    }
     let (consumed, represented, already_confirmed) =
         represented_slot_prefix(&raw, receipts, lsn_position(&confirmed)?)?;
     if consumed > 0 {
@@ -1804,7 +1864,7 @@ pub fn acknowledge_pending_wal_receipts(change_schema: &str) -> Result<(), PgTri
             let receipt_limit = config::pg_trickle_wal_max_changes_per_poll()
                 .max(1)
                 .min(i32::MAX as i64) as i32;
-            let receipts = load_wal_receipts(dep.source_relid, "APPLIED", receipt_limit)?;
+            let receipts = load_wal_receipts(dep.source_relid, "APPLIED", receipt_limit, 0)?;
             if receipts.is_empty() {
                 return Ok(());
             }
@@ -4089,6 +4149,28 @@ mod tests {
             (3, 0, 0),
             "a trailing partial transaction must remain unconsumed"
         );
+    }
+
+    #[test]
+    fn test_receipt_rewind_requires_exact_source_slot_and_frame() {
+        let raw = decoded_transaction(
+            42,
+            &[
+                ("table public.src: INSERT: id[int4]:1", true),
+                ("table public.journal: INSERT: id[int4]:1", false),
+            ],
+        );
+        let mut stored = raw.clone();
+        stored[2].data = "pgtrickle:non-source:42:17".into();
+        assert!(same_receipt_transaction(&raw, &stored));
+        assert!(!same_receipt_transaction(&raw[..3], &stored));
+        stored[1].data.push('2');
+        assert!(!same_receipt_transaction(&raw, &stored));
+        stored[1].source_change = false;
+        assert!(!same_receipt_transaction(&raw, &stored));
+        stored[1] = raw[1].clone();
+        stored[0].slot_name = "other".into();
+        assert!(!same_receipt_transaction(&raw, &stored));
     }
 
     #[test]
