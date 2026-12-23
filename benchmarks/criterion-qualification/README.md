@@ -269,6 +269,13 @@ the same shared execution context as release comparisons, without changing an
 engine benchmark or adding the control target to the release benchmark
 inventory.
 
+Current shared-context negative controls in [run 51200224531](https://github.com/trickle-labs/pg-trickle/actions/runs/51200224531)
+detected the doubled loop in all three pairs on both native Linux/AMD64
+classes. The median changes were +99.59% / +21.49 µs on Ubuntu 22.04 (Azure
+AMD EPYC 9V45) and +100.16% / +36.20 µs on Ubuntu 24.04 (EC2 Xeon 6975P-C).
+These regression controls establish detection sensitivity for a large known
+change; they do not establish A/A stability, which is reported separately.
+
 Methodology and scheduled/manual comparison artifacts retain raw reports and
 Criterion samples for 90 days.
 
