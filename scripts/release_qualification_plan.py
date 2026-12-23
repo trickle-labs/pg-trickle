@@ -591,6 +591,13 @@ def validate_workflow_dag(contract: dict[str, Any], workflow: str) -> None:
     """Verify .github/workflows/release.yml matches the parallel qualification plan fail-closed."""
     plan = build_plan(contract)
 
+    route_block = _job_block(workflow, "publication-route")
+    if (
+        "github.event_name == 'workflow_dispatch'" not in route_block
+        or "inputs.qualification_only == true" not in route_block
+    ):
+        raise ValueError("publication-route must run for qualification-only workflow_dispatch")
+
     # S1 policy must remain intact.
     s1_block = _job_block(workflow, "s1-release")
     if "qualification_mode: release" not in s1_block or _needs(s1_block, "s1-release") != {"preflight"}:

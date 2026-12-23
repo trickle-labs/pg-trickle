@@ -36,7 +36,9 @@ permissions:
 jobs:
   publication-route:
     name: Route accepted releases without duplicate qualification
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    if: >-
+      (github.event_name == 'push' && github.ref_type == 'tag') ||
+      (github.event_name == 'workflow_dispatch' && inputs.qualification_only == true)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:

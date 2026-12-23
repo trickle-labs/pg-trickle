@@ -703,6 +703,16 @@ class ParallelQualificationPlanTests(unittest.TestCase):
         plan_mod.validate_workflow_dag(self.contract, self.workflow)
         gate.check_parallel_qualification_dag(self.contract, self.workflow)
 
+        skipped_dispatch_route = self.workflow.replace(
+            "inputs.qualification_only == true)",
+            "inputs.qualification_only == false)",
+            1,
+        )
+        with self.assertRaisesRegex(
+            ValueError, "publication-route must run for qualification-only workflow_dispatch"
+        ):
+            plan_mod.validate_workflow_dag(self.contract, skipped_dispatch_route)
+
         unconditional_versioned_jobs = self.workflow.replace(
             "matrix.release_version != '0.110.0' || github.ref_name == 'v0.110.0' || github.ref_name == 'v0.111.0' || inputs.qualification_only == true",
             "true",
