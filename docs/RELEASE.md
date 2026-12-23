@@ -132,6 +132,108 @@ instead of re-running `release.yml`:
    the verified Linux release packages with 158-file byte-for-byte payload
    verification and zero extension recompilation.
 
+### Targeted qualification recovery (v0.111.0 and later)
+
+For interrupted or partially failed release qualification on `v0.111.0` and
+subsequent releases, use the version-independent framework in
+[`scripts/qualification_recovery.py`](../scripts/qualification_recovery.py) and
+the reusable non-publishing workflow
+[`.github/workflows/release-qualification-recovery.yml`](../.github/workflows/release-qualification-recovery.yml).
+Historical `v0.110.0` recovery contracts, scripts, workflows, and failed-run
+records remain frozen and read-only compatible through `load_any_recovery_contract`.
+
+The schemas are committed at
+[`tests/release/schemas/qualification-recovery-contract-v2.schema.json`](../tests/release/schemas/qualification-recovery-contract-v2.schema.json)
+and
+[`tests/release/schemas/qualification-recovery-acceptance-v2.schema.json`](../tests/release/schemas/qualification-recovery-acceptance-v2.schema.json).
+
+#### Failure classification allowlist
+
+| Failure category | Recoverable | Action | Required treatment |
+|---|---|---|---|
+| `evidence_aggregation_or_parsing_defect` | Yes | `replay` | Replay verified original evidence |
+| `execution_count_extraction_defect` | Yes | `replay` | Reconstruct counts from genuine machine-readable results |
+| `runner_cancellation_or_infra_interruption` | Yes | `rerun` | Rerun only affected stages |
+| `packaging_verification_tooling_failure` | Yes | `rerun` | Correct tooling and rerun affected verification stages |
+| `cnpg_build_or_payload_verification_interruption` | Yes | `rerun` | Recover only affected platform stages |
+| `missing_or_expired_evidence` | Yes | `rerun` | Rerun affected stages if safely authorized |
+| `correctness_failure` | No | `block` | Remain blocked |
+| `durability_failure` | No | `block` | Remain blocked |
+| `security_failure` | No | `block` | Remain blocked |
+| `performance_regression` | No | `block` | Remain blocked |
+| `unknown_or_ambiguous_failure` | No | `block` | Remain blocked pending investigation |
+
+Any unlisted category fails closed as blocked. Genuine runtime, durability,
+security, or Criterion regression failures cannot be recovered or waived.
+
+#### Maintainer procedure
+
+1. **Diagnose the failure.** Inspect the original `release.yml` run, attempt,
+   logs, and retained artifacts. Confirm whether the underlying execution passed
+   and only aggregation/parsing failed, or whether an infrastructure or tooling
+   interruption prevented completion. Never rewrite the original workflow
+   conclusion.
+2. **Classify recoverability.** Map each affected stage to one category in the
+   allowlist above. If any failure is a genuine correctness, durability,
+   security, performance, or ambiguous failure, stop and fix the root cause in
+   a new candidate instead of recovering.
+3. **Author and authorize the v2 recovery contract.** Pin the release version,
+   frozen runtime candidate SHA, intended release SHA (if different), original
+   `release.yml` run/attempt/workflow identity, qualification contract path and
+   SHA-256, exact package and evidence artifact IDs and SHA-256s, approved
+   recovery tooling SHA, bounded execution budget (`max_recovery_attempts` and
+   `max_total_stage_runs`), permitted diff paths, and exact `allowed_stages`.
+   Build-input changes (`src/`, `sql/`, `Cargo.toml`, `vendor/`, Dockerfiles,
+   etc.) cannot be treated as evidence-equivalent without
+   `allows_package_rebuild: true` and explicit re-authorization of dependent
+   stages. Compute the digest with
+   `python3 scripts/qualification_recovery.py contract-hash --contract <file>`
+   and post an explicit admin approval comment on the release tracker naming
+   the version, source run/attempt, candidate/intended/tooling commits,
+   approved stages, contract SHA-256, and confirming no publication or tag is
+   authorized.
+4. **Review the non-executing recovery plan.** Validate locally or dispatch
+   `release-qualification-recovery.yml` with `mode=plan`:
+   ```bash
+   python3 scripts/qualification_recovery.py validate-contract --contract tests/release/v0.X.Y-recovery.json
+   python3 scripts/qualification_recovery.py plan --contract tests/release/v0.X.Y-recovery.json --verify-git
+   ```
+   Confirm every unaffected passing stage (especially successful Criterion
+   shards) is marked `reused`, only authorized stages are `replayed` or `rerun`,
+   and `blocked` is empty.
+5. **Replay evidence or rerun affected stages.** Dispatch
+   `release-qualification-recovery.yml` from `main` with `mode=recover`. The
+   workflow has strictly read-only permissions and never publishes tags,
+   GitHub Releases, GHCR images, or PGXN archives. Evidence replay verifies
+   original ZIP/log/measurement checksums and keeps original files untouched
+   alongside derived output. CNPG recovery uses copy-only payload verification
+   from the verified original Linux packages. Targeted shard reruns verify the
+   original package checksum before invoking `run_release_qualification_job.py`.
+6. **Validate the final v2 acceptance record.** Confirm every required suite,
+   case, platform package, CNPG platform, and Criterion shard passes with zero
+   missing or duplicate items. For Criterion evidence under the approved PR #1797
+   methodology (three predetermined adjacent pairs, regression only when median
+   relative increase `> 10%` and median absolute increase `>= 250 ns`), verify
+   that original baseline/candidate provenance, runner/provider/image, CPU
+   topology and `measurement_cpu_id`, toolchain, execution order strategy/seed,
+   all three pairs, `diagnostic_warnings`, and raw archive path/size/SHA-256
+   are preserved byte-for-byte unchanged. Validate the record with:
+   ```bash
+   python3 scripts/qualification_recovery.py validate-acceptance \
+     --acceptance QUALIFICATION-RECOVERY-ACCEPTANCE.json \
+     --expected-version 0.X.Y \
+     --expected-candidate <runtime-sha> \
+     --expected-evidence-sha256 <original-release-evidence-sha256> \
+     --result-artifact-id <uploaded-acceptance-artifact-id> \
+     --result-artifact-sha256 <uploaded-acceptance-artifact-sha256> \
+     --output-entry recovery-entry.json
+   ```
+7. **Hand off to publication-only delivery (#1784).** Attach the validated
+   `recovery_records[]` entry emitted by `validate-acceptance` to the v2
+   publication contract consumed by `release-publish-qualified.yml`. The
+   publication workflow validates and preserves this record without rerunning
+   qualification or Criterion.
+
 ### v0.107.0 evidence and support tiers
 
 The [v0.107.0 qualification contract](../tests/release/v0.107.0-qualification.json)
