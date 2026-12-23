@@ -38,7 +38,7 @@ jobs:
     name: Route accepted releases without duplicate qualification
     if: >-
       (github.event_name == 'push' && github.ref_type == 'tag') ||
-      (github.event_name == 'workflow_dispatch' && inputs.qualification_only == true)
+      (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.qualification_only == true)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -120,8 +120,8 @@ jobs:
     needs: [publication-route]
     if: >-
       always() &&
-      needs.publication-route.result != 'cancelled' &&
-      needs.publication-route.outputs.publication_only != 'true'
+      needs.publication-route.result == 'success' &&
+      needs.publication-route.outputs.publication_only == 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -349,13 +349,13 @@ jobs:
           fi
 
           # Copy shared library
-          find "${PKG_DIR}" -name '*.so' -o -name '*.dylib' | while read f; do
+          find "${PKG_DIR}" -name '*.so' -o -name '*.dylib' | while IFS= read -r f; do
             cp "$f" "dist/${ARCHIVE_NAME}/lib/"
           done
 
           # Keep future migration SQL out of an older version's release package.
           version_le() { printf '%s\n%s' "$1" "$2" | sort -V -C; }
-          find "${PKG_DIR}" -name '*.control' -o -name '*.sql' | while read f; do
+          find "${PKG_DIR}" -name '*.control' -o -name '*.sql' | while IFS= read -r f; do
             base=${f##*/}
             if [[ "$base" == pg_trickle--* ]]; then
               version=${base#pg_trickle--}
@@ -505,7 +505,7 @@ jobs:
       - name: Extract artifact
         run: |
           cd dist
-          tar xzf *.tar.gz
+          tar xzf ./*.tar.gz
           # Rename to fixed path so Dockerfile.ext can reference it
           mv pg_trickle-*-linux-amd64 artifact
           ls -la artifact/lib/ artifact/extension/
@@ -583,7 +583,7 @@ jobs:
 
           echo "Waiting for PostgreSQL..."
           ready_streak=0
-          for i in $(seq 1 30); do
+          for _ in $(seq 1 30); do
             if docker exec smoketest pg_isready -U postgres 2>/dev/null; then
               ready_streak=$((ready_streak + 1))
               if [[ "$ready_streak" -ge 3 ]]; then
@@ -616,7 +616,7 @@ jobs:
           docker exec smoketest psql -v ON_ERROR_STOP=1 -U postgres -c \
             "SELECT pgtrickle.refresh_stream_table('release_smoke');"
           docker exec smoketest psql -v ON_ERROR_STOP=1 -U postgres -tAc \
-            "SELECT count(*) FROM release_smoke;" | grep -qx 1
+            "SELECT count(*) FROM release_smoke;" | grep -x 1
 
           echo "Release smoke test passed!"
 
@@ -1265,7 +1265,7 @@ jobs:
       - name: Generate checksums
         run: |
           cd release-files
-          sha256sum * > SHA256SUMS.txt
+          sha256sum -- * > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Extract changelog for this version
@@ -1320,7 +1320,7 @@ jobs:
 
       - name: Extract artifact
         run: |
-          cd dist && tar xzf *.tar.gz
+          cd dist && tar xzf ./*.tar.gz
           # Rename extracted dir to a fixed path for Dockerfile.ext
           mv pg_trickle-*-${{ matrix.artifact_suffix }} artifact
           ls -la artifact/lib/ artifact/extension/
@@ -1460,6 +1460,10 @@ jobs:
           QUALIFICATION_ONLY: ${{ inputs.qualification_only }}
           PUBLICATION_ONLY: ${{ needs.publication-route.outputs.publication_only }}
         run: |
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && ( "$QUALIFICATION_ONLY" != "true" || "$PUBLICATION_ONLY" != "false" ) ]]; then
+            echo "Manual releases require an unambiguous qualification-only route."
+            exit 1
+          fi
           if [[ "$PUBLICATION_ONLY" == "true" ]]; then
             for stage in "$BUILD" "$SMOKE" "$QUALIFICATION_HEAVY" "$QUALIFICATION_REGULAR" "$QUALIFICATION_ASAN" "$QUALIFICATION_FIELD" "$QUALIFICATION" "$GITHUB_RELEASE" "$CNPG_IMAGES" "$CNPG_MANIFEST"; do
               if [[ "$stage" != "skipped" ]]; then

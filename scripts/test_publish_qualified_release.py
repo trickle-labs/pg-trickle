@@ -1720,8 +1720,8 @@ class PublishQualifiedReleaseTests(unittest.TestCase):
 
         self.assertIn("accepted-qualified-releases.json", rel_wf)
         self.assertIn("always() &&", rel_wf)
-        self.assertIn("needs.publication-route.result != 'cancelled'", rel_wf)
-        self.assertIn("needs.publication-route.outputs.publication_only != 'true'", rel_wf)
+        self.assertIn("needs.publication-route.result == 'success'", rel_wf)
+        self.assertIn("needs.publication-route.outputs.publication_only == 'false'", rel_wf)
         self.assertIn("needs.route-publication.outputs.publication_only != 'true'", ghcr_wf)
         self.assertIn("needs.route-publication.outputs.publication_only != 'true'", pgxn_wf)
         self.assertNotIn("v0.110.0", ghcr_wf)
@@ -1763,8 +1763,8 @@ class PublishQualifiedReleaseTests(unittest.TestCase):
         self.assertIn("publication-route:", release)
         self.assertIn("needs: [publication-route]", release)
         self.assertIn("always() &&", release)
-        self.assertIn("needs.publication-route.result != 'cancelled'", release)
-        self.assertIn("needs.publication-route.outputs.publication_only != 'true'", release)
+        self.assertIn("needs.publication-route.result == 'success'", release)
+        self.assertIn("needs.publication-route.outputs.publication_only == 'false'", release)
         for workflow in (ghcr, pgxn):
             self.assertIn("workflow_run:", workflow)
             self.assertIn("types: [completed]", workflow)
