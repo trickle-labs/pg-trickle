@@ -2,8 +2,9 @@
 
 The release gate compares the current benchmark binaries with the most recent
 published source version listed in the release contract. For v0.111.0, that
-contract must list v0.110.0; `run_release_criterion.py` selects the greatest
-version in `source_versions` and checks out its published tag.
+contract must list [published v0.110.0](https://github.com/trickle-labs/pg-trickle/releases/tag/v0.110.0);
+`run_release_criterion.py` selects the greatest version in `source_versions`
+and checks out its published tag.
 Scheduled/manual CI comparisons use the same paired runner with the exact
 baseline commit selected for that CI run. They retain their own evidence and
 do not participate in release qualification.
@@ -12,17 +13,16 @@ do not participate in release qualification.
 
 The runner builds the baseline and candidate in separate worktrees and Cargo
 target directories on one native Linux/AMD64 host. It measures all selected
-Criterion targets in this fixed order:
-
-```text
-candidate, baseline, baseline, candidate, candidate, baseline
-```
+Criterion targets in three adjacent baseline/candidate pairs. The orientation
+of each pair is derived from the workflow run ID and shard ID using a
+deterministic SHA-256 seed. Each pair contains one run of each side, and the
+exact seed and six-run order are recorded in the comparison evidence and
+recomputed by the assembler. This changes timing order across shards and
+workflow runs without selecting or repeating measurements based on results.
 
 Each invocation uses the existing `BENCH_QUICK=1` settings: 100 samples, a
-5-second measurement, and a 1-second warm-up. There are three adjacent
-baseline/candidate pairs, with each side measured first in one pair and second
-in another. Builds are cached only within their own worktree. Runs are never
-retried or selected based on their result.
+5-second measurement, and a 1-second warm-up. Builds are cached only within
+their own worktree. Runs are never retried or selected based on their result.
 
 Before each measurement, the built executable and its PostgreSQL stub library
 are copied to one per-shard execution directory. Every side then uses the same
@@ -55,6 +55,9 @@ Each Criterion measurement records these top-level fields:
 ```json
 {
   "status": "pass | regression | inconclusive | invalid_measurement",
+  "execution_order_strategy": "seeded-pair-orientation-sha256-v1",
+  "execution_order_seed": 123456789,
+  "execution_order": ["baseline", "candidate", "candidate", "baseline", "baseline", "candidate"],
   "provenance": {
     "schema_version": 1,
     "baseline": {"release_version": "...", "ref": "...", "commit": "...", "builds": {}},
@@ -237,12 +240,46 @@ the complete workflow, including controls, took 81m09s of wall time. The
 reported pair spread describes within-run measurements and does not establish
 how often a future release comparison will be blocked.
 
-This matrix does not demonstrate a reduction in false qualification blocks.
-It motivated moving both sides into the same per-shard execution directory,
-with the same working directory, executable path, and preload-library path.
-The path-normalized candidate matrix is required to evaluate whether that
-change improves A/A stability; the 10% and 250 ns acceptance policy remains
-unchanged while that evidence is pending.
+The first path-normalized matrix [51200224531](https://github.com/trickle-labs/pg-trickle/actions/runs/51200224531)
+ran on synthetic merge commit `be5d5ec5d6d222b8f6f7b188d41fb05e28aacd3d`
+from PR head `c2a5eefe01d66aa4c314c2046432d61b8ae2ed3b` and base
+`f862a40906145456b1b77b7519ef2bfb90e63150`. Baseline and candidate were the
+same source commit, and every shard verified identical build manifests.
+
+| Runner / observed CPU / image | Target | Result | Benchmark outcomes | Absolute paired change median / p95 / max | Material pairs | Job time |
+|---|---|---|---:|---:|---:|---:|
+| Ubuntu 22.04 / Intel Xeon Platinum 8573C / `20261213.390.1` | `diff_operators` | Pass | 46 pass | 2.65% / 10.74% / 17.55% | 0 | 65m03s |
+| Ubuntu 22.04 / AMD EPYC 9V45 / `20261213.390.1` | `refresh_bench` | Inconclusive | 65 pass, 2 inconclusive | 4.12% / 11.07% / 25.20% | 2 | 80m31s |
+| Ubuntu 24.04 / AMD EPYC 9V74 / `20261129.29.1` | `diff_operators` | Pass | 46 pass | 1.31% / 4.54% / 14.65% | 0 | 58m12s |
+| Ubuntu 24.04 / AMD EPYC 7763 / `20261129.29.1` | `refresh_bench` | Inconclusive | 66 pass, 1 inconclusive | 0.58% / 7.88% / 85.26% | 1 | 84m03s |
+
+All four ran native Linux/AMD64 with four available logical CPUs and two
+available physical cores. They recorded Python 3.12.16, Rust/Cargo 1.100.1,
+Criterion 0.5.1, and the `bench` profile. The 226 benchmark comparisons had
+223 passes and three inconclusives, with no regression classifications. The
+Ubuntu 22.04 differential shard ran on the same CPU model and image as the
+previous pre-path-normalization matrix; its `diff_project` benchmark changed
+from inconclusive to pass. Across the whole matrix, however, two of four
+shards were inconclusive, compared with one of four before path normalization.
+Path normalization alone therefore did not reduce the observed blocking
+shard count.
+
+All three material pairs occurred in the second pair block, whose fixed order
+was baseline then candidate. Those outliers were `dag/build_linear_chain/100`
+and `dag_incremental/full_rebuild_comparison/100` on Ubuntu 22.04, and
+`frontier_json/deserialize/10` on Ubuntu 24.04. Their three-pair aggregates
+were below both unchanged thresholds, so they remain inconclusive and block
+qualification. The within-run percentage spread did not uniformly decrease;
+the reported maxima include percentage changes below the 250 ns floor. The
+full 10% relative and 250 ns absolute policy is unchanged.
+
+The four A/A jobs used 287m49s of hosted runner time over 84m04s from the
+first A/A start to the last completion. The full workflow, including controls,
+used 301m13s of job time over 84m53s of wall time. Both measured regression
+controls passed on both Linux/AMD64 runner classes. This evidence motivated
+seeding and recording the orientation of each adjacent pair from the workflow
+run ID and shard ID. Validation of that randomized order is pending; it is
+not a passing A/A result.
 
 Earlier attempts and their outcomes are retained rather than included in the
 current-head aggregate:
@@ -260,7 +297,7 @@ Malformed, incomplete, and mismatched evidence tests fail closed.
 
 The hosted methodology workflow also measures a deliberate regression through
 Criterion. Its isolated `criterion_control` benchmark runs the same binary in
-both sides of the fixed six-run order; an environment switch doubles the
+both sides of the seeded six-run order; an environment switch doubles the
 candidate's deterministic CPU loop from 20,000 to 40,000 iterations. Each run
 uses 20 samples, a 2-second measurement target, and a 1-second warm-up. The
 control passes only when the unchanged 10% and 250 ns rules identify all three

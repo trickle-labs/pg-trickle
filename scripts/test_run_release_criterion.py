@@ -101,14 +101,17 @@ class ReleaseCriterionTests(unittest.TestCase):
             ),
             patch.object(criterion, "collect_environment", return_value=environment),
             patch.object(criterion.subprocess, "run", return_value=None),
-            patch.dict(os.environ, {"PGS_RELEASE_MEASUREMENT_JSON": str(measurement)}),
+            patch.dict(
+                os.environ,
+                {"PGS_RELEASE_MEASUREMENT_JSON": str(measurement), "GITHUB_RUN_ID": "1"},
+            ),
         ):
             code = criterion.main(
                 args or ["--same-source", "--shard-id", "test", "--bench", "diff_operators"]
             )
         return code, calls
 
-    def test_fixed_pair_order_and_raw_provenance_are_archived(self) -> None:
+    def test_seeded_pair_order_and_raw_provenance_are_archived(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve()
             self.setup_root(root)
@@ -120,7 +123,10 @@ class ReleaseCriterionTests(unittest.TestCase):
             self.assertEqual(result["status"], "pass")
             self.assertEqual(result["baseline_version"], "same-source")
             self.assertEqual(result["provenance"]["environment"]["toolchain"]["python_version"], "3.12.0")
-            self.assertEqual(result["execution_order"], ["candidate", "baseline", "baseline", "candidate", "candidate", "baseline"])
+            order_seed = criterion.paired_order_seed("1", "test")
+            self.assertEqual(result["execution_order_strategy"], criterion.PAIRED_ORDER_STRATEGY)
+            self.assertEqual(result["execution_order_seed"], order_seed)
+            self.assertEqual(result["execution_order"], list(criterion.paired_order_for_seed(order_seed)))
             self.assertEqual(
                 result["criterion_settings"]["execution_context"],
                 "shared-per-shard-binary-working-directory-and-preload-path",
@@ -134,8 +140,8 @@ class ReleaseCriterionTests(unittest.TestCase):
             archive_path = root / result["raw_evidence_files"][0]
             with tarfile.open(archive_path) as archive:
                 names = archive.getnames()
-            self.assertIn("runs/01-candidate/criterion/group/benchmark/new/estimates.json", names)
-            self.assertIn("runs/06-baseline/criterion/group/benchmark/new/estimates.json", names)
+            self.assertIn(f"runs/01-{result['execution_order'][0]}/criterion/group/benchmark/new/estimates.json", names)
+            self.assertIn(f"runs/06-{result['execution_order'][5]}/criterion/group/benchmark/new/estimates.json", names)
             self.assertEqual(result["raw_evidence"][0]["sha256"], criterion._sha256(archive_path))
             self.assertEqual(result["samples"][0]["estimates"], {"group/benchmark": 2_000.0})
 

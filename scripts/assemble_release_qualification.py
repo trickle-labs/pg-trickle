@@ -498,6 +498,7 @@ def _verify_criterion_archive(
         samples,
         threshold=float(measurement["threshold_fraction"]),
         minimum_delta_ns=float(measurement["minimum_absolute_delta_ns"]),
+        execution_order=tuple(measurement["execution_order"]),
     )
     for key in ("status", "benchmarks", "candidate_only_benchmarks", "compared_benchmarks"):
         if measurement.get(key) != recomputed.get(key):
@@ -548,9 +549,10 @@ def _merge_criterion_measurements(
             raise ValueError(f"criterion-regression shard {shard_id!r} materiality floor drifted")
         if float(measurement.get("threshold_fraction", -1.0)) * 100 != expected_threshold_pct:
             raise ValueError(f"criterion-regression shard {shard_id!r} relative threshold drifted")
-        if measurement.get("paired_repetitions") != 3 or measurement.get("execution_order") != [
-            "candidate", "baseline", "baseline", "candidate", "candidate", "baseline"
-        ]:
+        if (
+            measurement.get("paired_repetitions") != 3
+            or measurement.get("execution_order_strategy") != criterion_runner.PAIRED_ORDER_STRATEGY
+        ):
             raise ValueError(f"criterion-regression shard {shard_id!r} paired protocol drifted")
         criterion_settings = measurement.get("criterion_settings")
         if (
@@ -601,7 +603,15 @@ def _merge_criterion_measurements(
             or "-linux-" not in target
         ):
             raise ValueError(f"criterion-regression shard {shard_id!r} must use a native Linux/AMD64 runner")
-        sample_sides = ["candidate", "baseline", "baseline", "candidate", "candidate", "baseline"]
+        run_id = environment["workflow"].get("run_id")
+        if run_id is not None and not isinstance(run_id, str):
+            raise ValueError(f"criterion-regression shard {shard_id!r} workflow run ID is malformed")
+        expected_order_seed = criterion_runner.paired_order_seed(run_id, shard_id)
+        if type(measurement.get("execution_order_seed")) is not int or measurement["execution_order_seed"] != expected_order_seed:
+            raise ValueError(f"criterion-regression shard {shard_id!r} execution-order seed is missing or mismatched")
+        sample_sides = list(criterion_runner.paired_order_for_seed(expected_order_seed))
+        if measurement.get("execution_order") != sample_sides:
+            raise ValueError(f"criterion-regression shard {shard_id!r} execution order does not match its seed")
         samples = measurement.get("samples")
         if (
             not isinstance(samples, list)

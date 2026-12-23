@@ -20,9 +20,6 @@ except ImportError:
     import run_release_criterion as criterion
 
 
-ORDER = criterion.PAIRED_ORDER
-
-
 def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -47,13 +44,20 @@ def main(argv: list[str] | None = None) -> int:
     runs_dir.mkdir()
     execution_dir = output_dir / "execution"
     target_criterion = execution_dir / "target/criterion"
+    order_seed = criterion.paired_order_seed(
+        os.environ.get("GITHUB_RUN_ID"),
+        f"regression-control:{os.environ.get('PGT_RUNNER_CLASS', 'local')}",
+    )
+    order = criterion.paired_order_for_seed(order_seed)
     result = {
         "kind": "criterion-measured-regression-control",
         "schema_version": 1,
         "status": "invalid_measurement",
         "control_status": "failed",
         "source_commit": criterion.git_commit(criterion.ROOT),
-        "execution_order": list(ORDER),
+        "execution_order_strategy": criterion.PAIRED_ORDER_STRATEGY,
+        "execution_order_seed": order_seed,
+        "execution_order": list(order),
         "criterion_settings": {
             "sample_size": 20,
             "measurement_time_seconds": 2,
@@ -74,8 +78,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         result["environment"] = criterion.collect_environment()
         manifests = {}
-        for order, side in enumerate(ORDER, start=1):
-            run_dir = runs_dir / f"{order:02d}-{side}"
+        for sample_order, side in enumerate(order, start=1):
+            run_dir = runs_dir / f"{sample_order:02d}-{side}"
             run_dir.mkdir()
             manifest_path = run_dir / "build.json"
             log_path = run_dir / "runner.log"
@@ -118,7 +122,7 @@ def main(argv: list[str] | None = None) -> int:
             manifests[side] = manifest
             result["samples"].append(
                 {
-                    "order": order,
+                    "order": sample_order,
                     "side": side,
                     "started_at_utc": started_at,
                     "duration_seconds": round(time.monotonic() - started, 3),
@@ -140,6 +144,7 @@ def main(argv: list[str] | None = None) -> int:
             result["samples"],
             threshold=policy["threshold_fraction"],
             minimum_delta_ns=policy["minimum_absolute_delta_ns"],
+            execution_order=order,
         )
         result.update(comparison)
         result["kind"] = "criterion-measured-regression-control"

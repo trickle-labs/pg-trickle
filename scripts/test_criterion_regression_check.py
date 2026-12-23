@@ -6,6 +6,8 @@ from unittest.mock import patch
 
 from scripts.criterion_regression_check import (
     PAIRED_ORDER,
+    paired_order_for_seed,
+    paired_order_seed,
     compare_paired_estimates,
     find_bench_pairs,
     is_material_regression,
@@ -31,6 +33,28 @@ class CriterionRegressionCheckTests(unittest.TestCase):
         self.assertEqual(result["status"], "pass")
         self.assertEqual(result["paired_repetitions"], 3)
         self.assertEqual(len(result["benchmarks"][0]["pairs"]), 3)
+
+    def test_seeded_pair_orders_are_reproducible_and_comparable(self) -> None:
+        seed = paired_order_seed("51200224531", "aa-ubuntu-24-04-refresh")
+        self.assertEqual(seed, paired_order_seed("51200224531", "aa-ubuntu-24-04-refresh"))
+        orders = {paired_order_for_seed(value) for value in range(8)}
+        self.assertEqual(len(orders), 8)
+        for order in orders:
+            samples = [
+                {"side": side, "estimates": {"group/benchmark": 2_000.0}}
+                for side in order
+            ]
+            self.assertEqual(compare_paired_estimates(samples, execution_order=order)["status"], "pass")
+        self.assertNotEqual(
+            paired_order_for_seed(seed),
+            paired_order_for_seed(paired_order_seed("51200224531", "aa-ubuntu-22-04-refresh")),
+        )
+
+    def test_nonpaired_execution_order_is_invalid(self) -> None:
+        order = ("candidate", "candidate", "baseline", "baseline", "candidate", "baseline")
+        samples = [{"side": side, "estimates": {"group/benchmark": 2_000.0}} for side in order]
+        result = compare_paired_estimates(samples, execution_order=order)
+        self.assertEqual(result["status"], "invalid_measurement")
 
     def test_deliberate_material_regression_fails_without_weakening_policy(self) -> None:
         result = compare_paired_estimates(self.paired_samples((2_301.0, 2_301.0, 2_301.0)))

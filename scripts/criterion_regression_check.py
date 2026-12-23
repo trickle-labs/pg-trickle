@@ -17,6 +17,7 @@ Usage:
 """
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -94,16 +95,38 @@ def is_material_regression(base_ns: float, new_ns: float, threshold: float, mini
 
 
 PAIRED_ORDER = ("candidate", "baseline", "baseline", "candidate", "candidate", "baseline")
+PAIRED_ORDER_STRATEGY = "seeded-pair-orientation-sha256-v1"
+
+
+def paired_order_seed(run_id: str | None, shard_id: str) -> int:
+    identity = f"pg-trickle-criterion-order-v1\0{run_id or 'local'}\0{shard_id}".encode("utf-8")
+    return int.from_bytes(hashlib.sha256(identity).digest()[:8], "big")
+
+
+def paired_order_for_seed(seed: int) -> tuple[str, ...]:
+    if type(seed) is not int or seed < 0 or seed >= 2**64:
+        raise ValueError("Criterion execution-order seed must be an unsigned 64-bit integer")
+    order = []
+    for pair in range(3):
+        if seed & (1 << pair):
+            order.extend(("candidate", "baseline"))
+        else:
+            order.extend(("baseline", "candidate"))
+    return tuple(order)
 
 
 def compare_paired_estimates(
-    samples: list[dict], *, threshold: float = 0.10, minimum_delta_ns: float = 250.0
+    samples: list[dict],
+    *,
+    threshold: float = 0.10,
+    minimum_delta_ns: float = 250.0,
+    execution_order: tuple[str, ...] = PAIRED_ORDER,
 ) -> dict:
     """Compare three predetermined adjacent baseline/candidate pairs; retain every sample."""
     result = {
         "status": "invalid_measurement",
         "paired_repetitions": 3,
-        "execution_order": list(PAIRED_ORDER),
+        "execution_order": list(execution_order) if isinstance(execution_order, (list, tuple)) else [],
         "aggregation": "median_of_three_adjacent_pair_deltas_and_relative_changes",
         "threshold_fraction": threshold,
         "minimum_absolute_delta_ns": minimum_delta_ns,
@@ -111,11 +134,22 @@ def compare_paired_estimates(
         "candidate_only_benchmarks": [],
         "errors": [],
     }
-    if len(samples) != len(PAIRED_ORDER):
+    if (
+        not isinstance(execution_order, (list, tuple))
+        or len(execution_order) != len(PAIRED_ORDER)
+        or any(side not in ("baseline", "candidate") for side in execution_order)
+        or any(
+            execution_order[index] == execution_order[index + 1]
+            for index in (0, 2, 4)
+        )
+    ):
+        result["errors"].append("execution order must contain three adjacent baseline/candidate pairs")
+        return result
+    if len(samples) != len(execution_order):
         result["errors"].append(f"expected 6 ordered measurements, got {len(samples)}")
         return result
 
-    for index, (sample, side) in enumerate(zip(samples, PAIRED_ORDER, strict=True), start=1):
+    for index, (sample, side) in enumerate(zip(samples, execution_order, strict=True), start=1):
         if not isinstance(sample, dict) or sample.get("side") != side:
             result["errors"].append(f"measurement {index} must be the {side} side of the fixed order")
             return result
@@ -156,9 +190,17 @@ def compare_paired_estimates(
         return result
 
     result["candidate_only_benchmarks"] = sorted(candidate_labels - baseline_labels)
-    pair_positions = ((0, 1), (3, 2), (4, 5))
     for label in sorted(baseline_labels):
         pairs = []
+        pair_positions = []
+        for pair_start in (0, 2, 4):
+            pair = execution_order[pair_start : pair_start + 2]
+            pair_positions.append(
+                (
+                    pair_start + pair.index("candidate"),
+                    pair_start + pair.index("baseline"),
+                )
+            )
         for pair_number, (candidate_position, baseline_position) in enumerate(pair_positions, start=1):
             candidate_ns = samples[candidate_position]["estimates"][label]
             baseline_ns = samples[baseline_position]["estimates"][label]

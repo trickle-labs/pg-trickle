@@ -19,9 +19,21 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 try:
-    from .criterion_regression_check import PAIRED_ORDER, compare_paired_estimates, load_estimate
+    from .criterion_regression_check import (
+        PAIRED_ORDER_STRATEGY,
+        compare_paired_estimates,
+        load_estimate,
+        paired_order_for_seed,
+        paired_order_seed,
+    )
 except ImportError:
-    from criterion_regression_check import PAIRED_ORDER, compare_paired_estimates, load_estimate
+    from criterion_regression_check import (
+        PAIRED_ORDER_STRATEGY,
+        compare_paired_estimates,
+        load_estimate,
+        paired_order_for_seed,
+        paired_order_seed,
+    )
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -347,6 +359,11 @@ def main(argv: list[str] | None = None) -> int:
     execution_dir = raw_dir / "execution"
     target_criterion = execution_dir / "target/criterion"
     lock_dir = ROOT / "target/.criterion-release.lock"
+    order_seed = paired_order_seed(
+        os.environ.get("GITHUB_RUN_ID"),
+        args.shard_id or "+".join(selected_benches) or "all",
+    )
+    execution_order = paired_order_for_seed(order_seed)
     lock_acquired = False
     preserve_lock = False
     baseline_worktree: Path | None = None
@@ -358,7 +375,9 @@ def main(argv: list[str] | None = None) -> int:
         "minimum_absolute_delta_ns": policy["minimum_absolute_delta_ns"],
         "threshold_fraction": policy["threshold_fraction"],
         "paired_repetitions": 3,
-        "execution_order": list(PAIRED_ORDER),
+        "execution_order_strategy": PAIRED_ORDER_STRATEGY,
+        "execution_order_seed": order_seed,
+        "execution_order": list(execution_order),
         "criterion_settings": {
             "sample_size": 100,
             "measurement_time_seconds": 5,
@@ -406,7 +425,7 @@ def main(argv: list[str] | None = None) -> int:
 
         samples = []
         build_manifests: dict[str, dict] = {}
-        for order, side in enumerate(PAIRED_ORDER, start=1):
+        for order, side in enumerate(execution_order, start=1):
             project = ROOT if side == "candidate" else baseline_worktree
             sample_dir = runs_dir / f"{order:02d}-{side}"
             sample_dir.mkdir()
@@ -490,6 +509,7 @@ def main(argv: list[str] | None = None) -> int:
             samples,
             threshold=policy["threshold_fraction"],
             minimum_delta_ns=policy["minimum_absolute_delta_ns"],
+            execution_order=execution_order,
         )
         result.update(comparison)
         result["kind"] = "criterion"

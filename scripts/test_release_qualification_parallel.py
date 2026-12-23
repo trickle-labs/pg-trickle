@@ -436,7 +436,8 @@ def _build_synthetic_parallel_workspace(
                             "workflow": {"run_id": "1", "run_attempt": "1"},
                         },
                     }
-                    execution_order = ["candidate", "baseline", "baseline", "candidate", "candidate", "baseline"]
+                    execution_order_seed = criterion_runner.paired_order_seed("1", shard_id)
+                    execution_order = list(criterion_runner.paired_order_for_seed(execution_order_seed))
                     label_values = {
                         f"{bench}/case_a": (1000.0, 1020.0),
                         f"{bench}/case_subfloor": (100.0, 115.0),
@@ -457,7 +458,10 @@ def _build_synthetic_parallel_workspace(
                                 },
                             }
                         )
-                    comparison = criterion_runner.compare_paired_estimates(samples)
+                    comparison = criterion_runner.compare_paired_estimates(
+                        samples,
+                        execution_order=tuple(execution_order),
+                    )
                     _write_criterion_archive(att_file, samples, provenance["environment"], builds)
                     qpath = f"qualification-logs/{att_rel.as_posix()}"
                     raw_files.append(qpath)
@@ -484,6 +488,8 @@ def _build_synthetic_parallel_workspace(
                         "minimum_absolute_delta_ns": 250.0,
                         "threshold_fraction": 0.10,
                         "paired_repetitions": 3,
+                        "execution_order_strategy": criterion_runner.PAIRED_ORDER_STRATEGY,
+                        "execution_order_seed": execution_order_seed,
                         "execution_order": execution_order,
                         "criterion_settings": {
                             "sample_size": 100,
@@ -1137,6 +1143,10 @@ class ParallelEvidenceAssemblyTests(unittest.TestCase):
             "criterion-mismatched-criterion-version",
             "criterion-mismatched-samples",
             "criterion-non-native-runner",
+            "criterion-missing-execution-order-seed",
+            "criterion-mismatched-execution-order-seed",
+            "criterion-mismatched-execution-order",
+            "criterion-mismatched-execution-order-strategy",
             "criterion-missing-provenance",
             "criterion-missing-preload-identity",
             "criterion-missing-sample-size",
@@ -1319,6 +1329,10 @@ class ParallelEvidenceAssemblyTests(unittest.TestCase):
                     "criterion-mismatched-preload-identity",
                     "criterion-mismatched-samples",
                     "criterion-non-native-runner",
+                    "criterion-missing-execution-order-seed",
+                    "criterion-mismatched-execution-order-seed",
+                    "criterion-mismatched-execution-order",
+                    "criterion-mismatched-execution-order-strategy",
                     "criterion-missing-execution-context",
                     "criterion-missing-sample-size",
                     "criterion-mismatched-sample-size",
@@ -1369,6 +1383,21 @@ class ParallelEvidenceAssemblyTests(unittest.TestCase):
                         meas["provenance"]["environment"]["host"]["architecture"] = "aarch64"
                         meas["provenance"]["environment"]["build"]["target"] = "aarch64-unknown-linux-gnu"
                         expected_error = "must use a native Linux/AMD64 runner"
+                    elif scenario == "criterion-missing-execution-order-seed":
+                        del meas["execution_order_seed"]
+                        expected_error = "execution-order seed is missing or mismatched"
+                    elif scenario == "criterion-mismatched-execution-order-seed":
+                        meas["execution_order_seed"] += 1
+                        expected_error = "execution-order seed is missing or mismatched"
+                    elif scenario == "criterion-mismatched-execution-order":
+                        meas["execution_order"][0], meas["execution_order"][1] = (
+                            meas["execution_order"][1],
+                            meas["execution_order"][0],
+                        )
+                        expected_error = "execution order does not match its seed"
+                    elif scenario == "criterion-mismatched-execution-order-strategy":
+                        meas["execution_order_strategy"] = "fixed"
+                        expected_error = "paired protocol drifted"
                     elif scenario == "criterion-missing-execution-context":
                         del meas["criterion_settings"]
                         expected_error = "Criterion sampling settings are missing or mismatched"
@@ -1434,7 +1463,7 @@ class ParallelEvidenceAssemblyTests(unittest.TestCase):
                                 if member.isfile()
                             }
                         estimate_path = (
-                            "runs/01-candidate/criterion/refresh_bench/case_a/new/estimates.json"
+                            f"runs/01-{meas['execution_order'][0]}/criterion/refresh_bench/case_a/new/estimates.json"
                         )
                         if scenario == "criterion-archive-estimate-mismatch":
                             estimate = json.loads(entries[estimate_path])
