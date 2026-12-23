@@ -1132,7 +1132,7 @@ class ParallelEvidenceAssemblyTests(unittest.TestCase):
             self.assertEqual(criterion_result["executed_tests"], 4)
             self.assertEqual(criterion_result["measurement"]["compared_benchmarks"], 4)
             self.assertEqual(criterion_result["measurement"]["maximum_mean_regression_pct"], 0.0)
-            self.assertAlmostEqual(criterion_result["measurement"]["maximum_raw_mean_regression_pct"], 15.0)
+            self.assertAlmostEqual(criterion_result["measurement"]["maximum_raw_mean_regression_pct"], 30.1)
             self.assertEqual(len(criterion_result["measurement"]["diagnostic_warnings"]), 1)
             self.assertEqual(
                 criterion_result["measurement"]["diagnostic_warnings"][0]["code"],
@@ -1180,6 +1180,9 @@ class ParallelEvidenceAssemblyTests(unittest.TestCase):
             "missing-live-rag-case",
             "duplicate-criterion-label",
             "criterion-invalid-status",
+            "criterion-missing-diagnostic-warning",
+            "criterion-malformed-diagnostic-warning",
+            "criterion-float-diagnostic-warning-pair",
             "criterion-mismatched-diagnostic-warning",
             "criterion-incomplete-pairs",
             "criterion-mismatched-provenance",
@@ -1368,6 +1371,9 @@ class ParallelEvidenceAssemblyTests(unittest.TestCase):
                     expected_error = "regressed by"
                 elif scenario in {
                     "criterion-invalid-status",
+                    "criterion-missing-diagnostic-warning",
+                    "criterion-malformed-diagnostic-warning",
+                    "criterion-float-diagnostic-warning-pair",
                     "criterion-mismatched-diagnostic-warning",
                     "criterion-incomplete-pairs",
                     "criterion-mismatched-provenance",
@@ -1411,9 +1417,34 @@ class ParallelEvidenceAssemblyTests(unittest.TestCase):
                     if scenario == "criterion-invalid-status":
                         meas["status"] = "inconclusive"
                         expected_error = "only pass is acceptable"
+                    elif scenario == "criterion-missing-diagnostic-warning":
+                        del meas["diagnostic_warnings"]
+                        expected_error = "Criterion diagnostic warnings are missing or malformed"
+                    elif scenario == "criterion-malformed-diagnostic-warning":
+                        meas["diagnostic_warnings"] = [
+                            {
+                                "code": "material_pair_outliers_below_median_gate",
+                                "benchmark": "refresh_bench/case_a",
+                                "pairs": [True],
+                            }
+                        ]
+                        expected_error = "Criterion diagnostic warnings are missing or malformed"
+                    elif scenario == "criterion-float-diagnostic-warning-pair":
+                        meas["diagnostic_warnings"] = [
+                            {
+                                "code": "material_pair_outliers_below_median_gate",
+                                "benchmark": "refresh_bench/case_a",
+                                "pairs": [1.0],
+                            }
+                        ]
+                        expected_error = "Criterion diagnostic warnings are missing or malformed"
                     elif scenario == "criterion-mismatched-diagnostic-warning":
                         meas["diagnostic_warnings"] = [
-                            {"code": "missing-from-raw", "benchmark": "bad", "pairs": [1]}
+                            {
+                                "code": "material_pair_outliers_below_median_gate",
+                                "benchmark": "bad",
+                                "pairs": [1],
+                            }
                         ]
                         expected_error = "structured comparison does not match raw estimates"
                     elif scenario == "criterion-incomplete-pairs":

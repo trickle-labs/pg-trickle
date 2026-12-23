@@ -500,6 +500,20 @@ def _verify_criterion_archive(
         minimum_delta_ns=float(measurement["minimum_absolute_delta_ns"]),
         execution_order=tuple(measurement["execution_order"]),
     )
+    warnings = measurement.get("diagnostic_warnings")
+    if not isinstance(warnings, list) or any(
+        not isinstance(warning, dict)
+        or set(warning) != {"code", "benchmark", "pairs"}
+        or warning.get("code") != "material_pair_outliers_below_median_gate"
+        or not isinstance(warning.get("benchmark"), str)
+        or not warning["benchmark"]
+        or not isinstance(warning.get("pairs"), list)
+        or not warning["pairs"]
+        or any(type(pair) is not int or pair not in (1, 2, 3) for pair in warning["pairs"])
+        or warning["pairs"] != sorted(set(warning["pairs"]))
+        for warning in warnings
+    ):
+        raise ValueError("Criterion diagnostic warnings are missing or malformed")
     for key in (
         "status",
         "benchmarks",
@@ -778,7 +792,7 @@ def _merge_criterion_measurements(
         "minimum_absolute_delta_ns": expected_floor,
         "maximum_mean_regression_pct": max([0.0, *material_changes]),
         "maximum_raw_mean_regression_pct": max(
-            [0.0, *(item["regression_pct"] for item in ordered_benchmarks)]
+            [0.0, *(pair["regression_pct"] for item in ordered_benchmarks for pair in item["pairs"])]
         ),
         "subfloor_regressions": ordered_subfloor,
         "benchmarks": ordered_benchmarks,
