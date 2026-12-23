@@ -1468,6 +1468,14 @@ class PublishQualifiedReleaseTests(unittest.TestCase):
         self.assertNotIn("run_release_criterion.py", pub_wf)
         self.assertNotIn("cargo pgrx", pub_wf)
 
+        legacy_verifier = re.search(
+            r"^      - name: Verify maintainer authorization, evidence, and original packages\n(.*?)(?=^      - name:|\Z)",
+            pub_wf,
+            re.M | re.S,
+        )
+        self.assertIsNotNone(legacy_verifier, "missing historical publication verifier step")
+        self.assertIn("GH_TOKEN: ${{ github.token }}", legacy_verifier.group(1))
+
         self.assertIn("accepted-qualified-releases.json", rel_wf)
         self.assertIn("always() &&", rel_wf)
         self.assertIn("needs.publication-route.result != 'cancelled'", rel_wf)
