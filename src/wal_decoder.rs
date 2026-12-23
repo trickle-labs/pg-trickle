@@ -1467,7 +1467,7 @@ fn acknowledged_replay_len(
         return Ok(0);
     };
     let Some(id) = Spi::get_one_with_args::<i64>(
-        "SELECT receipt_id FROM pgtrickle.pgt_wal_receipts \
+        "SELECT max(receipt_id) FROM pgtrickle.pgt_wal_receipts \
          WHERE source_relid = $1 AND lsn = $2::pg_lsn AND data = $3 \
            AND slot_name = $4 AND status = 'ACKNOWLEDGED'",
         &[
