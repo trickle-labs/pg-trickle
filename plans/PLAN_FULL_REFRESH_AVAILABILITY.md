@@ -9,7 +9,7 @@
 | **Tracking issue** | [#1519](https://github.com/trickle-labs/pg-trickle/issues/1519) |
 | **Related issues / PRs** | [#1486](https://github.com/trickle-labs/pg-trickle/issues/1486), [#1503](https://github.com/trickle-labs/pg-trickle/pull/1503), [#1504](https://github.com/trickle-labs/pg-trickle/pull/1504), [#1511](https://github.com/trickle-labs/pg-trickle/pull/1511), [#1515](https://github.com/trickle-labs/pg-trickle/pull/1515), [#1516](https://github.com/trickle-labs/pg-trickle/pull/1516), [#1520](https://github.com/trickle-labs/pg-trickle/issues/1520), [#1540](https://github.com/trickle-labs/pg-trickle/pull/1540), [#1552](https://github.com/trickle-labs/pg-trickle/issues/1552), [#1554](https://github.com/trickle-labs/pg-trickle/pull/1554) |
 | **Baseline reviewed** | `main` at `9d35c1f2d0ffd42c376a33c0b31292fb875eb349` (`v0.109.0`) |
-| **Last updated** | 2026-12-03 |
+| **Last updated** | 2026-12-23 (roadmap Phases 6–8; architectural baseline above unchanged) |
 
 ---
 
@@ -567,6 +567,9 @@ Reproducible benchmark harness under `benchmarks/full-refresh-availability/` mod
 
 Implementation is narrowed to prove PostgreSQL primitives first and solve the `#1486` production shape before expanding to general query shapes and semantic reinitialization. **`full_refresh_strategy` remains `'locked'` by default through Phase 4 qualification**; automatic OID-changing activation requires a separate post-qualification rollout decision.
 
+**Release containment and follow-on sequencing (2026-12-23):** v0.110.0 was shipped with Shadow FULL execution contained and the locked FULL default. That containment is not a qualification verdict. Phases 6–8 below are independent future enhancements, not v0.111.0 commitments or authorization to lift containment. Preserve all earlier evidence, thresholds, safety and qualification requirements; finish [#1561](https://github.com/trickle-labs/pg-trickle/issues/1561), [#1562](https://github.com/trickle-labs/pg-trickle/issues/1562), the convergence work (#1601, #1612), and outstanding Shadow-specific lifecycle, correctness and budget work (#1643, #1644, #1645, #1646, #1649) before extending production admission. A separate qualified rollout decision remains necessary. Roadmap phases refer to implementation milestones, not the numbered transactions/stages of the lifecycle in §6 (in particular, roadmap Phase 6 is not lifecycle Phase 6 retirement).
+
+
 | Phase / PR | Scope | Primary Files | Explicit Acceptance Criteria |
 |---|---|---|---|
 | **Prereq (`#1552`)** | **Lazy `stage_bounded_source` in `DeltaStage`** | `src/refresh/delta_stage.rs`, `src/refresh/merge/` | • Skip `stage_bounded_source` whenever DVM delta SQL does not reference `__pgt_bound_<pgt>_<oid>`.<br>• Eliminates `#1552` 25.7M-row copy on `gold.umsatz_kunde_monat` (verified by `EXPLAIN`). |
@@ -576,6 +579,156 @@ Implementation is narrowed to prove PostgreSQL primitives first and solve the `#
 | **Phase 3 (PR 3)** | **Deferred Downstream ST Propagation (`silver → gold`) & Operator API** | `src/refresh/shadow_cutover.rs`, `src/refresh/codegen.rs`, `src/api/mod.rs` (upstream `FOR SHARE` on downstream registration/removal), `src/api/alter.rs`, `src/api/refresh_ops.rs`, `docs/SQL_REFERENCE.md`, `docs/ARCHITECTURE.md`, `docs/CONFIGURATION.md`, `docs/TROUBLESHOOTING.md` | • Explicit upstream `pgt_stream_tables FOR SHARE` lock in `create_stream_table`, `alter_stream_table_query`, and `drop_stream_table` serializing topology changes against Phase 4 `FOR UPDATE`.<br>• Phase 3.5 LSN-free diff staging (`__pgt_shadow_diff_*`) recording `diff_from_frontier` / `diff_to_frontier` (no extra catch-up after `STAGING_DIFF`); Phase 4 sorted `{self} ∪ downstreams` locking, frontier/topology assertion, `set_sync_commit_for_buffer`, `validate_st_change_buffer`, fresh `L_pub` stamp, and `pgt_dependencies.source_relid` migration.<br>• Exposes `start_shadow_full_refresh()`, `CALL refresh_stream_table_concurrent()`, `cancel_shadow_refresh()`, `shadow_build_status()`.<br>• Passes downstream advancement, topology mutation, and `silver → gold` differential continuity E2E tests. |
 | **Phase 4 (PR 4)** | **Original `#1486` 25M-Row Scale Qualification** | `benchmarks/full-refresh-availability/`, `plans/PLAN_FULL_REFRESH_AVAILABILITY.md` (evidence appendix) | • Run full §7.4 25M-row, 11 GB, 61-column `silver → gold` benchmark comparing Locked FULL vs. Shadow FULL.<br>• Publish actual `EXPLAIN (ANALYZE, BUFFERS)`, queue/hold/commit histograms, disk/WAL/pin peaks, and exact reference-oracle witnesses.<br>• Keep `full_refresh_strategy = 'locked'` as default pending explicit OID-compatibility rollout decision. |
 | **Phase 5 (Follow-on PRs)** | **Expand Eligibility & Identity Model** | `src/refresh/shadow_*.rs`, `src/lib.rs`, `src/catalog.rs` | • Extend eligibility to joins, aggregates (with auxiliary-column oracle verification), and frozen-contract semantic `needs_reinit`.<br>• Separate `semantic_generation` / `storage_generation` / `cost_model_generation` cleanly.<br>• Evaluate partitioned targets, tablespace/ACL/comment cloning, WAL CDC mode, and post-qualification default activation. |
+
+| **Phase 6 (follow-on PRs, [#1800](https://github.com/trickle-labs/pg-trickle/issues/1800))** | **Keep the active generation fresh during shadow construction** | Shared scheduler, retention, `src/refresh/shadow_*.rs`, catalog/frontiers, installed E2E and availability harness | • Blocked by #1561, #1562, #1643, #1644, #1645, #1646, #1649.<br>• Independently maintain active and candidate frontiers, with exact retention and fenced publication against the actual live state.<br>• Qualify live freshness, exact downstream continuity, recovery, bounded waits and resource limits against the frozen-live baseline (§8.1). |
+| **Phase 7 (follow-on PRs, [#1801](https://github.com/trickle-labs/pg-trickle/issues/1801))** | **Availability-preserving ALTER QUERY / semantic deployment** | Shared shadow lifecycle, `src/api/alter.rs`, scheduler/catalog, SQL API/docs, installed E2E | • Blocked by #1562, #1800.<br>• Private candidate semantic contract, source/column capture, stable logical identity and bounded atomic publication; initially compatible output contracts only.<br>• Exact old-to-new downstream transition and fail-closed PostgreSQL dependency checks; qualify concurrent deployment, failure and upgrade paths (§8.2). |
+| **Phase 8 (follow-on PRs, [#1802](https://github.com/trickle-labs/pg-trickle/issues/1802))** | **Opt-in availability-preserving dbt stream-table deployments** | `dbt-pgtrickle/macros/materializations/stream_table.sql`, macro wrappers, integration tests, documentation and changelog | • Blocked by #1800, #1801.<br>• Route opt-in unchanged FULL and changed SQL through qualified engine operations, not raw swaps or drop/recreate.<br>• Verify capability detection, idempotent durable completion, DAG ordering, legacy behavior and dbt transaction semantics (§8.3). |
+
+### 8.1 Phase 6 — Dual-generation live freshness (#1800)
+
+The initial same-query protocol (§4–§6) freezes `live` at its old publication
+frontier. It provides reader availability but not refresh-schedule freshness.
+A later, separately qualified protocol should let the active generation
+continue admitted differential refreshes while private candidate storage is
+built and incrementally caught up. Reuse the existing Shadow FULL lifecycle;
+do not create an independent refresh engine or change the original frozen-live
+correctness proof retroactively.
+
+**Required design/proof before runtime implementation:**
+
+- Begin with qualified same-query deferred stream tables and local CDC. Separate
+  active/candidate execution state, frontiers, retention consumers and generation
+  ownership. Use the unified per-source retention lock to prove the retained
+  history suffices for both independently advancing consumers, including
+  compaction, reset, repair and cancellation. Candidate work must not advance the
+  live frontier or emit candidate output before publication.
+- Reconcile live refresh dispatch, candidate ownership and worker limits. Allow
+  ordinary differential refresh of active storage; defer or reject competing
+  FULL/reinitialization, unsupported synchronous or strict atomic graph paths,
+  concurrent incompatible DDL or ambiguous generation ownership.
+- A diff staged against a moving live table is not sufficient: the §4–§6
+  frozen-live equality check cannot be dropped. Prove a bounded final publication
+  protocol that reconciles staged signed row images/multiplicities with the actual
+  committed active generation/frontier, and preserves downstream publication
+  ordering. Fence and revalidate both generation identities, frontiers, topology
+  and storage contracts. Stage expensive work outside target ACCESS EXCLUSIVE;
+  the publication transaction must atomically commit the replacement,
+  catalog/frontier state, exact downstream transition and durable outcome.
+- On pre-publication cancellation, admission failure, budget exhaustion or
+  crash, the old generation remains serving and refreshable. After a committed
+  publication, failed retirement is recoverable housekeeping, not permission to
+  republish or fall back to blocking FULL. An availability-required request must
+  fail/defer closed if no safe path can complete.
+- Before enabling admission, specify quantitative budgets for live and
+  candidate lag, convergence, worker slots, disk/index headroom, pinned CDC,
+  WAL and unrelated scheduler impact. Measure reader availability, source
+  writer waits and live freshness separately; expose both frontiers/lag/build
+  progress, cancellation and terminal outcome. Do not promise literal
+  lock-free execution or convergence under arbitrary write load.
+
+**Qualification gate:** Installed E2E with concurrent INSERT/UPDATE/DELETE,
+prepared transactions, long readers, live refresh/catch-up races, topology and
+DDL drift, failures at each lifecycle stage and restart/retirement reconciliation.
+At publication and after at least five differential cycles compare exact visible
+rows, row IDs, multiplicities, auxiliary state and downstream output against
+the reference oracle. Compare on matching reproducible workloads against the
+qualified frozen-live baseline, including the original 25M-row topology where
+applicable, reporting source/reader waits, active and candidate lag, WAL,
+disk and pin peaks, unrelated progress and failed attempts. Retain previous
+qualification gates, document support/diagnostics/recovery and require an
+explicit rollout decision.
+
+### 8.2 Phase 7 — Availability-preserving ALTER QUERY (#1801)
+
+Use Phase 6's shared lifecycle to deploy changed defining SQL without freezing
+the active definition during candidate construction. The existing synchronous,
+transactional ALTER QUERY and `create_or_replace_stream_table()` semantics
+remain supported; the multi-transaction operation is a distinct opt-in contract,
+not an implicit change to those APIs.
+
+- Freeze the new semantic execution contract as in Phase 5, including rewritten
+  SQL, admitted plan, dependencies, captured columns, search path, function/view
+  references, owner and permissions, auxiliary state and query hash. Safely
+  register any newly required sources/capture columns before proving the
+  candidate baseline and retain the old generation's obligations until safe
+  retirement. Detect semantics or topology drift rather than silently catching
+  up with a different query.
+- Start with compatible output schemas and qualified deferred streams.
+  Candidate indexes, constraints, row identity, owner/grants/RLS, replica
+  identity, guard triggers and supported storage properties must be valid before
+  publication. Unsupported or incompatible layouts must be rejected before live
+  mutation; no silent loss of privileges or dependent objects.
+- At a proved publication frontier, atomically publish the candidate definition
+  and hash, storage/semantic generations, stable logical `pgt_id` and public
+  name, dependency edges/frontier metadata and exact old-to-new signed output
+  transition. Ensure downstream managed streams receive the right ordered
+  delta and converge under the new semantics. Do not claim per-model cutover
+  makes a multi-model graph deployment atomic.
+- A PostgreSQL rename does not rebind ordinary persisted catalog dependencies.
+  Ordinary views, foreign keys, composite types, publications, external delta
+  consumers and other OID-bound objects require an explicit compatibility
+  contract: preserve/rebind only if independently qualified, otherwise reject
+  preflight. No CASCADE, silent stale dependents or unproved OID-preserving
+  catalog surgery. Any physical-swap research remains subject to Q5.
+- Design a capability-detectable start/status/wait/cancel interface with a
+  durable operation identity. Reconcile retries, timeouts, concurrent deployment,
+  cancellation and lost connection against the durable outcome. Reject an
+  unsupported caller transaction context before effects. Failure before
+  publication leaves the active contract unchanged; post-publication reversal
+  is a separate validated deployment, not an unconditional rename-back.
+
+**Qualification gate:** Prove snapshot/capture changes across admitted added
+and removed sources/columns, live freshness under ingestion, exact new output
+(including auxiliary state and downstream aggregates) immediately after cutover
+and after at least five subsequent differential cycles. Exercise DDL/function/
+view drift, dependency eligibility, permissions/indexes, prepared plans and
+cursors, pre-/mid-/post-publication errors, cancellation and crash/restart.
+Measure bounded waits, freshness, resource and scheduler impact; validate fresh
+install and supported upgrades and the unchanged legacy transaction semantics.
+Broader schema changes, strict or immediate graph contracts, remote CDC and
+unsupported storage remain out of scope until independently qualified.
+
+### 8.3 Phase 8 — Opt-in dbt deployments (#1802)
+
+Expose only the qualified engine operations in the existing Jinja-only
+`dbt-pgtrickle` materialization on stock dbt-postgres. A proposed configuration
+(not a currently supported API or final naming decision) is:
+
+```jinja
+{{ config(
+    materialized='stream_table',
+    schedule='5s',
+    zero_downtime={'enabled': true}
+) }}
+```
+
+| Model run | Opt-in behavior, subject to qualified admission |
+|---|---|
+| First creation | Normal creation. |
+| Existing unchanged SQL, ordinary run | No-op or admitted configuration-only update. |
+| Existing changed SQL | One semantic deployment through Phase 7. |
+| Existing unchanged SQL, `--full-refresh` | One Phase 6 availability-preserving rebuild. |
+| Existing changed SQL, `--full-refresh` | One semantic deployment, not two rebuilds. |
+| Required availability unavailable (old/contained engine, ineligible model/graph/layout) | Model-specific diagnostic; no destructive DDL or silent blocking fallback. |
+| Opt-in absent/disabled | Preserve existing materialization and full-refresh behavior. |
+
+Use existing safe SQL quoting and macro conventions, hooks, cache/returned
+relations and explicit supported transaction boundaries. Start/wait/status/
+cancel must not keep a blocking dbt transaction open or roll back required
+operation registration. Do not report success before durable publication;
+resolve ambiguous connection loss/retries by build identity and leave cleanup
+to the engine. Downstream `ref()` models run only after the committed upstream
+generation is visible; do not promise atomic deployment of an entire dbt DAG.
+
+**Qualification gate:** Compile tests with and without opt-in; installed dbt
+integration (`just test-dbt`) covers all paths in the table, DAG selection,
+continuing readers/writers and freshness, exact downstream results, supported
+metadata and permissions, model config incompatibilities, unavailable APIs,
+timeouts, cancellation, interrupted connections and idempotent reruns. Check
+legacy behavior and the supported dbt versions. Document configuration,
+capability/containment, measured contract and limitations, operation monitoring,
+resource budgets, recovery and migration in the package README, integration
+docs and changelog. Do not introduce a macro-local rename/backfill/CDC engine.
 
 ---
 
