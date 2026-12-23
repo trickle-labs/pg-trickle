@@ -298,7 +298,11 @@ class ReleaseCriterionTests(unittest.TestCase):
                 patch.object(criterion, "ROOT", root),
                 patch.object(criterion, "run") as run,
                 patch.object(criterion, "git_commit", return_value="a" * 40),
-                patch.object(criterion, "collect_environment", return_value={}),
+                patch.object(
+                    criterion,
+                    "collect_environment",
+                    return_value={"host": {"topology": {"available_cpu_ids": [0], "measurement_cpu_id": 0}}},
+                ),
                 patch.object(criterion.subprocess, "run", return_value=None),
                 patch.dict(os.environ, {"PGS_RELEASE_MEASUREMENT_JSON": str(measurement)}),
             ):
@@ -326,7 +330,11 @@ class ReleaseCriterionTests(unittest.TestCase):
                 patch.object(criterion, "ROOT", root),
                 patch.object(criterion, "run", side_effect=hold),
                 patch.object(criterion, "git_commit", return_value="a" * 40),
-                patch.object(criterion, "collect_environment", return_value={}),
+                patch.object(
+                    criterion,
+                    "collect_environment",
+                    return_value={"host": {"topology": {"available_cpu_ids": [0], "measurement_cpu_id": 0}}},
+                ),
                 patch.object(criterion.subprocess, "run", return_value=None),
                 patch.dict(os.environ, {"PGS_RELEASE_MEASUREMENT_JSON": str(measurement)}),
             ):

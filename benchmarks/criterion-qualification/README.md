@@ -335,6 +335,13 @@ This tests whether CPU migration contributed to between-process shifts; it is
 a hypothesis, not a result. The seeded-order evidence above remains retained
 and is not replaced by the follow-up.
 
+The first CPU-pinning validation attempt, [workflow 51236836773](https://github.com/trickle-labs/pg-trickle/actions/runs/51236836773),
+did not collect benchmark measurements. Its controls job found two test
+fixtures that mocked Linux environment collection without the newly required
+CPU identity; measurement and regression-control jobs were skipped. The
+fixtures were corrected on candidate `528171cc`; the failed first attempt is
+retained as a harness-test failure and is not A/A evidence.
+
 Earlier attempts and their outcomes are retained rather than included in the
 current-head aggregate:
 

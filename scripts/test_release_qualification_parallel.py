@@ -939,7 +939,14 @@ class ShardedRunnerTests(unittest.TestCase):
                 patch.object(criterion_runner, "ROOT", root),
                 patch.object(criterion_runner, "run", side_effect=fake_run),
                 patch.object(criterion_runner, "git_commit", return_value="a" * 40),
-                patch.object(criterion_runner, "collect_environment", return_value={"runner": {}}),
+                patch.object(
+                    criterion_runner,
+                    "collect_environment",
+                    return_value={
+                        "runner": {},
+                        "host": {"topology": {"available_cpu_ids": [0], "measurement_cpu_id": 0}},
+                    },
+                ),
                 patch.object(criterion_runner.subprocess, "run"),
                 patch.dict(os.environ, {"PGS_RELEASE_MEASUREMENT_JSON": str(measurement)}),
             ):
