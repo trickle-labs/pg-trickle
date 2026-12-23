@@ -3,12 +3,9 @@ name: Publish qualified release
 on:
   workflow_dispatch:
     inputs:
-      contract_path:
-        description: Accepted publication contract JSON
-        type: choice
-        options:
-          - tests/release/v0.110.0-publication.json
-        default: tests/release/v0.110.0-publication.json
+      release_tag:
+        description: Release tag with an accepted publication contract on main
+        type: string
         required: true
       mode:
         description: Dry-run performs full verification with zero publication side effects
@@ -16,6 +13,7 @@ on:
         options:
           - dry-run
           - publish
+          - verify-only
         default: dry-run
         required: true
       stages:
@@ -28,12 +26,11 @@ on:
           - ghcr-ext
           - ghcr-postgres
           - pgxn
-          - verify-only
         default: all
         required: true
 
 concurrency:
-  group: publish-qualified-${{ inputs.contract_path }}
+  group: release-publication-${{ inputs.release_tag }}
   cancel-in-progress: false
 
 permissions:
@@ -57,6 +54,8 @@ jobs:
       packages: read
     outputs:
       release_version: ${{ steps.meta.outputs.release_version }}
+      contract_path: ${{ steps.meta.outputs.contract_path }}
+      schema_version: ${{ steps.meta.outputs.schema_version }}
       release_tag: ${{ steps.meta.outputs.release_tag }}
       accepted_sha: ${{ steps.meta.outputs.accepted_sha }}
       runtime_sha: ${{ steps.meta.outputs.runtime_sha }}
@@ -74,32 +73,42 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Validate publication contract, frozen recovery contract, and routing
+      - name: Validate publication contract and trusted release identities
         id: meta
         env:
-          CONTRACT: ${{ inputs.contract_path }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          CONTRACT="tests/release/${RELEASE_TAG}-publication.json"
+          SCHEMA_VERSION="$(jq -r '.schema_version' "$CONTRACT")"
+          RECOVERY_ARGS=()
+          if [[ "$SCHEMA_VERSION" == "1" ]]; then
+            RECOVERY_ARGS+=(--recovery-manifest "tests/release/${RELEASE_TAG}-cnpg-recovery.json")
+          fi
           python3 scripts/publish_qualified_release.py validate-contract \
             --manifest "$CONTRACT" \
-            --recovery-manifest tests/release/v0.110.0-cnpg-recovery.json
+            --expected-tag "$RELEASE_TAG" "${RECOVERY_ARGS[@]}"
           TAG="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["release_tag"])' "$CONTRACT")"
           VERSION="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["release_version"])' "$CONTRACT")"
           ACCEPTED="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["accepted_release_commit"])' "$CONTRACT")"
           RUNTIME="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["runtime_candidate_commit"])' "$CONTRACT")"
           PGXN_SHA="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["pgxn_archive"]["sha256"])' "$CONTRACT")"
-          SRC_RUN="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["source_run"]["run_id"])' "$CONTRACT")"
-          SRC_WF_ID="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["source_run"]["workflow_id"])' "$CONTRACT")"
-          REC_RUN="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["recovery_run"]["run_id"])' "$CONTRACT")"
-          python3 scripts/publish_qualified_release.py check-routing \
-            --tag "$TAG" \
-            --accepted-manifest tests/release/accepted-qualified-releases.json \
-            --route publication-only
+          python3 scripts/publish_qualified_release.py publication-plan \
+            --manifest "$CONTRACT" --output pub-plan.json
+          SRC_RUN="$(jq -r '.source_run.run_id' pub-plan.json)"
+          SRC_WF_ID="$(jq -r '.source_run.workflow_id' pub-plan.json)"
+          REC_RUN="$(jq -r '.recovery_records[0].run.run_id // empty' pub-plan.json)"
           python3 scripts/publish_qualified_release.py check-diff-equivalence \
             --manifest "$CONTRACT" \
             --repo-root .
+          if [[ "$SCHEMA_VERSION" == "2" ]]; then
+            python3 scripts/publish_qualified_release.py verify-tooling --manifest "$CONTRACT" --repo-root .
+          fi
           {
             echo "release_version=${VERSION}"
+            echo "contract_path=${CONTRACT}"
+            echo "schema_version=${SCHEMA_VERSION}"
             echo "release_tag=${TAG}"
             echo "accepted_sha=${ACCEPTED}"
             echo "runtime_sha=${RUNTIME}"
@@ -109,10 +118,11 @@ jobs:
             echo "recovery_run_id=${REC_RUN}"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Retrieve authorization, run metadata, and exact pinned artifacts
+      - name: Retrieve v0.110.0 authorization, run metadata, and exact artifacts
+        if: steps.meta.outputs.schema_version == '1'
         env:
           GH_TOKEN: ${{ github.token }}
-          CONTRACT: ${{ inputs.contract_path }}
+          CONTRACT: ${{ steps.meta.outputs.contract_path }}
         run: |
           set -euo pipefail
           mkdir -p pub-input
@@ -153,8 +163,9 @@ jobs:
           rm -f pub-input/revalidation.zip
 
       - name: Verify maintainer authorization, evidence, and original packages
+        if: steps.meta.outputs.schema_version == '1'
         env:
-          CONTRACT: ${{ inputs.contract_path }}
+          CONTRACT: ${{ steps.meta.outputs.contract_path }}
         run: |
           set -euo pipefail
           mkdir -p pub-verified/evidence pub-verified/packages
@@ -164,6 +175,12 @@ jobs:
             --comment-json pub-input/auth-comment.json \
             --permission-json pub-input/auth-permission.json \
             --output pub-verified/AUTHORIZATION.json
+          python3 scripts/publish_qualified_release.py check-routing \
+            --tag "${{ steps.meta.outputs.release_tag }}" \
+            --accepted-manifest tests/release/accepted-qualified-releases.json \
+            --publication-manifest "$CONTRACT" \
+            --comment-json pub-input/auth-comment.json --permission-json pub-input/auth-permission.json \
+            --route publication-only
           python3 scripts/publish_qualified_release.py verify-evidence \
             --manifest "$CONTRACT" \
             --source-run-json pub-input/source-run.json \
@@ -181,9 +198,133 @@ jobs:
           cp pub-input/CNPG-RECOVERY-REVALIDATION.json pub-verified/evidence/CNPG-RECOVERY-REVALIDATION.json
           cp pub-input/publication-run.json pub-verified/publication-run.json
 
-      - name: Reproduce and verify bit-exact PGXN source archive from runtime candidate
+      - name: Retrieve and verify versioned qualification and recovery evidence
+        if: steps.meta.outputs.schema_version == '2'
         env:
-          CONTRACT: ${{ inputs.contract_path }}
+          GH_TOKEN: ${{ github.token }}
+          CONTRACT: ${{ steps.meta.outputs.contract_path }}
+          TAG: ${{ steps.meta.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p pub-input/recoveries pub-verified/evidence pub-verified/packages
+          python3 scripts/publish_qualified_release.py publication-plan --manifest "$CONTRACT" --output pub-input/plan.json
+          SRC_RUN="$(jq -r '.source_run.run_id' pub-input/plan.json)"
+          EV_ART="$(jq -r '.qualification_evidence.artifact_id' pub-input/plan.json)"
+          gh api "repos/${GITHUB_REPOSITORY}/issues/comments/$(jq -r '.authorization.approval_comment_id' "$CONTRACT")" > pub-input/auth-comment.json
+          gh api "repos/${GITHUB_REPOSITORY}/collaborators/$(jq -r '.authorization.approved_by' "$CONTRACT")/permission" > pub-input/auth-permission.json
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${SRC_RUN}" > pub-input/source-run.json
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${SRC_RUN}/artifacts?per_page=100" --slurp \
+            | jq '{total_count: .[0].total_count, artifacts: map(.artifacts) | add}' > pub-input/source-artifacts.json
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" > pub-input/publication-run.json
+          gh api --method GET "repos/${GITHUB_REPOSITORY}/actions/artifacts/${EV_ART}/zip" > "pub-input/${EV_ART}.zip"
+          while read -r recovery; do
+            RUN_ID="$(jq -r '.recovery_workflow.run_id' <<< "$recovery")"
+            ART_ID="$(jq -r '.result_artifact.id' <<< "$recovery")"
+            AUTH_COMMENT="$(jq -r '.approval.comment_id' <<< "$recovery")"
+            AUTH_USER="$(jq -r '.approval.approved_by' <<< "$recovery")"
+            gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}" > "pub-input/recoveries/run-${RUN_ID}.json"
+            gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/artifacts?per_page=100" --slurp \
+              | jq '{total_count: .[0].total_count, artifacts: map(.artifacts) | add}' > "pub-input/recoveries/artifacts-${RUN_ID}.json"
+            gh api "repos/${GITHUB_REPOSITORY}/issues/comments/${AUTH_COMMENT}" > "pub-input/recoveries/comment-${RUN_ID}.json"
+            gh api "repos/${GITHUB_REPOSITORY}/collaborators/${AUTH_USER}/permission" > "pub-input/recoveries/permission-${RUN_ID}.json"
+            gh api --method GET "repos/${GITHUB_REPOSITORY}/actions/artifacts/${ART_ID}/zip" > "pub-input/${ART_ID}.zip"
+            jq -n \
+              --arg run_id "$RUN_ID" \
+              --arg artifact_zip "pub-input/${ART_ID}.zip" \
+              --slurpfile run "pub-input/recoveries/run-${RUN_ID}.json" \
+              --slurpfile artifact_index "pub-input/recoveries/artifacts-${RUN_ID}.json" \
+              --slurpfile approval_comment "pub-input/recoveries/comment-${RUN_ID}.json" \
+              --slurpfile permission "pub-input/recoveries/permission-${RUN_ID}.json" \
+              '{run_id: ($run_id|tonumber), artifact_zip: $artifact_zip, run: $run[0], artifact_index: $artifact_index[0], approval_comment: $approval_comment[0], permission: $permission[0]}' \
+              > "pub-input/recoveries/input-${RUN_ID}.json"
+          done < <(jq -c '.recovery_records[]' "$CONTRACT")
+          if compgen -G 'pub-input/recoveries/input-*.json' >/dev/null; then
+            jq -s '.' pub-input/recoveries/input-*.json > pub-input/recovery-inputs.json
+          else
+            python3 -c 'import json; print(json.dumps([]))' > pub-input/recovery-inputs.json
+          fi
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+
+          source = json.loads(Path("pub-input/source-run.json").read_text())
+          recoveries = [json.loads(path.read_text()) for path in Path("pub-input/recoveries").glob("input-*.json")]
+          Path("pub-input/package-runs.json").write_text(json.dumps([source, *(item["run"] for item in recoveries)]))
+          indexes = [json.loads(Path("pub-input/source-artifacts.json").read_text())]
+          indexes.extend(item["artifact_index"] for item in recoveries)
+          artifacts = [artifact for index in indexes for artifact in index.get("artifacts", [])]
+          if len({item.get("id") for item in artifacts}) != len(artifacts):
+              raise SystemExit("qualification and recovery artifact indexes contain duplicate IDs")
+          Path("pub-input/package-artifacts.json").write_text(
+              json.dumps({"total_count": len(artifacts), "artifacts": artifacts})
+          )
+          contract = json.loads(Path(os.environ["CONTRACT"]).read_text())
+          for package in contract["packages"]:
+              artifact_id = package["id"]
+              if package.get("run_id", source["id"]) not in {run["id"] for run in [source, *(item["run"] for item in recoveries)]}:
+                  raise SystemExit(f"package {package['platform']} references an unverified run")
+              if not Path(f"pub-input/{artifact_id}.zip").exists():
+                  subprocess.run([
+                      "gh", "api", "--method", "GET",
+                      f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/artifacts/{artifact_id}/zip",
+                  ], check=True, stdout=Path(f"pub-input/{artifact_id}.zip").open("wb"))
+          PY
+
+      - name: Verify live approval, evidence, recovery, tooling, and packages
+        if: steps.meta.outputs.schema_version == '2'
+        env:
+          CONTRACT: ${{ steps.meta.outputs.contract_path }}
+        run: |
+          set -euo pipefail
+          python3 scripts/publish_qualified_release.py verify-authorization \
+            --manifest "$CONTRACT" --comment-json pub-input/auth-comment.json \
+            --permission-json pub-input/auth-permission.json --output pub-verified/AUTHORIZATION.json
+          python3 scripts/publish_qualified_release.py check-routing \
+            --tag "${{ steps.meta.outputs.release_tag }}" \
+            --accepted-manifest tests/release/accepted-qualified-releases.json \
+            --publication-manifest "$CONTRACT" \
+            --comment-json pub-input/auth-comment.json --permission-json pub-input/auth-permission.json \
+            --route publication-only
+          python3 scripts/publish_qualified_release.py verify-evidence-v2 \
+            --manifest "$CONTRACT" \
+            --source-run-json pub-input/source-run.json \
+            --source-artifacts-json pub-input/source-artifacts.json \
+            --evidence-zip "pub-input/$(jq -r '.qualification.evidence.artifact_id' "$CONTRACT").zip" \
+            --recovery-inputs-json pub-input/recovery-inputs.json \
+            --output-dir pub-verified/evidence
+          python3 scripts/publish_qualified_release.py verify-packages \
+            --manifest "$CONTRACT" --source-run-json pub-input/source-run.json \
+            --source-artifacts-json pub-input/package-artifacts.json \
+            --related-runs-json pub-input/package-runs.json --input-dir pub-input \
+            --output-dir pub-verified/packages --output pub-verified/PACKAGES.json
+          cp pub-input/publication-run.json pub-verified/publication-run.json
+
+      - name: Assemble and verify the pinned PGXN source archive
+        if: steps.meta.outputs.schema_version == '2'
+        env:
+          CONTRACT: ${{ steps.meta.outputs.contract_path }}
+          RUNTIME_SHA: ${{ steps.meta.outputs.runtime_sha }}
+          TAG: ${{ steps.meta.outputs.release_tag }}
+          VERSION: ${{ steps.meta.outputs.release_version }}
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/pgxn-src" "$RUNTIME_SHA"
+          (cd "$RUNNER_TEMP/pgxn-src" && python3 "$GITHUB_WORKSPACE/scripts/package_pgxn.py" "$TAG" "$RUNTIME_SHA")
+          mv "$RUNNER_TEMP/pgxn-src/pg_trickle-${VERSION}.zip" pub-verified/
+          git worktree remove --force "$RUNNER_TEMP/pgxn-src"
+          python3 scripts/verify_pgxn_archive.py "pub-verified/pg_trickle-${VERSION}.zip"
+          python3 scripts/publish_qualified_release.py verify-pgxn \
+            --manifest "$CONTRACT" \
+            --archive "pub-verified/pg_trickle-${VERSION}.zip" \
+            --output pub-verified/PGXN.json
+          ./scripts/check_version_sync.sh --expected-tag "$TAG" --archive "pub-verified/pg_trickle-${VERSION}.zip"
+
+      - name: Reproduce and verify historical schema v1 PGXN archive
+        if: steps.meta.outputs.schema_version == '1'
+        env:
+          CONTRACT: ${{ steps.meta.outputs.contract_path }}
           RUNTIME_SHA: ${{ steps.meta.outputs.runtime_sha }}
           TAG: ${{ steps.meta.outputs.release_tag }}
           VERSION: ${{ steps.meta.outputs.release_version }}
@@ -201,8 +342,9 @@ jobs:
           ./scripts/check_version_sync.sh --expected-tag "$TAG" --archive "pub-verified/pg_trickle-${VERSION}.zip"
 
       - name: Stage GitHub Release assets and accurate provenance notes
+        if: steps.meta.outputs.schema_version == '1'
         env:
-          CONTRACT: ${{ inputs.contract_path }}
+          CONTRACT: ${{ steps.meta.outputs.contract_path }}
         run: |
           set -euo pipefail
           source pub-input/ids.env
@@ -223,92 +365,129 @@ jobs:
             --output-dir pub-verified/release-files \
             --notes-output pub-verified/release-notes.md
 
+      - name: Stage versioned GitHub Release evidence and provenance
+        if: steps.meta.outputs.schema_version == '2'
+        env:
+          CONTRACT: ${{ steps.meta.outputs.contract_path }}
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.meta.outputs.release_version }}"
+          ACCEPTED_SHA="${{ steps.meta.outputs.accepted_sha }}"
+          git show "${ACCEPTED_SHA}:CHANGELOG.md" > pub-input/accepted-CHANGELOG.md
+          python3 scripts/publish_qualified_release.py stage-github-release-v2 \
+            --manifest "$CONTRACT" \
+            --packages-json pub-verified/PACKAGES.json \
+            --pgxn-archive "pub-verified/pg_trickle-${VERSION}.zip" \
+            --evidence-zip "pub-input/$(jq -r '.qualification.evidence.artifact_id' "$CONTRACT").zip" \
+            --recovery-inputs-json pub-input/recovery-inputs.json \
+            --changelog pub-input/accepted-CHANGELOG.md \
+            --authorization-json pub-verified/AUTHORIZATION.json \
+            --publication-commit "$GITHUB_SHA" \
+            --publication-run-json pub-input/publication-run.json \
+            --output-dir pub-verified/release-files \
+            --notes-output pub-verified/release-notes.md
+
+      - uses: docker/setup-buildx-action@v4
+        if: inputs.stages == 'all' || inputs.stages == 'ghcr-ext' || inputs.stages == 'ghcr-postgres'
+
+      - uses: docker/login-action@v4
+        if: inputs.stages == 'all' || inputs.stages == 'ghcr-ext' || inputs.stages == 'ghcr-postgres'
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Check publication destination conflicts
         env:
           GH_TOKEN: ${{ github.token }}
-          CONTRACT: ${{ inputs.contract_path }}
+          CONTRACT: ${{ steps.meta.outputs.contract_path }}
           TAG: ${{ steps.meta.outputs.release_tag }}
           VERSION: ${{ steps.meta.outputs.release_version }}
           MODE: ${{ inputs.mode }}
+          STAGE: ${{ inputs.stages }}
         run: |
           set -euo pipefail
-          # 1. Git tag state (only HTTP 404 means absent)
-          TAG_HTTP="$(curl -sS -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" \
-            -o pub-verified/existing-tag.json -w '%{http_code}' \
-            "https://api.github.com/repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}")"
-          if [[ "$TAG_HTTP" == "200" ]]; then
-            OBJ_TYPE="$(jq -r '.object.type' pub-verified/existing-tag.json)"
-            if [[ "$OBJ_TYPE" == "tag" ]]; then
-              TAG_SHA="$(jq -r '.object.sha' pub-verified/existing-tag.json)"
-              RESOLVED="$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${TAG_SHA}" --jq '.object.sha')"
-              jq --arg r "$RESOLVED" '.object.resolved_commit = $r' pub-verified/existing-tag.json > pub-verified/existing-tag-resolved.json
-              mv pub-verified/existing-tag-resolved.json pub-verified/existing-tag.json
-            fi
-            python3 scripts/publish_qualified_release.py verify-tag-state \
-              --manifest "$CONTRACT" \
-              --ref-json pub-verified/existing-tag.json
-          elif [[ "$TAG_HTTP" == "404" ]]; then
-            rm -f pub-verified/existing-tag.json
-            echo "Tag ${TAG}: absent (ready to create)"
-          else
-            echo "ERROR: tag lookup failed with HTTP ${TAG_HTTP}" >&2
-            exit 1
-          fi
-          # 2. GitHub Release state (only HTTP 404 means absent)
-          REL_HTTP="$(curl -sS -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" \
-            -o pub-verified/existing-release-api.json -w '%{http_code}' \
-            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}")"
-          if [[ "$REL_HTTP" == "200" ]]; then
-            gh release view "$TAG" --json tagName,isDraft,url,assets > pub-verified/existing-release.json
-            python3 scripts/publish_qualified_release.py check-github-release-conflict \
-              --manifest "$CONTRACT" \
-              --release-json pub-verified/existing-release.json \
-              --sums-file pub-verified/release-files/SHA256SUMS.txt
-            echo "GitHub Release ${TAG}: exists and matches staged assets"
-          elif [[ "$REL_HTTP" == "404" ]]; then
-            rm -f pub-verified/existing-release-api.json
-            echo "GitHub Release ${TAG}: absent (ready to create)"
-          else
-            echo "ERROR: release lookup failed with HTTP ${REL_HTTP}" >&2
-            exit 1
-          fi
-          # 3. GHCR image destination conflict check (explicit manifest-not-found handling)
-          for img in \
-            "ghcr.io/trickle-labs/pg_trickle-ext:${VERSION}" \
-            "ghcr.io/trickle-labs/pg_trickle-ext:${VERSION}-amd64" \
-            "ghcr.io/trickle-labs/pg_trickle-ext:${VERSION}-arm64" \
-            "ghcr.io/trickle-labs/pg_trickle:${VERSION}-pg18.6" \
-            "ghcr.io/trickle-labs/pg_trickle:${VERSION}-pg18.6-amd64" \
-            "ghcr.io/trickle-labs/pg_trickle:${VERSION}-pg18.6-arm64"; do
-            if INSPECT_ERR="$(docker buildx imagetools inspect "$img" 2>&1 >/dev/null)"; then
-              echo "GHCR image ${img}: already exists"
-              if [[ "${{ inputs.stages }}" == "all" || "$MODE" == "publish" && ( "${{ inputs.stages }}" == "ghcr-ext" && "$img" == *pg_trickle-ext* || "${{ inputs.stages }}" == "ghcr-postgres" && "$img" == *pg_trickle:* ) ]]; then
-                echo "ERROR: conflicting GHCR tag already exists: ${img}" >&2
-                exit 1
+          WANT_TAG=false
+          WANT_RELEASE=false
+          WANT_EXT=false
+          WANT_PG=false
+          WANT_PGXN=false
+          case "$STAGE" in
+            all) WANT_TAG=true; WANT_RELEASE=true; WANT_EXT=true; WANT_PG=true; WANT_PGXN=true ;;
+            tag) WANT_TAG=true ;;
+            github-release) WANT_TAG=true; WANT_RELEASE=true ;;
+            ghcr-ext) WANT_EXT=true ;;
+            ghcr-postgres) WANT_PG=true ;;
+            pgxn) WANT_PGXN=true ;;
+            *) echo "ERROR: unsupported publication stage ${STAGE}" >&2; exit 1 ;;
+          esac
+          if [[ "$WANT_TAG" == true ]]; then
+            TAG_HTTP="$(curl -sS -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" \
+              -o pub-verified/existing-tag.json -w '%{http_code}' \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}")"
+            if [[ "$TAG_HTTP" == "200" ]]; then
+              OBJ_TYPE="$(jq -r '.object.type' pub-verified/existing-tag.json)"
+              if [[ "$OBJ_TYPE" == "tag" ]]; then
+                TAG_SHA="$(jq -r '.object.sha' pub-verified/existing-tag.json)"
+                RESOLVED="$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${TAG_SHA}" --jq '.object.sha')"
+                jq --arg r "$RESOLVED" '.object.resolved_commit = $r' pub-verified/existing-tag.json > pub-verified/existing-tag-resolved.json
+                mv pub-verified/existing-tag-resolved.json pub-verified/existing-tag.json
               fi
-            elif grep -qiE 'not found|manifest unknown|name unknown' <<< "$INSPECT_ERR"; then
-              echo "GHCR image ${img}: absent (ready to publish)"
+              python3 scripts/publish_qualified_release.py verify-tag-state --manifest "$CONTRACT" --ref-json pub-verified/existing-tag.json
+            elif [[ "$TAG_HTTP" == "404" ]]; then
+              rm -f pub-verified/existing-tag.json
+              echo "Tag ${TAG}: absent (ready to create)"
             else
-              echo "ERROR: GHCR lookup failed for ${img}: ${INSPECT_ERR}" >&2
+              echo "ERROR: tag lookup failed with HTTP ${TAG_HTTP}" >&2
               exit 1
             fi
-          done
-          # 4. PGXN state
-          PGXN_CODE="$(curl -sS -o /dev/null -w '%{http_code}' "https://master.pgxn.org/dist/pg_trickle/${VERSION}/pg_trickle-${VERSION}.zip")"
-          echo "PGXN master HTTP status: ${PGXN_CODE}"
-          if [[ "$PGXN_CODE" != "404" && "$PGXN_CODE" != "200" ]]; then
-            echo "Unexpected PGXN status: ${PGXN_CODE}" >&2
-            exit 1
           fi
-          # 5. Write dry-run record
+          if [[ "$WANT_RELEASE" == true ]]; then
+            REL_HTTP="$(curl -sS -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" \
+              -o pub-verified/existing-release-api.json -w '%{http_code}' \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}")"
+            if [[ "$REL_HTTP" == "200" ]]; then
+              gh release view "$TAG" --json tagName,isDraft,url,assets > pub-verified/existing-release.json
+              python3 scripts/publish_qualified_release.py check-github-release-conflict \
+                --manifest "$CONTRACT" --release-json pub-verified/existing-release.json \
+                --sums-file pub-verified/release-files/SHA256SUMS.txt --output pub-verified/github-release-state.json
+            elif [[ "$REL_HTTP" == "404" ]]; then
+              rm -f pub-verified/existing-release-api.json
+              echo "GitHub Release ${TAG}: absent (ready to create)"
+            else
+              echo "ERROR: release lookup failed with HTTP ${REL_HTTP}" >&2
+              exit 1
+            fi
+          fi
+          if [[ "$WANT_EXT" == true || "$WANT_PG" == true ]]; then
+            IMAGE_ARGS=()
+            [[ "$WANT_EXT" == true ]] && IMAGE_ARGS+=(--extension)
+            [[ "$WANT_PG" == true ]] && IMAGE_ARGS+=(--postgres)
+            python3 scripts/publish_qualified_release.py preflight-ghcr \
+              --manifest "$CONTRACT" --packages-json pub-verified/PACKAGES.json \
+              "${IMAGE_ARGS[@]}" --output pub-verified/GHCR-PREFLIGHT.json
+          fi
+          if [[ "$WANT_PGXN" == true ]]; then
+            PGXN_CODE="$(curl -sS -o /dev/null -w '%{http_code}' "https://master.pgxn.org/dist/pg_trickle/${VERSION}/pg_trickle-${VERSION}.zip")"
+            echo "PGXN master HTTP status: ${PGXN_CODE}"
+            if [[ "$PGXN_CODE" != "404" && "$PGXN_CODE" != "200" ]]; then
+              echo "Unexpected PGXN status: ${PGXN_CODE}" >&2
+              exit 1
+            fi
+            if [[ "$PGXN_CODE" == "200" ]]; then
+              curl -fsS -o pub-verified/existing-pgxn.zip "https://master.pgxn.org/dist/pg_trickle/${VERSION}/pg_trickle-${VERSION}.zip"
+              EXISTING_PGXN_SHA="$(sha256sum pub-verified/existing-pgxn.zip | cut -d' ' -f1)"
+              EXPECTED_PGXN_SHA="$(jq -r '.pgxn_archive.sha256' "$CONTRACT")"
+              test "$EXISTING_PGXN_SHA" = "$EXPECTED_PGXN_SHA"
+              echo "PGXN archive already matches the authorized SHA-256; upload will be skipped"
+            fi
+          fi
           jq -n \
-            --arg mode "$MODE" \
-            --arg tag "$TAG" \
+            --arg mode "$MODE" --arg stage "$STAGE" --arg tag "$TAG" \
             --arg accepted "${{ steps.meta.outputs.accepted_sha }}" \
             --arg runtime "${{ steps.meta.outputs.runtime_sha }}" \
             --arg pub_sha "$GITHUB_SHA" \
-            --arg pgxn_http "$PGXN_CODE" \
-            '{status: "passed", mode: $mode, tag: $tag, accepted_release_sha: $accepted, runtime_candidate_sha: $runtime, publication_tooling_sha: $pub_sha, pgxn_http_status: $pgxn_http, side_effects_performed: false}' \
+            '{status: "passed", mode: $mode, stage: $stage, tag: $tag, accepted_release_sha: $accepted, runtime_candidate_sha: $runtime, publication_tooling_sha: $pub_sha, side_effects_performed: false}' \
             > pub-verified/DRY-RUN-RECORD.json
 
       - name: Upload verified publication bundle
@@ -320,26 +499,25 @@ jobs:
           if-no-files-found: error
 
   create-tag:
-    name: Create accepted release tag (no duplicate release.yml run)
+    name: Create accepted release tag
     needs: validate
     if: >-
       needs.validate.result == 'success' &&
       inputs.mode == 'publish' &&
-      (inputs.stages == 'all' || inputs.stages == 'tag')
+      (inputs.stages == 'all' || inputs.stages == 'tag' || inputs.stages == 'github-release')
     runs-on: ubuntu-24.04
+    concurrency:
+      group: release-tag-${{ inputs.release_tag }}
+      cancel-in-progress: false
     timeout-minutes: 5
     permissions:
-      actions: write
       contents: write
     steps:
-      - name: Create tag pointing to accepted SHA with release.yml temporarily disabled
+      - name: Create tag pointing to the accepted release revision
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.validate.outputs.release_tag }}
           ACCEPTED_SHA: ${{ needs.validate.outputs.accepted_sha }}
-          RUNTIME_SHA: ${{ needs.validate.outputs.runtime_sha }}
-          RECOVERY_RUN_ID: ${{ needs.validate.outputs.recovery_run_id }}
-          WORKFLOW_ID: ${{ needs.validate.outputs.source_workflow_id }}
         run: |
           set -euo pipefail
           # Idempotent check: if tag already exists, require exact target SHA (only 404 = absent).
@@ -364,58 +542,17 @@ jobs:
             echo "ERROR: tag lookup failed with HTTP ${TAG_HTTP}" >&2
             exit 1
           fi
-
-          PREV_STATE="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${WORKFLOW_ID}" --jq '.state')"
-          echo "release.yml state before tag push: ${PREV_STATE}"
-          re_enable() {
-            if [[ "$PREV_STATE" == "active" ]]; then
-              for attempt in 1 2 3; do
-                if gh api -X PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/${WORKFLOW_ID}/enable" >/dev/null; then
-                  return 0
-                fi
-                echo "WARNING: re-enable attempt ${attempt} failed; retrying..." >&2
-                sleep 2
-              done
-              echo "ERROR: failed to re-enable release.yml (workflow ${WORKFLOW_ID})!" >&2
-              return 1
-            fi
-          }
-          trap re_enable EXIT
-
-          if [[ "$PREV_STATE" == "active" ]]; then
-            gh api -X PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/${WORKFLOW_ID}/disable" >/dev/null
-            DISABLED_STATE="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${WORKFLOW_ID}" --jq '.state')"
-            test "$DISABLED_STATE" != "active"
-          fi
-
           TAG_OBJ_SHA="$(gh api -X POST "repos/${GITHUB_REPOSITORY}/git/tags" \
             -f tag="$TAG" \
-            -f message="Release ${TAG} (qualified runtime candidate ${RUNTIME_SHA:0:8}, accepted under recovery run ${RECOVERY_RUN_ID})" \
+            -f message="Release ${TAG} (accepted qualified release revision ${ACCEPTED_SHA})" \
             -f object="$ACCEPTED_SHA" \
             -f type="commit" \
             --jq '.sha')"
           gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" \
             -f ref="refs/tags/${TAG}" \
             -f sha="$TAG_OBJ_SHA" >/dev/null
-
-          # Allow webhook evaluation to settle while release.yml is disabled.
-          sleep 15
           NEW_RESOLVED="$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${TAG_OBJ_SHA}" --jq '.object.sha')"
           test "$NEW_RESOLVED" = "$ACCEPTED_SHA"
-
-          # Re-enable release.yml and assert active.
-          re_enable
-          trap - EXIT
-          FINAL_STATE="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${WORKFLOW_ID}" --jq '.state')"
-          if [[ "$PREV_STATE" == "active" ]]; then
-            test "$FINAL_STATE" = "active"
-          fi
-
-          # Assert zero release.yml push runs were triggered for this tag.
-          DUP_COUNT="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${WORKFLOW_ID}/runs?branch=${TAG}&per_page=10" \
-            --jq '.total_count')"
-          echo "Duplicate release.yml runs for ${TAG}: ${DUP_COUNT}"
-          test "$DUP_COUNT" = "0"
 
   publish-github-release:
     name: Publish official GitHub Release
@@ -427,6 +564,9 @@ jobs:
       inputs.mode == 'publish' &&
       (inputs.stages == 'all' || inputs.stages == 'github-release')
     runs-on: ubuntu-24.04
+    concurrency:
+      group: release-github-release-${{ inputs.release_tag }}
+      cancel-in-progress: false
     timeout-minutes: 15
     permissions:
       contents: write
@@ -447,7 +587,7 @@ jobs:
       - name: Verify tag and publish release assets
         env:
           GH_TOKEN: ${{ github.token }}
-          CONTRACT: ${{ inputs.contract_path }}
+          CONTRACT: ${{ needs.validate.outputs.contract_path }}
           TAG: ${{ needs.validate.outputs.release_tag }}
           ACCEPTED_SHA: ${{ needs.validate.outputs.accepted_sha }}
         run: |
@@ -474,15 +614,19 @@ jobs:
             python3 scripts/publish_qualified_release.py check-github-release-conflict \
               --manifest "$CONTRACT" \
               --release-json /tmp/existing-release.json \
-              --sums-file pub-verified/release-files/SHA256SUMS.txt
-            echo "Release ${TAG} already exists and matches staged assets."
+              --sums-file pub-verified/release-files/SHA256SUMS.txt \
+              --output /tmp/release-state.json
+            MISSING="$(jq -r '.missing_assets[]' /tmp/release-state.json)"
+            if [[ -n "$MISSING" ]]; then
+              mapfile -t MISSING_FILES < <(while read -r name; do printf '%s\n' "pub-verified/release-files/$name"; done <<< "$MISSING")
+              gh release upload "$TAG" "${MISSING_FILES[@]}" --repo "$GITHUB_REPOSITORY"
+            fi
           elif [[ "$REL_HTTP" == "404" ]]; then
             gh release create "$TAG" \
               --repo "$GITHUB_REPOSITORY" \
               --verify-tag \
               --title "$TAG" \
               --notes-file pub-verified/release-notes.md \
-              --latest \
               pub-verified/release-files/*
           else
             echo "ERROR: release lookup failed with HTTP ${REL_HTTP}" >&2
@@ -491,12 +635,15 @@ jobs:
 
   publish-ghcr-ext-arch:
     name: Build & push pg_trickle-ext (${{ matrix.platform }})
-    needs: validate
+    needs: [validate]
     if: >-
       needs.validate.result == 'success' &&
       inputs.mode == 'publish' &&
       (inputs.stages == 'all' || inputs.stages == 'ghcr-ext')
     runs-on: ${{ matrix.runner }}
+    concurrency:
+      group: release-cnpg-ext-${{ inputs.release_tag }}-${{ matrix.platform_tag }}
+      cancel-in-progress: false
     timeout-minutes: 15
     permissions:
       contents: read
@@ -538,25 +685,42 @@ jobs:
           tar xzf "pub-verified/packages/${SUFFIX}/pg_trickle-${VERSION}-pg18-${SUFFIX}.tar.gz" -C ctx
           mv "ctx/pg_trickle-${VERSION}-pg18-${SUFFIX}" ctx/artifact
 
-      - name: Build local CNPG extension image and verify 158 payload files
-        id: build
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify matching existing image or build and publish from the pinned package
         env:
           PLATFORM: ${{ matrix.platform }}
           VERSION: ${{ needs.validate.outputs.release_version }}
           TAG_NAME: ${{ env.REGISTRY }}/${{ github.repository_owner }}/pg_trickle-ext:${{ needs.validate.outputs.release_version }}-${{ matrix.platform_tag }}
-          CONTRACT: ${{ inputs.contract_path }}
+          CONTRACT: ${{ needs.validate.outputs.contract_path }}
+          SCHEMA_VERSION: ${{ needs.validate.outputs.schema_version }}
         run: |
           set -euo pipefail
-          # Check cnpg/Dockerfile.ext matches the checksum verified in CNPG recovery.
-          EXPECTED_DF_SHA="$(jq -r '.cnpg_build_only[0].image.dockerfile_sha256' pub-verified/evidence/CNPG-RECOVERY-RECORD.json)"
-          ACTUAL_DF_SHA="$(sha256sum cnpg/Dockerfile.ext | cut -d' ' -f1)"
-          test "$ACTUAL_DF_SHA" = "$EXPECTED_DF_SHA"
-          docker build --platform "$PLATFORM" \
-            -f cnpg/Dockerfile.ext \
-            --build-arg "VERSION=${VERSION}" \
-            --build-arg "REPO_URL=https://github.com/${GITHUB_REPOSITORY}" \
-            -t "$TAG_NAME" \
-            ctx
+          if [[ "$SCHEMA_VERSION" == "1" ]]; then
+            EXPECTED_DF_SHA="$(jq -r '.cnpg_build_only[0].image.dockerfile_sha256' pub-verified/evidence/CNPG-RECOVERY-RECORD.json)"
+            test "$(sha256sum cnpg/Dockerfile.ext | cut -d' ' -f1)" = "$EXPECTED_DF_SHA"
+          fi
+          EXISTING=false
+          if INSPECT_ERR="$(docker buildx imagetools inspect "$TAG_NAME" 2>&1)"; then
+            EXISTING=true
+            docker pull --platform "$PLATFORM" "$TAG_NAME"
+          elif ! grep -qiE 'not found|manifest unknown|name unknown' <<< "$INSPECT_ERR"; then
+            echo "ERROR: GHCR lookup failed for ${TAG_NAME}: ${INSPECT_ERR}" >&2
+            exit 1
+          fi
+          if [[ "$EXISTING" == false ]]; then
+            docker build --platform "$PLATFORM" \
+              -f cnpg/Dockerfile.ext \
+              --build-arg "VERSION=${VERSION}" \
+              --build-arg "REPO_URL=https://github.com/${GITHUB_REPOSITORY}" \
+              -t "$TAG_NAME" \
+              ctx
+          fi
           docker image inspect "$TAG_NAME" > image-inspect.json
           CID="$(docker create "$TAG_NAME" /__pg_trickle_copy_only__)"
           trap 'docker rm -f "$CID" >/dev/null 2>&1 || true' EXIT
@@ -570,22 +734,11 @@ jobs:
             --image-inspect image-inspect.json \
             --image-payload payload \
             --output "ext-verify-${{ matrix.platform_tag }}.json"
-
-      - name: Log in to GHCR
-        uses: docker/login-action@v4
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Push verified per-arch CNPG image and record digest
-        env:
-          TAG_NAME: ${{ env.REGISTRY }}/${{ github.repository_owner }}/pg_trickle-ext:${{ needs.validate.outputs.release_version }}-${{ matrix.platform_tag }}
-        run: |
-          set -euo pipefail
-          docker push "$TAG_NAME"
+          if [[ "$EXISTING" == false ]]; then
+            docker push "$TAG_NAME"
+          fi
           REPO_DIGEST="$(docker image inspect "$TAG_NAME" --format '{{index .RepoDigests 0}}')"
-          echo "Pushed ${REPO_DIGEST}"
+          echo "Verified ${REPO_DIGEST}; existing=${EXISTING}"
           jq --arg d "$REPO_DIGEST" '.repo_digest = $d' "ext-verify-${{ matrix.platform_tag }}.json" > "ext-pushed-${{ matrix.platform_tag }}.json"
 
       - uses: actions/upload-artifact@v7
@@ -604,11 +757,22 @@ jobs:
       inputs.mode == 'publish' &&
       (inputs.stages == 'all' || inputs.stages == 'ghcr-ext')
     runs-on: ubuntu-24.04
+    concurrency:
+      group: release-cnpg-ext-manifest-${{ inputs.release_tag }}
+      cancel-in-progress: false
     timeout-minutes: 10
     permissions:
       contents: read
       packages: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
       - uses: actions/download-artifact@v8
         with:
           pattern: ghcr-ext-*-${{ github.run_id }}-${{ github.run_attempt }}
@@ -632,22 +796,15 @@ jobs:
           AMD64_DIGEST="$(jq -r '.repo_digest' digests/ext-pushed-amd64.json)"
           ARM64_DIGEST="$(jq -r '.repo_digest' digests/ext-pushed-arm64.json)"
           MINOR="$(echo "$VERSION" | cut -d. -f1-2)"
-          docker buildx imagetools create \
-            --tag "${IMAGE}:${VERSION}" \
-            --tag "${IMAGE}:${MINOR}" \
-            --tag "${IMAGE}:latest" \
-            "$AMD64_DIGEST" "$ARM64_DIGEST"
-          MANIFEST_DIGEST="$(docker buildx imagetools inspect "${IMAGE}:${VERSION}" --raw | sha256sum | cut -d' ' -f1)"
-          jq -n \
-            --arg repo "$IMAGE" \
-            --arg manifest "sha256:${MANIFEST_DIGEST}" \
-            --arg amd64 "$AMD64_DIGEST" \
-            --arg arm64 "$ARM64_DIGEST" \
-            --arg v "$VERSION" \
-            --arg minor "$MINOR" \
-            '{repository: $repo, manifest_digest: $manifest, tags: [$v, $minor, "latest"], architectures: {"linux/amd64": $amd64, "linux/arm64": $arm64}}' \
-            > ghcr-ext-manifest.json
-          cat ghcr-ext-manifest.json
+          jq -n --arg minor "$MINOR" '[{tag: $minor, minor: true}, {tag: "latest", minor: false}]' > ext-aliases.json
+          python3 scripts/publish_qualified_release.py publish-ghcr-manifest \
+            --image "$IMAGE" \
+            --version "$VERSION" \
+            --version-tag "$VERSION" \
+            --amd64-digest "$AMD64_DIGEST" \
+            --arm64-digest "$ARM64_DIGEST" \
+            --aliases-json ext-aliases.json \
+            --output ghcr-ext-manifest.json
 
       - uses: actions/upload-artifact@v7
         with:
@@ -658,12 +815,15 @@ jobs:
 
   publish-ghcr-pg-arch:
     name: Build & push pg_trickle (${{ matrix.platform }})
-    needs: validate
+    needs: [validate]
     if: >-
       needs.validate.result == 'success' &&
       inputs.mode == 'publish' &&
       (inputs.stages == 'all' || inputs.stages == 'ghcr-postgres')
     runs-on: ${{ matrix.runner }}
+    concurrency:
+      group: release-ghcr-standard-${{ inputs.release_tag }}-${{ matrix.platform }}
+      cancel-in-progress: false
     timeout-minutes: 20
     permissions:
       contents: read
@@ -707,20 +867,37 @@ jobs:
           mv "ctx/pg_trickle-${VERSION}-pg18-${SUFFIX}" ctx/artifact
           git show "${ACCEPTED_SHA}:docker/pg_trickle-defaults.conf" > ctx/docker/pg_trickle-defaults.conf
 
-      - name: Build packaged PostgreSQL image, verify 158 payload files, and smoke-test
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify matching existing image or build and publish from the pinned package
         env:
           PLATFORM: ${{ matrix.platform }}
           VERSION: ${{ needs.validate.outputs.release_version }}
           TAG_NAME: ${{ env.REGISTRY }}/${{ github.repository_owner }}/pg_trickle:${{ needs.validate.outputs.release_version }}-pg18.6-${{ matrix.platform_tag }}
-          CONTRACT: ${{ inputs.contract_path }}
+          CONTRACT: ${{ needs.validate.outputs.contract_path }}
         run: |
           set -euo pipefail
-          docker build --platform "$PLATFORM" \
-            -f Dockerfile.ghcr-packaged \
-            --build-arg "VERSION=${VERSION}" \
-            --build-arg "REPO_URL=https://github.com/${GITHUB_REPOSITORY}" \
-            -t "$TAG_NAME" \
-            ctx
+          EXISTING=false
+          if INSPECT_ERR="$(docker buildx imagetools inspect "$TAG_NAME" 2>&1)"; then
+            EXISTING=true
+            docker pull --platform "$PLATFORM" "$TAG_NAME"
+          elif ! grep -qiE 'not found|manifest unknown|name unknown' <<< "$INSPECT_ERR"; then
+            echo "ERROR: GHCR lookup failed for ${TAG_NAME}: ${INSPECT_ERR}" >&2
+            exit 1
+          fi
+          if [[ "$EXISTING" == false ]]; then
+            docker build --platform "$PLATFORM" \
+              -f Dockerfile.ghcr-packaged \
+              --build-arg "VERSION=${VERSION}" \
+              --build-arg "REPO_URL=https://github.com/${GITHUB_REPOSITORY}" \
+              -t "$TAG_NAME" \
+              ctx
+          fi
           docker image inspect "$TAG_NAME" > image-inspect.json
           CID="$(docker create "$TAG_NAME" true)"
           trap 'docker rm -f "$CID" >/dev/null 2>&1 || true' EXIT
@@ -770,21 +947,11 @@ jobs:
             END \$\$;
           "
 
-      - name: Log in to GHCR
-        uses: docker/login-action@v4
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Push verified per-arch PostgreSQL image and record digest
-        env:
-          TAG_NAME: ${{ env.REGISTRY }}/${{ github.repository_owner }}/pg_trickle:${{ needs.validate.outputs.release_version }}-pg18.6-${{ matrix.platform_tag }}
-        run: |
-          set -euo pipefail
-          docker push "$TAG_NAME"
+          if [[ "$EXISTING" == false ]]; then
+            docker push "$TAG_NAME"
+          fi
           REPO_DIGEST="$(docker image inspect "$TAG_NAME" --format '{{index .RepoDigests 0}}')"
-          echo "Pushed ${REPO_DIGEST}"
+          echo "Verified ${REPO_DIGEST}; existing=${EXISTING}"
           jq --arg d "$REPO_DIGEST" '.repo_digest = $d' "pg-verify-${{ matrix.platform_tag }}.json" > "pg-pushed-${{ matrix.platform_tag }}.json"
 
       - uses: actions/upload-artifact@v7
@@ -803,6 +970,9 @@ jobs:
       inputs.mode == 'publish' &&
       (inputs.stages == 'all' || inputs.stages == 'ghcr-postgres')
     runs-on: ubuntu-24.04
+    concurrency:
+      group: release-ghcr-standard-manifest-${{ inputs.release_tag }}
+      cancel-in-progress: false
     timeout-minutes: 10
     permissions:
       contents: read
@@ -830,21 +1000,15 @@ jobs:
           set -euo pipefail
           AMD64_DIGEST="$(jq -r '.repo_digest' digests/pg-pushed-amd64.json)"
           ARM64_DIGEST="$(jq -r '.repo_digest' digests/pg-pushed-arm64.json)"
-          docker buildx imagetools create \
-            --tag "${IMAGE}:${VERSION}-pg18.6" \
-            --tag "${IMAGE}:pg18" \
-            --tag "${IMAGE}:latest" \
-            "$AMD64_DIGEST" "$ARM64_DIGEST"
-          MANIFEST_DIGEST="$(docker buildx imagetools inspect "${IMAGE}:${VERSION}-pg18.6" --raw | sha256sum | cut -d' ' -f1)"
-          jq -n \
-            --arg repo "$IMAGE" \
-            --arg manifest "sha256:${MANIFEST_DIGEST}" \
-            --arg amd64 "$AMD64_DIGEST" \
-            --arg arm64 "$ARM64_DIGEST" \
-            --arg v "${VERSION}-pg18.6" \
-            '{repository: $repo, manifest_digest: $manifest, tags: [$v, "pg18", "latest"], architectures: {"linux/amd64": $amd64, "linux/arm64": $arm64}}' \
-            > ghcr-pg-manifest.json
-          cat ghcr-pg-manifest.json
+          jq -n '[{tag: "pg18", minor: false}, {tag: "latest", minor: false}]' > pg-aliases.json
+          python3 scripts/publish_qualified_release.py publish-ghcr-manifest \
+            --image "$IMAGE" \
+            --version "$VERSION" \
+            --version-tag "${VERSION}-pg18.6" \
+            --amd64-digest "$AMD64_DIGEST" \
+            --arm64-digest "$ARM64_DIGEST" \
+            --aliases-json pg-aliases.json \
+            --output ghcr-pg-manifest.json
 
       - uses: actions/upload-artifact@v7
         with:
@@ -855,12 +1019,15 @@ jobs:
 
   publish-pgxn:
     name: Upload verified archive to PGXN
-    needs: validate
+    needs: [validate]
     if: >-
       needs.validate.result == 'success' &&
       inputs.mode == 'publish' &&
       (inputs.stages == 'all' || inputs.stages == 'pgxn')
     runs-on: ubuntu-24.04
+    concurrency:
+      group: release-pgxn-${{ inputs.release_tag }}
+      cancel-in-progress: false
     timeout-minutes: 15
     permissions:
       contents: read
@@ -892,8 +1059,7 @@ jobs:
     if: >-
       !cancelled() &&
       needs.validate.result == 'success' &&
-      inputs.mode == 'publish' &&
-      (inputs.stages == 'all' || inputs.stages == 'verify-only') &&
+      (inputs.mode == 'verify-only' || (inputs.mode == 'publish' && inputs.stages == 'all')) &&
       (needs.create-tag.result == 'success' || needs.create-tag.result == 'skipped') &&
       (needs.publish-github-release.result == 'success' || needs.publish-github-release.result == 'skipped') &&
       (needs.publish-ghcr-ext-manifest.result == 'success' || needs.publish-ghcr-ext-manifest.result == 'skipped') &&
@@ -920,6 +1086,14 @@ jobs:
           path: pub-verified/
 
       - uses: docker/setup-buildx-action@v4
+        if: inputs.stages == 'all' || inputs.stages == 'ghcr-ext' || inputs.stages == 'ghcr-postgres'
+
+      - uses: docker/login-action@v4
+        if: inputs.stages == 'all' || inputs.stages == 'ghcr-ext' || inputs.stages == 'ghcr-postgres'
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Verify Git tag, GitHub Release, GHCR manifests, and PGXN public archive
         env:
@@ -928,92 +1102,96 @@ jobs:
           VERSION: ${{ needs.validate.outputs.release_version }}
           ACCEPTED_SHA: ${{ needs.validate.outputs.accepted_sha }}
           PGXN_SHA: ${{ needs.validate.outputs.pgxn_sha256 }}
-          CONTRACT: ${{ inputs.contract_path }}
+          CONTRACT: ${{ needs.validate.outputs.contract_path }}
+          STAGE: ${{ inputs.stages }}
         run: |
           set -euo pipefail
           mkdir -p final-check
-          # 1. Verify Git tag resolves to accepted SHA
-          REF_JSON="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}")"
-          OBJ_TYPE="$(jq -r '.object.type' <<< "$REF_JSON")"
-          OBJ_SHA="$(jq -r '.object.sha' <<< "$REF_JSON")"
-          RESOLVED="$OBJ_SHA"
-          if [[ "$OBJ_TYPE" == "tag" ]]; then
-            RESOLVED="$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${OBJ_SHA}" --jq '.object.sha')"
+          if [[ "$STAGE" == "all" || "$STAGE" == "tag" || "$STAGE" == "github-release" ]]; then
+            REF_JSON="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}")"
+            OBJ_TYPE="$(jq -r '.object.type' <<< "$REF_JSON")"
+            OBJ_SHA="$(jq -r '.object.sha' <<< "$REF_JSON")"
+            RESOLVED="$OBJ_SHA"
+            if [[ "$OBJ_TYPE" == "tag" ]]; then
+              RESOLVED="$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${OBJ_SHA}" --jq '.object.sha')"
+            fi
+            test "$RESOLVED" = "$ACCEPTED_SHA"
           fi
-          test "$RESOLVED" = "$ACCEPTED_SHA"
+          if [[ "$STAGE" == "all" || "$STAGE" == "github-release" ]]; then
+            gh release view "$TAG" --json tagName,isDraft,url,assets > final-check/release.json
+            jq -e '.isDraft == false' final-check/release.json >/dev/null
+            mkdir -p final-check/dl-assets
+            gh release download "$TAG" --dir final-check/dl-assets
+            (cd final-check/dl-assets && sha256sum -c SHA256SUMS.txt)
+            while read -r _ name; do
+              cmp -s "pub-verified/release-files/${name}" "final-check/dl-assets/${name}"
+            done < pub-verified/release-files/SHA256SUMS.txt
+            EXPECTED_COUNT="$(find pub-verified/release-files -maxdepth 1 -type f | wc -l | tr -d ' ')"
+            ACTUAL_COUNT="$(find final-check/dl-assets -maxdepth 1 -type f | wc -l | tr -d ' ')"
+            test "$ACTUAL_COUNT" = "$EXPECTED_COUNT"
+          fi
 
-          # 2. Verify GitHub Release and download checksums
-          gh release view "$TAG" --json tagName,isDraft,url,assets > final-check/release.json
-          jq -e '.isDraft == false' final-check/release.json >/dev/null
-          mkdir -p final-check/dl-assets
-          gh release download "$TAG" --dir final-check/dl-assets
-          (cd final-check/dl-assets && sha256sum -c SHA256SUMS.txt)
-          for f in pg_trickle-${VERSION}-pg18-linux-amd64.tar.gz \
-                   pg_trickle-${VERSION}-pg18-linux-arm64.tar.gz \
-                   pg_trickle-${VERSION}-pg18-macos-arm64.tar.gz \
-                   pg_trickle-${VERSION}-pg18-windows-amd64.zip \
-                   pg_trickle-${VERSION}.zip \
-                   RELEASE-EVIDENCE.json \
-                   CNPG-RECOVERY-RECORD.json \
-                   CNPG-RECOVERY-REVALIDATION.json \
-                   PUBLICATION-PROVENANCE.json \
-                   qualification-evidence.tar.gz \
-                   SHA256SUMS.txt; do
-            cmp -s "pub-verified/release-files/${f}" "final-check/dl-assets/${f}"
-          done
-          # Reject unexpected extra release assets.
-          EXPECTED_COUNT="$(find pub-verified/release-files -maxdepth 1 -type f | wc -l | tr -d ' ')"
-          ACTUAL_COUNT="$(find final-check/dl-assets -maxdepth 1 -type f | wc -l | tr -d ' ')"
-          test "$ACTUAL_COUNT" = "$EXPECTED_COUNT"
+          verify_alias() {
+            local image="$1" alias="$2" minor="$3" expected_path="$4" raw_path="$5" actual version_arg
+            docker buildx imagetools inspect "${image}:${alias}" --raw > "$raw_path"
+            docker pull --platform linux/amd64 "${image}:${alias}"
+            actual="$(docker image inspect "${image}:${alias}" --format '{{ index .Config.Labels "org.opencontainers.image.version" }}')"
+            version_arg=(--version "$VERSION" --existing-version "$actual" --existing-digest "sha256:$(sha256sum "$raw_path" | cut -d' ' -f1)")
+            [[ "$minor" == true ]] && version_arg+=(--minor-alias)
+            python3 scripts/publish_qualified_release.py plan-image-alias "${version_arg[@]}" > final-check/alias-plan.json
+            case "$(jq -r '.reason' final-check/alias-plan.json)" in
+              same-release-requires-payload-verification)
+                cmp -s "$raw_path" "$expected_path"
+                ;;
+              newer-version-already-published)
+                python3 scripts/publish_qualified_release.py inspect-image-index --index "$raw_path" \
+                  --output "${raw_path}.inspection"
+                ;;
+              *) echo "ERROR: floating GHCR alias ${image}:${alias} is behind the release" >&2; exit 1 ;;
+            esac
+          }
 
-          # 3. Verify GHCR manifests publicly (immutable + floating tags + architecture coverage)
-          MINOR="$(echo "$VERSION" | cut -d. -f1-2)"
-          EXT_IMG="${REGISTRY}/${GITHUB_REPOSITORY_OWNER}/pg_trickle-ext:${VERSION}"
-          PG_IMG="${REGISTRY}/${GITHUB_REPOSITORY_OWNER}/pg_trickle:${VERSION}-pg18.6"
-          EXT_DIGEST="$(docker buildx imagetools inspect "$EXT_IMG" --raw | sha256sum | cut -d' ' -f1)"
-          PG_DIGEST="$(docker buildx imagetools inspect "$PG_IMG" --raw | sha256sum | cut -d' ' -f1)"
-          for tag in "$MINOR" "latest"; do
-            T_DIGEST="$(docker buildx imagetools inspect "${REGISTRY}/${GITHUB_REPOSITORY_OWNER}/pg_trickle-ext:${tag}" --raw | sha256sum | cut -d' ' -f1)"
-            test "$T_DIGEST" = "$EXT_DIGEST"
-          done
-          for tag in "pg18" "latest"; do
-            T_DIGEST="$(docker buildx imagetools inspect "${REGISTRY}/${GITHUB_REPOSITORY_OWNER}/pg_trickle:${tag}" --raw | sha256sum | cut -d' ' -f1)"
-            test "$T_DIGEST" = "$PG_DIGEST"
-          done
-          docker buildx imagetools inspect "$EXT_IMG" > final-check/ghcr-ext-inspect.txt
-          docker buildx imagetools inspect "$PG_IMG" > final-check/ghcr-pg-inspect.txt
-          grep -q 'linux/amd64' final-check/ghcr-ext-inspect.txt
-          grep -q 'linux/arm64' final-check/ghcr-ext-inspect.txt
-          grep -q 'linux/amd64' final-check/ghcr-pg-inspect.txt
-          grep -q 'linux/arm64' final-check/ghcr-pg-inspect.txt
-          jq -n --arg repo "${REGISTRY}/${GITHUB_REPOSITORY_OWNER}/pg_trickle-ext" --arg md "sha256:${EXT_DIGEST}" --arg v "$VERSION" --arg minor "$MINOR" \
-            '{repository: $repo, manifest_digest: $md, tags: [$v, $minor, "latest"], architectures: ["linux/amd64", "linux/arm64"]}' \
-            > final-check/ghcr-ext.json
-          jq -n --arg repo "${REGISTRY}/${GITHUB_REPOSITORY_OWNER}/pg_trickle" --arg md "sha256:${PG_DIGEST}" --arg v "${VERSION}-pg18.6" \
-            '{repository: $repo, manifest_digest: $md, tags: [$v, "pg18", "latest"], architectures: ["linux/amd64", "linux/arm64"]}' \
-            > final-check/ghcr-pg.json
+          if [[ "$STAGE" == "all" || "$STAGE" == "ghcr-ext" ]]; then
+            EXT_REPO="${REGISTRY}/${GITHUB_REPOSITORY_OWNER}/pg_trickle-ext"
+            docker buildx imagetools inspect "${EXT_REPO}:${VERSION}" --raw > final-check/ext-index.json
+            python3 scripts/publish_qualified_release.py inspect-image-index --index final-check/ext-index.json --output final-check/ghcr-ext.json
+            MINOR="$(echo "$VERSION" | cut -d. -f1-2)"
+            verify_alias "$EXT_REPO" "$MINOR" true final-check/ext-index.json final-check/ext-minor.json
+            verify_alias "$EXT_REPO" latest false final-check/ext-index.json final-check/ext-latest.json
+          fi
+          if [[ "$STAGE" == "all" || "$STAGE" == "ghcr-postgres" ]]; then
+            PG_REPO="${REGISTRY}/${GITHUB_REPOSITORY_OWNER}/pg_trickle"
+            docker buildx imagetools inspect "${PG_REPO}:${VERSION}-pg18.6" --raw > final-check/pg-index.json
+            python3 scripts/publish_qualified_release.py inspect-image-index --index final-check/pg-index.json --output final-check/ghcr-pg.json
+            verify_alias "$PG_REPO" pg18 false final-check/pg-index.json final-check/pg18.json
+            verify_alias "$PG_REPO" latest false final-check/pg-index.json final-check/pg-latest.json
+          fi
 
-          # 4. Verify PGXN public archive download
-          curl -fsS --retry 10 --retry-all-errors --retry-delay 15 \
-            -o final-check/public-pgxn.zip \
-            "https://master.pgxn.org/dist/pg_trickle/${VERSION}/pg_trickle-${VERSION}.zip"
-          PUB_PGXN_SHA="$(sha256sum final-check/public-pgxn.zip | cut -d' ' -f1)"
-          test "$PUB_PGXN_SHA" = "$PGXN_SHA"
+          if [[ "$STAGE" == "all" || "$STAGE" == "pgxn" ]]; then
+            curl -fsS --retry 10 --retry-all-errors --retry-delay 15 \
+              -o final-check/public-pgxn.zip \
+              "https://master.pgxn.org/dist/pg_trickle/${VERSION}/pg_trickle-${VERSION}.zip"
+            PUB_PGXN_SHA="$(sha256sum final-check/public-pgxn.zip | cut -d' ' -f1)"
+            test "$PUB_PGXN_SHA" = "$PGXN_SHA"
+          else
+            PUB_PGXN_SHA=""
+          fi
 
-          # 5. Write final machine-readable publication record
-          python3 scripts/publish_qualified_release.py write-final-record \
-            --manifest "$CONTRACT" \
-            --authorization-json pub-verified/AUTHORIZATION.json \
-            --evidence-summary-json pub-verified/evidence/EVIDENCE-SUMMARY.json \
-            --packages-json pub-verified/PACKAGES.json \
-            --pgxn-json pub-verified/PGXN.json \
-            --publication-run-json pub-verified/publication-run.json \
-            --publication-commit "$GITHUB_SHA" \
-            --release-json final-check/release.json \
-            --ghcr-ext-json final-check/ghcr-ext.json \
-            --ghcr-pg-json final-check/ghcr-pg.json \
-            --pgxn-public-sha256 "$PUB_PGXN_SHA" \
-            --output final-check/PUBLICATION-RECORD.json
+          if [[ "$STAGE" == "all" ]]; then
+            gh release view "$TAG" --json tagName,isDraft,url,assets > final-check/release.json
+            python3 scripts/publish_qualified_release.py write-final-record \
+              --manifest "$CONTRACT" --authorization-json pub-verified/AUTHORIZATION.json \
+              --evidence-summary-json pub-verified/evidence/EVIDENCE-SUMMARY.json \
+              --packages-json pub-verified/PACKAGES.json --pgxn-json pub-verified/PGXN.json \
+              --publication-run-json pub-verified/publication-run.json --publication-commit "$GITHUB_SHA" \
+              --release-json final-check/release.json --ghcr-ext-json final-check/ghcr-ext.json \
+              --ghcr-pg-json final-check/ghcr-pg.json --pgxn-public-sha256 "$PUB_PGXN_SHA" \
+              --output final-check/PUBLICATION-RECORD.json
+          else
+            jq -n --arg mode "${{ inputs.mode }}" --arg stage "$STAGE" --arg version "$VERSION" \
+              '{status: "verified", mode: $mode, stage: $stage, release_version: $version}' \
+              > final-check/PUBLICATION-RECORD.json
+          fi
           cat final-check/PUBLICATION-RECORD.json
 
       - uses: actions/upload-artifact@v7

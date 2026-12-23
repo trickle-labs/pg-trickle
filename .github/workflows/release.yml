@@ -18,7 +18,7 @@ on:
         type: boolean
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: release-qualification-run-${{ github.ref_name }}
   cancel-in-progress: false  # never cancel a release in progress
 
 env:
@@ -31,28 +31,99 @@ env:
 permissions:
   contents: write   # create GitHub Releases
   packages: write   # push to GHCR
+  issues: read
 
 jobs:
+  publication-route:
+    name: Route accepted releases without duplicate qualification
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+      issues: read
+    outputs:
+      publication_only: ${{ steps.route.outputs.publication_only }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Check current publication authorization for the requested tag
+        id: route
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -u
+          echo "publication_only=false" >> "$GITHUB_OUTPUT"
+          ACCEPTED=tests/release/accepted-qualified-releases.json
+          COMMENT_JSON="$RUNNER_TEMP/publication-comment.json"
+          PERMISSION_JSON="$RUNNER_TEMP/publication-permission.json"
+          CONTRACT="$(jq -r --arg tag "$RELEASE_TAG" '.accepted_releases[]? | select(.release_tag == $tag) | .publication_contract // empty' "$ACCEPTED" 2>/dev/null | head -n1 || true)"
+          if [[ -n "$CONTRACT" && -f "$CONTRACT" ]]; then
+            COMMENT_ID="$(jq -r '.authorization.approval_comment_id // empty' "$CONTRACT" 2>/dev/null || true)"
+            APPROVER="$(jq -r '.authorization.approved_by // empty' "$CONTRACT" 2>/dev/null || true)"
+            if [[ -n "$COMMENT_ID" && -n "$APPROVER" ]]; then
+              gh api "repos/${GITHUB_REPOSITORY}/issues/comments/${COMMENT_ID}" > "$COMMENT_JSON" 2>/dev/null || rm -f "$COMMENT_JSON"
+              gh api "repos/${GITHUB_REPOSITORY}/collaborators/${APPROVER}/permission" > "$PERMISSION_JSON" 2>/dev/null || rm -f "$PERMISSION_JSON"
+            fi
+          fi
+          args=(--tag "$RELEASE_TAG" --head-sha "$RELEASE_HEAD_SHA" --accepted-manifest "$ACCEPTED" --route release)
+          [[ -f "$COMMENT_JSON" ]] && args+=(--comment-json "$COMMENT_JSON")
+          [[ -f "$PERMISSION_JSON" ]] && args+=(--permission-json "$PERMISSION_JSON")
+          ROUTE="$(python3 scripts/publish_qualified_release.py check-routing "${args[@]}")"
+          if [[ "$(jq -r '.route' <<< "$ROUTE")" == "publication-only" ]]; then
+            echo "publication_only=true" >> "$GITHUB_OUTPUT"
+            echo "${RELEASE_TAG} is authorized for publication-only delivery."
+          else
+            echo "${RELEASE_TAG} follows ordinary release qualification."
+          fi
+          python3 - "$ROUTE" "$RELEASE_TAG" "$RELEASE_HEAD_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" \
+            > "$RUNNER_TEMP/RELEASE-PUBLICATION-ROUTE.json" <<'PY'
+          import json, sys
+          route = json.loads(sys.argv[1])
+          publication_only = route["route"] == "publication-only"
+          print(json.dumps({
+              "schema_version": 1,
+              "workflow_run_id": int(sys.argv[4]),
+              "run_attempt": int(sys.argv[5]),
+              "release_tag": sys.argv[2],
+              "release_head_sha": sys.argv[3],
+              "route": route["route"],
+              "publication_contract_sha256": route["entry"]["publication_contract_sha256"] if publication_only else None,
+          }))
+          PY
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-publication-route-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/RELEASE-PUBLICATION-ROUTE.json
+          retention-days: 90
+          if-no-files-found: error
+
   # ── Pre-flight version checks ────────────────────────────────────────────
   # Verify that all version references (archive SQL, upgrade script, CI
   # targets, justfile defaults, test fallbacks) match the Cargo.toml version
   # before spending time on the multi-platform build matrix.
   preflight:
     name: Version sync check
+    needs: [publication-route]
+    if: >-
+      always() &&
+      needs.publication-route.result != 'cancelled' &&
+      needs.publication-route.outputs.publication_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
-
-      - name: Route accepted qualified releases to publication-only workflow
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-        run: |
-          if [[ -f tests/release/accepted-qualified-releases.json ]]; then
-            python3 scripts/publish_qualified_release.py check-routing \
-              --tag "$GITHUB_REF_NAME" \
-              --accepted-manifest tests/release/accepted-qualified-releases.json \
-              --route release
-          fi
 
       - name: Check version references are in sync
         env:
@@ -1127,6 +1198,9 @@ jobs:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.qualification_only != true }}
     name: Publish GitHub Release
     needs: [build-release, test-release, qualification-heavy, qualification-regular, qualification-unsafe-asan, qualification-field-regressions, qualification]
+    concurrency:
+      group: release-github-release-${{ github.ref_name }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -1199,6 +1273,9 @@ jobs:
   publish-docker-arch:
     name: Docker image build (${{ matrix.arch }})
     needs: [build-release, test-release, qualification-heavy, qualification-regular, qualification-unsafe-asan, qualification-field-regressions, qualification]
+    concurrency:
+      group: release-cnpg-ext-${{ github.ref_name }}-${{ matrix.platform_tag }}
+      cancel-in-progress: false
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     strategy:
@@ -1291,6 +1368,9 @@ jobs:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.qualification_only != true }}
     name: Publish Docker manifest
     needs: publish-docker-arch
+    concurrency:
+      group: release-cnpg-ext-manifest-${{ github.ref_name }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -1343,7 +1423,7 @@ jobs:
   publication-result:
     name: Require every release stage to succeed
     if: always()
-    needs: [build-release, test-release, qualification-heavy, qualification-regular, qualification-unsafe-asan, qualification-field-regressions, qualification, publish-release, publish-docker-arch, publish-docker]
+    needs: [publication-route, build-release, test-release, qualification-heavy, qualification-regular, qualification-unsafe-asan, qualification-field-regressions, qualification, publish-release, publish-docker-arch, publish-docker]
     runs-on: ubuntu-latest
     steps:
       - name: Reject failed or skipped release stages
@@ -1359,7 +1439,18 @@ jobs:
           CNPG_IMAGES: ${{ needs.publish-docker-arch.result }}
           CNPG_MANIFEST: ${{ needs.publish-docker.result }}
           QUALIFICATION_ONLY: ${{ inputs.qualification_only }}
+          PUBLICATION_ONLY: ${{ needs.publication-route.outputs.publication_only }}
         run: |
+          if [[ "$PUBLICATION_ONLY" == "true" ]]; then
+            for stage in "$BUILD" "$SMOKE" "$QUALIFICATION_HEAVY" "$QUALIFICATION_REGULAR" "$QUALIFICATION_ASAN" "$QUALIFICATION_FIELD" "$QUALIFICATION" "$GITHUB_RELEASE" "$CNPG_IMAGES" "$CNPG_MANIFEST"; do
+              if [[ "$stage" != "skipped" ]]; then
+                echo "Publication-only routing requires qualification and legacy publication stages to skip; observed $stage."
+                exit 1
+              fi
+            done
+            echo "Authorized publication-only route passed full evidence preflight; ordinary qualification and publication jobs were skipped."
+            exit 0
+          fi
           if [[ "$QUALIFICATION_ONLY" == "true" ]]; then
             for stage in "$BUILD" "$SMOKE" "$QUALIFICATION_HEAVY" "$QUALIFICATION_REGULAR" "$QUALIFICATION_ASAN" "$QUALIFICATION_FIELD" "$QUALIFICATION"; do
               if [[ "$stage" != "success" ]]; then

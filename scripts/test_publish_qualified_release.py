@@ -2,12 +2,14 @@ import copy
 import hashlib
 import io
 import json
+import re
 import subprocess
 import sys
 import tarfile
 import tempfile
 import unittest
 import zipfile
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -96,6 +98,233 @@ def make_recovery_run(manifest: dict, **overrides) -> dict:
     }
     doc.update(overrides)
     return doc
+
+
+def make_v2_manifest() -> dict:
+    runtime = "1" * 40
+    return resign({
+        "schema_version": 2,
+        "release_version": "0.111.0",
+        "release_tag": "v0.111.0",
+        "runtime_candidate_commit": runtime,
+        "accepted_release_commit": "2" * 40,
+        "publication_tooling_commit": "3" * 40,
+        "runtime_equivalence": {"allowed_changed_paths": []},
+        "qualification": {
+            "contract": {"path": "tests/release/v0.111.0-qualification.json", "sha256": "4" * 64},
+            "run": {
+                "repository": "trickle-labs/pg-trickle",
+                "repository_id": 1164857056,
+                "workflow_id": 237646172,
+                "workflow_path": ".github/workflows/release.yml",
+                "run_id": 1001,
+                "run_attempt": 2,
+                "event": "push",
+                "conclusion": "success",
+                "head_branch": "v0.111.0",
+                "candidate_commit": runtime,
+            },
+            "evidence": {
+                "artifact_id": 2001,
+                "artifact_name": "release-evidence",
+                "artifact_sha256": "5" * 64,
+                "file_name": "RELEASE-EVIDENCE.json",
+                "file_sha256": "6" * 64,
+            },
+        },
+        "final_acceptance": {
+            "status": "passed", "kind": "qualification", "run_id": 1001, "run_attempt": 2,
+            "artifact_id": 2001, "artifact_name": "release-evidence", "artifact_sha256": "5" * 64,
+            "file_name": "RELEASE-EVIDENCE.json", "file_sha256": "6" * 64,
+        },
+        "recovery_records": [],
+        "authorization": {
+            "issue": 1784, "approval_comment_id": 9001, "approved_by": "grove",
+            "approved_permission": "admin", "contract_sha256": "0" * 64,
+            "expires_at": "2027-01-01T00:00:00Z", "allows_publication": True,
+            "allows_new_test_execution": False, "allows_criterion_reexecution": False,
+            "allows_extension_rebuild": False,
+        },
+        "packages": [
+            {
+                "platform": platform, "id": 3000 + index, "name": f"release-{platform}",
+                "artifact_sha256": str(index) * 64,
+                "filename": f"pg_trickle-0.111.0-pg18-{platform}.{'zip' if platform == 'windows-amd64' else 'tar.gz'}",
+                "package_sha256": str(index + 4) * 64,
+            }
+            for index, platform in enumerate(pub.REQUIRED_PLATFORMS, start=1)
+        ],
+        "pgxn_archive": {
+            "filename": "pg_trickle-0.111.0.zip", "bytes": 1234, "sha256": "a" * 64,
+            "source_commit": runtime,
+        },
+        "expected_evidence": {"expected_cnpg_payload_files": 158},
+    })
+
+
+def make_v2_auth_comment(manifest: dict, **overrides) -> dict:
+    auth = manifest["authorization"]
+    q = manifest["qualification"]
+    pieces = [
+        f"Admin `{auth['approved_by']}` explicitly authorized publication-only delivery of {manifest['release_version']} {manifest['release_tag']}.",
+        f"Accepted release revision {manifest['accepted_release_commit']} and runtime candidate {manifest['runtime_candidate_commit']}.",
+        f"Qualification run {q['run']['run_id']} attempt {q['run']['run_attempt']}; contract {q['contract']['path']} SHA-256 {q['contract']['sha256']}.",
+        f"Publication tooling revision {manifest['publication_tooling_commit']}.",
+        f"PGXN {manifest['pgxn_archive']['filename']} {manifest['pgxn_archive']['bytes']} bytes source {manifest['pgxn_archive']['source_commit']} SHA-256 {manifest['pgxn_archive']['sha256']}.",
+        f"Publication contract SHA-256: `{auth['contract_sha256']}`",
+    ]
+    for pin in manifest["packages"]:
+        pieces.append(
+            f"{pin['platform']} artifact {pin['id']} {pin['filename']} artifact SHA-256 {pin['artifact_sha256']} package SHA-256 {pin['package_sha256']}"
+        )
+    for pin in manifest["packages"]:
+        if pin.get("run_id"):
+            pieces.append(f"Package run {pin['run_id']} attempt {pin['run_attempt']}")
+    for recovery in manifest.get("recovery_records", []):
+        pieces.append(
+            f"Recovery contract {recovery['recovery_contract_sha256']} approval {recovery['approval']['comment_id']} "
+            f"run {recovery['recovery_workflow']['run_id']} attempt {recovery['recovery_workflow']['run_attempt']} "
+            f"artifact {recovery['result_artifact']['id']} SHA-256 {recovery['result_artifact']['sha256']}"
+        )
+    doc = {
+        "id": auth["approval_comment_id"],
+        "issue_url": f"https://api.github.com/repos/trickle-labs/pg-trickle/issues/{auth['issue']}",
+        "user": {"login": auth["approved_by"]},
+        "created_at": "2026-12-22T12:00:00Z",
+        "body": "\n".join(pieces),
+    }
+    doc.update(overrides)
+    return doc
+
+
+def make_oci_index(amd64: str, arm64: str) -> bytes:
+    return json.dumps({
+        "schemaVersion": 2,
+        "mediaType": "application/vnd.oci.image.index.v1+json",
+        "manifests": [
+            {"mediaType": "application/vnd.oci.image.manifest.v1+json", "digest": amd64, "size": 100, "platform": {"os": "linux", "architecture": "amd64"}},
+            {"mediaType": "application/vnd.oci.image.manifest.v1+json", "digest": arm64, "size": 100, "platform": {"os": "linux", "architecture": "arm64"}},
+        ],
+    }, separators=(",", ":")).encode()
+
+
+def make_v2_recovery_manifest() -> dict:
+    manifest = make_v2_manifest()
+    manifest["qualification"]["run"]["conclusion"] = "failure"
+    recovery = {
+        "recovery_contract_path": "tests/release/v0.111.0-recovery.json",
+        "recovery_contract_sha256": "b" * 64,
+        "approval": {
+            "issue": 1785, "comment_id": 9002, "approved_by": "grove",
+            "approved_permission": "admin", "body_sha256": "c" * 64,
+        },
+        "recovery_workflow": {
+            "repository": "trickle-labs/pg-trickle",
+            "workflow_path": ".github/workflows/release-qualification-recovery.yml",
+            "run_id": 1002, "run_attempt": 1, "event": "workflow_dispatch",
+            "head_sha": "7" * 40, "conclusion": "success",
+        },
+        "result_artifact": {"id": 4001, "name": "qualification-recovery-accepted", "sha256": "d" * 64},
+        "binds_to": {
+            "source_run_id": 1001, "source_run_attempt": 2, "original_workflow_conclusion": "failure",
+            "runtime_candidate_commit": manifest["runtime_candidate_commit"],
+            "intended_release_commit": manifest["accepted_release_commit"],
+            "qualification_contract_path": manifest["qualification"]["contract"]["path"],
+            "qualification_contract_sha256": manifest["qualification"]["contract"]["sha256"],
+            "qualification_result_artifact_id": 2001,
+            "unchanged_qualification_evidence_sha256": manifest["qualification"]["evidence"]["file_sha256"],
+        },
+        "recovered_stage_ids": ["release-evidence-aggregation"],
+    }
+    manifest["recovery_records"] = [recovery]
+    manifest["final_acceptance"] = {
+        "status": "passed", "kind": "recovery", "run_id": 1002, "run_attempt": 1,
+        "artifact_id": 4001, "artifact_name": "qualification-recovery-accepted",
+        "artifact_sha256": "d" * 64, "record_file_name": "QUALIFICATION-RECOVERY-ACCEPTANCE.json",
+    }
+    return resign(manifest)
+
+
+def make_recovery_criterion_comparison(
+    run: dict,
+    path: Path,
+    candidate_estimates: tuple[float, float, float] = (1001.0, 1001.0, 1001.0),
+) -> tuple[dict, bytes]:
+    shard_id = "criterion-regression-main"
+    seed = int.from_bytes(hashlib.sha256(f"pg-trickle-criterion-order-v1\0{run['run_id']}\0{shard_id}".encode()).digest()[:8], "big")
+    orientations = ((0, 0, 1), (0, 1, 0), (1, 0, 0), (1, 1, 0), (1, 0, 1), (0, 1, 1))
+    order = [side for first in orientations[seed % 6]
+             for side in (("candidate", "baseline") if first else ("baseline", "candidate"))]
+    baseline_commit, lock_sha = "8" * 40, "9" * 64
+    binary = {"path": "target/criterion/bench", "size_bytes": 10, "sha256": "a" * 64}
+    preload = {"path": "target/release/libpg_trickle.so", "size_bytes": 20, "sha256": "b" * 64}
+    builds = {"binaries": {"group/bench": binary}, "criterion_version": "0.5.1", "profile": "bench",
+              "features": "default", "rustflags": "", "cargo_encoded_rustflags": "",
+              "cargo_lock_sha256": lock_sha, "preload_library": preload}
+    environment = {
+        "runner": {"provider": "github", "class": "standard", "environment": "hosted", "os": "Linux",
+                   "architecture": "X64", "image_os": "ubuntu", "image_version": "24.04"},
+        "host": {"cpu_model": "cpu", "architecture": "x86_64", "os": "Linux", "kernel": "6.0",
+                 "topology": {"measurement_cpu_id": 3, "available_cpu_ids": [2, 3]}},
+        "toolchain": {"python_version": "3.12", "rustc_verbose": "rustc 1", "cargo": "cargo 1",
+                      "criterion_version": "0.5.1", "rustc_target": "x86_64-unknown-linux-gnu"},
+        "build": {"profile": "bench", "target": "x86_64-unknown-linux-gnu", "cargo_lock_sha256": lock_sha},
+        "workflow": {"run_id": str(run["run_id"]), "run_attempt": str(run["run_attempt"]), "job": shard_id},
+    }
+    provenance = {
+        "schema_version": 1,
+        "baseline": {"release_version": "0.110.0", "ref": "v0.110.0", "commit": baseline_commit, "builds": builds},
+        "candidate": {"commit": run["candidate_commit"], "builds": builds},
+        "environment": environment,
+    }
+    side_counts = {"baseline": 0, "candidate": 0}
+    samples = []
+    for index, side in enumerate(order, start=1):
+        side_counts[side] += 1
+        estimate = 1000.0 if side == "baseline" else candidate_estimates[side_counts[side] - 1]
+        samples.append({"order": index, "side": side,
+                        "source_commit": run["candidate_commit"] if side == "candidate" else baseline_commit,
+                        "measurement_cpu_id": 3, "estimates": {"group/bench": estimate}})
+    with tarfile.open(path, "w:gz") as archive:
+        entries = {"environment.json": environment, "builds.json": {"baseline": builds, "candidate": builds}}
+        for sample in samples:
+            prefix = f"runs/{sample['order']:02d}-{sample['side']}"
+            entries[f"{prefix}/run.json"] = {key: value for key, value in sample.items() if key != "estimates"}
+            entries[f"{prefix}/build.json"] = builds
+            entries[f"{prefix}/criterion/group/bench/new/estimates.json"] = {"mean": {"estimate": sample["estimates"]["group/bench"]}}
+        for name, value in entries.items():
+            data = json.dumps(value).encode()
+            info = tarfile.TarInfo(name=name)
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
+    raw = path.read_bytes()
+    pairs = []
+    for pair, start in enumerate((0, 2, 4), start=1):
+        baseline_order = next(i for i in (start, start + 1) if samples[i]["side"] == "baseline")
+        candidate_order = next(i for i in (start, start + 1) if samples[i]["side"] == "candidate")
+        baseline_ns = samples[baseline_order]["estimates"]["group/bench"]
+        candidate_ns = samples[candidate_order]["estimates"]["group/bench"]
+        delta_ns = candidate_ns - baseline_ns
+        pairs.append({
+            "pair": pair, "baseline_order": baseline_order + 1, "candidate_order": candidate_order + 1,
+            "baseline_ns": baseline_ns, "candidate_ns": candidate_ns, "delta_ns": delta_ns,
+            "regression_pct": delta_ns / baseline_ns * 100.0, "material_regression": False,
+        })
+    median_delta = sorted(item["delta_ns"] for item in pairs)[1]
+    median_regression = sorted(item["regression_pct"] for item in pairs)[1]
+    aggregate = {
+        "label": "group/bench", "status": "pass", "baseline_ns": 1000.0,
+        "candidate_ns": sorted(item["candidate_ns"] for item in pairs)[1],
+        "delta_ns": median_delta, "regression_pct": median_regression,
+        "median_delta_ns": median_delta, "median_regression_pct": median_regression,
+        "material_regression_pairs": 0, "pairs": pairs,
+    }
+    if median_delta >= 250 and median_regression > 10:
+        aggregate["status"] = "regression"
+    return ({"shard_id": shard_id, "status": "pass", "methodology": "median-of-three-paired",
+             "execution_order_strategy": pub.CRITERION_ORDER_STRATEGY, "execution_order_seed": seed,
+             "execution_order": order, "provenance": provenance, "diagnostic_warnings": [],
+             "benchmarks": [aggregate], "raw_evidence": [{"path": path.name, "size_bytes": len(raw), "sha256": sha256(raw)}]}, raw)
 
 
 class PublishQualifiedReleaseTests(unittest.TestCase):
@@ -231,22 +460,855 @@ class PublishQualifiedReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "runtime/packaging inputs changed"):
                 pub.check_diff_equivalence(self.manifest, ROOT)
 
+    def test_v2_runtime_equivalence_only_allows_release_metadata(self) -> None:
+        manifest = make_v2_manifest()
+        manifest["runtime_equivalence"]["allowed_changed_paths"] = ["docs/RELEASE.md"]
+        with patch("subprocess.run") as mock_run:
+            mock_run.return_value = SimpleNamespace(stdout="docs/RELEASE.md\n")
+            self.assertTrue(pub.check_release_revision_equivalence(manifest, ROOT)["runtime_and_packaging_inputs_unchanged"])
+            manifest["runtime_equivalence"]["allowed_changed_paths"] = ["build.rs"]
+            mock_run.return_value = SimpleNamespace(stdout="build.rs\n")
+            with self.assertRaisesRegex(ValueError, "only release metadata"):
+                pub.check_release_revision_equivalence(manifest, ROOT)
+            manifest["runtime_equivalence"]["allowed_changed_paths"] = [".cargo/config.toml"]
+            with self.assertRaisesRegex(ValueError, "only release metadata"):
+                pub.check_release_revision_equivalence(manifest, ROOT)
+
     def test_routing_prevents_duplicate_qualification_and_arbitrary_bypass(self) -> None:
         # Normal release continues using full qualification
         normal = pub.check_routing("v0.111.0", ACCEPTED_MANIFEST_PATH, "release")
         self.assertEqual(normal["route"], "normal-qualification")
 
-        # Accepted v0.110.0 is blocked from release.yml
-        with self.assertRaisesRegex(ValueError, "already qualified release"):
-            pub.check_routing("v0.110.0", ACCEPTED_MANIFEST_PATH, "release")
+        # An accepted contract without live approval cannot suppress qualification.
+        unauthorised = pub.check_routing("v0.110.0", ACCEPTED_MANIFEST_PATH, "release")
+        self.assertEqual(unauthorised["route"], "normal-qualification")
 
-        # Accepted v0.110.0 is permitted via publication-only
-        accepted = pub.check_routing("v0.110.0", ACCEPTED_MANIFEST_PATH, "publication-only")
+        comment = make_auth_comment(self.manifest)
+        permission = make_permission()
+        with patch.object(pub, "verify_routing_artifacts", return_value={"status": "passed"}) as preflight:
+            accepted = pub.check_routing(
+                "v0.110.0", ACCEPTED_MANIFEST_PATH, "release",
+                MANIFEST_PATH, comment, permission,
+                event_head_sha=self.manifest["accepted_release_commit"],
+            )
+        preflight.assert_called_once()
         self.assertEqual(accepted["route"], "publication-only")
+        with patch.object(pub, "verify_routing_artifacts", side_effect=ValueError("pinned artifact expired")):
+            fallback = pub.check_routing(
+                "v0.110.0", ACCEPTED_MANIFEST_PATH, "release", MANIFEST_PATH, comment, permission,
+            )
+            self.assertEqual(fallback["route"], "normal-qualification")
+            with self.assertRaisesRegex(ValueError, "pinned artifact expired"):
+                pub.check_routing("v0.110.0", ACCEPTED_MANIFEST_PATH, "publication-only", MANIFEST_PATH, comment, permission)
+        with patch.object(pub, "verify_routing_artifacts", side_effect=subprocess.CalledProcessError(1, ["gh", "api"])):
+            fallback = pub.check_routing(
+                "v0.110.0", ACCEPTED_MANIFEST_PATH, "release", MANIFEST_PATH, comment, permission,
+            )
+            self.assertEqual(fallback["route"], "normal-qualification")
+        with self.assertRaisesRegex(ValueError, "publication-only route rejected"):
+            pub.check_routing("v0.110.0", ACCEPTED_MANIFEST_PATH, "publication-only")
 
         # Arbitrary tag cannot bypass qualification via publication-only
-        with self.assertRaisesRegex(ValueError, "not registered"):
+        denied = pub.check_routing("v0.111.0", ACCEPTED_MANIFEST_PATH, "release")
+        self.assertEqual(denied["route"], "normal-qualification")
+        with self.assertRaisesRegex(ValueError, "publication-only route rejected"):
             pub.check_routing("v0.111.0", ACCEPTED_MANIFEST_PATH, "publication-only")
+
+    def test_v2_route_requires_runtime_and_tooling_proof_before_bypassing_qualification(self) -> None:
+        manifest = make_v2_manifest()
+        with tempfile.TemporaryDirectory(dir=ROOT) as temp_dir:
+            root = Path(temp_dir)
+            contract_path = root / "publication.json"
+            contract_path.write_text(json.dumps(manifest), encoding="utf-8")
+            registry_path = root / "accepted.json"
+            registry_path.write_text(json.dumps({"accepted_releases": [{
+                "release_tag": manifest["release_tag"],
+                "release_version": manifest["release_version"],
+                "accepted_release_commit": manifest["accepted_release_commit"],
+                "runtime_candidate_commit": manifest["runtime_candidate_commit"],
+                "publication_workflow": pub.PUBLICATION_WORKFLOW,
+                "publication_contract": "publication.json",
+                "publication_contract_sha256": pub.file_digest(contract_path),
+            }]}), encoding="utf-8")
+            args = (
+                manifest["release_tag"], registry_path, "release", contract_path,
+                make_v2_auth_comment(manifest), make_permission(), manifest["accepted_release_commit"],
+            )
+            with (
+                patch.object(pub, "check_release_revision_equivalence", return_value={"status": "passed"}) as equivalence,
+                patch.object(pub, "verify_publication_tooling", return_value={"status": "passed"}) as tooling,
+                patch.object(pub, "verify_routing_artifacts", return_value={"status": "passed"}),
+            ):
+                result = pub.check_routing(*args)
+            self.assertEqual(result["route"], "publication-only")
+            equivalence.assert_called_once()
+            tooling.assert_called_once()
+
+            with (
+                patch.object(pub, "check_release_revision_equivalence", side_effect=ValueError("runtime changes")),
+                patch.object(pub, "verify_publication_tooling") as tooling,
+            ):
+                fallback = pub.check_routing(*args)
+            self.assertEqual(fallback["route"], "normal-qualification")
+            tooling.assert_not_called()
+
+            registered = json.loads(registry_path.read_text(encoding="utf-8"))["accepted_releases"][0]
+            registry_path.write_text(json.dumps({"accepted_releases": [registered, registered]}), encoding="utf-8")
+            with patch.object(pub, "verify_routing_artifacts") as artifacts:
+                fallback = pub.check_routing(*args)
+            self.assertEqual(fallback["route"], "normal-qualification")
+            artifacts.assert_not_called()
+
+    def test_v2_contract_binds_direct_and_recovered_acceptance(self) -> None:
+        direct = make_v2_manifest()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "publication.json"
+            path.write_text(json.dumps(direct), encoding="utf-8")
+            self.assertEqual(pub.load_publication_manifest(path)["schema_version"], 2)
+
+    def test_tooling_pin_excludes_release_registry_to_avoid_contract_cycle(self) -> None:
+        commands = []
+
+        def fake_git(args, **kwargs):
+            commands.append(args)
+            return SimpleNamespace(stdout="")
+
+        with patch.object(pub.subprocess, "run", side_effect=fake_git):
+            result = pub.verify_publication_tooling(make_v2_manifest())
+        self.assertEqual(result["status"], "passed")
+        diff = next(command for command in commands if command[:3] == ["git", "diff", "--name-only"])
+        self.assertNotIn("tests/release/accepted-qualified-releases.json", diff)
+        self.assertIn("tests/release/schemas/publication-contract-v2.schema.json", diff)
+
+    def test_route_preflight_requires_live_source_and_package_artifacts(self) -> None:
+        manifest = make_v2_manifest()
+        run_pin = manifest["qualification"]["run"]
+        run = {
+            "id": run_pin["run_id"], "run_attempt": run_pin["run_attempt"],
+            "workflow_id": run_pin["workflow_id"], "path": run_pin["workflow_path"],
+            "event": run_pin["event"], "conclusion": run_pin["conclusion"],
+            "head_sha": run_pin["candidate_commit"], "head_branch": run_pin["head_branch"],
+            "repository": {"id": run_pin["repository_id"], "full_name": run_pin["repository"]},
+            "head_repository": {"id": run_pin["repository_id"], "full_name": run_pin["repository"]},
+        }
+        pins = [manifest["qualification"]["evidence"], *manifest["packages"]]
+        artifacts = [
+            {
+                "id": pin.get("id", pin.get("artifact_id")),
+                "name": pin.get("name", pin.get("artifact_name")),
+                "digest": f"sha256:{pin['artifact_sha256']}", "expired": False,
+                "workflow_run": {
+                    "id": run["id"], "head_sha": run["head_sha"],
+                    "head_branch": run["head_branch"],
+                    "repository_id": run_pin["repository_id"],
+                    "head_repository_id": run_pin["repository_id"],
+                },
+            }
+            for pin in pins
+        ]
+        pages = [{"total_count": len(artifacts), "artifacts": artifacts}]
+        with (
+            patch.object(pub, "_gh_api_json", side_effect=[run, pages]) as api,
+            patch.object(pub, "_gh_api_bytes", return_value=b"verified artifact payload") as download,
+            patch.object(pub, "verify_evidence_v2", return_value={"status": "passed"}) as evidence,
+            patch.object(pub, "verify_packages", return_value={"packages": {p["platform"]: {} for p in manifest["packages"]}}) as packages,
+        ):
+            result = pub.verify_routing_artifacts(manifest, event_head_sha=manifest["accepted_release_commit"])
+        self.assertEqual(result["status"], "passed")
+        self.assertEqual(api.call_count, 2)
+        self.assertEqual(download.call_count, len(manifest["packages"]) + 1)
+        evidence.assert_called_once()
+        packages.assert_called_once()
+        expired = copy.deepcopy(artifacts)
+        expired[0]["expired"] = True
+        with patch.object(pub, "_gh_api_json", side_effect=[run, [{"total_count": len(expired), "artifacts": expired}]]):
+            with self.assertRaisesRegex(ValueError, "expired"):
+                pub.verify_routing_artifacts(manifest)
+        with patch.object(pub, "_gh_api_json") as api:
+            with self.assertRaisesRegex(ValueError, "event head"):
+                pub.verify_routing_artifacts(manifest, event_head_sha="f" * 40)
+        api.assert_not_called()
+
+        recovered = make_v2_recovery_manifest()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "publication.json"
+            path.write_text(json.dumps(recovered), encoding="utf-8")
+            self.assertEqual(pub.load_publication_manifest(path)["final_acceptance"]["kind"], "recovery")
+
+            wrong_run = copy.deepcopy(recovered)
+            wrong_run["recovery_records"][0]["recovery_workflow"]["run_id"] = 1001
+            wrong_run = resign(wrong_run)
+            path.write_text(json.dumps(wrong_run), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "recovery record binding"):
+                pub.load_publication_manifest(path)
+
+            bad_package = make_v2_manifest()
+            bad_package["packages"][0]["filename"] = "wrong.tar.gz"
+            path.write_text(json.dumps(resign(bad_package)), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "package pin"):
+                pub.load_publication_manifest(path)
+
+    def test_historical_route_requires_live_cnpg_revalidation_artifact(self) -> None:
+        manifest = self.manifest
+        source_run = make_source_run(manifest)
+        recovery_run = make_recovery_run(manifest)
+
+        def artifact(run: dict, artifact_id: int, name: str, digest: str) -> dict:
+            return {
+                "id": artifact_id, "name": name, "digest": f"sha256:{digest}", "expired": False,
+                "workflow_run": {
+                    "id": run["id"], "head_sha": run["head_sha"], "head_branch": run["head_branch"],
+                    "repository_id": run["repository"]["id"],
+                    "head_repository_id": run["head_repository"]["id"],
+                },
+            }
+
+        source_artifacts = [artifact(
+            source_run, manifest["expected_evidence"]["release_evidence_artifact_id"],
+            manifest["expected_evidence"]["release_evidence_artifact_name"],
+            manifest["expected_evidence"]["release_evidence_artifact_sha256"],
+        )]
+        source_artifacts.extend(artifact(source_run, pin["id"], pin["name"], pin["artifact_sha256"])
+                                for pin in manifest["packages"])
+        recovery_artifacts = [artifact(
+            recovery_run, manifest["expected_evidence"]["recovery_record_artifact_id"],
+            manifest["expected_evidence"]["recovery_record_artifact_name"],
+            manifest["expected_evidence"]["recovery_record_artifact_sha256"],
+        ), artifact(recovery_run, 50907643999, "v0-110-0-cnpg-revalidation", "f" * 64)]
+
+        def response(revalidation_expired: bool = False, include_revalidation: bool = True) -> list[object]:
+            recovery_index = copy.deepcopy(recovery_artifacts)
+            if not include_revalidation:
+                recovery_index.pop()
+            elif revalidation_expired:
+                recovery_index[-1]["expired"] = True
+            return [
+                source_run, [{"total_count": len(source_artifacts), "artifacts": source_artifacts}],
+                recovery_run, [{"total_count": len(recovery_index), "artifacts": recovery_index}],
+                {"id": manifest["recovery_contract"]["approval_comment_id"]},
+                {"permission": "admin", "user": {"login": "grove"}},
+            ]
+
+        revalidation_zip = io.BytesIO()
+        with zipfile.ZipFile(revalidation_zip, "w") as archive:
+            archive.writestr("CNPG-RECOVERY-REVALIDATION.json", "verified")
+        def artifact_bytes(endpoint: str) -> bytes:
+            return revalidation_zip.getvalue() if endpoint.endswith("/50907643999/zip") else b"verified artifact payload"
+
+        with (
+            patch.object(pub, "_gh_api_json", side_effect=response()),
+            patch.object(pub.cnpg_recovery, "verify_maintainer_approval"),
+            patch.object(pub, "_gh_api_bytes", side_effect=artifact_bytes),
+            patch.object(pub, "file_digest", return_value=manifest["expected_evidence"]["cnpg_recovery_revalidation_sha256"]),
+            patch.object(pub, "verify_evidence", return_value={"status": "passed"}),
+            patch.object(pub, "verify_packages", return_value={"packages": {p["platform"]: {} for p in manifest["packages"]}}),
+        ):
+            self.assertEqual(pub.verify_routing_artifacts(manifest)["status"], "passed")
+        for values, message in (
+            (response(revalidation_expired=True), "expired"),
+            (response(include_revalidation=False), "missing or ambiguous"),
+        ):
+            with (
+                patch.object(pub, "_gh_api_json", side_effect=values),
+                patch.object(pub.cnpg_recovery, "verify_maintainer_approval"),
+            ):
+                with self.assertRaisesRegex(ValueError, message):
+                    pub.verify_routing_artifacts(manifest)
+
+    def test_upstream_route_marker_binds_workflow_run_and_is_fail_closed(self) -> None:
+        run = {
+            "id": 8001, "run_attempt": 2, "path": ".github/workflows/release.yml",
+            "event": "push", "conclusion": "success", "head_branch": "v0.111.0", "head_sha": "2" * 40,
+            "repository": {"id": 1164857056, "full_name": "trickle-labs/pg-trickle"},
+            "head_repository": {"id": 1164857056, "full_name": "trickle-labs/pg-trickle"},
+        }
+        marker = {
+            "schema_version": 1, "workflow_run_id": run["id"], "run_attempt": run["run_attempt"],
+            "release_tag": run["head_branch"], "release_head_sha": run["head_sha"],
+            "route": "publication-only", "publication_contract_sha256": "a" * 64,
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "route.zip"
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("RELEASE-PUBLICATION-ROUTE.json", json.dumps(marker))
+            artifact = {
+                "id": 9001, "name": f"release-publication-route-{run['id']}-{run['run_attempt']}",
+                "digest": f"sha256:{sha256(path.read_bytes())}", "expired": False,
+                "workflow_run": {
+                    "id": run["id"], "head_sha": run["head_sha"], "head_branch": run["head_branch"],
+                    "repository_id": run["repository"]["id"], "head_repository_id": run["repository"]["id"],
+                },
+            }
+            checked = pub.verify_upstream_release_route(run, artifact, path)
+            self.assertTrue(checked["publication_only"])
+            self.assertEqual(checked["publication_contract_sha256"], "a" * 64)
+
+            stale = copy.deepcopy(marker)
+            stale["release_head_sha"] = "3" * 40
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("RELEASE-PUBLICATION-ROUTE.json", json.dumps(stale))
+            artifact["digest"] = f"sha256:{sha256(path.read_bytes())}"
+            with self.assertRaisesRegex(ValueError, "does not match"):
+                pub.verify_upstream_release_route(run, artifact, path)
+
+    def test_v2_authorization_expiry_and_exact_package_bindings(self) -> None:
+        manifest = make_v2_manifest()
+        comment = make_v2_auth_comment(manifest)
+        permission = make_permission()
+        accepted = pub.verify_publication_authorization(manifest, comment, permission)
+        self.assertEqual(accepted["contract_sha256"], manifest["authorization"]["contract_sha256"])
+
+        expired = copy.deepcopy(manifest)
+        expired["authorization"]["expires_at"] = "2026-12-22T00:00:00Z"
+        expired = resign(expired)
+        with self.assertRaisesRegex(ValueError, "stale"):
+            pub.verify_publication_authorization(
+                expired, make_v2_auth_comment(expired), permission,
+                now=datetime(2026, 12, 23, tzinfo=timezone.utc),
+            )
+
+        wrong_platform = make_v2_auth_comment(manifest, body=comment["body"].replace("linux-amd64", "linux-x64"))
+        with self.assertRaisesRegex(ValueError, "authorization comment"):
+            pub.verify_publication_authorization(manifest, wrong_platform, permission)
+
+        stale_hash = make_v2_auth_comment(manifest, body=comment["body"].replace(manifest["authorization"]["contract_sha256"], "0" * 64))
+        with self.assertRaisesRegex(ValueError, "authorization comment"):
+            pub.verify_publication_authorization(manifest, stale_hash, permission)
+
+    def test_recovery_acceptance_preserves_all_authorized_identities(self) -> None:
+        manifest = make_v2_recovery_manifest()
+        recovery = manifest["recovery_records"][0]
+        source = manifest["qualification"]["run"]
+        acceptance = {
+            "schema_version": 2, "status": "passed", "overall_verdict": "accepted",
+            "release_version": manifest["release_version"],
+            "runtime_candidate_commit": manifest["runtime_candidate_commit"],
+            "intended_release_commit": manifest["accepted_release_commit"],
+            "original_workflow_conclusion_preserved": True,
+            "publication_performed": False, "artifact_publication_performed": False,
+            "original_qualification": {
+                "repository": source["repository"], "repository_id": source["repository_id"],
+                "workflow_id": source["workflow_id"], "workflow_path": source["workflow_path"],
+                "run_id": source["run_id"], "run_attempt": source["run_attempt"],
+                "event": source["event"], "conclusion": source["conclusion"],
+                "candidate_commit": source["candidate_commit"],
+                "qualification_result_artifact": {
+                    "id": 2001, "name": "release-evidence", "sha256": "5" * 64,
+                    "release_evidence_sha256": "6" * 64,
+                },
+            },
+            "qualification_contract": manifest["qualification"]["contract"],
+            "recovery_tooling_commit": "8" * 40,
+            "recovery_execution": {
+                "repository": source["repository"], "workflow_path": recovery["recovery_workflow"]["workflow_path"],
+                "run_id": 1002, "run_attempt": 1, "event": "workflow_dispatch",
+                "head_sha": "7" * 40, "conclusion": "success",
+            },
+            "recovery_implementation_commit": "7" * 40,
+            "recovery_authorization": {
+                "contract_path": recovery["recovery_contract_path"],
+                "contract_sha256": recovery["recovery_contract_sha256"],
+                "issue": 1785, "comment_id": 9002, "approved_by": "grove",
+                "approved_permission": "admin", "body_sha256": "c" * 64,
+            },
+            "recovery_record_artifact": {"id": None, "name": "qualification-recovery-accepted", "sha256": None},
+            "recovered_stages": [{
+                "stage_id": "release-evidence-aggregation", "action": "replay",
+                "failure_category": "evidence_aggregation_or_parsing_defect", "status": "passed",
+            }],
+            "stage_dispositions": [{
+                "stage_id": "release-evidence-aggregation", "disposition": "replayed", "status": "passed",
+            }],
+            "source_equivalence": {"runtime_and_build_inputs_unchanged": True, "package_rebuild_required": False},
+            "suite_accounting": {
+                "required_suites": ["unit"], "passed_suites": ["unit"],
+                "missing_suites": [], "duplicate_suites": [], "failed_suites": [],
+                "missing_cases": [], "duplicate_cases": [],
+            },
+            "requirements": [{"id": "qualification", "status": "passed"}],
+            "packages": [
+                {"platform": pin["platform"], "artifact_id": pin["id"], "artifact_name": pin["name"],
+                 "artifact_sha256": pin["artifact_sha256"], "package_sha256": pin["package_sha256"]}
+                for pin in manifest["packages"]
+            ],
+        }
+        recovery_contract = {
+            "recovery_tooling_commit": "8" * 40,
+            "allowed_stages": [{
+                "stage_id": "release-evidence-aggregation", "action": "replay",
+                "failure_category": "evidence_aggregation_or_parsing_defect",
+            }],
+        }
+        pub._verify_recovery_acceptance(acceptance, manifest, recovery, recovery_contract)
+
+        criterion_acceptance = copy.deepcopy(acceptance)
+        criterion_acceptance["suite_accounting"] = {
+            "required_suites": ["criterion-regression"], "passed_suites": ["criterion-regression"],
+            "missing_suites": [], "duplicate_suites": [], "failed_suites": [],
+            "missing_cases": [], "duplicate_cases": [],
+        }
+        qualification_contract = {
+            "source_versions": ["0.110.0"],
+            "required_shards": [{"id": "criterion-regression-main", "suite_id": "criterion-regression"}],
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            comparison, raw_archive = make_recovery_criterion_comparison(source, Path(temp_dir) / "criterion.tar.gz")
+            criterion_acceptance["criterion"] = {
+                "status": "passed", "methodology": "median-of-three-paired",
+                "policy": {"maximum_relative_regression_pct": 10, "minimum_absolute_delta_ns": 250,
+                           "paired_repetitions": 3, "execution_order_strategy": pub.CRITERION_ORDER_STRATEGY},
+                "comparisons": [comparison],
+            }
+            criterion_acceptance["requirements"].append({"id": "criterion-regression", "status": "passed"})
+            pub._verify_recovery_acceptance(
+                criterion_acceptance, manifest, recovery, recovery_contract,
+                qualification_contract=qualification_contract,
+                recovery_raw_files={"criterion.tar.gz": raw_archive},
+            )
+            mismatched_comparison, mismatched_archive = make_recovery_criterion_comparison(
+                source, Path(temp_dir) / "criterion-regression.tar.gz", (1500.0, 1500.0, 1500.0)
+            )
+            mismatched_comparison["benchmarks"] = copy.deepcopy(comparison["benchmarks"])
+            mismatch = copy.deepcopy(criterion_acceptance)
+            mismatch["criterion"]["comparisons"] = [mismatched_comparison]
+            with self.assertRaisesRegex(ValueError, "recomputed as 'regression'"):
+                pub._verify_recovery_acceptance(
+                    mismatch, manifest, recovery, recovery_contract,
+                    qualification_contract=qualification_contract,
+                    recovery_raw_files={"criterion-regression.tar.gz": mismatched_archive},
+                )
+
+            rerun_manifest = copy.deepcopy(manifest)
+            rerun_manifest["recovery_records"][0]["recovered_stage_ids"] = ["criterion-regression-main"]
+            rerun_manifest = resign(rerun_manifest)
+            rerun_acceptance = copy.deepcopy(criterion_acceptance)
+            rerun_acceptance["recovered_stages"] = [{
+                "stage_id": "criterion-regression-main", "action": "rerun",
+                "failure_category": "runner_cancellation_or_infra_interruption", "status": "passed",
+            }]
+            rerun_acceptance["stage_dispositions"] = [{
+                "stage_id": "criterion-regression-main", "disposition": "rerun", "status": "passed",
+            }]
+            recovery_run = {**source, "run_id": 1002, "run_attempt": 1}
+            rerun_comparison, rerun_archive = make_recovery_criterion_comparison(
+                recovery_run, Path(temp_dir) / "criterion-rerun.tar.gz"
+            )
+            rerun_acceptance["criterion"]["comparisons"] = [rerun_comparison]
+            rerun_contract = {
+                "recovery_tooling_commit": "8" * 40,
+                "authorization": {"allows_criterion_reexecution": True},
+                "criterion_policy": {"baseline_version": "0.110.0", "baseline_commit": "8" * 40},
+                "allowed_stages": [{
+                    "stage_id": "criterion-regression-main", "action": "rerun",
+                    "failure_category": "runner_cancellation_or_infra_interruption",
+                }],
+            }
+            pub._verify_recovery_acceptance(
+                rerun_acceptance, rerun_manifest, rerun_manifest["recovery_records"][0], rerun_contract,
+                qualification_contract=qualification_contract,
+                recovery_raw_files={"criterion-rerun.tar.gz": rerun_archive},
+            )
+            altered_provenance = copy.deepcopy(criterion_acceptance)
+            altered_provenance["criterion"]["comparisons"][0]["provenance"]["environment"]["host"]["topology"]["measurement_cpu_id"] = 4
+            with self.assertRaisesRegex(ValueError, "raw archive environment or build provenance"):
+                pub._verify_recovery_acceptance(
+                    altered_provenance, manifest, recovery, recovery_contract,
+                    qualification_contract=qualification_contract,
+                    recovery_raw_files={"criterion.tar.gz": raw_archive},
+                )
+            with self.assertRaisesRegex(ValueError, "raw archive is missing or conflicting"):
+                pub._verify_recovery_acceptance(
+                    criterion_acceptance, manifest, recovery, recovery_contract,
+                    qualification_contract=qualification_contract,
+                )
+            damaged_archive = raw_archive[:-1] + bytes([raw_archive[-1] ^ 1])
+            with self.assertRaisesRegex(ValueError, "raw archive size or SHA-256 mismatch"):
+                pub._verify_recovery_acceptance(
+                    criterion_acceptance, manifest, recovery, recovery_contract,
+                    qualification_contract=qualification_contract,
+                    recovery_raw_files={"criterion.tar.gz": damaged_archive},
+                )
+            with self.assertRaisesRegex(ValueError, "seed, order"):
+                bad_order = copy.deepcopy(criterion_acceptance)
+                bad_order["criterion"]["comparisons"][0]["execution_order_seed"] += 1
+                pub._verify_recovery_acceptance(
+                    bad_order, manifest, recovery, recovery_contract,
+                    qualification_contract=qualification_contract,
+                    recovery_raw_files={"criterion.tar.gz": raw_archive},
+                )
+        self.assertTrue(pub._recovery_record_artifact_matches(acceptance, recovery["result_artifact"]))
+        embedded_exact = copy.deepcopy(acceptance)
+        embedded_exact["recovery_record_artifact"].update({"id": 4001, "sha256": "d" * 64})
+        self.assertTrue(pub._recovery_record_artifact_matches(embedded_exact, recovery["result_artifact"]))
+        for field, value in (("id", 4002), ("sha256", "e" * 64), ("id", True)):
+            conflicting_pin = copy.deepcopy(acceptance)
+            conflicting_pin["recovery_record_artifact"][field] = value
+            self.assertFalse(pub._recovery_record_artifact_matches(conflicting_pin, recovery["result_artifact"]))
+        changed_tooling = copy.deepcopy(acceptance)
+        changed_tooling["recovery_tooling_commit"] = "9" * 40
+        with self.assertRaisesRegex(ValueError, "authorized workflow or maintainer approval"):
+            pub._verify_recovery_acceptance(changed_tooling, manifest, recovery, recovery_contract)
+        acceptance["publication_performed"] = True
+        with self.assertRaisesRegex(ValueError, "recovery acceptance result"):
+            pub._verify_recovery_acceptance(acceptance, manifest, recovery, recovery_contract)
+
+    def test_stage_recovery_evidence_archive_copies_only_checksum_pinned_bytes(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source = root / "recovery-artifact.zip"
+            with zipfile.ZipFile(source, "w") as archive:
+                archive.writestr("QUALIFICATION-RECOVERY-ACCEPTANCE.json", "{}\n")
+                archive.writestr("criterion-raw.tar.gz", b"retained raw Criterion evidence")
+            artifact_sha = pub.file_digest(source)
+            recovery = {
+                "recovery_workflow": {"run_id": 1002},
+                "result_artifact": {"sha256": artifact_sha},
+            }
+            output = root / "release-files"
+            output.mkdir()
+            staged = pub.stage_recovery_evidence_archive(
+                recovery, {"artifact_zip": str(source)}, output
+            )
+            target = output / staged["filename"]
+            self.assertEqual(target.read_bytes(), source.read_bytes())
+            self.assertEqual(staged["sha256"], artifact_sha)
+
+            recovery["result_artifact"]["sha256"] = "0" * 64
+            with self.assertRaises(ValueError):
+                pub.stage_recovery_evidence_archive(recovery, {"artifact_zip": str(source)}, output)
+            self.assertEqual(target.read_bytes(), source.read_bytes())
+
+    def test_recovery_approval_is_live_and_bound_to_recovery_contract(self) -> None:
+        manifest = make_v2_recovery_manifest()
+        recovery = manifest["recovery_records"][0]
+        rec_contract = {
+            "release_version": manifest["release_version"],
+            "runtime_candidate_commit": manifest["runtime_candidate_commit"],
+            "intended_release_commit": manifest["accepted_release_commit"],
+            "recovery_tooling_commit": recovery["recovery_workflow"]["head_sha"],
+            "source_run": {"run_id": 1001, "run_attempt": 2},
+            "authorization": {"issue": 1785, "approval_comment_id": 9002, "approved_by": "grove"},
+            "evidence_artifacts": [{"release_evidence_sha256": "6" * 64}],
+        }
+        body = (
+            "Admin explicitly approved recovery for 0.111.0, source run 1001 attempt 2, "
+            f"runtime {manifest['runtime_candidate_commit']}, intended revision {manifest['accepted_release_commit']}, "
+            f"tooling {recovery['recovery_workflow']['head_sha']}. Recovery contract SHA-256: `{recovery['recovery_contract_sha256']}`. "
+            "This does not authorize publication."
+        )
+        recovery["approval"]["body_sha256"] = sha256(body.encode())
+        comment = {
+            "id": 9002, "issue_url": "https://api.github.com/repos/trickle-labs/pg-trickle/issues/1785",
+            "user": {"login": "grove"}, "body": body,
+        }
+        verified = pub.verify_recovery_authorization(recovery, rec_contract, comment, make_permission())
+        self.assertEqual(verified["comment_id"], 9002)
+
+        bad = copy.deepcopy(comment)
+        bad["body"] = body.replace("does not authorize publication", "authorizes publication")
+        with self.assertRaisesRegex(ValueError, "recovery authorization"):
+            pub.verify_recovery_authorization(recovery, rec_contract, bad, make_permission())
+
+    def test_original_package_artifacts_are_retrieved_and_verified(self) -> None:
+        manifest = copy.deepcopy(self.manifest)
+        manifest["expected_evidence"]["expected_cnpg_payload_files"] = 2
+        source_run = make_source_run(manifest)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            incoming, verified = root / "input", root / "verified"
+            incoming.mkdir()
+            artifact_entries = []
+            pins = []
+            for index, platform in enumerate(pub.REQUIRED_PLATFORMS, start=1):
+                pin = next(item for item in manifest["packages"] if item["platform"] == platform)
+                release_identity = json.dumps({
+                    "candidate_commit": manifest["runtime_candidate_commit"],
+                    "build_kind": "exact-release", "feature_scope": "default-release",
+                }).encode()
+                package_bytes = io.BytesIO()
+                root_name = f"pg_trickle-0.110.0-{platform}"
+                if platform == "windows-amd64":
+                    with zipfile.ZipFile(package_bytes, "w") as archive:
+                        archive.writestr(f"{root_name}/release-candidate.json", release_identity)
+                        archive.writestr(f"{root_name}/lib/pg_trickle.dll", b"dll")
+                        archive.writestr(f"{root_name}/extension/pg_trickle.control", b"control")
+                else:
+                    with tarfile.open(fileobj=package_bytes, mode="w:gz") as archive:
+                        def add(name: str, data: bytes) -> None:
+                            item = tarfile.TarInfo(f"{root_name}/{name}")
+                            item.size = len(data)
+                            archive.addfile(item, io.BytesIO(data))
+                        add("release-candidate.json", release_identity)
+                        if platform.startswith("linux-"):
+                            add("lib/pg_trickle.so", b"so")
+                            add("extension/pg_trickle.control", b"control")
+                        else:
+                            add("lib/pg_trickle.dylib", b"dylib")
+                            add("extension/pg_trickle.control", b"control")
+                package = package_bytes.getvalue()
+                wrapper = io.BytesIO()
+                with zipfile.ZipFile(wrapper, "w") as archive:
+                    archive.writestr(pin["filename"], package)
+                wrapper_bytes = wrapper.getvalue()
+                pin.update({"artifact_sha256": sha256(wrapper_bytes), "package_sha256": sha256(package)})
+                (incoming / f"{pin['id']}.zip").write_bytes(wrapper_bytes)
+                artifact_entries.append({
+                    "id": pin["id"], "name": pin["name"],
+                    "digest": f"sha256:{pin['artifact_sha256']}", "expired": False,
+                    "workflow_run": {
+                        "id": manifest["source_run"]["run_id"],
+                        "head_sha": manifest["runtime_candidate_commit"],
+                        "head_branch": "main", "repository_id": manifest["source_run"]["repository_id"],
+                        "head_repository_id": manifest["source_run"]["repository_id"],
+                    },
+                })
+                pins.append(pin)
+            manifest["packages"] = pins
+            result = pub.verify_packages(
+                manifest, source_run,
+                {"total_count": len(artifact_entries), "artifacts": artifact_entries},
+                incoming, verified,
+            )
+            self.assertEqual(result["status"], "passed")
+            self.assertEqual(set(result["packages"]), set(pub.REQUIRED_PLATFORMS))
+
+            first = pins[0]
+            (incoming / f"{first['id']}.zip").write_bytes(b"corrupted")
+            with self.assertRaisesRegex(ValueError, "artifact .* mismatched checksum"):
+                pub.verify_packages(
+                    manifest, source_run,
+                    {"total_count": len(artifact_entries), "artifacts": artifact_entries},
+                    incoming, root / "verified-again",
+                )
+
+    def test_oci_indexes_and_manifest_publication_are_idempotent_and_fail_closed(self) -> None:
+        amd64 = "sha256:" + "1" * 64
+        arm64 = "sha256:" + "2" * 64
+        expected_index = make_oci_index(amd64, arm64)
+        self.assertEqual(
+            pub._verify_oci_image_index_bytes(expected_index, amd64, arm64)["architectures"],
+            {"linux/amd64": amd64, "linux/arm64": arm64},
+        )
+
+        state = {}
+        aliases = [{"tag": "0.111", "minor": True}, {"tag": "latest", "minor": False}]
+        creates = []
+
+        def runner(args, capture_output, text, check):
+            if args[0:4] == ["docker", "buildx", "imagetools", "inspect"]:
+                tag = args[4].rsplit(":", 1)[1]
+                raw = state.get(tag)
+                if raw is None:
+                    return SimpleNamespace(returncode=1, stdout=b"", stderr=b"manifest unknown")
+                return SimpleNamespace(returncode=0, stdout=raw, stderr=b"")
+            if args[0:2] == ["docker", "pull"]:
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+            if args[0:3] == ["docker", "image", "inspect"]:
+                return SimpleNamespace(returncode=0, stdout="0.111.0", stderr="")
+            if args[0:4] == ["docker", "buildx", "imagetools", "create"]:
+                creates.append(args)
+                tags = [args[index + 1].rsplit(":", 1)[1] for index, value in enumerate(args[:-1]) if value == "--tag"]
+                for tag in tags:
+                    state[tag] = expected_index
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+            return SimpleNamespace(returncode=1, stdout="", stderr="unexpected command")
+
+        published = pub.publish_ghcr_manifest(
+            "ghcr.io/trickle-labs/pg_trickle-ext", "0.111.0", "0.111.0", amd64, arm64, aliases,
+            command_runner=runner,
+        )
+        self.assertCountEqual(published["published_tags"], ["0.111.0", "0.111", "latest"])
+        self.assertEqual(len(creates), 1)
+        retried = pub.publish_ghcr_manifest(
+            "ghcr.io/trickle-labs/pg_trickle-ext", "0.111.0", "0.111.0", amd64, arm64, aliases,
+            command_runner=runner,
+        )
+        self.assertEqual(retried["published_tags"], [])
+        self.assertEqual(len(creates), 1)
+
+        conflict_state = {"0.111.0": make_oci_index("sha256:" + "3" * 64, arm64)}
+        conflict_creates = []
+
+        def conflict_runner(args, capture_output, text, check):
+            if args[0:4] == ["docker", "buildx", "imagetools", "inspect"]:
+                tag = args[4].rsplit(":", 1)[1]
+                raw = conflict_state.get(tag)
+                return SimpleNamespace(returncode=0 if raw else 1, stdout=raw or b"", stderr=b"manifest unknown")
+            if args[0:4] == ["docker", "buildx", "imagetools", "create"]:
+                conflict_creates.append(args)
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with self.assertRaisesRegex(ValueError, "conflicting platform"):
+            pub.publish_ghcr_manifest(
+                "ghcr.io/trickle-labs/pg_trickle-ext", "0.111.0", "0.111.0", amd64, arm64, aliases,
+                command_runner=conflict_runner,
+            )
+        self.assertEqual(conflict_creates, [])
+
+    def test_ghcr_preflight_missing_and_conflicting_destinations(self) -> None:
+        manifest = make_v2_manifest()
+        package_doc = {"packages": {}}
+        calls = []
+
+        def absent_runner(args, capture_output, text, check):
+            calls.append(args)
+            return SimpleNamespace(returncode=1, stdout=b"", stderr=b"manifest unknown")
+
+        result = pub.preflight_ghcr(manifest, package_doc, include_extension=True, include_postgres=False, command_runner=absent_runner)
+        self.assertEqual(result["status"], "passed")
+        self.assertTrue(all(args[0:4] == ["docker", "buildx", "imagetools", "inspect"] for args in calls))
+
+        conflict_index = make_oci_index("sha256:" + "8" * 64, "sha256:" + "9" * 64)
+
+        def conflicting_runner(args, capture_output, text, check):
+            if args[0:4] == ["docker", "buildx", "imagetools", "inspect"] and args[4].endswith(":0.111.0"):
+                return SimpleNamespace(returncode=0, stdout=conflict_index, stderr=b"")
+            return SimpleNamespace(returncode=1, stdout=b"", stderr=b"manifest unknown")
+
+        with self.assertRaisesRegex(ValueError, "missing platform tags"):
+            pub.preflight_ghcr(
+                manifest, package_doc, include_extension=True, include_postgres=False,
+                command_runner=conflicting_runner,
+            )
+
+    def test_ghcr_preflight_verifies_matching_images_before_publication(self) -> None:
+        manifest = make_v2_manifest()
+        amd_raw, arm_raw = b"amd64-image-manifest", b"arm64-image-manifest"
+        amd, arm = f"sha256:{sha256(amd_raw)}", f"sha256:{sha256(arm_raw)}"
+        index = make_oci_index(amd, arm)
+        refs = {
+            "0.111.0-amd64": amd_raw,
+            "0.111.0-arm64": arm_raw,
+            "0.111.0": index,
+            "0.111": index,
+            "latest": index,
+        }
+        verify_calls = []
+
+        def runner(args, capture_output, text, check):
+            if args[0:4] == ["docker", "buildx", "imagetools", "inspect"]:
+                raw = refs.get(args[4].rsplit(":", 1)[1])
+                return SimpleNamespace(returncode=0 if raw else 1, stdout=raw or b"", stderr=b"manifest unknown")
+            if args[0:2] == ["docker", "pull"]:
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+            if args[0:3] == ["docker", "image", "inspect"] and "--format" in args:
+                return SimpleNamespace(returncode=0, stdout="0.111.0", stderr="")
+            if args[0:3] == ["docker", "image", "inspect"]:
+                return SimpleNamespace(returncode=0, stdout="[]", stderr="")
+            if args[0:2] == ["docker", "create"]:
+                return SimpleNamespace(returncode=0, stdout="container-id", stderr="")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with patch.object(pub, "verify_image_payload", side_effect=lambda *args: verify_calls.append(args) or {"status": "passed"}):
+            result = pub.preflight_ghcr(
+                manifest, {"packages": {}}, include_extension=True, include_postgres=False,
+                command_runner=runner,
+            )
+        self.assertEqual(result["status"], "passed")
+        self.assertEqual(len(verify_calls), 2)
+        self.assertEqual(result["repositories"][0]["platform_digests"], {"linux/amd64": amd, "linux/arm64": arm})
+
+    def test_criterion_validation_preserves_all_three_pairs_and_raw_evidence(self) -> None:
+        manifest = make_v2_manifest()
+        run = manifest["qualification"]["run"]
+        shard_id = "criterion-regression-main"
+        seed = int.from_bytes(
+            hashlib.sha256(f"pg-trickle-criterion-order-v1\0{run['run_id']}\0{shard_id}".encode()).digest()[:8],
+            "big",
+        )
+        orientations = ((0, 0, 1), (0, 1, 0), (1, 0, 0), (1, 1, 0), (1, 0, 1), (0, 1, 1))
+        order = [
+            side for candidate_first in orientations[seed % 6]
+            for side in (("candidate", "baseline") if candidate_first else ("baseline", "candidate"))
+        ]
+        baseline_commit = "8" * 40
+        lock_sha = "9" * 64
+        binary = {"path": "target/criterion/bench", "size_bytes": 10, "sha256": "a" * 64}
+        preload = {"path": "target/release/libpg_trickle.so", "size_bytes": 20, "sha256": "b" * 64}
+        builds = {
+            "binaries": {"bench": binary}, "criterion_version": "0.5.1", "profile": "bench",
+            "features": "default", "rustflags": "", "cargo_encoded_rustflags": "",
+            "cargo_lock_sha256": lock_sha, "preload_library": preload,
+        }
+        samples = [
+            {"order": index, "side": side, "measurement_cpu_id": 3,
+             "source_commit": manifest["runtime_candidate_commit"] if side == "candidate" else baseline_commit,
+             "estimates": {"bench": 100.0 + index}}
+            for index, side in enumerate(order, start=1)
+        ]
+        raw_bytes = b"criterion raw archive"
+        measurement = {
+            "status": "pass", "kind": "criterion", "shard_id": shard_id,
+            "candidate_commit": manifest["runtime_candidate_commit"],
+            "artifact_digest": manifest["packages"][0]["package_sha256"],
+            "paired_repetitions": 3, "execution_order_strategy": pub.CRITERION_ORDER_STRATEGY,
+            "execution_order_seed": seed, "execution_order": order, "samples": samples,
+            "criterion_settings": {
+                "sample_size": 100, "measurement_time_seconds": 5, "warm_up_seconds": 1,
+                "execution_context": "shared-per-shard-binary-working-directory-and-preload-path",
+            },
+            "threshold_fraction": 0.10, "minimum_absolute_delta_ns": 250,
+            "provenance": {
+                "schema_version": 1,
+                "baseline": {"release_version": "0.110.0", "ref": "v0.110.0", "commit": baseline_commit, "builds": builds},
+                "candidate": {"commit": manifest["runtime_candidate_commit"], "builds": builds},
+                "environment": {
+                    "runner": {"provider": "github", "class": "standard", "environment": "hosted", "os": "Linux", "architecture": "X64", "image_os": "ubuntu", "image_version": "24.04"},
+                    "host": {"cpu_model": "cpu", "architecture": "x86_64", "os": "Linux", "kernel": "6.0", "topology": {"measurement_cpu_id": 3, "available_cpu_ids": [2, 3]}},
+                    "toolchain": {"python_version": "3.12", "rustc_verbose": "rustc 1", "cargo": "cargo 1", "criterion_version": "0.5.1", "rustc_target": "x86_64-unknown-linux-gnu"},
+                    "build": {"profile": "bench", "target": "x86_64-unknown-linux-gnu", "cargo_lock_sha256": lock_sha},
+                    "workflow": {"run_id": str(run["run_id"]), "run_attempt": str(run["run_attempt"]), "job": "criterion"},
+                },
+            },
+            "benches": ["bench"], "diagnostic_warnings": [],
+            "raw_evidence": [{"path": "raw/criterion.tar.gz", "size_bytes": len(raw_bytes), "sha256": sha256(raw_bytes)}],
+            "raw_evidence_files": ["raw/criterion.tar.gz"],
+        }
+        args = dict(
+            expected_shard_id=shard_id, source_run=run,
+            runtime_commit=manifest["runtime_candidate_commit"],
+            qualification_contract={"source_versions": ["0.110.0"]},
+            linux_package_sha256=manifest["packages"][0]["package_sha256"],
+            raw_files={"raw/criterion.tar.gz": raw_bytes},
+        )
+        with patch.object(pub.qualification_recovery, "verify_criterion_paired_report") as paired_report:
+            pub._verify_criterion_measurement(measurement, **args)
+            paired_report.assert_called_once()
+
+        for path, value in (
+            (("runner", "os"), "Windows"),
+            (("runner", "architecture"), "ARM64"),
+            (("host", "architecture"), "aarch64"),
+            (("build", "target"), "aarch64-unknown-linux-gnu"),
+        ):
+            bad_platform = copy.deepcopy(measurement)
+            bad_platform["provenance"]["environment"][path[0]][path[1]] = value
+            with self.assertRaisesRegex(ValueError, "native Linux/AMD64"):
+                pub._verify_criterion_measurement(bad_platform, **args)
+
+        wrong_seed = copy.deepcopy(measurement)
+        wrong_seed["execution_order_seed"] += 1
+        with self.assertRaisesRegex(ValueError, "seed, order"):
+            pub._verify_criterion_measurement(wrong_seed, **args)
+        bad_raw = copy.deepcopy(measurement)
+        bad_raw["raw_evidence"][0]["sha256"] = "0" * 64
+        with self.assertRaisesRegex(ValueError, "raw archive size or SHA-256"):
+            pub._verify_criterion_measurement(bad_raw, **args)
+
+        aggregate = {
+            "status": "pass", "baseline_ns": 100.0, "candidate_ns": 101.0,
+            "delta_ns": 1.0, "regression_pct": 1.0,
+            "median_delta_ns": 1.0, "median_regression_pct": 1.0,
+            "pairs": [
+                {"pair": n, "baseline_order": n * 2 - 1, "candidate_order": n * 2,
+                 "baseline_ns": 100.0, "candidate_ns": 101.0, "delta_ns": 1.0,
+                 "regression_pct": 1.0, "material_regression": False}
+                for n in range(1, 4)
+            ],
+        }
+        self.assertTrue(pub._valid_aggregate_criterion_benchmark(aggregate))
+        aggregate["pairs"][1]["baseline_order"] = 1
+        self.assertFalse(pub._valid_aggregate_criterion_benchmark(aggregate))
 
     def test_tag_and_release_conflict_controls(self) -> None:
         self.assertEqual(pub.verify_tag_state(self.manifest, None)["state"], "absent")
@@ -272,13 +1334,13 @@ class PublishQualifiedReleaseTests(unittest.TestCase):
                 pub.verify_tag_state(self.manifest, unresolved_tag)
 
         self.assertEqual(pub.check_github_release_conflict(self.manifest, None)["state"], "absent")
-        with self.assertRaisesRegex(ValueError, "missing required asset"):
-            pub.check_github_release_conflict(
-                self.manifest,
-                {"tagName": "v0.110.0", "isDraft": False, "assets": []},
-                {"pg_trickle-0.110.0.zip": "abc"},
-            )
-        with self.assertRaisesRegex(ValueError, "digest conflicts"):
+        state = pub.check_github_release_conflict(
+            self.manifest,
+            {"tagName": "v0.110.0", "isDraft": False, "assets": []},
+            {"pg_trickle-0.110.0.zip": "abc"},
+        )
+        self.assertEqual(state["missing_assets"], ["pg_trickle-0.110.0.zip"])
+        with self.assertRaisesRegex(ValueError, "digest is missing or conflicts"):
             pub.check_github_release_conflict(
                 self.manifest,
                 {"tagName": "v0.110.0", "isDraft": False, "assets": [{"name": "a.zip", "digest": "sha256:bad"}]},
@@ -389,20 +1451,90 @@ class PublishQualifiedReleaseTests(unittest.TestCase):
         self.assertIn("default: dry-run", pub_wf)
         self.assertIn("github.ref == 'refs/heads/main'", pub_wf)
         self.assertIn("verify-image-payload", pub_wf)
+        self.assertIn("preflight-ghcr", pub_wf)
         self.assertIn("publish_pgxn.sh", pub_wf)
         self.assertIn("Dockerfile.ghcr-packaged", pub_wf)
         self.assertIn("cnpg/Dockerfile.ext", pub_wf)
-        self.assertIn("trap re_enable EXIT", pub_wf)
         self.assertIn("check-github-release-conflict", pub_wf)
         self.assertIn("!cancelled()", pub_wf)
         self.assertIn("fetch-depth: 0", pub_wf)
+        self.assertIn("stages:", pub_wf)
+        self.assertIn("verify-only", pub_wf)
+        self.assertIn("verify-packages", pub_wf)
+        self.assertIn("inspect-image-index", pub_wf)
+        self.assertIn("release-publication", pub_wf)
+        self.assertNotIn("              --latest", pub_wf)
         self.assertNotIn("run_release_qualification_job.py", pub_wf)
         self.assertNotIn("run_release_criterion.py", pub_wf)
         self.assertNotIn("cargo pgrx", pub_wf)
 
         self.assertIn("accepted-qualified-releases.json", rel_wf)
-        self.assertIn("github.event.workflow_run.head_branch != 'v0.110.0'", ghcr_wf)
-        self.assertIn("github.event.workflow_run.head_branch != 'v0.110.0'", pgxn_wf)
+        self.assertIn("always() &&", rel_wf)
+        self.assertIn("needs.publication-route.result != 'cancelled'", rel_wf)
+        self.assertIn("needs.publication-route.outputs.publication_only != 'true'", rel_wf)
+        self.assertIn("needs.route-publication.outputs.publication_only != 'true'", ghcr_wf)
+        self.assertIn("needs.route-publication.outputs.publication_only != 'true'", pgxn_wf)
+        self.assertNotIn("v0.110.0", ghcr_wf)
+        self.assertNotIn("v0.110.0", pgxn_wf)
+        self.assertIn("release-publication-route-${{ github.run_id }}-${{ github.run_attempt }}", rel_wf)
+        self.assertIn("verify-upstream-route", ghcr_wf)
+        self.assertIn("verify-upstream-route", pgxn_wf)
+
+        def job(workflow: str, name: str) -> str:
+            match = re.search(rf"^  {re.escape(name)}:\n(.*?)(?=^  [a-zA-Z0-9_-]+:\n|\Z)", workflow, re.M | re.S)
+            self.assertIsNotNone(match, f"missing job {name}")
+            return match.group(1)
+
+        # Ordinary and publication-only publishers hold the same per-target lock.
+        self.assertIn("group: release-tag-${{ inputs.release_tag }}", job(pub_wf, "create-tag"))
+        self.assertIn("group: release-github-release-${{ inputs.release_tag }}", job(pub_wf, "publish-github-release"))
+        self.assertIn("group: release-github-release-${{ github.ref_name }}", job(rel_wf, "publish-release"))
+        self.assertIn("group: release-cnpg-ext-${{ inputs.release_tag }}-${{ matrix.platform_tag }}", job(pub_wf, "publish-ghcr-ext-arch"))
+        self.assertIn("group: release-cnpg-ext-${{ github.ref_name }}-${{ matrix.platform_tag }}", job(rel_wf, "publish-docker-arch"))
+        self.assertIn("group: release-cnpg-ext-manifest-${{ inputs.release_tag }}", job(pub_wf, "publish-ghcr-ext-manifest"))
+        self.assertIn("group: release-cnpg-ext-manifest-${{ github.ref_name }}", job(rel_wf, "publish-docker"))
+        self.assertIn("group: release-ghcr-standard-${{ inputs.release_tag }}-${{ matrix.platform }}", job(pub_wf, "publish-ghcr-pg-arch"))
+        self.assertIn("group: release-ghcr-standard-${{ github.event.workflow_run.head_branch }}-${{ matrix.platform }}", job(ghcr_wf, "build"))
+        self.assertIn("group: release-ghcr-standard-manifest-${{ inputs.release_tag }}", job(pub_wf, "publish-ghcr-pg-manifest"))
+        self.assertIn("group: release-ghcr-standard-manifest-${{ github.event.workflow_run.head_branch }}", job(ghcr_wf, "merge"))
+        self.assertIn("group: release-pgxn-${{ inputs.release_tag }}", job(pub_wf, "publish-pgxn"))
+        self.assertIn("group: release-pgxn-${{ github.event.workflow_run.head_branch || 'v0.109.0' }}", job(pgxn_wf, "pgxn"))
+        self.assertNotRegex(ghcr_wf.split("jobs:", 1)[0], r"(?m)^concurrency:")
+        self.assertNotRegex(pgxn_wf.split("jobs:", 1)[0], r"(?m)^concurrency:")
+        self.assertIn("group: release-publication-${{ inputs.release_tag }}", pub_wf)
+
+    def test_release_event_dependency_graph_and_serialization(self) -> None:
+        release = RELEASE_WORKFLOW_PATH.read_text(encoding="utf-8")
+        ghcr = GHCR_WORKFLOW_PATH.read_text(encoding="utf-8")
+        pgxn = PGXN_WORKFLOW_PATH.read_text(encoding="utf-8")
+
+        self.assertIn("tags:", release)
+        self.assertIn("workflow_dispatch:", release)
+        self.assertIn("publication-route:", release)
+        self.assertIn("needs: [publication-route]", release)
+        self.assertIn("always() &&", release)
+        self.assertIn("needs.publication-route.result != 'cancelled'", release)
+        self.assertIn("needs.publication-route.outputs.publication_only != 'true'", release)
+        for workflow in (ghcr, pgxn):
+            self.assertIn("workflow_run:", workflow)
+            self.assertIn("types: [completed]", workflow)
+            self.assertIn("route-publication:", workflow)
+            self.assertIn("needs.route-publication.outputs.publication_only != 'true'", workflow)
+            self.assertIn("cancel-in-progress: false", workflow)
+        self.assertIn("needs: preflight", ghcr)
+        self.assertIn("needs: [build, smoke-test]", ghcr)
+        self.assertIn("needs: route-publication", pgxn)
+        self.assertIn("release-qualification-run-${{ github.ref_name }}", release)
+        self.assertIn("publication-result", release)
+        self.assertIn('PUBLICATION_ONLY" == "true"', release)
+        self.assertIn("release-publication-route-${{ github.run_id }}-${{ github.run_attempt }}", release)
+        self.assertIn("verify-upstream-route", ghcr)
+        self.assertIn("verify-upstream-route", pgxn)
+        self.assertNotRegex(ghcr.split("jobs:", 1)[0], r"(?m)^concurrency:")
+        self.assertNotRegex(pgxn.split("jobs:", 1)[0], r"(?m)^concurrency:")
+        groups = re.findall(r"^  group: (.+)$", "\n".join((release, ghcr, pgxn)), re.MULTILINE)
+        self.assertEqual(groups, ["release-qualification-run-${{ github.ref_name }}"])
+        self.assertIn("release-publication-${{ inputs.release_tag }}", PUB_WORKFLOW_PATH.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
