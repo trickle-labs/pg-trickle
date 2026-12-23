@@ -3963,8 +3963,15 @@ async fn test_lifecycle_seeded_restore_lag_and_crash_preserve_committed_journal(
         fixture.slot = format!("pgtrickle_{stable_name}");
         let wal_value = format!("wal-{wal_phase}-{seed:016x}");
         let next_value = format!("wal-next-{wal_phase}-{seed:016x}");
-        let (mut barrier, blocker_pid) =
-            hold_wal_barrier(&fixture.db, fixture.oid, wal_phase).await;
+        eprintln!("lifecycle seed={seed:016x} phase={wal_phase} before crash");
+        if wal_phase == "after_slot_advance" {
+            // Distinct peeks can return together when crash recovery rewinds the slot.
+            for (id, value) in [(-3, "first-ack"), (-4, "second-ack")] {
+                commit_row(&fixture.db, &fixture.source, &fixture.journal, id, value).await;
+                wait_for_receipt(&fixture.db.pool, fixture.oid, "ACKNOWLEDGED", value).await;
+            }
+        }
+        let (barrier, blocker_pid) = hold_wal_barrier(&fixture.db, fixture.oid, wal_phase).await;
         set_wal_phase(&fixture.db, fixture.oid, wal_phase, &wal_value).await;
         commit_row(
             &fixture.db,
@@ -4003,9 +4010,7 @@ async fn test_lifecycle_seeded_restore_lag_and_crash_preserve_committed_journal(
                 .await;
             }
         }
-        terminate_backend(&fixture.db, worker_pid).await;
-        release_wal_barrier(&mut barrier, fixture.oid, wal_phase).await;
-        drop(barrier);
+        // Keep the worker blocked until SIGKILL. SIGTERM alone can let it finish the batch.
         clear_wal_phase(&fixture.db).await;
         fixture
             .db
@@ -4021,7 +4026,11 @@ async fn test_lifecycle_seeded_restore_lag_and_crash_preserve_committed_journal(
             &mut history,
             serde_json::json!({"step":"SIGKILL with interrupted WAL receipt","retained_identity":format!("{:?}",fixture.identity)}),
         );
-        fixture.db.pool.close().await;
+        assert_eq!(
+            wait_for_wal_barrier(&fixture.db, fixture.oid, wal_phase, blocker_pid).await,
+            worker_pid
+        );
+        terminate_backend(&fixture.db, worker_pid).await;
         for args in [
             vec!["kill", "--signal", "KILL", fixture.db.container_id()],
             vec!["start", fixture.db.container_id()],
@@ -4037,12 +4046,29 @@ async fn test_lifecycle_seeded_restore_lag_and_crash_preserve_committed_journal(
                 String::from_utf8_lossy(&output.stderr)
             );
         }
+        drop(barrier);
+        fixture.db.pool.close().await;
+        eprintln!("lifecycle seed={seed:016x} phase={wal_phase} after restart");
         fixture.db.pool = fixture.db.reconnect_after_restart().await;
         let restarted: String = fixture
             .db
             .query_scalar("SELECT pg_postmaster_start_time()::text")
             .await;
         assert_ne!(restarted, settings.3, "recovery must restart PostgreSQL");
+        if wal_phase == "after_slot_advance" {
+            let rewound: bool = sqlx::query_scalar(
+                "SELECT s.confirmed_flush_lsn < r.lsn FROM pg_replication_slots s \
+                 JOIN pgtrickle.pgt_wal_receipts r ON r.slot_name = s.slot_name \
+                 WHERE s.slot_name = $1 AND r.source_relid = $2 AND r.source_change \
+                   AND r.status = 'ACKNOWLEDGED' AND r.data LIKE '%second-ack%'",
+            )
+            .bind(&fixture.slot)
+            .bind(fixture.oid)
+            .fetch_one(&fixture.db.pool)
+            .await
+            .expect("inspect retained logical slot before reenabling the scheduler");
+            assert!(rewound, "expected replay of previously acknowledged WAL");
+        }
         fixture
             .db
             .execute("SELECT pgtrickle.pause_scheduler(ARRAY['public.history_fast','public.history_slow'])")
@@ -4059,6 +4085,16 @@ async fn test_lifecycle_seeded_restore_lag_and_crash_preserve_committed_journal(
         );
         wait_for_receipt(&fixture.db.pool, fixture.oid, "ACKNOWLEDGED", &wal_value).await;
         wait_for_cdc_mode(&fixture.db, &fixture.source, "WAL").await;
+        if wal_phase == "after_slot_advance" {
+            let probe = "post-restart";
+            commit_row(&fixture.db, &fixture.source, &fixture.journal, -5, probe).await;
+            wait_for_receipt(&fixture.db.pool, fixture.oid, "ACKNOWLEDGED", probe).await;
+            assert!(receipt_slot_reached(&fixture.db, &fixture.slot, fixture.oid, probe).await);
+            assert_eq!(
+                cdc_mode(&fixture.db, &fixture.source).await.as_deref(),
+                Some("WAL")
+            );
+        }
         let next_receipt_acknowledged = if wal_phase == "after_slot_advance" {
             let recovered = fixture
                 .db
