@@ -2506,29 +2506,27 @@ async fn test_ivm_issue_1762_custom_equality_operator_and_search_path() {
     // 1. Created under normal search_path: DML caller switching search_path to
     //    custom_eq_shadow must still succeed because ST uses owner's defining_search_path.
     create_immediate_st(&db, "sp_safe_imm_st", query).await;
-    db.try_execute_with_config(
-        &["SET search_path = custom_eq_shadow, pg_catalog, public"],
+    // Keep the shadow operator out of subsequent pooled comparison queries.
+    db.execute_seq(&[
+        "BEGIN",
+        "SET LOCAL search_path = custom_eq_shadow, pg_catalog, public",
         &format!("INSERT INTO public.sp_prod VALUES ('{p2}', '{{\"k\":2}}')"),
-    )
-    .await
-    .expect("DML caller search_path must not poison owner-scoped operator visibility");
-    db.execute(&assert_st_matches_sql(
-        "sp_safe_imm_st",
-        "computed_id, payload",
-        query,
-    ))
+        "COMMIT",
+        &assert_st_matches_sql("sp_safe_imm_st", "computed_id, payload", query),
+    ])
     .await;
 
     // 2. Created with custom_int_shadow (= on integer only, pg_catalog.= on uuid still visible):
     //    must succeed because join keys are uuid.
-    db.try_execute_with_config(
-        &["SET search_path = custom_int_shadow, pg_catalog, public"],
+    db.execute_seq(&[
+        "BEGIN",
+        "SET LOCAL search_path = custom_int_shadow, pg_catalog, public",
         &format!(
             "SELECT pgtrickle.create_stream_table('public.sp_other_type_imm_st', $${query}$$, NULL, 'IMMEDIATE')"
         ),
-    )
-    .await
-    .expect("create ST with unrelated integer = shadow");
+        "COMMIT",
+    ])
+    .await;
     db.execute(&format!(
         "INSERT INTO public.sp_mem VALUES ('{m2}', '{o1}', '{p2}')"
     ))
@@ -2542,14 +2540,15 @@ async fn test_ivm_issue_1762_custom_equality_operator_and_search_path() {
 
     // 3. Created with custom_eq_shadow (= on uuid shadowing pg_catalog.=):
     //    endpoint safety check must fail closed on DML!
-    db.try_execute_with_config(
-        &["SET search_path = custom_eq_shadow, pg_catalog, public"],
+    db.execute_seq(&[
+        "BEGIN",
+        "SET LOCAL search_path = custom_eq_shadow, pg_catalog, public",
         &format!(
             "SELECT pgtrickle.create_stream_table('public.sp_shadowed_imm_st', $${query}$$, NULL, 'IMMEDIATE')"
         ),
-    )
-    .await
-    .expect("create ST with shadowed uuid =");
+        "COMMIT",
+    ])
+    .await;
     let err = db
         .try_execute("DELETE FROM public.sp_other WHERE false")
         .await
