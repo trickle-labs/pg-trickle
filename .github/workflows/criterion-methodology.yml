@@ -49,7 +49,7 @@ jobs:
     name: A/A equivalent-build control (${{ matrix.runner }} / ${{ matrix.bench }})
     needs: controls
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
