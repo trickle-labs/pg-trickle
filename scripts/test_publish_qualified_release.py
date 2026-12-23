@@ -1468,6 +1468,25 @@ class PublishQualifiedReleaseTests(unittest.TestCase):
         self.assertNotIn("run_release_criterion.py", pub_wf)
         self.assertNotIn("cargo pgrx", pub_wf)
 
+        for step_name in (
+            "Assemble and verify the pinned PGXN source archive",
+            "Reproduce and verify historical schema v1 PGXN archive",
+        ):
+            pgxn_step = re.search(
+                rf"^      - name: {re.escape(step_name)}\n(.*?)(?=^      - name:|\Z)",
+                pub_wf,
+                re.M | re.S,
+            )
+            self.assertIsNotNone(pgxn_step, f"missing PGXN verifier step {step_name}")
+            runtime_worktree = re.search(
+                r'\(\n\s+cd "\$RUNNER_TEMP/pgxn-src"\n(.*?)\n\s+\)',
+                pgxn_step.group(1),
+                re.S,
+            )
+            self.assertIsNotNone(runtime_worktree, f"{step_name} does not use a runtime worktree")
+            self.assertIn("package_pgxn.py", runtime_worktree.group(1))
+            self.assertIn("./scripts/check_version_sync.sh --expected-tag", runtime_worktree.group(1))
+
         legacy_verifier = re.search(
             r"^      - name: Verify maintainer authorization, evidence, and original packages\n(.*?)(?=^      - name:|\Z)",
             pub_wf,
