@@ -1,0 +1,526 @@
+# =============================================================================
+# Reusable Targeted Release Qualification Recovery Workflow (#1785)
+#
+# Version-independent, maintainer-authorized, strictly non-publishing workflow
+# for recovering interrupted or partially failed release qualification without
+# repeating unaffected tests, benchmarks, or package builds.
+#
+# Modes:
+#   - plan (default): validate contract, approval, source equivalence, and
+#     original evidence metadata, then emit a non-executing recovery plan.
+#   - recover: execute ONLY the explicitly authorized replay and rerun stages,
+#     preserve original evidence and workflow conclusion unchanged, and emit a
+#     recovery bundle ready for final v2 acceptance validation (#1784).
+# =============================================================================
+name: Release qualification recovery
+
+on:
+  workflow_dispatch:
+    inputs:
+      contract_path:
+        description: Path to a committed v2 recovery contract JSON (e.g. tests/release/v0.111.0-recovery.json)
+        type: string
+        required: true
+      mode:
+        description: plan (dry-run, no execution) or recover (run only authorized stages)
+        type: choice
+        options:
+          - plan
+          - recover
+        default: plan
+        required: true
+      stage_statuses_path:
+        description: Path to a JSON map of observed original stage statuses (required for mode=recover)
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: release-qualification-recovery-${{ inputs.contract_path }}
+  cancel-in-progress: false
+
+jobs:
+  plan-and-validate:
+    name: Validate contract, authorization, and recovery plan
+    if: github.repository == 'trickle-labs/pg-trickle' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+      issues: read
+    outputs:
+      release_version: ${{ steps.plan.outputs.release_version }}
+      runtime_candidate: ${{ steps.plan.outputs.runtime_candidate }}
+      can_proceed: ${{ steps.plan.outputs.can_proceed }}
+      has_replay: ${{ steps.plan.outputs.has_replay }}
+      replay_matrix: ${{ steps.plan.outputs.replay_matrix }}
+      has_cnpg_reruns: ${{ steps.plan.outputs.has_cnpg_reruns }}
+      cnpg_matrix: ${{ steps.plan.outputs.cnpg_matrix }}
+      has_shard_reruns: ${{ steps.plan.outputs.has_shard_reruns }}
+      shard_matrix: ${{ steps.plan.outputs.shard_matrix }}
+      artifact_prefix: ${{ steps.plan.outputs.artifact_prefix }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Validate recovery contract and compute non-executing plan
+        id: plan
+        env:
+          CONTRACT_PATH: ${{ inputs.contract_path }}
+          STATUSES_PATH: ${{ inputs.stage_statuses_path }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          set -euo pipefail
+          mkdir -p recovery-plan
+          python3 scripts/qualification_recovery.py validate-contract \
+            --contract "$CONTRACT_PATH"
+          PLAN_ARGS=(
+            --contract "$CONTRACT_PATH"
+            --recovery-commit "$GITHUB_SHA"
+            --verify-git
+            --output recovery-plan/RECOVERY-PLAN.json
+          )
+          if [[ -n "$STATUSES_PATH" ]]; then
+            PLAN_ARGS+=(--stage-statuses "$STATUSES_PATH")
+          elif [[ "$MODE" == "plan" ]]; then
+            PLAN_ARGS+=(--assume-unaffected-passed)
+          else
+            echo "ERROR: stage_statuses_path is required when mode=recover (fail-closed)." >&2
+            exit 1
+          fi
+          python3 scripts/qualification_recovery.py plan "${PLAN_ARGS[@]}"
+          python3 - recovery-plan/RECOVERY-PLAN.json "$CONTRACT_PATH" <<'PY' >> "$GITHUB_OUTPUT"
+          import json, sys
+          plan = json.loads(open(sys.argv[1], encoding="utf-8").read())
+          contract = json.loads(open(sys.argv[2], encoding="utf-8").read())
+          replay_stages = [
+              {"stage_id": s["stage_id"]}
+              for s in contract.get("allowed_stages", [])
+              if s.get("action") == "replay" and s.get("stage_id") in plan["summary"]["replayed"]
+          ]
+          cnpg = [
+              {
+                  "platform": plat,
+                  "suffix": plat.replace("/", "-"),
+                  "runner": "ubuntu-24.04" if plat == "linux/amd64" else "ubuntu-24.04-arm",
+              }
+              for plat in plan.get("cnpg_rerun_platforms", [])
+          ]
+          shards = plan.get("shard_reruns", [])
+          print(f"release_version={plan['release_version']}")
+          print(f"runtime_candidate={plan['runtime_candidate_commit']}")
+          print(f"can_proceed={str(plan['can_proceed']).lower()}")
+          print(f"has_replay={str(bool(replay_stages)).lower()}")
+          print(f"replay_matrix={json.dumps(replay_stages)}")
+          print(f"has_cnpg_reruns={str(bool(cnpg)).lower()}")
+          print(f"cnpg_matrix={json.dumps(cnpg)}")
+          print(f"has_shard_reruns={str(bool(shards)).lower()}")
+          print(f"shard_matrix={json.dumps(shards)}")
+          print(f"artifact_prefix=qualification-recovery-{plan['release_version']}")
+          PY
+
+      - name: Retrieve original run, approval, and pinned artifacts
+        if: inputs.mode == 'recover' && steps.plan.outputs.can_proceed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CONTRACT_PATH: ${{ inputs.contract_path }}
+        run: |
+          set -euo pipefail
+          mkdir -p recovery-input
+          SRC_RUN_ID="$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1]))["source_run"]["run_id"]))' "$CONTRACT_PATH")"
+          COMMENT_ID="$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1]))["authorization"]["approval_comment_id"]))' "$CONTRACT_PATH")"
+          APPROVED_BY="$(python3 -c 'import json,re,sys; login=json.load(open(sys.argv[1]))["authorization"]["approved_by"]; assert re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})", login); print(login)' "$CONTRACT_PATH")"
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${SRC_RUN_ID}" \
+            > recovery-input/source-run.json
+          gh api --paginate --slurp \
+            "repos/${GITHUB_REPOSITORY}/actions/runs/${SRC_RUN_ID}/artifacts?per_page=100" \
+            | python3 -c 'import json,sys; pages=json.load(sys.stdin); arts=[a for p in pages for a in p.get("artifacts",[])]; print(json.dumps({"total_count": len(arts), "artifacts": arts}, indent=2))' \
+            > recovery-input/source-artifacts.json
+          gh api "repos/${GITHUB_REPOSITORY}/issues/comments/${COMMENT_ID}" \
+            > recovery-input/approval-comment.json
+          gh api "repos/${GITHUB_REPOSITORY}/collaborators/${APPROVED_BY}/permission" \
+            > recovery-input/approval-permission.json
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            > recovery-input/recovery-run.json
+          python3 scripts/qualification_recovery.py verify-approval \
+            --contract "$CONTRACT_PATH" \
+            --source-run-json recovery-input/source-run.json \
+            --source-artifacts-json recovery-input/source-artifacts.json \
+            --approval-comment-json recovery-input/approval-comment.json \
+            --approval-permission-json recovery-input/approval-permission.json \
+            --recovery-run-json recovery-input/recovery-run.json \
+            --recovery-commit "$GITHUB_SHA" \
+            --output recovery-plan/VALIDATION.json
+
+      - name: Refuse recovery when plan contains blocked stages
+        if: inputs.mode == 'recover' && steps.plan.outputs.can_proceed != 'true'
+        run: |
+          echo "ERROR: Recovery plan contains blocked stages; refusing to execute." >&2
+          cat recovery-plan/RECOVERY-PLAN.json >&2
+          exit 1
+
+      - name: Preserve recovery plan and validation metadata
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.plan.outputs.artifact_prefix || 'qualification-recovery' }}-plan
+          path: recovery-plan/
+          retention-days: 90
+          if-no-files-found: error
+
+  replay:
+    name: Deterministic evidence replay (${{ matrix.stage_id }})
+    needs: plan-and-validate
+    if: >-
+      inputs.mode == 'recover'
+      && needs.plan-and-validate.result == 'success'
+      && needs.plan-and-validate.outputs.can_proceed == 'true'
+      && needs.plan-and-validate.outputs.has_replay == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan-and-validate.outputs.replay_matrix) }}
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Retrieve pinned artifact and replay evidence deterministically
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CONTRACT_PATH: ${{ inputs.contract_path }}
+          STAGE_ID: ${{ matrix.stage_id }}
+        run: |
+          set -euo pipefail
+          mkdir -p replay-input replay-extracted replay-output
+          ART_ID="$(python3 - "$CONTRACT_PATH" "$STAGE_ID" <<'PY'
+          import json, sys
+          doc = json.loads(open(sys.argv[1], encoding="utf-8").read())
+          match = next(a for a in doc["evidence_artifacts"] if a.get("stage_id") == sys.argv[2])
+          print(int(match["id"]))
+          PY
+          )"
+          EXPECTED_ZIP_SHA="$(python3 - "$CONTRACT_PATH" "$STAGE_ID" <<'PY'
+          import json, sys
+          doc = json.loads(open(sys.argv[1], encoding="utf-8").read())
+          match = next(a for a in doc["evidence_artifacts"] if a.get("stage_id") == sys.argv[2])
+          print(match["sha256"])
+          PY
+          )"
+          gh api --method GET \
+            "repos/${GITHUB_REPOSITORY}/actions/artifacts/${ART_ID}/zip" \
+            > "replay-input/${ART_ID}.zip"
+          python3 - "replay-input/${ART_ID}.zip" "$EXPECTED_ZIP_SHA" replay-extracted <<'PY'
+          from pathlib import Path
+          import sys
+          from scripts import qualification_recovery as qr
+          qr.verify_zip(Path(sys.argv[1]), sys.argv[2])
+          qr.extract_zip(Path(sys.argv[1]), Path(sys.argv[3]))
+          PY
+          RESULT_FILE="replay-extracted/results/${STAGE_ID}.json"
+          LOG_FILE="replay-extracted/logs/${STAGE_ID}.log"
+          REPLAY_ARGS=(
+            replay
+            --contract "$CONTRACT_PATH"
+            --suite-id "$STAGE_ID"
+            --result-file "$RESULT_FILE"
+            --log-file "$LOG_FILE"
+            --output-dir replay-output
+          )
+          if [[ -f "replay-extracted/raw/${STAGE_ID}.json" ]]; then
+            REPLAY_ARGS+=(--measurement-file "replay-extracted/raw/${STAGE_ID}.json")
+          fi
+          python3 scripts/qualification_recovery.py "${REPLAY_ARGS[@]}"
+
+      - name: Preserve original and derived replay evidence
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ needs.plan-and-validate.outputs.artifact_prefix }}-replay-${{ matrix.stage_id }}
+          path: replay-output/
+          retention-days: 90
+          if-no-files-found: error
+
+  cnpg-build:
+    name: Non-publishing CNPG recovery build (${{ matrix.platform }})
+    needs: plan-and-validate
+    if: >-
+      inputs.mode == 'recover'
+      && needs.plan-and-validate.result == 'success'
+      && needs.plan-and-validate.outputs.can_proceed == 'true'
+      && needs.plan-and-validate.outputs.has_cnpg_reruns == 'true'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan-and-validate.outputs.cnpg_matrix) }}
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Download original verified Linux package and run provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CONTRACT_PATH: ${{ inputs.contract_path }}
+          SUFFIX: ${{ matrix.suffix }}
+        run: |
+          set -euo pipefail
+          mkdir -p pkg-input
+          PKG_ART_ID="$(python3 - "$CONTRACT_PATH" "$SUFFIX" <<'PY'
+          import json, sys
+          doc = json.loads(open(sys.argv[1], encoding="utf-8").read())
+          pkg = next(p for p in doc["packages"] if p["platform"] == sys.argv[2])
+          print(int(pkg["artifact_id"]))
+          PY
+          )"
+          gh api --method GET \
+            "repos/${GITHUB_REPOSITORY}/actions/artifacts/${PKG_ART_ID}/zip" \
+            > "pkg-input/${PKG_ART_ID}.zip"
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            > pkg-input/recovery-run.json
+          echo "PKG_WRAPPER=pkg-input/${PKG_ART_ID}.zip" >> "$GITHUB_ENV"
+
+      - name: Build local CNPG image and verify exact payload (copy-only, no push)
+        env:
+          CONTRACT_PATH: ${{ inputs.contract_path }}
+          PLATFORM: ${{ matrix.platform }}
+          SUFFIX: ${{ matrix.suffix }}
+          VERSION: ${{ needs.plan-and-validate.outputs.release_version }}
+        run: |
+          set -euo pipefail
+          mkdir -p verified-pkg dist
+          python3 scripts/qualification_recovery.py extract-package \
+            --contract "$CONTRACT_PATH" \
+            --platform "$SUFFIX" \
+            --package-wrapper "$PKG_WRAPPER" \
+            --output-dir verified-pkg
+          archive="$(find verified-pkg -maxdepth 1 -name '*.tar.gz' -print -quit)"
+          test -f "$archive"
+          python3 - "$archive" <<'PY'
+          import sys, tarfile
+          from pathlib import PurePosixPath
+          with tarfile.open(sys.argv[1], "r:gz") as tf:
+              for m in tf.getmembers():
+                  p = PurePosixPath(m.name)
+                  assert not p.is_absolute() and ".." not in p.parts and not m.issym() and not m.islnk(), f"unsafe tar entry: {m.name}"
+          PY
+          tar xzf "$archive" -C dist
+          extracted_dir="$(find dist -mindepth 1 -maxdepth 1 -type d -name "pg_trickle-*-${SUFFIX}" -print -quit)"
+          test -n "$extracted_dir" && test -d "$extracted_dir"
+          mv "$extracted_dir" dist/artifact
+          image="pg-trickle-ext:recovery-${VERSION}-${SUFFIX}"
+          docker build --platform "$PLATFORM" -f cnpg/Dockerfile.ext \
+            --build-arg "VERSION=${VERSION}" \
+            --build-arg "REPO_URL=https://github.com/${GITHUB_REPOSITORY}" \
+            -t "$image" dist
+          docker image inspect "$image" > image-inspect.json
+          # FROM scratch has no default command; docker cp reads this stopped container.
+          image_container="$(docker create "$image" /__pg_trickle_copy_only__)"
+          trap 'docker rm -f "$image_container" >/dev/null 2>&1 || true' EXIT
+          mkdir -p image-payload/lib image-payload/extension
+          docker cp "$image_container:/lib/." image-payload/lib/
+          docker cp "$image_container:/share/extension/." image-payload/extension/
+          python3 scripts/qualification_recovery.py verify-cnpg \
+            --contract "$CONTRACT_PATH" \
+            --platform "$PLATFORM" \
+            --package-wrapper "$PKG_WRAPPER" \
+            --image-inspect image-inspect.json \
+            --image-payload image-payload \
+            --recovery-run-json pkg-input/recovery-run.json \
+            --recovery-commit "$GITHUB_SHA" \
+            --local-tag "$image" \
+            --output-dir cnpg-verify \
+            --output cnpg-build.json
+
+      - name: Upload non-publishing CNPG recovery record
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ needs.plan-and-validate.outputs.artifact_prefix }}-cnpg-${{ matrix.suffix }}
+          path: cnpg-build.json
+          retention-days: 90
+          if-no-files-found: error
+
+  rerun-shards:
+    name: Targeted rerun (${{ matrix.lane }}/${{ matrix.job_id }})
+    needs: plan-and-validate
+    if: >-
+      inputs.mode == 'recover'
+      && needs.plan-and-validate.result == 'success'
+      && needs.plan-and-validate.outputs.can_proceed == 'true'
+      && needs.plan-and-validate.outputs.has_shard_reruns == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan-and-validate.outputs.shard_matrix) }}
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Setup pgrx environment for targeted qualification shards
+        uses: ./.github/actions/setup-pgrx
+
+      - name: Retrieve original verified Linux package and run authorized shard
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CONTRACT_PATH: ${{ inputs.contract_path }}
+          LANE: ${{ matrix.lane }}
+          JOB_ID: ${{ matrix.job_id }}
+          CANDIDATE_COMMIT: ${{ needs.plan-and-validate.outputs.runtime_candidate }}
+        run: |
+          set -euo pipefail
+          mkdir -p pkg-input extracted-pkg
+          PKG_ART_ID="$(python3 -c 'import json,sys; doc=json.load(open(sys.argv[1])); print(int(next(p for p in doc["packages"] if p["platform"]=="linux-amd64")["artifact_id"]))' "$CONTRACT_PATH")"
+          QUAL_PATH="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["qualification_contract"]["path"])' "$CONTRACT_PATH")"
+          gh api --method GET \
+            "repos/${GITHUB_REPOSITORY}/actions/artifacts/${PKG_ART_ID}/zip" \
+            > "pkg-input/${PKG_ART_ID}.zip"
+          python3 scripts/qualification_recovery.py extract-package \
+            --contract "$CONTRACT_PATH" \
+            --platform linux-amd64 \
+            --package-wrapper "pkg-input/${PKG_ART_ID}.zip" \
+            --output-dir extracted-pkg
+          artifact_path="$(find extracted-pkg -maxdepth 1 -name '*.tar.gz' -print -quit)"
+          test -f "$artifact_path"
+          if [[ "$LANE" != "heavy" && "$LANE" != "regular" && "$LANE" != "field" ]]; then
+            echo "ERROR: Unsupported targeted rerun lane '$LANE' for run_release_qualification_job.py" >&2
+            exit 1
+          fi
+          python3 scripts/run_release_qualification_job.py \
+            --qualification "$QUAL_PATH" \
+            --lane "$LANE" \
+            --job-id "$JOB_ID" \
+            --artifact "$artifact_path" \
+            --candidate-commit "$CANDIDATE_COMMIT" \
+            --output-dir qualification-logs
+
+      - name: Upload targeted shard recovery artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ needs.plan-and-validate.outputs.artifact_prefix }}-shard-${{ matrix.job_id }}
+          path: qualification-logs/
+          retention-days: 90
+          if-no-files-found: error
+
+  finalize:
+    name: Finalize qualification recovery acceptance verdict
+    needs: [plan-and-validate, replay, cnpg-build, rerun-shards]
+    if: >-
+      always()
+      && inputs.mode == 'recover'
+      && needs.plan-and-validate.result == 'success'
+      && (needs.replay.result == 'success' || needs.replay.result == 'skipped')
+      && (needs.cnpg-build.result == 'success' || needs.cnpg-build.result == 'skipped')
+      && (needs.rerun-shards.result == 'success' || needs.rerun-shards.result == 'skipped')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Download plan and recovery artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.plan-and-validate.outputs.artifact_prefix }}-plan
+          path: final-input/plan
+
+      - name: Download replay records
+        if: needs.plan-and-validate.outputs.has_replay == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          pattern: ${{ needs.plan-and-validate.outputs.artifact_prefix }}-replay-*
+          path: final-input/replay
+          merge-multiple: false
+
+      - name: Download CNPG recovery records
+        if: needs.plan-and-validate.outputs.has_cnpg_reruns == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          pattern: ${{ needs.plan-and-validate.outputs.artifact_prefix }}-cnpg-*
+          path: final-input/cnpg
+          merge-multiple: false
+
+      - name: Download targeted shard recovery artifacts
+        if: needs.plan-and-validate.outputs.has_shard_reruns == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          pattern: ${{ needs.plan-and-validate.outputs.artifact_prefix }}-shard-*
+          path: final-input/shards
+          merge-multiple: false
+
+      - name: Verify completeness of every planned recovery artifact (no publication performed)
+        env:
+          ARTIFACT_PREFIX: ${{ needs.plan-and-validate.outputs.artifact_prefix }}
+        run: |
+          set -euo pipefail
+          python3 - final-input/plan/RECOVERY-PLAN.json "$ARTIFACT_PREFIX" <<'PY'
+          import json, sys
+          from pathlib import Path
+          plan = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          prefix = sys.argv[2]
+          assert Path("final-input/plan/VALIDATION.json").is_file(), "missing VALIDATION.json"
+          for stage_id in plan["summary"]["replayed"]:
+              rec = Path(f"final-input/replay/{prefix}-replay-{stage_id}/replay-record.json")
+              assert rec.is_file(), f"missing replay record for {stage_id}: {rec}"
+          for plat in plan.get("cnpg_rerun_platforms", []):
+              suffix = plat.replace("/", "-")
+              rec = Path(f"final-input/cnpg/{prefix}-cnpg-{suffix}/cnpg-build.json")
+              assert rec.is_file(), f"missing CNPG record for {plat}: {rec}"
+              data = json.loads(rec.read_text(encoding="utf-8"))
+              assert data.get("status") == "passed", f"CNPG recovery failed for {plat}"
+              assert data.get("image", {}).get("published") is False, f"CNPG recovery must not publish ({plat})"
+          for shard in plan.get("shard_reruns", []):
+              rec = Path(f"final-input/shards/{prefix}-shard-{shard['job_id']}/timings/{shard['lane']}--{shard['job_id']}.json")
+              assert rec.is_file(), f"missing shard timing record for {shard['job_id']}: {rec}"
+              data = json.loads(rec.read_text(encoding="utf-8"))
+              assert data.get("status") == "passed", f"shard recovery failed for {shard['job_id']}"
+          print(f"All planned recovery artifacts verified for {prefix}; no publication performed.")
+          PY

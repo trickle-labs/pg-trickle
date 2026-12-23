@@ -1,0 +1,221 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/trickle-labs/pg-trickle/schemas/qualification-recovery-contract-v2.schema.json",
+  "title": "pg_trickle qualification recovery contract (v2)",
+  "description": "Version-independent, maintainer-authorized contract governing targeted replay or bounded stage rerun for an interrupted or partially failed release qualification.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "release_version",
+    "runtime_candidate_commit",
+    "intended_release_commit",
+    "recovery_tooling_commit",
+    "source_run",
+    "qualification_contract",
+    "authorization",
+    "permitted_diff",
+    "packages",
+    "evidence_artifacts",
+    "allowed_stages"
+  ],
+  "properties": {
+    "schema_version": { "const": 2 },
+    "release_version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?$" },
+    "runtime_candidate_commit": { "$ref": "#/$defs/sha40" },
+    "intended_release_commit": { "$ref": "#/$defs/sha40" },
+    "recovery_tooling_commit": { "$ref": "#/$defs/sha40" },
+    "source_run": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repository",
+        "repository_id",
+        "workflow_id",
+        "workflow_path",
+        "run_id",
+        "run_attempt",
+        "event",
+        "conclusion",
+        "candidate_commit"
+      ],
+      "properties": {
+        "repository": { "type": "string", "minLength": 3 },
+        "repository_id": { "type": "integer", "minimum": 1 },
+        "workflow_id": { "type": "integer", "minimum": 1 },
+        "workflow_path": { "const": ".github/workflows/release.yml" },
+        "run_id": { "type": "integer", "minimum": 1 },
+        "run_attempt": { "type": "integer", "minimum": 1 },
+        "event": { "enum": ["workflow_dispatch", "push"] },
+        "conclusion": { "enum": ["failure", "cancelled", "timed_out", "startup_failure"] },
+        "candidate_commit": { "$ref": "#/$defs/sha40" }
+      }
+    },
+    "qualification_contract": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "sha256"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "sha256": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "authorization": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "issue",
+        "approval_comment_id",
+        "approved_by",
+        "approved_permission",
+        "scope",
+        "preserves_runtime_candidate",
+        "allows_publication",
+        "allows_new_test_execution",
+        "allows_criterion_reexecution",
+        "allows_package_rebuild",
+        "max_recovery_attempts",
+        "max_total_stage_runs",
+        "contract_sha256"
+      ],
+      "properties": {
+        "issue": { "type": "integer", "minimum": 1 },
+        "approval_comment_id": { "type": "integer", "minimum": 1 },
+        "approved_by": { "type": "string", "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$" },
+        "approved_permission": { "const": "admin" },
+        "scope": { "type": "string", "minLength": 10 },
+        "preserves_runtime_candidate": { "const": true },
+        "allows_publication": { "const": false },
+        "allows_new_test_execution": { "type": "boolean" },
+        "allows_criterion_reexecution": { "type": "boolean" },
+        "allows_package_rebuild": { "type": "boolean" },
+        "max_recovery_attempts": { "type": "integer", "minimum": 1, "maximum": 3 },
+        "max_total_stage_runs": { "type": "integer", "minimum": 1, "maximum": 32 },
+        "contract_sha256": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "permitted_diff": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["paths", "tooling_paths", "justification"],
+      "properties": {
+        "paths": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "uniqueItems": true
+        },
+        "tooling_paths": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "uniqueItems": true
+        },
+        "justification": { "type": "string" }
+      }
+    },
+    "packages": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["platform", "artifact_id", "artifact_name", "artifact_sha256", "package_sha256"],
+        "properties": {
+          "platform": { "enum": ["linux-amd64", "linux-arm64", "macos-arm64", "windows-amd64"] },
+          "artifact_id": { "type": "integer", "minimum": 1 },
+          "artifact_name": { "type": "string", "minLength": 1 },
+          "artifact_sha256": { "$ref": "#/$defs/sha256" },
+          "package_sha256": { "$ref": "#/$defs/sha256" },
+          "filename": { "type": "string", "minLength": 1 },
+          "optional": { "type": "boolean" }
+        }
+      }
+    },
+    "evidence_artifacts": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["role", "id", "name", "sha256"],
+        "properties": {
+          "role": { "type": "string", "minLength": 1 },
+          "id": { "type": "integer", "minimum": 1 },
+          "name": { "type": "string", "minLength": 1 },
+          "sha256": { "$ref": "#/$defs/sha256" },
+          "stage_id": { "type": "string", "minLength": 1 },
+          "release_evidence_sha256": { "$ref": "#/$defs/sha256" },
+          "raw_sha256": { "$ref": "#/$defs/sha256" },
+          "raw_size_bytes": { "type": "integer", "minimum": 1 },
+          "result_sha256": { "$ref": "#/$defs/sha256" },
+          "measurement_sha256": { "$ref": "#/$defs/sha256" },
+          "log_sha256": { "$ref": "#/$defs/sha256" },
+          "compared_benchmarks": { "type": "integer", "minimum": 1 },
+          "pgxn_archive_sha256": { "$ref": "#/$defs/sha256" },
+          "pgxn_archive_bytes": { "type": "integer", "minimum": 1 }
+        }
+      }
+    },
+    "allowed_stages": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["stage_id", "action", "failure_category", "reason"],
+        "properties": {
+          "stage_id": { "type": "string", "minLength": 1 },
+          "action": { "enum": ["replay", "rerun"] },
+          "failure_category": {
+            "enum": [
+              "evidence_aggregation_or_parsing_defect",
+              "execution_count_extraction_defect",
+              "runner_cancellation_or_infra_interruption",
+              "packaging_verification_tooling_failure",
+              "cnpg_build_or_payload_verification_interruption",
+              "missing_or_expired_evidence"
+            ]
+          },
+          "reason": { "type": "string", "minLength": 10 },
+          "evidence_ref": { "type": "string", "minLength": 1 },
+          "expected_artifacts": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    },
+    "criterion_policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "baseline_version",
+        "baseline_commit",
+        "maximum_relative_regression_pct",
+        "minimum_absolute_delta_ns",
+        "methodology"
+      ],
+      "properties": {
+        "baseline_version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?$" },
+        "baseline_commit": { "$ref": "#/$defs/sha40" },
+        "maximum_relative_regression_pct": { "const": 10 },
+        "minimum_absolute_delta_ns": { "const": 250 },
+        "methodology": { "const": "median-of-three-paired" },
+        "paired_repetitions": { "const": 3 },
+        "execution_order_strategy": { "const": "seeded-balanced-pair-orientation-sha256-v2" }
+      }
+    },
+    "cnpg_platforms": {
+      "type": "array",
+      "items": { "enum": ["linux/amd64", "linux/arm64"] },
+      "uniqueItems": true
+    },
+    "expected_cnpg_payload_files": { "type": "integer", "minimum": 1 }
+  },
+  "dependentRequired": {
+    "cnpg_platforms": ["expected_cnpg_payload_files"]
+  },
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "sha40": { "type": "string", "pattern": "^[0-9a-f]{40}$" }
+  }
+}
