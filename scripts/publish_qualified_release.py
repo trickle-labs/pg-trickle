@@ -36,6 +36,36 @@ else:
 
 ROOT = Path(__file__).resolve().parents[1]
 PUBLICATION_WORKFLOW = ".github/workflows/release-publish-qualified.yml"
+PUBLICATION_VALIDATE_JOB = "Validate authorization, evidence, artifacts, and conflicts"
+PUBLICATION_RELEASE_JOB = "Publish official GitHub Release"
+_PUBLICATION_TOOLING_PATHS = (
+    PUBLICATION_WORKFLOW,
+    ".github/workflows/release.yml",
+    ".github/workflows/ghcr.yml",
+    ".github/workflows/pgxn.yml",
+    "scripts/publish_qualified_release.py",
+    "scripts/release_evidence.py",
+    "scripts/criterion_regression_check.py",
+    "scripts/qualification_recovery.py",
+    "scripts/recover_v0_110_0_cnpg.py",
+    "scripts/recover_v0_110_0_release.py",
+    "scripts/release_qualification_plan.py",
+    "scripts/run_release_suite.py",
+    "scripts/release_install_attestation.py",
+    "scripts/v0_108_3_release_gate.py",
+    "scripts/v0_108_0_release_gate.py",
+    "scripts/v0_106_1_release_gate.py",
+    "scripts/generate_capability_manifest.py",
+    "scripts/run_release_criterion.py",
+    "scripts/extract_release_notes.py",
+    "scripts/check_upgrade_boundary.py",
+    "Dockerfile.ghcr-packaged",
+    "cnpg/Dockerfile.ext",
+    "scripts/package_pgxn.py",
+    "scripts/verify_pgxn_archive.py",
+    "scripts/publish_pgxn.sh",
+    "tests/release/schemas/publication-contract-v2.schema.json",
+)
 APPROVED_EVIDENCE_EQUIVALENCE_PATHS = {
     ".github/workflows/release.yml",
     "scripts/test_release_qualification_parallel.py",
@@ -647,31 +677,8 @@ def check_diff_equivalence(manifest: dict, repo_root: Path) -> dict:
 def verify_publication_tooling(manifest: dict, repo_root: Path = ROOT) -> dict:
     require(manifest["schema_version"] == 2, "tooling revision pin requires publication contract schema v2")
     trusted = manifest["publication_tooling_commit"]
-    subprocess.run(["git", "cat-file", "-e", f"{trusted}^{{commit}}"], cwd=repo_root, check=True, capture_output=True)
-    subprocess.run(["git", "merge-base", "--is-ancestor", trusted, "HEAD"], cwd=repo_root, check=True, capture_output=True)
-    tooling_paths = [
-        PUBLICATION_WORKFLOW,
-        ".github/workflows/release.yml",
-        ".github/workflows/ghcr.yml",
-        ".github/workflows/pgxn.yml",
-        "scripts/publish_qualified_release.py",
-        "scripts/release_evidence.py",
-        "scripts/criterion_regression_check.py",
-        "scripts/extract_release_notes.py",
-        "scripts/check_upgrade_boundary.py",
-        "Dockerfile.ghcr-packaged",
-        "cnpg/Dockerfile.ext",
-        "scripts/package_pgxn.py",
-        "scripts/verify_pgxn_archive.py",
-        "scripts/publish_pgxn.sh",
-        "tests/release/schemas/publication-contract-v2.schema.json",
-    ]
-    changed = subprocess.run(
-        ["git", "diff", "--name-only", trusted, "HEAD", "--", *tooling_paths],
-        cwd=repo_root, text=True, capture_output=True, check=True,
-    ).stdout.splitlines()
-    require(not changed, f"publication tooling differs from authorized trusted revision: {changed}")
-    return {"status": "passed", "publication_tooling_commit": trusted, "checked_paths": tooling_paths}
+    verify_publication_tooling_revision(manifest, "HEAD", repo_root)
+    return {"status": "passed", "publication_tooling_commit": trusted, "checked_paths": _PUBLICATION_TOOLING_PATHS}
 
 
 def check_release_revision_equivalence(manifest: dict, repo_root: Path) -> dict:
@@ -2721,6 +2728,234 @@ def verify_tag_state(manifest: dict, ref_json_path: Path | None) -> dict:
     return {"tag": tag, "state": "matches-accepted", "resolved_sha": target_sha}
 
 
+def _release_file_checksums(path: Path) -> dict[str, str]:
+    checksums: dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        match = re.fullmatch(r"([0-9a-f]{64})  ([A-Za-z0-9][A-Za-z0-9._+-]*)", line)
+        require(match is not None, f"malformed release checksum entry in {path.name}")
+        sha, name = match.groups()
+        require(name not in checksums, f"duplicate release checksum entry for {name}")
+        checksums[name] = sha
+    require(bool(checksums), f"release checksum file {path.name} is empty")
+    return checksums
+
+
+def _verify_evidence_archive(archive_path: Path, evidence_zip: Path) -> None:
+    expected: dict[str, tuple[int, str]] = {}
+    with zipfile.ZipFile(evidence_zip) as archive:
+        require(archive.testzip() is None, "qualification evidence ZIP failed integrity check")
+        for item in archive.infolist():
+            relative = PurePosixPath(item.filename)
+            require(not relative.is_absolute() and ".." not in relative.parts and "\\" not in item.filename,
+                    f"unsafe path in qualification evidence ZIP: {item.filename!r}")
+            if item.is_dir():
+                continue
+            require(item.filename not in expected, f"duplicate qualification evidence file {item.filename!r}")
+            with archive.open(item) as source:
+                digest_state = hashlib.sha256()
+                size = 0
+                for block in iter(lambda: source.read(1024 * 1024), b""):
+                    digest_state.update(block)
+                    size += len(block)
+            expected[item.filename] = (size, digest_state.hexdigest())
+
+    actual: dict[str, tuple[int, str]] = {}
+    with tarfile.open(archive_path, "r:gz") as archive:
+        for item in archive.getmembers():
+            relative = PurePosixPath(item.name)
+            require(not relative.is_absolute() and ".." not in relative.parts and "\\" not in item.name,
+                    f"unsafe path in published qualification evidence archive: {item.name!r}")
+            if item.isdir():
+                require(relative.parts and relative.parts[0] == "qualification-logs",
+                        "published qualification evidence has an unexpected root")
+                continue
+            require(item.isfile() and len(relative.parts) > 1 and relative.parts[0] == "qualification-logs",
+                    "published qualification evidence contains an unexpected member")
+            name = PurePosixPath(*relative.parts[1:]).as_posix()
+            source = archive.extractfile(item)
+            require(source is not None and name not in actual,
+                    f"published qualification evidence has a missing or duplicate file {name!r}")
+            with source:
+                digest_state = hashlib.sha256()
+                size = 0
+                for block in iter(lambda: source.read(1024 * 1024), b""):
+                    digest_state.update(block)
+                    size += len(block)
+            actual[name] = (size, digest_state.hexdigest())
+    require(actual == expected, "published qualification evidence contents conflict with the qualified artifact")
+
+
+def _verify_existing_publication_provenance(
+    manifest: dict,
+    existing: dict,
+    staged: dict,
+    run_doc: dict | None,
+    run_jobs_doc: dict | None,
+    repo_root: Path = ROOT,
+) -> None:
+    require(existing.get("schema_version") == manifest["schema_version"],
+            "existing publication provenance uses an unexpected contract schema")
+    dynamic = {"publication_run"}
+    if manifest["schema_version"] == 1:
+        dynamic.add("publication_tooling_commit")
+    else:
+        require(
+            existing.get("publication_tooling_commit") == manifest["publication_tooling_commit"]
+            and staged.get("publication_tooling_commit") == manifest["publication_tooling_commit"],
+            "existing publication provenance conflicts with the authorized tooling revision",
+        )
+    require(
+        {key: value for key, value in existing.items() if key not in dynamic}
+        == {key: value for key, value in staged.items() if key not in dynamic},
+        "existing publication provenance conflicts with the authorized release identity",
+    )
+    publication_run = existing.get("publication_run")
+    require(
+        isinstance(publication_run, dict)
+        and _is_pos_int(publication_run.get("id"))
+        and _is_pos_int(publication_run.get("run_attempt"))
+        and publication_run.get("workflow_path") == PUBLICATION_WORKFLOW
+        and isinstance(publication_run.get("head_sha"), str)
+        and SHA40_RE.fullmatch(publication_run["head_sha"]) is not None
+        and (manifest["schema_version"] == 2 or existing.get("publication_tooling_commit") == publication_run["head_sha"])
+        and isinstance(run_doc, dict)
+        and run_doc.get("id") == publication_run["id"]
+        and run_doc.get("run_attempt") == publication_run["run_attempt"]
+        and run_doc.get("path") == PUBLICATION_WORKFLOW
+        and run_doc.get("head_sha") == publication_run["head_sha"]
+        and run_doc.get("event") == "workflow_dispatch"
+        and run_doc.get("status") == "completed"
+        and run_doc.get("conclusion") in {"success", "failure", "cancelled", "timed_out"}
+        and run_doc.get("head_branch") == "main"
+        and isinstance(run_doc.get("repository"), dict)
+        and run_doc["repository"].get("full_name") == "trickle-labs/pg-trickle"
+        and isinstance(run_jobs_doc, dict)
+        and isinstance(run_jobs_doc.get("jobs"), list),
+        "existing publication provenance is not bound to an official main-branch workflow attempt",
+    )
+    validate_jobs = [
+        job for job in run_jobs_doc["jobs"]
+        if isinstance(job, dict) and job.get("name") == PUBLICATION_VALIDATE_JOB
+    ]
+    release_jobs = [
+        job for job in run_jobs_doc["jobs"]
+        if isinstance(job, dict) and job.get("name") == PUBLICATION_RELEASE_JOB
+    ]
+    require(
+        len(validate_jobs) == 1
+        and validate_jobs[0].get("run_id") == publication_run["id"]
+        and validate_jobs[0].get("run_attempt") == publication_run["run_attempt"]
+        and validate_jobs[0].get("head_sha") == publication_run["head_sha"]
+        and validate_jobs[0].get("status") == "completed"
+        and validate_jobs[0].get("conclusion") == "success",
+        "existing publication provenance has no successful validation job for its exact workflow attempt",
+    )
+    require(
+        len(release_jobs) == 1
+        and release_jobs[0].get("run_id") == publication_run["id"]
+        and release_jobs[0].get("run_attempt") == publication_run["run_attempt"]
+        and release_jobs[0].get("head_sha") == publication_run["head_sha"]
+        and release_jobs[0].get("status") == "completed"
+        and release_jobs[0].get("conclusion") in {"success", "failure", "cancelled", "timed_out"},
+        "existing publication provenance has no completed GitHub Release stage for its exact workflow attempt",
+    )
+    if manifest["schema_version"] == 2:
+        verify_publication_tooling_revision(manifest, publication_run["head_sha"], repo_root)
+
+
+def verify_publication_tooling_revision(manifest: dict, revision: str, repo_root: Path = ROOT) -> None:
+    require(manifest["schema_version"] == 2, "trusted tooling revision requires publication contract schema v2")
+    trusted = manifest["publication_tooling_commit"]
+    require(revision == "HEAD" or SHA40_RE.fullmatch(revision) is not None,
+            "published tooling revision is malformed")
+    subprocess.run(["git", "cat-file", "-e", f"{revision}^{{commit}}"], cwd=repo_root, check=True, capture_output=True)
+    subprocess.run(["git", "merge-base", "--is-ancestor", trusted, revision], cwd=repo_root, check=True, capture_output=True)
+    changed = subprocess.run(
+        ["git", "diff", "--name-only", trusted, revision, "--", *_PUBLICATION_TOOLING_PATHS],
+        cwd=repo_root, text=True, capture_output=True, check=True,
+    ).stdout.splitlines()
+    require(not changed, f"published tooling differs from authorized trusted revision: {changed}")
+
+
+def prepare_existing_github_release(
+    manifest: dict,
+    release_doc: dict,
+    staged_dir: Path,
+    existing_dir: Path,
+    evidence_zip: Path,
+    publication_run_json: Path | None,
+    publication_run_jobs_json: Path | None,
+    repo_root: Path = ROOT,
+) -> dict:
+    require(
+        release_doc.get("tagName") == manifest["release_tag"] and release_doc.get("isDraft") is False,
+        "existing GitHub release has unexpected tag or draft state",
+    )
+    staged_files = {path.name: path for path in staged_dir.iterdir() if path.is_file()}
+    require(len(staged_files) == len(list(staged_dir.iterdir())), "release staging directory contains non-file entries")
+    actual_assets = release_doc.get("assets", [])
+    require(isinstance(actual_assets, list), "existing GitHub release asset list is malformed")
+    actual_by_name: dict[str, dict] = {}
+    for asset in actual_assets:
+        require(isinstance(asset, dict), "existing GitHub release asset entry is malformed")
+        name = asset.get("name")
+        require(isinstance(name, str) and Path(name).name == name and "\\" not in name,
+                "existing GitHub release contains an unsafe asset name")
+        require(name not in actual_by_name, f"existing GitHub release has duplicate asset {name}")
+        require(name in staged_files, f"existing GitHub release contains an unapproved asset: {name}")
+        actual_by_name[name] = asset
+        downloaded = existing_dir / name
+        require(downloaded.is_file(), f"existing GitHub release asset {name} was not downloaded")
+        require(asset.get("digest") == f"sha256:{file_digest(downloaded)}",
+                f"downloaded GitHub release asset {name} does not match its published digest")
+
+    run_doc = read_json(publication_run_json) if publication_run_json is not None else None
+    run_jobs_doc = read_json(publication_run_jobs_json) if publication_run_jobs_json is not None else None
+    provenance_name = "PUBLICATION-PROVENANCE.json"
+    if provenance_name in actual_by_name:
+        require(
+            publication_run_json is not None and publication_run_jobs_json is not None,
+            "existing publication provenance has no verified workflow attempt and validation jobs",
+        )
+        _verify_existing_publication_provenance(
+            manifest, read_json(existing_dir / provenance_name), read_json(staged_files[provenance_name]),
+            run_doc, run_jobs_doc, repo_root,
+        )
+        shutil.copy2(existing_dir / provenance_name, staged_files[provenance_name])
+
+    evidence_name = "qualification-evidence.tar.gz"
+    if evidence_name in actual_by_name:
+        if manifest["schema_version"] == 1:
+            pin_sha = manifest["expected_evidence"]["release_evidence_artifact_sha256"]
+        else:
+            pin_sha = manifest["qualification"]["evidence"]["artifact_sha256"]
+        verify_zip(evidence_zip, pin_sha)
+        _verify_evidence_archive(existing_dir / evidence_name, evidence_zip)
+        shutil.copy2(existing_dir / evidence_name, staged_files[evidence_name])
+
+    for name, asset in actual_by_name.items():
+        if name in {provenance_name, evidence_name, "SHA256SUMS.txt"}:
+            continue
+        require(file_digest(staged_files[name]) == asset["digest"].removeprefix("sha256:"),
+                f"existing GitHub release asset {name} conflicts with the authorized checksum")
+
+    checksum_path = staged_files.get("SHA256SUMS.txt")
+    require(checksum_path is not None, "staged GitHub Release is missing SHA256SUMS.txt")
+    staged_payload_names = set(staged_files) - {"SHA256SUMS.txt"}
+    expected = {name: file_digest(staged_files[name]) for name in staged_payload_names}
+    expected_text = "".join(f"{expected[name]}  {name}\n" for name in sorted(expected))
+    checksum_path.write_text(expected_text, encoding="utf-8")
+    if "SHA256SUMS.txt" in actual_by_name:
+        existing_sums = existing_dir / "SHA256SUMS.txt"
+        require(_release_file_checksums(existing_sums) == expected,
+                "existing GitHub release checksum file conflicts with the authorized asset set")
+        require(file_digest(existing_sums) == actual_by_name["SHA256SUMS.txt"].get("digest", "").removeprefix("sha256:"),
+                "existing GitHub release checksum asset digest is invalid")
+
+    expected_assets = {name: file_digest(path) for name, path in staged_files.items()}
+    return check_github_release_conflict(manifest, release_doc, expected_assets)
+
+
 def check_github_release_conflict(manifest: dict, release_doc: dict | None, expected_assets: dict[str, str] | None = None) -> dict:
     if release_doc is None:
         return {"state": "absent"}
@@ -2731,7 +2966,18 @@ def check_github_release_conflict(manifest: dict, release_doc: dict | None, expe
     )
     missing = []
     if expected_assets is not None:
-        actual = {a["name"]: a.get("digest", "").removeprefix("sha256:") for a in release_doc.get("assets", [])}
+        release_assets = release_doc.get("assets", [])
+        require(isinstance(release_assets, list), "existing GitHub release asset list is malformed")
+        actual = {}
+        for asset in release_assets:
+            require(isinstance(asset, dict), "existing GitHub release asset entry is malformed")
+            name = asset.get("name")
+            sha = asset.get("digest", "")
+            require(isinstance(name, str) and name not in actual,
+                    "existing GitHub release contains an invalid or duplicate asset")
+            require(isinstance(sha, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", sha) is not None,
+                    f"existing GitHub release asset {name} digest is missing or malformed")
+            actual[name] = sha.removeprefix("sha256:")
         for name, sha in expected_assets.items():
             if name not in actual:
                 missing.append(name)
@@ -2761,7 +3007,8 @@ def build_release_notes(manifest: dict, changelog_text: str, auth_record: dict, 
             f"| Qualification contract SHA-256 | `{qualification['contract']['sha256']}` |",
             f"| Original qualification run | `{qualification['run']['run_id']}` attempt `{qualification['run']['run_attempt']}` |",
             f"| Final acceptance | `{manifest['final_acceptance']['kind']}` run `{manifest['final_acceptance']['run_id']}` attempt `{manifest['final_acceptance']['run_attempt']}` |",
-            f"| Publication tooling revision | `{pub_commit}` (authorized trusted revision `{manifest['publication_tooling_commit']}`) |",
+            f"| Trusted publication tooling revision | `{manifest['publication_tooling_commit']}` |",
+            f"| Publication workflow revision | `{pub_commit}` |",
             f"| Publication approval | Issue #{auth_record['issue']} comment `{auth_record['comment_id']}` (`{auth_record['approved_by']}`, contract SHA-256 `{auth_record['contract_sha256']}`) |",
             f"| PGXN archive | `{manifest['pgxn_archive']['filename']}` (`{manifest['pgxn_archive']['bytes']}` bytes, SHA-256 `{manifest['pgxn_archive']['sha256']}`) |",
             "", "Official package tiers: Linux AMD64, Linux ARM64, macOS Apple Silicon (ARM64), and Windows AMD64.",
@@ -2887,7 +3134,7 @@ def stage_github_release_v2(
         "qualification": manifest["qualification"],
         "recovery_records": recovery_provenance,
         "final_acceptance": manifest["final_acceptance"],
-        "publication_tooling_commit": pub_commit,
+        "publication_tooling_commit": manifest["publication_tooling_commit"],
         "publication_run": {
             "id": pub_run.get("id"), "run_attempt": pub_run.get("run_attempt"),
             "workflow_path": PUBLICATION_WORKFLOW, "head_sha": pub_commit,
@@ -3124,10 +3371,10 @@ def write_final_record_v2(
         "qualification": manifest["qualification"],
         "recovery_records": manifest.get("recovery_records", []),
         "final_acceptance": manifest["final_acceptance"],
-        "publication_tooling_sha": pub_commit,
+        "publication_tooling_sha": manifest["publication_tooling_commit"],
         "publication_run": {
             "id": pub_run.get("id"), "run_attempt": pub_run.get("run_attempt"),
-            "html_url": pub_run.get("html_url"), "workflow_path": PUBLICATION_WORKFLOW,
+            "html_url": pub_run.get("html_url"), "workflow_path": PUBLICATION_WORKFLOW, "head_sha": pub_commit,
         },
         "authorization": auth_record,
         "evidence_summary": evidence_summary,
@@ -3288,7 +3535,11 @@ def main(argv: list[str] | None = None) -> int:
     p_rel = sub.add_parser("check-github-release-conflict")
     p_rel.add_argument("--manifest", type=Path, required=True)
     p_rel.add_argument("--release-json", type=Path, required=True)
-    p_rel.add_argument("--sums-file", type=Path)
+    p_rel.add_argument("--sums-file", type=Path, required=True)
+    p_rel.add_argument("--existing-assets-dir", type=Path)
+    p_rel.add_argument("--evidence-zip", type=Path)
+    p_rel.add_argument("--publication-run-json", type=Path)
+    p_rel.add_argument("--publication-run-jobs-json", type=Path)
     p_rel.add_argument("--output", type=Path)
 
     p_tag = sub.add_parser("verify-tag-state")
@@ -3456,14 +3707,19 @@ def main(argv: list[str] | None = None) -> int:
             )
         elif args.command == "check-github-release-conflict":
             manifest = load_publication_manifest(args.manifest)
-            expected_assets = None
-            if args.sums_file and args.sums_file.is_file():
-                expected_assets = {}
-                for line in args.sums_file.read_text(encoding="utf-8").splitlines():
-                    if line.strip():
-                        sha, name = line.split(None, 1)
-                        expected_assets[name.strip()] = sha.strip()
-            res = check_github_release_conflict(manifest, read_json(args.release_json), expected_assets)
+            release_doc = read_json(args.release_json)
+            if args.existing_assets_dir is not None:
+                require(args.sums_file is not None and args.evidence_zip is not None,
+                        "existing release verification requires staged checksums and the original evidence ZIP")
+                res = prepare_existing_github_release(
+                    manifest, release_doc, args.sums_file.parent, args.existing_assets_dir,
+                    args.evidence_zip, args.publication_run_json, args.publication_run_jobs_json,
+                )
+            else:
+                require(args.sums_file.is_file(), "staged GitHub Release checksum file is missing")
+                expected_assets = _release_file_checksums(args.sums_file)
+                expected_assets[args.sums_file.name] = file_digest(args.sums_file)
+                res = check_github_release_conflict(manifest, release_doc, expected_assets)
             if args.output:
                 args.output.write_text(json.dumps(res, indent=2) + "\n", encoding="utf-8")
         elif args.command == "verify-tag-state":

@@ -455,9 +455,43 @@ jobs:
               "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}")"
             if [[ "$REL_HTTP" == "200" ]]; then
               gh release view "$TAG" --json tagName,isDraft,url,assets > pub-verified/existing-release.json
+              mkdir -p pub-verified/existing-release-assets
+              while IFS= read -r ASSET_NAME; do
+                [[ "$ASSET_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ ]] || {
+                  echo "ERROR: unsafe existing release asset name: ${ASSET_NAME}" >&2
+                  exit 1
+                }
+                if [[ -f "pub-verified/release-files/${ASSET_NAME}" ]]; then
+                  gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
+                    --pattern "$ASSET_NAME" --dir pub-verified/existing-release-assets
+                fi
+              done < <(jq -r '.assets[].name' pub-verified/existing-release.json)
+              PUB_RUN_ARGS=()
+              if [[ -f pub-verified/existing-release-assets/PUBLICATION-PROVENANCE.json ]]; then
+                OLD_PUB_RUN="$(jq -er '.publication_run.id | select(type == "number" and . > 0)' \
+                  pub-verified/existing-release-assets/PUBLICATION-PROVENANCE.json)"
+                OLD_PUB_ATTEMPT="$(jq -er '.publication_run.run_attempt | select(type == "number" and . > 0)' \
+                  pub-verified/existing-release-assets/PUBLICATION-PROVENANCE.json)"
+                gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${OLD_PUB_RUN}/attempts/${OLD_PUB_ATTEMPT}" \
+                  > pub-verified/existing-publication-run.json
+                gh api --paginate \
+                  "repos/${GITHUB_REPOSITORY}/actions/runs/${OLD_PUB_RUN}/attempts/${OLD_PUB_ATTEMPT}/jobs?per_page=100" \
+                  --slurp | jq '{total_count: .[0].total_count, jobs: map(.jobs) | add}' \
+                  > pub-verified/existing-publication-run-jobs.json
+                PUB_RUN_ARGS+=(--publication-run-json pub-verified/existing-publication-run.json)
+                PUB_RUN_ARGS+=(--publication-run-jobs-json pub-verified/existing-publication-run-jobs.json)
+              fi
+              if [[ "$(jq -r '.schema_version' "$CONTRACT")" == "1" ]]; then
+                EVIDENCE_ZIP="pub-input/$(jq -r '.expected_evidence.release_evidence_artifact_id' "$CONTRACT").zip"
+              else
+                EVIDENCE_ZIP="pub-input/$(jq -r '.qualification.evidence.artifact_id' "$CONTRACT").zip"
+              fi
               python3 scripts/publish_qualified_release.py check-github-release-conflict \
                 --manifest "$CONTRACT" --release-json pub-verified/existing-release.json \
-                --sums-file pub-verified/release-files/SHA256SUMS.txt --output pub-verified/github-release-state.json
+                --sums-file pub-verified/release-files/SHA256SUMS.txt \
+                --existing-assets-dir pub-verified/existing-release-assets \
+                --evidence-zip "$EVIDENCE_ZIP" "${PUB_RUN_ARGS[@]}" \
+                --output pub-verified/github-release-state.json
             elif [[ "$REL_HTTP" == "404" ]]; then
               rm -f pub-verified/existing-release-api.json
               echo "GitHub Release ${TAG}: absent (ready to create)"
@@ -625,16 +659,36 @@ jobs:
               --output /tmp/release-state.json
             MISSING="$(jq -r '.missing_assets[]' /tmp/release-state.json)"
             if [[ -n "$MISSING" ]]; then
-              mapfile -t MISSING_FILES < <(while read -r name; do printf '%s\n' "pub-verified/release-files/$name"; done <<< "$MISSING")
-              gh release upload "$TAG" "${MISSING_FILES[@]}" --repo "$GITHUB_REPOSITORY"
+              MISSING_FILES=()
+              CHECKSUM_FILE=""
+              while IFS= read -r name; do
+                if [[ "$name" == "SHA256SUMS.txt" ]]; then
+                  CHECKSUM_FILE="pub-verified/release-files/$name"
+                else
+                  MISSING_FILES+=("pub-verified/release-files/$name")
+                fi
+              done <<< "$MISSING"
+              if [[ ${#MISSING_FILES[@]} -gt 0 ]]; then
+                gh release upload "$TAG" "${MISSING_FILES[@]}" --repo "$GITHUB_REPOSITORY"
+              fi
+              if [[ -n "$CHECKSUM_FILE" ]]; then
+                gh release upload "$TAG" "$CHECKSUM_FILE" --repo "$GITHUB_REPOSITORY"
+              fi
             fi
           elif [[ "$REL_HTTP" == "404" ]]; then
             gh release create "$TAG" \
               --repo "$GITHUB_REPOSITORY" \
               --verify-tag \
               --title "$TAG" \
-              --notes-file pub-verified/release-notes.md \
-              pub-verified/release-files/*
+              --notes-file pub-verified/release-notes.md
+            MISSING_FILES=()
+            for asset in pub-verified/release-files/*; do
+              [[ "$(basename "$asset")" == "SHA256SUMS.txt" ]] || MISSING_FILES+=("$asset")
+            done
+            if [[ ${#MISSING_FILES[@]} -gt 0 ]]; then
+              gh release upload "$TAG" "${MISSING_FILES[@]}" --repo "$GITHUB_REPOSITORY"
+            fi
+            gh release upload "$TAG" pub-verified/release-files/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY"
           else
             echo "ERROR: release lookup failed with HTTP ${REL_HTTP}" >&2
             exit 1
