@@ -134,6 +134,7 @@
     "e2e_mixed_mode_dag_tests": [
       "test_calculated_diff_leaf_auto_cascades_from_full_upstream",
       "test_diamond_convergence_cascades_with_one_active_branch",
+      "test_diamond_convergence_cascades_while_other_branch_is_not_due",
       "test_mixed_immediate_leaf",
       "test_mixed_mode_alter_mid_pipeline"
     ],
@@ -14960,6 +14961,18 @@
       "cfg_note": "#[cfg(not(feature = \"light-e2e\"))]",
       "observed_light_s": null,
       "observed_full_s": 7.441
+    },
+    "e2e_mixed_mode_dag_tests::test_diamond_convergence_cascades_while_other_branch_is_not_due": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "bgworker scheduler / shmem / concurrency",
+      "assertion": "Preloaded bgworker / logical WAL / cluster restart / concurrency oracle",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": "#[cfg(not(feature = \"light-e2e\"))]",
+      "observed_light_s": null,
+      "observed_full_s": 15.624
     },
     "e2e_mixed_mode_dag_tests::test_diamond_convergence_cascades_with_one_active_branch": {
       "allocation": "full_only",
