@@ -429,7 +429,11 @@ def _build_synthetic_parallel_workspace(
                             "host": {
                                 "cpu_model": "synthetic cpu",
                                 "architecture": "x86_64",
-                                "topology": {"logical_cpu_count": 2},
+                                "topology": {
+                                    "logical_cpu_count": 2,
+                                    "available_cpu_ids": [0, 1],
+                                    "measurement_cpu_id": 0,
+                                },
                             },
                             "toolchain": {"rustc_verbose": "rustc test", "criterion_version": "0.5.1"},
                             "build": {"profile": "bench", "target": "x86_64-unknown-linux-gnu"},
@@ -448,6 +452,7 @@ def _build_synthetic_parallel_workspace(
                             {
                                 "order": order,
                                 "side": side,
+                                "measurement_cpu_id": 0,
                                 "source_commit": commit if side == "candidate" else "b" * 40,
                                 "started_at_utc": "2026-12-22T00:00:00+00:00",
                                 "duration_seconds": 1.0,
@@ -1142,6 +1147,8 @@ class ParallelEvidenceAssemblyTests(unittest.TestCase):
             "criterion-mismatched-provenance",
             "criterion-mismatched-criterion-version",
             "criterion-mismatched-samples",
+            "criterion-missing-measurement-cpu",
+            "criterion-mismatched-measurement-cpu",
             "criterion-non-native-runner",
             "criterion-missing-execution-order-seed",
             "criterion-mismatched-execution-order-seed",
@@ -1328,6 +1335,8 @@ class ParallelEvidenceAssemblyTests(unittest.TestCase):
                     "criterion-mismatched-criterion-version",
                     "criterion-mismatched-preload-identity",
                     "criterion-mismatched-samples",
+                    "criterion-missing-measurement-cpu",
+                    "criterion-mismatched-measurement-cpu",
                     "criterion-non-native-runner",
                     "criterion-missing-execution-order-seed",
                     "criterion-mismatched-execution-order-seed",
@@ -1378,6 +1387,12 @@ class ParallelEvidenceAssemblyTests(unittest.TestCase):
                     elif scenario == "criterion-mismatched-samples":
                         meas["samples"][0]["source_commit"] = OTHER_COMMIT
                         expected_error = "sample source commit is mismatched"
+                    elif scenario == "criterion-missing-measurement-cpu":
+                        del meas["provenance"]["environment"]["host"]["topology"]["measurement_cpu_id"]
+                        expected_error = "measurement CPU affinity is missing or invalid"
+                    elif scenario == "criterion-mismatched-measurement-cpu":
+                        meas["samples"][0]["measurement_cpu_id"] = 1
+                        expected_error = "sample measurement CPU affinity is mismatched"
                     elif scenario == "criterion-non-native-runner":
                         meas["provenance"]["environment"]["runner"]["architecture"] = "ARM64"
                         meas["provenance"]["environment"]["host"]["architecture"] = "aarch64"

@@ -603,6 +603,16 @@ def _merge_criterion_measurements(
             or "-linux-" not in target
         ):
             raise ValueError(f"criterion-regression shard {shard_id!r} must use a native Linux/AMD64 runner")
+        topology = host.get("topology")
+        measurement_cpu_id = topology.get("measurement_cpu_id") if isinstance(topology, dict) else None
+        available_cpu_ids = topology.get("available_cpu_ids") if isinstance(topology, dict) else None
+        if (
+            type(measurement_cpu_id) is not int
+            or measurement_cpu_id < 0
+            or not isinstance(available_cpu_ids, list)
+            or not any(type(cpu_id) is int and cpu_id == measurement_cpu_id for cpu_id in available_cpu_ids)
+        ):
+            raise ValueError(f"criterion-regression shard {shard_id!r} measurement CPU affinity is missing or invalid")
         run_id = environment["workflow"].get("run_id")
         if run_id is not None and not isinstance(run_id, str):
             raise ValueError(f"criterion-regression shard {shard_id!r} workflow run ID is malformed")
@@ -621,6 +631,8 @@ def _merge_criterion_measurements(
         ):
             raise ValueError(f"criterion-regression shard {shard_id!r} sample order is incomplete or mismatched")
         for sample, side in zip(samples, sample_sides, strict=True):
+            if type(sample.get("measurement_cpu_id")) is not int or sample["measurement_cpu_id"] != measurement_cpu_id:
+                raise ValueError(f"criterion-regression shard {shard_id!r} sample measurement CPU affinity is mismatched")
             expected_commit = candidate_commit if side == "candidate" else baseline_provenance["commit"]
             if sample.get("source_commit") != expected_commit:
                 raise ValueError(f"criterion-regression shard {shard_id!r} sample source commit is mismatched")

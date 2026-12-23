@@ -80,7 +80,14 @@ class ReleaseCriterionTests(unittest.TestCase):
         environment = {
             "schema_version": 1,
             "runner": {"class": "ubuntu-24.04", "architecture": "X64"},
-            "host": {"cpu_model": "test cpu", "topology": {"logical_cpu_count": 2}},
+            "host": {
+                "cpu_model": "test cpu",
+                "topology": {
+                    "logical_cpu_count": 2,
+                    "available_cpu_ids": [2, 3],
+                    "measurement_cpu_id": 2,
+                },
+            },
             "toolchain": {
                 "python_version": "3.12.0",
                 "criterion_version": "0.5.1",
@@ -127,6 +134,11 @@ class ReleaseCriterionTests(unittest.TestCase):
             self.assertEqual(result["execution_order_strategy"], criterion.PAIRED_ORDER_STRATEGY)
             self.assertEqual(result["execution_order_seed"], order_seed)
             self.assertEqual(result["execution_order"], list(criterion.paired_order_for_seed(order_seed)))
+            self.assertEqual({sample["measurement_cpu_id"] for sample in result["samples"]}, {2})
+            self.assertEqual(
+                {env["BENCH_CPU_AFFINITY"] for command, _, env in calls if command[0] == "bash"},
+                {"2"},
+            )
             self.assertEqual(
                 result["criterion_settings"]["execution_context"],
                 "shared-per-shard-binary-working-directory-and-preload-path",

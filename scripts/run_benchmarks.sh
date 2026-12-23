@@ -210,11 +210,22 @@ for bench in "${BENCH_FILTER[@]}"; do
         cmp -s "$BENCH_BIN" "$EXEC_BINARY" || { echo "ERROR: benchmark copy changed: $BENCH_BIN" >&2; exit 1; }
         cmp -s "$STUB_LIB" "$EXEC_STUB" || { echo "ERROR: preload library copy changed: $STUB_LIB" >&2; exit 1; }
         echo "Stable execution path: $EXEC_BINARY (cwd $BENCH_EXEC_DIR, preload $EXEC_STUB)"
+        if [[ -n "${BENCH_CPU_AFFINITY:-}" ]]; then
+            if [[ "$OS" != "Linux" || ! "${BENCH_CPU_AFFINITY}" =~ ^[0-9]+$ ]] || ! command -v taskset >/dev/null 2>&1; then
+                echo "ERROR: BENCH_CPU_AFFINITY requires a Linux CPU ID and taskset" >&2
+                exit 1
+            fi
+            echo "Pinning benchmark process to logical CPU $BENCH_CPU_AFFINITY"
+        fi
         if ! (
             cd "$BENCH_EXEC_DIR"
             unset BENCH_PROJECT_DIR BENCH_BINARY_MANIFEST
             export "$PRELOAD_VAR"="$EXEC_STUB"
-            "./$bench" --bench "${CRITERION_ARGS[@]+"${CRITERION_ARGS[@]}"}"
+            if [[ -n "${BENCH_CPU_AFFINITY:-}" ]]; then
+                taskset --cpu-list "$BENCH_CPU_AFFINITY" "./$bench" --bench "${CRITERION_ARGS[@]+"${CRITERION_ARGS[@]}"}"
+            else
+                "./$bench" --bench "${CRITERION_ARGS[@]+"${CRITERION_ARGS[@]}"}"
+            fi
         ); then
             EXIT_CODE=1
         fi

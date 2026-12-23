@@ -278,8 +278,62 @@ first A/A start to the last completion. The full workflow, including controls,
 used 301m13s of job time over 84m53s of wall time. Both measured regression
 controls passed on both Linux/AMD64 runner classes. This evidence motivated
 seeding and recording the orientation of each adjacent pair from the workflow
-run ID and shard ID. Validation of that randomized order is pending; it is
-not a passing A/A result.
+run ID and shard ID.
+
+The seeded-order matrix [51218742156](https://github.com/trickle-labs/pg-trickle/actions/runs/51218742156)
+ran on synthetic merge commit `c59e7b498afa64f97f6d7606d9242a21aea5c31b`,
+from PR head `b72aafba3f54b7ca91120f22fbf2bc115ada5dde` and the same base
+`f862a40906145456b1b77b7519ef2bfb90e63150`. Baseline and candidate were
+identical source and build identities in every shard. The seed selected each
+order before measurement; `B` is baseline and `C` is candidate.
+
+| Runner / observed CPU / image | Target | Result | Benchmark outcomes | Absolute paired change median / p95 / max | Material pairs | Order | Job time |
+|---|---|---|---:|---:|---:|---|---:|
+| Ubuntu 22.04 / AMD EPYC 7763 / `20261213.390.1` | `diff_operators` | Inconclusive | 45 pass, 1 inconclusive | 1.27% / 5.23% / 12.28% | 1 | `CBBCCB` | 65m59s |
+| Ubuntu 22.04 / Intel Xeon Platinum 8573C / `20261213.390.1` | `refresh_bench` | Pass | 67 pass | 1.01% / 5.97% / 25.96% | 0 | `CBBCCB` | 85m43s |
+| Ubuntu 24.04 / AMD EPYC 7763 / `20261129.29.1` | `diff_operators` | Inconclusive | 45 pass, 1 inconclusive | 1.11% / 6.77% / 12.45% | 1 | `BCCBBC` | 62m01s |
+| Ubuntu 24.04 / AMD EPYC 9V74 / `20261129.29.1` | `refresh_bench` | Inconclusive | 66 pass, 1 inconclusive | 0.57% / 4.97% / 19.78% | 1 | `BCBCBC` | 78m47s |
+
+All four ran on Microsoft-hosted native Linux/AMD64 runners with four available
+logical CPUs and two available physical cores. They recorded Python 3.12.16,
+Rust/Cargo 1.100.1, Criterion 0.5.1, and the `bench` profile. Each of the four
+raw Criterion archive sizes and SHA-256 digests matched its report; baseline
+and candidate build manifests were identical. Across 226 comparisons, 223
+passed, three were inconclusive, and none were classified as regressions.
+
+The seeded matrix produced the same three inconclusive benchmark comparisons
+as the fixed-order matrix, but they were spread over three of four shards
+rather than two of four. All three material pairs occurred in pair 3, despite
+different pair orientations. The inconclusives were
+`diff_aggregate/count_star_1group` on both differential shards and
+`frontier_json/deserialize/20` on Ubuntu 24.04 refresh. Their aggregates were
+below both unchanged thresholds; each had one material pair. This is not a
+passing A/A matrix and does not demonstrate fewer qualification blocks.
+
+Typical paired spread fell: median absolute pair change moved from 2.65% to
+1.27% on Ubuntu 22.04 differential, 4.12% to 1.01% on Ubuntu 22.04 refresh,
+1.31% to 1.11% on Ubuntu 24.04 differential, and 0.58% to 0.57% on Ubuntu
+24.04 refresh. Tail spread was mixed: p95 fell on three shards and increased
+from 4.54% to 6.77% on Ubuntu 24.04 differential; maximum spread decreased on
+three shards and rose slightly from 25.20% to 25.96% on Ubuntu 22.04 refresh.
+Raw Criterion samples show that the outlying estimates were generally stable
+within each process run but shifted between separate runs. This points to
+between-process runner state or placement; the run did not record which logical
+CPU each benchmark process used.
+
+The seeded A/A jobs used 292m30s of hosted runner time over 85m48s wall time.
+The full workflow, including regression controls, used 309m04s of runner-job
+time over 86m32s. The prior fixed-order matrix used 287m49s / 84m04s for A/A
+and 301m13s / 84m53s for the full workflow. Both seeded-order measured
+regression controls passed: +100.16% / +52.54 µs on Ubuntu 22.04 and +98.87%
+/ +59.60 µs on Ubuntu 24.04, with all three pairs material on both.
+
+The next measurement experiment pins all six benchmark processes in each
+shard to the first available logical CPU, records that CPU ID per sample, and
+keeps the 10% / 250 ns policy, Criterion settings, and three pairs unchanged.
+This tests whether CPU migration contributed to between-process shifts; it is
+a hypothesis, not a result. The seeded-order evidence above remains retained
+and is not replaced by the follow-up.
 
 Earlier attempts and their outcomes are retained rather than included in the
 current-head aggregate:

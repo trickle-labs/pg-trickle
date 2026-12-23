@@ -77,6 +77,9 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         result["environment"] = criterion.collect_environment()
+        measurement_cpu_id = result["environment"].get("host", {}).get("topology", {}).get("measurement_cpu_id")
+        if sys.platform.startswith("linux") and (type(measurement_cpu_id) is not int or measurement_cpu_id < 0):
+            raise ValueError("could not select an available Linux CPU for paired Criterion measurements")
         manifests = {}
         for sample_order, side in enumerate(order, start=1):
             run_dir = runs_dir / f"{sample_order:02d}-{side}"
@@ -94,6 +97,8 @@ def main(argv: list[str] | None = None) -> int:
                     "PGT_CRITERION_CONTROL_REGRESSION": "1" if side == "candidate" else "0",
                 }
             )
+            if measurement_cpu_id is not None:
+                env["BENCH_CPU_AFFINITY"] = str(measurement_cpu_id)
             command = [
                 "bash",
                 str(criterion.ROOT / "scripts/run_benchmarks.sh"),
@@ -127,6 +132,7 @@ def main(argv: list[str] | None = None) -> int:
                     "started_at_utc": started_at,
                     "duration_seconds": round(time.monotonic() - started, 3),
                     "command": command,
+                    "measurement_cpu_id": measurement_cpu_id,
                     "estimates": estimate,
                 }
             )

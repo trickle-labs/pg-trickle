@@ -130,6 +130,7 @@ def collect_environment() -> dict:
             "logical_cpu_count": os.cpu_count(),
             "available_cpu_count": len(affinity) if affinity is not None else os.cpu_count(),
             "available_cpu_ids": affinity,
+            "measurement_cpu_id": affinity[0] if affinity else None,
             "online_cpu_range": online,
             "available_physical_core_count": len(cores) or None,
         }
@@ -417,6 +418,9 @@ def main(argv: list[str] | None = None) -> int:
         environment = collect_environment()
         (raw_dir / "environment.json").write_text(json.dumps(environment, indent=2) + "\n", encoding="utf-8")
         result["provenance"]["environment"] = environment
+        measurement_cpu_id = environment.get("host", {}).get("topology", {}).get("measurement_cpu_id")
+        if platform.system() == "Linux" and (type(measurement_cpu_id) is not int or measurement_cpu_id < 0):
+            raise ValueError("could not select an available Linux CPU for paired Criterion measurements")
 
         baseline_worktree = Path(tempfile.mkdtemp(prefix="pgtrickle-criterion-baseline-")) / "baseline"
         run(["git", "worktree", "add", "--detach", str(baseline_worktree), baseline_ref], cwd=ROOT)
@@ -435,6 +439,8 @@ def main(argv: list[str] | None = None) -> int:
             env["BENCH_PROJECT_DIR"] = str(project)
             env.pop("CARGO_TARGET_DIR", None)
             env["BENCH_EXEC_DIR"] = str(execution_dir)
+            if measurement_cpu_id is not None:
+                env["BENCH_CPU_AFFINITY"] = str(measurement_cpu_id)
             manifest_path = sample_dir / "build.json"
             env["BENCH_BINARY_MANIFEST"] = str(manifest_path)
             command = ["bash", str(ROOT / "scripts/run_benchmarks.sh"), *selected_benches, "--"]
@@ -477,6 +483,7 @@ def main(argv: list[str] | None = None) -> int:
                 "started_at_utc": started_at,
                 "duration_seconds": round(time.monotonic() - started, 3),
                 "command": command,
+                "measurement_cpu_id": measurement_cpu_id,
                 "estimates": estimates,
             }
             samples.append(sample)

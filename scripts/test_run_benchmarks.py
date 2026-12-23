@@ -61,6 +61,32 @@ class BenchmarkRunnerTests(unittest.TestCase):
             build = json.loads(manifest.read_text())
             self.assertEqual(build["preload_library"]["sha256"], hashlib.sha256(stub.read_bytes()).hexdigest())
             self.assertEqual(build["binaries"]["diff_operators"]["sha256"], hashlib.sha256(executable.read_bytes()).hexdigest())
+            if sys.platform.startswith("linux"):
+                taskset = bindir / "taskset"
+                taskset.write_text(
+                    '#!/bin/sh\nprintf "%s\\n" "$@" > "$TASKSET_ARGS"\nshift 2\nexec "$@"\n'
+                )
+                taskset.chmod(0o755)
+                taskset_args = root / "taskset-args"
+                pinned_args = exec_dir / "pinned-args"
+                pinned_env = dict(
+                    env,
+                    BENCH_ARGS=str(pinned_args),
+                    BENCH_CPU_AFFINITY="2",
+                    TASKSET_ARGS=str(taskset_args),
+                )
+                result = subprocess.run(
+                    ["bash", str(runner), "diff_operators", "--", "--sample-size", "10"],
+                    env=pinned_env,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(taskset_args.read_text().splitlines()[:2], ["--cpu-list", "2"])
+                self.assertEqual(
+                    pinned_args.read_text().splitlines(),
+                    [str(exec_dir), "./diff_operators", expected_preload, "--bench", "--sample-size", "10"],
+                )
             messages.write_text("")
             missing_env = dict(env, BENCH_BINARY_MANIFEST="")
             result = subprocess.run(["bash", str(runner), "diff_operators"], env=missing_env, capture_output=True, text=True)
