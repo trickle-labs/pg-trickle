@@ -339,8 +339,21 @@ The first CPU-pinning validation attempt, [workflow 51236836773](https://github.
 did not collect benchmark measurements. Its controls job found two test
 fixtures that mocked Linux environment collection without the newly required
 CPU identity; measurement and regression-control jobs were skipped. The
-fixtures were corrected on candidate `528171cc`; the failed first attempt is
+fixtures were corrected in candidate `b4fba8a1`; the failed first attempt is
 retained as a harness-test failure and is not A/A evidence.
+
+During this experiment, `main` advanced from the PR's base snapshot
+`f862a40906145456b1b77b7519ef2bfb90e63150` to
+`de1d62780e50253b011ca541ec3384c59494f9e2`. That includes refresh commit #1798,
+which changes `src/refresh/merge` and can affect the `refresh_bench` workload.
+The CPU-pinned workflow checked synthetic merge commit
+`9898060de788b3fcabd71cc502efbb1c8e9dfe37`, whose parents are the current main
+`de1d62780e50253b011ca541ec3384c59494f9e2` and candidate
+`b4fba8a1fd81240658ab521651165bbbe0ea28da`. A/A measurements within each
+current shard still compare identical source/build identities, but refresh
+spread comparisons with the earlier matrices are not a controlled source-only
+comparison. The `diff_operators` production paths were not changed by the
+intervening main commits.
 
 Earlier attempts and their outcomes are retained rather than included in the
 current-head aggregate:
