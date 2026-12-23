@@ -316,6 +316,7 @@ def _make_passing_acceptance(contract: dict, tmp_dir: Path) -> dict:
                 "runtime_candidate_commit": CAND_SHA,
                 "source_run_id": contract["source_run"]["run_id"],
                 "source_run_attempt": contract["source_run"]["run_attempt"],
+                "recovery_contract_sha256": contract["authorization"]["contract_sha256"],
                 "recovery_execution": rec_exec,
                 "package": pkg,
                 "image": {

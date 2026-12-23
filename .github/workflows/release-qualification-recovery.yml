@@ -145,7 +145,7 @@ jobs:
             > recovery-input/source-run.json
           gh api --paginate --slurp \
             "repos/${GITHUB_REPOSITORY}/actions/runs/${SRC_RUN_ID}/artifacts?per_page=100" \
-            | python3 -c 'import json,sys; pages=json.load(sys.stdin); arts=[a for p in pages for a in p.get("artifacts",[])]; print(json.dumps({"total_count": len(arts), "artifacts": arts}, indent=2))' \
+            | python3 -c 'import json,sys; pages=json.load(sys.stdin); assert pages, "empty artifacts response"; totals={p.get("total_count") for p in pages}; assert len(totals)==1 and isinstance(next(iter(totals)), int), f"inconsistent total_count across pages: {totals}"; arts=[a for p in pages for a in p.get("artifacts",[])]; print(json.dumps({"total_count": next(iter(totals)), "artifacts": arts}, indent=2))' \
             > recovery-input/source-artifacts.json
           gh api "repos/${GITHUB_REPOSITORY}/issues/comments/${COMMENT_ID}" \
             > recovery-input/approval-comment.json

@@ -1279,7 +1279,7 @@ def verify_criterion_paired_report(
     raw_archive_path: Path | None = None,
     expected_raw_sha256: str | None = None,
     expected_raw_size_bytes: int | None = None,
-    require_raw_archive: bool = False,
+    require_raw_archive: bool = True,
 ) -> dict[str, Any]:
     """Validate and preserve an approved PR #1797 median-of-three Criterion shard report.
 
@@ -1620,6 +1620,22 @@ def replay_machine_case_count(
     }
 
 
+def _verify_package_contract_identity(contract: dict[str, Any], identity: dict[str, Any], platform: str) -> None:
+    qual_path = ROOT / contract["qualification_contract"]["path"]
+    require(qual_path.is_file(), f"qualification contract missing: {qual_path}")
+    require(
+        file_digest(qual_path) == contract["qualification_contract"]["sha256"],
+        "qualification contract SHA-256 differs from recovery contract pin",
+    )
+    qual_doc = read_json(qual_path)
+    for field in ("build_kind", "feature_scope", "build_provenance"):
+        if field in qual_doc:
+            require(
+                identity.get(field) == qual_doc[field],
+                f"{platform} package {field} differs from qualification contract",
+            )
+
+
 def verify_cnpg_payload_record(
     contract: dict[str, Any],
     *,
@@ -1658,6 +1674,7 @@ def verify_cnpg_payload_record(
         and identity.get("candidate_commit") == contract["runtime_candidate_commit"],
         f"{pkg_platform} package candidate_commit does not match frozen runtime candidate",
     )
+    _verify_package_contract_identity(contract, identity, pkg_platform)
     payload_manifest = release_evidence.archive_payload_manifest(package_path)
     leaked = [
         item["path"]
@@ -1834,7 +1851,7 @@ def finalize_acceptance(
             and rec.get("runtime_candidate_commit") == contract["runtime_candidate_commit"]
             and rec.get("source_run_id") == source["run_id"]
             and rec.get("source_run_attempt") == source["run_attempt"]
-            and rec.get("recovery_contract_sha256") in {None, contract["authorization"]["contract_sha256"]}
+            and rec.get("recovery_contract_sha256") == contract["authorization"]["contract_sha256"]
             and rec_pkg.get("artifact_id") == pinned_pkg.get("artifact_id")
             and rec_pkg.get("artifact_sha256") == pinned_pkg.get("artifact_sha256")
             and rec_pkg.get("package_sha256") == pinned_pkg.get("package_sha256")
@@ -2097,8 +2114,10 @@ def validate_acceptance_record(
         "acceptance record contains blocked or non-passing stage_dispositions",
     )
     if eq["package_rebuild_required"]:
+        deps = eq.get("invalidated_package_dependents")
+        require(isinstance(deps, list) and bool(deps), "package_rebuild_required=true must list invalidated_package_dependents")
         disp_map = {d["stage_id"]: d for d in stage_disps}
-        for dep in eq.get("invalidated_package_dependents", []):
+        for dep in deps:
             require(
                 disp_map.get(dep, {}).get("disposition") == "rerun",
                 f"package rebuild dependent {dep!r} was not rerun",
@@ -2172,8 +2191,10 @@ def validate_acceptance_record(
                     med_delta = float(bench["median_delta_ns"])
                     med_pct = float(bench["median_regression_pct"])
                     require(
-                        not (med_delta >= CRITERION_MIN_DELTA_NS and med_pct > CRITERION_THRESHOLD_PCT),
-                        f"Criterion benchmark {bench.get('label')!r} exceeds regression gate despite status='pass'",
+                        math.isfinite(med_delta)
+                        and math.isfinite(med_pct)
+                        and not (med_delta >= CRITERION_MIN_DELTA_NS and med_pct > CRITERION_THRESHOLD_PCT),
+                        f"Criterion benchmark {bench.get('label')!r} exceeds regression gate or has non-finite median despite status='pass'",
                     )
     if expected_release_version is not None:
         require(record.get("release_version") == expected_release_version, "release_version mismatch")
@@ -2475,15 +2496,7 @@ def _cmd_extract_package(args: argparse.Namespace) -> dict[str, Any]:
         and identity.get("candidate_commit") == contract["runtime_candidate_commit"],
         f"{args.platform} package candidate_commit does not match frozen runtime candidate",
     )
-    qual_path = ROOT / contract["qualification_contract"]["path"]
-    if qual_path.is_file():
-        qual_doc = read_json(qual_path)
-        for field in ("build_kind", "feature_scope", "build_provenance"):
-            if field in qual_doc:
-                require(
-                    identity.get(field) == qual_doc[field],
-                    f"{args.platform} package {field} differs from qualification contract",
-                )
+    _verify_package_contract_identity(contract, identity, args.platform)
     payload_manifest = release_evidence.archive_payload_manifest(package_path)
     leaked = [
         item["path"]
