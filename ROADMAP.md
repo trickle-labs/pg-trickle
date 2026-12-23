@@ -6,13 +6,16 @@ for details.
 
 ## Current work
 
-[v0.111.0](plans/PLAN_0_111_0.md) is the development baseline for a focused
-scheduler efficiency, refresh-engine performance and engineering reliability
-release. Its committed workstreams are #1681 (lightweight scheduler eligibility),
-#1671 (independently deliverable differential vector improvements), and #1682
-(source-kind-aware frontier keys). #1684 follows #1681. Criterion reliability,
-reusable publication-only delivery and targeted qualification recovery remain
-independently deferrable work.
+[v0.111.0](plans/PLAN_0_111_0.md) is in release preparation (qualification not
+yet started; final candidate SHA not yet frozen). Its committed runtime
+workstreams — #1681 (lightweight scheduler eligibility, PR #1793), #1671
+(differential vector/centroid/join improvements, PRs #1791, #1792, #1798, #1799),
+#1682 (source-kind-aware frontier keys, PR #1787), and the #1789 snapshot cache
+fix (PR #1796) — are merged on `main`, alongside approved Criterion
+reproducibility (#1783, PR #1797) and generalized targeted qualification
+recovery (#1785, PR #1803). Generalized publication-only delivery (#1784) is
+being implemented independently and must merge before final qualification.
+#1684 (further scheduler ready-queue work) is deferred.
 
 [v0.110.0](https://github.com/trickle-labs/pg-trickle/releases/tag/v0.110.0)
 was published on 2026-12-21. Its release reconciliation, artifact checksums,

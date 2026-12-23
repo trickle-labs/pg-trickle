@@ -349,6 +349,7 @@ def main() -> int:
                     "PGT_RELEASE_MACHINE_FORMAT": "1",
                     "PGT_RELEASE_NEXTEST_RETRIES": str(suite.get("nextest_retries", 0)),
                     "NEXTEST_RETRIES": str(suite.get("nextest_retries", 0)),
+                    "PGT_QUALIFICATION_PATH": str(args.qualification.resolve()),
                 }
             )
             if suite.get("e2e_image"):
@@ -461,8 +462,21 @@ def main() -> int:
             runtime_payload_manifest = candidate_manifest
             if suite.get("runtime_payload_source") == "pgxn-source-build":
                 try:
+                    source_versions = contract.get("source_versions")
+                    if isinstance(source_versions, list) and source_versions:
+                        previous_version = max(
+                            source_versions,
+                            key=lambda item: tuple(map(int, str(item).split("."))),
+                        )
+                    elif contract.get("release_version") == "0.110.0":
+                        previous_version = "0.109.0"
+                    else:
+                        raise ValueError("contract source_versions is required for PGXN source-build attestation")
                     runtime_payload_manifest = source_build_payload_manifest(
-                        candidate_manifest, measurement, args.candidate_commit
+                        candidate_manifest,
+                        measurement,
+                        args.candidate_commit,
+                        expected_upgrade_case=f"published-v{previous_version}-upgrade",
                     )
                 except ValueError as error:
                     status = "failed"

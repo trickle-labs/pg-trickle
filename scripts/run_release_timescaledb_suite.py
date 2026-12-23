@@ -16,9 +16,10 @@ def main() -> int:
     version = sys.argv[1]
     if version != "2.32.3":
         raise ValueError(f"unsupported timescaledb version: {version}")
-    contract = json.loads(
-        Path("tests/release/v0.109.0-qualification.json").read_text(encoding="utf-8")
+    qualification_path = Path(
+        os.environ.get("PGT_QUALIFICATION_PATH", "tests/release/v0.109.0-qualification.json")
     )
+    contract = json.loads(qualification_path.read_text(encoding="utf-8"))
     suite = next(
         item for item in contract["required_suites"] if item["id"] == f"timescaledb-{version}"
     )
