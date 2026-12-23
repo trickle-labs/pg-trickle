@@ -963,11 +963,12 @@ pub fn poll_wal_changes(
                     oid_u32
                 )));
             }
-            if source_free == 0 {
-                return Ok(());
-            }
             let mut start = 0;
             for end in receipt_transaction_ends(&raw[..consumable])? {
+                if source_free == 0 && !is_source_free_transaction(&raw[start..end]) {
+                    start = end;
+                    continue;
+                }
                 let xid = raw[start].source_xid.as_deref().ok_or_else(|| {
                     PgTrickleError::WalTransitionError(
                         "source-free WAL transaction has no transaction ID".into(),
@@ -1480,19 +1481,17 @@ fn acknowledged_replay_len(
     else {
         return Ok(0);
     };
-    let stored = load_wal_receipts(source_oid, "ACKNOWLEDGED", 1, id)?;
-    let end = stored.len();
-    if end == 0
-        || !raw
-            .get(..end)
-            .is_some_and(|rows| same_receipt_transaction(rows, &stored))
-    {
+    let limit = crate::receipt::receipt_ack_row_limit(raw.len()).ok_or_else(|| {
+        PgTrickleError::WalTransitionError("invalid WAL replay batch length".into())
+    })?;
+    let stored = load_wal_receipts(source_oid, "ACKNOWLEDGED", limit, id)?;
+    let (consumed, represented, _) = represented_slot_prefix(raw, &stored, 0)?;
+    if represented == 0 {
         return Err(PgTrickleError::WalTransitionError(
             "decoded transaction differs from its acknowledged WAL receipts".into(),
         ));
     }
-    receipt_transaction_ends(&stored)?;
-    Ok(end)
+    Ok(consumed)
 }
 
 fn same_receipt_transaction(raw: &[WalReceipt], applied: &[WalReceipt]) -> bool {
@@ -4166,11 +4165,25 @@ mod tests {
         assert!(!same_receipt_transaction(&raw[..3], &stored));
         stored[1].data.push('2');
         assert!(!same_receipt_transaction(&raw, &stored));
+        stored[1] = raw[1].clone();
         stored[1].source_change = false;
         assert!(!same_receipt_transaction(&raw, &stored));
         stored[1] = raw[1].clone();
         stored[0].slot_name = "other".into();
         assert!(!same_receipt_transaction(&raw, &stored));
+    }
+
+    #[test]
+    fn test_receipt_rewind_stops_before_fresh_work() {
+        let source =
+            |id| decoded_transaction(id, &[("table public.src: INSERT: id[int4]:1", true)]);
+        let other = decoded_transaction(2, &[("table public.other: INSERT: id[int4]:1", false)]);
+        let raw = [source(1), other, source(3), source(4)].concat();
+        let stored = [source(1), source(3)].concat();
+        assert_eq!(
+            represented_slot_prefix(&raw, &stored, 0).unwrap(),
+            (9, 6, 0)
+        );
     }
 
     #[test]

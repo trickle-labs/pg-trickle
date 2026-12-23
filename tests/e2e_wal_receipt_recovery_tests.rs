@@ -4055,6 +4055,20 @@ async fn test_lifecycle_seeded_restore_lag_and_crash_preserve_committed_journal(
             .query_scalar("SELECT pg_postmaster_start_time()::text")
             .await;
         assert_ne!(restarted, settings.3, "recovery must restart PostgreSQL");
+        if wal_phase == "after_slot_advance" {
+            let rewound: bool = sqlx::query_scalar(
+                "SELECT s.confirmed_flush_lsn < r.lsn FROM pg_replication_slots s \
+                 JOIN pgtrickle.pgt_wal_receipts r ON r.slot_name = s.slot_name \
+                 WHERE s.slot_name = $1 AND r.source_relid = $2 AND r.source_change \
+                   AND r.status = 'ACKNOWLEDGED' AND r.data LIKE '%second-ack%'",
+            )
+            .bind(&fixture.slot)
+            .bind(fixture.oid)
+            .fetch_one(&fixture.db.pool)
+            .await
+            .expect("inspect retained logical slot before reenabling the scheduler");
+            assert!(rewound, "expected replay of previously acknowledged WAL");
+        }
         fixture
             .db
             .execute("SELECT pgtrickle.pause_scheduler(ARRAY['public.history_fast','public.history_slow'])")
