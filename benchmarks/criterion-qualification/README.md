@@ -78,8 +78,10 @@ Each structured sample also records its complete estimate map. The release
 assembler checks the archive checksum, opens the archive without extracting it,
 matches the sample metadata, estimate maps, environment, and build manifests to
 the archived files, then recomputes the paired comparison before accepting the
-shard. It also verifies the protocol, candidate identity, build inventory, and
-native Linux/AMD64 execution identity.
+shard. It requires exactly 100 samples, a 5-second measurement target, a
+1-second warm-up, and the shared execution context; the three numeric settings
+must be JSON integers. It also verifies the protocol, candidate identity,
+build inventory, and native Linux/AMD64 execution identity.
 
 The shared `provenance.baseline`, `provenance.candidate`,
 `provenance.environment.workflow`, and `raw_evidence` fields are also the
