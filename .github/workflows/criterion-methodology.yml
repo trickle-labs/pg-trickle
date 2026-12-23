@@ -47,6 +47,7 @@ jobs:
 
   aa:
     name: A/A equivalent-build control (ubuntu-24.04 / ${{ matrix.bench }})
+    if: github.event_name == 'workflow_dispatch'
     needs: controls
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -88,6 +89,7 @@ jobs:
 
   measured-regression-control:
     name: Measured near-threshold regression control (ubuntu-24.04)
+    if: github.event_name == 'workflow_dispatch'
     needs: controls
     runs-on: ubuntu-24.04
     timeout-minutes: 45

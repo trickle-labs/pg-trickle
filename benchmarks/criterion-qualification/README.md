@@ -9,13 +9,14 @@ Scheduled/manual CI comparisons use the same paired runner with the exact
 baseline commit selected for that CI run. They retain their own evidence and
 do not participate in release qualification.
 
-**Draft policy proposal:** block only when the median of three paired
+**Approved policy for v0.111.0:** block only when the median of three paired
 measurements exceeds both existing thresholds: more than 10% and at least
 250 ns. A lone material pair below that median gate is retained as a
 diagnostic warning. Missing, malformed, incomplete, mismatched, or otherwise
-invalid evidence still blocks. This changes the release acceptance policy;
-PR #1797 remains draft until maintainers approve it, and it must not be used
-for release qualification before that approval.
+invalid evidence still blocks. Maintainer approval and its conditions are
+recorded in issue #1783 and PR #1797. The policy becomes authoritative on
+`main` when PR #1797 merges; no v0.111.0 release qualification is started by
+this change.
 
 ## Measurement protocol
 
@@ -27,6 +28,11 @@ orders. Each order contains both pair orientations, with one side first in one
 or two pairs. The exact seed and six-run order are recorded and recomputed by
 the assembler. No measurement is selected or repeated based on its result.
 Methodology validation and release Criterion shards run on Ubuntu 24.04.
+Pull-request events run the fast comparator and evidence controls. The
+expensive A/A and measured-regression methodology campaigns require an
+explicit `workflow_dispatch`; the release workflow retains its mandatory
+Criterion shards. Documentation-only PR updates therefore do not launch a
+new benchmark campaign.
 
 Each invocation uses the existing `BENCH_QUICK=1` settings: 100 samples, a
 5-second measurement, and a 1-second warm-up. Builds are cached only within
@@ -405,16 +411,16 @@ used six complete benchmark invocations, 100 samples, a
 continues to require native Linux/AMD64. The A/A workflow is methodology
 validation only; it did not start v0.111.0 release qualification.
 
-## Proposed rule against completed Ubuntu 24.04 A/A evidence
+## Approved median rule against completed Ubuntu 24.04 A/A evidence
 
-Recomputing completed Ubuntu 24.04 reports with the proposed median rule and
+Recomputing completed Ubuntu 24.04 reports with the median rule and
 unchanged thresholds changes four old single-pair inconclusives into passes
 with warnings. Across the eight completed U24 A/A target runs in workflows
 51200224531, 51218742156, 51237715153, 51240706859, and 51255769773, the old
-rule would block five shards and the proposed rule blocks one: 80% fewer
-observed A/A blocks. This is a small, repeated diagnostic sample, not a
-population false-positive rate. Incomplete refresh runs in 51237715153 and
-51240706859 are excluded from that count and remain invalid evidence.
+rule would block five shards and the median rule blocks one. This is an
+observed count from a small diagnostic sample, not an estimated reduction in
+the general false-positive probability. Incomplete refresh runs in 51237715153
+and 51240706859 remain invalid evidence and are excluded from that count.
 
 The remaining block is important. In workflow 51255769773, identical Ubuntu
 24.04 `diff_operators` builds on an AMD EPYC 7763 produced a median change of
@@ -424,20 +430,21 @@ three pairs, so the bounded next check used the revised seeded balanced order
 and a 12.5% measured negative control. Its completed outcome is documented
 below.
 
-The bounded final validation is one U24 run with the two A/A shards
+The predeclared bounded validation was one U24 run with the two A/A shards
 (`diff_operators` and `refresh_bench`, 113 comparisons total) plus one measured
-12.5% regression control. Accept the methodology only if both A/A shards have
-valid complete evidence and zero median regression classifications, while the
-measured control crosses the median gate. The archive checksums and negative
-tests must pass. Any invalid shard or missed control blocks the proposal. A
-median false regression on identical code rejects shared-runner qualification;
-do not repeat the run to seek a favorable sample.
+12.5% regression control. The acceptance criteria required both A/A shards to
+have valid complete evidence and zero median regression classifications, the
+measured control to cross the median gate, and archive checksums and negative
+tests to pass. Any invalid shard or missed control blocks acceptance. A median
+false regression on identical code rejects shared-runner qualification; do not
+repeat a run to seek a favorable sample.
 
 The v0.110.0 qualification runs and the 23–24% P5 baseline shift remain
 evidence of environment variability. This change does not alter the engine or
-the 10% relative / 250 ns absolute thresholds. PR #1797 remains draft until a
-maintainer approves the isolated-outlier policy change. No v0.111.0 release
-qualification or publication has been run.
+the 10% relative / 250 ns absolute thresholds. The maintainer has approved the
+isolated-outlier policy, subject to the conditions recorded in #1783 and
+PR #1797. This approval does not start v0.111.0 release qualification or
+publication.
 
 ## Bounded Ubuntu 24.04 validation outcome
 
@@ -470,17 +477,18 @@ models. Paired runs put both versions on the same host and CPU within each
 shard, but future workflow runs can still land on different machines.
 
 Together with the eight earlier completed Ubuntu 24.04 A/A shards, the
-proposed median rule reduces observed single-pair A/A blocks from five to one
-(80%). The one remaining false median regression was the all-candidate-first
+median rule changes observed single-pair A/A blocks from five to one. This is
+an observed sample count, not an 80% estimate of general false-positive
+probability. The one remaining false median regression was the all-candidate-first
 run in 51255769773; the current seeded balanced-order shards had zero. The
 sample is still too small to estimate a population false-block rate, and the
-long refresh duration is a real CI cost. The evidence supports recommending
-the median-of-three proposal for maintainer approval while retaining both
-existing thresholds and fail-closed evidence validation. It does not justify
-calling shared runners consistent or removing review of retained warnings. If
-future approved release runs continue to produce false median blocks or the
-runtime is unacceptable, dedicated benchmark infrastructure is the practical
-next step; this experiment does not schedule further retries.
+long refresh duration is a real CI cost. The maintainer approved the
+median-of-three policy while retaining both existing thresholds and fail-closed
+evidence validation. This does not establish a population false-block rate or
+justify calling shared runners consistent or removing review of retained
+warnings. If future approved release runs continue to produce false median
+blocks or the runtime is unacceptable, dedicated benchmark infrastructure is
+the practical next step; this experiment does not schedule further retries.
 
-The method remains a draft proposal and must not gate a release until a
-maintainer approves the policy change. No release qualification was started.
+The policy is authorized and implemented by PR #1797 and takes effect on
+`main` after merge. No v0.111.0 release qualification was started.
