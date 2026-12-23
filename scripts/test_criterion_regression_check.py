@@ -18,12 +18,12 @@ from scripts.criterion_regression_check import (
 
 class CriterionRegressionCheckTests(unittest.TestCase):
     @staticmethod
-    def paired_samples(candidate: tuple[float, float, float]) -> list[dict]:
+    def paired_samples(candidate: tuple[float, float, float], baseline: float = 2_000.0) -> list[dict]:
         candidate_values = iter(candidate)
         return [
             {
                 "side": side,
-                "estimates": {"group/benchmark": next(candidate_values) if side == "candidate" else 2_000.0},
+                "estimates": {"group/benchmark": next(candidate_values) if side == "candidate" else baseline},
             }
             for side in PAIRED_ORDER
         ]
@@ -37,8 +37,12 @@ class CriterionRegressionCheckTests(unittest.TestCase):
     def test_seeded_pair_orders_are_reproducible_and_comparable(self) -> None:
         seed = paired_order_seed("51200224531", "aa-ubuntu-24-04-refresh")
         self.assertEqual(seed, paired_order_seed("51200224531", "aa-ubuntu-24-04-refresh"))
-        orders = {paired_order_for_seed(value) for value in range(8)}
-        self.assertEqual(len(orders), 8)
+        orders = {paired_order_for_seed(value) for value in range(6)}
+        self.assertEqual(len(orders), 6)
+        candidate_first_counts = sorted(
+            sum(order[index] == "candidate" for index in (0, 2, 4)) for order in orders
+        )
+        self.assertEqual(candidate_first_counts, [1, 1, 1, 2, 2, 2])
         for order in orders:
             samples = [
                 {"side": side, "estimates": {"group/benchmark": 2_000.0}}
@@ -56,11 +60,30 @@ class CriterionRegressionCheckTests(unittest.TestCase):
         result = compare_paired_estimates(samples, execution_order=order)
         self.assertEqual(result["status"], "invalid_measurement")
 
+    def test_historical_same_orientation_pairs_remain_comparable(self) -> None:
+        order = ("candidate", "baseline") * 3
+        samples = [
+            {"side": side, "estimates": {"group/benchmark": 2_000.0}}
+            for side in order
+        ]
+        self.assertEqual(compare_paired_estimates(samples, execution_order=order)["status"], "pass")
+
     def test_deliberate_material_regression_fails_without_weakening_policy(self) -> None:
-        result = compare_paired_estimates(self.paired_samples((2_301.0, 2_301.0, 2_301.0)))
+        result = compare_paired_estimates(self.paired_samples((2_250.0, 2_250.0, 2_250.0)))
         self.assertEqual(result["status"], "regression")
         self.assertGreater(result["benchmarks"][0]["median_regression_pct"], 10.0)
         self.assertGreaterEqual(result["benchmarks"][0]["median_delta_ns"], 250.0)
+
+    def test_relative_and_absolute_threshold_boundaries(self) -> None:
+        self.assertEqual(
+            compare_paired_estimates(self.paired_samples((2_750.0,) * 3, baseline=2_500.0))["status"],
+            "pass",
+        )
+        self.assertEqual(
+            compare_paired_estimates(self.paired_samples((2_751.0,) * 3, baseline=2_500.0))["status"],
+            "regression",
+        )
+        self.assertEqual(compare_paired_estimates(self.paired_samples((2_249.0,) * 3))["status"], "pass")
 
     def test_percentage_change_below_absolute_floor_does_not_fail(self) -> None:
         result = compare_paired_estimates(self.paired_samples((2_200.0, 2_200.0, 2_200.0)))
@@ -68,10 +91,18 @@ class CriterionRegressionCheckTests(unittest.TestCase):
         self.assertAlmostEqual(result["benchmarks"][0]["median_regression_pct"], 10.0)
         self.assertLess(result["benchmarks"][0]["median_delta_ns"], 250.0)
 
-    def test_discordant_valid_pairs_are_inconclusive(self) -> None:
+    def test_isolated_material_pair_is_a_diagnostic_warning(self) -> None:
         result = compare_paired_estimates(self.paired_samples((2_301.0, 2_000.0, 2_000.0)))
-        self.assertEqual(result["status"], "inconclusive")
+        self.assertEqual(result["status"], "pass")
         self.assertEqual(result["benchmarks"][0]["material_regression_pairs"], 1)
+        self.assertEqual(
+            result["diagnostic_warnings"],
+            [{
+                "code": "material_pair_outliers_below_median_gate",
+                "benchmark": "group/benchmark",
+                "pairs": [1],
+            }],
+        )
 
     def test_missing_malformed_or_incomplete_samples_are_invalid(self) -> None:
         valid = self.paired_samples((2_000.0, 2_000.0, 2_000.0))

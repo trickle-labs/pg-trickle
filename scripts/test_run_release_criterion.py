@@ -175,20 +175,21 @@ class ReleaseCriterionTests(unittest.TestCase):
             finally:
                 criterion.QUALIFICATION, criterion.BASELINE_VERSION, criterion.BASELINE_TAG = previous
 
-    def test_regression_and_inconclusive_results_fail_closed(self) -> None:
-        for values, expected in (
-            ((2_301.0, 2_301.0, 2_301.0), "regression"),
-            ((2_301.0, 2_000.0, 2_000.0), "inconclusive"),
+    def test_median_regression_blocks_and_isolated_pair_warning_passes(self) -> None:
+        for values, expected_code, expected_status, expected_warnings in (
+            ((2_301.0, 2_301.0, 2_301.0), 1, "regression", 0),
+            ((2_301.0, 2_000.0, 2_000.0), 0, "pass", 1),
         ):
-            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as temp:
+            with self.subTest(expected=expected_status), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp).resolve()
                 self.setup_root(root)
                 measurement = root / "results/criterion.json"
                 measurement.parent.mkdir()
                 code, _ = self.invoke(root, measurement, values)
                 result = json.loads(measurement.read_text(encoding="utf-8"))
-                self.assertEqual(code, 1)
-                self.assertEqual(result["status"], expected)
+                self.assertEqual(code, expected_code)
+                self.assertEqual(result["status"], expected_status)
+                self.assertEqual(len(result["diagnostic_warnings"]), expected_warnings)
 
     def test_different_criterion_versions_are_invalid(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

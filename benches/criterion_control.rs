@@ -10,7 +10,7 @@ fn measured_work(iterations: u64) -> u64 {
 
 fn deliberate_regression(c: &mut Criterion) {
     let regressed = std::env::var("PGT_CRITERION_CONTROL_REGRESSION").as_deref() == Ok("1");
-    let iterations = if regressed { 40_000 } else { 20_000 };
+    let iterations = if regressed { 22_500 } else { 20_000 };
     c.bench_function("deliberate_cpu_regression", |b| {
         b.iter(|| measured_work(black_box(iterations)))
     });

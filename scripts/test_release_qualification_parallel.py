@@ -158,6 +158,7 @@ def _build_synthetic_parallel_workspace(
     *,
     commit: str = CANDIDATE_COMMIT,
     pg_version: str = "18.6",
+    criterion_outlier: bool = False,
 ) -> tuple[Path, Path, Path, str]:
     contract_path = workspace / "tests/release/v0.109.0-qualification.json"
     contract_path.parent.mkdir(parents=True, exist_ok=True)
@@ -442,6 +443,9 @@ def _build_synthetic_parallel_workspace(
                     }
                     execution_order_seed = criterion_runner.paired_order_seed("1", shard_id)
                     execution_order = list(criterion_runner.paired_order_for_seed(execution_order_seed))
+                    outlier_order = next(
+                        order for order, side in enumerate(execution_order, start=1) if side == "candidate"
+                    )
                     label_values = {
                         f"{bench}/case_a": (1000.0, 1020.0),
                         f"{bench}/case_subfloor": (100.0, 115.0),
@@ -458,7 +462,15 @@ def _build_synthetic_parallel_workspace(
                                 "duration_seconds": 1.0,
                                 "command": ["scripts/run_benchmarks.sh", bench],
                                 "estimates": {
-                                    label: values[1] if side == "candidate" else values[0]
+                                    label: (
+                                        values[0] + 301.0
+                                        if criterion_outlier
+                                        and bench == "refresh_bench"
+                                        and label.endswith("/case_a")
+                                        and side == "candidate"
+                                        and order == outlier_order
+                                        else values[1] if side == "candidate" else values[0]
+                                    )
                                     for label, values in label_values.items()
                                 },
                             }
@@ -504,10 +516,23 @@ def _build_synthetic_parallel_workspace(
                         },
                         "samples": samples,
                         "candidate_only_benchmarks": comparison["candidate_only_benchmarks"],
-                        "maximum_mean_regression_pct": 0.0,
-                        "maximum_raw_mean_regression_pct": 15.0,
+                        "maximum_mean_regression_pct": max(
+                            [0.0, *(
+                                item["regression_pct"]
+                                for item in comparison["benchmarks"]
+                                if item["delta_ns"] >= 250.0
+                            )]
+                        ),
+                        "maximum_raw_mean_regression_pct": max(
+                            [0.0, *(
+                                pair["regression_pct"]
+                                for item in comparison["benchmarks"]
+                                for pair in item["pairs"]
+                            )]
+                        ),
                         "subfloor_regressions": [comparison["benchmarks"][1]],
                         "benchmarks": comparison["benchmarks"],
+                        "diagnostic_warnings": comparison["diagnostic_warnings"],
                         "raw_evidence_files": [qpath],
                         "raw_evidence": [archive_record],
                         "provenance": provenance,
@@ -1015,7 +1040,7 @@ class ParallelEvidenceAssemblyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory)
             contract_path, artifacts_dir, archive_path, digest = _build_synthetic_parallel_workspace(
-                workspace, self.contract
+                workspace, self.contract, criterion_outlier=True
             )
             output_dir = workspace / "qualification-logs"
             step_summary = workspace / "step-summary.md"
@@ -1108,6 +1133,11 @@ class ParallelEvidenceAssemblyTests(unittest.TestCase):
             self.assertEqual(criterion_result["measurement"]["compared_benchmarks"], 4)
             self.assertEqual(criterion_result["measurement"]["maximum_mean_regression_pct"], 0.0)
             self.assertAlmostEqual(criterion_result["measurement"]["maximum_raw_mean_regression_pct"], 15.0)
+            self.assertEqual(len(criterion_result["measurement"]["diagnostic_warnings"]), 1)
+            self.assertEqual(
+                criterion_result["measurement"]["diagnostic_warnings"][0]["code"],
+                "material_pair_outliers_below_median_gate",
+            )
             self.assertEqual(
                 [b["label"] for b in criterion_result["measurement"]["benchmarks"]],
                 [
@@ -1149,7 +1179,8 @@ class ParallelEvidenceAssemblyTests(unittest.TestCase):
             "mismatched-postgres-version",
             "missing-live-rag-case",
             "duplicate-criterion-label",
-            "criterion-inconclusive",
+            "criterion-invalid-status",
+            "criterion-mismatched-diagnostic-warning",
             "criterion-incomplete-pairs",
             "criterion-mismatched-provenance",
             "criterion-mismatched-criterion-version",
@@ -1336,7 +1367,8 @@ class ParallelEvidenceAssemblyTests(unittest.TestCase):
                     p.write_text(json.dumps(rec), encoding="utf-8")
                     expected_error = "regressed by"
                 elif scenario in {
-                    "criterion-inconclusive",
+                    "criterion-invalid-status",
+                    "criterion-mismatched-diagnostic-warning",
                     "criterion-incomplete-pairs",
                     "criterion-mismatched-provenance",
                     "criterion-mismatched-criterion-version",
@@ -1376,9 +1408,14 @@ class ParallelEvidenceAssemblyTests(unittest.TestCase):
                         / "qualification-evidence-regular-criterion-refresh-bench/raw/criterion--criterion-refresh-bench.json"
                     )
                     meas = json.loads(mp.read_text(encoding="utf-8"))
-                    if scenario == "criterion-inconclusive":
+                    if scenario == "criterion-invalid-status":
                         meas["status"] = "inconclusive"
                         expected_error = "only pass is acceptable"
+                    elif scenario == "criterion-mismatched-diagnostic-warning":
+                        meas["diagnostic_warnings"] = [
+                            {"code": "missing-from-raw", "benchmark": "bad", "pairs": [1]}
+                        ]
+                        expected_error = "structured comparison does not match raw estimates"
                     elif scenario == "criterion-incomplete-pairs":
                         meas["benchmarks"][0]["pairs"].pop()
                         expected_error = "non-passing or incomplete pairs"
@@ -1392,7 +1429,9 @@ class ParallelEvidenceAssemblyTests(unittest.TestCase):
                         meas["provenance"]["candidate"]["builds"]["preload_library"]["sha256"] = "f" * 64
                         expected_error = "baseline and candidate preload libraries differ"
                     elif scenario == "criterion-mismatched-samples":
-                        meas["samples"][0]["source_commit"] = OTHER_COMMIT
+                        next(sample for sample in meas["samples"] if sample["side"] == "candidate")[
+                            "source_commit"
+                        ] = OTHER_COMMIT
                         expected_error = "sample source commit is mismatched"
                     elif scenario == "criterion-missing-measurement-cpu":
                         del meas["provenance"]["environment"]["host"]["topology"]["measurement_cpu_id"]

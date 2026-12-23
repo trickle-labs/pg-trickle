@@ -500,7 +500,13 @@ def _verify_criterion_archive(
         minimum_delta_ns=float(measurement["minimum_absolute_delta_ns"]),
         execution_order=tuple(measurement["execution_order"]),
     )
-    for key in ("status", "benchmarks", "candidate_only_benchmarks", "compared_benchmarks"):
+    for key in (
+        "status",
+        "benchmarks",
+        "candidate_only_benchmarks",
+        "compared_benchmarks",
+        "diagnostic_warnings",
+    ):
         if measurement.get(key) != recomputed.get(key):
             raise ValueError(f"Criterion structured comparison does not match raw estimates ({key})")
 
@@ -527,6 +533,7 @@ def _merge_criterion_measurements(
     benchmarks_by_label: dict[str, dict[str, Any]] = {}
     subfloor_by_label: dict[str, dict[str, Any]] = {}
     raw_evidence: set[str] = set()
+    diagnostic_warnings: list[dict[str, Any]] = []
     executed_benches: set[str] = set()
     shard_summaries: list[dict[str, Any]] = []
 
@@ -539,6 +546,10 @@ def _merge_criterion_measurements(
             raise ValueError(
                 f"criterion-regression shard {shard_id!r} status is {measurement.get('status')!r}; only pass is acceptable"
             )
+        diagnostic_warnings.extend(
+            {"shard_id": shard_id, **warning}
+            for warning in measurement.get("diagnostic_warnings", [])
+        )
         if measurement.get("shard_id") != shard_id:
             raise ValueError(f"criterion-regression shard {shard_id!r} measurement shard_id mismatch")
         if measurement.get("baseline_version") != expected_baseline:
@@ -771,6 +782,7 @@ def _merge_criterion_measurements(
         ),
         "subfloor_regressions": ordered_subfloor,
         "benchmarks": ordered_benchmarks,
+        "diagnostic_warnings": diagnostic_warnings,
         "provenance_by_shard": [item["provenance"] for item in shard_summaries],
         "candidate_only_benchmarks": sorted(
             {label for _, record, _, _ in ordered_shards for label in record["measurement"].get("candidate_only_benchmarks", [])}

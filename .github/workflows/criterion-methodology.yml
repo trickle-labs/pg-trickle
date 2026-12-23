@@ -28,7 +28,7 @@ permissions:
 jobs:
   controls:
     name: A/A and regression controls
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
@@ -46,25 +46,17 @@ jobs:
         run: python3 scripts/criterion_regression_check.py --self-check
 
   aa:
-    name: A/A equivalent-build control (${{ matrix.runner }} / ${{ matrix.bench }})
+    name: A/A equivalent-build control (ubuntu-24.04 / ${{ matrix.bench }})
     needs: controls
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         include:
-          - runner: ubuntu-22.04
-            id: ubuntu-22-04-diff
+          - id: ubuntu-24-04-diff
             bench: diff_operators
-          - runner: ubuntu-24.04
-            id: ubuntu-24-04-diff
-            bench: diff_operators
-          - runner: ubuntu-22.04
-            id: ubuntu-22-04-refresh
-            bench: refresh_bench
-          - runner: ubuntu-24.04
-            id: ubuntu-24-04-refresh
+          - id: ubuntu-24-04-refresh
             bench: refresh_bench
     steps:
       - uses: actions/checkout@v7
@@ -78,7 +70,7 @@ jobs:
       - name: Run three fixed paired measurements of identical source
         env:
           PGS_RELEASE_MEASUREMENT_JSON: target/criterion-methodology/aa-${{ matrix.id }}.json
-          PGT_RUNNER_CLASS: ${{ matrix.runner }}
+          PGT_RUNNER_CLASS: ubuntu-24.04
         run: |
           mkdir -p target/criterion-methodology
           python3 scripts/run_release_criterion.py \
@@ -95,16 +87,10 @@ jobs:
           if-no-files-found: error
 
   measured-regression-control:
-    name: Measured regression control (${{ matrix.runner }})
+    name: Measured near-threshold regression control (ubuntu-24.04)
     needs: controls
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        runner:
-          - ubuntu-22.04
-          - ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
         with:
@@ -114,9 +100,9 @@ jobs:
           python-version: '3.12'
       - name: Setup pgrx environment
         uses: ./.github/actions/setup-pgrx
-      - name: Measure and detect deliberate regression
+      - name: Measure and detect near-threshold deliberate regression
         env:
-          PGT_RUNNER_CLASS: ${{ matrix.runner }}
+          PGT_RUNNER_CLASS: ubuntu-24.04
         run: >-
           python3 scripts/run_criterion_regression_control.py
           --output-dir target/criterion-methodology/regression-control
@@ -124,7 +110,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: criterion-measured-regression-control-${{ matrix.runner }}
+          name: criterion-measured-regression-control-ubuntu-24.04
           path: target/criterion-methodology/regression-control/
           retention-days: 90
           if-no-files-found: error

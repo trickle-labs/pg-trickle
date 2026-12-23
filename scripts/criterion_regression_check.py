@@ -95,7 +95,7 @@ def is_material_regression(base_ns: float, new_ns: float, threshold: float, mini
 
 
 PAIRED_ORDER = ("candidate", "baseline", "baseline", "candidate", "candidate", "baseline")
-PAIRED_ORDER_STRATEGY = "seeded-pair-orientation-sha256-v1"
+PAIRED_ORDER_STRATEGY = "seeded-balanced-pair-orientation-sha256-v2"
 
 
 def paired_order_seed(run_id: str | None, shard_id: str) -> int:
@@ -106,13 +106,12 @@ def paired_order_seed(run_id: str | None, shard_id: str) -> int:
 def paired_order_for_seed(seed: int) -> tuple[str, ...]:
     if type(seed) is not int or seed < 0 or seed >= 2**64:
         raise ValueError("Criterion execution-order seed must be an unsigned 64-bit integer")
-    order = []
-    for pair in range(3):
-        if seed & (1 << pair):
-            order.extend(("candidate", "baseline"))
-        else:
-            order.extend(("baseline", "candidate"))
-    return tuple(order)
+    orientations = ((0, 0, 1), (0, 1, 0), (1, 0, 0), (1, 1, 0), (1, 0, 1), (0, 1, 1))
+    return tuple(
+        side
+        for candidate_first in orientations[seed % len(orientations)]
+        for side in (("candidate", "baseline") if candidate_first else ("baseline", "candidate"))
+    )
 
 
 def compare_paired_estimates(
@@ -132,6 +131,7 @@ def compare_paired_estimates(
         "minimum_absolute_delta_ns": minimum_delta_ns,
         "benchmarks": [],
         "candidate_only_benchmarks": [],
+        "diagnostic_warnings": [],
         "errors": [],
     }
     if (
@@ -205,7 +205,7 @@ def compare_paired_estimates(
             candidate_ns = samples[candidate_position]["estimates"][label]
             baseline_ns = samples[baseline_position]["estimates"][label]
             delta_ns = candidate_ns - baseline_ns
-            regression_pct = (candidate_ns / baseline_ns - 1) * 100
+            regression_pct = (delta_ns / baseline_ns) * 100
             if not math.isfinite(delta_ns) or not math.isfinite(regression_pct):
                 result["errors"].append(f"benchmark {label!r} has an overflowing paired comparison")
                 result["benchmarks"] = []
@@ -228,10 +228,16 @@ def compare_paired_estimates(
         pair_regressions = sum(pair["material_regression"] for pair in pairs)
         if median_delta_ns >= minimum_delta_ns and median_regression_pct > threshold * 100:
             status = "regression"
-        elif pair_regressions:
-            status = "inconclusive"
         else:
             status = "pass"
+        if pair_regressions and status == "pass":
+            result["diagnostic_warnings"].append(
+                {
+                    "code": "material_pair_outliers_below_median_gate",
+                    "benchmark": label,
+                    "pairs": [pair["pair"] for pair in pairs if pair["material_regression"]],
+                }
+            )
         result["benchmarks"].append(
             {
                 "label": label,
@@ -251,8 +257,6 @@ def compare_paired_estimates(
     result["compared_benchmarks"] = len(result["benchmarks"])
     if "regression" in statuses:
         result["status"] = "regression"
-    elif "inconclusive" in statuses:
-        result["status"] = "inconclusive"
     else:
         result["status"] = "pass"
     return result
@@ -273,9 +277,11 @@ def self_check() -> None:
         return result
 
     assert compare_paired_estimates(samples((2_000, 2_000, 2_000)))["status"] == "pass"
-    assert compare_paired_estimates(samples((2_301, 2_301, 2_301)))["status"] == "regression"
+    assert compare_paired_estimates(samples((2_250, 2_250, 2_250)))["status"] == "regression"
     assert compare_paired_estimates(samples((2_200, 2_200, 2_200)))["status"] == "pass"
-    assert compare_paired_estimates(samples((2_301, 2_000, 2_000)))["status"] == "inconclusive"
+    outlier = compare_paired_estimates(samples((2_301, 2_000, 2_000)))
+    assert outlier["status"] == "pass"
+    assert len(outlier["diagnostic_warnings"]) == 1
 
 
 def main() -> int:

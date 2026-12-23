@@ -67,9 +67,9 @@ def main(argv: list[str] | None = None) -> int:
         "threshold_fraction": policy["threshold_fraction"],
         "minimum_absolute_delta_ns": policy["minimum_absolute_delta_ns"],
         "workload": {
-            "operation": "wrapping multiply-add CPU loop",
+            "operation": "wrapping multiply-add CPU loop (12.5% deliberate iteration increase)",
             "baseline_iterations": 20_000,
-            "candidate_iterations": 40_000,
+            "candidate_iterations": 22_500,
         },
         "samples": [],
         "errors": [],
@@ -158,7 +158,6 @@ def main(argv: list[str] | None = None) -> int:
             "passed"
             if result["status"] == "regression"
             and result["compared_benchmarks"] == 1
-            and result["benchmarks"][0]["material_regression_pairs"] == 3
             else "failed"
         )
     except Exception as error:

@@ -299,6 +299,13 @@ def report_summary(result: dict) -> None:
             f"({item['regression_pct']:+.2f}%), material pairs={item['material_regression_pairs']}/3",
             flush=True,
         )
+    warnings = result.get("diagnostic_warnings", [])
+    for warning in warnings:
+        print(
+            f"warning: {warning['benchmark']} has material pair(s) below the median gate: "
+            f"{warning['pairs']}",
+            flush=True,
+        )
     for error in result.get("errors", []):
         print(f"invalid: {error}", flush=True)
 
@@ -323,6 +330,14 @@ def report_summary(result: dict) -> None:
                     summary.write(
                         f"| {item['status']} | `{item['label']}` | {item['delta_ns']:.1f} ns | "
                         f"{item['regression_pct']:+.2f}% | {item['material_regression_pairs']}/3 |\n"
+                    )
+                summary.write("\n")
+            if warnings:
+                summary.write("### Diagnostic warnings\n\n")
+                for warning in warnings:
+                    summary.write(
+                        f"- `{warning['benchmark']}`: material pair(s) {warning['pairs']} "
+                        "did not cross the median gate.\n"
                     )
                 summary.write("\n")
             for error in result.get("errors", []):

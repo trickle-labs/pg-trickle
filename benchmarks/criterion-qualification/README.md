@@ -9,16 +9,24 @@ Scheduled/manual CI comparisons use the same paired runner with the exact
 baseline commit selected for that CI run. They retain their own evidence and
 do not participate in release qualification.
 
+**Draft policy proposal:** block only when the median of three paired
+measurements exceeds both existing thresholds: more than 10% and at least
+250 ns. A lone material pair below that median gate is retained as a
+diagnostic warning. Missing, malformed, incomplete, mismatched, or otherwise
+invalid evidence still blocks. This changes the release acceptance policy;
+PR #1797 remains draft until maintainers approve it, and it must not be used
+for release qualification before that approval.
+
 ## Measurement protocol
 
 The runner builds the baseline and candidate in separate worktrees and Cargo
 target directories on one native Linux/AMD64 host. It measures all selected
-Criterion targets in three adjacent baseline/candidate pairs. The orientation
-of each pair is derived from the workflow run ID and shard ID using a
-deterministic SHA-256 seed. Each pair contains one run of each side, and the
-exact seed and six-run order are recorded in the comparison evidence and
-recomputed by the assembler. This changes timing order across shards and
-workflow runs without selecting or repeating measurements based on results.
+Criterion targets in three adjacent baseline/candidate pairs. A deterministic
+SHA-256 seed derived from the workflow run ID and shard ID selects one of six
+orders. Each order contains both pair orientations, with one side first in one
+or two pairs. The exact seed and six-run order are recorded and recomputed by
+the assembler. No measurement is selected or repeated based on its result.
+Methodology validation and release Criterion shards run on Ubuntu 24.04.
 
 Each invocation uses the existing `BENCH_QUICK=1` settings: 100 samples, a
 5-second measurement, and a 1-second warm-up. Builds are cached only within
@@ -38,11 +46,12 @@ For each benchmark, the comparison takes the median of the three paired
 absolute deltas and the median of the three paired relative changes. The
 existing gate remains a relative increase **greater than 10%** and an
 absolute increase **at least 250 ns**. Both conditions must hold for the
-aggregated comparison to be a regression. If any individual pair meets both
-conditions while the aggregate does not, the result is **inconclusive** and
-blocks qualification. Missing, malformed, non-finite, incomplete, or
-benchmark-inventory-mismatched measurements are **invalid** and also block
-qualification. Valid unfavorable samples are retained and included.
+median comparison to be a regression. If one individual pair meets both
+conditions while the median does not, the comparison passes with a
+`material_pair_outliers_below_median_gate` warning. Every pair remains in the
+raw evidence and benchmark record. Missing, malformed, non-finite, incomplete,
+or benchmark-inventory-mismatched measurements are **invalid** and block
+qualification. Valid unfavorable samples are never excluded.
 
 Candidate-only benchmark names are listed in the report. Every baseline
 benchmark must appear in all candidate repetitions; dropping one invalidates
@@ -54,8 +63,8 @@ Each Criterion measurement records these top-level fields:
 
 ```json
 {
-  "status": "pass | regression | inconclusive | invalid_measurement",
-  "execution_order_strategy": "seeded-pair-orientation-sha256-v1",
+  "status": "pass | regression | invalid_measurement",
+  "execution_order_strategy": "seeded-balanced-pair-orientation-sha256-v2",
   "execution_order_seed": 123456789,
   "execution_order": ["baseline", "candidate", "candidate", "baseline", "baseline", "candidate"],
   "provenance": {
@@ -66,6 +75,7 @@ Each Criterion measurement records these top-level fields:
       "runner": {}, "host": {}, "toolchain": {}, "build": {}, "workflow": {}
     }
   },
+  "diagnostic_warnings": [],
   "raw_evidence": [{"path": "...", "size_bytes": 123, "sha256": "..."}]
 }
 ```
@@ -365,27 +375,25 @@ current-head aggregate:
 | [51119576732](https://github.com/trickle-labs/pg-trickle/actions/runs/51119576732), corrected setup before base update | Controls passed; two A/A targets passed and two were inconclusive as shown above. |
 | [51159788220](https://github.com/trickle-labs/pg-trickle/actions/runs/51159788220), same benchmark code on the final base before Dockerfile stubs | Both differential targets were inconclusive (45 pass, 1 inconclusive each) on `diff_aggregate/count_star_1group`, with one material pair despite identical binary hashes. Ubuntu 22.04 refresh passed 67/67; Ubuntu 24.04 refresh had two inconclusives (`frontier_json/deserialize/10` and `/20`). The raw evidence remains retained; these unfavorable samples are not replaced by the later run. |
 
-Comparator unit controls still cover identical estimates, a `+15.05%` and
-`+301 ns` regression, a sub-floor change, and a discordant material pair.
-Malformed, incomplete, and mismatched evidence tests fail closed.
+Comparator unit controls cover identical estimates, a regression at the 250 ns
+floor above 10%, the strict 10% boundary, a below-floor change, and an
+isolated material pair warning. Malformed, incomplete, and mismatched evidence
+tests fail closed; the assembler also verifies and carries diagnostic warnings
+into the merged release evidence.
 
-The hosted methodology workflow also measures a deliberate regression through
-Criterion. Its isolated `criterion_control` benchmark runs the same binary in
-both sides of the seeded six-run order; an environment switch doubles the
-candidate's deterministic CPU loop from 20,000 to 40,000 iterations. Each run
-uses 20 samples, a 2-second measurement target, and a 1-second warm-up. The
-control passes only when the unchanged 10% and 250 ns rules identify all three
-pairs as material regressions. This exercises actual Criterion estimates and
-the same shared execution context as release comparisons, without changing an
-engine benchmark or adding the control target to the release benchmark
-inventory.
+The methodology workflow measures a deliberate near-threshold regression
+through Criterion on Ubuntu 24.04. Its isolated `criterion_control`
+benchmark raises a deterministic CPU loop from 20,000 to 22,500 iterations
+(12.5%). Each side uses 20 samples, a 2-second measurement target, and a
+1-second warm-up. The control passes only when the unchanged 10% and 250 ns
+median gate classifies the regression. This exercises actual
+Criterion estimates and the shared execution context without changing an
+engine benchmark or adding the control target to the release inventory.
 
-Current shared-context negative controls in [run 51200224531](https://github.com/trickle-labs/pg-trickle/actions/runs/51200224531)
-detected the doubled loop in all three pairs on both native Linux/AMD64
-classes. The median changes were +99.59% / +21.49 µs on Ubuntu 22.04 (Azure
-AMD EPYC 9V45) and +100.16% / +36.20 µs on Ubuntu 24.04 (EC2 Xeon 6975P-C).
-These regression controls establish detection sensitivity for a large known
-change; they do not establish A/A stability, which is reported separately.
+Earlier shared-context controls in [run 51255769773](https://github.com/trickle-labs/pg-trickle/actions/runs/51255769773)
+detected a roughly 100% CPU-loop regression on Ubuntu 22.04 and 24.04 with
+all three pairs material. Those controls showed sensitivity to a large change;
+the new 12.5% control will test sensitivity close to the release thresholds.
 
 Methodology and scheduled/manual comparison artifacts retain raw reports and
 Criterion samples for 90 days.
@@ -397,11 +405,39 @@ used six complete benchmark invocations, 100 samples, a
 continues to require native Linux/AMD64. The A/A workflow is methodology
 validation only; it did not start v0.111.0 release qualification.
 
-**Maintainer decision, not implemented:** the two current inconclusives each
-come from one material pair while the aggregate is below both unchanged
-thresholds. One possible policy is to keep the existing median regression
-gate and label a comparison inconclusive only when at least two of three
-pairs cross both thresholds. That would reduce single-pair noise blocks but
-would change the acceptance policy and could hide an intermittent regression.
-It requires explicit maintainer approval and a newly preregistered validation
-run; the current inconclusive evidence is not treated as passing here.
+## Proposed rule against completed Ubuntu 24.04 A/A evidence
+
+Recomputing completed Ubuntu 24.04 reports with the proposed median rule and
+unchanged thresholds changes four old single-pair inconclusives into passes
+with warnings. Across the eight completed U24 A/A target runs in workflows
+51200224531, 51218742156, 51237715153, 51240706859, and 51255769773, the old
+rule would block five shards and the proposed rule blocks one: 80% fewer
+observed A/A blocks. This is a small, repeated diagnostic sample, not a
+population false-positive rate. Incomplete refresh runs in 51237715153 and
+51240706859 are excluded from that count and remain invalid evidence.
+
+The remaining block is important. In workflow 51255769773, identical Ubuntu
+24.04 `diff_operators` builds on an AMD EPYC 7763 produced a median change of
+**+10.61% / +684.4 ns**, with two of three pairs material. That is a false
+median regression under A/A. The recorded order was candidate-first in all
+three pairs, which the revised seed mapping prevents, but this observation
+means the median rule alone has not solved shared-runner variability. A single
+U24-only A/A matrix with the revised balanced order and a 12.5% measured
+negative control is the bounded next check. If identical builds still cross
+the median gate, stop changing the harness and recommend dedicated benchmark
+infrastructure.
+
+The bounded final validation is one U24 run with the two A/A shards
+(`diff_operators` and `refresh_bench`, 113 comparisons total) plus one measured
+12.5% regression control. Accept the methodology only if both A/A shards have
+valid complete evidence and zero median regression classifications, while the
+measured control crosses the median gate. The archive checksums and negative
+tests must pass. Any invalid shard or missed control blocks the proposal. A
+median false regression on identical code rejects shared-runner qualification;
+do not repeat the run to seek a favorable sample.
+
+The v0.110.0 qualification runs and the 23–24% P5 baseline shift remain
+evidence of environment variability. This change does not alter the engine or
+the 10% relative / 250 ns absolute thresholds. PR #1797 remains draft until a
+maintainer approves the isolated-outlier policy change. No v0.111.0 release
+qualification or publication has been run.
