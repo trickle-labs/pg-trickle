@@ -195,7 +195,11 @@ historical v0.110.0 schema-v1 contract and its retained evidence stay unchanged.
    `mode=verify-only` to inspect destinations, or `mode=publish` with one of
    `tag`, `github-release`, `ghcr-ext`, `ghcr-postgres`, or `pgxn`. Matching
    artifacts are verified and skipped; a conflicting destination stops that
-   stage without replacement. Repeat the failed stage after resolving the
+   stage without replacement. GitHub Release assets are uploaded before
+   `SHA256SUMS.txt`, so an interrupted upload can resume from the exact
+   checksum-pinned files. A retry verifies the original publication attempt's
+   validation job and destination bytes, even if a later publication step
+   failed. Repeat the failed stage after resolving the
    destination issue; successful stages are idempotent. Each approved recovery
    acceptance is published with the exact pinned
    `QUALIFICATION-RECOVERY-EVIDENCE-<run-id>.zip`, retaining Criterion raw

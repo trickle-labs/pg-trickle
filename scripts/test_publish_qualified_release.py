@@ -579,6 +579,23 @@ class PublishQualifiedReleaseTests(unittest.TestCase):
         diff = next(command for command in commands if command[:3] == ["git", "diff", "--name-only"])
         self.assertNotIn("tests/release/accepted-qualified-releases.json", diff)
         self.assertIn("tests/release/schemas/publication-contract-v2.schema.json", diff)
+        for dependency in (
+            "scripts/qualification_recovery.py",
+            "scripts/recover_v0_110_0_cnpg.py",
+            "scripts/recover_v0_110_0_release.py",
+            "scripts/run_release_suite.py",
+            "scripts/release_evidence.py",
+        ):
+            self.assertIn(dependency, diff)
+
+    def test_tooling_pin_rejects_changed_recovery_validator_dependency(self) -> None:
+        def fake_git(args, **kwargs):
+            output = "scripts/qualification_recovery.py\n" if args[:3] == ["git", "diff", "--name-only"] else ""
+            return SimpleNamespace(stdout=output)
+
+        with patch.object(pub.subprocess, "run", side_effect=fake_git):
+            with self.assertRaisesRegex(ValueError, "published tooling differs from authorized trusted revision"):
+                pub.verify_publication_tooling(make_v2_manifest())
 
     def test_route_preflight_requires_live_source_and_package_artifacts(self) -> None:
         manifest = make_v2_manifest()
@@ -1340,12 +1357,194 @@ class PublishQualifiedReleaseTests(unittest.TestCase):
             {"pg_trickle-0.110.0.zip": "abc"},
         )
         self.assertEqual(state["missing_assets"], ["pg_trickle-0.110.0.zip"])
-        with self.assertRaisesRegex(ValueError, "digest is missing or conflicts"):
+        with self.assertRaisesRegex(ValueError, "digest is missing or malformed"):
             pub.check_github_release_conflict(
                 self.manifest,
                 {"tagName": "v0.110.0", "isDraft": False, "assets": [{"name": "a.zip", "digest": "sha256:bad"}]},
                 {"a.zip": "good"},
             )
+
+    def test_existing_release_retry_reuses_verified_historical_assets_and_resumes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            staged = root / "staged"
+            existing = root / "existing"
+            staged.mkdir()
+            existing.mkdir()
+            manifest = copy.deepcopy(self.manifest)
+            evidence_zip = root / "evidence.zip"
+            evidence_files = {"RELEASE-EVIDENCE.json": b'{"status":"passed"}\n', "runs/suite.log": b"retained evidence\n"}
+            with zipfile.ZipFile(evidence_zip, "w") as archive:
+                for name, contents in evidence_files.items():
+                    archive.writestr(name, contents)
+            manifest["expected_evidence"]["release_evidence_artifact_sha256"] = pub.file_digest(evidence_zip)
+
+            def write_tar(path: Path, mtime: int) -> None:
+                with tarfile.open(path, "w:gz") as archive:
+                    for name, contents in evidence_files.items():
+                        info = tarfile.TarInfo(f"qualification-logs/{name}")
+                        info.size = len(contents)
+                        info.mtime = mtime
+                        archive.addfile(info, io.BytesIO(contents))
+
+            (staged / "pg_trickle-0.110.0.zip").write_bytes(b"qualified pgxn archive")
+            (staged / "pg_trickle-0.110.0-pg18-linux-amd64.tar.gz").write_bytes(b"qualified package")
+            write_tar(staged / "qualification-evidence.tar.gz", 1)
+            provenance = {
+                "schema_version": 1,
+                "release_version": manifest["release_version"],
+                "release_tag": manifest["release_tag"],
+                "accepted_release_commit": manifest["accepted_release_commit"],
+                "runtime_candidate_commit": manifest["runtime_candidate_commit"],
+                "source_run": manifest["source_run"],
+                "recovery_run": manifest["recovery_run"],
+                "packages": manifest["packages"],
+                "pgxn_archive": manifest["pgxn_archive"],
+                "publication_tooling_commit": "a" * 40,
+                "publication_run": {
+                    "id": 9901, "run_attempt": 1,
+                    "workflow_path": pub.PUBLICATION_WORKFLOW, "head_sha": "a" * 40,
+                },
+                "extension_rebuilt": False,
+                "qualification_reexecuted": False,
+                "criterion_reexecuted": False,
+            }
+            (staged / "PUBLICATION-PROVENANCE.json").write_text(json.dumps(provenance) + "\n", encoding="utf-8")
+
+            def write_sums(directory: Path) -> None:
+                files = sorted(path for path in directory.iterdir() if path.name != "SHA256SUMS.txt")
+                (directory / "SHA256SUMS.txt").write_text(
+                    "".join(f"{pub.file_digest(path)}  {path.name}\n" for path in files), encoding="utf-8",
+                )
+
+            write_sums(staged)
+            for path in staged.iterdir():
+                if path.name not in {"PUBLICATION-PROVENANCE.json", "qualification-evidence.tar.gz", "SHA256SUMS.txt"}:
+                    (existing / path.name).write_bytes(path.read_bytes())
+            old_provenance = copy.deepcopy(provenance)
+            old_provenance["publication_tooling_commit"] = "b" * 40
+            old_provenance["publication_run"] = {
+                "id": 9902, "run_attempt": 2,
+                "workflow_path": pub.PUBLICATION_WORKFLOW, "head_sha": "b" * 40,
+            }
+            (existing / "PUBLICATION-PROVENANCE.json").write_text(json.dumps(old_provenance) + "\n", encoding="utf-8")
+            write_tar(existing / "qualification-evidence.tar.gz", 999)
+            write_sums(existing)
+            release_doc = {
+                "tagName": manifest["release_tag"], "isDraft": False, "url": "release-url",
+                "assets": [{"name": path.name, "digest": f"sha256:{pub.file_digest(path)}"} for path in existing.iterdir()],
+            }
+            run_doc = {
+                "id": 9902, "run_attempt": 2, "path": pub.PUBLICATION_WORKFLOW,
+                "head_sha": "b" * 40, "event": "workflow_dispatch", "status": "completed", "conclusion": "failure",
+                "head_branch": "main", "repository": {"full_name": "trickle-labs/pg-trickle"},
+            }
+            run_json = root / "publication-run.json"
+            run_json.write_text(json.dumps(run_doc), encoding="utf-8")
+            run_jobs_doc = {"jobs": [{
+                "name": pub.PUBLICATION_VALIDATE_JOB, "run_id": 9902, "run_attempt": 2,
+                "head_sha": "b" * 40, "status": "completed", "conclusion": "success",
+            }, {
+                "name": pub.PUBLICATION_RELEASE_JOB, "run_id": 9902, "run_attempt": 2,
+                "head_sha": "b" * 40, "status": "completed", "conclusion": "failure",
+            }]}
+            run_jobs_json = root / "publication-run-jobs.json"
+            run_jobs_json.write_text(json.dumps(run_jobs_doc), encoding="utf-8")
+
+            state = pub.prepare_existing_github_release(
+                manifest, release_doc, staged, existing, evidence_zip, run_json, run_jobs_json,
+            )
+            self.assertEqual(state["missing_assets"], [])
+            self.assertEqual((staged / "PUBLICATION-PROVENANCE.json").read_bytes(),
+                             (existing / "PUBLICATION-PROVENANCE.json").read_bytes())
+            self.assertEqual((staged / "qualification-evidence.tar.gz").read_bytes(),
+                             (existing / "qualification-evidence.tar.gz").read_bytes())
+            self.assertEqual((staged / "SHA256SUMS.txt").read_bytes(), (existing / "SHA256SUMS.txt").read_bytes())
+
+            evidence_files["runs/suite.log"] = b"tampered evidence\n"
+            write_tar(existing / "qualification-evidence.tar.gz", 1000)
+            evidence_files["runs/suite.log"] = b"retained evidence\n"
+            corrupt_evidence_doc = copy.deepcopy(release_doc)
+            for asset in corrupt_evidence_doc["assets"]:
+                if asset["name"] == "qualification-evidence.tar.gz":
+                    asset["digest"] = f"sha256:{pub.file_digest(existing / asset['name'])}"
+            with self.assertRaisesRegex(ValueError, "contents conflict with the qualified artifact"):
+                pub.prepare_existing_github_release(
+                    manifest, corrupt_evidence_doc, staged, existing, evidence_zip, run_json, run_jobs_json,
+                )
+            write_tar(existing / "qualification-evidence.tar.gz", 999)
+
+            partial_doc = copy.deepcopy(release_doc)
+            missing_name = "pg_trickle-0.110.0-pg18-linux-amd64.tar.gz"
+            partial_doc["assets"] = [asset for asset in partial_doc["assets"] if asset["name"] != missing_name]
+            (existing / missing_name).unlink()
+            partial = pub.prepare_existing_github_release(
+                manifest, partial_doc, staged, existing, evidence_zip, run_json, run_jobs_json,
+            )
+            self.assertEqual(partial["missing_assets"], [missing_name])
+
+            (existing / missing_name).write_bytes(b"conflicting package")
+            conflicting_doc = copy.deepcopy(release_doc)
+            for asset in conflicting_doc["assets"]:
+                if asset["name"] == missing_name:
+                    asset["digest"] = f"sha256:{pub.file_digest(existing / missing_name)}"
+            with self.assertRaisesRegex(ValueError, "conflicts with the authorized checksum"):
+                pub.prepare_existing_github_release(
+                    manifest, conflicting_doc, staged, existing, evidence_zip, run_json, run_jobs_json,
+                )
+
+    def test_existing_v2_publication_retry_keeps_tool_and_run_identity_separate(self) -> None:
+        manifest = make_v2_manifest()
+        stable = {
+            "schema_version": 2,
+            "release_version": manifest["release_version"],
+            "release_tag": manifest["release_tag"],
+            "runtime_candidate_commit": manifest["runtime_candidate_commit"],
+            "accepted_release_commit": manifest["accepted_release_commit"],
+            "qualification": manifest["qualification"],
+            "recovery_records": [],
+            "final_acceptance": manifest["final_acceptance"],
+            "packages": manifest["packages"],
+            "pgxn_archive": manifest["pgxn_archive"],
+            "extension_rebuilt": False,
+            "qualification_reexecuted_by_publication": False,
+            "criterion_reexecuted_by_publication": False,
+            "criterion_reexecuted_by_recovery": False,
+        }
+        existing = {
+            **stable,
+            "publication_tooling_commit": manifest["publication_tooling_commit"],
+            "publication_run": {
+                "id": 9903, "run_attempt": 1,
+                "workflow_path": pub.PUBLICATION_WORKFLOW, "head_sha": "4" * 40,
+            },
+        }
+        staged = {
+            **stable,
+            "publication_tooling_commit": manifest["publication_tooling_commit"],
+            "publication_run": {
+                "id": 9904, "run_attempt": 1,
+                "workflow_path": pub.PUBLICATION_WORKFLOW, "head_sha": "5" * 40,
+            },
+        }
+        run_doc = {
+            "id": 9903, "run_attempt": 1, "path": pub.PUBLICATION_WORKFLOW,
+            "head_sha": "4" * 40, "event": "workflow_dispatch", "status": "completed", "conclusion": "failure",
+            "head_branch": "main", "repository": {"full_name": "trickle-labs/pg-trickle"},
+        }
+        run_jobs_doc = {"jobs": [{
+            "name": pub.PUBLICATION_VALIDATE_JOB, "run_id": 9903, "run_attempt": 1,
+            "head_sha": "4" * 40, "status": "completed", "conclusion": "success",
+        }, {
+            "name": pub.PUBLICATION_RELEASE_JOB, "run_id": 9903, "run_attempt": 1,
+            "head_sha": "4" * 40, "status": "completed", "conclusion": "failure",
+        }]}
+        with patch.object(pub, "verify_publication_tooling_revision") as verify_tooling:
+            pub._verify_existing_publication_provenance(manifest, existing, staged, run_doc, run_jobs_doc)
+        verify_tooling.assert_called_once_with(manifest, "4" * 40, pub.ROOT)
+        run_doc["run_attempt"] = 2
+        with self.assertRaisesRegex(ValueError, "official main-branch workflow attempt"):
+            pub._verify_existing_publication_provenance(manifest, existing, staged, run_doc, run_jobs_doc)
 
     def test_verify_image_payload_positive_and_negative(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1424,6 +1623,15 @@ class PublishQualifiedReleaseTests(unittest.TestCase):
         self.assertFalse(rec["criterion_reexecuted"])
         self.assertFalse(rec["extension_rebuilt"])
 
+        v2 = make_v2_manifest()
+        v2_common = {
+            **common, "manifest": v2, "pgxn_doc": v2["pgxn_archive"],
+            "release_doc": {"tagName": v2["release_tag"], "isDraft": False},
+        }
+        v2_record = pub.write_final_record(**v2_common, pgxn_public_sha256=v2["pgxn_archive"]["sha256"])
+        self.assertEqual(v2_record["publication_tooling_sha"], v2["publication_tooling_commit"])
+        self.assertEqual(v2_record["publication_run"]["head_sha"], common["pub_commit"])
+
         with self.assertRaisesRegex(ValueError, "PGXN SHA-256"):
             pub.write_final_record(**common, pgxn_public_sha256="0" * 64)
 
@@ -1456,6 +1664,21 @@ class PublishQualifiedReleaseTests(unittest.TestCase):
         self.assertIn("Dockerfile.ghcr-packaged", pub_wf)
         self.assertIn("cnpg/Dockerfile.ext", pub_wf)
         self.assertIn("check-github-release-conflict", pub_wf)
+        self.assertIn("--existing-assets-dir pub-verified/existing-release-assets", pub_wf)
+        self.assertIn("gh release download \"$TAG\"", pub_wf)
+        self.assertIn("actions/runs/${OLD_PUB_RUN}/attempts/${OLD_PUB_ATTEMPT}/jobs?per_page=100", pub_wf)
+        self.assertIn("--publication-run-jobs-json pub-verified/existing-publication-run-jobs.json", pub_wf)
+        self.assertIn("CHECKSUM_FILE=\"pub-verified/release-files/$name\"", pub_wf)
+        publisher = re.search(
+            r"^      - name: Verify tag and publish release assets\n(.*?)(?=^  [a-zA-Z0-9_-]+:|\Z)",
+            pub_wf, re.M | re.S,
+        )
+        self.assertIsNotNone(publisher)
+        self.assertLess(
+            publisher.group(1).index('gh release upload "$TAG" "${MISSING_FILES[@]}"'),
+            publisher.group(1).index('gh release upload "$TAG" "$CHECKSUM_FILE"'),
+        )
+        self.assertIn("gh release upload \"$TAG\" pub-verified/release-files/SHA256SUMS.txt", publisher.group(1))
         self.assertIn("!cancelled()", pub_wf)
         self.assertIn("fetch-depth: 0", pub_wf)
         self.assertIn("stages:", pub_wf)
