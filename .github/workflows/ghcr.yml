@@ -37,6 +37,28 @@ permissions:
   packages: write
 
 jobs:
+  preflight:
+    name: Version sync check
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.path == '.github/workflows/release.yml' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      startsWith(github.event.workflow_run.head_branch, 'v') &&
+      needs.route-publication.outputs.publication_only != 'true'
+    needs: route-publication
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+
+      - name: Check version references are in sync
+        env:
+          RELEASE_TAG: ${{ github.event.workflow_run.head_branch }}
+        run: ./scripts/check_version_sync.sh --expected-tag "$RELEASE_TAG"
+
   route-publication:
     name: Skip duplicate image publication for authorized releases
     if: >-
@@ -89,28 +111,6 @@ jobs:
           if [[ "$(jq -r '.route' <<< "$ROUTE")" == "publication-only" ]]; then
             echo "publication_only=true" >> "$GITHUB_OUTPUT"
           fi
-
-  preflight:
-    name: Version sync check
-    if: >-
-      github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.event == 'push' &&
-      github.event.workflow_run.path == '.github/workflows/release.yml' &&
-      github.event.workflow_run.head_repository.full_name == github.repository &&
-      startsWith(github.event.workflow_run.head_branch, 'v') &&
-      needs.route-publication.outputs.publication_only != 'true'
-    needs: route-publication
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event.workflow_run.head_sha }}
-
-      - name: Check version references are in sync
-        env:
-          RELEASE_TAG: ${{ github.event.workflow_run.head_branch }}
-        run: ./scripts/check_version_sync.sh --expected-tag "$RELEASE_TAG"
 
   # ════════════════════════════════════════════════════════════════════════════
   # Job 1: Build each platform natively and push by digest
