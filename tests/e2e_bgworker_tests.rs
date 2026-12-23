@@ -246,7 +246,9 @@ async fn test_scheduler_idle_catalog_scaling_and_fresh_state() {
             "idle streams must not trigger full metadata point loads in {mode} mode"
         );
         assert!(
-            elig_calls >= sweeps && elig_calls <= sweeps + 2,
+            // The counters are read while the scheduler runs, so the reset or the
+            // read can fall between one sweep's two queries.
+            elig_calls + 1 >= sweeps && elig_calls <= sweeps + 2,
             "expected ~1 batched eligibility query per sweep in {mode} mode: sweeps={sweeps}, elig_calls={elig_calls}"
         );
         assert!(
@@ -299,7 +301,8 @@ async fn test_scheduler_idle_catalog_scaling_and_fresh_state() {
             .wait_for_condition(
                 &format!("idle_lookup_2 refreshed in {mode} mode"),
                 &format!(
-                    "SELECT count(*) > {id2_hist_before} FROM pgtrickle.pgt_refresh_history \
+                    "SELECT count(*) > {id2_hist_before} AND EXISTS (SELECT 1 FROM idle_lookup_2 WHERE id = 1) \
+                     FROM pgtrickle.pgt_refresh_history \
                      WHERE pgt_id = {id_2} AND initiated_by = 'SCHEDULER' AND status = 'COMPLETED'"
                 ),
                 Duration::from_secs(60),
@@ -362,7 +365,8 @@ async fn test_scheduler_idle_catalog_scaling_and_fresh_state() {
             .wait_for_condition(
                 &format!("surviving idle_lookup_2 refreshed after drop in {mode} mode"),
                 &format!(
-                    "SELECT count(*) > {id2_hist_before_drop} FROM pgtrickle.pgt_refresh_history \
+                    "SELECT count(*) > {id2_hist_before_drop} AND EXISTS (SELECT 1 FROM idle_lookup_2 WHERE id = 2) \
+                     FROM pgtrickle.pgt_refresh_history \
                      WHERE pgt_id = {id_2} AND initiated_by = 'SCHEDULER' AND status = 'COMPLETED'"
                 ),
                 Duration::from_secs(60),

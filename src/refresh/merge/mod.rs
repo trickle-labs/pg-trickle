@@ -3477,11 +3477,57 @@ fn execute_differential_refresh_inner(
         return result;
     }
 
+    // CIT-1: Pre-compute whether this ST lives on a Citus distributed table.
+    // Used below to override the MERGE strategy — cross-shard MERGE is blocked.
+    let is_distributed_st = st.st_placement == "distributed" && crate::citus::is_citus_loaded();
+
+    let exact_pointwise_scans = super::phd1::exact_rowwise_join_scan_count(&parsed_query.tree);
+    // Generalized exact signed-multiset rowwise inner-join fast path (#1671):
+    // When every leaf is a keyed TABLE/STREAM_TABLE bounded by DeltaStage, the
+    // query is a pure immutable InnerJoin/Filter/Project with <= 3 scans (using
+    // exact DBSP L0 pre-change snapshots), FULL and DIFF share the identical
+    // deterministic JOIN_KEY row_id, and explicit_dml applies exact image-matched
+    // counted DELETE + plain INSERT, skip the O(N) full-table phantom scan iff
+    // runtime verification proves every 'D' and 'I' row in __pgt_delta applied
+    // with exact multiplicity (`del_count + ins_count == delta_rows`). This
+    // checks the applied delta, not the correctness of untouched baseline rows.
+    let exact_signed_multiset_join = query_has_join
+        && !resolved.is_deduplicated
+        && st.has_keyless_source
+        && !parsed_query.tree.needs_pgt_count()
+        && !user_triggers_active
+        && !is_distributed_st
+        && st.st_partition_key.is_none()
+        && !has_recursive_cte
+        && dependencies
+            .iter()
+            .all(|dep| matches!(dep.source_type.as_str(), "TABLE" | "STREAM_TABLE" | "VIEW"))
+        && exact_pointwise_scans.is_some_and(|count| {
+            count <= 3
+                && count <= crate::config::pg_trickle_deep_join_l0_scan_threshold()
+                && count <= crate::config::pg_trickle_part3_max_scan_count()
+        })
+        && super::phd1::exact_rowwise_join_has_keyed_leaves(&parsed_query.tree)
+        && super::phd1::supports_reconciliation_replace(st)?
+        && with_stream_owner(st, || {
+            Ok(super::phd1::exact_rowwise_join_has_deterministic_row_id(
+                &effective_defining_query,
+                &parsed_query.tree,
+            ) && crate::api::defining_query_is_immutable_without_sublinks(
+                &effective_defining_query,
+            )?)
+        })?
+        && super::phd1::has_exact_join_baseline(st.pgt_id, st.contract_generation)?;
+
     // Reconciliation evaluates the original defining query. Before any
     // target DML, prove its live reads are at the selected source boundary.
     // If a writer advanced a source, recompute under a new protected cut
     // rather than overwrite a correctly bounded result with future rows.
+    // An exact signed-multiset join normally skips reconciliation, so its
+    // proof waits until row verification fails: a concurrent writer must not
+    // turn a verified small delta into a FULL rebuild.
     if query_has_join
+        && !exact_signed_multiset_join
         && !has_recursive_cte
         && !resolved.is_deduplicated
         && st.st_partition_key.is_none()
@@ -3675,10 +3721,6 @@ fn execute_differential_refresh_inner(
     let is_dedup_flag = crate::dvm::is_delta_deduplicated(st.pgt_id);
     let use_explicit_dml =
         use_explicit_dml || (st.has_keyless_source && !is_dedup_flag) || window_runtime_enabled;
-
-    // CIT-1: Pre-compute whether this ST lives on a Citus distributed table.
-    // Used below to override the MERGE strategy — cross-shard MERGE is blocked.
-    let is_distributed_st = st.st_placement == "distributed" && crate::citus::is_citus_loaded();
 
     // G14-MDED: Record this differential refresh execution in the shared-memory
     // profiling counters.  Called here (after the no-data short-circuit) so we
@@ -3921,7 +3963,6 @@ fn execute_differential_refresh_inner(
     let reconciled_baseline = crate::refresh::current_graph_sources_locked()
         && query_has_join
         && super::phd1::has_reconciled_baseline(st.pgt_id, st.contract_generation)?;
-    let exact_pointwise_scans = super::phd1::exact_rowwise_join_scan_count(&parsed_query.tree);
     let exact_pointwise = crate::refresh::current_graph_sources_locked()
         && (query_has_join || !resolved.is_deduplicated)
         && use_explicit_dml
@@ -3947,43 +3988,6 @@ fn execute_differential_refresh_inner(
                 )?)
         })?;
     let exact_rowwise_join = reconciled_baseline && exact_pointwise;
-    // Generalized exact signed-multiset rowwise inner-join fast path (#1671):
-    // When every leaf is a keyed TABLE/STREAM_TABLE bounded by DeltaStage, the
-    // query is a pure immutable InnerJoin/Filter/Project with <= 3 scans (using
-    // exact DBSP L0 pre-change snapshots), FULL and DIFF share the identical
-    // deterministic JOIN_KEY row_id, and explicit_dml applies exact image-matched
-    // counted DELETE + plain INSERT, skip the O(N) full-table phantom scan iff
-    // runtime verification proves every 'D' and 'I' row in __pgt_delta applied
-    // with exact multiplicity (`del_count + ins_count == delta_rows`). This
-    // checks the applied delta, not the correctness of untouched baseline rows.
-    let exact_signed_multiset_join = query_has_join
-        && !resolved.is_deduplicated
-        && use_explicit_dml
-        && st.has_keyless_source
-        && !parsed_query.tree.needs_pgt_count()
-        && !user_triggers_active
-        && !is_distributed_st
-        && st.st_partition_key.is_none()
-        && !has_recursive_cte
-        && dependencies
-            .iter()
-            .all(|dep| matches!(dep.source_type.as_str(), "TABLE" | "STREAM_TABLE" | "VIEW"))
-        && exact_pointwise_scans.is_some_and(|count| {
-            count <= 3
-                && count <= crate::config::pg_trickle_deep_join_l0_scan_threshold()
-                && count <= crate::config::pg_trickle_part3_max_scan_count()
-        })
-        && super::phd1::exact_rowwise_join_has_keyed_leaves(&parsed_query.tree)
-        && super::phd1::supports_reconciliation_replace(st)?
-        && with_stream_owner(st, || {
-            Ok(super::phd1::exact_rowwise_join_has_deterministic_row_id(
-                &effective_defining_query,
-                &parsed_query.tree,
-            ) && crate::api::defining_query_is_immutable_without_sublinks(
-                &effective_defining_query,
-            )?)
-        })?
-        && super::phd1::has_exact_join_baseline(st.pgt_id, st.contract_generation)?;
     // Reuse the mandatory comparison instead of paying for a large join delta too.
     // Upstream stream tables are fixed by this graph pass's shared safe boundary.
     let reconciliation_delta = if crate::refresh::current_graph_sources_locked()
@@ -4278,6 +4282,11 @@ fn execute_differential_refresh_inner(
         }
     }
 
+    // An exact join that skipped the source proof above may still need it when
+    // row verification fails. Apply it in a subtransaction, so the protected
+    // FULL rebuild, and any error on the way there, starts from the target and
+    // subscriptions as they were before this delta.
+    let exact_apply = exact_signed_multiset_join.then(crate::scheduler::SubTransaction::begin);
     let (
         (merge_count, strategy_label),
         downstream_capture,
@@ -4874,6 +4883,42 @@ fn execute_differential_refresh_inner(
             exact_signed_multiset_verified,
         ))
     })?;
+    if let Some(exact_apply) = exact_apply {
+        // Also reject a TRUNCATE that committed after the bounded stage was
+        // probed: the delta then read an emptied source, not the cut.
+        let at_cut = if exact_signed_multiset_verified || uses_reconciliation_delta {
+            match delta_stage.verify_and_cleanup_bounded_views() {
+                Err(PgTrickleError::UnsupportedOperator(_)) => Ok(false),
+                result => result.map(|()| true),
+            }
+        } else {
+            live_sources_at_refresh_cut(st, &dependencies, new_frontier)
+        };
+        if matches!(at_cut, Ok(true)) {
+            exact_apply.commit();
+        } else {
+            exact_apply.rollback();
+            if suppress_triggers {
+                crate::refresh::restore_user_triggers(st, &suppressed_triggers)?;
+            }
+            delta_stage.cleanup_bounded_views()?;
+            at_cut?;
+            if !exact_signed_multiset_verified {
+                // The stored rows had already drifted from what was published,
+                // so FULL's own diff cannot repair downstream STs either.
+                for downstream_id in
+                    crate::catalog::StDependency::get_downstream_pgt_ids(st.pgt_relid)?
+                {
+                    StreamTableMeta::mark_for_reinitialize(downstream_id)?;
+                }
+            }
+            return source_boundary_fallback(
+                st,
+                &dependencies,
+                "phantom reconciliation requires a protected source endpoint",
+            );
+        }
+    }
     crate::refresh::set_merge_strategy(strategy_label);
 
     // `with_stream_owner` unwinds `SET LOCAL` changes made inside its GUC nest
