@@ -100,7 +100,8 @@ pub(crate) fn has_reconciled_baseline(
 
 /// Return `true` when the latest completed refresh for `pgt_id` under the exact
 /// same `contract_generation` established a verified baseline (either via a
-/// `FULL` refresh or an exact/reconciled differential apply).
+/// `FULL` refresh or an exact/reconciled differential apply). A `NO_DATA`
+/// refresh leaves the table unchanged, so it neither proves nor voids one.
 pub(crate) fn has_exact_join_baseline(
     pgt_id: i64,
     contract_generation: i64,
@@ -112,7 +113,7 @@ pub(crate) fn has_exact_join_baseline(
         let rows = client.select(
             "SELECT action, merge_strategy_used, contract_generation \
              FROM pgtrickle.pgt_refresh_history \
-             WHERE pgt_id = $1 AND status = 'COMPLETED' \
+             WHERE pgt_id = $1 AND status = 'COMPLETED' AND action <> 'NO_DATA' \
              ORDER BY refresh_id DESC LIMIT 1",
             None,
             &[pgt_id.into()],
