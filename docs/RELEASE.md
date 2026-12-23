@@ -27,6 +27,47 @@ their own runtime suites are added and executed. v0.105.3 also reruns both DVM
 regressions against the published v0.105.2 Linux package and requires those
 negative controls to fail before it qualifies the new package.
 
+### v0.111.0 release preparation (pre-qualification)
+
+v0.111.0 is prepared for final qualification; **full qualification has not
+started, the final candidate SHA is not frozen, and publication has not
+occurred**. Independent delivery of generalized publication-only tooling
+([#1784](https://github.com/trickle-labs/pg-trickle/issues/1784)) must merge
+before freezing the final candidate.
+
+- **Qualification manifest & gate:** [`tests/release/v0.111.0-qualification.json`](../tests/release/v0.111.0-qualification.json)
+  (54 suites, 69 required cases, 15 required shards across 20 parallel jobs),
+  validated by [`scripts/v0_111_0_release_gate.py`](../scripts/v0_111_0_release_gate.py).
+  Retains all 49 inherited v0.110.0 suites, adds `published-upgrade-1100`,
+  `scheduler-eligibility-1681` (#1681/#1793 + #1671/#1799),
+  `bounded-join-refresh-1671` (#1671/#1792, #1671/#1798, and #1642/#1648 keyless witnesses),
+  `frontier-keys-1682` (#1682/#1787), and `shadow-full-containment`, and adds
+  both #1791 centroid limit-probe cases to `pgvector-0.8.7` and `pgvector-1.0.0`.
+  #1789/#1796 reuses `immediate-nested-join-1762` plus the structural cache-key
+  unit regression in `src/dvm/diff.rs`.
+- **Performance baseline & Criterion policy:** compares against published
+  `v0.110.0` (release tag `9262c298980e30fe3abf99a56c7276223cf11062`; distinct
+  qualified runtime `e8ca5818536b8e9de1c01625ba126c7cdf77432d`) using the
+  approved PR #1797 methodology ([`benchmarks/criterion-qualification/README.md`](../benchmarks/criterion-qualification/README.md)):
+  Ubuntu 24.04 native Linux/AMD64, 3 seeded balanced pairs, blocking only when
+  median relative slowdown is >10% and median absolute slowdown is >=250 ns,
+  explicit `material_pair_outliers_below_median_gate` warnings, and fail-closed
+  provenance/completeness checks. Bounded validation run `51278743726` is not a
+  universal false-positive guarantee.
+- **#1669 wall-time comparison:** captured during normal v0.111.0
+  qualification via `scripts/assemble_release_qualification.py` (end-to-end
+  wall time, critical path, shard durations, queueing/setup, aggregate runner
+  minutes, 3-pair Criterion overhead, and RAG/centroid/subscription durations),
+  compared with v0.110.0 run `50874873675` and pre-parallel runs (368–444 min),
+  accounting for runner heterogeneity and the 3-pair Criterion policy.
+- **Recovery & publication compatibility:** preserves v2 recovery compatibility
+  with `#1785` (`scripts/qualification_recovery.py`, PR #1803) and preserves
+  original `provenance.baseline`, `provenance.candidate`,
+  `provenance.environment`, execution order, diagnostic warnings, raw archive
+  checksums, and exact package digests for `#1784`.
+- **Development vs. qualified evidence:** local/laptop measurements for #1681
+  and #1671 are development evidence only, not hosted release qualification.
+
 ### v0.110.0 qualification record (historical)
 
 v0.110.0 was published on 2026-12-21. The accepted release tag is

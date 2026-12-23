@@ -15,6 +15,7 @@ follows [Semantic Versioning](https://semver.org/) (see
 
 <!-- TOC start -->
 - [Unreleased](#unreleased)
+- [0.111.0 — Lower scheduler overhead, faster vector refreshes, and stronger qualification](#01110--lower-scheduler-overhead-faster-vector-refreshes-and-stronger-qualification)
 - [0.110.0 — Lower-cost refreshes and stronger release assurance](#01100--lower-cost-refreshes-and-stronger-release-assurance)
 - [0.109.0 — More dependable live data](#01090--more-dependable-live-data)
 - [0.108.3 — Projected row identity and set-query safety](#01083--projected-row-identity-and-set-query-safety)
@@ -163,6 +164,51 @@ follows [Semantic Versioning](https://semver.org/) (see
 ---
 
 ## [Unreleased]
+
+## [0.111.0] — Lower scheduler overhead, faster vector refreshes, and stronger qualification
+
+> **Pre-qualification draft — not yet qualified or released.** Final release qualification has not started and depends on completing the reusable publication-only workflow ([#1784](https://github.com/trickle-labs/pg-trickle/issues/1784)). Performance figures below are development measurements, not hosted release-qualification results.
+
+v0.111.0 reduces background work when stream tables are idle, speeds up small vector-search and centroid updates, keeps exact keyed joins refreshing incrementally even while applications write concurrently, and fixes scheduling and frontier-tracking edge cases. It also adopts a more reproducible performance comparison protocol and a reusable targeted recovery process for release qualification.
+
+### Changed
+
+- **Lower scheduler overhead on idle databases.** The background scheduler checks lightweight scheduling fields in a single batch per sweep instead of loading full table definitions for streams that are not due, cutting unnecessary catalog reads and CPU use while preserving existing schedules, dependencies, and consistency groups.
+- **Faster small-delta vector and retrieval-augmented generation (RAG) refreshes.** Eligible bounded joins now probe source indexes for the changed keys rather than scanning full source tables, while keeping conservative plans for unindexed keys and fallible join expressions.
+- **Less wasted work on oversized centroid changes.** When a staged change window is guaranteed to exceed the 4,096-change limit, pg_trickle rejects it before running the full delta calculation while preserving existing fallback reasons for unprovable or corrupt state.
+- **More consistent exact keyed joins under concurrent writes.** Exact keyed joins stay on the incremental differential path when concurrent writers are present, falling back to a full rebuild only when verification cannot be completed safely.
+- **More reproducible performance qualification.** Release microbenchmark checks now compare against published v0.110.0 using three seeded, balanced baseline/candidate pairs on Ubuntu 24.04 Linux/AMD64 with the unchanged >10% relative and >=250 ns absolute median gate; isolated single-pair outliers remain explicit diagnostic warnings.
+- **Reusable targeted qualification recovery.** Interrupted or partially failed release qualification can now be recovered through a version-independent, maintainer-authorized, non-publishing contract that preserves original evidence and provenance; real-world production acceptance remains open.
+
+### Fixed
+
+- **Downstream tables refresh even when an upstream branch is not due.** Fixes scheduler starvation in mixed-schedule pipelines where a downstream table could be held back because one upstream table was not yet due for refresh.
+- **Prevent incorrect snapshot query reuse across temporary query trees.** Keys the internal pre-change snapshot cache by query tree structure rather than memory address, resolving intermittent `column r.id does not exist` failures on nested joins inside `UNION ALL`.
+- **Distinct tracking for base tables and stream tables in refresh frontiers.** Uses typed source-kind keys so a base table OID and a stream table ID with the same numeric value cannot collide, while keeping the persisted JSONB frontier format unchanged.
+
+### Upgrading
+
+v0.111.0 is not yet published. Once released, the minimum supported direct in-place upgrade source remains **v0.106.1**, and the `0.110.0` → `0.111.0` migration SQL is empty (no catalog change). Installations loading `pg_trickle` via `shared_preload_libraries` must restart PostgreSQL after installing the new shared library. `pg_trickle.full_refresh_strategy` remains `'locked'`, Shadow FULL remains contained, and no additional repair is required beyond the existing [v0.110.0 upgrade procedure](docs/UPGRADING.md).
+
+### Detailed changes
+
+<details>
+<summary>Development evidence, merged references, methodology limits, and deferred scope</summary>
+
+- **Lightweight scheduler eligibility — [#1681](https://github.com/trickle-labs/pg-trickle/issues/1681), [PR #1793](https://github.com/trickle-labs/pg-trickle/pull/1793) (`cf6911bb`).** Separates per-tick batched `StreamTableEligibility::get_active_by_ids` checks from full `StreamTableMeta` decodes in sequential and parallel dispatch modes with no persistent cache. *Development measurement (local Docker `linux/arm64`, PostgreSQL 18.7, `scheduler_interval_ms = 100`):* at 1,024 idle streams, full metadata loads dropped from 4,540.0 → 0.0/sweep (sequential) and 1,257.5 → 0.0/sweep (parallel); CPU/sweep dropped from 1,925.0 → 323.2 ms (sequential) and 618.2 → 302.5 ms (parallel).
+- **Early centroid rejection — [#1671](https://github.com/trickle-labs/pg-trickle/issues/1671), [PR #1791](https://github.com/trickle-labs/pg-trickle/pull/1791) (`2bc90fc1`).** Owner-run probe over the staged CDC window detects guaranteed 4,096-change overruns before net-image/vector-sum delta execution. *Development measurement (local laptop Docker VM, pgvector 1.0.0 / 0.8.7):* centroid rejection decision 59.6 → 27.8 ms (0.8.7: 60.0 → 28.7 ms); rejected 2,500-row rewrite refresh 282 → 187 ms (0.8.7: 307 → 207 ms).
+- **Small-delta indexed joins & concurrent writers — [#1671](https://github.com/trickle-labs/pg-trickle/issues/1671), [PR #1792](https://github.com/trickle-labs/pg-trickle/pull/1792) (`f862a409`), [PR #1798](https://github.com/trickle-labs/pg-trickle/pull/1798) (`de1d6278`).** Flattens eligible bounded join arms so PostgreSQL can probe source indexes while keeping fallible expressions behind the snapshot filter and disabling nested loops for unindexed keys; keeps exact keyed joins differential under concurrent writers and discards applied deltas on late `TRUNCATE`. *Development measurement (local laptop Docker VM):* 20-document RAG refreshes improved 2.9–27× (p50) across 10k/100k rows and 384/768/1,536D; 100-document refreshes improved 1.2–3.4× (p50). Workstreams 3–5 of #1671 (accumulator layout, small-refresh staging, distance subscription detoasting/compaction) were measured and intentionally left unchanged.
+- **Downstream scheduler fairness — [#1671](https://github.com/trickle-labs/pg-trickle/issues/1671), [PR #1799](https://github.com/trickle-labs/pg-trickle/pull/1799) (`32e5e4c8`).** Allows downstream units to refresh when an upstream branch is not due while keeping stopped upstreams blocking and avoiding races with active refreshes.
+- **Snapshot CTE cache identity — [#1789](https://github.com/trickle-labs/pg-trickle/issues/1789), [PR #1796](https://github.com/trickle-labs/pg-trickle/pull/1796) (`725d04b8`).** Removes the pointer-address `snapshot_fingerprint_cache` in `DiffContext::get_or_register_snapshot_cte`, keying solely by structural content so recycled stack/heap addresses of temporary CTE clones cannot alias distinct trees.
+- **Source-kind-aware frontier keys — [#1682](https://github.com/trickle-labs/pg-trickle/issues/1682), [PR #1787](https://github.com/trickle-labs/pg-trickle/pull/1787) (`87382e6c`).** Introduces `FrontierSourceKey::{BaseRelation, StreamTable}` across frontier lookups and updates while preserving persisted JSONB keys (`<oid>` and `pgt_<id>`), bounded retained history, and slow-sibling timestamp tracking.
+- **Criterion qualification methodology — [#1783](https://github.com/trickle-labs/pg-trickle/issues/1783), [PR #1797](https://github.com/trickle-labs/pg-trickle/pull/1797) (`0a35e1aa`).** Documented in [benchmarks/criterion-qualification/README.md](benchmarks/criterion-qualification/README.md). Uses `seeded-balanced-pair-orientation-sha256-v2` and a shared per-shard execution context on Ubuntu 24.04 native Linux/AMD64. Validation run `51278743726` passed 113/113 A/A comparisons and detected a deliberate 12.5% slowdown across all three pairs; this bounded sample does **not** establish a general population false-positive rate, and shared hosted runners still exhibit hardware heterogeneity (an earlier all-candidate-first A/A run produced one false median regression).
+- **Targeted qualification recovery — [#1785](https://github.com/trickle-labs/pg-trickle/issues/1785), [PR #1803](https://github.com/trickle-labs/pg-trickle/pull/1803) (`e35c7308`).** Adds the version-independent v2 recovery contract and workflow (`scripts/qualification_recovery.py`, `.github/workflows/release-qualification-recovery.yml`) with read-only compatibility for frozen v0.110.0 v1 recovery records. Production acceptance remains open pending real-world use.
+- **Wall-time comparison plan — [#1669](https://github.com/trickle-labs/pg-trickle/issues/1669).** Normal v0.111.0 qualification will capture end-to-end duration, critical path, shard durations, queueing/setup, total hosted runner minutes, three-pair Criterion overhead, and RAG/centroid/subscription workload durations for comparison with v0.110.0 run `50874873675` and historical pre-parallel runs (368–444 min).
+- **In progress (external):** [#1784](https://github.com/trickle-labs/pg-trickle/issues/1784) generalized publication-only delivery is being implemented independently and is **not** merged in this baseline.
+- **Explicitly deferred:** [#1684](https://github.com/trickle-labs/pg-trickle/issues/1684) further ready-queue overhead optimization, Shadow FULL activation and Phases 4–5 ([#1519](https://github.com/trickle-labs/pg-trickle/issues/1519)), broader TimescaleDB qualification ([#1659](https://github.com/trickle-labs/pg-trickle/issues/1659)), PostgreSQL 19 support ([#1517](https://github.com/trickle-labs/pg-trickle/pull/1517)), companion-integration expansions, and unrelated dependency upgrades.
+- **Baseline identities:** published v0.110.0 release tag `9262c298980e30fe3abf99a56c7276223cf11062` (distinct from qualified runtime `e8ca5818536b8e9de1c01625ba126c7cdf77432d`).
+
+</details>
 
 ## [0.110.0] — Lower-cost refreshes and stronger release assurance
 
@@ -9172,6 +9218,7 @@ The active matrix and mandatory published-package controls are described in the
 notes do not imply support for direct upgrades from older versions.
 
 [Unreleased]: https://github.com/trickle-labs/pg-trickle/compare/v0.110.0...main
+[0.111.0]: https://github.com/trickle-labs/pg-trickle/compare/v0.110.0...main
 [0.110.0]: https://github.com/trickle-labs/pg-trickle/compare/v0.109.0...v0.110.0
 [0.109.0]: https://github.com/trickle-labs/pg-trickle/compare/v0.108.3...v0.109.0
 [0.108.3]: https://github.com/trickle-labs/pg-trickle/compare/v0.108.2...v0.108.3

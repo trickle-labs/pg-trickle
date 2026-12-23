@@ -3,7 +3,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import call, patch
 
-from scripts.run_pgxn_preflight import VERSION, run_upgrade_boundary, stage_candidate_for_smoke, validate_pgxn_members
+from scripts.run_pgxn_preflight import (
+    PREVIOUS_VERSION,
+    VERSION,
+    run_upgrade_boundary,
+    stage_candidate_for_smoke,
+    validate_pgxn_members,
+)
 
 
 class PgxnPreflightTests(unittest.TestCase):
@@ -21,7 +27,7 @@ class PgxnPreflightTests(unittest.TestCase):
             f"{root}vendor/pgrx-pg-sys/src/submodules/panic.rs",
             f"{root}vendor/pgrx-pg-sys/src/submodules/pg_try.rs",
             f"{root}sql/archive/pg_trickle--{VERSION}.sql",
-            f"{root}sql/pg_trickle--0.109.0--{VERSION}.sql",
+            f"{root}sql/pg_trickle--{PREVIOUS_VERSION}--{VERSION}.sql",
         ]
 
     def test_valid_release_inputs(self):
@@ -34,7 +40,9 @@ class PgxnPreflightTests(unittest.TestCase):
             validate_pgxn_members([name for name in self.names() if not name.endswith("submodules/panic.rs")], VERSION)
 
     def test_future_migration_fails_closed(self):
-        names = self.names() + [f"pg_trickle-{VERSION}/sql/pg_trickle--{VERSION}--0.110.1.sql"]
+        major, minor, patch_num = map(int, VERSION.split("."))
+        future = f"{major}.{minor}.{patch_num + 1}"
+        names = self.names() + [f"pg_trickle-{VERSION}/sql/pg_trickle--{VERSION}--{future}.sql"]
         with self.assertRaisesRegex(ValueError, "future migration"):
             validate_pgxn_members(names, VERSION)
 
@@ -50,14 +58,14 @@ class PgxnPreflightTests(unittest.TestCase):
             extension.mkdir(parents=True)
             library.mkdir(parents=True)
             (extension / "pg_trickle.control").write_text("control")
-            (extension / f"pg_trickle--0.109.0--{VERSION}.sql").write_text("migration")
+            (extension / f"pg_trickle--{PREVIOUS_VERSION}--{VERSION}.sql").write_text("migration")
             (library / "pg_trickle.so").write_text("library")
             context = Path(temporary) / "context"
 
             stage_candidate_for_smoke(candidate, context)
 
             self.assertTrue((context / "candidate/extension/pg_trickle.control").is_file())
-            self.assertTrue((context / f"candidate/extension/pg_trickle--0.109.0--{VERSION}.sql").is_file())
+            self.assertTrue((context / f"candidate/extension/pg_trickle--{PREVIOUS_VERSION}--{VERSION}.sql").is_file())
             self.assertTrue((context / "candidate/lib/pg_trickle.so").is_file())
 
     def test_stage_candidate_for_smoke_requires_published_upgrade_migration(self):

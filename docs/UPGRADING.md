@@ -81,6 +81,28 @@ WHERE n.nspname = 'pgtrickle_changes'
 
 An empty result means the old notifying function bodies are gone.
 
+## 0.110.0 to 0.111.0 (upcoming — pre-qualification)
+
+v0.111.0 is prepared for final release qualification and is **not yet
+published**. Its active migration file `sql/pg_trickle--0.110.0--0.111.0.sql`
+is empty: the catalog surface, grants, and function signatures match v0.110.0.
+
+- **Supported upgrade sources:** the minimum supported direct in-place upgrade
+  source remains **v0.106.1**. Published v0.110.0, v0.109.0, v0.108.3, and
+  v0.106.1 paths (plus the v0.108.4 archived-catalog control) are required in
+  the v0.111.0 qualification contract. Direct upgrades from v0.106.0 and
+  unsupported-source overlays remain rejected.
+- **Restart requirement:** installations with `pg_trickle` in
+  `shared_preload_libraries` must restart PostgreSQL after installing the
+  v0.111.0 shared library to activate the scheduler, refresh, frontier, and
+  snapshot-cache fixes.
+- **Defaults and containment:** `pg_trickle.full_refresh_strategy` remains
+  `'locked'`, Shadow FULL execution remains contained, and no deferred SQL APIs
+  are exposed.
+- **Existing repairs:** when upgrading from v0.108.3 or v0.109.0, follow the
+  [v0.110.0 legacy covering-index migration notes](#01090-to-01100-published-upgrade)
+  below. No additional catalog repair is introduced in v0.111.0.
+
 ## 0.109.0 to 0.110.0 (published upgrade)
 
 The v0.110.0 catalog retains the v0.109.0 SQL surface, grants and function

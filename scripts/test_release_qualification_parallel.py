@@ -28,6 +28,7 @@ import run_release_qualification_job as job_runner
 import stage_release_assets as stager
 import v0_109_0_release_gate as gate
 import v0_110_0_release_gate as gate_110
+import v0_111_0_release_gate as gate_111
 
 
 CANDIDATE_COMMIT = "a" * 40
@@ -703,7 +704,7 @@ class ParallelQualificationPlanTests(unittest.TestCase):
         gate.check_parallel_qualification_dag(self.contract, self.workflow)
 
         unconditional_versioned_jobs = self.workflow.replace(
-            "matrix.release_version != '0.110.0' || github.ref_name == 'v0.110.0' || inputs.qualification_only == true",
+            "matrix.release_version != '0.110.0' || github.ref_name == 'v0.110.0' || github.ref_name == 'v0.111.0' || inputs.qualification_only == true",
             "true",
         )
         with self.assertRaisesRegex(ValueError, "does not gate version-specific matrix entries"):
@@ -833,6 +834,97 @@ class ParallelQualificationPlanTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "GHCR job preflight"):
             gate_110.check_workflow_and_preserved_policy(contract, self.workflow, ghcr_workflow_run_publish)
+
+    def test_v0111_release_contract_and_negative_controls(self) -> None:
+        contract = json.loads(
+            (ROOT / "tests/release/v0.111.0-qualification.json").read_text(encoding="utf-8")
+        )
+        ghcr_workflow = (ROOT / ".github/workflows/ghcr.yml").read_text(encoding="utf-8")
+        plan_mod.validate_workflow_dag(contract, self.workflow)
+        gate_111.check_v0111_focused_suites(contract)
+        gate_111.check_upgrade_baseline_and_criterion(contract)
+        gate_111.check_workflow_and_preserved_policy(contract, self.workflow, ghcr_workflow)
+
+        # Dropping a new focused witness suite must fail closed.
+        missing_suite = copy.deepcopy(contract)
+        missing_suite["required_suites"] = [
+            s for s in missing_suite["required_suites"] if s["id"] != "scheduler-eligibility-1681"
+        ]
+        with self.assertRaises(ValueError):
+            gate_111.check_v0111_focused_suites(missing_suite)
+
+        # Dropping a #1791 centroid probe case from pgvector-1.0.0 must fail closed.
+        missing_pgv = copy.deepcopy(contract)
+        pgv = next(s for s in missing_pgv["required_suites"] if s["id"] == "pgvector-1.0.0")
+        pgv["required_cases"] = [
+            c for c in pgv["required_cases"] if "change_limit_probe" not in c
+        ]
+        with self.assertRaises(ValueError):
+            gate_111.check_v0111_focused_suites(missing_pgv)
+
+        # Stale version-sync tag or release-gate script must fail closed.
+        bad_sync = copy.deepcopy(contract)
+        sync_suite = next(s for s in bad_sync["required_suites"] if s["id"] == "version-sync")
+        sync_suite["command_argv"] = ["scripts/check_version_sync.sh", "--expected-tag", "v0.110.0"]
+        with self.assertRaisesRegex(ValueError, "version-sync"):
+            gate_111.check_v0111_focused_suites(bad_sync)
+
+        bad_gate = copy.deepcopy(contract)
+        gate_suite = next(s for s in bad_gate["required_suites"] if s["id"] == "release-gate")
+        gate_suite["command_argv"] = ["python3", "scripts/v0_110_0_release_gate.py"]
+        with self.assertRaisesRegex(ValueError, "release-gate"):
+            gate_111.check_v0111_focused_suites(bad_gate)
+
+        # Weakening Criterion thresholds or baseline identity must fail closed.
+        bad_crit = copy.deepcopy(contract)
+        budget = next(b for b in bad_crit["performance_budgets"] if b["id"] == "criterion-regression")
+        budget["threshold"] = 15.0
+        with self.assertRaises(ValueError):
+            gate_111.check_upgrade_baseline_and_criterion(bad_crit)
+
+        bad_runtime = copy.deepcopy(contract)
+        bad_runtime["performance_baseline"]["qualified_runtime_commit"] = bad_runtime["performance_baseline"]["release_tag_commit"]
+        with self.assertRaises(ValueError):
+            gate_111.check_upgrade_baseline_and_criterion(bad_runtime)
+
+        # Allowing unsupported v0.106.0 upgrade source must fail closed.
+        bad_floor = copy.deepcopy(contract)
+        bad_floor["source_versions"].append("0.106.0")
+        with self.assertRaises(ValueError):
+            gate_111.check_upgrade_baseline_and_criterion(bad_floor)
+
+        # Adding Intel macOS artifact or dropping CNPG/ref/GHCR guards must fail closed.
+        intel_macos = self.workflow.replace(
+            "          - os: windows-2022\n",
+            "          - os: macos-15-intel\n"
+            "            artifact_suffix: macos-amd64\n"
+            "            archive_ext: tar.gz\n"
+            "          - os: windows-2022\n",
+            1,
+        )
+        with self.assertRaisesRegex(ValueError, "macOS release matrix must exclude Intel artifacts"):
+            gate_111.check_workflow_and_preserved_policy(contract, intel_macos, ghcr_workflow)
+        skipped_for_manual_publication = self.workflow.replace(
+            "  publish-docker-arch:\n",
+            "  publish-docker-arch:\n"
+            "    if: ${{ github.event_name != 'workflow_dispatch' || inputs.qualification_only == true }}\n",
+            1,
+        )
+        with self.assertRaisesRegex(ValueError, "CNPG arch jobs must build"):
+            gate_111.check_workflow_and_preserved_policy(contract, skipped_for_manual_publication, ghcr_workflow)
+        missing_copy_cmd = self.workflow.replace(" /__pg_trickle_copy_only__", "", 1)
+        with self.assertRaisesRegex(ValueError, "CNPG arch jobs must build"):
+            gate_111.check_workflow_and_preserved_policy(contract, missing_copy_cmd, ghcr_workflow)
+        release_named_branch_allowed = self.workflow.replace(
+            ' || "$GITHUB_REF_NAME" == v*', "", 1
+        )
+        with self.assertRaisesRegex(ValueError, "release-named branches"):
+            gate_111.check_workflow_and_preserved_policy(contract, release_named_branch_allowed, ghcr_workflow)
+        ghcr_workflow_run_publish = ghcr_workflow.replace(
+            "      github.event.workflow_run.event == 'push' &&\n", "", 1
+        )
+        with self.assertRaisesRegex(ValueError, "GHCR job preflight"):
+            gate_111.check_workflow_and_preserved_policy(contract, self.workflow, ghcr_workflow_run_publish)
 
 
 class ShardedRunnerTests(unittest.TestCase):

@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -21,7 +22,27 @@ else:
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.110.0"
+
+
+def _resolve_versions() -> tuple[str, str]:
+    qualification_env = os.environ.get("PGT_QUALIFICATION_PATH")
+    if qualification_env:
+        contract = json.loads(Path(qualification_env).read_text(encoding="utf-8"))
+        version = str(contract["release_version"])
+        source_versions = contract.get("source_versions", [])
+    else:
+        version = str(tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"])
+        contract_path = ROOT / f"tests/release/v{version}-qualification.json"
+        if contract_path.is_file():
+            contract = json.loads(contract_path.read_text(encoding="utf-8"))
+            source_versions = contract.get("source_versions", [])
+        else:
+            source_versions = ["0.109.0"]
+    previous = max(source_versions, key=lambda item: tuple(map(int, item.split(".")))) if source_versions else "0.109.0"
+    return version, previous
+
+
+VERSION, PREVIOUS_VERSION = _resolve_versions()
 
 
 def validate_pgxn_members(names: list[str], version: str) -> None:
@@ -63,7 +84,12 @@ def stage_candidate_for_smoke(candidate: Path, context: Path) -> None:
         raise ValueError("source-package install did not produce the extension control file")
     if not list(library.glob("pg_trickle.*")):
         raise ValueError("source-package install did not produce the extension library")
-    if not (extension / f"pg_trickle--0.109.0--{VERSION}.sql").is_file():
+    expected_migration = (
+        f"pg_trickle--0.109.0--{VERSION}.sql"
+        if PREVIOUS_VERSION == "0.109.0"
+        else f"pg_trickle--{PREVIOUS_VERSION}--{VERSION}.sql"
+    )
+    if not (extension / expected_migration).is_file():
         raise ValueError("source-package install did not produce the published-version upgrade migration")
     package = context / "candidate"
     shutil.copytree(library, package / "lib")
@@ -134,14 +160,17 @@ def main() -> int:
             upgrade_image = run_upgrade_boundary(image, commit, e2e_env)
             upgrade_env = os.environ.copy()
             upgrade_env["PGT_EXTENSION_DIR"] = str(installed)
-            run(["bash", "scripts/qualify_live_package_upgrade.sh", "0.109.0", VERSION], env=upgrade_env)
+            run(["bash", "scripts/qualify_live_package_upgrade.sh", PREVIOUS_VERSION, VERSION], env=upgrade_env)
             image_id = subprocess.check_output(["docker", "image", "inspect", image, "--format", "{{.Id}}"], text=True).strip()
             upgrade_image_id = subprocess.check_output(
                 ["docker", "image", "inspect", upgrade_image, "--format", "{{.Id}}"], text=True
             ).strip()
             package_bytes = archive.read_bytes()
+            previous_key = f"published_v{PREVIOUS_VERSION.replace('.', '_')}_upgrade"
+            previous_case = f"published-v{PREVIOUS_VERSION}-upgrade"
             measurement.write_text(json.dumps({
                 "schema_version": 1,
+                "extension_version": VERSION,
                 "candidate_commit": commit,
                 "pgxn_archive": {
                     "path": archive.name,
@@ -151,7 +180,7 @@ def main() -> int:
                 "source_build": "passed",
                 "source_install_payload": source_install_payload,
                 "fresh_install_smoke": "passed",
-                "published_v0_109_0_upgrade": "passed",
+                previous_key: "passed",
                 "supported_upgrade_matrix": "passed",
                 "unsupported_source_and_overlay_containment": "passed",
                 "e2e_image_id": image_id,
@@ -160,7 +189,7 @@ def main() -> int:
                     {"id": "archive-build-and-verification", "status": "passed"},
                     {"id": "source-build", "status": "passed"},
                     {"id": "fresh-install-smoke", "status": "passed"},
-                    {"id": "published-v0.109.0-upgrade", "status": "passed"},
+                    {"id": previous_case, "status": "passed"},
                     {"id": "supported-upgrade-matrix", "status": "passed"},
                     {"id": "unsupported-source-and-overlay-containment", "status": "passed"},
                 ],

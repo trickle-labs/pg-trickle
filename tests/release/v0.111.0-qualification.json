@@ -1,0 +1,2059 @@
+{
+  "contract_version": 3,
+  "release_version": "0.111.0",
+  "source_versions": [
+    "0.110.0",
+    "0.109.0",
+    "0.108.3",
+    "0.106.1"
+  ],
+  "performance_baseline": {
+    "release_version": "0.110.0",
+    "release_tag": "v0.110.0",
+    "release_tag_commit": "9262c298980e30fe3abf99a56c7276223cf11062",
+    "qualified_runtime_commit": "e8ca5818536b8e9de1c01625ba126c7cdf77432d",
+    "release_source_commit": "9262c298980e30fe3abf99a56c7276223cf11062",
+    "qualification_run_id": 50874873675,
+    "qualification_run_attempt": 1,
+    "cnpg_recovery_run_id": 50907643810,
+    "cnpg_recovery_run_attempt": 1,
+    "publication_tooling_commit": "d5736a205bfd92d430396f1f2f5ce3475e9df57e",
+    "polling_evidence": "benchmarks/polling-snapshot/README.md",
+    "window_pre_optimization_commit": "3287bfed4234b948c6c32ed30e8bd1576af5d944",
+    "window_evidence": "benchmarks/window-partition-matching-1676/README.md",
+    "window_runtime_baseline": "v0.109.0 DVM operator code; the pre-window package also includes the separately measured polling change",
+    "criterion_methodology": {
+      "issue": 1783,
+      "pr": 1797,
+      "merge_commit": "0a35e1aad161a7af34b8250e7c1be3ad82f884b7",
+      "documentation": "benchmarks/criterion-qualification/README.md",
+      "runner_os": "ubuntu-24.04",
+      "platform": "linux-amd64",
+      "execution_order_strategy": "seeded-balanced-pair-orientation-sha256-v2",
+      "execution_context": "shared-per-shard-binary-working-directory-and-preload-path",
+      "paired_repetitions": 3,
+      "sample_size": 100,
+      "measurement_time_seconds": 5,
+      "warm_up_seconds": 1,
+      "blocking_gate": "median_relative_slowdown_gt_10pct_and_median_absolute_slowdown_ge_250ns",
+      "warning_policy": "material_pair_outliers_below_median_gate",
+      "fail_closed_on": [
+        "missing",
+        "malformed",
+        "incomplete",
+        "inconclusive",
+        "provenance_mismatched"
+      ],
+      "bounded_validation_run_id": 51278743726,
+      "bounded_validation_caveat": "Bounded Ubuntu 24.04 A/A and 12.5% regression control sample; does not establish a universal population false-positive rate."
+    },
+    "development_evidence_not_release_qualification": {
+      "note": "Local/development measurements retained for context only; exact-package hosted v0.111.0 qualification remains required.",
+      "scheduler_eligibility_1681": {
+        "issue": 1681,
+        "pr": 1793,
+        "merge_commit": "cf6911bb7ead2e60a1e3f3c2a860e4ac4a030568",
+        "environment": "local docker linux/arm64, PostgreSQL 18.7, scheduler_interval_ms=100",
+        "idle_1024_full_meta_loads_per_sweep": {
+          "sequential": "4540.0->0.0",
+          "parallel": "1257.5->0.0"
+        },
+        "idle_1024_cpu_ms_per_sweep": {
+          "sequential": "1925.0->323.2",
+          "parallel": "618.2->302.5"
+        }
+      },
+      "vector_refresh_1671": {
+        "issue": 1671,
+        "prs": [
+          1791,
+          1792,
+          1798
+        ],
+        "merge_commits": [
+          "2bc90fc1a5b5bbec0ce0e3c26a3ab5986b534246",
+          "f862a40906145456b1b77b7519ef2bfb90e63150",
+          "de1d62780e50253b011ca541ec3384c59494f9e2"
+        ],
+        "environment": "local laptop docker VM, pgvector 1.0.0 and 0.8.7",
+        "centroid_rejection_decision_ms": "59.6->27.8 (0.8.7: 60.0->28.7)",
+        "centroid_rejected_2500_row_refresh_ms": "282->187 (0.8.7: 307->207)",
+        "rag_20_doc_p50_speedup_range": "2.9x-27x across 10k/100k and 384/768/1536D",
+        "rag_100_doc_p50_speedup_range": "1.2x-3.4x",
+        "deferred_or_unchanged": [
+          "accumulator (3-6% max, internal layout)",
+          "small-refresh staging (~1.1 ms of ~19 ms)",
+          "distance subscriptions (compaction retained, detoasting required for full comparison)"
+        ]
+      }
+    },
+    "wall_time_comparison_1669": {
+      "issue": 1669,
+      "historical_pre_parallel_minutes_range": [
+        368.0,
+        444.0
+      ],
+      "v0_110_0_reference_run_id": 50874873675,
+      "v0_110_0_reference_attempt": 1,
+      "v0_110_0_reference_end_to_end_minutes": 120.55,
+      "v0_110_0_reference_qualification_wall_minutes": 62.03,
+      "v0_110_0_reference_slowest_worker": {
+        "job": "live-rag-100k-1536",
+        "minutes": 60.93
+      },
+      "v0_110_0_reference_criterion_single_pass_minutes": {
+        "criterion-diff-operators": 31.27,
+        "criterion-refresh-bench": 34.95
+      },
+      "required_capture_metrics": [
+        "end_to_end_qualification_wall_time",
+        "critical_path_duration_excl_queue",
+        "individual_shard_durations",
+        "runner_queueing_and_setup_time",
+        "total_hosted_runner_minutes",
+        "criterion_three_pair_overhead_minutes",
+        "rag_centroid_and_subscription_workload_durations"
+      ],
+      "comparison_notes": [
+        "v0.111.0 uses the 3-pair Ubuntu 24.04 Criterion protocol (PR #1797; methodology validation run 51278743726 observed 67.3m diff_operators and 102.6m refresh_bench), whereas v0.110.0 used single-pass ubuntu-latest Criterion runs.",
+        "Account for runner heterogeneity and environment differences when comparing hosted qualification durations.",
+        "Capture timings directly during normal v0.111.0 qualification via scripts/assemble_release_qualification.py; do not run a separate benchmark campaign."
+      ]
+    }
+  },
+  "postgresql_major": 18,
+  "build_kind": "exact-release",
+  "feature_scope": "default-release",
+  "build_provenance": {
+    "workflow": "release.yml",
+    "cargo_profile": "release",
+    "instrumentation": "none"
+  },
+  "candidate_identity": {
+    "required": true
+  },
+  "required_cases": [
+    "dvm_window_scalar_subquery_tests::test_diff_window_exact_partition_and_identity_checks_survive_forced_hash_collisions",
+    "e2e_bgworker_tests::test_scheduler_eligibility_state_change_and_groups",
+    "e2e_bgworker_tests::test_scheduler_idle_catalog_scaling_and_fresh_state",
+    "e2e_differential_bound_tests::polling_multiset_preserves_duplicate_and_null_deltas",
+    "e2e_differential_bound_tests::polling_rescan_uses_the_captured_matview_image",
+    "e2e_differential_bound_tests::polling_snapshot_and_cdc_roll_back_with_failed_differential_refresh",
+    "e2e_differential_bound_tests::polling_snapshot_noop_performance_witness",
+    "e2e_differential_bound_tests::polling_snapshot_proof_preserves_numeric_scale_and_replaces_unsupported_types",
+    "e2e_differential_bound_tests::test_bounded_exact_join_concurrent_writer_falls_back_only_when_unverified",
+    "e2e_differential_bound_tests::test_bounded_exact_join_late_truncate_discards_applied_delta",
+    "e2e_differential_bound_tests::test_bounded_join_refresh_fallible_condition_ignores_future_rows",
+    "e2e_differential_bound_tests::test_bounded_join_refresh_probes_affected_keys_without_source_scan",
+    "e2e_differential_bound_tests::test_bounded_join_refresh_unindexed_key_disables_nested_loops",
+    "e2e_differential_bound_tests::test_issue_1642_incomplete_window_is_rejected",
+    "e2e_differential_bound_tests::test_issue_1642_keyless_add_requires_new_generation",
+    "e2e_differential_bound_tests::test_issue_1642_keyless_aliases",
+    "e2e_differential_bound_tests::test_issue_1642_keyless_inverse_preserves_scale",
+    "e2e_differential_bound_tests::test_issue_1642_nested_ordinary",
+    "e2e_differential_bound_tests::test_issue_1761_native_error_fields_survive_preloaded_hooks",
+    "e2e_dvm_failpoint_tests::test_dvm_failpoint_preserves_last_committed_result_and_recovers",
+    "e2e_error_tests::test_native_constraint_details_survive_loaded_extension",
+    "e2e_failure_recovery_tests::test_cancel_backend_during_refresh_recovers",
+    "e2e_failure_recovery_tests::test_lock_timeout_during_refresh",
+    "e2e_failure_recovery_tests::test_statement_timeout_during_refresh_recovers",
+    "e2e_ivm_tests::test_ivm_issue_1762_custom_equality_operator_and_search_path",
+    "e2e_ivm_tests::test_ivm_issue_1762_union_all_nested_uuid_join_computed_projection",
+    "e2e_join_tests::test_differential_issue_1762_union_all_nested_uuid_join_and_custom_equality",
+    "e2e_mixed_mode_dag_tests::test_diamond_convergence_cascades_while_other_branch_is_not_due",
+    "e2e_polling_baseline_tests::test_polling_full_baseline_does_not_replay_materialized_changes",
+    "e2e_publication_crash_recovery_tests::test_publication_recovery_initial_sync_dml_and_setup_failures",
+    "e2e_publication_crash_recovery_tests::test_publication_recovery_interrupted_catchup_and_negative_controls",
+    "e2e_publication_crash_recovery_tests::test_publication_recovery_publisher_crash_retains_slot_and_catches_up",
+    "e2e_publication_crash_recovery_tests::test_publication_recovery_subscriber_restart_catches_up",
+    "e2e_refresh_atomicity_tests::test_refresh_after_apply_failure_rolls_back",
+    "e2e_refresh_atomicity_tests::test_refresh_auxiliary_state_failure_rolls_back",
+    "e2e_refresh_atomicity_tests::test_refresh_caller_rollback_preserves_committed_state",
+    "e2e_refresh_atomicity_tests::test_refresh_concurrent_writer_preserves_next_batch",
+    "e2e_refresh_atomicity_tests::test_refresh_early_progress_control_is_detected",
+    "e2e_refresh_atomicity_tests::test_refresh_finalization_failure_rolls_back",
+    "e2e_refresh_atomicity_tests::test_refresh_partial_finalization_control_is_detected",
+    "e2e_refresh_atomicity_tests::test_refresh_savepoint_rollback_preserves_outer_transaction",
+    "e2e_refresh_atomicity_tests::test_refresh_two_callers_publish_one_consistent_result",
+    "e2e_refresh_atomicity_tests::test_scheduler_pause_drain_protects_transitive_immediate_descendant",
+    "e2e_refresh_atomicity_tests::test_scheduler_pause_drain_waits_for_witnessed_inline_refresh",
+    "e2e_refresh_atomicity_tests::test_scheduler_pause_rejects_dispatch_queued_after_pause_returns",
+    "e2e_refresh_atomicity_tests::test_scheduler_repeatable_read_job_rechecks_pause_before_refresh",
+    "e2e_scheduler_tests::test_scheduler_fanout_shared_matview_changes_refresh_both_consumers",
+    "e2e_sensitivity_baseline_tests::test_oracle_detects_duplicate_multiplicity_mismatch",
+    "e2e_sensitivity_baseline_tests::test_oracle_detects_missing_user_column",
+    "e2e_sensitivity_baseline_tests::test_oracle_detects_same_count_different_content",
+    "e2e_sensitivity_baseline_tests::test_oracle_detects_schema_mismatch",
+    "e2e_shadow_full_tests::test_shadow_full_v109_containment_blocks_execution_across_interfaces",
+    "e2e_shadow_full_tests::test_shadow_full_v109_persisted_state_recovery_and_reaper_isolation",
+    "e2e_upgrade_tests::test_upgrade_rebuild_row_id_indexes_migration_and_safety",
+    "e2e_upgrade_tests::test_upgrade_v1082_rebuilds_bpchar_identity_before_differential",
+    "e2e_v104_conformance_tests::test_refresh_source_commit_timestamp_tracks_base_and_stream_dependencies",
+    "e2e_wal_receipt_recovery_tests::test_deferred_consumer_registration_rollback_preserves_wal_slot",
+    "e2e_wal_receipt_recovery_tests::test_dropped_wal_source_retains_retirement_until_last_consumer_commits",
+    "e2e_wal_receipt_recovery_tests::test_last_wal_consumer_drop_rollback_preserves_slot_and_frontier",
+    "e2e_wal_receipt_recovery_tests::test_replacement_source_cannot_reassign_pending_slot_retirement",
+    "e2e_wal_receipt_recovery_tests::test_slot_adoption_rejects_removed_consumer_and_recovers_orphan_after_crash",
+    "e2e_wal_receipt_recovery_tests::test_slot_retirement_commits_before_drop_and_recovers_after_drop_crash",
+    "e2e_wal_receipt_recovery_tests::test_slot_retirement_keeps_active_stale_and_mismatched_slots",
+    "e2e_wal_receipt_recovery_tests::test_slot_retirement_keeps_null_named_reference_across_source_oids",
+    "e2e_window_tests::bench_window_partition_matching_1676",
+    "e2e_window_tests::test_window_differential_1676_collated_partition_falls_back_safely",
+    "e2e_window_tests::test_window_differential_1676_duplicate_rows_ties_and_aggregate_child",
+    "e2e_window_tests::test_window_differential_1676_nullable_composite_moves_identity_and_downstream",
+    "e2e_window_tests::test_window_differential_multiple_partitions_changed"
+  ],
+  "required_shards": [
+    {
+      "id": "polling-optimization",
+      "suite_id": "polling-snapshot-witness",
+      "index": 1,
+      "count": 1,
+      "required_cases": [
+        "e2e_differential_bound_tests::polling_snapshot_noop_performance_witness",
+        "e2e_differential_bound_tests::polling_rescan_uses_the_captured_matview_image",
+        "e2e_differential_bound_tests::polling_snapshot_proof_preserves_numeric_scale_and_replaces_unsupported_types",
+        "e2e_differential_bound_tests::polling_snapshot_and_cdc_roll_back_with_failed_differential_refresh",
+        "e2e_differential_bound_tests::polling_multiset_preserves_duplicate_and_null_deltas",
+        "e2e_polling_baseline_tests::test_polling_full_baseline_does_not_replay_materialized_changes",
+        "e2e_scheduler_tests::test_scheduler_fanout_shared_matview_changes_refresh_both_consumers"
+      ]
+    },
+    {
+      "id": "window-optimization",
+      "suite_id": "window-partition-matching",
+      "index": 1,
+      "count": 1,
+      "required_cases": [
+        "e2e_window_tests::bench_window_partition_matching_1676",
+        "e2e_window_tests::test_window_differential_1676_nullable_composite_moves_identity_and_downstream",
+        "e2e_window_tests::test_window_differential_1676_duplicate_rows_ties_and_aggregate_child",
+        "e2e_window_tests::test_window_differential_1676_collated_partition_falls_back_safely",
+        "e2e_window_tests::test_window_differential_multiple_partitions_changed",
+        "dvm_window_scalar_subquery_tests::test_diff_window_exact_partition_and_identity_checks_survive_forced_hash_collisions"
+      ]
+    },
+    {
+      "id": "sensitivity-baseline",
+      "suite_id": "sensitivity-baseline",
+      "index": 1,
+      "count": 3,
+      "required_cases": [
+        "e2e_sensitivity_baseline_tests::test_oracle_detects_same_count_different_content",
+        "e2e_sensitivity_baseline_tests::test_oracle_detects_duplicate_multiplicity_mismatch",
+        "e2e_sensitivity_baseline_tests::test_oracle_detects_schema_mismatch",
+        "e2e_sensitivity_baseline_tests::test_oracle_detects_missing_user_column"
+      ]
+    },
+    {
+      "id": "failure-recovery",
+      "suite_id": "recovery",
+      "index": 2,
+      "count": 3,
+      "required_cases": [
+        "e2e_failure_recovery_tests::test_lock_timeout_during_refresh",
+        "e2e_failure_recovery_tests::test_statement_timeout_during_refresh_recovers",
+        "e2e_failure_recovery_tests::test_cancel_backend_during_refresh_recovers",
+        "e2e_dvm_failpoint_tests::test_dvm_failpoint_preserves_last_committed_result_and_recovers",
+        "e2e_refresh_atomicity_tests::test_refresh_after_apply_failure_rolls_back",
+        "e2e_refresh_atomicity_tests::test_refresh_finalization_failure_rolls_back",
+        "e2e_refresh_atomicity_tests::test_refresh_caller_rollback_preserves_committed_state",
+        "e2e_refresh_atomicity_tests::test_refresh_savepoint_rollback_preserves_outer_transaction",
+        "e2e_refresh_atomicity_tests::test_refresh_two_callers_publish_one_consistent_result",
+        "e2e_refresh_atomicity_tests::test_refresh_concurrent_writer_preserves_next_batch",
+        "e2e_refresh_atomicity_tests::test_refresh_auxiliary_state_failure_rolls_back",
+        "e2e_refresh_atomicity_tests::test_refresh_partial_finalization_control_is_detected",
+        "e2e_refresh_atomicity_tests::test_refresh_early_progress_control_is_detected",
+        "e2e_refresh_atomicity_tests::test_scheduler_pause_drain_protects_transitive_immediate_descendant",
+        "e2e_refresh_atomicity_tests::test_scheduler_pause_drain_waits_for_witnessed_inline_refresh",
+        "e2e_refresh_atomicity_tests::test_scheduler_pause_rejects_dispatch_queued_after_pause_returns",
+        "e2e_refresh_atomicity_tests::test_scheduler_repeatable_read_job_rechecks_pause_before_refresh"
+      ]
+    },
+    {
+      "id": "publication-topology",
+      "suite_id": "publication-recovery",
+      "index": 3,
+      "count": 3,
+      "required_cases": [
+        "e2e_publication_crash_recovery_tests::test_publication_recovery_initial_sync_dml_and_setup_failures",
+        "e2e_publication_crash_recovery_tests::test_publication_recovery_subscriber_restart_catches_up",
+        "e2e_publication_crash_recovery_tests::test_publication_recovery_publisher_crash_retains_slot_and_catches_up",
+        "e2e_publication_crash_recovery_tests::test_publication_recovery_interrupted_catchup_and_negative_controls"
+      ]
+    },
+    {
+      "id": "row-identity-upgrade",
+      "suite_id": "row-identity-upgrade",
+      "index": 1,
+      "count": 1,
+      "required_cases": [
+        "e2e_upgrade_tests::test_upgrade_v1082_rebuilds_bpchar_identity_before_differential"
+      ]
+    },
+    {
+      "id": "wal-retirement",
+      "suite_id": "wal-retirement",
+      "index": 1,
+      "count": 1,
+      "required_cases": [
+        "e2e_wal_receipt_recovery_tests::test_last_wal_consumer_drop_rollback_preserves_slot_and_frontier",
+        "e2e_wal_receipt_recovery_tests::test_deferred_consumer_registration_rollback_preserves_wal_slot",
+        "e2e_wal_receipt_recovery_tests::test_slot_retirement_commits_before_drop_and_recovers_after_drop_crash",
+        "e2e_wal_receipt_recovery_tests::test_slot_retirement_keeps_active_stale_and_mismatched_slots",
+        "e2e_wal_receipt_recovery_tests::test_dropped_wal_source_retains_retirement_until_last_consumer_commits",
+        "e2e_wal_receipt_recovery_tests::test_slot_adoption_rejects_removed_consumer_and_recovers_orphan_after_crash",
+        "e2e_wal_receipt_recovery_tests::test_replacement_source_cannot_reassign_pending_slot_retirement",
+        "e2e_wal_receipt_recovery_tests::test_slot_retirement_keeps_null_named_reference_across_source_oids"
+      ]
+    },
+    {
+      "id": "error-transparency",
+      "suite_id": "error-transparency",
+      "index": 1,
+      "count": 1,
+      "required_cases": [
+        "e2e_differential_bound_tests::test_issue_1642_incomplete_window_is_rejected",
+        "e2e_differential_bound_tests::test_issue_1642_nested_ordinary",
+        "e2e_differential_bound_tests::test_issue_1761_native_error_fields_survive_preloaded_hooks"
+      ]
+    },
+    {
+      "id": "error-transparency-pg186",
+      "suite_id": "error-transparency-pg186",
+      "index": 1,
+      "count": 1,
+      "required_cases": [
+        "e2e_error_tests::test_native_constraint_details_survive_loaded_extension"
+      ]
+    },
+    {
+      "id": "immediate-nested-join-1762",
+      "suite_id": "immediate-nested-join-1762",
+      "index": 1,
+      "count": 1,
+      "required_cases": [
+        "e2e_ivm_tests::test_ivm_issue_1762_union_all_nested_uuid_join_computed_projection",
+        "e2e_ivm_tests::test_ivm_issue_1762_custom_equality_operator_and_search_path",
+        "e2e_join_tests::test_differential_issue_1762_union_all_nested_uuid_join_and_custom_equality"
+      ]
+    },
+    {
+      "id": "covering-index-migration-1763",
+      "suite_id": "covering-index-migration-1763",
+      "index": 1,
+      "count": 1,
+      "required_cases": [
+        "e2e_upgrade_tests::test_upgrade_rebuild_row_id_indexes_migration_and_safety"
+      ]
+    },
+    {
+      "id": "scheduler-eligibility-1681",
+      "suite_id": "scheduler-eligibility-1681",
+      "index": 1,
+      "count": 1,
+      "required_cases": [
+        "e2e_bgworker_tests::test_scheduler_idle_catalog_scaling_and_fresh_state",
+        "e2e_bgworker_tests::test_scheduler_eligibility_state_change_and_groups",
+        "e2e_mixed_mode_dag_tests::test_diamond_convergence_cascades_while_other_branch_is_not_due"
+      ]
+    },
+    {
+      "id": "bounded-join-refresh-1671",
+      "suite_id": "bounded-join-refresh-1671",
+      "index": 1,
+      "count": 1,
+      "required_cases": [
+        "e2e_differential_bound_tests::test_bounded_join_refresh_probes_affected_keys_without_source_scan",
+        "e2e_differential_bound_tests::test_bounded_join_refresh_fallible_condition_ignores_future_rows",
+        "e2e_differential_bound_tests::test_bounded_join_refresh_unindexed_key_disables_nested_loops",
+        "e2e_differential_bound_tests::test_bounded_exact_join_concurrent_writer_falls_back_only_when_unverified",
+        "e2e_differential_bound_tests::test_bounded_exact_join_late_truncate_discards_applied_delta",
+        "e2e_differential_bound_tests::test_issue_1642_keyless_inverse_preserves_scale",
+        "e2e_differential_bound_tests::test_issue_1642_keyless_aliases",
+        "e2e_differential_bound_tests::test_issue_1642_keyless_add_requires_new_generation"
+      ]
+    },
+    {
+      "id": "frontier-keys-1682",
+      "suite_id": "frontier-keys-1682",
+      "index": 1,
+      "count": 1,
+      "required_cases": [
+        "e2e_v104_conformance_tests::test_refresh_source_commit_timestamp_tracks_base_and_stream_dependencies"
+      ]
+    },
+    {
+      "id": "shadow-full-containment",
+      "suite_id": "shadow-full-containment",
+      "index": 1,
+      "count": 1,
+      "required_cases": [
+        "e2e_shadow_full_tests::test_shadow_full_v109_containment_blocks_execution_across_interfaces",
+        "e2e_shadow_full_tests::test_shadow_full_v109_persisted_state_recovery_and_reaper_isolation"
+      ]
+    }
+  ],
+  "database_settings": {
+    "fsync": "on",
+    "synchronous_commit": "on",
+    "full_page_writes": "on"
+  },
+  "required_suites": [
+    {
+      "id": "auto-wal-transition",
+      "kind": "test",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": false,
+      "requires_postgresql": true,
+      "suite_version": "0.111.0",
+      "command": "cargo test --features pg18 --test e2e_v107_wal_transition_tests test_v107_auto_wal_transition_captures_changes -- --exact --nocapture",
+      "command_argv": [
+        "cargo",
+        "test",
+        "--features",
+        "pg18",
+        "--test",
+        "e2e_v107_wal_transition_tests",
+        "test_v107_auto_wal_transition_captures_changes",
+        "--",
+        "--exact",
+        "--nocapture"
+      ],
+      "e2e_image": "pg_trickle_release_candidate:local",
+      "workload": "auto CDC admission from transactional triggers to receipt-backed WAL"
+    },
+    {
+      "id": "bounded-join-refresh-1671",
+      "kind": "test",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": false,
+      "requires_postgresql": true,
+      "suite_version": "0.111.0",
+      "command": "bash scripts/run_e2e_tests.sh --test e2e_differential_bound_tests -E 'test(/^(test_bounded_join_refresh_probes_affected_keys_without_source_scan|test_bounded_join_refresh_fallible_condition_ignores_future_rows|test_bounded_join_refresh_unindexed_key_disables_nested_loops|test_bounded_exact_join_concurrent_writer_falls_back_only_when_unverified|test_bounded_exact_join_late_truncate_discards_applied_delta|test_issue_1642_keyless_inverse_preserves_scale|test_issue_1642_keyless_aliases|test_issue_1642_keyless_add_requires_new_generation)$/)' --retries 0 --no-fail-fast --no-capture -j 1",
+      "command_argv": [
+        "bash",
+        "scripts/run_e2e_tests.sh",
+        "--test",
+        "e2e_differential_bound_tests",
+        "-E",
+        "test(/^(test_bounded_join_refresh_probes_affected_keys_without_source_scan|test_bounded_join_refresh_fallible_condition_ignores_future_rows|test_bounded_join_refresh_unindexed_key_disables_nested_loops|test_bounded_exact_join_concurrent_writer_falls_back_only_when_unverified|test_bounded_exact_join_late_truncate_discards_applied_delta|test_issue_1642_keyless_inverse_preserves_scale|test_issue_1642_keyless_aliases|test_issue_1642_keyless_add_requires_new_generation)$/)",
+        "--retries",
+        "0",
+        "--no-fail-fast",
+        "--no-capture",
+        "-j",
+        "1"
+      ],
+      "required_cases": [
+        "e2e_differential_bound_tests::test_bounded_join_refresh_probes_affected_keys_without_source_scan",
+        "e2e_differential_bound_tests::test_bounded_join_refresh_fallible_condition_ignores_future_rows",
+        "e2e_differential_bound_tests::test_bounded_join_refresh_unindexed_key_disables_nested_loops",
+        "e2e_differential_bound_tests::test_bounded_exact_join_concurrent_writer_falls_back_only_when_unverified",
+        "e2e_differential_bound_tests::test_bounded_exact_join_late_truncate_discards_applied_delta",
+        "e2e_differential_bound_tests::test_issue_1642_keyless_inverse_preserves_scale",
+        "e2e_differential_bound_tests::test_issue_1642_keyless_aliases",
+        "e2e_differential_bound_tests::test_issue_1642_keyless_add_requires_new_generation"
+      ],
+      "e2e_image": "pg_trickle_release_candidate:local",
+      "nextest_retries": 0,
+      "shard": {
+        "id": "bounded-join-refresh-1671",
+        "index": 1,
+        "count": 1
+      },
+      "workload": "small-delta indexed join execution and fallible-predicate safety (#1671/#1792), exact keyed differential joins under concurrent writers and late TRUNCATE (#1671/#1798), and #1642/#1648 keyless window witnesses"
+    },
+    {
+      "id": "centroid-cost-matrix",
+      "kind": "measurement",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": false,
+      "requires_postgresql": true,
+      "suite_version": "0.111.0",
+      "command": "python3 scripts/run_release_centroid_cost.py",
+      "command_argv": [
+        "python3",
+        "scripts/run_release_centroid_cost.py"
+      ],
+      "measurement_file": "qualification-logs/raw/centroid-cost-matrix.json",
+      "e2e_image": "pg_trickle_e2e_pgvector:1.0.0",
+      "nextest_retries": 0,
+      "required_modes": [
+        {
+          "cache_mode": "warm",
+          "concurrent_writer": false
+        },
+        {
+          "cache_mode": "cold",
+          "concurrent_writer": false
+        },
+        {
+          "cache_mode": "warm",
+          "concurrent_writer": true
+        }
+      ],
+      "measured_rounds_per_case": 20,
+      "controlled_writer_hold_ms": 10,
+      "workload": "exact package: 5,000 rows, 384/768/1536 dimensions, small/mid/large/skewed groups, three warmups and 20 measured refreshes for one-row and 2,500-row changes in warm, cold, and controlled-writer modes, with CPU/memory, WAL, tuple visits, buffer counts, lock waits, storage, and state bytes"
+    },
+    {
+      "id": "clone-isolation",
+      "kind": "test",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": false,
+      "requires_postgresql": true,
+      "suite_version": "0.111.0",
+      "command": "bash scripts/run_light_e2e_tests.sh --test e2e_failure_recovery_tests --filter test_recovery_clone_isolation_requires_explicit_adoption --ignored",
+      "command_argv": [
+        "bash",
+        "scripts/run_light_e2e_tests.sh",
+        "--test",
+        "e2e_failure_recovery_tests",
+        "--filter",
+        "test_recovery_clone_isolation_requires_explicit_adoption",
+        "--ignored"
+      ],
+      "required_cases": [
+        "e2e_failure_recovery_tests::test_recovery_clone_isolation_requires_explicit_adoption"
+      ],
+      "workload": "database clone identity mismatch, quarantine, and explicit local adoption"
+    },
+    {
+      "id": "composition",
+      "kind": "test",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": false,
+      "requires_postgresql": true,
+      "suite_version": "0.111.0",
+      "command": "bash scripts/run_light_e2e_tests.sh --test e2e_dvm_composition_tests --filter test_v0873_mandatory_composition_matrix",
+      "command_argv": [
+        "bash",
+        "scripts/run_light_e2e_tests.sh",
+        "--test",
+        "e2e_dvm_composition_tests",
+        "--filter",
+        "test_v0873_mandatory_composition_matrix"
+      ],
+      "workload": "multi-source mutations, duplicates, nullable keys, empty transitions, joins, and aggregates"
+    },
+    {
+      "id": "covering-index-migration-1763",
+      "kind": "test",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": false,
+      "requires_postgresql": true,
+      "suite_version": "0.111.0",
+      "command": "bash scripts/run_e2e_tests.sh --test e2e_upgrade_tests -E 'test(/^test_upgrade_rebuild_row_id_indexes_migration_and_safety$/)' --retries 0 --no-fail-fast --no-capture -j 1",
+      "command_argv": [
+        "bash",
+        "scripts/run_e2e_tests.sh",
+        "--test",
+        "e2e_upgrade_tests",
+        "-E",
+        "test(/^test_upgrade_rebuild_row_id_indexes_migration_and_safety$/)",
+        "--retries",
+        "0",
+        "--no-fail-fast",
+        "--no-capture",
+        "-j",
+        "1"
+      ],
+      "e2e_image": "pg_trickle_release_candidate:local",
+      "nextest_retries": 0,
+      "shard": {
+        "id": "covering-index-migration-1763",
+        "index": 1,
+        "count": 1
+      },
+      "required_cases": [
+        "e2e_upgrade_tests::test_upgrade_rebuild_row_id_indexes_migration_and_safety"
+      ],
+      "workload": "legacy covering row-identity index migration: transactional rollback, catalog-based detection, safe and user index preservation, idempotency, partitioned/keyless/group-by streams, downstream CDC, and 32 KiB payloads"
+    },
+    {
+      "id": "criterion-regression",
+      "kind": "measurement",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": false,
+      "upgrade": false,
+      "requires_postgresql": false,
+      "suite_version": "0.111.0",
+      "command": "python3 scripts/run_release_criterion.py",
+      "command_argv": [
+        "python3",
+        "scripts/run_release_criterion.py"
+      ],
+      "measurement_file": "qualification-logs/raw/criterion.json",
+      "workload": "same-runner v0.110.0 and candidate Criterion microbenchmarks (3 seeded balanced pairs, Ubuntu 24.04 native Linux/AMD64, >10% relative and >=250 ns absolute median gate, material_pair_outliers_below_median_gate warning policy)"
+    },
+    {
+      "id": "database-workloads",
+      "kind": "measurement",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": false,
+      "requires_postgresql": true,
+      "suite_version": "0.111.0",
+      "command": "cargo test --features pg18 --test e2e_bench_tests bench_release_database_workloads -- --ignored --exact --nocapture",
+      "command_argv": [
+        "cargo",
+        "test",
+        "--features",
+        "pg18",
+        "--test",
+        "e2e_bench_tests",
+        "bench_release_database_workloads",
+        "--",
+        "--ignored",
+        "--exact",
+        "--nocapture"
+      ],
+      "measurement_file": "qualification-logs/raw/database-workloads.json",
+      "e2e_image": "pg_trickle_release_candidate:local",
+      "workload": "keyed scan/aggregate, skewed join/aggregate, and small Graph V1 dependency graph"
+    },
+    {
+      "id": "delta-qualification-default-off",
+      "kind": "test",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": false,
+      "requires_postgresql": true,
+      "suite_version": "0.111.0",
+      "command": "bash scripts/run_e2e_tests.sh --test e2e_output_delta_qualification_disabled_tests",
+      "command_argv": [
+        "bash",
+        "scripts/run_e2e_tests.sh",
+        "--test",
+        "e2e_output_delta_qualification_disabled_tests"
+      ],
+      "e2e_image": "pg_trickle_release_candidate:local",
+      "workload": "packaged default-off qualification hook enforcement for on-demand extension loading"
+    },
+    {
+      "id": "delta-v1",
+      "kind": "test",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": false,
+      "requires_postgresql": true,
+      "suite_version": "0.111.0",
+      "command": "bash scripts/run_v108_conformance.sh --test-threads 1 --test e2e_v108_conformance_tests",
+      "command_argv": [
+        "bash",
+        "scripts/run_v108_conformance.sh",
+        "--test-threads",
+        "1",
+        "--test",
+        "e2e_v108_conformance_tests"
+      ],
+      "e2e_image": "pg_trickle_release_candidate:local",
+      "workload": "packaged Delta V1.1 validation, resnapshot fencing, clone adoption, and qualification scenarios"
+    },
+    {
+      "id": "dvm-oracle",
+      "kind": "test",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": false,
+      "requires_postgresql": true,
+      "suite_version": "0.111.0",
+      "command": "bash scripts/run_light_e2e_tests.sh --test e2e_diff_full_equivalence_tests --filter test_diff_full_equivalence_exists_and_not_exists_simultaneous_changes",
+      "command_argv": [
+        "bash",
+        "scripts/run_light_e2e_tests.sh",
+        "--test",
+        "e2e_diff_full_equivalence_tests",
+        "--filter",
+        "test_diff_full_equivalence_exists_and_not_exists_simultaneous_changes"
+      ],
+      "workload": "exact bag equality, duplicates, simultaneous changes, and effective differential strategy"
+    },
+    {
+      "id": "error-transparency",
+      "kind": "test",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": false,
+      "requires_postgresql": true,
+      "suite_version": "0.111.0",
+      "command": "bash scripts/run_e2e_tests.sh --test e2e_differential_bound_tests -E 'test(/^(test_issue_1642_incomplete_window_is_rejected|test_issue_1642_nested_ordinary|test_issue_1761_native_error_fields_survive_preloaded_hooks)$/)' --retries 0 --no-fail-fast --no-capture -j 1",
+      "command_argv": [
+        "bash",
+        "scripts/run_e2e_tests.sh",
+        "--test",
+        "e2e_differential_bound_tests",
+        "-E",
+        "test(/^(test_issue_1642_incomplete_window_is_rejected|test_issue_1642_nested_ordinary|test_issue_1761_native_error_fields_survive_preloaded_hooks)$/)",
+        "--retries",
+        "0",
+        "--no-fail-fast",
+        "--no-capture",
+        "-j",
+        "1"
+      ],
+      "e2e_image": "pg_trickle_release_candidate:local",
+      "nextest_retries": 0,
+      "shard": {
+        "id": "error-transparency",
+        "index": 1,
+        "count": 1
+      },
+      "required_cases": [
+        "e2e_differential_bound_tests::test_issue_1642_incomplete_window_is_rejected",
+        "e2e_differential_bound_tests::test_issue_1642_nested_ordinary",
+        "e2e_differential_bound_tests::test_issue_1761_native_error_fields_survive_preloaded_hooks"
+      ],
+      "workload": "native PostgreSQL error fields, hook chains, transaction recovery and complete CDC windows"
+    },
+    {
+      "id": "error-transparency-pg186",
+      "kind": "test",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": false,
+      "requires_postgresql": true,
+      "suite_version": "0.111.0",
+      "command": "bash scripts/run_light_e2e_tests.sh --test e2e_error_tests --filter test_native_constraint_details_survive_loaded_extension --no-capture",
+      "command_argv": [
+        "bash",
+        "scripts/run_light_e2e_tests.sh",
+        "--test",
+        "e2e_error_tests",
+        "--filter",
+        "test_native_constraint_details_survive_loaded_extension",
+        "--no-capture"
+      ],
+      "nextest_retries": 0,
+      "shard": {
+        "id": "error-transparency-pg186",
+        "index": 1,
+        "count": 1
+      },
+      "required_cases": [
+        "e2e_error_tests::test_native_constraint_details_survive_loaded_extension"
+      ],
+      "workload": "exact release package on PostgreSQL 18.6 with native constraint diagnostics"
+    },
+    {
+      "id": "evidence-archive-integrity",
+      "kind": "check",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": false,
+      "upgrade": false,
+      "requires_postgresql": false,
+      "suite_version": "0.111.0",
+      "command": "python3 -m unittest scripts.test_fetch_evidence_archive",
+      "command_argv": [
+        "python3",
+        "-m",
+        "unittest",
+        "scripts.test_fetch_evidence_archive"
+      ],
+      "workload": "fail-closed missing, truncated, corrupt, substituted, unsafe-path and provenance controls for the pinned external evidence archive"
+    },
+    {
+      "id": "field-regressions",
+      "kind": "measurement",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": false,
+      "requires_postgresql": true,
+      "suite_version": "0.111.0",
+      "command": "python3 scripts/run_release_field_regressions.py",
+      "command_argv": [
+        "python3",
+        "scripts/run_release_field_regressions.py"
+      ],
+      "measurement_file": "qualification-logs/raw/field-regressions.json",
+      "e2e_image": "pg_trickle_release_candidate:local",
+      "required_field_cases": [
+        "1488-on",
+        "1552-sum",
+        "1552-max",
+        "1565-adaptive-off",
+        "1565-adaptive-on",
+        "1486-holdback"
+      ],
+      "workload": "exact-package field regression qualification: #1488 fused-chain delta loss, #1552 bounded-source SUM/MAX materialization, #1565 scheduler starvation (adaptive off/on), and #1486 unrelated-session frontier holdback"
+    },
+    {
+      "id": "frontier-keys-1682",
+      "kind": "test",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": false,
+      "requires_postgresql": true,
+      "suite_version": "0.111.0",
+      "command": "bash scripts/run_e2e_tests.sh --test e2e_v104_conformance_tests -E 'test(/^test_refresh_source_commit_timestamp_tracks_base_and_stream_dependencies$/)' --retries 0 --no-fail-fast --no-capture -j 1",
+      "command_argv": [
+        "bash",
+        "scripts/run_e2e_tests.sh",
+        "--test",
+        "e2e_v104_conformance_tests",
+        "-E",
+        "test(/^test_refresh_source_commit_timestamp_tracks_base_and_stream_dependencies$/)",
+        "--retries",
+        "0",
+        "--no-fail-fast",
+        "--no-capture",
+        "-j",
+        "1"
+      ],
+      "required_cases": [
+        "e2e_v104_conformance_tests::test_refresh_source_commit_timestamp_tracks_base_and_stream_dependencies"
+      ],
+      "e2e_image": "pg_trickle_release_candidate:local",
+      "nextest_retries": 0,
+      "shard": {
+        "id": "frontier-keys-1682",
+        "index": 1,
+        "count": 1
+      },
+      "workload": "source-kind-aware frontier namespace isolation, bounded retained-history probe, and slow-sibling timestamp correctness (#1682/#1787)"
+    },
+    {
+      "id": "graph-v1",
+      "kind": "test",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": false,
+      "requires_postgresql": true,
+      "suite_version": "0.111.0",
+      "command": "bash scripts/run_v108_conformance.sh",
+      "command_argv": [
+        "bash",
+        "scripts/run_v108_conformance.sh"
+      ],
+      "e2e_image": "pg_trickle_release_candidate:local",
+      "workload": "Graph V1.2 features plus compiler-v9 FULL bootstrap, strict differential mutation matrix, rollback, retry, overflow, and exact concat_ws admission negative control"
+    },
+    {
+      "id": "immediate-nested-join-1762",
+      "kind": "test",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": false,
+      "requires_postgresql": true,
+      "suite_version": "0.111.0",
+      "command": "bash scripts/run_e2e_tests.sh --test e2e_ivm_tests --test e2e_join_tests -E 'test(/^(test_ivm_issue_1762_union_all_nested_uuid_join_computed_projection|test_ivm_issue_1762_custom_equality_operator_and_search_path|test_differential_issue_1762_union_all_nested_uuid_join_and_custom_equality)$/)' --retries 0 --no-fail-fast --no-capture -j 1",
+      "command_argv": [
+        "bash",
+        "scripts/run_e2e_tests.sh",
+        "--test",
+        "e2e_ivm_tests",
+        "--test",
+        "e2e_join_tests",
+        "-E",
+        "test(/^(test_ivm_issue_1762_union_all_nested_uuid_join_computed_projection|test_ivm_issue_1762_custom_equality_operator_and_search_path|test_differential_issue_1762_union_all_nested_uuid_join_and_custom_equality)$/)",
+        "--retries",
+        "0",
+        "--no-fail-fast",
+        "--no-capture",
+        "-j",
+        "1"
+      ],
+      "e2e_image": "pg_trickle_release_candidate:local",
+      "nextest_retries": 0,
+      "shard": {
+        "id": "immediate-nested-join-1762",
+        "index": 1,
+        "count": 1
+      },
+      "required_cases": [
+        "e2e_ivm_tests::test_ivm_issue_1762_union_all_nested_uuid_join_computed_projection",
+        "e2e_ivm_tests::test_ivm_issue_1762_custom_equality_operator_and_search_path",
+        "e2e_join_tests::test_differential_issue_1762_union_all_nested_uuid_join_and_custom_equality"
+      ],
+      "workload": "IMMEDIATE and DIFFERENTIAL maintenance for nested UUID equality joins with computed text and JSON-derived projections inside UNION ALL, including custom equality operators and defining_search_path cache isolation"
+    },
+    {
+      "id": "live-rag-100k",
+      "kind": "measurement",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": false,
+      "requires_postgresql": true,
+      "suite_version": "0.111.0",
+      "command": "python3 benchmarks/pgvector/run_release_live_rag.py --rows 10000 100000 --dimensions 384 768 1536",
+      "command_argv": [
+        "python3",
+        "benchmarks/pgvector/run_release_live_rag.py",
+        "--rows",
+        "10000",
+        "100000",
+        "--dimensions",
+        "384",
+        "768",
+        "1536"
+      ],
+      "measurement_file": "qualification-logs/raw/live-rag-100k.json",
+      "e2e_image": "pg_trickle_e2e_pgvector:1.0.0",
+      "workload": "exact v0.111.0 package; 10,000- and 100,000-document mixed update/insert/delete workloads at 384, 768 and 1,536 dimensions with one concurrent reader"
+    },
+    {
+      "id": "logical-restore",
+      "kind": "test",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": false,
+      "requires_postgresql": true,
+      "suite_version": "0.111.0",
+      "command": "bash scripts/run_light_e2e_tests.sh --test e2e_pg_dump_tests",
+      "command_argv": [
+        "bash",
+        "scripts/run_light_e2e_tests.sh",
+        "--test",
+        "e2e_pg_dump_tests"
+      ],
+      "workload": "logical database restore, local identity validation, and quarantine"
+    },
+    {
+      "id": "monitoring-contract",
+      "kind": "check",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": false,
+      "upgrade": false,
+      "requires_postgresql": false,
+      "suite_version": "0.111.0",
+      "command": "python3 scripts/check_monitoring_contract.py",
+      "command_argv": [
+        "python3",
+        "scripts/check_monitoring_contract.py"
+      ],
+      "workload": "monitoring views, metrics, and documented contract validation"
+    },
+    {
+      "id": "operator-route-a",
+      "kind": "test",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": false,
+      "requires_postgresql": true,
+      "suite_version": "0.111.0",
+      "command": "bash scripts/run_light_e2e_tests.sh --test e2e_v107_operator_route_tests",
+      "command_argv": [
+        "bash",
+        "scripts/run_light_e2e_tests.sh",
+        "--test",
+        "e2e_v107_operator_route_tests"
+      ],
+      "workload": "first isolated execution of the documented admission, pause, resume, alter, and repair route"
+    },
+    {
+      "id": "operator-route-b",
+      "kind": "test",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": false,
+      "requires_postgresql": true,
+      "suite_version": "0.111.0",
+      "command": "bash scripts/run_light_e2e_tests.sh --test e2e_v107_operator_route_tests",
+      "command_argv": [
+        "bash",
+        "scripts/run_light_e2e_tests.sh",
+        "--test",
+        "e2e_v107_operator_route_tests"
+      ],
+      "workload": "second isolated execution of the documented admission, pause, resume, alter, and repair route"
+    },
+    {
+      "id": "package-smoke",
+      "kind": "test",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": false,
+      "requires_postgresql": true,
+      "suite_version": "0.111.0",
+      "command": "bash scripts/run_light_e2e_tests.sh --test e2e_smoke_tests",
+      "command_argv": [
+        "bash",
+        "scripts/run_light_e2e_tests.sh",
+        "--test",
+        "e2e_smoke_tests"
+      ],
+      "workload": "installed release package, extension load, differential create, refresh, and exact result"
+    },
+    {
+      "id": "partition-retention",
+      "kind": "test",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": false,
+      "requires_postgresql": true,
+      "suite_version": "0.111.0",
+      "command": "bash scripts/run_e2e_tests.sh --test e2e_partition_tests -E test(/^(test_retention_concurrent_detach_preserves_retained_history|test_retention_trim_partitioned_stream_storage)$/)",
+      "command_argv": [
+        "bash",
+        "scripts/run_e2e_tests.sh",
+        "--test",
+        "e2e_partition_tests",
+        "-E",
+        "test(/^(test_retention_concurrent_detach_preserves_retained_history|test_retention_trim_partitioned_stream_storage)$/)"
+      ],
+      "e2e_image": "pg_trickle_release_candidate:local",
+      "nextest_retries": 0,
+      "required_cases": [
+        "e2e_partition_tests::test_retention_trim_partitioned_stream_storage",
+        "e2e_partition_tests::test_retention_concurrent_detach_preserves_retained_history"
+      ],
+      "workload": "release-candidate TRIM and RETAIN behavior, including preserved history and concurrent partition detach"
+    },
+    {
+      "id": "pending-data-upgrade",
+      "kind": "check",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": true,
+      "requires_postgresql": true,
+      "suite_version": "0.111.0",
+      "command": "bash scripts/qualify_live_package_upgrade.sh 0.106.1 0.111.0",
+      "command_argv": [
+        "bash",
+        "scripts/qualify_live_package_upgrade.sh",
+        "0.106.1",
+        "0.111.0"
+      ],
+      "workload": "pg-mdm-pinned v0.106.1 package upgraded to v0.111.0: reject active consumers, require explicit resnapshot and protected FULL rebuild, preserve pending changes and durable consumer data, reject stale resnapshot tokens, then activate fresh baselines"
+    },
+    {
+      "id": "pgvector-0.8.7",
+      "kind": "test",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": false,
+      "requires_postgresql": true,
+      "suite_version": "0.111.0",
+      "command": "python3 scripts/run_release_pgvector_suite.py 0.8.7",
+      "command_argv": [
+        "python3",
+        "scripts/run_release_pgvector_suite.py",
+        "0.8.7"
+      ],
+      "e2e_image": "pg_trickle_e2e_pgvector:0.8.7",
+      "nextest_retries": 0,
+      "required_cases": [
+        "e2e_pgvector_tests::test_centroid_randomized_refresh_churn_matches_native_avg",
+        "e2e_pgvector_tests::test_centroid_long_running_drift_matches_native_avg",
+        "e2e_pgvector_tests::test_centroid_diverse_384_dimensional_drift_matches_native_avg",
+        "e2e_pgvector_tests::test_centroid_diverse_768_dimensional_drift_matches_native_avg",
+        "e2e_pgvector_tests::test_centroid_diverse_high_dimensional_drift_matches_native_avg",
+        "e2e_pgvector_tests::test_centroid_crash_recovers_committed_source_and_rolls_back_refresh",
+        "e2e_pgvector_tests::test_centroid_opt_in_applies_and_falls_back_after_corruption",
+        "e2e_pgvector_tests::test_centroid_missing_state_rebuilds_or_stays_unbound",
+        "e2e_pgvector_tests::test_centroid_repeated_large_rewrites_do_not_rebase_every_refresh",
+        "e2e_pgvector_tests::test_centroid_unsafe_rebase_remains_unbound_without_retry_storm",
+        "e2e_pgvector_tests::test_centroid_refresh_serializes_concurrent_source_writer",
+        "e2e_pgvector_tests::test_centroid_source_ahead_fallback_is_reported",
+        "e2e_pgvector_tests::test_centroid_cost_model_accepts_real_refresh_history",
+        "e2e_pgvector_tests::test_pgvector_compat_installed_version",
+        "e2e_pgvector_tests::test_pgvector_distance_types_and_functions_differential",
+        "e2e_pgvector_tests::test_embedding_stream_table_v2_metrics_and_options",
+        "e2e_pgvector_tests::test_embedding_stream_table_halfvec_and_sparsevec_indexes",
+        "e2e_pgvector_tests::test_distance_subscription_typed_predicates_and_authorization",
+        "e2e_pgvector_tests::test_distance_subscription_notifies_only_membership_crossings",
+        "e2e_pgvector_tests::test_distance_subscription_duplicate_predicates_with_user_trigger",
+        "e2e_pgvector_tests::test_distance_subscription_concurrent_commit_and_rollback",
+        "e2e_pgvector_tests::test_distance_subscription_trigger_concurrent_commit_and_rollback",
+        "e2e_pgvector_tests::test_ann_worker_allows_reads_and_refresh_during_concurrent_reindex",
+        "e2e_pgvector_tests::test_ann_worker_rebuilds_only_the_requested_index",
+        "e2e_pgvector_tests::test_ann_worker_rebuilds_only_the_requested_partition_leaf",
+        "e2e_pgvector_tests::test_ann_worker_rejects_a_replaced_index",
+        "e2e_pgvector_tests::test_ann_worker_revalidates_index_after_claim",
+        "e2e_pgvector_tests::test_ann_worker_records_backend_cancellation",
+        "e2e_pgvector_tests::test_ann_supervisor_allows_restricted_reads_and_writes_during_reindex",
+        "e2e_pgvector_tests::test_ann_worker_records_lock_timeout_and_can_retry",
+        "e2e_pgvector_tests::test_ann_worker_retries_after_restart_during_concurrent_reindex",
+        "e2e_pgvector_hybrid_tests::test_tenant_tutorial_sql_runs_with_isolated_reader",
+        "e2e_pgvector_revision_tests::test_revision_safe_generation_and_model_rollover",
+        "e2e_pgvector_tests::test_ann_request_listing_filters_privileges_and_pages",
+        "e2e_pgvector_tests::test_ann_supervisor_processes_authorized_request",
+        "e2e_pgvector_tests::test_ann_supervisor_reconnects_after_database_restart",
+        "e2e_pgvector_tests::test_ann_supervisor_bounds_repeated_failures",
+        "e2e_pgvector_tests::test_ann_supervisor_waits_for_natural_worker_cooldown",
+        "e2e_pgvector_tests::test_ann_supervisor_natural_repeated_failure_backoff",
+        "e2e_pgvector_tests::test_ann_worker_sustains_reads_and_refresh_during_concurrent_reindex",
+        "e2e_pgvector_tests::test_ann_supervisor_sustains_reads_and_refresh_during_concurrent_reindex",
+        "e2e_pgvector_revision_tests::test_live_rag_model_rollover_hides_old_results_until_reconciled",
+        "e2e_pgvector_revision_tests::test_live_rag_converges_after_writes_during_maintenance",
+        "e2e_pgvector_revision_tests::test_live_rag_converges_after_writes_during_active_maintenance",
+        "e2e_pgvector_revision_tests::test_live_rag_recovers_after_maintenance_cancellation",
+        "e2e_pgvector_revision_tests::test_live_rag_recovers_after_database_crash_during_maintenance",
+        "e2e_pgvector_revision_tests::test_live_rag_paced_writes_and_tenant_reads_during_refresh",
+        "e2e_bench_tests::pgvector_workload::centroid_benchmark_oracle_rejects_missing_components",
+        "e2e_pgvector_tests::test_centroid_change_limit_probe_rejects_only_certain_windows",
+        "e2e_pgvector_tests::test_centroid_change_limit_probe_handles_key_shapes"
+      ],
+      "workload": "candidate package with pgvector 0.8.7: 2,000-call centroid drift at 3/384/768/1536 dimensions, corpus, index plans, notifications and maintenance"
+    },
+    {
+      "id": "pgvector-1.0.0",
+      "kind": "test",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": false,
+      "requires_postgresql": true,
+      "suite_version": "0.111.0",
+      "command": "python3 scripts/run_release_pgvector_suite.py 1.0.0",
+      "command_argv": [
+        "python3",
+        "scripts/run_release_pgvector_suite.py",
+        "1.0.0"
+      ],
+      "e2e_image": "pg_trickle_e2e_pgvector:1.0.0",
+      "nextest_retries": 0,
+      "required_cases": [
+        "e2e_pgvector_tests::test_centroid_randomized_refresh_churn_matches_native_avg",
+        "e2e_pgvector_tests::test_centroid_long_running_drift_matches_native_avg",
+        "e2e_pgvector_tests::test_centroid_diverse_384_dimensional_drift_matches_native_avg",
+        "e2e_pgvector_tests::test_centroid_diverse_768_dimensional_drift_matches_native_avg",
+        "e2e_pgvector_tests::test_centroid_diverse_high_dimensional_drift_matches_native_avg",
+        "e2e_pgvector_tests::test_centroid_crash_recovers_committed_source_and_rolls_back_refresh",
+        "e2e_pgvector_tests::test_centroid_opt_in_applies_and_falls_back_after_corruption",
+        "e2e_pgvector_tests::test_centroid_missing_state_rebuilds_or_stays_unbound",
+        "e2e_pgvector_tests::test_centroid_repeated_large_rewrites_do_not_rebase_every_refresh",
+        "e2e_pgvector_tests::test_centroid_unsafe_rebase_remains_unbound_without_retry_storm",
+        "e2e_pgvector_tests::test_centroid_refresh_serializes_concurrent_source_writer",
+        "e2e_pgvector_tests::test_centroid_source_ahead_fallback_is_reported",
+        "e2e_pgvector_tests::test_centroid_cost_model_accepts_real_refresh_history",
+        "e2e_pgvector_tests::test_pgvector_compat_installed_version",
+        "e2e_pgvector_tests::test_pgvector_distance_types_and_functions_differential",
+        "e2e_pgvector_tests::test_embedding_stream_table_v2_metrics_and_options",
+        "e2e_pgvector_tests::test_embedding_stream_table_halfvec_and_sparsevec_indexes",
+        "e2e_pgvector_tests::test_distance_subscription_typed_predicates_and_authorization",
+        "e2e_pgvector_tests::test_distance_subscription_notifies_only_membership_crossings",
+        "e2e_pgvector_tests::test_distance_subscription_duplicate_predicates_with_user_trigger",
+        "e2e_pgvector_tests::test_distance_subscription_concurrent_commit_and_rollback",
+        "e2e_pgvector_tests::test_distance_subscription_trigger_concurrent_commit_and_rollback",
+        "e2e_pgvector_tests::test_ann_worker_allows_reads_and_refresh_during_concurrent_reindex",
+        "e2e_pgvector_tests::test_ann_worker_rebuilds_only_the_requested_index",
+        "e2e_pgvector_tests::test_ann_worker_rebuilds_only_the_requested_partition_leaf",
+        "e2e_pgvector_tests::test_ann_worker_rejects_a_replaced_index",
+        "e2e_pgvector_tests::test_ann_worker_revalidates_index_after_claim",
+        "e2e_pgvector_tests::test_ann_worker_records_backend_cancellation",
+        "e2e_pgvector_tests::test_ann_supervisor_allows_restricted_reads_and_writes_during_reindex",
+        "e2e_pgvector_tests::test_ann_worker_records_lock_timeout_and_can_retry",
+        "e2e_pgvector_tests::test_ann_worker_retries_after_restart_during_concurrent_reindex",
+        "e2e_pgvector_hybrid_tests::test_tenant_tutorial_sql_runs_with_isolated_reader",
+        "e2e_pgvector_revision_tests::test_revision_safe_generation_and_model_rollover",
+        "e2e_pgvector_tests::test_ann_request_listing_filters_privileges_and_pages",
+        "e2e_pgvector_tests::test_ann_supervisor_processes_authorized_request",
+        "e2e_pgvector_tests::test_ann_supervisor_reconnects_after_database_restart",
+        "e2e_pgvector_tests::test_ann_supervisor_bounds_repeated_failures",
+        "e2e_pgvector_tests::test_ann_supervisor_waits_for_natural_worker_cooldown",
+        "e2e_pgvector_tests::test_ann_supervisor_natural_repeated_failure_backoff",
+        "e2e_pgvector_tests::test_ann_worker_sustains_reads_and_refresh_during_concurrent_reindex",
+        "e2e_pgvector_tests::test_ann_supervisor_sustains_reads_and_refresh_during_concurrent_reindex",
+        "e2e_pgvector_revision_tests::test_live_rag_model_rollover_hides_old_results_until_reconciled",
+        "e2e_pgvector_revision_tests::test_live_rag_converges_after_writes_during_maintenance",
+        "e2e_pgvector_revision_tests::test_live_rag_converges_after_writes_during_active_maintenance",
+        "e2e_pgvector_revision_tests::test_live_rag_recovers_after_maintenance_cancellation",
+        "e2e_pgvector_revision_tests::test_live_rag_recovers_after_database_crash_during_maintenance",
+        "e2e_pgvector_revision_tests::test_live_rag_paced_writes_and_tenant_reads_during_refresh",
+        "e2e_bench_tests::pgvector_workload::centroid_benchmark_oracle_rejects_missing_components",
+        "e2e_pgvector_upgrade_tests::test_pgvector_upgrade_087_to_100",
+        "e2e_pgvector_tests::test_centroid_change_limit_probe_rejects_only_certain_windows",
+        "e2e_pgvector_tests::test_centroid_change_limit_probe_handles_key_shapes"
+      ],
+      "workload": "candidate package with pgvector 1.0.0: 2,000-call centroid drift at 3/384/768/1536 dimensions, corpus, index plans, notifications and maintenance; real 0.8.7 to 1.0.0 binary/catalog upgrade with existing streams, indexes, subscription and centroid state"
+    },
+    {
+      "id": "pgvector-catalog-upgrade",
+      "kind": "test",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": true,
+      "requires_postgresql": true,
+      "suite_version": "0.111.0",
+      "command": "bash scripts/run_release_pgvector_upgrade.sh",
+      "command_argv": [
+        "bash",
+        "scripts/run_release_pgvector_upgrade.sh"
+      ],
+      "nextest_retries": 0,
+      "required_cases": [
+        "e2e_upgrade_tests::test_upgrade_embedding_helpers_from_01083",
+        "e2e_upgrade_tests::test_upgrade_preserves_existing_vector_expression_index",
+        "e2e_upgrade_tests::test_upgrade_distance_subscriptions_preserves_legacy_rows",
+        "e2e_upgrade_tests::test_upgrade_ann_epoch_handles_old_catalog_and_rollback"
+      ],
+      "workload": "v0.108.3 catalog snapshot on candidate binary: vector helpers, legacy subscriptions, index identity and transactional rollback"
+    },
+    {
+      "id": "pgxn-source-preflight",
+      "kind": "measurement",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "runtime_payload_source": "pgxn-source-build",
+      "required_case_source": "measurement",
+      "upgrade": true,
+      "requires_postgresql": true,
+      "suite_version": "0.111.0",
+      "command": "python3 scripts/run_pgxn_preflight.py",
+      "command_argv": [
+        "python3",
+        "scripts/run_pgxn_preflight.py"
+      ],
+      "required_cases": [
+        "archive-build-and-verification",
+        "source-build",
+        "fresh-install-smoke",
+        "published-v0.110.0-upgrade",
+        "supported-upgrade-matrix",
+        "unsupported-source-and-overlay-containment"
+      ],
+      "workload": "build and verify the PGXN source archive, build from the extracted archive, then smoke-test fresh install, published v0.110.0 upgrade, supported source matrix and unsupported 0.106.0 containment without publishing",
+      "measurement_file": "qualification-logs/raw/pgxn-source-preflight.json",
+      "nextest_retries": 0
+    },
+    {
+      "id": "polling-snapshot-witness",
+      "kind": "measurement",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": false,
+      "requires_postgresql": true,
+      "suite_version": "0.111.0",
+      "command": "bash scripts/run_e2e_tests.sh --test-threads 1 --test e2e_differential_bound_tests --test e2e_polling_baseline_tests --test e2e_scheduler_tests -E test(/^(polling_multiset_preserves_duplicate_and_null_deltas|polling_rescan_uses_the_captured_matview_image|polling_snapshot_and_cdc_roll_back_with_failed_differential_refresh|polling_snapshot_noop_performance_witness|polling_snapshot_proof_preserves_numeric_scale_and_replaces_unsupported_types|test_polling_full_baseline_does_not_replay_materialized_changes|test_scheduler_fanout_shared_matview_changes_refresh_both_consumers)$/) --run-ignored all --retries 0 --no-capture",
+      "command_argv": [
+        "bash",
+        "scripts/run_e2e_tests.sh",
+        "--test-threads",
+        "1",
+        "--test",
+        "e2e_differential_bound_tests",
+        "--test",
+        "e2e_polling_baseline_tests",
+        "--test",
+        "e2e_scheduler_tests",
+        "-E",
+        "test(/^(polling_multiset_preserves_duplicate_and_null_deltas|polling_rescan_uses_the_captured_matview_image|polling_snapshot_and_cdc_roll_back_with_failed_differential_refresh|polling_snapshot_noop_performance_witness|polling_snapshot_proof_preserves_numeric_scale_and_replaces_unsupported_types|test_polling_full_baseline_does_not_replay_materialized_changes|test_scheduler_fanout_shared_matview_changes_refresh_both_consumers)$/)",
+        "--run-ignored",
+        "all",
+        "--retries",
+        "0",
+        "--no-capture"
+      ],
+      "workload": "final-candidate installed Linux/amd64 PostgreSQL 18 polling snapshot witness; reports source reads, comparison proof, snapshot writes, WAL, filenode and latency",
+      "required_cases": [
+        "e2e_differential_bound_tests::polling_snapshot_noop_performance_witness",
+        "e2e_differential_bound_tests::polling_rescan_uses_the_captured_matview_image",
+        "e2e_differential_bound_tests::polling_snapshot_proof_preserves_numeric_scale_and_replaces_unsupported_types",
+        "e2e_differential_bound_tests::polling_snapshot_and_cdc_roll_back_with_failed_differential_refresh",
+        "e2e_differential_bound_tests::polling_multiset_preserves_duplicate_and_null_deltas",
+        "e2e_polling_baseline_tests::test_polling_full_baseline_does_not_replay_materialized_changes",
+        "e2e_scheduler_tests::test_scheduler_fanout_shared_matview_changes_refresh_both_consumers"
+      ],
+      "e2e_image": "pg_trickle_release_candidate:local",
+      "nextest_retries": 0,
+      "measurement_file": "qualification-logs/raw/polling-snapshot-witness.json",
+      "shard": {
+        "id": "polling-optimization",
+        "index": 1,
+        "count": 1
+      }
+    },
+    {
+      "id": "publication-recovery",
+      "kind": "test",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": false,
+      "requires_postgresql": true,
+      "suite_version": "0.111.0",
+      "command": "bash scripts/run_light_e2e_tests.sh --no-capture --test e2e_publication_crash_recovery_tests",
+      "command_argv": [
+        "bash",
+        "scripts/run_light_e2e_tests.sh",
+        "--no-capture",
+        "--test",
+        "e2e_publication_crash_recovery_tests"
+      ],
+      "e2e_image": "pg_trickle_release_candidate:local",
+      "shard": {
+        "id": "publication-topology",
+        "index": 3,
+        "count": 3
+      },
+      "required_cases": [
+        "e2e_publication_crash_recovery_tests::test_publication_recovery_initial_sync_dml_and_setup_failures",
+        "e2e_publication_crash_recovery_tests::test_publication_recovery_subscriber_restart_catches_up",
+        "e2e_publication_crash_recovery_tests::test_publication_recovery_publisher_crash_retains_slot_and_catches_up",
+        "e2e_publication_crash_recovery_tests::test_publication_recovery_interrupted_catchup_and_negative_controls"
+      ],
+      "workload": "candidate-package publisher and subscriber topology with exact initial sync, DML, subscriber restart, publisher crash recovery, interrupted apply recovery, setup failures, and retained server logs"
+    },
+    {
+      "id": "published-upgrade-1090",
+      "kind": "check",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": true,
+      "requires_postgresql": true,
+      "suite_version": "0.111.0",
+      "command": "bash scripts/qualify_live_package_upgrade.sh 0.109.0 0.111.0",
+      "command_argv": [
+        "bash",
+        "scripts/qualify_live_package_upgrade.sh",
+        "0.109.0",
+        "0.111.0"
+      ],
+      "e2e_image": "pg_trickle_release_candidate:local",
+      "workload": "published v0.109.0 Linux/amd64 package to exact v0.111.0 candidate with populated state and pending changes"
+    },
+    {
+      "id": "published-upgrade-1100",
+      "kind": "check",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": true,
+      "requires_postgresql": true,
+      "suite_version": "0.111.0",
+      "command": "bash scripts/qualify_live_package_upgrade.sh 0.110.0 0.111.0",
+      "command_argv": [
+        "bash",
+        "scripts/qualify_live_package_upgrade.sh",
+        "0.110.0",
+        "0.111.0"
+      ],
+      "e2e_image": "pg_trickle_release_candidate:local",
+      "workload": "published v0.110.0 Linux/amd64 package to exact v0.111.0 candidate with populated state and pending changes"
+    },
+    {
+      "id": "query-family-fixtures",
+      "kind": "test",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": false,
+      "requires_postgresql": true,
+      "suite_version": "0.111.0",
+      "command": "bash scripts/run_v107_support_tests.sh",
+      "command_argv": [
+        "bash",
+        "scripts/run_v107_support_tests.sh"
+      ],
+      "required_cases": [
+        "e2e_stmt_cdc_tests::test_stmt_cdc_default_trigger_is_statement_level",
+        "e2e_cte_tests::test_recursive_cte_non_monotone_agg_subquery_recomputation",
+        "e2e_window_incremental_tests::test_row_number_rejected_candidate_converges_via_partition_recompute",
+        "e2e_dvm_composition_tests::test_v0873_mandatory_composition_matrix",
+        "e2e_diff_full_equivalence_tests::test_diff_full_equivalence_intersect",
+        "e2e_v078_tests::test_dvm1_case_in_list_mutable_full_fallback"
+      ],
+      "workload": "statement capture, recursive-result, partition and group recomputation, and visible FULL fallbacks"
+    },
+    {
+      "id": "recovery",
+      "kind": "test",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": false,
+      "requires_postgresql": true,
+      "suite_version": "0.111.0",
+      "nextest_retries": 0,
+      "command": "bash scripts/run_e2e_tests.sh --test-threads 1 --test e2e_failure_recovery_tests --test e2e_dvm_failpoint_tests --test e2e_refresh_atomicity_tests -E 'test(/^(test_cancel_backend_during_refresh_recovers|test_dvm_failpoint_preserves_last_committed_result_and_recovers|test_lock_timeout_during_refresh|test_refresh_after_apply_failure_rolls_back|test_refresh_auxiliary_state_failure_rolls_back|test_refresh_caller_rollback_preserves_committed_state|test_refresh_concurrent_writer_preserves_next_batch|test_refresh_early_progress_control_is_detected|test_refresh_finalization_failure_rolls_back|test_refresh_partial_finalization_control_is_detected|test_refresh_savepoint_rollback_preserves_outer_transaction|test_refresh_two_callers_publish_one_consistent_result|test_scheduler_pause_drain_protects_transitive_immediate_descendant|test_scheduler_pause_drain_waits_for_witnessed_inline_refresh|test_scheduler_pause_rejects_dispatch_queued_after_pause_returns|test_scheduler_repeatable_read_job_rechecks_pause_before_refresh|test_statement_timeout_during_refresh_recovers)$/)'",
+      "command_argv": [
+        "bash",
+        "scripts/run_e2e_tests.sh",
+        "--test-threads",
+        "1",
+        "--test",
+        "e2e_failure_recovery_tests",
+        "--test",
+        "e2e_dvm_failpoint_tests",
+        "--test",
+        "e2e_refresh_atomicity_tests",
+        "-E",
+        "test(/^(test_cancel_backend_during_refresh_recovers|test_dvm_failpoint_preserves_last_committed_result_and_recovers|test_lock_timeout_during_refresh|test_refresh_after_apply_failure_rolls_back|test_refresh_auxiliary_state_failure_rolls_back|test_refresh_caller_rollback_preserves_committed_state|test_refresh_concurrent_writer_preserves_next_batch|test_refresh_early_progress_control_is_detected|test_refresh_finalization_failure_rolls_back|test_refresh_partial_finalization_control_is_detected|test_refresh_savepoint_rollback_preserves_outer_transaction|test_refresh_two_callers_publish_one_consistent_result|test_scheduler_pause_drain_protects_transitive_immediate_descendant|test_scheduler_pause_drain_waits_for_witnessed_inline_refresh|test_scheduler_pause_rejects_dispatch_queued_after_pause_returns|test_scheduler_repeatable_read_job_rechecks_pause_before_refresh|test_statement_timeout_during_refresh_recovers)$/)"
+      ],
+      "e2e_image": "pg_trickle_release_candidate:local",
+      "shard": {
+        "id": "failure-recovery",
+        "index": 2,
+        "count": 3
+      },
+      "required_cases": [
+        "e2e_failure_recovery_tests::test_lock_timeout_during_refresh",
+        "e2e_failure_recovery_tests::test_statement_timeout_during_refresh_recovers",
+        "e2e_failure_recovery_tests::test_cancel_backend_during_refresh_recovers",
+        "e2e_dvm_failpoint_tests::test_dvm_failpoint_preserves_last_committed_result_and_recovers",
+        "e2e_refresh_atomicity_tests::test_refresh_after_apply_failure_rolls_back",
+        "e2e_refresh_atomicity_tests::test_refresh_finalization_failure_rolls_back",
+        "e2e_refresh_atomicity_tests::test_refresh_caller_rollback_preserves_committed_state",
+        "e2e_refresh_atomicity_tests::test_refresh_savepoint_rollback_preserves_outer_transaction",
+        "e2e_refresh_atomicity_tests::test_refresh_two_callers_publish_one_consistent_result",
+        "e2e_refresh_atomicity_tests::test_refresh_concurrent_writer_preserves_next_batch",
+        "e2e_refresh_atomicity_tests::test_refresh_auxiliary_state_failure_rolls_back",
+        "e2e_refresh_atomicity_tests::test_refresh_partial_finalization_control_is_detected",
+        "e2e_refresh_atomicity_tests::test_refresh_early_progress_control_is_detected",
+        "e2e_refresh_atomicity_tests::test_scheduler_pause_drain_protects_transitive_immediate_descendant",
+        "e2e_refresh_atomicity_tests::test_scheduler_pause_drain_waits_for_witnessed_inline_refresh",
+        "e2e_refresh_atomicity_tests::test_scheduler_pause_rejects_dispatch_queued_after_pause_returns",
+        "e2e_refresh_atomicity_tests::test_scheduler_repeatable_read_job_rechecks_pause_before_refresh"
+      ],
+      "workload": "witnessed timeout, lock, cancellation, and scheduler failpoint recovery against the candidate package"
+    },
+    {
+      "id": "recreation",
+      "kind": "test",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": false,
+      "requires_postgresql": true,
+      "suite_version": "0.111.0",
+      "command": "bash scripts/run_light_e2e_tests.sh --test e2e_upgrade_tests --filter test_upgrade_drop_recreate_roundtrip",
+      "command_argv": [
+        "bash",
+        "scripts/run_light_e2e_tests.sh",
+        "--test",
+        "e2e_upgrade_tests",
+        "--filter",
+        "test_upgrade_drop_recreate_roundtrip"
+      ],
+      "required_cases": [
+        "e2e_upgrade_tests::test_upgrade_drop_recreate_roundtrip"
+      ],
+      "workload": "supported drop-and-recreate extension path with the packaged candidate"
+    },
+    {
+      "id": "release-gate",
+      "kind": "check",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": false,
+      "upgrade": false,
+      "requires_postgresql": false,
+      "suite_version": "0.111.0",
+      "command": "python3 scripts/v0_111_0_release_gate.py",
+      "command_argv": [
+        "python3",
+        "scripts/v0_111_0_release_gate.py"
+      ],
+      "workload": "qualification contract, workflow publication dependencies, and failed-evidence negative controls"
+    },
+    {
+      "id": "resource-boundaries",
+      "kind": "test",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": false,
+      "requires_postgresql": true,
+      "suite_version": "0.111.0",
+      "command": "bash scripts/run_v107_resource_tests.sh",
+      "command_argv": [
+        "bash",
+        "scripts/run_v107_resource_tests.sh"
+      ],
+      "e2e_image": "pg_trickle_release_candidate:local",
+      "required_cases": [
+        "e2e_coverage_error_tests::test_wb2_wide_table_gt63_cols_differential_refresh",
+        "e2e_buffer_growth_tests::test_buffer_growth_triggers_full_fallback",
+        "e2e_failure_recovery_tests::test_cancel_backend_during_refresh_recovers"
+      ],
+      "workload": "wide rows, oversized change buffers, FULL fallback, and cancellation recovery"
+    },
+    {
+      "id": "retention-upgrade-1084",
+      "kind": "check",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": true,
+      "requires_postgresql": true,
+      "suite_version": "0.111.0",
+      "command": "bash scripts/qualify_live_package_upgrade.sh 0.108.4 0.111.0",
+      "command_argv": [
+        "bash",
+        "scripts/qualify_live_package_upgrade.sh",
+        "0.108.4",
+        "0.111.0"
+      ],
+      "workload": "exact v0.111.0 candidate applied directly to the archived v0.108.4 install catalog; verify retention stays disabled by default, then exercise RETAIN and the DDL hook"
+    },
+    {
+      "id": "row-identity-upgrade",
+      "kind": "test",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": true,
+      "requires_postgresql": true,
+      "suite_version": "0.111.0",
+      "command": "bash scripts/run_release_identity_upgrade.sh",
+      "command_argv": [
+        "bash",
+        "scripts/run_release_identity_upgrade.sh"
+      ],
+      "required_cases": [
+        "e2e_upgrade_tests::test_upgrade_v1082_rebuilds_bpchar_identity_before_differential"
+      ],
+      "shard": {
+        "id": "row-identity-upgrade",
+        "index": 1,
+        "count": 1
+      },
+      "workload": "V2 bpchar identity upgrade, failed rebuild preservation, protected V3 rebuild, and subsequent differential refresh"
+    },
+    {
+      "id": "scheduler-eligibility-1681",
+      "kind": "test",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": false,
+      "requires_postgresql": true,
+      "suite_version": "0.111.0",
+      "command": "bash scripts/run_e2e_tests.sh --test e2e_bgworker_tests --test e2e_mixed_mode_dag_tests -E 'test(/^(test_scheduler_idle_catalog_scaling_and_fresh_state|test_scheduler_eligibility_state_change_and_groups|test_diamond_convergence_cascades_while_other_branch_is_not_due)$/)' --retries 0 --no-fail-fast --no-capture -j 1",
+      "command_argv": [
+        "bash",
+        "scripts/run_e2e_tests.sh",
+        "--test",
+        "e2e_bgworker_tests",
+        "--test",
+        "e2e_mixed_mode_dag_tests",
+        "-E",
+        "test(/^(test_scheduler_idle_catalog_scaling_and_fresh_state|test_scheduler_eligibility_state_change_and_groups|test_diamond_convergence_cascades_while_other_branch_is_not_due)$/)",
+        "--retries",
+        "0",
+        "--no-fail-fast",
+        "--no-capture",
+        "-j",
+        "1"
+      ],
+      "required_cases": [
+        "e2e_bgworker_tests::test_scheduler_idle_catalog_scaling_and_fresh_state",
+        "e2e_bgworker_tests::test_scheduler_eligibility_state_change_and_groups",
+        "e2e_mixed_mode_dag_tests::test_diamond_convergence_cascades_while_other_branch_is_not_due"
+      ],
+      "e2e_image": "pg_trickle_release_candidate:local",
+      "nextest_retries": 0,
+      "shard": {
+        "id": "scheduler-eligibility-1681",
+        "index": 1,
+        "count": 1
+      },
+      "workload": "idle scheduler metadata-loading reduction, due-work correctness, sequential and parallel dispatch (#1681/#1793), and downstream scheduler fairness/convergence (#1671/#1799)"
+    },
+    {
+      "id": "semantic-negative-control",
+      "kind": "test",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": false,
+      "requires_postgresql": true,
+      "suite_version": "0.111.0",
+      "command": "bash scripts/run_light_e2e_tests.sh --test e2e_dvm_negative_control_tests",
+      "command_argv": [
+        "bash",
+        "scripts/run_light_e2e_tests.sh",
+        "--test",
+        "e2e_dvm_negative_control_tests"
+      ],
+      "workload": "known semantic mismatch and unintended FULL-path detection"
+    },
+    {
+      "id": "sensitivity-baseline",
+      "kind": "test",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": false,
+      "requires_postgresql": true,
+      "suite_version": "0.111.0",
+      "command": "bash scripts/run_light_e2e_tests.sh --test e2e_sensitivity_baseline_tests",
+      "command_argv": [
+        "bash",
+        "scripts/run_light_e2e_tests.sh",
+        "--test",
+        "e2e_sensitivity_baseline_tests"
+      ],
+      "shard": {
+        "id": "sensitivity-baseline",
+        "index": 1,
+        "count": 3
+      },
+      "required_cases": [
+        "e2e_sensitivity_baseline_tests::test_oracle_detects_same_count_different_content",
+        "e2e_sensitivity_baseline_tests::test_oracle_detects_duplicate_multiplicity_mismatch",
+        "e2e_sensitivity_baseline_tests::test_oracle_detects_schema_mismatch",
+        "e2e_sensitivity_baseline_tests::test_oracle_detects_missing_user_column"
+      ],
+      "workload": "public-result value, bag, schema, and visible-user-column oracle controls"
+    },
+    {
+      "id": "shadow-full-containment",
+      "kind": "test",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": false,
+      "requires_postgresql": true,
+      "suite_version": "0.111.0",
+      "command": "bash scripts/run_e2e_tests.sh --test e2e_shadow_full_tests -E 'test(/^(test_shadow_full_v109_containment_blocks_execution_across_interfaces|test_shadow_full_v109_persisted_state_recovery_and_reaper_isolation)$/)' --retries 0 --no-fail-fast --no-capture -j 1",
+      "command_argv": [
+        "bash",
+        "scripts/run_e2e_tests.sh",
+        "--test",
+        "e2e_shadow_full_tests",
+        "-E",
+        "test(/^(test_shadow_full_v109_containment_blocks_execution_across_interfaces|test_shadow_full_v109_persisted_state_recovery_and_reaper_isolation)$/)",
+        "--retries",
+        "0",
+        "--no-fail-fast",
+        "--no-capture",
+        "-j",
+        "1"
+      ],
+      "required_cases": [
+        "e2e_shadow_full_tests::test_shadow_full_v109_containment_blocks_execution_across_interfaces",
+        "e2e_shadow_full_tests::test_shadow_full_v109_persisted_state_recovery_and_reaper_isolation"
+      ],
+      "e2e_image": "pg_trickle_release_candidate:local",
+      "nextest_retries": 0,
+      "shard": {
+        "id": "shadow-full-containment",
+        "index": 1,
+        "count": 1
+      },
+      "workload": "locked FULL default and Shadow FULL containment across all public interfaces, plus persisted-state recovery and reaper isolation"
+    },
+    {
+      "id": "subscription-scale-100k",
+      "kind": "measurement",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": false,
+      "requires_postgresql": true,
+      "suite_version": "0.111.0",
+      "command": "python3 scripts/run_release_subscription_scale.py",
+      "command_argv": [
+        "python3",
+        "scripts/run_release_subscription_scale.py"
+      ],
+      "measurement_file": "qualification-logs/raw/subscription-scale-100k.json",
+      "e2e_image": "pg_trickle_e2e_pgvector:1.0.0",
+      "nextest_retries": 0,
+      "workload": "exact-package 384-dimensional 1k/10k/100k source-row subscription matrix plus 100k-row analyzed trigger-free controls at 384/768 dimensions; not a RAG benchmark"
+    },
+    {
+      "id": "support-contract",
+      "kind": "check",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": false,
+      "upgrade": false,
+      "requires_postgresql": false,
+      "suite_version": "0.111.0",
+      "command": "python3 scripts/generate_capability_manifest.py --check",
+      "command_argv": [
+        "python3",
+        "scripts/generate_capability_manifest.py",
+        "--check"
+      ],
+      "workload": "generated support manifest and summary freshness with runtime-test bindings"
+    },
+    {
+      "id": "timescaledb-2.32.3",
+      "kind": "test",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": false,
+      "requires_postgresql": true,
+      "suite_version": "0.111.0",
+      "command": "python3 scripts/run_release_timescaledb_suite.py 2.32.3",
+      "command_argv": [
+        "python3",
+        "scripts/run_release_timescaledb_suite.py",
+        "2.32.3"
+      ],
+      "e2e_image": "pg_trickle_e2e_timescaledb:2.32.3",
+      "nextest_retries": 0,
+      "required_cases": [
+        "e2e_hypertable_tests::test_timescaledb_hypertable_wal_admission_blocked_and_conversion_recovers",
+        "e2e_hypertable_tests::test_timescaledb_hypertable_immediate_rejected_and_conversion_contained",
+        "e2e_timescaledb_tests::test_timescaledb_repro_1656_auto_row_cdc_rebuild_columnstore_and_heap_control",
+        "e2e_timescaledb_tests::test_timescaledb_repro_1657_drop_detach_zero_dml_and_detached_write_isolation",
+        "e2e_timescaledb_tests::test_timescaledb_scheduled_zero_dml_drop_detach_and_concurrency",
+        "e2e_timescaledb_tests::test_timescaledb_chunk_rollover_differential_vs_uncertain_recovery",
+        "e2e_timescaledb_tests::test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades",
+        "e2e_timescaledb_tests::test_timescaledb_trusted_classification_roles_and_negative_controls",
+        "e2e_timescaledb_tests::test_timescaledb_rollback_concurrency_restart_and_extension_order",
+        "e2e_timescaledb_tests::test_timescaledb_chunk_rollover_ingest_refresh_smoke"
+      ],
+      "workload": "candidate package with TimescaleDB 2.32.3 on PostgreSQL 18.7: trusted row CDC, chunk drop/detach zero-DML recovery, detached-write isolation, WAL/IMMEDIATE admission & conversion containment, rowstore/columnstore DML, mixed joins, rollback, restart, and negative controls"
+    },
+    {
+      "id": "upgrade-chain",
+      "kind": "check",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": false,
+      "upgrade": true,
+      "requires_postgresql": false,
+      "suite_version": "0.111.0",
+      "command": "scripts/check_upgrade_completeness.sh 0.110.0 0.111.0",
+      "command_argv": [
+        "scripts/check_upgrade_completeness.sh",
+        "0.110.0",
+        "0.111.0"
+      ],
+      "workload": "supported prior-package migration path (v0.110.0 -> v0.111.0) and catalog completeness"
+    },
+    {
+      "id": "version-sync",
+      "kind": "check",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": false,
+      "upgrade": false,
+      "requires_postgresql": false,
+      "suite_version": "0.111.0",
+      "command": "scripts/check_version_sync.sh --expected-tag v0.111.0",
+      "command_argv": [
+        "scripts/check_version_sync.sh",
+        "--expected-tag",
+        "v0.111.0"
+      ],
+      "workload": "release metadata, archive, upgrade, and package layout validation"
+    },
+    {
+      "id": "wal-admission",
+      "kind": "test",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": false,
+      "requires_postgresql": true,
+      "suite_version": "0.111.0",
+      "command": "bash scripts/run_light_e2e_tests.sh --test e2e_v098_stability_tests",
+      "command_argv": [
+        "bash",
+        "scripts/run_light_e2e_tests.sh",
+        "--test",
+        "e2e_v098_stability_tests"
+      ],
+      "workload": "receipt-backed WAL admission and fail-closed slot behavior"
+    },
+    {
+      "id": "wal-retirement",
+      "kind": "test",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": false,
+      "requires_postgresql": true,
+      "suite_version": "0.111.0",
+      "command": "bash scripts/run_e2e_tests.sh --test-threads 1 --test e2e_wal_receipt_recovery_tests -E 'test(/^(test_deferred_consumer_registration_rollback_preserves_wal_slot|test_dropped_wal_source_retains_retirement_until_last_consumer_commits|test_last_wal_consumer_drop_rollback_preserves_slot_and_frontier|test_replacement_source_cannot_reassign_pending_slot_retirement|test_slot_adoption_rejects_removed_consumer_and_recovers_orphan_after_crash|test_slot_retirement_commits_before_drop_and_recovers_after_drop_crash|test_slot_retirement_keeps_active_stale_and_mismatched_slots|test_slot_retirement_keeps_null_named_reference_across_source_oids)$/)'",
+      "command_argv": [
+        "bash",
+        "scripts/run_e2e_tests.sh",
+        "--test-threads",
+        "1",
+        "--test",
+        "e2e_wal_receipt_recovery_tests",
+        "-E",
+        "test(/^(test_deferred_consumer_registration_rollback_preserves_wal_slot|test_dropped_wal_source_retains_retirement_until_last_consumer_commits|test_last_wal_consumer_drop_rollback_preserves_slot_and_frontier|test_replacement_source_cannot_reassign_pending_slot_retirement|test_slot_adoption_rejects_removed_consumer_and_recovers_orphan_after_crash|test_slot_retirement_commits_before_drop_and_recovers_after_drop_crash|test_slot_retirement_keeps_active_stale_and_mismatched_slots|test_slot_retirement_keeps_null_named_reference_across_source_oids)$/)"
+      ],
+      "e2e_image": "pg_trickle_release_candidate:local",
+      "shard": {
+        "id": "wal-retirement",
+        "index": 1,
+        "count": 1
+      },
+      "required_cases": [
+        "e2e_wal_receipt_recovery_tests::test_last_wal_consumer_drop_rollback_preserves_slot_and_frontier",
+        "e2e_wal_receipt_recovery_tests::test_deferred_consumer_registration_rollback_preserves_wal_slot",
+        "e2e_wal_receipt_recovery_tests::test_slot_retirement_commits_before_drop_and_recovers_after_drop_crash",
+        "e2e_wal_receipt_recovery_tests::test_slot_retirement_keeps_active_stale_and_mismatched_slots",
+        "e2e_wal_receipt_recovery_tests::test_dropped_wal_source_retains_retirement_until_last_consumer_commits",
+        "e2e_wal_receipt_recovery_tests::test_slot_adoption_rejects_removed_consumer_and_recovers_orphan_after_crash",
+        "e2e_wal_receipt_recovery_tests::test_replacement_source_cannot_reassign_pending_slot_retirement",
+        "e2e_wal_receipt_recovery_tests::test_slot_retirement_keeps_null_named_reference_across_source_oids"
+      ],
+      "workload": "transactional local WAL slot retirement, rollback, ownership guards and retained crash recovery"
+    },
+    {
+      "id": "wal-retirement-upgrade",
+      "kind": "check",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": true,
+      "requires_postgresql": true,
+      "suite_version": "0.111.0",
+      "command": "bash scripts/qualify_live_package_upgrade.sh 0.108.3 0.111.0",
+      "command_argv": [
+        "bash",
+        "scripts/qualify_live_package_upgrade.sh",
+        "0.108.3",
+        "0.111.0"
+      ],
+      "workload": "published v0.108.3 binary and live WAL slot upgraded to v0.111.0: preserve rows/frontier, private logged queue, rollback and committed retirement; install the partition-retention API and DDL hook"
+    },
+    {
+      "id": "window-partition-matching",
+      "kind": "measurement",
+      "artifact_id": "linux-amd64",
+      "required": true,
+      "runtime": true,
+      "upgrade": false,
+      "requires_postgresql": true,
+      "suite_version": "0.111.0",
+      "command": "bash -c 'bash scripts/run_e2e_tests.sh --test e2e_window_tests -E \"test(/^(bench_window_partition_matching_1676|test_window_differential_1676_collated_partition_falls_back_safely|test_window_differential_1676_duplicate_rows_ties_and_aggregate_child|test_window_differential_1676_nullable_composite_moves_identity_and_downstream|test_window_differential_multiple_partitions_changed)$/)\" --run-ignored all --retries 0 --no-fail-fast --no-capture -j 1 && bash scripts/run_dvm_integration_tests.sh pg18 dvm_window_scalar_subquery_tests -E \"test(/^test_diff_window_exact_partition_and_identity_checks_survive_forced_hash_collisions$/)\" --run-ignored all --retries 0 --no-fail-fast --no-capture -j 1'",
+      "command_argv": [
+        "bash",
+        "-c",
+        "bash scripts/run_e2e_tests.sh --test e2e_window_tests -E 'test(/^(bench_window_partition_matching_1676|test_window_differential_1676_collated_partition_falls_back_safely|test_window_differential_1676_duplicate_rows_ties_and_aggregate_child|test_window_differential_1676_nullable_composite_moves_identity_and_downstream|test_window_differential_multiple_partitions_changed)$/)' --run-ignored all --retries 0 --no-fail-fast --no-capture -j 1 && bash scripts/run_dvm_integration_tests.sh pg18 dvm_window_scalar_subquery_tests -E 'test(/^test_diff_window_exact_partition_and_identity_checks_survive_forced_hash_collisions$/)' --run-ignored all --retries 0 --no-fail-fast --no-capture -j 1"
+      ],
+      "workload": "100,000 stored rows; 1/16/128/512 changed partitions, with and without index; retain plans, matching work, buffers, materialization and refresh latency",
+      "required_cases": [
+        "e2e_window_tests::bench_window_partition_matching_1676",
+        "e2e_window_tests::test_window_differential_1676_nullable_composite_moves_identity_and_downstream",
+        "e2e_window_tests::test_window_differential_1676_duplicate_rows_ties_and_aggregate_child",
+        "e2e_window_tests::test_window_differential_1676_collated_partition_falls_back_safely",
+        "e2e_window_tests::test_window_differential_multiple_partitions_changed",
+        "dvm_window_scalar_subquery_tests::test_diff_window_exact_partition_and_identity_checks_survive_forced_hash_collisions"
+      ],
+      "e2e_image": "pg_trickle_release_candidate:local",
+      "nextest_retries": 0,
+      "measurement_file": "qualification-logs/raw/window-partition-matching.json",
+      "shard": {
+        "id": "window-optimization",
+        "index": 1,
+        "count": 1
+      }
+    }
+  ],
+  "artifacts": [
+    {
+      "id": "linux-amd64",
+      "platform": "linux-amd64",
+      "support_tier": "runtime-qualified",
+      "required": true,
+      "postgresql_major": 18,
+      "version": "0.111.0"
+    },
+    {
+      "id": "linux-arm64",
+      "platform": "linux-arm64",
+      "support_tier": "build-only",
+      "required": true,
+      "postgresql_major": 18,
+      "version": "0.111.0"
+    },
+    {
+      "id": "macos-arm64",
+      "platform": "macos-arm64",
+      "support_tier": "build-only",
+      "required": true,
+      "postgresql_major": 18,
+      "version": "0.111.0"
+    },
+    {
+      "id": "windows-amd64",
+      "platform": "windows-amd64",
+      "support_tier": "best-effort",
+      "required": false,
+      "postgresql_major": 18,
+      "version": "0.111.0"
+    }
+  ],
+  "workloads": [
+    {
+      "id": "keyed-scan-aggregate",
+      "population_rows": 10000,
+      "batch_rows": 120,
+      "offered_load": {
+        "writer_concurrency": 1,
+        "batch_interval_ms": 25,
+        "refresh_interval_ms": 1000,
+        "resource_sample_interval_ms": 250,
+        "warmup_batches_per_repetition": 3,
+        "measured_batches_per_repetition": 60,
+        "repetitions": 3
+      },
+      "required_cases": [
+        "no-maintenance",
+        "capture-only",
+        "active-refresh"
+      ],
+      "limits": {
+        "source_write_p50_overhead_pct": 15.0,
+        "refresh_p95_ms": 30000.0,
+        "freshness_p95_ms": 60000.0,
+        "cpu_percent_peak": 400.0,
+        "memory_peak_bytes": 2147483648,
+        "wal_bytes": 536870912,
+        "change_backlog_rows": 100000,
+        "temp_spill_bytes": 536870912,
+        "output_log_bytes": 67108864,
+        "storage_growth_bytes": 536870912
+      }
+    },
+    {
+      "id": "join-skew-aggregate",
+      "population_rows": 10000,
+      "batch_rows": 120,
+      "offered_load": {
+        "writer_concurrency": 1,
+        "batch_interval_ms": 25,
+        "refresh_interval_ms": 1000,
+        "resource_sample_interval_ms": 250,
+        "warmup_batches_per_repetition": 3,
+        "measured_batches_per_repetition": 60,
+        "repetitions": 3
+      },
+      "required_cases": [
+        "no-maintenance",
+        "capture-only",
+        "active-refresh"
+      ],
+      "limits": {
+        "source_write_p50_overhead_pct": 15.0,
+        "refresh_p95_ms": 30000.0,
+        "freshness_p95_ms": 60000.0,
+        "cpu_percent_peak": 400.0,
+        "memory_peak_bytes": 2147483648,
+        "wal_bytes": 536870912,
+        "change_backlog_rows": 100000,
+        "temp_spill_bytes": 536870912,
+        "output_log_bytes": 67108864,
+        "storage_growth_bytes": 536870912
+      }
+    },
+    {
+      "id": "small-dependency-graph",
+      "population_rows": 10000,
+      "batch_rows": 120,
+      "offered_load": {
+        "writer_concurrency": 1,
+        "batch_interval_ms": 25,
+        "refresh_interval_ms": 1000,
+        "resource_sample_interval_ms": 250,
+        "warmup_batches_per_repetition": 3,
+        "measured_batches_per_repetition": 60,
+        "repetitions": 3
+      },
+      "required_cases": [
+        "no-maintenance",
+        "capture-only",
+        "active-refresh-consumers-disabled",
+        "active-refresh-consumers-active"
+      ],
+      "limits": {
+        "source_write_p50_overhead_pct": 15.0,
+        "refresh_p95_ms": 30000.0,
+        "freshness_p95_ms": 60000.0,
+        "cpu_percent_peak": 400.0,
+        "memory_peak_bytes": 2147483648,
+        "wal_bytes": 536870912,
+        "change_backlog_rows": 100000,
+        "temp_spill_bytes": 536870912,
+        "output_log_bytes": 67108864,
+        "storage_growth_bytes": 536870912
+      }
+    }
+  ],
+  "performance_budgets": [
+    {
+      "id": "criterion-regression",
+      "metric": "maximum_mean_regression_pct",
+      "threshold": 10.0,
+      "minimum_absolute_delta_ns": 250.0,
+      "unit": "percent",
+      "comparison": "max"
+    },
+    {
+      "id": "foreground-write-overhead",
+      "metric": "source_write_p50_overhead_pct",
+      "threshold": 15.0,
+      "unit": "percent",
+      "comparison": "max"
+    }
+  ],
+  "evidence": {
+    "schema_version": 3,
+    "allowed_result_states": [
+      "passed",
+      "failed",
+      "skipped",
+      "unavailable",
+      "stale",
+      "historical"
+    ],
+    "required_suite_fields": [
+      "candidate_commit",
+      "artifact_digest",
+      "platform",
+      "postgresql_version",
+      "suite_id",
+      "suite_version",
+      "command",
+      "effective_workload",
+      "executed_tests",
+      "skipped_tests",
+      "candidate_identity",
+      "build_kind",
+      "feature_scope",
+      "command_argv",
+      "selected_cases",
+      "observed_cases",
+      "shard",
+      "attempts",
+      "retry_count",
+      "candidate_payload",
+      "installation_observations",
+      "server_configuration",
+      "status",
+      "log"
+    ]
+  }
+}

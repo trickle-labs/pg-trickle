@@ -68,6 +68,7 @@ else
         0.106.1) expected=e6976e4e6477b5241008f5ec3b48edb395b600aea4fe78c1944e69e12046d2bf ;;
         0.108.3) expected=e36202e84687953a0ad58e78a27f8a52c13983cc5512abcd1abc6020425e256f ;;
         0.109.0) expected=5b73988f52223d1d17b6e6f0fe54522bf95c5ae4d7e8d49c5c497071d5d1c090 ;;
+        0.110.0) expected=0fcd8bf532fa30d05d67a77f184b5da6be7a633b53f141f2599326ba09062a2f ;;
         *) expected="" ;;
     esac
     if [[ -n "$expected" ]]; then

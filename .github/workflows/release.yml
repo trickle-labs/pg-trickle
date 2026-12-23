@@ -224,6 +224,19 @@ jobs:
             python3 scripts/v0_110_0_release_gate.py
           fi
 
+      - name: v0.111.0 release contract gate
+        if: github.ref_name == 'v0.111.0' || inputs.qualification_only == true
+        env:
+          QUALIFICATION_ONLY: ${{ inputs.qualification_only }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [[ "$QUALIFICATION_ONLY" == "true" ]]; then
+            VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
+          fi
+          if [[ "$VERSION" == "0.111.0" ]]; then
+            python3 scripts/v0_111_0_release_gate.py
+          fi
+
       - name: v0.108.3 projected identity repair release gate
         if: github.ref_name == 'v0.108.3'
         run: python3 scripts/v0_108_3_release_gate.py
@@ -794,7 +807,7 @@ jobs:
           path: dist/release-linux-amd64
 
       - name: Build candidate PostgreSQL image for live workloads
-        if: matrix.image_mode != 'none' && (matrix.release_version != '0.110.0' || github.ref_name == 'v0.110.0' || inputs.qualification_only == true)
+        if: matrix.image_mode != 'none' && (matrix.release_version != '0.110.0' || github.ref_name == 'v0.110.0' || github.ref_name == 'v0.111.0' || inputs.qualification_only == true)
         run: |
           ARCHIVE="$(find dist/release-linux-amd64 -maxdepth 1 -name '*.tar.gz' -print -quit)"
           test -n "$ARCHIVE"
@@ -820,7 +833,7 @@ jobs:
 
       - name: Run regular qualification group against the exact Linux package
         id: qualify-regular
-        if: matrix.release_version != '0.110.0' || github.ref_name == 'v0.110.0' || inputs.qualification_only == true
+        if: matrix.release_version != '0.110.0' || github.ref_name == 'v0.110.0' || github.ref_name == 'v0.111.0' || inputs.qualification_only == true
         env:
           QUALIFICATION_ONLY: ${{ inputs.qualification_only }}
           PGT_RUNNER_CLASS: ${{ matrix.runner || 'ubuntu-latest' }}-linux-amd64
@@ -844,7 +857,7 @@ jobs:
           exit 0
 
       - name: Retain regular qualification group logs
-        if: always() && (matrix.release_version != '0.110.0' || github.ref_name == 'v0.110.0' || inputs.qualification_only == true)
+        if: always() && (matrix.release_version != '0.110.0' || github.ref_name == 'v0.110.0' || github.ref_name == 'v0.111.0' || inputs.qualification_only == true)
         uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact_name }}
@@ -854,7 +867,7 @@ jobs:
           overwrite: true
 
       - name: Require regular qualification group to pass
-        if: always() && (matrix.release_version != '0.110.0' || github.ref_name == 'v0.110.0' || inputs.qualification_only == true)
+        if: always() && (matrix.release_version != '0.110.0' || github.ref_name == 'v0.110.0' || github.ref_name == 'v0.111.0' || inputs.qualification_only == true)
         run: |
           if [[ "${{ steps.qualify-regular.outputs.failed }}" != "0" ]]; then
             echo "Regular package qualification group ${{ matrix.id }} failed."
@@ -906,7 +919,9 @@ jobs:
             VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
           fi
           GATE_SCRIPT="scripts/v${VERSION//./_}_release_gate.py"
-          if [[ "$VERSION" == "0.110.0" ]]; then
+          if [[ "$VERSION" == "0.111.0" ]]; then
+            GATE_SCRIPT=scripts/v0_111_0_release_gate.py
+          elif [[ "$VERSION" == "0.110.0" ]]; then
             GATE_SCRIPT=scripts/v0_110_0_release_gate.py
           elif [[ "$VERSION" == "0.109.0" ]]; then
             GATE_SCRIPT=scripts/v0_109_0_release_gate.py
@@ -1165,7 +1180,9 @@ jobs:
             VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
           fi
           GATE_SCRIPT=scripts/v0_109_0_release_gate.py
-          if [[ "$VERSION" == "0.110.0" ]]; then
+          if [[ "$VERSION" == "0.111.0" ]]; then
+            GATE_SCRIPT=scripts/v0_111_0_release_gate.py
+          elif [[ "$VERSION" == "0.110.0" ]]; then
             GATE_SCRIPT=scripts/v0_110_0_release_gate.py
           fi
           python3 "$GATE_SCRIPT" --unsafe-asan-log qualification-logs/unsafe-asan/workloads.log

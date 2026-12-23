@@ -98,6 +98,26 @@ class ReleaseEvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "cases"):
             validate_v0110_measurement("pgxn-source-preflight", changed, result, contract, spec)
 
+        # v0.111.0 must require published-v0.110.0-upgrade and reject the stale v0.109.0 case.
+        contract_111 = {"release_version": "0.111.0", "source_versions": ["0.110.0", "0.109.0", "0.108.3", "0.106.1"]}
+        required_111 = [
+            "archive-build-and-verification", "source-build", "fresh-install-smoke",
+            "published-v0.110.0-upgrade", "supported-upgrade-matrix",
+            "unsupported-source-and-overlay-containment",
+        ]
+        pgxn_111 = {
+            "schema_version": 1, "extension_version": "0.111.0",
+            "source_build": "passed", "fresh_install_smoke": "passed",
+            "published_v0_110_0_upgrade": "passed", "supported_upgrade_matrix": "passed",
+            "unsupported_source_and_overlay_containment": "passed",
+            "pgxn_archive": {"path": "pg_trickle.zip", "bytes": 1, "sha256": "b" * 64},
+            "source_install_payload": {"files": files, "sha256": canonical_digest(files)},
+            "cases": [{"id": case, "status": "passed"} for case in required_111],
+        }
+        validate_v0110_measurement("pgxn-source-preflight", pgxn_111, result, contract_111, {"required_cases": required_111})
+        with self.assertRaises(ValueError):
+            validate_v0110_measurement("pgxn-source-preflight", pgxn, result, contract_111, {"required_cases": required_111})
+
     def test_explicit_container_image_identity_is_retained_and_enforced(self) -> None:
         expected = "sha256:" + "a" * 64
         other = "sha256:" + "b" * 64
