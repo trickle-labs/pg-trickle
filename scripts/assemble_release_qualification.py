@@ -555,10 +555,19 @@ def _merge_criterion_measurements(
         criterion_settings = measurement.get("criterion_settings")
         if (
             not isinstance(criterion_settings, dict)
-            or criterion_settings.get("execution_context")
-            != "shared-per-shard-binary-working-directory-and-preload-path"
+            or any(
+                type(criterion_settings.get(field)) is not int
+                for field in ("sample_size", "measurement_time_seconds", "warm_up_seconds")
+            )
+            or criterion_settings
+            != {
+                "sample_size": 100,
+                "measurement_time_seconds": 5,
+                "warm_up_seconds": 1,
+                "execution_context": "shared-per-shard-binary-working-directory-and-preload-path",
+            }
         ):
-            raise ValueError(f"criterion-regression shard {shard_id!r} execution context is missing or mismatched")
+            raise ValueError(f"criterion-regression shard {shard_id!r} Criterion sampling settings are missing or mismatched")
         provenance = measurement.get("provenance")
         if not isinstance(provenance, dict) or provenance.get("schema_version") != 1:
             raise ValueError(f"criterion-regression shard {shard_id!r} has missing provenance")

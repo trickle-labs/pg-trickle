@@ -486,6 +486,9 @@ def _build_synthetic_parallel_workspace(
                         "paired_repetitions": 3,
                         "execution_order": execution_order,
                         "criterion_settings": {
+                            "sample_size": 100,
+                            "measurement_time_seconds": 5,
+                            "warm_up_seconds": 1,
                             "execution_context": "shared-per-shard-binary-working-directory-and-preload-path"
                         },
                         "samples": samples,
@@ -1135,7 +1138,16 @@ class ParallelEvidenceAssemblyTests(unittest.TestCase):
             "criterion-mismatched-samples",
             "criterion-non-native-runner",
             "criterion-missing-provenance",
-                        "criterion-missing-preload-identity",
+            "criterion-missing-preload-identity",
+            "criterion-missing-sample-size",
+            "criterion-mismatched-sample-size",
+            "criterion-missing-measurement-time",
+            "criterion-mismatched-measurement-time",
+            "criterion-missing-warm-up",
+            "criterion-mismatched-warm-up",
+            "criterion-malformed-settings",
+            "criterion-boolean-numeric-setting",
+            "criterion-float-numeric-setting",
             "criterion-missing-raw-evidence",
             "criterion-raw-digest",
             "criterion-archive-estimate-mismatch",
@@ -1308,6 +1320,15 @@ class ParallelEvidenceAssemblyTests(unittest.TestCase):
                     "criterion-mismatched-samples",
                     "criterion-non-native-runner",
                     "criterion-missing-execution-context",
+                    "criterion-missing-sample-size",
+                    "criterion-mismatched-sample-size",
+                    "criterion-missing-measurement-time",
+                    "criterion-mismatched-measurement-time",
+                    "criterion-missing-warm-up",
+                    "criterion-mismatched-warm-up",
+                    "criterion-malformed-settings",
+                    "criterion-boolean-numeric-setting",
+                    "criterion-float-numeric-setting",
                     "criterion-missing-provenance",
                     "criterion-missing-preload-identity",
                     "criterion-missing-raw-evidence",
@@ -1350,7 +1371,34 @@ class ParallelEvidenceAssemblyTests(unittest.TestCase):
                         expected_error = "must use a native Linux/AMD64 runner"
                     elif scenario == "criterion-missing-execution-context":
                         del meas["criterion_settings"]
-                        expected_error = "execution context is missing or mismatched"
+                        expected_error = "Criterion sampling settings are missing or mismatched"
+                    elif scenario == "criterion-missing-sample-size":
+                        del meas["criterion_settings"]["sample_size"]
+                        expected_error = "Criterion sampling settings are missing or mismatched"
+                    elif scenario == "criterion-mismatched-sample-size":
+                        meas["criterion_settings"]["sample_size"] = 99
+                        expected_error = "Criterion sampling settings are missing or mismatched"
+                    elif scenario == "criterion-missing-measurement-time":
+                        del meas["criterion_settings"]["measurement_time_seconds"]
+                        expected_error = "Criterion sampling settings are missing or mismatched"
+                    elif scenario == "criterion-mismatched-measurement-time":
+                        meas["criterion_settings"]["measurement_time_seconds"] = 6
+                        expected_error = "Criterion sampling settings are missing or mismatched"
+                    elif scenario == "criterion-missing-warm-up":
+                        del meas["criterion_settings"]["warm_up_seconds"]
+                        expected_error = "Criterion sampling settings are missing or mismatched"
+                    elif scenario == "criterion-mismatched-warm-up":
+                        meas["criterion_settings"]["warm_up_seconds"] = 2
+                        expected_error = "Criterion sampling settings are missing or mismatched"
+                    elif scenario == "criterion-malformed-settings":
+                        meas["criterion_settings"]["measurement_time_seconds"] = "5"
+                        expected_error = "Criterion sampling settings are missing or mismatched"
+                    elif scenario == "criterion-boolean-numeric-setting":
+                        meas["criterion_settings"]["warm_up_seconds"] = True
+                        expected_error = "Criterion sampling settings are missing or mismatched"
+                    elif scenario == "criterion-float-numeric-setting":
+                        meas["criterion_settings"]["measurement_time_seconds"] = 5.0
+                        expected_error = "Criterion sampling settings are missing or mismatched"
                     elif scenario == "criterion-missing-provenance":
                         del meas["provenance"]
                         expected_error = "missing provenance"
