@@ -420,12 +420,9 @@ The remaining block is important. In workflow 51255769773, identical Ubuntu
 24.04 `diff_operators` builds on an AMD EPYC 7763 produced a median change of
 **+10.61% / +684.4 ns**, with two of three pairs material. That is a false
 median regression under A/A. The recorded order was candidate-first in all
-three pairs, which the revised seed mapping prevents, but this observation
-means the median rule alone has not solved shared-runner variability. A single
-U24-only A/A matrix with the revised balanced order and a 12.5% measured
-negative control is the bounded next check. If identical builds still cross
-the median gate, stop changing the harness and recommend dedicated benchmark
-infrastructure.
+three pairs, so the bounded next check used the revised seeded balanced order
+and a 12.5% measured negative control. Its completed outcome is documented
+below.
 
 The bounded final validation is one U24 run with the two A/A shards
 (`diff_operators` and `refresh_bench`, 113 comparisons total) plus one measured
@@ -441,3 +438,49 @@ evidence of environment variability. This change does not alter the engine or
 the 10% relative / 250 ns absolute thresholds. PR #1797 remains draft until a
 maintainer approves the isolated-outlier policy change. No v0.111.0 release
 qualification or publication has been run.
+
+## Bounded Ubuntu 24.04 validation outcome
+
+The predeclared validation completed once on workflow
+[51278743726](https://github.com/trickle-labs/pg-trickle/actions/runs/51278743726)
+at candidate `af367c87905d49e818846aa3a3373728648088e8`. Both identical-build
+shards passed, and the real Criterion negative control detected a slowdown
+just above the release thresholds.
+
+| Target | Hosted provider / observed CPU | A/A result | Absolute paired change median / p95 / max | Material pairs | Job time |
+|---|---|---:|---:|---:|---:|
+| `diff_operators` | Amazon EC2 / Intel Xeon 6975P-C | 46/46 pass | 1.239% / 4.453% / 9.544% | 0 | 67m20s |
+| `refresh_bench` | Microsoft / Intel Xeon Platinum 8573C | 67/67 pass | 0.785% / 5.947% / 20.491% | 0 | 1h42m36s |
+
+Across all 113 comparisons and 339 paired observations there were no median
+regressions, material pairs, or diagnostic warnings. Each report's raw archive
+size and SHA-256 matched the downloaded file. The refresh maximum was a
+**+20.49% / +45.77 ns** individual pair on
+`frontier_json/deserialize/1`; its three-pair median was **+17.96% / +40.24
+ns**, below the 250 ns floor. This is why the unchanged absolute threshold is
+important. The measured regression control increased its CPU loop by 12.5%
+and was detected: median **+11.74% / +2,607 ns**, with all three pairs
+material. The control ran for 5m22s; comparator and evidence tests passed in
+1m23s.
+
+The workflow consumed 176m41s of hosted job time over 1h44m02s wall time. The
+refresh shard alone took 1h42m36s. Ubuntu 24.04 is a runner label, not a
+machine reservation: the two A/A shards used different providers and CPU
+models. Paired runs put both versions on the same host and CPU within each
+shard, but future workflow runs can still land on different machines.
+
+Together with the eight earlier completed Ubuntu 24.04 A/A shards, the
+proposed median rule reduces observed single-pair A/A blocks from five to one
+(80%). The one remaining false median regression was the all-candidate-first
+run in 51255769773; the current seeded balanced-order shards had zero. The
+sample is still too small to estimate a population false-block rate, and the
+long refresh duration is a real CI cost. The evidence supports recommending
+the median-of-three proposal for maintainer approval while retaining both
+existing thresholds and fail-closed evidence validation. It does not justify
+calling shared runners consistent or removing review of retained warnings. If
+future approved release runs continue to produce false median blocks or the
+runtime is unacceptable, dedicated benchmark infrastructure is the practical
+next step; this experiment does not schedule further retries.
+
+The method remains a draft proposal and must not gate a release until a
+maintainer approves the policy change. No release qualification was started.
