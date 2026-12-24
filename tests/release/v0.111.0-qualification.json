@@ -1791,7 +1791,7 @@
       "upgrade": false,
       "requires_postgresql": true,
       "suite_version": "0.111.0",
-      "command": "bash scripts/run_e2e_tests.sh --test-threads 1 --test e2e_wal_receipt_recovery_tests -E 'test(/^(test_deferred_consumer_registration_rollback_preserves_wal_slot|test_dropped_wal_source_retains_retirement_until_last_consumer_commits|test_last_wal_consumer_drop_rollback_preserves_slot_and_frontier|test_replacement_source_cannot_reassign_pending_slot_retirement|test_slot_adoption_rejects_removed_consumer_and_recovers_orphan_after_crash|test_slot_retirement_commits_before_drop_and_recovers_after_drop_crash|test_slot_retirement_keeps_active_stale_and_mismatched_slots|test_slot_retirement_keeps_null_named_reference_across_source_oids)$/)'",
+      "command": "bash scripts/run_e2e_tests.sh --test-threads 1 --test e2e_wal_receipt_recovery_tests -E 'test(/^(test_deferred_consumer_registration_rollback_preserves_wal_slot|test_dropped_wal_source_retains_retirement_until_last_consumer_commits|test_last_wal_consumer_drop_rollback_preserves_slot_and_frontier|test_lifecycle_seeded_restore_lag_and_crash_preserve_committed_journal|test_replacement_source_cannot_reassign_pending_slot_retirement|test_slot_adoption_rejects_removed_consumer_and_recovers_orphan_after_crash|test_slot_retirement_commits_before_drop_and_recovers_after_drop_crash|test_slot_retirement_keeps_active_stale_and_mismatched_slots|test_slot_retirement_keeps_null_named_reference_across_source_oids)$/)'",
       "command_argv": [
         "bash",
         "scripts/run_e2e_tests.sh",
@@ -1800,7 +1800,7 @@
         "--test",
         "e2e_wal_receipt_recovery_tests",
         "-E",
-        "test(/^(test_deferred_consumer_registration_rollback_preserves_wal_slot|test_dropped_wal_source_retains_retirement_until_last_consumer_commits|test_last_wal_consumer_drop_rollback_preserves_slot_and_frontier|test_replacement_source_cannot_reassign_pending_slot_retirement|test_slot_adoption_rejects_removed_consumer_and_recovers_orphan_after_crash|test_slot_retirement_commits_before_drop_and_recovers_after_drop_crash|test_slot_retirement_keeps_active_stale_and_mismatched_slots|test_slot_retirement_keeps_null_named_reference_across_source_oids)$/)"
+        "test(/^(test_deferred_consumer_registration_rollback_preserves_wal_slot|test_dropped_wal_source_retains_retirement_until_last_consumer_commits|test_last_wal_consumer_drop_rollback_preserves_slot_and_frontier|test_lifecycle_seeded_restore_lag_and_crash_preserve_committed_journal|test_replacement_source_cannot_reassign_pending_slot_retirement|test_slot_adoption_rejects_removed_consumer_and_recovers_orphan_after_crash|test_slot_retirement_commits_before_drop_and_recovers_after_drop_crash|test_slot_retirement_keeps_active_stale_and_mismatched_slots|test_slot_retirement_keeps_null_named_reference_across_source_oids)$/)"
       ],
       "e2e_image": "pg_trickle_release_candidate:local",
       "shard": {
@@ -1818,7 +1818,7 @@
         "e2e_wal_receipt_recovery_tests::test_replacement_source_cannot_reassign_pending_slot_retirement",
         "e2e_wal_receipt_recovery_tests::test_slot_retirement_keeps_null_named_reference_across_source_oids"
       ],
-      "workload": "transactional local WAL slot retirement, rollback, ownership guards and retained crash recovery"
+      "workload": "transactional local WAL slot retirement, rollback, ownership guards, retained crash recovery, and the #1812 seeded restore/lag/crash journal witness"
     },
     {
       "id": "wal-retirement-upgrade",
