@@ -107,6 +107,14 @@ def _centroid_shards() -> list[dict[str, Any]]:
     return shards
 
 
+def validate_criterion_count(contract: dict[str, Any], shard_id: str, count: int) -> None:
+    # The published v0.110.0 baseline fixes the comparison inventory for v0.111.0.
+    if contract["release_version"] == "0.111.0":
+        expected = {"criterion-diff-operators": 46, "criterion-refresh-bench": 67}
+        if count != expected.get(shard_id):
+            raise ValueError(f"unexpected v0.111.0 Criterion comparison count for {shard_id}: {count}")
+
+
 def _criterion_shards() -> list[dict[str, Any]]:
     definitions = [
         ("criterion-refresh-bench", ["refresh_bench"]),

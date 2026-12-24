@@ -2,6 +2,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -24,6 +25,7 @@ from scripts.release_evidence import (
     validate_pgvector_measurement,
     validate_v0110_measurement,
 )
+from scripts.select_release_packages import select_packages, verify_qualified_packages
 from scripts.stage_release_assets import stage_release_assets
 from scripts.run_release_suite import (
     attempt_records,
@@ -35,6 +37,121 @@ from scripts.run_release_suite import (
 
 
 CASE = "e2e_example_tests::test_required_case"
+
+
+class ReleaseDownloadTests(unittest.TestCase):
+    candidate = "a3a8dbf6f0c18ebb78d72cc4a029b24aa8e31f9a"
+    root = Path(__file__).resolve().parents[1]
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.dist = Path(temp.name) / "dist"
+        env = patch.dict(os.environ, GITHUB_RUN_ID="51533052224", GITHUB_RUN_ATTEMPT="1",
+                         GITHUB_REF_NAME="main", GITHUB_SHA=self.candidate)
+        env.start()
+        self.addCleanup(env.stop)
+        self.route = self.dist / "release-publication-route-51533052224-1" / "RELEASE-PUBLICATION-ROUTE.json"
+        self.route.parent.mkdir(parents=True)
+        self.route.write_text(json.dumps({
+            "schema_version": 1, "workflow_run_id": 51533052224, "run_attempt": 1,
+            "release_tag": "main", "release_head_sha": self.candidate,
+            "route": "normal-qualification", "publication_contract_sha256": None,
+        }))
+        self.contract = self.load_contract("0.111.0")
+
+    def load_contract(self, version):
+        return json.loads((self.root / f"tests/release/v{version}-qualification.json").read_bytes())
+
+    def package(self, platform, **overrides):
+        name = f"pg_trickle-{self.contract['release_version']}-pg18-{platform}"
+        wrapper = self.dist / f"release-{platform}"
+        wrapper.mkdir(exist_ok=True)
+        source = self.dist.parent / name
+        source.mkdir(exist_ok=True)
+        (source / "release-candidate.json").write_text(json.dumps({
+            "candidate_commit": self.candidate, "build_kind": "exact-release",
+            "feature_scope": "default-release", "build_provenance": self.contract["build_provenance"],
+            **overrides,
+        }))
+        (source / "lib").mkdir(exist_ok=True)
+        (source / "lib/pg_trickle.so").write_bytes(b"fixture")
+        fmt = "zip" if platform == "windows-amd64" else "gztar"
+        return Path(shutil.make_archive(str(wrapper / name), fmt, source.parent, name))
+
+    def test_run_51533052224_route_is_not_a_package_and_macos_is_still_required(self):
+        expected = [self.package(key) for key in ("linux-amd64", "linux-arm64", "windows-amd64")]
+        original = subprocess.run([
+            sys.executable, "scripts/release_evidence.py", "--output", str(self.dist.parent / "out.json"),
+            "--qualification", "tests/release/v0.111.0-qualification.json", "--version", "0.111.0",
+            "--candidate-commit", self.candidate, "--artifact", *sorted(self.dist.glob("release-*/*")),
+        ], cwd=self.root, capture_output=True, text=True)
+        self.assertNotEqual(original.returncode, 0)
+        self.assertIn("'RELEASE-PUBLICATION-ROUTE.json' must match exactly one qualified platform", original.stderr)
+        self.assertEqual(select_packages(self.dist, self.contract, self.candidate, "linux-amd64"), expected[:1])
+        with self.assertRaisesRegex(ValueError, "release-macos-arm64"):
+            select_packages(self.dist, self.contract, self.candidate)
+        expected.insert(2, self.package("macos-arm64"))
+        self.assertCountEqual(select_packages(self.dist, self.contract, self.candidate), expected)
+        self.assertTrue(self.route.is_file())
+        self.route.write_text("{}")
+        with self.assertRaisesRegex(ValueError, "routing metadata"):
+            select_packages(self.dist, self.contract, self.candidate)
+
+    def test_unexpected_or_duplicate_download_cannot_supply_package(self):
+        linux = self.package("linux-amd64")
+        self.package("linux-arm64")
+        other = self.dist / "release-other"
+        other.mkdir()
+        shutil.copy(linux, other / linux.name.replace("linux-amd64", "macos-arm64"))
+        with self.assertRaisesRegex(ValueError, "unexpected release artifacts"):
+            select_packages(self.dist, self.contract, self.candidate)
+        duplicate = linux.with_name("copy-" + linux.name)
+        shutil.copy(linux, duplicate)
+        with self.assertRaisesRegex(ValueError, "exactly one"):
+            select_packages(self.dist, self.contract, self.candidate, "linux-amd64")
+        linux.unlink()
+        with self.assertRaisesRegex(ValueError, "exactly one"):
+            select_packages(self.dist, self.contract, self.candidate, "linux-amd64")
+
+    def test_wrong_archive_root_candidate_and_provenance_block_before_extraction(self):
+        key = "linux-amd64"
+        linux = self.package(key)
+        shutil.copy(self.package("linux-arm64"), linux)
+        with self.assertRaisesRegex(ValueError, "no candidate identity"):
+            select_packages(self.dist, self.contract, self.candidate, key)
+        for change in ({"candidate_commit": "f" * 40}, {"build_provenance": {}}, {"feature_scope": "light"}):
+            self.package(key, **change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                select_packages(self.dist, self.contract, self.candidate, key)
+
+    def test_staging_requires_exact_qualified_checksums(self):
+        linux = self.package("linux-amd64")
+        record = {"artifact_id": "linux-amd64", "build_status": "passed", "path": str(linux),
+                  "sha256": hashlib.sha256(linux.read_bytes()).hexdigest()}
+        evidence = {"release_version": "0.111.0", "status": "passed",
+                    "candidate_commit": self.candidate, "artifacts": [record]}
+        verify_qualified_packages([linux], evidence, "0.111.0", self.candidate)
+        linux.write_bytes(b"substituted")
+        with self.assertRaisesRegex(ValueError, "checksums"):
+            verify_qualified_packages([linux], evidence, "0.111.0", self.candidate)
+
+    def test_historical_contracts_preserve_optional_windows_and_required_packages(self):
+        for version in ("0.109.0", "0.110.0", "0.111.0"):
+            self.contract = self.load_contract(version)
+            expected = [self.package(key) for key in ("linux-amd64", "linux-arm64", "macos-arm64")]
+            with self.subTest(version=version):
+                self.assertCountEqual(select_packages(self.dist, self.contract, self.candidate), expected)
+            for path in expected:
+                path.unlink()
+
+    def test_release_workflow_passes_only_validated_paths(self):
+        workflow = (self.root / ".github/workflows/release.yml").read_text()
+        self.assertNotIn("--artifact dist/release-*/*", workflow)
+        self.assertNotIn("find dist/release-", workflow)
+        self.assertIn('scripts/select_release_packages.py dist > "$RUNNER_TEMP/packages.txt"', workflow)
+        self.assertIn('--artifact "${packages[@]}"', workflow)
+        self.assertIn("scripts/select_release_packages.py artifacts --evidence", workflow)
 
 
 class ReleaseEvidenceTests(unittest.TestCase):

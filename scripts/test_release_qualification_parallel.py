@@ -9,6 +9,7 @@ import tarfile
 import tempfile
 import textwrap
 import unittest
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -20,6 +21,7 @@ if str(ROOT / "benchmarks/pgvector") not in sys.path:
     sys.path.insert(0, str(ROOT / "benchmarks/pgvector"))
 
 import assemble_release_qualification as assembler
+import publish_qualified_release as publication
 import release_evidence
 import release_qualification_plan as plan_mod
 import run_release_centroid_cost as centroid_runner
@@ -405,6 +407,8 @@ def _build_synthetic_parallel_workspace(
                     build = {
                         "profile": "bench",
                         "features": "pg18",
+                        "rustflags": "",
+                        "cargo_encoded_rustflags": "",
                         "cargo_lock_sha256": "c" * 64,
                         "criterion_version": "0.5.1",
                         "preload_library": {
@@ -428,9 +432,11 @@ def _build_synthetic_parallel_workspace(
                         "candidate": {"commit": commit, "builds": build},
                         "environment": {
                             "schema_version": 1,
-                            "runner": {"class": "ubuntu-24.04", "os": "Linux", "architecture": "X64"},
+                            "runner": {"class": "ubuntu-24.04", "os": "Linux", "architecture": "X64",
+                                       "provider": "github", "environment": "github-hosted",
+                                       "image_os": "ubuntu24", "image_version": "test"},
                             "host": {
-                                "cpu_model": "synthetic cpu",
+                                "cpu_model": "synthetic cpu", "os": "Linux", "kernel": "test",
                                 "architecture": "x86_64",
                                 "topology": {
                                     "logical_cpu_count": 2,
@@ -438,9 +444,12 @@ def _build_synthetic_parallel_workspace(
                                     "measurement_cpu_id": 0,
                                 },
                             },
-                            "toolchain": {"rustc_verbose": "rustc test", "criterion_version": "0.5.1"},
-                            "build": {"profile": "bench", "target": "x86_64-unknown-linux-gnu"},
-                            "workflow": {"run_id": "1", "run_attempt": "1"},
+                            "toolchain": {"rustc_verbose": "rustc test", "criterion_version": "0.5.1",
+                                          "python_version": "3.12", "cargo": "cargo test",
+                                          "rustc_target": "x86_64-unknown-linux-gnu"},
+                            "build": {"profile": "bench", "target": "x86_64-unknown-linux-gnu",
+                                      "cargo_lock_sha256": "c" * 64},
+                            "workflow": {"run_id": "1", "run_attempt": "1", "job": "qualification-regular"},
                         },
                     }
                     execution_order_seed = criterion_runner.paired_order_seed("1", shard_id)
@@ -887,6 +896,11 @@ class ParallelQualificationPlanTests(unittest.TestCase):
         gate_111.check_v0111_focused_suites(contract)
         gate_111.check_upgrade_baseline_and_criterion(contract)
         gate_111.check_workflow_and_preserved_policy(contract, self.workflow, ghcr_workflow)
+
+        for shard, count in (("criterion-diff-operators", 46), ("criterion-refresh-bench", 67)):
+            plan_mod.validate_criterion_count(contract, shard, count)
+            with self.assertRaisesRegex(ValueError, "comparison count"):
+                plan_mod.validate_criterion_count(contract, shard, count - 1)
 
         # Dropping a new focused witness suite must fail closed.
         missing_suite = copy.deepcopy(contract)
@@ -1896,6 +1910,36 @@ class ParallelEvidenceAssemblyTests(unittest.TestCase):
             self.assertEqual(manifest["status"], "passed")
             self.assertEqual(manifest["missing_required_suites"], [])
             self.assertEqual(manifest["incomplete_required_suites"], [])
+
+            # Actions uploads the contents of qualification-logs/, without the directory prefix.
+            evidence_zip = workspace / "qualification-evidence.zip"
+            with zipfile.ZipFile(evidence_zip, "w") as archive:
+                for path in output_dir.rglob("*"):
+                    if path.is_file():
+                        archive.write(path, path.relative_to(output_dir))
+            reports, raw = publication._criterion_shard_measurements(evidence_zip)
+            pins = {
+                "runtime_candidate_commit": CANDIDATE_COMMIT,
+                "packages": [{"platform": "linux-amd64", "package_sha256": digest}],
+                "qualification": {"run": {"run_id": 1, "run_attempt": 1}},
+            }
+            args = (pins, mini_contract, manifest, reports, raw)
+            self.assertEqual(publication._verify_direct_criterion_evidence(*args),
+                             ({"criterion-refresh-bench", "criterion-diff-operators"}, 4))
+            with self.assertRaisesRegex(ValueError, "comparison count"):
+                publication._verify_direct_criterion_evidence(
+                    pins, {**mini_contract, "release_version": "0.111.0"}, manifest, reports, raw
+                )
+            with self.assertRaisesRegex(ValueError, "shard reports"):
+                publication._verify_direct_criterion_evidence(pins, mini_contract, manifest, {}, raw)
+            with self.assertRaisesRegex(ValueError, "ambiguous"):
+                publication._verify_direct_criterion_evidence(*args[:-1], {**raw, **{
+                    f"qualification-logs/{key}": value for key, value in raw.items()
+                }})
+            report = reports["criterion-refresh-bench"]
+            report["samples"][0]["estimates"].popitem()
+            with self.assertRaisesRegex(ValueError, "inventory"):
+                publication._verify_direct_criterion_evidence(*args)
 
             # Run real stage_release_assets to verify every merged log, measurement, and attachment digest.
             staged_dir = workspace / "release-files"

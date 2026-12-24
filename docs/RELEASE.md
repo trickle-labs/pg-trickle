@@ -27,13 +27,49 @@ their own runtime suites are added and executed. v0.105.3 also reruns both DVM
 regressions against the published v0.105.2 Linux package and requires those
 negative controls to fail before it qualifies the new package.
 
-### v0.111.0 release preparation (pre-qualification)
+### v0.111.0 qualification and retry procedure
 
-v0.111.0 is prepared for final qualification; **full qualification has not
-started, the final candidate SHA is not frozen, and publication has not
-occurred**. Independent delivery of generalized publication-only tooling
-([#1784](https://github.com/trickle-labs/pg-trickle/issues/1784)) must merge
-before freezing the final candidate.
+[Attempt 1 of run 51533052224](https://github.com/trickle-labs/pg-trickle/actions/runs/51533052224)
+on `a3a8dbf6f0c18ebb78d72cc4a029b24aa8e31f9a` remains **NO-GO**.
+Routing, preflight, S1 at the approved 40/min floor and three packages passed.
+No mandatory suites, cases, shards or Criterion comparisons ran. There is no
+final evidence to publish. Preserve the [original verdict and digests](https://github.com/trickle-labs/pg-trickle/issues/1805#issuecomment-8026538204).
+Use a fresh qualification-only campaign after separate preflight and freeze.
+
+- **Runner availability.** [The macOS job](https://github.com/trickle-labs/pg-trickle/actions/runs/51533052224/job/159288537579)
+  acquired no runner in 15m02s and ran zero steps. GitHub reported failed
+  acquisition and warned of ARM64 capacity constraints. The same annotations
+  and wait occurred [on December 17](https://github.com/trickle-labs/pg-trickle/actions/runs/50106277970/job/154526018890).
+  Of the 15 macOS builds in the preceding 19 Release runs, 14 succeeded.
+  This indicates recurring hosted allocation failures. The notice alone
+  cannot establish the precise capacity cause. The 30-minute execution timeout,
+  disabled matrix fail-fast and disabled in-progress cancellation show no
+  repository cause. Keep [macos-15 on ARM64](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
+  and the native architecture check. Check Actions service health before the
+  next attempt. If allocation fails again, retain timestamps and annotations,
+  stop at NO-GO and escalate both examples to GitHub Support before another
+  authorized attempt. Do not automatically rerun jobs.
+- **Package selection.** Keep `release-*` downloads in separate directories
+  so unexpected artifacts remain detectable. `scripts/select_release_packages.py`
+  verifies the run-specific route separately and accepts one exact version,
+  PostgreSQL major, platform, archive root and build identity per package.
+  The previous glob passed routing JSON into the package validator. That
+  failure was reproduced offline because aggregation never started. The
+  matrix retains four platforms, including mandatory macOS ARM64 and
+  best-effort Windows AMD64. Publication-only delivery requires all four pins.
+- **Dependencies.** Linux smoke, runtime and Criterion could use the exact
+  Linux AMD64 archive alone, but the checked DAG requires the full build
+  matrix before smoke and all lanes. Separating the build would change
+  scheduling, cost and evidence accounting ([#1815](https://github.com/trickle-labs/pg-trickle/issues/1815)).
+  Keep the aggregate and both CNPG image checks mandatory for qualification.
+- **Publication and recovery.** Direct publication verifies Criterion
+  execution shards from the parallel plan separately from the 15 case shards.
+  It checks measured labels against the paired samples and the retained raw
+  archives against their recorded hashes. [#1784](https://github.com/trickle-labs/pg-trickle/issues/1784)
+  requires original release evidence. [#1785](https://github.com/trickle-labs/pg-trickle/issues/1785)
+  has no missing-package or ASan worker and its workflow does not emit the
+  final v2 acceptance record. [#1814](https://github.com/trickle-labs/pg-trickle/issues/1814)
+  tracks these gaps and rebuild invalidation.
 
 - **Qualification manifest & gate:** [`tests/release/v0.111.0-qualification.json`](../tests/release/v0.111.0-qualification.json)
   (54 suites, 69 required cases, 15 required shards across 20 parallel jobs),

@@ -483,7 +483,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: release-${{ matrix.artifact_suffix }}
-          path: dist/*.${{ matrix.archive_ext }}
+          path: dist/pg_trickle-${{ steps.version.outputs.version }}-pg${{ env.PG_VERSION }}-${{ matrix.artifact_suffix }}.${{ matrix.archive_ext }}
           retention-days: 30
           if-no-files-found: error
 
@@ -500,14 +500,14 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           name: release-linux-amd64
-          path: dist/
+          path: dist/release-linux-amd64
 
       - name: Extract artifact
         run: |
+          ARCHIVE="$(python3 scripts/select_release_packages.py dist --platform linux-amd64)"
+          tar xzf "$ARCHIVE" -C dist
           cd dist
-          tar xzf ./*.tar.gz
-          # Rename to fixed path so Dockerfile.ext can reference it
-          mv pg_trickle-*-linux-amd64 artifact
+          mv "$(basename "$ARCHIVE" .tar.gz)" artifact
           ls -la artifact/lib/ artifact/extension/
 
       - name: Extract version from tag
@@ -681,8 +681,7 @@ jobs:
 
       - name: Build candidate PostgreSQL image for live workloads
         run: |
-          ARCHIVE="$(find dist/release-linux-amd64 -maxdepth 1 -name '*.tar.gz' -print -quit)"
-          test -n "$ARCHIVE"
+          ARCHIVE="$(python3 scripts/select_release_packages.py dist --platform linux-amd64)"
           mkdir -p candidate
           tar xzf "$ARCHIVE" -C candidate --strip-components=1
           test -f candidate/extension/pg_trickle.control
@@ -696,8 +695,8 @@ jobs:
         env:
           QUALIFICATION_ONLY: ${{ inputs.qualification_only }}
         run: |
+          ARCHIVE="$(python3 scripts/select_release_packages.py dist --platform linux-amd64)"
           set +e
-          ARCHIVE="$(find dist/release-linux-amd64 -maxdepth 1 -name '*.tar.gz' -print -quit)"
           VERSION="${GITHUB_REF_NAME#v}"
           if [[ "$QUALIFICATION_ONLY" == "true" ]]; then
             VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
@@ -811,8 +810,7 @@ jobs:
       - name: Build candidate PostgreSQL image for live workloads
         if: matrix.image_mode != 'none' && (matrix.release_version != '0.110.0' || github.ref_name == 'v0.110.0' || github.ref_name == 'v0.111.0' || inputs.qualification_only == true)
         run: |
-          ARCHIVE="$(find dist/release-linux-amd64 -maxdepth 1 -name '*.tar.gz' -print -quit)"
-          test -n "$ARCHIVE"
+          ARCHIVE="$(python3 scripts/select_release_packages.py dist --platform linux-amd64)"
           mkdir -p candidate
           tar xzf "$ARCHIVE" -C candidate --strip-components=1
           test -f candidate/extension/pg_trickle.control
@@ -840,8 +838,8 @@ jobs:
           QUALIFICATION_ONLY: ${{ inputs.qualification_only }}
           PGT_RUNNER_CLASS: ${{ matrix.runner || 'ubuntu-latest' }}-linux-amd64
         run: |
+          ARCHIVE="$(python3 scripts/select_release_packages.py dist --platform linux-amd64)"
           set +e
-          ARCHIVE="$(find dist/release-linux-amd64 -maxdepth 1 -name '*.tar.gz' -print -quit)"
           VERSION="${GITHUB_REF_NAME#v}"
           if [[ "$QUALIFICATION_ONLY" == "true" ]]; then
             VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
@@ -1007,8 +1005,7 @@ jobs:
 
       - name: Build candidate PostgreSQL image for field regressions
         run: |
-          ARCHIVE="$(find dist/release-linux-amd64 -maxdepth 1 -name '*.tar.gz' -print -quit)"
-          test -n "$ARCHIVE"
+          ARCHIVE="$(python3 scripts/select_release_packages.py dist --platform linux-amd64)"
           mkdir -p candidate
           tar xzf "$ARCHIVE" -C candidate --strip-components=1
           test -f candidate/extension/pg_trickle.control
@@ -1021,9 +1018,9 @@ jobs:
         env:
           QUALIFICATION_ONLY: ${{ inputs.qualification_only }}
         run: |
+          ARCHIVE="$(python3 scripts/select_release_packages.py dist --platform linux-amd64)"
           set +e
           mkdir -p qualification-logs/logs qualification-logs/results qualification-logs/raw qualification-logs/timings
-          ARCHIVE="$(find dist/release-linux-amd64 -maxdepth 1 -name '*.tar.gz' -print -quit)"
           VERSION="${GITHUB_REF_NAME#v}"
           if [[ "$QUALIFICATION_ONLY" == "true" ]]; then
             VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
@@ -1105,10 +1102,11 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Download release packages
+      - name: Download separate package and route artifacts for strict selection
         uses: actions/download-artifact@v8
         with:
           pattern: release-*
+          merge-multiple: false
           path: dist/
 
       - name: Download all parallel qualification artifacts
@@ -1128,8 +1126,7 @@ jobs:
           QUALIFICATION_ONLY: ${{ inputs.qualification_only }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          ARCHIVE="$(find dist/release-linux-amd64 -maxdepth 1 -name '*.tar.gz' -print -quit)"
-          test -n "$ARCHIVE"
+          ARCHIVE="$(python3 scripts/select_release_packages.py dist --platform linux-amd64)"
           VERSION="${GITHUB_REF_NAME#v}"
           if [[ "$QUALIFICATION_ONLY" == "true" ]]; then
             VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
@@ -1160,13 +1157,15 @@ jobs:
             VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
           fi
           QUALIFICATION="tests/release/v${VERSION}-qualification.json"
+          python3 scripts/select_release_packages.py dist > "$RUNNER_TEMP/packages.txt"
+          mapfile -t packages < "$RUNNER_TEMP/packages.txt"
           python3 scripts/release_evidence.py \
             --output qualification-logs/RELEASE-EVIDENCE.json \
             --version "${VERSION}" \
             --candidate-commit "$GITHUB_SHA" \
             --qualification "$QUALIFICATION" \
             --capability-manifest docs/capability-manifest.json \
-            --artifact dist/release-*/* \
+            --artifact "${packages[@]}" \
             "${suite_args[@]}"
 
       - name: Revalidate unsafe-boundary ASan evidence
@@ -1230,6 +1229,7 @@ jobs:
         with:
           path: artifacts/
           pattern: release-*
+          merge-multiple: false
 
       - name: Download qualification evidence
         uses: actions/download-artifact@v8
@@ -1239,6 +1239,7 @@ jobs:
 
       - name: Collect release files
         run: |
+          python3 scripts/select_release_packages.py artifacts --evidence qualification-logs/RELEASE-EVIDENCE.json
           python3 scripts/stage_release_assets.py \
             --evidence-dir qualification-logs \
             --artifact-dir artifacts \
@@ -1316,13 +1317,14 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           name: release-${{ matrix.artifact_suffix }}
-          path: dist/
+          path: dist/release-${{ matrix.artifact_suffix }}
 
       - name: Extract artifact
         run: |
-          cd dist && tar xzf ./*.tar.gz
-          # Rename extracted dir to a fixed path for Dockerfile.ext
-          mv pg_trickle-*-${{ matrix.artifact_suffix }} artifact
+          ARCHIVE="$(python3 scripts/select_release_packages.py dist --platform ${{ matrix.artifact_suffix }})"
+          tar xzf "$ARCHIVE" -C dist
+          cd dist
+          mv "$(basename "$ARCHIVE" .tar.gz)" artifact
           ls -la artifact/lib/ artifact/extension/
 
       - name: Log in to GHCR
