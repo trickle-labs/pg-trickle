@@ -1923,9 +1923,44 @@ class ParallelEvidenceAssemblyTests(unittest.TestCase):
                 "packages": [{"platform": "linux-amd64", "package_sha256": digest}],
                 "qualification": {"run": {"run_id": 1, "run_attempt": 1}},
             }
+            run = pins["qualification"]["run"]
+            run.update(repository="trickle-labs/pg-trickle", repository_id=42, workflow_id=7,
+                       workflow_path=".github/workflows/release.yml", event="workflow_dispatch",
+                       head_branch="main", candidate_commit=CANDIDATE_COMMIT, conclusion="success")
+            repository = {"id": 42, "full_name": run["repository"]}
+            source = {
+                "id": 1, "run_attempt": 1, "workflow_id": 7, "path": run["workflow_path"],
+                "event": "workflow_dispatch", "conclusion": "success", "head_sha": CANDIDATE_COMMIT,
+                "head_branch": "main", "repository": repository, "head_repository": repository,
+            }
+            evidence_sha = publication.file_digest(evidence_zip)
+            artifact = {
+                "id": 2, "name": "qualification-evidence", "expired": False, "digest": f"sha256:{evidence_sha}",
+                "workflow_run": {"id": 1, "head_sha": CANDIDATE_COMMIT, "head_branch": "main",
+                                 "repository_id": 42, "head_repository_id": 42},
+            }
+            index = {"total_count": 1, "artifacts": [artifact]}
+            pins["qualification"]["contract"] = {
+                "path": str(contract_path.relative_to(workspace)), "sha256": publication.file_digest(contract_path),
+            }
+            pins["qualification"]["evidence"] = {
+                "artifact_id": 2, "artifact_name": artifact["name"], "artifact_sha256": evidence_sha,
+                "file_name": "RELEASE-EVIDENCE.json",
+                "file_sha256": publication.file_digest(output_dir / "RELEASE-EVIDENCE.json"),
+            }
+            pins.update(schema_version=2, release_version=mini_contract["release_version"],
+                        accepted_release_commit=CANDIDATE_COMMIT,
+                        final_acceptance={"kind": "qualification", "status": "passed"})
+            with patch.object(publication, "ROOT", workspace):
+                inputs = (pins, source, index, evidence_zip, [], workspace / "verified")
+                summary = publication.verify_evidence_v2(*inputs)
+                self.assertEqual(summary["criterion_shards"], ["criterion-diff-operators", "criterion-refresh-bench"])
+                self.assertEqual(summary["criterion_benchmarks"], 4)
+                artifact["workflow_run"]["repository_id"] = 99
+                with self.assertRaisesRegex(ValueError, "different run/revision"):
+                    publication.verify_evidence_v2(*inputs)
+
             args = (pins, mini_contract, manifest, reports, raw)
-            self.assertEqual(publication._verify_direct_criterion_evidence(*args),
-                             ({"criterion-refresh-bench", "criterion-diff-operators"}, 4))
             with self.assertRaisesRegex(ValueError, "comparison count"):
                 publication._verify_direct_criterion_evidence(
                     pins, {**mini_contract, "release_version": "0.111.0"}, manifest, reports, raw

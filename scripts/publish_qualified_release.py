@@ -1934,7 +1934,7 @@ def verify_evidence_v2(
     require(manifest["schema_version"] == 2, "verify-evidence-v2 requires publication contract schema v2")
     verify_qualification_run(manifest, source_run)
     evidence_pin = manifest["qualification"]["evidence"]
-    evidence_artifact = _artifact_by_id(source_artifact_index, evidence_pin["artifact_id"], manifest["qualification"]["run"], "qualification evidence")
+    evidence_artifact = _artifact_by_id(source_artifact_index, evidence_pin["artifact_id"], source_run, "qualification evidence")
     require(
         evidence_artifact.get("name") == evidence_pin["artifact_name"]
         and evidence_artifact.get("digest") == f"sha256:{evidence_pin['artifact_sha256']}",
