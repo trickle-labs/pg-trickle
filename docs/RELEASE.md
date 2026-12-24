@@ -57,11 +57,27 @@ Use a fresh qualification-only campaign after separate preflight and freeze.
   failure was reproduced offline because aggregation never started. The
   matrix retains four platforms, including mandatory macOS ARM64 and
   best-effort Windows AMD64. Publication-only delivery requires all four pins.
-- **Dependencies.** Linux smoke, runtime and Criterion could use the exact
-  Linux AMD64 archive alone, but the checked DAG requires the full build
-  matrix before smoke and all lanes. Separating the build would change
-  scheduling, cost and evidence accounting ([#1815](https://github.com/trickle-labs/pg-trickle/issues/1815)).
-  Keep the aggregate and both CNPG image checks mandatory for qualification.
+- **Dependencies.** [#1815](https://github.com/trickle-labs/pg-trickle/issues/1815)
+  separates the native Linux AMD64 build from the three other platform builds.
+  Both build jobs depend on preflight and S1 and share exactly the same
+  package-build steps. Linux smoke gates all four execution lanes; they can
+  finish even when macOS allocation fails. Aggregation retains diagnostics
+  and individual lane evidence, but final release evidence cannot pass until
+  the other platform build job succeeds and the original package checks pass.
+  Both build jobs, the smoke test, all lanes, aggregate and CNPG checks remain
+  mandatory under the existing platform tiers. Diagnostic stage dispositions
+  are not acceptance evidence: matrix-child outcomes must be obtained from
+  the original workflow job metadata, and each suite's actual execution and
+  artifact identity still needs verification. The two CNPG builds still
+  follow the mandatory aggregate gate. No package is built twice.
+  With a slow platform runner the theoretical critical path is reduced by
+  overlapping its remaining build/queue time with Linux smoke and qualification.
+  With a cancelled platform job the Linux lanes can use their normal full
+  runner budgets even though publication remains blocked; this is useful
+  only if the evidence is retained for an authorized recovery. Cancel the
+  entire run explicitly if the candidate itself is abandoned. Actual
+  overlap, total runner time and recovery time will be measured in the next
+  authorized qualification (#1669); no hosted timing improvement is claimed.
 - **Publication and recovery.** Direct publication verifies Criterion
   execution shards from the parallel plan separately from the 15 case shards.
   It checks measured labels against the paired samples and the retained raw

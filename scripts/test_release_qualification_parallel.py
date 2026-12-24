@@ -727,7 +727,7 @@ class ParallelQualificationPlanTests(unittest.TestCase):
     def test_release_result_distinguishes_manual_and_tag_routes(self) -> None:
         result = plan_mod._job_block(self.workflow, "publication-result")
         script = textwrap.dedent(result.split("        run: |\n", 1)[1])
-        stages = "BUILD SMOKE QUALIFICATION_HEAVY QUALIFICATION_REGULAR QUALIFICATION_ASAN QUALIFICATION_FIELD QUALIFICATION CNPG_IMAGES GITHUB_RELEASE CNPG_MANIFEST".split()
+        stages = "BUILD_LINUX BUILD SMOKE QUALIFICATION_HEAVY QUALIFICATION_REGULAR QUALIFICATION_ASAN QUALIFICATION_FIELD QUALIFICATION CNPG_IMAGES GITHUB_RELEASE CNPG_MANIFEST".split()
         passed = dict.fromkeys(stages, "success")
         skipped = dict.fromkeys(stages, "skipped")
         manual = dict(passed, GITHUB_RELEASE="skipped", CNPG_MANIFEST="skipped")
@@ -741,6 +741,7 @@ class ParallelQualificationPlanTests(unittest.TestCase):
             ("workflow_dispatch", "invalid", "false", passed, False),
             ("workflow_dispatch", "true", "false", passed, False),
             ("workflow_dispatch", "true", "false", dict(manual, BUILD="skipped"), False),
+            ("workflow_dispatch", "true", "false", dict(manual, BUILD_LINUX="failure"), False),
             ("push", "", "false", passed, True),
             ("push", "", "true", skipped, True),
         ):
@@ -766,10 +767,10 @@ class ParallelQualificationPlanTests(unittest.TestCase):
         serialized = self.workflow.replace(
             "  qualification-regular:\n"
             "    name: Packaged release qualification (regular / ${{ matrix.id }})\n"
-            "    needs: [build-release, test-release]",
+            "    needs: [build-linux-amd64, test-release]",
             "  qualification-regular:\n"
             "    name: Packaged release qualification (regular / ${{ matrix.id }})\n"
-            "    needs: [build-release, test-release, qualification-heavy]",
+            "    needs: [build-linux-amd64, test-release, qualification-heavy]",
             1,
         )
         with self.assertRaisesRegex(ValueError, "run concurrently"):
@@ -797,14 +798,14 @@ class ParallelQualificationPlanTests(unittest.TestCase):
             "  publish-release:\n"
             "    if: ${{ github.event_name != 'workflow_dispatch' || inputs.qualification_only != true }}\n"
             "    name: Publish GitHub Release\n"
-            "    needs: [build-release, test-release, qualification-heavy, qualification-regular, qualification-unsafe-asan, qualification-field-regressions, qualification]",
+            "    needs: [build-linux-amd64, build-release, test-release, qualification-heavy, qualification-regular, qualification-unsafe-asan, qualification-field-regressions, qualification]",
             "  publish-release:\n"
             "    if: ${{ github.event_name != 'workflow_dispatch' || inputs.qualification_only != true }}\n"
             "    name: Publish GitHub Release\n"
-            "    needs: [build-release, test-release]",
+            "    needs: [build-linux-amd64, test-release]",
             1,
         )
-        with self.assertRaisesRegex(ValueError, "depend on build-release, test-release, and qualification"):
+        with self.assertRaisesRegex(ValueError, "depend on build-linux-amd64, build-release, test-release, and qualification"):
             plan_mod.validate_workflow_dag(self.contract, bypass_publish)
 
         # Altering S1 exact-image release policy must fail closed.
