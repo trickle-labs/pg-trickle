@@ -842,3 +842,29 @@ If a release has a critical issue:
 1. Mark it as pre-release on the GitHub Releases page (uncheck "Set as the latest release")
 2. Add a warning to the release notes
 3. Publish a patch release with the fix
+
+
+### Interrupted native platform recovery (#1814)
+
+The targeted recovery contract may list an unpinned, missing `macos-arm64`
+or `windows-amd64` in `missing_platforms`. The exact package stage must be
+approved for runner cancellation, with an observed cancelled stage and an
+original attempt job that never started its steps. The source artifact index
+must not contain a package for that platform. The candidate and Linux package
+pins remain unchanged; this is not permission to rebuild existing packages.
+The worker checks out the frozen candidate and uses the matching native runner
+and ordinary release packaging commands. The separately retained diagnostic
+records the recovered package, artifact wrapper, native architecture, original
+and recovery runs, contract digest and tooling revision.
+
+The `unsafe-asan` stage has a separate candidate-bound instrumented worker
+using the ordinary ASan image, unsafe test hooks, case gate, timing and logs.
+
+**Publication remains blocked** for recovered native packages until the
+publication consumer supports their distinct recovery artifact provenance.
+An absent original aggregate is also explicitly ineligible; a recovery plan
+or artifact-completeness check is not qualification acceptance. Existing
+Linux package rebuilds remain unsupported by this native worker, and the
+conservative dependency invalidation rule remains in force. No missing
+platform, ASan, or original suite is deemed passing merely because a recovery
+stage was planned.
