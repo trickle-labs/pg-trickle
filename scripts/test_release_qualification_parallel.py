@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -698,6 +699,48 @@ class ParallelQualificationPlanTests(unittest.TestCase):
                 )
                 with self.assertRaisesRegex(ValueError, expected_msg):
                     plan_mod.build_plan(extended)
+
+    def test_dispatch_requires_route_success_before_build(self) -> None:
+        route = plan_mod._job_block(self.workflow, "publication-route")
+        for invalid in (
+            # The original skipped ancestor also skipped S1 and build after green preflight.
+            "    if: github.event_name == 'push' && github.ref_type == 'tag'\n",
+            route.replace("||", "&&", 1),
+            route.replace("inputs.qualification_only == true", "inputs.qualification_only == false"),
+        ):
+            with self.assertRaisesRegex(ValueError, "publication-route must run"):
+                plan_mod.validate_workflow_dag(self.contract, self.workflow.replace(route, invalid))
+        with self.assertRaisesRegex(ValueError, "preflight must require"):
+            plan_mod.validate_workflow_dag(
+                self.contract, self.workflow.replace("result == 'success'", "result != 'cancelled'", 1)
+            )
+
+    def test_release_result_distinguishes_manual_and_tag_routes(self) -> None:
+        result = plan_mod._job_block(self.workflow, "publication-result")
+        script = textwrap.dedent(result.split("        run: |\n", 1)[1])
+        stages = "BUILD SMOKE QUALIFICATION_HEAVY QUALIFICATION_REGULAR QUALIFICATION_ASAN QUALIFICATION_FIELD QUALIFICATION CNPG_IMAGES GITHUB_RELEASE CNPG_MANIFEST".split()
+        passed = dict.fromkeys(stages, "success")
+        skipped = dict.fromkeys(stages, "skipped")
+        manual = dict(passed, GITHUB_RELEASE="skipped", CNPG_MANIFEST="skipped")
+
+        for event, qualify, publish, outcomes, ok in (
+            ("workflow_dispatch", "true", "false", manual, True),
+            ("workflow_dispatch", "true", "", skipped, False),
+            ("workflow_dispatch", "true", "true", skipped, False),
+            ("workflow_dispatch", "", "false", passed, False),
+            ("workflow_dispatch", "false", "false", passed, False),
+            ("workflow_dispatch", "invalid", "false", passed, False),
+            ("workflow_dispatch", "true", "false", passed, False),
+            ("workflow_dispatch", "true", "false", dict(manual, BUILD="skipped"), False),
+            ("push", "", "false", passed, True),
+            ("push", "", "true", skipped, True),
+        ):
+            with self.subTest(event=event, qualify=qualify, publish=publish, outcomes=outcomes):
+                run = subprocess.run(
+                    ["bash", "-ec", script], capture_output=True,
+                    env=dict(outcomes, GITHUB_EVENT_NAME=event, QUALIFICATION_ONLY=qualify, PUBLICATION_ONLY=publish),
+                )
+                self.assertEqual(run.returncode, 0 if ok else 1, run)
 
     def test_workflow_dag_validation_and_negative_mutations(self) -> None:
         plan_mod.validate_workflow_dag(self.contract, self.workflow)
