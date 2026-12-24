@@ -274,9 +274,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            artifact_suffix: linux-amd64
-            archive_ext: tar.gz
           - os: ubuntu-24.04-arm
             artifact_suffix: linux-arm64
             archive_ext: tar.gz
@@ -286,7 +283,7 @@ jobs:
           - os: windows-2022
             artifact_suffix: windows-amd64
             archive_ext: zip
-    steps:
+    steps: &release_package_steps
       - uses: actions/checkout@v7
 
       - name: Verify macOS ARM64 runner
@@ -487,10 +484,26 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
+  # An independently addressable build lets the Linux execution lanes start
+  # while other native runners are queued. Both jobs share the exact same steps.
+  build-linux-amd64:
+    name: Build (linux-amd64)
+    needs: [preflight, s1-release]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact_suffix: linux-amd64
+            archive_ext: tar.gz
+    steps: *release_package_steps
+
   # ── Smoke-test the Linux release artifact ───────────────────────────────
   test-release:
     name: Test release artifact
-    needs: build-release
+    needs: build-linux-amd64
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -627,7 +640,7 @@ jobs:
   # ── Packaged release qualification (parallel execution lanes) ──────────
   qualification-heavy:
     name: Packaged release qualification (heavy / ${{ matrix.id }})
-    needs: [build-release, test-release]
+    needs: [build-linux-amd64, test-release]
     runs-on: ubuntu-latest
     timeout-minutes: 180
     strategy:
@@ -733,7 +746,7 @@ jobs:
 
   qualification-regular:
     name: Packaged release qualification (regular / ${{ matrix.id }})
-    needs: [build-release, test-release]
+    needs: [build-linux-amd64, test-release]
     runs-on: ${{ matrix.runner || 'ubuntu-latest' }}
     timeout-minutes: 120
     strategy:
@@ -876,7 +889,7 @@ jobs:
 
   qualification-unsafe-asan:
     name: Unsafe-boundary ASan qualification
-    needs: [build-release, test-release]
+    needs: [build-linux-amd64, test-release]
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -986,7 +999,7 @@ jobs:
 
   qualification-field-regressions:
     name: Field regression qualification
-    needs: [build-release, test-release]
+    needs: [build-linux-amd64, test-release]
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -1090,8 +1103,8 @@ jobs:
   # ── Final fan-in evidence aggregation & release gate ───────────────────
   qualification:
     name: Packaged release qualification
-    needs: [build-release, test-release, qualification-heavy, qualification-regular, qualification-unsafe-asan, qualification-field-regressions]
-    if: always() && needs.build-release.result == 'success' && needs.test-release.result == 'success'
+    needs: [build-linux-amd64, build-release, test-release, qualification-heavy, qualification-regular, qualification-unsafe-asan, qualification-field-regressions]
+    if: always() && needs.build-linux-amd64.result == 'success' && needs.test-release.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -1143,7 +1156,7 @@ jobs:
 
       - name: Write candidate-bound release evidence
         id: evidence
-        if: always()
+        if: always() && needs.build-release.result == 'success'
         continue-on-error: true
         env:
           QUALIFICATION_ONLY: ${{ inputs.qualification_only }}
@@ -1188,6 +1201,26 @@ jobs:
           fi
           python3 "$GATE_SCRIPT" --unsafe-asan-log qualification-logs/unsafe-asan/workloads.log
 
+      - name: Record partial qualification stage dispositions (diagnostic only)
+        if: always()
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PYCODE'
+          import json, os
+          from pathlib import Path
+          dest = Path("qualification-logs/qualification-stage-dispositions.json")
+          dest.parent.mkdir(parents=True, exist_ok=True)
+          dest.write_text(json.dumps({
+              "schema_version": 1,
+              "diagnostic_only": True,
+              "candidate_commit": os.environ["GITHUB_SHA"],
+              "source_run_id": int(os.environ["GITHUB_RUN_ID"]),
+              "source_run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+              "jobs": {job: item["result"] for job, item in json.loads(os.environ["NEEDS_JSON"]).items()},
+          }, indent=2) + "\n", encoding="utf-8")
+          PYCODE
+
       - name: Retain qualification logs
         if: always()
         uses: actions/upload-artifact@v7
@@ -1201,7 +1234,10 @@ jobs:
       - name: Require all qualification suites to pass
         if: always()
         run: |
-          if [[ "${{ needs.qualification-heavy.result }}" != "success" \
+          if [[ "${{ needs.build-release.result }}" != "success" \
+            || "${{ needs.build-linux-amd64.result }}" != "success" \
+            || "${{ needs.test-release.result }}" != "success" \
+            || "${{ needs.qualification-heavy.result }}" != "success" \
             || "${{ needs.qualification-regular.result }}" != "success" \
             || "${{ needs.qualification-unsafe-asan.result }}" != "success" \
             || "${{ needs.qualification-field-regressions.result }}" != "success" \
@@ -1215,7 +1251,7 @@ jobs:
   publish-release:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.qualification_only != true }}
     name: Publish GitHub Release
-    needs: [build-release, test-release, qualification-heavy, qualification-regular, qualification-unsafe-asan, qualification-field-regressions, qualification]
+    needs: [build-linux-amd64, build-release, test-release, qualification-heavy, qualification-regular, qualification-unsafe-asan, qualification-field-regressions, qualification]
     concurrency:
       group: release-github-release-${{ github.ref_name }}
       cancel-in-progress: false
@@ -1292,7 +1328,7 @@ jobs:
   # amd64 and arm64 run in parallel, then a manifest is merged.
   publish-docker-arch:
     name: Docker image build (${{ matrix.arch }})
-    needs: [build-release, test-release, qualification-heavy, qualification-regular, qualification-unsafe-asan, qualification-field-regressions, qualification]
+    needs: [build-linux-amd64, build-release, test-release, qualification-heavy, qualification-regular, qualification-unsafe-asan, qualification-field-regressions, qualification]
     concurrency:
       group: release-cnpg-ext-${{ github.ref_name }}-${{ matrix.platform_tag }}
       cancel-in-progress: false
@@ -1444,11 +1480,12 @@ jobs:
   publication-result:
     name: Require every release stage to succeed
     if: always()
-    needs: [publication-route, build-release, test-release, qualification-heavy, qualification-regular, qualification-unsafe-asan, qualification-field-regressions, qualification, publish-release, publish-docker-arch, publish-docker]
+    needs: [publication-route, build-linux-amd64, build-release, test-release, qualification-heavy, qualification-regular, qualification-unsafe-asan, qualification-field-regressions, qualification, publish-release, publish-docker-arch, publish-docker]
     runs-on: ubuntu-latest
     steps:
       - name: Reject failed or skipped release stages
         env:
+          BUILD_LINUX: ${{ needs.build-linux-amd64.result }}
           BUILD: ${{ needs.build-release.result }}
           SMOKE: ${{ needs.test-release.result }}
           QUALIFICATION_HEAVY: ${{ needs.qualification-heavy.result }}
@@ -1467,7 +1504,7 @@ jobs:
             exit 1
           fi
           if [[ "$PUBLICATION_ONLY" == "true" ]]; then
-            for stage in "$BUILD" "$SMOKE" "$QUALIFICATION_HEAVY" "$QUALIFICATION_REGULAR" "$QUALIFICATION_ASAN" "$QUALIFICATION_FIELD" "$QUALIFICATION" "$GITHUB_RELEASE" "$CNPG_IMAGES" "$CNPG_MANIFEST"; do
+            for stage in "$BUILD_LINUX" "$BUILD" "$SMOKE" "$QUALIFICATION_HEAVY" "$QUALIFICATION_REGULAR" "$QUALIFICATION_ASAN" "$QUALIFICATION_FIELD" "$QUALIFICATION" "$GITHUB_RELEASE" "$CNPG_IMAGES" "$CNPG_MANIFEST"; do
               if [[ "$stage" != "skipped" ]]; then
                 echo "Publication-only routing requires qualification and legacy publication stages to skip; observed $stage."
                 exit 1
@@ -1477,7 +1514,7 @@ jobs:
             exit 0
           fi
           if [[ "$QUALIFICATION_ONLY" == "true" ]]; then
-            for stage in "$BUILD" "$SMOKE" "$QUALIFICATION_HEAVY" "$QUALIFICATION_REGULAR" "$QUALIFICATION_ASAN" "$QUALIFICATION_FIELD" "$QUALIFICATION"; do
+            for stage in "$BUILD_LINUX" "$BUILD" "$SMOKE" "$QUALIFICATION_HEAVY" "$QUALIFICATION_REGULAR" "$QUALIFICATION_ASAN" "$QUALIFICATION_FIELD" "$QUALIFICATION"; do
               if [[ "$stage" != "success" ]]; then
                 echo "Qualification-only stage ended as $stage."
                 exit 1
@@ -1496,7 +1533,7 @@ jobs:
             echo "Candidate qualification and non-published CNPG image builds passed."
             exit 0
           fi
-          for stage in "$BUILD" "$SMOKE" "$QUALIFICATION_HEAVY" "$QUALIFICATION_REGULAR" "$QUALIFICATION_ASAN" "$QUALIFICATION_FIELD" "$QUALIFICATION" "$GITHUB_RELEASE" "$CNPG_IMAGES" "$CNPG_MANIFEST"; do
+          for stage in "$BUILD_LINUX" "$BUILD" "$SMOKE" "$QUALIFICATION_HEAVY" "$QUALIFICATION_REGULAR" "$QUALIFICATION_ASAN" "$QUALIFICATION_FIELD" "$QUALIFICATION" "$GITHUB_RELEASE" "$CNPG_IMAGES" "$CNPG_MANIFEST"; do
             if [[ "$stage" != "success" ]]; then
               echo "Release stage ended as $stage; release workflow must not be successful."
               exit 1

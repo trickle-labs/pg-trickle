@@ -618,11 +618,39 @@ def validate_workflow_dag(contract: dict[str, Any], workflow: str) -> None:
     s1_block = _job_block(workflow, "s1-release")
     if "qualification_mode: release" not in s1_block or _needs(s1_block, "s1-release") != {"preflight"}:
         raise ValueError("s1-release exact-image qualification policy must remain unchanged")
+    # The Linux AMD64 job is independent of the other native package builds.
+    # Validate both matrices and their shared steps, not just their job names.
     build_block = _job_block(workflow, "build-release")
-    if not {"preflight", "s1-release"} <= _needs(build_block, "build-release"):
-        raise ValueError("build-release must continue to require preflight and s1-release")
+    linux_block = _job_block(workflow, "build-linux-amd64")
+    for name, block in (("build-release", build_block), ("build-linux-amd64", linux_block)):
+        if _needs(block, name) != {"preflight", "s1-release"}:
+            raise ValueError(f"{name} must require preflight and s1-release independently")
+        if "fail-fast: false" not in block:
+            raise ValueError(f"{name} must set strategy.fail-fast: false")
+        if re.search(r"(?m)^    if:", block):
+            raise ValueError(f"{name} cannot conditionally omit an official package build")
+    expected_linux = [{"os": "ubuntu-latest", "artifact_suffix": "linux-amd64", "archive_ext": "tar.gz"}]
+    expected_other = [
+        {"os": "ubuntu-24.04-arm", "artifact_suffix": "linux-arm64", "archive_ext": "tar.gz"},
+        {"os": "macos-15", "artifact_suffix": "macos-arm64", "archive_ext": "tar.gz"},
+        {"os": "windows-2022", "artifact_suffix": "windows-amd64", "archive_ext": "zip"},
+    ]
+    if _parse_matrix_include(linux_block, "build-linux-amd64") != expected_linux:
+        raise ValueError("build-linux-amd64 must build exactly the native Linux AMD64 package")
+    if _parse_matrix_include(build_block, "build-release") != expected_other:
+        raise ValueError("build-release must build exactly the remaining three official platforms")
+    if ("steps: &release_package_steps" not in build_block
+            or "steps: *release_package_steps" not in linux_block
+            or "continue-on-error:" in linux_block
+            or "continue-on-error: ${{ matrix.os == 'windows-2022' }}" not in build_block):
+        raise ValueError("package jobs must share the release build steps and retain the platform failure policy")
+    smoke_block = _job_block(workflow, "test-release")
+    if _needs(smoke_block, "test-release") != {"build-linux-amd64"}:
+        raise ValueError("test-release must depend only on the Linux AMD64 package")
+    if "name: release-linux-amd64" not in smoke_block or "--platform linux-amd64" not in smoke_block:
+        raise ValueError("test-release must select the Linux AMD64 package")
 
-    # All 4 qualification execution lanes must run concurrently immediately after build + smoke.
+    # All 4 qualification execution lanes must run concurrently immediately after Linux build + smoke.
     execution_jobs = (
         "qualification-heavy",
         "qualification-regular",
@@ -632,9 +660,9 @@ def validate_workflow_dag(contract: dict[str, Any], workflow: str) -> None:
     for job_name in execution_jobs:
         block = _job_block(workflow, job_name)
         deps = _needs(block, job_name)
-        if deps != {"build-release", "test-release"}:
+        if deps != {"build-linux-amd64", "test-release"}:
             raise ValueError(
-                f"{job_name} must depend only on build-release and test-release so lanes run concurrently "
+                f"{job_name} must depend only on build-linux-amd64 and test-release so lanes run concurrently "
                 f"(found {sorted(deps)})"
             )
 
@@ -693,13 +721,22 @@ def validate_workflow_dag(contract: dict[str, Any], workflow: str) -> None:
     # Final aggregate gate job must wait on ALL execution lanes, assemble & validate evidence, and fail closed.
     qual_block = _job_block(workflow, "qualification")
     qual_deps = _needs(qual_block, "qualification")
-    expected_qual_deps = {"build-release", "test-release", *execution_jobs}
+    expected_qual_deps = {"build-linux-amd64", "build-release", "test-release", *execution_jobs}
     if qual_deps != expected_qual_deps:
         raise ValueError(
             f"qualification fan-in job must wait on all execution lanes: expected {sorted(expected_qual_deps)}, "
             f"found {sorted(qual_deps)}"
         )
+    if (
+        "if: always() && needs.build-linux-amd64.result == 'success' && needs.test-release.result == 'success'" not in qual_block
+        or "id: evidence\n        if: always() && needs.build-release.result == 'success'" not in qual_block
+    ):
+        raise ValueError("qualification must retain partial Linux evidence but require the other packages for final evidence")
     for marker in (
+        "needs.build-linux-amd64.result",
+        "needs.build-release.result",
+        "needs.test-release.result",
+        "qualification-stage-dispositions.json",
         "pattern: qualification-evidence-*",
         "scripts/assemble_release_qualification.py",
         "scripts/release_evidence.py",
@@ -718,11 +755,12 @@ def validate_workflow_dag(contract: dict[str, Any], workflow: str) -> None:
     for pub_job in ("publish-release", "publish-docker-arch"):
         pub_block = _job_block(workflow, pub_job)
         pub_deps = _needs(pub_block, pub_job)
-        if not {"build-release", "test-release", "qualification"} <= pub_deps:
-            raise ValueError(f"{pub_job} must depend on build-release, test-release, and qualification")
+        if not {"build-linux-amd64", "build-release", "test-release", "qualification"} <= pub_deps:
+            raise ValueError(f"{pub_job} must depend on build-linux-amd64, build-release, test-release, and qualification")
     result_block = _job_block(workflow, "publication-result")
     result_deps = _needs(result_block, "publication-result")
     required_result_deps = {
+        "build-linux-amd64",
         "build-release",
         "test-release",
         *execution_jobs,
@@ -736,6 +774,11 @@ def validate_workflow_dag(contract: dict[str, Any], workflow: str) -> None:
             f"publication-result is missing required dependencies: "
             f"{sorted(required_result_deps - result_deps)}"
         )
+    if (
+        "BUILD_LINUX: ${{ needs.build-linux-amd64.result }}" not in result_block
+        or result_block.count('for stage in "$BUILD_LINUX" "$BUILD" "$SMOKE"') != 3
+    ):
+        raise ValueError("publication-result must independently check both package build jobs")
 
 
 def main() -> int:
