@@ -64,6 +64,9 @@ jobs:
       has_shard_reruns: ${{ steps.plan.outputs.has_shard_reruns }}
       shard_matrix: ${{ steps.plan.outputs.shard_matrix }}
       artifact_prefix: ${{ steps.plan.outputs.artifact_prefix }}
+      has_native_package_reruns: ${{ steps.plan.outputs.has_native_package_reruns }}
+      native_package_matrix: ${{ steps.plan.outputs.native_package_matrix }}
+      has_asan_rerun: ${{ steps.plan.outputs.has_asan_rerun }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -118,6 +121,16 @@ jobs:
               for plat in plan.get("cnpg_rerun_platforms", [])
           ]
           shards = plan.get("shard_reruns", [])
+          asan = [s for s in shards if s["lane"] == "unsafe-asan"]
+          shards = [s for s in shards if s["lane"] != "unsafe-asan"]
+          native = [
+              {"artifact_suffix": p, "os": "macos-15" if p == "macos-arm64" else "windows-2022",
+               "archive_ext": "tar.gz" if p == "macos-arm64" else "zip"}
+              for p in plan.get("native_package_reruns", [])
+          ]
+          print(f"has_asan_rerun={str(bool(asan)).lower()}")
+          print(f"has_native_package_reruns={str(bool(native)).lower()}")
+          print(f"native_package_matrix={json.dumps(native)}")
           print(f"release_version={plan['release_version']}")
           print(f"runtime_candidate={plan['runtime_candidate_commit']}")
           print(f"can_proceed={str(plan['can_proceed']).lower()}")
@@ -139,6 +152,7 @@ jobs:
           set -euo pipefail
           mkdir -p recovery-input
           SRC_RUN_ID="$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1]))["source_run"]["run_id"]))' "$CONTRACT_PATH")"
+          SRC_ATTEMPT="$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1]))["source_run"]["run_attempt"]))' "$CONTRACT_PATH")"
           COMMENT_ID="$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1]))["authorization"]["approval_comment_id"]))' "$CONTRACT_PATH")"
           APPROVED_BY="$(python3 -c 'import json,re,sys; login=json.load(open(sys.argv[1]))["authorization"]["approved_by"]; assert re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})", login); print(login)' "$CONTRACT_PATH")"
           gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${SRC_RUN_ID}" \
@@ -147,6 +161,10 @@ jobs:
             "repos/${GITHUB_REPOSITORY}/actions/runs/${SRC_RUN_ID}/artifacts?per_page=100" \
             | python3 -c 'import json,sys; pages=json.load(sys.stdin); assert pages, "empty artifacts response"; totals={p.get("total_count") for p in pages}; assert len(totals)==1 and isinstance(next(iter(totals)), int), f"inconsistent total_count across pages: {totals}"; arts=[a for p in pages for a in p.get("artifacts",[])]; print(json.dumps({"total_count": next(iter(totals)), "artifacts": arts}, indent=2))' \
             > recovery-input/source-artifacts.json
+          gh api --paginate --slurp \
+            "repos/${GITHUB_REPOSITORY}/actions/runs/${SRC_RUN_ID}/attempts/${SRC_ATTEMPT}/jobs?per_page=100" \
+            | python3 -c 'import json,sys; pages=json.load(sys.stdin); totals={p.get("total_count") for p in pages}; assert len(totals)==1; jobs=[j for p in pages for j in p["jobs"]]; print(json.dumps({"total_count": next(iter(totals)), "jobs": jobs}))' \
+            > recovery-input/source-jobs.json
           gh api "repos/${GITHUB_REPOSITORY}/issues/comments/${COMMENT_ID}" \
             > recovery-input/approval-comment.json
           gh api "repos/${GITHUB_REPOSITORY}/collaborators/${APPROVED_BY}/permission" \
@@ -157,11 +175,13 @@ jobs:
             --contract "$CONTRACT_PATH" \
             --source-run-json recovery-input/source-run.json \
             --source-artifacts-json recovery-input/source-artifacts.json \
+            --source-jobs-json recovery-input/source-jobs.json \
             --approval-comment-json recovery-input/approval-comment.json \
             --approval-permission-json recovery-input/approval-permission.json \
             --recovery-run-json recovery-input/recovery-run.json \
             --recovery-commit "$GITHUB_SHA" \
             --output recovery-plan/VALIDATION.json
+          cp recovery-input/source-{run,artifacts,jobs}.json recovery-plan/
 
       - name: Refuse recovery when plan contains blocked stages
         if: inputs.mode == 'recover' && steps.plan.outputs.can_proceed != 'true'
@@ -441,9 +461,372 @@ jobs:
           retention-days: 90
           if-no-files-found: error
 
+  native-package:
+    name: Recover missing native package (${{ matrix.artifact_suffix }})
+    needs: plan-and-validate
+    if: >-
+      inputs.mode == 'recover'
+      && needs.plan-and-validate.result == 'success'
+      && needs.plan-and-validate.outputs.can_proceed == 'true'
+      && needs.plan-and-validate.outputs.has_native_package_reruns == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan-and-validate.outputs.native_package_matrix) }}
+    permissions:
+      contents: read
+    env:
+      PG_VERSION: "18"
+      POSTGRESQL_VERSION: "18.6"
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan-and-validate.outputs.runtime_candidate }}
+          persist-credentials: false
+
+      - name: Verify frozen source checkout
+        shell: bash
+        env:
+          CANDIDATE: ${{ needs.plan-and-validate.outputs.runtime_candidate }}
+        run: test "$(git rev-parse HEAD)" = "$CANDIDATE"
+
+      - name: Verify macOS ARM64 runner
+        if: matrix.artifact_suffix == 'macos-arm64'
+        run: test "$(uname -m)" = arm64
+
+      - name: Setup pgrx environment
+        uses: ./.github/actions/setup-pgrx
+
+      - name: Extract version from tag
+        id: version
+        shell: bash
+        env:
+          QUALIFICATION_ONLY: "true"
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [[ "$QUALIFICATION_ONLY" == "true" ]]; then
+            VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Release version: ${VERSION}"
+
+      - name: Build extension package
+        shell: bash
+        run: |
+          # Use pgrx-managed pg_config to avoid picking up Strawberry Perl's PG11
+          # pg_config on Windows (which appears first on PATH).
+          # 'cargo pgrx info path pg18' returns the installation prefix dir;
+          # the pg_config binary lives under bin/ inside that directory.
+          PG_CONFIG_PATH="$(cargo pgrx info path pg18)/bin/pg_config"
+          rm -rf target/release/pg_trickle-pg18
+          cargo pgrx package --pg-config "${PG_CONFIG_PATH}"
+
+      - name: Stage the checked-in versioned install catalog
+        shell: bash
+        run: |
+          VERSION="${{ steps.version.outputs.version }}"
+          ARCHIVE_SQL="sql/archive/pg_trickle--${VERSION}.sql"
+          PKG_DIR=$(find target/release -maxdepth 1 -name 'pg_trickle-pg*' -type d | head -1)
+          PKG_SQL=$(find "${PKG_DIR}" -name "pg_trickle--${VERSION}.sql" | head -1)
+          test -f "$ARCHIVE_SQL" && test -n "$PKG_SQL"
+          python3 scripts/stage_package_sql.py --check-only "$PKG_DIR"
+          cp "$ARCHIVE_SQL" "$PKG_SQL"
+          cmp -s "$ARCHIVE_SQL" "$PKG_SQL"
+          python3 scripts/check_upgrade_boundary.py "$(dirname "$PKG_SQL")"
+
+      - name: Create archive (tar.gz)
+        if: matrix.archive_ext == 'tar.gz'
+        shell: bash
+        run: |
+          VERSION="${{ steps.version.outputs.version }}"
+          ARCHIVE_NAME="pg_trickle-${VERSION}-pg${PG_VERSION}-${{ matrix.artifact_suffix }}"
+          mkdir -p "dist/${ARCHIVE_NAME}/lib" "dist/${ARCHIVE_NAME}/extension"
+
+          # Find pgrx package output
+          PKG_DIR=$(find target/release -maxdepth 1 -name 'pg_trickle-pg*' -type d | head -1)
+          if [[ -z "$PKG_DIR" ]]; then
+            echo "ERROR: cannot find pgrx package output"
+            exit 1
+          fi
+
+          # Copy shared library
+          find "${PKG_DIR}" -name '*.so' -o -name '*.dylib' | while IFS= read -r f; do
+            cp "$f" "dist/${ARCHIVE_NAME}/lib/"
+          done
+
+          # Keep future migration SQL out of an older version's release package.
+          version_le() { printf '%s\n%s' "$1" "$2" | sort -V -C; }
+          find "${PKG_DIR}" -name '*.control' -o -name '*.sql' | while IFS= read -r f; do
+            base=${f##*/}
+            if [[ "$base" == pg_trickle--* ]]; then
+              version=${base#pg_trickle--}
+              if [[ "$version" == *--* ]]; then
+                version=${version#*--}
+                version=${version%.sql}
+              else
+                version=${version%.sql}
+                if [[ "$version" != "$VERSION" ]]; then
+                  echo "Excluding install SQL for v${version} from v${VERSION} package"
+                  continue
+                fi
+              fi
+              if ! version_le "$version" "$VERSION"; then
+                echo "Excluding future migration SQL $base from v${VERSION} package"
+                continue
+              fi
+            fi
+            cp "$f" "dist/${ARCHIVE_NAME}/extension/"
+          done
+
+          # Copy docs
+          cp README.md LICENSE INSTALL.md "dist/${ARCHIVE_NAME}/" 2>/dev/null || true
+          mkdir -p "dist/${ARCHIVE_NAME}/scripts" "dist/${ARCHIVE_NAME}/docs"
+          cp scripts/ann_maintenance_supervisor.py scripts/ann_maintenance_worker.sql scripts/ann_threshold_request.sql "dist/${ARCHIVE_NAME}/scripts/"
+          cp docs/ANN_MAINTENANCE.md docs/SQL_REFERENCE.md "dist/${ARCHIVE_NAME}/docs/"
+
+          test -z "${RUSTFLAGS:-}"
+          printf '{"candidate_commit":"%s","build_kind":"exact-release","feature_scope":"default-release","build_provenance":{"workflow":"release.yml","cargo_profile":"release","instrumentation":"none"}}\n' \
+            "$(git rev-parse HEAD)" > "dist/${ARCHIVE_NAME}/release-candidate.json"
+
+          cd dist
+          tar czf "${ARCHIVE_NAME}.tar.gz" "${ARCHIVE_NAME}"
+          echo "Archive: ${ARCHIVE_NAME}.tar.gz ($(du -h "${ARCHIVE_NAME}.tar.gz" | cut -f1))"
+
+      - name: Create archive (zip)
+        if: matrix.archive_ext == 'zip'
+        shell: pwsh
+        run: |
+          $version = "${{ steps.version.outputs.version }}"
+          $archiveName = "pg_trickle-${version}-pg${{ env.PG_VERSION }}-${{ matrix.artifact_suffix }}"
+          New-Item -ItemType Directory -Path "dist\${archiveName}\lib" -Force
+          New-Item -ItemType Directory -Path "dist\${archiveName}\extension" -Force
+
+          $pkgDir = Get-ChildItem -Path "target\release" -Directory -Filter "pg_trickle-pg*" | Select-Object -First 1
+          if (-not $pkgDir) {
+            Write-Error "Cannot find pgrx package output"
+            exit 1
+          }
+
+          # Copy DLL
+          Get-ChildItem -Path $pkgDir.FullName -Recurse -Filter "*.dll" | ForEach-Object {
+            Copy-Item $_.FullName "dist\${archiveName}\lib\"
+          }
+
+          # Copy control + SQL
+          Get-ChildItem -Path $pkgDir.FullName -Recurse -Include "*.control","*.sql" | ForEach-Object {
+            if ($_.Name -match '^pg_trickle--\d+\.\d+\.\d+--(\d+\.\d+\.\d+)\.sql$') {
+              if ([version]$Matches[1] -gt [version]$version) {
+                Write-Host "Excluding future migration SQL $($_.Name) from v${version} package"
+                return
+              }
+            } elseif ($_.Name -match '^pg_trickle--(\d+\.\d+\.\d+)\.sql$' -and $Matches[1] -ne $version) {
+              Write-Host "Excluding install SQL for v$($Matches[1]) from v${version} package"
+              return
+            }
+            Copy-Item $_.FullName "dist\${archiveName}\extension\"
+          }
+
+          # Copy docs
+          Copy-Item README.md, LICENSE, INSTALL.md "dist\${archiveName}\" -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Path "dist\${archiveName}\scripts", "dist\${archiveName}\docs" -Force
+          Copy-Item scripts/ann_maintenance_supervisor.py, scripts/ann_maintenance_worker.sql, scripts/ann_threshold_request.sql "dist\${archiveName}\scripts\"
+          Copy-Item docs/ANN_MAINTENANCE.md, docs/SQL_REFERENCE.md "dist\${archiveName}\docs\"
+
+          if ($env:RUSTFLAGS) { throw "release builds must not set RUSTFLAGS" }
+          '{"candidate_commit":"${{ needs.plan-and-validate.outputs.runtime_candidate }}","build_kind":"exact-release","feature_scope":"default-release","build_provenance":{"workflow":"release.yml","cargo_profile":"release","instrumentation":"none"}}' |
+            Set-Content -Path "dist\${archiveName}\release-candidate.json" -NoNewline
+
+          Compress-Archive -Path "dist\${archiveName}" -DestinationPath "dist\${archiveName}.zip"
+          Write-Host "Archive: ${archiveName}.zip"
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Verify packaged ANN operator files
+        shell: bash
+        run: python scripts/check_ann_release_payload.py "dist/pg_trickle-${{ steps.version.outputs.version }}-pg${{ env.PG_VERSION }}-${{ matrix.artifact_suffix }}.${{ matrix.archive_ext }}"
+
+      - name: Record recovered package identity (diagnostic only)
+        shell: bash
+        env:
+          CANDIDATE: ${{ needs.plan-and-validate.outputs.runtime_candidate }}
+          PLATFORM: ${{ matrix.artifact_suffix }}
+          VERSION: ${{ steps.version.outputs.version }}
+          ARCHIVE_EXT: ${{ matrix.archive_ext }}
+        run: |
+          python - <<'PY'
+          import hashlib, json, os, platform
+          from pathlib import Path
+          from scripts.release_evidence import archive_identity, archive_payload_manifest
+          package = Path("dist") / ("pg_trickle-" + os.environ["VERSION"] + "-pg18-" +
+                                  os.environ["PLATFORM"] + "." + os.environ["ARCHIVE_EXT"])
+          assert package.is_file()
+          identity = archive_identity(package)
+          assert identity is not None and identity.get("candidate_commit") == os.environ["CANDIDATE"]
+          assert identity.get("build_kind") == "exact-release" and identity.get("feature_scope") == "default-release"
+          assert identity.get("build_provenance") == {"workflow": "release.yml", "cargo_profile": "release", "instrumentation": "none"}
+          payload = archive_payload_manifest(package)
+          expected = {"macos-arm64": {"arm64"}, "windows-amd64": {"AMD64", "x86_64"}}
+          assert platform.machine() in expected[os.environ["PLATFORM"]]
+          Path("dist/recovered-package.json").write_text(json.dumps({
+              "schema_version": 1, "publication_eligible": False,
+              "candidate_commit": os.environ["CANDIDATE"],
+              "platform": os.environ["PLATFORM"], "native_arch": platform.machine(),
+              "recovery_run_id": int(os.environ["GITHUB_RUN_ID"]),
+              "recovery_run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+              "recovery_implementation_commit": os.environ["GITHUB_SHA"],
+              "package": package.name,
+              "package_sha256": hashlib.sha256(package.read_bytes()).hexdigest(),
+              "payload_sha256": payload["sha256"],
+              "payload_files": len(payload["files"]),
+          }, indent=2) + "\n")
+          PY
+
+      - name: Retain recovered native package and identity
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ needs.plan-and-validate.outputs.artifact_prefix }}-native-${{ matrix.artifact_suffix }}
+          path: |
+            dist/pg_trickle-${{ steps.version.outputs.version }}-pg18-${{ matrix.artifact_suffix }}.${{ matrix.archive_ext }}
+            dist/recovered-package.json
+          retention-days: 90
+          if-no-files-found: error
+
+
+  rerun-unsafe-asan:
+    name: Targeted instrumented ASan rerun
+    needs: plan-and-validate
+    if: >-
+      inputs.mode == 'recover'
+      && needs.plan-and-validate.result == 'success'
+      && needs.plan-and-validate.outputs.can_proceed == 'true'
+      && needs.plan-and-validate.outputs.has_asan_rerun == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      PG_VERSION: "18"
+      POSTGRESQL_VERSION: "18.6"
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan-and-validate.outputs.runtime_candidate }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup pgrx environment
+        uses: ./.github/actions/setup-pgrx
+
+      - name: Run separate unsafe-boundary ASan qualification
+        id: unsafe-asan
+        continue-on-error: true
+        env:
+          CANDIDATE_COMMIT: ${{ needs.plan-and-validate.outputs.runtime_candidate }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_COMMIT"
+          mkdir -p qualification-logs/unsafe-asan qualification-logs/timings
+          STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          START_EPOCH="$(date +%s)"
+          echo "started_at=${STARTED_AT}" >> "$GITHUB_OUTPUT"
+          echo "start_epoch=${START_EPOCH}" >> "$GITHUB_OUTPUT"
+          # Bookworm's ASan runtime can hang at startup with 32-bit mmap randomization.
+          sudo sysctl -w vm.mmap_rnd_bits=28
+          docker build --platform=linux/amd64 \
+            -f tests/Dockerfile.e2e-asan \
+            -t pg_trickle_e2e_asan:contract . 2>&1 | \
+            tee qualification-logs/unsafe-asan/image-build.log
+          PGS_E2E_IMAGE=pg_trickle_e2e_asan:contract \
+            cargo test --test e2e_unsafe_boundary_tests \
+              --features pg18,e2e-unsafe-test-hooks -- --test-threads=1 --nocapture 2>&1 | \
+            tee qualification-logs/unsafe-asan/workloads.log
+
+      - name: Require every declared instrumented case to pass
+        id: unsafe-asan-cases
+        if: always()
+        env:
+          QUALIFICATION_ONLY: "true"
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [[ "$QUALIFICATION_ONLY" == "true" ]]; then
+            VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
+          fi
+          GATE_SCRIPT="scripts/v${VERSION//./_}_release_gate.py"
+          if [[ "$VERSION" == "0.111.0" ]]; then
+            GATE_SCRIPT=scripts/v0_111_0_release_gate.py
+          elif [[ "$VERSION" == "0.110.0" ]]; then
+            GATE_SCRIPT=scripts/v0_110_0_release_gate.py
+          elif [[ "$VERSION" == "0.109.0" ]]; then
+            GATE_SCRIPT=scripts/v0_109_0_release_gate.py
+          fi
+          python3 "$GATE_SCRIPT" --unsafe-asan-log qualification-logs/unsafe-asan/workloads.log
+
+      - name: Record ASan qualification timing
+        if: always()
+        env:
+          STARTED_AT: ${{ steps.unsafe-asan.outputs.started_at }}
+          START_EPOCH: ${{ steps.unsafe-asan.outputs.start_epoch }}
+          OUTCOME: ${{ steps.unsafe-asan.outcome }}
+          CASES_OUTCOME: ${{ steps.unsafe-asan-cases.outcome }}
+          CANDIDATE_COMMIT: ${{ needs.plan-and-validate.outputs.runtime_candidate }}
+        run: |
+          python3 - <<'PY'
+          import json, os, time
+          from datetime import datetime, timezone
+          from pathlib import Path
+          end_utc = datetime.now(timezone.utc).isoformat()
+          start_epoch = float(os.environ.get("START_EPOCH") or time.time())
+          duration = round(max(0.0, time.time() - start_epoch), 3)
+          status = "passed" if os.environ.get("OUTCOME") == "success" and os.environ.get("CASES_OUTCOME") == "success" else "failed"
+          path = Path("qualification-logs/timings/unsafe-asan--unsafe-asan.json")
+          path.parent.mkdir(parents=True, exist_ok=True)
+          path.write_text(json.dumps({
+              "lane": "unsafe-asan",
+              "job_id": "unsafe-asan",
+              "artifact_name": "qualification-evidence-unsafe-asan",
+              "candidate_commit": os.environ["CANDIDATE_COMMIT"],
+              "started_at_utc": os.environ.get("STARTED_AT") or end_utc,
+              "completed_at_utc": end_utc,
+              "duration_seconds": duration,
+              "status": status,
+              "units": [{
+                  "suite_id": "unsafe-boundary-asan",
+                  "shard_id": None,
+                  "started_at_utc": os.environ.get("STARTED_AT") or end_utc,
+                  "completed_at_utc": end_utc,
+                  "duration_seconds": duration,
+                  "status": status,
+              }],
+          }, indent=2) + "\n", encoding="utf-8")
+          PY
+
+      - name: Retain ASan qualification logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ needs.plan-and-validate.outputs.artifact_prefix }}-shard-unsafe-asan
+          path: qualification-logs/
+          retention-days: 30
+          if-no-files-found: error
+          overwrite: true
+
+      - name: Require the ASan workload step to succeed
+        if: always()
+        run: |
+          if [[ "${{ steps.unsafe-asan.outcome }}" != "success" || "${{ steps.unsafe-asan-cases.outcome }}" != "success" ]]; then
+            echo "Unsafe-boundary ASan qualification failed."
+            exit 1
+          fi
+
   finalize:
-    name: Finalize qualification recovery acceptance verdict
-    needs: [plan-and-validate, replay, cnpg-build, rerun-shards]
+    name: Verify recovery bundle (not publication acceptance)
+    needs: [plan-and-validate, replay, cnpg-build, rerun-shards, native-package, rerun-unsafe-asan]
     if: >-
       always()
       && inputs.mode == 'recover'
@@ -451,6 +834,8 @@ jobs:
       && (needs.replay.result == 'success' || needs.replay.result == 'skipped')
       && (needs.cnpg-build.result == 'success' || needs.cnpg-build.result == 'skipped')
       && (needs.rerun-shards.result == 'success' || needs.rerun-shards.result == 'skipped')
+      && (needs.native-package.result == 'success' || needs.native-package.result == 'skipped')
+      && (needs.rerun-unsafe-asan.result == 'success' || needs.rerun-unsafe-asan.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -489,19 +874,29 @@ jobs:
           merge-multiple: false
 
       - name: Download targeted shard recovery artifacts
-        if: needs.plan-and-validate.outputs.has_shard_reruns == 'true'
+        if: needs.plan-and-validate.outputs.has_shard_reruns == 'true' || needs.plan-and-validate.outputs.has_asan_rerun == 'true'
         uses: actions/download-artifact@v8
         with:
           pattern: ${{ needs.plan-and-validate.outputs.artifact_prefix }}-shard-*
           path: final-input/shards
           merge-multiple: false
 
+      - name: Download recovered native packages
+        if: needs.plan-and-validate.outputs.has_native_package_reruns == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          pattern: ${{ needs.plan-and-validate.outputs.artifact_prefix }}-native-*
+          path: final-input/native
+          merge-multiple: false
+
       - name: Verify completeness of every planned recovery artifact (no publication performed)
         env:
           ARTIFACT_PREFIX: ${{ needs.plan-and-validate.outputs.artifact_prefix }}
+          CONTRACT_PATH: ${{ inputs.contract_path }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          python3 - final-input/plan/RECOVERY-PLAN.json "$ARTIFACT_PREFIX" <<'PY'
+          python3 - final-input/plan/RECOVERY-PLAN.json "$ARTIFACT_PREFIX" "$CONTRACT_PATH" <<'PY'
           import json, sys
           from pathlib import Path
           plan = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
@@ -522,5 +917,61 @@ jobs:
               assert rec.is_file(), f"missing shard timing record for {shard['job_id']}: {rec}"
               data = json.loads(rec.read_text(encoding="utf-8"))
               assert data.get("status") == "passed", f"shard recovery failed for {shard['job_id']}"
+          native_records = []
+          for platform in plan.get("native_package_reruns", []):
+              import hashlib, os, subprocess, zipfile, io
+              folder = Path(f"final-input/native/{prefix}-native-{platform}")
+              rec = json.loads((folder / "recovered-package.json").read_text())
+              assert rec["platform"] == platform and rec["candidate_commit"] == plan["runtime_candidate_commit"]
+              assert rec["publication_eligible"] is False
+              package = folder / rec["package"]
+              assert package.is_file() and hashlib.sha256(package.read_bytes()).hexdigest() == rec["package_sha256"]
+              run_id = int(os.environ["GITHUB_RUN_ID"])
+              attempt = int(os.environ["GITHUB_RUN_ATTEMPT"])
+              assert rec["recovery_run_id"] == run_id and rec["recovery_run_attempt"] == attempt
+              assert rec["recovery_implementation_commit"] == os.environ["GITHUB_SHA"]
+              repository = os.environ["GITHUB_REPOSITORY"]
+              name = f"{prefix}-native-{platform}"
+              pages = json.loads(subprocess.check_output([
+                  "gh", "api", "--paginate", "--slurp",
+                  f"repos/{repository}/actions/runs/{run_id}/artifacts?per_page=100"]))
+              entries = [a for page in pages for a in page["artifacts"]]
+              assert all(page["total_count"] == len(entries) for page in pages)
+              matches = [a for a in entries if a["name"] == name and a["expired"] is False]
+              assert len(matches) == 1
+              artifact = matches[0]
+              assert artifact["workflow_run"]["id"] == run_id
+              assert artifact["workflow_run"]["head_sha"] == os.environ["GITHUB_SHA"]
+              wrapper = subprocess.check_output(["gh", "api", "--method", "GET",
+                  f"repos/{repository}/actions/artifacts/{int(artifact['id'])}/zip"])
+              wrapper_digest = hashlib.sha256(wrapper).hexdigest()
+              assert artifact["digest"] == f"sha256:{wrapper_digest}"
+              with zipfile.ZipFile(io.BytesIO(wrapper)) as archive:
+                  assert sorted(archive.namelist()) == sorted([package.name, "recovered-package.json"])
+                  assert archive.read(package.name) == package.read_bytes()
+                  assert json.loads(archive.read("recovered-package.json")) == rec
+              native_records.append(dict(rec, artifact_id=artifact["id"],
+                  artifact_sha256=wrapper_digest, source_run_id=plan["source_run_id"],
+                  source_run_attempt=plan["source_run_attempt"],
+                  recovery_contract_sha256=plan["recovery_contract_sha256"]))
+          if native_records:
+              Path("native-recovery-diagnostic.json").write_text(json.dumps({
+                  "publication_eligible": False, "packages": native_records,
+              }, indent=2) + "\n")
           print(f"All planned recovery artifacts verified for {prefix}; no publication performed.")
+          contract = json.loads(Path(sys.argv[3]).read_text())
+          if not any(a.get("role") == "aggregate-evidence" and a.get("release_evidence_sha256")
+                     for a in contract["evidence_artifacts"]):
+              sys.exit("NO-GO: no original aggregate evidence; this bundle is not publication eligible.")
+          if plan.get("native_package_reruns"):
+              sys.exit("NO-GO: recovered native packages remain diagnostic until publication provenance integration is implemented.")
           PY
+
+      - name: Retain native package provenance diagnostic
+        if: always() && needs.plan-and-validate.outputs.has_native_package_reruns == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ needs.plan-and-validate.outputs.artifact_prefix }}-native-diagnostic
+          path: native-recovery-diagnostic.json
+          retention-days: 90
+          if-no-files-found: warn

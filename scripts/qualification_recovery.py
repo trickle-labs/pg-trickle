@@ -376,6 +376,7 @@ def load_recovery_contract(path: Path) -> dict[str, Any]:
         "authorization",
         "permitted_diff",
         "packages",
+        "missing_platforms",
         "evidence_artifacts",
         "allowed_stages",
         "criterion_policy",
@@ -473,6 +474,16 @@ def load_recovery_contract(path: Path) -> dict[str, Any]:
         )
 
     packages = _validate_packages(doc.get("packages"))
+    missing = doc.get("missing_platforms", [])
+    require(
+        isinstance(missing, list)
+        and all(p in ("macos-arm64", "windows-amd64") for p in missing)
+        and len(set(missing)) == len(missing)
+        and not set(missing) & {p["platform"] for p in packages},
+        "missing_platforms must identify unique, unpinned non-Linux platforms",
+    )
+    require(not missing or not auth["allows_package_rebuild"],
+            "missing platform recovery cannot be combined with a build-input change")
     package_ids = {pkg["artifact_id"] for pkg in packages}
     _validate_evidence_artifacts(doc.get("evidence_artifacts"), package_ids)
 
@@ -501,6 +512,13 @@ def load_recovery_contract(path: Path) -> dict[str, Any]:
                 has_criterion_rerun = True
         seen_stage_ids.add(stage_id)
 
+    for platform in missing:
+        stage = next((e for e in stages if e["stage_id"] == f"package-{platform}"), {})
+        require(
+            stage.get("action") == "rerun"
+            and stage.get("failure_category") == "runner_cancellation_or_infra_interruption",
+            f"missing {platform} requires explicit authorization for an interrupted native package build",
+        )
     if has_rerun:
         rerun_non_cnpg = any(
             e["action"] == "rerun" and e["stage_id"] not in CNPG_STAGE_MAP for e in stages
@@ -705,8 +723,32 @@ def verify_contract_source_metadata(
     source_run: dict[str, Any],
     artifact_index: dict[str, Any],
 ) -> dict[int, dict[str, Any]]:
-    return verify_source_metadata(_to_v0110_source_manifest(contract), source_run, artifact_index)
+    verified = verify_source_metadata(_to_v0110_source_manifest(contract), source_run, artifact_index)
+    for platform in contract.get("missing_platforms", []):
+        require(not any(a.get("name") == f"release-{platform}" for a in verified.values()),
+                f"original run already has a {platform} artifact; missing-platform recovery refused")
+    return verified
 
+
+
+def verify_missing_native_jobs(contract: dict[str, Any], job_index: dict[str, Any]) -> None:
+    """Only an actually cancelled, never-started native job is eligible here."""
+    jobs = job_index.get("jobs")
+    require(isinstance(jobs, list) and job_index.get("total_count") == len(jobs),
+            "source attempt jobs metadata is missing or incomplete")
+    source = contract["source_run"]
+    for platform in contract.get("missing_platforms", []):
+        matches = [j for j in jobs if j.get("name") == f"Build ({platform})"]
+        require(len(matches) == 1, f"source attempt has no unique build job for {platform}")
+        job = matches[0]
+        require(
+            job.get("run_id") == source["run_id"]
+            and job.get("run_attempt") == source["run_attempt"]
+            and job.get("head_sha") == source["candidate_commit"]
+            and job.get("conclusion") == "cancelled"
+            and job.get("steps") == [],
+            f"{platform} original build is not a cancelled, never-started job",
+        )
 
 def verify_maintainer_approval(
     contract: dict[str, Any],
@@ -966,6 +1008,12 @@ def plan_recovery(
         f"cnpg-{p.replace('/', '-')}" for p in contract.get("cnpg_platforms", list(CNPG_PLATFORMS))
     }
     package_stages = {f"{PACKAGE_STAGE_PREFIX}{pkg['platform']}" for pkg in contract["packages"]}
+    missing_package_stages = {f"package-{p}" for p in contract.get("missing_platforms", [])}
+    required_package_stages = {
+        f"package-{a['platform']}" for a in qualification_contract.get("artifacts", [])
+        if a.get("required", True)
+    }
+    package_stages |= missing_package_stages | required_package_stages
     known_stages = job_ids | suite_ids | cnpg_stages | package_stages | {"s1-release"}
 
     allowed_by_id: dict[str, dict[str, Any]] = {}
@@ -997,6 +1045,22 @@ def plan_recovery(
             or sid in suite_ids
             or sid == "s1-release"
         )
+
+        if sid in missing_package_stages and (
+            obs_status not in {"cancelled", "failed", "skipped", "missing", "unavailable"}
+            or obs_category != "runner_cancellation_or_infra_interruption"
+        ):
+            dispositions.append({"stage_id": sid, "disposition": "blocked", "status": "blocked",
+                                 "reason": "missing native package requires recorded infrastructure interruption"})
+            blocked_reasons.append(f"{sid}: missing native package lacks an observed infrastructure interruption")
+            continue
+        if sid in required_package_stages and sid not in missing_package_stages and sid not in {
+            f"package-{p['platform']}" for p in contract["packages"]
+        }:
+            dispositions.append({"stage_id": sid, "disposition": "blocked", "status": "blocked",
+                                 "reason": "mandatory package has neither an original pin nor authorized recovery"})
+            blocked_reasons.append(f"{sid}: mandatory package missing")
+            continue
 
         # Case 1: explicit authorization in recovery contract
         if allowed is not None:
@@ -1149,6 +1213,8 @@ def plan_recovery(
         "blocked_reasons": blocked_reasons,
         "summary": summary,
         "cnpg_rerun_platforms": cnpg_reruns,
+        "native_package_reruns": sorted(p for p in contract.get("missing_platforms", [])
+                                        if f"package-{p}" in summary["rerun"]),
         "shard_reruns": shard_reruns,
         "has_replay": bool(summary["replayed"]),
         "dispositions": dispositions,
@@ -1809,12 +1875,17 @@ def finalize_acceptance(
     disp_ids_seen = [d.get("stage_id") for d in stage_dispositions if isinstance(d, dict)]
     require(len(disp_ids_seen) == len(stage_dispositions) == len(set(disp_ids_seen)), "duplicate or malformed stage_dispositions")
 
-    blocked_dispositions = [d for d in stage_dispositions if d.get("disposition") == "blocked" or d.get("status") == "blocked"]
+    blocked_dispositions = [d for d in stage_dispositions if d.get("disposition") == "blocked" or d.get("status") != "passed"]
 
     requirements: list[dict[str, Any]] = []
     # Package requirements
     pinned_platforms = {p["platform"]: p for p in contract["packages"]}
     observed_platforms = {p["platform"]: p for p in packages}
+    required_platforms = {a["platform"] for a in qualification_contract.get("artifacts", [])
+                          if a.get("required", True)}
+    for platform in sorted(required_platforms - set(pinned_platforms)):
+        requirements.append({"id": f"package:{platform}", "status": "blocked",
+                             "disposition": "blocked", "evidence_sha256": None})
     for platform, pinned in sorted(pinned_platforms.items()):
         obs = observed_platforms.get(platform)
         ok = (
@@ -1919,8 +1990,19 @@ def finalize_acceptance(
         and isinstance(approval.get("body_sha256"), str)
         and SHA256_RE.fullmatch(approval["body_sha256"]) is not None
     )
+    original_aggregate_pinned = any(
+        a.get("role") == "aggregate-evidence"
+        and a.get("id") == qualification_result_artifact.get("id")
+        and a.get("name") == qualification_result_artifact.get("name")
+        and a.get("sha256") == qualification_result_artifact.get("sha256")
+        and isinstance(a.get("release_evidence_sha256"), str)
+        and a["release_evidence_sha256"] == qualification_result_artifact.get("release_evidence_sha256")
+        for a in contract["evidence_artifacts"]
+    )
     all_ok = (
-        not missing_suites
+        original_aggregate_pinned
+        and not contract.get("missing_platforms")
+        and not missing_suites
         and not duplicate_suites
         and not failed_suites
         and not missing_cases
@@ -1935,7 +2017,7 @@ def finalize_acceptance(
             "stage_id": e["stage_id"],
             "action": e["action"],
             "failure_category": e["failure_category"],
-            "status": "passed" if disp_by_stage.get(e["stage_id"], {}).get("disposition") in {"replayed", "rerun"} and disp_by_stage.get(e["stage_id"], {}).get("status") != "blocked" else "blocked",
+            "status": "passed" if disp_by_stage.get(e["stage_id"], {}).get("disposition") in {"replayed", "rerun"} and disp_by_stage.get(e["stage_id"], {}).get("status") == "passed" else "blocked",
         }
         for e in contract["allowed_stages"]
     ]
@@ -2374,6 +2456,9 @@ def _cmd_verify_approval(args: argparse.Namespace) -> dict[str, Any]:
     source_run = read_json(args.source_run_json)
     source_artifacts = read_json(args.source_artifacts_json)
     verified = verify_contract_source_metadata(contract, source_run, source_artifacts)
+    if contract.get("missing_platforms"):
+        require(args.source_jobs_json is not None, "missing native package recovery requires source attempt jobs")
+        verify_missing_native_jobs(contract, read_json(args.source_jobs_json))
     approval = verify_maintainer_approval(
         contract,
         read_json(args.approval_comment_json),
@@ -2473,6 +2558,7 @@ def _cmd_finalize(args: argparse.Namespace) -> dict[str, Any]:
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     require(record["overall_verdict"] == "accepted", record["release_disposition"])
+    validate_acceptance_record(record)
     return record
 
 
@@ -2560,6 +2646,7 @@ def main(argv: list[str] | None = None) -> int:
     p_val_app.add_argument("--contract", type=Path, required=True)
     p_val_app.add_argument("--source-run-json", type=Path, required=True)
     p_val_app.add_argument("--source-artifacts-json", type=Path, required=True)
+    p_val_app.add_argument("--source-jobs-json", type=Path)
     p_val_app.add_argument("--approval-comment-json", type=Path, required=True)
     p_val_app.add_argument("--approval-permission-json", type=Path, required=True)
     p_val_app.add_argument("--recovery-run-json", type=Path, required=True)

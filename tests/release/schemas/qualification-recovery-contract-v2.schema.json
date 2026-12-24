@@ -112,6 +112,11 @@
         "justification": { "type": "string" }
       }
     },
+    "missing_platforms": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "enum": ["macos-arm64", "windows-amd64"] }
+    },
     "packages": {
       "type": "array",
       "minItems": 1,

@@ -109,6 +109,13 @@ def _base_contract(*, allowed_stages: list[dict] | None = None, **overrides) -> 
                 "artifact_sha256": SHA_3,
                 "package_sha256": SHA_4,
             },
+            {
+                "platform": "macos-arm64",
+                "artifact_id": 2003,
+                "artifact_name": "release-macos-arm64",
+                "artifact_sha256": SHA_5,
+                "package_sha256": SHA_6,
+            },
         ],
         "evidence_artifacts": [
             {
@@ -594,6 +601,80 @@ class TestQualificationRecoveryPositiveControls(unittest.TestCase):
         self.assertIn("criterion-diff-operators", plan_out["summary"]["reused"])
         self.assertIn("criterion-refresh-bench", plan_out["summary"]["reused"])
         self.assertFalse(plan_out["has_replay"])
+
+
+class TestInterruptedPlatformRecovery(unittest.TestCase):
+    def _contract(self):
+        c = _base_contract(allowed_stages=[{
+            "stage_id": "package-macos-arm64", "action": "rerun",
+            "failure_category": "runner_cancellation_or_infra_interruption",
+            "reason": "Native runner cancelled before any build step.",
+        }])
+        c["packages"] = [p for p in c["packages"] if p["platform"] != "macos-arm64"]
+        c["missing_platforms"] = ["macos-arm64"]
+        c["authorization"]["allows_new_test_execution"] = True
+        return _sign(c)
+
+    def test_explicit_missing_platform_and_no_replay_of_missing_package(self):
+        c = self._contract()
+        qual = qr.read_json(QUAL_110_PATH)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "contract.json"
+            path.write_text(json.dumps(c))
+            qr.load_recovery_contract(path)
+        observed = {"package-macos-arm64": {
+            "status": "cancelled", "failure_category": "runner_cancellation_or_infra_interruption",
+        }}
+        plan = qr.plan_recovery(c, qual, observed, assume_unaffected_passed=True)
+        self.assertTrue(plan["can_proceed"])
+        self.assertEqual(plan["native_package_reruns"], ["macos-arm64"])
+        self.assertIn("criterion-diff-operators", plan["summary"]["reused"])
+        self.assertIn("criterion-refresh-bench", plan["summary"]["reused"])
+        bad = qr.plan_recovery(c, qual, {}, assume_unaffected_passed=True)
+        self.assertFalse(bad["can_proceed"])
+        self.assertIn("package-macos-arm64", bad["summary"]["blocked"])
+
+    def test_original_build_must_be_cancelled_before_steps(self):
+        c = self._contract()
+        source = c["source_run"]
+        job = {"name": "Build (macos-arm64)", "run_id": source["run_id"],
+               "run_attempt": source["run_attempt"], "head_sha": source["candidate_commit"],
+               "conclusion": "cancelled", "steps": []}
+        qr.verify_missing_native_jobs(c, {"total_count": 1, "jobs": [job]})
+        for changes in ({"run_attempt": 2}, {"conclusion": "failure"}, {"steps": [{"name": "Build"}]}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                qr.verify_missing_native_jobs(c, {"total_count": 1, "jobs": [dict(job, **changes)]})
+        with self.assertRaises(ValueError):
+            qr.verify_missing_native_jobs(c, {"total_count": 2, "jobs": [job]})
+
+    def test_missing_aggregate_never_accepts(self):
+        c = _base_contract()
+        c["evidence_artifacts"][0]["role"] = "other-evidence"
+        c = _sign(c)
+        with tempfile.TemporaryDirectory() as tmp:
+            result = _make_passing_acceptance(c, Path(tmp))
+        self.assertEqual(result["overall_verdict"], "rejected")
+        with self.assertRaises(ValueError):
+            qr.validate_acceptance_record(result)
+
+    def test_planned_stage_is_not_a_pass(self):
+        original = qr.finalize_acceptance
+        def unfinished(**kwargs):
+            kwargs["stage_dispositions"][0]["status"] = "planned"
+            return original(**kwargs)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(qr, "finalize_acceptance", side_effect=unfinished):
+            result = _make_passing_acceptance(_base_contract(), Path(tmp))
+        self.assertEqual(result["overall_verdict"], "rejected")
+
+    def test_workflow_has_native_and_instrumented_workers(self):
+        raw = WORKFLOW_PATH.read_text()
+        self.assertIn("native-package:", raw)
+        self.assertIn("rerun-unsafe-asan:", raw)
+        self.assertIn("tests/Dockerfile.e2e-asan", raw)
+        self.assertIn("--features pg18,e2e-unsafe-test-hooks", raw)
+        self.assertIn("--unsafe-asan-log qualification-logs/unsafe-asan/workloads.log", raw)
+        self.assertIn("source-jobs-json", raw)
+        self.assertIn("NO-GO: no original aggregate evidence", raw)
 
 
 class TestQualificationRecoveryNegativeControls(unittest.TestCase):
