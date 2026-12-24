@@ -704,6 +704,7 @@ def _merge_criterion_measurements(
         benchmarks = measurement.get("benchmarks")
         if not isinstance(benchmarks, list) or not benchmarks:
             raise ValueError(f"criterion-regression shard {shard_id!r} compared zero benchmarks")
+        plan_mod.validate_criterion_count(contract, shard_id, len(benchmarks))
         if measurement.get("compared_benchmarks") != len(benchmarks):
             raise ValueError(f"criterion-regression shard {shard_id!r} compared_benchmarks count mismatch")
         for item in benchmarks:
@@ -791,6 +792,9 @@ def _merge_criterion_measurements(
     ]
     merged: dict[str, Any] = {
         "kind": "criterion",
+        "status": "pass",
+        "threshold_fraction": expected_threshold_pct / 100,
+        "paired_repetitions": 3,
         "baseline_version": expected_baseline,
         "compared_benchmarks": len(ordered_benchmarks),
         "minimum_absolute_delta_ns": expected_floor,

@@ -24,7 +24,7 @@ if __package__:
     from . import qualification_recovery
     from . import recover_v0_110_0_cnpg as cnpg_recovery
     from . import recover_v0_110_0_release as prior
-    from . import release_evidence
+    from . import release_evidence, release_qualification_plan
 else:
     import check_upgrade_boundary
     import extract_release_notes
@@ -32,6 +32,7 @@ else:
     import recover_v0_110_0_cnpg as cnpg_recovery
     import recover_v0_110_0_release as prior
     import release_evidence
+    import release_qualification_plan
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1190,6 +1191,7 @@ def _criterion_shard_measurements(artifact_zip: Path) -> tuple[dict[str, dict], 
                                 f"missing or duplicate Criterion shard identity in {info.filename}")
                         reports[shard_id] = measurement
                 elif info.filename.endswith((".tar.gz", ".tgz")):
+                    require(info.filename not in raw_files, f"duplicate raw evidence archive: {info.filename}")
                     raw_files[info.filename] = zf.read(info)
     except (OSError, zipfile.BadZipFile) as err:
         raise ValueError("qualification evidence artifact is not a readable ZIP archive") from err
@@ -1197,7 +1199,9 @@ def _criterion_shard_measurements(artifact_zip: Path) -> tuple[dict[str, dict], 
 
 
 def _raw_member(raw_files: dict[str, bytes], path: str) -> bytes:
-    matches = [data for name, data in raw_files.items() if name == path or name.endswith("/" + path)]
+    # Actions strips the uploaded qualification-logs/ directory from ZIP member names.
+    matches = [data for name, data in raw_files.items()
+               if name in {path, path.removeprefix("qualification-logs/")} or name.endswith("/" + path)]
     require(len(matches) == 1, f"Criterion raw archive is missing or ambiguous: {path}")
     return matches[0]
 
@@ -1385,9 +1389,21 @@ def _verify_criterion_measurement(
         and all(set(identity["builds"]["binaries"]) == set(benches) for identity in (baseline, candidate)),
         f"Criterion shard {expected_shard_id} benchmark build inventories do not match the selected shard",
     )
+    # A bench binary produces many distinct Criterion labels.
+    benchmarks = measurement.get("benchmarks")
+    candidate_only = measurement.get("candidate_only_benchmarks", [])
+    require(isinstance(benchmarks, list) and benchmarks and isinstance(candidate_only, list)
+            and all(isinstance(item, dict) and isinstance(item.get("label"), str) and item["label"]
+                    for item in benchmarks)
+            and all(isinstance(label, str) and label for label in candidate_only),
+            f"Criterion shard {expected_shard_id} has a malformed benchmark inventory")
+    labels = {item["label"] for item in benchmarks}
+    inventories = {"baseline": labels, "candidate": labels.union(candidate_only)}
     require(
-        all(set(sample["estimates"]) == set(benches) for sample in samples),
-        f"Criterion shard {expected_shard_id} samples do not cover every selected benchmark",
+        len(labels) == len(benchmarks)
+        and len(inventories["candidate"]) == len(labels) + len(candidate_only)
+        and all(set(sample["estimates"]) == inventories[sample["side"]] for sample in samples),
+        f"Criterion shard {expected_shard_id} samples differ from the reported benchmark inventory",
     )
     warnings = measurement.get("diagnostic_warnings")
     require(isinstance(warnings, list) and all(isinstance(item, dict) for item in warnings),
@@ -1820,7 +1836,6 @@ def _verify_direct_criterion_evidence(
     ev_doc: dict,
     shard_reports: dict[str, dict],
     raw_files: dict[str, bytes],
-    required_shards: list,
 ) -> tuple[set[str], int]:
     criterion_suite = [
         item for item in ev_doc["executed_suites"]
@@ -1865,11 +1880,9 @@ def _verify_direct_criterion_evidence(
         and isinstance(criterion.get("provenance_by_shard"), list),
         "Criterion report does not retain three passing pairs for every benchmark",
     )
-    expected_criterion_shards = {
-        item["id"] if isinstance(item, dict) else item
-        for item in required_shards
-        if isinstance(item, dict) and item.get("suite_id") == "criterion-regression"
-    }
+    # required_shards tracks case coverage. Criterion execution shards live in the plan.
+    planned = release_qualification_plan.get_suite_shards("criterion-regression")
+    expected_criterion_shards = {item["shard_id"] for item in planned}
     require(
         expected_criterion_shards
         and len(criterion["provenance_by_shard"]) == len(expected_criterion_shards)
@@ -1885,7 +1898,10 @@ def _verify_direct_criterion_evidence(
     require(set(shard_reports) == expected_criterion_shards,
             "retained Criterion shard reports differ from the qualification contract")
     linux_sha = next(p["package_sha256"] for p in manifest["packages"] if p["platform"] == "linux-amd64")
-    for shard_id in sorted(expected_criterion_shards):
+    for shard in planned:
+        shard_id = shard["shard_id"]
+        require(shard_reports[shard_id].get("benches") == shard["selector"]["benches"],
+                f"Criterion shard {shard_id} does not cover its planned binary")
         _verify_criterion_measurement(
             shard_reports[shard_id],
             expected_shard_id=shard_id,
@@ -1895,6 +1911,15 @@ def _verify_direct_criterion_evidence(
             linux_package_sha256=linux_sha,
             raw_files=raw_files,
         )
+        release_qualification_plan.validate_criterion_count(qual_contract, shard_id, len(shard_reports[shard_id]["benchmarks"]))
+    reported = [item for report in shard_reports.values() for item in report["benchmarks"]]
+    warnings = [{"shard_id": shard["shard_id"], **warning} for shard in planned
+                for warning in shard_reports[shard["shard_id"]]["diagnostic_warnings"]]
+    require(benchmarks == sorted(reported, key=lambda item: item["label"])
+            and len({item["label"] for item in reported}) == len(reported)
+            and criterion["diagnostic_warnings"] == warnings
+            and criterion["provenance_by_shard"] == [shard_reports[s["shard_id"]]["provenance"] for s in planned],
+            "aggregate Criterion comparisons or provenance differ from verified shards")
     return expected_criterion_shards, len(benchmarks)
 
 
@@ -1909,7 +1934,7 @@ def verify_evidence_v2(
     require(manifest["schema_version"] == 2, "verify-evidence-v2 requires publication contract schema v2")
     verify_qualification_run(manifest, source_run)
     evidence_pin = manifest["qualification"]["evidence"]
-    evidence_artifact = _artifact_by_id(source_artifact_index, evidence_pin["artifact_id"], manifest["qualification"]["run"], "qualification evidence")
+    evidence_artifact = _artifact_by_id(source_artifact_index, evidence_pin["artifact_id"], source_run, "qualification evidence")
     require(
         evidence_artifact.get("name") == evidence_pin["artifact_name"]
         and evidence_artifact.get("digest") == f"sha256:{evidence_pin['artifact_sha256']}",
@@ -1971,7 +1996,7 @@ def verify_evidence_v2(
         criterion_benchmark_count = 0
     else:
         expected_criterion_shards, criterion_benchmark_count = _verify_direct_criterion_evidence(
-            manifest, qual_contract, ev_doc, qualification_shard_reports, qualification_raw_files, required_shards
+            manifest, qual_contract, ev_doc, qualification_shard_reports, qualification_raw_files
         )
 
     rec_inputs = {item.get("run_id"): item for item in recovery_inputs if isinstance(item, dict)}

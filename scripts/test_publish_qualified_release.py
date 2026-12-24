@@ -1277,7 +1277,7 @@ class PublishQualifiedReleaseTests(unittest.TestCase):
                     "workflow": {"run_id": str(run["run_id"]), "run_attempt": str(run["run_attempt"]), "job": "criterion"},
                 },
             },
-            "benches": ["bench"], "diagnostic_warnings": [],
+            "benches": ["bench"], "benchmarks": [{"label": "bench"}], "diagnostic_warnings": [],
             "raw_evidence": [{"path": "raw/criterion.tar.gz", "size_bytes": len(raw_bytes), "sha256": sha256(raw_bytes)}],
             "raw_evidence_files": ["raw/criterion.tar.gz"],
         }

@@ -202,17 +202,17 @@ def canonical_digest(value: object) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
-def archive_identity(path: Path) -> dict[str, object] | None:
+def archive_identity(path: Path, *, expected_root: str | None = None) -> dict[str, object] | None:
     try:
         if zipfile.is_zipfile(path):
             with zipfile.ZipFile(path) as archive:
                 names = [name for name in archive.namelist() if name.endswith("/release-candidate.json")]
-                if len(names) != 1:
+                if len(names) != 1 or (expected_root and names[0] != f"{expected_root}/release-candidate.json"):
                     return None
                 return json.loads(archive.read(names[0]))
         with tarfile.open(path, "r:gz") as archive:
             members = [member for member in archive.getmembers() if member.name.endswith("/release-candidate.json")]
-            if len(members) != 1:
+            if len(members) != 1 or (expected_root and members[0].name != f"{expected_root}/release-candidate.json"):
                 return None
             stream = archive.extractfile(members[0])
             if stream is None:
@@ -222,6 +222,23 @@ def archive_identity(path: Path) -> dict[str, object] | None:
         return None
     except (OSError, KeyError, json.JSONDecodeError) as error:
         raise ValueError(f"could not read candidate identity from {path}: {error}") from error
+
+
+def package_identity(path: Path, contract: dict, candidate: str, *, expected_root: str | None = None):
+    identity = archive_identity(path, expected_root=expected_root)
+    if contract.get("candidate_identity", {}).get("required"):
+        if not isinstance(identity, dict):
+            raise ValueError(f"release artifact {path.name!r} has no candidate identity")
+        for key, expected in (
+            ("candidate_commit", candidate),
+            ("build_kind", contract.get("build_kind", "exact-release")),
+            ("feature_scope", contract.get("feature_scope", "default-release")),
+        ):
+            if identity.get(key) != expected:
+                raise ValueError(f"release artifact {path.name!r} has the wrong candidate {key}")
+        if identity.get("build_provenance") != contract.get("build_provenance"):
+            raise ValueError(f"release artifact {path.name!r} has untrusted build provenance")
+    return identity
 
 
 def archive_payload_manifest(path: Path) -> dict[str, object]:
@@ -564,19 +581,7 @@ def structured_evidence(args: argparse.Namespace, parser: argparse.ArgumentParse
         if artifact_id in artifacts:
             raise ValueError(f"duplicate package artifact for {artifact_id!r}")
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
-        identity = archive_identity(path)
-        if contract.get("candidate_identity", {}).get("required"):
-            if not isinstance(identity, dict):
-                raise ValueError(f"release artifact {path.name!r} has no candidate identity")
-            for key, expected in (
-                ("candidate_commit", args.candidate_commit),
-                ("build_kind", contract.get("build_kind", "exact-release")),
-                ("feature_scope", contract.get("feature_scope", "default-release")),
-            ):
-                if identity.get(key) != expected:
-                    raise ValueError(f"release artifact {path.name!r} has the wrong candidate {key}")
-            if identity.get("build_provenance") != contract.get("build_provenance"):
-                raise ValueError(f"release artifact {path.name!r} has untrusted build provenance")
+        identity = package_identity(path, contract, args.candidate_commit)
         record = {
             "artifact_id": artifact_id,
             "path": path.as_posix(),
