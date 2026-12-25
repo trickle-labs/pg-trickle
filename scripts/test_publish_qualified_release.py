@@ -1847,7 +1847,7 @@ class TestV2RecoveryInputsCli(unittest.TestCase):
             self.assertEqual(verify.call_args.args[4], [])
 
 
-class TestV2RelatedRunsCli(unittest.TestCase):
+class TestV2JsonArrayCli(unittest.TestCase):
     def test_verify_packages_accepts_related_run_array_and_rejects_object(self) -> None:
         from contextlib import redirect_stderr, redirect_stdout
 
@@ -1885,6 +1885,50 @@ class TestV2RelatedRunsCli(unittest.TestCase):
 
             self.assertEqual(rejected, 1)
             verify.assert_called_once()
+
+    def test_stage_github_release_accepts_recovery_input_array_and_rejects_object(self) -> None:
+        from contextlib import redirect_stderr, redirect_stdout
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            manifest_path = root / "publication.json"
+            manifest_path.write_text(json.dumps(make_v2_manifest()), encoding="utf-8")
+            packages_path = root / "packages.json"
+            packages_path.write_text("{}\n", encoding="utf-8")
+            recovery_inputs_path = root / "recovery-inputs.json"
+            recovery_inputs_path.write_text('[{"run_id": 1002}]\n', encoding="utf-8")
+            authorization_path = root / "authorization.json"
+            authorization_path.write_text("{}\n", encoding="utf-8")
+            publication_run_path = root / "publication-run.json"
+            publication_run_path.write_text("{}\n", encoding="utf-8")
+            args = [
+                "stage-github-release-v2",
+                "--manifest", str(manifest_path),
+                "--packages-json", str(packages_path),
+                "--pgxn-archive", str(root / "pg_trickle-0.111.0.zip"),
+                "--evidence-zip", str(root / "evidence.zip"),
+                "--recovery-inputs-json", str(recovery_inputs_path),
+                "--changelog", str(root / "CHANGELOG.md"),
+                "--authorization-json", str(authorization_path),
+                "--publication-commit", "d" * 40,
+                "--publication-run-json", str(publication_run_path),
+                "--output-dir", str(root / "release-files"),
+                "--notes-output", str(root / "release-notes.md"),
+            ]
+
+            with patch.object(pub, "stage_github_release_v2", return_value={"status": "passed"}) as stage:
+                with redirect_stdout(io.StringIO()):
+                    result = pub.main(args)
+
+                self.assertEqual(result, 0)
+                self.assertEqual(stage.call_args.args[4], [{"run_id": 1002}])
+
+                recovery_inputs_path.write_text("{}\n", encoding="utf-8")
+                with redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
+                    rejected = pub.main(args)
+
+            self.assertEqual(rejected, 1)
+            stage.assert_called_once()
 
 
 if __name__ == "__main__":

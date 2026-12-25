@@ -3732,7 +3732,7 @@ def main(argv: list[str] | None = None) -> int:
                 read_json(args.packages_json),
                 args.pgxn_archive,
                 args.evidence_zip,
-                read_json(args.recovery_inputs_json),
+                read_json_array(args.recovery_inputs_json, "recovery inputs"),
                 args.changelog,
                 read_json(args.authorization_json),
                 args.publication_commit,
