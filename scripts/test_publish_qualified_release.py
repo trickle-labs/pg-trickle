@@ -1814,6 +1814,50 @@ class TestPublicationEvidenceSizeLimit(unittest.TestCase):
             self.assertEqual(len(raw), len(payload))
             self.assertEqual(len(document["padding"]), 33 * 1024 * 1024)
 
+    def test_stage_v2_release_accepts_qualified_evidence_over_default_limit(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            pgxn_archive = root / "pg_trickle-0.111.0.zip"
+            pgxn_archive.write_bytes(b"source archive")
+            evidence_zip = root / "evidence.zip"
+            raw = json.dumps({"padding": "a" * (33 * 1024 * 1024)}).encode("utf-8")
+            with zipfile.ZipFile(evidence_zip, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr("RELEASE-EVIDENCE.json", raw)
+                archive.writestr("qualification.log", b"retained qualification evidence")
+
+            manifest = {
+                "schema_version": 2,
+                "release_version": "0.111.0",
+                "release_tag": "v0.111.0",
+                "runtime_candidate_commit": "a" * 40,
+                "accepted_release_commit": "b" * 40,
+                "publication_tooling_commit": "c" * 40,
+                "qualification": {"evidence": {
+                    "file_name": "RELEASE-EVIDENCE.json",
+                    "file_sha256": pub.digest(raw),
+                }},
+                "final_acceptance": {"status": "passed"},
+                "packages": [],
+                "pgxn_archive": {
+                    "filename": pgxn_archive.name,
+                    "sha256": pub.file_digest(pgxn_archive),
+                },
+                "recovery_records": [],
+            }
+            changelog = root / "CHANGELOG.md"
+            changelog.write_text("release notes", encoding="utf-8")
+            output_dir = root / "release-files"
+            notes_output = root / "release-notes.md"
+
+            with patch.object(pub, "build_release_notes", return_value="release notes"):
+                result = pub.stage_github_release_v2(
+                    manifest, {"packages": {}}, pgxn_archive, evidence_zip, [],
+                    changelog, {}, "d" * 40, {}, output_dir, notes_output,
+                )
+
+            self.assertEqual(result["status"], "passed")
+            self.assertEqual(pub.file_digest(output_dir / "RELEASE-EVIDENCE.json"), pub.digest(raw))
+
 
 class TestV2RecoveryInputsCli(unittest.TestCase):
     def test_verify_evidence_v2_accepts_empty_recovery_array(self) -> None:

@@ -3122,7 +3122,9 @@ def stage_github_release_v2(
     shutil.copy2(pgxn_archive, output_dir / manifest["pgxn_archive"]["filename"])
 
     evidence_pin = manifest["qualification"]["evidence"]
-    raw_ev, _ = _zip_json(evidence_zip, evidence_pin["file_name"], "RELEASE-EVIDENCE.json")
+    raw_ev, _ = _zip_json(
+        evidence_zip, evidence_pin["file_name"], "RELEASE-EVIDENCE.json", max_bytes=80 * 1024 * 1024,
+    )
     require(digest(raw_ev) == evidence_pin["file_sha256"], "RELEASE-EVIDENCE.json digest mismatch")
     (output_dir / "RELEASE-EVIDENCE.json").write_bytes(raw_ev)
     with tempfile.TemporaryDirectory(prefix="qual-ev-") as ev_tmp:
