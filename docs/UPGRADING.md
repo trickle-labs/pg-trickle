@@ -2,15 +2,12 @@
 
 This guide covers upgrading pg_trickle from one version to another.
 
-The latest published release is v0.110.0. Its minimum supported direct in-place
+The v0.111.0 qualification confirms the minimum supported direct in-place
 upgrade source remains **v0.106.1**, including the v0.106.1 pg-mdm integration
-path. v0.109.0 is the primary previous release; follow the applicable
-[upgrade procedure](#01090-to-01100-published-upgrade) and the pg-mdm instructions
-for your configuration. Fresh-install and upgrade behavior is supported only
-for published releases and qualified configurations. The v0.108.4 archived
-catalog is a test fixture, not a claim that a package was published. v0.111.0
-is the current development version; its empty migration baseline is not a
-published package or a supported upgrade target.
+path. The `0.110.0` → `0.111.0` migration has no catalog changes. Fresh-install
+and upgrade behavior is supported only for published releases and qualified
+configurations. The v0.108.4 archived catalog is a test fixture, not a claim
+that a package was published.
 
 Direct in-place upgrades from versions earlier than v0.106.1 are unsupported.
 Historical SQL and released artifacts remain available for reference; their
@@ -81,11 +78,11 @@ WHERE n.nspname = 'pgtrickle_changes'
 
 An empty result means the old notifying function bodies are gone.
 
-## 0.110.0 to 0.111.0 (upcoming — pre-qualification)
+## 0.110.0 to 0.111.0 (qualified upgrade path)
 
-v0.111.0 is prepared for final release qualification and is **not yet
-published**. Its active migration file `sql/pg_trickle--0.110.0--0.111.0.sql`
-is empty: the catalog surface, grants, and function signatures match v0.110.0.
+The v0.111.0 qualification confirms that its active migration file
+`sql/pg_trickle--0.110.0--0.111.0.sql` is empty: the catalog surface, grants,
+and function signatures match v0.110.0.
 
 - **Supported upgrade sources:** the minimum supported direct in-place upgrade
   source remains **v0.106.1**. Published v0.110.0, v0.109.0, v0.108.3, and
