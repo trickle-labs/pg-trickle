@@ -2027,5 +2027,21 @@ class TestGhcrManifestAliasesCli(unittest.TestCase):
             self.assertEqual(publish.call_args.args[-1], aliases)
 
 
+class TestWorkflowJobPrerequisites(unittest.TestCase):
+    def test_workflow_jobs_invoking_publisher_checkout_and_setup_python(self) -> None:
+        text = PUB_WORKFLOW_PATH.read_text(encoding="utf-8")
+        jobs_section = text.split("\njobs:\n", 1)[1]
+        parts = re.split(r"\n  ([a-z0-9_-]+):\n", "\n" + jobs_section)
+        checked = 0
+        for index in range(1, len(parts), 2):
+            job_name, body = parts[index], parts[index + 1]
+            if "scripts/publish_qualified_release.py" in body:
+                checked += 1
+                with self.subTest(job=job_name):
+                    self.assertIn("actions/checkout@", body)
+                    self.assertIn("actions/setup-python@", body)
+        self.assertGreaterEqual(checked, 6)
+
+
 if __name__ == "__main__":
     unittest.main()
