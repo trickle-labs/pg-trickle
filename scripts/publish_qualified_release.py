@@ -89,6 +89,12 @@ extract_zip = prior.extract_zip
 read_docker_image_inspection = prior.read_docker_image_inspection
 
 
+def read_json_array(path: Path, label: str) -> list:
+    value = json.loads(path.read_text(encoding="utf-8"))
+    require(isinstance(value, list), f"{label} must contain a JSON array")
+    return value
+
+
 def _is_pos_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
@@ -3645,7 +3651,7 @@ def main(argv: list[str] | None = None) -> int:
                 read_json(args.source_artifacts_json),
                 args.input_dir,
                 args.output_dir,
-                read_json(args.related_runs_json) if args.related_runs_json else None,
+                read_json_array(args.related_runs_json, "related runs") if args.related_runs_json else None,
             )
             args.output.write_text(json.dumps(res, indent=2) + "\n", encoding="utf-8")
         elif args.command == "verify-pgxn":

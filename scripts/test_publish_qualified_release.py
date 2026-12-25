@@ -1845,5 +1845,45 @@ class TestV2RecoveryInputsCli(unittest.TestCase):
             self.assertEqual(verify.call_args.args[4], [])
 
 
+class TestV2RelatedRunsCli(unittest.TestCase):
+    def test_verify_packages_accepts_related_run_array_and_rejects_object(self) -> None:
+        from contextlib import redirect_stderr, redirect_stdout
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            manifest_path = root / "publication.json"
+            manifest_path.write_text(json.dumps(make_v2_manifest()), encoding="utf-8")
+            source_run_path = root / "source-run.json"
+            source_run_path.write_text("{}", encoding="utf-8")
+            artifacts_path = root / "artifacts.json"
+            artifacts_path.write_text("{}", encoding="utf-8")
+            related_runs_path = root / "related-runs.json"
+            related_runs_path.write_text('[{"id": 1002}]\n', encoding="utf-8")
+            args = [
+                "verify-packages",
+                "--manifest", str(manifest_path),
+                "--source-run-json", str(source_run_path),
+                "--source-artifacts-json", str(artifacts_path),
+                "--related-runs-json", str(related_runs_path),
+                "--input-dir", str(root / "packages"),
+                "--output-dir", str(root / "verified"),
+                "--output", str(root / "result.json"),
+            ]
+
+            with patch.object(pub, "verify_packages", return_value={"status": "passed"}) as verify:
+                with redirect_stdout(io.StringIO()):
+                    result = pub.main(args)
+
+                self.assertEqual(result, 0)
+                self.assertEqual(verify.call_args.args[5], [{"id": 1002}])
+
+                related_runs_path.write_text("{}\n", encoding="utf-8")
+                with redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
+                    rejected = pub.main(args)
+
+            self.assertEqual(rejected, 1)
+            verify.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()
