@@ -860,27 +860,168 @@ If a release has a critical issue:
 3. Publish a patch release with the fix
 
 
-### Interrupted native platform recovery (#1814)
+### Targeted recovery for missing packages, instrumented ASan, and incomplete original evidence (#1814)
 
-The targeted recovery contract may list an unpinned, missing `macos-arm64`
-or `windows-amd64` in `missing_platforms`. The exact package stage must be
-approved for runner cancellation, with an observed cancelled stage and an
-original attempt job that never started its steps. The source artifact index
-must not contain a package for that platform. The candidate and Linux package
-pins remain unchanged; this is not permission to rebuild existing packages.
-The worker checks out the frozen candidate and uses the matching native runner
-and ordinary release packaging commands. The separately retained diagnostic
-records the recovered package, artifact wrapper, native architecture, original
-and recovery runs, contract digest and tooling revision.
+The v2 targeted recovery framework (`.github/workflows/release-qualification-recovery.yml`
+and `scripts/qualification_recovery.py`) supports recovering future release
+campaigns when a required platform package, instrumented ASan evidence, or the
+original aggregate `RELEASE-EVIDENCE.json` is unavailable. Historical `v0.110.0`
+v1 contracts and already-published releases remain immutable and read-only
+compatible via `load_any_recovery_contract`.
 
-The `unsafe-asan` stage has a separate candidate-bound instrumented worker
-using the ordinary ASan image, unsafe test hooks, case gate, timing and logs.
+#### Supported vs. unsupported scenarios
 
-**Publication remains blocked** for recovered native packages until the
-publication consumer supports their distinct recovery artifact provenance.
-An absent original aggregate is also explicitly ineligible; a recovery plan
-or artifact-completeness check is not qualification acceptance. Existing
-Linux package rebuilds remain unsupported by this native worker, and the
-conservative dependency invalidation rule remains in force. No missing
-platform, ASan, or original suite is deemed passing merely because a recovery
-stage was planned.
+| Scenario | Status | Notes |
+| --- | --- | --- |
+| Missing `linux-amd64`, `linux-arm64`, `macos-arm64`, or `windows-amd64` package with unchanged source | Supported | Requires explicit `missing_platforms` and `allowed_stages` entry (`action: "rerun"`); original artifact must be absent or expired (for `missing_or_expired_evidence`). |
+| Interrupted native build (`runner_cancellation_or_infra_interruption`) | Supported | Original attempt build job must be uniquely observed with `conclusion: "cancelled"` and `steps: []`. |
+| Instrumented `unsafe-asan` lane interrupted by infrastructure | Supported | Runs in dedicated `rerun-unsafe-asan` worker with `tests/Dockerfile.e2e-asan`, `--features pg18,e2e-unsafe-test-hooks`, case gate, image inspect, and `verify-asan`. |
+| Incomplete or absent original `RELEASE-EVIDENCE.json` | Supported (only with complete recovery) | Requires `original_evidence_state: "incomplete"` and `incomplete_original_evidence`; never fabricates a historical `RELEASE-EVIDENCE.json`. |
+| Real ASan/LSan/UBSan finding or test failure | **Blocked** | Classified as `security_failure` or `correctness_failure`; non-recoverable even if authorized. |
+| Replacing an existing live release package artifact | **Blocked** | Refused by `verify_contract_source_metadata`, `verify_missing_native_jobs`, and `finalize_acceptance`. |
+| Transferring results across changed commits or build inputs | **Blocked** | Conservative invalidation requires rerunning all affected stages under explicit authority or running fresh qualification. |
+| Recovery authorization granting publication authority | **Blocked** | `allows_publication` must always be `false`; publication requires a separate, explicit admin publication approval contract. |
+| Recursive recovery chaining (`parent_recovery_run_id`) | **Blocked** | Always recover directly from the original `release.yml` run. |
+
+#### Conservative dependency and invalidation matrix
+
+This matrix matches `INVALIDATION_MATRIX` and `compute_invalidation_closure()`
+in `scripts/qualification_recovery.py`:
+
+| Triggering change | Invalidated obligations (must rerun or block) | Eligible for reuse (only with verified evidence) | Fresh qualification required if unauthorized? |
+| --- | --- | --- | --- |
+| `build_input_changed` (`allows_package_rebuild: true`) | All 4 packages, both CNPG payloads, all runtime/heavy/regular/field/smoke/install/upgrade suites, `unsafe-asan`, `criterion-diff-operators`, `criterion-refresh-bench`, `criterion-regression`, `s1-release`, final evidence | None | Yes |
+| `missing_or_changed_linux-amd64` | `package-linux-amd64`, `cnpg-linux-amd64`, all `linux-amd64` suites, `unsafe-asan`, `criterion-diff-operators`, `criterion-refresh-bench`, `criterion-regression`, final evidence | `package-linux-arm64`, `package-macos-arm64`, `package-windows-amd64`, `cnpg-linux-arm64`, `s1-release` | Yes |
+| `missing_or_changed_linux-arm64` | `package-linux-arm64`, `cnpg-linux-arm64`, `s1-release`, final evidence | `package-linux-amd64`, `package-macos-arm64`, `package-windows-amd64`, `cnpg-linux-amd64`, all `linux-amd64` suites, `unsafe-asan`, Criterion | Yes |
+| `missing_or_changed_macos-arm64` | `package-macos-arm64`, final evidence | All Linux packages, CNPG, runtime suites, `unsafe-asan`, Criterion, `s1-release`, `package-windows-amd64` | No (if explicitly authorized) |
+| `missing_or_changed_windows-amd64` | `package-windows-amd64`, final evidence | All Linux packages, CNPG, runtime suites, `unsafe-asan`, Criterion, `s1-release`, `package-macos-arm64` | No (if explicitly authorized) |
+| `candidate_commit_changed` | All evidence | None | Yes |
+
+#### Missing-platform-package recovery
+
+1. List the unpinned missing platform(s) in `missing_platforms` (disjoint from
+   `packages`, never combined with `allows_package_rebuild: true`).
+2. Add an `allowed_stages` entry for `package-<platform>` with `action: "rerun"`,
+   `failure_category` set to `runner_cancellation_or_infra_interruption` or
+   `missing_or_expired_evidence`, and a factual `reason`.
+3. `native-package` checks out the frozen `runtime_candidate_commit` on the
+   matching native runner (`ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-15`, or
+   `windows-2022`), verifies architecture, runs the ordinary `cargo pgrx package`
+   and ANN payload checks, and emits `recovered-package.json` alongside the
+   archive (`publication_eligible: false`).
+4. `verify-recovered-package` verifies the wrapper archive, embedded
+   `release-candidate.json`, payload manifest, absence of `deferred`/`.orig`
+   files, native architecture, CNPG payload count (for Linux), and distinct
+   recovery run/attempt/tooling identities.
+5. `cnpg-build` consumes either the pinned original Linux package or the
+   explicitly verified recovered Linux package record; CNPG builds can never
+   substitute for platform package recovery.
+
+#### Instrumented ASan recovery
+
+`rerun-unsafe-asan` checks out the frozen candidate, builds
+`tests/Dockerfile.e2e-asan`, records `image-inspect.json`, runs
+`e2e_unsafe_boundary_tests` with `--features pg18,e2e-unsafe-test-hooks`,
+invokes the versioned release gate `--unsafe-asan-log`, and runs
+`scripts/qualification_recovery.py verify-asan`.
+
+`verify-asan` requires: immutable `sha256:` image ID matching inspect,
+`instrumented: true`, required features `pg18` and `e2e-unsafe-test-hooks`,
+non-empty build log with sanitizer markers, exact SHA-256 bindings for both
+logs, `exit_code: 0`, zero sanitizer error signatures in `workloads.log`, zero
+failed or ignored mandatory cases, and complete declared case coverage.
+`classify_unsafe_asan_failure` classifies sanitizer findings as
+`security_failure` and test failures as `correctness_failure` (both
+non-recoverable).
+
+#### Incomplete original evidence, finalization, and Criterion reconciliation
+
+When the original campaign lacks a complete candidate-bound
+`RELEASE-EVIDENCE.json`, the v2 recovery contract sets:
+
+```json
+{
+  "original_evidence_state": "incomplete",
+  "incomplete_original_evidence": {
+    "reason": "Synthetic fixture: original campaign cancelled before aggregate evidence.",
+    "original_aggregate_status": "missing",
+    "required_missing_stages": ["package-macos-arm64", "unsafe-asan", "criterion-diff-operators", "criterion-refresh-bench"],
+    "reusable_original_stages": []
+  }
+}
+```
+
+- Every stage in `required_missing_stages` must be explicitly authorized in
+  `allowed_stages` with `action: "rerun"` and counted against
+  `authorization.max_total_stage_runs`.
+- When `original_aggregate_status == "missing"`, `evidence_artifacts` must not
+  contain a fabricated `aggregate-evidence` entry.
+- Criterion execution shards are reconciled against
+  `release_qualification_plan.get_suite_shards("criterion-regression")` (not
+  `required_shards`), bench binary names (`diff_operators`, `refresh_bench`)
+  are checked against `builds.binaries` and separated from measured benchmark
+  labels, raw archive paths normalize `qualification-logs/` prefixes while
+  rejecting ambiguity or conflicts, and `diagnostic_warnings` are preserved
+  verbatim.
+- The `finalize` job runs `scripts/qualification_recovery.py finalize` and
+  uploads `${artifact_prefix}-acceptance` containing
+  `QUALIFICATION-RECOVERY-ACCEPTANCE.json` **only** when `finalize` exits 0
+  with `overall_verdict: "accepted"`. On blocked or failed finalization, any
+  partial acceptance file is removed and only a non-acceptance diagnostic is
+  retained.
+- All recovery workflow jobs retain strictly read-only permissions.
+
+#### Publication consumer compatibility
+
+`scripts/publish_qualified_release.py` and
+`.github/workflows/release-publish-qualified.yml` consume recovered v2
+acceptance records through:
+
+- `qualification.evidence: { "status": "unavailable", "original_aggregate_status": "...", "reason": "..." }`
+  (allowed only when `final_acceptance.kind == "recovery"` and
+  `recovery_records` is non-empty, with `original_evidence_state: "incomplete"`
+  and `null` original aggregate pins in `binds_to`).
+- `packages[].origin: "recovered"` bound to an approved recovery workflow
+  `run_id` and `run_attempt`, matching `missing_platforms` in the recovery
+  contract and the verified wrapper containing `recovered-package.json`.
+- `verify-evidence-v2` and `stage-github-release-v2` accept an omitted
+  `--evidence-zip` only when `qualification.evidence.status == "unavailable"`,
+  never fabricating `RELEASE-EVIDENCE.json` or
+  `qualification-evidence.tar.gz`, and staging `QUALIFICATION-RECOVERY-<run_id>.json`
+  and `QUALIFICATION-RECOVERY-EVIDENCE-<run_id>.zip` instead.
+- A valid recovery acceptance **never** authorizes publication; separate,
+  explicit admin publication authorization in `publication-contract-v2` remains
+  mandatory.
+
+#### Representative recovery contract fixture (hypothetical — not production evidence)
+
+The schema in `tests/release/schemas/qualification-recovery-contract-v2.schema.json`
+accepts contracts of the following form (all IDs and hashes below are
+placeholders for documentation only):
+
+```json
+{
+  "schema_version": 2,
+  "release_version": "0.999.0",
+  "runtime_candidate_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "intended_release_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "recovery_tooling_commit": "cccccccccccccccccccccccccccccccccccccccc",
+  "missing_platforms": ["macos-arm64"],
+  "original_evidence_state": "incomplete",
+  "incomplete_original_evidence": {
+    "reason": "Hypothetical fixture: Build (macos-arm64) cancelled before any step.",
+    "original_aggregate_status": "missing",
+    "required_missing_stages": ["package-macos-arm64", "unsafe-asan"],
+    "reusable_original_stages": []
+  },
+  "authorization": {
+    "preserves_runtime_candidate": true,
+    "allows_publication": false,
+    "allows_new_test_execution": true,
+    "allows_criterion_reexecution": false,
+    "allows_package_rebuild": false,
+    "max_recovery_attempts": 2,
+    "max_total_stage_runs": 2
+  }
+}
+```

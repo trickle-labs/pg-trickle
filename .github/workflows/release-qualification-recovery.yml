@@ -65,6 +65,8 @@ jobs:
       shard_matrix: ${{ steps.plan.outputs.shard_matrix }}
       artifact_prefix: ${{ steps.plan.outputs.artifact_prefix }}
       has_native_package_reruns: ${{ steps.plan.outputs.has_native_package_reruns }}
+      has_linux_amd64_package_rerun: ${{ steps.plan.outputs.has_linux_amd64_package_rerun }}
+      has_linux_arm64_package_rerun: ${{ steps.plan.outputs.has_linux_arm64_package_rerun }}
       native_package_matrix: ${{ steps.plan.outputs.native_package_matrix }}
       has_asan_rerun: ${{ steps.plan.outputs.has_asan_rerun }}
     steps:
@@ -121,15 +123,23 @@ jobs:
               for plat in plan.get("cnpg_rerun_platforms", [])
           ]
           shards = plan.get("shard_reruns", [])
-          asan = [s for s in shards if s["lane"] == "unsafe-asan"]
+          asan_flag = bool(plan.get("asan_rerun")) or any(s["lane"] == "unsafe-asan" for s in shards)
           shards = [s for s in shards if s["lane"] != "unsafe-asan"]
+          native_runners = {
+              "linux-amd64": ("ubuntu-24.04", "tar.gz"),
+              "linux-arm64": ("ubuntu-24.04-arm", "tar.gz"),
+              "macos-arm64": ("macos-15", "tar.gz"),
+              "windows-amd64": ("windows-2022", "zip"),
+          }
           native = [
-              {"artifact_suffix": p, "os": "macos-15" if p == "macos-arm64" else "windows-2022",
-               "archive_ext": "tar.gz" if p == "macos-arm64" else "zip"}
+              {"artifact_suffix": p, "os": native_runners[p][0], "archive_ext": native_runners[p][1]}
               for p in plan.get("native_package_reruns", [])
           ]
-          print(f"has_asan_rerun={str(bool(asan)).lower()}")
+          native_plats = list(plan.get("native_package_reruns", []))
+          print(f"has_asan_rerun={str(asan_flag).lower()}")
           print(f"has_native_package_reruns={str(bool(native)).lower()}")
+          print(f"has_linux_amd64_package_rerun={str('linux-amd64' in native_plats).lower()}")
+          print(f"has_linux_arm64_package_rerun={str('linux-arm64' in native_plats).lower()}")
           print(f"native_package_matrix={json.dumps(native)}")
           print(f"release_version={plan['release_version']}")
           print(f"runtime_candidate={plan['runtime_candidate_commit']}")
@@ -282,12 +292,17 @@ jobs:
 
   cnpg-build:
     name: Non-publishing CNPG recovery build (${{ matrix.platform }})
-    needs: plan-and-validate
+    needs: [plan-and-validate, native-package]
     if: >-
-      inputs.mode == 'recover'
+      always()
+      && inputs.mode == 'recover'
       && needs.plan-and-validate.result == 'success'
       && needs.plan-and-validate.outputs.can_proceed == 'true'
       && needs.plan-and-validate.outputs.has_cnpg_reruns == 'true'
+      && (
+        (needs.plan-and-validate.outputs.has_linux_amd64_package_rerun != 'true' && needs.plan-and-validate.outputs.has_linux_arm64_package_rerun != 'true')
+        || needs.native-package.result != 'skipped'
+      )
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     strategy:
@@ -307,27 +322,63 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Download original verified Linux package and run provenance
+      - name: Download recovered Linux package (when this Linux platform was missing)
+        if: >-
+          (matrix.suffix == 'linux-amd64' && needs.plan-and-validate.outputs.has_linux_amd64_package_rerun == 'true')
+          || (matrix.suffix == 'linux-arm64' && needs.plan-and-validate.outputs.has_linux_arm64_package_rerun == 'true')
+        uses: actions/download-artifact@v8
+        with:
+          pattern: ${{ needs.plan-and-validate.outputs.artifact_prefix }}-native-${{ matrix.suffix }}
+          path: pkg-native
+          merge-multiple: false
+
+      - name: Download original or recovered verified Linux package and run provenance
         env:
           GH_TOKEN: ${{ github.token }}
           CONTRACT_PATH: ${{ inputs.contract_path }}
           SUFFIX: ${{ matrix.suffix }}
+          ARTIFACT_PREFIX: ${{ needs.plan-and-validate.outputs.artifact_prefix }}
         run: |
           set -euo pipefail
           mkdir -p pkg-input
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            > pkg-input/recovery-run.json
           PKG_ART_ID="$(python3 - "$CONTRACT_PATH" "$SUFFIX" <<'PY'
           import json, sys
           doc = json.loads(open(sys.argv[1], encoding="utf-8").read())
-          pkg = next(p for p in doc["packages"] if p["platform"] == sys.argv[2])
-          print(int(pkg["artifact_id"]))
+          pkg = next((p for p in doc["packages"] if p["platform"] == sys.argv[2]), None)
+          print("" if pkg is None else int(pkg["artifact_id"]))
           PY
           )"
-          gh api --method GET \
-            "repos/${GITHUB_REPOSITORY}/actions/artifacts/${PKG_ART_ID}/zip" \
-            > "pkg-input/${PKG_ART_ID}.zip"
-          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
-            > pkg-input/recovery-run.json
-          echo "PKG_WRAPPER=pkg-input/${PKG_ART_ID}.zip" >> "$GITHUB_ENV"
+          if [[ -n "$PKG_ART_ID" ]]; then
+            gh api --method GET \
+              "repos/${GITHUB_REPOSITORY}/actions/artifacts/${PKG_ART_ID}/zip" \
+              > "pkg-input/${PKG_ART_ID}.zip"
+            echo "PKG_WRAPPER=pkg-input/${PKG_ART_ID}.zip" >> "$GITHUB_ENV"
+            echo "PKG_ORIGIN=original" >> "$GITHUB_ENV"
+          else
+            NATIVE_NAME="${ARTIFACT_PREFIX}-native-${SUFFIX}"
+            test -f "pkg-native/${NATIVE_NAME}/recovered-package.json"
+            ART_ID="$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts?per_page=100" \
+              | python3 -c 'import json,sys; pages=json.load(sys.stdin); arts=[a for p in pages for a in p["artifacts"]]; name=sys.argv[1]; m=[a for a in arts if a["name"]==name and not a["expired"]]; assert len(m)==1, f"expected 1 {name}, got {len(m)}"; print(int(m[0]["id"]))' "$NATIVE_NAME")"
+            gh api --method GET \
+              "repos/${GITHUB_REPOSITORY}/actions/artifacts/${ART_ID}/zip" \
+              > "pkg-input/${ART_ID}.zip"
+            gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${ART_ID}" \
+              > "pkg-input/recovered-artifact-meta.json"
+            python3 scripts/qualification_recovery.py verify-recovered-package \
+              --contract "$CONTRACT_PATH" \
+              --platform "$SUFFIX" \
+              --package-wrapper "pkg-input/${ART_ID}.zip" \
+              --identity-record "pkg-native/${NATIVE_NAME}/recovered-package.json" \
+              --artifact-meta-json "pkg-input/recovered-artifact-meta.json" \
+              --recovery-run-json pkg-input/recovery-run.json \
+              --recovery-commit "$GITHUB_SHA" \
+              --output-dir verified-pkg \
+              --output pkg-input/recovered-package-record.json
+            echo "PKG_WRAPPER=pkg-input/${ART_ID}.zip" >> "$GITHUB_ENV"
+            echo "PKG_ORIGIN=recovered" >> "$GITHUB_ENV"
+          fi
 
       - name: Build local CNPG image and verify exact payload (copy-only, no push)
         env:
@@ -338,11 +389,13 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p verified-pkg dist
-          python3 scripts/qualification_recovery.py extract-package \
-            --contract "$CONTRACT_PATH" \
-            --platform "$SUFFIX" \
-            --package-wrapper "$PKG_WRAPPER" \
-            --output-dir verified-pkg
+          if [[ "${PKG_ORIGIN:-original}" != "recovered" ]]; then
+            python3 scripts/qualification_recovery.py extract-package \
+              --contract "$CONTRACT_PATH" \
+              --platform "$SUFFIX" \
+              --package-wrapper "$PKG_WRAPPER" \
+              --output-dir verified-pkg
+          fi
           archive="$(find verified-pkg -maxdepth 1 -name '*.tar.gz' -print -quit)"
           test -f "$archive"
           python3 - "$archive" <<'PY'
@@ -369,17 +422,23 @@ jobs:
           mkdir -p image-payload/lib image-payload/extension
           docker cp "$image_container:/lib/." image-payload/lib/
           docker cp "$image_container:/share/extension/." image-payload/extension/
-          python3 scripts/qualification_recovery.py verify-cnpg \
-            --contract "$CONTRACT_PATH" \
-            --platform "$PLATFORM" \
-            --package-wrapper "$PKG_WRAPPER" \
-            --image-inspect image-inspect.json \
-            --image-payload image-payload \
-            --recovery-run-json pkg-input/recovery-run.json \
-            --recovery-commit "$GITHUB_SHA" \
-            --local-tag "$image" \
-            --output-dir cnpg-verify \
+          CNPG_ARGS=(
+            verify-cnpg
+            --contract "$CONTRACT_PATH"
+            --platform "$PLATFORM"
+            --package-wrapper "$PKG_WRAPPER"
+            --image-inspect image-inspect.json
+            --image-payload image-payload
+            --recovery-run-json pkg-input/recovery-run.json
+            --recovery-commit "$GITHUB_SHA"
+            --local-tag "$image"
+            --output-dir cnpg-verify
             --output cnpg-build.json
+          )
+          if [[ "${PKG_ORIGIN:-original}" == "recovered" ]]; then
+            CNPG_ARGS+=(--recovered-package-record pkg-input/recovered-package-record.json)
+          fi
+          python3 scripts/qualification_recovery.py "${CNPG_ARGS[@]}"
 
       - name: Upload non-publishing CNPG recovery record
         uses: actions/upload-artifact@v7
@@ -391,12 +450,17 @@ jobs:
 
   rerun-shards:
     name: Targeted rerun (${{ matrix.lane }}/${{ matrix.job_id }})
-    needs: plan-and-validate
+    needs: [plan-and-validate, native-package]
     if: >-
-      inputs.mode == 'recover'
+      always()
+      && inputs.mode == 'recover'
       && needs.plan-and-validate.result == 'success'
       && needs.plan-and-validate.outputs.can_proceed == 'true'
       && needs.plan-and-validate.outputs.has_shard_reruns == 'true'
+      && (
+        needs.plan-and-validate.outputs.has_linux_amd64_package_rerun != 'true'
+        || needs.native-package.result != 'skipped'
+      )
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
@@ -419,26 +483,59 @@ jobs:
       - name: Setup pgrx environment for targeted qualification shards
         uses: ./.github/actions/setup-pgrx
 
-      - name: Retrieve original verified Linux package and run authorized shard
+      - name: Download recovered Linux AMD64 package (when linux-amd64 was missing)
+        if: needs.plan-and-validate.outputs.has_linux_amd64_package_rerun == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          pattern: ${{ needs.plan-and-validate.outputs.artifact_prefix }}-native-linux-amd64
+          path: pkg-native
+          merge-multiple: false
+
+      - name: Retrieve verified Linux package and run authorized shard
         env:
           GH_TOKEN: ${{ github.token }}
           CONTRACT_PATH: ${{ inputs.contract_path }}
           LANE: ${{ matrix.lane }}
           JOB_ID: ${{ matrix.job_id }}
           CANDIDATE_COMMIT: ${{ needs.plan-and-validate.outputs.runtime_candidate }}
+          ARTIFACT_PREFIX: ${{ needs.plan-and-validate.outputs.artifact_prefix }}
         run: |
           set -euo pipefail
           mkdir -p pkg-input extracted-pkg
-          PKG_ART_ID="$(python3 -c 'import json,sys; doc=json.load(open(sys.argv[1])); print(int(next(p for p in doc["packages"] if p["platform"]=="linux-amd64")["artifact_id"]))' "$CONTRACT_PATH")"
+          PKG_ART_ID="$(python3 -c 'import json,sys; doc=json.load(open(sys.argv[1])); p=next((p for p in doc["packages"] if p["platform"]=="linux-amd64"), None); print("" if p is None else int(p["artifact_id"]))' "$CONTRACT_PATH")"
           QUAL_PATH="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["qualification_contract"]["path"])' "$CONTRACT_PATH")"
-          gh api --method GET \
-            "repos/${GITHUB_REPOSITORY}/actions/artifacts/${PKG_ART_ID}/zip" \
-            > "pkg-input/${PKG_ART_ID}.zip"
-          python3 scripts/qualification_recovery.py extract-package \
-            --contract "$CONTRACT_PATH" \
-            --platform linux-amd64 \
-            --package-wrapper "pkg-input/${PKG_ART_ID}.zip" \
-            --output-dir extracted-pkg
+          if [[ -n "$PKG_ART_ID" ]]; then
+            gh api --method GET \
+              "repos/${GITHUB_REPOSITORY}/actions/artifacts/${PKG_ART_ID}/zip" \
+              > "pkg-input/${PKG_ART_ID}.zip"
+            python3 scripts/qualification_recovery.py extract-package \
+              --contract "$CONTRACT_PATH" \
+              --platform linux-amd64 \
+              --package-wrapper "pkg-input/${PKG_ART_ID}.zip" \
+              --output-dir extracted-pkg
+          else
+            NATIVE_NAME="${ARTIFACT_PREFIX}-native-linux-amd64"
+            test -f "pkg-native/${NATIVE_NAME}/recovered-package.json"
+            gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+              > pkg-input/recovery-run.json
+            ART_ID="$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts?per_page=100" \
+              | python3 -c 'import json,sys; pages=json.load(sys.stdin); arts=[a for p in pages for a in p["artifacts"]]; name=sys.argv[1]; m=[a for a in arts if a["name"]==name and not a["expired"]]; assert len(m)==1, f"expected 1 {name}, got {len(m)}"; print(int(m[0]["id"]))' "$NATIVE_NAME")"
+            gh api --method GET \
+              "repos/${GITHUB_REPOSITORY}/actions/artifacts/${ART_ID}/zip" \
+              > "pkg-input/${ART_ID}.zip"
+            gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${ART_ID}" \
+              > "pkg-input/recovered-artifact-meta.json"
+            python3 scripts/qualification_recovery.py verify-recovered-package \
+              --contract "$CONTRACT_PATH" \
+              --platform linux-amd64 \
+              --package-wrapper "pkg-input/${ART_ID}.zip" \
+              --identity-record "pkg-native/${NATIVE_NAME}/recovered-package.json" \
+              --artifact-meta-json "pkg-input/recovered-artifact-meta.json" \
+              --recovery-run-json pkg-input/recovery-run.json \
+              --recovery-commit "$GITHUB_SHA" \
+              --output-dir extracted-pkg \
+              --output pkg-input/recovered-package-record.json
+          fi
           artifact_path="$(find extracted-pkg -maxdepth 1 -name '*.tar.gz' -print -quit)"
           test -f "$artifact_path"
           if [[ "$LANE" != "heavy" && "$LANE" != "regular" && "$LANE" != "field" ]]; then
@@ -493,9 +590,23 @@ jobs:
           CANDIDATE: ${{ needs.plan-and-validate.outputs.runtime_candidate }}
         run: test "$(git rev-parse HEAD)" = "$CANDIDATE"
 
-      - name: Verify macOS ARM64 runner
-        if: matrix.artifact_suffix == 'macos-arm64'
-        run: test "$(uname -m)" = arm64
+      - name: Verify native runner architecture
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.artifact_suffix }}
+        run: |
+          python3 - <<'PY'
+          import os, platform
+          expected = {
+              "linux-amd64": {"x86_64", "amd64"},
+              "linux-arm64": {"aarch64", "arm64"},
+              "macos-arm64": {"arm64"},
+              "windows-amd64": {"AMD64", "x86_64"},
+          }
+          plat = os.environ["PLATFORM"]
+          arch = platform.machine()
+          assert arch in expected[plat], f"runner arch {arch!r} does not match {plat} ({sorted(expected[plat])})"
+          PY
 
       - name: Setup pgrx environment
         uses: ./.github/actions/setup-pgrx
@@ -670,7 +781,12 @@ jobs:
           assert identity.get("build_kind") == "exact-release" and identity.get("feature_scope") == "default-release"
           assert identity.get("build_provenance") == {"workflow": "release.yml", "cargo_profile": "release", "instrumentation": "none"}
           payload = archive_payload_manifest(package)
-          expected = {"macos-arm64": {"arm64"}, "windows-amd64": {"AMD64", "x86_64"}}
+          expected = {
+              "linux-amd64": {"x86_64", "amd64"},
+              "linux-arm64": {"aarch64", "arm64"},
+              "macos-arm64": {"arm64"},
+              "windows-amd64": {"AMD64", "x86_64"},
+          }
           assert platform.machine() in expected[os.environ["PLATFORM"]]
           Path("dist/recovered-package.json").write_text(json.dumps({
               "schema_version": 1, "publication_eligible": False,
@@ -742,6 +858,8 @@ jobs:
             -f tests/Dockerfile.e2e-asan \
             -t pg_trickle_e2e_asan:contract . 2>&1 | \
             tee qualification-logs/unsafe-asan/image-build.log
+          docker image inspect pg_trickle_e2e_asan:contract \
+            > qualification-logs/unsafe-asan/image-inspect.json
           PGS_E2E_IMAGE=pg_trickle_e2e_asan:contract \
             cargo test --test e2e_unsafe_boundary_tests \
               --features pg18,e2e-unsafe-test-hooks -- --test-threads=1 --nocapture 2>&1 | \
@@ -753,6 +871,7 @@ jobs:
         env:
           QUALIFICATION_ONLY: "true"
         run: |
+          set -euo pipefail
           VERSION="${GITHUB_REF_NAME#v}"
           if [[ "$QUALIFICATION_ONLY" == "true" ]]; then
             VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
@@ -765,9 +884,11 @@ jobs:
           elif [[ "$VERSION" == "0.109.0" ]]; then
             GATE_SCRIPT=scripts/v0_109_0_release_gate.py
           fi
+          test -f "$GATE_SCRIPT" || { echo "ERROR: missing ASan gate script $GATE_SCRIPT" >&2; exit 1; }
           python3 "$GATE_SCRIPT" --unsafe-asan-log qualification-logs/unsafe-asan/workloads.log
 
-      - name: Record ASan qualification timing
+      - name: Record ASan qualification timing and verify instrumented evidence
+        id: unsafe-asan-verify
         if: always()
         env:
           STARTED_AT: ${{ steps.unsafe-asan.outputs.started_at }}
@@ -776,17 +897,26 @@ jobs:
           CASES_OUTCOME: ${{ steps.unsafe-asan-cases.outcome }}
           CANDIDATE_COMMIT: ${{ needs.plan-and-validate.outputs.runtime_candidate }}
         run: |
+          set -euo pipefail
           python3 - <<'PY'
-          import json, os, time
+          import hashlib, json, os, time
           from datetime import datetime, timezone
           from pathlib import Path
           end_utc = datetime.now(timezone.utc).isoformat()
           start_epoch = float(os.environ.get("START_EPOCH") or time.time())
           duration = round(max(0.0, time.time() - start_epoch), 3)
-          status = "passed" if os.environ.get("OUTCOME") == "success" and os.environ.get("CASES_OUTCOME") == "success" else "failed"
-          path = Path("qualification-logs/timings/unsafe-asan--unsafe-asan.json")
-          path.parent.mkdir(parents=True, exist_ok=True)
-          path.write_text(json.dumps({
+          ok = os.environ.get("OUTCOME") == "success" and os.environ.get("CASES_OUTCOME") == "success"
+          status = "passed" if ok else "failed"
+          wl = Path("qualification-logs/unsafe-asan/workloads.log")
+          bl = Path("qualification-logs/unsafe-asan/image-build.log")
+          ii = Path("qualification-logs/unsafe-asan/image-inspect.json")
+          image_id = None
+          if ii.is_file():
+              raw = json.loads(ii.read_text(encoding="utf-8"))
+              doc = raw[0] if isinstance(raw, list) and raw else raw
+              if isinstance(doc, dict):
+                  image_id = doc.get("Id")
+          record = {
               "lane": "unsafe-asan",
               "job_id": "unsafe-asan",
               "artifact_name": "qualification-evidence-unsafe-asan",
@@ -795,6 +925,14 @@ jobs:
               "completed_at_utc": end_utc,
               "duration_seconds": duration,
               "status": status,
+              "exit_code": 0 if ok else 1,
+              "instrumented": True,
+              "features": ["pg18", "e2e-unsafe-test-hooks"],
+              "dockerfile": "tests/Dockerfile.e2e-asan",
+              "image_tag": "pg_trickle_e2e_asan:contract",
+              "image_id": image_id,
+              "workloads_log_sha256": hashlib.sha256(wl.read_bytes()).hexdigest() if wl.is_file() else None,
+              "image_build_log_sha256": hashlib.sha256(bl.read_bytes()).hexdigest() if bl.is_file() else None,
               "units": [{
                   "suite_id": "unsafe-boundary-asan",
                   "shard_id": None,
@@ -803,8 +941,20 @@ jobs:
                   "duration_seconds": duration,
                   "status": status,
               }],
-          }, indent=2) + "\n", encoding="utf-8")
+          }
+          path = Path("qualification-logs/timings/unsafe-asan--unsafe-asan.json")
+          path.parent.mkdir(parents=True, exist_ok=True)
+          path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
           PY
+          if [[ "${{ steps.unsafe-asan.outcome }}" == "success" && "${{ steps.unsafe-asan-cases.outcome }}" == "success" ]]; then
+            python3 scripts/qualification_recovery.py verify-asan \
+              --candidate-commit "$CANDIDATE_COMMIT" \
+              --workloads-log qualification-logs/unsafe-asan/workloads.log \
+              --image-build-log qualification-logs/unsafe-asan/image-build.log \
+              --image-inspect qualification-logs/unsafe-asan/image-inspect.json \
+              --timing-json qualification-logs/timings/unsafe-asan--unsafe-asan.json \
+              --output qualification-logs/unsafe-asan/unsafe-asan-result.json
+          fi
 
       - name: Retain ASan qualification logs
         if: always()
@@ -816,10 +966,10 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-      - name: Require the ASan workload step to succeed
+      - name: Require the ASan workload, case gate, and verifier to succeed
         if: always()
         run: |
-          if [[ "${{ steps.unsafe-asan.outcome }}" != "success" || "${{ steps.unsafe-asan-cases.outcome }}" != "success" ]]; then
+          if [[ "${{ steps.unsafe-asan.outcome }}" != "success" || "${{ steps.unsafe-asan-cases.outcome }}" != "success" || "${{ steps.unsafe-asan-verify.outcome }}" != "success" ]]; then
             echo "Unsafe-boundary ASan qualification failed."
             exit 1
           fi
@@ -831,11 +981,6 @@ jobs:
       always()
       && inputs.mode == 'recover'
       && needs.plan-and-validate.result == 'success'
-      && (needs.replay.result == 'success' || needs.replay.result == 'skipped')
-      && (needs.cnpg-build.result == 'success' || needs.cnpg-build.result == 'skipped')
-      && (needs.rerun-shards.result == 'success' || needs.rerun-shards.result == 'skipped')
-      && (needs.native-package.result == 'success' || needs.native-package.result == 'skipped')
-      && (needs.rerun-unsafe-asan.result == 'success' || needs.rerun-unsafe-asan.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -851,14 +996,52 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Initialize failure diagnostic record before artifact downloads
+        run: |
+          set -euo pipefail
+          mkdir -p diagnostic-out
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          Path("diagnostic-out/RECOVERY-DIAGNOSTIC.json").write_text(json.dumps({
+              "schema_version": 1,
+              "publication_eligible": False,
+              "status": "in_progress",
+              "stage": "check_upstream_jobs",
+              "failed_stage": None,
+              "error": None,
+          }, indent=2) + "\n", encoding="utf-8")
+          PY
+
+      - name: Evaluate upstream recovery worker outcomes
+        id: upstream
+        run: |
+          set -euo pipefail
+          python3 scripts/qualification_recovery.py check-upstream \
+            --job "replay=${{ needs.plan-and-validate.outputs.has_replay }}=${{ needs.replay.result }}" \
+            --job "cnpg-build=${{ needs.plan-and-validate.outputs.has_cnpg_reruns }}=${{ needs.cnpg-build.result }}" \
+            --job "rerun-shards=${{ needs.plan-and-validate.outputs.has_shard_reruns }}=${{ needs.rerun-shards.result }}" \
+            --job "native-package=${{ needs.plan-and-validate.outputs.has_native_package_reruns }}=${{ needs.native-package.result }}" \
+            --job "rerun-unsafe-asan=${{ needs.plan-and-validate.outputs.has_asan_rerun }}=${{ needs.rerun-unsafe-asan.result }}" \
+            --diagnostic-output diagnostic-out/RECOVERY-DIAGNOSTIC.json \
+            > diagnostic-out/upstream-check.json
+          UPSTREAM_OK="$(python3 -c 'import json; print(str(json.load(open("diagnostic-out/upstream-check.json"))["ok"]).lower())')"
+          echo "ok=${UPSTREAM_OK}" >> "$GITHUB_OUTPUT"
+          if [[ "$UPSTREAM_OK" != "true" ]]; then
+            echo "ERROR: One or more upstream recovery workers failed, cancelled, or were unexpectedly skipped; emitting diagnostic-only failure." >&2
+            cat diagnostic-out/RECOVERY-DIAGNOSTIC.json >&2
+            exit 1
+          fi
+
       - name: Download plan and recovery artifacts
+        if: steps.upstream.outputs.ok == 'true'
         uses: actions/download-artifact@v8
         with:
           name: ${{ needs.plan-and-validate.outputs.artifact_prefix }}-plan
           path: final-input/plan
 
       - name: Download replay records
-        if: needs.plan-and-validate.outputs.has_replay == 'true'
+        if: steps.upstream.outputs.ok == 'true' && needs.plan-and-validate.outputs.has_replay == 'true'
         uses: actions/download-artifact@v8
         with:
           pattern: ${{ needs.plan-and-validate.outputs.artifact_prefix }}-replay-*
@@ -866,7 +1049,7 @@ jobs:
           merge-multiple: false
 
       - name: Download CNPG recovery records
-        if: needs.plan-and-validate.outputs.has_cnpg_reruns == 'true'
+        if: steps.upstream.outputs.ok == 'true' && needs.plan-and-validate.outputs.has_cnpg_reruns == 'true'
         uses: actions/download-artifact@v8
         with:
           pattern: ${{ needs.plan-and-validate.outputs.artifact_prefix }}-cnpg-*
@@ -874,7 +1057,7 @@ jobs:
           merge-multiple: false
 
       - name: Download targeted shard recovery artifacts
-        if: needs.plan-and-validate.outputs.has_shard_reruns == 'true' || needs.plan-and-validate.outputs.has_asan_rerun == 'true'
+        if: steps.upstream.outputs.ok == 'true' && (needs.plan-and-validate.outputs.has_shard_reruns == 'true' || needs.plan-and-validate.outputs.has_asan_rerun == 'true')
         uses: actions/download-artifact@v8
         with:
           pattern: ${{ needs.plan-and-validate.outputs.artifact_prefix }}-shard-*
@@ -882,96 +1065,161 @@ jobs:
           merge-multiple: false
 
       - name: Download recovered native packages
-        if: needs.plan-and-validate.outputs.has_native_package_reruns == 'true'
+        if: steps.upstream.outputs.ok == 'true' && needs.plan-and-validate.outputs.has_native_package_reruns == 'true'
         uses: actions/download-artifact@v8
         with:
           pattern: ${{ needs.plan-and-validate.outputs.artifact_prefix }}-native-*
           path: final-input/native
           merge-multiple: false
 
-      - name: Verify completeness of every planned recovery artifact (no publication performed)
+      - name: Verify recovery bundle and emit v2 acceptance record (no publication performed)
+        id: verify_and_finalize
+        if: steps.upstream.outputs.ok == 'true'
         env:
           ARTIFACT_PREFIX: ${{ needs.plan-and-validate.outputs.artifact_prefix }}
           CONTRACT_PATH: ${{ inputs.contract_path }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          python3 - final-input/plan/RECOVERY-PLAN.json "$ARTIFACT_PREFIX" "$CONTRACT_PATH" <<'PY'
+          mkdir -p final-verified acceptance-out diagnostic-out
+          echo "accepted=false" >> "$GITHUB_OUTPUT"
+          CURRENT_STAGE="download_recovery_run"
+          write_terminal_failure() {
+            local rc=$?
+            if [[ $rc -ne 0 ]]; then
+              rm -f acceptance-out/QUALIFICATION-RECOVERY-ACCEPTANCE.json
+              python3 - "$CURRENT_STAGE" "$rc" <<'PY'
           import json, sys
           from pathlib import Path
-          plan = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-          prefix = sys.argv[2]
-          assert Path("final-input/plan/VALIDATION.json").is_file(), "missing VALIDATION.json"
-          for stage_id in plan["summary"]["replayed"]:
-              rec = Path(f"final-input/replay/{prefix}-replay-{stage_id}/replay-record.json")
-              assert rec.is_file(), f"missing replay record for {stage_id}: {rec}"
-          for plat in plan.get("cnpg_rerun_platforms", []):
-              suffix = plat.replace("/", "-")
-              rec = Path(f"final-input/cnpg/{prefix}-cnpg-{suffix}/cnpg-build.json")
-              assert rec.is_file(), f"missing CNPG record for {plat}: {rec}"
-              data = json.loads(rec.read_text(encoding="utf-8"))
-              assert data.get("status") == "passed", f"CNPG recovery failed for {plat}"
-              assert data.get("image", {}).get("published") is False, f"CNPG recovery must not publish ({plat})"
-          for shard in plan.get("shard_reruns", []):
-              rec = Path(f"final-input/shards/{prefix}-shard-{shard['job_id']}/timings/{shard['lane']}--{shard['job_id']}.json")
-              assert rec.is_file(), f"missing shard timing record for {shard['job_id']}: {rec}"
-              data = json.loads(rec.read_text(encoding="utf-8"))
-              assert data.get("status") == "passed", f"shard recovery failed for {shard['job_id']}"
-          native_records = []
-          for platform in plan.get("native_package_reruns", []):
-              import hashlib, os, subprocess, zipfile, io
-              folder = Path(f"final-input/native/{prefix}-native-{platform}")
-              rec = json.loads((folder / "recovered-package.json").read_text())
-              assert rec["platform"] == platform and rec["candidate_commit"] == plan["runtime_candidate_commit"]
-              assert rec["publication_eligible"] is False
-              package = folder / rec["package"]
-              assert package.is_file() and hashlib.sha256(package.read_bytes()).hexdigest() == rec["package_sha256"]
-              run_id = int(os.environ["GITHUB_RUN_ID"])
-              attempt = int(os.environ["GITHUB_RUN_ATTEMPT"])
-              assert rec["recovery_run_id"] == run_id and rec["recovery_run_attempt"] == attempt
-              assert rec["recovery_implementation_commit"] == os.environ["GITHUB_SHA"]
-              repository = os.environ["GITHUB_REPOSITORY"]
-              name = f"{prefix}-native-{platform}"
-              pages = json.loads(subprocess.check_output([
-                  "gh", "api", "--paginate", "--slurp",
-                  f"repos/{repository}/actions/runs/{run_id}/artifacts?per_page=100"]))
-              entries = [a for page in pages for a in page["artifacts"]]
-              assert all(page["total_count"] == len(entries) for page in pages)
-              matches = [a for a in entries if a["name"] == name and a["expired"] is False]
-              assert len(matches) == 1
-              artifact = matches[0]
-              assert artifact["workflow_run"]["id"] == run_id
-              assert artifact["workflow_run"]["head_sha"] == os.environ["GITHUB_SHA"]
-              wrapper = subprocess.check_output(["gh", "api", "--method", "GET",
-                  f"repos/{repository}/actions/artifacts/{int(artifact['id'])}/zip"])
-              wrapper_digest = hashlib.sha256(wrapper).hexdigest()
-              assert artifact["digest"] == f"sha256:{wrapper_digest}"
-              with zipfile.ZipFile(io.BytesIO(wrapper)) as archive:
-                  assert sorted(archive.namelist()) == sorted([package.name, "recovered-package.json"])
-                  assert archive.read(package.name) == package.read_bytes()
-                  assert json.loads(archive.read("recovered-package.json")) == rec
-              native_records.append(dict(rec, artifact_id=artifact["id"],
-                  artifact_sha256=wrapper_digest, source_run_id=plan["source_run_id"],
-                  source_run_attempt=plan["source_run_attempt"],
-                  recovery_contract_sha256=plan["recovery_contract_sha256"]))
-          if native_records:
-              Path("native-recovery-diagnostic.json").write_text(json.dumps({
-                  "publication_eligible": False, "packages": native_records,
-              }, indent=2) + "\n")
-          print(f"All planned recovery artifacts verified for {prefix}; no publication performed.")
-          contract = json.loads(Path(sys.argv[3]).read_text())
-          if not any(a.get("role") == "aggregate-evidence" and a.get("release_evidence_sha256")
-                     for a in contract["evidence_artifacts"]):
-              sys.exit("NO-GO: no original aggregate evidence; this bundle is not publication eligible.")
-          if plan.get("native_package_reruns"):
-              sys.exit("NO-GO: recovered native packages remain diagnostic until publication provenance integration is implemented.")
+          path = Path("diagnostic-out/RECOVERY-DIAGNOSTIC.json")
+          stage, rc = sys.argv[1], int(sys.argv[2])
+          data = {"schema_version": 1, "publication_eligible": False}
+          if path.is_file():
+              try:
+                  loaded = json.loads(path.read_text(encoding="utf-8"))
+                  if isinstance(loaded, dict):
+                      data = loaded
+              except (OSError, json.JSONDecodeError):
+                  pass
+          if data.get("status") != "failed":
+              data["status"] = "failed"
+              data["failed_stage"] = stage
+              data["error"] = f"finalization shell step exited with status {rc} during {stage}"
+          data["exit_code"] = rc
+          path.parent.mkdir(parents=True, exist_ok=True)
+          path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
           PY
+            fi
+          }
+          trap write_terminal_failure EXIT
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            > final-verified/recovery-run.json
 
-      - name: Retain native package provenance diagnostic
-        if: always() && needs.plan-and-validate.outputs.has_native_package_reruns == 'true'
+          BUNDLE_ARGS=(
+            finalize-bundle
+            --contract "$CONTRACT_PATH"
+            --input-dir final-input
+            --recovery-run-json final-verified/recovery-run.json
+            --recovery-commit "$GITHUB_SHA"
+            --artifact-prefix "$ARTIFACT_PREFIX"
+            --verified-dir final-verified
+            --diagnostic-output diagnostic-out/RECOVERY-DIAGNOSTIC.json
+            --artifact-name "${ARTIFACT_PREFIX}-acceptance"
+            --output acceptance-out/QUALIFICATION-RECOVERY-ACCEPTANCE.json
+          )
+
+          # Download pinned original aggregate zip when original_evidence_state is complete.
+          CURRENT_STAGE="download_original_aggregate"
+          AGG_ID="$(python3 - "$CONTRACT_PATH" <<'PY'
+          import json, sys
+          doc = json.loads(open(sys.argv[1], encoding="utf-8").read())
+          if doc.get("original_evidence_state", "complete") == "complete":
+              agg = next((a for a in doc.get("evidence_artifacts", []) if a.get("role") == "aggregate-evidence" and a.get("release_evidence_sha256")), None)
+              if agg is not None:
+                  print(int(agg["id"]))
+          PY
+          )"
+          if [[ -n "$AGG_ID" ]]; then
+            gh api --method GET \
+              "repos/${GITHUB_REPOSITORY}/actions/artifacts/${AGG_ID}/zip" \
+              > "final-verified/orig-aggregate-${AGG_ID}.zip"
+            BUNDLE_ARGS+=(--orig-aggregate-zip "final-verified/orig-aggregate-${AGG_ID}.zip")
+          fi
+
+          # Download recovered native package wrappers and exact GitHub API artifact metadata.
+          CURRENT_STAGE="list_recovery_artifacts"
+          NATIVE_PLATS="$(python3 -c 'import json,sys; print("\n".join(json.load(open(sys.argv[1])).get("native_package_reruns", [])))' final-input/plan/RECOVERY-PLAN.json)"
+          if [[ -n "$NATIVE_PLATS" ]]; then
+            gh api --paginate --slurp \
+              "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts?per_page=100" \
+              > final-verified/recovery-run-artifacts-pages.json
+            while IFS= read -r PLATFORM; do
+              [[ -z "$PLATFORM" ]] && continue
+              CURRENT_STAGE="download_recovered_wrapper_${PLATFORM}"
+              NAME="${ARTIFACT_PREFIX}-native-${PLATFORM}"
+              ART_ID="$(python3 - final-verified/recovery-run-artifacts-pages.json "$NAME" "final-verified/meta-${PLATFORM}.json" <<'PY'
+          import json, sys
+          from pathlib import Path
+          pages = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          entries = [a for page in pages for a in page["artifacts"]]
+          assert all(page["total_count"] == len(entries) for page in pages), "incomplete recovery artifact listing"
+          matches = [a for a in entries if a["name"] == sys.argv[2] and a["expired"] is False]
+          assert len(matches) == 1, f"expected 1 live artifact for {sys.argv[2]}, found {len(matches)}"
+          Path(sys.argv[3]).write_text(json.dumps(matches[0], indent=2) + "\n", encoding="utf-8")
+          print(int(matches[0]["id"]))
+          PY
+              )"
+              gh api --method GET \
+                "repos/${GITHUB_REPOSITORY}/actions/artifacts/${ART_ID}/zip" \
+                > "final-verified/${NAME}.zip"
+              BUNDLE_ARGS+=(--recovered-wrapper "${PLATFORM}=final-verified/${NAME}.zip=final-verified/meta-${PLATFORM}.json")
+            done <<< "$NATIVE_PLATS"
+          fi
+
+          CURRENT_STAGE="finalize_bundle"
+          python3 scripts/qualification_recovery.py "${BUNDLE_ARGS[@]}"
+          echo "accepted=true" >> "$GITHUB_OUTPUT"
+
+      - name: Upload verified qualification recovery acceptance artifact
+        if: steps.verify_and_finalize.outputs.accepted == 'true'
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ needs.plan-and-validate.outputs.artifact_prefix }}-native-diagnostic
-          path: native-recovery-diagnostic.json
+          name: ${{ needs.plan-and-validate.outputs.artifact_prefix }}-acceptance
+          path: |
+            acceptance-out/QUALIFICATION-RECOVERY-ACCEPTANCE.json
+            final-verified/
           retention-days: 90
-          if-no-files-found: warn
+          if-no-files-found: error
+
+      - name: Retain non-acceptance diagnostic on blocked or failed finalization
+        if: failure()
+        run: |
+          set -euo pipefail
+          mkdir -p diagnostic-out
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          path = Path("diagnostic-out/RECOVERY-DIAGNOSTIC.json")
+          data = {"schema_version": 1, "publication_eligible": False}
+          if path.is_file():
+              try:
+                  loaded = json.loads(path.read_text(encoding="utf-8"))
+                  if isinstance(loaded, dict):
+                      data = loaded
+              except (OSError, json.JSONDecodeError):
+                  pass
+          if data.get("status") != "failed":
+              data["status"] = "failed"
+              data["failed_stage"] = data.get("stage") or "download_artifacts"
+              data["error"] = data.get("error") or "finalization job failed before terminal diagnostic was recorded"
+          path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+          PY
+
+      - name: Upload non-acceptance diagnostic bundle
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ needs.plan-and-validate.outputs.artifact_prefix }}-diagnostic
+          path: diagnostic-out/
+          retention-days: 90
+          if-no-files-found: error
