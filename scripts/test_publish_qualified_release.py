@@ -2558,6 +2558,95 @@ class TestIncompleteEvidencePublicationConsumer(unittest.TestCase):
                                 root / f"out-{bad_status}-{bad_conclusion}",
                             )
 
+    def test_repeated_publication_attempt_without_original_aggregate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fx = self._build_fixture(root)
+            manifest = fx["manifest"]
+            all_arts = fx["orig_artifacts"] + fx["rec_artifacts"]
+            pkg_res = pub.verify_packages(
+                manifest, fx["source_run"],
+                {"total_count": len(all_arts), "artifacts": all_arts},
+                fx["pkg_dir"], root / "out-pkgs",
+                related_runs=[fx["recovery_run"]],
+            )
+            rec_inputs = [{
+                "run_id": 1002, "run": fx["recovery_run"],
+                "artifact_index": {"total_count": len(fx["rec_artifacts"]), "artifacts": fx["rec_artifacts"]},
+                "artifact_zip": str(fx["rec_zip"]),
+                "approval_comment": fx["rec_comment"], "permission": fx["perm"],
+            }]
+            changelog = Path(__file__).resolve().parents[1] / "CHANGELOG.md"
+            auth_rec = pub.verify_publication_authorization(
+                manifest, make_v2_auth_comment(manifest), fx["perm"],
+                now=pub._parse_utc("2026-12-25T12:00:00Z", "now"),
+            )
+            staged_dir = root / "staged"
+            pub.stage_github_release_v2(
+                manifest, pkg_res, fx["pgxn"], None, rec_inputs, changelog,
+                auth_rec, "9" * 40, {"id": 5000, "run_attempt": 1},
+                staged_dir, root / "notes.md",
+            )
+            # 1. Existing release with unexpected qualification-evidence.tar.gz MUST be rejected!
+            existing_dir = root / "existing-bad"
+            existing_dir.mkdir()
+            (existing_dir / "qualification-evidence.tar.gz").write_bytes(b"unexpected-fabricate")
+            bad_doc = {
+                "tagName": manifest["release_tag"],
+                "isDraft": False,
+                "assets": [{
+                    "name": "qualification-evidence.tar.gz",
+                    "digest": f"sha256:{pub.file_digest(existing_dir / 'qualification-evidence.tar.gz')}",
+                }],
+            }
+            with self.assertRaisesRegex(ValueError, "unapproved asset"):
+                pub.prepare_existing_github_release(
+                    manifest, bad_doc, staged_dir, existing_dir, None, None, None,
+                )
+            # 2. Repeated release attempt with matching staged assets (no original aggregate) is idempotent!
+            run_json = root / "pub-run.json"
+            run_json.write_text(json.dumps({
+                "id": 5000, "run_attempt": 1, "path": pub.PUBLICATION_WORKFLOW,
+                "head_sha": "9" * 40, "event": "workflow_dispatch", "status": "completed", "conclusion": "failure",
+                "head_branch": "main", "repository": {"full_name": "trickle-labs/pg-trickle"},
+            }), encoding="utf-8")
+            run_jobs_json = root / "pub-run-jobs.json"
+            run_jobs_json.write_text(json.dumps({
+                "total_count": 2,
+                "jobs": [
+                    {
+                        "name": pub.PUBLICATION_VALIDATE_JOB,
+                        "status": "completed",
+                        "conclusion": "success",
+                        "run_id": 5000,
+                        "run_attempt": 1,
+                        "head_sha": "9" * 40,
+                    },
+                    {
+                        "name": pub.PUBLICATION_RELEASE_JOB,
+                        "status": "completed",
+                        "conclusion": "failure",
+                        "run_id": 5000,
+                        "run_attempt": 1,
+                        "head_sha": "9" * 40,
+                    },
+                ],
+            }), encoding="utf-8")
+            existing_ok = root / "existing-ok"
+            existing_ok.mkdir()
+            assets_ok = []
+            for path in sorted(staged_dir.iterdir()):
+                if path.is_file():
+                    (existing_ok / path.name).write_bytes(path.read_bytes())
+                    assets_ok.append({"name": path.name, "digest": f"sha256:{pub.file_digest(path)}"})
+            ok_doc = {"tagName": manifest["release_tag"], "isDraft": False, "url": "https://example/r", "assets": assets_ok}
+            with patch.object(pub.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout="", stderr="")):
+                res = pub.prepare_existing_github_release(
+                    manifest, ok_doc, staged_dir, existing_ok, None, run_json, run_jobs_json,
+                )
+            self.assertEqual(res["state"], "matches-existing")
+            self.assertEqual(res["missing_assets"], [])
+
 
 class TestWorkflowJobPrerequisites(unittest.TestCase):
     def test_workflow_jobs_invoking_publisher_checkout_and_setup_python(self) -> None:

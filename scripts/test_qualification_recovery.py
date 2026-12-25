@@ -689,8 +689,93 @@ class TestInterruptedPlatformRecovery(unittest.TestCase):
         self.assertIn("QUALIFICATION-RECOVERY-ACCEPTANCE.json", raw)
         self.assertIn("source-jobs-json", raw)
         self.assertIn("RECOVERY-DIAGNOSTIC.json", raw)
+        self.assertIn("has_linux_amd64_package_rerun", raw)
+        self.assertIn("has_linux_arm64_package_rerun", raw)
+        self.assertIn("Initialize failure diagnostic record before artifact downloads", raw)
+        self.assertIn("write_terminal_failure", raw)
+        self.assertIn("--output-dir extracted-pkg", raw)
+        self.assertIn("--output-dir verified-pkg", raw)
+        self.assertNotIn('cp "pkg-native/${NATIVE_NAME}/"*.tar.gz extracted-pkg/', raw)
         self.assertIn("if: steps.verify_and_finalize.outputs.accepted == 'true'", raw)
         self.assertIn("if: failure()", raw)
+
+    def test_mixed_macos_and_shard_recovery_does_not_request_linux_artifact(self):
+        c = _base_contract(allowed_stages=[
+            {
+                "stage_id": "package-macos-arm64", "action": "rerun",
+                "failure_category": "runner_cancellation_or_infra_interruption",
+                "reason": "Native macOS runner cancelled before any build step.",
+            },
+            {
+                "stage_id": "pgvector-1.0.0", "action": "rerun",
+                "failure_category": "runner_cancellation_or_infra_interruption",
+                "reason": "Shard cancelled during image pull.",
+            },
+        ])
+        c["packages"] = [p for p in c["packages"] if p["platform"] != "macos-arm64"]
+        c["missing_platforms"] = ["macos-arm64"]
+        c["authorization"]["allows_new_test_execution"] = True
+        c = _sign(c)
+        qual = qr.read_json(QUAL_110_PATH)
+        observed = {
+            "package-macos-arm64": {"status": "cancelled", "failure_category": "runner_cancellation_or_infra_interruption"},
+            "pgvector-1.0.0": {"status": "cancelled", "failure_category": "runner_cancellation_or_infra_interruption"},
+        }
+        plan = qr.plan_recovery(c, qual, observed, assume_unaffected_passed=True)
+        self.assertTrue(plan["can_proceed"])
+        self.assertEqual(plan["native_package_reruns"], ["macos-arm64"])
+        self.assertNotIn("linux-amd64", plan["native_package_reruns"])
+        self.assertNotIn("linux-arm64", plan["native_package_reruns"])
+        self.assertEqual(plan["shard_reruns"], [{"lane": "regular", "job_id": "pgvector-1.0.0"}])
+
+    def test_terminal_failure_diagnostic_trap_overwrites_in_progress(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            diag_dir = tdir / "diagnostic-out"
+            acc_dir = tdir / "acceptance-out"
+            diag_dir.mkdir()
+            acc_dir.mkdir()
+            diag_path = diag_dir / "RECOVERY-DIAGNOSTIC.json"
+            acc_path = acc_dir / "QUALIFICATION-RECOVERY-ACCEPTANCE.json"
+            diag_path.write_text(json.dumps({
+                "schema_version": 1, "publication_eligible": False,
+                "status": "in_progress", "stage": "download_artifacts",
+                "failed_stage": None, "error": None,
+            }), encoding="utf-8")
+            acc_path.write_text('{"partial": true}', encoding="utf-8")
+            script = (
+                "set -euo pipefail\n"
+                "CURRENT_STAGE=download_original_aggregate\n"
+                "write_terminal_failure() {\n"
+                "  local rc=$?\n"
+                "  if [[ $rc -ne 0 ]]; then\n"
+                "    rm -f acceptance-out/QUALIFICATION-RECOVERY-ACCEPTANCE.json\n"
+                "    python3 - \"$CURRENT_STAGE\" \"$rc\" <<'PY'\n"
+                "import json, sys\n"
+                "from pathlib import Path\n"
+                "path = Path('diagnostic-out/RECOVERY-DIAGNOSTIC.json')\n"
+                "stage, rc = sys.argv[1], int(sys.argv[2])\n"
+                "data = json.loads(path.read_text(encoding='utf-8'))\n"
+                "if data.get('status') != 'failed':\n"
+                "    data['status'] = 'failed'\n"
+                "    data['failed_stage'] = stage\n"
+                "    data['error'] = f'finalization shell step exited with status {rc} during {stage}'\n"
+                "data['exit_code'] = rc\n"
+                "path.write_text(json.dumps(data, indent=2) + '\\n', encoding='utf-8')\n"
+                "PY\n"
+                "  fi\n"
+                "}\n"
+                "trap write_terminal_failure EXIT\n"
+                "exit 22\n"
+            )
+            proc = subprocess.run(["bash", "-c", script], cwd=tdir, check=False)
+            self.assertEqual(proc.returncode, 22)
+            self.assertFalse(acc_path.exists())
+            diag = json.loads(diag_path.read_text(encoding="utf-8"))
+            self.assertEqual(diag["status"], "failed")
+            self.assertEqual(diag["failed_stage"], "download_original_aggregate")
+            self.assertEqual(diag["exit_code"], 22)
+            self.assertIn("download_original_aggregate", diag["error"])
 
 
 def _make_package_wrapper(
