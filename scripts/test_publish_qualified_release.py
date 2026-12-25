@@ -1787,5 +1787,55 @@ class PublishQualifiedReleaseTests(unittest.TestCase):
         self.assertIn("release-publication-${{ inputs.release_tag }}", PUB_WORKFLOW_PATH.read_text(encoding="utf-8"))
 
 
+class TestPublicationEvidenceSizeLimit(unittest.TestCase):
+    def test_v2_release_evidence_can_exceed_default_json_limit(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            archive = Path(temporary) / "evidence.zip"
+            payload = b'{"padding":"' + b'a' * (33 * 1024 * 1024) + b'"}'
+            with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("RELEASE-EVIDENCE.json", payload)
+
+            with self.assertRaisesRegex(ValueError, "too large"):
+                pub._zip_json(archive, "RELEASE-EVIDENCE.json", "RELEASE-EVIDENCE.json")
+            raw, document = pub._zip_json(
+                archive, "RELEASE-EVIDENCE.json", "RELEASE-EVIDENCE.json", max_bytes=80 * 1024 * 1024,
+            )
+
+            self.assertEqual(len(raw), len(payload))
+            self.assertEqual(len(document["padding"]), 33 * 1024 * 1024)
+
+
+class TestV2RecoveryInputsCli(unittest.TestCase):
+    def test_verify_evidence_v2_accepts_empty_recovery_array(self) -> None:
+        from contextlib import redirect_stdout
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            manifest_path = root / "publication.json"
+            manifest_path.write_text(json.dumps(make_v2_manifest()), encoding="utf-8")
+            source_run_path = root / "source-run.json"
+            source_run_path.write_text("{}", encoding="utf-8")
+            artifacts_path = root / "artifacts.json"
+            artifacts_path.write_text("{}", encoding="utf-8")
+            recovery_inputs_path = root / "recovery-inputs.json"
+            recovery_inputs_path.write_text("[]\n", encoding="utf-8")
+            output_dir = root / "verified"
+
+            with patch.object(pub, "verify_evidence_v2", return_value={"status": "passed"}) as verify:
+                with redirect_stdout(io.StringIO()):
+                    result = pub.main([
+                        "verify-evidence-v2",
+                        "--manifest", str(manifest_path),
+                        "--source-run-json", str(source_run_path),
+                        "--source-artifacts-json", str(artifacts_path),
+                        "--evidence-zip", str(root / "evidence.zip"),
+                        "--recovery-inputs-json", str(recovery_inputs_path),
+                        "--output-dir", str(output_dir),
+                    ])
+
+            self.assertEqual(result, 0)
+            self.assertEqual(verify.call_args.args[4], [])
+
+
 if __name__ == "__main__":
     unittest.main()

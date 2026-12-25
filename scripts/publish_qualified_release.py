@@ -1154,11 +1154,13 @@ def verify_routing_artifacts(manifest: dict, *, event_head_sha: str | None = Non
             "verified_packages": len(packages_result["packages"])}
 
 
-def _zip_json(zip_path: Path, member_name: str, label: str) -> tuple[bytes, dict]:
+def _zip_json(
+    zip_path: Path, member_name: str, label: str, *, max_bytes: int = 32 * 1024 * 1024,
+) -> tuple[bytes, dict]:
     try:
         with zipfile.ZipFile(zip_path) as zf:
             infos = [i for i in zf.infolist() if i.filename == member_name]
-            require(len(infos) == 1 and infos[0].file_size <= 32 * 1024 * 1024,
+            require(len(infos) == 1 and infos[0].file_size <= max_bytes,
                     f"{label} file is missing, duplicated, or too large: {member_name}")
             raw = zf.read(infos[0])
     except (OSError, zipfile.BadZipFile) as err:
@@ -1941,7 +1943,9 @@ def verify_evidence_v2(
         "qualification evidence artifact identity or checksum mismatch",
     )
     verify_zip(evidence_zip, evidence_pin["artifact_sha256"])
-    raw_ev, ev_doc = _zip_json(evidence_zip, evidence_pin["file_name"], "RELEASE-EVIDENCE.json")
+    raw_ev, ev_doc = _zip_json(
+        evidence_zip, evidence_pin["file_name"], "RELEASE-EVIDENCE.json", max_bytes=80 * 1024 * 1024,
+    )
     require(digest(raw_ev) == evidence_pin["file_sha256"], "RELEASE-EVIDENCE.json SHA-256 mismatch")
     qualification_shard_reports, qualification_raw_files = _criterion_shard_measurements(evidence_zip)
     qual_path = (ROOT / manifest["qualification"]["contract"]["path"]).resolve()
@@ -3623,7 +3627,7 @@ def main(argv: list[str] | None = None) -> int:
             )
         elif args.command == "verify-evidence-v2":
             manifest = load_publication_manifest(args.manifest)
-            recovery_inputs = read_json(args.recovery_inputs_json)
+            recovery_inputs = json.loads(args.recovery_inputs_json.read_text(encoding="utf-8"))
             require(isinstance(recovery_inputs, list), "recovery inputs must be an array")
             res = verify_evidence_v2(
                 manifest,
