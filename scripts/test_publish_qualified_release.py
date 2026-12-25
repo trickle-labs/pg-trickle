@@ -249,16 +249,20 @@ def make_recovery_criterion_comparison(
     run: dict,
     path: Path,
     candidate_estimates: tuple[float, float, float] = (1001.0, 1001.0, 1001.0),
+    *,
+    shard_id: str = "criterion-diff-operators",
+    bench_bin: str | None = None,
 ) -> tuple[dict, bytes]:
-    shard_id = "criterion-regression-main"
+    if bench_bin is None:
+        bench_bin = "refresh_bench" if shard_id == "criterion-refresh-bench" else "diff_operators"
     seed = int.from_bytes(hashlib.sha256(f"pg-trickle-criterion-order-v1\0{run['run_id']}\0{shard_id}".encode()).digest()[:8], "big")
     orientations = ((0, 0, 1), (0, 1, 0), (1, 0, 0), (1, 1, 0), (1, 0, 1), (0, 1, 1))
     order = [side for first in orientations[seed % 6]
              for side in (("candidate", "baseline") if first else ("baseline", "candidate"))]
     baseline_commit, lock_sha = "8" * 40, "9" * 64
-    binary = {"path": "target/criterion/bench", "size_bytes": 10, "sha256": "a" * 64}
+    binary = {"path": f"target/criterion/{bench_bin}", "size_bytes": 10, "sha256": "a" * 64}
     preload = {"path": "target/release/libpg_trickle.so", "size_bytes": 20, "sha256": "b" * 64}
-    builds = {"binaries": {"group/bench": binary}, "criterion_version": "0.5.1", "profile": "bench",
+    builds = {"binaries": {bench_bin: binary}, "criterion_version": "0.5.1", "profile": "bench",
               "features": "default", "rustflags": "", "cargo_encoded_rustflags": "",
               "cargo_lock_sha256": lock_sha, "preload_library": preload}
     environment = {
@@ -322,6 +326,7 @@ def make_recovery_criterion_comparison(
     if median_delta >= 250 and median_regression > 10:
         aggregate["status"] = "regression"
     return ({"shard_id": shard_id, "status": "pass", "methodology": "median-of-three-paired",
+             "benches": [bench_bin], "candidate_only_benchmarks": [],
              "execution_order_strategy": pub.CRITERION_ORDER_STRATEGY, "execution_order_seed": seed,
              "execution_order": order, "provenance": provenance, "diagnostic_warnings": [],
              "benchmarks": [aggregate], "raw_evidence": [{"path": path.name, "size_bytes": len(raw), "sha256": sha256(raw)}]}, raw)
@@ -866,64 +871,90 @@ class PublishQualifiedReleaseTests(unittest.TestCase):
         }
         qualification_contract = {
             "source_versions": ["0.110.0"],
-            "required_shards": [{"id": "criterion-regression-main", "suite_id": "criterion-regression"}],
+            "required_shards": [],
         }
         with tempfile.TemporaryDirectory() as temp_dir:
-            comparison, raw_archive = make_recovery_criterion_comparison(source, Path(temp_dir) / "criterion.tar.gz")
+            comp_diff, raw_diff = make_recovery_criterion_comparison(
+                source, Path(temp_dir) / "criterion-diff.tar.gz", shard_id="criterion-diff-operators",
+            )
+            comp_ref, raw_ref = make_recovery_criterion_comparison(
+                source, Path(temp_dir) / "criterion-refresh.tar.gz", shard_id="criterion-refresh-bench",
+            )
             criterion_acceptance["criterion"] = {
                 "status": "passed", "methodology": "median-of-three-paired",
                 "policy": {"maximum_relative_regression_pct": 10, "minimum_absolute_delta_ns": 250,
                            "paired_repetitions": 3, "execution_order_strategy": pub.CRITERION_ORDER_STRATEGY},
-                "comparisons": [comparison],
+                "comparisons": [comp_diff, comp_ref],
             }
             criterion_acceptance["requirements"].append({"id": "criterion-regression", "status": "passed"})
+            both_raw = {"criterion-diff.tar.gz": raw_diff, "criterion-refresh.tar.gz": raw_ref}
             pub._verify_recovery_acceptance(
                 criterion_acceptance, manifest, recovery, recovery_contract,
                 qualification_contract=qualification_contract,
-                recovery_raw_files={"criterion.tar.gz": raw_archive},
+                recovery_raw_files=both_raw,
             )
+            # Retained archive path under qualification-logs/ prefix must also resolve cleanly.
+            prefixed_diff = copy.deepcopy(comp_diff)
+            prefixed_diff["raw_evidence"][0]["path"] = "qualification-logs/raw/criterion-diff.tar.gz"
+            prefixed_acc = copy.deepcopy(criterion_acceptance)
+            prefixed_acc["criterion"]["comparisons"] = [prefixed_diff, comp_ref]
+            pub._verify_recovery_acceptance(
+                prefixed_acc, manifest, recovery, recovery_contract,
+                qualification_contract=qualification_contract,
+                recovery_raw_files={"raw/criterion-diff.tar.gz": raw_diff, "criterion-refresh.tar.gz": raw_ref},
+            )
+            # Mismatched binary name vs planned shard MUST be rejected!
+            wrong_bin = copy.deepcopy(criterion_acceptance)
+            wrong_bin["criterion"]["comparisons"][0]["benches"] = ["refresh_bench"]
+            with self.assertRaisesRegex(ValueError, "differ from plan"):
+                pub._verify_recovery_acceptance(
+                    wrong_bin, manifest, recovery, recovery_contract,
+                    qualification_contract=qualification_contract,
+                    recovery_raw_files=both_raw,
+                )
             mismatched_comparison, mismatched_archive = make_recovery_criterion_comparison(
-                source, Path(temp_dir) / "criterion-regression.tar.gz", (1500.0, 1500.0, 1500.0)
+                source, Path(temp_dir) / "criterion-regression.tar.gz", (1500.0, 1500.0, 1500.0),
+                shard_id="criterion-diff-operators",
             )
-            mismatched_comparison["benchmarks"] = copy.deepcopy(comparison["benchmarks"])
+            mismatched_comparison["benchmarks"] = copy.deepcopy(comp_diff["benchmarks"])
             mismatch = copy.deepcopy(criterion_acceptance)
-            mismatch["criterion"]["comparisons"] = [mismatched_comparison]
+            mismatch["criterion"]["comparisons"] = [mismatched_comparison, comp_ref]
             with self.assertRaisesRegex(ValueError, "recomputed as 'regression'"):
                 pub._verify_recovery_acceptance(
                     mismatch, manifest, recovery, recovery_contract,
                     qualification_contract=qualification_contract,
-                    recovery_raw_files={"criterion-regression.tar.gz": mismatched_archive},
+                    recovery_raw_files={"criterion-regression.tar.gz": mismatched_archive, "criterion-refresh.tar.gz": raw_ref},
                 )
 
             rerun_manifest = copy.deepcopy(manifest)
-            rerun_manifest["recovery_records"][0]["recovered_stage_ids"] = ["criterion-regression-main"]
+            rerun_manifest["recovery_records"][0]["recovered_stage_ids"] = ["criterion-diff-operators"]
             rerun_manifest = resign(rerun_manifest)
             rerun_acceptance = copy.deepcopy(criterion_acceptance)
             rerun_acceptance["recovered_stages"] = [{
-                "stage_id": "criterion-regression-main", "action": "rerun",
+                "stage_id": "criterion-diff-operators", "action": "rerun",
                 "failure_category": "runner_cancellation_or_infra_interruption", "status": "passed",
             }]
             rerun_acceptance["stage_dispositions"] = [{
-                "stage_id": "criterion-regression-main", "disposition": "rerun", "status": "passed",
+                "stage_id": "criterion-diff-operators", "disposition": "rerun", "status": "passed",
             }]
             recovery_run = {**source, "run_id": 1002, "run_attempt": 1}
             rerun_comparison, rerun_archive = make_recovery_criterion_comparison(
-                recovery_run, Path(temp_dir) / "criterion-rerun.tar.gz"
+                recovery_run, Path(temp_dir) / "criterion-rerun.tar.gz", shard_id="criterion-diff-operators",
             )
-            rerun_acceptance["criterion"]["comparisons"] = [rerun_comparison]
+            rerun_acceptance["criterion"]["comparisons"] = [rerun_comparison, comp_ref]
             rerun_contract = {
                 "recovery_tooling_commit": "8" * 40,
                 "authorization": {"allows_criterion_reexecution": True},
                 "criterion_policy": {"baseline_version": "0.110.0", "baseline_commit": "8" * 40},
                 "allowed_stages": [{
-                    "stage_id": "criterion-regression-main", "action": "rerun",
+                    "stage_id": "criterion-diff-operators", "action": "rerun",
                     "failure_category": "runner_cancellation_or_infra_interruption",
                 }],
             }
             pub._verify_recovery_acceptance(
                 rerun_acceptance, rerun_manifest, rerun_manifest["recovery_records"][0], rerun_contract,
                 qualification_contract=qualification_contract,
-                recovery_raw_files={"criterion-rerun.tar.gz": rerun_archive},
+                recovery_raw_files={"criterion-rerun.tar.gz": rerun_archive, "criterion-refresh.tar.gz": raw_ref},
             )
             altered_provenance = copy.deepcopy(criterion_acceptance)
             altered_provenance["criterion"]["comparisons"][0]["provenance"]["environment"]["host"]["topology"]["measurement_cpu_id"] = 4
@@ -931,19 +962,19 @@ class PublishQualifiedReleaseTests(unittest.TestCase):
                 pub._verify_recovery_acceptance(
                     altered_provenance, manifest, recovery, recovery_contract,
                     qualification_contract=qualification_contract,
-                    recovery_raw_files={"criterion.tar.gz": raw_archive},
+                    recovery_raw_files=both_raw,
                 )
             with self.assertRaisesRegex(ValueError, "raw archive is missing or conflicting"):
                 pub._verify_recovery_acceptance(
                     criterion_acceptance, manifest, recovery, recovery_contract,
                     qualification_contract=qualification_contract,
                 )
-            damaged_archive = raw_archive[:-1] + bytes([raw_archive[-1] ^ 1])
+            damaged_archive = raw_diff[:-1] + bytes([raw_diff[-1] ^ 1])
             with self.assertRaisesRegex(ValueError, "raw archive size or SHA-256 mismatch"):
                 pub._verify_recovery_acceptance(
                     criterion_acceptance, manifest, recovery, recovery_contract,
                     qualification_contract=qualification_contract,
-                    recovery_raw_files={"criterion.tar.gz": damaged_archive},
+                    recovery_raw_files={"criterion-diff.tar.gz": damaged_archive, "criterion-refresh.tar.gz": raw_ref},
                 )
             with self.assertRaisesRegex(ValueError, "seed, order"):
                 bad_order = copy.deepcopy(criterion_acceptance)
@@ -951,7 +982,7 @@ class PublishQualifiedReleaseTests(unittest.TestCase):
                 pub._verify_recovery_acceptance(
                     bad_order, manifest, recovery, recovery_contract,
                     qualification_contract=qualification_contract,
-                    recovery_raw_files={"criterion.tar.gz": raw_archive},
+                    recovery_raw_files=both_raw,
                 )
         self.assertTrue(pub._recovery_record_artifact_matches(acceptance, recovery["result_artifact"]))
         embedded_exact = copy.deepcopy(acceptance)
@@ -2025,6 +2056,472 @@ class TestGhcrManifestAliasesCli(unittest.TestCase):
 
             self.assertEqual(result, 0)
             self.assertEqual(publish.call_args.args[-1], aliases)
+
+
+class TestIncompleteEvidencePublicationConsumer(unittest.TestCase):
+    """End-to-end non-publishing consumer tests for #1814 incomplete original evidence and recovered packages."""
+
+    def _build_fixture(self, root: Path):
+        version = "0.111.0"
+        cand = "a" * 40
+        tooling = "7" * 40
+        rec_tooling = "8" * 40
+        qual_path = Path(__file__).resolve().parents[1] / "tests/release/v0.111.0-qualification.json"
+        qual_sha = pub.file_digest(qual_path)
+        qual_contract = json.loads(qual_path.read_text(encoding="utf-8"))
+
+        # Build valid package wrappers for all 4 platforms (macos-arm64 is recovered!)
+        pkg_dir = root / "pkg-inputs"
+        pkg_dir.mkdir(parents=True, exist_ok=True)
+        orig_pkg_pins = []
+        pub_pkg_pins = []
+        orig_artifacts = []
+        rec_artifacts = []
+        recovered_pkg_records = []
+        for idx, plat in enumerate(pub.REQUIRED_PLATFORMS, start=1):
+            ext = ".zip" if plat == "windows-amd64" else ".tar.gz"
+            pkg_root = f"pg_trickle-{version}-pg18-{plat}"
+            pkg_name = f"{pkg_root}{ext}"
+            pkg_path = root / pkg_name
+            ident = json.dumps({
+                "candidate_commit": cand,
+                "build_kind": "exact-release",
+                "feature_scope": "default-release",
+                "build_provenance": {"workflow": "release.yml", "cargo_profile": "release", "instrumentation": "none"},
+            }).encode("utf-8")
+            lib_name = "pg_trickle.dll" if plat == "windows-amd64" else "pg_trickle.so"
+            entries = [
+                (f"{pkg_root}/release-candidate.json", ident),
+                (f"{pkg_root}/lib/{lib_name}", b"lib"),
+                (f"{pkg_root}/extension/pg_trickle.control", b"default_version='0.111.0'\n"),
+            ]
+            if ext == ".tar.gz":
+                with tarfile.open(pkg_path, "w:gz") as tf:
+                    for name, data in entries:
+                        info = tarfile.TarInfo(name=name)
+                        info.size = len(data)
+                        tf.addfile(info, io.BytesIO(data))
+            else:
+                with zipfile.ZipFile(pkg_path, "w") as zf:
+                    for name, data in entries:
+                        zf.writestr(name, data)
+            pkg_sha = pub.file_digest(pkg_path)
+            payload = pub.release_evidence.archive_payload_manifest(pkg_path)
+            art_id = 3000 + idx
+            if plat == "macos-arm64":
+                art_name = f"qualification-recovery-{version}-native-{plat}"
+                rec_meta = {
+                    "schema_version": 1, "publication_eligible": False,
+                    "candidate_commit": cand, "platform": plat, "native_arch": "arm64",
+                    "recovery_run_id": 1002, "recovery_run_attempt": 1,
+                    "recovery_implementation_commit": tooling,
+                    "package": pkg_name, "package_sha256": pkg_sha,
+                    "payload_sha256": payload["sha256"], "payload_files": len(payload["files"]),
+                }
+                wrapper = pkg_dir / f"{art_id}.zip"
+                with zipfile.ZipFile(wrapper, "w") as zf:
+                    zf.write(pkg_path, arcname=pkg_name)
+                    zf.writestr("recovered-package.json", json.dumps(rec_meta, indent=2) + "\n")
+                wrap_sha = pub.file_digest(wrapper)
+                rec_artifacts.append({
+                    "id": art_id, "name": art_name, "expired": False,
+                    "digest": f"sha256:{wrap_sha}",
+                    "workflow_run": {"id": 1002, "head_sha": tooling, "head_branch": "main",
+                                     "repository_id": 1164857056, "head_repository_id": 1164857056},
+                })
+                pub_pkg_pins.append({
+                    "platform": plat, "id": art_id, "name": art_name,
+                    "artifact_sha256": wrap_sha, "filename": pkg_name,
+                    "package_sha256": pkg_sha, "run_id": 1002, "run_attempt": 1,
+                    "origin": "recovered",
+                })
+                recovered_pkg_records.append({
+                    "platform": plat, "origin": "recovered", "artifact_id": art_id,
+                    "artifact_name": art_name, "artifact_sha256": wrap_sha,
+                    "package_sha256": pkg_sha, "payload_sha256": payload["sha256"],
+                    "payload_files": len(payload["files"]), "native_arch": "arm64",
+                    "candidate_commit": cand, "source_run_id": 1002, "source_run_attempt": 1,
+                    "recovery_implementation_commit": tooling,
+                })
+            else:
+                art_name = f"release-{plat}"
+                wrapper = pkg_dir / f"{art_id}.zip"
+                with zipfile.ZipFile(wrapper, "w") as zf:
+                    zf.write(pkg_path, arcname=pkg_name)
+                wrap_sha = pub.file_digest(wrapper)
+                orig_artifacts.append({
+                    "id": art_id, "name": art_name, "expired": False,
+                    "digest": f"sha256:{wrap_sha}",
+                    "workflow_run": {"id": 1001, "head_sha": cand, "head_branch": "main",
+                                     "repository_id": 1164857056, "head_repository_id": 1164857056},
+                })
+                orig_pkg_pins.append({
+                    "platform": plat, "artifact_id": art_id, "artifact_name": art_name,
+                    "artifact_sha256": wrap_sha, "package_sha256": pkg_sha,
+                })
+                pub_pkg_pins.append({
+                    "platform": plat, "id": art_id, "name": art_name,
+                    "artifact_sha256": wrap_sha, "filename": pkg_name, "package_sha256": pkg_sha,
+                })
+
+        # Build valid recovery contract (incomplete original evidence + missing macos-arm64 + ASan + Criterion)
+        allowed_stages = [
+            {"stage_id": "package-macos-arm64", "action": "rerun",
+             "failure_category": "runner_cancellation_or_infra_interruption",
+             "reason": "Native macOS ARM64 runner cancelled before executing steps."},
+            {"stage_id": "unsafe-asan", "action": "rerun",
+             "failure_category": "runner_cancellation_or_infra_interruption",
+             "reason": "ASan lane skipped after macOS cancellation."},
+            {"stage_id": "criterion-diff-operators", "action": "rerun",
+             "failure_category": "runner_cancellation_or_infra_interruption",
+             "reason": "Criterion diff_operators shard skipped."},
+            {"stage_id": "criterion-refresh-bench", "action": "rerun",
+             "failure_category": "runner_cancellation_or_infra_interruption",
+             "reason": "Criterion refresh_bench shard skipped."},
+        ]
+        rec_contract = {
+            "schema_version": 2,
+            "release_version": version,
+            "runtime_candidate_commit": cand,
+            "intended_release_commit": cand,
+            "recovery_tooling_commit": rec_tooling,
+            "source_run": {
+                "repository": "trickle-labs/pg-trickle", "repository_id": 1164857056,
+                "workflow_id": 237646172, "workflow_path": ".github/workflows/release.yml",
+                "run_id": 1001, "run_attempt": 1, "event": "workflow_dispatch",
+                "conclusion": "failure", "candidate_commit": cand,
+            },
+            "qualification_contract": {"path": "tests/release/v0.111.0-qualification.json", "sha256": qual_sha},
+            "authorization": {
+                "issue": 1814, "approval_comment_id": 9002, "approved_by": "grove",
+                "approved_permission": "admin",
+                "scope": "Recover missing macos-arm64, ASan, and Criterion without publication.",
+                "preserves_runtime_candidate": True, "allows_publication": False,
+                "allows_new_test_execution": True, "allows_criterion_reexecution": True,
+                "allows_package_rebuild": False, "max_recovery_attempts": 2, "max_total_stage_runs": 8,
+                "contract_sha256": "0" * 64,
+            },
+            "permitted_diff": {"paths": [], "tooling_paths": [], "justification": ""},
+            "packages": orig_pkg_pins,
+            "missing_platforms": ["macos-arm64"],
+            "original_evidence_state": "incomplete",
+            "incomplete_original_evidence": {
+                "reason": "Original qualification campaign aborted before RELEASE-EVIDENCE.json.",
+                "original_aggregate_status": "missing",
+                "required_missing_stages": [s["stage_id"] for s in allowed_stages],
+                "reusable_original_stages": [],
+            },
+            "evidence_artifacts": [],
+            "allowed_stages": allowed_stages,
+            "criterion_policy": {
+                "baseline_version": "0.110.0", "baseline_commit": "8" * 40,
+                "maximum_relative_regression_pct": 10, "minimum_absolute_delta_ns": 250,
+                "methodology": "median-of-three-paired", "paired_repetitions": 3,
+                "execution_order_strategy": pub.CRITERION_ORDER_STRATEGY,
+            },
+            "cnpg_platforms": ["linux/amd64", "linux/arm64"],
+            "expected_cnpg_payload_files": 2,
+        }
+        rec_contract["authorization"]["contract_sha256"] = pub.approval_contract_sha256(rec_contract)
+        rec_contract_path = root / "v0.111.0-recovery.json"
+        rec_contract_path.write_text(json.dumps(rec_contract, indent=2) + "\n", encoding="utf-8")
+        rec_contract_sha = rec_contract["authorization"]["contract_sha256"]
+
+        rec_comment_body = (
+            f"I have explicitly approved recovery for {version} run 1001 attempt `1`.\n"
+            f"Runtime candidate: {cand}\nIntended release: {cand}\nRecovery tooling: {rec_tooling}\n"
+            f"Approved stages: {', '.join(s['stage_id'] for s in allowed_stages)}\n"
+            f"Recovery contract SHA-256: `{rec_contract_sha}`\n"
+            "This approval does not authorize publication or any release tag.\n"
+        )
+        rec_comment = {
+            "id": 9002,
+            "issue_url": "https://api.github.com/repos/trickle-labs/pg-trickle/issues/1814",
+            "user": {"login": "grove"}, "created_at": "2026-12-25T12:00:00Z", "body": rec_comment_body,
+        }
+        perm = {"user": {"login": "grove"}, "permission": "admin"}
+
+        # Build Criterion paired shard comparisons matching recovery run 1002
+        source_run = {
+            "id": 1001, "run_id": 1001, "run_attempt": 1, "workflow_id": 237646172,
+            "path": ".github/workflows/release.yml", "event": "workflow_dispatch",
+            "conclusion": "failure", "head_sha": cand, "candidate_commit": cand, "head_branch": "main",
+            "repository": {"id": 1164857056, "full_name": "trickle-labs/pg-trickle"},
+            "head_repository": {"id": 1164857056, "full_name": "trickle-labs/pg-trickle"},
+        }
+        recovery_run = {
+            "id": 1002, "run_id": 1002, "run_attempt": 1,
+            "path": ".github/workflows/release-qualification-recovery.yml",
+            "event": "workflow_dispatch", "conclusion": "success", "head_sha": tooling,
+            "candidate_commit": cand, "head_branch": "main",
+            "repository": {"id": 1164857056, "full_name": "trickle-labs/pg-trickle"},
+            "head_repository": {"id": 1164857056, "full_name": "trickle-labs/pg-trickle"},
+        }
+        comp_diff, raw_diff = make_recovery_criterion_comparison(
+            recovery_run, root / "criterion-diff.tar.gz", shard_id="criterion-diff-operators",
+        )
+        comp_ref, raw_ref = make_recovery_criterion_comparison(
+            recovery_run, root / "criterion-refresh.tar.gz", shard_id="criterion-refresh-bench",
+        )
+        # Update provenance commit bindings to candidate=cand and build linux package digest
+        all_pkgs_acc = [
+            {**p, "origin": "original"} for p in orig_pkg_pins
+        ] + recovered_pkg_records
+        acceptance = {
+            "schema_version": 2,
+            "original_evidence_state": "incomplete",
+            "status": "passed",
+            "overall_verdict": "accepted",
+            "release_disposition": f"GO — {version} recovered",
+            "release_version": version,
+            "runtime_candidate_commit": cand,
+            "intended_release_commit": cand,
+            "recovery_tooling_commit": rec_tooling,
+            "recovery_implementation_commit": tooling,
+            "qualification_contract": {"path": "tests/release/v0.111.0-qualification.json", "sha256": qual_sha},
+            "original_qualification": {
+                **rec_contract["source_run"],
+                "qualification_result_artifact": None,
+                "incomplete_evidence": {
+                    **rec_contract["incomplete_original_evidence"],
+                    "available_artifacts": [],
+                },
+            },
+            "recovery_authorization": {
+                "contract_path": f"tests/release/v{version}-recovery.json",
+                "contract_sha256": rec_contract_sha,
+                "issue": 1814, "comment_id": 9002, "approved_by": "grove",
+                "approved_permission": "admin", "body_sha256": sha256(rec_comment_body.encode()),
+            },
+            "recovery_execution": {
+                "repository": "trickle-labs/pg-trickle",
+                "workflow_path": ".github/workflows/release-qualification-recovery.yml",
+                "run_id": 1002, "run_attempt": 1, "event": "workflow_dispatch",
+                "head_sha": tooling, "conclusion": "success",
+            },
+            "recovery_record_artifact": {"id": None, "name": "qualification-recovery-0.111.0-acceptance", "sha256": None},
+            "recovered_stages": [{**s, "status": "passed"} for s in allowed_stages],
+            "stage_dispositions": [{"stage_id": s["stage_id"], "disposition": "rerun", "status": "passed"} for s in allowed_stages],
+            "source_equivalence": {"runtime_and_build_inputs_unchanged": True, "package_rebuild_required": False},
+            "packages": all_pkgs_acc,
+            "criterion": {
+                "status": "passed", "methodology": "median-of-three-paired",
+                "policy": rec_contract["criterion_policy"], "reexecuted": True,
+                "comparisons": [comp_diff, comp_ref],
+                "diagnostic_warnings": [],
+            },
+            "unsafe_asan": {
+                "status": "passed", "lane": "unsafe-asan", "job_id": "unsafe-asan",
+                "candidate_commit": cand, "instrumented": True,
+                "features": ["pg18", "e2e-unsafe-test-hooks"],
+                "dockerfile": "tests/Dockerfile.e2e-asan",
+                "image_id": "sha256:" + "1" * 64, "image_tag": "pg_trickle_e2e_asan:contract",
+                "workloads_log_sha256": "2" * 64, "image_build_log_sha256": "3" * 64,
+                "exit_code": 0, "sanitizer_findings": 0,
+                "passed_cases": ["case_asan_1"], "missing_cases": [], "reexecuted": True,
+            },
+            "suite_accounting": {
+                "required_suites": ["criterion-regression"], "passed_suites": ["criterion-regression"],
+                "missing_suites": [], "duplicate_suites": [], "failed_suites": [],
+                "required_cases": [], "missing_cases": [], "duplicate_cases": [],
+            },
+            "requirements": [{"id": "package:macos-arm64", "status": "passed", "disposition": "rerun"}],
+            "evidence_summary": "Complete recovery fixture.",
+            "original_workflow_conclusion_preserved": True,
+            "publication_performed": False,
+            "artifact_publication_performed": False,
+        }
+        rec_zip = root / "recovery-acceptance.zip"
+        with zipfile.ZipFile(rec_zip, "w") as zf:
+            zf.writestr("QUALIFICATION-RECOVERY-ACCEPTANCE.json", json.dumps(acceptance, indent=2) + "\n")
+            zf.writestr("criterion-raw/criterion-diff.tar.gz", raw_diff)
+            zf.writestr("criterion-raw/criterion-refresh.tar.gz", raw_ref)
+        rec_zip_sha = pub.file_digest(rec_zip)
+        rec_artifacts.append({
+            "id": 4001, "name": "qualification-recovery-0.111.0-acceptance", "expired": False,
+            "digest": f"sha256:{rec_zip_sha}",
+            "workflow_run": {"id": 1002, "head_sha": tooling, "head_branch": "main",
+                             "repository_id": 1164857056, "head_repository_id": 1164857056},
+        })
+
+        pgxn = root / f"pg_trickle-{version}.zip"
+        pgxn.write_bytes(b"pgxn-fixture")
+        pub_manifest = resign({
+            "schema_version": 2,
+            "release_version": version,
+            "release_tag": f"v{version}",
+            "runtime_candidate_commit": cand,
+            "accepted_release_commit": cand,
+            "publication_tooling_commit": pub.ROOT.name and "9" * 40,
+            "runtime_equivalence": {"allowed_changed_paths": []},
+            "qualification": {
+                "contract": {"path": "tests/release/v0.111.0-qualification.json", "sha256": qual_sha},
+                "run": rec_contract["source_run"] | {"head_branch": "main"},
+                "evidence": {
+                    "status": "unavailable",
+                    "original_aggregate_status": "missing",
+                    "reason": "Original qualification campaign aborted before RELEASE-EVIDENCE.json.",
+                },
+            },
+            "final_acceptance": {
+                "status": "passed", "kind": "recovery", "run_id": 1002, "run_attempt": 1,
+                "artifact_id": 4001, "artifact_name": "qualification-recovery-0.111.0-acceptance",
+                "artifact_sha256": rec_zip_sha, "record_file_name": "QUALIFICATION-RECOVERY-ACCEPTANCE.json",
+            },
+            "recovery_records": [{
+                "recovery_contract_path": f"tests/release/v{version}-recovery.json",
+                "recovery_contract_sha256": rec_contract_sha,
+                "approval": {
+                    "issue": 1814, "comment_id": 9002, "approved_by": "grove",
+                    "approved_permission": "admin", "body_sha256": sha256(rec_comment_body.encode()),
+                },
+                "recovery_workflow": {
+                    "repository": "trickle-labs/pg-trickle",
+                    "workflow_path": ".github/workflows/release-qualification-recovery.yml",
+                    "run_id": 1002, "run_attempt": 1, "event": "workflow_dispatch",
+                    "head_sha": tooling, "conclusion": "success",
+                },
+                "result_artifact": {
+                    "id": 4001, "name": "qualification-recovery-0.111.0-acceptance", "sha256": rec_zip_sha,
+                },
+                "binds_to": {
+                    "source_run_id": 1001, "source_run_attempt": 1, "original_workflow_conclusion": "failure",
+                    "runtime_candidate_commit": cand, "intended_release_commit": cand,
+                    "qualification_contract_path": "tests/release/v0.111.0-qualification.json",
+                    "qualification_contract_sha256": qual_sha,
+                    "qualification_result_artifact_id": None,
+                    "unchanged_qualification_evidence_sha256": None,
+                    "original_evidence_state": "incomplete",
+                },
+                "recovered_stage_ids": [s["stage_id"] for s in allowed_stages],
+            }],
+            "authorization": {
+                "issue": 1784, "approval_comment_id": 9001, "approved_by": "grove",
+                "approved_permission": "admin", "contract_sha256": "0" * 64,
+                "expires_at": "2027-01-01T00:00:00Z", "allows_publication": True,
+                "allows_new_test_execution": False, "allows_criterion_reexecution": False,
+                "allows_extension_rebuild": False,
+            },
+            "packages": pub_pkg_pins,
+            "pgxn_archive": {
+                "filename": pgxn.name, "bytes": pgxn.stat().st_size,
+                "sha256": pub.file_digest(pgxn), "source_commit": cand,
+            },
+            "expected_evidence": {"expected_cnpg_payload_files": 2},
+        })
+        return {
+            "manifest": pub_manifest,
+            "rec_contract_path": rec_contract_path,
+            "source_run": source_run,
+            "recovery_run": recovery_run,
+            "orig_artifacts": orig_artifacts,
+            "rec_artifacts": rec_artifacts,
+            "rec_zip": rec_zip,
+            "rec_comment": rec_comment,
+            "perm": perm,
+            "pkg_dir": pkg_dir,
+            "pgxn": pgxn,
+            "qual_contract": qual_contract,
+        }
+
+    def test_end_to_end_incomplete_evidence_recovery_consumed_without_fabricating_aggregate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fx = self._build_fixture(root)
+            manifest = fx["manifest"]
+            rec_inputs = [{
+                "run_id": 1002,
+                "run": fx["recovery_run"],
+                "artifact_index": {"total_count": len(fx["rec_artifacts"]), "artifacts": fx["rec_artifacts"]},
+                "artifact_zip": str(fx["rec_zip"]),
+                "approval_comment": fx["rec_comment"],
+                "permission": fx["perm"],
+            }]
+            # Resolve recovery contract path inside tmp via patched ROOT / read? Patch load_recovery_contract!
+            real_load = pub.qualification_recovery.load_recovery_contract
+            real_is_file = Path.is_file
+            with patch.object(pub.qualification_recovery, "load_recovery_contract", side_effect=lambda _p: real_load(fx["rec_contract_path"])), \
+                 patch.object(Path, "is_file", autospec=True, side_effect=lambda p: True if str(p).endswith("v0.111.0-recovery.json") else real_is_file(p)):
+                ev_summary = pub.verify_evidence_v2(
+                    manifest,
+                    fx["source_run"],
+                    {"total_count": len(fx["orig_artifacts"]), "artifacts": fx["orig_artifacts"]},
+                    None,
+                    rec_inputs,
+                    root / "out-ev",
+                )
+            self.assertEqual(ev_summary["status"], "passed")
+            self.assertEqual(ev_summary["original_evidence_state"], "incomplete")
+            self.assertIsNone(ev_summary["release_evidence_sha256"])
+            self.assertFalse((root / "out-ev" / "RELEASE-EVIDENCE.json").exists())
+            self.assertTrue(ev_summary["criterion_reexecuted"])
+
+            # Verify original + recovered packages separately
+            all_arts = fx["orig_artifacts"] + fx["rec_artifacts"]
+            pkg_res = pub.verify_packages(
+                manifest,
+                fx["source_run"],
+                {"total_count": len(all_arts), "artifacts": all_arts},
+                fx["pkg_dir"],
+                root / "out-pkgs",
+                related_runs=[fx["recovery_run"]],
+            )
+            self.assertEqual(pkg_res["status"], "passed")
+            self.assertEqual(pkg_res["packages"]["macos-arm64"]["verified_api_run_id"], 1002)
+            self.assertEqual(pkg_res["packages"]["linux-amd64"]["verified_api_run_id"], 1001)
+
+            # Stage release without fabricating RELEASE-EVIDENCE.json or qualification-evidence.tar.gz
+            changelog = Path(__file__).resolve().parents[1] / "CHANGELOG.md"
+            auth_rec = pub.verify_publication_authorization(
+                manifest, make_v2_auth_comment(manifest), fx["perm"],
+                now=pub._parse_utc("2026-12-25T12:00:00Z", "now"),
+            )
+            staged = pub.stage_github_release_v2(
+                manifest, pkg_res, fx["pgxn"], None, rec_inputs, changelog,
+                auth_rec, "9" * 40, {"id": 5000, "run_attempt": 1},
+                root / "staged", root / "notes.md",
+            )
+            self.assertNotIn("RELEASE-EVIDENCE.json", staged["files"])
+            self.assertNotIn("qualification-evidence.tar.gz", staged["files"])
+            self.assertIn("QUALIFICATION-RECOVERY-1002.json", staged["files"])
+            self.assertIn("QUALIFICATION-RECOVERY-EVIDENCE-1002.zip", staged["files"])
+            prov = json.loads((root / "staged" / "PUBLICATION-PROVENANCE.json").read_text())
+            self.assertEqual(prov["original_evidence_state"], "incomplete")
+            self.assertFalse(prov["release_evidence_staged"])
+
+            # Recovery acceptance alone does NOT authorize publication!
+            with self.assertRaises(ValueError):
+                pub.verify_publication_authorization(
+                    manifest, fx["rec_comment"], fx["perm"],
+                    now=pub._parse_utc("2026-12-25T12:00:00Z", "now"),
+                )
+
+    def test_reject_unavailable_evidence_without_recovery_or_direct_acceptance(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = self._build_fixture(Path(tmp))
+            no_rec = copy.deepcopy(fx["manifest"])
+            no_rec["recovery_records"] = []
+            no_rec = resign(no_rec)
+            with self.assertRaisesRegex(ValueError, "at least one verified recovery record"):
+                pub._validate_publication_manifest_v2(no_rec)
+
+            direct = copy.deepcopy(fx["manifest"])
+            direct["final_acceptance"] = {
+                "status": "passed", "kind": "qualification", "run_id": 1001, "run_attempt": 1,
+                "artifact_id": 2001, "artifact_name": "ev", "artifact_sha256": "1" * 64,
+                "file_name": "RELEASE-EVIDENCE.json", "file_sha256": "2" * 64,
+            }
+            direct = resign(direct)
+            with self.assertRaisesRegex(ValueError, "cannot use unavailable evidence"):
+                pub._validate_publication_manifest_v2(direct)
+
+            bad_pkg_run = copy.deepcopy(fx["manifest"])
+            for p in bad_pkg_run["packages"]:
+                if p["platform"] == "macos-arm64":
+                    p["run_id"] = 1001
+            bad_pkg_run = resign(bad_pkg_run)
+            with self.assertRaisesRegex(ValueError, "approved recovery run"):
+                pub._validate_publication_manifest_v2(bad_pkg_run)
 
 
 class TestWorkflowJobPrerequisites(unittest.TestCase):
