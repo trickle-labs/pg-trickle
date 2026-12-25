@@ -97,7 +97,37 @@ async fn test_issue_1819_off_thread_window_hooks_do_not_abort() {
         assert_eq!(rc, expected_rc, "unexpected SPI status for {sql}");
     }
 
-    // A write started on the main thread must still fence an off-thread refresh.
+    // Exercise an escaping PostgreSQL ERROR (not caught inside PL/pgSQL) so
+    // the worker-local sigsetjmp/subtransaction boundary catches the siglongjmp,
+    // rolls back cleanly, and restores WRITING and backend state.
+    let err = sqlx::query("SELECT pgtrickle.e2e_run_sql_off_thread($1)")
+        .bind("INSERT INTO public.issue1819_src VALUES (1, 99)")
+        .execute(&mut *conn)
+        .await
+        .expect_err("escaping unique violation must propagate as an error");
+    let err_msg = err.to_string();
+    assert!(
+        err_msg.contains("23505") && err_msg.contains("issue1819_src_pkey"),
+        "unexpected escaping error message: {err_msg}"
+    );
+
+    // A write started on the main thread must still fence an escaping
+    // off-thread refresh attempt as well as a PL/pgSQL-caught one.
+    let fenced_err = sqlx::query(
+        "UPDATE public.issue1819_src SET val = 11 WHERE id = 1 \
+         RETURNING pgtrickle.e2e_run_sql_off_thread(\
+           'SELECT pgtrickle.refresh_stream_table(''issue1819_st'')'\
+         )",
+    )
+    .execute(&mut *conn)
+    .await
+    .expect_err("escaping off-thread refresh during main-thread write must be fenced");
+    assert!(
+        fenced_err.to_string().contains("unfinished source capture"),
+        "unexpected fenced error: {fenced_err}"
+    );
+
+    // Now test the fenced refresh caught inside PL/pgSQL so the outer UPDATE commits.
     let fenced_rc: i32 = sqlx::query_scalar(
         "UPDATE public.issue1819_src SET val = 11 WHERE id = 1 \
          RETURNING pgtrickle.e2e_run_sql_off_thread($sql$ \
@@ -116,6 +146,8 @@ async fn test_issue_1819_off_thread_window_hooks_do_not_abort() {
     .unwrap();
     assert_eq!(fenced_rc, 4);
 
+    // Confirm the exact pinned backend survived, WRITING was restored, and the
+    // stream table refreshes cleanly on that same backend.
     let after_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
         .fetch_one(&mut *conn)
         .await
@@ -124,17 +156,18 @@ async fn test_issue_1819_off_thread_window_hooks_do_not_abort() {
         after_pid, backend_pid,
         "backend must survive all off-thread calls"
     );
-
-    // Confirm the backend main thread and stream table remain healthy.
-    assert_eq!(
-        db.query_scalar::<i32>("SELECT val FROM public.issue1819_st WHERE id = 1")
-            .await,
-        10
-    );
-    db.refresh_st("issue1819_st").await;
+    let before_val: i32 = sqlx::query_scalar("SELECT val FROM public.issue1819_st WHERE id = 1")
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+    assert_eq!(before_val, 10);
+    sqlx::query("SELECT pgtrickle.refresh_stream_table('issue1819_st')")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
     let rows: Vec<(i32, i32)> =
         sqlx::query_as("SELECT id, val FROM public.issue1819_st ORDER BY id")
-            .fetch_all(&db.pool)
+            .fetch_all(&mut *conn)
             .await
             .unwrap();
     assert_eq!(rows, vec![(1, 11), (2, 20)]);

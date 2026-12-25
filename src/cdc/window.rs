@@ -74,6 +74,12 @@ fn observe(writing: bool, command: impl FnOnce()) {
 // serialized worker thread. Clear pgrx's active-thread record on entry and
 // exit so passing through these hooks neither panics nor strands the main
 // thread on the next FFI call (including across caught/rethrown errors).
+//
+// SAFETY INVARIANT: `unsafe_entry_thread` only permits thread handover when
+// access to PostgreSQL backend state is strictly serialized by the calling
+// extension (for example, pg_duckdb's mutex). Concurrent execution of
+// PostgreSQL backend code across threads remains unsupported, and `observe()`
+// assumes properly nested invocations rather than overlapping writes.
 #[pg_guard(unsafe_entry_thread)]
 unsafe extern "C-unwind" fn run(
     q: *mut pg_sys::QueryDesc,
@@ -91,6 +97,7 @@ unsafe extern "C-unwind" fn run(
     }
 }
 
+// SAFETY INVARIANT: Same strict serialization requirement as `run`.
 #[pg_guard(unsafe_entry_thread)]
 unsafe extern "C-unwind" fn finish(q: *mut pg_sys::QueryDesc) {
     // SAFETY: ExecutorFinish runs pending modifying CTEs and AFTER triggers
@@ -105,6 +112,7 @@ unsafe extern "C-unwind" fn finish(q: *mut pg_sys::QueryDesc) {
     }
 }
 
+// SAFETY INVARIANT: Same strict serialization requirement as `run`.
 #[pg_guard(unsafe_entry_thread)]
 #[allow(clippy::too_many_arguments)] // PostgreSQL ProcessUtility_hook ABI
 unsafe extern "C-unwind" fn utility(
@@ -137,6 +145,11 @@ unsafe extern "C-unwind" fn utility(
 
 /// Exercise running SQL through PostgreSQL's SPI/executor hooks from a
 /// serialized non-main thread, matching C/C++ extensions such as pg_duckdb.
+///
+/// Installs a worker-local `sigsetjmp` exception boundary (via pgrx's existing
+/// `call_closure_with_sigsetjmp` C shim) and internal subtransaction so an
+/// escaping PostgreSQL `ERROR` unwinds onto the worker's own frame, rolls back
+/// cleanly, and restores stack-base and backend state before returning.
 #[cfg(feature = "e2e-unsafe-test-hooks")]
 #[pg_extern(schema = "pgtrickle")]
 fn e2e_run_sql_off_thread(sql: &str) -> Result<i32, PgTrickleError> {
@@ -150,48 +163,12 @@ fn e2e_run_sql_off_thread(sql: &str) -> Result<i32, PgTrickleError> {
         let _ = pg_sys::GetCurrentTransactionIdIfAny();
     }
 
-    let status = std::thread::Builder::new()
+    let result = std::thread::Builder::new()
         .stack_size(8 * 1024 * 1024)
-        .spawn(move || {
-            // Call PostgreSQL directly without pgrx's bindgen wrapper so the
-            // first pgrx active-thread check happens inside the hooks above.
-            unsafe extern "C-unwind" {
-                fn SPI_connect() -> std::ffi::c_int;
-                fn SPI_execute(
-                    src: *const std::ffi::c_char,
-                    read_only: bool,
-                    tcount: std::ffi::c_long,
-                ) -> std::ffi::c_int;
-                fn SPI_finish() -> std::ffi::c_int;
-                fn set_stack_base() -> pg_sys::pg_stack_base_t;
-                fn restore_stack_base(base: pg_sys::pg_stack_base_t);
-            }
-            struct RestoreStack(pg_sys::pg_stack_base_t);
-            impl Drop for RestoreStack {
-                fn drop(&mut self) {
-                    // SAFETY: Restores the backend stack base saved on entry.
-                    unsafe { restore_stack_base(self.0) };
-                }
-            }
-            // SAFETY: The backend main thread is blocked in join(), so access
-            // to PostgreSQL backend state is strictly serialized.
-            unsafe {
-                let _restore_stack = RestoreStack(set_stack_base());
-                if SPI_connect() != pg_sys::SPI_OK_CONNECT as std::ffi::c_int {
-                    return Err("SPI_connect failed on worker thread".to_string());
-                }
-                let rc = SPI_execute(c_sql.as_ptr(), false, 0);
-                let finish_rc = SPI_finish();
-                if finish_rc != pg_sys::SPI_OK_FINISH as std::ffi::c_int {
-                    return Err(format!("SPI_finish failed on worker thread: {finish_rc}"));
-                }
-                Ok(rc)
-            }
-        })
+        .spawn(move || run_sql_off_thread_worker(c_sql))
         .map_err(|e| PgTrickleError::InternalError(format!("failed to spawn probe thread: {e}")))?
         .join()
-        .map_err(|_| PgTrickleError::InternalError("off-thread SPI probe panicked".into()))?
-        .map_err(PgTrickleError::InternalError)?;
+        .map_err(|_| PgTrickleError::InternalError("off-thread SPI probe panicked".into()))?;
 
     // Verify the hook cleared pgrx's active thread on exit so the backend main
     // thread can enter pgrx FFI again without panicking.
@@ -199,7 +176,159 @@ fn e2e_run_sql_off_thread(sql: &str) -> Result<i32, PgTrickleError> {
     unsafe {
         let _ = pg_sys::GetCurrentTransactionIdIfAny();
     }
-    Ok(status)
+    result
+}
+
+#[cfg(feature = "e2e-unsafe-test-hooks")]
+fn run_sql_off_thread_worker(c_sql: std::ffi::CString) -> Result<i32, PgTrickleError> {
+    // Call PostgreSQL and pgrx's C sigsetjmp shim directly without pgrx's
+    // bindgen wrappers so the first active-thread check happens inside the
+    // executor/utility hooks above.
+    unsafe extern "C-unwind" {
+        fn call_closure_with_sigsetjmp(
+            savemask: std::ffi::c_int,
+            closure_env_ptr: *mut std::ffi::c_void,
+            closure_code: unsafe extern "C-unwind" fn(
+                jbuf: *mut std::ffi::c_void,
+                env_ptr: *mut std::ffi::c_void,
+            ) -> std::ffi::c_int,
+        ) -> std::ffi::c_int;
+        fn BeginInternalSubTransaction(name: *const std::ffi::c_char);
+        fn ReleaseCurrentSubTransaction();
+        fn RollbackAndReleaseCurrentSubTransaction();
+        fn CopyErrorData() -> *mut pg_sys::ErrorData;
+        fn FreeErrorData(edata: *mut pg_sys::ErrorData);
+        fn FlushErrorState();
+        fn unpack_sql_state(sql_state: std::ffi::c_int) -> *mut std::ffi::c_char;
+        fn SPI_connect() -> std::ffi::c_int;
+        fn SPI_execute(
+            src: *const std::ffi::c_char,
+            read_only: bool,
+            tcount: std::ffi::c_long,
+        ) -> std::ffi::c_int;
+        fn SPI_finish() -> std::ffi::c_int;
+        fn set_stack_base() -> pg_sys::pg_stack_base_t;
+        fn restore_stack_base(base: pg_sys::pg_stack_base_t);
+    }
+
+    struct OffThreadSpiEnv {
+        sql: *const std::ffi::c_char,
+        prev_exception_stack: *mut pg_sys::sigjmp_buf,
+        prev_error_context_stack: *mut pg_sys::ErrorContextCallback,
+        prev_memctx: pg_sys::MemoryContext,
+        prev_resowner: pg_sys::ResourceOwner,
+        subtxn_started: bool,
+        connect_rc: std::ffi::c_int,
+        spi_rc: std::ffi::c_int,
+        finish_rc: std::ffi::c_int,
+    }
+
+    // Plain-old-frame callback: no Rust Drop types may be live inside this
+    // function because PostgreSQL may siglongjmp out of any called PG function.
+    unsafe extern "C-unwind" fn body(
+        jbuf: *mut std::ffi::c_void,
+        env_ptr: *mut std::ffi::c_void,
+    ) -> std::ffi::c_int {
+        // SAFETY: `env_ptr` points to the live `OffThreadSpiEnv` on the caller
+        // frame, and access to backend globals is serialized while the main
+        // thread is blocked in `join()`.
+        unsafe {
+            let env = env_ptr.cast::<OffThreadSpiEnv>();
+            pg_sys::PG_exception_stack = jbuf.cast::<pg_sys::sigjmp_buf>();
+            BeginInternalSubTransaction(std::ptr::null());
+            std::ptr::write_volatile(&raw mut (*env).subtxn_started, true);
+
+            let connect_rc = SPI_connect();
+            std::ptr::write_volatile(&raw mut (*env).connect_rc, connect_rc);
+            if connect_rc == pg_sys::SPI_OK_CONNECT as std::ffi::c_int {
+                let spi_rc = SPI_execute((*env).sql, false, 0);
+                std::ptr::write_volatile(&raw mut (*env).spi_rc, spi_rc);
+                let finish_rc = SPI_finish();
+                std::ptr::write_volatile(&raw mut (*env).finish_rc, finish_rc);
+            }
+
+            ReleaseCurrentSubTransaction();
+            std::ptr::write_volatile(&raw mut (*env).subtxn_started, false);
+            pg_sys::PG_exception_stack = (*env).prev_exception_stack;
+            pg_sys::error_context_stack = (*env).prev_error_context_stack;
+            pg_sys::CurrentMemoryContext = (*env).prev_memctx;
+            pg_sys::CurrentResourceOwner = (*env).prev_resowner;
+            0
+        }
+    }
+
+    struct RestoreStack(pg_sys::pg_stack_base_t);
+    impl Drop for RestoreStack {
+        fn drop(&mut self) {
+            // SAFETY: Restores the backend stack base saved on entry.
+            unsafe { restore_stack_base(self.0) };
+        }
+    }
+
+    // SAFETY: The backend main thread is blocked in join(), so access to
+    // PostgreSQL backend state is strictly serialized. `RestoreStack` lives
+    // outside `call_closure_with_sigsetjmp` so it always runs on return.
+    unsafe {
+        let _restore_stack = RestoreStack(set_stack_base());
+        let mut env = OffThreadSpiEnv {
+            sql: c_sql.as_ptr(),
+            prev_exception_stack: pg_sys::PG_exception_stack,
+            prev_error_context_stack: pg_sys::error_context_stack,
+            prev_memctx: pg_sys::CurrentMemoryContext,
+            prev_resowner: pg_sys::CurrentResourceOwner,
+            subtxn_started: false,
+            connect_rc: 0,
+            spi_rc: 0,
+            finish_rc: 0,
+        };
+        let jmp = call_closure_with_sigsetjmp(0, (&raw mut env).cast::<std::ffi::c_void>(), body);
+        if jmp != 0 {
+            pg_sys::PG_exception_stack = env.prev_exception_stack;
+            pg_sys::error_context_stack = env.prev_error_context_stack;
+            // CopyErrorData() asserts CurrentMemoryContext != ErrorContext.
+            pg_sys::CurrentMemoryContext = env.prev_memctx;
+            let edata = CopyErrorData();
+            let sqlstate_ptr = unpack_sql_state((*edata).sqlerrcode);
+            let sqlstate = if sqlstate_ptr.is_null() {
+                "XX000".to_string()
+            } else {
+                std::ffi::CStr::from_ptr(sqlstate_ptr)
+                    .to_string_lossy()
+                    .into_owned()
+            };
+            let message = if (*edata).message.is_null() {
+                "unknown PostgreSQL error".to_string()
+            } else {
+                std::ffi::CStr::from_ptr((*edata).message)
+                    .to_string_lossy()
+                    .into_owned()
+            };
+            FreeErrorData(edata);
+            FlushErrorState();
+            if std::ptr::read_volatile(&env.subtxn_started) {
+                RollbackAndReleaseCurrentSubTransaction();
+            }
+            pg_sys::CurrentMemoryContext = env.prev_memctx;
+            pg_sys::CurrentResourceOwner = env.prev_resowner;
+            return Err(PgTrickleError::SpiError(format!(
+                "off-thread SQL error ({sqlstate}): {message}"
+            )));
+        }
+
+        let connect_rc = std::ptr::read_volatile(&env.connect_rc);
+        if connect_rc != pg_sys::SPI_OK_CONNECT as std::ffi::c_int {
+            return Err(PgTrickleError::InternalError(format!(
+                "SPI_connect failed on worker thread: {connect_rc}"
+            )));
+        }
+        let finish_rc = std::ptr::read_volatile(&env.finish_rc);
+        if finish_rc != pg_sys::SPI_OK_FINISH as std::ffi::c_int {
+            return Err(PgTrickleError::InternalError(format!(
+                "SPI_finish failed on worker thread: {finish_rc}"
+            )));
+        }
+        Ok(std::ptr::read_volatile(&env.spi_rc))
+    }
 }
 
 #[cfg(test)]
@@ -225,14 +354,34 @@ mod tests {
         WRITING.store(false, Ordering::Release);
         observe(true, || {
             assert!(WRITING.load(Ordering::Acquire));
-            let seen_on_worker = std::thread::spawn(|| WRITING.load(Ordering::Acquire))
-                .join()
-                .unwrap();
-            assert!(seen_on_worker);
-            observe(true, || {
+            std::thread::spawn(|| {
+                observe(true, || {
+                    assert!(WRITING.load(Ordering::Acquire));
+                });
+                // Nested writing command on worker must not clear the outer write window.
                 assert!(WRITING.load(Ordering::Acquire));
-            });
-            // Nested writing command must not clear the outer write window.
+            })
+            .join()
+            .unwrap();
+            assert!(WRITING.load(Ordering::Acquire));
+        });
+        assert!(!WRITING.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn test_window_observe_nested_worker_panic_preserves_outer_writing() {
+        let _guard = STATE_LOCK.lock().unwrap();
+        WRITING.store(false, Ordering::Release);
+        observe(true, || {
+            let worker_result = std::thread::spawn(|| {
+                observe(true, || {
+                    assert!(WRITING.load(Ordering::Acquire));
+                    panic!("simulated nested worker error");
+                });
+            })
+            .join();
+            assert!(worker_result.is_err());
+            // Unwinding the nested worker observation must not clear the outer write window.
             assert!(WRITING.load(Ordering::Acquire));
         });
         assert!(!WRITING.load(Ordering::Acquire));
