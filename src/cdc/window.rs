@@ -33,9 +33,9 @@ pub(crate) fn register(preloaded: bool) {
     }
 }
 
-fn check_unobserved_xid(current_xid: u64) -> Result<(), PgTrickleError> {
+fn check_unobserved_xid(current_xid: impl FnOnce() -> u64) -> Result<(), PgTrickleError> {
     let prior = UNOBSERVED_XID.load(Ordering::Acquire);
-    if prior != 0 && prior == current_xid {
+    if prior != 0 && prior == current_xid() {
         return Err(PgTrickleError::InvalidArgument(
             "CDC capture cannot be verified after loading pg_trickle mid-transaction. Load it before writing or refresh in a new transaction.".into()
         ));
@@ -45,7 +45,7 @@ fn check_unobserved_xid(current_xid: u64) -> Result<(), PgTrickleError> {
 
 pub(crate) fn require_complete() -> Result<(), PgTrickleError> {
     // SAFETY: Called in a transaction. Reading the full XID never assigns one.
-    check_unobserved_xid(unsafe { pg_sys::GetTopFullTransactionIdIfAny().value })?;
+    check_unobserved_xid(|| unsafe { pg_sys::GetTopFullTransactionIdIfAny().value })?;
     if WRITING.load(Ordering::Acquire)
         || Spi::get_one::<bool>("SELECT pg_catalog.pg_trigger_depth() <> 0")
             .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
@@ -201,6 +201,7 @@ fn run_sql_off_thread_worker(c_sql: std::ffi::CString) -> Result<i32, PgTrickleE
         fn BeginInternalSubTransaction(name: *const std::ffi::c_char);
         fn ReleaseCurrentSubTransaction();
         fn RollbackAndReleaseCurrentSubTransaction();
+        fn GetCurrentTransactionNestLevel() -> std::ffi::c_int;
         fn CopyErrorData() -> *mut pg_sys::ErrorData;
         fn FreeErrorData(edata: *mut pg_sys::ErrorData);
         fn FlushErrorState();
@@ -222,7 +223,8 @@ fn run_sql_off_thread_worker(c_sql: std::ffi::CString) -> Result<i32, PgTrickleE
         prev_error_context_stack: *mut pg_sys::ErrorContextCallback,
         prev_memctx: pg_sys::MemoryContext,
         prev_resowner: pg_sys::ResourceOwner,
-        subtxn_started: bool,
+        prev_cur_xact_resowner: pg_sys::ResourceOwner,
+        prev_nest_level: std::ffi::c_int,
         connect_rc: std::ffi::c_int,
         spi_rc: std::ffi::c_int,
         finish_rc: std::ffi::c_int,
@@ -245,7 +247,6 @@ fn run_sql_off_thread_worker(c_sql: std::ffi::CString) -> Result<i32, PgTrickleE
             let env = env_ptr.cast::<OffThreadSpiEnv>();
             pg_sys::PG_exception_stack = jbuf.cast::<pg_sys::sigjmp_buf>();
             BeginInternalSubTransaction(std::ptr::null());
-            std::ptr::write_volatile(&raw mut (*env).subtxn_started, true);
 
             let connect_rc = SPI_connect();
             std::ptr::write_volatile(&raw mut (*env).connect_rc, connect_rc);
@@ -257,7 +258,6 @@ fn run_sql_off_thread_worker(c_sql: std::ffi::CString) -> Result<i32, PgTrickleE
             }
 
             ReleaseCurrentSubTransaction();
-            std::ptr::write_volatile(&raw mut (*env).subtxn_started, false);
             pg_sys::PG_exception_stack = (*env).prev_exception_stack;
             pg_sys::error_context_stack = (*env).prev_error_context_stack;
             pg_sys::CurrentMemoryContext = (*env).prev_memctx;
@@ -297,9 +297,8 @@ fn run_sql_off_thread_worker(c_sql: std::ffi::CString) -> Result<i32, PgTrickleE
             }
             FreeErrorData(edata);
             FlushErrorState();
-            if std::ptr::read_volatile(&(*env).subtxn_started) {
+            if GetCurrentTransactionNestLevel() == (*env).prev_nest_level + 1 {
                 RollbackAndReleaseCurrentSubTransaction();
-                std::ptr::write_volatile(&raw mut (*env).subtxn_started, false);
             }
             0
         }
@@ -324,7 +323,8 @@ fn run_sql_off_thread_worker(c_sql: std::ffi::CString) -> Result<i32, PgTrickleE
             prev_error_context_stack: pg_sys::error_context_stack,
             prev_memctx: pg_sys::CurrentMemoryContext,
             prev_resowner: pg_sys::CurrentResourceOwner,
-            subtxn_started: false,
+            prev_cur_xact_resowner: pg_sys::CurTransactionResourceOwner,
+            prev_nest_level: GetCurrentTransactionNestLevel(),
             connect_rc: 0,
             spi_rc: 0,
             finish_rc: 0,
@@ -340,16 +340,19 @@ fn run_sql_off_thread_worker(c_sql: std::ffi::CString) -> Result<i32, PgTrickleE
                 (&raw mut env).cast::<std::ffi::c_void>(),
                 cleanup_body,
             );
+            let post_cleanup_cur_xact_resowner = pg_sys::CurTransactionResourceOwner;
             pg_sys::PG_exception_stack = env.prev_exception_stack;
             pg_sys::error_context_stack = env.prev_error_context_stack;
             pg_sys::CurrentMemoryContext = env.prev_memctx;
             pg_sys::CurrentResourceOwner = env.prev_resowner;
-            if cleanup_jmp != 0 {
+            if cleanup_jmp != 0
+                || GetCurrentTransactionNestLevel() != env.prev_nest_level
+                || post_cleanup_cur_xact_resowner != env.prev_cur_xact_resowner
+            {
                 // Explicit policy for unrecoverable cleanup failure: a secondary
-                // ERROR raised while copying ErrorData, flushing the error stack,
-                // or rolling back the subtransaction leaves backend transaction
-                // state indeterminate, so abort rather than returning to the main
-                // thread.
+                // ERROR during cleanup or a mismatched subtransaction/resource-owner
+                // state leaves backend transaction state indeterminate, so abort
+                // rather than returning to the main thread.
                 std::process::abort();
             }
             let sqlstate_len = std::ptr::read_volatile(&env.sqlstate_len);
@@ -367,6 +370,13 @@ fn run_sql_off_thread_worker(c_sql: std::ffi::CString) -> Result<i32, PgTrickleE
             return Err(PgTrickleError::SpiError(format!(
                 "off-thread SQL error ({sqlstate}): {message}"
             )));
+        }
+
+        if GetCurrentTransactionNestLevel() != env.prev_nest_level
+            || pg_sys::CurTransactionResourceOwner != env.prev_cur_xact_resowner
+            || pg_sys::CurrentResourceOwner != env.prev_resowner
+        {
+            std::process::abort();
         }
 
         let connect_rc = std::ptr::read_volatile(&env.connect_rc);
@@ -464,18 +474,27 @@ mod tests {
     #[test]
     fn test_window_unobserved_xid_is_visible_across_threads() {
         let _guard = STATE_LOCK.lock().unwrap();
+        UNOBSERVED_XID.store(0, Ordering::Release);
+        let mut called = false;
+        let when_unset = check_unobserved_xid(|| {
+            called = true;
+            42
+        });
+        assert!(when_unset.is_ok());
+        assert!(!called, "must not read XID when UNOBSERVED_XID is zero");
+
         UNOBSERVED_XID.store(42, Ordering::Release);
         let (same_txn, next_txn, no_xid) = std::thread::spawn(|| {
             (
-                check_unobserved_xid(42),
-                check_unobserved_xid(43),
-                check_unobserved_xid(0),
+                check_unobserved_xid(|| 42),
+                check_unobserved_xid(|| 43),
+                check_unobserved_xid(|| 0),
             )
         })
         .join()
         .unwrap();
         UNOBSERVED_XID.store(0, Ordering::Release);
-        let after_clear = check_unobserved_xid(42);
+        let after_clear = check_unobserved_xid(|| 42);
         assert!(matches!(same_txn, Err(PgTrickleError::InvalidArgument(msg))
                 if msg.contains("CDC capture cannot be verified after loading pg_trickle mid-transaction")));
         assert!(next_txn.is_ok());

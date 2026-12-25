@@ -70,13 +70,28 @@ async fn test_issue_1819_off_thread_window_hooks_do_not_abort() {
     // Exercise ExecutorRun, ExecutorFinish, and ProcessUtility (including
     // COPY FROM and a caught PostgreSQL ERROR unwind) on a serialized worker
     // thread while pgrx's active thread is claimed by the backend main thread.
-    let cases = [
-        ("SELECT count(*) FROM public.issue1819_src", 5),
-        ("INSERT INTO public.issue1819_src VALUES (3, 30)", 7),
-        ("UPDATE public.issue1819_src SET val = 35 WHERE id = 3", 9),
-        ("DELETE FROM public.issue1819_src WHERE id = 3", 8),
-        ("CREATE TEMP TABLE issue1819_tmp (id int)", 4),
-        ("COPY issue1819_tmp FROM '/dev/null'", 4),
+    // Refresh and assert stream-table contents after each off-thread mutation
+    // so a dropped intermediate capture cannot cancel out silently.
+    type OffThreadCase = (&'static str, i32, Option<Vec<(i32, i32)>>);
+    let cases: [OffThreadCase; 7] = [
+        ("SELECT count(*) FROM public.issue1819_src", 5, None),
+        (
+            "INSERT INTO public.issue1819_src VALUES (3, 30)",
+            7,
+            Some(vec![(1, 10), (2, 20), (3, 30)]),
+        ),
+        (
+            "UPDATE public.issue1819_src SET val = 35 WHERE id = 3",
+            9,
+            Some(vec![(1, 10), (2, 20), (3, 35)]),
+        ),
+        (
+            "DELETE FROM public.issue1819_src WHERE id = 3",
+            8,
+            Some(vec![(1, 10), (2, 20)]),
+        ),
+        ("CREATE TEMP TABLE issue1819_tmp (id int)", 4, None),
+        ("COPY issue1819_tmp FROM '/dev/null'", 4, None),
         (
             "DO $$ BEGIN \
                BEGIN \
@@ -86,15 +101,28 @@ async fn test_issue_1819_off_thread_window_hooks_do_not_abort() {
                END; \
              END $$",
             4,
+            None,
         ),
     ];
-    for (sql, expected_rc) in cases {
+    for (sql, expected_rc, expected_rows) in cases {
         let rc: i32 = sqlx::query_scalar("SELECT pgtrickle.e2e_run_sql_off_thread($1)")
             .bind(sql)
             .fetch_one(&mut *conn)
             .await
             .unwrap_or_else(|e| panic!("off-thread SQL failed for {sql}: {e}"));
         assert_eq!(rc, expected_rc, "unexpected SPI status for {sql}");
+        if let Some(expected_rows) = expected_rows {
+            sqlx::query("SELECT pgtrickle.refresh_stream_table('issue1819_st')")
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+            let rows: Vec<(i32, i32)> =
+                sqlx::query_as("SELECT id, val FROM public.issue1819_st ORDER BY id")
+                    .fetch_all(&mut *conn)
+                    .await
+                    .unwrap();
+            assert_eq!(rows, expected_rows, "CDC mismatch after {sql}");
+        }
     }
 
     // Exercise an escaping PostgreSQL ERROR (not caught inside PL/pgSQL) so
