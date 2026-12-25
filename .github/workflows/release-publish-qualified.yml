@@ -800,6 +800,7 @@ jobs:
             docker push "$TAG_NAME"
           fi
           REPO_DIGEST="$(docker image inspect "$TAG_NAME" --format '{{index .RepoDigests 0}}')"
+          REPO_DIGEST="${REPO_DIGEST##*@}"
           echo "Verified ${REPO_DIGEST}; existing=${EXISTING}"
           jq --arg d "$REPO_DIGEST" '.repo_digest = $d' "ext-verify-${{ matrix.platform_tag }}.json" > "ext-pushed-${{ matrix.platform_tag }}.json"
 
@@ -1013,6 +1014,7 @@ jobs:
             docker push "$TAG_NAME"
           fi
           REPO_DIGEST="$(docker image inspect "$TAG_NAME" --format '{{index .RepoDigests 0}}')"
+          REPO_DIGEST="${REPO_DIGEST##*@}"
           echo "Verified ${REPO_DIGEST}; existing=${EXISTING}"
           jq --arg d "$REPO_DIGEST" '.repo_digest = $d' "pg-verify-${{ matrix.platform_tag }}.json" > "pg-pushed-${{ matrix.platform_tag }}.json"
 
