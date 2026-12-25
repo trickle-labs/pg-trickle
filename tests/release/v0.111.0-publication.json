@@ -4,7 +4,7 @@
   "release_tag": "v0.111.0",
   "runtime_candidate_commit": "23719abd376c4877346dacbae39587e046813286",
   "accepted_release_commit": "ec724ccff321db9487e401afcbbb2fe47c650443",
-  "publication_tooling_commit": "c9b307d5bf460d1c5d6e5f70b91f3945ea8c0f28",
+  "publication_tooling_commit": "9761e22470889c6c7347aa871a2bb2f9f867daf9",
   "runtime_equivalence": {
     "allowed_changed_paths": [
       "CHANGELOG.md",
@@ -50,10 +50,10 @@
   "recovery_records": [],
   "authorization": {
     "issue": 1805,
-    "approval_comment_id": 8071162841,
+    "approval_comment_id": 8072264348,
     "approved_by": "grove",
     "approved_permission": "admin",
-    "contract_sha256": "d3751bf2844a7f1d62b590fe79673245239839cd7bead016a3fa1232dae996d5",
+    "contract_sha256": "a68c942eac86512988820ac0a805a42306456f236edc19cea44641d4b7868d99",
     "expires_at": "2026-12-26T12:00:00Z",
     "allows_publication": true,
     "allows_new_test_execution": false,
