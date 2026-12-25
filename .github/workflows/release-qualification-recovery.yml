@@ -299,7 +299,10 @@ jobs:
       && needs.plan-and-validate.result == 'success'
       && needs.plan-and-validate.outputs.can_proceed == 'true'
       && needs.plan-and-validate.outputs.has_cnpg_reruns == 'true'
-      && (needs.native-package.result == 'success' || needs.native-package.result == 'skipped')
+      && (
+        (needs.plan-and-validate.outputs.has_linux_amd64_package_rerun != 'true' && needs.plan-and-validate.outputs.has_linux_arm64_package_rerun != 'true')
+        || needs.native-package.result != 'skipped'
+      )
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     strategy:
@@ -454,7 +457,10 @@ jobs:
       && needs.plan-and-validate.result == 'success'
       && needs.plan-and-validate.outputs.can_proceed == 'true'
       && needs.plan-and-validate.outputs.has_shard_reruns == 'true'
-      && (needs.native-package.result == 'success' || needs.native-package.result == 'skipped')
+      && (
+        needs.plan-and-validate.outputs.has_linux_amd64_package_rerun != 'true'
+        || needs.native-package.result != 'skipped'
+      )
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
@@ -975,11 +981,6 @@ jobs:
       always()
       && inputs.mode == 'recover'
       && needs.plan-and-validate.result == 'success'
-      && (needs.replay.result == 'success' || needs.replay.result == 'skipped')
-      && (needs.cnpg-build.result == 'success' || needs.cnpg-build.result == 'skipped')
-      && (needs.rerun-shards.result == 'success' || needs.rerun-shards.result == 'skipped')
-      && (needs.native-package.result == 'success' || needs.native-package.result == 'skipped')
-      && (needs.rerun-unsafe-asan.result == 'success' || needs.rerun-unsafe-asan.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -1006,20 +1007,41 @@ jobs:
               "schema_version": 1,
               "publication_eligible": False,
               "status": "in_progress",
-              "stage": "download_artifacts",
+              "stage": "check_upstream_jobs",
               "failed_stage": None,
               "error": None,
           }, indent=2) + "\n", encoding="utf-8")
           PY
 
+      - name: Evaluate upstream recovery worker outcomes
+        id: upstream
+        run: |
+          set -euo pipefail
+          python3 scripts/qualification_recovery.py check-upstream \
+            --job "replay=${{ needs.plan-and-validate.outputs.has_replay }}=${{ needs.replay.result }}" \
+            --job "cnpg-build=${{ needs.plan-and-validate.outputs.has_cnpg_reruns }}=${{ needs.cnpg-build.result }}" \
+            --job "rerun-shards=${{ needs.plan-and-validate.outputs.has_shard_reruns }}=${{ needs.rerun-shards.result }}" \
+            --job "native-package=${{ needs.plan-and-validate.outputs.has_native_package_reruns }}=${{ needs.native-package.result }}" \
+            --job "rerun-unsafe-asan=${{ needs.plan-and-validate.outputs.has_asan_rerun }}=${{ needs.rerun-unsafe-asan.result }}" \
+            --diagnostic-output diagnostic-out/RECOVERY-DIAGNOSTIC.json \
+            > diagnostic-out/upstream-check.json
+          UPSTREAM_OK="$(python3 -c 'import json; print(str(json.load(open("diagnostic-out/upstream-check.json"))["ok"]).lower())')"
+          echo "ok=${UPSTREAM_OK}" >> "$GITHUB_OUTPUT"
+          if [[ "$UPSTREAM_OK" != "true" ]]; then
+            echo "ERROR: One or more upstream recovery workers failed, cancelled, or were unexpectedly skipped; emitting diagnostic-only failure." >&2
+            cat diagnostic-out/RECOVERY-DIAGNOSTIC.json >&2
+            exit 1
+          fi
+
       - name: Download plan and recovery artifacts
+        if: steps.upstream.outputs.ok == 'true'
         uses: actions/download-artifact@v8
         with:
           name: ${{ needs.plan-and-validate.outputs.artifact_prefix }}-plan
           path: final-input/plan
 
       - name: Download replay records
-        if: needs.plan-and-validate.outputs.has_replay == 'true'
+        if: steps.upstream.outputs.ok == 'true' && needs.plan-and-validate.outputs.has_replay == 'true'
         uses: actions/download-artifact@v8
         with:
           pattern: ${{ needs.plan-and-validate.outputs.artifact_prefix }}-replay-*
@@ -1027,7 +1049,7 @@ jobs:
           merge-multiple: false
 
       - name: Download CNPG recovery records
-        if: needs.plan-and-validate.outputs.has_cnpg_reruns == 'true'
+        if: steps.upstream.outputs.ok == 'true' && needs.plan-and-validate.outputs.has_cnpg_reruns == 'true'
         uses: actions/download-artifact@v8
         with:
           pattern: ${{ needs.plan-and-validate.outputs.artifact_prefix }}-cnpg-*
@@ -1035,7 +1057,7 @@ jobs:
           merge-multiple: false
 
       - name: Download targeted shard recovery artifacts
-        if: needs.plan-and-validate.outputs.has_shard_reruns == 'true' || needs.plan-and-validate.outputs.has_asan_rerun == 'true'
+        if: steps.upstream.outputs.ok == 'true' && (needs.plan-and-validate.outputs.has_shard_reruns == 'true' || needs.plan-and-validate.outputs.has_asan_rerun == 'true')
         uses: actions/download-artifact@v8
         with:
           pattern: ${{ needs.plan-and-validate.outputs.artifact_prefix }}-shard-*
@@ -1043,7 +1065,7 @@ jobs:
           merge-multiple: false
 
       - name: Download recovered native packages
-        if: needs.plan-and-validate.outputs.has_native_package_reruns == 'true'
+        if: steps.upstream.outputs.ok == 'true' && needs.plan-and-validate.outputs.has_native_package_reruns == 'true'
         uses: actions/download-artifact@v8
         with:
           pattern: ${{ needs.plan-and-validate.outputs.artifact_prefix }}-native-*
@@ -1052,6 +1074,7 @@ jobs:
 
       - name: Verify recovery bundle and emit v2 acceptance record (no publication performed)
         id: verify_and_finalize
+        if: steps.upstream.outputs.ok == 'true'
         env:
           ARTIFACT_PREFIX: ${{ needs.plan-and-validate.outputs.artifact_prefix }}
           CONTRACT_PATH: ${{ inputs.contract_path }}

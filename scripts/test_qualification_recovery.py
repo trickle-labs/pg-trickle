@@ -1738,6 +1738,98 @@ class TestEndToEndRecoveryBundlePipeline(unittest.TestCase):
             self.assertEqual(diag["failed_stage"], "verify_asan")
             self.assertIn("sanitizer finding", diag["error"])
 
+    def test_upstream_job_outcome_evaluation_and_workflow_scheduling_invariants(self) -> None:
+        # 1. All planned jobs succeeded, unplanned jobs skipped -> OK
+        ev_ok = qr.evaluate_upstream_recovery_jobs(
+            job_results={
+                "replay": "skipped",
+                "cnpg-build": "success",
+                "rerun-shards": "success",
+                "native-package": "success",
+                "rerun-unsafe-asan": "skipped",
+            },
+            expected_jobs={
+                "replay": False,
+                "cnpg-build": True,
+                "rerun-shards": True,
+                "native-package": True,
+                "rerun-unsafe-asan": False,
+            },
+        )
+        self.assertTrue(ev_ok["ok"])
+        self.assertEqual(ev_ok["upstream_failures"], [])
+
+        # 2. Failed native package, cancelled ASan, unexpectedly skipped shard -> diagnostic-only failure
+        with tempfile.TemporaryDirectory() as tmp:
+            diag_path = Path(tmp) / "RECOVERY-DIAGNOSTIC.json"
+            diag_path.write_text(json.dumps({
+                "schema_version": 1, "publication_eligible": False,
+                "status": "in_progress", "stage": "check_upstream_jobs",
+            }), encoding="utf-8")
+            proc = subprocess.run(
+                [
+                    sys.executable, str(ROOT / "scripts/qualification_recovery.py"), "check-upstream",
+                    "--job", "replay=false=skipped",
+                    "--job", "cnpg-build=true=success",
+                    "--job", "rerun-shards=true=skipped",
+                    "--job", "native-package=true=failure",
+                    "--job", "rerun-unsafe-asan=true=cancelled",
+                    "--diagnostic-output", str(diag_path),
+                ],
+                cwd=ROOT, text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            out = json.loads(proc.stdout)
+            self.assertFalse(out["ok"])
+            self.assertEqual(out["upstream_jobs"]["rerun-shards"]["state"], "unexpectedly_skipped")
+            self.assertEqual(out["upstream_jobs"]["native-package"]["state"], "failed")
+            self.assertEqual(out["upstream_jobs"]["rerun-unsafe-asan"]["state"], "failed")
+            diag = json.loads(diag_path.read_text(encoding="utf-8"))
+            self.assertEqual(diag["status"], "failed")
+            self.assertEqual(diag["failed_stage"], "upstream_recovery_workers")
+            self.assertEqual(len(diag["upstream_failures"]), 3)
+
+        # 3. Unplanned job finishing with unexpected failure -> rejected!
+        ev_unplanned = qr.evaluate_upstream_recovery_jobs(
+            job_results={"replay": "failure"},
+            expected_jobs={"replay": False},
+        )
+        self.assertFalse(ev_unplanned["ok"])
+
+        # 4. Verify workflow-level scheduling invariants directly from YAML text
+        wf = WORKFLOW_PATH.read_text(encoding="utf-8")
+        # finalize must NOT skip when upstream workers fail or cancel
+        finalize_section = wf.split("\n  finalize:\n", 1)[1]
+        finalize_if = finalize_section.split("\n    runs-on:", 1)[0]
+        self.assertNotIn("needs.native-package.result == 'success'", finalize_if)
+        self.assertNotIn("needs.rerun-shards.result == 'success'", finalize_if)
+        self.assertNotIn("needs.rerun-unsafe-asan.result == 'success'", finalize_if)
+        self.assertIn("check-upstream", finalize_section)
+        self.assertIn("if: steps.upstream.outputs.ok == 'true'", finalize_section)
+
+        # Independent Linux workers must NOT be blocked solely by non-Linux native-package failure
+        cnpg_section = wf.split("\n  cnpg-build:\n", 1)[1].split("\n    runs-on:", 1)[0]
+        shards_section = wf.split("\n  rerun-shards:\n", 1)[1].split("\n    runs-on:", 1)[0]
+        self.assertIn("has_linux_amd64_package_rerun != 'true' && needs.plan-and-validate.outputs.has_linux_arm64_package_rerun != 'true'", cnpg_section)
+        self.assertIn("has_linux_amd64_package_rerun != 'true'", shards_section)
+        self.assertNotIn("needs.native-package.result == 'success'", cnpg_section)
+        self.assertNotIn("needs.native-package.result == 'success'", shards_section)
+
+        # Simulate scheduling matrix outcomes matching the workflow conditions
+        def _runs_shards(has_linux_amd64: bool, native_result: str) -> bool:
+            return (not has_linux_amd64) or (native_result != "skipped")
+
+        def _runs_cnpg(has_linux_amd64: bool, has_linux_arm64: bool, native_result: str) -> bool:
+            return (not has_linux_amd64 and not has_linux_arm64) or (native_result != "skipped")
+
+        # Scenario A: macos-arm64 fails while linux-amd64 is pinned -> Linux work proceeds, finalize reports failure
+        self.assertTrue(_runs_shards(False, "failure"))
+        self.assertTrue(_runs_cnpg(False, False, "failure"))
+        # Scenario B: linux-amd64 missing and native-package unexpectedly skipped -> shards blocked, finalize reports failure
+        self.assertFalse(_runs_shards(True, "skipped"))
+        # Scenario C: both macos-arm64 and linux-amd64 missing, macos fails while linux succeeds -> shards still verify linux artifact, finalize rejects overall
+        self.assertTrue(_runs_shards(True, "failure"))
+
 
 class TestQualificationRecoveryNegativeControls(unittest.TestCase):
     def _assert_contract_rejected(self, contract: dict) -> None:

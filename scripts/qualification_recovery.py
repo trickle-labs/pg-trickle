@@ -3924,6 +3924,78 @@ def collect_and_finalize_recovery_bundle(
         raise
 
 
+def evaluate_upstream_recovery_jobs(
+    *,
+    job_results: dict[str, str],
+    expected_jobs: dict[str, bool],
+) -> dict[str, Any]:
+    """Evaluate upstream recovery worker outcomes fail-closed.
+
+    Distinguishes planned-and-succeeded, intentionally-skipped, failed/cancelled/timed_out,
+    and unexpectedly-skipped jobs. Any failure or unexpected skip returns ok=False so
+    finalize emits a diagnostic-only failure without generating acceptance.
+    """
+    failures: list[dict[str, str]] = []
+    outcomes: dict[str, dict[str, Any]] = {}
+    for job_name, required in sorted(expected_jobs.items()):
+        result = str(job_results.get(job_name) or "unknown")
+        if required:
+            if result == "success":
+                state = "passed"
+            elif result == "skipped":
+                state = "unexpectedly_skipped"
+                failures.append({"job": job_name, "result": result, "reason": "planned job was unexpectedly skipped"})
+            else:
+                state = "failed"
+                failures.append({"job": job_name, "result": result, "reason": f"planned job finished with result={result!r}"})
+        else:
+            if result in {"skipped", "success"}:
+                state = "not_required"
+            else:
+                state = "failed"
+                failures.append({"job": job_name, "result": result, "reason": f"unplanned job finished with unexpected result={result!r}"})
+        outcomes[job_name] = {"required": bool(required), "result": result, "state": state}
+    return {
+        "ok": not failures,
+        "upstream_jobs": outcomes,
+        "upstream_failures": failures,
+    }
+
+
+def _cmd_check_upstream(args: argparse.Namespace) -> dict[str, Any]:
+    job_results: dict[str, str] = {}
+    expected_jobs: dict[str, bool] = {}
+    for item in args.job or []:
+        parts = item.split("=", 2)
+        require(len(parts) == 3, f"invalid --job spec (expected NAME=REQUIRED_BOOL=RESULT): {item!r}")
+        name, req_raw, result = parts
+        require(req_raw.lower() in {"true", "false"}, f"invalid required flag for {name!r}: {req_raw!r}")
+        expected_jobs[name] = req_raw.lower() == "true"
+        job_results[name] = result
+    evaluation = evaluate_upstream_recovery_jobs(job_results=job_results, expected_jobs=expected_jobs)
+    if args.diagnostic_output:
+        diag: dict[str, Any] = {"schema_version": 1, "publication_eligible": False}
+        if args.diagnostic_output.is_file():
+            try:
+                loaded = json.loads(args.diagnostic_output.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    diag = loaded
+            except (OSError, json.JSONDecodeError):
+                pass
+        diag["upstream_jobs"] = evaluation["upstream_jobs"]
+        diag["upstream_failures"] = evaluation["upstream_failures"]
+        if not evaluation["ok"]:
+            diag["status"] = "failed"
+            diag["failed_stage"] = "upstream_recovery_workers"
+            diag["error"] = "; ".join(
+                f"{f['job']}: {f['reason']}" for f in evaluation["upstream_failures"]
+            )
+        else:
+            diag["stage"] = "upstream_jobs_verified"
+        _write_diagnostic(args.diagnostic_output, diag)
+    return evaluation
+
+
 def _cmd_validate_contract(args: argparse.Namespace) -> dict[str, Any]:
     doc = load_any_recovery_contract(args.contract)
     return {
@@ -4341,6 +4413,10 @@ def main(argv: list[str] | None = None) -> int:
     p_fb.add_argument("--artifact-name")
     p_fb.add_argument("--output", type=Path, required=True)
 
+    p_up = sub.add_parser("check-upstream", help="Evaluate upstream recovery worker outcomes and update diagnostic")
+    p_up.add_argument("--job", action="append", required=True, help="NAME=REQUIRED_BOOL=RESULT")
+    p_up.add_argument("--diagnostic-output", type=Path)
+
     p_acc = sub.add_parser("validate-acceptance", help="Validate a v2 acceptance record for #1784 publication")
     p_acc.add_argument("--acceptance", type=Path, required=True)
     p_acc.add_argument("--expected-version")
@@ -4378,6 +4454,8 @@ def main(argv: list[str] | None = None) -> int:
             out = _cmd_finalize(args)
         elif args.command == "finalize-bundle":
             out = _cmd_finalize_bundle(args)
+        elif args.command == "check-upstream":
+            out = _cmd_check_upstream(args)
         else:
             out = _cmd_validate_acceptance(args)
         print(json.dumps(out, indent=2))
