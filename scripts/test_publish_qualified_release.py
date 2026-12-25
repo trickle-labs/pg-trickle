@@ -1428,7 +1428,9 @@ class PublishQualifiedReleaseTests(unittest.TestCase):
                 "workflow_path": pub.PUBLICATION_WORKFLOW, "head_sha": "b" * 40,
             }
             (existing / "PUBLICATION-PROVENANCE.json").write_text(json.dumps(old_provenance) + "\n", encoding="utf-8")
-            write_tar(existing / "qualification-evidence.tar.gz", 999)
+            evidence_asset = existing / "qualification-evidence.tar.gz"
+            write_tar(evidence_asset, 999)
+            original_evidence_bytes = evidence_asset.read_bytes()
             write_sums(existing)
             release_doc = {
                 "tagName": manifest["release_tag"], "isDraft": False, "url": "release-url",
@@ -1462,7 +1464,7 @@ class PublishQualifiedReleaseTests(unittest.TestCase):
             self.assertEqual((staged / "SHA256SUMS.txt").read_bytes(), (existing / "SHA256SUMS.txt").read_bytes())
 
             evidence_files["runs/suite.log"] = b"tampered evidence\n"
-            write_tar(existing / "qualification-evidence.tar.gz", 1000)
+            write_tar(evidence_asset, 1000)
             evidence_files["runs/suite.log"] = b"retained evidence\n"
             corrupt_evidence_doc = copy.deepcopy(release_doc)
             for asset in corrupt_evidence_doc["assets"]:
@@ -1472,7 +1474,7 @@ class PublishQualifiedReleaseTests(unittest.TestCase):
                 pub.prepare_existing_github_release(
                     manifest, corrupt_evidence_doc, staged, existing, evidence_zip, run_json, run_jobs_json,
                 )
-            write_tar(existing / "qualification-evidence.tar.gz", 999)
+            evidence_asset.write_bytes(original_evidence_bytes)
 
             partial_doc = copy.deepcopy(release_doc)
             missing_name = "pg_trickle-0.110.0-pg18-linux-amd64.tar.gz"
