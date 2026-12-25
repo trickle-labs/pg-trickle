@@ -37,6 +37,7 @@
     "release_disposition": { "type": "string", "minLength": 1 },
     "release_version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?$" },
     "original_evidence_state": { "enum": ["complete", "incomplete"] },
+    "acceptance_stage": { "enum": ["provisional", "final"] },
     "runtime_candidate_commit": { "$ref": "#/$defs/sha40" },
     "intended_release_commit": { "$ref": "#/$defs/sha40" },
     "recovery_tooling_commit": { "$ref": "#/$defs/sha40" },

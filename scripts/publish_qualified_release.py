@@ -1098,6 +1098,11 @@ def verify_routing_artifacts(manifest: dict, *, event_head_sha: str | None = Non
             require(actual.get(actual_key) == expected.get(expected_key),
                     f"recovery run {actual_key} differs from the pinned recovery run")
         require(
+            actual.get("status", "completed") == "completed"
+            and actual.get("conclusion") == "success",
+            f"recovery run is not completed with success (status={actual.get('status')!r}, conclusion={actual.get('conclusion')!r})",
+        )
+        require(
             actual.get("head_branch") == "main"
             and actual.get("repository", {}).get("full_name") == source_pin["repository"]
             and actual.get("head_repository", {}).get("full_name") == source_pin["repository"],
@@ -2166,6 +2171,11 @@ def verify_evidence_v2(
         rec_run, rec_index, rec_zip = actual_input["run"], actual_input["artifact_index"], Path(actual_input["artifact_zip"])
         for actual_key, expected_key in (("id", "run_id"), ("run_attempt", "run_attempt"), ("path", "workflow_path"), ("event", "event"), ("conclusion", "conclusion"), ("head_sha", "head_sha")):
             require(rec_run.get(actual_key) == expected_run.get(expected_key), f"recovery run {actual_key} identity mismatch")
+        require(
+            rec_run.get("status", "completed") == "completed"
+            and rec_run.get("conclusion") == "success",
+            f"recovery run must be completed with conclusion='success' (got status={rec_run.get('status')!r}, conclusion={rec_run.get('conclusion')!r})",
+        )
         require(
             isinstance(rec_run.get("repository"), dict)
             and rec_run["repository"].get("full_name") == expected_run["repository"]

@@ -305,6 +305,7 @@ def _make_passing_acceptance(contract: dict, tmp_dir: Path) -> dict:
     comment, permission = _approval_comment(contract)
     approval = qr.verify_maintainer_approval(contract, comment, permission, contract_path="tests/release/test.json")
     rec_exec = qr.verify_recovery_run(contract, _recovery_run(contract), TOOLING_SHA)
+    rec_exec["status"] = "completed"
     rec_exec["conclusion"] = "success"
     verified_crits = []
     for shard_id in ("criterion-diff-operators", "criterion-refresh-bench"):
@@ -684,10 +685,10 @@ class TestInterruptedPlatformRecovery(unittest.TestCase):
         self.assertIn("--unsafe-asan-log qualification-logs/unsafe-asan/workloads.log", raw)
         self.assertIn("scripts/qualification_recovery.py verify-asan", raw)
         self.assertIn("scripts/qualification_recovery.py verify-recovered-package", raw)
-        self.assertIn('"scripts/qualification_recovery.py", "finalize"', raw)
+        self.assertIn("finalize-bundle", raw)
         self.assertIn("QUALIFICATION-RECOVERY-ACCEPTANCE.json", raw)
         self.assertIn("source-jobs-json", raw)
-        self.assertIn("NO-GO: finalize rejected recovery acceptance", raw)
+        self.assertIn("RECOVERY-DIAGNOSTIC.json", raw)
         self.assertIn("if: steps.verify_and_finalize.outputs.accepted == 'true'", raw)
         self.assertIn("if: failure()", raw)
 
@@ -1108,6 +1109,7 @@ class TestIssue1814CompleteRecovery(unittest.TestCase):
             comment, permission = _approval_comment(c)
             approval = qr.verify_maintainer_approval(c, comment, permission, contract_path="tests/release/test.json")
             rec_exec = qr.verify_recovery_run(c, _recovery_run(c), TOOLING_SHA)
+            rec_exec["status"] = "completed"
             rec_exec["conclusion"] = "success"
             wrapper, ident, art_meta = _make_package_wrapper(tmp_dir, platform="macos-arm64", artifact_id=5099)
             rec_pkg = qr.verify_recovered_package_record(
@@ -1354,6 +1356,302 @@ class TestIssue1814CompleteRecovery(unittest.TestCase):
                 criterion=acc["criterion"],
             )
             self.assertEqual(rej["overall_verdict"], "rejected")
+
+
+class TestEndToEndRecoveryBundlePipeline(unittest.TestCase):
+    """Executable workflow-layout integration tests addressing PR #1841 review findings."""
+
+    def _build_workflow_layout(
+        self,
+        tmp_dir: Path,
+        *,
+        run_status: str = "in_progress",
+        run_conclusion: str | None = None,
+        multi_shard_fail_second: bool = False,
+        omit_validation: bool = False,
+        corrupt_asan_log: bool = False,
+    ) -> dict:
+        stages = [
+            {"stage_id": "package-macos-arm64", "action": "rerun",
+             "failure_category": "runner_cancellation_or_infra_interruption",
+             "reason": "Native macOS ARM64 runner cancelled before any build step."},
+            {"stage_id": "unsafe-asan", "action": "rerun",
+             "failure_category": "runner_cancellation_or_infra_interruption",
+             "reason": "ASan lane skipped after cancellation."},
+            {"stage_id": "criterion-diff-operators", "action": "rerun",
+             "failure_category": "runner_cancellation_or_infra_interruption",
+             "reason": "Criterion diff_operators shard skipped."},
+            {"stage_id": "criterion-refresh-bench", "action": "rerun",
+             "failure_category": "runner_cancellation_or_infra_interruption",
+             "reason": "Criterion refresh_bench shard skipped."},
+            {"stage_id": "suite-a", "action": "rerun",
+             "failure_category": "runner_cancellation_or_infra_interruption",
+             "reason": "Multi-shard suite-a skipped."},
+            {"stage_id": "cnpg-linux-amd64", "action": "rerun",
+             "failure_category": "cnpg_build_or_payload_verification_interruption",
+             "reason": "CNPG AMD64 skipped."},
+            {"stage_id": "cnpg-linux-arm64", "action": "rerun",
+             "failure_category": "cnpg_build_or_payload_verification_interruption",
+             "reason": "CNPG ARM64 skipped."},
+        ]
+        contract = _base_contract(allowed_stages=stages)
+        contract["packages"] = [p for p in contract["packages"] if p["platform"] != "macos-arm64"]
+        contract["missing_platforms"] = ["macos-arm64"]
+        contract["authorization"]["allows_new_test_execution"] = True
+        contract["authorization"]["allows_criterion_reexecution"] = True
+        contract["authorization"]["max_total_stage_runs"] = len(stages)
+        contract["original_evidence_state"] = "incomplete"
+        contract["evidence_artifacts"] = []
+        contract["incomplete_original_evidence"] = {
+            "reason": "Original qualification aborted before aggregate evidence.",
+            "original_aggregate_status": "missing",
+            "required_missing_stages": [s["stage_id"] for s in stages],
+            "reusable_original_stages": [],
+        }
+        qual = _minimal_qual_contract()
+        qual_path = tmp_dir / "qual.json"
+        qual_path.write_text(json.dumps(qual), encoding="utf-8")
+        contract["qualification_contract"] = {
+            "path": "tests/release/v0.110.0-qualification.json",
+            "sha256": qr.file_digest(qual_path),
+        }
+        contract = _sign(contract)
+        contract_path = tmp_dir / "contract.json"
+        contract_path.write_text(json.dumps(contract, indent=2) + "\n", encoding="utf-8")
+
+        prefix = f"qualification-recovery-{contract['release_version']}"
+        input_dir = tmp_dir / "final-input"
+        (input_dir / "plan").mkdir(parents=True)
+        comment, perm = _approval_comment(contract)
+        approval = qr.verify_maintainer_approval(contract, comment, perm, contract_path=str(contract_path))
+        rec_run = _recovery_run(contract)
+        rec_run["status"] = run_status
+        rec_run["conclusion"] = run_conclusion
+        rec_run_path = tmp_dir / "recovery-run.json"
+        rec_run_path.write_text(json.dumps(rec_run), encoding="utf-8")
+        rec_exec = qr.verify_recovery_run(contract, rec_run, TOOLING_SHA, require_in_progress=False)
+
+        if not omit_validation:
+            (input_dir / "plan" / "VALIDATION.json").write_text(json.dumps({
+                "status": "validated",
+                "authorization": approval,
+                "recovery_execution": rec_exec,
+                "source_equivalence": {
+                    "candidate_to_intended_paths": [],
+                    "tooling_paths": [],
+                    "build_input_paths_changed": [],
+                    "runtime_and_build_inputs_unchanged": True,
+                    "package_rebuild_required": False,
+                    "invalidated_package_dependents": [],
+                },
+            }), encoding="utf-8")
+
+        disps = [{"stage_id": s["stage_id"], "disposition": "rerun", "status": "passed"} for s in stages]
+        (input_dir / "plan" / "RECOVERY-PLAN.json").write_text(json.dumps({
+            "schema_version": 2,
+            "summary": {"reused": [], "replayed": [], "rerun": [s["stage_id"] for s in stages], "blocked": []},
+            "cnpg_rerun_platforms": ["linux/amd64", "linux/arm64"],
+            "native_package_reruns": ["macos-arm64"],
+            "asan_rerun": True,
+            "shard_reruns": [
+                {"lane": "regular", "job_id": "suite-a"},
+                {"lane": "regular", "job_id": "criterion-diff-operators"},
+                {"lane": "regular", "job_id": "criterion-refresh-bench"},
+            ],
+            "dispositions": disps,
+        }), encoding="utf-8")
+
+        # CNPG records
+        for plat in ("linux/amd64", "linux/arm64"):
+            suffix = plat.replace("/", "-")
+            d = input_dir / "cnpg" / f"{prefix}-cnpg-{suffix}"
+            d.mkdir(parents=True)
+            pkg = next(p for p in contract["packages"] if p["platform"] == suffix)
+            (d / "cnpg-build.json").write_text(json.dumps({
+                "status": "passed", "platform": plat, "runtime_candidate_commit": CAND_SHA,
+                "source_run_id": contract["source_run"]["run_id"], "source_run_attempt": 1,
+                "recovery_contract_sha256": contract["authorization"]["contract_sha256"],
+                "recovery_execution": rec_exec, "package": pkg,
+                "image": {"id": f"sha256:{SHA_1}", "published": False, "push_performed": False,
+                          "payload_sha256": SHA_2, "payload_files": 2},
+            }), encoding="utf-8")
+
+        # Multi-shard suite-a (two distinct shards carrying case_a and case_b!)
+        suite_dir = input_dir / "shards" / f"{prefix}-shard-suite-a"
+        (suite_dir / "timings").mkdir(parents=True)
+        (suite_dir / "timings" / "regular--suite-a.json").write_text(json.dumps({"status": "passed"}), encoding="utf-8")
+        sh_dir = suite_dir / "shards" / "suite-a"
+        sh_dir.mkdir(parents=True)
+        (sh_dir / "shard-1.json").write_text(json.dumps({
+            "suite_id": "suite-a", "execution_shard": {"shard_id": "shard-1"},
+            "status": "passed", "observed_cases": [{"id": "case_a", "status": "passed"}],
+        }), encoding="utf-8")
+        (sh_dir / "shard-2.json").write_text(json.dumps({
+            "suite_id": "suite-a", "execution_shard": {"shard_id": "shard-2"},
+            "status": "failed" if multi_shard_fail_second else "passed",
+            "observed_cases": [{"id": "case_b", "status": "failed" if multi_shard_fail_second else "passed"}],
+        }), encoding="utf-8")
+
+        # Criterion shards with matching raw archives
+        for shard_id in ("criterion-diff-operators", "criterion-refresh-bench"):
+            sdir = input_dir / "shards" / f"{prefix}-shard-{shard_id}"
+            (sdir / "timings").mkdir(parents=True)
+            (sdir / "raw").mkdir(parents=True)
+            (sdir / "timings" / f"regular--{shard_id}.json").write_text(json.dumps({"status": "passed"}), encoding="utf-8")
+            meas, arch = _make_criterion_fixture(sdir / "raw", run_id=str(rec_run["id"]), shard_id=shard_id)
+            (sdir / "raw" / f"criterion--{shard_id}.json").write_text(json.dumps(meas), encoding="utf-8")
+            # Ensure shard_root / raw_evidence[0].path resolves cleanly
+            target_arch = sdir / meas["raw_evidence"][0]["path"]
+            target_arch.write_bytes(arch.read_bytes())
+
+        # ASan worker directory layout
+        asan_root = input_dir / "shards" / f"{prefix}-shard-unsafe-asan"
+        (asan_root / "unsafe-asan").mkdir(parents=True)
+        (asan_root / "timings").mkdir(parents=True)
+        wl, bl, ii, timing = _make_asan_fixture(asan_root / "unsafe-asan", include_finding=corrupt_asan_log)
+        (asan_root / "timings" / "unsafe-asan--unsafe-asan.json").write_text(json.dumps(timing), encoding="utf-8")
+
+        # Recovered native macOS ARM64 package layout
+        nat_dir = input_dir / "native" / f"{prefix}-native-macos-arm64"
+        nat_dir.mkdir(parents=True)
+        wrapper, ident, art_meta = _make_package_wrapper(tmp_dir, platform="macos-arm64", artifact_id=5501)
+        (nat_dir / "recovered-package.json").write_text(json.dumps(ident), encoding="utf-8")
+        meta_path = tmp_dir / "meta-macos-arm64.json"
+        meta_path.write_text(json.dumps(art_meta), encoding="utf-8")
+
+        return {
+            "contract": contract,
+            "contract_path": contract_path,
+            "qual_path": qual_path,
+            "input_dir": input_dir,
+            "rec_run_path": rec_run_path,
+            "prefix": prefix,
+            "wrapper": wrapper,
+            "meta_path": meta_path,
+            "out_acc": tmp_dir / "acceptance-out" / "QUALIFICATION-RECOVERY-ACCEPTANCE.json",
+            "out_ver": tmp_dir / "final-verified",
+            "out_diag": tmp_dir / "diagnostic-out" / "RECOVERY-DIAGNOSTIC.json",
+        }
+
+    def _run_cli(self, fx: dict) -> subprocess.CompletedProcess:
+        rel_contract = fx["contract_path"].relative_to(ROOT).as_posix()
+        return subprocess.run(
+            [
+                sys.executable, str(ROOT / "scripts/qualification_recovery.py"), "finalize-bundle",
+                "--contract", rel_contract,
+                "--qualification-contract", str(fx["qual_path"]),
+                "--input-dir", str(fx["input_dir"]),
+                "--recovery-run-json", str(fx["rec_run_path"]),
+                "--recovery-commit", TOOLING_SHA,
+                "--artifact-prefix", fx["prefix"],
+                "--recovered-wrapper", f"macos-arm64={fx['wrapper']}={fx['meta_path']}",
+                "--verified-dir", str(fx["out_ver"]),
+                "--diagnostic-output", str(fx["out_diag"]),
+                "--artifact-name", f"{fx['prefix']}-acceptance",
+                "--output", str(fx["out_acc"]),
+            ],
+            cwd=ROOT, text=True, capture_output=True, check=False,
+        )
+
+    def test_finalize_bundle_cli_end_to_end_provisional_vs_final_lifecycle(self) -> None:
+        (ROOT / "target").mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=ROOT / "target") as tmp:
+            # 1. Active workflow (in_progress, conclusion=None): emits provisional acceptance,
+            #    which build_publication_recovery_entry MUST reject!
+            fx = self._build_workflow_layout(Path(tmp), run_status="in_progress", run_conclusion=None)
+            proc = self._run_cli(fx)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            acc = json.loads(fx["out_acc"].read_text(encoding="utf-8"))
+            self.assertEqual(acc["overall_verdict"], "accepted")
+            self.assertEqual(acc["acceptance_stage"], "provisional")
+            self.assertEqual(acc["original_evidence_state"], "incomplete")
+            self.assertIsNone(acc["original_qualification"]["qualification_result_artifact"])
+            # Both shards' cases survived reconciliation!
+            self.assertEqual(acc["suite_accounting"]["missing_cases"], [])
+            self.assertEqual(acc["suite_accounting"]["duplicate_cases"], [])
+            diag = json.loads(fx["out_diag"].read_text(encoding="utf-8"))
+            self.assertEqual(diag["status"], "accepted")
+            self.assertEqual(diag["acceptance_stage"], "provisional")
+            self.assertTrue(diag["asan_verified"])
+            self.assertEqual(diag["recovered_packages"], ["macos-arm64"])
+            with self.assertRaisesRegex(ValueError, "incomplete or non-success recovery run"):
+                qr.build_publication_recovery_entry(acc, result_artifact_id=9001, result_artifact_sha256=SHA_1)
+
+        with tempfile.TemporaryDirectory(dir=ROOT / "target") as tmp:
+            # 2. Completed successful run: emits final acceptance usable for publication entry!
+            fx2 = self._build_workflow_layout(Path(tmp), run_status="completed", run_conclusion="success")
+            proc2 = self._run_cli(fx2)
+            self.assertEqual(proc2.returncode, 0, proc2.stderr)
+            acc2 = json.loads(fx2["out_acc"].read_text(encoding="utf-8"))
+            self.assertEqual(acc2["acceptance_stage"], "final")
+            entry = qr.build_publication_recovery_entry(acc2, result_artifact_id=9001, result_artifact_sha256=SHA_1)
+            self.assertEqual(entry["recovery_workflow"]["conclusion"], "success")
+            self.assertEqual(entry["binds_to"]["original_evidence_state"], "incomplete")
+
+    def test_multi_shard_reconciliation_preserves_all_cases_and_fails_closed(self) -> None:
+        # Both pass -> all cases preserved
+        ok = qr.reconcile_shard_suite_results([
+            ("suite-a", "s1", {"status": "passed", "observed_cases": [{"id": "c1", "status": "passed"}]}, SHA_1),
+            ("suite-a", "s2", {"status": "passed", "observed_cases": [{"id": "c2", "status": "passed"}]}, SHA_2),
+        ])
+        self.assertEqual(ok["suite-a"]["status"], "passed")
+        self.assertEqual([c["id"] for c in ok["suite-a"]["observed_cases"]], ["c1", "c2"])
+        # One shard fails -> aggregate status MUST fail!
+        bad = qr.reconcile_shard_suite_results([
+            ("suite-a", "s1", {"status": "passed", "observed_cases": [{"id": "c1", "status": "passed"}]}, SHA_1),
+            ("suite-a", "s2", {"status": "failed", "observed_cases": [{"id": "c2", "status": "failed"}]}, SHA_2),
+        ])
+        self.assertEqual(bad["suite-a"]["status"], "failed")
+        # Duplicate shard -> rejected!
+        with self.assertRaisesRegex(ValueError, "duplicate recovered result"):
+            qr.reconcile_shard_suite_results([
+                ("suite-a", "s1", {"status": "passed", "observed_cases": []}, SHA_1),
+                ("suite-a", "s1", {"status": "passed", "observed_cases": []}, SHA_2),
+            ])
+        # Duplicate case across shards -> rejected!
+        with self.assertRaisesRegex(ValueError, "duplicate observed case"):
+            qr.reconcile_shard_suite_results([
+                ("suite-a", "s1", {"status": "passed", "observed_cases": [{"id": "c1", "status": "passed"}]}, SHA_1),
+                ("suite-a", "s2", {"status": "passed", "observed_cases": [{"id": "c1", "status": "passed"}]}, SHA_2),
+            ])
+        # Contradictory unsharded + sharded -> rejected!
+        with self.assertRaisesRegex(ValueError, "contradictory"):
+            qr.reconcile_shard_suite_results([
+                ("suite-a", None, {"status": "passed", "observed_cases": []}, SHA_1),
+                ("suite-a", "s1", {"status": "passed", "observed_cases": []}, SHA_2),
+            ])
+        # Full finalize-bundle rejects when shard 2 failed!
+        (ROOT / "target").mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=ROOT / "target") as tmp:
+            fx = self._build_workflow_layout(Path(tmp), multi_shard_fail_second=True)
+            proc = self._run_cli(fx)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertFalse(fx["out_acc"].exists())
+            diag = json.loads(fx["out_diag"].read_text(encoding="utf-8"))
+            self.assertEqual(diag["status"], "failed")
+            self.assertEqual(diag["failed_stage"], "invoke_finalize_cli")
+
+    def test_early_finalization_failure_always_writes_diagnostic_and_no_acceptance(self) -> None:
+        (ROOT / "target").mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=ROOT / "target") as tmp:
+            fx = self._build_workflow_layout(Path(tmp), omit_validation=True)
+            proc = self._run_cli(fx)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertFalse(fx["out_acc"].exists())
+            diag = json.loads(fx["out_diag"].read_text(encoding="utf-8"))
+            self.assertEqual(diag["status"], "failed")
+            self.assertEqual(diag["failed_stage"], "load_plan_and_validation")
+            self.assertIn("VALIDATION.json", diag["error"])
+
+        with tempfile.TemporaryDirectory(dir=ROOT / "target") as tmp:
+            fx = self._build_workflow_layout(Path(tmp), corrupt_asan_log=True)
+            proc = self._run_cli(fx)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertFalse(fx["out_acc"].exists())
+            diag = json.loads(fx["out_diag"].read_text(encoding="utf-8"))
+            self.assertEqual(diag["status"], "failed")
+            self.assertEqual(diag["failed_stage"], "verify_asan")
+            self.assertIn("sanitizer finding", diag["error"])
 
 
 class TestQualificationRecoveryNegativeControls(unittest.TestCase):

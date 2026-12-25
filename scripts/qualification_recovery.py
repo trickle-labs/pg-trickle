@@ -1080,6 +1080,7 @@ def verify_recovered_package_record(
     artifact_meta: dict[str, Any] | None = None,
     recovery_execution: dict[str, Any],
     output_dir: Path | None = None,
+    qualification_contract_path: Path | None = None,
 ) -> dict[str, Any]:
     """Verify a recovered platform package built for a platform in missing_platforms.
 
@@ -1181,7 +1182,9 @@ def verify_recovered_package_record(
         and pkg_identity.get("candidate_commit") == contract["runtime_candidate_commit"],
         f"recovered {platform} embedded candidate_commit does not match frozen runtime candidate",
     )
-    _verify_package_contract_identity(contract, pkg_identity, platform)
+    _verify_package_contract_identity(
+        contract, pkg_identity, platform, qualification_contract_path=qualification_contract_path
+    )
     leaked = [
         item["path"]
         for item in payload_manifest["files"]
@@ -1573,6 +1576,7 @@ def verify_recovery_run(
         "run_attempt": attempt,
         "event": run["event"],
         "head_sha": commit,
+        "status": run.get("status"),
         "conclusion": run.get("conclusion"),
     }
 
@@ -2503,8 +2507,14 @@ def replay_machine_case_count(
     }
 
 
-def _verify_package_contract_identity(contract: dict[str, Any], identity: dict[str, Any], platform: str) -> None:
-    qual_path = ROOT / contract["qualification_contract"]["path"]
+def _verify_package_contract_identity(
+    contract: dict[str, Any],
+    identity: dict[str, Any],
+    platform: str,
+    *,
+    qualification_contract_path: Path | None = None,
+) -> None:
+    qual_path = qualification_contract_path or (ROOT / contract["qualification_contract"]["path"])
     require(qual_path.is_file(), f"qualification contract missing: {qual_path}")
     require(
         file_digest(qual_path) == contract["qualification_contract"]["sha256"],
@@ -3071,9 +3081,11 @@ def finalize_acceptance(
     if orig_incomplete_field is not None:
         orig_qual_block["incomplete_evidence"] = orig_incomplete_field
 
+    acceptance_stage = "final" if recovery_execution.get("conclusion") == "success" else "provisional"
     return {
         "schema_version": 2,
         "original_evidence_state": evidence_state,
+        "acceptance_stage": acceptance_stage,
         "status": status,
         "overall_verdict": verdict,
         "release_disposition": disposition_text,
@@ -3435,8 +3447,10 @@ def build_publication_recovery_entry(
         "result_artifact_sha256 must be a 64-hex SHA-256 for publication-ready recovery entries",
     )
     require(
-        rec_exec.get("conclusion") == "success",
-        f"cannot emit publication recovery entry for non-success recovery conclusion: {rec_exec.get('conclusion')!r}",
+        rec_exec.get("conclusion") == "success"
+        and rec_exec.get("status", "completed") == "completed",
+        f"cannot emit publication recovery entry for incomplete or non-success recovery run: "
+        f"status={rec_exec.get('status')!r} conclusion={rec_exec.get('conclusion')!r}",
     )
     evidence_state = acceptance.get("original_evidence_state", "complete")
     qual_art = orig.get("qualification_result_artifact")
@@ -3480,6 +3494,434 @@ def build_publication_recovery_entry(
         "binds_to": binds_to,
         "recovered_stage_ids": [s["stage_id"] for s in acceptance["recovered_stages"]],
     }
+
+
+def reconcile_shard_suite_results(
+    shard_records: list[tuple[str, str | None, dict[str, Any], str]],
+) -> dict[str, dict[str, Any]]:
+    """Reconcile unsharded and multi-shard suite records without last-write-wins loss.
+
+    Each tuple is (suite_id, shard_id_or_none, parsed_result_json, file_sha256).
+    Rejects duplicate (suite_id, shard_id), mixing unsharded and sharded outputs for
+    the same suite, duplicate case IDs across shards, and fails closed if any shard
+    did not pass.
+    """
+    grouped: dict[str, list[tuple[str | None, dict[str, Any], str]]] = {}
+    seen_keys: set[tuple[str, str | None]] = set()
+    for suite_id, shard_id, data, file_sha in shard_records:
+        require(isinstance(suite_id, str) and bool(suite_id), "suite result is missing suite_id")
+        require(isinstance(data, dict), f"suite result for {suite_id!r} must be a JSON object")
+        key = (suite_id, shard_id)
+        require(key not in seen_keys, f"duplicate recovered result for suite={suite_id!r} shard={shard_id!r}")
+        seen_keys.add(key)
+        grouped.setdefault(suite_id, []).append((shard_id, data, file_sha))
+
+    reconciled: dict[str, dict[str, Any]] = {}
+    for suite_id in sorted(grouped):
+        entries = grouped[suite_id]
+        has_unsharded = any(shard_id is None for shard_id, _, _ in entries)
+        has_sharded = any(shard_id is not None for shard_id, _, _ in entries)
+        require(
+            not (has_unsharded and has_sharded),
+            f"contradictory unsharded and sharded results for suite {suite_id!r}",
+        )
+        if has_unsharded:
+            _, data, file_sha = entries[0]
+            reconciled[suite_id] = {
+                "status": data.get("status"),
+                "sha256": file_sha,
+                "observed_cases": list(data.get("observed_cases", [])),
+                "shards": [],
+            }
+            continue
+
+        # Multi-shard suite: deterministically merge all shards, preserve every case,
+        # reject duplicate case IDs, and fail closed if any shard did not pass.
+        ordered = sorted(entries, key=lambda item: str(item[0]))
+        merged_cases: list[dict[str, Any]] = []
+        seen_case_ids: set[str] = set()
+        statuses: list[str] = []
+        shard_digests: list[dict[str, Any]] = []
+        for shard_id, data, file_sha in ordered:
+            shard_status = str(data.get("status") or "failed")
+            statuses.append(shard_status)
+            shard_digests.append({"shard_id": shard_id, "sha256": file_sha, "status": shard_status})
+            for case in data.get("observed_cases", []):
+                require(isinstance(case, dict) and isinstance(case.get("id"), str) and bool(case["id"]),
+                        f"malformed observed_cases entry in suite={suite_id!r} shard={shard_id!r}")
+                cid = case["id"]
+                require(cid not in seen_case_ids,
+                        f"duplicate observed case {cid!r} across shards of suite {suite_id!r}")
+                seen_case_ids.add(cid)
+                merged_cases.append(dict(case))
+        agg_status = "passed" if statuses and all(s == "passed" for s in statuses) else "failed"
+        reconciled[suite_id] = {
+            "status": agg_status,
+            "sha256": release_evidence.canonical_digest(shard_digests),
+            "observed_cases": merged_cases,
+            "shards": shard_digests,
+        }
+    return reconciled
+
+
+def _write_diagnostic(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp")
+    tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+def collect_and_finalize_recovery_bundle(
+    *,
+    contract_path: Path,
+    input_dir: Path,
+    recovery_run_json: Path,
+    recovery_commit: str,
+    artifact_prefix: str,
+    output_acceptance: Path,
+    output_verified_dir: Path,
+    output_diagnostic: Path,
+    qualification_contract_path: Path | None = None,
+    orig_aggregate_zip: Path | None = None,
+    recovered_package_wrappers: dict[str, tuple[Path, dict[str, Any]]] | None = None,
+    artifact_name: str | None = None,
+) -> dict[str, Any]:
+    """Collect workflow-layout recovery artifacts, verify every obligation, and run finalize CLI.
+
+    Always initializes output_diagnostic before any verification begins and updates it
+    after every step (and on any exception) so early failures always leave a structured
+    diagnostic record without leaving a partial acceptance artifact behind.
+    """
+    resolved_artifact_name = artifact_name or f"{artifact_prefix}-acceptance"
+    diag: dict[str, Any] = {
+        "schema_version": 1,
+        "publication_eligible": False,
+        "status": "in_progress",
+        "stage": "init",
+        "steps_completed": [],
+        "failed_stage": None,
+        "error": None,
+        "original_evidence_state": None,
+        "cnpg_records": [],
+        "recovered_packages": [],
+        "asan_verified": False,
+        "suite_results_collected": [],
+        "criterion_shards_verified": [],
+        "acceptance_stage": None,
+    }
+    _write_diagnostic(output_diagnostic, diag)
+    output_verified_dir.mkdir(parents=True, exist_ok=True)
+    current_stage = "load_contract"
+    try:
+        contract = load_recovery_contract(contract_path)
+        evidence_state = contract.get("original_evidence_state", "complete")
+        diag["original_evidence_state"] = evidence_state
+        diag["steps_completed"].append(current_stage)
+
+        current_stage = "load_plan_and_validation"
+        plan_path = input_dir / "plan" / "RECOVERY-PLAN.json"
+        val_path = input_dir / "plan" / "VALIDATION.json"
+        require(plan_path.is_file(), f"missing RECOVERY-PLAN.json at {plan_path}")
+        require(val_path.is_file(), f"missing VALIDATION.json at {val_path}")
+        plan = read_json(plan_path)
+        validation = read_json(val_path)
+        require(validation.get("status") == "validated", "VALIDATION.json status is not 'validated'")
+        diag["steps_completed"].append(current_stage)
+
+        current_stage = "verify_recovery_run"
+        rec_run = read_json(recovery_run_json)
+        rec_exec = verify_recovery_run(
+            contract, rec_run, recovery_commit, require_in_progress=False
+        )
+        diag["acceptance_stage"] = "final" if rec_exec.get("conclusion") == "success" else "provisional"
+        diag["steps_completed"].append(current_stage)
+
+        current_stage = "verify_replay"
+        replay_records: list[tuple[str, str | None, dict[str, Any], str]] = []
+        for stage_id in plan["summary"]["replayed"]:
+            rec_path = input_dir / "replay" / f"{artifact_prefix}-replay-{stage_id}" / "replay-record.json"
+            require(rec_path.is_file(), f"missing replay record for {stage_id}: {rec_path}")
+            rdata = read_json(rec_path)
+            require(rdata.get("reexecuted") is False, f"replay record claims re-execution for {stage_id}")
+            derived_path = input_dir / "replay" / f"{artifact_prefix}-replay-{stage_id}" / "derived-result.json"
+            require(derived_path.is_file(), f"missing replay derived-result.json for {stage_id}: {derived_path}")
+            ddata = read_json(derived_path)
+            replay_records.append((stage_id, None, ddata, file_digest(derived_path)))
+        diag["steps_completed"].append(current_stage)
+
+        current_stage = "verify_cnpg"
+        cnpg_files: list[str] = []
+        for plat in plan.get("cnpg_rerun_platforms", []):
+            suffix = plat.replace("/", "-")
+            rec_path = input_dir / "cnpg" / f"{artifact_prefix}-cnpg-{suffix}" / "cnpg-build.json"
+            require(rec_path.is_file(), f"missing CNPG record for {plat}: {rec_path}")
+            data = read_json(rec_path)
+            require(data.get("status") == "passed", f"CNPG recovery failed for {plat}")
+            require(data.get("image", {}).get("published") is False, f"CNPG recovery must not publish ({plat})")
+            cnpg_files.append(str(rec_path))
+        diag["cnpg_records"] = cnpg_files
+        diag["steps_completed"].append(current_stage)
+
+        current_stage = "verify_shards"
+        for shard in plan.get("shard_reruns", []):
+            timing_path = (
+                input_dir / "shards" / f"{artifact_prefix}-shard-{shard['job_id']}"
+                / "timings" / f"{shard['lane']}--{shard['job_id']}.json"
+            )
+            require(timing_path.is_file(), f"missing shard timing record for {shard['job_id']}: {timing_path}")
+            data = read_json(timing_path)
+            require(data.get("status") == "passed", f"shard recovery failed for {shard['job_id']}")
+        diag["steps_completed"].append(current_stage)
+
+        current_stage = "verify_asan"
+        asan_record: dict[str, Any] | None = None
+        asan_record_path: Path | None = None
+        if plan.get("asan_rerun"):
+            asan_dir = input_dir / "shards" / f"{artifact_prefix}-shard-unsafe-asan"
+            timing_path = asan_dir / "timings" / "unsafe-asan--unsafe-asan.json"
+            require(timing_path.is_file(), f"missing ASan timing record: {timing_path}")
+            asan_record = verify_unsafe_asan_evidence(
+                expected_candidate_commit=contract["runtime_candidate_commit"],
+                workloads_log_path=asan_dir / "unsafe-asan" / "workloads.log",
+                image_build_log_path=asan_dir / "unsafe-asan" / "image-build.log",
+                image_inspect_path=asan_dir / "unsafe-asan" / "image-inspect.json",
+                timing_record=read_json(timing_path),
+            )
+            asan_record_path = output_verified_dir / "asan-record.json"
+            asan_record_path.write_text(json.dumps(asan_record, indent=2) + "\n", encoding="utf-8")
+            diag["asan_verified"] = True
+        diag["steps_completed"].append(current_stage)
+
+        current_stage = "verify_recovered_packages"
+        recovered_pkg_paths: list[str] = []
+        recovered_pkg_records: list[dict[str, Any]] = []
+        for platform in plan.get("native_package_reruns", []):
+            folder = input_dir / "native" / f"{artifact_prefix}-native-{platform}"
+            rec_path = folder / "recovered-package.json"
+            require(rec_path.is_file(), f"missing recovered-package.json for {platform}: {rec_path}")
+            rec = read_json(rec_path)
+            provided = (recovered_package_wrappers or {}).get(platform)
+            require(provided is not None, f"missing verified wrapper archive and artifact metadata for recovered platform {platform}")
+            wrapper_path, art_meta = provided
+            verified_pkg = verify_recovered_package_record(
+                contract,
+                platform=platform,
+                package_wrapper=wrapper_path,
+                identity_record=rec,
+                artifact_meta=art_meta,
+                recovery_execution=rec_exec,
+                qualification_contract_path=qualification_contract_path,
+            )
+            out_pkg = output_verified_dir / f"recovered-package-{platform}.json"
+            out_pkg.write_text(json.dumps(verified_pkg, indent=2) + "\n", encoding="utf-8")
+            recovered_pkg_paths.append(str(out_pkg))
+            recovered_pkg_records.append(verified_pkg)
+        diag["recovered_packages"] = [p["platform"] for p in recovered_pkg_records]
+        diag["steps_completed"].append(current_stage)
+
+        current_stage = "collect_suite_and_criterion_evidence"
+        qual_art: dict[str, Any] | None = None
+        orig_suite_records: list[tuple[str, str | None, dict[str, Any], str]] = []
+        criterion_comparisons: dict[str, dict[str, Any]] = {}
+        criterion_raw_dir = output_verified_dir / "criterion-raw"
+        criterion_raw_dir.mkdir(parents=True, exist_ok=True)
+        planned_crit_shards = {s["shard_id"]: s for s in plan_mod.get_suite_shards("criterion-regression")}
+        criterion_reexecuted = False
+
+        if evidence_state == "complete":
+            agg = next(
+                (a for a in contract["evidence_artifacts"] if a.get("role") == "aggregate-evidence" and a.get("release_evidence_sha256")),
+                None,
+            )
+            if agg is not None:
+                qual_art = {
+                    "id": agg["id"],
+                    "name": agg["name"],
+                    "sha256": agg["sha256"],
+                    "release_evidence_sha256": agg["release_evidence_sha256"],
+                }
+                if orig_aggregate_zip is not None:
+                    verify_zip(orig_aggregate_zip, agg["sha256"])
+                    agg_dir = output_verified_dir / "orig-aggregate"
+                    extract_zip(orig_aggregate_zip, agg_dir)
+                    ev_file = agg_dir / "RELEASE-EVIDENCE.json"
+                    require(ev_file.is_file(), "original aggregate zip is missing RELEASE-EVIDENCE.json")
+                    require(file_digest(ev_file) == agg["release_evidence_sha256"], "RELEASE-EVIDENCE.json SHA-256 mismatch")
+                    ev_doc = read_json(ev_file)
+                    for item in ev_doc.get("executed_suites", []):
+                        if isinstance(item, dict) and isinstance(item.get("suite_id"), str):
+                            orig_suite_records.append((
+                                item["suite_id"],
+                                None,
+                                item,
+                                digest(json.dumps(item, sort_keys=True).encode("utf-8")),
+                            ))
+                    for shard_id in planned_crit_shards:
+                        meas_path = agg_dir / f"raw/criterion--{shard_id}.json"
+                        if meas_path.is_file() and "criterion_policy" in contract:
+                            meas = read_json(meas_path)
+                            raw_rel = meas["raw_evidence"][0]["path"].removeprefix("qualification-logs/")
+                            raw_archive = agg_dir / raw_rel
+                            if raw_archive.is_file():
+                                vc = verify_criterion_paired_report(
+                                    meas,
+                                    expected_candidate_commit=contract["runtime_candidate_commit"],
+                                    expected_baseline_version=contract["criterion_policy"]["baseline_version"],
+                                    expected_baseline_commit=contract["criterion_policy"]["baseline_commit"],
+                                    expected_shard_id=shard_id,
+                                    expected_source_run_id=str(contract["source_run"]["run_id"]),
+                                    raw_archive_path=raw_archive,
+                                )
+                                (criterion_raw_dir / raw_archive.name).write_bytes(raw_archive.read_bytes())
+                                criterion_comparisons[shard_id] = vc
+
+        # Collect recovered shard outputs using (suite_id, shard_id) reconciliation.
+        recovered_records: list[tuple[str, str | None, dict[str, Any], str]] = []
+        for shard in plan.get("shard_reruns", []):
+            shard_root = input_dir / "shards" / f"{artifact_prefix}-shard-{shard['job_id']}"
+            res_dir = shard_root / "results"
+            if res_dir.is_dir():
+                for res_file in sorted(res_dir.glob("*.json")):
+                    if res_file.name.endswith(".installation.json"):
+                        continue
+                    data = read_json(res_file)
+                    sid = data.get("suite_id", res_file.stem)
+                    exec_shard = data.get("execution_shard")
+                    sh_id = exec_shard.get("shard_id") if isinstance(exec_shard, dict) else data.get("shard_id")
+                    recovered_records.append((sid, sh_id, data, file_digest(res_file)))
+            shards_sub = shard_root / "shards"
+            if shards_sub.is_dir():
+                for suite_dir in sorted(p for p in shards_sub.iterdir() if p.is_dir()):
+                    for sh_file in sorted(suite_dir.glob("*.json")):
+                        if sh_file.name.endswith(".installation.json"):
+                            continue
+                        data = read_json(sh_file)
+                        sid = data.get("suite_id", suite_dir.name)
+                        exec_shard = data.get("execution_shard")
+                        sh_id = (
+                            exec_shard.get("shard_id")
+                            if isinstance(exec_shard, dict) and exec_shard.get("shard_id")
+                            else sh_file.stem
+                        )
+                        recovered_records.append((sid, sh_id, data, file_digest(sh_file)))
+            if shard["job_id"] in planned_crit_shards and "criterion_policy" in contract:
+                shard_id = shard["job_id"]
+                meas_path = shard_root / f"raw/criterion--{shard_id}.json"
+                if meas_path.is_file():
+                    meas = read_json(meas_path)
+                    raw_rel = meas["raw_evidence"][0]["path"].removeprefix("qualification-logs/")
+                    raw_archive = shard_root / raw_rel
+                    vc = verify_criterion_paired_report(
+                        meas,
+                        expected_candidate_commit=contract["runtime_candidate_commit"],
+                        expected_baseline_version=contract["criterion_policy"]["baseline_version"],
+                        expected_baseline_commit=contract["criterion_policy"]["baseline_commit"],
+                        expected_shard_id=shard_id,
+                        expected_source_run_id=str(rec_exec["run_id"]),
+                        raw_archive_path=raw_archive,
+                    )
+                    vc["reexecuted"] = True
+                    (criterion_raw_dir / raw_archive.name).write_bytes(raw_archive.read_bytes())
+                    criterion_comparisons[shard_id] = vc
+                    criterion_reexecuted = True
+
+        # Start with original suites, then overlay reconciled replay/recovered suites
+        # without ever letting one shard overwrite another shard of the same suite.
+        suite_results = reconcile_shard_suite_results(orig_suite_records)
+        replayed_reconciled = reconcile_shard_suite_results(replay_records)
+        recovered_reconciled = reconcile_shard_suite_results(recovered_records)
+        suite_results.update(replayed_reconciled)
+        suite_results.update(recovered_reconciled)
+        diag["suite_results_collected"] = sorted(suite_results)
+        diag["criterion_shards_verified"] = sorted(criterion_comparisons)
+
+        criterion_payload: dict[str, Any] | None = None
+        if criterion_comparisons and "criterion_policy" in contract:
+            ordered_comps = [criterion_comparisons[s] for s in sorted(criterion_comparisons)]
+            crit_sha = release_evidence.canonical_digest(ordered_comps)
+            criterion_payload = {
+                "status": "passed",
+                "methodology": "median-of-three-paired",
+                "policy": contract["criterion_policy"],
+                "reexecuted": criterion_reexecuted,
+                "comparisons": ordered_comps,
+                "diagnostic_warnings": [
+                    {"shard_id": c["shard_id"], **w}
+                    for c in ordered_comps
+                    for w in c.get("diagnostic_warnings", [])
+                ],
+                "evidence_sha256": crit_sha,
+            }
+            if set(criterion_comparisons) == set(planned_crit_shards):
+                suite_results["criterion-regression"] = {
+                    "status": "passed",
+                    "sha256": crit_sha,
+                    "observed_cases": [],
+                }
+                diag["suite_results_collected"] = sorted(suite_results)
+        diag["steps_completed"].append(current_stage)
+
+        current_stage = "invoke_finalize_cli"
+        final_inputs_path = output_verified_dir / "final-inputs.json"
+        final_inputs_path.write_text(
+            json.dumps(
+                {
+                    "qualification_result_artifact": qual_art,
+                    "packages": list(contract["packages"]),
+                    "recovered_packages": recovered_pkg_records,
+                    "suite_results": suite_results,
+                    "criterion": criterion_payload,
+                    "unsafe_asan": asan_record,
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        cmd = [
+            sys.executable,
+            str(ROOT / "scripts/qualification_recovery.py"),
+            "finalize",
+            "--contract",
+            str(contract_path),
+            "--validation-record",
+            str(val_path),
+            "--plan-record",
+            str(plan_path),
+            "--inputs-json",
+            str(final_inputs_path),
+            "--artifact-name",
+            resolved_artifact_name,
+            "--output",
+            str(output_acceptance),
+        ]
+        if qualification_contract_path is not None:
+            cmd.extend(["--qualification-contract", str(qualification_contract_path)])
+        for rec_file in cnpg_files:
+            cmd.extend(["--cnpg-record", rec_file])
+        for rec_pkg_file in recovered_pkg_paths:
+            cmd.extend(["--recovered-package-record", rec_pkg_file])
+        if asan_record_path is not None:
+            cmd.extend(["--asan-record", str(asan_record_path)])
+
+        proc = subprocess.run(cmd, cwd=ROOT, text=True, capture_output=True, check=False)
+        if proc.returncode != 0:
+            if output_acceptance.exists():
+                output_acceptance.unlink()
+            raise ValueError(f"finalize CLI rejected recovery acceptance (exit {proc.returncode}): {proc.stderr.strip()}")
+        diag["status"] = "accepted"
+        diag["stage"] = "complete"
+        diag["steps_completed"].append(current_stage)
+        _write_diagnostic(output_diagnostic, diag)
+        return json.loads(output_acceptance.read_text(encoding="utf-8"))
+    except Exception as exc:
+        if output_acceptance.exists():
+            output_acceptance.unlink()
+        diag["status"] = "failed"
+        diag["failed_stage"] = current_stage
+        diag["error"] = str(exc)
+        _write_diagnostic(output_diagnostic, diag)
+        raise
 
 
 def _cmd_validate_contract(args: argparse.Namespace) -> dict[str, Any]:
@@ -3724,6 +4166,30 @@ def _cmd_finalize(args: argparse.Namespace) -> dict[str, Any]:
     return record
 
 
+def _cmd_finalize_bundle(args: argparse.Namespace) -> dict[str, Any]:
+    wrappers: dict[str, tuple[Path, dict[str, Any]]] = {}
+    if args.recovered_wrapper:
+        for item in args.recovered_wrapper:
+            parts = item.split("=", 2)
+            require(len(parts) == 3, f"invalid --recovered-wrapper spec (expected PLATFORM=WRAPPER_ZIP=META_JSON): {item!r}")
+            plat, wrap_path, meta_path = parts
+            wrappers[plat] = (Path(wrap_path), read_json(Path(meta_path)))
+    return collect_and_finalize_recovery_bundle(
+        contract_path=args.contract,
+        input_dir=args.input_dir,
+        recovery_run_json=args.recovery_run_json,
+        recovery_commit=args.recovery_commit,
+        artifact_prefix=args.artifact_prefix,
+        output_acceptance=args.output,
+        output_verified_dir=args.verified_dir,
+        output_diagnostic=args.diagnostic_output,
+        qualification_contract_path=args.qualification_contract,
+        orig_aggregate_zip=args.orig_aggregate_zip,
+        recovered_package_wrappers=wrappers,
+        artifact_name=args.artifact_name,
+    )
+
+
 def _cmd_extract_package(args: argparse.Namespace) -> dict[str, Any]:
     contract = load_recovery_contract(args.contract)
     pkg_spec = next((p for p in contract["packages"] if p["platform"] == args.platform), None)
@@ -3861,6 +4327,20 @@ def main(argv: list[str] | None = None) -> int:
     p_fin.add_argument("--artifact-name", default="qualification-recovery-acceptance")
     p_fin.add_argument("--output", type=Path, required=True)
 
+    p_fb = sub.add_parser("finalize-bundle", help="Collect workflow-layout recovery artifacts, update diagnostics, and invoke finalize CLI")
+    p_fb.add_argument("--contract", type=Path, required=True)
+    p_fb.add_argument("--qualification-contract", type=Path)
+    p_fb.add_argument("--input-dir", type=Path, required=True)
+    p_fb.add_argument("--recovery-run-json", type=Path, required=True)
+    p_fb.add_argument("--recovery-commit", required=True)
+    p_fb.add_argument("--artifact-prefix", required=True)
+    p_fb.add_argument("--orig-aggregate-zip", type=Path)
+    p_fb.add_argument("--recovered-wrapper", action="append", help="PLATFORM=WRAPPER_ZIP=ARTIFACT_META_JSON")
+    p_fb.add_argument("--verified-dir", type=Path, required=True)
+    p_fb.add_argument("--diagnostic-output", type=Path, required=True)
+    p_fb.add_argument("--artifact-name")
+    p_fb.add_argument("--output", type=Path, required=True)
+
     p_acc = sub.add_parser("validate-acceptance", help="Validate a v2 acceptance record for #1784 publication")
     p_acc.add_argument("--acceptance", type=Path, required=True)
     p_acc.add_argument("--expected-version")
@@ -3896,6 +4376,8 @@ def main(argv: list[str] | None = None) -> int:
             out = _cmd_replay(args)
         elif args.command == "finalize":
             out = _cmd_finalize(args)
+        elif args.command == "finalize-bundle":
+            out = _cmd_finalize_bundle(args)
         else:
             out = _cmd_validate_acceptance(args)
         print(json.dumps(out, indent=2))

@@ -2523,6 +2523,41 @@ class TestIncompleteEvidencePublicationConsumer(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "approved recovery run"):
                 pub._validate_publication_manifest_v2(bad_pkg_run)
 
+    def test_publication_rejects_in_progress_failed_and_cancelled_recovery_runs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fx = self._build_fixture(root)
+            manifest = fx["manifest"]
+            real_load = pub.qualification_recovery.load_recovery_contract
+            real_is_file = Path.is_file
+            for bad_status, bad_conclusion in (
+                ("in_progress", None),
+                ("completed", "failure"),
+                ("completed", "cancelled"),
+                ("completed", "timed_out"),
+            ):
+                with self.subTest(status=bad_status, conclusion=bad_conclusion):
+                    bad_run = dict(fx["recovery_run"], status=bad_status, conclusion=bad_conclusion)
+                    rec_inputs = [{
+                        "run_id": 1002,
+                        "run": bad_run,
+                        "artifact_index": {"total_count": len(fx["rec_artifacts"]), "artifacts": fx["rec_artifacts"]},
+                        "artifact_zip": str(fx["rec_zip"]),
+                        "approval_comment": fx["rec_comment"],
+                        "permission": fx["perm"],
+                    }]
+                    with patch.object(pub.qualification_recovery, "load_recovery_contract", side_effect=lambda _p: real_load(fx["rec_contract_path"])), \
+                         patch.object(Path, "is_file", autospec=True, side_effect=lambda p: True if str(p).endswith("v0.111.0-recovery.json") else real_is_file(p)):
+                        with self.assertRaises(ValueError):
+                            pub.verify_evidence_v2(
+                                manifest,
+                                fx["source_run"],
+                                {"total_count": len(fx["orig_artifacts"]), "artifacts": fx["orig_artifacts"]},
+                                None,
+                                rec_inputs,
+                                root / f"out-{bad_status}-{bad_conclusion}",
+                            )
+
 
 class TestWorkflowJobPrerequisites(unittest.TestCase):
     def test_workflow_jobs_invoking_publisher_checkout_and_setup_python(self) -> None:
