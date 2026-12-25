@@ -210,14 +210,16 @@ jobs:
           mkdir -p pub-input/recoveries pub-verified/evidence pub-verified/packages
           python3 scripts/publish_qualified_release.py publication-plan --manifest "$CONTRACT" --output pub-input/plan.json
           SRC_RUN="$(jq -r '.source_run.run_id' pub-input/plan.json)"
-          EV_ART="$(jq -r '.qualification_evidence.artifact_id' pub-input/plan.json)"
+          EV_ART="$(jq -r '.qualification_evidence.artifact_id // empty' pub-input/plan.json)"
           gh api "repos/${GITHUB_REPOSITORY}/issues/comments/$(jq -r '.authorization.approval_comment_id' "$CONTRACT")" > pub-input/auth-comment.json
           gh api "repos/${GITHUB_REPOSITORY}/collaborators/$(jq -r '.authorization.approved_by' "$CONTRACT")/permission" > pub-input/auth-permission.json
           gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${SRC_RUN}" > pub-input/source-run.json
           gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${SRC_RUN}/artifacts?per_page=100" --slurp \
             | jq '{total_count: .[0].total_count, artifacts: map(.artifacts) | add}' > pub-input/source-artifacts.json
           gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" > pub-input/publication-run.json
-          gh api --method GET "repos/${GITHUB_REPOSITORY}/actions/artifacts/${EV_ART}/zip" > "pub-input/${EV_ART}.zip"
+          if [[ -n "$EV_ART" ]]; then
+            gh api --method GET "repos/${GITHUB_REPOSITORY}/actions/artifacts/${EV_ART}/zip" > "pub-input/${EV_ART}.zip"
+          fi
           while read -r recovery; do
             RUN_ID="$(jq -r '.recovery_workflow.run_id' <<< "$recovery")"
             ART_ID="$(jq -r '.result_artifact.id' <<< "$recovery")"
@@ -289,11 +291,16 @@ jobs:
             --publication-manifest "$CONTRACT" \
             --comment-json pub-input/auth-comment.json --permission-json pub-input/auth-permission.json \
             --route publication-only
+          EV_ART="$(jq -r '.qualification.evidence.artifact_id // empty' "$CONTRACT")"
+          EV_ARGS=()
+          if [[ -n "$EV_ART" ]]; then
+            EV_ARGS+=(--evidence-zip "pub-input/${EV_ART}.zip")
+          fi
           python3 scripts/publish_qualified_release.py verify-evidence-v2 \
             --manifest "$CONTRACT" \
             --source-run-json pub-input/source-run.json \
             --source-artifacts-json pub-input/source-artifacts.json \
-            --evidence-zip "pub-input/$(jq -r '.qualification.evidence.artifact_id' "$CONTRACT").zip" \
+            "${EV_ARGS[@]}" \
             --recovery-inputs-json pub-input/recovery-inputs.json \
             --output-dir pub-verified/evidence
           python3 scripts/publish_qualified_release.py verify-packages \
@@ -382,11 +389,16 @@ jobs:
           VERSION="${{ steps.meta.outputs.release_version }}"
           ACCEPTED_SHA="${{ steps.meta.outputs.accepted_sha }}"
           git show "${ACCEPTED_SHA}:CHANGELOG.md" > pub-input/accepted-CHANGELOG.md
+          EV_ART="$(jq -r '.qualification.evidence.artifact_id // empty' "$CONTRACT")"
+          EV_ARGS=()
+          if [[ -n "$EV_ART" ]]; then
+            EV_ARGS+=(--evidence-zip "pub-input/${EV_ART}.zip")
+          fi
           python3 scripts/publish_qualified_release.py stage-github-release-v2 \
             --manifest "$CONTRACT" \
             --packages-json pub-verified/PACKAGES.json \
             --pgxn-archive "pub-verified/pg_trickle-${VERSION}.zip" \
-            --evidence-zip "pub-input/$(jq -r '.qualification.evidence.artifact_id' "$CONTRACT").zip" \
+            "${EV_ARGS[@]}" \
             --recovery-inputs-json pub-input/recovery-inputs.json \
             --changelog pub-input/accepted-CHANGELOG.md \
             --authorization-json pub-verified/AUTHORIZATION.json \
@@ -482,16 +494,20 @@ jobs:
                 PUB_RUN_ARGS+=(--publication-run-json pub-verified/existing-publication-run.json)
                 PUB_RUN_ARGS+=(--publication-run-jobs-json pub-verified/existing-publication-run-jobs.json)
               fi
+              EV_ARGS=()
               if [[ "$(jq -r '.schema_version' "$CONTRACT")" == "1" ]]; then
-                EVIDENCE_ZIP="pub-input/$(jq -r '.expected_evidence.release_evidence_artifact_id' "$CONTRACT").zip"
+                EV_ARGS+=(--evidence-zip "pub-input/$(jq -r '.expected_evidence.release_evidence_artifact_id' "$CONTRACT").zip")
               else
-                EVIDENCE_ZIP="pub-input/$(jq -r '.qualification.evidence.artifact_id' "$CONTRACT").zip"
+                EV_ART="$(jq -r '.qualification.evidence.artifact_id // empty' "$CONTRACT")"
+                if [[ -n "$EV_ART" ]]; then
+                  EV_ARGS+=(--evidence-zip "pub-input/${EV_ART}.zip")
+                fi
               fi
               python3 scripts/publish_qualified_release.py check-github-release-conflict \
                 --manifest "$CONTRACT" --release-json pub-verified/existing-release.json \
                 --sums-file pub-verified/release-files/SHA256SUMS.txt \
                 --existing-assets-dir pub-verified/existing-release-assets \
-                --evidence-zip "$EVIDENCE_ZIP" "${PUB_RUN_ARGS[@]}" \
+                "${EV_ARGS[@]}" "${PUB_RUN_ARGS[@]}" \
                 --output pub-verified/github-release-state.json
             elif [[ "$REL_HTTP" == "404" ]]; then
               rm -f pub-verified/existing-release-api.json
