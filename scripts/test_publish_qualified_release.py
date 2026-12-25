@@ -12,7 +12,7 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -1515,7 +1515,12 @@ class PublishQualifiedReleaseTests(unittest.TestCase):
         }
         existing = {
             **stable,
-            "publication_tooling_commit": manifest["publication_tooling_commit"],
+            "publication_tooling_commit": "2" * 40,
+            "publication_authorization": {
+                "issue": manifest["authorization"]["issue"], "comment_id": 9902, "approved_by": "grove",
+                "approved_permission": "admin", "contract_sha256": "8" * 64,
+                "created_at": "2026-12-25T00:00:00Z", "body_sha256": "9" * 64,
+            },
             "publication_run": {
                 "id": 9903, "run_attempt": 1,
                 "workflow_path": pub.PUBLICATION_WORKFLOW, "head_sha": "4" * 40,
@@ -1524,6 +1529,14 @@ class PublishQualifiedReleaseTests(unittest.TestCase):
         staged = {
             **stable,
             "publication_tooling_commit": manifest["publication_tooling_commit"],
+            "publication_authorization": {
+                "issue": manifest["authorization"]["issue"],
+                "comment_id": manifest["authorization"]["approval_comment_id"],
+                "approved_by": manifest["authorization"]["approved_by"],
+                "approved_permission": "admin",
+                "contract_sha256": manifest["authorization"]["contract_sha256"],
+                "created_at": "2026-12-25T01:00:00Z", "body_sha256": "b" * 64,
+            },
             "publication_run": {
                 "id": 9904, "run_attempt": 1,
                 "workflow_path": pub.PUBLICATION_WORKFLOW, "head_sha": "5" * 40,
@@ -1541,9 +1554,22 @@ class PublishQualifiedReleaseTests(unittest.TestCase):
             "name": pub.PUBLICATION_RELEASE_JOB, "run_id": 9903, "run_attempt": 1,
             "head_sha": "4" * 40, "status": "completed", "conclusion": "failure",
         }]}
-        with patch.object(pub, "verify_publication_tooling_revision") as verify_tooling:
+        historical_manifest = {**manifest, "publication_tooling_commit": "2" * 40}
+        with patch.object(pub.subprocess, "run", return_value=Mock(returncode=0)) as ancestry, \
+             patch.object(pub, "verify_publication_tooling_revision") as verify_tooling:
             pub._verify_existing_publication_provenance(manifest, existing, staged, run_doc, run_jobs_doc)
-        verify_tooling.assert_called_once_with(manifest, "4" * 40, pub.ROOT)
+        ancestry.assert_called_once_with(
+            ["git", "merge-base", "--is-ancestor", "2" * 40, manifest["publication_tooling_commit"]],
+            cwd=pub.ROOT, capture_output=True,
+        )
+        verify_tooling.assert_called_once_with(historical_manifest, "4" * 40, pub.ROOT)
+        with patch.object(pub.subprocess, "run", return_value=Mock(returncode=1)), \
+             self.assertRaisesRegex(ValueError, "not an ancestor"):
+            pub._verify_existing_publication_provenance(manifest, existing, staged, run_doc, run_jobs_doc)
+        with self.assertRaisesRegex(ValueError, "staged publication provenance"):
+            pub._verify_existing_publication_provenance(
+                manifest, existing, {**staged, "publication_tooling_commit": "2" * 40}, run_doc, run_jobs_doc,
+            )
         run_doc["run_attempt"] = 2
         with self.assertRaisesRegex(ValueError, "official main-branch workflow attempt"):
             pub._verify_existing_publication_provenance(manifest, existing, staged, run_doc, run_jobs_doc)

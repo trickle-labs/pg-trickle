@@ -2834,11 +2834,35 @@ def _verify_existing_publication_provenance(
     if manifest["schema_version"] == 1:
         dynamic.add("publication_tooling_commit")
     else:
+        historical_tooling = existing.get("publication_tooling_commit")
+        historical_authorization = existing.get("publication_authorization")
+        staged_authorization = staged.get("publication_authorization")
+        current_authorization = manifest["authorization"]
         require(
-            existing.get("publication_tooling_commit") == manifest["publication_tooling_commit"]
-            and staged.get("publication_tooling_commit") == manifest["publication_tooling_commit"],
-            "existing publication provenance conflicts with the authorized tooling revision",
+            staged.get("publication_tooling_commit") == manifest["publication_tooling_commit"]
+            and isinstance(staged_authorization, dict)
+            and staged_authorization.get("issue") == current_authorization["issue"]
+            and staged_authorization.get("comment_id") == current_authorization["approval_comment_id"]
+            and staged_authorization.get("approved_by") == current_authorization["approved_by"]
+            and staged_authorization.get("approved_permission") == "admin"
+            and staged_authorization.get("contract_sha256") == current_authorization["contract_sha256"]
+            and isinstance(staged_authorization.get("created_at"), str)
+            and SHA256_RE.fullmatch(staged_authorization.get("body_sha256", "")) is not None,
+            "staged publication provenance does not match the current authorized tooling and approval",
         )
+        require(
+            isinstance(historical_tooling, str) and SHA40_RE.fullmatch(historical_tooling) is not None
+            and isinstance(historical_authorization, dict)
+            and historical_authorization.get("issue") == manifest["authorization"]["issue"]
+            and _is_pos_int(historical_authorization.get("comment_id"))
+            and isinstance(historical_authorization.get("approved_by"), str)
+            and historical_authorization.get("approved_permission") == "admin"
+            and SHA256_RE.fullmatch(historical_authorization.get("contract_sha256", "")) is not None
+            and isinstance(historical_authorization.get("created_at"), str)
+            and SHA256_RE.fullmatch(historical_authorization.get("body_sha256", "")) is not None,
+            "existing publication provenance has malformed historical tooling or authorization",
+        )
+        dynamic.update({"publication_tooling_commit", "publication_authorization"})
     require(
         {key: value for key, value in existing.items() if key not in dynamic}
         == {key: value for key, value in staged.items() if key not in dynamic},
@@ -2868,6 +2892,13 @@ def _verify_existing_publication_provenance(
         and isinstance(run_jobs_doc.get("jobs"), list),
         "existing publication provenance is not bound to an official main-branch workflow attempt",
     )
+    if manifest["schema_version"] == 2:
+        ancestry = subprocess.run(
+            ["git", "merge-base", "--is-ancestor", historical_tooling, manifest["publication_tooling_commit"]],
+            cwd=repo_root, capture_output=True,
+        )
+        require(ancestry.returncode == 0,
+                "existing publication provenance tooling is not an ancestor of the authorized tooling revision")
     validate_jobs = [
         job for job in run_jobs_doc["jobs"]
         if isinstance(job, dict) and job.get("name") == PUBLICATION_VALIDATE_JOB
@@ -2895,7 +2926,8 @@ def _verify_existing_publication_provenance(
         "existing publication provenance has no completed GitHub Release stage for its exact workflow attempt",
     )
     if manifest["schema_version"] == 2:
-        verify_publication_tooling_revision(manifest, publication_run["head_sha"], repo_root)
+        historical_manifest = {**manifest, "publication_tooling_commit": existing["publication_tooling_commit"]}
+        verify_publication_tooling_revision(historical_manifest, publication_run["head_sha"], repo_root)
 
 
 def verify_publication_tooling_revision(manifest: dict, revision: str, repo_root: Path = ROOT) -> None:
