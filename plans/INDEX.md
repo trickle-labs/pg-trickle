@@ -18,6 +18,7 @@
 | [PLAN_0_105_2.md](PLAN_0_105_2.md) | PLAN | v0.105.2 implementation plan |
 | [PLAN_0_110_0.md](PLAN_0_110_0.md) | PLAN | v0.110.0 implementation plan |
 | [PLAN_0_111_0.md](PLAN_0_111_0.md) | PLAN | v0.111.0 implementation plan |
+| [PLAN_0_112_0.md](PLAN_0_112_0.md) | PLAN | v0.112.0 implementation plan |
 | [PLAN_DVM_COMPOSITION_CORRECTNESS.md](PLAN_DVM_COMPOSITION_CORRECTNESS.md) | PLAN | Implementation Plan: Composition-Aware Differential Correctness Testing for `pg_trickle` |
 | [PLAN_EDGE_CASES.md](PLAN_EDGE_CASES.md) | PLAN | PLAN: Edge Cases — Catalogue, Workarounds & Prioritised Remediation |
 | [PLAN_FULL_REFRESH_AVAILABILITY.md](PLAN_FULL_REFRESH_AVAILABILITY.md) | PLAN | Design Plan: Availability-Preserving FULL Refresh with Protected Shadow Construction, C… |
