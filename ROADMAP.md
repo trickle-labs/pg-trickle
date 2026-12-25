@@ -34,6 +34,15 @@ provenance and qualification record are in [tracker #1755](https://github.com/tr
 
 </details>
 
+## Next planned release
+
+[v0.112.0](plans/PLAN_0_112_0.md) targets first-class TimescaleDB hypertable
+**source** compatibility ([#1659](https://github.com/trickle-labs/pg-trickle/issues/1659)):
+real-extension multi-version qualification, chunk lifecycle and capture reconciliation,
+time-series functions, protected TRIM/RETAIN, and the operational contract.
+Implementation and qualification have not started; this does not change the
+v0.111.0 scope or current support claims.
+
 ## Release constraints
 
 - Preserve committed changes and transaction durability.
