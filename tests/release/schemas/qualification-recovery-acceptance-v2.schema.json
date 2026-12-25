@@ -36,6 +36,7 @@
     "overall_verdict": { "enum": ["accepted", "rejected"] },
     "release_disposition": { "type": "string", "minLength": 1 },
     "release_version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?$" },
+    "original_evidence_state": { "enum": ["complete", "incomplete"] },
     "runtime_candidate_commit": { "$ref": "#/$defs/sha40" },
     "intended_release_commit": { "$ref": "#/$defs/sha40" },
     "recovery_tooling_commit": { "$ref": "#/$defs/sha40" },
@@ -73,13 +74,34 @@
         "conclusion": { "enum": ["failure", "cancelled", "timed_out", "startup_failure"] },
         "candidate_commit": { "$ref": "#/$defs/sha40" },
         "qualification_result_artifact": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": ["id", "name", "sha256", "release_evidence_sha256"],
+              "properties": {
+                "id": { "type": "integer", "minimum": 1 },
+                "name": { "type": "string", "minLength": 1 },
+                "sha256": { "$ref": "#/$defs/sha256" },
+                "release_evidence_sha256": { "$ref": "#/$defs/sha256" }
+              }
+            }
+          ]
+        },
+        "incomplete_evidence": {
           "type": "object",
-          "required": ["id", "name", "sha256", "release_evidence_sha256"],
+          "required": [
+            "reason",
+            "original_aggregate_status",
+            "required_missing_stages",
+            "reusable_original_stages"
+          ],
           "properties": {
-            "id": { "type": "integer", "minimum": 1 },
-            "name": { "type": "string", "minLength": 1 },
-            "sha256": { "$ref": "#/$defs/sha256" },
-            "release_evidence_sha256": { "$ref": "#/$defs/sha256" }
+            "reason": { "type": "string", "minLength": 10 },
+            "original_aggregate_status": { "enum": ["missing", "corrupt", "expired", "incomplete"] },
+            "required_missing_stages": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
+            "reusable_original_stages": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
+            "available_artifacts": { "type": "array", "items": { "type": "object" } }
           }
         }
       }
@@ -167,7 +189,50 @@
         "invalidated_package_dependents": { "type": "array", "items": { "type": "string" } }
       }
     },
-    "packages": { "type": "array" },
+    "packages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["platform", "artifact_id", "artifact_name", "artifact_sha256", "package_sha256"],
+        "properties": {
+          "platform": { "enum": ["linux-amd64", "linux-arm64", "macos-arm64", "windows-amd64"] },
+          "artifact_id": { "type": "integer", "minimum": 1 },
+          "artifact_name": { "type": "string", "minLength": 1 },
+          "artifact_sha256": { "$ref": "#/$defs/sha256" },
+          "package_sha256": { "$ref": "#/$defs/sha256" },
+          "origin": { "enum": ["original", "recovered"] },
+          "source_run_id": { "type": "integer", "minimum": 1 },
+          "source_run_attempt": { "type": "integer", "minimum": 1 },
+          "recovery_implementation_commit": { "$ref": "#/$defs/sha40" },
+          "native_arch": { "type": "string", "minLength": 1 },
+          "payload_sha256": { "$ref": "#/$defs/sha256" },
+          "payload_files": { "type": "integer", "minimum": 1 },
+          "candidate_commit": { "$ref": "#/$defs/sha40" }
+        }
+      }
+    },
+    "unsafe_asan": {
+      "type": ["object", "null"],
+      "properties": {
+        "status": { "enum": ["passed", "failed", "blocked"] },
+        "lane": { "const": "unsafe-asan" },
+        "job_id": { "const": "unsafe-asan" },
+        "candidate_commit": { "$ref": "#/$defs/sha40" },
+        "instrumented": { "type": "boolean" },
+        "features": { "type": "array", "items": { "type": "string" } },
+        "dockerfile": { "type": "string", "minLength": 1 },
+        "image_id": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+        "image_tag": { "type": "string", "minLength": 1 },
+        "workloads_log_sha256": { "$ref": "#/$defs/sha256" },
+        "image_build_log_sha256": { "$ref": "#/$defs/sha256" },
+        "exit_code": { "type": "integer" },
+        "sanitizer_findings": { "type": "integer", "minimum": 0 },
+        "required_cases": { "type": "array", "items": { "type": "string" } },
+        "passed_cases": { "type": "array", "items": { "type": "string" } },
+        "missing_cases": { "type": "array", "items": { "type": "string" } },
+        "reexecuted": { "type": "boolean" }
+      }
+    },
     "criterion": {
       "type": ["object", "null"],
       "properties": {
@@ -209,6 +274,33 @@
     "publication_performed": { "const": false },
     "artifact_publication_performed": { "const": false }
   },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "original_evidence_state": { "const": "incomplete" } },
+        "required": ["original_evidence_state"]
+      },
+      "then": {
+        "properties": {
+          "original_qualification": {
+            "required": ["incomplete_evidence"],
+            "properties": {
+              "qualification_result_artifact": { "type": "null" }
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "original_qualification": {
+            "properties": {
+              "qualification_result_artifact": { "type": "object" }
+            }
+          }
+        }
+      }
+    }
+  ],
   "$defs": {
     "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
     "sha40": { "type": "string", "pattern": "^[0-9a-f]{40}$" }
