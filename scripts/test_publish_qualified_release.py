@@ -1975,5 +1975,31 @@ class TestV2JsonArrayCli(unittest.TestCase):
             stage.assert_called_once()
 
 
+class TestGhcrManifestAliasesCli(unittest.TestCase):
+    def test_publish_ghcr_manifest_accepts_alias_array(self) -> None:
+        from contextlib import redirect_stdout
+
+        with tempfile.TemporaryDirectory() as temporary:
+            aliases_path = Path(temporary) / "aliases.json"
+            aliases = [{"tag": "0.111", "minor": True}, {"tag": "latest", "minor": False}]
+            aliases_path.write_text(json.dumps(aliases) + "\n", encoding="utf-8")
+
+            with patch.object(pub, "publish_ghcr_manifest", return_value={"published_tags": []}) as publish:
+                with redirect_stdout(io.StringIO()):
+                    result = pub.main([
+                        "publish-ghcr-manifest",
+                        "--image", "ghcr.io/trickle-labs/pg_trickle-ext",
+                        "--version", "0.111.0",
+                        "--version-tag", "0.111.0",
+                        "--amd64-digest", "sha256:" + "1" * 64,
+                        "--arm64-digest", "sha256:" + "2" * 64,
+                        "--aliases-json", str(aliases_path),
+                        "--output", str(Path(temporary) / "result.json"),
+                    ])
+
+            self.assertEqual(result, 0)
+            self.assertEqual(publish.call_args.args[-1], aliases)
+
+
 if __name__ == "__main__":
     unittest.main()
