@@ -16,7 +16,7 @@
       "accepted_release_commit": "ec724ccff321db9487e401afcbbb2fe47c650443",
       "runtime_candidate_commit": "23719abd376c4877346dacbae39587e046813286",
       "publication_contract": "tests/release/v0.111.0-publication.json",
-      "publication_contract_sha256": "31bfc9a2d7fb646313573d59e279f74e810841fef78e424c6850bb18e84e02a2",
+      "publication_contract_sha256": "583bfdefa68279599023315d867fdddc14652f53fb3c0450cccb35c25ada8548",
       "publication_workflow": ".github/workflows/release-publish-qualified.yml"
     }
   ]
