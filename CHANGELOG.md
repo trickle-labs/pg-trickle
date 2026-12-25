@@ -165,6 +165,10 @@ follows [Semantic Versioning](https://semver.org/) (see
 
 ## [Unreleased]
 
+### Fixed
+
+- **Prevent backend aborts when other extensions call into PostgreSQL off the main thread.** Extensions such as `pg_duckdb` and `pg_ducklake` invoke PostgreSQL's executor from serialized worker threads. The preloaded `ExecutorRun`, `ExecutorFinish`, and `ProcessUtility` hooks now use `#[pg_guard(unsafe_entry_thread)]` so they pass those calls and error unwinds through without tripping pgrx's thread check, and share write-window tracking across threads in the backend ([#1819](https://github.com/trickle-labs/pg-trickle/issues/1819)).
+
 ## [0.111.0] — Lower scheduler overhead, faster vector refreshes, and stronger qualification
 
 The v0.111.0 candidate completed its release qualification campaign. The [qualification report](https://github.com/trickle-labs/pg-trickle/issues/1805#issuecomment-8049315715) records the required suite, package, performance, and source-archive evidence.

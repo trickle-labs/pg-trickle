@@ -57,6 +57,7 @@ KNOWN_INTERNAL: frozenset[str] = frozenset(
         # ASan probe, compiled only with the non-default E2E test feature.
         "e2e_catch_security_context_error",
         "e2e_rethrow_handled_error",
+        "e2e_run_sql_off_thread",
         "e2e_worker_error_recovery",
         # VP (Validity Period) lifecycle hook, called only from CDC triggers.
         "handle_vp_promoted",

@@ -9731,6 +9731,18 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_unsafe_boundary_tests::test_issue_1819_off_thread_window_hooks_do_not_abort": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container with e2e-unsafe-test-hooks",
+      "risk_surface": "executor and utility hooks invoked off the backend main thread",
+      "assertion": "ExecutorRun, ExecutorFinish, and ProcessUtility pass serialized off-thread calls and error unwinds without aborting, and keep the write-window fence visible across threads.",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_differential_bound_tests::test_issue_1761_native_error_fields_survive_preloaded_hooks": {
       "allocation": "full_only",
       "features": "pg18",

@@ -44,6 +44,7 @@ _TEST_ONLY_SQL_FUNCTIONS = frozenset({
     "_phase0_bgw_status",
     "e2e_catch_security_context_error",
     "e2e_rethrow_handled_error",
+    "e2e_run_sql_off_thread",
     "e2e_worker_error_recovery",
     "retention_candidate_test",
     "retention_capture_multiset_test",
