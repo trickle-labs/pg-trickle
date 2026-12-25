@@ -1718,6 +1718,14 @@ class PublishQualifiedReleaseTests(unittest.TestCase):
         self.assertIsNotNone(legacy_verifier, "missing historical publication verifier step")
         self.assertIn("GH_TOKEN: ${{ github.token }}", legacy_verifier.group(1))
 
+        versioned_verifier = re.search(
+            r"^      - name: Verify live approval, evidence, recovery, tooling, and packages\n(.*?)(?=^      - name:|\Z)",
+            pub_wf,
+            re.M | re.S,
+        )
+        self.assertIsNotNone(versioned_verifier, "missing versioned publication verifier step")
+        self.assertIn("GH_TOKEN: ${{ github.token }}", versioned_verifier.group(1))
+
         self.assertIn("accepted-qualified-releases.json", rel_wf)
         self.assertIn("always() &&", rel_wf)
         self.assertIn("needs.publication-route.result == 'success'", rel_wf)

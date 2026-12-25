@@ -276,6 +276,7 @@ jobs:
       - name: Verify live approval, evidence, recovery, tooling, and packages
         if: steps.meta.outputs.schema_version == '2'
         env:
+          GH_TOKEN: ${{ github.token }}
           CONTRACT: ${{ steps.meta.outputs.contract_path }}
         run: |
           set -euo pipefail
