@@ -3701,7 +3701,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "publish-ghcr-manifest":
             res = publish_ghcr_manifest(
                 args.image, args.version, args.version_tag, args.amd64_digest, args.arm64_digest,
-                read_json(args.aliases_json),
+                read_json_array(args.aliases_json, "GHCR floating alias list"),
             )
             args.output.write_text(json.dumps(res, indent=2) + "\n", encoding="utf-8")
         elif args.command == "preflight-ghcr":
