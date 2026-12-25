@@ -1,0 +1,114 @@
+{
+  "schema_version": 2,
+  "release_version": "0.111.0",
+  "release_tag": "v0.111.0",
+  "runtime_candidate_commit": "23719abd376c4877346dacbae39587e046813286",
+  "accepted_release_commit": "ec724ccff321db9487e401afcbbb2fe47c650443",
+  "publication_tooling_commit": "b53a68897a1a6971329a3e3a466f390fb103b8c6",
+  "runtime_equivalence": {
+    "allowed_changed_paths": [
+      "CHANGELOG.md",
+      "docs/UPGRADING.md"
+    ]
+  },
+  "qualification": {
+    "contract": {
+      "path": "tests/release/v0.111.0-qualification.json",
+      "sha256": "91b46340f3683d5fa8814039e16452016b8a4f1be674dc9968e0cd9806c990e1"
+    },
+    "run": {
+      "repository": "trickle-labs/pg-trickle",
+      "repository_id": 1164857056,
+      "workflow_id": 237646172,
+      "workflow_path": ".github/workflows/release.yml",
+      "run_id": 51663462919,
+      "run_attempt": 1,
+      "event": "workflow_dispatch",
+      "conclusion": "success",
+      "head_branch": "main",
+      "candidate_commit": "23719abd376c4877346dacbae39587e046813286"
+    },
+    "evidence": {
+      "artifact_id": 17806919879,
+      "artifact_name": "qualification-evidence",
+      "artifact_sha256": "d0e079f4b9c795b2b8b0acc156c6f20e9c2efe211ebcb13297f697b4df89d616",
+      "file_name": "RELEASE-EVIDENCE.json",
+      "file_sha256": "c09e7095e05872669eb1bf8340c204952cf5ecd5e97881e7a7babb97f816ee7b"
+    }
+  },
+  "final_acceptance": {
+    "status": "passed",
+    "kind": "qualification",
+    "run_id": 51663462919,
+    "run_attempt": 1,
+    "artifact_id": 17806919879,
+    "artifact_name": "qualification-evidence",
+    "artifact_sha256": "d0e079f4b9c795b2b8b0acc156c6f20e9c2efe211ebcb13297f697b4df89d616",
+    "file_name": "RELEASE-EVIDENCE.json",
+    "file_sha256": "c09e7095e05872669eb1bf8340c204952cf5ecd5e97881e7a7babb97f816ee7b"
+  },
+  "recovery_records": [],
+  "authorization": {
+    "issue": 1805,
+    "approval_comment_id": 8061210546,
+    "approved_by": "grove",
+    "approved_permission": "admin",
+    "contract_sha256": "f4cf9b8117b7a507ac741b09d9b3a45d4e8f5832a40b6ff2d529b78192115210",
+    "expires_at": "2026-12-26T12:00:00Z",
+    "allows_publication": true,
+    "allows_new_test_execution": false,
+    "allows_criterion_reexecution": false,
+    "allows_extension_rebuild": false
+  },
+  "packages": [
+    {
+      "platform": "linux-amd64",
+      "id": 17803460020,
+      "name": "release-linux-amd64",
+      "artifact_sha256": "93efd81afa7154995741f039260196384eef3621934965387b7687deb4d4c352",
+      "filename": "pg_trickle-0.111.0-pg18-linux-amd64.tar.gz",
+      "package_sha256": "c19b7dbb477a65f9917857d21c9f643a7acee900f94f2c3125094aaeea54f6da",
+      "run_id": 51663462919,
+      "run_attempt": 1
+    },
+    {
+      "platform": "linux-arm64",
+      "id": 17802476941,
+      "name": "release-linux-arm64",
+      "artifact_sha256": "1c47a1a960b7765ad7b3cdfa7b289681e76ed45e1f0f91caf6697151d40ed752",
+      "filename": "pg_trickle-0.111.0-pg18-linux-arm64.tar.gz",
+      "package_sha256": "6c04d181b96debad27c210b5a279e3beb65f2126465700d01359633bd63e3955",
+      "run_id": 51663462919,
+      "run_attempt": 1
+    },
+    {
+      "platform": "macos-arm64",
+      "id": 17802956152,
+      "name": "release-macos-arm64",
+      "artifact_sha256": "20a5b4c768a5a43153c06080be9425158b24b26c225719f09cd21852b4207a1f",
+      "filename": "pg_trickle-0.111.0-pg18-macos-arm64.tar.gz",
+      "package_sha256": "d10e9727a3fc55af1504606f110e3223868ac41b8ba955a3375cb524a9516349",
+      "run_id": 51663462919,
+      "run_attempt": 1
+    },
+    {
+      "platform": "windows-amd64",
+      "id": 17802342956,
+      "name": "release-windows-amd64",
+      "artifact_sha256": "2d5f5157e5d2dd7fbef57ee843431014f961e7922ed8f16eda251f7203c1c7ff",
+      "filename": "pg_trickle-0.111.0-pg18-windows-amd64.zip",
+      "package_sha256": "3280e5ae6fad75b7b7e0f958fae286882fe63cc93a393f4f22820987722eeb3a",
+      "run_id": 51663462919,
+      "run_attempt": 1
+    }
+  ],
+  "pgxn_archive": {
+    "filename": "pg_trickle-0.111.0.zip",
+    "bytes": 23144411,
+    "sha256": "1eb5fecdada95d446164b003560a07e7d2d361d55f0eb05e49771a5dbfc5a819",
+    "source_commit": "23719abd376c4877346dacbae39587e046813286"
+  },
+  "expected_evidence": {
+    "expected_cnpg_payload_files": 159
+  }
+}
