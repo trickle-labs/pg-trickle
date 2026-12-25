@@ -78,6 +78,7 @@ ALLOWED_MISSING: set[str] = {
     "e2e_catch_security_context_error",
     "e2e_worker_error_recovery",
     "e2e_rethrow_handled_error",
+    "e2e_run_sql_off_thread",
 }
 
 

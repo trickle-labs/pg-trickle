@@ -44,6 +44,163 @@ async fn test_worker_error_recovery_clears_postgres_error_stack() {
     assert_eq!(db.query_scalar::<i32>("SELECT 1").await, 1);
 }
 
+#[tokio::test]
+async fn test_issue_1819_off_thread_window_hooks_do_not_abort() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE public.issue1819_src (id int PRIMARY KEY, val int)")
+        .await;
+    db.execute("INSERT INTO public.issue1819_src VALUES (1, 10), (2, 20)")
+        .await;
+    db.create_st(
+        "issue1819_st",
+        "SELECT id, val FROM public.issue1819_src",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+
+    // Pin a single backend so every off-thread call runs in the same process
+    // and TEMP table visibility / backend PID continuity are asserted directly.
+    let mut conn = db.pool.acquire().await.unwrap();
+    let backend_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+
+    // Exercise ExecutorRun, ExecutorFinish, and ProcessUtility (including
+    // COPY FROM and a caught PostgreSQL ERROR unwind) on a serialized worker
+    // thread while pgrx's active thread is claimed by the backend main thread.
+    // Refresh and assert stream-table contents after each off-thread mutation
+    // so a dropped intermediate capture cannot cancel out silently.
+    type OffThreadCase = (&'static str, i32, Option<Vec<(i32, i32)>>);
+    let cases: [OffThreadCase; 7] = [
+        ("SELECT count(*) FROM public.issue1819_src", 5, None),
+        (
+            "INSERT INTO public.issue1819_src VALUES (3, 30)",
+            7,
+            Some(vec![(1, 10), (2, 20), (3, 30)]),
+        ),
+        (
+            "UPDATE public.issue1819_src SET val = 35 WHERE id = 3",
+            9,
+            Some(vec![(1, 10), (2, 20), (3, 35)]),
+        ),
+        (
+            "DELETE FROM public.issue1819_src WHERE id = 3",
+            8,
+            Some(vec![(1, 10), (2, 20)]),
+        ),
+        ("CREATE TEMP TABLE issue1819_tmp (id int)", 4, None),
+        ("COPY issue1819_tmp FROM '/dev/null'", 4, None),
+        (
+            "DO $$ BEGIN \
+               BEGIN \
+                 INSERT INTO public.issue1819_src VALUES (1, 99); \
+                 RAISE EXCEPTION 'expected unique violation'; \
+               EXCEPTION WHEN unique_violation THEN NULL; \
+               END; \
+             END $$",
+            4,
+            None,
+        ),
+    ];
+    for (sql, expected_rc, expected_rows) in cases {
+        let rc: i32 = sqlx::query_scalar("SELECT pgtrickle.e2e_run_sql_off_thread($1)")
+            .bind(sql)
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap_or_else(|e| panic!("off-thread SQL failed for {sql}: {e}"));
+        assert_eq!(rc, expected_rc, "unexpected SPI status for {sql}");
+        if let Some(expected_rows) = expected_rows {
+            sqlx::query("SELECT pgtrickle.refresh_stream_table('issue1819_st')")
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+            let rows: Vec<(i32, i32)> =
+                sqlx::query_as("SELECT id, val FROM public.issue1819_st ORDER BY id")
+                    .fetch_all(&mut *conn)
+                    .await
+                    .unwrap();
+            assert_eq!(rows, expected_rows, "CDC mismatch after {sql}");
+        }
+    }
+
+    // Exercise an escaping PostgreSQL ERROR (not caught inside PL/pgSQL) so
+    // the worker-local sigsetjmp/subtransaction boundary catches the siglongjmp,
+    // rolls back cleanly, and restores WRITING and backend state.
+    let err = sqlx::query("SELECT pgtrickle.e2e_run_sql_off_thread($1)")
+        .bind("INSERT INTO public.issue1819_src VALUES (1, 99)")
+        .execute(&mut *conn)
+        .await
+        .expect_err("escaping unique violation must propagate as an error");
+    let err_msg = err.to_string();
+    assert!(
+        err_msg.contains("23505") && err_msg.contains("issue1819_src_pkey"),
+        "unexpected escaping error message: {err_msg}"
+    );
+
+    // A write started on the main thread must still fence an escaping
+    // off-thread refresh attempt as well as a PL/pgSQL-caught one.
+    let fenced_err = sqlx::query(
+        "UPDATE public.issue1819_src SET val = 11 WHERE id = 1 \
+         RETURNING pgtrickle.e2e_run_sql_off_thread(\
+           'SELECT pgtrickle.refresh_stream_table(''issue1819_st'')'\
+         )",
+    )
+    .execute(&mut *conn)
+    .await
+    .expect_err("escaping off-thread refresh during main-thread write must be fenced");
+    assert!(
+        fenced_err.to_string().contains("unfinished source capture"),
+        "unexpected fenced error: {fenced_err}"
+    );
+
+    // Now test the fenced refresh caught inside PL/pgSQL so the outer UPDATE commits.
+    let fenced_rc: i32 = sqlx::query_scalar(
+        "UPDATE public.issue1819_src SET val = 11 WHERE id = 1 \
+         RETURNING pgtrickle.e2e_run_sql_off_thread($sql$ \
+           DO $$ BEGIN \
+             BEGIN \
+               PERFORM pgtrickle.refresh_stream_table('issue1819_st'); \
+               RAISE EXCEPTION 'off-thread refresh consumed partial capture'; \
+             EXCEPTION WHEN OTHERS THEN \
+               IF SQLERRM NOT LIKE '%unfinished source capture%' THEN RAISE; END IF; \
+             END; \
+           END $$ \
+         $sql$)",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(fenced_rc, 4);
+
+    // Confirm the exact pinned backend survived, WRITING was restored, and the
+    // stream table refreshes cleanly on that same backend.
+    let after_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+    assert_eq!(
+        after_pid, backend_pid,
+        "backend must survive all off-thread calls"
+    );
+    let before_val: i32 = sqlx::query_scalar("SELECT val FROM public.issue1819_st WHERE id = 1")
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+    assert_eq!(before_val, 10);
+    sqlx::query("SELECT pgtrickle.refresh_stream_table('issue1819_st')")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let rows: Vec<(i32, i32)> =
+        sqlx::query_as("SELECT id, val FROM public.issue1819_st ORDER BY id")
+            .fetch_all(&mut *conn)
+            .await
+            .unwrap();
+    assert_eq!(rows, vec![(1, 11), (2, 20)]);
+}
+
 async fn configure_fast_scheduler(db: &E2eDb) {
     db.alter_system_set_and_wait("pg_trickle.scheduler_interval_ms", "100", "100")
         .await;
