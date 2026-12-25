@@ -42,12 +42,16 @@ if __package__:
     from . import recover_v0_110_0_release as v0110_evidence
     from . import release_evidence
     from . import release_qualification_plan as plan_mod
+    from . import v0_108_0_release_gate as v0108_gate
+    from . import v0_110_0_release_gate as v0110_gate
     from .run_release_suite import executed_test_count, machine_case_attempts
 else:
     import recover_v0_110_0_cnpg as v0110_cnpg
     import recover_v0_110_0_release as v0110_evidence
     import release_evidence
     import release_qualification_plan as plan_mod
+    import v0_108_0_release_gate as v0108_gate
+    import v0_110_0_release_gate as v0110_gate
     from run_release_suite import executed_test_count, machine_case_attempts
 
 
@@ -63,7 +67,119 @@ GITHUB_LOGIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
 ALLOWED_SOURCE_CONCLUSIONS = frozenset({"failure", "cancelled", "timed_out", "startup_failure"})
 ALLOWED_SOURCE_EVENTS = frozenset({"workflow_dispatch", "push"})
 OFFICIAL_PLATFORMS = ("linux-amd64", "linux-arm64", "macos-arm64", "windows-amd64")
+NATIVE_PLATFORM_ARCHES: dict[str, frozenset[str]] = {
+    "linux-amd64": frozenset({"x86_64", "amd64"}),
+    "linux-arm64": frozenset({"aarch64", "arm64"}),
+    "macos-arm64": frozenset({"arm64"}),
+    "windows-amd64": frozenset({"AMD64", "x86_64"}),
+}
 CNPG_PLATFORMS = ("linux/amd64", "linux/arm64")
+INCOMPLETE_AGGREGATE_STATUSES = frozenset({"missing", "corrupt", "expired", "incomplete"})
+ORIGINAL_EVIDENCE_STATES = frozenset({"complete", "incomplete"})
+ASAN_STAGE_ID = "unsafe-asan"
+ASAN_DOCKERFILE = "tests/Dockerfile.e2e-asan"
+ASAN_REQUIRED_FEATURES = ("pg18", "e2e-unsafe-test-hooks")
+ASAN_FINDING_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"ERROR:\s+(?:AddressSanitizer|LeakSanitizer|UndefinedBehaviorSanitizer)", re.IGNORECASE),
+    re.compile(r"SUMMARY:\s+(?:AddressSanitizer|LeakSanitizer|UndefinedBehaviorSanitizer)", re.IGNORECASE),
+    re.compile(r"\bAddressSanitizer:\s+(?:heap-|stack-|global-|use-after-|double-free|SEGV|alloc-dealloc|attempting free)", re.IGNORECASE),
+    re.compile(r"\bruntime error:\s+(?:signed integer overflow|null pointer|misaligned|index .* out of bounds|shift exponent|load of value)", re.IGNORECASE),
+    re.compile(r"\bSEGV on unknown address\b", re.IGNORECASE),
+)
+ASAN_BUILD_MARKERS: tuple[str, ...] = (
+    "dockerfile.e2e-asan",
+    "fsanitize=address",
+    "addresssanitizer",
+    "e2e-unsafe-test-hooks",
+)
+# Conservative dependency invalidation matrix (single source of truth).
+# Maps each triggering change to the invalidated stage families and whether
+# fresh qualification is required if no explicit authorized rerun exists.
+INVALIDATION_MATRIX: dict[str, dict[str, Any]] = {
+    "build_input_changed": {
+        "invalidates": (
+            "all_packages",
+            "both_cnpg_payloads",
+            "all_runtime_and_qualification_suites",
+            "unsafe-asan",
+            "criterion-diff-operators",
+            "criterion-refresh-bench",
+            "criterion-regression",
+            "s1-release",
+            "final-evidence",
+        ),
+        "reusable": (),
+        "requires_fresh_if_unauthorized": True,
+    },
+    "missing_or_changed_linux-amd64": {
+        "invalidates": (
+            "package-linux-amd64",
+            "cnpg-linux-amd64",
+            "all_linux_amd64_suites",
+            "unsafe-asan",
+            "criterion-diff-operators",
+            "criterion-refresh-bench",
+            "criterion-regression",
+            "final-evidence",
+        ),
+        "reusable": ("package-linux-arm64", "package-macos-arm64", "package-windows-amd64", "cnpg-linux-arm64", "s1-release"),
+        "requires_fresh_if_unauthorized": True,
+    },
+    "missing_or_changed_linux-arm64": {
+        "invalidates": ("package-linux-arm64", "cnpg-linux-arm64", "s1-release", "final-evidence"),
+        "reusable": (
+            "package-linux-amd64",
+            "package-macos-arm64",
+            "package-windows-amd64",
+            "cnpg-linux-amd64",
+            "all_linux_amd64_suites",
+            "unsafe-asan",
+            "criterion-diff-operators",
+            "criterion-refresh-bench",
+            "criterion-regression",
+        ),
+        "requires_fresh_if_unauthorized": True,
+    },
+    "missing_or_changed_macos-arm64": {
+        "invalidates": ("package-macos-arm64", "final-evidence"),
+        "reusable": (
+            "package-linux-amd64",
+            "package-linux-arm64",
+            "package-windows-amd64",
+            "cnpg-linux-amd64",
+            "cnpg-linux-arm64",
+            "all_linux_amd64_suites",
+            "unsafe-asan",
+            "criterion-diff-operators",
+            "criterion-refresh-bench",
+            "criterion-regression",
+            "s1-release",
+        ),
+        "requires_fresh_if_unauthorized": False,
+    },
+    "missing_or_changed_windows-amd64": {
+        "invalidates": ("package-windows-amd64", "final-evidence"),
+        "reusable": (
+            "package-linux-amd64",
+            "package-linux-arm64",
+            "package-macos-arm64",
+            "cnpg-linux-amd64",
+            "cnpg-linux-arm64",
+            "all_linux_amd64_suites",
+            "unsafe-asan",
+            "criterion-diff-operators",
+            "criterion-refresh-bench",
+            "criterion-regression",
+            "s1-release",
+        ),
+        "requires_fresh_if_unauthorized": False,
+    },
+    "candidate_commit_changed": {
+        "invalidates": ("all_evidence",),
+        "reusable": (),
+        "requires_fresh_if_unauthorized": True,
+    },
+}
 
 # Approved Criterion methodology constants (PR #1797 / issue #1785 comment 7988235223).
 CRITERION_THRESHOLD_PCT = 10
@@ -288,8 +404,82 @@ def _validate_criterion_policy(policy: dict[str, Any], *, allow_legacy_v0110: bo
             )
 
 
-def _validate_packages(packages: Any) -> list[dict[str, Any]]:
-    require(isinstance(packages, list) and packages, "recovery contract packages must be a non-empty list")
+def compute_invalidation_closure(
+    *,
+    qualification_contract: dict[str, Any],
+    package_rebuild_required: bool = False,
+    missing_platforms: list[str] | tuple[str, ...] = (),
+    changed_package_platforms: list[str] | tuple[str, ...] = (),
+    cnpg_platforms: list[str] | tuple[str, ...] = CNPG_PLATFORMS,
+) -> dict[str, Any]:
+    """Compute the exact set of stages invalidated by build-input or package changes.
+
+    Enforces the conservative invalidation matrix as executable logic.
+    """
+    plan = plan_mod.build_plan(qualification_contract)
+    linux_amd64_jobs = {
+        job["id"]
+        for job in plan["jobs"]
+        if job.get("lane") in {"heavy", "regular", "field", "unsafe-asan"}
+    }
+    linux_amd64_suites = {
+        suite["id"]
+        for suite in qualification_contract.get("required_suites", [])
+        if suite.get("artifact_id") in (None, "linux-amd64")
+    }
+    all_suites = {suite["id"] for suite in qualification_contract.get("required_suites", [])}
+    all_jobs = {job["id"] for job in plan["jobs"]}
+    all_cnpg = {f"cnpg-{p.replace('/', '-')}" for p in cnpg_platforms}
+    all_packages = {f"{PACKAGE_STAGE_PREFIX}{p}" for p in OFFICIAL_PLATFORMS}
+
+    triggers: list[str] = []
+    invalidated: set[str] = set()
+    if package_rebuild_required:
+        triggers.append("build_input_changed")
+        invalidated |= (
+            all_packages
+            | all_cnpg
+            | all_jobs
+            | all_suites
+            | CRITERION_SHARDS
+            | {"criterion-regression", ASAN_STAGE_ID, "s1-release"}
+        )
+
+    affected_platforms = sorted(set(missing_platforms) | set(changed_package_platforms))
+    for plat in affected_platforms:
+        require(plat in OFFICIAL_PLATFORMS, f"unknown platform in invalidation closure: {plat!r}")
+        triggers.append(f"missing_or_changed_{plat}")
+        invalidated.add(f"{PACKAGE_STAGE_PREFIX}{plat}")
+        if plat == "linux-amd64":
+            invalidated |= (
+                linux_amd64_jobs
+                | linux_amd64_suites
+                | CRITERION_SHARDS
+                | {"criterion-regression", ASAN_STAGE_ID}
+            )
+            if "linux/amd64" in cnpg_platforms:
+                invalidated.add("cnpg-linux-amd64")
+        elif plat == "linux-arm64":
+            if "linux/arm64" in cnpg_platforms:
+                invalidated.add("cnpg-linux-arm64")
+            invalidated.add("s1-release")
+
+    return {
+        "triggers": triggers,
+        "invalidated_stages": sorted(invalidated),
+        "requires_full_rebuild": package_rebuild_required,
+    }
+
+
+def _validate_packages(
+    packages: Any,
+    *,
+    allow_empty: bool = False,
+    missing_platforms: list[str] | tuple[str, ...] = (),
+) -> list[dict[str, Any]]:
+    require(isinstance(packages, list), "recovery contract packages must be a list")
+    if not allow_empty:
+        require(bool(packages), "recovery contract packages must be a non-empty list")
     seen_platforms: set[str] = set()
     seen_ids: set[int] = set()
     for pkg in packages:
@@ -317,15 +507,22 @@ def _validate_packages(packages: Any) -> list[dict[str, Any]]:
         )
         seen_platforms.add(platform)
         seen_ids.add(artifact_id)
-    require("linux-amd64" in seen_platforms, "recovery contract must pin the linux-amd64 release package")
+    require(
+        "linux-amd64" in seen_platforms or "linux-amd64" in set(missing_platforms),
+        "recovery contract must pin the linux-amd64 release package or explicitly authorize its missing-platform recovery",
+    )
     return packages
 
 
-def _validate_evidence_artifacts(artifacts: Any, package_ids: set[int]) -> list[dict[str, Any]]:
-    require(
-        isinstance(artifacts, list) and artifacts,
-        "recovery contract evidence_artifacts must be a non-empty list",
-    )
+def _validate_evidence_artifacts(
+    artifacts: Any,
+    package_ids: set[int],
+    *,
+    allow_empty: bool = False,
+) -> list[dict[str, Any]]:
+    require(isinstance(artifacts, list), "recovery contract evidence_artifacts must be a list")
+    if not allow_empty:
+        require(bool(artifacts), "recovery contract evidence_artifacts must be a non-empty list")
     seen_ids: set[int] = set()
     for item in artifacts:
         require(isinstance(item, dict), "each evidence_artifacts entry must be an object")
@@ -377,6 +574,8 @@ def load_recovery_contract(path: Path) -> dict[str, Any]:
         "permitted_diff",
         "packages",
         "missing_platforms",
+        "original_evidence_state",
+        "incomplete_original_evidence",
         "evidence_artifacts",
         "allowed_stages",
         "criterion_policy",
@@ -473,19 +672,69 @@ def load_recovery_contract(path: Path) -> dict[str, Any]:
             "intended_release_commit differs from runtime_candidate_commit without permitted_diff.paths"
         )
 
-    packages = _validate_packages(doc.get("packages"))
+    evidence_state = doc.get("original_evidence_state", "complete")
+    require(
+        evidence_state in ORIGINAL_EVIDENCE_STATES,
+        f"invalid original_evidence_state {evidence_state!r}",
+    )
+    incomplete_meta = doc.get("incomplete_original_evidence")
+    if evidence_state == "incomplete":
+        require(isinstance(incomplete_meta, dict), "incomplete_original_evidence is required when original_evidence_state='incomplete'")
+        allowed_inc = {"reason", "original_aggregate_status", "required_missing_stages", "reusable_original_stages", "ineligible_reasons"}
+        require(not (set(incomplete_meta) - allowed_inc), f"incomplete_original_evidence has unknown keys: {sorted(set(incomplete_meta) - allowed_inc)}")
+        require(
+            isinstance(incomplete_meta.get("reason"), str) and len(incomplete_meta["reason"].strip()) >= 10
+            and incomplete_meta.get("original_aggregate_status") in INCOMPLETE_AGGREGATE_STATUSES,
+            "incomplete_original_evidence.reason or original_aggregate_status is invalid",
+        )
+        req_missing = incomplete_meta.get("required_missing_stages")
+        reusable_orig = incomplete_meta.get("reusable_original_stages")
+        require(
+            isinstance(req_missing, list) and len(req_missing) == len(set(req_missing)) and all(isinstance(s, str) and bool(s.strip()) for s in req_missing)
+            and isinstance(reusable_orig, list) and len(reusable_orig) == len(set(reusable_orig)) and all(isinstance(s, str) and bool(s.strip()) for s in reusable_orig)
+            and not (set(req_missing) & set(reusable_orig)),
+            "incomplete_original_evidence stage lists must be unique, non-empty strings with no overlap",
+        )
+        ineligible = incomplete_meta.get("ineligible_reasons", [])
+        require(
+            isinstance(ineligible, list) and len(ineligible) == len(set(ineligible)) and all(isinstance(r, str) and bool(r.strip()) for r in ineligible),
+            "incomplete_original_evidence.ineligible_reasons must be unique non-empty strings",
+        )
+    else:
+        require(
+            incomplete_meta is None,
+            "incomplete_original_evidence must not be set when original_evidence_state='complete'",
+        )
+
     missing = doc.get("missing_platforms", [])
     require(
         isinstance(missing, list)
-        and all(p in ("macos-arm64", "windows-amd64") for p in missing)
-        and len(set(missing)) == len(missing)
-        and not set(missing) & {p["platform"] for p in packages},
-        "missing_platforms must identify unique, unpinned non-Linux platforms",
+        and all(p in OFFICIAL_PLATFORMS for p in missing)
+        and len(set(missing)) == len(missing),
+        "missing_platforms must identify unique official platforms",
+    )
+    packages = _validate_packages(
+        doc.get("packages"),
+        allow_empty=(evidence_state == "incomplete" and bool(missing)),
+        missing_platforms=missing,
+    )
+    require(
+        not (set(missing) & {p["platform"] for p in packages}),
+        "missing_platforms must not overlap pinned packages",
     )
     require(not missing or not auth["allows_package_rebuild"],
             "missing platform recovery cannot be combined with a build-input change")
     package_ids = {pkg["artifact_id"] for pkg in packages}
-    _validate_evidence_artifacts(doc.get("evidence_artifacts"), package_ids)
+    evidence_artifacts = _validate_evidence_artifacts(
+        doc.get("evidence_artifacts"),
+        package_ids,
+        allow_empty=(evidence_state == "incomplete"),
+    )
+    if evidence_state == "incomplete" and incomplete_meta["original_aggregate_status"] == "missing":
+        require(
+            not any(a.get("role") == "aggregate-evidence" for a in evidence_artifacts),
+            "evidence_artifacts must not include a fabricated aggregate-evidence record when original_aggregate_status='missing'",
+        )
 
     stages = doc.get("allowed_stages")
     require(isinstance(stages, list) and stages, "allowed_stages must be a non-empty list")
@@ -512,13 +761,21 @@ def load_recovery_contract(path: Path) -> dict[str, Any]:
                 has_criterion_rerun = True
         seen_stage_ids.add(stage_id)
 
+    stages_by_id = {e["stage_id"]: e for e in stages}
     for platform in missing:
-        stage = next((e for e in stages if e["stage_id"] == f"package-{platform}"), {})
+        stage = stages_by_id.get(f"package-{platform}", {})
         require(
             stage.get("action") == "rerun"
-            and stage.get("failure_category") == "runner_cancellation_or_infra_interruption",
-            f"missing {platform} requires explicit authorization for an interrupted native package build",
+            and stage.get("failure_category") in {"runner_cancellation_or_infra_interruption", "missing_or_expired_evidence"},
+            f"missing {platform} requires explicit authorization for an interrupted or missing/expired package build",
         )
+    if evidence_state == "incomplete":
+        for sid in incomplete_meta["required_missing_stages"]:
+            stage = stages_by_id.get(sid)
+            require(
+                stage is not None and stage.get("action") == "rerun",
+                f"incomplete original evidence stage {sid!r} must be explicitly authorized with action='rerun'",
+            )
     if has_rerun:
         rerun_non_cnpg = any(
             e["action"] == "rerun" and e["stage_id"] not in CNPG_STAGE_MAP for e in stages
@@ -563,11 +820,12 @@ def load_recovery_contract(path: Path) -> dict[str, Any]:
             "expected_cnpg_payload_files must be a positive integer when cnpg_platforms is set",
         )
         pkg_platforms = {p["platform"] for p in packages}
+        missing_set = set(missing)
         for plat in cnpg_plats:
             needed = plat.replace("linux/", "linux-")
             require(
-                needed in pkg_platforms,
-                f"cnpg_platforms includes {plat!r} but packages does not pin {needed!r}",
+                needed in pkg_platforms or needed in missing_set,
+                f"cnpg_platforms includes {plat!r} but packages does not pin or authorize recovery of {needed!r}",
             )
     elif "expected_cnpg_payload_files" in doc:
         require(
@@ -724,31 +982,484 @@ def verify_contract_source_metadata(
     artifact_index: dict[str, Any],
 ) -> dict[int, dict[str, Any]]:
     verified = verify_source_metadata(_to_v0110_source_manifest(contract), source_run, artifact_index)
+    all_entries = artifact_index.get("artifacts", [])
+    stages_by_id = {e["stage_id"]: e for e in contract.get("allowed_stages", [])}
     for platform in contract.get("missing_platforms", []):
-        require(not any(a.get("name") == f"release-{platform}" for a in verified.values()),
-                f"original run already has a {platform} artifact; missing-platform recovery refused")
+        stage = stages_by_id.get(f"package-{platform}", {})
+        category = stage.get("failure_category")
+        matching = [a for a in all_entries if isinstance(a, dict) and a.get("name") == f"release-{platform}"]
+        live_matching = [a for a in matching if a.get("expired") is False]
+        if category == "missing_or_expired_evidence":
+            require(
+                not live_matching,
+                f"original run still has a live {platform} artifact; missing-platform recovery refused",
+            )
+        else:
+            require(
+                not matching,
+                f"original run already has a {platform} artifact; missing-platform recovery refused",
+            )
     return verified
 
 
+def verify_missing_native_jobs(
+    contract: dict[str, Any],
+    job_index: dict[str, Any],
+    artifact_index: dict[str, Any] | None = None,
+) -> None:
+    """Verify original build job state for every platform in missing_platforms.
 
-def verify_missing_native_jobs(contract: dict[str, Any], job_index: dict[str, Any]) -> None:
-    """Only an actually cancelled, never-started native job is eligible here."""
+    - For runner_cancellation_or_infra_interruption: requires a unique cancelled
+      build job with zero executed steps on the exact source run/attempt/commit.
+    - For missing_or_expired_evidence: requires no live (non-expired) artifact
+      in the complete source artifact index and rejects replacing a successful
+      artifact that is still available.
+    """
     jobs = job_index.get("jobs")
     require(isinstance(jobs, list) and job_index.get("total_count") == len(jobs),
             "source attempt jobs metadata is missing or incomplete")
     source = contract["source_run"]
+    stages_by_id = {e["stage_id"]: e for e in contract.get("allowed_stages", [])}
+    all_artifacts = (artifact_index or {}).get("artifacts") if artifact_index is not None else None
+    if artifact_index is not None:
+        require(
+            isinstance(all_artifacts, list) and artifact_index.get("total_count") == len(all_artifacts),
+            "source artifact index is missing or incomplete",
+        )
     for platform in contract.get("missing_platforms", []):
+        stage = stages_by_id.get(f"package-{platform}", {})
+        category = stage.get("failure_category", "runner_cancellation_or_infra_interruption")
         matches = [j for j in jobs if j.get("name") == f"Build ({platform})"]
         require(len(matches) == 1, f"source attempt has no unique build job for {platform}")
         job = matches[0]
         require(
             job.get("run_id") == source["run_id"]
             and job.get("run_attempt") == source["run_attempt"]
-            and job.get("head_sha") == source["candidate_commit"]
-            and job.get("conclusion") == "cancelled"
-            and job.get("steps") == [],
-            f"{platform} original build is not a cancelled, never-started job",
+            and job.get("head_sha") == source["candidate_commit"],
+            f"{platform} original build job does not match the pinned source run, attempt, and candidate",
         )
+        if category == "runner_cancellation_or_infra_interruption":
+            if all_artifacts is not None:
+                existing_matching = [
+                    a for a in all_artifacts
+                    if isinstance(a, dict) and a.get("name") == f"release-{platform}" and a.get("expired") is False
+                ]
+                require(
+                    not existing_matching,
+                    f"original run already has a live {platform} artifact; missing-platform recovery refused",
+                )
+            require(
+                job.get("conclusion") == "cancelled" and job.get("steps") == [],
+                f"{platform} original build is not a cancelled, never-started job",
+            )
+        elif category == "missing_or_expired_evidence":
+            live_matching = [
+                a for a in (all_artifacts or [])
+                if isinstance(a, dict) and a.get("name") == f"release-{platform}" and a.get("expired") is False
+            ]
+            require(
+                not live_matching,
+                f"{platform} still has a live release artifact in the source run; refusing replacement",
+            )
+            require(
+                job.get("conclusion") in {"cancelled", "failure", "timed_out", "startup_failure", "skipped"}
+                or (artifact_index is not None and not live_matching),
+                f"{platform} original build job is not eligible for missing_or_expired_evidence recovery",
+            )
+        else:
+            raise ValueError(f"unsupported failure_category {category!r} for missing platform {platform}")
+
+
+def verify_recovered_package_record(
+    contract: dict[str, Any],
+    *,
+    platform: str,
+    package_wrapper: Path | None = None,
+    package_path: Path | None = None,
+    identity_record: dict[str, Any],
+    artifact_meta: dict[str, Any] | None = None,
+    recovery_execution: dict[str, Any],
+    output_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Verify a recovered platform package built for a platform in missing_platforms.
+
+    Preserves separate original-campaign and recovery-campaign identities, enforces
+    exact architecture, candidate commit, payload manifest, wrapper digest, and
+    absence of leaked deferred files. Never replaces a pinned original package.
+    """
+    require(platform in OFFICIAL_PLATFORMS, f"unsupported platform {platform!r}")
+    missing = set(contract.get("missing_platforms", []))
+    pinned = {p["platform"] for p in contract["packages"]}
+    require(
+        platform in missing and platform not in pinned,
+        f"platform {platform!r} is not authorized in missing_platforms or overlaps a pinned original package",
+    )
+    require(
+        isinstance(identity_record, dict)
+        and identity_record.get("platform") == platform
+        and identity_record.get("candidate_commit") == contract["runtime_candidate_commit"]
+        and identity_record.get("publication_eligible") is False
+        and identity_record.get("recovery_run_id") == recovery_execution["run_id"]
+        and identity_record.get("recovery_run_attempt") == recovery_execution["run_attempt"]
+        and identity_record.get("recovery_implementation_commit") == recovery_execution["head_sha"],
+        f"recovered {platform} identity record does not match candidate or recovery execution",
+    )
+    native_arch = identity_record.get("native_arch")
+    require(
+        isinstance(native_arch, str) and native_arch in NATIVE_PLATFORM_ARCHES[platform],
+        f"recovered {platform} native_arch {native_arch!r} is invalid (expected one of {sorted(NATIVE_PLATFORM_ARCHES[platform])})",
+    )
+    expected_ext = ".zip" if platform == "windows-amd64" else ".tar.gz"
+    expected_pkg_name = f"pg_trickle-{contract['release_version']}-pg18-{platform}{expected_ext}"
+    require(
+        identity_record.get("package") == expected_pkg_name,
+        f"recovered {platform} package filename mismatch: {identity_record.get('package')!r} != {expected_pkg_name!r}",
+    )
+    require(
+        isinstance(identity_record.get("package_sha256"), str)
+        and SHA256_RE.fullmatch(identity_record["package_sha256"]) is not None
+        and isinstance(identity_record.get("payload_sha256"), str)
+        and SHA256_RE.fullmatch(identity_record["payload_sha256"]) is not None
+        and _is_pos_int(identity_record.get("payload_files")),
+        f"recovered {platform} package/payload digest metadata is malformed",
+    )
+
+    wrapper_sha256: str | None = None
+    artifact_id: int | None = None
+    artifact_name: str | None = None
+    if package_wrapper is not None:
+        require(package_wrapper.is_file(), f"recovered {platform} wrapper archive missing: {package_wrapper}")
+        wrapper_sha256 = file_digest(package_wrapper)
+        with zipfile.ZipFile(package_wrapper) as zf:
+            names = sorted(n for n in zf.namelist() if not n.endswith("/"))
+            require(
+                names == sorted([expected_pkg_name, "recovered-package.json"]),
+                f"recovered {platform} wrapper contains unexpected entries: {names}",
+            )
+            embedded_rec = json.loads(zf.read("recovered-package.json"))
+            require(embedded_rec == identity_record, f"recovered {platform} embedded metadata differs from identity record")
+            raw_pkg = zf.read(expected_pkg_name)
+            require(
+                digest(raw_pkg) == identity_record["package_sha256"],
+                f"recovered {platform} package SHA-256 differs from identity record",
+            )
+            if output_dir is not None:
+                output_dir.mkdir(parents=True, exist_ok=True)
+                resolved_pkg = output_dir / expected_pkg_name
+                resolved_pkg.write_bytes(raw_pkg)
+            else:
+                import tempfile
+                tmp_dir = Path(tempfile.mkdtemp(prefix=f"recovered-{platform}-"))
+                resolved_pkg = tmp_dir / expected_pkg_name
+                resolved_pkg.write_bytes(raw_pkg)
+                try:
+                    pkg_identity = release_evidence.archive_identity(resolved_pkg)
+                    payload_manifest = release_evidence.archive_payload_manifest(resolved_pkg)
+                finally:
+                    shutil.rmtree(tmp_dir, ignore_errors=True)
+                pkg_identity_checked = True
+            if output_dir is not None:
+                pkg_identity = release_evidence.archive_identity(resolved_pkg)
+                payload_manifest = release_evidence.archive_payload_manifest(resolved_pkg)
+                pkg_identity_checked = True
+    elif package_path is not None:
+        require(package_path.is_file(), f"recovered {platform} package missing: {package_path}")
+        require(package_path.name == expected_pkg_name, f"recovered {platform} package name mismatch")
+        require(
+            file_digest(package_path) == identity_record["package_sha256"],
+            f"recovered {platform} package SHA-256 mismatch",
+        )
+        pkg_identity = release_evidence.archive_identity(package_path)
+        payload_manifest = release_evidence.archive_payload_manifest(package_path)
+        pkg_identity_checked = True
+    else:
+        raise ValueError(f"recovered {platform} verification requires package_wrapper or package_path")
+
+    require(pkg_identity_checked, "internal error: package identity was not checked")
+    require(
+        isinstance(pkg_identity, dict)
+        and pkg_identity.get("candidate_commit") == contract["runtime_candidate_commit"],
+        f"recovered {platform} embedded candidate_commit does not match frozen runtime candidate",
+    )
+    _verify_package_contract_identity(contract, pkg_identity, platform)
+    leaked = [
+        item["path"]
+        for item in payload_manifest["files"]
+        if "deferred" in item["path"].lower() or item["path"].endswith(".orig")
+    ]
+    require(not leaked, f"recovered {platform} package contains unexpected leaked files: {leaked}")
+    require(
+        payload_manifest["sha256"] == identity_record["payload_sha256"]
+        and len(payload_manifest["files"]) == identity_record["payload_files"],
+        f"recovered {platform} payload manifest digest or file count mismatch",
+    )
+    if platform.startswith("linux-") and contract.get("expected_cnpg_payload_files") is not None:
+        cnpg_files = [
+            f for f in payload_manifest["files"]
+            if f["path"].startswith(("usr/lib/postgresql/18/lib/", "usr/share/postgresql/18/extension/"))
+        ]
+        require(
+            len(cnpg_files) == contract["expected_cnpg_payload_files"],
+            f"recovered {platform} package has {len(cnpg_files)} CNPG payload files "
+            f"(expected {contract['expected_cnpg_payload_files']})",
+        )
+
+    if artifact_meta is not None:
+        artifact_id = artifact_meta.get("id")
+        artifact_name = artifact_meta.get("name")
+        require(_is_pos_int(artifact_id), f"recovered {platform} artifact_id is invalid")
+        require(isinstance(artifact_name, str) and bool(artifact_name), f"recovered {platform} artifact_name is missing")
+        require(artifact_meta.get("expired") is False, f"recovered {platform} artifact is expired")
+        wf_run = artifact_meta.get("workflow_run") or {}
+        require(
+            wf_run.get("id") == recovery_execution["run_id"]
+            and wf_run.get("head_sha") == recovery_execution["head_sha"],
+            f"recovered {platform} artifact workflow_run identity mismatch",
+        )
+        if wrapper_sha256 is not None:
+            require(
+                artifact_meta.get("digest") == f"sha256:{wrapper_sha256}",
+                f"recovered {platform} wrapper digest does not match artifact index digest",
+            )
+        else:
+            art_digest = artifact_meta.get("digest", "")
+            require(
+                isinstance(art_digest, str) and art_digest.startswith("sha256:") and SHA256_RE.fullmatch(art_digest[7:]) is not None,
+                f"recovered {platform} artifact digest is missing or malformed",
+            )
+            wrapper_sha256 = art_digest[7:]
+    else:
+        require(
+            _is_pos_int(identity_record.get("artifact_id"))
+            and isinstance(identity_record.get("artifact_name"), str)
+            and bool(identity_record.get("artifact_name"))
+            and isinstance(identity_record.get("artifact_sha256"), str)
+            and SHA256_RE.fullmatch(identity_record["artifact_sha256"]) is not None,
+            f"recovered {platform} requires artifact_meta or pinned artifact_id/name/sha256",
+        )
+        artifact_id = identity_record["artifact_id"]
+        artifact_name = identity_record["artifact_name"]
+        if wrapper_sha256 is not None:
+            require(
+                wrapper_sha256 == identity_record["artifact_sha256"],
+                f"recovered {platform} wrapper SHA-256 differs from identity_record.artifact_sha256",
+            )
+        else:
+            wrapper_sha256 = identity_record["artifact_sha256"]
+
+    return {
+        "platform": platform,
+        "origin": "recovered",
+        "artifact_id": artifact_id,
+        "artifact_name": artifact_name,
+        "artifact_sha256": wrapper_sha256,
+        "package": expected_pkg_name,
+        "package_sha256": identity_record["package_sha256"],
+        "payload_sha256": identity_record["payload_sha256"],
+        "payload_files": identity_record["payload_files"],
+        "native_arch": native_arch,
+        "candidate_commit": contract["runtime_candidate_commit"],
+        "source_run_id": recovery_execution["run_id"],
+        "source_run_attempt": recovery_execution["run_attempt"],
+        "original_source_run_id": contract["source_run"]["run_id"],
+        "original_source_run_attempt": contract["source_run"]["run_attempt"],
+        "recovery_implementation_commit": recovery_execution["head_sha"],
+        "recovery_contract_sha256": contract["authorization"]["contract_sha256"],
+        "candidate_identity": pkg_identity,
+    }
+
+
+def scan_asan_findings(log_text: str) -> list[str]:
+    """Return any real sanitizer finding lines detected in an ASan workload log."""
+    hits: list[str] = []
+    for line in log_text.splitlines():
+        if any(pat.search(line) for pat in ASAN_FINDING_PATTERNS):
+            hits.append(line.strip())
+    return hits
+
+
+def classify_unsafe_asan_failure(
+    log_text: str,
+    *,
+    exit_code: int | None,
+    job_conclusion: str | None = None,
+) -> str:
+    """Distinguish a genuine sanitizer/test defect (non-recoverable) from infra cancellation."""
+    if scan_asan_findings(log_text):
+        return "security_failure"
+    if re.search(r"^[ \t]*FAILED[ \t]*$", log_text, re.MULTILINE) or re.search(r"test result:\s+FAILED\.", log_text):
+        return "correctness_failure"
+    if job_conclusion in {"cancelled", "timed_out"} and exit_code is None:
+        return "runner_cancellation_or_infra_interruption"
+    if exit_code not in (None, 0):
+        return "unknown_or_ambiguous_failure"
+    return "unknown_or_ambiguous_failure"
+
+
+def _parse_asan_case_outcomes(log_text: str) -> tuple[set[str], set[str], set[str]]:
+    """Return (passed_cases, failed_cases, ignored_cases) parsed from cargo test output."""
+    starts = list(re.finditer(r"^test (\S+) \.\.\.", log_text, re.MULTILINE))
+    passed: set[str] = set()
+    failed: set[str] = set()
+    ignored: set[str] = set()
+    seen: set[str] = set()
+    for index, start in enumerate(starts):
+        end = starts[index + 1].start() if index + 1 < len(starts) else len(log_text)
+        statuses = re.findall(
+            r"^[ \t]*(ok|FAILED|ignored)[ \t]*$",
+            log_text[start.end() : end],
+            re.MULTILINE,
+        )
+        name = start.group(1).rsplit("::", 1)[-1]
+        if not statuses:
+            continue
+        require(name not in seen, f"ASan workloads log contains duplicate outcome for case {name!r}")
+        seen.add(name)
+        outcome = statuses[-1]
+        if outcome == "ok":
+            passed.add(name)
+        elif outcome == "FAILED":
+            failed.add(name)
+        else:
+            ignored.add(name)
+    return passed, failed, ignored
+
+
+def required_unsafe_asan_cases(qualification_root: Path = ROOT) -> set[str]:
+    """Return the canonical declared unsafe-boundary ASan required case inventory."""
+    v108_qual = read_json(qualification_root / "tests/release/v0.108.0-qualification.json")
+    return set(v108_qual["instrumented_qualification"]["required_cases"]) | set(v0110_gate.ERROR_ASAN_CASES)
+
+
+def verify_unsafe_asan_evidence(
+    *,
+    expected_candidate_commit: str,
+    workloads_log_path: Path,
+    image_build_log_path: Path,
+    image_inspect_path: Path,
+    timing_record: dict[str, Any],
+    required_cases: set[str] | None = None,
+    expected_features: tuple[str, ...] = ASAN_REQUIRED_FEATURES,
+    expected_dockerfile: str = ASAN_DOCKERFILE,
+    expected_image_tag: str = "pg_trickle_e2e_asan:contract",
+    reexecuted: bool = True,
+) -> dict[str, Any]:
+    """Fail-closed verifier for dedicated instrumented unsafe-boundary ASan evidence."""
+    req_cases = required_cases if required_cases is not None else required_unsafe_asan_cases()
+    require(bool(req_cases), "declared unsafe-boundary ASan required case inventory must not be empty")
+    require(workloads_log_path.is_file(), f"ASan workloads log missing: {workloads_log_path}")
+    require(image_build_log_path.is_file(), f"ASan image build log missing: {image_build_log_path}")
+    require(image_inspect_path.is_file(), f"ASan image inspect missing: {image_inspect_path}")
+
+    require(
+        isinstance(timing_record, dict)
+        and timing_record.get("lane") == ASAN_STAGE_ID
+        and timing_record.get("job_id") == ASAN_STAGE_ID
+        and timing_record.get("candidate_commit") == expected_candidate_commit
+        and timing_record.get("status") == "passed"
+        and timing_record.get("exit_code") == 0
+        and timing_record.get("instrumented") is True
+        and timing_record.get("dockerfile") == expected_dockerfile
+        and timing_record.get("image_tag") == expected_image_tag,
+        "ASan timing record status, candidate commit, instrumentation, dockerfile, image tag, or exit code is invalid",
+    )
+    features = timing_record.get("features")
+    require(
+        isinstance(features, list) and all(f in features for f in expected_features),
+        f"ASan execution is missing required test-hook features {list(expected_features)}: got {features!r}",
+    )
+
+    image = read_docker_image_inspection(image_inspect_path)
+    image_id = image.get("Id", "")
+    require(
+        re.fullmatch(r"sha256:[0-9a-f]{64}", image_id) is not None,
+        f"ASan image inspect lacks immutable sha256 image ID: {image_id!r}",
+    )
+    repo_tags = image.get("RepoTags") or []
+    require(
+        expected_image_tag in repo_tags,
+        f"ASan image inspect RepoTags {repo_tags!r} does not contain expected instrumented tag {expected_image_tag!r}",
+    )
+    require(
+        timing_record.get("image_id") == image_id,
+        "ASan timing record image_id is missing or differs from docker image inspect",
+    )
+
+    build_log_bytes = image_build_log_path.read_bytes()
+    require(bool(build_log_bytes.strip()), "ASan image build log is empty")
+    build_log_text = build_log_bytes.decode("utf-8", errors="replace").lower()
+    require(
+        any(marker in build_log_text for marker in ASAN_BUILD_MARKERS),
+        "ASan image build log shows no evidence of sanitizer instrumentation (uninstrumented image rejected)",
+    )
+    build_log_sha = digest(build_log_bytes)
+    require(
+        timing_record.get("image_build_log_sha256") == build_log_sha,
+        "ASan image build log SHA-256 is missing or differs from timing record",
+    )
+
+    workloads_bytes = workloads_log_path.read_bytes()
+    require(bool(workloads_bytes.strip()), "ASan workloads log is empty")
+    workloads_sha = digest(workloads_bytes)
+    require(
+        timing_record.get("workloads_log_sha256") == workloads_sha,
+        "ASan workloads log SHA-256 is missing or differs from timing record",
+    )
+    workloads_text = workloads_bytes.decode("utf-8", errors="replace")
+
+    findings = scan_asan_findings(workloads_text)
+    require(
+        not findings,
+        f"ASan workloads log contains real sanitizer finding(s) (blocking): {findings[:3]}",
+    )
+    require(
+        re.search(r"test result:\s+FAILED\.", workloads_text) is None,
+        "ASan workloads log reports FAILED test result",
+    )
+    summary_match = re.search(
+        r"test result:\s+ok\.\s+(\d+)\s+passed;\s+(\d+)\s+failed;\s+(\d+)\s+ignored;",
+        workloads_text,
+    )
+    require(
+        summary_match is not None,
+        "ASan workloads log is missing the final cargo test 'test result: ok.' summary",
+    )
+    summary_passed = int(summary_match.group(1))
+    summary_failed = int(summary_match.group(2))
+    require(summary_failed == 0 and summary_passed > 0, "ASan cargo test summary shows zero passed or nonzero failed")
+
+    missing = v0108_gate.missing_unsafe_asan_cases(workloads_text, req_cases)
+    require(not missing, f"instrumented ASan cases missing or not passed: {missing}")
+
+    passed_cases, failed_cases, ignored_cases = _parse_asan_case_outcomes(workloads_text)
+    req_basenames = {c.rsplit("::", 1)[-1] for c in req_cases}
+    require(not failed_cases, f"ASan workloads log contains failed test case(s): {sorted(failed_cases)}")
+    ignored_required = sorted(req_basenames & ignored_cases)
+    require(not ignored_required, f"ASan mandatory case(s) were ignored/skipped: {ignored_required}")
+    require(
+        summary_passed == len(passed_cases),
+        f"ASan summary passed count ({summary_passed}) disagrees with individual ok lines ({len(passed_cases)})",
+    )
+
+    return {
+        "status": "passed",
+        "lane": ASAN_STAGE_ID,
+        "job_id": ASAN_STAGE_ID,
+        "candidate_commit": expected_candidate_commit,
+        "instrumented": True,
+        "features": list(expected_features),
+        "dockerfile": expected_dockerfile,
+        "image_id": image_id,
+        "image_tag": expected_image_tag,
+        "workloads_log_sha256": workloads_sha,
+        "image_build_log_sha256": build_log_sha,
+        "exit_code": 0,
+        "sanitizer_findings": 0,
+        "required_cases": sorted(req_basenames),
+        "passed_cases": sorted(passed_cases),
+        "missing_cases": [],
+        "reexecuted": reexecuted,
+    }
 
 def verify_maintainer_approval(
     contract: dict[str, Any],
@@ -1004,17 +1715,35 @@ def plan_recovery(
     plan = plan_mod.build_plan(qualification_contract)
     job_ids = {job["id"] for job in plan["jobs"]}
     suite_ids = {suite["id"] for suite in qualification_contract.get("required_suites", [])}
-    cnpg_stages = {
-        f"cnpg-{p.replace('/', '-')}" for p in contract.get("cnpg_platforms", list(CNPG_PLATFORMS))
-    }
+    cnpg_plats = contract.get("cnpg_platforms", list(CNPG_PLATFORMS))
+    cnpg_stages = {f"cnpg-{p.replace('/', '-')}" for p in cnpg_plats}
     package_stages = {f"{PACKAGE_STAGE_PREFIX}{pkg['platform']}" for pkg in contract["packages"]}
-    missing_package_stages = {f"package-{p}" for p in contract.get("missing_platforms", [])}
+    missing_platforms = list(contract.get("missing_platforms", []))
+    missing_package_stages = {f"package-{p}" for p in missing_platforms}
     required_package_stages = {
         f"package-{a['platform']}" for a in qualification_contract.get("artifacts", [])
         if a.get("required", True)
     }
     package_stages |= missing_package_stages | required_package_stages
-    known_stages = job_ids | suite_ids | cnpg_stages | package_stages | {"s1-release"}
+    known_stages = job_ids | suite_ids | cnpg_stages | package_stages | {ASAN_STAGE_ID, "s1-release"}
+
+    evidence_state = contract.get("original_evidence_state", "complete")
+    incomplete_meta = contract.get("incomplete_original_evidence") if evidence_state == "incomplete" else None
+    reusable_orig_set = set(incomplete_meta["reusable_original_stages"]) if incomplete_meta else None
+    required_missing_set = set(incomplete_meta["required_missing_stages"]) if incomplete_meta else set()
+
+    closure = compute_invalidation_closure(
+        qualification_contract=qualification_contract,
+        package_rebuild_required=package_rebuild_required,
+        missing_platforms=missing_platforms,
+        cnpg_platforms=cnpg_plats,
+    )
+    invalidated_by_rebuild = set(closure["invalidated_stages"]) if package_rebuild_required else set()
+    invalidated_by_missing_linux = (
+        set(closure["invalidated_stages"]) - missing_package_stages
+        if not package_rebuild_required
+        else set()
+    )
 
     allowed_by_id: dict[str, dict[str, Any]] = {}
     for entry in contract["allowed_stages"]:
@@ -1025,7 +1754,15 @@ def plan_recovery(
         )
         allowed_by_id[sid] = entry
 
-    all_stages = sorted(job_ids | cnpg_stages | package_stages | {"s1-release"} | set(allowed_by_id) | set(stage_statuses))
+    all_stages = sorted(
+        job_ids
+        | cnpg_stages
+        | package_stages
+        | {ASAN_STAGE_ID, "s1-release"}
+        | set(allowed_by_id)
+        | set(stage_statuses)
+        | required_missing_set
+    )
     rerun_budget_used = 0
     max_runs = contract["authorization"]["max_total_stage_runs"]
     default_status = {"status": "passed"} if assume_unaffected_passed else {"status": "unknown"}
@@ -1035,6 +1772,9 @@ def plan_recovery(
 
     for sid in all_stages:
         observed = stage_statuses.get(sid, default_status)
+        if evidence_state == "incomplete" and sid not in stage_statuses:
+            if sid in required_missing_set or (reusable_orig_set is not None and sid not in reusable_orig_set):
+                observed = {"status": "missing"}
         obs_status = observed.get("status", "unknown")
         obs_category = observed.get("failure_category")
         allowed = allowed_by_id.get(sid)
@@ -1043,17 +1783,30 @@ def plan_recovery(
             or sid in cnpg_stages
             or sid in job_ids
             or sid in suite_ids
-            or sid == "s1-release"
+            or sid in CRITERION_SHARDS
+            or sid in {ASAN_STAGE_ID, "criterion-regression", "s1-release"}
+        )
+        is_invalidated = (
+            (package_rebuild_required and (is_pkg_dependent or sid in invalidated_by_rebuild))
+            or (sid in invalidated_by_missing_linux)
         )
 
-        if sid in missing_package_stages and (
-            obs_status not in {"cancelled", "failed", "skipped", "missing", "unavailable"}
-            or obs_category != "runner_cancellation_or_infra_interruption"
-        ):
-            dispositions.append({"stage_id": sid, "disposition": "blocked", "status": "blocked",
-                                 "reason": "missing native package requires recorded infrastructure interruption"})
-            blocked_reasons.append(f"{sid}: missing native package lacks an observed infrastructure interruption")
-            continue
+        if sid in missing_package_stages:
+            if allowed is None:
+                dispositions.append({"stage_id": sid, "disposition": "blocked", "status": "blocked",
+                                     "reason": "missing platform package lacks explicit authorization"})
+                blocked_reasons.append(f"{sid}: missing platform package lacks explicit authorization")
+                continue
+            expected_cat = allowed["failure_category"]
+            if (
+                obs_status not in {"cancelled", "failed", "skipped", "missing", "unavailable", "expired"}
+                or (obs_category is not None and obs_category != expected_cat)
+                or (expected_cat == "runner_cancellation_or_infra_interruption" and obs_category != expected_cat)
+            ):
+                dispositions.append({"stage_id": sid, "disposition": "blocked", "status": "blocked",
+                                     "reason": "missing platform package requires recorded eligible interruption or absence"})
+                blocked_reasons.append(f"{sid}: missing platform package lacks eligible observed interruption/absence")
+                continue
         if sid in required_package_stages and sid not in missing_package_stages and sid not in {
             f"package-{p['platform']}" for p in contract["packages"]
         }:
@@ -1081,17 +1834,29 @@ def plan_recovery(
                     blocked_reasons.append(f"{sid}: observed non-recoverable failure {obs_category!r}")
                     continue
             if action == "replay":
-                if package_rebuild_required and is_pkg_dependent:
+                if is_invalidated:
                     dispositions.append(
                         {
                             "stage_id": sid,
                             "disposition": "blocked",
                             "status": "blocked",
                             "failure_category": "missing_or_expired_evidence",
-                            "reason": f"cannot replay package-dependent stage {sid!r} after package rebuild",
+                            "reason": f"cannot replay invalidated stage {sid!r}",
                         }
                     )
-                    blocked_reasons.append(f"{sid}: replay invalidated by package rebuild")
+                    blocked_reasons.append(f"{sid}: replay invalidated by package rebuild or missing dependency")
+                    continue
+                if evidence_state == "incomplete" and reusable_orig_set is not None and sid not in reusable_orig_set:
+                    dispositions.append(
+                        {
+                            "stage_id": sid,
+                            "disposition": "blocked",
+                            "status": "blocked",
+                            "failure_category": "missing_or_expired_evidence",
+                            "reason": f"cannot replay stage {sid!r} not proven in reusable_original_stages",
+                        }
+                    )
+                    blocked_reasons.append(f"{sid}: replay requested for stage without verified original evidence")
                     continue
                 if obs_status in {"passed", "defect_in_aggregation"}:
                     dispositions.append(
@@ -1141,22 +1906,34 @@ def plan_recovery(
             )
             continue
 
-        # Case 2: invalidated by an authorized package rebuild without explicit stage authorization
-        if package_rebuild_required and is_pkg_dependent:
+        # Case 2: invalidated by an authorized package rebuild or missing Linux package without authorization
+        if is_invalidated:
             dispositions.append(
                 {
                     "stage_id": sid,
                     "disposition": "blocked",
                     "status": "blocked",
                     "failure_category": "missing_or_expired_evidence",
-                    "reason": "invalidated by package rebuild; stage must be explicitly authorized for rerun",
+                    "reason": "invalidated by package rebuild or missing Linux dependency; stage must be explicitly authorized for rerun",
                 }
             )
-            blocked_reasons.append(f"{sid}: invalidated by package rebuild without explicit authorization")
+            blocked_reasons.append(f"{sid}: invalidated by package rebuild or missing Linux dependency without explicit authorization")
             continue
 
         # Case 3: unaffected passing stage (reuse — never rerun successful Criterion or runtime suites!)
         if obs_status == "passed":
+            if evidence_state == "incomplete" and reusable_orig_set is not None and sid not in reusable_orig_set:
+                dispositions.append(
+                    {
+                        "stage_id": sid,
+                        "disposition": "blocked",
+                        "status": "blocked",
+                        "failure_category": "missing_or_expired_evidence",
+                        "reason": "stage is not declared in incomplete_original_evidence.reusable_original_stages",
+                    }
+                )
+                blocked_reasons.append(f"{sid}: reuse refused under incomplete original evidence")
+                continue
             dispositions.append(
                 {
                     "stage_id": sid,
@@ -1201,20 +1978,23 @@ def plan_recovery(
         "schema_version": 2,
         "mode": "plan",
         "release_version": contract["release_version"],
+        "original_evidence_state": evidence_state,
         "runtime_candidate_commit": contract["runtime_candidate_commit"],
         "intended_release_commit": contract["intended_release_commit"],
         "source_run_id": contract["source_run"]["run_id"],
         "source_run_attempt": contract["source_run"]["run_attempt"],
         "recovery_contract_sha256": contract["authorization"]["contract_sha256"],
         "package_rebuild_required": package_rebuild_required,
+        "invalidation_closure": closure,
         "rerun_budget_used": rerun_budget_used,
         "rerun_budget_limit": max_runs,
         "can_proceed": not blocked_reasons,
         "blocked_reasons": blocked_reasons,
         "summary": summary,
         "cnpg_rerun_platforms": cnpg_reruns,
-        "native_package_reruns": sorted(p for p in contract.get("missing_platforms", [])
+        "native_package_reruns": sorted(p for p in missing_platforms
                                         if f"package-{p}" in summary["rerun"]),
+        "asan_rerun": ASAN_STAGE_ID in summary["rerun"],
         "shard_reruns": shard_reruns,
         "has_replay": bool(summary["replayed"]),
         "dispositions": dispositions,
@@ -1567,16 +2347,53 @@ def verify_criterion_paired_report(
         except (OSError, tarfile.TarError) as error:
             raise ValueError("Criterion raw evidence is not a readable gzip tar archive") from error
 
+    # Reconcile benchmark binary names against builds.binaries and planned shard target.
+    planned_shards = {s["shard_id"]: s for s in plan_mod.get_suite_shards("criterion-regression")}
+    benches = measurement.get("benches")
+    if benches is None and expected_shard_id in planned_shards:
+        benches = list(planned_shards[expected_shard_id]["selector"]["benches"])
+    if benches is not None:
+        require(
+            isinstance(benches, list)
+            and bool(benches)
+            and len(benches) == len(set(benches))
+            and all(isinstance(b, str) and bool(b) for b in benches),
+            f"Criterion shard {expected_shard_id!r} benches list is invalid",
+        )
+        require(
+            set(baseline["builds"]["binaries"]) == set(benches)
+            and set(candidate["builds"]["binaries"]) == set(benches),
+            f"Criterion shard {expected_shard_id!r} builds.binaries do not match bench target names {benches!r}",
+        )
+        if expected_shard_id in planned_shards:
+            expected_benches = planned_shards[expected_shard_id]["selector"]["benches"]
+            require(
+                list(benches) == list(expected_benches),
+                f"Criterion shard {expected_shard_id!r} benches {benches!r} differ from plan {expected_benches!r}",
+            )
+
+    raw_files_meta = measurement.get("raw_evidence_files")
+    if raw_files_meta is not None:
+        require(
+            isinstance(raw_files_meta, list)
+            and len(raw_files_meta) == 1
+            and raw_files_meta[0] == raw_ref["path"],
+            f"Criterion shard {expected_shard_id!r} raw_evidence_files does not match raw_evidence[0].path",
+        )
+
     return {
         "shard_id": expected_shard_id,
         "methodology": "median-of-three-paired",
         "status": "pass",
+        "benches": list(benches) if benches is not None else sorted(baseline["builds"]["binaries"]),
         "compared_benchmarks": recomputed["compared_benchmarks"],
+        "candidate_only_benchmarks": list(recomputed["candidate_only_benchmarks"]),
         "execution_order_strategy": measurement["execution_order_strategy"],
         "execution_order_seed": measurement["execution_order_seed"],
         "execution_order": measurement["execution_order"],
         "provenance": provenance,
         "raw_evidence": raw_evidence,
+        "raw_evidence_files": [raw_ref["path"]],
         "diagnostic_warnings": measurement["diagnostic_warnings"],
         "benchmarks": measurement["benchmarks"],
         "reexecuted": False,
@@ -1712,8 +2529,9 @@ def verify_cnpg_payload_record(
     recovery_execution: dict[str, Any],
     local_tag: str,
     output_dir: Path,
+    recovered_package_record: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Verify a non-publishing CNPG recovery image build against its pinned Linux package."""
+    """Verify a non-publishing CNPG recovery image build against its pinned or verified recovered Linux package."""
     require(platform in CNPG_PLATFORMS, f"unsupported CNPG platform {platform!r}")
     stage_id = f"cnpg-{platform.replace('/', '-')}"
     allowed = {e["stage_id"]: e for e in contract["allowed_stages"]}
@@ -1723,7 +2541,30 @@ def verify_cnpg_payload_record(
     )
     pkg_platform = platform.replace("linux/", "linux-")
     pkg_spec = next((p for p in contract["packages"] if p["platform"] == pkg_platform), None)
-    require(pkg_spec is not None, f"recovery contract does not pin package for {pkg_platform}")
+    if pkg_spec is None:
+        require(
+            recovered_package_record is not None
+            and pkg_platform in contract.get("missing_platforms", [])
+            and recovered_package_record.get("platform") == pkg_platform
+            and recovered_package_record.get("origin") == "recovered"
+            and recovered_package_record.get("candidate_commit") == contract["runtime_candidate_commit"]
+            and recovered_package_record.get("recovery_contract_sha256") == contract["authorization"]["contract_sha256"],
+            f"CNPG recovery for {pkg_platform} requires either an original pinned package or a verified recovered package record",
+        )
+        pkg_spec = {
+            "platform": pkg_platform,
+            "artifact_id": recovered_package_record["artifact_id"],
+            "artifact_name": recovered_package_record["artifact_name"],
+            "artifact_sha256": recovered_package_record["artifact_sha256"],
+            "package_sha256": recovered_package_record["package_sha256"],
+        }
+        pkg_origin = "recovered"
+    else:
+        require(
+            recovered_package_record is None,
+            f"CNPG recovery for {pkg_platform} must consume the pinned original package, not a recovered substitute",
+        )
+        pkg_origin = "original"
     verify_zip(package_wrapper, pkg_spec["artifact_sha256"])
 
     with zipfile.ZipFile(package_wrapper) as archive:
@@ -1795,6 +2636,7 @@ def verify_cnpg_payload_record(
         "recovery_execution": recovery_execution,
         "package": {
             "platform": pkg_platform,
+            "origin": pkg_origin,
             "artifact_id": pkg_spec["artifact_id"],
             "artifact_name": pkg_spec["artifact_name"],
             "artifact_sha256": pkg_spec["artifact_sha256"],
@@ -1822,20 +2664,27 @@ def finalize_acceptance(
     approval: dict[str, Any],
     recovery_execution: dict[str, Any],
     source_equivalence: dict[str, Any],
-    qualification_result_artifact: dict[str, Any],
+    qualification_result_artifact: dict[str, Any] | None,
     packages: list[dict[str, Any]],
     suite_results: dict[str, dict[str, Any]],
     stage_dispositions: list[dict[str, Any]],
     criterion: dict[str, Any] | None = None,
     cnpg_records: list[dict[str, Any]] | None = None,
+    recovered_packages: list[dict[str, Any]] | None = None,
+    unsafe_asan_record: dict[str, Any] | None = None,
     recovery_record_artifact_name: str = "qualification-recovery-acceptance",
 ) -> dict[str, Any]:
     """Assemble and fail-closed validate the v2 final qualification recovery acceptance record.
 
     Preserves original_qualification.conclusion unchanged and emits the exact field
     contract coordinated with #1784 (publication-only delivery) and #1783 (Criterion).
+    Supports both complete original evidence and explicitly declared incomplete original
+    evidence without fabricating historical RELEASE-EVIDENCE.json records.
     """
     source = contract["source_run"]
+    evidence_state = contract.get("original_evidence_state", "complete")
+    incomplete_meta = contract.get("incomplete_original_evidence") if evidence_state == "incomplete" else None
+    missing_platforms = list(contract.get("missing_platforms", []))
     required_suites = [s["id"] for s in qualification_contract.get("required_suites", []) if s.get("required", True)]
     required_cases = list(qualification_contract.get("required_cases", []))
 
@@ -1866,24 +2715,37 @@ def finalize_acceptance(
     missing_cases = sorted(c for c in required_cases if c not in passed_case_ids)
     duplicate_cases = sorted(c for c in required_cases if observed_case_counts.get(c, 0) > 1)
 
-    # Reject duplicate platforms, CNPG records, or stage dispositions before dict indexing.
+    # Reject duplicate platforms, recovered packages, CNPG records, or stage dispositions before dict indexing.
     pkg_plats_seen = [p.get("platform") for p in packages if isinstance(p, dict)]
     require(len(pkg_plats_seen) == len(packages) == len(set(pkg_plats_seen)), "duplicate or malformed package entries")
+    rec_pkg_list = list(recovered_packages or [])
+    rec_pkg_plats_seen = [p.get("platform") for p in rec_pkg_list if isinstance(p, dict)]
+    require(len(rec_pkg_plats_seen) == len(rec_pkg_list) == len(set(rec_pkg_plats_seen)), "duplicate or malformed recovered_packages entries")
     cnpg_list = cnpg_records or []
     cnpg_plats_seen = [r.get("platform") for r in cnpg_list if isinstance(r, dict)]
     require(len(cnpg_plats_seen) == len(cnpg_list) == len(set(cnpg_plats_seen)), "duplicate or malformed CNPG records")
     disp_ids_seen = [d.get("stage_id") for d in stage_dispositions if isinstance(d, dict)]
     require(len(disp_ids_seen) == len(stage_dispositions) == len(set(disp_ids_seen)), "duplicate or malformed stage_dispositions")
 
+    disp_by_stage = {d["stage_id"]: d for d in stage_dispositions}
     blocked_dispositions = [d for d in stage_dispositions if d.get("disposition") == "blocked" or d.get("status") != "passed"]
 
-    requirements: list[dict[str, Any]] = []
-    # Package requirements
+    # Reject any recovered package claiming a platform that is already pinned or not authorized in missing_platforms.
     pinned_platforms = {p["platform"]: p for p in contract["packages"]}
+    missing_platform_set = set(missing_platforms)
+    overlap_recovered = sorted(set(rec_pkg_plats_seen) & set(pinned_platforms))
+    require(not overlap_recovered, f"recovered_packages must not replace pinned original platform(s): {overlap_recovered}")
+    unauthorized_recovered = sorted(set(rec_pkg_plats_seen) - missing_platform_set)
+    require(not unauthorized_recovered, f"recovered_packages contains unauthorized platform(s): {unauthorized_recovered}")
+
+    requirements: list[dict[str, Any]] = []
+    # Package requirements: pinned original + authorized recovered + unrecovered required
     observed_platforms = {p["platform"]: p for p in packages}
+    rec_pkg_by_platform = {p["platform"]: p for p in rec_pkg_list}
     required_platforms = {a["platform"] for a in qualification_contract.get("artifacts", [])
                           if a.get("required", True)}
-    for platform in sorted(required_platforms - set(pinned_platforms)):
+    combined_packages: list[dict[str, Any]] = []
+    for platform in sorted(required_platforms - set(pinned_platforms) - missing_platform_set):
         requirements.append({"id": f"package:{platform}", "status": "blocked",
                              "disposition": "blocked", "evidence_sha256": None})
     for platform, pinned in sorted(pinned_platforms.items()):
@@ -1893,6 +2755,7 @@ def finalize_acceptance(
             and obs.get("artifact_id") == pinned["artifact_id"]
             and obs.get("artifact_sha256") == pinned["artifact_sha256"]
             and obs.get("package_sha256") == pinned["package_sha256"]
+            and obs.get("origin", "original") == "original"
         )
         requirements.append(
             {
@@ -1902,14 +2765,64 @@ def finalize_acceptance(
                 "evidence_sha256": pinned["package_sha256"] if ok else None,
             }
         )
+        if obs is not None:
+            combined_packages.append({**obs, "origin": "original"})
+    for platform in sorted(missing_platforms):
+        rec_pkg = rec_pkg_by_platform.get(platform)
+        d_entry = disp_by_stage.get(f"package-{platform}", {})
+        ok = (
+            rec_pkg is not None
+            and rec_pkg.get("origin") == "recovered"
+            and rec_pkg.get("platform") == platform
+            and rec_pkg.get("candidate_commit") == contract["runtime_candidate_commit"]
+            and rec_pkg.get("source_run_id") == recovery_execution["run_id"]
+            and rec_pkg.get("source_run_attempt") == recovery_execution["run_attempt"]
+            and rec_pkg.get("recovery_implementation_commit") == recovery_execution["head_sha"]
+            and rec_pkg.get("recovery_contract_sha256") == contract["authorization"]["contract_sha256"]
+            and _is_pos_int(rec_pkg.get("artifact_id"))
+            and isinstance(rec_pkg.get("artifact_name"), str) and bool(rec_pkg["artifact_name"])
+            and isinstance(rec_pkg.get("artifact_sha256"), str) and SHA256_RE.fullmatch(rec_pkg["artifact_sha256"]) is not None
+            and isinstance(rec_pkg.get("package_sha256"), str) and SHA256_RE.fullmatch(rec_pkg["package_sha256"]) is not None
+            and isinstance(rec_pkg.get("payload_sha256"), str) and SHA256_RE.fullmatch(rec_pkg["payload_sha256"]) is not None
+            and _is_pos_int(rec_pkg.get("payload_files"))
+            and rec_pkg.get("native_arch") in NATIVE_PLATFORM_ARCHES[platform]
+            and d_entry.get("disposition") == "rerun"
+            and d_entry.get("status") == "passed"
+        )
+        requirements.append(
+            {
+                "id": f"package:{platform}",
+                "status": "passed" if ok else "blocked",
+                "disposition": "rerun" if ok else "blocked",
+                "evidence_sha256": rec_pkg.get("package_sha256") if ok else None,
+            }
+        )
+        if ok:
+            combined_packages.append(
+                {
+                    "platform": platform,
+                    "origin": "recovered",
+                    "artifact_id": rec_pkg["artifact_id"],
+                    "artifact_name": rec_pkg["artifact_name"],
+                    "artifact_sha256": rec_pkg["artifact_sha256"],
+                    "package_sha256": rec_pkg["package_sha256"],
+                    "source_run_id": rec_pkg["source_run_id"],
+                    "source_run_attempt": rec_pkg["source_run_attempt"],
+                    "recovery_implementation_commit": rec_pkg["recovery_implementation_commit"],
+                    "native_arch": rec_pkg["native_arch"],
+                    "payload_sha256": rec_pkg["payload_sha256"],
+                    "payload_files": rec_pkg["payload_files"],
+                    "candidate_commit": rec_pkg["candidate_commit"],
+                }
+            )
 
-    # CNPG platform requirements
+    # CNPG platform requirements (consumes pinned original or verified recovered Linux package)
     cnpg_by_platform = {r["platform"]: r for r in cnpg_list}
     expected_payload_files = contract.get("expected_cnpg_payload_files")
     for platform in sorted(contract.get("cnpg_platforms", [])):
         rec = cnpg_by_platform.get(platform)
         pkg_plat = platform.replace("linux/", "linux-")
-        pinned_pkg = pinned_platforms.get(pkg_plat, {})
+        pinned_pkg = pinned_platforms.get(pkg_plat) or rec_pkg_by_platform.get(pkg_plat) or {}
         rec_pkg = (rec or {}).get("package", {}) if isinstance(rec, dict) else {}
         rec_img = (rec or {}).get("image", {}) if isinstance(rec, dict) else {}
         ok = (
@@ -1938,7 +2851,6 @@ def finalize_acceptance(
         )
 
     # Suite requirements
-    disp_by_stage = {d["stage_id"]: d for d in stage_dispositions}
     for sid in sorted(required_suites):
         rec = suite_results.get(sid)
         ok = rec is not None and rec.get("status") == "passed"
@@ -1953,13 +2865,60 @@ def finalize_acceptance(
             }
         )
 
-    # Criterion requirement
+    # Instrumented unsafe-boundary ASan requirement (when recovered or provided)
+    asan_authorized = any(
+        e["stage_id"] == ASAN_STAGE_ID and e["action"] == "rerun" for e in contract["allowed_stages"]
+    )
+    asan_required = asan_authorized or unsafe_asan_record is not None or (
+        incomplete_meta is not None and ASAN_STAGE_ID in incomplete_meta["required_missing_stages"]
+    )
+    if asan_required:
+        d_asan = disp_by_stage.get(ASAN_STAGE_ID, {})
+        asan_ok = (
+            isinstance(unsafe_asan_record, dict)
+            and unsafe_asan_record.get("status") == "passed"
+            and unsafe_asan_record.get("lane") == ASAN_STAGE_ID
+            and unsafe_asan_record.get("job_id") == ASAN_STAGE_ID
+            and unsafe_asan_record.get("candidate_commit") == contract["runtime_candidate_commit"]
+            and unsafe_asan_record.get("instrumented") is True
+            and isinstance(unsafe_asan_record.get("features"), list)
+            and all(f in unsafe_asan_record["features"] for f in ASAN_REQUIRED_FEATURES)
+            and unsafe_asan_record.get("dockerfile") == ASAN_DOCKERFILE
+            and isinstance(unsafe_asan_record.get("image_id"), str)
+            and re.fullmatch(r"sha256:[0-9a-f]{64}", unsafe_asan_record["image_id"]) is not None
+            and isinstance(unsafe_asan_record.get("workloads_log_sha256"), str)
+            and SHA256_RE.fullmatch(unsafe_asan_record["workloads_log_sha256"]) is not None
+            and isinstance(unsafe_asan_record.get("image_build_log_sha256"), str)
+            and SHA256_RE.fullmatch(unsafe_asan_record["image_build_log_sha256"]) is not None
+            and unsafe_asan_record.get("exit_code") == 0
+            and unsafe_asan_record.get("sanitizer_findings") == 0
+            and isinstance(unsafe_asan_record.get("passed_cases"), list)
+            and bool(unsafe_asan_record["passed_cases"])
+            and not unsafe_asan_record.get("missing_cases")
+            and (not asan_authorized or (d_asan.get("disposition") == "rerun" and d_asan.get("status") == "passed"))
+        )
+        requirements.append(
+            {
+                "id": f"lane:{ASAN_STAGE_ID}",
+                "status": "passed" if asan_ok else "blocked",
+                "disposition": d_asan.get("disposition", "rerun" if asan_authorized else "reused") if asan_ok else "blocked",
+                "evidence_sha256": unsafe_asan_record.get("workloads_log_sha256") if asan_ok else None,
+            }
+        )
+
+    # Criterion requirement (reconciled against planned execution shards and binary names)
+    planned_crit_shards = plan_mod.get_suite_shards("criterion-regression")
+    planned_crit_ids = {s["shard_id"] for s in planned_crit_shards}
+    planned_crit_benches = {s["shard_id"]: list(s["selector"]["benches"]) for s in planned_crit_shards}
     if "criterion-regression" in required_suites or criterion is not None:
         comparisons = criterion.get("comparisons", []) if isinstance(criterion, dict) else []
+        comp_ids = [c.get("shard_id") for c in comparisons if isinstance(c, dict)]
         crit_ok = (
             criterion is not None
             and criterion.get("status") == "passed"
             and bool(comparisons)
+            and len(comp_ids) == len(comparisons) == len(set(comp_ids))
+            and set(comp_ids) == planned_crit_ids
             and criterion.get("policy", {}).get("maximum_relative_regression_pct") == CRITERION_THRESHOLD_PCT
             and criterion.get("policy", {}).get("minimum_absolute_delta_ns") == CRITERION_MIN_DELTA_NS
             and criterion.get("methodology") == "median-of-three-paired"
@@ -1968,6 +2927,7 @@ def finalize_acceptance(
                 and isinstance(c.get("provenance"), dict)
                 and isinstance(c.get("raw_evidence"), list) and bool(c["raw_evidence"])
                 and isinstance(c.get("diagnostic_warnings"), list)
+                and c.get("benches") == planned_crit_benches.get(c.get("shard_id"))
                 for c in comparisons
             )
         )
@@ -1990,18 +2950,81 @@ def finalize_acceptance(
         and isinstance(approval.get("body_sha256"), str)
         and SHA256_RE.fullmatch(approval["body_sha256"]) is not None
     )
-    original_aggregate_pinned = any(
-        a.get("role") == "aggregate-evidence"
-        and a.get("id") == qualification_result_artifact.get("id")
-        and a.get("name") == qualification_result_artifact.get("name")
-        and a.get("sha256") == qualification_result_artifact.get("sha256")
-        and isinstance(a.get("release_evidence_sha256"), str)
-        and a["release_evidence_sha256"] == qualification_result_artifact.get("release_evidence_sha256")
-        for a in contract["evidence_artifacts"]
+
+    if evidence_state == "complete":
+        original_evidence_ok = (
+            isinstance(qualification_result_artifact, dict)
+            and any(
+                a.get("role") == "aggregate-evidence"
+                and a.get("id") == qualification_result_artifact.get("id")
+                and a.get("name") == qualification_result_artifact.get("name")
+                and a.get("sha256") == qualification_result_artifact.get("sha256")
+                and isinstance(a.get("release_evidence_sha256"), str)
+                and a["release_evidence_sha256"] == qualification_result_artifact.get("release_evidence_sha256")
+                for a in contract["evidence_artifacts"]
+            )
+        )
+        orig_artifact_field: dict[str, Any] | None = qualification_result_artifact
+        orig_incomplete_field: dict[str, Any] | None = None
+    else:
+        assert incomplete_meta is not None
+        # Incomplete original evidence requires: no fabricated original aggregate artifact,
+        # zero ineligible_reasons, and every required_missing_stage rerun + passed.
+        missing_recovered_ok = all(
+            disp_by_stage.get(sid, {}).get("disposition") == "rerun"
+            and disp_by_stage.get(sid, {}).get("status") == "passed"
+            for sid in incomplete_meta["required_missing_stages"]
+        )
+        original_evidence_ok = (
+            qualification_result_artifact is None
+            and not incomplete_meta.get("ineligible_reasons")
+            and missing_recovered_ok
+        )
+        orig_artifact_field = None
+        orig_incomplete_field = {
+            "reason": incomplete_meta["reason"],
+            "original_aggregate_status": incomplete_meta["original_aggregate_status"],
+            "required_missing_stages": list(incomplete_meta["required_missing_stages"]),
+            "reusable_original_stages": list(incomplete_meta["reusable_original_stages"]),
+            "available_artifacts": [dict(a) for a in contract["evidence_artifacts"]],
+        }
+
+    # Verify conservative invalidation closure across stage dispositions.
+    # No invalidated stage may be reused, replayed, or omitted to bypass invalidation.
+    closure = compute_invalidation_closure(
+        qualification_contract=qualification_contract,
+        package_rebuild_required=bool(source_equivalence.get("package_rebuild_required")),
+        missing_platforms=missing_platforms,
+        cnpg_platforms=contract.get("cnpg_platforms", list(CNPG_PLATFORMS)),
     )
+    invalidation_ok = True
+    for sid in closure["invalidated_stages"]:
+        if sid == "criterion-regression":
+            if any(
+                disp_by_stage.get(cs, {}).get("disposition") != "rerun"
+                or disp_by_stage.get(cs, {}).get("status") != "passed"
+                for cs in CRITERION_SHARDS
+            ):
+                invalidation_ok = False
+        elif sid in disp_by_stage:
+            if disp_by_stage[sid].get("disposition") != "rerun" or disp_by_stage[sid].get("status") != "passed":
+                invalidation_ok = False
+        elif (
+            sid.startswith(PACKAGE_STAGE_PREFIX)
+            or sid in CNPG_STAGE_MAP
+            or sid in CRITERION_SHARDS
+            or sid == ASAN_STAGE_ID
+            or sid == "s1-release"
+        ):
+            invalidation_ok = False
+
+    combined_ids = [p.get("artifact_id") for p in combined_packages]
+    if len(combined_ids) != len(set(combined_ids)):
+        raise ValueError("duplicate artifact_id across original and recovered packages")
+
     all_ok = (
-        original_aggregate_pinned
-        and not contract.get("missing_platforms")
+        original_evidence_ok
+        and invalidation_ok
         and not missing_suites
         and not duplicate_suites
         and not failed_suites
@@ -2029,8 +3052,9 @@ def finalize_acceptance(
         verdict = "accepted"
         disposition_text = (
             f"GO — {contract['release_version']} is qualified via original run "
-            f"{source['run_id']} attempt {source['run_attempt']} (conclusion={source['conclusion']}) "
-            f"and authorized recovery run {recovery_execution['run_id']} attempt {recovery_execution['run_attempt']}"
+            f"{source['run_id']} attempt {source['run_attempt']} (conclusion={source['conclusion']}, "
+            f"original_evidence_state={evidence_state}) and authorized recovery run "
+            f"{recovery_execution['run_id']} attempt {recovery_execution['run_attempt']}"
         )
     else:
         status = "blocked"
@@ -2040,8 +3064,16 @@ def finalize_acceptance(
             f"original run {source['run_id']} attempt {source['run_attempt']} is preserved as {source['conclusion']}"
         )
 
+    orig_qual_block: dict[str, Any] = {
+        **source,
+        "qualification_result_artifact": orig_artifact_field,
+    }
+    if orig_incomplete_field is not None:
+        orig_qual_block["incomplete_evidence"] = orig_incomplete_field
+
     return {
         "schema_version": 2,
+        "original_evidence_state": evidence_state,
         "status": status,
         "overall_verdict": verdict,
         "release_disposition": disposition_text,
@@ -2051,10 +3083,7 @@ def finalize_acceptance(
         "recovery_tooling_commit": contract["recovery_tooling_commit"],
         "recovery_implementation_commit": recovery_execution["head_sha"],
         "qualification_contract": dict(contract["qualification_contract"]),
-        "original_qualification": {
-            **source,
-            "qualification_result_artifact": qualification_result_artifact,
-        },
+        "original_qualification": orig_qual_block,
         "recovery_authorization": {
             **approval,
             "contract_path": contract_path,
@@ -2069,8 +3098,9 @@ def finalize_acceptance(
         "recovered_stages": recovered_stages,
         "stage_dispositions": stage_dispositions,
         "source_equivalence": source_equivalence,
-        "packages": packages,
+        "packages": combined_packages,
         "criterion": criterion,
+        "unsafe_asan": unsafe_asan_record,
         "suite_accounting": {
             "required_suites": required_suites,
             "passed_suites": passed_suites,
@@ -2084,8 +3114,8 @@ def finalize_acceptance(
         "requirements": requirements,
         "evidence_summary": (
             f"Original qualification run {source['run_id']} attempt {source['run_attempt']} "
-            f"({source['conclusion']}) preserved unchanged; authorized recovery run "
-            f"{recovery_execution['run_id']} attempt {recovery_execution['run_attempt']} "
+            f"({source['conclusion']}, original_evidence_state={evidence_state}) preserved unchanged; "
+            f"authorized recovery run {recovery_execution['run_id']} attempt {recovery_execution['run_attempt']} "
             f"recovered {len(recovered_stages)} stage(s) "
             f"(replayed={sum(1 for s in recovered_stages if s['action']=='replay')}, "
             f"rerun={sum(1 for s in recovered_stages if s['action']=='rerun')})."
@@ -2147,15 +3177,35 @@ def validate_acceptance_record(
         and orig.get("candidate_commit") == record.get("runtime_candidate_commit"),
         "acceptance record original_qualification identity is invalid or rewritten",
     )
-    qual_art = orig.get("qualification_result_artifact", {})
-    require(
-        _is_pos_int(qual_art.get("id"))
-        and isinstance(qual_art.get("name"), str) and bool(qual_art["name"])
-        and isinstance(qual_art.get("sha256"), str) and SHA256_RE.fullmatch(qual_art["sha256"]) is not None
-        and isinstance(qual_art.get("release_evidence_sha256"), str)
-        and SHA256_RE.fullmatch(qual_art["release_evidence_sha256"]) is not None,
-        "acceptance record qualification_result_artifact identity is incomplete",
-    )
+    evidence_state = record.get("original_evidence_state", "complete")
+    require(evidence_state in ORIGINAL_EVIDENCE_STATES, f"invalid original_evidence_state: {evidence_state!r}")
+    qual_art = orig.get("qualification_result_artifact")
+    if evidence_state == "complete":
+        require(
+            isinstance(qual_art, dict)
+            and _is_pos_int(qual_art.get("id"))
+            and isinstance(qual_art.get("name"), str) and bool(qual_art["name"])
+            and isinstance(qual_art.get("sha256"), str) and SHA256_RE.fullmatch(qual_art["sha256"]) is not None
+            and isinstance(qual_art.get("release_evidence_sha256"), str)
+            and SHA256_RE.fullmatch(qual_art["release_evidence_sha256"]) is not None,
+            "acceptance record qualification_result_artifact identity is incomplete",
+        )
+    else:
+        require(
+            qual_art is None,
+            "acceptance record with original_evidence_state='incomplete' must not fabricate qualification_result_artifact",
+        )
+        inc = orig.get("incomplete_evidence")
+        require(
+            isinstance(inc, dict)
+            and isinstance(inc.get("reason"), str) and len(inc["reason"].strip()) >= 10
+            and inc.get("original_aggregate_status") in INCOMPLETE_AGGREGATE_STATUSES
+            and isinstance(inc.get("required_missing_stages"), list)
+            and isinstance(inc.get("reusable_original_stages"), list),
+            "acceptance record original_qualification.incomplete_evidence is missing or malformed",
+        )
+        if expected_qualification_evidence_sha256 is not None:
+            raise ValueError("expected_qualification_evidence_sha256 cannot match an incomplete original evidence record")
     auth = record.get("recovery_authorization", {})
     require(
         _is_safe_relpath(auth.get("contract_path"))
@@ -2180,7 +3230,60 @@ def validate_acceptance_record(
         and isinstance(rec_exec.get("head_sha"), str) and SHA40_RE.fullmatch(rec_exec["head_sha"]) is not None,
         "acceptance record recovery_execution is missing, malformed, or aliases source_run",
     )
-    _validate_packages(record.get("packages"))
+    rec_pkgs = record.get("packages")
+    require(isinstance(rec_pkgs, list) and bool(rec_pkgs), "acceptance record packages must be a non-empty list")
+    seen_pkg_plats: set[str] = set()
+    seen_pkg_ids: set[int] = set()
+    for pkg in rec_pkgs:
+        require(isinstance(pkg, dict), "each package entry must be an object")
+        plat = pkg.get("platform")
+        aid = pkg.get("artifact_id")
+        require(plat in OFFICIAL_PLATFORMS and plat not in seen_pkg_plats, f"invalid or duplicate package platform {plat!r}")
+        require(_is_pos_int(aid) and aid not in seen_pkg_ids, f"invalid or duplicate package artifact_id {aid!r}")
+        require(
+            isinstance(pkg.get("artifact_name"), str) and bool(pkg["artifact_name"])
+            and isinstance(pkg.get("artifact_sha256"), str) and SHA256_RE.fullmatch(pkg["artifact_sha256"]) is not None
+            and isinstance(pkg.get("package_sha256"), str) and SHA256_RE.fullmatch(pkg["package_sha256"]) is not None,
+            f"package {plat!r} has malformed artifact_sha256 or package_sha256",
+        )
+        origin = pkg.get("origin", "original")
+        require(origin in {"original", "recovered"}, f"package {plat!r} has invalid origin {origin!r}")
+        if origin == "recovered":
+            require(
+                pkg.get("source_run_id") == rec_exec["run_id"]
+                and pkg.get("source_run_attempt") == rec_exec["run_attempt"]
+                and pkg.get("recovery_implementation_commit") == rec_exec["head_sha"]
+                and pkg.get("candidate_commit") == record["runtime_candidate_commit"]
+                and pkg.get("native_arch") in NATIVE_PLATFORM_ARCHES[plat]
+                and isinstance(pkg.get("payload_sha256"), str) and SHA256_RE.fullmatch(pkg["payload_sha256"]) is not None
+                and _is_pos_int(pkg.get("payload_files")),
+                f"recovered package {plat!r} provenance is incomplete or mismatched",
+            )
+        seen_pkg_plats.add(plat)
+        seen_pkg_ids.add(aid)
+    require("linux-amd64" in seen_pkg_plats, "acceptance record must include linux-amd64 package")
+
+    asan = record.get("unsafe_asan")
+    if asan is not None:
+        require(
+            isinstance(asan, dict)
+            and asan.get("status") == "passed"
+            and asan.get("lane") == ASAN_STAGE_ID
+            and asan.get("job_id") == ASAN_STAGE_ID
+            and asan.get("candidate_commit") == record["runtime_candidate_commit"]
+            and asan.get("instrumented") is True
+            and isinstance(asan.get("features"), list)
+            and all(f in asan["features"] for f in ASAN_REQUIRED_FEATURES)
+            and asan.get("dockerfile") == ASAN_DOCKERFILE
+            and isinstance(asan.get("image_id"), str) and re.fullmatch(r"sha256:[0-9a-f]{64}", asan["image_id"]) is not None
+            and isinstance(asan.get("workloads_log_sha256"), str) and SHA256_RE.fullmatch(asan["workloads_log_sha256"]) is not None
+            and isinstance(asan.get("image_build_log_sha256"), str) and SHA256_RE.fullmatch(asan["image_build_log_sha256"]) is not None
+            and asan.get("exit_code") == 0
+            and asan.get("sanitizer_findings") == 0
+            and isinstance(asan.get("passed_cases"), list) and bool(asan["passed_cases"])
+            and not asan.get("missing_cases"),
+            "acceptance record unsafe_asan evidence is incomplete, uninstrumented, or contains findings",
+        )
     eq = record.get("source_equivalence")
     require(
         isinstance(eq, dict) and type(eq.get("runtime_and_build_inputs_unchanged")) is bool
@@ -2244,8 +3347,15 @@ def validate_acceptance_record(
                 and policy.get("execution_order_strategy", CRITERION_ORDER_STRATEGY) == CRITERION_ORDER_STRATEGY,
                 "acceptance record Criterion policy drifted from approved median-of-three protocol",
             )
+        planned_crit = {s["shard_id"]: list(s["selector"]["benches"]) for s in plan_mod.get_suite_shards("criterion-regression")}
         for comp in comparisons:
             require(comp.get("status") == "pass", "acceptance record contains non-passing Criterion comparison")
+            comp_shard = comp.get("shard_id")
+            if comp_shard in planned_crit and "benches" in comp:
+                require(
+                    comp["benches"] == planned_crit[comp_shard],
+                    f"Criterion comparison {comp_shard!r} benches {comp['benches']!r} differ from plan {planned_crit[comp_shard]!r}",
+                )
             raw_list = comp.get("raw_evidence")
             require(
                 isinstance(raw_list, list) and len(raw_list) == 1
@@ -2290,7 +3400,8 @@ def validate_acceptance_record(
         require(orig.get("run_attempt") == expected_source_run_attempt, "source run_attempt mismatch")
     if expected_qualification_evidence_sha256 is not None:
         require(
-            qual_art.get("release_evidence_sha256") == expected_qualification_evidence_sha256,
+            isinstance(qual_art, dict)
+            and qual_art.get("release_evidence_sha256") == expected_qualification_evidence_sha256,
             "unchanged qualification evidence checksum mismatch",
         )
     if expected_recovery_contract_sha256 is not None:
@@ -2327,6 +3438,21 @@ def build_publication_recovery_entry(
         rec_exec.get("conclusion") == "success",
         f"cannot emit publication recovery entry for non-success recovery conclusion: {rec_exec.get('conclusion')!r}",
     )
+    evidence_state = acceptance.get("original_evidence_state", "complete")
+    qual_art = orig.get("qualification_result_artifact")
+    binds_to: dict[str, Any] = {
+        "source_run_id": orig["run_id"],
+        "source_run_attempt": orig["run_attempt"],
+        "original_workflow_conclusion": orig["conclusion"],
+        "runtime_candidate_commit": acceptance["runtime_candidate_commit"],
+        "intended_release_commit": acceptance["intended_release_commit"],
+        "qualification_contract_path": acceptance["qualification_contract"]["path"],
+        "qualification_contract_sha256": acceptance["qualification_contract"]["sha256"],
+        "qualification_result_artifact_id": qual_art["id"] if isinstance(qual_art, dict) else None,
+        "unchanged_qualification_evidence_sha256": qual_art["release_evidence_sha256"] if isinstance(qual_art, dict) else None,
+    }
+    if evidence_state == "incomplete":
+        binds_to["original_evidence_state"] = "incomplete"
     return {
         "recovery_contract_path": auth["contract_path"],
         "recovery_contract_sha256": auth["contract_sha256"],
@@ -2342,6 +3468,7 @@ def build_publication_recovery_entry(
             "workflow_path": rec_exec["workflow_path"],
             "run_id": rec_exec["run_id"],
             "run_attempt": rec_exec["run_attempt"],
+            "event": rec_exec["event"],
             "head_sha": rec_exec["head_sha"],
             "conclusion": "success",
         },
@@ -2350,17 +3477,7 @@ def build_publication_recovery_entry(
             "name": art["name"],
             "sha256": resolved_sha,
         },
-        "binds_to": {
-            "source_run_id": orig["run_id"],
-            "source_run_attempt": orig["run_attempt"],
-            "original_workflow_conclusion": orig["conclusion"],
-            "runtime_candidate_commit": acceptance["runtime_candidate_commit"],
-            "intended_release_commit": acceptance["intended_release_commit"],
-            "qualification_contract_path": acceptance["qualification_contract"]["path"],
-            "qualification_contract_sha256": acceptance["qualification_contract"]["sha256"],
-            "qualification_result_artifact_id": orig["qualification_result_artifact"]["id"],
-            "unchanged_qualification_evidence_sha256": orig["qualification_result_artifact"]["release_evidence_sha256"],
-        },
+        "binds_to": binds_to,
         "recovered_stage_ids": [s["stage_id"] for s in acceptance["recovered_stages"]],
     }
 
@@ -2408,6 +3525,7 @@ def _cmd_verify_cnpg(args: argparse.Namespace) -> dict[str, Any]:
     execution = verify_recovery_run(
         contract, read_json(args.recovery_run_json), args.recovery_commit, require_in_progress=False
     )
+    rec_pkg = read_json(args.recovered_package_record) if args.recovered_package_record else None
     record = verify_cnpg_payload_record(
         contract,
         platform=args.platform,
@@ -2417,9 +3535,49 @@ def _cmd_verify_cnpg(args: argparse.Namespace) -> dict[str, Any]:
         recovery_execution=execution,
         local_tag=args.local_tag,
         output_dir=args.output_dir,
+        recovered_package_record=rec_pkg,
     )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    return record
+
+
+def _cmd_verify_recovered_package(args: argparse.Namespace) -> dict[str, Any]:
+    contract = load_recovery_contract(args.contract)
+    execution = verify_recovery_run(
+        contract, read_json(args.recovery_run_json), args.recovery_commit, require_in_progress=False
+    )
+    identity_record = read_json(args.identity_record)
+    artifact_meta = read_json(args.artifact_meta_json) if args.artifact_meta_json else None
+    record = verify_recovered_package_record(
+        contract,
+        platform=args.platform,
+        package_wrapper=args.package_wrapper,
+        package_path=args.package_path,
+        identity_record=identity_record,
+        artifact_meta=artifact_meta,
+        recovery_execution=execution,
+        output_dir=args.output_dir,
+    )
+    if args.output:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    return record
+
+
+def _cmd_verify_asan(args: argparse.Namespace) -> dict[str, Any]:
+    timing = read_json(args.timing_json)
+    record = verify_unsafe_asan_evidence(
+        expected_candidate_commit=args.candidate_commit,
+        workloads_log_path=args.workloads_log,
+        image_build_log_path=args.image_build_log,
+        image_inspect_path=args.image_inspect,
+        timing_record=timing,
+        expected_image_tag=args.image_tag,
+    )
+    if args.output:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     return record
 
 
@@ -2458,7 +3616,7 @@ def _cmd_verify_approval(args: argparse.Namespace) -> dict[str, Any]:
     verified = verify_contract_source_metadata(contract, source_run, source_artifacts)
     if contract.get("missing_platforms"):
         require(args.source_jobs_json is not None, "missing native package recovery requires source attempt jobs")
-        verify_missing_native_jobs(contract, read_json(args.source_jobs_json))
+        verify_missing_native_jobs(contract, read_json(args.source_jobs_json), source_artifacts)
     approval = verify_maintainer_approval(
         contract,
         read_json(args.approval_comment_json),
@@ -2539,6 +3697,8 @@ def _cmd_finalize(args: argparse.Namespace) -> dict[str, Any]:
     validation = read_json(args.validation_record)
     plan = read_json(args.plan_record)
     cnpg_records = [read_json(p) for p in (args.cnpg_record or [])]
+    recovered_packages = [read_json(p) for p in (args.recovered_package_record or [])]
+    asan_record = read_json(args.asan_record) if args.asan_record else None
     inputs = read_json(args.inputs_json)
     record = finalize_acceptance(
         contract=contract,
@@ -2547,12 +3707,14 @@ def _cmd_finalize(args: argparse.Namespace) -> dict[str, Any]:
         approval=validation["authorization"],
         recovery_execution=validation["recovery_execution"],
         source_equivalence=validation["source_equivalence"],
-        qualification_result_artifact=inputs["qualification_result_artifact"],
+        qualification_result_artifact=inputs.get("qualification_result_artifact"),
         packages=inputs["packages"],
         suite_results=inputs["suite_results"],
         stage_dispositions=plan["dispositions"],
         criterion=inputs.get("criterion"),
         cnpg_records=cnpg_records,
+        recovered_packages=recovered_packages or inputs.get("recovered_packages"),
+        unsafe_asan_record=asan_record if asan_record is not None else inputs.get("unsafe_asan"),
         recovery_record_artifact_name=args.artifact_name,
     )
     args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -2634,6 +3796,7 @@ def main(argv: list[str] | None = None) -> int:
     p_cnpg.add_argument("--contract", type=Path, required=True)
     p_cnpg.add_argument("--platform", choices=CNPG_PLATFORMS, required=True)
     p_cnpg.add_argument("--package-wrapper", type=Path, required=True)
+    p_cnpg.add_argument("--recovered-package-record", type=Path)
     p_cnpg.add_argument("--image-inspect", type=Path, required=True)
     p_cnpg.add_argument("--image-payload", type=Path, required=True)
     p_cnpg.add_argument("--recovery-run-json", type=Path, required=True)
@@ -2641,6 +3804,27 @@ def main(argv: list[str] | None = None) -> int:
     p_cnpg.add_argument("--local-tag", required=True)
     p_cnpg.add_argument("--output-dir", type=Path, required=True)
     p_cnpg.add_argument("--output", type=Path, required=True)
+
+    p_rpkg = sub.add_parser("verify-recovered-package", help="Verify a recovered missing platform package and its provenance")
+    p_rpkg.add_argument("--contract", type=Path, required=True)
+    p_rpkg.add_argument("--platform", choices=OFFICIAL_PLATFORMS, required=True)
+    p_rpkg.add_argument("--package-wrapper", type=Path)
+    p_rpkg.add_argument("--package-path", type=Path)
+    p_rpkg.add_argument("--identity-record", type=Path, required=True)
+    p_rpkg.add_argument("--artifact-meta-json", type=Path)
+    p_rpkg.add_argument("--recovery-run-json", type=Path, required=True)
+    p_rpkg.add_argument("--recovery-commit", required=True)
+    p_rpkg.add_argument("--output-dir", type=Path)
+    p_rpkg.add_argument("--output", type=Path)
+
+    p_asan = sub.add_parser("verify-asan", help="Verify instrumented unsafe-boundary ASan qualification evidence")
+    p_asan.add_argument("--candidate-commit", required=True)
+    p_asan.add_argument("--workloads-log", type=Path, required=True)
+    p_asan.add_argument("--image-build-log", type=Path, required=True)
+    p_asan.add_argument("--image-inspect", type=Path, required=True)
+    p_asan.add_argument("--timing-json", type=Path, required=True)
+    p_asan.add_argument("--image-tag", default="pg_trickle_e2e_asan:contract")
+    p_asan.add_argument("--output", type=Path)
 
     p_val_app = sub.add_parser("verify-approval", help="Verify source run, artifacts, admin approval, and equivalence")
     p_val_app.add_argument("--contract", type=Path, required=True)
@@ -2672,6 +3856,8 @@ def main(argv: list[str] | None = None) -> int:
     p_fin.add_argument("--plan-record", type=Path, required=True)
     p_fin.add_argument("--inputs-json", type=Path, required=True)
     p_fin.add_argument("--cnpg-record", type=Path, action="append")
+    p_fin.add_argument("--recovered-package-record", type=Path, action="append")
+    p_fin.add_argument("--asan-record", type=Path)
     p_fin.add_argument("--artifact-name", default="qualification-recovery-acceptance")
     p_fin.add_argument("--output", type=Path, required=True)
 
@@ -2700,6 +3886,10 @@ def main(argv: list[str] | None = None) -> int:
             out = _cmd_extract_package(args)
         elif args.command == "verify-cnpg":
             out = _cmd_verify_cnpg(args)
+        elif args.command == "verify-recovered-package":
+            out = _cmd_verify_recovered_package(args)
+        elif args.command == "verify-asan":
+            out = _cmd_verify_asan(args)
         elif args.command == "verify-approval":
             out = _cmd_verify_approval(args)
         elif args.command == "replay":

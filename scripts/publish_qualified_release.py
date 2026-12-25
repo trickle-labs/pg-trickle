@@ -282,15 +282,24 @@ def _validate_publication_manifest_v2(doc: dict) -> dict:
     )
 
     evidence = qualification.get("evidence")
-    require(
-        isinstance(evidence, dict)
-        and _is_pos_int(evidence.get("artifact_id"))
-        and isinstance(evidence.get("artifact_name"), str) and bool(evidence["artifact_name"])
-        and SHA256_RE.fullmatch(evidence.get("artifact_sha256", "")) is not None
-        and evidence.get("file_name") == "RELEASE-EVIDENCE.json"
-        and SHA256_RE.fullmatch(evidence.get("file_sha256", "")) is not None,
-        "qualification evidence artifact or RELEASE-EVIDENCE.json pin is invalid",
-    )
+    require(isinstance(evidence, dict), "qualification evidence pin is missing")
+    evidence_unavailable = evidence.get("status") == "unavailable"
+    if evidence_unavailable:
+        require(
+            set(evidence) == {"status", "original_aggregate_status", "reason"}
+            and evidence.get("original_aggregate_status") in qualification_recovery.INCOMPLETE_AGGREGATE_STATUSES
+            and isinstance(evidence.get("reason"), str) and len(evidence["reason"].strip()) >= 10,
+            "unavailable qualification evidence declaration is malformed",
+        )
+    else:
+        require(
+            _is_pos_int(evidence.get("artifact_id"))
+            and isinstance(evidence.get("artifact_name"), str) and bool(evidence["artifact_name"])
+            and SHA256_RE.fullmatch(evidence.get("artifact_sha256", "")) is not None
+            and evidence.get("file_name") == "RELEASE-EVIDENCE.json"
+            and SHA256_RE.fullmatch(evidence.get("file_sha256", "")) is not None,
+            "qualification evidence artifact or RELEASE-EVIDENCE.json pin is invalid",
+        )
 
     acceptance = doc.get("final_acceptance")
     require(
@@ -305,6 +314,7 @@ def _validate_publication_manifest_v2(doc: dict) -> dict:
         "final acceptance result is missing or malformed",
     )
     if acceptance["kind"] == "qualification":
+        require(not evidence_unavailable, "direct qualification acceptance cannot use unavailable evidence")
         require(
             run["conclusion"] == "success"
             and acceptance["run_id"] == run["run_id"]
@@ -321,9 +331,13 @@ def _validate_publication_manifest_v2(doc: dict) -> dict:
             acceptance.get("record_file_name") == "QUALIFICATION-RECOVERY-ACCEPTANCE.json",
             "final recovery acceptance record path is invalid",
         )
+        if evidence_unavailable:
+            require(run["conclusion"] != "success", "unavailable original evidence requires a non-success original qualification run")
 
     recoveries = doc.get("recovery_records", [])
     require(isinstance(recoveries, list), "recovery_records must be an array")
+    if evidence_unavailable:
+        require(bool(recoveries), "unavailable original evidence requires at least one verified recovery record")
     seen_recovery_runs: set[int] = set()
     for recovery in recoveries:
         require(isinstance(recovery, dict), "recovery record binding must be an object")
@@ -332,6 +346,18 @@ def _validate_publication_manifest_v2(doc: dict) -> dict:
         rec_run = recovery.get("recovery_workflow", {})
         rec_artifact = recovery.get("result_artifact", {})
         binds = recovery.get("binds_to", {})
+        if evidence_unavailable:
+            ev_bind_ok = (
+                binds.get("original_evidence_state") == "incomplete"
+                and binds.get("qualification_result_artifact_id") is None
+                and binds.get("unchanged_qualification_evidence_sha256") is None
+            )
+        else:
+            ev_bind_ok = (
+                binds.get("original_evidence_state", "complete") == "complete"
+                and binds.get("qualification_result_artifact_id") == evidence["artifact_id"]
+                and binds.get("unchanged_qualification_evidence_sha256") == evidence["file_sha256"]
+            )
         require(
             rec_contract.get("recovery_contract_path") == f"tests/release/v{version}-recovery.json"
             and SHA256_RE.fullmatch(rec_contract.get("recovery_contract_sha256", "")) is not None
@@ -359,8 +385,7 @@ def _validate_publication_manifest_v2(doc: dict) -> dict:
             and binds.get("intended_release_commit") == doc["accepted_release_commit"]
             and binds.get("qualification_contract_path") == contract["path"]
             and binds.get("qualification_contract_sha256") == contract["sha256"]
-            and binds.get("qualification_result_artifact_id") == evidence["artifact_id"]
-            and binds.get("unchanged_qualification_evidence_sha256") == evidence["file_sha256"]
+            and ev_bind_ok
             and isinstance(recovery.get("recovered_stage_ids"), list)
             and bool(recovery["recovered_stage_ids"]),
             "approved recovery record binding is invalid",
@@ -370,13 +395,25 @@ def _validate_publication_manifest_v2(doc: dict) -> dict:
     run_by_id = {run["run_id"]: run}
     run_by_id.update({item["recovery_workflow"]["run_id"]: item["recovery_workflow"] for item in recoveries})
     for package in doc.get("packages", []):
-        package_run_id = package.get("run_id", run["run_id"])
-        package_run_attempt = package.get("run_attempt", run_by_id.get(package_run_id, {}).get("run_attempt"))
-        require(
-            package_run_id in run_by_id
-            and package_run_attempt == run_by_id[package_run_id]["run_attempt"],
-            f"package {package.get('platform')!r} run identity is not the qualification run or an approved recovery run",
-        )
+        package_origin = package.get("origin", "original")
+        require(package_origin in {"original", "recovered"}, f"invalid package origin {package_origin!r}")
+        if package_origin == "recovered":
+            require(
+                _is_pos_int(package.get("run_id"))
+                and _is_pos_int(package.get("run_attempt"))
+                and package["run_id"] != run["run_id"]
+                and package["run_id"] in run_by_id
+                and package["run_attempt"] == run_by_id[package["run_id"]]["run_attempt"],
+                f"recovered package {package.get('platform')!r} must bind to an approved recovery run and attempt",
+            )
+        else:
+            package_run_id = package.get("run_id", run["run_id"])
+            package_run_attempt = package.get("run_attempt", run_by_id.get(package_run_id, {}).get("run_attempt"))
+            require(
+                package_run_id in run_by_id
+                and package_run_attempt == run_by_id[package_run_id]["run_attempt"],
+                f"package {package.get('platform')!r} run identity is not the qualification run or an approved recovery run",
+            )
 
     if acceptance["kind"] == "recovery":
         match = next((r for r in recoveries if r["recovery_workflow"]["run_id"] == acceptance["run_id"]), None)
@@ -647,7 +684,19 @@ def verify_recovery_authorization(record: dict, contract: dict, comment: dict, p
         and binds["source_run_attempt"] == contract["source_run"]["run_attempt"]
         and binds["runtime_candidate_commit"] == contract["runtime_candidate_commit"]
         and binds["intended_release_commit"] == contract["intended_release_commit"]
-        and any(item.get("release_evidence_sha256") == binds["unchanged_qualification_evidence_sha256"] for item in evidence_artifacts if isinstance(item, dict)),
+        and (
+            (
+                contract.get("original_evidence_state", "complete") == "incomplete"
+                and binds.get("original_evidence_state") == "incomplete"
+                and binds.get("qualification_result_artifact_id") is None
+                and binds.get("unchanged_qualification_evidence_sha256") is None
+            )
+            or any(
+                item.get("release_evidence_sha256") == binds["unchanged_qualification_evidence_sha256"]
+                for item in evidence_artifacts
+                if isinstance(item, dict)
+            )
+        ),
         "maintainer recovery authorization is missing, stale, unapproved, or inconsistent",
     )
     return {
@@ -1075,16 +1124,18 @@ def verify_routing_artifacts(manifest: dict, *, event_head_sha: str | None = Non
         indexes[expected["run_id"]] = index
 
     evidence = _release_evidence_pin(manifest)
-    evidence_artifact = _artifact_by_id(source_index, evidence["artifact_id"], source_run, "qualification evidence")
-    require(
-        evidence_artifact.get("digest") == f"sha256:{evidence['artifact_sha256']}",
-        "qualification evidence artifact identity or checksum mismatch",
-    )
-    evidence_name = evidence.get("artifact_name")
-    if manifest["schema_version"] == 1:
-        evidence_name = manifest["expected_evidence"]["release_evidence_artifact_name"]
-    require(evidence_artifact.get("name") == evidence_name,
-            "qualification evidence artifact name mismatch")
+    evidence_unavailable = manifest["schema_version"] == 2 and evidence.get("status") == "unavailable"
+    if not evidence_unavailable:
+        evidence_artifact = _artifact_by_id(source_index, evidence["artifact_id"], source_run, "qualification evidence")
+        require(
+            evidence_artifact.get("digest") == f"sha256:{evidence['artifact_sha256']}",
+            "qualification evidence artifact identity or checksum mismatch",
+        )
+        evidence_name = evidence.get("artifact_name")
+        if manifest["schema_version"] == 1:
+            evidence_name = manifest["expected_evidence"]["release_evidence_artifact_name"]
+        require(evidence_artifact.get("name") == evidence_name,
+                "qualification evidence artifact name mismatch")
     package_records = []
     for pin in manifest["packages"]:
         run_id = pin.get("run_id", source_pin["run_id"])
@@ -1109,7 +1160,7 @@ def verify_routing_artifacts(manifest: dict, *, event_head_sha: str | None = Non
             return path
 
         evidence_pin = _release_evidence_pin(manifest)
-        evidence_zip = download(evidence_pin["artifact_id"])
+        evidence_zip = None if evidence_unavailable else download(evidence_pin["artifact_id"])
         if manifest["schema_version"] == 1:
             legacy = manifest["expected_evidence"]
             recovery_zip = download(legacy["recovery_record_artifact_id"])
@@ -1596,10 +1647,11 @@ def _verify_recovery_acceptance(
 ) -> None:
     source = manifest["qualification"]["run"]
     evidence = manifest["qualification"]["evidence"]
+    evidence_unavailable = evidence.get("status") == "unavailable"
     rec_run = recovery["recovery_workflow"]
     rec_artifact = recovery["result_artifact"]
     original = acceptance.get("original_qualification", {})
-    original_artifact = original.get("qualification_result_artifact", {})
+    original_artifact = original.get("qualification_result_artifact")
     rec_execution = acceptance.get("recovery_execution", {})
     rec_authorization = acceptance.get("recovery_authorization", {})
     trusted_tooling = recovery_contract.get("recovery_tooling_commit")
@@ -1622,9 +1674,26 @@ def _verify_recovery_acceptance(
         expected_intended_commit=manifest["accepted_release_commit"],
         expected_source_run_id=source["run_id"],
         expected_source_run_attempt=source["run_attempt"],
-        expected_qualification_evidence_sha256=evidence["file_sha256"],
+        expected_qualification_evidence_sha256=None if evidence_unavailable else evidence["file_sha256"],
         expected_recovery_contract_sha256=recovery["recovery_contract_sha256"],
     )
+    if evidence_unavailable:
+        orig_ev_ok = (
+            acceptance.get("original_evidence_state") == "incomplete"
+            and original_artifact is None
+            and isinstance(original.get("incomplete_evidence"), dict)
+            and original["incomplete_evidence"].get("original_aggregate_status") == evidence["original_aggregate_status"]
+            and recovery_contract.get("original_evidence_state") == "incomplete"
+        )
+    else:
+        orig_ev_ok = (
+            acceptance.get("original_evidence_state", "complete") == "complete"
+            and isinstance(original_artifact, dict)
+            and original_artifact.get("id") == evidence["artifact_id"]
+            and original_artifact.get("name") == evidence["artifact_name"]
+            and original_artifact.get("sha256") == evidence["artifact_sha256"]
+            and original_artifact.get("release_evidence_sha256") == evidence["file_sha256"]
+        )
     require(
         original.get("repository") == source["repository"]
         and original.get("repository_id") == source["repository_id"]
@@ -1635,10 +1704,7 @@ def _verify_recovery_acceptance(
         and original.get("event") == source["event"]
         and original.get("conclusion") == source["conclusion"]
         and original.get("candidate_commit") == source["candidate_commit"]
-        and original_artifact.get("id") == evidence["artifact_id"]
-        and original_artifact.get("name") == evidence["artifact_name"]
-        and original_artifact.get("sha256") == evidence["artifact_sha256"]
-        and original_artifact.get("release_evidence_sha256") == evidence["file_sha256"],
+        and orig_ev_ok,
         "recovery acceptance result rewrites the original qualification or evidence identity",
     )
     require(
@@ -1713,11 +1779,10 @@ def _verify_recovery_acceptance(
             and bool(criterion["comparisons"]),
             "recovery acceptance is missing the approved Criterion evidence contract",
         )
-        required_criterion_shards = {
-            item["id"] if isinstance(item, dict) else item
-            for item in (qualification_contract or {}).get("required_shards", [])
-            if isinstance(item, dict) and item.get("suite_id") == "criterion-regression"
-        }
+        # Reconcile Criterion execution shards with the qualification plan (not required_shards).
+        planned_shards = release_qualification_plan.get_suite_shards("criterion-regression")
+        required_criterion_shards = {item["shard_id"] for item in planned_shards}
+        planned_benches = {item["shard_id"]: list(item["selector"]["benches"]) for item in planned_shards}
         comparisons = criterion["comparisons"]
         comparison_ids = [item.get("shard_id") for item in comparisons if isinstance(item, dict)]
         require(
@@ -1725,7 +1790,7 @@ def _verify_recovery_acceptance(
             and len(comparison_ids) == len(comparisons)
             and len(comparison_ids) == len(set(comparison_ids))
             and set(comparison_ids) == required_criterion_shards,
-            "recovery acceptance Criterion shards differ from the pinned qualification contract",
+            "recovery acceptance Criterion shards differ from the qualification plan",
         )
         stage_dispositions = {
             item["stage_id"]: item["disposition"]
@@ -1735,6 +1800,8 @@ def _verify_recovery_acceptance(
         recovered_by_stage = {item["stage_id"]: item for item in recovered}
         for comparison in comparisons:
             raw_records = comparison.get("raw_evidence") if isinstance(comparison, dict) else None
+            comp_benches = comparison.get("benches") if isinstance(comparison, dict) else None
+            expected_benches = planned_benches.get(comparison.get("shard_id")) if isinstance(comparison, dict) else None
             require(
                 isinstance(comparison, dict)
                 and comparison.get("status") == "pass"
@@ -1745,9 +1812,13 @@ def _verify_recovery_acceptance(
                 and len(comparison["execution_order"]) == 6
                 and isinstance(comparison.get("provenance"), dict)
                 and isinstance(comparison.get("diagnostic_warnings"), list)
+                and isinstance(comp_benches, list)
+                and comp_benches == expected_benches
                 and isinstance(raw_records, list) and len(raw_records) == 1
                 and isinstance(raw_records[0], dict)
                 and isinstance(raw_records[0].get("path"), str) and bool(raw_records[0]["path"])
+                and not PurePosixPath(raw_records[0]["path"]).is_absolute()
+                and ".." not in PurePosixPath(raw_records[0]["path"]).parts
                 and type(raw_records[0].get("size_bytes")) is int and raw_records[0]["size_bytes"] > 0
                 and SHA256_RE.fullmatch(raw_records[0].get("sha256", "")) is not None
                 and isinstance(comparison.get("benchmarks"), list)
@@ -1764,7 +1835,8 @@ def _verify_recovery_acceptance(
             for archive_map in (qualification_raw_files or {}, recovery_raw_files or {}):
                 matches = [
                     data for name, data in archive_map.items()
-                    if name == raw_ref["path"] or name.endswith("/" + raw_ref["path"])
+                    if name in {raw_ref["path"], raw_ref["path"].removeprefix("qualification-logs/")}
+                    or name.endswith("/" + raw_ref["path"])
                 ]
                 require(len(matches) <= 1, f"recovery Criterion raw archive is ambiguous: {raw_ref['path']}")
                 candidates.extend(matches)
@@ -1802,9 +1874,10 @@ def _verify_recovery_acceptance(
                         "execution_context": "shared-per-shard-binary-working-directory-and-preload-path",
                     },
                     "provenance": comparison["provenance"],
-                    "benches": [item["label"] for item in comparison["benchmarks"]],
+                    "benches": list(comp_benches),
                     "compared_benchmarks": len(comparison["benchmarks"]),
                     "benchmarks": comparison["benchmarks"],
+                    "candidate_only_benchmarks": list(comparison.get("candidate_only_benchmarks", [])),
                     "diagnostic_warnings": comparison["diagnostic_warnings"],
                     "raw_evidence": raw_records,
                     "raw_evidence_files": [raw_ref["path"]],
@@ -1822,20 +1895,62 @@ def _verify_recovery_acceptance(
                 raw_files={raw_ref["path"]: candidates[0]},
             )
 
+    # Verify ASan evidence whenever recovered or recorded on the acceptance record.
+    asan_authorized = "unsafe-asan" in allowed_stages and allowed_stages["unsafe-asan"].get("action") == "rerun"
+    if asan_authorized or acceptance.get("unsafe_asan") is not None:
+        asan = acceptance.get("unsafe_asan")
+        require(
+            isinstance(asan, dict)
+            and asan.get("status") == "passed"
+            and asan.get("lane") == "unsafe-asan"
+            and asan.get("job_id") == "unsafe-asan"
+            and asan.get("candidate_commit") == manifest["runtime_candidate_commit"]
+            and asan.get("instrumented") is True
+            and isinstance(asan.get("features"), list)
+            and all(f in asan["features"] for f in qualification_recovery.ASAN_REQUIRED_FEATURES)
+            and asan.get("dockerfile") == qualification_recovery.ASAN_DOCKERFILE
+            and isinstance(asan.get("image_id"), str) and re.fullmatch(r"sha256:[0-9a-f]{64}", asan["image_id"]) is not None
+            and isinstance(asan.get("workloads_log_sha256"), str) and SHA256_RE.fullmatch(asan["workloads_log_sha256"]) is not None
+            and isinstance(asan.get("image_build_log_sha256"), str) and SHA256_RE.fullmatch(asan["image_build_log_sha256"]) is not None
+            and asan.get("exit_code") == 0
+            and asan.get("sanitizer_findings") == 0
+            and isinstance(asan.get("passed_cases"), list) and bool(asan["passed_cases"])
+            and not asan.get("missing_cases"),
+            "recovery acceptance unsafe-asan evidence is missing, uninstrumented, incomplete, or has sanitizer findings",
+        )
+
     accepted_packages = acceptance.get("packages")
     require(isinstance(accepted_packages, list), "recovery acceptance package records are missing")
     accepted_by_platform = {item.get("platform"): item for item in accepted_packages if isinstance(item, dict)}
+    missing_in_recovery = set(recovery_contract.get("missing_platforms", []))
+    pinned_in_recovery = {item["platform"] for item in recovery_contract.get("packages", [])}
     require(
-        set(accepted_by_platform) == {item["platform"] for item in manifest["packages"]}
-        and all(
-            accepted_by_platform[pin["platform"]].get("artifact_id") == pin["id"]
-            and accepted_by_platform[pin["platform"]].get("artifact_name") == pin["name"]
-            and accepted_by_platform[pin["platform"]].get("artifact_sha256") == pin["artifact_sha256"]
-            and accepted_by_platform[pin["platform"]].get("package_sha256") == pin["package_sha256"]
-            for pin in manifest["packages"]
-        ),
-        "recovery acceptance package identities differ from publication pins",
+        set(accepted_by_platform) == {item["platform"] for item in manifest["packages"]},
+        "recovery acceptance package platforms differ from publication pins",
     )
+    for pin in manifest["packages"]:
+        plat = pin["platform"]
+        acc_pkg = accepted_by_platform[plat]
+        require(
+            acc_pkg.get("artifact_id") == pin["id"]
+            and acc_pkg.get("artifact_name") == pin["name"]
+            and acc_pkg.get("artifact_sha256") == pin["artifact_sha256"]
+            and acc_pkg.get("package_sha256") == pin["package_sha256"],
+            f"recovery acceptance package identity for {plat} differs from publication pin",
+        )
+        if pin.get("origin") == "recovered":
+            require(
+                plat in missing_in_recovery
+                and plat not in pinned_in_recovery
+                and acc_pkg.get("origin") == "recovered"
+                and acc_pkg.get("source_run_id") == rec_run["run_id"]
+                and acc_pkg.get("source_run_attempt") == rec_run["run_attempt"]
+                and pin.get("run_id") == rec_run["run_id"]
+                and pin.get("run_attempt") == rec_run["run_attempt"],
+                f"recovered package {plat} provenance does not match authorized recovery run",
+            )
+        elif plat in missing_in_recovery:
+            raise ValueError(f"missing platform {plat} must be marked origin='recovered' in publication pins")
 
 
 def _verify_direct_criterion_evidence(
@@ -1935,61 +2050,24 @@ def verify_evidence_v2(
     manifest: dict,
     source_run: dict,
     source_artifact_index: dict,
-    evidence_zip: Path,
+    evidence_zip: Path | None,
     recovery_inputs: list[dict],
     output_dir: Path,
 ) -> dict:
     require(manifest["schema_version"] == 2, "verify-evidence-v2 requires publication contract schema v2")
     verify_qualification_run(manifest, source_run)
     evidence_pin = manifest["qualification"]["evidence"]
-    evidence_artifact = _artifact_by_id(source_artifact_index, evidence_pin["artifact_id"], source_run, "qualification evidence")
-    require(
-        evidence_artifact.get("name") == evidence_pin["artifact_name"]
-        and evidence_artifact.get("digest") == f"sha256:{evidence_pin['artifact_sha256']}",
-        "qualification evidence artifact identity or checksum mismatch",
-    )
-    verify_zip(evidence_zip, evidence_pin["artifact_sha256"])
-    raw_ev, ev_doc = _zip_json(
-        evidence_zip, evidence_pin["file_name"], "RELEASE-EVIDENCE.json", max_bytes=80 * 1024 * 1024,
-    )
-    require(digest(raw_ev) == evidence_pin["file_sha256"], "RELEASE-EVIDENCE.json SHA-256 mismatch")
-    qualification_shard_reports, qualification_raw_files = _criterion_shard_measurements(evidence_zip)
+    evidence_unavailable = evidence_pin.get("status") == "unavailable"
+    is_recovery_acceptance = manifest["final_acceptance"]["kind"] == "recovery"
     qual_path = (ROOT / manifest["qualification"]["contract"]["path"]).resolve()
     require(qual_path.is_relative_to(ROOT.resolve()) and qual_path.is_file(), "qualification contract is missing")
     require(file_digest(qual_path) == manifest["qualification"]["contract"]["sha256"],
             "qualification contract SHA-256 mismatch")
     qual_contract = read_json(qual_path)
-    is_recovery_acceptance = manifest["final_acceptance"]["kind"] == "recovery"
     required_suite_records = [s for s in qual_contract.get("required_suites", []) if s.get("required", True)]
     expected_suite_ids = {s["id"] for s in required_suite_records}
-    executed_suites = ev_doc.get("executed_suites")
-    executed_ids = [item.get("suite_id") for item in executed_suites if isinstance(item, dict)] if isinstance(executed_suites, list) else []
-    require(
-        ev_doc.get("status") in ({"passed", "failed"} if is_recovery_acceptance else {"passed"})
-        and ev_doc.get("release_version") == manifest["release_version"]
-        and ev_doc.get("candidate_commit") == manifest["runtime_candidate_commit"]
-        and isinstance(executed_suites, list)
-        and len(executed_ids) == len(executed_suites)
-        and len(executed_ids) == len(set(executed_ids))
-        and set(executed_ids) <= expected_suite_ids
-        and all(item.get("status") in ({"passed", "failed"} if is_recovery_acceptance else {"passed"}) for item in executed_suites)
-        and isinstance(ev_doc.get("required_suites"), list)
-        and set(ev_doc["required_suites"]) == expected_suite_ids
-        and (is_recovery_acceptance or (
-            not ev_doc.get("missing_required_suites")
-            and not ev_doc.get("incomplete_required_suites")
-            and set(executed_ids) == expected_suite_ids
-        )),
-        "original RELEASE-EVIDENCE.json identity or direct qualification result is invalid",
-    )
     required_shards = qual_contract.get("required_shards", [])
-    ev_shards = ev_doc.get("required_shards", [])
-    if required_shards:
-        expected_ids = {s["id"] if isinstance(s, dict) else s for s in required_shards}
-        require(set(ev_shards) == expected_ids, "RELEASE-EVIDENCE.json shards differ from the pinned qualification contract")
     expected_cases = set(qual_contract.get("required_cases", []))
-    require(isinstance(ev_doc.get("required_cases"), list) and set(ev_doc["required_cases"]) == expected_cases,
-            "RELEASE-EVIDENCE.json cases differ from the pinned qualification contract")
     criterion_budget = next((b for b in qual_contract.get("performance_budgets", []) if b.get("id") == "criterion-regression"), None)
     require(
         isinstance(criterion_budget, dict)
@@ -1997,17 +2075,63 @@ def verify_evidence_v2(
         and criterion_budget.get("minimum_absolute_delta_ns") == 250,
         "qualification contract Criterion thresholds differ from the approved 10% / 250 ns policy",
     )
-    if is_recovery_acceptance:
-        expected_criterion_shards = {
-            item["id"] if isinstance(item, dict) else item
-            for item in required_shards
-            if isinstance(item, dict) and item.get("suite_id") == "criterion-regression"
-        }
+
+    raw_ev: bytes | None = None
+    qualification_raw_files: dict[str, bytes] = {}
+    if evidence_unavailable:
+        require(is_recovery_acceptance, "unavailable original evidence requires recovery acceptance")
+        require(evidence_zip is None, "must not supply an evidence ZIP when original evidence is declared unavailable")
+        planned_crit = release_qualification_plan.get_suite_shards("criterion-regression")
+        expected_criterion_shards = {item["shard_id"] for item in planned_crit}
         criterion_benchmark_count = 0
     else:
-        expected_criterion_shards, criterion_benchmark_count = _verify_direct_criterion_evidence(
-            manifest, qual_contract, ev_doc, qualification_shard_reports, qualification_raw_files
+        require(evidence_zip is not None, "qualification evidence ZIP is required when original evidence is pinned")
+        evidence_artifact = _artifact_by_id(source_artifact_index, evidence_pin["artifact_id"], source_run, "qualification evidence")
+        require(
+            evidence_artifact.get("name") == evidence_pin["artifact_name"]
+            and evidence_artifact.get("digest") == f"sha256:{evidence_pin['artifact_sha256']}",
+            "qualification evidence artifact identity or checksum mismatch",
         )
+        verify_zip(evidence_zip, evidence_pin["artifact_sha256"])
+        raw_ev, ev_doc = _zip_json(
+            evidence_zip, evidence_pin["file_name"], "RELEASE-EVIDENCE.json", max_bytes=80 * 1024 * 1024,
+        )
+        require(digest(raw_ev) == evidence_pin["file_sha256"], "RELEASE-EVIDENCE.json SHA-256 mismatch")
+        qualification_shard_reports, qualification_raw_files = _criterion_shard_measurements(evidence_zip)
+        executed_suites = ev_doc.get("executed_suites")
+        executed_ids = [item.get("suite_id") for item in executed_suites if isinstance(item, dict)] if isinstance(executed_suites, list) else []
+        require(
+            ev_doc.get("status") in ({"passed", "failed"} if is_recovery_acceptance else {"passed"})
+            and ev_doc.get("release_version") == manifest["release_version"]
+            and ev_doc.get("candidate_commit") == manifest["runtime_candidate_commit"]
+            and isinstance(executed_suites, list)
+            and len(executed_ids) == len(executed_suites)
+            and len(executed_ids) == len(set(executed_ids))
+            and set(executed_ids) <= expected_suite_ids
+            and all(item.get("status") in ({"passed", "failed"} if is_recovery_acceptance else {"passed"}) for item in executed_suites)
+            and isinstance(ev_doc.get("required_suites"), list)
+            and set(ev_doc["required_suites"]) == expected_suite_ids
+            and (is_recovery_acceptance or (
+                not ev_doc.get("missing_required_suites")
+                and not ev_doc.get("incomplete_required_suites")
+                and set(executed_ids) == expected_suite_ids
+            )),
+            "original RELEASE-EVIDENCE.json identity or direct qualification result is invalid",
+        )
+        ev_shards = ev_doc.get("required_shards", [])
+        if required_shards:
+            expected_ids = {s["id"] if isinstance(s, dict) else s for s in required_shards}
+            require(set(ev_shards) == expected_ids, "RELEASE-EVIDENCE.json shards differ from the pinned qualification contract")
+        require(isinstance(ev_doc.get("required_cases"), list) and set(ev_doc["required_cases"]) == expected_cases,
+                "RELEASE-EVIDENCE.json cases differ from the pinned qualification contract")
+        if is_recovery_acceptance:
+            planned_crit = release_qualification_plan.get_suite_shards("criterion-regression")
+            expected_criterion_shards = {item["shard_id"] for item in planned_crit}
+            criterion_benchmark_count = 0
+        else:
+            expected_criterion_shards, criterion_benchmark_count = _verify_direct_criterion_evidence(
+                manifest, qual_contract, ev_doc, qualification_shard_reports, qualification_raw_files
+            )
 
     rec_inputs = {item.get("run_id"): item for item in recovery_inputs if isinstance(item, dict)}
     recovery_records = manifest.get("recovery_records", [])
@@ -2059,6 +2183,21 @@ def verify_evidence_v2(
         verify_recovery_authorization(
             recovery, rec_contract_doc, actual_input["approval_comment"], actual_input["permission"]
         )
+        orig_rec = rec_doc.get("original_qualification", {})
+        orig_rec_art = orig_rec.get("qualification_result_artifact")
+        if evidence_unavailable:
+            ev_rec_ok = (
+                rec_doc.get("original_evidence_state") == "incomplete"
+                and orig_rec_art is None
+                and isinstance(orig_rec.get("incomplete_evidence"), dict)
+            )
+        else:
+            ev_rec_ok = (
+                isinstance(orig_rec_art, dict)
+                and orig_rec_art.get("id") == evidence_pin["artifact_id"]
+                and orig_rec_art.get("sha256") == evidence_pin["artifact_sha256"]
+                and orig_rec_art.get("release_evidence_sha256") == evidence_pin["file_sha256"]
+            )
         require(
             rec_doc.get("schema_version") == 2
             and rec_doc.get("status") == "passed"
@@ -2068,13 +2207,11 @@ def verify_evidence_v2(
             and rec_doc.get("artifact_publication_performed") is False
             and rec_doc.get("intended_release_commit") == manifest["accepted_release_commit"]
             and rec_doc.get("runtime_candidate_commit") == manifest["runtime_candidate_commit"]
-            and rec_doc.get("original_qualification", {}).get("run_id") == manifest["qualification"]["run"]["run_id"]
-            and rec_doc.get("original_qualification", {}).get("run_attempt") == manifest["qualification"]["run"]["run_attempt"]
-            and rec_doc.get("original_qualification", {}).get("conclusion") == manifest["qualification"]["run"]["conclusion"]
-            and rec_doc.get("original_qualification", {}).get("candidate_commit") == manifest["runtime_candidate_commit"]
-            and rec_doc.get("original_qualification", {}).get("qualification_result_artifact", {}).get("id") == evidence_pin["artifact_id"]
-            and rec_doc.get("original_qualification", {}).get("qualification_result_artifact", {}).get("sha256") == evidence_pin["artifact_sha256"]
-            and rec_doc.get("original_qualification", {}).get("qualification_result_artifact", {}).get("release_evidence_sha256") == evidence_pin["file_sha256"]
+            and orig_rec.get("run_id") == manifest["qualification"]["run"]["run_id"]
+            and orig_rec.get("run_attempt") == manifest["qualification"]["run"]["run_attempt"]
+            and orig_rec.get("conclusion") == manifest["qualification"]["run"]["conclusion"]
+            and orig_rec.get("candidate_commit") == manifest["runtime_candidate_commit"]
+            and ev_rec_ok
             and rec_doc.get("qualification_contract", {}).get("path") == manifest["qualification"]["contract"]["path"]
             and rec_doc.get("qualification_contract", {}).get("sha256") == manifest["qualification"]["contract"]["sha256"]
             and rec_doc.get("recovery_execution", {}).get("run_id") == expected_run["run_id"]
@@ -2108,22 +2245,31 @@ def verify_evidence_v2(
             for comparison in final_recovery_doc.get("criterion", {}).get("comparisons", [])
         )
     output_dir.mkdir(parents=True, exist_ok=True)
-    (output_dir / "RELEASE-EVIDENCE.json").write_bytes(raw_ev)
+    if raw_ev is not None:
+        (output_dir / "RELEASE-EVIDENCE.json").write_bytes(raw_ev)
     summary = {
         "status": "passed",
+        "original_evidence_state": "incomplete" if evidence_unavailable else "complete",
         "release_version": manifest["release_version"],
         "runtime_candidate_commit": manifest["runtime_candidate_commit"],
         "accepted_release_commit": manifest["accepted_release_commit"],
         "qualification_run": manifest["qualification"]["run"],
         "qualification_contract": manifest["qualification"]["contract"],
-        "release_evidence_sha256": evidence_pin["file_sha256"],
+        "release_evidence_sha256": None if evidence_unavailable else evidence_pin["file_sha256"],
         "criterion_shards": sorted(expected_criterion_shards),
         "criterion_benchmarks": criterion_benchmark_count,
         "criterion_policy": {"maximum_relative_regression_pct": 10, "minimum_absolute_delta_ns": 250},
         "recovery_records": verified_recoveries,
         "final_acceptance": final,
         "qualification_reexecuted": False,
-        "criterion_reexecuted": False,
+        "criterion_reexecuted": bool(
+            final_recovery_doc
+            and any(
+                d.get("stage_id") in qualification_recovery.CRITERION_SHARDS
+                and d.get("disposition") == "rerun"
+                for d in final_recovery_doc.get("stage_dispositions", [])
+            )
+        ),
     }
     (output_dir / "EVIDENCE-SUMMARY.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     return summary
@@ -2180,9 +2326,26 @@ def verify_packages(
         if extract_dir.exists():
             shutil.rmtree(extract_dir)
         extracted = extract_zip(wrapper, extract_dir)
-        require(len(extracted) == 1 and extracted[0].name == pin["filename"],
-                f"package wrapper {pin['id']} did not contain expected {pin['filename']}")
-        pkg_path = extracted[0]
+        if pin.get("origin") == "recovered":
+            require(
+                len(extracted) == 2 and sorted(p.name for p in extracted) == sorted([pin["filename"], "recovered-package.json"]),
+                f"recovered package wrapper {pin['id']} did not contain expected {pin['filename']} and recovered-package.json",
+            )
+            pkg_path = extract_dir / pin["filename"]
+            rec_meta = json.loads((extract_dir / "recovered-package.json").read_text(encoding="utf-8"))
+            require(
+                rec_meta.get("platform") == plat
+                and rec_meta.get("candidate_commit") == manifest["runtime_candidate_commit"]
+                and rec_meta.get("package") == pin["filename"]
+                and rec_meta.get("package_sha256") == pin["package_sha256"]
+                and rec_meta.get("recovery_run_id") == run_id
+                and rec_meta.get("recovery_run_attempt") == package_run.get("run_attempt"),
+                f"recovered package wrapper {pin['id']} embedded provenance mismatch",
+            )
+        else:
+            require(len(extracted) == 1 and extracted[0].name == pin["filename"],
+                    f"package wrapper {pin['id']} did not contain expected {pin['filename']}")
+            pkg_path = extracted[0]
         require(file_digest(pkg_path) == pin["package_sha256"],
                 f"package {pin['filename']} SHA-256 mismatch")
 
@@ -2995,7 +3158,12 @@ def prepare_existing_github_release(
         if manifest["schema_version"] == 1:
             pin_sha = manifest["expected_evidence"]["release_evidence_artifact_sha256"]
         else:
-            pin_sha = manifest["qualification"]["evidence"]["artifact_sha256"]
+            ev_pin = manifest["qualification"]["evidence"]
+            require(
+                ev_pin.get("status") != "unavailable" and evidence_zip is not None,
+                "existing GitHub release contains qualification-evidence.tar.gz but contract declares original evidence unavailable",
+            )
+            pin_sha = ev_pin["artifact_sha256"]
         verify_zip(evidence_zip, pin_sha)
         _verify_evidence_archive(existing_dir / evidence_name, evidence_zip)
         shutil.copy2(existing_dir / evidence_name, staged_files[evidence_name])
@@ -3065,9 +3233,20 @@ def build_release_notes(manifest: dict, changelog_text: str, auth_record: dict, 
     notes = extract_release_notes.extract_release_notes(changelog_text, manifest["release_version"])
     if manifest["schema_version"] == 2:
         qualification = manifest["qualification"]
+        has_recoveries = bool(manifest.get("recovery_records"))
+        evidence_unavailable = qualification["evidence"].get("status") == "unavailable"
+        intro = (
+            "This release publishes verified platform packages and the verified PGXN archive using authorized targeted recovery; no unverified original aggregate evidence was fabricated."
+            if evidence_unavailable
+            else (
+                "This release publishes verified platform packages and the verified PGXN archive with authorized targeted qualification recovery recorded below."
+                if has_recoveries
+                else "This release publishes the original qualified platform packages and verified PGXN archive without rebuilding the extension, rerunning release qualification, or rerunning Criterion."
+            )
+        )
         lines = [
             "", "---", "", "## Qualification & Provenance", "",
-            "This release publishes the original qualified platform packages and verified PGXN archive without rebuilding the extension, rerunning release qualification, or rerunning Criterion.",
+            intro,
             "", "| Identity | Value |", "| --- | --- |",
             f"| Runtime candidate | `{manifest['runtime_candidate_commit']}` |",
             f"| Accepted release revision / tag | `{manifest['accepted_release_commit']}` (`{manifest['release_tag']}`) |",
@@ -3081,7 +3260,12 @@ def build_release_notes(manifest: dict, changelog_text: str, auth_record: dict, 
             "", "Official package tiers: Linux AMD64, Linux ARM64, macOS Apple Silicon (ARM64), and Windows AMD64.",
         ]
         for package in manifest["packages"]:
-            lines.append(f"- `{package['platform']}`: `{package['filename']}` SHA-256 `{package['package_sha256']}`")
+            origin_note = (
+                f" (recovered in run `{package['run_id']}` attempt `{package['run_attempt']}`)"
+                if package.get("origin") == "recovered"
+                else ""
+            )
+            lines.append(f"- `{package['platform']}`: `{package['filename']}` SHA-256 `{package['package_sha256']}`{origin_note}")
         for recovery in manifest.get("recovery_records", []):
             lines.append(
                 f"- Approved recovery run `{recovery['recovery_workflow']['run_id']}` attempt `{recovery['recovery_workflow']['run_attempt']}`: "
@@ -3131,7 +3315,7 @@ def stage_github_release_v2(
     manifest: dict,
     packages_doc: dict,
     pgxn_archive: Path,
-    evidence_zip: Path,
+    evidence_zip: Path | None,
     recovery_inputs: list[dict],
     changelog: Path,
     auth_record: dict,
@@ -3154,15 +3338,22 @@ def stage_github_release_v2(
     shutil.copy2(pgxn_archive, output_dir / manifest["pgxn_archive"]["filename"])
 
     evidence_pin = manifest["qualification"]["evidence"]
-    raw_ev, _ = _zip_json(
-        evidence_zip, evidence_pin["file_name"], "RELEASE-EVIDENCE.json", max_bytes=80 * 1024 * 1024,
-    )
-    require(digest(raw_ev) == evidence_pin["file_sha256"], "RELEASE-EVIDENCE.json digest mismatch")
-    (output_dir / "RELEASE-EVIDENCE.json").write_bytes(raw_ev)
-    with tempfile.TemporaryDirectory(prefix="qual-ev-") as ev_tmp:
-        extract_zip(evidence_zip, Path(ev_tmp))
-        with tarfile.open(output_dir / "qualification-evidence.tar.gz", "w:gz") as tf:
-            tf.add(Path(ev_tmp), arcname="qualification-logs")
+    evidence_unavailable = evidence_pin.get("status") == "unavailable"
+    if evidence_unavailable:
+        require(evidence_zip is None, "must not stage fabricated RELEASE-EVIDENCE.json when original evidence is unavailable")
+        release_evidence_staged = False
+    else:
+        require(evidence_zip is not None, "evidence ZIP is required when original evidence is pinned")
+        raw_ev, _ = _zip_json(
+            evidence_zip, evidence_pin["file_name"], "RELEASE-EVIDENCE.json", max_bytes=80 * 1024 * 1024,
+        )
+        require(digest(raw_ev) == evidence_pin["file_sha256"], "RELEASE-EVIDENCE.json digest mismatch")
+        (output_dir / "RELEASE-EVIDENCE.json").write_bytes(raw_ev)
+        with tempfile.TemporaryDirectory(prefix="qual-ev-") as ev_tmp:
+            extract_zip(evidence_zip, Path(ev_tmp))
+            with tarfile.open(output_dir / "qualification-evidence.tar.gz", "w:gz") as tf:
+                tf.add(Path(ev_tmp), arcname="qualification-logs")
+        release_evidence_staged = True
 
     recovery_provenance = []
     for recovery in manifest.get("recovery_records", []):
@@ -3216,6 +3407,8 @@ def stage_github_release_v2(
         ],
         "pgxn_archive": manifest["pgxn_archive"],
         "extension_rebuilt": False,
+        "original_evidence_state": "incomplete" if evidence_unavailable else "complete",
+        "release_evidence_staged": release_evidence_staged,
         "qualification_reexecuted_by_publication": False,
         "criterion_reexecuted_by_publication": False,
         "criterion_reexecuted_by_recovery": any(
@@ -3500,7 +3693,7 @@ def main(argv: list[str] | None = None) -> int:
     p_ev2.add_argument("--manifest", type=Path, required=True)
     p_ev2.add_argument("--source-run-json", type=Path, required=True)
     p_ev2.add_argument("--source-artifacts-json", type=Path, required=True)
-    p_ev2.add_argument("--evidence-zip", type=Path, required=True)
+    p_ev2.add_argument("--evidence-zip", type=Path)
     p_ev2.add_argument("--recovery-inputs-json", type=Path, required=True)
     p_ev2.add_argument("--output-dir", type=Path, required=True)
 
@@ -3592,7 +3785,7 @@ def main(argv: list[str] | None = None) -> int:
     p_stage2.add_argument("--manifest", type=Path, required=True)
     p_stage2.add_argument("--packages-json", type=Path, required=True)
     p_stage2.add_argument("--pgxn-archive", type=Path, required=True)
-    p_stage2.add_argument("--evidence-zip", type=Path, required=True)
+    p_stage2.add_argument("--evidence-zip", type=Path)
     p_stage2.add_argument("--recovery-inputs-json", type=Path, required=True)
     p_stage2.add_argument("--changelog", type=Path, required=True)
     p_stage2.add_argument("--authorization-json", type=Path, required=True)
