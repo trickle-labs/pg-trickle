@@ -353,6 +353,7 @@ async fn test_concurrent_consumers_serialize_source_trigger_rebuild() {
             schedule => '1m', refresh_mode => 'DIFFERENTIAL', cdc_mode => 'trigger')",
     ])
     .await;
+    db.refresh_st("evt_concurrent_capture_a").await;
     let trigger: String = db
         .query_scalar(
             "SELECT tgname::text FROM pg_catalog.pg_trigger \

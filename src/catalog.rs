@@ -3330,33 +3330,27 @@ pub(crate) fn reconcile_source_descendants(
     // lock: the active rebuild may need ACCESS EXCLUSIVE for trigger DDL.
     if !st.refresh_mode.is_immediate() {
         for source_relid in &table_sources {
-            let is_hypertable = crate::cdc::is_timescaledb_hypertable(*source_relid)?;
             let uses_trigger_capture = deps.iter().any(|dep| {
                 dep.source_type == "TABLE"
                     && dep.source_relid == *source_relid
                     && dep.cdc_mode == CdcMode::Trigger
             });
-            let uses_nontrigger_hypertable_capture = is_hypertable
-                && deps.iter().any(|dep| {
-                    dep.source_type == "TABLE"
-                        && dep.source_relid == *source_relid
-                        && dep.cdc_mode != CdcMode::Trigger
-                });
-            let trigger_capture_unhealthy =
-                if uses_trigger_capture && !uses_nontrigger_hypertable_capture {
-                    if is_hypertable {
-                        !crate::cdc::hypertable_capture_triggers_healthy(*source_relid)?
-                    } else {
-                        !crate::cdc::source_capture_triggers_healthy(*source_relid)?
-                    }
-                } else {
-                    false
-                };
-            if uses_nontrigger_hypertable_capture || trigger_capture_unhealthy {
+            let uses_nontrigger_capture = deps.iter().any(|dep| {
+                dep.source_type == "TABLE"
+                    && dep.source_relid == *source_relid
+                    && dep.cdc_mode != CdcMode::Trigger
+            });
+            let trigger_capture_unhealthy = uses_trigger_capture
+                && !crate::cdc::source_capture_triggers_healthy(*source_relid)?;
+            if trigger_capture_unhealthy
+                || (uses_nontrigger_capture
+                    && crate::cdc::is_timescaledb_hypertable(*source_relid)?)
+            {
                 crate::cdc::rebuild::try_lock_cdc_trigger_rebuild(*source_relid)?;
             }
         }
     }
+    let mut topology_sources = Vec::new();
     for source_relid in &table_sources {
         let table = crate::cdc::format_relation_name(*source_relid);
         if table.starts_with("OID ") {
@@ -3369,13 +3363,24 @@ pub(crate) fn reconcile_source_descendants(
         Spi::run(&format!("LOCK TABLE ONLY {table} IN ACCESS SHARE MODE")).map_err(|e| {
             PgTrickleError::LockTimeout(format!("could not pin source relation {table}: {e}"))
         })?;
-    }
-    let mut topology_sources = Vec::new();
-    for source_relid in &table_sources {
         // Native partition DDL serializes through its transactional event hook;
         // a second SHARE UPDATE EXCLUSIVE lock would conflict with ordinary VACUUM.
-        if crate::cdc::is_timescaledb_hypertable(*source_relid)? {
+        let is_hypertable = crate::cdc::is_timescaledb_hypertable(*source_relid)?;
+        if is_hypertable {
             topology_sources.push(*source_relid);
+            let uses_trigger_capture = deps.iter().any(|dep| {
+                dep.source_type == "TABLE"
+                    && dep.source_relid == *source_relid
+                    && dep.cdc_mode == CdcMode::Trigger
+            });
+            if !st.refresh_mode.is_immediate()
+                && uses_trigger_capture
+                && !crate::cdc::hypertable_capture_triggers_healthy(*source_relid)?
+            {
+                // Capture may have changed while this root lock waited behind
+                // DDL; reserve recovery before waiting on topology locks.
+                crate::cdc::rebuild::try_lock_cdc_trigger_rebuild(*source_relid)?;
+            }
         }
     }
     crate::cdc::lock_source_topology(&topology_sources)?;
