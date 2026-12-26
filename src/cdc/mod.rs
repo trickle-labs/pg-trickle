@@ -3231,7 +3231,7 @@ pub(crate) fn mark_source_capture_discontinuity(
 ) -> Result<(), PgTrickleError> {
     let change_schema = crate::config::pg_trickle_change_buffer_schema();
     let buffer = buffer_qualified_name_for_oid(&change_schema, source_oid);
-    // nosemgrep: rust.spi.run_with_args.dynamic-format — buffer is a quoted internal relation name derived from the source OID.
+    // nosemgrep: rust.spi.run.dynamic-format — buffer is quoted by buffer_qualified_name_for_oid.
     Spi::run(&format!(
         "INSERT INTO {buffer} (lsn, action, __pgt_row_id) \
          VALUES (pg_catalog.pg_current_wal_insert_lsn(), 'T', \
