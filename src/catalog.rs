@@ -3334,7 +3334,9 @@ pub(crate) fn reconcile_source_descendants(
             && observation.current_kind == SourceKind::TimescaleHypertable;
         let mut continuity_proven = true;
         let mut rebuild_capture = false;
-        if observation.current_kind == SourceKind::TimescaleHypertable {
+        if observation.current_kind == SourceKind::TimescaleHypertable
+            && !st.refresh_mode.is_immediate()
+        {
             let base_lsn = st
                 .frontier
                 .as_ref()

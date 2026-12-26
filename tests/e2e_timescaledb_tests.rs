@@ -629,10 +629,21 @@ async fn test_timescaledb_chunk_rollover_differential_vs_uncertain_recovery() {
     assert_eq!(action_after, "DIFFERENTIAL");
     db.assert_st_matches_query("cr.st", q).await;
 
-    // A disabled root trigger can hide a zero-DML topology/DML signal. Trigger
-    // health must fence it before the refresh can certify NO_DATA.
+    // Trigger disable and its continuity fence commit atomically. Re-enabling
+    // capture before refresh must not erase the unobserved TRUNCATE window.
+    let history_before_disable = refresh_history_action_count(&db, "cr.st", "NO_DATA").await;
     db.execute("ALTER TABLE cr.h DISABLE TRIGGER ALL").await;
     db.execute("TRUNCATE cr.h").await;
+    let (disabled_status, _, _, _) = st_state(&db, "cr.st").await;
+    assert_eq!(disabled_status, "SUSPENDED");
+    assert_eq!(
+        refresh_history_action_count(&db, "cr.st", "NO_DATA").await,
+        history_before_disable,
+        "trigger removal must not certify NO_DATA"
+    );
+    db.execute("ALTER TABLE cr.h ENABLE TRIGGER ALL").await;
+    db.execute("SELECT pgtrickle.resume_stream_table('cr.st')")
+        .await;
     db.refresh_st("cr.st").await;
     let (action_disabled, status_disabled, _) =
         latest_refresh_action_and_status(&db, "cr.st").await;
@@ -650,6 +661,9 @@ async fn test_timescaledb_chunk_rollover_differential_vs_uncertain_recovery() {
              WHERE t.tgrelid = 'cr.h'::regclass AND t.tgname LIKE 'pg_trickle_cdc_truncate_%'",
         )
         .await;
+    db.execute("INSERT INTO cr.h VALUES (13, '2026-10-15', 100)")
+        .await;
+    db.refresh_st("cr.st").await;
     db.execute(&format!(
         "CREATE OR REPLACE FUNCTION pgtrickle_changes.\"{}\"() \
          RETURNS trigger LANGUAGE plpgsql AS $body$ BEGIN RETURN NULL; END $body$",
