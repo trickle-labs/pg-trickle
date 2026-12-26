@@ -85,7 +85,7 @@ RUN echo "=== Package artifacts ===" && \
 
 # Use the same digest-pinned upstream pgvector image as the 0.8.7
 # compatibility job. Do not follow the mutable PGDG apt package version.
-FROM pgvector/pgvector:0.8.7-pg18@sha256:c29f30688a9ad961691bdf0ec1650717cc132a5814619d80f80463d6e4c42e47 AS pgvector-pinned
+FROM pgvector/pgvector:1.0.0-pg18@sha256:63e9cea029fb69c2afb405eadc3e39e40d0619028d7745d203c04fd3352d3f2d AS pgvector-pinned
 
 # ── Stage 2: Runtime image with extension installed ─────────────────────────
 # OPS-10-03: Pinned to exact SHA256 digest for reproducibility.
