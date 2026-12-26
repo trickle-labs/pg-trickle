@@ -1,0 +1,138 @@
+[
+  {
+    "arm": "arm-04",
+    "exit_success": false,
+    "admission": {
+      "t": 0.14359595795394853,
+      "utc": 1798285071.8072572,
+      "phase": "startup",
+      "event": "admission",
+      "image": "sha256:75795e745dd26118f190af57c6b0b9ce23da8b4927c55297572fbc32a7df3473",
+      "source": "f28cef3e04b97fc7bebab8a1a7d5404912882887",
+      "n": 3500000,
+      "lanes": 1,
+      "warm": false,
+      "seed": 1561,
+      "settings": [
+        "shared_preload_libraries=pg_trickle,pg_stat_statements,auto_explain",
+        "wal_level=logical",
+        "max_worker_processes=64",
+        "max_parallel_workers=16",
+        "max_parallel_workers_per_gather=4",
+        "shared_buffers=1GB",
+        "work_mem=64MB",
+        "maintenance_work_mem=1GB",
+        "max_wal_size=4GB",
+        "pg_trickle.delta_work_mem=256",
+        "track_io_timing=on",
+        "track_wal_io_timing=on",
+        "pg_stat_statements.track=all",
+        "pg_stat_statements.max=100000",
+        "pg_trickle.cdc_trigger_mode=statement",
+        "pg_trickle.parallel_refresh_mode=on",
+        "pg_trickle.planner_aggressive=off",
+        "pg_trickle.scheduler_interval_ms=100",
+        "pg_trickle.min_schedule_seconds=1",
+        "auto_explain.log_analyze=on",
+        "auto_explain.log_buffers=on",
+        "auto_explain.log_nested_statements=on",
+        "auto_explain.log_format=json",
+        "timezone=UTC",
+        "log_lock_waits=on",
+        "deadlock_timeout=50ms",
+        "log_line_prefix=%m [%p] app=%a db=%d user=%u ",
+        "auto_explain.log_min_duration=-1",
+        "auto_explain.log_wal=on",
+        "pg_trickle.compact_threshold=0",
+        "temp_file_limit=8GB",
+        "statement_timeout=480s",
+        "log_temp_files=0"
+      ],
+      "free": 229547261952,
+      "cpus": 10,
+      "memory": 16787615744
+    },
+    "verified": false,
+    "errors": [
+      {
+        "t": 202.59316441696137,
+        "utc": 1798285274.257108,
+        "phase": "startup",
+        "event": "failed",
+        "trace": "Traceback (most recent call last):\n  File \"/private/tmp/phase4-order.0HJ2Hb0a/pair.py\", line 236, in background\n    fn(*args)\n    ~~^^^^^^^\n  File \"/private/tmp/phase4-order.0HJ2Hb0a/pair.py\", line 439, in resources\n    check(len(v)==13 and float(v[1])<=.100,'lost monitor')\n    ~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/private/tmp/phase4-order.0HJ2Hb0a/pair.py\", line 67, in check\n    raise RuntimeError(why)\nRuntimeError: lost monitor\n"
+      },
+      {
+        "t": 202.5960769999656,
+        "utc": 1798285274.26002,
+        "phase": "startup",
+        "event": "abort",
+        "trace": "Traceback (most recent call last):\n  File \"/private/tmp/phase4-order.0HJ2Hb0a/pair.py\", line 1059, in arm\n    result = run(container)\n  File \"/private/tmp/phase4-order.0HJ2Hb0a/pair.py\", line 787, in run\n    subprocess.run(\n    ~~~~~~~~~~~~~~^\n        [\n        ^\n    ...<19 lines>...\n        timeout=450,\n        ^^^^^^^^^^^^\n    )\n    ^\n  File \"/opt/homebrew/Cellar/python@3.14/3.14.11/Frameworks/Python.framework/Versions/3.14/lib/python3.14/subprocess.py\", line 557, in run\n    stdout, stderr = process.communicate(input, timeout=timeout)\n                     ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/opt/homebrew/Cellar/python@3.14/3.14.11/Frameworks/Python.framework/Versions/3.14/lib/python3.14/subprocess.py\", line 1221, in communicate\n    stdout, stderr = self._communicate(input, endtime, timeout)\n                     ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/opt/homebrew/Cellar/python@3.14/3.14.11/Frameworks/Python.framework/Versions/3.14/lib/python3.14/subprocess.py\", line 2179, in _communicate\n    self.wait(timeout=self._remaining_time(endtime))\n    ~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/opt/homebrew/Cellar/python@3.14/3.14.11/Frameworks/Python.framework/Versions/3.14/lib/python3.14/subprocess.py\", line 1279, in wait\n    return self._wait(timeout=timeout)\n           ~~~~~~~~~~^^^^^^^^^^^^^^^^^\n  File \"/opt/homebrew/Cellar/python@3.14/3.14.11/Frameworks/Python.framework/Versions/3.14/lib/python3.14/subprocess.py\", line 2078, in _wait\n    time.sleep(delay)\n    ~~~~~~~~~~^^^^^^^\n  File \"/private/tmp/phase4-order.0HJ2Hb0a/pair.py\", line 927, in abort\n    raise RuntimeError(\"watchdog \" + str(signum))\nRuntimeError: watchdog 30\n"
+      }
+    ],
+    "cleanup": {
+      "t": 203.00868983299006,
+      "utc": 1798285274.6726341,
+      "phase": "cleanup",
+      "event": "cleanup",
+      "seconds": 203.00868591695325
+    },
+    "fixture_ready": null,
+    "restart_complete": null,
+    "watch": {
+      "watch": {
+        "count": 7736,
+        "gap": 0.18616,
+        "first": 330984.36342,
+        "last": 331184.139119,
+        "peak": 3018592256,
+        "events": "low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\noom_group_kill 0\nsock_throttled 0\n",
+        "file": 2806644736,
+        "anon": 496140288,
+        "dirty": 4096,
+        "writeback": 0,
+        "sampled_current": 3012124672,
+        "cpu_seconds": 184.876858,
+        "min_free": 734674935808
+      }
+    },
+    "host_peak": 60047360,
+    "quota_min_free": 10967269376,
+    "host_max_drop": 6431555584,
+    "messages": [
+      "2026-12-26 11:41:13.540 UTC [70] app=psql db=postgres user=postgres LOG:  process 70 still waiting for ShareLock on relation 17691 of database 5 after 50.935 ms",
+      "2026-12-26 11:41:13.540 UTC [76] app= db= user= ERROR:  canceling autovacuum task",
+      "2026-12-26 11:41:13.541 UTC [70] app=psql db=postgres user=postgres LOG:  process 70 acquired ShareLock on relation 17691 of database 5 after 52.254 ms",
+      "2026-12-26 11:41:14.276 UTC [70] app=psql db=postgres user=postgres FATAL:  terminating connection due to administrator command",
+      "2026-12-26 11:41:14.276 UTC [96] app= db= user= FATAL:  terminating background worker \"parallel worker\" due to administrator command",
+      "2026-12-26 11:41:14.276 UTC [95] app= db= user= FATAL:  terminating background worker \"parallel worker\" due to administrator command",
+      "2026-12-26 11:41:14.288 UTC [76] app= db= user= FATAL:  terminating autovacuum process due to administrator command",
+      "2026-12-26 11:41:14.299 UTC [97] app= db= user= FATAL:  terminating background worker \"pg_trickle refresh worker\" due to administrator command"
+    ],
+    "sort_log": [
+      "2026-12-26 11:41:14.276 UTC [96] app= db= user= FATAL:  terminating background worker \"parallel worker\" due to administrator command",
+      "2026-12-26 11:41:14.276 UTC [95] app= db= user= FATAL:  terminating background worker \"parallel worker\" due to administrator command",
+      "2026-12-26 11:41:14.301 UTC [7] app= db= user= LOG:  background worker \"parallel worker\" (PID 95) exited with exit code 1",
+      "2026-12-26 11:41:14.307 UTC [7] app= db= user= LOG:  background worker \"parallel worker\" (PID 96) exited with exit code 1"
+    ],
+    "bulk_plan": [],
+    "construction": null,
+    "statements": {},
+    "handoff": null,
+    "snapshots": [],
+    "definitions": null,
+    "index_sizes": null,
+    "statement_stats": null,
+    "timed_rate": null,
+    "ledger_match": null,
+    "signed_images_including_update": 0,
+    "unrelated_writes": 0,
+    "reader_rows": [],
+    "compares": {},
+    "lookup_counts": [
+      0,
+      0
+    ],
+    "probes": [],
+    "lookups": {}
+  }
+]

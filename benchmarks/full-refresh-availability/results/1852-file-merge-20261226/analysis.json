@@ -1,0 +1,40 @@
+{
+  "equal": [
+    3551000,
+    3551000,
+    0,
+    0,
+    2719989057,
+    2719989057,
+    41,
+    41,
+    68696
+  ],
+  "bytes": [
+    2719989057,
+    2719989057
+  ],
+  "controls": [
+    "permutation",
+    "multiplicity",
+    "null",
+    "wide",
+    "truncation"
+  ],
+  "rss_kib": 68760,
+  "left_s": 37.265785,
+  "right_plus_merge_s": 28.427265,
+  "full_s": 65.69305,
+  "cancel_after_rows": 500000,
+  "signal_to_exit_s": 0.023183,
+  "signal_to_cleanup_s": 0.079429,
+  "sample_count": 2626,
+  "max_gap_s": 0.063755,
+  "file_sample_peak_B": 92647424,
+  "anon_sample_peak_B": 79355904,
+  "host_scratch_sample_peak_B": 5440275560,
+  "group_peak_B": 153669632,
+  "aggregate_reserved_B": 690540544,
+  "combined_sensitivity_B": 4372791296,
+  "margin_under_6_GiB_for_sensitivity_B": 2069659648
+}
