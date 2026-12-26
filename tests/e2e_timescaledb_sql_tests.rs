@@ -329,10 +329,17 @@ async fn rejects(db: &E2eDb, query: &str, mode: &str, reason: &str) {
 #[tokio::test]
 async fn test_timescaledb_sql_aggregate_contract() {
     let db = measurements().await;
-    for (params, reason) in [
-        ("10,0,5", "lower bound"),
-        ("0,10,0", "number of buckets"),
-        ("0,10,-1", "number of buckets"),
+    let version = ts::setup(&db).await;
+    let (count_code, count_reason) = match version.as_str() {
+        "2.31.2" | "2.32.1" => ("2201G", "count must be greater than zero"),
+        "2.32.3" => ("22023", "number of buckets must be greater than zero"),
+        _ => panic!("Unqualified histogram diagnostics for TimescaleDB {version}"),
+    };
+    for (params, code, reason) in [
+        ("10,0,5", "22023", "lower bound cannot exceed upper bound"),
+        ("10,10,4", "2201G", "lower bound cannot equal upper bound"),
+        ("0,10,0", count_code, count_reason),
+        ("0,10,-1", count_code, count_reason),
     ] {
         let err = db
             .try_execute(&format!("SELECT histogram(v,{params}) FROM readings"))
@@ -340,7 +347,8 @@ async fn test_timescaledb_sql_aggregate_contract() {
             .unwrap_err();
         assert_eq!(
             err.as_database_error().unwrap().code().as_deref(),
-            Some("22023")
+            Some(code),
+            "{version}, {params}: {err}"
         );
         assert!(err.to_string().contains(reason), "{err}");
     }

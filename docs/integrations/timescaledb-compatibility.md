@@ -168,6 +168,12 @@ aggregate filter on the same simple column avoids passing such inputs to
 the transition function. Use it even on a NOT NULL column. This check uses
 the resolved aggregate OID and extension membership. Existing definitions
 should be reviewed, changed and rebuilt before relying on their results.
+The same check runs for stored FULL queries and protected reinitialization.
+
+All three images reject reversed bounds with SQLSTATE `22023` and equal
+bounds with `2201G`. Zero or negative bucket counts reach PostgreSQL's
+`width_bucket` on 2.31.2 and 2.32.1 (`2201G`). TimescaleDB 2.32.3 rejects
+them in the aggregate transition itself (`22023`).
 
 The `boundaries` case exercises differential projections, predicates, grouping
 by expression, alias and position, HAVING, a CTE and a subquery on a heap.
