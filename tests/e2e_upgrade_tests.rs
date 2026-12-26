@@ -2287,15 +2287,20 @@ async fn test_upgrade_chain_stream_tables_survive() {
 #[tokio::test]
 #[ignore]
 async fn test_upgrade_partition_retention_on_existing_stream() {
-    if !upgrade_image_available()
-        || std::env::var("PGS_UPGRADE_FROM").ok().as_deref() != Some("0.110.1")
-    {
-        eprintln!("SKIP: requires the 0.110.1 to 0.110.2 upgrade image");
+    let from = std::env::var("PGS_UPGRADE_FROM").unwrap_or_default();
+    let to = std::env::var("PGS_UPGRADE_TO").unwrap_or_default();
+    if !matches!(
+        (from.as_str(), to.as_str()),
+        ("0.110.0", "0.111.0") | ("0.110.1", "0.110.2")
+    ) {
+        eprintln!("SKIP: no partition retention fixture for {from} to {to}");
         return;
     }
     let db = E2eDb::new_without_extension().await;
-    db.execute("CREATE EXTENSION pg_trickle VERSION '0.110.1' CASCADE")
-        .await;
+    db.execute(&format!(
+        "CREATE EXTENSION pg_trickle VERSION '{from}' CASCADE"
+    ))
+    .await;
     e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE upgrade_retention_src (id INT NOT NULL, d DATE NOT NULL, amount INT NOT NULL, PRIMARY KEY (id,d)) PARTITION BY RANGE (d)").await;
     db.execute("CREATE TABLE upgrade_retention_old PARTITION OF upgrade_retention_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
@@ -2324,45 +2329,23 @@ async fn test_upgrade_partition_retention_on_existing_stream() {
     .fetch_all(&db.pool)
     .await
     .expect("capture retained baseline before upgrade");
-    // Model a prior retained installation with the capture guarantees it needs.
-    db.execute("CREATE FUNCTION pgtrickle.retention_upgrade_fixture(text,text,text,text) RETURNS void LANGUAGE c SECURITY DEFINER SET search_path TO pgtrickle, pg_catalog, pg_temp AS '$libdir/pg_trickle', 'set_stream_table_partition_retention_wrapper'").await;
-    db.execute("SELECT pgtrickle.retention_upgrade_fixture('upgrade_sealed_st', 'RETAIN', 'd', '2026-01-01')").await;
-    db.execute("DROP FUNCTION pgtrickle.retention_upgrade_fixture(text,text,text,text)")
+    if from == "0.110.0" {
+        // The published predecessor has retention APIs and automatic capture.
+        db.execute(
+            "SELECT pgtrickle.set_stream_table_partition_retention('upgrade_retention_st','OFF')",
+        )
         .await;
-    db.execute("ALTER EVENT TRIGGER pg_trickle_ddl_tracker DISABLE")
-        .await;
-    db.execute("ALTER EVENT TRIGGER pg_trickle_drop_tracker DISABLE")
-        .await;
-    db.execute("ALTER TABLE upgrade_sealed_src DETACH PARTITION upgrade_sealed_old")
-        .await;
-    db.execute("ALTER EVENT TRIGGER pg_trickle_ddl_tracker ENABLE")
-        .await;
-    db.execute("ALTER EVENT TRIGGER pg_trickle_drop_tracker ENABLE")
-        .await;
-    let (sealed_id, hash, source_oid, lower, upper): (i64, i64, i64, i32, i32) = sqlx::query_as("SELECT pgt_id, defining_query_hash, 'upgrade_sealed_src'::regclass::oid::bigint, DATE '2025-01-01' - DATE '2000-01-01', DATE '2026-01-01' - DATE '2000-01-01' FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'upgrade_sealed_st'")
-        .fetch_one(&db.pool).await.expect("read sealed fixture identity");
-    // Simulate a prior installation with already-sealed aggregate history.
-    let sealed = serde_json::json!({
-        "version": 1, "mode": "RETAIN", "candidate": {
-            "output_column": "d", "bucket": "EXACT", "source_type_oid": 1082,
-            "source_oid": source_oid, "source_column": "d"
-        }, "cutoff": {"kind": "DATE", "value": upper}, "query_hash": hash,
-        "sealed": [{"lower": {"kind": "DATE", "value": lower}, "upper": {"kind": "DATE", "value": upper}}]
-    });
-    sqlx::query("UPDATE pgtrickle.pgt_dependencies SET column_snapshot = jsonb_set(column_snapshot, '{partition_retention}', $1::jsonb) WHERE pgt_id = $2")
-        .bind(sealed).bind(sealed_id).execute(&db.pool).await.expect("install sealed upgrade fixture");
-    sqlx::query("UPDATE pgtrickle.pgt_stream_tables SET needs_reinit = false WHERE pgt_id = $1")
-        .bind(sealed_id)
-        .execute(&db.pool)
-        .await
-        .expect("mark sealed fixture consistent");
-    let before: bool = db.query_scalar("SELECT to_regprocedure('pgtrickle.set_stream_table_partition_retention(text,text,text,text)') IS NULL").await;
-    assert!(before);
-    db.execute("ALTER EXTENSION pg_trickle UPDATE TO '0.110.2'")
+        db.execute("SELECT pgtrickle.set_stream_table_partition_retention('upgrade_sealed_st','RETAIN','d','2026-01-01')").await;
+        db.execute("ALTER TABLE upgrade_sealed_src DETACH PARTITION upgrade_sealed_old")
+            .await;
+    } else {
+        install_legacy_sealed_fixture(&db).await;
+    }
+    db.execute(&format!("ALTER EXTENSION pg_trickle UPDATE TO '{to}'"))
         .await;
     let installed: (String, bool) = sqlx::query_as("SELECT extversion, EXISTS (SELECT 1 FROM pg_catalog.pg_event_trigger WHERE evtname = 'pg_trickle_ddl_start_tracker' AND evtevent = 'ddl_command_start') FROM pg_catalog.pg_extension WHERE extname = 'pg_trickle'")
         .fetch_one(&db.pool).await.expect("inspect upgraded extension");
-    assert_eq!(installed, ("0.110.2".into(), true));
+    assert_eq!(installed, (to, true));
     let status: serde_json::Value = db
         .query_scalar(
             "SELECT pgtrickle.get_stream_table_partition_retention('upgrade_retention_st')",
@@ -2438,6 +2421,43 @@ async fn test_upgrade_partition_retention_on_existing_stream() {
             .await
             .expect("read retained output after rejected FULL");
     assert_eq!(retained, expected);
+}
+
+async fn install_legacy_sealed_fixture(db: &E2eDb) {
+    // Model a prior retained installation with the capture guarantees it needs.
+    db.execute("CREATE FUNCTION pgtrickle.retention_upgrade_fixture(text,text,text,text) RETURNS void LANGUAGE c SECURITY DEFINER SET search_path TO pgtrickle, pg_catalog, pg_temp AS '$libdir/pg_trickle', 'set_stream_table_partition_retention_wrapper'").await;
+    db.execute("SELECT pgtrickle.retention_upgrade_fixture('upgrade_sealed_st', 'RETAIN', 'd', '2026-01-01')").await;
+    db.execute("DROP FUNCTION pgtrickle.retention_upgrade_fixture(text,text,text,text)")
+        .await;
+    db.execute("ALTER EVENT TRIGGER pg_trickle_ddl_tracker DISABLE")
+        .await;
+    db.execute("ALTER EVENT TRIGGER pg_trickle_drop_tracker DISABLE")
+        .await;
+    db.execute("ALTER TABLE upgrade_sealed_src DETACH PARTITION upgrade_sealed_old")
+        .await;
+    db.execute("ALTER EVENT TRIGGER pg_trickle_ddl_tracker ENABLE")
+        .await;
+    db.execute("ALTER EVENT TRIGGER pg_trickle_drop_tracker ENABLE")
+        .await;
+    let (sealed_id, hash, source_oid, lower, upper): (i64, i64, i64, i32, i32) = sqlx::query_as("SELECT pgt_id, defining_query_hash, 'upgrade_sealed_src'::regclass::oid::bigint, DATE '2025-01-01' - DATE '2000-01-01', DATE '2026-01-01' - DATE '2000-01-01' FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'upgrade_sealed_st'")
+        .fetch_one(&db.pool).await.expect("read sealed fixture identity");
+    // Simulate a prior installation with already-sealed aggregate history.
+    let sealed = serde_json::json!({
+        "version": 1, "mode": "RETAIN", "candidate": {
+            "output_column": "d", "bucket": "EXACT", "source_type_oid": 1082,
+            "source_oid": source_oid, "source_column": "d"
+        }, "cutoff": {"kind": "DATE", "value": upper}, "query_hash": hash,
+        "sealed": [{"lower": {"kind": "DATE", "value": lower}, "upper": {"kind": "DATE", "value": upper}}]
+    });
+    sqlx::query("UPDATE pgtrickle.pgt_dependencies SET column_snapshot = jsonb_set(column_snapshot, '{partition_retention}', $1::jsonb) WHERE pgt_id = $2")
+        .bind(sealed).bind(sealed_id).execute(&db.pool).await.expect("install sealed upgrade fixture");
+    sqlx::query("UPDATE pgtrickle.pgt_stream_tables SET needs_reinit = false WHERE pgt_id = $1")
+        .bind(sealed_id)
+        .execute(&db.pool)
+        .await
+        .expect("mark sealed fixture consistent");
+    let before: bool = db.query_scalar("SELECT to_regprocedure('pgtrickle.set_stream_table_partition_retention(text,text,text,text)') IS NULL").await;
+    assert!(before);
 }
 
 // ══════════════════════════════════════════════════════════════════════

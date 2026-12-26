@@ -5051,7 +5051,13 @@ async fn test_retention_rejects_stream_owner_subject_to_rls() {
     .fetch_one(&mut *owner)
     .await
     .expect("inspect rejected policy");
-    assert_eq!(status, serde_json::json!({"enabled": false}));
+    assert_eq!(
+        status,
+        serde_json::json!({
+            "enabled": false, "automatic_delete_with_source": true,
+            "source_column": "d", "group_column": "d"
+        })
+    );
 }
 
 #[tokio::test]
@@ -5067,6 +5073,11 @@ async fn test_retention_enable_drains_direct_partition_writer_without_replay() {
         "SELECT d, sum(amount) AS total, count(*) AS n FROM retention_enable_src GROUP BY d";
     db.create_st("retention_enable_st", query, "1h", "DIFFERENTIAL")
         .await;
+    // Start without automatic row capture to exercise first-time policy installation.
+    db.execute(
+        "SELECT pgtrickle.set_stream_table_partition_retention('retention_enable_st', 'OFF')",
+    )
+    .await;
     let mut writer = db
         .pool
         .begin()
@@ -5221,6 +5232,11 @@ async fn test_retention_captures_direct_partition_writes() {
         "SELECT d, sum(amount) AS total, count(*) AS n FROM retention_direct_src GROUP BY d";
     db.create_st("retention_direct_st", query, "1h", "DIFFERENTIAL")
         .await;
+    // Start without automatic row capture to exercise first-time policy installation.
+    db.execute(
+        "SELECT pgtrickle.set_stream_table_partition_retention('retention_direct_st', 'OFF')",
+    )
+    .await;
     db.execute("INSERT INTO retention_direct_old VALUES (3,'2025-06-01',7)")
         .await;
     db.execute("SELECT pgtrickle.set_stream_table_partition_retention('retention_direct_st', 'RETAIN', 'd', '2026-01-01')").await;
@@ -5256,7 +5272,15 @@ async fn test_retention_captures_direct_partition_writes() {
         .await;
     db.execute("SELECT pgtrickle.resume_stream_table('retention_direct_st')")
         .await;
-    db.refresh_st_until_converged("retention_direct_st").await;
+    // The detached child still holds the independent pre-removal reference.
+    db.refresh_st("retention_direct_st").await;
+    db.assert_st_matches_query(
+        "retention_direct_st",
+        &format!(
+            "{query} UNION ALL SELECT d, sum(amount), count(*) FROM retention_direct_old GROUP BY d"
+        ),
+    )
+    .await;
     let resumed: Vec<(String, i64, i64)> =
         sqlx::query_as("SELECT d::text, total, n FROM retention_direct_st ORDER BY d")
             .fetch_all(&db.pool)
@@ -5302,11 +5326,19 @@ async fn test_retention_captures_direct_partition_writes() {
     db.execute("CREATE TABLE retention_direct_future PARTITION OF retention_direct_src FOR VALUES FROM ('2027-01-01') TO ('2028-01-01')").await;
     db.execute("INSERT INTO retention_direct_future VALUES (6,'2027-06-01',11)")
         .await;
-    let expected = vec![
-        ("2025-06-01".to_string(), 20_i64, 2_i64),
-        ("2026-06-01".to_string(), 22_i64, 2_i64),
-        ("2027-06-01".to_string(), 11_i64, 1_i64),
-    ];
+    let mut expected = vec![baseline[0].clone()];
+    let live: Vec<(String, i64, i64)> = sqlx::query_as(
+        "SELECT d::text, sum(amount), count(*) FROM retention_direct_src GROUP BY d ORDER BY d",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    // The live group includes the write replayed on resume and the replica write.
+    assert_eq!(
+        live,
+        [("2026-06-01".into(), 25, 3), ("2027-06-01".into(), 11, 1)]
+    );
+    expected.extend(live);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
         db.refresh_st_with_retry("retention_direct_st").await;
@@ -5661,10 +5693,21 @@ async fn test_retention_truncate_cannot_delete_sealed_history() {
     let buffer: String = db.query_scalar("SELECT pg_catalog.format('%I.%I', 'pgtrickle_changes', 'changes_' || source_stable_name) FROM pgtrickle.pgt_change_tracking WHERE source_relid = 'retention_truncate_src'::regclass").await;
     db.execute(&format!("INSERT INTO {buffer} (lsn, action, __pgt_row_id, source_xid, source_commit_at) VALUES (pg_catalog.pg_current_wal_insert_lsn(), 'T', pgtrickle.encode_row_id_v3('SYNTHETIC', ROW(0::int8)), NULL::xid, NULL::timestamptz)"))
         .await;
-    let error = db
-        .try_execute("SELECT pgtrickle.refresh_stream_table('retention_truncate_st')")
+    // A marker can rebuild live rows only with a valid sealed-history proof.
+    let mut invalid = db.pool.begin().await.unwrap();
+    sqlx::query(
+        "UPDATE pgtrickle.pgt_dependencies SET column_snapshot =
+        jsonb_set(column_snapshot, '{partition_retention,query_hash}', '0'::jsonb)
+        WHERE source_relid = 'retention_truncate_src'::regclass",
+    )
+    .execute(&mut *invalid)
+    .await
+    .unwrap();
+    let error = sqlx::query("SELECT pgtrickle.refresh_stream_table('retention_truncate_st')")
+        .execute(&mut *invalid)
         .await
         .expect_err("a buffered TRUNCATE marker must not delete sealed history");
+    invalid.rollback().await.unwrap();
     assert!(
         error.to_string().contains("retained partition history"),
         "{error}"
@@ -5678,6 +5721,26 @@ async fn test_retention_truncate_cannot_delete_sealed_history() {
     assert_eq!(rows, expected);
     let after: serde_json::Value = db.query_scalar("SELECT frontier FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'retention_truncate_st'").await;
     assert_eq!(after, frontier);
+    db.execute("UPDATE retention_truncate_live SET amount=27")
+        .await;
+    db.refresh_st("retention_truncate_st").await;
+    let rows: Vec<(String, String, i64, i64)> = sqlx::query_as(
+        "SELECT d::text, account, total, n FROM retention_truncate_st ORDER BY d, account",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    let mut rebuilt = expected;
+    rebuilt[1].2 = 27;
+    assert_eq!(rows, rebuilt);
+    assert!(
+        db.query_scalar::<bool>(
+            "SELECT h.action='FULL' AND h.status='COMPLETED'
+        FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING(pgt_id)
+        WHERE s.pgt_name='retention_truncate_st' ORDER BY h.refresh_id DESC LIMIT 1"
+        )
+        .await
+    );
 }
 
 #[tokio::test]
@@ -5825,7 +5888,13 @@ async fn test_retention_automatic_detach_multiple_streams_and_savepoint_retry() 
     .fetch_one(&db.pool)
     .await
     .expect("inspect default policy");
-    assert_eq!(initial, serde_json::json!({"enabled": false}));
+    assert_eq!(
+        initial,
+        serde_json::json!({
+            "enabled": false, "automatic_delete_with_source": true,
+            "source_column": "d", "group_column": "d"
+        })
+    );
     for (name, mode) in [
         ("retention_auto_trim", "TRIM"),
         ("retention_auto_keep", "RETAIN"),
@@ -6298,6 +6367,9 @@ async fn test_retention_configuration_serializes_with_concurrent_detach() {
     let query = "SELECT d, SUM(amount) AS total, COUNT(*) AS n FROM retention_race_src GROUP BY d";
     db.create_st("retention_race_st", query, "1h", "DIFFERENTIAL")
         .await;
+    // Start without automatic row capture to exercise first-time policy installation.
+    db.execute("SELECT pgtrickle.set_stream_table_partition_retention('retention_race_st', 'OFF')")
+        .await;
     let (pgt_id, query_hash): (i64, i64) = sqlx::query_as("SELECT pgt_id, defining_query_hash FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'retention_race_st'")
         .fetch_one(&db.pool).await.expect("read stream identity");
     let (source_oid, cutoff): (i64, i32) = sqlx::query_as(
@@ -6431,7 +6503,13 @@ async fn test_retention_public_api_validates_alignment_cutoff_index_and_owner() 
             "SELECT pgtrickle.get_stream_table_partition_retention('retention_api_valid')",
         )
         .await;
-    assert_eq!(status, serde_json::json!({"enabled": false}));
+    assert_eq!(
+        status,
+        serde_json::json!({
+            "enabled": false, "automatic_delete_with_source": true,
+            "source_column": "event_day", "group_column": "event_day"
+        })
+    );
     db.execute("CREATE ROLE retention_api_visitor LOGIN").await;
     let mut visitor = db.pool.acquire().await.expect("acquire visitor connection");
     sqlx::query("SET ROLE retention_api_visitor")
@@ -6672,7 +6750,7 @@ async fn test_retention_candidates_use_actual_postgresql_query_trees() {
     let db = E2eDb::new().await.with_extension().await;
     db.execute(
         "CREATE TABLE retention_parse_ts (event_day DATE NOT NULL, occurred TIMESTAMP NOT NULL, \
-         account TEXT NOT NULL, amount INT NOT NULL) PARTITION BY RANGE (occurred)",
+         account TEXT NOT NULL, amount INT NOT NULL, reading float8) PARTITION BY RANGE (occurred)",
     )
     .await;
     db.execute(
@@ -6716,6 +6794,16 @@ async fn test_retention_candidates_use_actual_postgresql_query_trees() {
             "retention_parse_ts",
             "occurred",
         ),
+        (
+            "SELECT occurred, sum(reading) AS total FROM retention_parse_ts GROUP BY 1",
+            "retention_parse_ts",
+            "occurred",
+        ),
+        (
+            "SELECT occurred, count(*) AS n FROM retention_parse_ts GROUP BY 1 HAVING count(*) > 0",
+            "retention_parse_ts",
+            "occurred",
+        ),
     ];
     let mut actual = Vec::new();
     for (query, source, key) in cases {
@@ -6735,10 +6823,12 @@ async fn test_retention_candidates_use_actual_postgresql_query_trees() {
         vec![
             "Ok(\"occurred\", Exact, 1114)",
             "Ok(\"hour\", HourTimestamp, 1114)",
-            "Err(InvalidSourceKey)",
-            "Err(UnsupportedShape)",
+            "Err(MissingProjectedGroupKey)",
+            "Err(MissingProjectedGroupKey)",
             "Ok(\"hour\", HourUtcTimestamptz, 1184)",
-            "Err(UnsupportedAggregate)",
+            "Ok(\"occurred\", Exact, 1114)",
+            "Ok(\"occurred\", Exact, 1114)",
+            "Err(FloatingPointSum)",
             "Err(UnsupportedShape)",
         ]
     );
