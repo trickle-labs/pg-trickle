@@ -526,6 +526,21 @@ if [[ "$AGGREGATE_UPGRADE" == true ]]; then
 fi
 psql 'SELECT pgtrickle.resume_all()' >/dev/null
 if [[ "$VECTOR_UPGRADE" == true ]]; then
+    # v0.108.3 snapshots predate source-kind metadata. Establish a protected
+    # current-source baseline before testing that later heap changes stay differential.
+    psql "SELECT pgtrickle.refresh_stream_table('public.upgrade_vector_st')" >/dev/null
+    psql "SELECT h.action='REINITIALIZE' AND h.status='COMPLETED'
+        AND NOT s.needs_reinit
+        AND d.column_snapshot->>'source_kind'='heap'
+        AND d.column_snapshot ? 'partition_descendant_oids'
+        FROM pgtrickle.pgt_refresh_history h
+        JOIN pgtrickle.pgt_stream_tables s USING (pgt_id)
+        JOIN pgtrickle.pgt_dependencies d ON d.pgt_id=s.pgt_id
+        WHERE s.pgt_name='upgrade_vector_st'
+          AND d.source_relid='public.upgrade_vector_source'::regclass
+        ORDER BY h.refresh_id DESC LIMIT 1" | grep -qx t
+    psql "SELECT NOT EXISTS ((SELECT id,embedding FROM public.upgrade_vector_st EXCEPT ALL SELECT id,embedding FROM public.upgrade_vector_source)
+        UNION ALL (SELECT id,embedding FROM public.upgrade_vector_source EXCEPT ALL SELECT id,embedding FROM public.upgrade_vector_st))" | grep -qx t
     psql "UPDATE public.upgrade_vector_source SET embedding='[0,0,1]' WHERE id=1;
         INSERT INTO public.upgrade_vector_source VALUES (3, '[1,1,0]');
         DELETE FROM public.upgrade_vector_source WHERE id=2" >/dev/null
