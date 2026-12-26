@@ -1,0 +1,817 @@
+{
+  "decision": "NO-GO to reopen Experiment 1",
+  "arms": [
+    {
+      "arm": "arm-01",
+      "elapsed": 57.218913916964084,
+      "failures": [],
+      "arm_ram_peak": 1813573632,
+      "host_free_drop": 1329422336,
+      "vm_min_free": 761558528000,
+      "arm_temp_sample_max": 389545422,
+      "errors_or_lock_messages": [
+        "2026-12-26 09:50:34.321 UTC [726] app= db= user= FATAL:  terminating background worker \"pg_trickle refresh worker\" due to administrator command"
+      ],
+      "bulk_plans": [
+        {
+          "total_ms": 6356.837,
+          "wal": 94073464,
+          "writes_ms": 1868.014,
+          "reads_ms": 0.0,
+          "scans": [
+            [
+              "Seq Scan",
+              234949.0
+            ],
+            [
+              "Seq Scan",
+              16000.0
+            ]
+          ]
+        }
+      ],
+      "timing": {
+        "t": 46.67646116699325,
+        "utc": 1798278624.765223,
+        "phase": "verification",
+        "event": "constructed",
+        "n": 200000,
+        "lanes": 1,
+        "warm": false,
+        "counts": [
+          250949
+        ],
+        "elapsed": 10.64526650001062,
+        "setup": 0.186140833015088,
+        "handoff": 0.05571441596839577,
+        "fanout": 0.00013525004032999277,
+        "bulk": 6.394120374985505,
+        "index": 4.065005292010028,
+        "begin": 36.03116024995688,
+        "end": 46.676426749967504,
+        "snap": "3378:3378:"
+      },
+      "fence": {
+        "t": 36.21730579197174,
+        "utc": 1798278614.3060858,
+        "phase": "fence",
+        "event": "handoff",
+        "snapshot": "3378:3378:",
+        "lsn": "0/173AA800",
+        "queue": 0.02776279201498255,
+        "held": 0.05571441596839577
+      },
+      "snapshot_imports": [
+        "3378:3378:"
+      ],
+      "statement_s": {
+        "register": 0.09409412497188896,
+        "probe": 0.029101959022227675,
+        "fill0": 6.38747991702985,
+        "commit0": 0.0037620000075548887,
+        "index0": 0.6831619170261547,
+        "identity": 0.035035082953982055,
+        "index1": 0.2864636249723844,
+        "index2": 0.2940767089603469,
+        "index3": 0.2534707500017248,
+        "index4": 0.1944183330051601,
+        "analyze": 2.288231333019212
+      },
+      "wal_lsn_delta": 175255240,
+      "checkpoints": 0,
+      "sample_max_gap_s": 0.12172558304155245,
+      "observations": 94,
+      "max_index_builds": 1,
+      "unrelated_progress": 9,
+      "timed_pin_sample_max": 42442752,
+      "timed_temp_sample_max": 0,
+      "timed_wal_files_max": 335544320,
+      "lock_samples": {},
+      "timed_ram_sample_max": 1040093184,
+      "sample_cpu_cores": 3.7574042260378815,
+      "reader_pairs": [
+        [
+          6239,
+          1.618,
+          13.847
+        ],
+        [
+          6224,
+          1.631,
+          11.366
+        ],
+        [
+          6222,
+          1.623,
+          11.568999999999999
+        ],
+        [
+          6230,
+          1.623,
+          12.328000000000001
+        ],
+        [
+          6057,
+          1.671,
+          12.647
+        ],
+        [
+          6084,
+          1.665,
+          11.880999999999998
+        ]
+      ],
+      "writer_ms": [
+        48.76108298776671,
+        67.83262500539422
+      ],
+      "timed_images_s": 4993.674888265781,
+      "timed_net_s": 4973.759933576785,
+      "oracle": [
+        {
+          "t": 56.129234833002556,
+          "utc": 1798278634.217982,
+          "phase": "verification",
+          "event": "oracle",
+          "counts": [
+            250949,
+            250949,
+            0,
+            0
+          ]
+        }
+      ],
+      "received_images_including_probe": 104314,
+      "pid_map": {
+        "setup": 128,
+        "coordinator": 350,
+        "helper": 351,
+        "builder": 352,
+        "writer0": 367,
+        "writer1": 368,
+        "reader0": 369,
+        "reader3": 372,
+        "reader1": 370,
+        "observer": 366,
+        "other": 375,
+        "reader5": 374,
+        "reader2": 371,
+        "reader4": 373
+      },
+      "snapshot_to_final_load_s": 6.447470207000151,
+      "index_temp_logged_B": 37265408,
+      "arm_memory_events": [
+        "max 0",
+        "oom 0",
+        "oom_kill 0"
+      ],
+      "memory_peak_by_phase": {
+        "bulk": 1040195584,
+        "index": 1070678016,
+        "startup": 1005273088,
+        "verification": 1813573632,
+        "warmup": 1005273088
+      },
+      "oracle_started": 46.722017832973506,
+      "temp_sample_peak_at_s": 55.09056787501322,
+      "all_pin_sample_max": 42860544,
+      "initial_buffer_B": 65536,
+      "first_build_buffer_B": 21053440,
+      "last_buffer_B": 42860544,
+      "max_sampled_backends_in_index_phase": 3,
+      "max_sampled_backends_in_verification": 1,
+      "verified": {
+        "n": 200000,
+        "lanes": 1,
+        "warm": false,
+        "counts": [
+          250949
+        ],
+        "elapsed": 10.64526650001062,
+        "setup": 0.186140833015088,
+        "handoff": 0.05571441596839577,
+        "fanout": 0.00013525004032999277,
+        "bulk": 6.394120374985505,
+        "index": 4.065005292010028,
+        "begin": 36.03116024995688,
+        "end": 46.676426749967504,
+        "snap": "3378:3378:",
+        "images": 104314,
+        "cdc_before": [
+          0,
+          0
+        ],
+        "cdc_after": [
+          104314,
+          0
+        ],
+        "oracle": [
+          250949,
+          250949,
+          0,
+          0
+        ],
+        "writer_rate": 4978.738672249034,
+        "pin": 42860544
+      },
+      "bytes_per_image": 410.8800736238664
+    },
+    {
+      "arm": "arm-02",
+      "elapsed": 51.286234458035324,
+      "failures": [],
+      "arm_ram_peak": 1681395712,
+      "host_free_drop": 827162624,
+      "vm_min_free": 761557786624,
+      "arm_temp_sample_max": 389545422,
+      "errors_or_lock_messages": [],
+      "bulk_plans": [
+        {
+          "total_ms": 1412.537,
+          "wal": 15082369,
+          "writes_ms": 153.027,
+          "reads_ms": 0.0,
+          "scans": [
+            [
+              "Index Scan",
+              36787.0
+            ],
+            [
+              "Index Scan",
+              3200.0
+            ]
+          ]
+        },
+        {
+          "total_ms": 1455.816,
+          "wal": 15063425,
+          "writes_ms": 178.111,
+          "reads_ms": 0.0,
+          "scans": [
+            [
+              "Index Scan",
+              36792.0
+            ],
+            [
+              "Index Scan",
+              3200.0
+            ]
+          ]
+        },
+        {
+          "total_ms": 1458.617,
+          "wal": 15010718,
+          "writes_ms": 162.835,
+          "reads_ms": 0.0,
+          "scans": [
+            [
+              "Index Scan",
+              36796.0
+            ],
+            [
+              "Index Scan",
+              3200.0
+            ]
+          ]
+        },
+        {
+          "total_ms": 1483.035,
+          "wal": 15060307,
+          "writes_ms": 181.857,
+          "reads_ms": 0.0,
+          "scans": [
+            [
+              "Index Scan",
+              36790.0
+            ],
+            [
+              "Index Scan",
+              3200.0
+            ]
+          ]
+        },
+        {
+          "total_ms": 2759.261,
+          "wal": 34185201,
+          "writes_ms": 534.867,
+          "reads_ms": 0.0,
+          "scans": [
+            [
+              "Index Scan",
+              87784.0
+            ],
+            [
+              "Index Scan",
+              3200.0
+            ]
+          ]
+        }
+      ],
+      "timing": {
+        "t": 41.087876292003784,
+        "utc": 1798278694.4304168,
+        "phase": "verification",
+        "event": "constructed",
+        "n": 200000,
+        "lanes": 5,
+        "warm": false,
+        "counts": [
+          39990,
+          39987,
+          39992,
+          39996,
+          90984
+        ],
+        "elapsed": 6.178658874996472,
+        "setup": 0.2153694999869913,
+        "handoff": 0.059235624969005585,
+        "fanout": 0.04412362503353506,
+        "bulk": 2.866840458009392,
+        "index": 3.096448917000089,
+        "begin": 34.90919475001283,
+        "end": 41.0878536250093,
+        "snap": "3344:3344:"
+      },
+      "fence": {
+        "t": 35.12456791702425,
+        "utc": 1798278688.4671192,
+        "phase": "fence",
+        "event": "handoff",
+        "snapshot": "3344:3344:",
+        "lsn": "0/173A2520",
+        "queue": 0.031266708043403924,
+        "held": 0.059235624969005585
+      },
+      "snapshot_imports": [
+        "3344:3344:",
+        "3344:3344:",
+        "3344:3344:",
+        "3344:3344:",
+        "3344:3344:",
+        "3344:3344:"
+      ],
+      "statement_s": {
+        "register": 0.11488320800708607,
+        "probe": 0.03243308298988268,
+        "fill1": 1.470477458962705,
+        "commit1": 0.011333583970554173,
+        "fill2": 1.5069788330001757,
+        "commit2": 0.0039641669718548656,
+        "fill3": 1.5133325000060722,
+        "commit3": 0.003865834034513682,
+        "fill0": 1.5335753330145963,
+        "commit0": 0.004635583027265966,
+        "fill4": 2.8159678330412135,
+        "commit4": 0.003924500022549182,
+        "index4": 0.28868362499633804,
+        "index2": 0.31239062501117587,
+        "index3": 0.3143545830389485,
+        "index1": 0.3310539999511093,
+        "index0": 0.5906740420032293,
+        "identity": 0.004957499972078949,
+        "analyze": 2.478051084035542
+      },
+      "wal_lsn_delta": 154661704,
+      "checkpoints": 0,
+      "sample_max_gap_s": 0.13779374997830018,
+      "observations": 54,
+      "max_index_builds": 5,
+      "unrelated_progress": 5,
+      "timed_pin_sample_max": 33398784,
+      "timed_temp_sample_max": 0,
+      "timed_wal_files_max": 335544320,
+      "lock_samples": {
+        "sc-loader0/extend": 2,
+        "sc-loader2/extend": 5,
+        "sc-loader3/extend": 6,
+        "sc-loader1/extend": 5,
+        "sc-loader4/extend": 3
+      },
+      "timed_ram_sample_max": 893775872,
+      "sample_cpu_cores": 4.36308014737398,
+      "reader_pairs": [
+        [
+          3381,
+          1.673,
+          12.931
+        ],
+        [
+          3356,
+          1.6825,
+          10.956000000000001
+        ],
+        [
+          3331,
+          1.704,
+          12.645999999999999
+        ],
+        [
+          3371,
+          1.6789999999999998,
+          12.319999999999999
+        ],
+        [
+          3243,
+          1.758,
+          11.521
+        ],
+        [
+          3241,
+          1.7650000000000001,
+          13.825000000000001
+        ]
+      ],
+      "writer_ms": [
+        49.50645798817277,
+        98.1620840029791
+      ],
+      "timed_images_s": 5032.321840233938,
+      "timed_net_s": 5012.252760113364,
+      "oracle": [
+        {
+          "t": 50.276669166982174,
+          "utc": 1798278703.619195,
+          "phase": "verification",
+          "event": "oracle",
+          "counts": [
+            250949,
+            250949,
+            0,
+            0
+          ]
+        }
+      ],
+      "received_images_including_probe": 81245,
+      "pid_map": {
+        "setup": 114,
+        "coordinator": 337,
+        "helper": 338,
+        "builder": 339,
+        "loader0": 340,
+        "loader1": 349,
+        "loader2": 352,
+        "loader3": 355,
+        "loader4": 356,
+        "reader0": 361,
+        "observer": 358,
+        "reader2": 363,
+        "reader3": 364,
+        "writer1": 360,
+        "other": 367,
+        "writer0": 359,
+        "reader5": 366,
+        "reader4": 365,
+        "reader1": 362
+      },
+      "snapshot_to_final_load_s": 2.9238599579548463,
+      "index_temp_logged_B": 0,
+      "arm_memory_events": [
+        "max 0",
+        "oom 0",
+        "oom_kill 0"
+      ],
+      "memory_peak_by_phase": {
+        "bulk": 904122368,
+        "fence": 839983104,
+        "index": 925544448,
+        "startup": 839983104,
+        "verification": 1681395712,
+        "warmup": 839983104
+      },
+      "oracle_started": 41.134405124990735,
+      "temp_sample_peak_at_s": 49.32986450003227,
+      "all_pin_sample_max": 33398784,
+      "initial_buffer_B": 65536,
+      "first_build_buffer_B": 20750336,
+      "last_buffer_B": 33398784,
+      "max_sampled_backends_in_index_phase": 1,
+      "max_sampled_backends_in_verification": 1,
+      "verified": {
+        "n": 200000,
+        "lanes": 5,
+        "warm": false,
+        "counts": [
+          39990,
+          39987,
+          39992,
+          39996,
+          90984
+        ],
+        "elapsed": 6.178658874996472,
+        "setup": 0.2153694999869913,
+        "handoff": 0.059235624969005585,
+        "fanout": 0.04412362503353506,
+        "bulk": 2.866840458009392,
+        "index": 3.096448917000089,
+        "begin": 34.90919475001283,
+        "end": 41.0878536250093,
+        "snap": "3344:3344:",
+        "images": 81245,
+        "cdc_before": [
+          0,
+          0
+        ],
+        "cdc_after": [
+          81245,
+          0
+        ],
+        "oracle": [
+          250949,
+          250949,
+          0,
+          0
+        ],
+        "writer_rate": 5017.270030143508,
+        "pin": 33398784
+      },
+      "bytes_per_image": 411.0872546002831
+    },
+    {
+      "arm": "arm-03",
+      "elapsed": 531.1719428750221,
+      "failures": [
+        {
+          "t": 527.7711760420352,
+          "utc": 1798279250.9952471,
+          "phase": "verification",
+          "event": "abort",
+          "trace": "Traceback (most recent call last):\n  File \"/private/tmp/phase4.PDcUsI/screen/screen.py\", line 800, in arm\n    result = run(container)\n  File \"/private/tmp/phase4.PDcUsI/screen/screen.py\", line 674, in run\n    verify(c, result, buffers, initial, prior, other)\n    ~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/private/tmp/phase4.PDcUsI/screen/screen.py\", line 446, in verify\n    counts = c.execute(oracle(result[\"snap\"])).fetchone()\n             ~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/private/tmp/phase4.PDcUsI/screen/env/lib/python3.14/site-packages/psycopg/connection.py\", line 314, in execute\n    return cur.execute(query, params, prepare=prepare)\n           ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/private/tmp/phase4.PDcUsI/screen/env/lib/python3.14/site-packages/psycopg/cursor.py\", line 113, in execute\n    self._conn.wait(\n    ~~~~~~~~~~~~~~~^\n        self._execute_gen(query, params, prepare=prepare, binary=binary)\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    )\n    ^\n  File \"/private/tmp/phase4.PDcUsI/screen/env/lib/python3.14/site-packages/psycopg/connection.py\", line 506, in wait\n    return waiting.wait(\n           ~~~~~~~~~~~~^\n        gen, self.pgconn.socket, interval=interval, timeout=timeout\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    )\n    ^\n  File \"psycopg_binary/_psycopg/waiting.pyx\", line 397, in psycopg_binary._psycopg.wait_c\n  File \"/private/tmp/phase4.PDcUsI/screen/screen.py\", line 680, in abort\n    raise RuntimeError(\"watchdog \" + str(signum))\nRuntimeError: watchdog 30\n"
+        },
+        {
+          "t": 527.6679983339855,
+          "utc": 1798279250.892069,
+          "phase": "verification",
+          "event": "failed",
+          "trace": "Traceback (most recent call last):\n  File \"/private/tmp/phase4.PDcUsI/screen/screen.py\", line 233, in background\n    fn(*args)\n    ~~^^^^^^^\n  File \"/private/tmp/phase4.PDcUsI/screen/screen.py\", line 288, in resources\n    check(peak <= 8 * G and \"oom_kill 0\" in raw, \"memory limit\")\n    ~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/private/tmp/phase4.PDcUsI/screen/screen.py\", line 69, in check\n    raise RuntimeError(why)\nRuntimeError: memory limit\n"
+        }
+      ],
+      "arm_ram_peak": 8589938688,
+      "host_free_drop": 15206105088,
+      "vm_min_free": 761496928256,
+      "arm_temp_sample_max": 5510998114,
+      "errors_or_lock_messages": [
+        "2026-12-26 09:55:13.805 UTC [117] app=psql db=postgres user=postgres LOG:  process 117 still waiting for ShareRowExclusiveLock on relation 17691 of database 5 after 52.954 ms",
+        "2026-12-26 09:55:13.806 UTC [2016] app= db= user= ERROR:  canceling autovacuum task",
+        "2026-12-26 09:55:20.273 UTC [2016] app= db= user= FATAL:  terminating autovacuum process due to administrator command",
+        "2026-12-26 09:55:20.273 UTC [2137] app= db= user= FATAL:  terminating background worker \"pg_trickle refresh worker\" due to administrator command",
+        "2026-12-26 10:00:51.020 UTC [8145] app= db= user= FATAL:  terminating background worker \"parallel worker\" due to administrator command",
+        "2026-12-26 10:00:51.020 UTC [8144] app= db= user= FATAL:  terminating background worker \"parallel worker\" due to administrator command",
+        "2026-12-26 10:00:51.020 UTC [8147] app= db= user= FATAL:  terminating background worker \"parallel worker\" due to administrator command",
+        "2026-12-26 10:00:51.020 UTC [8146] app= db= user= FATAL:  terminating background worker \"parallel worker\" due to administrator command",
+        "2026-12-26 10:00:51.020 UTC [26] app=sc-coordinator db=postgres user=postgres FATAL:  terminating connection due to administrator command"
+      ],
+      "bulk_plans": [
+        {
+          "total_ms": 94448.789,
+          "wal": 1346623962,
+          "writes_ms": 34730.822,
+          "reads_ms": 34.993,
+          "scans": [
+            [
+              "Seq Scan",
+              3271000.0
+            ],
+            [
+              "Seq Scan",
+              280000.0
+            ]
+          ]
+        }
+      ],
+      "timing": {
+        "t": 367.1541554169962,
+        "utc": 1798279090.375896,
+        "phase": "verification",
+        "event": "constructed",
+        "n": 3500000,
+        "lanes": 1,
+        "warm": false,
+        "counts": [
+          3551000
+        ],
+        "elapsed": 158.76533104199916,
+        "setup": 0.20686220895731822,
+        "handoff": 0.06006233399966732,
+        "fanout": 0.00013737502740696073,
+        "bulk": 94.70927487500012,
+        "index": 63.849193958041724,
+        "begin": 208.3887828750303,
+        "end": 367.15411391702946,
+        "snap": "16215:16215:"
+      },
+      "fence": {
+        "t": 208.59564875002252,
+        "utc": 1798278931.817665,
+        "phase": "fence",
+        "event": "handoff",
+        "snapshot": "16215:16215:",
+        "lsn": "1/3C139E28",
+        "queue": 0.03323554096277803,
+        "held": 0.06006233399966732
+      },
+      "snapshot_imports": [
+        "16215:16215:"
+      ],
+      "statement_s": {
+        "register": 0.10741554101696238,
+        "probe": 0.04415675002383068,
+        "fill0": 94.70075941603864,
+        "commit0": 0.0038326660287566483,
+        "index0": 34.83381033298792,
+        "identity": 0.05149866599822417,
+        "index1": 6.146686666994356,
+        "index2": 4.37146712501999,
+        "index3": 4.979007834044751,
+        "index4": 4.739316250022966,
+        "analyze": 8.688920125016011
+      },
+      "wal_lsn_delta": 5382327288,
+      "checkpoints": 2,
+      "sample_max_gap_s": 0.42965312500018626,
+      "observations": 1310,
+      "max_index_builds": 1,
+      "unrelated_progress": 117,
+      "timed_pin_sample_max": 345890816,
+      "timed_temp_sample_max": 0,
+      "timed_wal_files_max": 4311744512,
+      "lock_samples": {},
+      "timed_ram_sample_max": 3653615616,
+      "sample_cpu_cores": 4.693064258228991,
+      "reader_pairs": [
+        [
+          12373,
+          6.885,
+          1135.935
+        ],
+        [
+          12333,
+          6.929,
+          1315.1360000000002
+        ],
+        [
+          12289,
+          6.933,
+          876.182
+        ],
+        [
+          12289,
+          6.974,
+          1348.95
+        ],
+        [
+          47046,
+          2.012,
+          258.37
+        ],
+        [
+          46706,
+          2.027,
+          232.91
+        ]
+      ],
+      "writer_ms": [
+        54.667000513290986,
+        599.2485000169836
+      ],
+      "timed_images_s": 5001.091830243206,
+      "timed_net_s": 5001.091830243206,
+      "oracle": [],
+      "received_images_including_probe": 844002,
+      "pid_map": {
+        "setup": 25,
+        "coordinator": 26,
+        "helper": 27,
+        "builder": 28,
+        "observer": 42,
+        "reader0": 45,
+        "writer1": 44,
+        "reader2": 47,
+        "reader1": 46,
+        "reader5": 50,
+        "reader4": 48,
+        "other": 51,
+        "writer0": 43,
+        "reader3": 49
+      },
+      "snapshot_to_final_load_s": 94.76515841798391,
+      "index_temp_logged_B": 526647296,
+      "arm_memory_events": [
+        "max 1445",
+        "oom 0",
+        "oom_kill 0"
+      ],
+      "memory_peak_by_phase": {
+        "bulk": 3309379584,
+        "index": 3682250752,
+        "ready": 194953216,
+        "startup": 2990534656,
+        "verification": 8589938688,
+        "warmup": 3018166272
+      },
+      "oracle_started": 367.3286263750051,
+      "temp_sample_peak_at_s": 518.135792459012,
+      "all_pin_sample_max": 345964544,
+      "initial_buffer_B": 65536,
+      "first_build_buffer_B": 20979712,
+      "last_buffer_B": 345964544,
+      "max_sampled_backends_in_index_phase": 3,
+      "max_sampled_backends_in_verification": 1
+    }
+  ],
+  "pairs": [
+    {
+      "rows": 200000,
+      "speedup": 1.7229089217223859,
+      "efficiency": 0.34458178434447717,
+      "bulk_speedup": 2.230371891509199,
+      "index_speedup": 1.3127958513032079,
+      "reduction": 0.4195862663475539
+    }
+  ],
+  "large_pairs": 0,
+  "candidate_projections": null,
+  "conditional_only": {
+    "row_factor": 7.040270346381301,
+    "sort_factor": 7.951253340923937,
+    "fixed_s": 8.985767957929056,
+    "ideal_bulk_s": 133.35577988594778,
+    "unchanged_probe_s": 276.972450787281,
+    "combined_s": 419.3139986311578,
+    "maximum_probe_at_small_scale_s": 19.82812588107062,
+    "required_probe_speedup": 1.7567878347112384
+  },
+  "sensitivity_C300": [
+    {
+      "rate": 5000,
+      "service": 11000,
+      "rounds": 8,
+      "pending": 7308.426475924736,
+      "pending_margin": 2691.573524075264,
+      "elapsed": 556.1155955873458,
+      "images": 2843579.977936729,
+      "image_margin": 2156420.022063271,
+      "pin_margin": 349176001.13419414,
+      "seconds_left": 943.8844044126542
+    },
+    {
+      "rate": 5000,
+      "service": 7675,
+      "rounds": 10,
+      "pending": 27728.314356180756,
+      "pending_margin": -17728.314356180756,
+      "elapsed": 864.7284806145119,
+      "images": 4386644.403072559,
+      "image_margin": 613355.5969274407,
+      "pin_margin": -289652670.8720393,
+      "seconds_left": 635.2715193854881
+    },
+    {
+      "rate": 5000,
+      "service": 6587,
+      "rounds": 10,
+      "pending": 104978.53793828157,
+      "pending_margin": -94978.53793828157,
+      "elapsed": 1199.7847902090225,
+      "images": 6061925.951045113,
+      "image_margin": -1061925.9510451127,
+      "pin_margin": -983219231.7326765,
+      "seconds_left": 300.2152097909775
+    },
+    {
+      "rate": 5500,
+      "service": 11000,
+      "rounds": 9,
+      "pending": 8711.91796875,
+      "pending_margin": 1288.08203125,
+      "elapsed": 607.4163785511364,
+      "images": 3403792.08203125,
+      "image_margin": 1596207.91796875,
+      "pin_margin": 55148190.0390625,
+      "seconds_left": 892.5836214488636
+    },
+    {
+      "rate": 5500,
+      "service": 7675,
+      "rounds": 10,
+      "pending": 68286.23992411062,
+      "pending_margin": -58286.23992411062,
+      "elapsed": 1044.8693149774203,
+      "images": 5809783.232375812,
+      "image_margin": -809783.2323758118,
+      "pin_margin": -940932146.2035861,
+      "seconds_left": 455.13068502257966
+    },
+    {
+      "rate": 5500,
+      "service": 6587,
+      "rounds": 10,
+      "pending": 285710.2384593198,
+      "pending_margin": -275710.2384593198,
+      "elapsed": 1585.3972047292366,
+      "images": 8782686.626010802,
+      "image_margin": -3782686.6260108016,
+      "pin_margin": -2171714151.1684723,
+      "seconds_left": -85.39720472923659
+    }
+  ]
+}
