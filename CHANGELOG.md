@@ -175,6 +175,13 @@ follows [Semantic Versioning](https://semver.org/) (see
 
 - **Prevent backend aborts on off-main-thread entry into preloaded executor and utility hooks.** Extensions such as `pg_duckdb` and `pg_ducklake` invoke PostgreSQL's executor from serialized worker threads. The preloaded `ExecutorRun`, `ExecutorFinish`, and `ProcessUtility` hooks now use `#[pg_guard(unsafe_entry_thread)]` to avoid the known `#[pg_guard]` active-thread abort, and share write-window tracking across threads in the backend. Full interoperability with `pg_duckdb` and `pg_ducklake` has not yet been tested end-to-end with those extensions installed ([#1819](https://github.com/trickle-labs/pg-trickle/issues/1819)).
 
+### Detailed changes
+
+- **Compare unordered binary COPY exports offline.** The optional
+  [developer tool](scripts/binary-multiset/README.md) counts missing and
+  extra rows, including duplicates, when both exports use compatible binary
+  representations ([#1857](https://github.com/trickle-labs/pg-trickle/issues/1857)).
+
 ## [0.111.0] — Lower scheduler overhead, faster vector refreshes, and stronger qualification
 
 The v0.111.0 candidate completed its release qualification campaign. The [qualification report](https://github.com/trickle-labs/pg-trickle/issues/1805#issuecomment-8049315715) records the required suite, package, performance, and source-archive evidence.
