@@ -21,6 +21,7 @@
       "e2e_timescaledb_tests::test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades",
       "e2e_timescaledb_tests::test_timescaledb_trusted_classification_roles_and_negative_controls",
       "e2e_timescaledb_tests::test_timescaledb_rollback_concurrency_restart_and_extension_order",
+      "e2e_timescaledb_tests::test_timescaledb_cdc_rebuild_fences_dml_before_function_replacement",
       "e2e_timescaledb_tests::test_timescaledb_chunk_rollover_ingest_refresh_smoke"
     ],
     "native-postgresql-controls": [

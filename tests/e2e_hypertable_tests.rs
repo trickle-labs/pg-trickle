@@ -739,7 +739,7 @@ async fn start_timescaledb_container(
 #[ignore = "requires timescale/timescaledb-ha:pg18 and matching-arch extension package in PGT_EXTENSION_DIR"]
 #[tokio::test]
 async fn test_timescaledb_hypertable_wal_admission_blocked_and_conversion_recovers() {
-    let (_container, pool) = start_timescaledb_container(&["pg_trickle.cdc_mode=auto"]).await;
+    let (container, pool) = start_timescaledb_container(&["pg_trickle.cdc_mode=auto"]).await;
 
     for stmt in [
         "CREATE EXTENSION IF NOT EXISTS timescaledb",
@@ -958,7 +958,23 @@ async fn test_timescaledb_hypertable_wal_admission_blocked_and_conversion_recove
         "UPDATE tm.conv_src SET v = 18 WHERE id = 2 AND d = '2026-02-15'",
         "DELETE FROM tm.conv_src WHERE id = 1 AND d = '2026-01-15'",
     ] {
-        sqlx::query(stmt).execute(&pool).await.unwrap();
+        if let Err(error) = sqlx::query(stmt).execute(&pool).await {
+            let server_logs = match tokio::process::Command::new("docker")
+                .args(["logs", "--tail", "500", container.id()])
+                .output()
+                .await
+            {
+                Ok(output) => format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                ),
+                Err(log_error) => format!("could not read container logs: {log_error}"),
+            };
+            panic!(
+                "converted hypertable DML failed ({stmt}): {error}\nTimescaleDB server logs:\n{server_logs}"
+            );
+        }
     }
 
     // Verify exact convergence on all stream tables (hypertables, converted hypertable, heap control).

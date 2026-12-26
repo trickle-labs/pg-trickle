@@ -27274,6 +27274,18 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_timescaledb_tests::test_timescaledb_cdc_rebuild_fences_dml_before_function_replacement": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "real TimescaleDB 2.31.2, 2.32.1, and 2.32.3 (PG 18.7) E2E images / release qualification",
+      "risk_surface": "CDC trigger-function replacement lock ordering against concurrent hypertable DML",
+      "assertion": "Writer waits on the source relation before function replacement, then commits and differentially converges without deadlock",
+      "isolation": "per_test_db",
+      "dual_reason": null,
+      "cfg_note": "#[ignore]",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_timescaledb_tests::test_timescaledb_rollback_concurrency_restart_and_extension_order": {
       "allocation": "scheduled_only",
       "features": "pg18",

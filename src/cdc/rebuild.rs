@@ -213,6 +213,18 @@ pub fn rebuild_cdc_trigger(
     source_oid: pg_sys::Oid,
     change_schema: &str,
 ) -> Result<String, PgTrickleError> {
+    // Fence writers at the root before replacing the trigger function. A writer
+    // can otherwise hold the root lock while waiting for pg_proc, as rebuild
+    // holds pg_proc and then waits for the root's trigger DDL lock.
+    if let Some(source_table) = super::resolve_relation_name(source_oid)? {
+        Spi::run(&format!("LOCK TABLE {source_table} IN SHARE MODE")) // nosemgrep: rust.spi.run.dynamic-format — source_table comes from PostgreSQL format('%I.%I') for this relation OID; lock mode is fixed.
+            .map_err(|e| {
+                PgTrickleError::LockTimeout(format!(
+                    "could not fence source DML before rebuilding CDC for {source_table}: {e}"
+                ))
+            })?;
+        super::lock_source_relations(&[source_oid])?;
+    }
     super::with_internal_trigger_ddl(|| {
         let trigger = rebuild_cdc_trigger_inner(source_oid, change_schema)?;
         #[cfg(not(test))]

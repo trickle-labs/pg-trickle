@@ -1245,6 +1245,95 @@ async fn test_timescaledb_rollback_concurrency_restart_and_extension_order() {
 
 #[ignore = "requires pg_trickle_e2e_timescaledb image with timescaledb installed"]
 #[tokio::test]
+async fn test_timescaledb_cdc_rebuild_fences_dml_before_function_replacement() {
+    let db = E2eDb::new().await.with_extension().await;
+    setup_timescaledb(&db).await;
+    db.execute_seq(&[
+        "CREATE SCHEMA rf",
+        "CREATE TABLE rf.h (id INT NOT NULL, d DATE NOT NULL, v INT NOT NULL, PRIMARY KEY (id, d))",
+        "SELECT create_hypertable('rf.h', by_range('d', interval '30 days'))",
+        "INSERT INTO rf.h VALUES (1, '2026-01-10', 10)",
+    ])
+    .await;
+
+    let query = "SELECT id, d, v FROM rf.h";
+    db.create_st("rf.st", query, "1h", "DIFFERENTIAL").await;
+
+    // The rebuild transaction retains its root lock after replacing functions.
+    // A writer must wait on the source relation before it can wait on pg_proc.
+    let mut rebuild_tx = db.pool.begin().await.unwrap();
+    let rebuild_result: String = sqlx::query_scalar("SELECT pgtrickle.rebuild_cdc_triggers()")
+        .fetch_one(&mut *rebuild_tx)
+        .await
+        .unwrap();
+    assert_eq!(rebuild_result, "done");
+
+    let application_name = "pg_trickle_cdc_rebuild_fence_writer";
+    let mut writer_connection = db.pool.acquire().await.unwrap();
+    sqlx::query("SELECT set_config('application_name', $1, false)")
+        .bind(application_name)
+        .execute(&mut *writer_connection)
+        .await
+        .unwrap();
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let writer = tokio::spawn(async move {
+        let _ = started_tx.send(());
+        sqlx::query("INSERT INTO rf.h VALUES (2, '2026-02-10', 20)")
+            .execute(&mut *writer_connection)
+            .await
+    });
+    started_rx.await.unwrap();
+
+    let writer_waiting_on_source = db
+        .wait_for_condition(
+            "writer waits on source lock while CDC function rebuild is held",
+            "SELECT EXISTS (
+                 SELECT 1
+                   FROM pg_catalog.pg_stat_activity a
+                   JOIN pg_catalog.pg_locks l USING (pid)
+                  WHERE a.application_name = 'pg_trickle_cdc_rebuild_fence_writer'
+                    AND a.wait_event_type = 'Lock'
+                    AND l.locktype = 'relation'
+                    AND l.relation = 'rf.h'::regclass
+                    AND l.mode = 'RowExclusiveLock'
+                    AND NOT l.granted
+             )",
+            std::time::Duration::from_secs(10),
+            std::time::Duration::from_millis(20),
+        )
+        .await;
+    assert!(
+        writer_waiting_on_source,
+        "DML must be fenced at the source relation before it can enter a replaced CDC function"
+    );
+
+    let rebuild_holds_source_lock: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM pg_catalog.pg_locks
+              WHERE pid = pg_backend_pid()
+                AND locktype = 'relation'
+                AND relation = 'rf.h'::regclass
+                AND mode = 'AccessExclusiveLock'
+                AND granted
+         )",
+    )
+    .fetch_one(&mut *rebuild_tx)
+    .await
+    .unwrap();
+    assert!(
+        rebuild_holds_source_lock,
+        "trigger DDL must remain protected by the rebuild transaction"
+    );
+
+    rebuild_tx.commit().await.unwrap();
+    assert_eq!(writer.await.unwrap().unwrap().rows_affected(), 1);
+    db.refresh_st("rf.st").await;
+    e2e::timescaledb::assert_differential_refresh(&db, "rf.st", "DIFFERENTIAL").await;
+    db.assert_st_matches_query("rf.st", query).await;
+}
+
+#[ignore = "requires pg_trickle_e2e_timescaledb image with timescaledb installed"]
+#[tokio::test]
 async fn test_timescaledb_chunk_rollover_ingest_refresh_smoke() {
     let db = E2eDb::new().await.with_extension().await;
     let ts_ver = setup_timescaledb(&db).await;
