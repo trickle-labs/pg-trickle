@@ -6325,8 +6325,8 @@ mod tests {
             ids[9], ids[6], ids[5], ids[4], ids[1], ids[3], ids[8], ids[7], ids[0], ids[2],
         ];
         let tiers = HashMap::from([
-            (ids[0], 2),
-            (ids[1], 0),
+            (ids[0], 0),
+            (ids[1], 2), // Queued first, stays first even though it is Cold.
             (ids[2], 2),
             (ids[3], 1),
             (ids[4], 1),
@@ -6342,6 +6342,65 @@ mod tests {
                 ids[1], ids[0], ids[4], ids[3], ids[2], ids[5], ids[7], ids[6], ids[9], ids[8]
             ])
         );
+    }
+
+    #[test]
+    fn test_sort_priority_matches_stable_reference_across_tiers() {
+        use crate::dag::ExecutionUnitKind::*;
+        use proptest::prelude::RngExt;
+        use proptest::test_runner::{RngAlgorithm, TestRng};
+
+        let mut rng = TestRng::from_seed(RngAlgorithm::ChaCha, &[84; 32]);
+        let kinds = [
+            ImmediateClosure,
+            AtomicGroup,
+            RepeatableReadGroup,
+            FusedChain,
+            Singleton,
+            CyclicScc,
+        ];
+        for size in [0, 1, 8, 32, 256, 500, 1000, 2000, 4096] {
+            let mut ids: Vec<_> = (0..size).map(ExecutionUnitId).collect();
+            for case in 0..8 {
+                let mut entries = Vec::new();
+                let mut tiers = HashMap::new();
+                for &id in &ids {
+                    if case >= 2 && rng.random_ratio(1, 13) {
+                        continue;
+                    }
+                    let kind = if case < 2 {
+                        Singleton
+                    } else {
+                        kinds[rng.random_range(0..kinds.len())]
+                    };
+                    entries.push((id, kind));
+                    if case == 1 {
+                        tiers.insert(id, id.0 as u8);
+                    } else if case >= 3 && rng.random_ratio(7, 8) {
+                        tiers.insert(id, rng.random::<u8>());
+                    }
+                }
+                let dag = make_single_dag(&entries);
+                for i in (1..ids.len()).rev() {
+                    ids.swap(i, rng.random_range(0..=i));
+                }
+                let mut expected = ids.clone();
+                expected.sort_by_key(|&id| {
+                    let tier = tiers.get(&id).copied().unwrap_or_default();
+                    match dag.unit_by_id(id).map(|unit| unit.kind) {
+                        Some(ImmediateClosure) => (0, 0),
+                        Some(AtomicGroup | RepeatableReadGroup | FusedChain) => (1, tier),
+                        Some(Singleton) => (2, tier),
+                        Some(CyclicScc) => (3, tier),
+                        None => (4, 0),
+                    }
+                });
+                assert_eq!(
+                    sort_ready_queue_by_priority(ids.clone().into(), &dag, &tiers),
+                    expected
+                );
+            }
+        }
     }
 
     // ── PermanentFailed downstream unblocking tests ───────────────────────
