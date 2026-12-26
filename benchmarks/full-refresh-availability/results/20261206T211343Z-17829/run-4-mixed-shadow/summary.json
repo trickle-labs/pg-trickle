@@ -1,0 +1,446 @@
+{
+  "run_id": 4,
+  "mode": "mixed",
+  "strategy": "shadow",
+  "rows": 25000000,
+  "seed": 1662,
+  "started_at": "2026-12-07T04:53:32.055697+00:00",
+  "outcome": "FAIL",
+  "topology": {
+    "silver": 11714961408,
+    "gold": 408707072,
+    "source_a": 7656267776,
+    "source_b": 665853952,
+    "gold_consumers": 1,
+    "gold_consumer_names": [
+      "gold_4.umsatz_kunde_monat"
+    ],
+    "wal_bytes_start": 642665235096,
+    "strategy": "locked",
+    "pg_version": "18.7 (Debian 18.7-1.pgdg12+2)",
+    "initial_rows": 25000000,
+    "source_a_rows": 23000000,
+    "source_b_rows": 2000000
+  },
+  "workload_config": {
+    "cdc_trigger_mode": "statement",
+    "source_writer_clients": 2,
+    "source_writer_target_tps": 5.0,
+    "other_writer_clients": 1,
+    "other_writer_target_tps": 1.0,
+    "unrelated_stream_schedule_seconds": 1,
+    "silver_reader_clients": 4,
+    "gold_reader_clients": 2,
+    "batch_min_rows": 1000,
+    "batch_max_rows": 1000,
+    "startup_warmup_seconds": 10,
+    "differential_cycle_writer_target_tps": 0.5,
+    "resource_sampler_interval_seconds": 10,
+    "resource_sampler_parallel_workers": 0,
+    "lock_sampler_interval_seconds": 0.1
+  },
+  "headroom": {
+    "available_bytes_before_refresh": 293900312576,
+    "required_2_5x_bytes": 29287403520,
+    "sufficient": true
+  },
+  "writer_startup": {
+    "initial_rows": 25000000,
+    "largest_committed_source_id": 25058000
+  },
+  "refresh_plan_evidence": {
+    "auto_explain_plan_records": 5627,
+    "phase_plan_records": {
+      "bulk_build": 5,
+      "catch_up": 0,
+      "downstream_diff_staging": 0,
+      "differential_refresh": 0,
+      "silver_differential_refresh": 0,
+      "gold_differential_refresh": 0,
+      "locked_full_refresh": 0
+    },
+    "actual_analyze_buffer_plan_records": {
+      "bulk_build": 5,
+      "catch_up": 0,
+      "downstream_diff_staging": 0,
+      "differential_refresh": 0,
+      "silver_differential_refresh": 0,
+      "gold_differential_refresh": 0,
+      "locked_full_refresh": 0
+    },
+    "row_id_index_plan_records": {
+      "bulk_build": 0,
+      "catch_up": 0,
+      "downstream_diff_staging": 0,
+      "differential_refresh": 0,
+      "silver_differential_refresh": 0,
+      "gold_differential_refresh": 0,
+      "locked_full_refresh": 0
+    },
+    "plan_examples": {
+      "bulk_build": {
+        "query": "SELECT c.relname, c.relkind, pg_relation_size(c.oid) AS bytes, c.reltuples FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='silver_4' AND (c.relname='__pgt_shadow_18_1' OR c.relname='umsatzstatistik'); SELECT state, pg_size_pretty(pg_total_relation_size('silver_4.__pgt_shadow_18_1')) AS shadow_size FROM pgtrickle.pgt_shadow_builds WHERE build_id=2;",
+        "execution_time_ms": 13.028,
+        "indexes": [
+          "pg_class_relname_nsp_index"
+        ],
+        "actual": true,
+        "buffers": true
+      },
+      "catch_up": null,
+      "downstream_diff_staging": null,
+      "differential_refresh": null,
+      "silver_differential_refresh": null,
+      "gold_differential_refresh": null,
+      "locked_full_refresh": null
+    },
+    "phase_evidence_method": "auto_explain JSON Query Text matched to shadow, CDC, diff, and aggregate statements; raw server log retained",
+    "shadow_relation_mentions": 16,
+    "shadow_diff_relation_mentions": 0,
+    "bounded_source_temp_mentions": 0,
+    "actual_buffer_plan_markers": 82980,
+    "raw_log_file": "../postgres-server.log.gz",
+    "note": "auto_explain is configured with nested statements, ANALYZE, BUFFERS, and JSON; inspect the raw log for per-phase plans."
+  },
+  "refresh": {
+    "build_id": 2,
+    "state": "ABORTED",
+    "elapsed_ms": 7202620,
+    "started_epoch_us": 1796620337188485,
+    "finished_epoch_us": 1796627539832223,
+    "latest": {
+      "build_id": 2,
+      "pgt_id": 18,
+      "pgt_schema": "silver_4",
+      "pgt_name": "umsatzstatistik",
+      "generation": 1,
+      "state": "ABORTED",
+      "trigger_kind": "MANUAL_FULL",
+      "owner_lock_key": 5999357653610921986,
+      "worker_pid": 49824,
+      "helper_pid": 49825,
+      "live_relid": "24270",
+      "shadow_relid": "24482",
+      "shadow_table_name": "__pgt_shadow_18_1",
+      "diff_relid": null,
+      "diff_table_name": null,
+      "retired_relid": null,
+      "retired_table_name": null,
+      "start_contract_gen": 8,
+      "storage_fingerprint": "\\xfccc1d179c33e14949e071ed1d10dbc2c356b2a0fca11744ef608a306b7b695d",
+      "shadow_fingerprint": "\\x41991ca63d2ae4acf2004138e8f2bae033ae08017543bd95a33efd620d6ba775",
+      "frozen_sources": [
+        {
+          "relkind": "r",
+          "buffer_oid": 24282,
+          "source_oid": 24117
+        },
+        {
+          "relkind": "r",
+          "buffer_oid": 24304,
+          "source_oid": 24185
+        }
+      ],
+      "frozen_downstreams": [],
+      "diff_from_frontier": null,
+      "diff_to_frontier": null,
+      "baseline_frontier": {
+        "sources": {
+          "24117": {
+            "lsn": "8E/85E71460",
+            "snapshot_ts": "1796620338Z"
+          },
+          "24185": {
+            "lsn": "8E/85E71460",
+            "snapshot_ts": "1796620338Z"
+          }
+        },
+        "data_timestamp": "1796620338Z"
+      },
+      "shadow_frontier": {
+        "sources": {
+          "24117": {
+            "lsn": "8E/85E71460",
+            "snapshot_ts": "1796620338Z"
+          },
+          "24185": {
+            "lsn": "8E/85E71460",
+            "snapshot_ts": "1796620338Z"
+          }
+        },
+        "data_timestamp": "1796620338Z"
+      },
+      "pin_frontier": null,
+      "catchup_rounds": 0,
+      "no_progress_rounds": 0,
+      "last_catchup_rows": 0,
+      "snapshot_queue_ms": 39,
+      "snapshot_hold_ms": 16,
+      "bulk_build_ms": 951020,
+      "index_build_ms": 664395,
+      "catchup_total_ms": null,
+      "diff_stage_ms": null,
+      "cutover_queue_ms": null,
+      "cutover_hold_ms": null,
+      "cutover_commit_ms": null,
+      "error_code": "SHADOW_CANCELLED",
+      "error_detail": "Cancelled by cancel_shadow_refresh()",
+      "started_at": "2026-12-07T05:12:17.664377+00:00",
+      "updated_at": "2026-12-07T07:12:18.563672+00:00",
+      "completed_at": "2026-12-07T07:12:18.563672+00:00"
+    },
+    "status_sample_count": 22061,
+    "status_file": "build-status.jsonl"
+  },
+  "oracle_immediate": {
+    "passed": false,
+    "skipped": "refresh did not complete; no cutover occurred"
+  },
+  "differential_cycles": {
+    "passed": false,
+    "skipped": "refresh did not complete; no cutover occurred"
+  },
+  "differential_plan_evidence": {
+    "auto_explain_plan_records": 0,
+    "phase_plan_records": {
+      "bulk_build": 0,
+      "catch_up": 0,
+      "downstream_diff_staging": 0,
+      "differential_refresh": 0,
+      "silver_differential_refresh": 0,
+      "gold_differential_refresh": 0,
+      "locked_full_refresh": 0
+    },
+    "actual_analyze_buffer_plan_records": {
+      "bulk_build": 0,
+      "catch_up": 0,
+      "downstream_diff_staging": 0,
+      "differential_refresh": 0,
+      "silver_differential_refresh": 0,
+      "gold_differential_refresh": 0,
+      "locked_full_refresh": 0
+    },
+    "row_id_index_plan_records": {
+      "bulk_build": 0,
+      "catch_up": 0,
+      "downstream_diff_staging": 0,
+      "differential_refresh": 0,
+      "silver_differential_refresh": 0,
+      "gold_differential_refresh": 0,
+      "locked_full_refresh": 0
+    },
+    "plan_examples": {
+      "bulk_build": null,
+      "catch_up": null,
+      "downstream_diff_staging": null,
+      "differential_refresh": null,
+      "silver_differential_refresh": null,
+      "gold_differential_refresh": null,
+      "locked_full_refresh": null
+    },
+    "phase_evidence_method": "auto_explain JSON Query Text matched to shadow, CDC, diff, and aggregate statements; raw server log retained",
+    "shadow_relation_mentions": 0,
+    "shadow_diff_relation_mentions": 0,
+    "bounded_source_temp_mentions": 0,
+    "actual_buffer_plan_markers": 0,
+    "raw_log_file": "../postgres-server.log.gz",
+    "note": "auto_explain is configured with nested statements, ANALYZE, BUFFERS, and JSON; inspect the raw log for per-phase plans."
+  },
+  "oracle_after_five_cycles": {
+    "passed": false,
+    "skipped": "refresh did not complete; no cutover occurred"
+  },
+  "latencies_ms": {
+    "writer": {
+      "samples": 35970,
+      "p50_ms": 126.0835,
+      "p95_ms": 2348.1307999999945,
+      "p99_ms": 16192.473429999995,
+      "max_ms": 27022.786,
+      "measurement_method": "pgbench per-transaction log"
+    },
+    "reader_silver": {
+      "samples": 8109,
+      "p50_ms": 2991.902,
+      "p95_ms": 6501.4114,
+      "p99_ms": 10014.580960000003,
+      "max_ms": 30023.607,
+      "measurement_method": "pgbench per-transaction log"
+    },
+    "reader_gold": {
+      "samples": 3196745,
+      "p50_ms": 3.823,
+      "p95_ms": 8.59,
+      "p99_ms": 14.99,
+      "max_ms": 574.908,
+      "measurement_method": "pgbench per-transaction log"
+    },
+    "other_writer": {
+      "samples": 6985,
+      "p50_ms": 11.434,
+      "p95_ms": 27.785599999999974,
+      "p99_ms": 83.10155999999988,
+      "max_ms": 385.232,
+      "measurement_method": "pgbench per-transaction log"
+    }
+  },
+  "application_disruption": {
+    "writer": {
+      "baseline_p50_ms": 62.327,
+      "transactions_during_refresh": 35912,
+      "excess_latency_ms": 24140362.913
+    },
+    "reader_silver": {
+      "baseline_p50_ms": 2125.0025,
+      "transactions_during_refresh": 8091,
+      "excess_latency_ms": 10953860.3415
+    },
+    "reader_gold": {
+      "baseline_p50_ms": 2.066,
+      "transactions_during_refresh": 3188841,
+      "excess_latency_ms": 7832629.2930000005
+    },
+    "other_writer": {
+      "baseline_p50_ms": 10.785499999999999,
+      "transactions_during_refresh": 6975,
+      "excess_latency_ms": 35348.881
+    }
+  },
+  "lock_metrics": {
+    "method": "sampled pg_locks intervals; resolution uses the median observed sample interval (ms)",
+    "observed_sample_interval_ms": 69.02,
+    "source_writer_wait_ms": {
+      "samples": 0,
+      "p50_ms": null,
+      "p95_ms": null,
+      "p99_ms": null,
+      "max_ms": null
+    },
+    "silver_reader_wait_ms": {
+      "samples": 0,
+      "p50_ms": null,
+      "p95_ms": null,
+      "p99_ms": null,
+      "max_ms": null
+    },
+    "gold_reader_wait_ms": {
+      "samples": 0,
+      "p50_ms": null,
+      "p95_ms": null,
+      "p99_ms": null,
+      "max_ms": null
+    },
+    "source_share_lock_hold_ms": {
+      "samples": 0,
+      "p50_ms": null,
+      "p95_ms": null,
+      "p99_ms": null,
+      "max_ms": null
+    },
+    "silver_access_exclusive_lock_hold_ms": {
+      "samples": 0,
+      "p50_ms": null,
+      "p95_ms": null,
+      "p99_ms": null,
+      "max_ms": null
+    }
+  },
+  "resource_metrics": {
+    "samples": 265,
+    "peaks": {
+      "database_bytes": 62811346623.0,
+      "wal_bytes": 705963005204.0,
+      "wal_files_bytes": 4294967296.0,
+      "pinned_buffer_bytes": 11782213856.0,
+      "pinned_buffer_rows": 35062786.0,
+      "pin_relation_bytes": 14840668160.0
+    },
+    "retention_pin_growth": {
+      "buffer_bytes_over_first_sample": 11774461936.0,
+      "buffer_rows_over_first_sample": 35039717.0
+    },
+    "wal_generated_bytes": 63220084969.0,
+    "peak_database_plus_wal_bytes": 67005650623,
+    "silver_staleness_ms": {
+      "samples": 265,
+      "p50_ms": 2434851.227,
+      "p95_ms": 6424683.869999997,
+      "p99_ms": 7553113.483280001,
+      "max_ms": 7861555.662
+    },
+    "gold_refresh_age_ms": {
+      "samples": 265,
+      "p50_ms": 1869450.832,
+      "p95_ms": 5980059.134199998,
+      "p99_ms": 7074091.768200002,
+      "max_ms": 7398767.257
+    },
+    "unrelated_stream_progress": {
+      "completed_refreshes_during_sampling": 519,
+      "last_refresh_observed_at": "2026-12-07 07:08:56.184266+00"
+    }
+  },
+  "workload_coverage": {
+    "source_writer_transactions": 35970,
+    "silver_reader_transactions": 8109,
+    "gold_reader_transactions": 3196745,
+    "unrelated_stream_refreshes": 519,
+    "passed": true
+  },
+  "plan_evidence": {
+    "auto_explain_plan_records": 5639,
+    "phase_plan_records": {
+      "bulk_build": 5,
+      "catch_up": 0,
+      "downstream_diff_staging": 0,
+      "differential_refresh": 0,
+      "silver_differential_refresh": 0,
+      "gold_differential_refresh": 0,
+      "locked_full_refresh": 0
+    },
+    "actual_analyze_buffer_plan_records": {
+      "bulk_build": 5,
+      "catch_up": 0,
+      "downstream_diff_staging": 0,
+      "differential_refresh": 0,
+      "silver_differential_refresh": 0,
+      "gold_differential_refresh": 0,
+      "locked_full_refresh": 0
+    },
+    "row_id_index_plan_records": {
+      "bulk_build": 0,
+      "catch_up": 0,
+      "downstream_diff_staging": 0,
+      "differential_refresh": 0,
+      "silver_differential_refresh": 0,
+      "gold_differential_refresh": 0,
+      "locked_full_refresh": 0
+    },
+    "plan_examples": {
+      "bulk_build": {
+        "query": "SELECT c.relname, c.relkind, pg_relation_size(c.oid) AS bytes, c.reltuples FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='silver_4' AND (c.relname='__pgt_shadow_18_1' OR c.relname='umsatzstatistik'); SELECT state, pg_size_pretty(pg_total_relation_size('silver_4.__pgt_shadow_18_1')) AS shadow_size FROM pgtrickle.pgt_shadow_builds WHERE build_id=2;",
+        "execution_time_ms": 13.028,
+        "indexes": [
+          "pg_class_relname_nsp_index"
+        ],
+        "actual": true,
+        "buffers": true
+      },
+      "catch_up": null,
+      "downstream_diff_staging": null,
+      "differential_refresh": null,
+      "silver_differential_refresh": null,
+      "gold_differential_refresh": null,
+      "locked_full_refresh": null
+    },
+    "phase_evidence_method": "auto_explain JSON Query Text matched to shadow, CDC, diff, and aggregate statements; raw server log retained",
+    "shadow_relation_mentions": 16,
+    "shadow_diff_relation_mentions": 0,
+    "bounded_source_temp_mentions": 0,
+    "actual_buffer_plan_markers": 83078,
+    "raw_log_file": "../postgres-server.log.gz",
+    "note": "auto_explain is configured with nested statements, ANALYZE, BUFFERS, and JSON; inspect the raw log for per-phase plans."
+  },
+  "finished_at": "2026-12-07T07:12:44.337142+00:00",
+  "artifact_path": "benchmarks/full-refresh-availability/results/20261206T211343Z-17829/run-4-mixed-shadow"
+}

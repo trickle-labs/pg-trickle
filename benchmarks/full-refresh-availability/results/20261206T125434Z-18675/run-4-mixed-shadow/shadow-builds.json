@@ -1,0 +1,83 @@
+[
+  {
+    "build_id": 2,
+    "pgt_id": 22,
+    "pgt_schema": "silver_4",
+    "pgt_name": "umsatzstatistik",
+    "generation": 1,
+    "state": "FAILED",
+    "trigger_kind": "MANUAL_FULL",
+    "owner_lock_key": 5999357653610921986,
+    "worker_pid": 17473,
+    "helper_pid": 17474,
+    "live_relid": "20805",
+    "shadow_relid": "20962",
+    "shadow_table_name": "__pgt_shadow_22_1",
+    "diff_relid": null,
+    "diff_table_name": null,
+    "retired_relid": null,
+    "retired_table_name": null,
+    "start_contract_gen": 8,
+    "storage_fingerprint": "\\x479a69779f705eaaaa07d06bc4397b302944cee3cac6611cee17aef7e57e7ae0",
+    "shadow_fingerprint": "\\x850f453556f2796f9274747779cd036c31347342c28ac0c1c2ada010ef3790ca",
+    "frozen_sources": [
+      {
+        "relkind": "r",
+        "buffer_oid": 20817,
+        "source_oid": 20656
+      },
+      {
+        "relkind": "r",
+        "buffer_oid": 20839,
+        "source_oid": 20724
+      }
+    ],
+    "frozen_downstreams": [],
+    "diff_from_frontier": null,
+    "diff_to_frontier": null,
+    "baseline_frontier": {
+      "sources": {
+        "20656": {
+          "lsn": "6/6CDA8FF0",
+          "snapshot_ts": "1796563547Z"
+        },
+        "20724": {
+          "lsn": "6/6CDA8FF0",
+          "snapshot_ts": "1796563547Z"
+        }
+      },
+      "data_timestamp": "1796563547Z"
+    },
+    "shadow_frontier": {
+      "sources": {
+        "20656": {
+          "lsn": "6/6CDA8FF0",
+          "snapshot_ts": "1796563547Z"
+        },
+        "20724": {
+          "lsn": "6/6CDA8FF0",
+          "snapshot_ts": "1796563547Z"
+        }
+      },
+      "data_timestamp": "1796563547Z"
+    },
+    "pin_frontier": null,
+    "catchup_rounds": 0,
+    "no_progress_rounds": 3,
+    "last_catchup_rows": 0,
+    "snapshot_queue_ms": 92,
+    "snapshot_hold_ms": 11,
+    "bulk_build_ms": 4851,
+    "index_build_ms": 3651,
+    "catchup_total_ms": null,
+    "diff_stage_ms": null,
+    "cutover_queue_ms": null,
+    "cutover_hold_ms": null,
+    "cutover_commit_ms": null,
+    "error_code": "SHADOW_CATCHUP_HELDBACK",
+    "error_detail": "shadow catch-up held back for 3 consecutive rounds (limit 3)",
+    "started_at": "2026-12-06T13:25:46.649106+00:00",
+    "updated_at": "2026-12-06T13:25:55.784602+00:00",
+    "completed_at": "2026-12-06T13:25:55.784602+00:00"
+  }
+]

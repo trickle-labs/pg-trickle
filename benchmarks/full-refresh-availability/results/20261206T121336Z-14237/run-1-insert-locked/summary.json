@@ -1,0 +1,321 @@
+{
+  "run_id": 1,
+  "mode": "insert",
+  "strategy": "locked",
+  "rows": 100000,
+  "seed": 1561,
+  "started_at": "2026-12-06T12:13:41.769555+00:00",
+  "outcome": "FAIL",
+  "topology": {
+    "silver": 55066624,
+    "gold": 46039040,
+    "source_a": 37036032,
+    "source_b": 3284992,
+    "gold_consumers": 1,
+    "gold_consumer_names": [
+      "gold_1.umsatz_kunde_monat"
+    ],
+    "wal_bytes_start": 181117058,
+    "strategy": "locked",
+    "pg_version": "18.7 (Debian 18.7-1.pgdg12+2)",
+    "initial_rows": 100000,
+    "source_a_rows": 92000,
+    "source_b_rows": 8000
+  },
+  "headroom": {
+    "available_bytes_before_refresh": 348797911040,
+    "required_2_5x_bytes": 137666560,
+    "sufficient": true
+  },
+  "refresh_plan_evidence": {
+    "auto_explain_plan_records": 98,
+    "phase_plan_records": {},
+    "phase_evidence_method": "auto_explain plan log timestamps intersected with pgt_shadow_builds state transitions; raw server log retained",
+    "shadow_relation_mentions": 0,
+    "shadow_diff_relation_mentions": 0,
+    "bounded_source_temp_mentions": 0,
+    "actual_buffer_plan_markers": 1084,
+    "raw_log_file": "../postgres-server.log.gz",
+    "note": "auto_explain is configured with nested statements, ANALYZE, BUFFERS, and JSON; inspect the raw log for per-phase plans."
+  },
+  "refresh": {
+    "state": "COMPLETED",
+    "started_epoch_us": 1796559237217893,
+    "refresh_call_ms": 17077,
+    "commit_ms": 48,
+    "elapsed_ms": 17125,
+    "output": [
+      "NOTICE:  schema \"pg_temp\" does not exist, skipping",
+      "INFO:  Stream table silver_1.umsatzstatistik refreshed (FULL)",
+      ""
+    ],
+    "finished_epoch_us": 1796559254415449
+  },
+  "oracle_immediate": {
+    "passed": false,
+    "error": "command failed (1): psql -h 127.0.0.1 -p 58207 -U postgres -d postgres -X -qAt -v ON_ERROR_STOP=1 -c SELECT count(*) FROM (\n          (SELECT * FROM gold_1.umsatz_kunde_monat EXCEPT ALL SELECT * FROM oracle_1.umsatz_kunde_monat)\n          UNION ALL\n          (SELECT * FROM oracle_1.umsatz_kunde_monat EXCEPT ALL SELECT * FROM gold_1.umsatz_kunde_monat)\n        ) exact_diff\nERROR:  each EXCEPT query must have the same number of columns\nLINE 2: ... FROM gold_1.umsatz_kunde_monat EXCEPT ALL SELECT * FROM ora...\n                                                             ^\n"
+  },
+  "differential_cycles": {
+    "differential_cycles": {
+      "silver": 5,
+      "gold": 5
+    },
+    "cycle_history": [
+      {
+        "pgt_name": "umsatzstatistik",
+        "action": "NO_DATA",
+        "status": "COMPLETED",
+        "start_time": "2026-12-06T12:15:03.678217+00:00",
+        "duration_ms": 80.383
+      },
+      {
+        "pgt_name": "umsatz_kunde_monat",
+        "action": "DIFFERENTIAL",
+        "status": "COMPLETED",
+        "start_time": "2026-12-06T12:15:03.817801+00:00",
+        "duration_ms": 8830.84
+      },
+      {
+        "pgt_name": "umsatzstatistik",
+        "action": "DIFFERENTIAL",
+        "status": "COMPLETED",
+        "start_time": "2026-12-06T12:15:13.159493+00:00",
+        "duration_ms": 2330.264
+      },
+      {
+        "pgt_name": "umsatz_kunde_monat",
+        "action": "NO_DATA",
+        "status": "COMPLETED",
+        "start_time": "2026-12-06T12:15:15.541004+00:00",
+        "duration_ms": 42.315
+      },
+      {
+        "pgt_name": "umsatzstatistik",
+        "action": "NO_DATA",
+        "status": "COMPLETED",
+        "start_time": "2026-12-06T12:15:15.958301+00:00",
+        "duration_ms": 14.573
+      },
+      {
+        "pgt_name": "umsatz_kunde_monat",
+        "action": "DIFFERENTIAL",
+        "status": "COMPLETED",
+        "start_time": "2026-12-06T12:15:16.003237+00:00",
+        "duration_ms": 6071.705
+      },
+      {
+        "pgt_name": "umsatzstatistik",
+        "action": "DIFFERENTIAL",
+        "status": "COMPLETED",
+        "start_time": "2026-12-06T12:15:22.461663+00:00",
+        "duration_ms": 2478.862
+      },
+      {
+        "pgt_name": "umsatz_kunde_monat",
+        "action": "NO_DATA",
+        "status": "COMPLETED",
+        "start_time": "2026-12-06T12:15:24.970241+00:00",
+        "duration_ms": 34.018
+      },
+      {
+        "pgt_name": "umsatzstatistik",
+        "action": "DIFFERENTIAL",
+        "status": "COMPLETED",
+        "start_time": "2026-12-06T12:15:25.561188+00:00",
+        "duration_ms": 759.423
+      },
+      {
+        "pgt_name": "umsatz_kunde_monat",
+        "action": "DIFFERENTIAL",
+        "status": "COMPLETED",
+        "start_time": "2026-12-06T12:15:26.346798+00:00",
+        "duration_ms": 5914.843
+      },
+      {
+        "pgt_name": "umsatzstatistik",
+        "action": "DIFFERENTIAL",
+        "status": "COMPLETED",
+        "start_time": "2026-12-06T12:15:32.62328+00:00",
+        "duration_ms": 1332.176
+      },
+      {
+        "pgt_name": "umsatz_kunde_monat",
+        "action": "DIFFERENTIAL",
+        "status": "COMPLETED",
+        "start_time": "2026-12-06T12:15:33.980712+00:00",
+        "duration_ms": 5369.142
+      },
+      {
+        "pgt_name": "umsatzstatistik",
+        "action": "DIFFERENTIAL",
+        "status": "COMPLETED",
+        "start_time": "2026-12-06T12:15:39.694017+00:00",
+        "duration_ms": 774.973
+      },
+      {
+        "pgt_name": "umsatz_kunde_monat",
+        "action": "DIFFERENTIAL",
+        "status": "COMPLETED",
+        "start_time": "2026-12-06T12:15:40.496101+00:00",
+        "duration_ms": 5512.148
+      }
+    ],
+    "bounded_temp_copy_calls_before": 0,
+    "bounded_temp_copy_calls_after": 0,
+    "bounded_temp_copy_call_delta": 0,
+    "passed": true
+  },
+  "differential_plan_evidence": {
+    "auto_explain_plan_records": 1425,
+    "phase_plan_records": {},
+    "phase_evidence_method": "auto_explain plan log timestamps intersected with pgt_shadow_builds state transitions; raw server log retained",
+    "shadow_relation_mentions": 0,
+    "shadow_diff_relation_mentions": 0,
+    "bounded_source_temp_mentions": 95,
+    "actual_buffer_plan_markers": 21336,
+    "raw_log_file": "../postgres-server.log.gz",
+    "note": "auto_explain is configured with nested statements, ANALYZE, BUFFERS, and JSON; inspect the raw log for per-phase plans."
+  },
+  "oracle_after_five_cycles": {
+    "passed": false,
+    "error": "command failed (1): psql -h 127.0.0.1 -p 58207 -U postgres -d postgres -X -qAt -v ON_ERROR_STOP=1 -c CREATE SCHEMA oracle_1;\nERROR:  schema \"oracle_1\" already exists\n"
+  },
+  "latencies_ms": {
+    "writer": {
+      "samples": 0,
+      "p50_ms": null,
+      "p95_ms": null,
+      "p99_ms": null,
+      "max_ms": null
+    },
+    "reader_silver": {
+      "samples": 9256,
+      "p50_ms": 0.0,
+      "p95_ms": 0.0,
+      "p99_ms": 0.0,
+      "max_ms": 0.0
+    },
+    "reader_gold": {
+      "samples": 21847,
+      "p50_ms": 0.0,
+      "p95_ms": 0.0,
+      "p99_ms": 0.0,
+      "max_ms": 0.0
+    },
+    "other_writer": {
+      "samples": 0,
+      "p50_ms": null,
+      "p95_ms": null,
+      "p99_ms": null,
+      "max_ms": null
+    }
+  },
+  "application_disruption": {
+    "writer": {
+      "baseline_p50_ms": null,
+      "transactions_during_refresh": 0,
+      "excess_latency_ms": null
+    },
+    "reader_silver": {
+      "baseline_p50_ms": null,
+      "transactions_during_refresh": 0,
+      "excess_latency_ms": null
+    },
+    "reader_gold": {
+      "baseline_p50_ms": null,
+      "transactions_during_refresh": 0,
+      "excess_latency_ms": null
+    },
+    "other_writer": {
+      "baseline_p50_ms": null,
+      "transactions_during_refresh": 0,
+      "excess_latency_ms": null
+    }
+  },
+  "lock_metrics": {
+    "method": "sampled pg_locks intervals at 10 Hz; each estimate has approximately 100 ms sampling resolution",
+    "source_writer_wait_ms": {
+      "samples": 76,
+      "p50_ms": 256.56100000000004,
+      "p95_ms": 711.8542500000001,
+      "p99_ms": 855.6835,
+      "max_ms": 855.688
+    },
+    "silver_reader_wait_ms": {
+      "samples": 140,
+      "p50_ms": 235.065,
+      "p95_ms": 767.46135,
+      "p99_ms": 855.71393,
+      "max_ms": 855.871
+    },
+    "gold_reader_wait_ms": {
+      "samples": 0,
+      "p50_ms": null,
+      "p95_ms": null,
+      "p99_ms": null,
+      "max_ms": null
+    },
+    "source_share_lock_hold_ms": {
+      "samples": 74,
+      "p50_ms": 256.55899999999997,
+      "p95_ms": 719.2551999999996,
+      "p99_ms": 855.5313500000001,
+      "max_ms": 855.535
+    },
+    "silver_access_exclusive_lock_hold_ms": {
+      "samples": 35,
+      "p50_ms": 235.17399999999998,
+      "p95_ms": 715.5451999999998,
+      "p99_ms": 825.5725799999997,
+      "max_ms": 855.531
+    }
+  },
+  "resource_metrics": {
+    "samples": 20,
+    "peaks": {
+      "database_bytes": 393836223.0,
+      "wal_bytes": 537665443.0,
+      "wal_files_bytes": 570425344.0,
+      "pinned_buffer_bytes": 0.0,
+      "pinned_buffer_rows": 0.0,
+      "pin_relation_bytes": 0.0
+    },
+    "retention_pin_growth": {
+      "buffer_bytes_over_first_sample": 0.0,
+      "buffer_rows_over_first_sample": 0.0
+    },
+    "wal_generated_bytes": 356548385.0,
+    "peak_database_plus_wal_bytes": 964261567,
+    "silver_staleness_ms": {
+      "samples": 20,
+      "p50_ms": 0.0,
+      "p95_ms": 29333634503.63125,
+      "p99_ms": 29333635623.58625,
+      "max_ms": 29333635903.575
+    },
+    "gold_refresh_age_ms": {
+      "samples": 20,
+      "p50_ms": 26307.461,
+      "p95_ms": 26425.5573,
+      "p99_ms": 26561.84506,
+      "max_ms": 26595.917
+    },
+    "unrelated_stream_progress": {
+      "completed_refreshes_during_sampling": 0,
+      "last_refresh_observed_at": "2026-12-06 12:13:50.28291+00"
+    }
+  },
+  "plan_evidence": {
+    "auto_explain_plan_records": 1964,
+    "phase_plan_records": {},
+    "phase_evidence_method": "auto_explain plan log timestamps intersected with pgt_shadow_builds state transitions; raw server log retained",
+    "shadow_relation_mentions": 0,
+    "shadow_diff_relation_mentions": 0,
+    "bounded_source_temp_mentions": 114,
+    "actual_buffer_plan_markers": 27362,
+    "raw_log_file": "../postgres-server.log.gz",
+    "note": "auto_explain is configured with nested statements, ANALYZE, BUFFERS, and JSON; inspect the raw log for per-phase plans."
+  },
+  "finished_at": "2026-12-06T12:15:48.628048+00:00",
+  "artifact_path": "benchmarks/full-refresh-availability/results/20261206T121336Z-14237/run-1-insert-locked"
+}

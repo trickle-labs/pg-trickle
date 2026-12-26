@@ -1,0 +1,522 @@
+{
+  "run_id": "20261206T120827Z-13256",
+  "started_at": "2026-12-06T12:08:27.641318+00:00",
+  "finished_at": "2026-12-06T12:10:32.076261+00:00",
+  "rows": 100000,
+  "mode": "insert",
+  "seed": 1561,
+  "commit_sha": "3bcd530f4d9dbe1a0fb37cab5a676f5f750098ce",
+  "pg_version": "18.7 (Debian 18.7-1.pgdg12+2)",
+  "default_full_refresh_strategy": "locked",
+  "image": "pg_trickle_e2e:latest",
+  "silver_bytes": 55066624,
+  "silver_size_matches_11gb_within_15pct": false,
+  "available_disk_bytes_before": 350862872576,
+  "headroom_2_5x_bytes": 137666560,
+  "qualification_status": "NOT_QUALIFIED",
+  "availability": {
+    "locked": {
+      "attempts": 1,
+      "completed": 0,
+      "passed_correctness_and_cycles": 0,
+      "completion_rate_pct": 0.0,
+      "pass_rate_pct": 0.0,
+      "outcomes_in_denominator": [
+        "FAIL"
+      ]
+    },
+    "shadow": {
+      "attempts": 1,
+      "completed": 0,
+      "passed_correctness_and_cycles": 0,
+      "completion_rate_pct": 0.0,
+      "pass_rate_pct": 0.0,
+      "outcomes_in_denominator": [
+        "FAIL"
+      ]
+    }
+  },
+  "runs": [
+    {
+      "run_id": 1,
+      "mode": "insert",
+      "strategy": "locked",
+      "rows": 100000,
+      "seed": 1561,
+      "started_at": "2026-12-06T12:08:34.419877+00:00",
+      "outcome": "FAIL",
+      "topology": {
+        "silver": 55066624,
+        "gold": 46039040,
+        "source_a": 37036032,
+        "source_b": 3284992,
+        "gold_consumers": 1,
+        "gold_consumer_names": [
+          "gold_1.umsatz_kunde_monat"
+        ],
+        "wal_bytes_start": 180999055,
+        "strategy": "locked",
+        "pg_version": "18.7 (Debian 18.7-1.pgdg12+2)",
+        "initial_rows": 100000,
+        "source_a_rows": 92000,
+        "source_b_rows": 8000
+      },
+      "headroom": {
+        "available_bytes_before_refresh": 350437081088,
+        "required_2_5x_bytes": 137666560,
+        "sufficient": true
+      },
+      "refresh_plan_evidence": {
+        "auto_explain_plan_records": 886,
+        "phase_plan_records": {},
+        "phase_evidence_method": "auto_explain plan log timestamps intersected with pgt_shadow_builds state transitions; raw server log retained",
+        "shadow_relation_mentions": 0,
+        "shadow_diff_relation_mentions": 0,
+        "bounded_source_temp_mentions": 0,
+        "actual_buffer_plan_markers": 5934,
+        "raw_log_file": "../postgres-server.log.gz",
+        "note": "auto_explain is configured with nested statements, ANALYZE, BUFFERS, and JSON; inspect the raw log for per-phase plans."
+      },
+      "refresh": {
+        "state": "FAILED",
+        "started_epoch_us": 1796558930979111,
+        "error": "psql session ended before query completed: ERROR:  invalid value for parameter \"statement_timeout\": \"600 seconds\"\nHINT:  Valid units for this parameter are \"us\", \"ms\", \"s\", \"min\", \"h\", and \"d\".",
+        "finished_epoch_us": 1796558931053619
+      },
+      "oracle_immediate": {
+        "passed": false,
+        "error": "command failed (1): psql -h 127.0.0.1 -p 57703 -U postgres -d postgres -X -qAt -v ON_ERROR_STOP=1 -c SELECT pgtrickle.create_stream_table(name => 'oracle_1.umsatzstatistik', query => $$ WITH frontier_source_a AS (\n      SELECT base.\"fa_nr_src\", base.\"satz_id\", base.\"erst_ae_dat\", base.\"satz_art\", base.\"kto_nr\", base.\"stat_menge\", base.\"ges_wert\", base.\"konto_roh\", base.\"ingested_at\", base.\"payload_001\", base.\"payload_002\", base.\"payload_003\", base.\"payload_004\", base.\"payload_005\", base.\"payload_006\", base.\"payload_007\", base.\"payload_008\", base.\"payload_009\", base.\"payload_010\", base.\"payload_011\", base.\"payload_012\", base.\"payload_013\", base.\"payload_014\", base.\"payload_015\", base.\"payload_016\", base.\"payload_017\", base.\"payload_018\", base.\"payload_019\", base.\"payload_020\", base.\"payload_021\", base.\"payload_022\", base.\"payload_023\", base.\"payload_024\", base.\"payload_025\", base.\"payload_026\", base.\"payload_027\", base.\"payload_028\", base.\"payload_029\", base.\"payload_030\", base.\"payload_031\", base.\"payload_032\", base.\"payload_033\", base.\"payload_034\", base.\"payload_035\", base.\"payload_036\", base.\"payload_037\", base.\"payload_038\", base.\"payload_039\", base.\"payload_040\", base.\"payload_041\", base.\"payload_042\", base.\"payload_043\", base.\"payload_044\", base.\"payload_045\", base.\"payload_046\", base.\"payload_047\", base.\"payload_048\", base.\"payload_049\", base.\"payload_050\", base.\"payload_051\", base.\"payload_052\"\n        FROM ffsrc_1.erp_sales_a base\n       WHERE NOT EXISTS (\n         SELECT 1 FROM pgtrickle_changes.\"changes_819cdbe271a0d995\" c\n          WHERE c.satz_id = base.satz_id AND c.lsn > '0/49AC708'::pg_lsn)\n      UNION ALL\n      SELECT first_event.\"fa_nr_src\" AS \"fa_nr_src\", first_event.\"satz_id\" AS \"satz_id\", first_event.\"erst_ae_dat\" AS \"erst_ae_dat\", first_event.\"satz_art\" AS \"satz_art\", first_event.\"kto_nr\" AS \"kto_nr\", first_event.\"stat_menge\" AS \"stat_menge\", first_event.\"ges_wert\" AS \"ges_wert\", first_event.\"konto_roh\" AS \"konto_roh\", first_event.\"ingested_at\" AS \"ingested_at\", first_event.\"payload_001\" AS \"payload_001\", first_event.\"payload_002\" AS \"payload_002\", first_event.\"payload_003\" AS \"payload_003\", first_event.\"payload_004\" AS \"payload_004\", first_event.\"payload_005\" AS \"payload_005\", first_event.\"payload_006\" AS \"payload_006\", first_event.\"payload_007\" AS \"payload_007\", first_event.\"payload_008\" AS \"payload_008\", first_event.\"payload_009\" AS \"payload_009\", first_event.\"payload_010\" AS \"payload_010\", first_event.\"payload_011\" AS \"payload_011\", first_event.\"payload_012\" AS \"payload_012\", first_event.\"payload_013\" AS \"payload_013\", first_event.\"payload_014\" AS \"payload_014\", first_event.\"payload_015\" AS \"payload_015\", first_event.\"payload_016\" AS \"payload_016\", first_event.\"payload_017\" AS \"payload_017\", first_event.\"payload_018\" AS \"payload_018\", first_event.\"payload_019\" AS \"payload_019\", first_event.\"payload_020\" AS \"payload_020\", first_event.\"payload_021\" AS \"payload_021\", first_event.\"payload_022\" AS \"payload_022\", first_event.\"payload_023\" AS \"payload_023\", first_event.\"payload_024\" AS \"payload_024\", first_event.\"payload_025\" AS \"payload_025\", first_event.\"payload_026\" AS \"payload_026\", first_event.\"payload_027\" AS \"payload_027\", first_event.\"payload_028\" AS \"payload_028\", first_event.\"payload_029\" AS \"payload_029\", first_event.\"payload_030\" AS \"payload_030\", first_event.\"payload_031\" AS \"payload_031\", first_event.\"payload_032\" AS \"payload_032\", first_event.\"payload_033\" AS \"payload_033\", first_event.\"payload_034\" AS \"payload_034\", first_event.\"payload_035\" AS \"payload_035\", first_event.\"payload_036\" AS \"payload_036\", first_event.\"payload_037\" AS \"payload_037\", first_event.\"payload_038\" AS \"payload_038\", first_event.\"payload_039\" AS \"payload_039\", first_event.\"payload_040\" AS \"payload_040\", first_event.\"payload_041\" AS \"payload_041\", first_event.\"payload_042\" AS \"payload_042\", first_event.\"payload_043\" AS \"payload_043\", first_event.\"payload_044\" AS \"payload_044\", first_event.\"payload_045\" AS \"payload_045\", first_event.\"payload_046\" AS \"payload_046\", first_event.\"payload_047\" AS \"payload_047\", first_event.\"payload_048\" AS \"payload_048\", first_event.\"payload_049\" AS \"payload_049\", first_event.\"payload_050\" AS \"payload_050\", first_event.\"payload_051\" AS \"payload_051\", first_event.\"payload_052\" AS \"payload_052\"\n        FROM (\n          SELECT DISTINCT ON (c.satz_id) c.action, c.\"fa_nr_src\", c.\"satz_id\", c.\"erst_ae_dat\", c.\"satz_art\", c.\"kto_nr\", c.\"stat_menge\", c.\"ges_wert\", c.\"konto_roh\", c.\"ingested_at\", c.\"payload_001\", c.\"payload_002\", c.\"payload_003\", c.\"payload_004\", c.\"payload_005\", c.\"payload_006\", c.\"payload_007\", c.\"payload_008\", c.\"payload_009\", c.\"payload_010\", c.\"payload_011\", c.\"payload_012\", c.\"payload_013\", c.\"payload_014\", c.\"payload_015\", c.\"payload_016\", c.\"payload_017\", c.\"payload_018\", c.\"payload_019\", c.\"payload_020\", c.\"payload_021\", c.\"payload_022\", c.\"payload_023\", c.\"payload_024\", c.\"payload_025\", c.\"payload_026\", c.\"payload_027\", c.\"payload_028\", c.\"payload_029\", c.\"payload_030\", c.\"payload_031\", c.\"payload_032\", c.\"payload_033\", c.\"payload_034\", c.\"payload_035\", c.\"payload_036\", c.\"payload_037\", c.\"payload_038\", c.\"payload_039\", c.\"payload_040\", c.\"payload_041\", c.\"payload_042\", c.\"payload_043\", c.\"payload_044\", c.\"payload_045\", c.\"payload_046\", c.\"payload_047\", c.\"payload_048\", c.\"payload_049\", c.\"payload_050\", c.\"payload_051\", c.\"payload_052\"\n            FROM pgtrickle_changes.\"changes_819cdbe271a0d995\" c\n           WHERE c.lsn > '0/49AC708'::pg_lsn\n           ORDER BY c.satz_id, c.lsn, c.change_id\n        ) first_event\n       WHERE first_event.action = 'D'\n    ),\nfrontier_source_b AS (\n      SELECT base.\"fa_nr_src\", base.\"satz_id\", base.\"erst_ae_dat\", base.\"satz_art\", base.\"kto_nr\", base.\"stat_menge\", base.\"ges_wert\", base.\"konto_roh\", base.\"ingested_at\", base.\"payload_001\", base.\"payload_002\", base.\"payload_003\", base.\"payload_004\", base.\"payload_005\", base.\"payload_006\", base.\"payload_007\", base.\"payload_008\", base.\"payload_009\", base.\"payload_010\", base.\"payload_011\", base.\"payload_012\", base.\"payload_013\", base.\"payload_014\", base.\"payload_015\", base.\"payload_016\", base.\"payload_017\", base.\"payload_018\", base.\"payload_019\", base.\"payload_020\", base.\"payload_021\", base.\"payload_022\", base.\"payload_023\", base.\"payload_024\", base.\"payload_025\", base.\"payload_026\", base.\"payload_027\", base.\"payload_028\", base.\"payload_029\", base.\"payload_030\", base.\"payload_031\", base.\"payload_032\", base.\"payload_033\", base.\"payload_034\", base.\"payload_035\", base.\"payload_036\", base.\"payload_037\", base.\"payload_038\", base.\"payload_039\", base.\"payload_040\", base.\"payload_041\", base.\"payload_042\", base.\"payload_043\", base.\"payload_044\", base.\"payload_045\", base.\"payload_046\", base.\"payload_047\", base.\"payload_048\", base.\"payload_049\", base.\"payload_050\", base.\"payload_051\", base.\"payload_052\"\n        FROM ffsrc_1.erp_sales_b base\n       WHERE NOT EXISTS (\n         SELECT 1 FROM pgtrickle_changes.\"changes_a937ef9bf2946123\" c\n          WHERE c.satz_id = base.satz_id AND c.lsn > '0/49AC708'::pg_lsn)\n      UNION ALL\n      SELECT first_event.\"fa_nr_src\" AS \"fa_nr_src\", first_event.\"satz_id\" AS \"satz_id\", first_event.\"erst_ae_dat\" AS \"erst_ae_dat\", first_event.\"satz_art\" AS \"satz_art\", first_event.\"kto_nr\" AS \"kto_nr\", first_event.\"stat_menge\" AS \"stat_menge\", first_event.\"ges_wert\" AS \"ges_wert\", first_event.\"konto_roh\" AS \"konto_roh\", first_event.\"ingested_at\" AS \"ingested_at\", first_event.\"payload_001\" AS \"payload_001\", first_event.\"payload_002\" AS \"payload_002\", first_event.\"payload_003\" AS \"payload_003\", first_event.\"payload_004\" AS \"payload_004\", first_event.\"payload_005\" AS \"payload_005\", first_event.\"payload_006\" AS \"payload_006\", first_event.\"payload_007\" AS \"payload_007\", first_event.\"payload_008\" AS \"payload_008\", first_event.\"payload_009\" AS \"payload_009\", first_event.\"payload_010\" AS \"payload_010\", first_event.\"payload_011\" AS \"payload_011\", first_event.\"payload_012\" AS \"payload_012\", first_event.\"payload_013\" AS \"payload_013\", first_event.\"payload_014\" AS \"payload_014\", first_event.\"payload_015\" AS \"payload_015\", first_event.\"payload_016\" AS \"payload_016\", first_event.\"payload_017\" AS \"payload_017\", first_event.\"payload_018\" AS \"payload_018\", first_event.\"payload_019\" AS \"payload_019\", first_event.\"payload_020\" AS \"payload_020\", first_event.\"payload_021\" AS \"payload_021\", first_event.\"payload_022\" AS \"payload_022\", first_event.\"payload_023\" AS \"payload_023\", first_event.\"payload_024\" AS \"payload_024\", first_event.\"payload_025\" AS \"payload_025\", first_event.\"payload_026\" AS \"payload_026\", first_event.\"payload_027\" AS \"payload_027\", first_event.\"payload_028\" AS \"payload_028\", first_event.\"payload_029\" AS \"payload_029\", first_event.\"payload_030\" AS \"payload_030\", first_event.\"payload_031\" AS \"payload_031\", first_event.\"payload_032\" AS \"payload_032\", first_event.\"payload_033\" AS \"payload_033\", first_event.\"payload_034\" AS \"payload_034\", first_event.\"payload_035\" AS \"payload_035\", first_event.\"payload_036\" AS \"payload_036\", first_event.\"payload_037\" AS \"payload_037\", first_event.\"payload_038\" AS \"payload_038\", first_event.\"payload_039\" AS \"payload_039\", first_event.\"payload_040\" AS \"payload_040\", first_event.\"payload_041\" AS \"payload_041\", first_event.\"payload_042\" AS \"payload_042\", first_event.\"payload_043\" AS \"payload_043\", first_event.\"payload_044\" AS \"payload_044\", first_event.\"payload_045\" AS \"payload_045\", first_event.\"payload_046\" AS \"payload_046\", first_event.\"payload_047\" AS \"payload_047\", first_event.\"payload_048\" AS \"payload_048\", first_event.\"payload_049\" AS \"payload_049\", first_event.\"payload_050\" AS \"payload_050\", first_event.\"payload_051\" AS \"payload_051\", first_event.\"payload_052\" AS \"payload_052\"\n        FROM (\n          SELECT DISTINCT ON (c.satz_id) c.action, c.\"fa_nr_src\", c.\"satz_id\", c.\"erst_ae_dat\", c.\"satz_art\", c.\"kto_nr\", c.\"stat_menge\", c.\"ges_wert\", c.\"konto_roh\", c.\"ingested_at\", c.\"payload_001\", c.\"payload_002\", c.\"payload_003\", c.\"payload_004\", c.\"payload_005\", c.\"payload_006\", c.\"payload_007\", c.\"payload_008\", c.\"payload_009\", c.\"payload_010\", c.\"payload_011\", c.\"payload_012\", c.\"payload_013\", c.\"payload_014\", c.\"payload_015\", c.\"payload_016\", c.\"payload_017\", c.\"payload_018\", c.\"payload_019\", c.\"payload_020\", c.\"payload_021\", c.\"payload_022\", c.\"payload_023\", c.\"payload_024\", c.\"payload_025\", c.\"payload_026\", c.\"payload_027\", c.\"payload_028\", c.\"payload_029\", c.\"payload_030\", c.\"payload_031\", c.\"payload_032\", c.\"payload_033\", c.\"payload_034\", c.\"payload_035\", c.\"payload_036\", c.\"payload_037\", c.\"payload_038\", c.\"payload_039\", c.\"payload_040\", c.\"payload_041\", c.\"payload_042\", c.\"payload_043\", c.\"payload_044\", c.\"payload_045\", c.\"payload_046\", c.\"payload_047\", c.\"payload_048\", c.\"payload_049\", c.\"payload_050\", c.\"payload_051\", c.\"payload_052\"\n            FROM pgtrickle_changes.\"changes_a937ef9bf2946123\" c\n           WHERE c.lsn > '0/49AC708'::pg_lsn\n           ORDER BY c.satz_id, c.lsn, c.change_id\n        ) first_event\n       WHERE first_event.action = 'D'\n    )\nSELECT /* ffavail:silver-union */ a.fa_nr_src::bigint AS fa_nr_src,\n       a.satz_id,\n       a.erst_ae_dat::bigint AS erst_ae_dat,\n       a.satz_art,\n       a.kto_nr,\n       a.stat_menge,\n       a.ges_wert,\n       rtrim(translate(a.konto_roh, E'\\t\\n\\r', '   ')) AS konto_roh,\n       a.ingested_at,\n       rtrim(translate(a.payload_001, E'\\t\\n\\r', '   ')) AS payload_001,\n       rtrim(translate(a.payload_002, E'\\t\\n\\r', '   ')) AS payload_002,\n       rtrim(translate(a.payload_003, E'\\t\\n\\r', '   ')) AS payload_003,\n       rtrim(translate(a.payload_004, E'\\t\\n\\r', '   ')) AS payload_004,\n       rtrim(translate(a.payload_005, E'\\t\\n\\r', '   ')) AS payload_005,\n       rtrim(translate(a.payload_006, E'\\t\\n\\r', '   ')) AS payload_006,\n       rtrim(translate(a.payload_007, E'\\t\\n\\r', '   ')) AS payload_007,\n       rtrim(translate(a.payload_008, E'\\t\\n\\r', '   ')) AS payload_008,\n       rtrim(translate(a.payload_009, E'\\t\\n\\r', '   ')) AS payload_009,\n       rtrim(translate(a.payload_010, E'\\t\\n\\r', '   ')) AS payload_010,\n       rtrim(translate(a.payload_011, E'\\t\\n\\r', '   ')) AS payload_011,\n       rtrim(translate(a.payload_012, E'\\t\\n\\r', '   ')) AS payload_012,\n       rtrim(translate(a.payload_013, E'\\t\\n\\r', '   ')) AS payload_013,\n       rtrim(translate(a.payload_014, E'\\t\\n\\r', '   ')) AS payload_014,\n       rtrim(translate(a.payload_015, E'\\t\\n\\r', '   ')) AS payload_015,\n       rtrim(translate(a.payload_016, E'\\t\\n\\r', '   ')) AS payload_016,\n       rtrim(translate(a.payload_017, E'\\t\\n\\r', '   ')) AS payload_017,\n       rtrim(translate(a.payload_018, E'\\t\\n\\r', '   ')) AS payload_018,\n       rtrim(translate(a.payload_019, E'\\t\\n\\r', '   ')) AS payload_019,\n       rtrim(translate(a.payload_020, E'\\t\\n\\r', '   ')) AS payload_020,\n       rtrim(translate(a.payload_021, E'\\t\\n\\r', '   ')) AS payload_021,\n       rtrim(translate(a.payload_022, E'\\t\\n\\r', '   ')) AS payload_022,\n       rtrim(translate(a.payload_023, E'\\t\\n\\r', '   ')) AS payload_023,\n       rtrim(translate(a.payload_024, E'\\t\\n\\r', '   ')) AS payload_024,\n       rtrim(translate(a.payload_025, E'\\t\\n\\r', '   ')) AS payload_025,\n       rtrim(translate(a.payload_026, E'\\t\\n\\r', '   ')) AS payload_026,\n       rtrim(translate(a.payload_027, E'\\t\\n\\r', '   ')) AS payload_027,\n       rtrim(translate(a.payload_028, E'\\t\\n\\r', '   ')) AS payload_028,\n       rtrim(translate(a.payload_029, E'\\t\\n\\r', '   ')) AS payload_029,\n       rtrim(translate(a.payload_030, E'\\t\\n\\r', '   ')) AS payload_030,\n       rtrim(translate(a.payload_031, E'\\t\\n\\r', '   ')) AS payload_031,\n       rtrim(translate(a.payload_032, E'\\t\\n\\r', '   ')) AS payload_032,\n       rtrim(translate(a.payload_033, E'\\t\\n\\r', '   ')) AS payload_033,\n       rtrim(translate(a.payload_034, E'\\t\\n\\r', '   ')) AS payload_034,\n       rtrim(translate(a.payload_035, E'\\t\\n\\r', '   ')) AS payload_035,\n       rtrim(translate(a.payload_036, E'\\t\\n\\r', '   ')) AS payload_036,\n       rtrim(translate(a.payload_037, E'\\t\\n\\r', '   ')) AS payload_037,\n       rtrim(translate(a.payload_038, E'\\t\\n\\r', '   ')) AS payload_038,\n       rtrim(translate(a.payload_039, E'\\t\\n\\r', '   ')) AS payload_039,\n       rtrim(translate(a.payload_040, E'\\t\\n\\r', '   ')) AS payload_040,\n       rtrim(translate(a.payload_041, E'\\t\\n\\r', '   ')) AS payload_041,\n       rtrim(translate(a.payload_042, E'\\t\\n\\r', '   ')) AS payload_042,\n       rtrim(translate(a.payload_043, E'\\t\\n\\r', '   ')) AS payload_043,\n       rtrim(translate(a.payload_044, E'\\t\\n\\r', '   ')) AS payload_044,\n       rtrim(translate(a.payload_045, E'\\t\\n\\r', '   ')) AS payload_045,\n       rtrim(translate(a.payload_046, E'\\t\\n\\r', '   ')) AS payload_046,\n       rtrim(translate(a.payload_047, E'\\t\\n\\r', '   ')) AS payload_047,\n       rtrim(translate(a.payload_048, E'\\t\\n\\r', '   ')) AS payload_048,\n       rtrim(translate(a.payload_049, E'\\t\\n\\r', '   ')) AS payload_049,\n       rtrim(translate(a.payload_050, E'\\t\\n\\r', '   ')) AS payload_050,\n       rtrim(translate(a.payload_051, E'\\t\\n\\r', '   ')) AS payload_051,\n       rtrim(translate(a.payload_052, E'\\t\\n\\r', '   ')) AS payload_052\n  FROM frontier_source_a a\nUNION ALL\nSELECT /* ffavail:silver-union */ b.fa_nr_src::bigint AS fa_nr_src,\n       b.satz_id,\n       b.erst_ae_dat::bigint AS erst_ae_dat,\n       b.satz_art,\n       b.kto_nr,\n       b.stat_menge,\n       b.ges_wert,\n       rtrim(translate(b.konto_roh, E'\\t\\n\\r', '   ')) AS konto_roh,\n       b.ingested_at,\n       rtrim(translate(b.payload_001, E'\\t\\n\\r', '   ')) AS payload_001,\n       rtrim(translate(b.payload_002, E'\\t\\n\\r', '   ')) AS payload_002,\n       rtrim(translate(b.payload_003, E'\\t\\n\\r', '   ')) AS payload_003,\n       rtrim(translate(b.payload_004, E'\\t\\n\\r', '   ')) AS payload_004,\n       rtrim(translate(b.payload_005, E'\\t\\n\\r', '   ')) AS payload_005,\n       rtrim(translate(b.payload_006, E'\\t\\n\\r', '   ')) AS payload_006,\n       rtrim(translate(b.payload_007, E'\\t\\n\\r', '   ')) AS payload_007,\n       rtrim(translate(b.payload_008, E'\\t\\n\\r', '   ')) AS payload_008,\n       rtrim(translate(b.payload_009, E'\\t\\n\\r', '   ')) AS payload_009,\n       rtrim(translate(b.payload_010, E'\\t\\n\\r', '   ')) AS payload_010,\n       rtrim(translate(b.payload_011, E'\\t\\n\\r', '   ')) AS payload_011,\n       rtrim(translate(b.payload_012, E'\\t\\n\\r', '   ')) AS payload_012,\n       rtrim(translate(b.payload_013, E'\\t\\n\\r', '   ')) AS payload_013,\n       rtrim(translate(b.payload_014, E'\\t\\n\\r', '   ')) AS payload_014,\n       rtrim(translate(b.payload_015, E'\\t\\n\\r', '   ')) AS payload_015,\n       rtrim(translate(b.payload_016, E'\\t\\n\\r', '   ')) AS payload_016,\n       rtrim(translate(b.payload_017, E'\\t\\n\\r', '   ')) AS payload_017,\n       rtrim(translate(b.payload_018, E'\\t\\n\\r', '   ')) AS payload_018,\n       rtrim(translate(b.payload_019, E'\\t\\n\\r', '   ')) AS payload_019,\n       rtrim(translate(b.payload_020, E'\\t\\n\\r', '   ')) AS payload_020,\n       rtrim(translate(b.payload_021, E'\\t\\n\\r', '   ')) AS payload_021,\n       rtrim(translate(b.payload_022, E'\\t\\n\\r', '   ')) AS payload_022,\n       rtrim(translate(b.payload_023, E'\\t\\n\\r', '   ')) AS payload_023,\n       rtrim(translate(b.payload_024, E'\\t\\n\\r', '   ')) AS payload_024,\n       rtrim(translate(b.payload_025, E'\\t\\n\\r', '   ')) AS payload_025,\n       rtrim(translate(b.payload_026, E'\\t\\n\\r', '   ')) AS payload_026,\n       rtrim(translate(b.payload_027, E'\\t\\n\\r', '   ')) AS payload_027,\n       rtrim(translate(b.payload_028, E'\\t\\n\\r', '   ')) AS payload_028,\n       rtrim(translate(b.payload_029, E'\\t\\n\\r', '   ')) AS payload_029,\n       rtrim(translate(b.payload_030, E'\\t\\n\\r', '   ')) AS payload_030,\n       rtrim(translate(b.payload_031, E'\\t\\n\\r', '   ')) AS payload_031,\n       rtrim(translate(b.payload_032, E'\\t\\n\\r', '   ')) AS payload_032,\n       rtrim(translate(b.payload_033, E'\\t\\n\\r', '   ')) AS payload_033,\n       rtrim(translate(b.payload_034, E'\\t\\n\\r', '   ')) AS payload_034,\n       rtrim(translate(b.payload_035, E'\\t\\n\\r', '   ')) AS payload_035,\n       rtrim(translate(b.payload_036, E'\\t\\n\\r', '   ')) AS payload_036,\n       rtrim(translate(b.payload_037, E'\\t\\n\\r', '   ')) AS payload_037,\n       rtrim(translate(b.payload_038, E'\\t\\n\\r', '   ')) AS payload_038,\n       rtrim(translate(b.payload_039, E'\\t\\n\\r', '   ')) AS payload_039,\n       rtrim(translate(b.payload_040, E'\\t\\n\\r', '   ')) AS payload_040,\n       rtrim(translate(b.payload_041, E'\\t\\n\\r', '   ')) AS payload_041,\n       rtrim(translate(b.payload_042, E'\\t\\n\\r', '   ')) AS payload_042,\n       rtrim(translate(b.payload_043, E'\\t\\n\\r', '   ')) AS payload_043,\n       rtrim(translate(b.payload_044, E'\\t\\n\\r', '   ')) AS payload_044,\n       rtrim(translate(b.payload_045, E'\\t\\n\\r', '   ')) AS payload_045,\n       rtrim(translate(b.payload_046, E'\\t\\n\\r', '   ')) AS payload_046,\n       rtrim(translate(b.payload_047, E'\\t\\n\\r', '   ')) AS payload_047,\n       rtrim(translate(b.payload_048, E'\\t\\n\\r', '   ')) AS payload_048,\n       rtrim(translate(b.payload_049, E'\\t\\n\\r', '   ')) AS payload_049,\n       rtrim(translate(b.payload_050, E'\\t\\n\\r', '   ')) AS payload_050,\n       rtrim(translate(b.payload_051, E'\\t\\n\\r', '   ')) AS payload_051,\n       rtrim(translate(b.payload_052, E'\\t\\n\\r', '   ')) AS payload_052\n  FROM frontier_source_b b $$,\n  schedule => '1h', refresh_mode => 'FULL');\nSELECT pgtrickle.create_stream_table(name => 'oracle_1.umsatz_kunde_monat', query => $$ SELECT /* ffavail:gold-sum-count */ u.fa_nr_src, u.erst_ae_dat / 100 AS jahrmonat,\n       u.satz_art, u.kto_nr, sum(u.stat_menge) AS menge,\n       sum(CASE WHEN u.satz_art = 4 THEN -u.ges_wert ELSE u.ges_wert END) AS wert,\n       count(*) AS saetze\n  FROM (SELECT fa_nr_src, erst_ae_dat, satz_art, kto_nr, stat_menge, ges_wert\n          FROM oracle_1.umsatzstatistik) u\n GROUP BY u.fa_nr_src, u.erst_ae_dat / 100, u.satz_art, u.kto_nr $$,\n  schedule => '1h', refresh_mode => 'FULL');\nWARNING:  [pg_trickle] ALWAYS_FULL: The stream table is configured for FULL refreshes. HINT: Use a supported rewrite for differential maintenance, or keep FULL explicitly if that is intentional.\nWARNING:  [pg_trickle] SOURCE_IDENTITY_INADEQUATE: Source table pgtrickle_changes.changes_819cdbe271a0d995 has no PRIMARY KEY; change identity falls back to content hashing. HINT: Add a stable PRIMARY KEY or suitable replica identity for reliable, faster maintenance.\nWARNING:  [pg_trickle] SOURCE_IDENTITY_INADEQUATE: Source table pgtrickle_changes.changes_a937ef9bf2946123 has no PRIMARY KEY; change identity falls back to content hashing. HINT: Add a stable PRIMARY KEY or suitable replica identity for reliable, faster maintenance.\nERROR:  pg_trickle: creating triggers on change buffer tables (schema 'pgtrickle_changes') is not allowed. These tables are managed internally by pg_trickle for change data capture.\n"
+      },
+      "differential_cycles": {
+        "passed": false,
+        "error": "command failed (1): psql -h 127.0.0.1 -p 57703 -U postgres -d postgres -X -qAt -v ON_ERROR_STOP=1 -c SELECT coalesce(json_agg(json_build_object('pgt_name',pgt_name,'action',action,'status',status,'start_time',start_time,'duration_ms',duration_ms)\n              ORDER BY start_time)::text, '[]')\n              FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id)\n             WHERE s.pgt_schema IN ('silver_1','gold_1') AND h.start_time >= '2026-12-06 12:09:07.686394+00'\nERROR:  column reference \"status\" is ambiguous\nLINE 1: ...ject('pgt_name',pgt_name,'action',action,'status',status,'st...\n                                                             ^\n"
+      },
+      "differential_plan_evidence": {
+        "auto_explain_plan_records": 4500,
+        "phase_plan_records": {},
+        "phase_evidence_method": "auto_explain plan log timestamps intersected with pgt_shadow_builds state transitions; raw server log retained",
+        "shadow_relation_mentions": 0,
+        "shadow_diff_relation_mentions": 0,
+        "bounded_source_temp_mentions": 2,
+        "actual_buffer_plan_markers": 29168,
+        "raw_log_file": "../postgres-server.log.gz",
+        "note": "auto_explain is configured with nested statements, ANALYZE, BUFFERS, and JSON; inspect the raw log for per-phase plans."
+      },
+      "oracle_after_five_cycles": {
+        "passed": false,
+        "error": "command failed (1): psql -h 127.0.0.1 -p 57703 -U postgres -d postgres -X -qAt -v ON_ERROR_STOP=1 -c CREATE SCHEMA oracle_1;\nERROR:  schema \"oracle_1\" already exists\n"
+      },
+      "latencies_ms": {
+        "writer": {
+          "samples": 0,
+          "p50_ms": null,
+          "p95_ms": null,
+          "p99_ms": null,
+          "max_ms": null
+        },
+        "reader_silver": {
+          "samples": 4763,
+          "p50_ms": 0.0,
+          "p95_ms": 0.0,
+          "p99_ms": 0.0,
+          "max_ms": 0.0
+        },
+        "reader_gold": {
+          "samples": 2381,
+          "p50_ms": 0.0,
+          "p95_ms": 0.0,
+          "p99_ms": 0.0,
+          "max_ms": 0.0
+        },
+        "other_writer": {
+          "samples": 0,
+          "p50_ms": null,
+          "p95_ms": null,
+          "p99_ms": null,
+          "max_ms": null
+        }
+      },
+      "application_disruption": {
+        "writer": {
+          "baseline_p50_ms": null,
+          "transactions_during_refresh": 0,
+          "excess_latency_ms": null
+        },
+        "reader_silver": {
+          "baseline_p50_ms": null,
+          "transactions_during_refresh": 0,
+          "excess_latency_ms": null
+        },
+        "reader_gold": {
+          "baseline_p50_ms": null,
+          "transactions_during_refresh": 0,
+          "excess_latency_ms": null
+        },
+        "other_writer": {
+          "baseline_p50_ms": null,
+          "transactions_during_refresh": 0,
+          "excess_latency_ms": null
+        }
+      },
+      "lock_metrics": {
+        "method": "sampled pg_locks intervals at 10 Hz; each estimate has approximately 100 ms sampling resolution",
+        "source_writer_wait_ms": {
+          "samples": 0,
+          "p50_ms": null,
+          "p95_ms": null,
+          "p99_ms": null,
+          "max_ms": null
+        },
+        "silver_reader_wait_ms": {
+          "samples": 0,
+          "p50_ms": null,
+          "p95_ms": null,
+          "p99_ms": null,
+          "max_ms": null
+        },
+        "gold_reader_wait_ms": {
+          "samples": 0,
+          "p50_ms": null,
+          "p95_ms": null,
+          "p99_ms": null,
+          "max_ms": null
+        },
+        "source_share_lock_hold_ms": {
+          "samples": 0,
+          "p50_ms": null,
+          "p95_ms": null,
+          "p99_ms": null,
+          "max_ms": null
+        },
+        "silver_access_exclusive_lock_hold_ms": {
+          "samples": 0,
+          "p50_ms": null,
+          "p95_ms": null,
+          "p99_ms": null,
+          "max_ms": null
+        }
+      },
+      "resource_metrics": {
+        "samples": 2,
+        "peaks": {
+          "database_bytes": 216479423.0,
+          "wal_bytes": 218371028.0,
+          "wal_files_bytes": 268435456.0,
+          "pinned_buffer_bytes": 0.0,
+          "pinned_buffer_rows": 0.0,
+          "pin_relation_bytes": 0.0
+        },
+        "retention_pin_growth": {
+          "buffer_bytes_over_first_sample": 0.0,
+          "buffer_rows_over_first_sample": 0.0
+        },
+        "wal_generated_bytes": 37371973.0,
+        "peak_database_plus_wal_bytes": 484914879,
+        "silver_staleness_ms": {
+          "samples": 2,
+          "p50_ms": 29333329076.276,
+          "p95_ms": 29333329838.8919,
+          "p99_ms": 29333329906.679977,
+          "max_ms": 29333329923.627
+        },
+        "gold_refresh_age_ms": {
+          "samples": 2,
+          "p50_ms": 8346.012,
+          "p95_ms": 9160.8225,
+          "p99_ms": 9233.2501,
+          "max_ms": 9251.357
+        },
+        "unrelated_stream_progress": {
+          "completed_refreshes_during_sampling": 0,
+          "last_refresh_observed_at": "2026-12-06 12:08:43.736514+00"
+        }
+      },
+      "plan_evidence": {
+        "auto_explain_plan_records": 6650,
+        "phase_plan_records": {},
+        "phase_evidence_method": "auto_explain plan log timestamps intersected with pgt_shadow_builds state transitions; raw server log retained",
+        "shadow_relation_mentions": 0,
+        "shadow_diff_relation_mentions": 0,
+        "bounded_source_temp_mentions": 4,
+        "actual_buffer_plan_markers": 42806,
+        "raw_log_file": "../postgres-server.log.gz",
+        "note": "auto_explain is configured with nested statements, ANALYZE, BUFFERS, and JSON; inspect the raw log for per-phase plans."
+      },
+      "finished_at": "2026-12-06T12:09:09.695716+00:00",
+      "artifact_path": "benchmarks/full-refresh-availability/results/20261206T120827Z-13256/run-1-insert-locked"
+    },
+    {
+      "run_id": 2,
+      "mode": "insert",
+      "strategy": "shadow",
+      "rows": 100000,
+      "seed": 1561,
+      "started_at": "2026-12-06T12:09:23.948909+00:00",
+      "outcome": "FAIL",
+      "topology": {
+        "silver": 55066624,
+        "gold": 46039040,
+        "source_a": 37044224,
+        "source_b": 3293184,
+        "gold_consumers": 1,
+        "gold_consumer_names": [
+          "gold_2.umsatz_kunde_monat"
+        ],
+        "wal_bytes_start": 705482208,
+        "strategy": "locked",
+        "pg_version": "18.7 (Debian 18.7-1.pgdg12+2)",
+        "initial_rows": 100000,
+        "source_a_rows": 92000,
+        "source_b_rows": 8000
+      },
+      "headroom": {
+        "available_bytes_before_refresh": 349774462976,
+        "required_2_5x_bytes": 137666560,
+        "sufficient": true
+      },
+      "refresh_plan_evidence": {
+        "auto_explain_plan_records": 3377,
+        "phase_plan_records": {
+          "bulk_build": 0,
+          "catch_up": 0,
+          "downstream_diff_staging": 0
+        },
+        "phase_evidence_method": "auto_explain plan log timestamps intersected with pgt_shadow_builds state transitions; raw server log retained",
+        "shadow_relation_mentions": 37,
+        "shadow_diff_relation_mentions": 0,
+        "bounded_source_temp_mentions": 0,
+        "actual_buffer_plan_markers": 20416,
+        "raw_log_file": "../postgres-server.log.gz",
+        "note": "auto_explain is configured with nested statements, ANALYZE, BUFFERS, and JSON; inspect the raw log for per-phase plans."
+      },
+      "refresh": {
+        "build_id": 1,
+        "state": "FAILED",
+        "elapsed_ms": 6246,
+        "started_epoch_us": 1796558979659547,
+        "finished_epoch_us": 1796558985905493,
+        "latest": {
+          "build_id": 1,
+          "pgt_id": 5,
+          "pgt_schema": "silver_2",
+          "pgt_name": "umsatzstatistik",
+          "generation": 1,
+          "state": "FAILED",
+          "trigger_kind": "MANUAL_FULL",
+          "owner_lock_key": 5999357653610921985,
+          "worker_pid": 185,
+          "helper_pid": 186,
+          "live_relid": "18200",
+          "shadow_relid": "18345",
+          "shadow_table_name": "__pgt_shadow_5_1",
+          "diff_relid": null,
+          "diff_table_name": null,
+          "retired_relid": null,
+          "retired_table_name": null,
+          "start_contract_gen": 8,
+          "storage_fingerprint": "\\xb1e36c9df8b5d39fa849fa144c249b7b58901794ce296374c2aff05dbd5e4686",
+          "shadow_fingerprint": null,
+          "frozen_sources": [
+            {
+              "relkind": "r",
+              "buffer_oid": 18212,
+              "source_oid": 18051
+            },
+            {
+              "relkind": "r",
+              "buffer_oid": 18230,
+              "source_oid": 18119
+            }
+          ],
+          "frozen_downstreams": [],
+          "diff_from_frontier": null,
+          "diff_to_frontier": null,
+          "baseline_frontier": null,
+          "shadow_frontier": null,
+          "pin_frontier": null,
+          "catchup_rounds": 0,
+          "no_progress_rounds": 0,
+          "last_catchup_rows": 0,
+          "snapshot_queue_ms": null,
+          "snapshot_hold_ms": null,
+          "bulk_build_ms": null,
+          "index_build_ms": null,
+          "catchup_total_ms": null,
+          "diff_stage_ms": null,
+          "cutover_queue_ms": null,
+          "cutover_hold_ms": null,
+          "cutover_commit_ms": null,
+          "error_code": "SHADOW_SNAPSHOT_TIMEOUT",
+          "error_detail": "shadow snapshot handoff aborted",
+          "started_at": "2026-12-06T12:09:40.040606+00:00",
+          "updated_at": "2026-12-06T12:09:45.515269+00:00",
+          "completed_at": "2026-12-06T12:09:45.515269+00:00"
+        },
+        "status_sample_count": 18,
+        "status_file": "build-status.jsonl"
+      },
+      "oracle_immediate": {
+        "passed": false,
+        "error": "command failed (1): psql -h 127.0.0.1 -p 57703 -U postgres -d postgres -X -qAt -v ON_ERROR_STOP=1 -c SELECT pgtrickle.create_stream_table(name => 'oracle_2.umsatzstatistik', query => $$ WITH frontier_source_a AS (\n      SELECT base.\"fa_nr_src\", base.\"satz_id\", base.\"erst_ae_dat\", base.\"satz_art\", base.\"kto_nr\", base.\"stat_menge\", base.\"ges_wert\", base.\"konto_roh\", base.\"ingested_at\", base.\"payload_001\", base.\"payload_002\", base.\"payload_003\", base.\"payload_004\", base.\"payload_005\", base.\"payload_006\", base.\"payload_007\", base.\"payload_008\", base.\"payload_009\", base.\"payload_010\", base.\"payload_011\", base.\"payload_012\", base.\"payload_013\", base.\"payload_014\", base.\"payload_015\", base.\"payload_016\", base.\"payload_017\", base.\"payload_018\", base.\"payload_019\", base.\"payload_020\", base.\"payload_021\", base.\"payload_022\", base.\"payload_023\", base.\"payload_024\", base.\"payload_025\", base.\"payload_026\", base.\"payload_027\", base.\"payload_028\", base.\"payload_029\", base.\"payload_030\", base.\"payload_031\", base.\"payload_032\", base.\"payload_033\", base.\"payload_034\", base.\"payload_035\", base.\"payload_036\", base.\"payload_037\", base.\"payload_038\", base.\"payload_039\", base.\"payload_040\", base.\"payload_041\", base.\"payload_042\", base.\"payload_043\", base.\"payload_044\", base.\"payload_045\", base.\"payload_046\", base.\"payload_047\", base.\"payload_048\", base.\"payload_049\", base.\"payload_050\", base.\"payload_051\", base.\"payload_052\"\n        FROM ffsrc_2.erp_sales_a base\n       WHERE NOT EXISTS (\n         SELECT 1 FROM pgtrickle_changes.\"changes_d9cf219659f81d64\" c\n          WHERE c.satz_id = base.satz_id AND c.lsn > '0/24300FD8'::pg_lsn)\n      UNION ALL\n      SELECT first_event.\"fa_nr_src\" AS \"fa_nr_src\", first_event.\"satz_id\" AS \"satz_id\", first_event.\"erst_ae_dat\" AS \"erst_ae_dat\", first_event.\"satz_art\" AS \"satz_art\", first_event.\"kto_nr\" AS \"kto_nr\", first_event.\"stat_menge\" AS \"stat_menge\", first_event.\"ges_wert\" AS \"ges_wert\", first_event.\"konto_roh\" AS \"konto_roh\", first_event.\"ingested_at\" AS \"ingested_at\", first_event.\"payload_001\" AS \"payload_001\", first_event.\"payload_002\" AS \"payload_002\", first_event.\"payload_003\" AS \"payload_003\", first_event.\"payload_004\" AS \"payload_004\", first_event.\"payload_005\" AS \"payload_005\", first_event.\"payload_006\" AS \"payload_006\", first_event.\"payload_007\" AS \"payload_007\", first_event.\"payload_008\" AS \"payload_008\", first_event.\"payload_009\" AS \"payload_009\", first_event.\"payload_010\" AS \"payload_010\", first_event.\"payload_011\" AS \"payload_011\", first_event.\"payload_012\" AS \"payload_012\", first_event.\"payload_013\" AS \"payload_013\", first_event.\"payload_014\" AS \"payload_014\", first_event.\"payload_015\" AS \"payload_015\", first_event.\"payload_016\" AS \"payload_016\", first_event.\"payload_017\" AS \"payload_017\", first_event.\"payload_018\" AS \"payload_018\", first_event.\"payload_019\" AS \"payload_019\", first_event.\"payload_020\" AS \"payload_020\", first_event.\"payload_021\" AS \"payload_021\", first_event.\"payload_022\" AS \"payload_022\", first_event.\"payload_023\" AS \"payload_023\", first_event.\"payload_024\" AS \"payload_024\", first_event.\"payload_025\" AS \"payload_025\", first_event.\"payload_026\" AS \"payload_026\", first_event.\"payload_027\" AS \"payload_027\", first_event.\"payload_028\" AS \"payload_028\", first_event.\"payload_029\" AS \"payload_029\", first_event.\"payload_030\" AS \"payload_030\", first_event.\"payload_031\" AS \"payload_031\", first_event.\"payload_032\" AS \"payload_032\", first_event.\"payload_033\" AS \"payload_033\", first_event.\"payload_034\" AS \"payload_034\", first_event.\"payload_035\" AS \"payload_035\", first_event.\"payload_036\" AS \"payload_036\", first_event.\"payload_037\" AS \"payload_037\", first_event.\"payload_038\" AS \"payload_038\", first_event.\"payload_039\" AS \"payload_039\", first_event.\"payload_040\" AS \"payload_040\", first_event.\"payload_041\" AS \"payload_041\", first_event.\"payload_042\" AS \"payload_042\", first_event.\"payload_043\" AS \"payload_043\", first_event.\"payload_044\" AS \"payload_044\", first_event.\"payload_045\" AS \"payload_045\", first_event.\"payload_046\" AS \"payload_046\", first_event.\"payload_047\" AS \"payload_047\", first_event.\"payload_048\" AS \"payload_048\", first_event.\"payload_049\" AS \"payload_049\", first_event.\"payload_050\" AS \"payload_050\", first_event.\"payload_051\" AS \"payload_051\", first_event.\"payload_052\" AS \"payload_052\"\n        FROM (\n          SELECT DISTINCT ON (c.satz_id) c.action, c.\"fa_nr_src\", c.\"satz_id\", c.\"erst_ae_dat\", c.\"satz_art\", c.\"kto_nr\", c.\"stat_menge\", c.\"ges_wert\", c.\"konto_roh\", c.\"ingested_at\", c.\"payload_001\", c.\"payload_002\", c.\"payload_003\", c.\"payload_004\", c.\"payload_005\", c.\"payload_006\", c.\"payload_007\", c.\"payload_008\", c.\"payload_009\", c.\"payload_010\", c.\"payload_011\", c.\"payload_012\", c.\"payload_013\", c.\"payload_014\", c.\"payload_015\", c.\"payload_016\", c.\"payload_017\", c.\"payload_018\", c.\"payload_019\", c.\"payload_020\", c.\"payload_021\", c.\"payload_022\", c.\"payload_023\", c.\"payload_024\", c.\"payload_025\", c.\"payload_026\", c.\"payload_027\", c.\"payload_028\", c.\"payload_029\", c.\"payload_030\", c.\"payload_031\", c.\"payload_032\", c.\"payload_033\", c.\"payload_034\", c.\"payload_035\", c.\"payload_036\", c.\"payload_037\", c.\"payload_038\", c.\"payload_039\", c.\"payload_040\", c.\"payload_041\", c.\"payload_042\", c.\"payload_043\", c.\"payload_044\", c.\"payload_045\", c.\"payload_046\", c.\"payload_047\", c.\"payload_048\", c.\"payload_049\", c.\"payload_050\", c.\"payload_051\", c.\"payload_052\"\n            FROM pgtrickle_changes.\"changes_d9cf219659f81d64\" c\n           WHERE c.lsn > '0/24300FD8'::pg_lsn\n           ORDER BY c.satz_id, c.lsn, c.change_id\n        ) first_event\n       WHERE first_event.action = 'D'\n    ),\nfrontier_source_b AS (\n      SELECT base.\"fa_nr_src\", base.\"satz_id\", base.\"erst_ae_dat\", base.\"satz_art\", base.\"kto_nr\", base.\"stat_menge\", base.\"ges_wert\", base.\"konto_roh\", base.\"ingested_at\", base.\"payload_001\", base.\"payload_002\", base.\"payload_003\", base.\"payload_004\", base.\"payload_005\", base.\"payload_006\", base.\"payload_007\", base.\"payload_008\", base.\"payload_009\", base.\"payload_010\", base.\"payload_011\", base.\"payload_012\", base.\"payload_013\", base.\"payload_014\", base.\"payload_015\", base.\"payload_016\", base.\"payload_017\", base.\"payload_018\", base.\"payload_019\", base.\"payload_020\", base.\"payload_021\", base.\"payload_022\", base.\"payload_023\", base.\"payload_024\", base.\"payload_025\", base.\"payload_026\", base.\"payload_027\", base.\"payload_028\", base.\"payload_029\", base.\"payload_030\", base.\"payload_031\", base.\"payload_032\", base.\"payload_033\", base.\"payload_034\", base.\"payload_035\", base.\"payload_036\", base.\"payload_037\", base.\"payload_038\", base.\"payload_039\", base.\"payload_040\", base.\"payload_041\", base.\"payload_042\", base.\"payload_043\", base.\"payload_044\", base.\"payload_045\", base.\"payload_046\", base.\"payload_047\", base.\"payload_048\", base.\"payload_049\", base.\"payload_050\", base.\"payload_051\", base.\"payload_052\"\n        FROM ffsrc_2.erp_sales_b base\n       WHERE NOT EXISTS (\n         SELECT 1 FROM pgtrickle_changes.\"changes_4b8cc3072fb6c424\" c\n          WHERE c.satz_id = base.satz_id AND c.lsn > '0/24300FD8'::pg_lsn)\n      UNION ALL\n      SELECT first_event.\"fa_nr_src\" AS \"fa_nr_src\", first_event.\"satz_id\" AS \"satz_id\", first_event.\"erst_ae_dat\" AS \"erst_ae_dat\", first_event.\"satz_art\" AS \"satz_art\", first_event.\"kto_nr\" AS \"kto_nr\", first_event.\"stat_menge\" AS \"stat_menge\", first_event.\"ges_wert\" AS \"ges_wert\", first_event.\"konto_roh\" AS \"konto_roh\", first_event.\"ingested_at\" AS \"ingested_at\", first_event.\"payload_001\" AS \"payload_001\", first_event.\"payload_002\" AS \"payload_002\", first_event.\"payload_003\" AS \"payload_003\", first_event.\"payload_004\" AS \"payload_004\", first_event.\"payload_005\" AS \"payload_005\", first_event.\"payload_006\" AS \"payload_006\", first_event.\"payload_007\" AS \"payload_007\", first_event.\"payload_008\" AS \"payload_008\", first_event.\"payload_009\" AS \"payload_009\", first_event.\"payload_010\" AS \"payload_010\", first_event.\"payload_011\" AS \"payload_011\", first_event.\"payload_012\" AS \"payload_012\", first_event.\"payload_013\" AS \"payload_013\", first_event.\"payload_014\" AS \"payload_014\", first_event.\"payload_015\" AS \"payload_015\", first_event.\"payload_016\" AS \"payload_016\", first_event.\"payload_017\" AS \"payload_017\", first_event.\"payload_018\" AS \"payload_018\", first_event.\"payload_019\" AS \"payload_019\", first_event.\"payload_020\" AS \"payload_020\", first_event.\"payload_021\" AS \"payload_021\", first_event.\"payload_022\" AS \"payload_022\", first_event.\"payload_023\" AS \"payload_023\", first_event.\"payload_024\" AS \"payload_024\", first_event.\"payload_025\" AS \"payload_025\", first_event.\"payload_026\" AS \"payload_026\", first_event.\"payload_027\" AS \"payload_027\", first_event.\"payload_028\" AS \"payload_028\", first_event.\"payload_029\" AS \"payload_029\", first_event.\"payload_030\" AS \"payload_030\", first_event.\"payload_031\" AS \"payload_031\", first_event.\"payload_032\" AS \"payload_032\", first_event.\"payload_033\" AS \"payload_033\", first_event.\"payload_034\" AS \"payload_034\", first_event.\"payload_035\" AS \"payload_035\", first_event.\"payload_036\" AS \"payload_036\", first_event.\"payload_037\" AS \"payload_037\", first_event.\"payload_038\" AS \"payload_038\", first_event.\"payload_039\" AS \"payload_039\", first_event.\"payload_040\" AS \"payload_040\", first_event.\"payload_041\" AS \"payload_041\", first_event.\"payload_042\" AS \"payload_042\", first_event.\"payload_043\" AS \"payload_043\", first_event.\"payload_044\" AS \"payload_044\", first_event.\"payload_045\" AS \"payload_045\", first_event.\"payload_046\" AS \"payload_046\", first_event.\"payload_047\" AS \"payload_047\", first_event.\"payload_048\" AS \"payload_048\", first_event.\"payload_049\" AS \"payload_049\", first_event.\"payload_050\" AS \"payload_050\", first_event.\"payload_051\" AS \"payload_051\", first_event.\"payload_052\" AS \"payload_052\"\n        FROM (\n          SELECT DISTINCT ON (c.satz_id) c.action, c.\"fa_nr_src\", c.\"satz_id\", c.\"erst_ae_dat\", c.\"satz_art\", c.\"kto_nr\", c.\"stat_menge\", c.\"ges_wert\", c.\"konto_roh\", c.\"ingested_at\", c.\"payload_001\", c.\"payload_002\", c.\"payload_003\", c.\"payload_004\", c.\"payload_005\", c.\"payload_006\", c.\"payload_007\", c.\"payload_008\", c.\"payload_009\", c.\"payload_010\", c.\"payload_011\", c.\"payload_012\", c.\"payload_013\", c.\"payload_014\", c.\"payload_015\", c.\"payload_016\", c.\"payload_017\", c.\"payload_018\", c.\"payload_019\", c.\"payload_020\", c.\"payload_021\", c.\"payload_022\", c.\"payload_023\", c.\"payload_024\", c.\"payload_025\", c.\"payload_026\", c.\"payload_027\", c.\"payload_028\", c.\"payload_029\", c.\"payload_030\", c.\"payload_031\", c.\"payload_032\", c.\"payload_033\", c.\"payload_034\", c.\"payload_035\", c.\"payload_036\", c.\"payload_037\", c.\"payload_038\", c.\"payload_039\", c.\"payload_040\", c.\"payload_041\", c.\"payload_042\", c.\"payload_043\", c.\"payload_044\", c.\"payload_045\", c.\"payload_046\", c.\"payload_047\", c.\"payload_048\", c.\"payload_049\", c.\"payload_050\", c.\"payload_051\", c.\"payload_052\"\n            FROM pgtrickle_changes.\"changes_4b8cc3072fb6c424\" c\n           WHERE c.lsn > '0/24300FD8'::pg_lsn\n           ORDER BY c.satz_id, c.lsn, c.change_id\n        ) first_event\n       WHERE first_event.action = 'D'\n    )\nSELECT /* ffavail:silver-union */ a.fa_nr_src::bigint AS fa_nr_src,\n       a.satz_id,\n       a.erst_ae_dat::bigint AS erst_ae_dat,\n       a.satz_art,\n       a.kto_nr,\n       a.stat_menge,\n       a.ges_wert,\n       rtrim(translate(a.konto_roh, E'\\t\\n\\r', '   ')) AS konto_roh,\n       a.ingested_at,\n       rtrim(translate(a.payload_001, E'\\t\\n\\r', '   ')) AS payload_001,\n       rtrim(translate(a.payload_002, E'\\t\\n\\r', '   ')) AS payload_002,\n       rtrim(translate(a.payload_003, E'\\t\\n\\r', '   ')) AS payload_003,\n       rtrim(translate(a.payload_004, E'\\t\\n\\r', '   ')) AS payload_004,\n       rtrim(translate(a.payload_005, E'\\t\\n\\r', '   ')) AS payload_005,\n       rtrim(translate(a.payload_006, E'\\t\\n\\r', '   ')) AS payload_006,\n       rtrim(translate(a.payload_007, E'\\t\\n\\r', '   ')) AS payload_007,\n       rtrim(translate(a.payload_008, E'\\t\\n\\r', '   ')) AS payload_008,\n       rtrim(translate(a.payload_009, E'\\t\\n\\r', '   ')) AS payload_009,\n       rtrim(translate(a.payload_010, E'\\t\\n\\r', '   ')) AS payload_010,\n       rtrim(translate(a.payload_011, E'\\t\\n\\r', '   ')) AS payload_011,\n       rtrim(translate(a.payload_012, E'\\t\\n\\r', '   ')) AS payload_012,\n       rtrim(translate(a.payload_013, E'\\t\\n\\r', '   ')) AS payload_013,\n       rtrim(translate(a.payload_014, E'\\t\\n\\r', '   ')) AS payload_014,\n       rtrim(translate(a.payload_015, E'\\t\\n\\r', '   ')) AS payload_015,\n       rtrim(translate(a.payload_016, E'\\t\\n\\r', '   ')) AS payload_016,\n       rtrim(translate(a.payload_017, E'\\t\\n\\r', '   ')) AS payload_017,\n       rtrim(translate(a.payload_018, E'\\t\\n\\r', '   ')) AS payload_018,\n       rtrim(translate(a.payload_019, E'\\t\\n\\r', '   ')) AS payload_019,\n       rtrim(translate(a.payload_020, E'\\t\\n\\r', '   ')) AS payload_020,\n       rtrim(translate(a.payload_021, E'\\t\\n\\r', '   ')) AS payload_021,\n       rtrim(translate(a.payload_022, E'\\t\\n\\r', '   ')) AS payload_022,\n       rtrim(translate(a.payload_023, E'\\t\\n\\r', '   ')) AS payload_023,\n       rtrim(translate(a.payload_024, E'\\t\\n\\r', '   ')) AS payload_024,\n       rtrim(translate(a.payload_025, E'\\t\\n\\r', '   ')) AS payload_025,\n       rtrim(translate(a.payload_026, E'\\t\\n\\r', '   ')) AS payload_026,\n       rtrim(translate(a.payload_027, E'\\t\\n\\r', '   ')) AS payload_027,\n       rtrim(translate(a.payload_028, E'\\t\\n\\r', '   ')) AS payload_028,\n       rtrim(translate(a.payload_029, E'\\t\\n\\r', '   ')) AS payload_029,\n       rtrim(translate(a.payload_030, E'\\t\\n\\r', '   ')) AS payload_030,\n       rtrim(translate(a.payload_031, E'\\t\\n\\r', '   ')) AS payload_031,\n       rtrim(translate(a.payload_032, E'\\t\\n\\r', '   ')) AS payload_032,\n       rtrim(translate(a.payload_033, E'\\t\\n\\r', '   ')) AS payload_033,\n       rtrim(translate(a.payload_034, E'\\t\\n\\r', '   ')) AS payload_034,\n       rtrim(translate(a.payload_035, E'\\t\\n\\r', '   ')) AS payload_035,\n       rtrim(translate(a.payload_036, E'\\t\\n\\r', '   ')) AS payload_036,\n       rtrim(translate(a.payload_037, E'\\t\\n\\r', '   ')) AS payload_037,\n       rtrim(translate(a.payload_038, E'\\t\\n\\r', '   ')) AS payload_038,\n       rtrim(translate(a.payload_039, E'\\t\\n\\r', '   ')) AS payload_039,\n       rtrim(translate(a.payload_040, E'\\t\\n\\r', '   ')) AS payload_040,\n       rtrim(translate(a.payload_041, E'\\t\\n\\r', '   ')) AS payload_041,\n       rtrim(translate(a.payload_042, E'\\t\\n\\r', '   ')) AS payload_042,\n       rtrim(translate(a.payload_043, E'\\t\\n\\r', '   ')) AS payload_043,\n       rtrim(translate(a.payload_044, E'\\t\\n\\r', '   ')) AS payload_044,\n       rtrim(translate(a.payload_045, E'\\t\\n\\r', '   ')) AS payload_045,\n       rtrim(translate(a.payload_046, E'\\t\\n\\r', '   ')) AS payload_046,\n       rtrim(translate(a.payload_047, E'\\t\\n\\r', '   ')) AS payload_047,\n       rtrim(translate(a.payload_048, E'\\t\\n\\r', '   ')) AS payload_048,\n       rtrim(translate(a.payload_049, E'\\t\\n\\r', '   ')) AS payload_049,\n       rtrim(translate(a.payload_050, E'\\t\\n\\r', '   ')) AS payload_050,\n       rtrim(translate(a.payload_051, E'\\t\\n\\r', '   ')) AS payload_051,\n       rtrim(translate(a.payload_052, E'\\t\\n\\r', '   ')) AS payload_052\n  FROM frontier_source_a a\nUNION ALL\nSELECT /* ffavail:silver-union */ b.fa_nr_src::bigint AS fa_nr_src,\n       b.satz_id,\n       b.erst_ae_dat::bigint AS erst_ae_dat,\n       b.satz_art,\n       b.kto_nr,\n       b.stat_menge,\n       b.ges_wert,\n       rtrim(translate(b.konto_roh, E'\\t\\n\\r', '   ')) AS konto_roh,\n       b.ingested_at,\n       rtrim(translate(b.payload_001, E'\\t\\n\\r', '   ')) AS payload_001,\n       rtrim(translate(b.payload_002, E'\\t\\n\\r', '   ')) AS payload_002,\n       rtrim(translate(b.payload_003, E'\\t\\n\\r', '   ')) AS payload_003,\n       rtrim(translate(b.payload_004, E'\\t\\n\\r', '   ')) AS payload_004,\n       rtrim(translate(b.payload_005, E'\\t\\n\\r', '   ')) AS payload_005,\n       rtrim(translate(b.payload_006, E'\\t\\n\\r', '   ')) AS payload_006,\n       rtrim(translate(b.payload_007, E'\\t\\n\\r', '   ')) AS payload_007,\n       rtrim(translate(b.payload_008, E'\\t\\n\\r', '   ')) AS payload_008,\n       rtrim(translate(b.payload_009, E'\\t\\n\\r', '   ')) AS payload_009,\n       rtrim(translate(b.payload_010, E'\\t\\n\\r', '   ')) AS payload_010,\n       rtrim(translate(b.payload_011, E'\\t\\n\\r', '   ')) AS payload_011,\n       rtrim(translate(b.payload_012, E'\\t\\n\\r', '   ')) AS payload_012,\n       rtrim(translate(b.payload_013, E'\\t\\n\\r', '   ')) AS payload_013,\n       rtrim(translate(b.payload_014, E'\\t\\n\\r', '   ')) AS payload_014,\n       rtrim(translate(b.payload_015, E'\\t\\n\\r', '   ')) AS payload_015,\n       rtrim(translate(b.payload_016, E'\\t\\n\\r', '   ')) AS payload_016,\n       rtrim(translate(b.payload_017, E'\\t\\n\\r', '   ')) AS payload_017,\n       rtrim(translate(b.payload_018, E'\\t\\n\\r', '   ')) AS payload_018,\n       rtrim(translate(b.payload_019, E'\\t\\n\\r', '   ')) AS payload_019,\n       rtrim(translate(b.payload_020, E'\\t\\n\\r', '   ')) AS payload_020,\n       rtrim(translate(b.payload_021, E'\\t\\n\\r', '   ')) AS payload_021,\n       rtrim(translate(b.payload_022, E'\\t\\n\\r', '   ')) AS payload_022,\n       rtrim(translate(b.payload_023, E'\\t\\n\\r', '   ')) AS payload_023,\n       rtrim(translate(b.payload_024, E'\\t\\n\\r', '   ')) AS payload_024,\n       rtrim(translate(b.payload_025, E'\\t\\n\\r', '   ')) AS payload_025,\n       rtrim(translate(b.payload_026, E'\\t\\n\\r', '   ')) AS payload_026,\n       rtrim(translate(b.payload_027, E'\\t\\n\\r', '   ')) AS payload_027,\n       rtrim(translate(b.payload_028, E'\\t\\n\\r', '   ')) AS payload_028,\n       rtrim(translate(b.payload_029, E'\\t\\n\\r', '   ')) AS payload_029,\n       rtrim(translate(b.payload_030, E'\\t\\n\\r', '   ')) AS payload_030,\n       rtrim(translate(b.payload_031, E'\\t\\n\\r', '   ')) AS payload_031,\n       rtrim(translate(b.payload_032, E'\\t\\n\\r', '   ')) AS payload_032,\n       rtrim(translate(b.payload_033, E'\\t\\n\\r', '   ')) AS payload_033,\n       rtrim(translate(b.payload_034, E'\\t\\n\\r', '   ')) AS payload_034,\n       rtrim(translate(b.payload_035, E'\\t\\n\\r', '   ')) AS payload_035,\n       rtrim(translate(b.payload_036, E'\\t\\n\\r', '   ')) AS payload_036,\n       rtrim(translate(b.payload_037, E'\\t\\n\\r', '   ')) AS payload_037,\n       rtrim(translate(b.payload_038, E'\\t\\n\\r', '   ')) AS payload_038,\n       rtrim(translate(b.payload_039, E'\\t\\n\\r', '   ')) AS payload_039,\n       rtrim(translate(b.payload_040, E'\\t\\n\\r', '   ')) AS payload_040,\n       rtrim(translate(b.payload_041, E'\\t\\n\\r', '   ')) AS payload_041,\n       rtrim(translate(b.payload_042, E'\\t\\n\\r', '   ')) AS payload_042,\n       rtrim(translate(b.payload_043, E'\\t\\n\\r', '   ')) AS payload_043,\n       rtrim(translate(b.payload_044, E'\\t\\n\\r', '   ')) AS payload_044,\n       rtrim(translate(b.payload_045, E'\\t\\n\\r', '   ')) AS payload_045,\n       rtrim(translate(b.payload_046, E'\\t\\n\\r', '   ')) AS payload_046,\n       rtrim(translate(b.payload_047, E'\\t\\n\\r', '   ')) AS payload_047,\n       rtrim(translate(b.payload_048, E'\\t\\n\\r', '   ')) AS payload_048,\n       rtrim(translate(b.payload_049, E'\\t\\n\\r', '   ')) AS payload_049,\n       rtrim(translate(b.payload_050, E'\\t\\n\\r', '   ')) AS payload_050,\n       rtrim(translate(b.payload_051, E'\\t\\n\\r', '   ')) AS payload_051,\n       rtrim(translate(b.payload_052, E'\\t\\n\\r', '   ')) AS payload_052\n  FROM frontier_source_b b $$,\n  schedule => '1h', refresh_mode => 'FULL');\nSELECT pgtrickle.create_stream_table(name => 'oracle_2.umsatz_kunde_monat', query => $$ SELECT /* ffavail:gold-sum-count */ u.fa_nr_src, u.erst_ae_dat / 100 AS jahrmonat,\n       u.satz_art, u.kto_nr, sum(u.stat_menge) AS menge,\n       sum(CASE WHEN u.satz_art = 4 THEN -u.ges_wert ELSE u.ges_wert END) AS wert,\n       count(*) AS saetze\n  FROM (SELECT fa_nr_src, erst_ae_dat, satz_art, kto_nr, stat_menge, ges_wert\n          FROM oracle_2.umsatzstatistik) u\n GROUP BY u.fa_nr_src, u.erst_ae_dat / 100, u.satz_art, u.kto_nr $$,\n  schedule => '1h', refresh_mode => 'FULL');\nWARNING:  [pg_trickle] ALWAYS_FULL: The stream table is configured for FULL refreshes. HINT: Use a supported rewrite for differential maintenance, or keep FULL explicitly if that is intentional.\nWARNING:  [pg_trickle] SOURCE_IDENTITY_INADEQUATE: Source table pgtrickle_changes.changes_d9cf219659f81d64 has no PRIMARY KEY; change identity falls back to content hashing. HINT: Add a stable PRIMARY KEY or suitable replica identity for reliable, faster maintenance.\nWARNING:  [pg_trickle] SOURCE_IDENTITY_INADEQUATE: Source table pgtrickle_changes.changes_4b8cc3072fb6c424 has no PRIMARY KEY; change identity falls back to content hashing. HINT: Add a stable PRIMARY KEY or suitable replica identity for reliable, faster maintenance.\nERROR:  pg_trickle: creating triggers on change buffer tables (schema 'pgtrickle_changes') is not allowed. These tables are managed internally by pg_trickle for change data capture.\n"
+      },
+      "differential_cycles": {
+        "passed": false,
+        "error": "command failed (1): psql -h 127.0.0.1 -p 57703 -U postgres -d postgres -X -qAt -v ON_ERROR_STOP=1 -c SELECT coalesce(json_agg(json_build_object('pgt_name',pgt_name,'action',action,'status',status,'start_time',start_time,'duration_ms',duration_ms)\n              ORDER BY start_time)::text, '[]')\n              FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id)\n             WHERE s.pgt_schema IN ('silver_2','gold_2') AND h.start_time >= '2026-12-06 12:10:08.604625+00'\nERROR:  column reference \"status\" is ambiguous\nLINE 1: ...ject('pgt_name',pgt_name,'action',action,'status',status,'st...\n                                                             ^\n"
+      },
+      "differential_plan_evidence": {
+        "auto_explain_plan_records": 5122,
+        "phase_plan_records": {},
+        "phase_evidence_method": "auto_explain plan log timestamps intersected with pgt_shadow_builds state transitions; raw server log retained",
+        "shadow_relation_mentions": 0,
+        "shadow_diff_relation_mentions": 0,
+        "bounded_source_temp_mentions": 2,
+        "actual_buffer_plan_markers": 32658,
+        "raw_log_file": "../postgres-server.log.gz",
+        "note": "auto_explain is configured with nested statements, ANALYZE, BUFFERS, and JSON; inspect the raw log for per-phase plans."
+      },
+      "oracle_after_five_cycles": {
+        "passed": false,
+        "error": "command failed (1): psql -h 127.0.0.1 -p 57703 -U postgres -d postgres -X -qAt -v ON_ERROR_STOP=1 -c CREATE SCHEMA oracle_2;\nERROR:  schema \"oracle_2\" already exists\n"
+      },
+      "latencies_ms": {
+        "writer": {
+          "samples": 0,
+          "p50_ms": null,
+          "p95_ms": null,
+          "p99_ms": null,
+          "max_ms": null
+        },
+        "reader_silver": {
+          "samples": 13496,
+          "p50_ms": 0.0,
+          "p95_ms": 0.0,
+          "p99_ms": 0.0,
+          "max_ms": 0.0
+        },
+        "reader_gold": {
+          "samples": 6748,
+          "p50_ms": 0.0,
+          "p95_ms": 0.0,
+          "p99_ms": 0.0,
+          "max_ms": 0.0
+        },
+        "other_writer": {
+          "samples": 0,
+          "p50_ms": null,
+          "p95_ms": null,
+          "p99_ms": null,
+          "max_ms": null
+        }
+      },
+      "application_disruption": {
+        "writer": {
+          "baseline_p50_ms": null,
+          "transactions_during_refresh": 0,
+          "excess_latency_ms": null
+        },
+        "reader_silver": {
+          "baseline_p50_ms": null,
+          "transactions_during_refresh": 0,
+          "excess_latency_ms": null
+        },
+        "reader_gold": {
+          "baseline_p50_ms": null,
+          "transactions_during_refresh": 0,
+          "excess_latency_ms": null
+        },
+        "other_writer": {
+          "baseline_p50_ms": null,
+          "transactions_during_refresh": 0,
+          "excess_latency_ms": null
+        }
+      },
+      "lock_metrics": {
+        "method": "sampled pg_locks intervals at 10 Hz; each estimate has approximately 100 ms sampling resolution",
+        "source_writer_wait_ms": {
+          "samples": 2,
+          "p50_ms": 100.0,
+          "p95_ms": 100.0,
+          "p99_ms": 100.0,
+          "max_ms": 100.0
+        },
+        "silver_reader_wait_ms": {
+          "samples": 0,
+          "p50_ms": null,
+          "p95_ms": null,
+          "p99_ms": null,
+          "max_ms": null
+        },
+        "gold_reader_wait_ms": {
+          "samples": 0,
+          "p50_ms": null,
+          "p95_ms": null,
+          "p99_ms": null,
+          "max_ms": null
+        },
+        "source_share_lock_hold_ms": {
+          "samples": 0,
+          "p50_ms": null,
+          "p95_ms": null,
+          "p99_ms": null,
+          "max_ms": null
+        },
+        "silver_access_exclusive_lock_hold_ms": {
+          "samples": 0,
+          "p50_ms": null,
+          "p95_ms": null,
+          "p99_ms": null,
+          "max_ms": null
+        }
+      },
+      "resource_metrics": {
+        "samples": 7,
+        "peaks": {
+          "database_bytes": 338753215.0,
+          "wal_bytes": 889039450.0,
+          "wal_files_bytes": 939524096.0,
+          "pinned_buffer_bytes": 0.0,
+          "pinned_buffer_rows": 0.0,
+          "pin_relation_bytes": 0.0
+        },
+        "retention_pin_growth": {
+          "buffer_bytes_over_first_sample": 0.0,
+          "buffer_rows_over_first_sample": 0.0
+        },
+        "wal_generated_bytes": 183557242.0,
+        "peak_database_plus_wal_bytes": 1278277311,
+        "silver_staleness_ms": {
+          "samples": 7,
+          "p50_ms": 29333382976.111,
+          "p95_ms": 29333384260.585102,
+          "p99_ms": 29333384700.976223,
+          "max_ms": 29333384811.074
+        },
+        "gold_refresh_age_ms": {
+          "samples": 7,
+          "p50_ms": 13023.332,
+          "p95_ms": 14564.7302,
+          "p99_ms": 14813.29004,
+          "max_ms": 14875.43
+        },
+        "unrelated_stream_progress": {
+          "completed_refreshes_during_sampling": 1,
+          "last_refresh_observed_at": "2026-12-06 12:09:43.672142+00"
+        }
+      },
+      "plan_evidence": {
+        "auto_explain_plan_records": 9639,
+        "phase_plan_records": {},
+        "phase_evidence_method": "auto_explain plan log timestamps intersected with pgt_shadow_builds state transitions; raw server log retained",
+        "shadow_relation_mentions": 37,
+        "shadow_diff_relation_mentions": 0,
+        "bounded_source_temp_mentions": 4,
+        "actual_buffer_plan_markers": 59830,
+        "raw_log_file": "../postgres-server.log.gz",
+        "note": "auto_explain is configured with nested statements, ANALYZE, BUFFERS, and JSON; inspect the raw log for per-phase plans."
+      },
+      "finished_at": "2026-12-06T12:10:10.821751+00:00",
+      "artifact_path": "benchmarks/full-refresh-availability/results/20261206T120827Z-13256/run-2-insert-shadow"
+    }
+  ],
+  "artifact_path": "benchmarks/full-refresh-availability/results/20261206T120827Z-13256"
+}

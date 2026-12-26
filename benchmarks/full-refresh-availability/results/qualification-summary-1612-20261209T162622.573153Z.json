@@ -1,0 +1,110 @@
+{
+  "status": "INCOMPLETE",
+  "attempts": [
+    {
+      "number": 1,
+      "label": "insert shadow",
+      "mode": "insert",
+      "strategy": "shadow",
+      "seed": 1561,
+      "state": "FINISHED",
+      "artifact_dir": "benchmarks/full-refresh-availability/results/1612-retry-20261209-a-attempt-1-insert-shadow",
+      "command": [
+        "python3",
+        "/Users/grove/projects/pg-trickle1/benchmarks/full-refresh-availability/run.py",
+        "--image",
+        "pg_trickle_e2e:1612-pin-preflight-20261209-amd64",
+        "--rows",
+        "25000000",
+        "--mode",
+        "insert",
+        "--strategy",
+        "shadow",
+        "--seed",
+        "1561",
+        "--batch-min",
+        "1000",
+        "--batch-max",
+        "1000",
+        "--build-timeout-seconds",
+        "7200",
+        "--artifact-dir",
+        "/Users/grove/projects/pg-trickle1/benchmarks/full-refresh-availability/results/1612-retry-20261209-a-attempt-1-insert-shadow",
+        "--qualification-id",
+        "1612-retry-20261209-a-attempt-1",
+        "--host-data-dir",
+        "/var/folders/vq/593qxcm57l90w1dlpywl_7nw0000gn/T/pgtrickle-ffavail-data-1612-retry-20261209-a-attempt-1"
+      ],
+      "qualification_id": "1612-retry-20261209-a-attempt-1",
+      "host_data_dir": "/var/folders/vq/593qxcm57l90w1dlpywl_7nw0000gn/T/pgtrickle-ffavail-data-1612-retry-20261209-a-attempt-1",
+      "started_at_epoch": 1796825523.829418,
+      "memory_gate_override_once": true,
+      "outcome": "FAIL",
+      "refresh_state": "FAILED",
+      "exit_code": 1,
+      "passed": false,
+      "cleanup_errors": [],
+      "summary_file": "benchmarks/full-refresh-availability/results/1612-retry-20261209-a-attempt-1-insert-shadow/summary.json",
+      "comparison_signature": "f9059b83b263bb9679df105f459be6a9ecd2f342b966e9bc1ed2404cc256121a",
+      "finished_at_epoch": 1796833582.571838
+    },
+    {
+      "number": 2,
+      "label": "mixed shadow",
+      "mode": "mixed",
+      "strategy": "shadow",
+      "seed": 1662,
+      "state": "DEFERRED",
+      "outcome": "DEFERRED",
+      "reason": "insert shadow exited 1 or failed an acceptance gate"
+    },
+    {
+      "number": 3,
+      "label": "mixed locked control",
+      "mode": "mixed",
+      "strategy": "locked",
+      "seed": 1662,
+      "state": "DEFERRED",
+      "outcome": "DEFERRED",
+      "reason": "insert shadow exited 1 or failed an acceptance gate"
+    },
+    {
+      "number": 4,
+      "label": "insert locked control",
+      "mode": "insert",
+      "strategy": "locked",
+      "seed": 1561,
+      "state": "DEFERRED",
+      "outcome": "DEFERRED",
+      "reason": "insert shadow exited 1 or failed an acceptance gate"
+    }
+  ],
+  "availability": {
+    "locked": {
+      "attempts": 0,
+      "completed": 0,
+      "passed_correctness_and_cycles": 0,
+      "completion_rate_pct": null,
+      "pass_rate_pct": null,
+      "outcomes_in_denominator": []
+    },
+    "shadow": {
+      "attempts": 1,
+      "completed": 0,
+      "passed_correctness_and_cycles": 0,
+      "completion_rate_pct": 0.0,
+      "pass_rate_pct": 0.0,
+      "outcomes_in_denominator": [
+        "FAIL"
+      ]
+    }
+  },
+  "same_candidate_and_configuration": true,
+  "all_four_arms_passed": false,
+  "aggregate_status": "STOPPED",
+  "stop_reason": "insert shadow exited 1 or failed an acceptance gate",
+  "generated_at": "2026-12-09T16:26:22.573225+00:00",
+  "coordinator_sha256": "e6c15a44ab64132e59a593734364106bd192268d44838aeab37286fe1dc48900",
+  "coordinator_script": "benchmarks/full-refresh-availability/results/qualification-coordinator-1612-retry-20261209-a.py",
+  "summary_file": "benchmarks/full-refresh-availability/results/qualification-summary-1612-20261209T162622.573153Z.json"
+}

@@ -1,0 +1,6 @@
+{
+  "captured": false,
+  "reason": "The attempt was stopped during setup before PostgreSQL settings were sampled.",
+  "image": "pg_trickle_e2e:latest",
+  "image_id": "sha256:2dab9197a94c08d32e38859fcfc59d4649c2f341865a7e67074dd13806eea9eb"
+}
