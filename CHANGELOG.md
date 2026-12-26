@@ -169,9 +169,20 @@ follows [Semantic Versioning](https://semver.org/) (see
 
 - **Keep TimescaleDB refreshes current through chunk changes.** For stream tables over hypertables (tables split into time-based chunks), pg_trickle checks that new chunk rows were captured before marking a refresh complete. Healthy chunk rollover stays incremental; populated attachment, removal, or uncertain capture triggers a protected rebuild from current source data. Broader compression lifecycle, conversion, and restore coverage remains under qualification.
 
+- **Filter NULLs in TimescaleDB histograms.** A NULL reading can change bins when the scan order changes. Stream definitions now require `histogram(v, 0, 100, 4) FILTER (WHERE v IS NOT NULL)` or the same filter with your column and bounds. Review and rebuild affected definitions before trusting stored counts. See the [time-series SQL checks](docs/integrations/timescaledb-compatibility.md#time-series-sql-qualification-1665).
+
 ### Fixed
 
+- **Refresh grouped expressions by their SELECT alias.** Differential refresh now resolves grouping aliases and keeps aggregate state through HAVING filters on projected groups. It also rescans groups after changes to NULL inputs and recognizes global user-defined aggregates by their resolved calls ([#1665](https://github.com/trickle-labs/pg-trickle/issues/1665)).
+
 - **Prevent backend aborts on off-main-thread entry into preloaded executor and utility hooks.** Extensions such as `pg_duckdb` and `pg_ducklake` invoke PostgreSQL's executor from serialized worker threads. The preloaded `ExecutorRun`, `ExecutorFinish`, and `ProcessUtility` hooks now use `#[pg_guard(unsafe_entry_thread)]` to avoid the known `#[pg_guard]` active-thread abort, and share write-window tracking across threads in the backend. Full interoperability with `pg_duckdb` and `pg_ducklake` has not yet been tested end-to-end with those extensions installed ([#1819](https://github.com/trickle-labs/pg-trickle/issues/1819)).
+
+### Detailed changes
+
+- **Compare unordered binary COPY exports offline.** The optional
+  [developer tool](scripts/binary-multiset/README.md) counts missing and
+  extra rows, including duplicates, when both exports use compatible binary
+  representations ([#1857](https://github.com/trickle-labs/pg-trickle/issues/1857)).
 
 ## [0.111.0] — Lower scheduler overhead, faster vector refreshes, and stronger qualification
 

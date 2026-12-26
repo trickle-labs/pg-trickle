@@ -23,6 +23,9 @@ pub fn execute_topk_refresh(st: &StreamTableMeta) -> Result<(i64, i64), PgTrickl
         PgTrickleError::InternalError("TopK stream table missing order_by metadata".into())
     })?;
 
+    crate::refresh::with_stream_owner(st, || {
+        crate::api::helpers::validate_stored_aggregate_admission(st)
+    })?;
     let topk_query = st.materialization_query();
     // G12-2: TopK runtime validation — re-parse the submitted query
     // and verify the detected TopK pattern matches stored catalog metadata.

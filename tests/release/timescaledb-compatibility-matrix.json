@@ -10,7 +10,7 @@
     "linux_arm64_package_sha256": "6c04d181b96debad27c210b5a279e3beb65f2126465700d01359633bd63e3955"
   },
   "case_sets": {
-    "timescaledb-safety-v0.109": [
+    "timescaledb-safety-and-sql": [
       "e2e_hypertable_tests::test_timescaledb_hypertable_wal_admission_blocked_and_conversion_recovers",
       "e2e_hypertable_tests::test_timescaledb_hypertable_immediate_rejected_and_conversion_contained",
       "e2e_timescaledb_tests::test_timescaledb_repro_1656_auto_row_cdc_rebuild_columnstore_and_heap_control",
@@ -22,7 +22,14 @@
       "e2e_timescaledb_tests::test_timescaledb_trusted_classification_roles_and_negative_controls",
       "e2e_timescaledb_tests::test_timescaledb_rollback_concurrency_restart_and_extension_order",
       "e2e_timescaledb_tests::test_timescaledb_cdc_rebuild_fences_dml_before_function_replacement",
-      "e2e_timescaledb_tests::test_timescaledb_chunk_rollover_ingest_refresh_smoke"
+      "e2e_timescaledb_tests::test_timescaledb_chunk_rollover_ingest_refresh_smoke",
+      "e2e_timescaledb_sql_tests::test_timescaledb_sql_rollups",
+      "e2e_timescaledb_sql_tests::test_timescaledb_sql_boundaries",
+      "e2e_timescaledb_sql_tests::test_timescaledb_sql_joins_and_cascade",
+      "e2e_timescaledb_sql_tests::test_timescaledb_sql_aggregate_contract",
+      "e2e_timescaledb_sql_tests::test_timescaledb_sql_gapfill",
+      "e2e_timescaledb_sql_tests::test_timescaledb_sql_identity",
+      "e2e_timescaledb_sql_tests::test_timescaledb_sql_smoke"
     ],
     "native-postgresql-controls": [
       "e2e_hypertable_tests::test_hypertable_spoofed_metadata_ignored_and_ordinary_row_cdc_has_zero_guard",
@@ -52,7 +59,7 @@
       },
       "supported_architectures": ["linux/amd64", "linux/arm64"],
       "e2e_image": "pg_trickle_e2e_timescaledb:2.31.2",
-      "case_set": "timescaledb-safety-v0.109",
+      "case_set": "timescaledb-safety-and-sql",
       "qualification_tiers": ["A", "B", "C"],
       "upstream_capability_differences": [
         "TimescaleDB 2.31.2 includes the upstream backport required for PostgreSQL 18.7 background workers.",
@@ -76,7 +83,7 @@
       },
       "supported_architectures": ["linux/amd64", "linux/arm64"],
       "e2e_image": "pg_trickle_e2e_timescaledb:2.32.1",
-      "case_set": "timescaledb-safety-v0.109",
+      "case_set": "timescaledb-safety-and-sql",
       "qualification_tiers": ["A", "B", "C"],
       "upstream_capability_differences": [
         "TimescaleDB 2.32.1 adds PostgreSQL 18.7 background-worker compatibility and is backward compatible with earlier PostgreSQL 18 minors.",
@@ -100,7 +107,7 @@
       },
       "supported_architectures": ["linux/amd64", "linux/arm64"],
       "e2e_image": "pg_trickle_e2e_timescaledb:timescaledb-pg18.7-2.32.3",
-      "case_set": "timescaledb-safety-v0.109",
+      "case_set": "timescaledb-safety-and-sql",
       "tier_a_default": true,
       "qualification_tiers": ["A", "B", "C"],
       "upstream_capability_differences": [

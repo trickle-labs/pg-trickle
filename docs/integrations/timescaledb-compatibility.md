@@ -133,10 +133,101 @@ These measurements are historical v0.111.0 baseline evidence, not v0.112.0
 qualification. They establish no numerical performance budget; identical
 workloads must be compared before proposing release thresholds.
 
+## Time-series SQL qualification (#1665)
+
+The candidate matrix runs seven cases in
+[`e2e_timescaledb_sql_tests`](../../tests/e2e_timescaledb_sql_tests.rs) in
+addition to the ten safety cases on each TimescaleDB image. The stock control
+does not install TimescaleDB. These are acceptance conditions for the current
+implementation. A release claim requires passing reports for the exact package,
+including the lifecycle combinations tracked in #1662.
+
+| Expression or shape | FULL | DIFFERENTIAL | AUTO | Case suffix |
+|---|---|---|---|---|
+| Hourly `time_bucket(interval, timestamptz)` by device with count, sum, average, min and max | Native query | Delta with extrema repair | Differential | `rollups` |
+| `first(v,ts)`, `last(v,ts)` with grouped extrema | Native query | Affected groups | Differential | `rollups`, `aggregate_contract` |
+| `histogram(v,0,100,4) FILTER (WHERE v IS NOT NULL)` | Native query | Affected groups | Differential | `rollups`, `aggregate_contract` |
+| TimescaleDB histogram without a matching column null filter, or as a window aggregate | Rejected | Rejected | Rejected | `aggregate_contract` |
+| `time_bucket_gapfill`, alone or with `locf` or `interpolate` | Native GapFill plan | Rejected | Configured FULL | `gapfill` |
+
+SQL admission uses the analyzed PostgreSQL call. The tested bucket overloads
+are immutable. Gap filling and its markers are volatile on the pinned images.
+The normal volatility check blocks explicit incremental modes and selects FULL
+for AUTO. A change to one observation can affect several synthetic buckets.
+The tests require native GapFill plans, including leading, internal and trailing
+gaps, and compare every row after anchor changes. Standalone marker calls
+have no qualification as gap filling.
+
+The bookend aggregates have no inverse transition. Use distinct ordering keys
+or equal result values at ties. A different winning value among tied rows can
+follow a change of scan order. A selected NULL is meaningful. Compare the
+native query when changing nullable ordering keys. The histogram returns
+`integer[]` with underflow and overflow bins. The pinned implementation can
+count NULL inputs in different bins depending on scan order. An explicit
+aggregate filter on the same simple column avoids passing such inputs to
+the transition function. Use it even on a NOT NULL column. This check uses
+the resolved aggregate OID and extension membership. Existing definitions
+should be reviewed, changed and rebuilt before relying on their results.
+The same check runs for stored FULL queries and protected reinitialization.
+
+All three images reject reversed bounds with SQLSTATE `22023` and equal
+bounds with `2201G`. Zero or negative bucket counts reach PostgreSQL's
+`width_bucket` on 2.31.2 and 2.32.1 (`2201G`). TimescaleDB 2.32.3 rejects
+them in the aggregate transition itself (`22023`).
+
+The `boundaries` case exercises differential projections, predicates, grouping
+by expression, alias and position, HAVING, a CTE and a subquery on a heap.
+`joins_and_cascade` covers a dimension join, two hypertables and downstream
+changes. `identity` uses TimescaleDB in a separate schema, a restricted creator,
+a competing volatile overload, the captured search path and a restart.
+The definition stores SQL and a search path. The test inspects resolved OIDs
+within the database by analyzing that SQL again. OIDs are not portable
+between installations. Keep defining schemas trusted and review dependencies
+before replacing or moving extension objects.
+
+### Reading a run
+
+Read the configuration's `qualification.json` for package, image and exact
+case results. The same artifact includes `sql-functions.json` for the
+extension-owned overloads, `sql-<stream>.json` for query dependencies and
+`sql-<stream>.jsonl` for refresh history and frontiers. A configured FULL
+records `CONFIGURED_FULL`. A normal incremental refresh has a null reason.
+The apply strategy (merge, explicit DML or pipeline) describes how changes
+reach storage. Group rescans are part of differential execution. The exact
+oracle compares native results in both directions with `EXCEPT ALL`, including
+array elements, duplicate multiplicity and NULLs, without a numeric tolerance.
+
+The `smoke` case writes `sql-smoke.json`. It starts with 4,096 rows over two
+days, eight devices and one compressed chunk. Ten transactions alternate days.
+Each inserts 16 readings, corrects a value, moves a reading to another hour
+and deletes one. The three edits share a source group, so each batch affects
+ten groups. Six consumers include a PostgreSQL `date_trunc` control.
+The median and nearest-rank p95 cover ten client-observed refresh calls each.
+Native planning and execution times come from `EXPLAIN ANALYZE` without
+materialization or CDC costs. These samples establish no timing budget.
+
+### Retention handoff (#1663)
+
+The interval overloads tested on date, timestamp and timestamptz return the
+same temporal type as the input. Integer buckets are scalar expressions only.
+For a future retention proof bind the resolved overload, raw dimension,
+interval, origin, offset and zone. Check both half-open endpoints of every
+removed logical range against native boundaries and prove that surviving
+ranges cannot contribute to any removed group. A shifted hour can straddle
+a chunk boundary. Calendar months vary in length and a local day can span
+23 or 25 hours. Check gaps and repeats in local time against absolute
+instants. Reject ambiguous, partial or overlapping coverage. No
+`date_trunc` alignment proof carries over. TRIM and RETAIN stay disabled.
+
+Rerun after #1662 changes membership or capture. Required combinations include
+first writes, rollover, cross-chunk moves, attachment, removal without DML,
+protected recovery and independent consumers. Then repeat across conversion,
+compression policies, recompression, replacement, restore and upgrades before
+exact v0.112.0 package qualification.
+
 ## Scope boundary
 
-This infrastructure does not add hypertable lifecycle handling, time-series
-function maintenance, TRIM or RETAIN support, new SQL APIs, a scheduler, a CDC
+This SQL qualification does not add hypertable lifecycle handling, TRIM or RETAIN support, new SQL APIs, a scheduler, a CDC
 engine, or a mandatory TimescaleDB dependency. Continuous aggregates, Toolkit
 state, and hypertable output storage remain outside this qualification.
 Historical v0.109.0 qualification records remain unchanged and are not evidence

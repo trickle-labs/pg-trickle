@@ -3741,7 +3741,7 @@ schema and argument types.
 
 - **VOLATILE** and **STABLE** functions (e.g., `random()`, `clock_timestamp()`, `now()`) are FULL-only in incremental admission. AUTO falls back to FULL; explicit DIFFERENTIAL and IMMEDIATE modes are rejected.
 - **VOLATILE operators** backed by volatile functions are also detected.
-- **IMMUTABLE** functions are always safe and produce no warnings.
+- **IMMUTABLE** functions pass the volatility check. Other restrictions still apply. For example, the TimescaleDB histogram aggregate requires a matching column null filter. See [time-series SQL qualification](integrations/timescaledb-compatibility.md#time-series-sql-qualification-1665).
 
 FULL mode accepts all volatility classes since it re-evaluates the entire query each time.
 
