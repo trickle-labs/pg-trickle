@@ -33,6 +33,20 @@ async fn latest_refresh_action_and_status(db: &E2eDb, st_name: &str) -> (String,
     .unwrap_or_else(|e| panic!("failed to fetch latest refresh history for {st_name}: {e}"))
 }
 
+async fn latest_refresh_reason(db: &E2eDb, st_name: &str) -> Option<String> {
+    sqlx::query_scalar(
+        "SELECT h.refresh_reason_detail
+         FROM pgtrickle.pgt_refresh_history h
+         JOIN pgtrickle.pgt_stream_tables st USING (pgt_id)
+         WHERE st.pgt_schema || '.' || st.pgt_name = $1 OR st.pgt_name = $1
+         ORDER BY h.refresh_id DESC LIMIT 1",
+    )
+    .bind(st_name)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap_or_else(|e| panic!("failed to fetch latest refresh reason for {st_name}: {e}"))
+}
+
 async fn refresh_history_action_count(db: &E2eDb, st_name: &str, action: &str) -> i64 {
     sqlx::query_scalar(
         "SELECT COUNT(*)
@@ -251,6 +265,15 @@ async fn test_timescaledb_repro_1657_drop_detach_zero_dml_and_detached_write_iso
     let chunk_fqn: String = db
         .query_scalar("SELECT c::text FROM show_chunks('dc.h') c ORDER BY c LIMIT 1")
         .await;
+    let (slice_dim, slice_start, slice_end): (String, String, String) = sqlx::query_as(
+        "SELECT primary_dimension::text, range_start::text, range_end::text \
+         FROM timescaledb_information.chunks \
+         WHERE format('%I.%I', chunk_schema, chunk_name) = $1",
+    )
+    .bind(&chunk_fqn)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
     let h_oid = db.table_oid("dc.h").await as i64;
     let buffer_tbl = db.change_buffer_table(h_oid).await;
 
@@ -296,6 +319,11 @@ async fn test_timescaledb_repro_1657_drop_detach_zero_dml_and_detached_write_iso
             ("REINITIALIZE", "COMPLETED")
         );
         db.assert_st_matches_query(st, q).await;
+        let (_, needs_reinit, _, _) = st_state(&db, st).await;
+        assert!(
+            !needs_reinit,
+            "successful recovery must clear needs_reinit for {st}"
+        );
     }
 
     // Verified pg_trickle trigger was dropped from detached chunk; user + decoy triggers remain.
@@ -326,15 +354,74 @@ async fn test_timescaledb_repro_1657_drop_detach_zero_dml_and_detached_write_iso
     .await;
     db.execute("INSERT INTO dc.h VALUES (99003, date '2024-05-15', 5)")
         .await;
+    let h_oid = db.table_oid("dc.h").await as i64;
+    let buffer_tbl = db.change_buffer_table(h_oid).await;
     for (st, q) in [("dc.detail_st", q_detail), ("dc.agg_st", q_agg)] {
+        let (_, needs_reinit, _, _) = st_state(&db, st).await;
+        assert!(
+            !needs_reinit,
+            "ordinary DML must not set needs_reinit for {st}"
+        );
         db.refresh_st(st).await;
         let (action, status, _) = latest_refresh_action_and_status(&db, st).await;
+        let frontier_after: String = db
+            .query_scalar(&format!(
+                "SELECT jsonb_build_object(\
+                     'frontier', st.frontier->'sources'->'{h_oid}'->>'lsn', \
+                     'marker', (SELECT max(lsn)::text FROM {buffer_tbl} WHERE action = 'T'))::text \
+                 FROM pgtrickle.pgt_stream_tables st \
+                 WHERE st.pgt_schema = 'dc' AND st.pgt_name = 'detail_st'"
+            ))
+            .await;
         assert_eq!(
             (action.as_str(), status.as_str()),
-            ("DIFFERENTIAL", "COMPLETED")
+            ("DIFFERENTIAL", "COMPLETED"),
+            "ordinary post-recovery insert should be differential; reason={:?}; frontier={frontier_after}",
+            latest_refresh_reason(&db, st).await,
         );
         db.assert_st_matches_query(st, q).await;
     }
+
+    // A changed populated reattachment cannot reuse the ordinary rollover path.
+    let attach_sql = format!(
+        "CALL attach_chunk('dc.h'::regclass, '{chunk_fqn}'::regclass, \
+         jsonb_build_object('{slice_dim}', jsonb_build_array( \
+             '{slice_start}'::date, '{slice_end}'::date)))"
+    );
+    db.execute(&attach_sql).await;
+    db.execute("INSERT INTO dc.h VALUES (99004, date '2024-06-15', 6)")
+        .await;
+    db.refresh_st("dc.detail_st").await;
+    let (reattach_action, reattach_status, _) =
+        latest_refresh_action_and_status(&db, "dc.detail_st").await;
+    assert_eq!(
+        (reattach_action.as_str(), reattach_status.as_str()),
+        ("REINITIALIZE", "COMPLETED"),
+        "reattachment with detached writes must recover rather than certify chunk addition"
+    );
+    assert!(
+        e2e::timescaledb::pending_buffer_rows(&db, "dc.h").await > 0,
+        "first consumer recovery must retain source changes needed by a slower consumer"
+    );
+    db.refresh_st("dc.agg_st").await;
+    let (slow_reattach_action, slow_reattach_status, _) =
+        latest_refresh_action_and_status(&db, "dc.agg_st").await;
+    assert_eq!(
+        (slow_reattach_action.as_str(), slow_reattach_status.as_str()),
+        ("REINITIALIZE", "COMPLETED")
+    );
+    db.assert_st_matches_query("dc.detail_st", q_detail).await;
+    db.assert_st_matches_query("dc.agg_st", q_agg).await;
+    let remaining_user_trigs: i64 = db
+        .query_scalar(&format!(
+            "SELECT COUNT(*) FROM pg_trigger WHERE tgrelid = '{chunk_fqn}'::regclass \
+             AND tgname IN ('user_audit_trig', 'pg_trickle_cdc_decoy')"
+        ))
+        .await;
+    assert_eq!(
+        remaining_user_trigs, 2,
+        "reattachment recovery must preserve user-defined triggers"
+    );
 }
 
 #[ignore = "requires pg_trickle_e2e_timescaledb image with timescaledb installed"]
@@ -467,6 +554,11 @@ async fn test_timescaledb_chunk_rollover_differential_vs_uncertain_recovery() {
         "BEGIN",
         "SELECT _timescaledb_functions.create_chunk('cr.h'::regclass, jsonb_build_object('d', jsonb_build_array('2027-01-01', '2027-01-31')))",
         "INSERT INTO cr.h VALUES (5, '2027-01-15', 60)",
+        "INSERT INTO cr.h VALUES (9, '2027-02-10', 90), (10, '2027-03-10', 100)",
+        "SAVEPOINT rollback_chunk_rows",
+        "INSERT INTO cr.h VALUES (11, '2027-04-10', 110)",
+        "ROLLBACK TO SAVEPOINT rollback_chunk_rows",
+        "INSERT INTO cr.h VALUES (12, '2027-04-11', 120)",
         "COMMIT",
     ])
     .await;
@@ -506,13 +598,16 @@ async fn test_timescaledb_chunk_rollover_differential_vs_uncertain_recovery() {
     // 3. Uncertain legacy snapshot simulation (e.g. upgraded from v0.108.3 without
     //    is_hypertable / partition_descendant_oids in column_snapshot) with pending CDC.
     let h_oid = db.table_oid("cr.h").await as i64;
+    let buffer_tbl = db.change_buffer_table(h_oid).await;
     db.execute_seq(&[
         "INSERT INTO cr.h VALUES (7, '2026-08-15', 80)",
         &format!(
             "UPDATE pgtrickle.pgt_dependencies
-             SET column_snapshot = column_snapshot - 'is_hypertable' - 'partition_descendant_oids' - 'partition_descendants'
+             SET column_snapshot = column_snapshot - 'is_hypertable' - 'source_kind' \
+                 - 'hypertable_capture_version' - 'partition_descendant_oids' - 'partition_descendants'
              WHERE source_relid = {h_oid}::oid"
         ),
+        &format!("ALTER TABLE {buffer_tbl} DROP COLUMN capture_relid"),
         "SELECT pgtrickle.rebuild_cdc_triggers()",
     ])
     .await;
@@ -533,6 +628,112 @@ async fn test_timescaledb_chunk_rollover_differential_vs_uncertain_recovery() {
     let (action_after, _, _) = latest_refresh_action_and_status(&db, "cr.st").await;
     assert_eq!(action_after, "DIFFERENTIAL");
     db.assert_st_matches_query("cr.st", q).await;
+
+    // A disabled root trigger can hide a zero-DML topology/DML signal. Trigger
+    // health must fence it before the refresh can certify NO_DATA.
+    db.execute("ALTER TABLE cr.h DISABLE TRIGGER ALL").await;
+    db.execute("TRUNCATE cr.h").await;
+    db.refresh_st("cr.st").await;
+    let (action_disabled, status_disabled, _) =
+        latest_refresh_action_and_status(&db, "cr.st").await;
+    assert_eq!(
+        (action_disabled.as_str(), status_disabled.as_str()),
+        ("REINITIALIZE", "COMPLETED"),
+        "missing hypertable trigger coverage must recover instead of certifying NO_DATA"
+    );
+    db.assert_st_matches_query("cr.st", q).await;
+
+    let truncate_function: String = db
+        .query_scalar(
+            "SELECT p.proname::text FROM pg_trigger t
+             JOIN pg_proc p ON p.oid = t.tgfoid
+             WHERE t.tgrelid = 'cr.h'::regclass AND t.tgname LIKE 'pg_trickle_cdc_truncate_%'",
+        )
+        .await;
+    db.execute(&format!(
+        "CREATE OR REPLACE FUNCTION pgtrickle_changes.\"{}\"() \
+         RETURNS trigger LANGUAGE plpgsql AS $body$ BEGIN RETURN NULL; END $body$",
+        truncate_function.replace('"', "\"\"")
+    ))
+    .await;
+    db.execute("TRUNCATE cr.h").await;
+    db.refresh_st("cr.st").await;
+    let (action_bad_body, status_bad_body, _) =
+        latest_refresh_action_and_status(&db, "cr.st").await;
+    assert_eq!(
+        (action_bad_body.as_str(), status_bad_body.as_str()),
+        ("REINITIALIZE", "COMPLETED"),
+        "an incorrectly configured TRUNCATE capture function must not certify NO_DATA"
+    );
+    db.assert_st_matches_query("cr.st", q).await;
+}
+
+#[ignore = "requires pg_trickle_e2e_timescaledb image with timescaledb installed"]
+#[tokio::test]
+async fn test_timescaledb_populated_attach_without_source_dml_reinitializes() {
+    let db = E2eDb::new().await.with_extension().await;
+    setup_timescaledb(&db).await;
+
+    db.execute_seq(&[
+        "CREATE SCHEMA pa",
+        "CREATE TABLE pa.h (id INT NOT NULL, d DATE NOT NULL, v INT NOT NULL, PRIMARY KEY (d, id))",
+        "SELECT create_hypertable('pa.h', by_range('d', interval '1 month'))",
+        "INSERT INTO pa.h VALUES (1, '2026-01-10', 10)",
+    ])
+    .await;
+
+    let query = "SELECT d, SUM(v)::bigint AS total, COUNT(*)::bigint AS n FROM pa.h GROUP BY d";
+    db.create_st("pa.st", query, "1h", "DIFFERENTIAL").await;
+    db.create_st("pa.st_slow", query, "1h", "DIFFERENTIAL")
+        .await;
+
+    // Leave an independently required CDC row behind on the slower consumer.
+    db.execute("INSERT INTO pa.h VALUES (4, '2026-03-10', 40)")
+        .await;
+    db.refresh_st("pa.st").await;
+    let (rollover_action, _, _) = latest_refresh_action_and_status(&db, "pa.st").await;
+    assert_eq!(rollover_action, "DIFFERENTIAL");
+
+    // TimescaleDB 2.31.2–2.32.3 supports attaching a populated ordinary table
+    // as a new chunk. The attach performs no DML against the hypertable root.
+    db.execute_seq(&[
+        "CREATE TABLE pa.attached (id INT NOT NULL, d DATE NOT NULL, v INT NOT NULL, PRIMARY KEY (d, id))",
+        "ALTER TABLE pa.attached ADD CONSTRAINT attached_range CHECK (d >= DATE '2027-01-01' AND d < DATE '2027-02-01')",
+        "INSERT INTO pa.attached VALUES (2, '2027-01-10', 20), (3, '2027-01-11', 30)",
+        "CALL attach_chunk('pa.h'::regclass, 'pa.attached'::regclass, jsonb_build_object('d', jsonb_build_array(DATE '2027-01-01', DATE '2027-02-01')))",
+    ])
+    .await;
+
+    let attached_rows: i64 = db
+        .query_scalar("SELECT COUNT(*) FROM pa.h WHERE d >= DATE '2027-01-01'")
+        .await;
+    assert_eq!(attached_rows, 2);
+
+    db.refresh_st("pa.st").await;
+    let (action, status, _) = latest_refresh_action_and_status(&db, "pa.st").await;
+    assert_eq!(
+        (action.as_str(), status.as_str()),
+        ("REINITIALIZE", "COMPLETED"),
+        "a populated attachment without captured root DML must not be accepted as an ordinary rollover"
+    );
+    assert!(
+        e2e::timescaledb::pending_buffer_rows(&db, "pa.h").await > 0,
+        "reinitializing one consumer must preserve CDC rows required by the slower consumer"
+    );
+    db.refresh_st("pa.st_slow").await;
+    let (slow_action, slow_status, _) = latest_refresh_action_and_status(&db, "pa.st_slow").await;
+    assert_eq!(
+        (slow_action.as_str(), slow_status.as_str()),
+        ("REINITIALIZE", "COMPLETED"),
+        "every consumer must recover from an unproven populated attachment"
+    );
+    for st in ["pa.st", "pa.st_slow"] {
+        let (stream_status, needs_reinit, _, _) = st_state(&db, st).await;
+        assert_eq!(stream_status, "ACTIVE");
+        assert!(!needs_reinit);
+    }
+    db.assert_st_matches_query("pa.st", query).await;
+    db.assert_st_matches_query("pa.st_slow", query).await;
 }
 
 #[ignore = "requires pg_trickle_e2e_timescaledb image with timescaledb installed"]

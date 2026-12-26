@@ -27214,6 +27214,18 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_timescaledb_tests::test_timescaledb_populated_attach_without_source_dml_reinitializes": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "real TimescaleDB 2.31.2, 2.32.1, and 2.32.3 (PG 18.7) E2E images / release qualification",
+      "risk_surface": "Populated chunk attachment without hypertable root DML and false addition-only CDC continuity",
+      "assertion": "Protected REINITIALIZE, no NO_DATA certification, and exact native-query multiset equivalence",
+      "isolation": "per_test_db",
+      "dual_reason": null,
+      "cfg_note": "#[ignore]",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_timescaledb_tests::test_timescaledb_chunk_rollover_ingest_refresh_smoke": {
       "allocation": "scheduled_only",
       "features": "pg18",

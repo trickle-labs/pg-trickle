@@ -498,6 +498,7 @@ pub(crate) fn sync_change_buffer_columns(
         "source_commit_at",
         "__pgt_row_id",
         "changed_cols",
+        "capture_relid",
         "__pgt_trace_context",
     ]
     .iter()
@@ -527,6 +528,17 @@ pub(crate) fn sync_change_buffer_columns(
                 );
             }
         }
+    }
+
+    if !existing_cols.contains_key("capture_relid") {
+        Spi::run(&format!(
+            "ALTER TABLE {buffer_table} ADD COLUMN IF NOT EXISTS capture_relid OID"
+        ))
+        .map_err(|e| {
+            PgTrickleError::SpiError(format!(
+                "Failed to add capture relation identity to change buffer {buffer_table}: {e}"
+            ))
+        })?;
     }
 
     for existing in existing_cols.keys() {

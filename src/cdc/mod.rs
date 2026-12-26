@@ -263,6 +263,31 @@ fn trusted_hypertable_catalog_source() -> Result<Option<TrustedHypertableCatalog
     Ok(None)
 }
 
+/// The public chunks view is the authoritative logical-membership source used
+/// for hypertables; private backing relations are deliberately not inferred.
+pub(crate) fn trusted_timescaledb_chunks_available() -> Result<bool, PgTrickleError> {
+    if !has_trusted_timescaledb_relation(
+        "timescaledb_information",
+        "chunks",
+        "v",
+        "hypertable_schema",
+        "chunk_name",
+    )? {
+        return Ok(false);
+    }
+    Spi::get_one::<bool>(
+        "SELECT bool_and(EXISTS ( \
+             SELECT 1 FROM pg_catalog.pg_attribute a \
+             WHERE a.attrelid = 'timescaledb_information.chunks'::pg_catalog.regclass \
+               AND a.attname::text = required.column_name AND NOT a.attisdropped \
+         )) \
+         FROM unnest(ARRAY['chunk_schema','chunk_creation_time','is_compressed', \
+                           'range_start','range_end','primary_dimension']) required(column_name)",
+    )
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))
+    .map(|found| found.unwrap_or(false))
+}
+
 /// Check whether `source_oid` is an authentic TimescaleDB hypertable.
 ///
 /// Requires `timescaledb` to be installed in `pg_catalog.pg_extension` and
@@ -519,6 +544,33 @@ fn resolve_relation_name(source_oid: pg_sys::Oid) -> Result<Option<String>, PgTr
 /// Lock all managed source relations, including partition descendants, in OID
 /// order before a FULL baseline reads them.
 pub fn lock_source_relations(source_oids: &[pg_sys::Oid]) -> Result<(), PgTrickleError> {
+    lock_source_relations_with_mode(source_oids, SourceRelationLockMode::Share)
+}
+
+/// Fence membership changes without blocking ordinary source DML.
+pub(crate) fn lock_source_topology(source_oids: &[pg_sys::Oid]) -> Result<(), PgTrickleError> {
+    lock_source_relations_with_mode(source_oids, SourceRelationLockMode::ShareUpdateExclusive)
+}
+
+#[derive(Clone, Copy)]
+enum SourceRelationLockMode {
+    Share,
+    ShareUpdateExclusive,
+}
+
+impl SourceRelationLockMode {
+    fn sql(self) -> &'static str {
+        match self {
+            Self::Share => "SHARE MODE",
+            Self::ShareUpdateExclusive => "SHARE UPDATE EXCLUSIVE MODE",
+        }
+    }
+}
+
+fn lock_source_relations_with_mode(
+    source_oids: &[pg_sys::Oid],
+    mode: SourceRelationLockMode,
+) -> Result<(), PgTrickleError> {
     if source_oids.is_empty() {
         return Ok(());
     }
@@ -559,7 +611,7 @@ pub fn lock_source_relations(source_oids: &[pg_sys::Oid]) -> Result<(), PgTrickl
         if relkind == "f" {
             continue;
         }
-        Spi::run(&format!("LOCK TABLE {table} IN SHARE MODE")) // nosemgrep: rust.spi.run.dynamic-format — table is returned by PostgreSQL format('%I.%I') from a catalog OID.
+        Spi::run(&format!("LOCK TABLE {table} IN {}", mode.sql())) // nosemgrep: rust.spi.run.dynamic-format — table is returned by PostgreSQL format('%I.%I') from a catalog OID; lock mode is a closed enum.
             .map_err(|e| {
                 PgTrickleError::LockTimeout(format!("could not lock source {table}: {e}"))
             })?;
@@ -1470,7 +1522,7 @@ pub(crate) fn cleanup_detached_child_triggers(
         return Ok(());
     }
     // Preserve parent -> detached child locking order, deduplicated and sorted by OID.
-    lock_source_relations(&[source_oid])?;
+    lock_source_topology(&[source_oid])?;
     let mut targets: Vec<u32> = removed_oids
         .iter()
         .copied()
@@ -1699,7 +1751,7 @@ pub fn create_change_buffer_table(
     // __pgt_row_id is always present as the complete V3 identity.
     // changed_cols is a VARBIT bitmask for UPDATE rows — bit i (leftmost=0)
     // is B'1' when column i changed. NULL for INSERT/DELETE rows.
-    let pk_col = ",__pgt_row_id BYTEA NOT NULL,changed_cols VARBIT";
+    let pk_col = ",__pgt_row_id BYTEA NOT NULL,changed_cols VARBIT,capture_relid OID";
 
     // Build typed column definitions: "new_col" TYPE, "old_col" TYPE
     let typed_col_defs = build_typed_col_defs(columns);
@@ -3121,6 +3173,117 @@ fn build_pk_hash_trigger_exprs(
     }
 }
 
+/// Build the same complete row identity used by the row CDC trigger for a
+/// source-row alias. This is used only to verify newly attached chunk contents.
+pub(crate) fn source_row_id_expr(
+    source_oid: pg_sys::Oid,
+    row_alias: &str,
+) -> Result<String, PgTrickleError> {
+    let pk_columns = resolve_pk_columns(source_oid)?;
+    let columns = resolve_source_column_defs(source_oid)?;
+    let (expr, _) = build_pk_hash_trigger_exprs(&pk_columns, &columns);
+    Ok(expr.replace("NEW.", &format!("{row_alias}.")))
+}
+
+/// Append a shared continuity barrier so every consumer whose frontier is
+/// behind this point can recover after trigger coverage was uncertain.
+pub(crate) fn mark_hypertable_capture_discontinuity(
+    source_oid: pg_sys::Oid,
+) -> Result<(), PgTrickleError> {
+    let change_schema = crate::config::pg_trickle_change_buffer_schema();
+    let buffer = buffer_qualified_name_for_oid(&change_schema, source_oid);
+    Spi::run_with_args(
+        &format!(
+            "INSERT INTO {buffer} (lsn, action, __pgt_row_id, capture_relid) \
+             VALUES (pg_catalog.pg_current_wal_insert_lsn(), 'T', \
+                     pgtrickle.encode_row_id_v3('SYNTHETIC', ROW(0::int8)), $1)"
+        ),
+        &[source_oid.into()],
+    )
+    .map_err(|e| {
+        PgTrickleError::SpiError(format!(
+            "Failed to fence hypertable CDC continuity for source {}: {e}",
+            source_oid.to_u32()
+        ))
+    })
+}
+
+/// Verify that the root and every current chunk have the expected active row
+/// trigger body. This inventory check is necessary but is not itself proof of
+/// historical capture; newly added chunks are checked against their buffered row IDs.
+pub(crate) fn hypertable_capture_triggers_healthy(
+    source_oid: pg_sys::Oid,
+) -> Result<bool, PgTrickleError> {
+    let change_schema = crate::config::pg_trickle_change_buffer_schema();
+    let stable_name = get_cdc_name_for_source(source_oid);
+    let insert_only = is_insert_only_table(source_oid);
+    let expected_events = if insert_only { 4i32 } else { 28i32 };
+    let buffer = buffer_qualified_name_for_oid(&change_schema, source_oid);
+    let buffer_ready = Spi::get_one_with_args::<bool>(
+        "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute \
+         WHERE attrelid = $1::pg_catalog.regclass AND attname = 'capture_relid' \
+           AND attnum > 0 AND NOT attisdropped)",
+        &[buffer.as_str().into()],
+    )
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+    .unwrap_or(false);
+    if !buffer_ready {
+        return Ok(false);
+    }
+
+    let row_trigger = format!("pg_trickle_cdc_{stable_name}");
+    let row_function = format!("pg_trickle_cdc_fn_{stable_name}");
+    let truncate_trigger = format!("pg_trickle_cdc_truncate_{stable_name}");
+    let truncate_function = format!("pg_trickle_cdc_truncate_fn_{stable_name}");
+    let buffer_name = format!("changes_{stable_name}");
+    Spi::get_one_with_args::<bool>(
+        "WITH RECURSIVE rels(oid) AS ( \
+             SELECT $1::oid UNION \
+             SELECT i.inhrelid FROM pg_catalog.pg_inherits i JOIN rels r ON i.inhparent = r.oid \
+         ) \
+         SELECT NOT EXISTS ( \
+             SELECT 1 FROM rels r WHERE NOT EXISTS ( \
+                 SELECT 1 FROM pg_catalog.pg_trigger t \
+                 JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid \
+                 JOIN pg_catalog.pg_namespace pn ON pn.oid = p.pronamespace \
+                 WHERE t.tgrelid = r.oid AND t.tgname = $2 \
+                   AND t.tgenabled IN ('O','A') \
+                   AND (t.tgtype::int & 1) = 1 AND (t.tgtype::int & 2) = 0 \
+                   AND (t.tgtype::int & 28) = $3 \
+                   AND p.proname = $4 AND pn.nspname::text = $5 \
+                   AND pg_catalog.pg_get_functiondef(p.oid) LIKE '%capture_relid%' \
+                   AND pg_catalog.pg_get_functiondef(p.oid) LIKE '%TG_RELID%' \
+             ) \
+         ) AND EXISTS ( \
+                 SELECT 1 FROM pg_catalog.pg_trigger t \
+                 JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid \
+                 JOIN pg_catalog.pg_namespace pn ON pn.oid = p.pronamespace \
+                 WHERE t.tgrelid = $1::oid AND t.tgname = $6 \
+                   AND t.tgenabled IN ('O','A') AND (t.tgtype::int & 32) = 32 \
+                   AND p.proname = $7 AND pn.nspname::text = $5 \
+                   AND p.prosrc LIKE '%' || $8 || '%' \
+                   AND p.prosrc LIKE '%''T''%' \
+         )",
+        &[
+            source_oid.into(),
+            row_trigger.as_str().into(),
+            expected_events.into(),
+            row_function.as_str().into(),
+            change_schema.as_str().into(),
+            truncate_trigger.as_str().into(),
+            truncate_function.as_str().into(),
+            buffer_name.as_str().into(),
+        ],
+    )
+    .map_err(|e| {
+        PgTrickleError::SpiError(format!(
+            "hypertable CDC trigger inspection for source {}: {e}",
+            source_oid.to_u32()
+        ))
+    })
+    .map(|healthy| healthy.unwrap_or(false))
+}
+
 fn scalar_pk_row_id_expr(domain: &str, value: &str, sql_type: &str) -> Option<String> {
     if domain != "SCAN_KEY" {
         return None;
@@ -3165,6 +3328,16 @@ pub(crate) fn build_row_trigger_fn_sql(
     let del_pk = format!(", {pk_hash_old}");
 
     let bitmask_opt = build_changed_cols_bitmask_expr(pk_columns, columns);
+    let capture_column = if hypertable_root_lookup.is_some() {
+        ", capture_relid"
+    } else {
+        ""
+    };
+    let capture_value = if hypertable_root_lookup.is_some() {
+        ", TG_RELID"
+    } else {
+        ""
+    };
     // A44-10: Both D-row and I-row from UPDATE carry the same changed_cols bitmask.
     let upd_cc_decl = if bitmask_opt.is_some() {
         ", changed_cols"
@@ -3246,8 +3419,9 @@ pub(crate) fn build_row_trigger_fn_sql(
              END IF;
              IF TG_OP = 'INSERT' THEN
                  INSERT INTO {cs}.changes_{name}
-                     (lsn, action, __pgt_row_id{cn}, __pgt_trace_context)
+                     (lsn, action{capture_column}, __pgt_row_id{cn}, __pgt_trace_context)
                  VALUES (pg_current_wal_insert_lsn(), 'I'
+                         {capture_value}
                          {ip}{nv},
                          NULLIF(current_setting('pg_trickle.trace_id', true), ''));
                  RETURN NEW;
@@ -3256,21 +3430,24 @@ pub(crate) fn build_row_trigger_fn_sql(
                  -- changed_cols IS NULL for INSERT/DELETE rows.
                  -- D-row (OLD values):
                  INSERT INTO {cs}.changes_{name}
-                     (lsn, action, __pgt_row_id{uccd}{cn}, __pgt_trace_context)
+                     (lsn, action{capture_column}, __pgt_row_id{uccd}{cn}, __pgt_trace_context)
                  VALUES (pg_current_wal_insert_lsn(), 'D'
+                         {capture_value}
                          {dp}{ucv}{ov},
                          NULLIF(current_setting('pg_trickle.trace_id', true), ''));
                  -- I-row (NEW values):
                  INSERT INTO {cs}.changes_{name}
-                     (lsn, action, __pgt_row_id{uccd}{cn}, __pgt_trace_context)
+                     (lsn, action{capture_column}, __pgt_row_id{uccd}{cn}, __pgt_trace_context)
                  VALUES (pg_current_wal_insert_lsn(), 'I'
+                         {capture_value}
                          {ip}{ucv}{nv},
                          NULLIF(current_setting('pg_trickle.trace_id', true), ''));
                  RETURN NEW;
              ELSIF TG_OP = 'DELETE' THEN
                  INSERT INTO {cs}.changes_{name}
-                     (lsn, action, __pgt_row_id{cn}, __pgt_trace_context)
+                     (lsn, action{capture_column}, __pgt_row_id{cn}, __pgt_trace_context)
                  VALUES (pg_current_wal_insert_lsn(), 'D'
+                         {capture_value}
                          {dp}{ov},
                          NULLIF(current_setting('pg_trickle.trace_id', true), ''));
                  RETURN OLD;
@@ -3283,6 +3460,8 @@ pub(crate) fn build_row_trigger_fn_sql(
         guard = detach_guard_sql,
         ip = ins_pk,
         uccd = upd_cc_decl,
+        capture_column = capture_column,
+        capture_value = capture_value,
         ucv = upd_cc_val,
         dp = del_pk,
     )
@@ -3782,7 +3961,7 @@ pub fn get_slot_positions_at_bound(
             reason: e.to_string(),
         })?;
         let position = match wal_position {
-            Some(_) if full_baseline => safe_bound.to_string(),
+            Some(_) if full_baseline => protected_full_baseline_position(*oid, safe_bound)?,
             Some(lsn) => confirmed_wal_position(*oid, &lsn)?,
             None if tracking_slot.is_none() => safe_bound.to_string(),
             None if full_baseline
@@ -3822,7 +4001,10 @@ pub fn get_slot_positions_at_bound(
                 // nosemgrep: rust.spi.get_one_with_args.dynamic-format — buffer is a quoted catalog-derived identifier; safe_bound is a parameter.
                 Spi::get_one_with_args::<String>(
                     &format!(
-                        "SELECT (CASE WHEN $2::boolean THEN $1::pg_lsn \
+                        "SELECT (CASE WHEN $2::boolean \
+                                  THEN GREATEST(\
+                                      $1::pg_lsn, \
+                                      COALESCE(MAX(lsn) FILTER (WHERE action = 'T' AND lsn <= $1::pg_lsn), $1::pg_lsn)) \
                                 ELSE COALESCE(LEAST(MAX(lsn), $1::pg_lsn), $1::pg_lsn) \
                                 END)::text \
                          FROM {buffer} WHERE lsn > '0/0'::pg_lsn"
@@ -3842,6 +4024,31 @@ pub fn get_slot_positions_at_bound(
         positions.insert(oid.to_u32(), position);
     }
     Ok(positions)
+}
+
+fn protected_full_baseline_position(
+    source_oid: pg_sys::Oid,
+    safe_bound: &str,
+) -> Result<String, PgTrickleError> {
+    let change_schema = crate::config::pg_trickle_change_buffer_schema();
+    let buffer = buffer_qualified_name_for_oid(&change_schema, source_oid);
+    Spi::get_one_with_args::<String>(
+        &format!(
+            "SELECT GREATEST($1::pg_catalog.pg_lsn, \
+                    COALESCE(MAX(lsn) FILTER (WHERE action = 'T' AND lsn <= $1::pg_catalog.pg_lsn), \
+                             $1::pg_catalog.pg_lsn))::text \
+             FROM {buffer} WHERE lsn > '0/0'::pg_catalog.pg_lsn"
+        ),
+        &[safe_bound.into()],
+    )
+    .map_err(|e| PgTrickleError::SafeFrontierUnavailable {
+        context: format!("protected source OID {}", source_oid.to_u32()),
+        reason: format!("capture discontinuity frontier lookup failed: {e}"),
+    })?
+    .ok_or_else(|| PgTrickleError::SafeFrontierUnavailable {
+        context: format!("protected source OID {}", source_oid.to_u32()),
+        reason: "capture discontinuity frontier was NULL".to_string(),
+    })
 }
 
 fn confirmed_wal_position(source_oid: pg_sys::Oid, lsn: &str) -> Result<String, PgTrickleError> {
@@ -4333,6 +4540,7 @@ mod tests {
         ];
         let row = build_row_trigger_fn_sql("pgtrickle_changes", "source", &pk, &columns, None);
         assert!(!row.contains("TG_RELID"));
+        assert!(!row.contains("capture_relid"));
         let guarded_row = build_row_trigger_fn_sql(
             "pgtrickle_changes",
             "source",
@@ -4341,6 +4549,7 @@ mod tests {
             Some(TrustedHypertableCatalog::InformationView.trigger_root_lookup_sql()),
         );
         assert!(guarded_row.contains("TG_RELID"));
+        assert!(guarded_row.contains("capture_relid"));
         assert!(guarded_row.contains("TG_NAME"));
         assert!(guarded_row.contains("timescaledb_information.hypertables"));
         let guard_header = guarded_row.split("-- A07:").next().unwrap_or("");

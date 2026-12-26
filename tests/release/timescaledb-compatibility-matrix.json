@@ -17,6 +17,7 @@
       "e2e_timescaledb_tests::test_timescaledb_repro_1657_drop_detach_zero_dml_and_detached_write_isolation",
       "e2e_timescaledb_tests::test_timescaledb_scheduled_zero_dml_drop_detach_and_concurrency",
       "e2e_timescaledb_tests::test_timescaledb_chunk_rollover_differential_vs_uncertain_recovery",
+      "e2e_timescaledb_tests::test_timescaledb_populated_attach_without_source_dml_reinitializes",
       "e2e_timescaledb_tests::test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades",
       "e2e_timescaledb_tests::test_timescaledb_trusted_classification_roles_and_negative_controls",
       "e2e_timescaledb_tests::test_timescaledb_rollback_concurrency_restart_and_extension_order",
