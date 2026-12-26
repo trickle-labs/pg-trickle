@@ -36,6 +36,13 @@ async fn test_pgt_status_returns_rows() {
 #[tokio::test]
 async fn test_pgt_status_multiple_sts() {
     let db = E2eDb::new().await.with_extension().await;
+    let empty: bool = db
+        .query_scalar(
+            "SELECT total_stream_tables = 0 AND stale_count = 0 AND max_staleness_seconds IS NULL
+             FROM pgtrickle.health_summary()",
+        )
+        .await;
+    assert!(empty, "an empty database has no maximum refresh age");
 
     for i in 1..=3 {
         db.execute(&format!(
@@ -58,6 +65,27 @@ async fn test_pgt_status_multiple_sts() {
         .query_scalar("SELECT count(*) FROM pgtrickle.pgt_status()")
         .await;
     assert_eq!(count, 3, "pgt_status() should return 3 rows");
+
+    // Freeze now() and keep the artificial refresh ages invisible to the scheduler.
+    let mut tx = db.pool.begin().await.unwrap();
+    sqlx::query(
+        "UPDATE pgtrickle.pgt_stream_tables SET last_refresh_at = CASE pgt_name
+             WHEN 'mon_multi_st_1' THEN now() - interval '1 day 0.25 seconds'
+             WHEN 'mon_multi_st_2' THEN now() - interval '30 seconds'
+             ELSE NULL END",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let summary: (i32, i32, f64) = sqlx::query_as(
+        "SELECT total_stream_tables, stale_count, max_staleness_seconds
+         FROM pgtrickle.health_summary()",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(summary, (3, 1, 86400.25));
+    tx.rollback().await.unwrap();
 }
 
 #[tokio::test]
