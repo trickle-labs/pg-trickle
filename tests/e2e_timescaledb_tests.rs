@@ -1686,7 +1686,10 @@ async fn test_timescaledb_cdc_rebuild_fences_dml_before_function_replacement() {
         let (stream_status, needs_reinit, effective_mode, frontier) = st_state(&db, st_name).await;
         assert_eq!(stream_status, "ACTIVE");
         assert!(!needs_reinit);
-        assert_eq!(effective_mode, "DIFFERENTIAL");
+        assert_eq!(
+            effective_mode, "FULL",
+            "reinitialization executes a full refresh"
+        );
         assert_ne!(frontier, prior_frontier);
         db.assert_st_matches_query(st_name, defining_query).await;
         if st_name == "rf.st" {
@@ -1700,6 +1703,14 @@ async fn test_timescaledb_cdc_rebuild_fences_dml_before_function_replacement() {
                 "one consumer recovery must preserve the barrier for its slower peer"
             );
         }
+    }
+
+    db.execute("INSERT INTO rf.h VALUES (4, '2026-04-10', 40)")
+        .await;
+    for (st_name, defining_query) in [("rf.st", query), ("rf.st_agg", aggregate_query)] {
+        db.refresh_st(st_name).await;
+        e2e::timescaledb::assert_differential_refresh(&db, st_name, "DIFFERENTIAL").await;
+        db.assert_st_matches_query(st_name, defining_query).await;
     }
 }
 
