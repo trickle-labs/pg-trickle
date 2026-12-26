@@ -222,6 +222,12 @@ else
 fi
 fi
 
+# initdb loads shared_preload_libraries, catching corrupt or wrong-architecture libraries.
+echo "Checking PostgreSQL startup with the packaged extension..."
+docker run --rm --network none --platform "${DOCKER_PLATFORM}" \
+    --entrypoint initdb "${IMAGE_NAME}:${IMAGE_TAG}" \
+    -D /tmp/pgtrickle-preload-check --no-sync --auth-local=trust --auth-host=reject >/dev/null
+
 echo ""
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 echo "  ✓ Image built: ${IMAGE_NAME}:${IMAGE_TAG}"

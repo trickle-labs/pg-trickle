@@ -22415,6 +22415,18 @@
       "observed_light_s": null,
       "observed_full_s": 3.08
     },
+    "e2e_refresh_atomicity_tests::test_refresh_seeded_shared_consumers_survive_restart": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "dedicated cluster / ALTER SYSTEM / restart",
+      "assertion": "Differential consumer boundaries and pending CDC survive concurrent commit and restart",
+      "isolation": "dedicated_restartable",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_refresh_atomicity_tests::test_refresh_concurrent_writer_preserves_next_batch": {
       "allocation": "full_only",
       "features": "pg18",
