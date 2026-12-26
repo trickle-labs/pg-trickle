@@ -8,6 +8,26 @@ use pgrx::prelude::*;
 
 const CDC_TRIGGER_REBUILD_LOCK_NS: i32 = 0x5047_4352; // "PGCR"
 
+pub(crate) fn try_lock_cdc_trigger_rebuild(source_oid: pg_sys::Oid) -> Result<(), PgTrickleError> {
+    let got_rebuild_lock = Spi::get_one_with_args::<bool>(
+        "SELECT pg_catalog.pg_try_advisory_xact_lock($1, $2)",
+        &[
+            CDC_TRIGGER_REBUILD_LOCK_NS.into(),
+            (source_oid.to_u32() as i32).into(),
+        ],
+    )
+    .map_err(|e| PgTrickleError::SpiError(format!("CDC rebuild lock failed: {e}")))?
+    .unwrap_or(false);
+    if got_rebuild_lock {
+        Ok(())
+    } else {
+        Err(PgTrickleError::LockTimeout(format!(
+            "CDC trigger rebuild already in progress for source {}",
+            source_oid.to_u32()
+        )))
+    }
+}
+
 use crate::config;
 use crate::error::PgTrickleError;
 
@@ -215,23 +235,7 @@ pub fn rebuild_cdc_trigger(
     source_oid: pg_sys::Oid,
     change_schema: &str,
 ) -> Result<String, PgTrickleError> {
-    // A failed try-lock aborts before trigger DDL can deadlock concurrent
-    // rebuilders that already hold compatible source locks.
-    let got_rebuild_lock = Spi::get_one_with_args::<bool>(
-        "SELECT pg_catalog.pg_try_advisory_xact_lock($1, $2)",
-        &[
-            CDC_TRIGGER_REBUILD_LOCK_NS.into(),
-            (source_oid.to_u32() as i32).into(),
-        ],
-    )
-    .map_err(|e| PgTrickleError::SpiError(format!("CDC rebuild lock failed: {e}")))?
-    .unwrap_or(false);
-    if !got_rebuild_lock {
-        return Err(PgTrickleError::LockTimeout(format!(
-            "CDC trigger rebuild already in progress for source {}",
-            source_oid.to_u32()
-        )));
-    }
+    try_lock_cdc_trigger_rebuild(source_oid)?;
 
     // Fence writers at the root before replacing the trigger function. A writer
     // can otherwise hold the root lock while waiting for pg_proc, as rebuild

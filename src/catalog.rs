@@ -3326,6 +3326,37 @@ pub(crate) fn reconcile_source_descendants(
         .collect();
     table_sources.sort_by_key(|oid| oid.to_u32());
     table_sources.dedup();
+    // A competing recovery must fail before taking even a compatible root
+    // lock: the active rebuild may need ACCESS EXCLUSIVE for trigger DDL.
+    if !st.refresh_mode.is_immediate() {
+        for source_relid in &table_sources {
+            let is_hypertable = crate::cdc::is_timescaledb_hypertable(*source_relid)?;
+            let uses_trigger_capture = deps.iter().any(|dep| {
+                dep.source_type == "TABLE"
+                    && dep.source_relid == *source_relid
+                    && dep.cdc_mode == CdcMode::Trigger
+            });
+            let uses_nontrigger_hypertable_capture = is_hypertable
+                && deps.iter().any(|dep| {
+                    dep.source_type == "TABLE"
+                        && dep.source_relid == *source_relid
+                        && dep.cdc_mode != CdcMode::Trigger
+                });
+            let trigger_capture_unhealthy =
+                if uses_trigger_capture && !uses_nontrigger_hypertable_capture {
+                    if is_hypertable {
+                        !crate::cdc::hypertable_capture_triggers_healthy(*source_relid)?
+                    } else {
+                        !crate::cdc::source_capture_triggers_healthy(*source_relid)?
+                    }
+                } else {
+                    false
+                };
+            if uses_nontrigger_hypertable_capture || trigger_capture_unhealthy {
+                crate::cdc::rebuild::try_lock_cdc_trigger_rebuild(*source_relid)?;
+            }
+        }
+    }
     for source_relid in &table_sources {
         let table = crate::cdc::format_relation_name(*source_relid);
         if table.starts_with("OID ") {
