@@ -6,6 +6,28 @@
 
 use pgrx::prelude::*;
 
+const CDC_TRIGGER_REBUILD_LOCK_NS: i32 = 0x5047_4352; // "PGCR"
+
+pub(crate) fn try_lock_cdc_trigger_rebuild(source_oid: pg_sys::Oid) -> Result<(), PgTrickleError> {
+    let got_rebuild_lock = Spi::get_one_with_args::<bool>(
+        "SELECT pg_catalog.pg_try_advisory_xact_lock($1, $2)",
+        &[
+            CDC_TRIGGER_REBUILD_LOCK_NS.into(),
+            (source_oid.to_u32() as i32).into(),
+        ],
+    )
+    .map_err(|e| PgTrickleError::SpiError(format!("CDC rebuild lock failed: {e}")))?
+    .unwrap_or(false);
+    if got_rebuild_lock {
+        Ok(())
+    } else {
+        Err(PgTrickleError::LockTimeout(format!(
+            "CDC trigger rebuild already in progress for source {}",
+            source_oid.to_u32()
+        )))
+    }
+}
+
 use crate::config;
 use crate::error::PgTrickleError;
 
@@ -213,6 +235,20 @@ pub fn rebuild_cdc_trigger(
     source_oid: pg_sys::Oid,
     change_schema: &str,
 ) -> Result<String, PgTrickleError> {
+    try_lock_cdc_trigger_rebuild(source_oid)?;
+
+    // Fence writers at the root before replacing the trigger function. A writer
+    // can otherwise hold the root lock while waiting for pg_proc, as rebuild
+    // holds pg_proc and then waits for the root's trigger DDL lock.
+    if let Some(source_table) = super::resolve_relation_name(source_oid)? {
+        Spi::run(&format!("LOCK TABLE {source_table} IN SHARE MODE")) // nosemgrep: rust.spi.run.dynamic-format — source_table comes from PostgreSQL format('%I.%I') for this relation OID; lock mode is fixed.
+            .map_err(|e| {
+                PgTrickleError::LockTimeout(format!(
+                    "could not fence source DML before rebuilding CDC for {source_table}: {e}"
+                ))
+            })?;
+        super::lock_source_relations(&[source_oid])?;
+    }
     super::with_internal_trigger_ddl(|| {
         let trigger = rebuild_cdc_trigger_inner(source_oid, change_schema)?;
         #[cfg(not(test))]
@@ -498,6 +534,7 @@ pub(crate) fn sync_change_buffer_columns(
         "source_commit_at",
         "__pgt_row_id",
         "changed_cols",
+        "capture_relid",
         "__pgt_trace_context",
     ]
     .iter()
@@ -527,6 +564,18 @@ pub(crate) fn sync_change_buffer_columns(
                 );
             }
         }
+    }
+
+    if !existing_cols.contains_key("capture_relid") {
+        // nosemgrep: rust.spi.run.dynamic-format — buffer_table is the quoted internal change-buffer name derived from the source OID.
+        Spi::run(&format!(
+            "ALTER TABLE {buffer_table} ADD COLUMN IF NOT EXISTS capture_relid OID"
+        ))
+        .map_err(|e| {
+            PgTrickleError::SpiError(format!(
+                "Failed to add capture relation identity to change buffer {buffer_table}: {e}"
+            ))
+        })?;
     }
 
     for existing in existing_cols.keys() {

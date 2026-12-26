@@ -457,7 +457,7 @@ pub extern "C-unwind" fn pg_trickle_on_ddl_end_wrapper(
         return pg_sys::Datum::null();
     }
     let alter_table_hint = classify_alter_table(fcinfo);
-    let trigger_state_change = is_trigger_state_change(fcinfo);
+    let (trigger_state_change, trigger_capture_disabled) = trigger_state_change(fcinfo);
     // Query the event trigger context for affected objects.
     // pg_event_trigger_ddl_commands() is only available inside an
     // event trigger context — calling it elsewhere will error.
@@ -497,10 +497,15 @@ pub extern "C-unwind" fn pg_trickle_on_ddl_end_wrapper(
                 pgrx::error!("pg_trickle: cannot disable retention capture: {}", e)
             });
         }
+        #[cfg(not(test))]
+        if trigger_capture_disabled && matches!(cmd.kind, DdlCommandKind::AlterTable) {
+            mark_capture_trigger_discontinuity(cmd.objid, false)
+                .unwrap_or_else(|e| pgrx::error!("pg_trickle: cannot fence CDC: {}", e));
+        }
         handle_ddl_command(cmd, &alter_table_hint);
     }
     #[cfg(test)]
-    let _ = trigger_state_change;
+    let _ = (trigger_state_change, trigger_capture_disabled);
     pg_sys::Datum::null()
 }
 
@@ -558,45 +563,83 @@ fn ensure_no_pending_retention_source_ddl(relation: pg_sys::Oid) -> Result<(), P
     Ok(())
 }
 
-fn is_trigger_state_change(fcinfo: pg_sys::FunctionCallInfo) -> bool {
+fn trigger_state_change(fcinfo: pg_sys::FunctionCallInfo) -> (bool, bool) {
     // SAFETY: The parse tree and command list belong to this event trigger invocation.
     unsafe {
         let Some(call) = fcinfo.as_ref() else {
-            return false;
+            return (false, false);
         };
         let Some(event) = (call.context as *const pg_sys::EventTriggerData).as_ref() else {
-            return false;
+            return (false, false);
         };
         let Some(node) = event.parsetree.as_ref() else {
-            return false;
+            return (false, false);
         };
         if node.type_ != pg_sys::NodeTag::T_AlterTableStmt {
-            return false;
+            return (false, false);
         }
         let stmt = &*(event.parsetree as *const pg_sys::AlterTableStmt);
+        let mut changed = false;
+        let mut disabled = false;
         for index in 0..pg_sys::list_length(stmt.cmds) {
             let Some(cmd) =
                 (pg_sys::list_nth(stmt.cmds, index) as *const pg_sys::AlterTableCmd).as_ref()
             else {
                 continue;
             };
-            if cmd.type_ == pg_sys::NodeTag::T_AlterTableCmd
-                && matches!(
-                    cmd.subtype,
+            if cmd.type_ == pg_sys::NodeTag::T_AlterTableCmd {
+                match cmd.subtype {
                     pg_sys::AlterTableType::AT_DisableTrig
-                        | pg_sys::AlterTableType::AT_DisableTrigAll
-                        | pg_sys::AlterTableType::AT_DisableTrigUser
-                        | pg_sys::AlterTableType::AT_EnableReplicaTrig
-                        | pg_sys::AlterTableType::AT_EnableTrig
-                        | pg_sys::AlterTableType::AT_EnableTrigAll
-                        | pg_sys::AlterTableType::AT_EnableTrigUser
-                )
-            {
-                return true;
+                    | pg_sys::AlterTableType::AT_DisableTrigAll
+                    | pg_sys::AlterTableType::AT_DisableTrigUser
+                    | pg_sys::AlterTableType::AT_EnableReplicaTrig => {
+                        changed = true;
+                        disabled = true;
+                    }
+                    pg_sys::AlterTableType::AT_EnableTrig
+                    | pg_sys::AlterTableType::AT_EnableTrigAll
+                    | pg_sys::AlterTableType::AT_EnableTrigUser => changed = true,
+                    _ => {}
+                }
             }
         }
+        (changed, disabled)
     }
-    false
+}
+
+#[cfg(not(test))]
+fn mark_capture_trigger_discontinuity(
+    relation: pg_sys::Oid,
+    trigger_was_dropped: bool,
+) -> Result<(), PgTrickleError> {
+    let mut sources = tracked_partition_ancestors(relation)?;
+    sources.push(relation);
+    sources.sort_unstable_by_key(|oid| oid.to_u32());
+    sources.dedup();
+    for source in sources {
+        if StDependency::effective_cdc_mode_for_source(source)?.as_deref() != Some("trigger")
+            || find_downstream_pgt_ids(source)?.is_empty()
+        {
+            continue;
+        }
+        let hypertable = crate::cdc::is_timescaledb_hypertable(source)?;
+        if !trigger_was_dropped {
+            let healthy = if hypertable {
+                crate::cdc::hypertable_capture_triggers_healthy(source)?
+            } else {
+                crate::cdc::source_capture_triggers_healthy(source)?
+            };
+            if healthy {
+                continue;
+            }
+        }
+        if hypertable {
+            crate::cdc::mark_hypertable_capture_discontinuity(source)?;
+        } else {
+            crate::cdc::mark_source_capture_discontinuity(source)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(not(test))]
@@ -2422,6 +2465,12 @@ fn pg_trickle_on_sql_drop() {
                 &[schema.as_str().into(), table.as_str().into()],
             ).unwrap_or_else(|e| pgrx::error!("pg_trickle: cannot resolve dropped trigger relation: {}", e));
             if let Some(relation) = relation {
+                if trigger.starts_with("pg_trickle_cdc_") {
+                    // The trigger can be recreated before refresh, hiding writes made while it was absent.
+                    mark_capture_trigger_discontinuity(relation, true).unwrap_or_else(|e| {
+                        pgrx::error!("pg_trickle: cannot fence dropped CDC: {}", e)
+                    });
+                }
                 validate_retention_trigger_state(relation).unwrap_or_else(|e| {
                     pgrx::error!("pg_trickle: cannot drop retention capture: {}", e)
                 });

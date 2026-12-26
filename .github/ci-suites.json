@@ -8244,6 +8244,30 @@
       "observed_light_s": 0.762,
       "observed_full_s": null
     },
+    "e2e_ddl_event_tests::test_missing_source_capture_rebuilds_before_frontier_advances": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "SQL API, catalog metadata, manual DVM refresh, partition/view/error semantics",
+      "assertion": "Manual refresh / extension SQL assertions without bgworker dependency",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_ddl_event_tests::test_concurrent_consumers_serialize_source_trigger_rebuild": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "CDC, trigger rebuild locking, manual DVM recovery",
+      "assertion": "Coordinated concurrent rebuilds fail closed without frontier advancement or deadlock",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_ddl_event_tests::test_dml_and_compatible_ddl_interleaved": {
       "allocation": "light_only",
       "features": "light-e2e",
@@ -27359,6 +27383,18 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_timescaledb_tests::test_timescaledb_populated_attach_without_source_dml_reinitializes": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "real TimescaleDB 2.31.2, 2.32.1, and 2.32.3 (PG 18.7) E2E images / release qualification",
+      "risk_surface": "Populated chunk attachment without hypertable root DML and false addition-only CDC continuity",
+      "assertion": "Protected REINITIALIZE, no NO_DATA certification, and exact native-query multiset equivalence",
+      "isolation": "per_test_db",
+      "dual_reason": null,
+      "cfg_note": "#[ignore]",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_timescaledb_tests::test_timescaledb_chunk_rollover_ingest_refresh_smoke": {
       "allocation": "scheduled_only",
       "features": "pg18",
@@ -27401,6 +27437,18 @@
       "harness": "real TimescaleDB 2.32.3 (PG 18.7) E2E image / release qualification",
       "risk_surface": "#1657/#1667 zero-DML drop_chunks & detach_chunk recovery, verified trigger cleanup, and detached-chunk write isolation",
       "assertion": "REINITIALIZE convergence without intervening DML, pgtrickle trigger cleanup preserving non-pgtrickle triggers, change-buffer isolation",
+      "isolation": "per_test_db",
+      "dual_reason": null,
+      "cfg_note": "#[ignore]",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_timescaledb_tests::test_timescaledb_cdc_rebuild_fences_dml_before_function_replacement": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "real TimescaleDB 2.31.2, 2.32.1, and 2.32.3 (PG 18.7) E2E images / release qualification",
+      "risk_surface": "CDC trigger-function replacement lock ordering against concurrent hypertable DML",
+      "assertion": "Writer waits on the source relation before function replacement, then commits and differentially converges without deadlock",
       "isolation": "per_test_db",
       "dual_reason": null,
       "cfg_note": "#[ignore]",
