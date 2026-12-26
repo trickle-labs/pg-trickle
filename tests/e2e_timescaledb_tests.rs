@@ -590,6 +590,37 @@ async fn test_timescaledb_scheduled_zero_dml_drop_detach_and_concurrency() {
     db.assert_st_matches_query("sd.agg_st", q_agg).await;
     db.assert_st_matches_query("sd.det_st", q_det).await;
 
+    // Direct chunk TRUNCATE does not fire the hypertable root's statement trigger.
+    // Its storage identity change must still force scheduled protected recovery.
+    let chunk_fqn: String = db
+        .query_scalar("SELECT tableoid::regclass::text FROM sd.h LIMIT 1")
+        .await;
+    let agg_reinits = refresh_history_action_count(&db, "sd.agg_st", "REINITIALIZE").await;
+    let det_reinits = refresh_history_action_count(&db, "sd.det_st", "REINITIALIZE").await;
+    db.execute(&format!("TRUNCATE TABLE ONLY {chunk_fqn}"))
+        .await;
+    assert!(
+        db.wait_for_condition(
+            "scheduled streams recover after direct chunk TRUNCATE",
+            &format!(
+                "SELECT (SELECT COUNT(*) FROM pgtrickle.pgt_refresh_history h \
+                   JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+                   WHERE st.pgt_name = 'agg_st' AND h.action = 'REINITIALIZE' \
+                     AND h.status = 'COMPLETED') > {agg_reinits} \
+                 AND (SELECT COUNT(*) FROM pgtrickle.pgt_refresh_history h \
+                   JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+                   WHERE st.pgt_name = 'det_st' AND h.action = 'REINITIALIZE' \
+                     AND h.status = 'COMPLETED') > {det_reinits}"
+            ),
+            std::time::Duration::from_secs(45),
+            std::time::Duration::from_millis(200),
+        )
+        .await,
+        "direct chunk TRUNCATE must not be certified as NO_DATA"
+    );
+    db.assert_st_matches_query("sd.agg_st", q_agg).await;
+    db.assert_st_matches_query("sd.det_st", q_det).await;
+
     // Concurrent writers across existing and new chunks while scheduler refreshes.
     let pool_clone = db.pool.clone();
     let writer = tokio::spawn(async move {
@@ -815,6 +846,26 @@ async fn test_timescaledb_chunk_rollover_differential_vs_uncertain_recovery() {
         (muted_action.as_str(), muted_status.as_str()),
         ("REINITIALIZE", "COMPLETED"),
         "a chunk trigger WHEN clause that suppresses CDC must force protected recovery"
+    );
+    db.assert_st_matches_query("cr.st", q).await;
+
+    // Direct chunk TRUNCATE bypasses the root statement trigger; the persisted
+    // storage identity must prevent a manual NO_DATA certification.
+    let chunk_fqn: String = db
+        .query_scalar("SELECT tableoid::regclass::text FROM cr.h LIMIT 1")
+        .await;
+    db.execute(&format!("TRUNCATE TABLE ONLY {chunk_fqn}"))
+        .await;
+    db.refresh_st("cr.st").await;
+    let (chunk_truncate_action, chunk_truncate_status, _) =
+        latest_refresh_action_and_status(&db, "cr.st").await;
+    assert_eq!(
+        (
+            chunk_truncate_action.as_str(),
+            chunk_truncate_status.as_str()
+        ),
+        ("REINITIALIZE", "COMPLETED"),
+        "direct chunk TRUNCATE without ordinary source DML must recover"
     );
     db.assert_st_matches_query("cr.st", q).await;
 }

@@ -2583,7 +2583,7 @@ pub fn build_column_snapshot(
     snapshot_obj["is_hypertable"] = serde_json::json!(is_hypertable);
     snapshot_obj["source_kind"] = serde_json::json!(source_kind.as_str());
     if source_kind == SourceKind::TimescaleHypertable {
-        snapshot_obj["hypertable_capture_version"] = serde_json::json!(1);
+        snapshot_obj["hypertable_capture_version"] = serde_json::json!(2);
     }
     let snapshot = pgrx::JsonB(snapshot_obj);
     Ok((snapshot, fingerprint))
@@ -2606,7 +2606,8 @@ fn query_partition_snapshot(
                  SELECT COALESCE(jsonb_agg(DISTINCT d.relid::bigint ORDER BY d.relid::bigint), '[]'::jsonb), \
                         COALESCE(jsonb_agg(jsonb_build_object( \
                           'oid', d.relid::bigint, 'parent_oid', d.parent_oid::bigint, \
-                          'bound_node', c.relpartbound::text, 'relkind', c.relkind::text \
+                          'bound_node', c.relpartbound::text, 'relkind', c.relkind::text, \
+                          'storage_identity', pg_catalog.pg_relation_filenode(c.oid)::bigint \
                         ) ORDER BY d.relid, d.parent_oid), '[]'::jsonb) \
                  FROM descendants d JOIN pg_catalog.pg_class c ON c.oid = d.relid",
                 None,
@@ -2909,6 +2910,86 @@ fn source_kind_from_relkind(relkind: Option<&str>, is_hypertable: bool) -> Sourc
     }
 }
 
+fn descendant_metadata_changed(
+    saved_metadata: &serde_json::Value,
+    live_metadata: &serde_json::Value,
+    source_kind: SourceKind,
+    removed_oids: &[u32],
+    added_oids: &[u32],
+) -> Result<bool, PgTrickleError> {
+    let normalize = |value: &serde_json::Value| -> Result<
+        std::collections::BTreeMap<String, serde_json::Value>,
+        PgTrickleError,
+    > {
+        let entries = value.as_array().ok_or_else(|| {
+            PgTrickleError::InternalError("malformed partition_descendants array".into())
+        })?;
+        let mut map = std::collections::BTreeMap::new();
+        for entry in entries {
+            let object = entry.as_object().ok_or_else(|| {
+                PgTrickleError::InternalError("malformed partition_descendants object".into())
+            })?;
+            let oid_key = object
+                .get("oid")
+                .and_then(serde_json::Value::as_i64)
+                .map(|n| n.to_string())
+                .ok_or_else(|| {
+                    PgTrickleError::InternalError("missing oid in partition_descendants".into())
+                })?;
+            let mut metadata = object.clone();
+            metadata.remove("oid");
+            metadata.remove("range");
+            if map
+                .insert(oid_key.clone(), serde_json::Value::Object(metadata))
+                .is_some()
+            {
+                return Err(PgTrickleError::InternalError(format!(
+                    "duplicate descendant metadata for relation {oid_key}"
+                )));
+            }
+        }
+        Ok(map)
+    };
+
+    let mut saved = normalize(saved_metadata)?;
+    let mut live = normalize(live_metadata)?;
+    if source_kind == SourceKind::TimescaleHypertable {
+        // Compression can replace a chunk's physical relation while preserving its logical rows.
+        let compression_transitions: Vec<String> = saved
+            .iter()
+            .filter_map(|(oid, old)| {
+                let old_state = old.get("is_compressed")?.as_bool()?;
+                let new_state = live.get(oid)?.get("is_compressed")?.as_bool()?;
+                (old_state != new_state).then(|| oid.clone())
+            })
+            .collect();
+        for oid in compression_transitions {
+            if let Some(object) = saved
+                .get_mut(&oid)
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                object.remove("storage_identity");
+            }
+            if let Some(object) = live
+                .get_mut(&oid)
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                object.remove("storage_identity");
+            }
+        }
+        for metadata in saved.values_mut().chain(live.values_mut()) {
+            if let Some(object) = metadata.as_object_mut() {
+                object.remove("is_compressed");
+            }
+        }
+    }
+    for oid in removed_oids.iter().chain(added_oids) {
+        saved.remove(&oid.to_string());
+        live.remove(&oid.to_string());
+    }
+    Ok(saved != live)
+}
+
 #[derive(Debug, Clone)]
 struct SourceTopologyObservation {
     saved_kind: SourceKind,
@@ -3108,51 +3189,13 @@ fn inspect_source_dependency_topology(
                 metadata_changed: true,
             });
         };
-        let normalize = |val: &serde_json::Value| -> Result<
-            std::collections::BTreeMap<String, serde_json::Value>,
-            PgTrickleError,
-        > {
-            let arr = val.as_array().ok_or_else(|| {
-                PgTrickleError::InternalError("malformed partition_descendants array".into())
-            })?;
-            let mut map = std::collections::BTreeMap::new();
-            for entry in arr {
-                let obj = entry.as_object().ok_or_else(|| {
-                    PgTrickleError::InternalError("malformed partition_descendants object".into())
-                })?;
-                let oid_key = obj
-                    .get("oid")
-                    .and_then(serde_json::Value::as_i64)
-                    .map(|n| n.to_string())
-                    .ok_or_else(|| {
-                        PgTrickleError::InternalError("missing oid in partition_descendants".into())
-                    })?;
-                let mut stripped = obj.clone();
-                stripped.remove("oid");
-                stripped.remove("range");
-                if current_kind == SourceKind::TimescaleHypertable {
-                    stripped.remove("is_compressed");
-                }
-                if map
-                    .insert(oid_key.clone(), serde_json::Value::Object(stripped))
-                    .is_some()
-                {
-                    return Err(PgTrickleError::InternalError(format!(
-                        "duplicate descendant metadata for relation {oid_key}"
-                    )));
-                }
-            }
-            Ok(map)
-        };
-        let mut saved = normalize(saved_meta_val)?;
-        let mut live = normalize(&live_descendants)?;
-        if current_kind == SourceKind::TimescaleHypertable {
-            for oid in removed_oids.iter().chain(added_oids.iter()) {
-                saved.remove(&oid.to_string());
-                live.remove(&oid.to_string());
-            }
-        }
-        saved != live
+        descendant_metadata_changed(
+            saved_meta_val,
+            &live_descendants,
+            current_kind,
+            &removed_oids,
+            &added_oids,
+        )?
     } else {
         false
     };
@@ -3160,7 +3203,7 @@ fn inspect_source_dependency_topology(
         && saved_snapshot
             .and_then(|snapshot| snapshot.get("hypertable_capture_version"))
             .and_then(serde_json::Value::as_u64)
-            != Some(1);
+            != Some(2);
 
     Ok(SourceTopologyObservation {
         saved_kind,
@@ -3349,7 +3392,7 @@ pub(crate) fn reconcile_source_descendants(
             let capture_version_ready = snap_val
                 .and_then(|snapshot| snapshot.get("hypertable_capture_version"))
                 .and_then(serde_json::Value::as_u64)
-                == Some(1);
+                == Some(2);
             let triggers_healthy =
                 crate::cdc::hypertable_capture_triggers_healthy(dep.source_relid)?;
             rebuild_capture = !triggers_healthy;
@@ -6395,6 +6438,57 @@ mod descendant_topology_unit_tests {
                 removed_oids: vec![],
                 needs_cdc_rebuild: true,
             }
+        );
+    }
+
+    #[test]
+    fn test_descendant_storage_identity_distinguishes_truncate_from_compression() {
+        let saved = serde_json::json!([
+            {"oid": 42, "is_compressed": false, "storage_identity": 100}
+        ]);
+        let truncated = serde_json::json!([
+            {"oid": 42, "is_compressed": false, "storage_identity": 101}
+        ]);
+        assert!(
+            descendant_metadata_changed(
+                &saved,
+                &truncated,
+                SourceKind::TimescaleHypertable,
+                &[],
+                &[],
+            )
+            .unwrap()
+        );
+
+        let compressed = serde_json::json!([
+            {"oid": 42, "is_compressed": true, "storage_identity": 102}
+        ]);
+        assert!(
+            !descendant_metadata_changed(
+                &saved,
+                &compressed,
+                SourceKind::TimescaleHypertable,
+                &[],
+                &[],
+            )
+            .unwrap()
+        );
+
+        let native_saved = serde_json::json!([
+            {"oid": 42, "storage_identity": 100}
+        ]);
+        let native_rewritten = serde_json::json!([
+            {"oid": 42, "storage_identity": 101}
+        ]);
+        assert!(
+            descendant_metadata_changed(
+                &native_saved,
+                &native_rewritten,
+                SourceKind::NativePartitioned,
+                &[],
+                &[],
+            )
+            .unwrap()
         );
     }
 }
