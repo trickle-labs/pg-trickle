@@ -1127,6 +1127,47 @@ async fn test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades() {
     db.assert_st_matches_query("mx.cascade_imm", q_cascade_imm)
         .await;
 
+    // A direct child TRUNCATE followed by new rows and compression must not
+    // hide the storage change behind a compression-state-only comparison.
+    let chunk_fqn: String = db
+        .query_scalar(
+            "SELECT tableoid::regclass::text FROM mx.events \
+             WHERE d = DATE '2026-03-10' LIMIT 1",
+        )
+        .await;
+    let child_truncate_trigger: String = db
+        .query_scalar(&format!(
+            "SELECT COALESCE((SELECT tgname::text FROM pg_catalog.pg_trigger \
+             WHERE tgrelid = '{chunk_fqn}'::regclass AND (tgtype::int & 32) = 32 \
+               AND tgname LIKE 'pg_trickle_cdc_truncate_%' LIMIT 1), '')"
+        ))
+        .await;
+    if !child_truncate_trigger.is_empty() {
+        db.execute(&format!(
+            "DROP TRIGGER \"{}\" ON {chunk_fqn}",
+            child_truncate_trigger.replace('"', "\"\"")
+        ))
+        .await;
+    }
+    db.execute(&format!("TRUNCATE TABLE ONLY {chunk_fqn}"))
+        .await;
+    db.execute("INSERT INTO mx.events VALUES (50, '2026-03-11', 10, 500)")
+        .await;
+    db.execute(&format!("SELECT compress_chunk('{chunk_fqn}'::regclass)"))
+        .await;
+    db.refresh_st("mx.join_st").await;
+    let (truncate_compress_action, truncate_compress_status, _) =
+        latest_refresh_action_and_status(&db, "mx.join_st").await;
+    assert_eq!(
+        (
+            truncate_compress_action.as_str(),
+            truncate_compress_status.as_str()
+        ),
+        ("REINITIALIZE", "COMPLETED"),
+        "TRUNCATE plus captured insert plus compression must recover conservatively"
+    );
+    db.assert_st_matches_query("mx.join_st", q_join).await;
+
     // TRUNCATE hypertable + post-truncate differential insert.
     db.execute("TRUNCATE mx.events").await;
     db.refresh_st("mx.join_st").await;

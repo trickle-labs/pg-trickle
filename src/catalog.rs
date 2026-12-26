@@ -2606,8 +2606,7 @@ fn query_partition_snapshot(
                  SELECT COALESCE(jsonb_agg(DISTINCT d.relid::bigint ORDER BY d.relid::bigint), '[]'::jsonb), \
                         COALESCE(jsonb_agg(jsonb_build_object( \
                           'oid', d.relid::bigint, 'parent_oid', d.parent_oid::bigint, \
-                          'bound_node', c.relpartbound::text, 'relkind', c.relkind::text, \
-                          'storage_identity', pg_catalog.pg_relation_filenode(c.oid)::bigint \
+                          'bound_node', c.relpartbound::text, 'relkind', c.relkind::text \
                         ) ORDER BY d.relid, d.parent_oid), '[]'::jsonb) \
                  FROM descendants d JOIN pg_catalog.pg_class c ON c.oid = d.relid",
                 None,
@@ -2698,6 +2697,7 @@ fn query_partition_snapshot(
                 for key in [
                     "chunk_creation_time",
                     "is_compressed",
+                    "storage_identity",
                     "range_start",
                     "range_end",
                     "primary_dimension",
@@ -2724,6 +2724,7 @@ fn query_timescaledb_logical_chunks(
              'oid', c.oid::bigint, 'parent_oid', i.inhparent::bigint, \
              'chunk_creation_time', extract(epoch FROM ch.chunk_creation_time)::text, \
              'is_compressed', ch.is_compressed, \
+             'storage_identity', pg_catalog.pg_relation_filenode(c.oid)::bigint, \
              'range_start', ch.range_start, 'range_end', ch.range_end, \
              'primary_dimension', ch.primary_dimension::text \
          ) ORDER BY c.oid), '[]'::jsonb) \
@@ -2954,29 +2955,7 @@ fn descendant_metadata_changed(
     let mut saved = normalize(saved_metadata)?;
     let mut live = normalize(live_metadata)?;
     if source_kind == SourceKind::TimescaleHypertable {
-        // Compression can replace a chunk's physical relation while preserving its logical rows.
-        let compression_transitions: Vec<String> = saved
-            .iter()
-            .filter_map(|(oid, old)| {
-                let old_state = old.get("is_compressed")?.as_bool()?;
-                let new_state = live.get(oid)?.get("is_compressed")?.as_bool()?;
-                (old_state != new_state).then(|| oid.clone())
-            })
-            .collect();
-        for oid in compression_transitions {
-            if let Some(object) = saved
-                .get_mut(&oid)
-                .and_then(serde_json::Value::as_object_mut)
-            {
-                object.remove("storage_identity");
-            }
-            if let Some(object) = live
-                .get_mut(&oid)
-                .and_then(serde_json::Value::as_object_mut)
-            {
-                object.remove("storage_identity");
-            }
-        }
+        // Compression status is physical; a changed storage identity stays unproven.
         for metadata in saved.values_mut().chain(live.values_mut()) {
             if let Some(object) = metadata.as_object_mut() {
                 object.remove("is_compressed");
@@ -6461,7 +6440,7 @@ mod descendant_topology_unit_tests {
         );
 
         let compressed = serde_json::json!([
-            {"oid": 42, "is_compressed": true, "storage_identity": 102}
+            {"oid": 42, "is_compressed": true, "storage_identity": 100}
         ]);
         assert!(
             !descendant_metadata_changed(
@@ -6474,17 +6453,14 @@ mod descendant_topology_unit_tests {
             .unwrap()
         );
 
-        let native_saved = serde_json::json!([
-            {"oid": 42, "storage_identity": 100}
-        ]);
-        let native_rewritten = serde_json::json!([
-            {"oid": 42, "storage_identity": 101}
+        let truncated_then_compressed = serde_json::json!([
+            {"oid": 42, "is_compressed": true, "storage_identity": 102}
         ]);
         assert!(
             descendant_metadata_changed(
-                &native_saved,
-                &native_rewritten,
-                SourceKind::NativePartitioned,
+                &saved,
+                &truncated_then_compressed,
+                SourceKind::TimescaleHypertable,
                 &[],
                 &[],
             )
