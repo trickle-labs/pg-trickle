@@ -1907,9 +1907,11 @@ pub(crate) fn defining_query_volatility(query: &str) -> Result<char, PgTrickleEr
     analyzed_query_volatility(analyze_query_tree(query)?, false)
 }
 
-/// Call under the stored owner on both manual and scheduled FULL paths.
+/// Call under the stored owner before materializing or compiling a cached IVM plan.
 /// Pre-upgrade definitions can bypass creation and incremental admission.
-pub(crate) fn validate_stored_full_query(st: &StreamTableMeta) -> Result<(), PgTrickleError> {
+pub(crate) fn validate_stored_aggregate_admission(
+    st: &StreamTableMeta,
+) -> Result<(), PgTrickleError> {
     if Spi::get_one::<bool>(
         "SELECT EXISTS (SELECT FROM pg_catalog.pg_extension WHERE extname = 'timescaledb')",
     )

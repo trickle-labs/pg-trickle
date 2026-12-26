@@ -906,7 +906,7 @@ fn execute_manual_full_refresh_target(
     // FULL refresh therefore materializes only defining-query columns and
     // cleans up dual-count state from legacy storage.
     let needs_dual_count = refresh::with_stream_owner(st, || {
-        super::helpers::validate_stored_full_query(st)?;
+        super::helpers::validate_stored_aggregate_admission(st)?;
         Ok(crate::dvm::query_needs_dual_count(&st.defining_query))
     })?;
     if needs_dual_count {

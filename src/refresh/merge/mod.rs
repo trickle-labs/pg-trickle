@@ -205,7 +205,7 @@ pub(crate) fn execute_full_refresh_target(
         let name = &st.pgt_name;
         let query = &st.defining_query;
 
-        crate::api::helpers::validate_stored_full_query(st)?;
+        crate::api::helpers::validate_stored_aggregate_admission(st)?;
 
         // The scheduler and graph paths must repair the same legacy storage
         // contract as manual reinitialization before any FULL materialization.

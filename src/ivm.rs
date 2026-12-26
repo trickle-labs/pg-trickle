@@ -1053,6 +1053,7 @@ fn apply_topk_micro_refresh(st: &crate::catalog::StreamTableMeta) -> Result<(), 
     );
 
     let columns = crate::refresh::with_stream_owner(st, || {
+        crate::api::helpers::validate_stored_aggregate_admission(st)?;
         crate::dvm::get_defining_query_columns(&st.defining_query)
     })?;
     let capture_columns = if crate::refresh::has_downstream_st_consumers_checked(st.pgt_id)? {
@@ -1282,6 +1283,7 @@ fn get_or_compute_ivm_delta(
     // Cache miss — parse, differentiate, and cache.
     let (result, defining_col_types, full_identity_expr) =
         crate::refresh::with_stream_owner(st, || {
+            crate::api::helpers::validate_stored_aggregate_admission(st)?;
             let mut result = parse_defining_query_full(defining_query)?;
             crate::dvm::parser::enrich_vector_aggregates(defining_query, &mut result, false)?;
             let defining_col_types =

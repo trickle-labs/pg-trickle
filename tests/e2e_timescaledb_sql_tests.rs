@@ -419,6 +419,49 @@ async fn test_timescaledb_sql_aggregate_contract() {
         );
         ts::assert_matches_query(&db, &name, HIST).await;
     }
+    // Heap-only paths dispatch before ordinary FULL and differential refresh.
+    for (name, mode, limit) in [
+        ("old_top", "FULL", " ORDER BY k LIMIT 2"),
+        ("old_immediate_top", "IMMEDIATE", " ORDER BY k LIMIT 2"),
+        ("old_immediate", "IMMEDIATE", ""),
+    ] {
+        let table = format!("{name}_input");
+        db.execute(&format!(
+            "CREATE TABLE {table}(id int PRIMARY KEY,k int,v int)"
+        ))
+        .await;
+        db.execute(&format!(
+            "INSERT INTO {table} VALUES(1,1,NULL),(2,1,25),(3,3,75)"
+        ))
+        .await;
+        let query = format!(
+            "SELECT k, histogram(v,0,100,4) FILTER (WHERE v IS NOT NULL) AS bins FROM {table} GROUP BY k{limit}"
+        );
+        db.create_st(name, &query, "1h", mode).await;
+        ts::assert_matches_query(&db, name, &query).await;
+        sqlx::query(
+            "UPDATE pgtrickle.pgt_stream_tables
+            SET original_query=replace(original_query,' FILTER (WHERE v IS NOT NULL)',''),
+                defining_query=replace(defining_query,' FILTER (WHERE v IS NOT NULL)','')
+            WHERE pgt_name=$1",
+        )
+        .bind(name)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let statement = if mode == "IMMEDIATE" {
+            format!("INSERT INTO {table} VALUES (4,1,NULL)")
+        } else {
+            format!("SELECT pgtrickle.refresh_stream_table('{name}')")
+        };
+        let err = db.try_execute(&statement).await.unwrap_err();
+        assert!(
+            err.to_string().contains("TimescaleDB histogram"),
+            "{name}: {err}"
+        );
+        assert_eq!(db.count(&table).await, 3);
+        ts::assert_matches_query(&db, name, &query).await;
+    }
     db.execute("CREATE TABLE prices(id int PRIMARY KEY, k int, v int)")
         .await;
     let q = "SELECT first(v,k) AS opening,last(v,k) AS closing FROM prices";
