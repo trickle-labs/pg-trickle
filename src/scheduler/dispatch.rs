@@ -2342,6 +2342,63 @@ mod tests {
     }
 
     #[test]
+    fn test_parallel_rebuild_replaces_members_and_edges_even_at_same_version() {
+        use crate::dag::ExecutionUnitKind::{AtomicGroup, FusedChain};
+        let mut state = ParallelDispatchState::new();
+        let a = ExecutionUnitId(1);
+        let b = ExecutionUnitId(2);
+        for (units, edges, expected) in [
+            (vec![], vec![], vec![]),
+            (vec![make_test_unit(1, 1)], vec![], vec![a]),
+            (
+                vec![make_test_unit(1, 1), make_test_unit(2, 2)],
+                vec![(a, b)],
+                vec![a, b],
+            ),
+            (
+                vec![make_test_unit(1, 1), make_test_unit(2, 2)],
+                vec![(b, a)],
+                vec![b, a],
+            ),
+            (vec![make_test_unit(2, 2)], vec![], vec![b]),
+        ] {
+            state.rebuild(
+                ExecutionUnitDag::from_units_and_edges_for_test(units, edges),
+                1,
+            );
+            let dag = state.eu_dag.as_ref().unwrap();
+            assert_eq!(state.unit_states.len(), expected.len());
+            for _ in 0..2 {
+                assert_eq!(dag.topological_order().unwrap(), expected);
+            }
+            for (index, id) in expected.iter().enumerate() {
+                assert_eq!(state.unit_states[id].remaining_upstreams, index);
+            }
+        }
+        for (kind, member, absent) in [(AtomicGroup, 3, 2), (FusedChain, 4, 3)] {
+            let mut unit = make_test_unit(1, 1);
+            unit.kind = kind;
+            unit.member_pgt_ids.push(member);
+            state.rebuild(ExecutionUnitDag::from_units_for_test(vec![unit]), 2);
+            let dag = state.eu_dag.as_ref().unwrap();
+            assert_eq!(dag.unit_for_pgt(member).unwrap().kind, kind);
+            assert!(dag.unit_for_pgt(absent).is_none());
+            assert_eq!(dag.topological_order().unwrap(), [a]);
+        }
+        state.rebuild(
+            ExecutionUnitDag::from_units_and_edges_for_test(
+                vec![make_test_unit(1, 1), make_test_unit(2, 2)],
+                vec![(a, b), (b, a)],
+            ),
+            3,
+        );
+        assert!(matches!(
+            state.eu_dag.as_ref().unwrap().topological_order(),
+            Err(crate::error::PgTrickleError::CycleDetected(_))
+        ));
+    }
+
+    #[test]
     fn test_reset_completed_components_resets_idle_component_while_other_inflight() {
         // Component 1: sa(1) -> ga(2), sa is in-flight.
         // Component 2: st(3), st succeeded this wave and is idle.

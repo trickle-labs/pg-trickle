@@ -277,8 +277,8 @@ After installation, verify everything is working:
 -- Check the extension version
 SELECT extname, extversion FROM pg_extension WHERE extname = 'pg_trickle';
 
--- Or get a full status overview (includes version, scheduler state, stream table count)
-SELECT * FROM pgtrickle.pgt_status();
+-- Check the scheduler and stream table counts, even before creating any tables
+SELECT * FROM pgtrickle.health_summary();
 ```
 
 ### Quick functional test
@@ -294,7 +294,7 @@ SELECT pgtrickle.create_stream_table(
     'FULL'
 );
 
-SELECT * FROM test_st;
+SELECT id, val FROM test_st;
 -- Should return: 1 | hello
 
 -- Clean up

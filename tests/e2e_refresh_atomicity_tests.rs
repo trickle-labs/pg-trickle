@@ -1661,6 +1661,208 @@ async fn test_refresh_nonfinite_aggregate_keeps_later_writer_for_next_cut() {
 }
 
 #[tokio::test]
+async fn test_refresh_seeded_shared_consumers_survive_restart() {
+    const FAST: &str = "SELECT id, bucket, amount FROM facts";
+    const SLOW: &str = "SELECT d.label, f.amount FROM facts f JOIN dims d ON d.bucket=f.bucket";
+    const TOTALS: &str =
+        "SELECT bucket, count(*) AS n, sum(amount) AS total FROM fast GROUP BY bucket";
+    // Count only this consumer's pending images. Already consumed rows can remain for a sibling.
+    async fn pending(db: &E2eDb, name: &str, key: &str, buffer: &str) -> (i64, i64) {
+        sqlx::query_as(AssertSqlSafe(format!(
+            "SELECT count(*) FILTER (WHERE action='I'), count(*) FILTER (WHERE action='D')
+             FROM {buffer} WHERE lsn > (SELECT (frontier->'sources'->$1->>'lsn')::pg_lsn
+             FROM pgtrickle.pgt_stream_tables WHERE pgt_name=$2)"
+        )))
+        .bind(key)
+        .bind(name)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap()
+    }
+    async fn last_image(db: &E2eDb, buffer: &str) -> String {
+        db.query_scalar(&format!(
+            "SELECT max(lsn)::text FROM {buffer} WHERE action IN ('I','D')"
+        ))
+        .await
+    }
+
+    async fn check(
+        db: &E2eDb,
+        name: &str,
+        before: &RefreshProgress,
+        key: &str,
+        end: &str,
+        query: &str,
+    ) {
+        let covered: bool = sqlx::query_scalar(
+            "SELECT (frontier->'sources'->$1->>'lsn')::pg_lsn >= $2::pg_lsn
+             AND EXISTS (SELECT FROM pgtrickle.pgt_refresh_history h WHERE h.pgt_id=s.pgt_id
+                         AND refresh_id > $3 AND status='COMPLETED' AND initiated_by='MANUAL')
+             FROM pgtrickle.pgt_stream_tables s WHERE pgt_name=$4",
+        )
+        .bind(key)
+        .bind(end)
+        .bind(before.last_success_id)
+        .bind(name)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert!(covered, "{name} did not consume through {end}");
+        e2e::timescaledb::assert_differential_refresh(db, name, "DIFFERENTIAL").await;
+        oracle::assert_st_query_exact(db, name, query, "committed input boundary").await;
+    }
+
+    let seed = std::env::var("PGT_BOUNDARY_SEED").map_or(20261226_u64, |s| s.parse().unwrap());
+    let moved = 1 + seed % 2;
+    let amount = 1 + (seed / 2) % 100;
+    let mut db = E2eDb::new_dedicated().await.with_extension().await;
+    db.alter_system_set_and_wait("pg_trickle.enabled", "false", "off")
+        .await;
+    db.alter_system_set_and_wait(
+        "pg_trickle.refresh_strategy",
+        "differential",
+        "differential",
+    )
+    .await;
+    db.execute_seq(&[
+        "CREATE TABLE facts(id int PRIMARY KEY, bucket int, amount int)",
+        "CREATE TABLE dims(bucket int PRIMARY KEY, label text)",
+        "INSERT INTO dims VALUES (1,'a'),(2,'b')",
+        "INSERT INTO facts VALUES (1,1,NULL),(2,1,NULL),(3,2,7),(4,NULL,3)",
+        &format!("CREATE TABLE slow_initial AS {SLOW}"),
+    ])
+    .await;
+    for (name, query) in [("fast", FAST), ("slow", SLOW), ("totals", TOTALS)] {
+        db.create_st(name, query, "24h", "DIFFERENTIAL").await;
+        oracle::assert_st_query_exact(&db, name, query, "initial population").await;
+    }
+    // Perturb only the reference. Removing one identical NULL must still be observable.
+    for (query, counts) in [
+        (
+            "SELECT * FROM slow_initial EXCEPT ALL SELECT 'a', NULL::int",
+            (1, 0),
+        ),
+        (
+            "SELECT * FROM slow_initial UNION ALL SELECT 'a', NULL::int",
+            (0, 1),
+        ),
+    ] {
+        let diff = oracle::compare_st_to_query(&db, "slow", query)
+            .await
+            .unwrap_err();
+        assert_eq!((diff.extra_count, diff.missing_count), counts);
+    }
+    let fast = pgt_id(&db, "fast").await;
+    let slow = pgt_id(&db, "slow").await;
+    let totals = pgt_id(&db, "totals").await;
+    let slow_initial = progress(&db, slow).await;
+    let oid = i64::from(db.table_oid("facts").await);
+    let key = oid.to_string();
+    let buffer = db.change_buffer_table(oid).await;
+    let upstream = format!("pgt_{fast}");
+    let changes = format!("pgtrickle_changes.changes_{upstream}");
+    let batch = format!(
+        "BEGIN;
+        UPDATE facts SET bucket=2, amount={amount} WHERE id={moved};
+        SAVEPOINT s; DELETE FROM facts; ROLLBACK TO s;
+        DELETE FROM facts WHERE id=3;
+        INSERT INTO facts VALUES(5,2,{amount}); COMMIT"
+    );
+    let writer = format!("INSERT INTO facts VALUES(6,1,NULL),(7,2,{amount})");
+    eprintln!("PGT_BOUNDARY_SEED={seed}\n{batch}\nfast input_boundary: {writer}");
+    sqlx::raw_sql(AssertSqlSafe(batch))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    db.execute(&format!("CREATE TABLE cut_one AS {FAST}")).await;
+
+    for (cut, source, expected) in [(1, "cut_one", (2, 2)), (2, "facts", (2, 0))] {
+        let before = progress(&db, fast).await;
+        let child_before = progress(&db, totals).await;
+        assert_eq!(pending(&db, "fast", &key, &buffer).await, expected);
+        let end = last_image(&db, &buffer).await;
+        if cut == 1 {
+            set_chaos(&db, "fast", "input_boundary").await;
+            let (mut barrier, blocker) = hold_barrier(&db, fast, "input_boundary").await;
+            let (task, pid) = start_manual_refresh(&db, "fast").await;
+            let witness = wait_for_barrier(
+                &db,
+                fast,
+                "input_boundary",
+                blocker,
+                Duration::from_secs(15),
+            )
+            .await;
+            assert_eq!(witness.pid, pid);
+            tokio::time::timeout(Duration::from_secs(5), db.execute(&writer))
+                .await
+                .expect("writer must commit during refresh");
+            release_barrier(&mut barrier, fast, "input_boundary").await;
+            task.await.unwrap().unwrap();
+            clear_chaos(&db).await;
+        } else {
+            db.refresh_st("fast").await;
+        }
+        check(
+            &db,
+            "fast",
+            &before,
+            &key,
+            &end,
+            &format!("SELECT * FROM {source}"),
+        )
+        .await;
+        assert_eq!(
+            pending(&db, "fast", &key, &buffer).await,
+            if cut == 1 { (2, 0) } else { (0, 0) }
+        );
+        assert_eq!(progress(&db, totals).await, child_before);
+        assert_eq!(pending(&db, "totals", &upstream, &changes).await, expected);
+        let child_end = last_image(&db, &changes).await;
+        db.refresh_st("totals").await;
+        check(
+            &db,
+            "totals",
+            &child_before,
+            &upstream,
+            &child_end,
+            &TOTALS.replace("fast", source),
+        )
+        .await;
+        assert_eq!(pending(&db, "totals", &upstream, &changes).await, (0, 0));
+        assert_committed_checkpoint(&db, slow, "slow", "slow_initial", &slow_initial).await;
+        assert_eq!(pending(&db, "slow", &key, &buffer).await, (4, 2));
+        if cut == 1 {
+            let saved = progress(&db, fast).await;
+            let saved_totals = progress(&db, totals).await;
+            db.pool.close().await;
+            let restart = tokio::process::Command::new("docker")
+                .args(["restart", "--signal", "SIGKILL", db.container_id()])
+                .output()
+                .await
+                .unwrap();
+            assert!(restart.status.success(), "{restart:?}");
+            db.pool = db.reconnect_after_restart().await;
+            assert_committed_checkpoint(&db, fast, "fast", "cut_one", &saved).await;
+            assert_eq!(progress(&db, totals).await, saved_totals);
+            oracle::assert_st_query_exact(
+                &db,
+                "totals",
+                &TOTALS.replace("fast", source),
+                "after crash",
+            )
+            .await;
+            assert_committed_checkpoint(&db, slow, "slow", "slow_initial", &slow_initial).await;
+            assert_eq!(pending(&db, "slow", &key, &buffer).await, (4, 2));
+        }
+    }
+    let end = last_image(&db, &buffer).await;
+    db.refresh_st("slow").await;
+    check(&db, "slow", &slow_initial, &key, &end, SLOW).await;
+    assert_eq!(pending(&db, "slow", &key, &buffer).await, (0, 0));
+}
+
+#[tokio::test]
 async fn test_refresh_concurrent_writer_preserves_next_batch() {
     let db = E2eDb::new_dedicated().await.with_extension().await;
     let source = "atomic_writer_source";
