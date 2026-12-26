@@ -1,0 +1,92 @@
+{"container": "pgtrickle-generation-100-2756cd5aefbf"}
+{"pg": "PostgreSQL 18.7 (Debian 18.7-1.pgdg12+2) on x86_64-pc-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit", "n": 20, "locked": "locked"}
+{"concurrent_workers": [[1, 71], [2, 72]], "unrelated_progress": true}
+{"receipt": "ga", "ticket": 1, "build": 1, "job": 1, "generation": 1}
+{"receipt": "gb", "ticket": 1, "build": 2, "job": 2, "generation": 1}
+{"guards": "restore, export, manual dispatch, reinit, alter, drop, selector and view DDL"}
+{"receipt": "ga", "ticket": 2, "build": 4, "job": 14, "generation": 2}
+{"receipt": "gb", "ticket": 2, "build": 3, "job": 13, "generation": 2}
+{"prepared_reader_samples": [11, 26], "exact_graph_while_paused": true}
+{"capacity_deferred": true, "retained_generation": 1}
+{"receipt": "ga", "ticket": 3, "build": 34, "job": 34, "generation": 4}
+{"recovered": "abandoned_build", "old_build": 6, "new_build": 34}
+{"receipt": "gb", "ticket": 3, "build": 35, "job": 42, "generation": 3}
+{"recovered": "committed_before_job_ack", "receipt": [35, 42, 3]}
+2026-12-17 22:07:51.329 UTC [1503] LOG:  pg_trickle: refreshed public.combined (NO_DATA, +0 -0 rows, 66ms)
+2026-12-17 22:07:51.332 UTC [1504] LOG:  pg_trickle: refreshed public.joined (NO_DATA, +0 -0 rows, 67ms)
+2026-12-17 22:07:51.492 UTC [1506] LOG:  pg_trickle: refreshed public.unique_payloads (NO_DATA, +0 -0 rows, 59ms)
+2026-12-17 22:07:51.958 UTC [1507] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 32ms)
+2026-12-17 22:07:52.176 UTC [1510] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 31ms)
+2026-12-17 22:07:52.194 UTC [1508] LOG:  pg_trickle: refreshed public.grouped (NO_DATA, +0 -0 rows, 67ms)
+2026-12-17 22:07:52.202 UTC [1509] LOG:  pg_trickle: refreshed gb.engine (NO_DATA, +0 -0 rows, 34ms)
+2026-12-17 22:07:52.569 UTC [1512] LOG:  pg_trickle: refreshed public.combined (NO_DATA, +0 -0 rows, 69ms)
+2026-12-17 22:07:52.570 UTC [1513] LOG:  pg_trickle: refreshed public.joined (NO_DATA, +0 -0 rows, 71ms)
+2026-12-17 22:07:52.736 UTC [1514] LOG:  pg_trickle: refreshed public.unique_payloads (NO_DATA, +0 -0 rows, 59ms)
+2026-12-17 22:07:53.196 UTC [1515] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 29ms)
+2026-12-17 22:07:53.407 UTC [1518] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-17 22:07:53.421 UTC [1517] LOG:  pg_trickle: refreshed gb.engine (NO_DATA, +0 -0 rows, 30ms)
+2026-12-17 22:07:53.452 UTC [1516] LOG:  pg_trickle: refreshed public.grouped (NO_DATA, +0 -0 rows, 67ms)
+2026-12-17 22:07:53.694 UTC [1520] LOG:  pg_trickle: refreshed public.combined (NO_DATA, +0 -0 rows, 67ms)
+2026-12-17 22:07:53.787 UTC [1521] LOG:  pg_trickle: refreshed public.joined (NO_DATA, +0 -0 rows, 66ms)
+2026-12-17 22:07:54.036 UTC [1522] LOG:  pg_trickle: refreshed public.unique_payloads (NO_DATA, +0 -0 rows, 58ms)
+2026-12-17 22:07:54.480 UTC [1524] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 29ms)
+2026-12-17 22:07:54.692 UTC [1527] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 28ms)
+2026-12-17 22:07:54.719 UTC [1526] LOG:  pg_trickle: refreshed gb.engine (NO_DATA, +0 -0 rows, 30ms)
+2026-12-17 22:07:54.724 UTC [1525] LOG:  pg_trickle: refreshed public.grouped (NO_DATA, +0 -0 rows, 64ms)
+2026-12-17 22:07:54.952 UTC [1528] LOG:  pg_trickle: refreshed public.combined (NO_DATA, +0 -0 rows, 67ms)
+2026-12-17 22:07:54.986 UTC [1529] LOG:  pg_trickle: refreshed public.joined (NO_DATA, +0 -0 rows, 68ms)
+2026-12-17 22:07:55.293 UTC [1530] LOG:  pg_trickle: refreshed public.unique_payloads (NO_DATA, +0 -0 rows, 61ms)
+2026-12-17 22:07:55.725 UTC [1532] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 29ms)
+2026-12-17 22:07:55.943 UTC [1534] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-17 22:07:55.961 UTC [1535] LOG:  pg_trickle: refreshed gb.engine (NO_DATA, +0 -0 rows, 30ms)
+2026-12-17 22:07:55.974 UTC [1533] LOG:  pg_trickle: refreshed public.grouped (NO_DATA, +0 -0 rows, 67ms)
+2026-12-17 22:07:56.315 UTC [1536] LOG:  pg_trickle: refreshed public.combined (NO_DATA, +0 -0 rows, 67ms)
+2026-12-17 22:07:56.316 UTC [1537] LOG:  pg_trickle: refreshed public.joined (NO_DATA, +0 -0 rows, 68ms)
+2026-12-17 22:07:56.648 UTC [1539] LOG:  pg_trickle: refreshed public.unique_payloads (NO_DATA, +0 -0 rows, 60ms)
+2026-12-17 22:07:57.128 UTC [1540] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 47ms)
+2026-12-17 22:07:57.145 UTC [1541] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 52ms)
+2026-12-17 22:07:57.354 UTC [1543] LOG:  pg_trickle: refreshed gb.engine (NO_DATA, +0 -0 rows, 30ms)
+2026-12-17 22:07:57.372 UTC [1542] LOG:  pg_trickle: refreshed public.grouped (NO_DATA, +0 -0 rows, 65ms)
+2026-12-17 22:07:57.742 UTC [1545] LOG:  pg_trickle: refreshed public.combined (NO_DATA, +0 -0 rows, 63ms)
+2026-12-17 22:07:57.742 UTC [1546] LOG:  pg_trickle: refreshed public.joined (NO_DATA, +0 -0 rows, 63ms)
+2026-12-17 22:07:57.910 UTC [1547] LOG:  pg_trickle: refreshed public.unique_payloads (NO_DATA, +0 -0 rows, 60ms)
+2026-12-17 22:07:58.246 UTC [1548] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-17 22:07:58.476 UTC [1550] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 31ms)
+2026-12-17 22:07:58.561 UTC [1551] LOG:  pg_trickle: refreshed gb.engine (NO_DATA, +0 -0 rows, 30ms)
+2026-12-17 22:07:58.838 UTC [1552] LOG:  pg_trickle: refreshed public.grouped (NO_DATA, +0 -0 rows, 65ms)
+2026-12-17 22:07:58.870 UTC [1553] LOG:  pg_trickle: refreshed public.combined (NO_DATA, +0 -0 rows, 67ms)
+2026-12-17 22:07:58.929 UTC [1554] LOG:  pg_trickle: refreshed public.joined (NO_DATA, +0 -0 rows, 72ms)
+2026-12-17 22:07:59.188 UTC [1555] LOG:  pg_trickle: refreshed public.unique_payloads (NO_DATA, +0 -0 rows, 62ms)
+2026-12-17 22:07:59.507 UTC [1557] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 30ms)
+2026-12-17 22:07:59.694 UTC [1558] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 30ms)
+2026-12-17 22:07:59.871 UTC [1559] LOG:  pg_trickle: refreshed gb.engine (NO_DATA, +0 -0 rows, 30ms)
+2026-12-17 22:08:00.003 UTC [1560] LOG:  pg_trickle: refreshed public.grouped (NO_DATA, +0 -0 rows, 66ms)
+2026-12-17 22:08:00.101 UTC [1561] LOG:  pg_trickle: refreshed public.combined (NO_DATA, +0 -0 rows, 71ms)
+2026-12-17 22:08:00.133 UTC [1562] LOG:  pg_trickle: refreshed public.joined (NO_DATA, +0 -0 rows, 71ms)
+2026-12-17 22:08:00.371 UTC [1563] LOG:  pg_trickle: refreshed public.unique_payloads (NO_DATA, +0 -0 rows, 60ms)
+2026-12-17 22:08:00.706 UTC [1565] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 32ms)
+2026-12-17 22:08:00.891 UTC [1566] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 31ms)
+2026-12-17 22:08:01.063 UTC [1567] LOG:  pg_trickle: refreshed gb.engine (NO_DATA, +0 -0 rows, 31ms)
+2026-12-17 22:08:01.158 UTC [1568] LOG:  pg_trickle: refreshed public.grouped (NO_DATA, +0 -0 rows, 66ms)
+2026-12-17 22:08:01.343 UTC [1570] LOG:  pg_trickle: refreshed public.joined (NO_DATA, +0 -0 rows, 74ms)
+2026-12-17 22:08:01.345 UTC [1569] LOG:  pg_trickle: refreshed public.combined (NO_DATA, +0 -0 rows, 74ms)
+2026-12-17 22:08:01.604 UTC [1572] LOG:  pg_trickle: refreshed public.unique_payloads (NO_DATA, +0 -0 rows, 64ms)
+2026-12-17 22:08:01.922 UTC [1573] LOG:  pg_trickle: refreshed public.ordinary (NO_DATA, +0 -0 rows, 29ms)
+2026-12-17 22:08:02.124 UTC [1574] LOG:  pg_trickle: refreshed ga.engine (NO_DATA, +0 -0 rows, 35ms)
+2026-12-17 22:08:02.341 UTC [1575] LOG:  pg_trickle: refreshed gb.engine (NO_DATA, +0 -0 rows, 35ms)
+2026-12-17 22:08:02.384 UTC [1576] LOG:  pg_trickle: refreshed public.grouped (NO_DATA, +0 -0 rows, 68ms)
+2026-12-17 22:08:02.628 UTC [1578] LOG:  pg_trickle: refreshed public.combined (NO_DATA, +0 -0 rows, 74ms)
+2026-12-17 22:08:02.629 UTC [1579] LOG:  pg_trickle: refreshed public.joined (NO_DATA, +0 -0 rows, 80ms)
+
+Traceback (most recent call last):
+  File "/private/tmp/pgtrickle-installed-generation/benchmarks/generation-lifecycle/direct/scheduled.py", line 372, in <module>
+    raise RuntimeError("use small with assertions enabled")
+^^^^^^
+  File "/private/tmp/pgtrickle-installed-generation/benchmarks/generation-lifecycle/direct/scheduled.py", line 360, in main
+    enable(c, False)
+  File "/private/tmp/pgtrickle-installed-generation/benchmarks/generation-lifecycle/direct/scheduled.py", line 324, in exercise
+    for s in g.SCHEMAS:
+        ^^^^^^^^^^^^^^^^
+  File "/private/tmp/pgtrickle-installed-generation/benchmarks/generation-lifecycle/experiment.py", line 253, in wait
+    raise TimeoutError("barrier")
+TimeoutError: barrier

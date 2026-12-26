@@ -1,0 +1,77 @@
+{"container": "pgtrickle-generation-100-069bbfd47f2a"}
+{"pg": "PostgreSQL 18.7 (Debian 18.7-1.pgdg12+2) on x86_64-pc-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit", "n": 20, "locked": "locked"}
+{"inventory": "graph_admission", "owned_bytes": 11468800, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 11630271, "wal_dir": 33554432}
+syncing data to disk ... ok
+
+initdb: warning: enabling "trust" authentication for local connections
+initdb: hint: You can change this by editing pg_hba.conf or using the option -A, or --auth-local and --auth-host, the next time you run initdb.
+
+Success. You can now start the database server using:
+
+    pg_ctl -D /var/lib/postgresql/18/docker -l logfile start
+
+waiting for server to start....2026-12-17 21:06:08.522 UTC [37] LOG:  pg_trickle: initialized (shared_preload_libraries)
+2026-12-17 21:06:08.567 UTC [37] LOG:  starting PostgreSQL 18.7 (Debian 18.7-1.pgdg12+2) on x86_64-pc-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit
+2026-12-17 21:06:08.568 UTC [37] LOG:  listening on Unix socket "/var/run/postgresql/.s.PGSQL.5432"
+2026-12-17 21:06:08.578 UTC [43] LOG:  database system was shut down at 2026-12-17 21:06:08 UTC
+2026-12-17 21:06:08.591 UTC [37] LOG:  database system is ready to accept connections
+ done
+server started
+
+/usr/local/bin/docker-entrypoint.sh: running /docker-entrypoint-initdb.d/00-create-pg-trickle.sql
+CREATE EXTENSION
+
+
+2026-12-17 21:06:09.369 UTC [37] LOG:  received fast shutdown request
+2026-12-17 21:06:09.371 UTC [37] LOG:  aborting any active transactions
+waiting for server to shut down....2026-12-17 21:06:09.383 UTC [37] LOG:  background worker "logical replication launcher" (PID 47) exited with exit code 1
+2026-12-17 21:06:09.463 UTC [41] LOG:  shutting down
+2026-12-17 21:06:09.465 UTC [41] LOG:  checkpoint starting: shutdown immediate
+2026-12-17 21:06:09.587 UTC [41] LOG:  checkpoint complete: wrote 433 buffers (2.6%), wrote 4 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.013 s, sync=0.103 s, total=0.122 s; sync files=303, longest=0.006 s, average=0.001 s; distance=4354 kB, estimate=4354 kB; lsn=0/1C7BA00, redo lsn=0/1C7BA00
+2026-12-17 21:06:09.606 UTC [37] LOG:  database system is shut down
+ done
+server stopped
+
+PostgreSQL init process complete; ready for start up.
+
+2026-12-17 21:06:09.762 UTC [1] LOG:  pg_trickle: initialized (shared_preload_libraries)
+2026-12-17 21:06:09.806 UTC [1] LOG:  starting PostgreSQL 18.7 (Debian 18.7-1.pgdg12+2) on x86_64-pc-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit
+2026-12-17 21:06:09.809 UTC [1] LOG:  listening on IPv4 address "0.0.0.0", port 5432
+2026-12-17 21:06:09.809 UTC [1] LOG:  listening on IPv6 address "::", port 5432
+2026-12-17 21:06:09.810 UTC [1] LOG:  listening on Unix socket "/var/run/postgresql/.s.PGSQL.5432"
+2026-12-17 21:06:09.820 UTC [62] LOG:  database system was shut down at 2026-12-17 21:06:09 UTC
+2026-12-17 21:06:09.859 UTC [1] LOG:  database system is ready to accept connections
+2026-12-17 21:06:10.385 UTC [68] LOG:  pg_trickle: pre-warmed delta+MERGE cache for ga.engine
+2026-12-17 21:06:10.385 UTC [68] STATEMENT:  SELECT pgtrickle.create_stream_table($1,$2,'1h',$3,cdc_mode=>'TRIGGER')
+2026-12-17 21:06:10.390 UTC [68] LOG:  pg_trickle: pause_scheduler: node 'ga.engine' (pgt_id=1) marked as paused
+2026-12-17 21:06:10.390 UTC [68] STATEMENT:  SELECT pgtrickle.pause_scheduler(ARRAY[$1])
+2026-12-17 21:06:10.466 UTC [68] LOG:  pg_trickle: pre-warmed delta+MERGE cache for gb.engine
+2026-12-17 21:06:10.466 UTC [68] STATEMENT:  SELECT pgtrickle.create_stream_table($1,$2,'1h',$3,cdc_mode=>'TRIGGER')
+2026-12-17 21:06:10.468 UTC [68] LOG:  pg_trickle: pause_scheduler: node 'gb.engine' (pgt_id=2) marked as paused
+2026-12-17 21:06:10.468 UTC [68] STATEMENT:  SELECT pgtrickle.pause_scheduler(ARRAY[$1])
+2026-12-17 21:06:10.486 UTC [60] LOG:  checkpoint starting: immediate force wait
+2026-12-17 21:06:10.525 UTC [60] LOG:  checkpoint complete: wrote 282 buffers (1.7%), wrote 4 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.009 s, sync=0.023 s, total=0.039 s; sync files=148, longest=0.003 s, average=0.001 s; distance=1646 kB, estimate=1646 kB; lsn=0/1E172B0, redo lsn=0/1E17258
+2026-12-17 21:06:10.526 UTC [60] LOG:  checkpoint starting: immediate force wait
+2026-12-17 21:06:10.530 UTC [60] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.004 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=1481 kB; lsn=0/1E17380, redo lsn=0/1E17328
+2026-12-17 21:06:10.572 UTC [68] ERROR:  invalid argument: shadow FULL is unavailable for ga.engine (AUTHORIZATION): invalid argument: cannot replace storage for "ga"."engine": table or partition grants, row security, policies, or default table privileges cannot be preserved; remove them explicitly before ALTER and reapply them afterward
+2026-12-17 21:06:10.572 UTC [68] HINT:  See docs/SQL_REFERENCE.md for valid parameter values and syntax.
+2026-12-17 21:06:10.572 UTC [68] STATEMENT:  SELECT pgtrickle.start_shadow_full_refresh('ga.engine')
+
+Traceback (most recent call last):
+  File "/private/tmp/pgtrickle-installed-generation/benchmarks/generation-lifecycle/direct/graph.py", line 407, in <module>
+    main()
+  File "/private/tmp/pgtrickle-installed-generation/benchmarks/generation-lifecycle/direct/graph.py", line 395, in main
+    exercise(box, c)
+  File "/private/tmp/pgtrickle-installed-generation/benchmarks/generation-lifecycle/direct/graph.py", line 322, in exercise
+    first = {s: publish(box, c, s) for s in SCHEMAS}
+                ^^^^^^^^^^^^^^^^^^
+  File "/private/tmp/pgtrickle-installed-generation/benchmarks/generation-lifecycle/direct/graph.py", line 140, in publish
+    build = e.one(c, f"SELECT pgtrickle.start_shadow_full_refresh('{schema}.engine')")
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/private/tmp/pgtrickle-installed-generation/benchmarks/generation-lifecycle/experiment.py", line 55, in one
+    return c.execute(sql).fetchone()[0]
+           ^^^^^^^^^^^^^^
+  File "/private/tmp/shadow-publication.6AEc5y/env/lib/python3.12/site-packages/psycopg/connection.py", line 316, in execute
+    raise ex.with_traceback(None)
+psycopg.errors.InvalidParameterValue: invalid argument: shadow FULL is unavailable for ga.engine (AUTHORIZATION): invalid argument: cannot replace storage for "ga"."engine": table or partition grants, row security, policies, or default table privileges cannot be preserved; remove them explicitly before ALTER and reapply them afterward
+HINT:  See docs/SQL_REFERENCE.md for valid parameter values and syntax.

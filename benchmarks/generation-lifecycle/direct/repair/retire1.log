@@ -1,0 +1,26 @@
+{"directory": "repair/retirement-1797578845987234000"}
+{"container": "pgtrickle-generation-20000-5dd30add9701"}
+{"image": "sha256:236e42e688421fb68888890ef87733a7c57bfd7d55d67c8c3bfe2561bd427c14", "pg": "18.7 (Debian 18.7-1.pgdg12+2)", "workers": "2", "locked": "locked"}
+{"receipt": "ga", "ticket": 1, "build": 1, "job": 1, "generation": 1}
+{"receipt": "ga", "ticket": 2, "build": 2, "job": 4, "generation": 2}
+{"t": 247926.168399833, "pid": 138, "batch": 0, "branch": "a"}
+{"t": 247926.172484416, "pid": 139, "batch": 0, "branch": "b"}
+{"t": 247926.686305416, "pid": 138, "batch": 1, "branch": "a"}
+{"t": 247926.689945666, "pid": 139, "batch": 1, "branch": "b"}
+{"t": 247927.202698125, "pid": 139, "batch": 2, "branch": "b"}
+{"t": 247927.202954, "pid": 138, "batch": 2, "branch": "a"}
+{"t": 247927.715041125, "pid": 139, "batch": 3, "branch": "b"}
+{"t": 247927.716449291, "pid": 138, "batch": 3, "branch": "a"}
+{"t": 247928.225238958, "pid": 139, "batch": 4, "branch": "b"}
+{"t": 247928.227722458, "pid": 138, "batch": 4, "branch": "a"}
+{"t": 247928.739045333, "pid": 139, "batch": 5, "branch": "b"}
+{"t": 247928.747675083, "pid": 138, "batch": 5, "branch": "a"}
+{"t": 247929.256370541, "pid": 139, "batch": 6, "branch": "b"}
+{"t": 247929.265011958, "pid": 138, "batch": 6, "branch": "a"}
+{"writes": [7, 7], "elapsed": 3644.534, "ordinary": 14, "previous": 10}
+{"exact": "retained", "heads": {"17639": "0/3841358", "17707": "0/382F440"}, "frontiers": {"engine": {"17639": {"lsn": "0/3841358", "snapshot_ts": "1797578857Z"}, "17707": {"lsn": "0/382F440", "snapshot_ts": "1797578857Z"}}, "silver": {"pgt_1": {"lsn": "0/39FDE90", "snapshot_ts": "1797578858Z"}}, "gold": {"pgt_1": {"lsn": "0/39FDE90", "snapshot_ts": "1797578858Z"}}}, "db": 32888511}
+{"reader": 102, "diffs": 4, "slots": [[0, 0, 17787], [1, 0, 35674], [2, 0, 44899]]}
+{"receipt": "ga", "ticket": 3, "build": 3, "job": 24, "generation": 3}
+{"released_ms": 2286.923, "generation": 3}
+{"exact": "reclaimed", "heads": {"17639": "0/3841358", "17707": "0/382F440"}, "frontiers": {"engine": {"17639": {"lsn": "0/03E9BC9F", "snapshot_ts": "1797578859Z"}, "17707": {"lsn": "0/03E9BC9F", "snapshot_ts": "1797578859Z"}}, "silver": {"pgt_1": {"lsn": "0/39FDE90", "snapshot_ts": "1797578859Z"}}, "gold": {"pgt_1": {"lsn": "0/39FDE90", "snapshot_ts": "1797578858Z"}}}, "db": 29685439}
+{"inventory": "retired", "owned_bytes": 29523968, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 29685439, "wal_dir": 50331648}

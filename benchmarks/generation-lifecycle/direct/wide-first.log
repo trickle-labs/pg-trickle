@@ -1,0 +1,76 @@
+{"container": "pgtrickle-generation-20000-7d1954186d74"}
+{"pg": "PostgreSQL 18.7 (Debian 18.7-1.pgdg12+2) on x86_64-pc-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit", "extension": "0.109.0", "n": 20000, "preload": "pg_trickle", "durability": "logged"}
+{"buffer": "pgtrickle_changes.changes_pgt_1", "frontier": ["{\"sources\": {\"17634\": {\"lsn\": \"0/12672668\", \"snapshot_ts\": \"1797537554Z\"}, \"457754\": {\"lsn\": \"0/12672668\", \"snapshot_ts\": \"1797537554Z\"}}, \"data_timestamp\": \"1797537554Z\"}", 1], "child": ["{\"sources\": {\"pgt_1\": {\"lsn\": \"0/0\", \"snapshot_ts\": \"1797537555Z\"}}, \"data_timestamp\": \"1797537555Z\"}", 2]}
+{"inventory": "before_admission", "owned_bytes": 464896000, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 465057471, "wal_dir": 637534208}
+{"inventory": "after_recovery", "owned_bytes": 464879616, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 465041087, "wal_dir": 587202560}
+{"recovered": "bulk_before_commit"}
+{"inventory": "before_admission", "owned_bytes": 464879616, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 465041087, "wal_dir": 587202560}
+{"inventory": "after_recovery", "owned_bytes": 464945152, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 465106623, "wal_dir": 587202560}
+{"recovered": "index_build"}
+{"inventory": "before_admission", "owned_bytes": 465002496, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 465163967, "wal_dir": 587202560}
+{"inventory": "after_recovery", "owned_bytes": 465952768, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 466114239, "wal_dir": 587202560}
+{"recovered": "publication_before_commit"}
+{"inventory": "before_admission", "owned_bytes": 465952768, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 466114239, "wal_dir": 587202560}
+{"generation": 4, "writer_ms": 77.56, "cutover_writer_lock_ms": 2.657, "total_ms": 27340.012, "index_ms": 254.953, "pointer_us": 1254, "wal_bytes": 280517560, "db_bytes": 684652223, "leaf_bytes": 217374720, "stages": [6, 10421, 78, 8344, null]}
+{"prepared": {"n": 3266, "p95": 7.17, "p99": 10.938, "maximum": 21.46, "at_least_50ms": 0}}
+{"inventory": "before_admission", "owned_bytes": 684564480, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 684725951, "wal_dir": 587202560}
+{"generation": 5, "writer_ms": 69.086, "cutover_writer_lock_ms": 2.711, "total_ms": 28384.418, "index_ms": 234.706, "pointer_us": 1277, "wal_bytes": 320666776, "db_bytes": 903149247, "leaf_bytes": 217366528, "stages": [7, 10265, 77, 9575, null]}
+2026-12-17 19:59:41.986 UTC [17] LOG:  checkpoint starting: immediate force wait
+2026-12-17 19:59:41.988 UTC [17] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.003 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=176822 kB; lsn=0/47887AD8, redo lsn=0/47887A80
+2026-12-17 19:59:42.095 UTC [30] LOG:  manual shadow FULL worker started (db='postgres', pgt_id=1, build_id=67)
+2026-12-17 20:00:09.505 UTC [29] FATAL:  terminating connection due to unexpected postmaster exit
+
+PostgreSQL Database directory appears to contain a database; Skipping initialization
+
+2026-12-17 20:00:09.975 UTC [1] LOG:  pg_trickle: initialized (shared_preload_libraries)
+2026-12-17 20:00:10.018 UTC [1] LOG:  starting PostgreSQL 18.7 (Debian 18.7-1.pgdg12+2) on x86_64-pc-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit
+2026-12-17 20:00:10.021 UTC [1] LOG:  listening on IPv4 address "0.0.0.0", port 5432
+2026-12-17 20:00:10.021 UTC [1] LOG:  listening on IPv6 address "::", port 5432
+2026-12-17 20:00:10.024 UTC [1] LOG:  listening on Unix socket "/var/run/postgresql/.s.PGSQL.5432"
+2026-12-17 20:00:10.033 UTC [19] LOG:  database system was interrupted; last known up at 2026-12-17 19:59:41 UTC
+2026-12-17 20:00:10.090 UTC [19] LOG:  database system was not properly shut down; automatic recovery in progress
+2026-12-17 20:00:10.097 UTC [19] LOG:  redo starts at 0/47887A80
+2026-12-17 20:00:10.259 UTC [20] FATAL:  the database system is not yet accepting connections
+2026-12-17 20:00:10.259 UTC [20] DETAIL:  Consistent recovery state has not been yet reached.
+2026-12-17 20:00:10.536 UTC [21] FATAL:  the database system is not yet accepting connections
+2026-12-17 20:00:10.536 UTC [21] DETAIL:  Consistent recovery state has not been yet reached.
+2026-12-17 20:00:10.807 UTC [22] FATAL:  the database system is not yet accepting connections
+2026-12-17 20:00:10.807 UTC [22] DETAIL:  Consistent recovery state has not been yet reached.
+2026-12-17 20:00:10.947 UTC [19] LOG:  invalid record length at 0/58344258: expected at least 24, got 0
+2026-12-17 20:00:10.947 UTC [19] LOG:  redo done at 0/58344228 system usage: CPU: user: 0.71 s, system: 0.13 s, elapsed: 0.85 s
+2026-12-17 20:00:10.953 UTC [17] LOG:  checkpoint starting: end-of-recovery immediate wait
+2026-12-17 20:00:11.075 UTC [23] FATAL:  the database system is not yet accepting connections
+2026-12-17 20:00:11.075 UTC [23] DETAIL:  Consistent recovery state has not been yet reached.
+2026-12-17 20:00:11.150 UTC [17] LOG:  checkpoint complete: wrote 16376 buffers (100.0%), wrote 4 SLRU buffers; 0 WAL file(s) added, 0 removed, 17 recycled; write=0.080 s, sync=0.095 s, total=0.198 s; sync files=83, longest=0.040 s, average=0.002 s; distance=273137 kB, estimate=273137 kB; lsn=0/58344258, redo lsn=0/58344258
+2026-12-17 20:00:11.159 UTC [1] LOG:  database system is ready to accept connections
+2026-12-17 20:00:11.374 UTC [28] LOG:  pg_trickle: crash recovery — reaped 1 abandoned shadow build(s)
+2026-12-17 20:00:11.482 UTC [17] LOG:  checkpoint starting: immediate force wait
+2026-12-17 20:00:11.509 UTC [17] LOG:  checkpoint complete: wrote 115 buffers (0.7%), wrote 4 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.010 s, sync=0.005 s, total=0.027 s; sync files=20, longest=0.003 s, average=0.001 s; distance=924 kB, estimate=245916 kB; lsn=0/5842B350, redo lsn=0/5842B2F8
+2026-12-17 20:00:11.510 UTC [17] LOG:  checkpoint starting: immediate force wait
+2026-12-17 20:00:11.523 UTC [17] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.014 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=221324 kB; lsn=0/5842B420, redo lsn=0/5842B3C8
+2026-12-17 20:00:11.794 UTC [17] LOG:  checkpoint starting: immediate force wait
+2026-12-17 20:00:11.810 UTC [17] LOG:  checkpoint complete: wrote 4 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.004 s, total=0.017 s; sync files=3, longest=0.004 s, average=0.002 s; distance=27 kB, estimate=199195 kB; lsn=0/58432360, redo lsn=0/58432308
+2026-12-17 20:00:11.811 UTC [17] LOG:  checkpoint starting: immediate force wait
+2026-12-17 20:00:11.821 UTC [17] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.011 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=179275 kB; lsn=0/58432430, redo lsn=0/584323D8
+2026-12-17 20:00:11.948 UTC [33] LOG:  manual shadow FULL worker started (db='postgres', pgt_id=1, build_id=100)
+2026-12-17 20:00:39.113 UTC [33] LOG:  pg_trickle: shadow cutover build_id=100 publication_us=2777 live_acquire_us=0 hold_before_commit_us=11256 commit_us=1760 phase_us=123000
+2026-12-17 20:00:56.386 UTC [17] LOG:  checkpoint starting: immediate force wait
+2026-12-17 20:00:56.546 UTC [17] LOG:  checkpoint complete: wrote 873 buffers (5.3%), wrote 4 SLRU buffers; 0 WAL file(s) added, 0 removed, 17 recycled; write=0.010 s, sync=0.134 s, total=0.161 s; sync files=122, longest=0.110 s, average=0.002 s; distance=280725 kB, estimate=280725 kB; lsn=0/69657A90, redo lsn=0/69657A38
+2026-12-17 20:00:56.547 UTC [17] LOG:  checkpoint starting: immediate force wait
+2026-12-17 20:00:56.551 UTC [17] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.004 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=252653 kB; lsn=0/69657B60, redo lsn=0/69657B08
+2026-12-17 20:00:56.605 UTC [57] LOG:  manual shadow FULL worker started (db='postgres', pgt_id=1, build_id=101)
+2026-12-17 20:01:24.764 UTC [57] LOG:  pg_trickle: shadow cutover build_id=101 publication_us=2075 live_acquire_us=0 hold_before_commit_us=12177 commit_us=1355 phase_us=117464
+
+Traceback (most recent call last):
+  File "/private/tmp/pgtrickle-installed-generation/benchmarks/generation-lifecycle/direct/run.py", line 347, in <module>
+    == 2
+
+  File "/private/tmp/pgtrickle-installed-generation/benchmarks/generation-lifecycle/direct/run.py", line 268, in main
+
+  File "/private/tmp/pgtrickle-installed-generation/benchmarks/generation-lifecycle/direct/run.py", line 331, in exercise
+    second, _ = publish(box, c, 1, retain_first)
+       ^^^^^^^^^^^^^^^^^^^^^^
+  File "/private/tmp/pgtrickle-installed-generation/benchmarks/generation-lifecycle/direct/run.py", line 249, in retire
+    assert next(iter(e.checkpoint(c, child).values()))["lsn"] == cutoff
+       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError

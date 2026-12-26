@@ -1,0 +1,48 @@
+{"directory": "repair/retirement-1797579865593984000"}
+{"container": "pgtrickle-generation-20000-ce4f46f7dafe"}
+{"image": "sha256:d5b187198927d1398102322de4509009ddfd9523abaa41ce2441c9b9420245e1", "pg": "18.7 (Debian 18.7-1.pgdg12+2)", "workers": "2", "locked": "locked"}
+{"receipt": "ga", "ticket": 1, "build": 1, "job": 1, "generation": 1}
+{"receipt": "ga", "ticket": 2, "build": 2, "job": 4, "generation": 2}
+{"held": 109, "locks": [[109, "AccessShareLock", true]]}
+{"t": 248945.884071666, "nowait_ms": 1.031, "writer": 153, "relation": "stable_source_a"}
+{"t": 248945.889639416, "nowait_ms": 1.063, "writer": 154, "relation": "stable_source_b"}
+{"t": 248945.963543875, "ms": 80.778, "pid": 153, "batch": 0, "branch": "a"}
+{"t": 248945.977898916, "ms": 91.759, "pid": 154, "batch": 0, "branch": "b"}
+{"t": 248946.473544458, "nowait_ms": 0.429, "writer": 153, "relation": "stable_source_a"}
+{"t": 248946.480584333, "nowait_ms": 0.462, "writer": 154, "relation": "stable_source_b"}
+{"t": 248946.484613458, "ms": 12.253, "pid": 153, "batch": 1, "branch": "a"}
+{"t": 248946.491019791, "ms": 11.823, "pid": 154, "batch": 1, "branch": "b"}
+{"t": 248946.9937645, "nowait_ms": 0.527, "writer": 153, "relation": "stable_source_a"}
+{"t": 248946.99881475, "nowait_ms": 1.101, "writer": 154, "relation": "stable_source_b"}
+{"t": 248947.00409875, "ms": 11.059, "pid": 153, "batch": 2, "branch": "a"}
+{"t": 248947.010594541, "ms": 15.405, "pid": 154, "batch": 2, "branch": "b"}
+{"t": 248947.51000675, "nowait_ms": 0.495, "writer": 153, "relation": "stable_source_a"}
+{"t": 248947.5189385, "nowait_ms": 0.62, "writer": 154, "relation": "stable_source_b"}
+{"t": 248947.52031875, "ms": 11.06, "pid": 153, "batch": 3, "branch": "a"}
+{"t": 248947.529227875, "ms": 11.048, "pid": 154, "batch": 3, "branch": "b"}
+{"t": 248948.030319708, "nowait_ms": 0.476, "writer": 153, "relation": "stable_source_a"}
+{"t": 248948.039144, "nowait_ms": 0.726, "writer": 154, "relation": "stable_source_b"}
+{"t": 248948.045092083, "ms": 15.457, "pid": 153, "batch": 4, "branch": "a"}
+{"t": 248948.049933708, "ms": 11.462, "pid": 154, "batch": 4, "branch": "b"}
+{"t": 248948.550725041, "nowait_ms": 1.398, "writer": 153, "relation": "stable_source_a"}
+{"t": 248948.558331333, "nowait_ms": 1.52, "writer": 154, "relation": "stable_source_b"}
+{"t": 248948.565388791, "ms": 15.169, "pid": 153, "batch": 5, "branch": "a"}
+{"t": 248948.573640375, "ms": 15.794, "pid": 154, "batch": 5, "branch": "b"}
+{"writes": [6, 6], "elapsed": 3069.885, "ordinary": 12, "previous": 10}
+{"drain_ms": 4576.989, "heads": {"17639": "0/38039E8", "17707": "0/3815DB0"}}
+{"exact": "retained", "heads": {"17639": "0/38039E8", "17707": "0/3815DB0"}, "frontiers": {"engine": {"17639": {"lsn": "0/38039E8", "snapshot_ts": "1797579877Z"}, "17707": {"lsn": "0/3815DB0", "snapshot_ts": "1797579877Z"}}, "silver": {"pgt_1": {"lsn": "0/39E4140", "snapshot_ts": "1797579877Z"}}, "gold": {"pgt_1": {"lsn": "0/39E4140", "snapshot_ts": "1797579877Z"}}}, "db": 32806591, "storage": [[0, 0, 8192, 8192, 8192], [1, 0, 2220032, 98304, 16384], [2, 0, 2392064, 98304, 8192]], "changes": 3383296, "temp_written": 0}
+{"reader": 109, "diffs": 4, "slots": [[0, 0, 17787], [1, 0, 35683], [2, 0, 44899]]}
+{"t": 248950.570459625, "nowait_ms": 0.976, "writer": 244, "relation": "stable_source_b"}
+{"t": 248950.574234333, "nowait_ms": 1.079, "writer": 246, "relation": "stable_source_a"}
+{"t": 248950.635239041, "sample": [32806591, 50331648, 0, [243], "COMPLETED", 3407872, 0, null, 0, 0, 4825088], "buffers": {"17639": [5, 0, 1490944], "17707": [5, 0, 1474560]}}
+{"t": 248950.642963916, "waiting": [[246, null, "ShareLock", "transactionid", [244], null, null, null, null]]}
+{"t": 248950.646273916, "ms": 76.95, "pid": 244, "batch": 0, "branch": "b"}
+{"t": 248950.659607666, "ms": 87.451, "pid": 246, "batch": 0, "branch": "a"}
+{"t": 248951.158053, "sample": [29925903, 50331648, 0, [248], "COMPLETED", 3465216, 0, null, 0, 805306368, 2506752], "buffers": {"17639": [9, 0, 1499136], "17707": [9, 0, 1474560]}}
+{"receipt": "ga", "ticket": 3, "build": 3, "job": 24, "generation": 3}
+{"full_writes": [1, 1]}
+{"request3_ms": 1076.423, "builds": [[1, "COMPLETED", 88, 105, 15, 6, 112, 48, 1, 0, 9, 1, null, 6, 0, null], [2, "COMPLETED", 128, 130, 10, 6, 110, 45, 1, 0, 9, 84, null, 6, 1, null], [3, "COMPLETED", 248, 265, 9, 6, 106, 45, 1, 0, 8, 83, null, 4, 0, null]]}
+{"request3_drained_ms": 1925.799}
+{"released_ms": 2348.532, "generation": 3}
+{"exact": "reclaimed", "heads": {"17639": "0/3A77690", "17707": "0/3A6CE80"}, "frontiers": {"engine": {"17639": {"lsn": "0/03E9E4EF", "snapshot_ts": "1797579878Z"}, "17707": {"lsn": "0/03E9E4EF", "snapshot_ts": "1797579878Z"}}, "silver": {"pgt_1": {"lsn": "0/3EC9938", "snapshot_ts": "1797579879Z"}}, "gold": {"pgt_1": {"lsn": "0/3EC9938", "snapshot_ts": "1797579879Z"}}}, "db": 30045887, "storage": [[0, 0, 8192, 8192, 8192], [3, 0, 2220032, 98304, 8192]], "changes": 3489792, "temp_written": 0}
+{"inventory": "retired", "owned_bytes": 29917184, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 29917711, "wal_dir": 67108864}
