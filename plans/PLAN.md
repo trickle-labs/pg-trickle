@@ -20,6 +20,13 @@
 | [INDEX.md](INDEX.md) | Full index of all plans, assessments, and ADRs |
 | [adrs/](adrs/) | Architecture Decision Records |
 
+## Suspended research
+
+[Availability-preserving FULL handoff](performance/REPORT_FULL_REFRESH_PROGRAMME_SUSPENSION.md)
+indexes decisions, preserved evidence, outstanding obligations and resumption
+criteria. The [original design](PLAN_FULL_REFRESH_AVAILABILITY.md) remains
+the contract reference. No release depends on feature delivery.
+
 ## Key Architecture Docs
 
 | Document | Topic |
