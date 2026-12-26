@@ -5208,6 +5208,16 @@ pub(crate) unsafe fn node_to_expr(node: *mut pg_sys::Node) -> Result<Expr, PgTri
         // SAFETY: Parse-tree node pointer from raw_parser; valid within current memory context.
         let func_name = unsafe { extract_func_name(fcall.funcname)? };
 
+        // A nested user aggregate is rescanned from expression SQL. FuncCall alone
+        // cannot represent its FILTER, DISTINCT or input ordering.
+        if fcall.over.is_null()
+            && (fcall.agg_distinct || !fcall.agg_order.is_null() || !fcall.agg_filter.is_null())
+            && !is_known_aggregate(&func_name.to_lowercase())
+        {
+            // SAFETY: the node was checked as a live raw FuncCall above.
+            return Ok(Expr::Raw(unsafe { deparse_func_call(node.cast())? }));
+        }
+
         // Handle COUNT(*) and other agg_star calls.
         // PostgreSQL represents COUNT(*) as FuncCall { agg_star: true, args: [] }.
         // We must emit the "*" explicitly so to_sql() produces COUNT(*) not COUNT().
@@ -6112,7 +6122,35 @@ pub(crate) unsafe fn deparse_func_call(
         arg_sqls.push(expr.to_sql());
     }
 
-    Ok(format!("{}({})", func_name, arg_sqls.join(", ")))
+    if fcall_ref.agg_star {
+        arg_sqls.push("*".into());
+    }
+    if fcall_ref.func_variadic
+        && let Some(last) = arg_sqls.last_mut()
+    {
+        last.insert_str(0, "VARIADIC ");
+    }
+    let mut args = arg_sqls.join(", ");
+    if fcall_ref.agg_distinct {
+        args.insert_str(0, "DISTINCT ");
+    }
+    if !fcall_ref.agg_order.is_null() {
+        let order = pg_list::<pg_sys::Node>(fcall_ref.agg_order);
+        // SAFETY: raw FuncCall.agg_order contains SortBy nodes.
+        let sort = unsafe { deparse_sort_clause(&order)? };
+        args.push_str(if fcall_ref.agg_within_group {
+            ") WITHIN GROUP (ORDER BY "
+        } else {
+            " ORDER BY "
+        });
+        args.push_str(&sort);
+    }
+    let mut sql = format!("{func_name}({args})");
+    if !fcall_ref.agg_filter.is_null() {
+        let predicate = safe_node_to_expr(fcall_ref.agg_filter)?;
+        sql.push_str(&format!(" FILTER (WHERE {})", predicate.to_sql()));
+    }
+    Ok(sql)
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -8662,66 +8700,12 @@ unsafe fn extract_aggregates(
                     // SAFETY: Node pointer from a valid parse-tree list; allocated by raw_parser.
                     .and_then(|n| safe_node_to_expr(n).ok());
 
-                // Build the argument SQL, respecting DISTINCT.
-                let distinct_str = if fcall.agg_distinct { "DISTINCT " } else { "" };
-                let base_args: Vec<String> = {
-                    let mut v = Vec::new();
-                    for n in args_list.iter_ptr() {
-                        // SAFETY: Node pointer from a valid parse-tree list; allocated by raw_parser.
-                        if let Ok(e) = safe_node_to_expr(n) {
-                            v.push(e.to_sql());
-                        }
-                    }
-                    v
-                };
-                let args_sql = if base_args.is_empty() {
-                    String::new()
-                } else {
-                    format!("{distinct_str}{}", base_args.join(", "))
-                };
-
-                // Parse ORDER BY inside the aggregate call (e.g., my_agg(val ORDER BY x)).
-                let order_sql = if !fcall.agg_order.is_null() {
-                    let ord_list = pg_list::<pg_sys::Node>(fcall.agg_order);
-                    let mut sorts = Vec::new();
-                    for n in ord_list.iter_ptr() {
-                        if let Some(sb) = cast_node!(n, T_SortBy, pg_sys::SortBy) {
-                            // SAFETY: Node pointer from a valid parse-tree list; allocated by raw_parser.
-                            let expr = safe_node_to_expr(sb.node)?;
-                            let dir = if sb.sortby_dir == pg_sys::SortByDir::SORTBY_DESC {
-                                " DESC"
-                            } else {
-                                ""
-                            };
-                            sorts.push(format!("{}{dir}", expr.to_sql()));
-                        }
-                    }
-                    if sorts.is_empty() {
-                        None
-                    } else {
-                        Some(sorts.join(", "))
-                    }
-                } else {
+                // SAFETY: rt.val is the raw FuncCall validated above.
+                let raw_sql = unsafe { deparse_func_call(rt.val.cast())? };
+                let filter = if fcall.agg_filter.is_null() {
                     None
-                };
-
-                let call_sql = match &order_sql {
-                    Some(ord) => format!("{func_name}({args_sql} ORDER BY {ord})"),
-                    None => format!("{func_name}({args_sql})"),
-                };
-
-                // Parse FILTER (WHERE ...) clause — stored both in `filter` (for delta
-                // tracking) and appended to `raw_sql` (for rescan correctness).
-                let filter = if !fcall.agg_filter.is_null() {
-                    // SAFETY: Node pointer from a valid parse-tree list; allocated by raw_parser.
+                } else {
                     Some(safe_node_to_expr(fcall.agg_filter)?)
-                } else {
-                    None
-                };
-
-                let raw_sql = match &filter {
-                    Some(f) => format!("{call_sql} FILTER (WHERE {})", f.to_sql()),
-                    None => call_sql,
                 };
 
                 aggs.push(AggExpr {

@@ -391,12 +391,34 @@ async fn test_timescaledb_sql_aggregate_contract() {
         )
         .await;
     assert!(ties);
+    // Simulate saved pre-upgrade SQL on both paths that bypass incremental admission.
+    for mode in ["FULL", "DIFFERENTIAL"] {
+        let name = format!("legacy_{}", mode.to_lowercase());
+        create(&db, &name, HIST, mode).await;
+        let unsafe_sql = HIST.replace(" FILTER (WHERE v IS NOT NULL)", "");
+        sqlx::query("UPDATE pgtrickle.pgt_stream_tables SET defining_query=$1, needs_reinit=$2 WHERE pgt_name=$3")
+            .bind(&unsafe_sql).bind(mode=="DIFFERENTIAL").bind(&name)
+            .execute(&db.pool).await.unwrap();
+        let before = ts::refresh_evidence(&db, &name).await;
+        let err = db
+            .try_execute(&format!("SELECT pgtrickle.refresh_stream_table('{name}')"))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("TimescaleDB histogram"), "{err}");
+        assert_eq!(
+            before.consumer_frontier,
+            ts::refresh_evidence(&db, &name).await.consumer_frontier
+        );
+        ts::assert_matches_query(&db, &name, HIST).await;
+    }
     db.execute("CREATE TABLE prices(id int PRIMARY KEY, k int, v int)")
         .await;
     let q = "SELECT first(v,k) AS opening,last(v,k) AS closing FROM prices";
     db.execute("INSERT INTO prices VALUES (1,NULL,1),(2,2,2),(3,3,NULL),(4,2,2)")
         .await;
     create(&db, "prices_st", q, "DIFFERENTIAL").await;
+    let nested = "SELECT abs(first(v,k) FILTER (WHERE v>1)) AS x FROM prices";
+    create(&db, "nested_st", nested, "DIFFERENTIAL").await;
     for sql in [
         "DELETE FROM prices WHERE id=2",
         "UPDATE prices SET k=1 WHERE id=3",
@@ -405,6 +427,7 @@ async fn test_timescaledb_sql_aggregate_contract() {
     ] {
         db.execute(sql).await;
         refresh(&db, "prices_st", q, "DIFFERENTIAL", false).await;
+        refresh(&db, "nested_st", nested, "DIFFERENTIAL", false).await;
     }
 }
 

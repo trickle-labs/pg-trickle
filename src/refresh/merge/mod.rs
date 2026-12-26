@@ -205,6 +205,14 @@ pub(crate) fn execute_full_refresh_target(
         let name = &st.pgt_name;
         let query = &st.defining_query;
 
+        // FULL and protected recovery can load pre-upgrade definitions that
+        // bypass incremental admission. Recheck before changing stored rows.
+        // SAFETY: the constant is NUL-terminated and missing extensions are allowed.
+        if unsafe { pg_sys::get_extension_oid(c"timescaledb".as_ptr(), true) } != pg_sys::InvalidOid
+        {
+            crate::api::helpers::defining_query_volatility(query)?;
+        }
+
         // The scheduler and graph paths must repair the same legacy storage
         // contract as manual reinitialization before any FULL materialization.
         if st.refresh_mode == crate::dag::RefreshMode::Differential && st.needs_reinit {

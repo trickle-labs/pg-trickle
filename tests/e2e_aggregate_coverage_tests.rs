@@ -731,6 +731,7 @@ async fn test_agg_resolved_overloads_differential() {
         "CREATE TABLE observations(id int PRIMARY KEY, v int)",
         "INSERT INTO observations VALUES (1,3),(2,NULL),(3,5)",
         "CREATE AGGREGATE histogram(int) (sfunc=int4larger, stype=int)",
+        "CREATE AGGREGATE concat_labels(text) (sfunc=textcat, stype=text, initcond='')",
         "CREATE FUNCTION histogram(text) RETURNS text IMMUTABLE LANGUAGE SQL AS 'SELECT upper($1)'",
     ])
     .await;
@@ -738,6 +739,10 @@ async fn test_agg_resolved_overloads_differential() {
         (
             "custom_max",
             "SELECT histogram(v) AS peak, array_agg(v ORDER BY id) AS vals FROM observations",
+        ),
+        (
+            "custom_order",
+            "SELECT concat_labels(id::text ORDER BY v NULLS FIRST,id) AS labels FROM observations",
         ),
         (
             "scalar_text",
