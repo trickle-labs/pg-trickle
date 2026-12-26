@@ -62,6 +62,24 @@ pub async fn assert_matches_query(db: &E2eDb, st_table: &str, defining_query: &s
 
 pub async fn assert_cdc_mode(db: &E2eDb, relation: &str, mode: CdcMode) {
     let oid = db.table_oid(relation).await as i64;
+    let dependencies: Vec<(String, String)> = sqlx::query_as(
+        "SELECT st.pgt_name::text, d.cdc_mode
+         FROM pgtrickle.pgt_dependencies d
+         JOIN pgtrickle.pgt_stream_tables st USING (pgt_id)
+         WHERE d.source_relid = $1::oid AND d.source_type = 'TABLE'
+         ORDER BY st.pgt_name",
+    )
+    .bind(oid)
+    .fetch_all(&db.pool)
+    .await
+    .unwrap_or_else(|error| panic!("failed to inspect CDC dependencies for {relation}: {error}"));
+    assert!(
+        !dependencies.is_empty()
+            && dependencies
+                .iter()
+                .all(|(_, cdc_mode)| cdc_mode == "TRIGGER"),
+        "expected every consumer of {relation} to use trigger CDC; observed {dependencies:?}"
+    );
     let stable: String = db
         .query_scalar(&format!(
             "SELECT source_stable_name FROM pgtrickle.pgt_change_tracking WHERE source_relid = {oid}::oid"

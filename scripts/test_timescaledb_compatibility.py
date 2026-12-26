@@ -96,12 +96,21 @@ class TimescaleCompatibilityMatrixTests(unittest.TestCase):
         self.assertRegex(identity["commit"] or "", r"^[0-9a-f]{40}$")
         self.assertRegex(identity["tree_sha256"] or "", r"^[0-9a-f]{64}$")
 
-    def test_machine_summary_counts_only_selected_ignored_cases(self) -> None:
+    def test_machine_summary_must_match_selected_cases(self) -> None:
         with patch.object(runner, "machine_summary", return_value=(10, 2, 30)):
-            self.assertEqual(
-                runner.machine_test_counts("machine output", ["--run-ignored", "all"]),
-                {"passed": 10, "failed": 2, "skipped": 0},
+            counts = runner.machine_test_counts("machine output", ["--run-ignored", "all"])
+        with self.assertRaisesRegex(ValueError, "disagree with selected cases"):
+            runner.validate_machine_test_counts(
+                counts,
+                [{"id": f"e2e_example_tests::test_case_{index}", "status": "passed"} for index in range(10)],
             )
+        self.assertEqual(
+            runner.validate_machine_test_counts(
+                {"passed": 10, "failed": 0, "skipped": 0},
+                [{"id": f"e2e_example_tests::test_case_{index}", "status": "passed"} for index in range(10)],
+            ),
+            {"passed": 10, "failed": 0, "skipped": 0},
+        )
 
     def test_runner_rejects_image_with_wrong_pinned_base_provenance(self) -> None:
         config = compatibility.configuration(self.matrix, "timescaledb-pg18.7-2.32.3")
@@ -179,7 +188,7 @@ class TimescaleCompatibilityMatrixTests(unittest.TestCase):
             "installed_payload_digest": digest,
             "candidate_files": files,
             "installed_files": files,
-            "server": {"server_version": "18.7 (Debian)"},
+            "server": {"server_version": "18.7 (Debian)", "fresh_postmaster": True},
             "image": {"expected": image_id, "observed": image_id},
         }
         with tempfile.TemporaryDirectory() as temporary:
@@ -199,6 +208,17 @@ class TimescaleCompatibilityMatrixTests(unittest.TestCase):
             )
             wrong_server = dict(observation, server={"server_version": "18.6"})
             report.write_text(json.dumps([wrong_server]), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "does not match"):
+                runner.validate_installation_attestations(
+                    report,
+                    candidate_commit="c" * 40,
+                    artifact_digest="d" * 64,
+                    expected_image_id=image_id,
+                    package_provenance=package,
+                    expected_postgres_version="18.7",
+                )
+            stale_postmaster = dict(observation, server={"server_version": "18.7 (Debian)", "fresh_postmaster": False})
+            report.write_text(json.dumps([stale_postmaster]), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "does not match"):
                 runner.validate_installation_attestations(
                     report,

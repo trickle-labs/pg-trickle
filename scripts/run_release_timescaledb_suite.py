@@ -135,6 +135,13 @@ def machine_test_counts(output: str, command: list[str]) -> dict[str, int]:
     return {"passed": passed, "failed": failed, "skipped": skipped}
 
 
+def validate_machine_test_counts(counts: dict[str, int], observed: list[dict[str, str]]) -> dict[str, int]:
+    expected = {"passed": len(observed), "failed": 0, "skipped": 0}
+    if counts != expected:
+        raise ValueError(f"machine-readable test counts disagree with selected cases: expected {expected}, got {counts}")
+    return counts
+
+
 def validate_installation_attestations(
     path: Path,
     *,
@@ -167,6 +174,7 @@ def validate_installation_attestations(
             or observation.get("candidate_files") != files
             or observation.get("installed_files") != files
             or not isinstance(server, dict)
+            or server.get("fresh_postmaster") is not True
             or not isinstance(match, re.Match)
             or match.group(1) != expected_postgres_version
             or not isinstance(image, dict)
@@ -460,6 +468,7 @@ def run_configuration(
             observed_cases = validate_observed_cases(expected_cases, attempts)
             if summary is None:
                 raise ValueError("missing machine-readable nextest summary")
+            test_counts = validate_machine_test_counts(test_counts, observed_cases)
         else:
             verify_ci_invocation(
                 test_report_dir,
