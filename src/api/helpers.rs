@@ -1423,6 +1423,7 @@ struct VolatilityCollector {
     enum_io_function_oids: Vec<pg_sys::Oid>,
     worst: char,
     reject_sublinks: bool,
+    unsafe_histogram: bool,
 }
 
 #[cfg(not(test))]
@@ -1441,6 +1442,23 @@ fn max_analyzed_volatility(a: char, b: char) -> char {
         ('v', _) | (_, 'v') => 'v',
         ('s', _) | (_, 's') => 's',
         _ => 'i',
+    }
+}
+
+#[cfg(not(test))]
+fn is_timescale_histogram(oid: pg_sys::Oid) -> bool {
+    if oid.to_u32() < pg_sys::FirstNormalObjectId {
+        return false;
+    }
+    // SAFETY: the analyzed aggregate OID belongs to the current backend's catalogs.
+    unsafe {
+        let name = pg_sys::get_func_name(oid);
+        if name.is_null() || std::ffi::CStr::from_ptr(name) != c"histogram" {
+            return false;
+        }
+        let extension = pg_sys::getExtensionOfObject(pg_sys::ProcedureRelationId, oid);
+        extension != pg_sys::InvalidOid
+            && extension == pg_sys::get_extension_oid(c"timescaledb".as_ptr(), true)
     }
 }
 
@@ -1489,6 +1507,7 @@ fn analyzed_query_volatility(
         enum_io_function_oids: Vec::new(),
         worst: 'i',
         reject_sublinks,
+        unsafe_histogram: false,
     };
 
     // SAFETY: query_node is a valid analyzed Query allocated by PostgreSQL's
@@ -1503,6 +1522,14 @@ fn analyzed_query_volatility(
     }
 
     collect_default_argument_volatility(&mut collector)?;
+    if collector.unsafe_histogram {
+        return Err(PgTrickleError::InvalidArgument(
+            "TimescaleDB histogram can count NULL inputs differently across scan orders. \
+             Use histogram(value, min, max, buckets) FILTER (WHERE value IS NOT NULL) \
+             with a simple numeric column. Windowed histograms are unsupported."
+                .into(),
+        ));
+    }
 
     collector
         .function_oids
@@ -1677,6 +1704,27 @@ unsafe extern "C-unwind" fn collect_volatility_nodes(
         }
 
         let collector = &mut *(context as *mut VolatilityCollector);
+        if pgrx::is_a(node, pg_sys::NodeTag::T_Aggref) {
+            let agg = &*node.cast::<pg_sys::Aggref>();
+            if is_timescale_histogram(agg.aggfnoid) {
+                let args = pgrx::PgList::<pg_sys::TargetEntry>::from_pg(agg.args);
+                collector.unsafe_histogram |= !args.head().is_some_and(|arg| {
+                    let value = pg_sys::strip_implicit_coercions((*arg).expr.cast());
+                    if agg.aggfilter.is_null()
+                        || !pgrx::is_a(
+                            agg.aggfilter.cast::<pg_sys::Node>(),
+                            pg_sys::NodeTag::T_NullTest,
+                        )
+                        || !pgrx::is_a(value, pg_sys::NodeTag::T_Var)
+                    {
+                        return false;
+                    }
+                    let test = &*agg.aggfilter.cast::<pg_sys::NullTest>();
+                    test.nulltesttype == pg_sys::NullTestType::IS_NOT_NULL
+                        && pg_sys::equal(value.cast(), test.arg.cast())
+                });
+            }
+        }
         if collector.reject_sublinks && pgrx::is_a(node, pg_sys::NodeTag::T_SubLink) {
             collector.worst = 'v';
         }
@@ -1686,7 +1734,9 @@ unsafe extern "C-unwind" fn collect_volatility_nodes(
             record_function_call(function.funcid, &args, collector);
         } else if pgrx::is_a(node, pg_sys::NodeTag::T_WindowFunc) {
             let window = &*(node as *const pg_sys::WindowFunc);
-            if !window.winagg {
+            if window.winagg {
+                collector.unsafe_histogram |= is_timescale_histogram(window.winfnoid);
+            } else {
                 let args = pgrx::PgList::<pg_sys::Node>::from_pg(window.args);
                 record_function_call(window.winfnoid, &args, collector);
             }

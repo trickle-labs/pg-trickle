@@ -27,6 +27,7 @@ on:
       - 'tests/e2e_hypertable_tests.rs'
       - 'tests/e2e_partition_tests.rs'
       - 'tests/e2e_stmt_cdc_tests.rs'
+      - 'tests/e2e_timescaledb_sql_tests.rs'
       - 'tests/e2e_timescaledb_tests.rs'
       - 'tests/release/timescaledb-compatibility-matrix.json'
       - 'tests/release/v0.109.0-qualification.json'

@@ -165,7 +165,13 @@ follows [Semantic Versioning](https://semver.org/) (see
 
 ## [Unreleased]
 
+### Changed
+
+- **Filter NULLs in TimescaleDB histograms.** A NULL reading can change bins when the scan order changes. Stream definitions now require `histogram(v, 0, 100, 4) FILTER (WHERE v IS NOT NULL)` or the same filter with your column and bounds. Review and rebuild affected definitions before trusting stored counts. See the [time-series SQL checks](docs/integrations/timescaledb-compatibility.md#time-series-sql-qualification-1665).
+
 ### Fixed
+
+- **Refresh grouped expressions by their SELECT alias.** Differential refresh now resolves grouping aliases and keeps aggregate state through HAVING filters on projected groups. It also rescans groups after changes to NULL inputs and recognizes global user-defined aggregates by their resolved calls ([#1665](https://github.com/trickle-labs/pg-trickle/issues/1665)).
 
 - **Prevent backend aborts on off-main-thread entry into preloaded executor and utility hooks.** Extensions such as `pg_duckdb` and `pg_ducklake` invoke PostgreSQL's executor from serialized worker threads. The preloaded `ExecutorRun`, `ExecutorFinish`, and `ProcessUtility` hooks now use `#[pg_guard(unsafe_entry_thread)]` to avoid the known `#[pg_guard]` active-thread abort, and share write-window tracking across threads in the backend. Full interoperability with `pg_duckdb` and `pg_ducklake` has not yet been tested end-to-end with those extensions installed ([#1819](https://github.com/trickle-labs/pg-trickle/issues/1819)).
 

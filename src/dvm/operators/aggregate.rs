@@ -3597,7 +3597,8 @@ pub fn agg_delta_exprs(agg: &AggExpr, child_cols: &[String]) -> (String, String)
         .unwrap_or_default();
 
     match &agg.function {
-        AggFunc::CountStar => (
+        // A NULL can change a rescan aggregate (e.g. array_agg or first by time).
+        function if matches!(function, AggFunc::CountStar) || function.is_group_rescan() => (
             format!("SUM(CASE WHEN __pgt_action = 'I'{filter_and} THEN 1 ELSE 0 END)"),
             format!("SUM(CASE WHEN __pgt_action = 'D'{filter_and} THEN 1 ELSE 0 END)"),
         ),
@@ -3696,25 +3697,6 @@ pub fn agg_delta_exprs(agg: &AggExpr, child_cols: &[String]) -> (String, String)
             (
                 format!("{func}(CASE WHEN __pgt_action = 'I'{filter_and} THEN {col} END)"),
                 format!("{func}(CASE WHEN __pgt_action = 'D'{filter_and} THEN {col} END)"),
-            )
-        }
-        // Group-rescan aggregates: track insertions/deletions as simple counts.
-        // Any change to a group triggers a NULL sentinel in the merge, causing
-        // the MERGE layer to re-aggregate the entire group.
-        _ if agg.function.is_group_rescan() => {
-            let col = agg
-                .argument
-                .as_ref()
-                .map(|e| resolve_expr_for_child(e, child_cols))
-                .unwrap_or("1".into());
-            // We only need to detect "any change happened" — counting suffices.
-            (
-                format!(
-                    "SUM(CASE WHEN __pgt_action = 'I'{filter_and} THEN CASE WHEN {col} IS NOT NULL THEN 1 ELSE 0 END ELSE 0 END)"
-                ),
-                format!(
-                    "SUM(CASE WHEN __pgt_action = 'D'{filter_and} THEN CASE WHEN {col} IS NOT NULL THEN 1 ELSE 0 END ELSE 0 END)"
-                ),
             )
         }
         _ => unreachable!("unexpected AggFunc variant in agg_delta_exprs"),
