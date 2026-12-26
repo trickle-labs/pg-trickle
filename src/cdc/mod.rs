@@ -541,8 +541,8 @@ fn resolve_relation_name(source_oid: pg_sys::Oid) -> Result<Option<String>, PgTr
     Ok(resolve_relation_info(source_oid)?.map(|(name, _)| name))
 }
 
-/// Lock all managed source relations, including partition descendants, in OID
-/// order before a FULL baseline reads them.
+/// Lock all managed source relations, including partition descendants, with
+/// parents before children and sibling relations in OID order.
 pub fn lock_source_relations(source_oids: &[pg_sys::Oid]) -> Result<(), PgTrickleError> {
     lock_source_relations_with_mode(source_oids, SourceRelationLockMode::Share)
 }
@@ -574,9 +574,9 @@ fn lock_source_relations_with_mode(
     if source_oids.is_empty() {
         return Ok(());
     }
-    // Discover the union of all roots and their descendants in one catalog
-    // snapshot. UNION deduplicates overlapping inheritance trees before
-    // the existing ascending-OID lock acquisition.
+    // TimescaleDB detaches a chunk while holding the hypertable root first,
+    // then takes the chunk lock. Use the same parent-first order even when a
+    // preexisting attached chunk has an OID lower than its hypertable.
     let relation_oids = Spi::connect(|client| {
         let rows = client
             .select(
@@ -584,7 +584,23 @@ fn lock_source_relations_with_mode(
                      SELECT unnest($1::oid[])
                      UNION
                      SELECT i.inhrelid FROM pg_inherits i JOIN rels r ON r.oid = i.inhparent
-                 ) SELECT oid::text FROM rels ORDER BY rels.oid",
+                 ), roots(oid) AS (
+                     SELECT r.oid FROM rels r
+                     WHERE NOT EXISTS (
+                         SELECT 1 FROM pg_inherits i
+                         JOIN rels parent ON parent.oid = i.inhparent
+                         WHERE i.inhrelid = r.oid
+                     )
+                 ), ordered(oid, depth) AS (
+                     SELECT oid, 0 FROM roots
+                     UNION ALL
+                     SELECT i.inhrelid, ordered.depth + 1
+                     FROM ordered
+                     JOIN pg_inherits i ON i.inhparent = ordered.oid
+                     JOIN rels child ON child.oid = i.inhrelid
+                 )
+                 SELECT oid::text FROM ordered GROUP BY oid
+                 ORDER BY min(depth), oid",
                 None,
                 &[source_oids.to_vec().into()],
             )
@@ -3251,6 +3267,7 @@ pub(crate) fn hypertable_capture_triggers_healthy(
                    AND t.tgenabled IN ('O','A') \
                    AND (t.tgtype::int & 1) = 1 AND (t.tgtype::int & 2) = 0 \
                    AND (t.tgtype::int & 28) = $3 \
+                   AND t.tgqual IS NULL \
                    AND p.proname = $4 AND pn.nspname::text = $5 \
                    AND pg_catalog.pg_get_functiondef(p.oid) LIKE '%capture_relid%' \
                    AND pg_catalog.pg_get_functiondef(p.oid) LIKE '%TG_RELID%' \
