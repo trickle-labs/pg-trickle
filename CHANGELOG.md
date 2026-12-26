@@ -165,6 +165,10 @@ follows [Semantic Versioning](https://semver.org/) (see
 
 ## [Unreleased]
 
+### Changed
+
+- **Keep TimescaleDB refreshes current through chunk changes.** For stream tables over hypertables (tables split into time-based chunks), pg_trickle checks that new chunk rows were captured before marking a refresh complete. Healthy chunk rollover stays incremental; populated attachment, removal, or uncertain capture triggers a protected rebuild from current source data. Broader compression lifecycle, conversion, and restore coverage remains under qualification.
+
 ### Fixed
 
 - **Prevent backend aborts on off-main-thread entry into preloaded executor and utility hooks.** Extensions such as `pg_duckdb` and `pg_ducklake` invoke PostgreSQL's executor from serialized worker threads. The preloaded `ExecutorRun`, `ExecutorFinish`, and `ProcessUtility` hooks now use `#[pg_guard(unsafe_entry_thread)]` to avoid the known `#[pg_guard]` active-thread abort, and share write-window tracking across threads in the backend. Full interoperability with `pg_duckdb` and `pg_ducklake` has not yet been tested end-to-end with those extensions installed ([#1819](https://github.com/trickle-labs/pg-trickle/issues/1819)).
@@ -9222,7 +9226,7 @@ The active matrix and mandatory published-package controls are described in the
 [upgrade guide](docs/UPGRADING.md). Historical migration files and release
 notes do not imply support for direct upgrades from older versions.
 
-[Unreleased]: https://github.com/trickle-labs/pg-trickle/compare/v0.110.0...main
+[Unreleased]: https://github.com/trickle-labs/pg-trickle/compare/v0.111.0...feat/timescaledb-logical-topology
 [0.111.0]: https://github.com/trickle-labs/pg-trickle/compare/v0.110.0...23719abd376c4877346dacbae39587e046813286
 [0.110.0]: https://github.com/trickle-labs/pg-trickle/compare/v0.109.0...v0.110.0
 [0.109.0]: https://github.com/trickle-labs/pg-trickle/compare/v0.108.3...v0.109.0
