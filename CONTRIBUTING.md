@@ -335,6 +335,12 @@ the stream table with a fresh query result. Concurrency tests need a barrier or
 an observed database state to prove operations overlapped. Poll for completion
 instead of relying on fixed sleeps.
 
+For offline comparison of two compatible binary COPY exports, see the
+[bounded multiset verifier](scripts/binary-multiset/README.md). Run
+`make -C scripts/binary-multiset test` for tiny synthetic checks without
+PostgreSQL or Docker. The CI script suite also runs these checks and needs
+a C11 compiler, Make, shasum, pkg-config and OpenSSL development files.
+
 Full setup instructions (including macOS troubleshooting) are in
 [INSTALL.md](INSTALL.md).
 
