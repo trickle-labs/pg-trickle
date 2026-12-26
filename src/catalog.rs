@@ -3037,7 +3037,7 @@ pub(crate) fn classify_descendant_topology(
             needs_cdc_rebuild: rebuild_capture,
         };
     }
-    if current_kind == SourceKind::TimescaleHypertable && !continuity_proven {
+    if (current_kind == SourceKind::TimescaleHypertable || rebuild_capture) && !continuity_proven {
         return DescendantTopologyStatus::Invalidated {
             removed_oids: Vec::new(),
             needs_cdc_rebuild: rebuild_capture,
@@ -3267,7 +3267,9 @@ fn added_hypertable_chunks_match_capture(
 #[cfg(not(test))]
 pub(crate) fn partition_snapshot_changed(pgt_id: i64) -> Result<bool, PgTrickleError> {
     let deps = StDependency::get_for_st(pgt_id)?;
-    let frontier = StreamTableMeta::get_by_id(pgt_id)?.and_then(|st| st.frontier);
+    let st = StreamTableMeta::get_by_id(pgt_id)?;
+    let frontier = st.as_ref().and_then(|st| st.frontier.clone());
+    let immediate = st.as_ref().is_some_and(|st| st.refresh_mode.is_immediate());
     for dep in deps.iter().filter(|d| d.source_type == "TABLE") {
         let observation =
             inspect_source_dependency_topology(dep.source_relid, dep.column_snapshot.as_ref())?;
@@ -3290,6 +3292,11 @@ pub(crate) fn partition_snapshot_changed(pgt_id: i64) -> Result<bool, PgTrickleE
             {
                 return Ok(true);
             }
+        } else if !immediate
+            && dep.cdc_mode == CdcMode::Trigger
+            && !crate::cdc::source_capture_triggers_healthy(dep.source_relid)?
+        {
+            return Ok(true);
         }
     }
     Ok(false)
@@ -3383,6 +3390,9 @@ pub(crate) fn reconcile_source_descendants(
                     &base_lsn,
                 )?;
             }
+        } else if !st.refresh_mode.is_immediate() && dep.cdc_mode == CdcMode::Trigger {
+            continuity_proven = crate::cdc::source_capture_triggers_healthy(dep.source_relid)?;
+            rebuild_capture = !continuity_proven;
         }
         let status = classify_descendant_topology(
             observation.saved_kind,
@@ -3447,6 +3457,14 @@ pub(crate) fn reconcile_source_descendants(
                     )));
                 }
                 crate::cdc::mark_hypertable_capture_discontinuity(*source_relid)?;
+            } else if effective_mode.as_deref() == Some("trigger") {
+                if !crate::cdc::source_capture_triggers_healthy(*source_relid)? {
+                    return Err(PgTrickleError::InternalError(format!(
+                        "CDC capture remains incomplete after rebuild for source {}",
+                        source_relid.to_u32()
+                    )));
+                }
+                crate::cdc::mark_source_capture_discontinuity(*source_relid)?;
             }
         }
     }
@@ -6304,6 +6322,13 @@ mod descendant_topology_unit_tests {
         assert_eq!(
             classify_descendant_topology(heap, heap, vec![], &[], false, true, false),
             DescendantTopologyStatus::Unchanged
+        );
+        assert_eq!(
+            classify_descendant_topology(heap, heap, vec![], &[], false, false, true),
+            DescendantTopologyStatus::Invalidated {
+                removed_oids: vec![],
+                needs_cdc_rebuild: true,
+            }
         );
 
         // An addition is safe only when row-level CDC accounts for its complete contents.

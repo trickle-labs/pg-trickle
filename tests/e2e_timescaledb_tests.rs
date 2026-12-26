@@ -1562,7 +1562,10 @@ async fn test_timescaledb_cdc_rebuild_fences_dml_before_function_replacement() {
     .await;
 
     let query = "SELECT id, d, v FROM rf.h";
+    let aggregate_query = "SELECT d, SUM(v)::bigint AS total FROM rf.h GROUP BY d";
     db.create_st("rf.st", query, "1h", "DIFFERENTIAL").await;
+    db.create_st("rf.st_agg", aggregate_query, "1h", "DIFFERENTIAL")
+        .await;
 
     // The rebuild transaction retains its root lock after replacing functions.
     // A writer must wait on the source relation before it can wait on pg_proc.
@@ -1635,6 +1638,69 @@ async fn test_timescaledb_cdc_rebuild_fences_dml_before_function_replacement() {
     db.refresh_st("rf.st").await;
     e2e::timescaledb::assert_differential_refresh(&db, "rf.st", "DIFFERENTIAL").await;
     db.assert_st_matches_query("rf.st", query).await;
+
+    let source_oid = db.table_oid("rf.h").await as i64;
+    let stable_name: String = db
+        .query_scalar(&format!(
+            "SELECT source_stable_name FROM pgtrickle.pgt_change_tracking WHERE source_relid = {source_oid}::oid"
+        ))
+        .await;
+    let row_trigger = format!("pg_trickle_cdc_{stable_name}");
+    db.execute(&format!("DROP TRIGGER {row_trigger} ON rf.h"))
+        .await;
+    db.execute("INSERT INTO rf.h VALUES (3, '2026-03-10', 30)")
+        .await;
+    let rebuild_result: String = db
+        .query_scalar("SELECT pgtrickle.rebuild_cdc_triggers()")
+        .await;
+    assert_eq!(rebuild_result, "done");
+    e2e::timescaledb::assert_cdc_mode(&db, "rf.h", e2e::timescaledb::CdcMode::Row).await;
+
+    let buffer = db.change_buffer_table(source_oid).await;
+    let pending_barriers: i64 = db
+        .query_scalar(&format!(
+            "SELECT COUNT(*) FROM {buffer} WHERE action = 'T' AND capture_relid = {source_oid}::oid"
+        ))
+        .await;
+    assert!(
+        pending_barriers > 0,
+        "dropping the row capture trigger must persist a continuity barrier"
+    );
+    let detail_frontier = st_state(&db, "rf.st").await.3;
+    let aggregate_frontier = st_state(&db, "rf.st_agg").await.3;
+    assert_ne!(
+        detail_frontier, aggregate_frontier,
+        "the consumers must exercise different source frontiers"
+    );
+    for (st_name, defining_query, prior_frontier) in [
+        ("rf.st", query, detail_frontier),
+        ("rf.st_agg", aggregate_query, aggregate_frontier),
+    ] {
+        db.refresh_st(st_name).await;
+        let (action, status, _) = latest_refresh_action_and_status(&db, st_name).await;
+        assert_eq!(
+            (action.as_str(), status.as_str()),
+            ("REINITIALIZE", "COMPLETED"),
+            "capture discontinuity must recover every consumer of rf.h"
+        );
+        let (stream_status, needs_reinit, effective_mode, frontier) = st_state(&db, st_name).await;
+        assert_eq!(stream_status, "ACTIVE");
+        assert!(!needs_reinit);
+        assert_eq!(effective_mode, "DIFFERENTIAL");
+        assert_ne!(frontier, prior_frontier);
+        db.assert_st_matches_query(st_name, defining_query).await;
+        if st_name == "rf.st" {
+            let remaining_barriers: i64 = db
+                .query_scalar(&format!(
+                    "SELECT COUNT(*) FROM {buffer} WHERE action = 'T' AND capture_relid = {source_oid}::oid"
+                ))
+                .await;
+            assert!(
+                remaining_barriers > 0,
+                "one consumer recovery must preserve the barrier for its slower peer"
+            );
+        }
+    }
 }
 
 #[ignore = "requires pg_trickle_e2e_timescaledb image with timescaledb installed"]

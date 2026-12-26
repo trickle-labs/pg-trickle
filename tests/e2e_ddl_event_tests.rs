@@ -197,6 +197,258 @@ async fn test_disabling_source_capture_suspends_until_reinitialize() {
 }
 
 #[tokio::test]
+async fn test_missing_source_capture_rebuilds_before_frontier_advances() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE evt_dropped_capture_src (id INT PRIMARY KEY, val TEXT)")
+        .await;
+    db.execute("INSERT INTO evt_dropped_capture_src VALUES (1, 'before')")
+        .await;
+    db.execute(
+        "SELECT pgtrickle.create_stream_table(\
+            name => 'evt_dropped_capture_st',\
+            query => $$SELECT id, val FROM evt_dropped_capture_src$$,\
+            schedule => '1m',\
+            refresh_mode => 'DIFFERENTIAL',\
+            cdc_mode => 'trigger'\
+        )",
+    )
+    .await;
+
+    let trigger: String = db
+        .query_scalar(
+            "SELECT tgname::text FROM pg_catalog.pg_trigger \
+             WHERE tgrelid = 'evt_dropped_capture_src'::regclass \
+               AND tgname::text LIKE 'pg_trickle_cdc_%' AND (tgtype & 4) <> 0 \
+             ORDER BY tgname LIMIT 1",
+        )
+        .await;
+    db.execute(&format!(
+        "DROP TRIGGER {trigger} ON evt_dropped_capture_src"
+    ))
+    .await;
+    db.execute("INSERT INTO evt_dropped_capture_src VALUES (2, 'missed')")
+        .await;
+
+    let source_oid = db.table_oid("evt_dropped_capture_src").await as i64;
+    let buffer = db.change_buffer_table(source_oid).await;
+    let barriers: i64 = db
+        .query_scalar(&format!("SELECT count(*) FROM {buffer} WHERE action = 'T'"))
+        .await;
+    assert!(
+        barriers > 0,
+        "dropped CDC trigger must leave a recovery barrier"
+    );
+
+    db.refresh_st("evt_dropped_capture_st").await;
+    let action_and_status: String = db
+        .query_scalar(
+            "SELECT h.action || '|' || h.status FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+             WHERE st.pgt_name = 'evt_dropped_capture_st' \
+             ORDER BY h.refresh_id DESC LIMIT 1",
+        )
+        .await;
+    assert_eq!(action_and_status, "REINITIALIZE|COMPLETED");
+    db.assert_st_matches_query(
+        "public.evt_dropped_capture_st",
+        "SELECT id, val FROM evt_dropped_capture_src",
+    )
+    .await;
+
+    let trigger_restored: bool = db
+        .query_scalar(&format!(
+            "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger \
+             WHERE tgrelid = 'evt_dropped_capture_src'::regclass AND tgname = '{trigger}' \
+               AND tgenabled IN ('O', 'A'))"
+        ))
+        .await;
+    assert!(
+        trigger_restored,
+        "protected recovery must restore CDC capture"
+    );
+    db.execute("INSERT INTO evt_dropped_capture_src VALUES (3, 'after-repair')")
+        .await;
+    db.refresh_st("evt_dropped_capture_st").await;
+    let action: String = db
+        .query_scalar(
+            "SELECT h.action FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+             WHERE st.pgt_name = 'evt_dropped_capture_st' \
+             ORDER BY h.refresh_id DESC LIMIT 1",
+        )
+        .await;
+    assert_eq!(action, "DIFFERENTIAL");
+    db.assert_st_matches_query(
+        "public.evt_dropped_capture_st",
+        "SELECT id, val FROM evt_dropped_capture_src",
+    )
+    .await;
+
+    let stable_name: String = db
+        .query_scalar("SELECT pgtrickle.source_stable_name('evt_dropped_capture_src'::regclass)")
+        .await;
+    db.execute_seq(&[
+        "SET pg_trickle.cdc_trigger_mode = 'row'",
+        "SELECT pgtrickle.rebuild_cdc_triggers()",
+    ])
+    .await;
+    let row_trigger = format!("pg_trickle_cdc_{stable_name}");
+    let row_function = format!("pgtrickle_changes.pg_trickle_cdc_fn_{stable_name}");
+    db.execute(&format!(
+        "DROP TRIGGER {row_trigger} ON evt_dropped_capture_src"
+    ))
+    .await;
+    db.execute(&format!(
+        "CREATE TRIGGER {row_trigger} AFTER INSERT OR UPDATE OR DELETE \
+         ON evt_dropped_capture_src FOR EACH ROW WHEN (false) \
+         EXECUTE FUNCTION {row_function}()"
+    ))
+    .await;
+    db.execute("INSERT INTO evt_dropped_capture_src VALUES (4, 'filtered')")
+        .await;
+    db.execute_seq(&[
+        "SET pg_trickle.cdc_trigger_mode = 'row'",
+        "SELECT pgtrickle.refresh_stream_table('evt_dropped_capture_st')",
+    ])
+    .await;
+    let filtered_action: String = db
+        .query_scalar(
+            "SELECT h.action || '|' || h.status FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+             WHERE st.pgt_name = 'evt_dropped_capture_st' \
+             ORDER BY h.refresh_id DESC LIMIT 1",
+        )
+        .await;
+    assert_eq!(filtered_action, "REINITIALIZE|COMPLETED");
+    let trigger_unfiltered: bool = db
+        .query_scalar(&format!(
+            "SELECT tgqual IS NULL FROM pg_catalog.pg_trigger \
+             WHERE tgrelid = 'evt_dropped_capture_src'::regclass AND tgname = '{row_trigger}'"
+        ))
+        .await;
+    assert!(
+        trigger_unfiltered,
+        "recovery must remove a capture WHEN filter"
+    );
+    db.assert_st_matches_query(
+        "public.evt_dropped_capture_st",
+        "SELECT id, val FROM evt_dropped_capture_src",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn test_concurrent_consumers_serialize_source_trigger_rebuild() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute_seq(&[
+        "CREATE TABLE evt_concurrent_capture_src (id INT PRIMARY KEY, val INT)",
+        "INSERT INTO evt_concurrent_capture_src VALUES (1, 10)",
+        "SELECT pgtrickle.create_stream_table(\
+            name => 'evt_concurrent_capture_a',\
+            query => 'SELECT id, val FROM evt_concurrent_capture_src',\
+            schedule => '1m', refresh_mode => 'DIFFERENTIAL', cdc_mode => 'trigger')",
+        "SELECT pgtrickle.create_stream_table(\
+            name => 'evt_concurrent_capture_b',\
+            query => 'SELECT id, val FROM evt_concurrent_capture_src',\
+            schedule => '1m', refresh_mode => 'DIFFERENTIAL', cdc_mode => 'trigger')",
+    ])
+    .await;
+    let trigger: String = db
+        .query_scalar(
+            "SELECT tgname::text FROM pg_catalog.pg_trigger \
+             WHERE tgrelid = 'evt_concurrent_capture_src'::regclass \
+               AND tgname::text LIKE 'pg_trickle_cdc_%' AND (tgtype & 4) <> 0 \
+             ORDER BY tgname LIMIT 1",
+        )
+        .await;
+    db.execute(&format!(
+        "DROP TRIGGER {trigger} ON evt_concurrent_capture_src"
+    ))
+    .await;
+    db.execute("INSERT INTO evt_concurrent_capture_src VALUES (2, 20)")
+        .await;
+
+    let mut blocker = db.pool.acquire().await.expect("acquire source blocker");
+    sqlx::query("BEGIN")
+        .execute(&mut *blocker)
+        .await
+        .expect("begin source blocker");
+    sqlx::query("LOCK TABLE evt_concurrent_capture_src IN ACCESS SHARE MODE")
+        .execute(&mut *blocker)
+        .await
+        .expect("hold a lock that blocks trigger DDL but permits source reads");
+
+    let first_pool = db.pool.clone();
+    let first_refresh = tokio::spawn(async move {
+        let mut conn = first_pool.acquire().await?;
+        sqlx::query("SELECT set_config('application_name', 'cdc_rebuild_first', false)")
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query("SELECT pgtrickle.refresh_stream_table('evt_concurrent_capture_a')")
+            .execute(&mut *conn)
+            .await
+    });
+    let rebuild_waiting = db
+        .wait_for_condition(
+            "first consumer waits at source trigger DDL",
+            "SELECT EXISTS ( \
+                 SELECT 1 FROM pg_catalog.pg_stat_activity a \
+                 JOIN pg_catalog.pg_locks l USING (pid) \
+                 WHERE a.application_name = 'cdc_rebuild_first' \
+                   AND a.wait_event_type = 'Lock' AND l.locktype = 'relation' \
+                   AND l.relation = 'evt_concurrent_capture_src'::regclass \
+                   AND l.mode = 'AccessExclusiveLock' AND NOT l.granted \
+             )",
+            std::time::Duration::from_secs(10),
+            std::time::Duration::from_millis(20),
+        )
+        .await;
+    assert!(
+        rebuild_waiting,
+        "first consumer must reach the protected DDL boundary"
+    );
+
+    let second_pool = db.pool.clone();
+    let second_refresh = tokio::spawn(async move {
+        let mut conn = second_pool.acquire().await?;
+        sqlx::query("SELECT set_config('application_name', 'cdc_rebuild_second', false)")
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query("SELECT pgtrickle.refresh_stream_table('evt_concurrent_capture_b')")
+            .execute(&mut *conn)
+            .await
+    });
+    let second_result = tokio::time::timeout(std::time::Duration::from_secs(5), second_refresh)
+        .await
+        .expect("competing rebuild must not wait behind a source-lock deadlock")
+        .expect("second refresh task must finish");
+    assert!(
+        second_result.is_err(),
+        "competing rebuild should fail closed while the source rebuild lock is held"
+    );
+
+    sqlx::query("COMMIT")
+        .execute(&mut *blocker)
+        .await
+        .expect("release source blocker");
+    first_refresh
+        .await
+        .expect("first refresh task must finish")
+        .expect("first protected rebuild must complete");
+    db.refresh_st("evt_concurrent_capture_b").await;
+    db.assert_st_matches_query(
+        "evt_concurrent_capture_a",
+        "SELECT id, val FROM evt_concurrent_capture_src",
+    )
+    .await;
+    db.assert_st_matches_query(
+        "evt_concurrent_capture_b",
+        "SELECT id, val FROM evt_concurrent_capture_src",
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn test_ddl_hooks_dependency_lookup_timeout_fail_closed() {
     let db = E2eDb::new().await.with_extension().await;
     db.execute("CREATE TABLE evt_lock_unrelated (id INT)").await;

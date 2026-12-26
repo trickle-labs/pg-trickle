@@ -8244,6 +8244,30 @@
       "observed_light_s": 0.762,
       "observed_full_s": null
     },
+    "e2e_ddl_event_tests::test_missing_source_capture_rebuilds_before_frontier_advances": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "SQL API, catalog metadata, manual DVM refresh, partition/view/error semantics",
+      "assertion": "Manual refresh / extension SQL assertions without bgworker dependency",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_ddl_event_tests::test_concurrent_consumers_serialize_source_trigger_rebuild": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "CDC, trigger rebuild locking, manual DVM recovery",
+      "assertion": "Coordinated concurrent rebuilds fail closed without frontier advancement or deadlock",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_ddl_event_tests::test_dml_and_compatible_ddl_interleaved": {
       "allocation": "light_only",
       "features": "light-e2e",

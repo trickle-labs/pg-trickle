@@ -3225,6 +3225,131 @@ pub(crate) fn mark_hypertable_capture_discontinuity(
     })
 }
 
+/// Append a generic full-refresh barrier after trigger CDC coverage was lost.
+pub(crate) fn mark_source_capture_discontinuity(
+    source_oid: pg_sys::Oid,
+) -> Result<(), PgTrickleError> {
+    let change_schema = crate::config::pg_trickle_change_buffer_schema();
+    let buffer = buffer_qualified_name_for_oid(&change_schema, source_oid);
+    // nosemgrep: rust.spi.run_with_args.dynamic-format — buffer is a quoted internal relation name derived from the source OID.
+    Spi::run(&format!(
+        "INSERT INTO {buffer} (lsn, action, __pgt_row_id) \
+         VALUES (pg_catalog.pg_current_wal_insert_lsn(), 'T', \
+                 pgtrickle.encode_row_id_v3('SYNTHETIC', ROW(0::int8)))"
+    ))
+    .map_err(|e| {
+        PgTrickleError::SpiError(format!(
+            "Failed to fence source CDC continuity for source {}: {e}",
+            source_oid.to_u32()
+        ))
+    })
+}
+
+/// Verify that trigger CDC remains installed and active for a generic source.
+pub(crate) fn source_capture_triggers_healthy(
+    source_oid: pg_sys::Oid,
+) -> Result<bool, PgTrickleError> {
+    let stable_name = get_cdc_name_for_source(source_oid);
+    let insert_only = is_insert_only_table(source_oid);
+    let change_schema = crate::config::pg_trickle_change_buffer_schema();
+    let row_trigger = format!("pg_trickle_cdc_{stable_name}");
+    let row_function = format!("pg_trickle_cdc_fn_{stable_name}");
+    let truncate_trigger = format!("pg_trickle_cdc_truncate_{stable_name}");
+    let truncate_function = format!("pg_trickle_cdc_truncate_fn_{stable_name}");
+    let insert_trigger = format!("pg_trickle_cdc_ins_{stable_name}");
+    let insert_function = format!("pg_trickle_cdc_ins_fn_{stable_name}");
+    let update_trigger = format!("pg_trickle_cdc_upd_{stable_name}");
+    let update_function = format!("pg_trickle_cdc_upd_fn_{stable_name}");
+    let delete_trigger = format!("pg_trickle_cdc_del_{stable_name}");
+    let delete_function = format!("pg_trickle_cdc_del_fn_{stable_name}");
+    Spi::get_one_with_args::<bool>(
+        "WITH RECURSIVE rels(oid) AS ( \
+             SELECT $1::oid UNION \
+             SELECT i.inhrelid FROM pg_catalog.pg_inherits i JOIN rels r ON i.inhparent = r.oid \
+         ), row_mode(enabled) AS ( \
+             SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger \
+                             WHERE tgrelid = $1 AND tgname = $2 AND (tgtype::int & 1) = 1) \
+         ) \
+         SELECT CASE WHEN row_mode.enabled THEN \
+             NOT EXISTS (SELECT 1 FROM rels r WHERE NOT EXISTS ( \
+                 SELECT 1 FROM pg_catalog.pg_trigger t \
+                 JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid \
+                 JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+                  WHERE t.tgrelid = r.oid AND t.tgname = $2 \
+                    AND t.tgenabled IN ('O', 'A') \
+                    AND (t.tgtype::int & 1) = 1 AND (t.tgtype::int & 2) = 0 \
+                    AND (t.tgtype::int & 28) = $3 \
+                    AND t.tgqual IS NULL \
+                    AND p.proname = $4 AND n.nspname::text = $14 \
+             )) \
+             AND EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t \
+                         JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid \
+                         JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+                          WHERE t.tgrelid = $1 AND t.tgname = $5 \
+                            AND t.tgenabled IN ('O', 'A') AND (t.tgtype::int & 32) = 32 \
+                            AND t.tgqual IS NULL \
+                            AND p.proname = $6 AND n.nspname::text = $14) \
+         ELSE \
+             EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t \
+                     JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid \
+                     JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+                      WHERE t.tgrelid = $1 AND t.tgname = $7 \
+                        AND t.tgenabled IN ('O', 'A') AND (t.tgtype::int & 1) = 0 \
+                        AND (t.tgtype::int & 2) = 0 AND (t.tgtype::int & 28) = 4 \
+                        AND t.tgqual IS NULL \
+                        AND p.proname = $8 AND n.nspname::text = $14) \
+             AND ($13::boolean OR ( \
+                 EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t \
+                         JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid \
+                         JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+                          WHERE t.tgrelid = $1 AND t.tgname = $9 \
+                            AND t.tgenabled IN ('O', 'A') AND (t.tgtype::int & 1) = 0 \
+                            AND (t.tgtype::int & 2) = 0 AND (t.tgtype::int & 28) = 16 \
+                            AND t.tgqual IS NULL \
+                            AND p.proname = $10 AND n.nspname::text = $14) \
+                 AND EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t \
+                             JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid \
+                             JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+                              WHERE t.tgrelid = $1 AND t.tgname = $11 \
+                                AND t.tgenabled IN ('O', 'A') AND (t.tgtype::int & 1) = 0 \
+                                AND (t.tgtype::int & 2) = 0 AND (t.tgtype::int & 28) = 8 \
+                                AND t.tgqual IS NULL \
+                                AND p.proname = $12 AND n.nspname::text = $14) \
+             )) \
+             AND EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t \
+                         JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid \
+                         JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+                          WHERE t.tgrelid = $1 AND t.tgname = $5 \
+                            AND t.tgenabled IN ('O', 'A') AND (t.tgtype::int & 32) = 32 \
+                            AND t.tgqual IS NULL \
+                            AND p.proname = $6 AND n.nspname::text = $14) \
+         END FROM row_mode",
+        &[
+            source_oid.into(),
+            row_trigger.as_str().into(),
+            (if insert_only { 4i32 } else { 28i32 }).into(),
+            row_function.as_str().into(),
+            truncate_trigger.as_str().into(),
+            truncate_function.as_str().into(),
+            insert_trigger.as_str().into(),
+            insert_function.as_str().into(),
+            update_trigger.as_str().into(),
+            update_function.as_str().into(),
+            delete_trigger.as_str().into(),
+            delete_function.as_str().into(),
+            insert_only.into(),
+            change_schema.as_str().into(),
+        ],
+    )
+    .map_err(|e| {
+        PgTrickleError::SpiError(format!(
+            "source CDC trigger inspection for source {}: {e}",
+            source_oid.to_u32()
+        ))
+    })
+    .map(|healthy| healthy.unwrap_or(false))
+}
+
 /// Verify that the root and every current chunk have the expected active row
 /// trigger body. This inventory check is necessary but is not itself proof of
 /// historical capture; newly added chunks are checked against their buffered row IDs.
