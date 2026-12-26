@@ -422,9 +422,15 @@ async fn test_concurrent_consumers_serialize_source_trigger_rebuild() {
         .await
         .expect("competing rebuild must not wait behind a source-lock deadlock")
         .expect("second refresh task must finish");
+    let second_error = second_result
+        .expect_err("competing rebuild should fail closed while the source rebuild lock is held");
     assert!(
-        second_result.is_err(),
-        "competing rebuild should fail closed while the source rebuild lock is held"
+        second_error.as_database_error().is_some_and(|error| {
+            error
+                .message()
+                .contains("CDC trigger rebuild already in progress")
+        }),
+        "competing rebuild must exit through the source try-lock guard, got: {second_error}"
     );
 
     sqlx::query("COMMIT")
