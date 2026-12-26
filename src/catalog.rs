@@ -3334,13 +3334,9 @@ pub(crate) fn reconcile_source_descendants(
     }
     let mut topology_sources = Vec::new();
     for source_relid in &table_sources {
-        let relkind = Spi::get_one_with_args::<String>(
-            "SELECT relkind::text FROM pg_catalog.pg_class WHERE oid = $1",
-            &[(*source_relid).into()],
-        )
-        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-        let is_hypertable = crate::cdc::is_timescaledb_hypertable(*source_relid)?;
-        if is_hypertable || relkind.as_deref() == Some("p") {
+        // Native partition DDL serializes through its transactional event hook;
+        // a second SHARE UPDATE EXCLUSIVE lock would conflict with ordinary VACUUM.
+        if crate::cdc::is_timescaledb_hypertable(*source_relid)? {
             topology_sources.push(*source_relid);
         }
     }
