@@ -116,8 +116,10 @@ recommendations or projected PASS cells disagree with the accepted limits.
 ## Research branch and evidence index
 
 Use full history and these pins. The research trees are separate from main.
-Keep all draft PRs, discussions, first failures, branches, quarantines and
-checks. CI on a draft says nothing about installed FULL qualification.
+Keep all research PRs, discussions, first failures, branches, quarantines and
+checks. During archival the owner marked #1848 and #1856 ready for review
+and chose to preserve that state. Review and CI confer no production merge
+authority or installed FULL qualification.
 
 | Published branch | Pinned starting point |
 |---|---|
@@ -127,12 +129,12 @@ checks. CI on a draft says nothing about installed FULL qualification.
 | `experiment/generation-lifecycle-installed` | [Installed research](https://github.com/trickle-labs/pg-trickle/pull/1739) · [ddba9283 recovery, direct and repair records](https://github.com/trickle-labs/pg-trickle/tree/ddba928332f949d290ab38d68f8ea416cdc03c33/benchmarks/generation-lifecycle) |
 | `research/preserve-qualification-evidence` | [Preservation draft](https://github.com/trickle-labs/pg-trickle/pull/1742) · [2c058645 inventory](https://github.com/trickle-labs/pg-trickle/blob/2c058645c80c2ae66c28c06bcf985ef9cc5df543/benchmarks/RESEARCH_EVIDENCE_ARCHIVE.md) including the `3b25bf55` patch and standalone `experiment/generation-lifecycle` bundle at `ccf1bb47` |
 | `research/full-availability-reassessment` | [f2c51ce5 assessment and scale appendix](https://github.com/trickle-labs/pg-trickle/tree/f2c51ce5bd1608daa199228536ef4c498054620c/plans/performance) |
-| `research/1519-phase4-experimental-qualification` | [Schedule draft](https://github.com/trickle-labs/pg-trickle/pull/1848) · [2a559795 screen JSON](https://github.com/trickle-labs/pg-trickle/blob/2a559795221248bd7144c7713a3b228431f8ce59/benchmarks/full-refresh-availability/results/phase4-schedule-screen-20261226.json) |
+| `research/1519-phase4-experimental-qualification` | [Schedule PR](https://github.com/trickle-labs/pg-trickle/pull/1848) · [2a559795 screen JSON](https://github.com/trickle-labs/pg-trickle/blob/2a559795221248bd7144c7713a3b228431f8ce59/benchmarks/full-refresh-availability/results/phase4-schedule-screen-20261226.json) |
 | `research/1850-full-schedule-envelope` | [f2d4d07f](https://github.com/trickle-labs/pg-trickle/commit/f2d4d07fb6ef91d11d6db877b656a301c6a4d3d1) · [schedule decision](https://github.com/trickle-labs/pg-trickle/issues/1850#issuecomment-8089914722) |
 | `research/1851-bounded-construction` | [39d0cd14](https://github.com/trickle-labs/pg-trickle/commit/39d0cd147f68ad227332be7555fb19adc507786a) · three arms, seven cancelled |
 | `research/phase4-row-probe-screen` | [71746c10](https://github.com/trickle-labs/pg-trickle/commit/71746c10d0d0d952a9d8af2ae12f8a2cf7cbf01a) includes `86fc7332` analysis, `5bd77750` Stage A, `b4a4322c` admission and final records |
 | `research/1519-non-monolithic-architecture-reassessment` | [34d5d571](https://github.com/trickle-labs/pg-trickle/tree/34d5d57104eb6f4d5868e0b65b8c65b03dfd2579) · includes all five raw bundles below. Research source `f28cef3e04b97fc7bebab8a1a7d5404912882887`, PG 18.7, image and generator pins in the run records. |
-| `research/1855-n1` | [Harness draft](https://github.com/trickle-labs/pg-trickle/pull/1856) · [406e7c20 preflight sources](https://github.com/trickle-labs/pg-trickle/tree/406e7c20b2b69b08ba4dac1392b815b6ede69d58/benchmarks/full-refresh-availability/n1) · [7da77e4d failure and offline instructions](https://github.com/trickle-labs/pg-trickle/blob/7da77e4d5a89d4c2341674b7a9f01de871dc9993/benchmarks/full-refresh-availability/results/n1-20261226T131214Z-01/README.md) |
+| `research/1855-n1` | [Harness PR](https://github.com/trickle-labs/pg-trickle/pull/1856) · [406e7c20 preflight sources](https://github.com/trickle-labs/pg-trickle/tree/406e7c20b2b69b08ba4dac1392b815b6ede69d58/benchmarks/full-refresh-availability/n1) · [7da77e4d failure and offline instructions](https://github.com/trickle-labs/pg-trickle/blob/7da77e4d5a89d4c2341674b7a9f01de871dc9993/benchmarks/full-refresh-availability/results/n1-20261226T131214Z-01/README.md) |
 
 ### Offline verification
 
